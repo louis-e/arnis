@@ -201,7 +201,9 @@ pub enum Cover {
 /// Plants `cover` on the cell above `ground_y`; a tall plant only where both halves fit.
 pub fn place_cover(editor: &mut WorldEditor, cover: Cover, x: i32, ground_y: i32, z: i32) {
     match cover {
-        Cover::Single(block) => editor.set_block_absolute(block, x, ground_y + 1, z, None, None),
+        Cover::Single(block) => {
+            editor.set_block_absolute(block, x, ground_y + 1, z, None, None);
+        }
         Cover::Tall(lower, upper) => {
             if !editor.block_exists_absolute(x, ground_y + 1, z)
                 && !editor.block_exists_absolute(x, ground_y + 2, z)

@@ -36,12 +36,16 @@ pub fn venlo_roof(editor: &mut WorldEditor, area: &[(i32, i32)], along_x: bool, 
     let force: &[Block] = &[];
     for &(x, z) in area {
         match across(x, z, along_x) {
-            0 => editor.set_block_absolute(SMOOTH_STONE_SLAB, x, roof_y, z, None, Some(force)),
+            0 => {
+                editor.set_block_absolute(SMOOTH_STONE_SLAB, x, roof_y, z, None, Some(force));
+            }
             2 => {
                 editor.set_block_absolute(AIR, x, roof_y, z, None, Some(force));
                 editor.set_block_absolute(GLASS, x, roof_y + 1, z, None, Some(force));
             }
-            _ => editor.set_block_absolute(GLASS, x, roof_y, z, None, Some(force)),
+            _ => {
+                editor.set_block_absolute(GLASS, x, roof_y, z, None, Some(force));
+            }
         }
     }
 }
@@ -178,11 +182,15 @@ pub fn horticulture_area(
         // Ridges along x, as the halls run.
         let roof_y = base + height + 1;
         match z.rem_euclid(SPAN) {
-            0 => editor.set_block_absolute(SMOOTH_STONE_SLAB, x, roof_y, z, None, Some(force)),
-            2 => {
-                editor.set_block_absolute(WHITE_STAINED_GLASS, x, roof_y + 1, z, None, Some(force))
+            0 => {
+                editor.set_block_absolute(SMOOTH_STONE_SLAB, x, roof_y, z, None, Some(force));
             }
-            _ => editor.set_block_absolute(WHITE_STAINED_GLASS, x, roof_y, z, None, Some(force)),
+            2 => {
+                editor.set_block_absolute(WHITE_STAINED_GLASS, x, roof_y + 1, z, None, Some(force));
+            }
+            _ => {
+                editor.set_block_absolute(WHITE_STAINED_GLASS, x, roof_y, z, None, Some(force));
+            }
         }
         if !edge && z.rem_euclid(2) == 0 {
             let (ix, iz) = cell(x, z).unwrap_or((0, 0));
