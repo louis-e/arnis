@@ -15,18 +15,17 @@
 
 use crate::args::Args;
 use crate::block_definitions::{
-    Block, AIR, ANDESITE, BEDROCK, BLACK_CONCRETE, BRICK, CARROTS, COARSE_DIRT, COBBLESTONE,
-    CRACKED_STONE_BRICKS, CYAN_TERRACOTTA, DEAD_BUSH, DIRT, DIRT_PATH, FARMLAND, FERN, GRASS,
-    GRASS_BLOCK, GRAVEL, GRAY_CONCRETE, GRAY_CONCRETE_POWDER, HAY_BALE, LIGHT_GRAY_CONCRETE,
+    Block, AIR, ANDESITE, ANDESITE_SLAB, BEDROCK, BLACK_CONCRETE, BRICK, CARROTS, COARSE_DIRT,
+    COBBLESTONE, CRACKED_STONE_BRICKS, CYAN_TERRACOTTA, DEAD_BUSH, DIRT, DIRT_PATH, FARMLAND, FERN,
+    GRASS, GRASS_BLOCK, GRAVEL, GRAY_CONCRETE, GRAY_CONCRETE_POWDER, HAY_BALE, LIGHT_GRAY_CONCRETE,
     LIGHT_GRAY_CONCRETE_POWDER, MOSS_BLOCK, MUD, OAK_PLANKS, PACKED_ICE, PODZOL, POLISHED_ANDESITE,
-    POTATOES, RED_SAND, SAND, SANDSTONE, SMOOTH_STONE, SMOOTH_STONE_SLAB, SNOW_BLOCK, STONE,
-    STONE_BRICKS, TALL_GRASS_BOTTOM, TALL_GRASS_TOP, WATER, WHEAT, WHITE_CONCRETE, YELLOW_CONCRETE,
+    POTATOES, RED_SAND, SAND, SANDSTONE, SMOOTH_STONE, SNOW_BLOCK, STONE, STONE_BRICKS,
+    TALL_GRASS_BOTTOM, TALL_GRASS_TOP, WATER, WHEAT, WHITE_CONCRETE, YELLOW_CONCRETE,
 };
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::element_processing::bridges::BridgeSurfaceMap;
 use crate::element_processing::field_texture::{place_cover, CroplandGrid, Plot};
 use crate::element_processing::highways::SIDEWALK_PAVING;
-use crate::element_processing::surfaces::semirandom_surface;
 use crate::element_processing::swimming_pools;
 use crate::element_processing::tree;
 use crate::floodfill_cache::BuildingFootprintBitmap;
@@ -838,7 +837,7 @@ pub fn generate_ground_region(
                                         // Ground reads the flag from args; roads and roofs read the
                                         // process flag set from the same args (surfaces::patches).
                                         land_cover::LC_BUILT_UP if street_side(editor, x, z) => {
-                                            (semirandom_surface(x, z, SIDEWALK_PAVING), STONE)
+                                            (pavement_block(x, z), STONE)
                                         }
                                         land_cover::LC_BUILT_UP if args.surface_patches => {
                                             built_up_patch(x, z)
@@ -1041,7 +1040,7 @@ pub fn generate_ground_region(
                             let top = editor.get_block_absolute(x, ground_y, z);
                             let surface_is_water = top == Some(WATER);
 
-                            // The kerb: half a block of stone along the street, not at a crossing.
+                            // The kerb: half a block of darker stone along the street, not at a crossing.
                             if cover_here == land_cover::LC_BUILT_UP
                                 && snow == terrain_surface::Snow::None
                                 && top.is_some_and(|b| SIDEWALK_PAVING.contains(&b))
@@ -1050,7 +1049,7 @@ pub fn generate_ground_region(
                                 && !at_crossing(editor, x, ground_y, z)
                             {
                                 editor.set_block_if_absent_absolute(
-                                    SMOOTH_STONE_SLAB,
+                                    ANDESITE_SLAB,
                                     x,
                                     ground_y + 1,
                                     z,
@@ -2197,6 +2196,19 @@ fn beside_asphalt(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
         .any(|&(dx, dz)| editor.check_for_block_absolute(x + dx, y, z + dz, Some(ASPHALT), None))
 }
 
+/// Pavement: poured light grey concrete with a worn panel of andesite here and there, or in
+/// Europe smooth stone flags, whose joints read as laid slabs. Patches of andesite read as stains.
+pub(crate) fn pavement_block(x: i32, z: i32) -> Block {
+    if !crate::element_processing::surfaces::concrete_pavements() {
+        return SMOOTH_STONE;
+    }
+    match land_cover::coord_hash(x, z) % 23 {
+        0 | 1 => ANDESITE,
+        2 => SMOOTH_STONE,
+        _ => LIGHT_GRAY_CONCRETE_POWDER,
+    }
+}
+
 /// A pavement: within reach of a street's lanes (past any parking row) with buildings along it,
 /// not the verge of a park or a field. Lanes and buildings are at least two blocks wide, so every
 /// other distance finds them.
@@ -2213,19 +2225,36 @@ fn street_side(editor: &WorldEditor, x: i32, z: i32) -> bool {
         )
 }
 
-/// A kerb cell on a straight edge: asphalt on the same side for two cells either way along it.
-/// A diagonal street's edge steps, and a slab on every step reads as scattered blocks.
+/// A kerb cell on a straight edge (five in a line), or on a run of three that turns a street
+/// corner into the cross street's kerb. A diagonal street's edge steps, and a slab on every step
+/// reads as scattered blocks.
 fn straight_kerb(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
     const ASPHALT: &[Block] = &[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA];
     let asphalt = |a: i32, b: i32| editor.check_for_block_absolute(a, y, b, Some(ASPHALT), None);
-    [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
-        let (ax, az) = (dz.abs(), dx.abs());
-        asphalt(x + dx, z + dz)
-            && [-2, -1, 1, 2].iter().all(|&k| {
-                let (cx, cz) = (x + k * ax, z + k * az);
-                asphalt(cx + dx, cz + dz) && !asphalt(cx, cz)
-            })
-    })
+    let kerb = |a: i32, b: i32, dx: i32, dz: i32| !asphalt(a, b) && asphalt(a + dx, b + dz);
+    // Kerb cells for the side (dx, dz) from (a, b) along (ax, az), up to three.
+    let run = |a: i32, b: i32, dx: i32, dz: i32, ax: i32, az: i32| {
+        (1..=3)
+            .take_while(|&k| kerb(a + k * ax, b + k * az, dx, dz))
+            .count() as i32
+    };
+    [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
+        .iter()
+        .any(|&(dx, dz)| {
+            if !asphalt(x + dx, z + dz) {
+                return false;
+            }
+            let (ax, az) = (dz.abs(), dx.abs());
+            let (fwd, back) = (run(x, z, dx, dz, ax, az), run(x, z, dx, dz, -ax, -az));
+            if fwd + back + 1 >= 5 {
+                return true;
+            }
+            fwd + back + 1 >= 3
+                && [(1, fwd), (-1, back)].iter().any(|&(s, r)| {
+                    let (ex, ez) = (x + s * r * ax, z + s * r * az);
+                    asphalt(ex + s * ax, ez + s * az) && run(ex, ez, s * ax, s * az, -dx, -dz) >= 2
+                })
+        })
 }
 
 /// A zebra or a crossing beside the cell: the kerb drops there.

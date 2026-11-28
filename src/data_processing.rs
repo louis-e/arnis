@@ -1057,6 +1057,15 @@ pub fn generate_world_with_options(
     parking_lots::orient_parking_lots(&mut elements);
 
     crate::element_processing::surfaces::set_patches(args.surface_patches);
+    let (lo, hi) = (llbbox.min(), llbbox.max());
+    let region = crate::element_processing::buildings::MaterialRegion::at(
+        (lo.lat() + hi.lat()) / 2.0,
+        (lo.lng() + hi.lng()) / 2.0,
+    )
+    .building_region();
+    crate::element_processing::surfaces::set_concrete_pavements(
+        region != crate::element_processing::buildings::BuildingRegion::Europe,
+    );
 
     // --road-detail compact leaves the minor ways out before anything sees them.
     if args.road_detail != road_detail::RoadDetail::Max {

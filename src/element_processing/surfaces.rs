@@ -142,6 +142,18 @@ pub fn patches() -> bool {
     PATCHES.load(Ordering::Relaxed)
 }
 
+// Set per generation from where the area lies, like `PATCHES`.
+static CONCRETE_PAVEMENTS: AtomicBool = AtomicBool::new(false);
+
+/// Pavements of poured concrete (North America and most of the world) or of stone flags (Europe).
+pub fn set_concrete_pavements(on: bool) {
+    CONCRETE_PAVEMENTS.store(on, Ordering::Relaxed);
+}
+
+pub fn concrete_pavements() -> bool {
+    CONCRETE_PAVEMENTS.load(Ordering::Relaxed)
+}
+
 /// `block_types` laid in patches about 5 blocks across, in the palette's shares. The
 /// patches follow world coordinates, so One World pieces and overlapping ways agree.
 pub fn patch_surface(x: i32, z: i32, block_types: &[Block]) -> Block {

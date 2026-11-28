@@ -4276,8 +4276,8 @@ fn window_reveal_for(
     Some(dark)
 }
 
-/// Head plate timber for the set-back windows of dressed fronts and framed houses: the reveal's,
-/// else pale under pale trim. Hytale has no trapdoor.
+/// Head plate for the set-back windows of dressed fronts and framed houses: the reveal's timber,
+/// else grey iron under pale trim (pale wood reads tan on stone). Hytale has no trapdoor.
 fn window_head_for(
     dressed: bool,
     reveal: Option<Block>,
@@ -4290,7 +4290,7 @@ fn window_head_for(
     }
     reveal.or_else(|| {
         dressed.then_some(if is_light_stone(trim) {
-            BIRCH_TRAPDOOR
+            IRON_TRAPDOOR
         } else {
             SPRUCE_TRAPDOOR
         })
@@ -13042,8 +13042,8 @@ fn generate_window_reveals(
 }
 
 /// Thin plates inside each set-back window, flush with the wall: a head across its top row, a bar
-/// through the middle of a tall one and a carpet sill at its foot. Runs last, into open cells only;
-/// the head also takes the top cell of a reveal in its own timber, closing the frame.
+/// through the middle of a tall one and a carpet sill at its foot. Runs last, into open cells only,
+/// so a reveal's timber keeps its whole height.
 fn generate_window_sashes(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -13063,46 +13063,9 @@ fn generate_window_sashes(
     }
     let abs = config.abs_terrain_offset;
     let top_h = config.start_y_offset + config.building_height;
-    let sill = if is_light_stone(config.trim_block) {
-        WHITE_CARPET
-    } else {
-        LIGHT_GRAY_CARPET
-    };
+    // White reads as a strip of paper on pale stone; light grey as a sill.
+    let sill = LIGHT_GRAY_CARPET;
     let columns = facade_columns(&element.nodes, config);
-    // A traditional shop window carries a transom bar a row under its fascia, cast iron in North America.
-    let transom = if config.region == BuildingRegion::NorthAmerica {
-        IRON_TRAPDOOR
-    } else {
-        DARK_OAK_TRAPDOOR
-    };
-    let bar = config.lobby_top() - 2;
-    for wc in columns.iter() {
-        let col = wc.facade(facade);
-        if !config.shopfront_column(col)
-            || !config.shop_slot_of(col).is_window()
-            || bar <= config.start_y_offset + 2
-            || facade.is_door(wc.x, wc.z)
-            || front_blocked(wc, config, building_passages, facade, part_probe)
-        {
-            continue;
-        }
-        let inner = (wc.x - wc.normal.0, wc.z - wc.normal.1);
-        let shop_glass = |h: i32| {
-            editor.get_block_absolute(inner.0, h + abs, inner.1) == Some(config.display_glass())
-        };
-        if shop_glass(bar) && shop_glass(bar + 1) {
-            let plate =
-                make_closed_trapdoor(transom, facing_for_normal(wc.normal.0, wc.normal.1), "top");
-            editor.set_block_with_properties_absolute(
-                plate,
-                wc.x,
-                bar + abs,
-                wc.z,
-                Some(&[AIR]),
-                None,
-            );
-        }
-    }
     for wc in columns.iter() {
         if !wc.slot().is_window()
             || facade.is_door(wc.x, wc.z)
@@ -13146,7 +13109,7 @@ fn generate_window_sashes(
                     bx,
                     top + abs,
                     bz,
-                    Some(&[AIR, head]),
+                    Some(&[AIR]),
                     None,
                 );
             }
