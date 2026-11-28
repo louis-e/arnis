@@ -421,9 +421,16 @@ const WALKWAY_PROTECTED_SURFACES: &[Block] =
 
 /// What the parking rows of a road, outside its lanes, must not overwrite: the road list and
 /// the paving of a sidewalk or path mapped beside the road.
-const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 3 }>(
+const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 6 }>(
     ROAD_PROTECTED_SURFACES,
-    &[SMOOTH_STONE, GRAY_CONCRETE, POLISHED_ANDESITE],
+    &[
+        SMOOTH_STONE,
+        ANDESITE,
+        STONE_BRICKS,
+        STONE,
+        GRAY_CONCRETE,
+        POLISHED_ANDESITE,
+    ],
 );
 
 /// What a red bicycle path or race track paint must not overwrite: the road list
@@ -498,6 +505,19 @@ pub(crate) fn surface_palette(
     }
 }
 
+/// Paving of sidewalks, paved paths and the built-up ground along a street: grey stones of
+/// several kinds laid together, as pavements are, rather than one flat grey.
+pub(crate) const SIDEWALK_PAVING: &[Block] = &[
+    ANDESITE,
+    ANDESITE,
+    ANDESITE,
+    STONE_BRICKS,
+    STONE_BRICKS,
+    SMOOTH_STONE,
+    SMOOTH_STONE,
+    STONE,
+];
+
 /// Asphalt where no car drives: a step lighter than the road's and without its speckle, so a
 /// shared foot and cycle path reads apart from the street it runs beside.
 const PATH_ASPHALT: &[Block] = &[POLISHED_ANDESITE];
@@ -566,7 +586,7 @@ fn car_free_paving(highway_type: &str, tags: &HashMap<String, String>) -> Option
     };
     Some(match hard_surface(surface)? {
         HardSurface::Asphalt => PATH_ASPHALT,
-        HardSurface::Paving => &[SMOOTH_STONE],
+        HardSurface::Paving => SIDEWALK_PAVING,
     })
 }
 
@@ -584,7 +604,7 @@ fn pedestrian_paving(tags: &HashMap<String, String>) -> Option<&'static [Block]>
         None => return None,
     };
     Some(match hard_surface(surface)? {
-        HardSurface::Paving => &[SMOOTH_STONE],
+        HardSurface::Paving => SIDEWALK_PAVING,
         HardSurface::Asphalt => &[GRAY_CONCRETE],
     })
 }
@@ -5596,27 +5616,27 @@ mod tests {
             (
                 "footway",
                 &[("footway", "sidewalk"), ("surface", "asphalt")][..],
-                POLISHED_ANDESITE,
+                &[POLISHED_ANDESITE][..],
             ),
             // A pedestrian street keeps its grey: some are a former road's whole width.
-            ("pedestrian", &[("surface", "asphalt")], GRAY_CONCRETE),
-            ("pedestrian", &[], GRAY_CONCRETE),
-            ("footway", &[("surface", "paved")], SMOOTH_STONE),
-            ("pedestrian", &[("surface", "sett")], SMOOTH_STONE),
+            ("pedestrian", &[("surface", "asphalt")], &[GRAY_CONCRETE]),
+            ("pedestrian", &[], &[GRAY_CONCRETE]),
+            ("footway", &[("surface", "paved")], SIDEWALK_PAVING),
+            ("pedestrian", &[("surface", "sett")], SIDEWALK_PAVING),
             // A footway or steps with no surface tagged are asphalt, as a park's paths are.
-            ("footway", &[], POLISHED_ANDESITE),
-            ("steps", &[], POLISHED_ANDESITE),
+            ("footway", &[], &[POLISHED_ANDESITE]),
+            ("steps", &[], &[POLISHED_ANDESITE]),
             // A sidewalk with no surface tagged is paved.
-            ("footway", &[("footway", "sidewalk")], SMOOTH_STONE),
+            ("footway", &[("footway", "sidewalk")], SIDEWALK_PAVING),
             (
                 "footway",
                 &[("footway", "sidewalk"), ("surface", "gravel")],
-                GRAVEL,
+                &[GRAVEL],
             ),
         ] {
             let mut tags = tags(kv);
             tags.insert("highway".into(), highway.into());
-            assert_eq!(surface_palette(highway, &tags), &[want], "{highway} {kv:?}");
+            assert_eq!(surface_palette(highway, &tags), want, "{highway} {kv:?}");
         }
         // A square is filled with its first block.
         let square = tags(&[
@@ -5624,7 +5644,7 @@ mod tests {
             ("area", "yes"),
             ("surface", "paving_stones"),
         ]);
-        assert_eq!(pedestrian_paving(&square), Some(&[SMOOTH_STONE][..]));
+        assert_eq!(pedestrian_paving(&square), Some(SIDEWALK_PAVING));
     }
 
     #[test]
@@ -5645,8 +5665,8 @@ mod tests {
         for (highway, kv, want) in [
             ("bridleway", &[("surface", "asphalt")][..], PATH_ASPHALT),
             ("steps", &[("surface", "asphalt")], PATH_ASPHALT),
-            ("path", &[("surface", "paving_stones")], &[SMOOTH_STONE]),
-            ("path", &[("surface", "concrete")], &[SMOOTH_STONE]),
+            ("path", &[("surface", "paving_stones")], SIDEWALK_PAVING),
+            ("path", &[("surface", "concrete")], SIDEWALK_PAVING),
             (
                 "cycleway",
                 &[("surface", "concrete:plates")],

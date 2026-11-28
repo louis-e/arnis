@@ -15,16 +15,18 @@
 
 use crate::args::Args;
 use crate::block_definitions::{
-    Block, AIR, BEDROCK, BLACK_CONCRETE, BRICK, CARROTS, COARSE_DIRT, COBBLESTONE,
+    Block, AIR, ANDESITE, BEDROCK, BLACK_CONCRETE, BRICK, CARROTS, COARSE_DIRT, COBBLESTONE,
     CRACKED_STONE_BRICKS, CYAN_TERRACOTTA, DEAD_BUSH, DIRT, DIRT_PATH, FARMLAND, FERN, GRASS,
     GRASS_BLOCK, GRAVEL, GRAY_CONCRETE, GRAY_CONCRETE_POWDER, HAY_BALE, LIGHT_GRAY_CONCRETE,
     MOSS_BLOCK, MUD, OAK_PLANKS, PACKED_ICE, PODZOL, POLISHED_ANDESITE, POTATOES, RED_SAND, SAND,
-    SANDSTONE, SMOOTH_STONE, SNOW_BLOCK, STONE, STONE_BRICKS, TALL_GRASS_BOTTOM, TALL_GRASS_TOP,
-    WATER, WHEAT, WHITE_CONCRETE, YELLOW_CONCRETE,
+    SANDSTONE, SMOOTH_STONE, SMOOTH_STONE_SLAB, SNOW_BLOCK, STONE, STONE_BRICKS, TALL_GRASS_BOTTOM,
+    TALL_GRASS_TOP, WATER, WHEAT, WHITE_CONCRETE, YELLOW_CONCRETE,
 };
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::element_processing::bridges::BridgeSurfaceMap;
 use crate::element_processing::field_texture::{place_cover, CroplandGrid, Plot};
+use crate::element_processing::highways::SIDEWALK_PAVING;
+use crate::element_processing::surfaces::semirandom_surface;
 use crate::element_processing::swimming_pools;
 use crate::element_processing::tree;
 use crate::floodfill_cache::BuildingFootprintBitmap;
@@ -818,6 +820,11 @@ pub fn generate_ground_region(
                                             }
                                             _ => (FARMLAND, DIRT),
                                         },
+                                        land_cover::LC_BUILT_UP
+                                            if beside_asphalt(editor, x, ground_y, z) =>
+                                        {
+                                            (SMOOTH_STONE, STONE)
+                                        }
                                         land_cover::LC_BUILT_UP if garden_here => {
                                             gardened = true;
                                             garden_surface(
@@ -829,6 +836,9 @@ pub fn generate_ground_region(
                                         }
                                         // Ground reads the flag from args; roads and roofs read the
                                         // process flag set from the same args (surfaces::patches).
+                                        land_cover::LC_BUILT_UP if near_lanes(editor, x, z) => {
+                                            (semirandom_surface(x, z, SIDEWALK_PAVING), STONE)
+                                        }
                                         land_cover::LC_BUILT_UP if args.surface_patches => {
                                             built_up_patch(x, z)
                                         }
@@ -1030,6 +1040,21 @@ pub fn generate_ground_region(
                             let top = editor.get_block_absolute(x, ground_y, z);
                             let surface_is_water = top == Some(WATER);
 
+                            // The kerb: half a block of stone along the street, not at a crossing.
+                            if cover_here == land_cover::LC_BUILT_UP
+                                && snow == terrain_surface::Snow::None
+                                && top.is_some_and(|b| SIDEWALK_PAVING.contains(&b))
+                                && beside_asphalt(editor, x, ground_y, z)
+                                && !at_crossing(editor, x, ground_y, z)
+                            {
+                                editor.set_block_if_absent_absolute(
+                                    SMOOTH_STONE_SLAB,
+                                    x,
+                                    ground_y + 1,
+                                    z,
+                                );
+                            }
+
                             // Snow layers, also over any surface a mapped feature set before
                             // full cover could. Skip water (placed block or ESA-classified,
                             // e.g. a steep lake edge where rock sits at ground_y). On natural
@@ -1177,7 +1202,12 @@ pub fn generate_ground_region(
                                         x,
                                         ground_y,
                                         z,
-                                        Some(&[SMOOTH_STONE, STONE_BRICKS, CRACKED_STONE_BRICKS]),
+                                        Some(&[
+                                            SMOOTH_STONE,
+                                            STONE_BRICKS,
+                                            CRACKED_STONE_BRICKS,
+                                            ANDESITE,
+                                        ]),
                                         None,
                                     ));
                             // Where the canopy map reaches, it decides which columns get
@@ -2153,6 +2183,35 @@ fn salted_noise_with(x: i32, z: i32, scale: i32, salt: u32, hash: impl Fn(i32, i
     let a = sample(cu, cv) * (1.0 - su) + sample(cu + 1, cv) * su;
     let b = sample(cu, cv + 1) * (1.0 - su) + sample(cu + 1, cv + 1) * su;
     a * (1.0 - sv) + b * sv
+}
+
+/// A built-up cell beside a road's asphalt is its kerb: one row of plain stone along the street,
+/// so the mixed paving behind it reads as a pavement.
+fn beside_asphalt(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
+    const ASPHALT: &[Block] = &[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA];
+    [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        .iter()
+        .any(|&(dx, dz)| editor.check_for_block_absolute(x + dx, y, z + dz, Some(ASPHALT), None))
+}
+
+/// Within a pavement's reach of a street's lanes, past any parking row. Lanes are at least two
+/// blocks wide, so every other distance finds them.
+fn near_lanes(editor: &WorldEditor, x: i32, z: i32) -> bool {
+    [1, 3, 5, 6].into_iter().any(|k| {
+        editor.on_carriageway(x + k, z)
+            || editor.on_carriageway(x - k, z)
+            || editor.on_carriageway(x, z + k)
+            || editor.on_carriageway(x, z - k)
+    })
+}
+
+/// A zebra or a crossing beside the cell: the kerb drops there.
+fn at_crossing(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
+    (-1..=1).any(|dx| {
+        (-1..=1).any(|dz| {
+            editor.check_for_block_absolute(x + dx, y, z + dz, Some(&[WHITE_CONCRETE]), None)
+        })
+    })
 }
 
 /// Built-up paving for `--surface-patches`: stone bricks with worn patches of
