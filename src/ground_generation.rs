@@ -18,9 +18,9 @@ use crate::block_definitions::{
     Block, AIR, ANDESITE, BEDROCK, BLACK_CONCRETE, BRICK, CARROTS, COARSE_DIRT, COBBLESTONE,
     CRACKED_STONE_BRICKS, CYAN_TERRACOTTA, DEAD_BUSH, DIRT, DIRT_PATH, FARMLAND, FERN, GRASS,
     GRASS_BLOCK, GRAVEL, GRAY_CONCRETE, GRAY_CONCRETE_POWDER, HAY_BALE, LIGHT_GRAY_CONCRETE,
-    MOSS_BLOCK, MUD, OAK_PLANKS, PACKED_ICE, PODZOL, POLISHED_ANDESITE, POTATOES, RED_SAND, SAND,
-    SANDSTONE, SMOOTH_STONE, SMOOTH_STONE_SLAB, SNOW_BLOCK, STONE, STONE_BRICKS, TALL_GRASS_BOTTOM,
-    TALL_GRASS_TOP, WATER, WHEAT, WHITE_CONCRETE, YELLOW_CONCRETE,
+    LIGHT_GRAY_CONCRETE_POWDER, MOSS_BLOCK, MUD, OAK_PLANKS, PACKED_ICE, PODZOL, POLISHED_ANDESITE,
+    POTATOES, RED_SAND, SAND, SANDSTONE, SMOOTH_STONE, SMOOTH_STONE_SLAB, SNOW_BLOCK, STONE,
+    STONE_BRICKS, TALL_GRASS_BOTTOM, TALL_GRASS_TOP, WATER, WHEAT, WHITE_CONCRETE, YELLOW_CONCRETE,
 };
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::element_processing::bridges::BridgeSurfaceMap;
@@ -821,7 +821,8 @@ pub fn generate_ground_region(
                                             _ => (FARMLAND, DIRT),
                                         },
                                         land_cover::LC_BUILT_UP
-                                            if beside_asphalt(editor, x, ground_y, z) =>
+                                            if beside_asphalt(editor, x, ground_y, z)
+                                                && street_side(editor, x, z) =>
                                         {
                                             (SMOOTH_STONE, STONE)
                                         }
@@ -836,7 +837,7 @@ pub fn generate_ground_region(
                                         }
                                         // Ground reads the flag from args; roads and roofs read the
                                         // process flag set from the same args (surfaces::patches).
-                                        land_cover::LC_BUILT_UP if near_lanes(editor, x, z) => {
+                                        land_cover::LC_BUILT_UP if street_side(editor, x, z) => {
                                             (semirandom_surface(x, z, SIDEWALK_PAVING), STONE)
                                         }
                                         land_cover::LC_BUILT_UP if args.surface_patches => {
@@ -1045,6 +1046,7 @@ pub fn generate_ground_region(
                                 && snow == terrain_surface::Snow::None
                                 && top.is_some_and(|b| SIDEWALK_PAVING.contains(&b))
                                 && beside_asphalt(editor, x, ground_y, z)
+                                && street_side(editor, x, z)
                                 && !at_crossing(editor, x, ground_y, z)
                             {
                                 editor.set_block_if_absent_absolute(
@@ -1207,6 +1209,7 @@ pub fn generate_ground_region(
                                             STONE_BRICKS,
                                             CRACKED_STONE_BRICKS,
                                             ANDESITE,
+                                            LIGHT_GRAY_CONCRETE_POWDER,
                                         ]),
                                         None,
                                     ));
@@ -2194,15 +2197,20 @@ fn beside_asphalt(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
         .any(|&(dx, dz)| editor.check_for_block_absolute(x + dx, y, z + dz, Some(ASPHALT), None))
 }
 
-/// Within a pavement's reach of a street's lanes, past any parking row. Lanes are at least two
-/// blocks wide, so every other distance finds them.
-fn near_lanes(editor: &WorldEditor, x: i32, z: i32) -> bool {
-    [1, 3, 5, 6].into_iter().any(|k| {
-        editor.on_carriageway(x + k, z)
-            || editor.on_carriageway(x - k, z)
-            || editor.on_carriageway(x, z + k)
-            || editor.on_carriageway(x, z - k)
-    })
+/// A pavement: within reach of a street's lanes (past any parking row) with buildings along it,
+/// not the verge of a park or a field. Lanes and buildings are at least two blocks wide, so every
+/// other distance finds them.
+fn street_side(editor: &WorldEditor, x: i32, z: i32) -> bool {
+    let near = |hit: &dyn Fn(i32, i32) -> bool, reach: &[i32]| {
+        reach
+            .iter()
+            .any(|&k| hit(x + k, z) || hit(x - k, z) || hit(x, z + k) || hit(x, z - k))
+    };
+    near(&|a, b| editor.on_carriageway(a, b), &[1, 3, 5, 6])
+        && near(
+            &|a, b| editor.on_wall_footprint(a, b),
+            &[1, 2, 4, 6, 8, 10, 12, 14, 16],
+        )
 }
 
 /// A zebra or a crossing beside the cell: the kerb drops there.

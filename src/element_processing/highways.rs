@@ -427,7 +427,7 @@ const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURF
         SMOOTH_STONE,
         ANDESITE,
         STONE_BRICKS,
-        STONE,
+        LIGHT_GRAY_CONCRETE_POWDER,
         GRAY_CONCRETE,
         POLISHED_ANDESITE,
     ],
@@ -511,11 +511,11 @@ pub(crate) const SIDEWALK_PAVING: &[Block] = &[
     ANDESITE,
     ANDESITE,
     ANDESITE,
-    STONE_BRICKS,
+    LIGHT_GRAY_CONCRETE_POWDER,
+    LIGHT_GRAY_CONCRETE_POWDER,
+    LIGHT_GRAY_CONCRETE_POWDER,
     STONE_BRICKS,
     SMOOTH_STONE,
-    SMOOTH_STONE,
-    STONE,
 ];
 
 /// Asphalt where no car drives: a step lighter than the road's and without its speckle, so a

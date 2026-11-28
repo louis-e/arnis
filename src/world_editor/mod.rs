@@ -828,6 +828,14 @@ impl<'a> WorldEditor<'a> {
         self.wall_footprints.clone()
     }
 
+    /// True if a building whose walls reach the ground stands on this column.
+    #[inline]
+    pub fn on_wall_footprint(&self, x: i32, z: i32) -> bool {
+        self.wall_footprints
+            .as_ref()
+            .is_some_and(|w| w.contains(x, z))
+    }
+
     /// Sets the strips paved between sidewalks and roads (shared with the tile editors).
     pub fn set_kerb_strips(
         &mut self,
