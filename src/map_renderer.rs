@@ -238,18 +238,61 @@ impl PreviewAccumulator {
         let img = self.render_image();
         // Free the accumulator; the preview is only written once.
         drop(std::mem::take(&mut *self.frame.lock().unwrap()));
-
-        let file = std::fs::File::create(output_path)
-            .map_err(|e| format!("Failed to create map image: {e}"))?;
-        let encoder = PngEncoder::new_with_quality(
-            BufWriter::new(file),
-            CompressionType::Default,
-            FilterType::Adaptive,
-        );
-        img.write_with_encoder(encoder)
-            .map_err(|e| format!("Failed to save map image: {e}"))?;
-        Ok(output_path.to_path_buf())
+        write_png(&img, output_path)
     }
+
+    /// The preview of a world turned by `angle` laid back onto its unturned area `pre`, so it
+    /// sits on the map: each pixel takes the colour at its turned place.
+    pub fn finalize_turned(
+        &self,
+        output_path: &Path,
+        angle: f64,
+        pre: &XZBBox,
+    ) -> Result<PathBuf, String> {
+        let img = self.unturned_image(angle, pre);
+        drop(std::mem::take(&mut *self.frame.lock().unwrap()));
+        write_png(&img, output_path)
+    }
+
+    fn unturned_image(&self, angle: f64, pre: &XZBBox) -> RgbaImage {
+        let turned = self.render_image();
+        let step = self.step as i32;
+        let w = ((pre.max_x() - pre.min_x()) / step + 1) as u32;
+        let h = ((pre.max_z() - pre.min_z()) / step + 1) as u32;
+        let mut img = RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 0]));
+        for v in 0..h {
+            for u in 0..w {
+                let x = pre.min_x() + u as i32 * step + step / 2;
+                let z = pre.min_z() + v as i32 * step + step / 2;
+                if !pre.contains(&XZPoint::new(x, z)) {
+                    continue;
+                }
+                let (rx, rz) = crate::map_transformation::rotate::rotate_xz_point(x, z, angle, pre);
+                let (px, pz) = ((rx - self.min_x) / step, (rz - self.min_z) / step);
+                if rx >= self.min_x
+                    && rz >= self.min_z
+                    && (px as u32) < self.out_w
+                    && (pz as u32) < self.out_h
+                {
+                    img.put_pixel(u, v, *turned.get_pixel(px as u32, pz as u32));
+                }
+            }
+        }
+        img
+    }
+}
+
+fn write_png(img: &RgbaImage, output_path: &Path) -> Result<PathBuf, String> {
+    let file = std::fs::File::create(output_path)
+        .map_err(|e| format!("Failed to create map image: {e}"))?;
+    let encoder = PngEncoder::new_with_quality(
+        BufWriter::new(file),
+        CompressionType::Default,
+        FilterType::Adaptive,
+    );
+    img.write_with_encoder(encoder)
+        .map_err(|e| format!("Failed to save map image: {e}"))?;
+    Ok(output_path.to_path_buf())
 }
 
 /// Topmost non-transparent block color and world Y, sections pre-sorted by Y descending.
@@ -909,6 +952,30 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_turned_preview_is_laid_back_on_its_unturned_area() {
+        use crate::map_transformation::rotate::rotate_xz_point;
+        let pre = XZBBox::rect_from_min_max(0, 0, 99, 59).unwrap();
+        let angle = 30.0;
+        let corners =
+            [(0, 0), (99, 0), (0, 59), (99, 59)].map(|(x, z)| rotate_xz_point(x, z, angle, &pre));
+        let x0 = corners.iter().map(|c| c.0).min().unwrap();
+        let x1 = corners.iter().map(|c| c.0).max().unwrap();
+        let z0 = corners.iter().map(|c| c.1).min().unwrap();
+        let z1 = corners.iter().map(|c| c.1).max().unwrap();
+        let acc = PreviewAccumulator::new_capped(
+            &XZBBox::rect_from_min_max(x0, z0, x1, z1).unwrap(),
+            4096,
+        );
+        let (tx, tz) = rotate_xz_point(70, 20, angle, &pre);
+        acc.frame.lock().unwrap()[((tz - z0) as u32 * acc.out_w + (tx - x0) as u32) as usize] =
+            [200, 10, 10, 1];
+        let img = acc.unturned_image(angle, &pre);
+        assert_eq!((img.width(), img.height()), (100, 60));
+        assert_eq!(img.get_pixel(70, 20).0, [200, 10, 10, 255]);
+        assert_eq!(img.get_pixel(10, 50).0[3], 0);
+    }
+
     use super::*;
     use crate::block_definitions::{GLASS, GRASS_BLOCK, STONE, WATER};
     use crate::world_editor::RegionToModify;
