@@ -3271,6 +3271,8 @@ struct BuildingConfig {
     low_pitch_roof: bool,
     /// Timber frame standing in the reveals of its wide windows, if any.
     window_reveal: Option<Block>,
+    /// Trapdoor of the thin head plate inside each set-back window (with a bar and a sill below it).
+    window_head: Option<Block>,
     /// Pane glazing standing in the wall plane between the piers, instead of set-back glass.
     window_pane: Option<Block>,
     /// Fascia band along the top of a plain shop or hall: block and rows.
@@ -4272,6 +4274,27 @@ fn window_reveal_for(
         _ => BIRCH_TRAPDOOR,
     };
     Some(dark)
+}
+
+/// Head plate timber for the set-back windows of dressed fronts and framed houses: the reveal's,
+/// else pale under pale trim. Hytale has no trapdoor.
+fn window_head_for(
+    dressed: bool,
+    reveal: Option<Block>,
+    trim: Block,
+    tall: bool,
+    hytale: bool,
+) -> Option<Block> {
+    if tall || hytale {
+        return None;
+    }
+    reveal.or_else(|| {
+        dressed.then_some(if is_light_stone(trim) {
+            BIRCH_TRAPDOOR
+        } else {
+            SPRUCE_TRAPDOOR
+        })
+    })
 }
 
 /// Pilasters every second or third bay, and their block; mostly civic fronts.
@@ -13018,6 +13041,91 @@ fn generate_window_reveals(
     }
 }
 
+/// Thin plates inside each set-back window, flush with the wall: a head across its top row, a bar
+/// through the middle of a tall one and a carpet sill at its foot. Runs last, into open cells only;
+/// the head also takes the top cell of a reveal in its own timber, closing the frame.
+fn generate_window_sashes(
+    editor: &mut WorldEditor,
+    element: &ProcessedWay,
+    config: &BuildingConfig,
+    building_passages: &CoordinateBitmap,
+    facade: &FacadePlan,
+    part_probe: Option<(&CoordinateBitmap, &FnvHashSet<(i32, i32)>)>,
+) {
+    let Some(head) = config.window_head else {
+        return;
+    };
+    if !config.punched_windows()
+        || config.condition != BuildingCondition::Normal
+        || config.window_archetype == WindowArchetype::Ribbon
+    {
+        return;
+    }
+    let abs = config.abs_terrain_offset;
+    let top_h = config.start_y_offset + config.building_height;
+    let sill = if is_light_stone(config.trim_block) {
+        WHITE_CARPET
+    } else {
+        LIGHT_GRAY_CARPET
+    };
+    for wc in facade_columns(&element.nodes, config).iter() {
+        if !wc.slot().is_window()
+            || facade.is_door(wc.x, wc.z)
+            || front_blocked(wc, config, building_passages, facade, part_probe)
+        {
+            continue;
+        }
+        let (bx, bz) = (wc.x, wc.z);
+        let inner = (bx - wc.normal.0, bz - wc.normal.1);
+        let col = wc.facade(facade);
+        let from = if config.shopfront_column(col) {
+            config.lobby_top() + 1
+        } else {
+            config.start_y_offset + 1
+        };
+        let glass_behind = |editor: &WorldEditor, h: i32| {
+            editor
+                .get_block_absolute(inner.0, h + abs, inner.1)
+                .is_some_and(|b| b == config.window_block || b == GLASS)
+        };
+        let plate = make_closed_trapdoor(head, facing_for_normal(wc.normal.0, wc.normal.1), "top");
+        let rail = if wc.normal.1 != 0 { CHAIN_X } else { CHAIN_Z };
+        let mut h = from;
+        while h < top_h {
+            if !glazed_at(h, config, col) {
+                h += 1;
+                continue;
+            }
+            let bottom = h;
+            while h + 1 < top_h && glazed_at(h + 1, config, col) {
+                h += 1;
+            }
+            let top = h;
+            h += 1;
+            if top == bottom {
+                continue;
+            }
+            if glass_behind(editor, top) {
+                editor.set_block_with_properties_absolute(
+                    plate.clone(),
+                    bx,
+                    top + abs,
+                    bz,
+                    Some(&[AIR, head]),
+                    None,
+                );
+            }
+            let mid = bottom + (top - bottom + 1) / 2;
+            if top - bottom >= 2 && mid < top && glass_behind(editor, mid) {
+                editor.set_block_absolute(rail, bx, mid + abs, bz, Some(&[AIR]), None);
+            }
+            if glass_behind(editor, bottom) {
+                editor.set_block_absolute(sill, bx, bottom + abs, bz, Some(&[AIR]), None);
+            }
+        }
+    }
+}
+
 // ============================================================================
 // Window Life (Curtains, Air Conditioners, Window Boxes)
 // ============================================================================
@@ -15563,6 +15671,13 @@ pub fn generate_buildings(
         dressed,
         low_pitch_roof,
         window_reveal,
+        window_head: window_head_for(
+            dressed,
+            window_reveal,
+            trim_block,
+            is_tall_building,
+            args.hytale,
+        ),
         window_pane: window_pane_for(
             category,
             dressed,
@@ -16009,6 +16124,14 @@ pub fn generate_buildings(
         element,
         &config,
         has_sloped_roof,
+        effective_passages,
+        &facade,
+        part_probe,
+    );
+    generate_window_sashes(
+        editor,
+        element,
+        &config,
         effective_passages,
         &facade,
         part_probe,
@@ -23992,6 +24115,7 @@ mod style_tests {
             dressed: true,
             low_pitch_roof: false,
             window_reveal: None,
+            window_head: None,
             window_pane: None,
             top_band: None,
             shutters: None,
