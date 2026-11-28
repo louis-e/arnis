@@ -1045,7 +1045,7 @@ pub fn generate_ground_region(
                             if cover_here == land_cover::LC_BUILT_UP
                                 && snow == terrain_surface::Snow::None
                                 && top.is_some_and(|b| SIDEWALK_PAVING.contains(&b))
-                                && beside_asphalt(editor, x, ground_y, z)
+                                && straight_kerb(editor, x, ground_y, z)
                                 && street_side(editor, x, z)
                                 && !at_crossing(editor, x, ground_y, z)
                             {
@@ -2211,6 +2211,21 @@ fn street_side(editor: &WorldEditor, x: i32, z: i32) -> bool {
             &|a, b| editor.on_wall_footprint(a, b),
             &[1, 2, 4, 6, 8, 10, 12, 14, 16],
         )
+}
+
+/// A kerb cell on a straight edge: asphalt on the same side for two cells either way along it.
+/// A diagonal street's edge steps, and a slab on every step reads as scattered blocks.
+fn straight_kerb(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
+    const ASPHALT: &[Block] = &[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA];
+    let asphalt = |a: i32, b: i32| editor.check_for_block_absolute(a, y, b, Some(ASPHALT), None);
+    [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
+        let (ax, az) = (dz.abs(), dx.abs());
+        asphalt(x + dx, z + dz)
+            && [-2, -1, 1, 2].iter().all(|&k| {
+                let (cx, cz) = (x + k * ax, z + k * az);
+                asphalt(cx + dx, cz + dz) && !asphalt(cx, cz)
+            })
+    })
 }
 
 /// A zebra or a crossing beside the cell: the kerb drops there.
