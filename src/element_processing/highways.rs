@@ -4276,11 +4276,9 @@ pub fn collect_road_surface_coords(
 /// A street run a block below its sidewalks: a town street for traffic, at grade, with
 /// sidewalks tagged or buildings along most of it. Driveways, parking aisles, shared
 /// surfaces and motorways stay level.
-pub(crate) fn sinks_below_pavement(
-    way: &ProcessedWay,
-    walls: &CoordinateBitmap,
-    scale: f64,
-) -> bool {
+/// Some(true) for a street that sinks, Some(false) for one that would but for the buildings
+/// along it, None for everything that stays level.
+fn street_sinks(way: &ProcessedWay, walls: &CoordinateBitmap, scale: f64) -> Option<bool> {
     let tags = &way.tags;
     let street = tags.get("highway").is_some_and(|k| {
         matches!(
@@ -4305,7 +4303,7 @@ pub(crate) fn sinks_below_pavement(
         || tags.get("layer").is_some_and(|l| l.trim() != "0")
         || tags.get("area").is_some_and(|v| v == "yes");
     if !street || off_grade {
-        return false;
+        return None;
     }
     let mut tagged = false;
     for key in [
@@ -4316,12 +4314,75 @@ pub(crate) fn sinks_below_pavement(
     ] {
         if let Some(v) = tags.get(key) {
             if matches!(v.as_str(), "both" | "left" | "right" | "yes" | "separate") {
-                return true;
+                return Some(true);
             }
             tagged = true;
         }
     }
-    !tagged && lined_by_buildings(&way.nodes, walls, scale)
+    (!tagged).then(|| lined_by_buildings(&way.nodes, walls, scale))
+}
+
+/// Which streets sink, by way id. A street that misses only for the buildings along it sinks
+/// too where sunk streets meet both its ends, so a stretch past a park keeps the street's level.
+fn sunk_way_ids(
+    elements: &[ProcessedElement],
+    walls: &CoordinateBitmap,
+    scale: f64,
+) -> (fnv::FnvHashSet<u64>, FnvHashMap<(i32, i32), u32>) {
+    let mut sunk = fnv::FnvHashSet::default();
+    let mut maybe = Vec::new();
+    for e in elements {
+        let ProcessedElement::Way(w) = e else {
+            continue;
+        };
+        if surface_highway_type(w).is_none() {
+            continue;
+        }
+        match street_sinks(w, walls, scale) {
+            Some(true) => {
+                sunk.insert(w.id);
+            }
+            Some(false) => maybe.push(w),
+            None => {}
+        }
+    }
+    let mut nodes: FnvHashMap<(i32, i32), u32> = FnvHashMap::default();
+    let count = |w: &ProcessedWay, nodes: &mut FnvHashMap<(i32, i32), u32>| {
+        let mut own: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
+        own.sort_unstable();
+        own.dedup();
+        for n in own {
+            *nodes.entry(n).or_default() += 1;
+        }
+    };
+    for e in elements {
+        if let ProcessedElement::Way(w) = e {
+            if sunk.contains(&w.id) {
+                count(w, &mut nodes);
+            }
+        }
+    }
+    let end = |w: &ProcessedWay, last: bool| {
+        let n = if last {
+            w.nodes.last()
+        } else {
+            w.nodes.first()
+        };
+        n.map(|n| (n.x, n.z))
+    };
+    let bridged: Vec<&ProcessedWay> = maybe
+        .into_iter()
+        .filter(|w| {
+            [false, true]
+                .iter()
+                .all(|&last| end(w, last).is_some_and(|n| nodes.contains_key(&n)))
+        })
+        .collect();
+    for w in bridged {
+        sunk.insert(w.id);
+        count(w, &mut nodes);
+    }
+    (sunk, nodes)
 }
 
 /// Whether buildings stand within about 20 m of at least half the way, on one side or the other.
@@ -4494,6 +4555,40 @@ pub fn collect_road_and_carriageway_coords(
         if !sink {
             return CoordinateBitmap::new_empty();
         }
+        let (ids, sunk_nodes) = sunk_way_ids(elements, building_footprints, scale);
+        // Where a sunk street ends on a road that stays level, the junction keeps that road's
+        // level and the curb runs across the sunk street's mouth.
+        let mut level_nodes: fnv::FnvHashSet<(i32, i32)> = fnv::FnvHashSet::default();
+        for e in elements {
+            if let ProcessedElement::Way(w) = e {
+                if !ids.contains(&w.id) && surface_highway_type(w).is_some_and(is_carriageway) {
+                    level_nodes.extend(w.nodes.iter().map(|n| (n.x, n.z)));
+                }
+            }
+        }
+        let mut held: fnv::FnvHashSet<(i32, i32)> = fnv::FnvHashSet::default();
+        for e in elements {
+            let ProcessedElement::Way(w) = e else {
+                continue;
+            };
+            if !ids.contains(&w.id) {
+                continue;
+            }
+            let reach =
+                surface_highway_type(w).map_or(3, |t| highway_block_range(t, &w.tags, scale) + 2);
+            for n in [w.nodes.first(), w.nodes.last()].into_iter().flatten() {
+                let at = (n.x, n.z);
+                if sunk_nodes.get(&at) == Some(&1) && level_nodes.contains(&at) {
+                    for dx in -reach..=reach {
+                        for dz in -reach..=reach {
+                            if dx * dx + dz * dz <= reach * reach {
+                                held.insert((at.0 + dx, at.1 + dz));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut sunk = CoordinateBitmap::new(xzbbox);
         stamp_highway_surfaces(
             elements,
@@ -4502,18 +4597,47 @@ pub fn collect_road_and_carriageway_coords(
             water_detail,
             building_footprints,
             Some(&paths),
-            |e| {
-                matches!(e, ProcessedElement::Way(w)
-                    if sinks_below_pavement(w, building_footprints, scale))
-            },
+            |e| matches!(e, ProcessedElement::Way(w) if ids.contains(&w.id)),
             false,
             |_, x, z| {
-                if !building_footprints.contains(x, z) {
+                if !building_footprints.contains(x, z) && !held.contains(&(x, z)) {
                     sunk.set(x, z);
                 }
             },
             |_, _| {},
         );
+        // A railway crossing at grade keeps the street at the rails' level.
+        let mut crossings = Vec::new();
+        for e in elements {
+            let ProcessedElement::Way(w) = e else {
+                continue;
+            };
+            let at_grade_rail = w.tags.get("railway").is_some_and(|r| {
+                matches!(
+                    r.as_str(),
+                    "rail" | "light_rail" | "narrow_gauge" | "preserved" | "subway"
+                )
+            }) && !["bridge", "tunnel"]
+                .iter()
+                .any(|k| w.tags.get(*k).is_some_and(|v| v != "no"));
+            if !at_grade_rail {
+                continue;
+            }
+            for pair in w.nodes.windows(2) {
+                for (x, _, z) in bresenham_line(pair[0].x, 0, pair[0].z, pair[1].x, 0, pair[1].z) {
+                    if sunk.contains(x, z) {
+                        crossings.push((x, z));
+                    }
+                }
+            }
+        }
+        for (x, z) in crossings {
+            for dx in -2..=2 {
+                for dz in -2..=2 {
+                    sunk.clear(x + dx, z + dz);
+                }
+            }
+        }
         sunk
     };
     let (((mut roads, mut carriageways, mut cut), (odd_roads, odd_carriageways, odd_cut)), sunk) =
@@ -9112,7 +9236,8 @@ mod tests {
         for x in 0..200 {
             lined.set(x, 60);
         }
-        let sinks = |tags: &[(&str, &str)], walls| sinks_below_pavement(&way(tags), walls, 1.0);
+        let sinks =
+            |tags: &[(&str, &str)], walls| street_sinks(&way(tags), walls, 1.0) == Some(true);
         assert!(sinks(
             &[("highway", "residential"), ("sidewalk", "both")],
             &open
@@ -9142,6 +9267,55 @@ mod tests {
         ));
         assert!(!sinks(&[("highway", "primary"), ("layer", "1")], &lined));
         assert!(!sinks(&[("highway", "primary"), ("tunnel", "yes")], &lined));
+    }
+
+    #[test]
+    fn junctions_with_level_roads_gaps_and_rail_crossings_shape_the_sunk_streets() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(199.0, 99.0).unwrap();
+        let editor = WorldEditor::new(
+            std::env::temp_dir(),
+            &xzbbox,
+            crate::coordinate_system::geographic::LLBBox::new(48.0, 11.0, 48.1, 11.1).unwrap(),
+        );
+        let walked = [("highway", "residential"), ("sidewalk", "both")];
+        let elems = vec![
+            // A sunk street ending on a level main road.
+            line_way(1, &[(20, 70), (100, 70)], &walked),
+            line_way(
+                2,
+                &[(100, 50), (100, 70), (100, 95)],
+                &[("highway", "primary"), ("sidewalk", "no")],
+            ),
+            // Two sunk streets either side of a stretch with nothing along it.
+            line_way(3, &[(10, 20), (60, 20)], &walked),
+            line_way(4, &[(60, 20), (120, 20)], &[("highway", "residential")]),
+            line_way(5, &[(120, 20), (180, 20)], &walked),
+            // A railway across the first of them.
+            line_way(6, &[(30, 5), (30, 35)], &[("railway", "rail")]),
+        ];
+        let sunk = collect_road_and_carriageway_coords(
+            &elems,
+            &editor,
+            &xzbbox,
+            1.0,
+            Default::default(),
+            &CoordinateBitmap::new_empty(),
+            true,
+        )
+        .sunk;
+        assert!(sunk.contains(60, 70));
+        assert!(
+            !sunk.contains(100, 70),
+            "the main road's lanes at the junction"
+        );
+        assert!(!sunk.contains(100, 60));
+        assert!(
+            sunk.contains(90, 20),
+            "the stretch between two sunk streets"
+        );
+        assert!(sunk.contains(45, 20));
+        assert!(!sunk.contains(30, 20), "the rails' level crossing");
+        assert!(!sunk.contains(31, 21));
     }
 
     #[test]

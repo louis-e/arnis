@@ -1085,9 +1085,11 @@ pub fn generate_ground_region(
                             // e.g. a steep lake edge where rock sits at ground_y). On natural
                             // ground they rise with the unrounded terrain, while mapped
                             // surfaces only get a dusting.
+                            // A curb stair holds no snow layer in the game.
                             if snow != terrain_surface::Snow::None
                                 && !surface_is_water
                                 && !blend_is_water
+                                && top != Some(STONE_STAIRS)
                             {
                                 let eighths =
                                     if top == Some(surface_block) || top == Some(PACKED_ICE) {
@@ -1314,9 +1316,10 @@ pub fn generate_ground_region(
                                         None,
                                     );
                                 }
+                                // A raised or lowered sidewalk moved its column off the ground level.
                                 tree::Tree::create_from_canopy(
                                     editor,
-                                    (x, 1, z),
+                                    (x, 1 + shift, z),
                                     Some(building_footprints),
                                     Some(bridge_surface),
                                 );
@@ -2241,9 +2244,10 @@ fn salted_noise_with(x: i32, z: i32, scale: i32, salt: u32, hash: impl Fn(i32, i
 /// A built-up cell beside a road's asphalt is its kerb: one row of plain stone along the street,
 /// so the mixed paving behind it reads as a pavement.
 fn beside_asphalt(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
-    [(1, 0), (-1, 0), (0, 1), (0, -1)]
-        .iter()
-        .any(|&(dx, dz)| editor.check_for_block_absolute(x + dx, y, z + dz, Some(STREET), None))
+    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
+        editor.on_sunk_street(x + dx, z + dz)
+            || editor.check_for_block_absolute(x + dx, y, z + dz, Some(STREET), None)
+    })
 }
 
 /// The street surface a kerb runs along: asphalt and the paint on it, so a zebra or a stop line
@@ -2394,11 +2398,7 @@ fn street_step(
         return d;
     }
     // The sidewalk behind the curb takes the street's level, up to the walls along it.
-    if !street_here
-        || SIDES
-            .iter()
-            .any(|&((dx, dz), _)| editor.on_wall_footprint(x + dx, z + dz))
-    {
+    if !street_here {
         return 0;
     }
     let behind = SIDES.iter().find_map(|&((dx, dz), _)| {
@@ -2721,7 +2721,7 @@ mod tests {
 
     // A street (x 10..=14) drawn sunk from level 1 to 0, with a car and a lamp post on it. The
     // sidewalk east of it lies at 0 up to a row of houses at x 22, the one west of it at 2 up to
-    // houses at x 0, with a barrel on it.
+    // houses at x 1, with a barrel on it.
     fn sunk_street_world(bbox: &XZBBox) -> WorldEditor<'_> {
         use crate::block_definitions::{BARREL, STONE_BRICK_WALL};
         use crate::floodfill_cache::CoordinateBitmap;
@@ -2743,7 +2743,7 @@ mod tests {
                 editor.set_block_absolute(block, x, y, z, None, None);
             }
             walls.set(22, x);
-            walls.set(0, x);
+            walls.set(1, x);
         }
         editor.set_sunk_streets(std::sync::Arc::new(sunk));
         editor.set_wall_footprints(std::sync::Arc::new(walls));
@@ -2807,7 +2807,7 @@ mod tests {
         };
         assert_eq!(facing(15), Some(fastnbt::Value::String("east".into())));
         assert_eq!(facing(9), Some(fastnbt::Value::String("west".into())));
-        // The sidewalks behind take that level up to the rows along the houses.
+        // The sidewalks behind take that level right up to the houses.
         for x in 16..=20 {
             assert_eq!(
                 e.get_block_absolute(x, 1, 5),
@@ -2815,7 +2815,10 @@ mod tests {
                 "x={x}"
             );
         }
-        assert_eq!(e.get_block_absolute(21, 1, 5), None);
+        assert_eq!(
+            e.get_block_absolute(21, 1, 5),
+            Some(LIGHT_GRAY_CONCRETE_POWDER)
+        );
         for x in 2..=8 {
             assert_eq!(
                 e.get_block_absolute(x, 1, 5),
@@ -2824,10 +2827,6 @@ mod tests {
             );
             assert_eq!(e.get_block_absolute(x, 2, 5), None, "x={x}");
         }
-        assert_eq!(
-            e.get_block_absolute(1, 2, 5),
-            Some(LIGHT_GRAY_CONCRETE_POWDER)
-        );
         // Nothing the map placed is lowered: the barrel keeps its square of sidewalk.
         assert_eq!(
             e.get_block_absolute(5, 2, 40),
