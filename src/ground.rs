@@ -1534,19 +1534,14 @@ impl Ground {
     /// Used by the rotation operator to update elevation after rotating.
     pub fn set_elevation_data(
         &mut self,
-        heights: Vec<Vec<f64>>,
+        heights: Vec<Vec<f32>>,
         grid_width: usize,
         grid_height: usize,
         world_width: usize,
         world_height: usize,
     ) {
         if let Some(ref mut data) = self.elevation_data {
-            // Rotation operators build a fresh f64 work grid; downcast here to
-            // match `ElevationData::heights`'s f32 storage layout.
-            data.heights = heights
-                .into_iter()
-                .map(|row| row.into_iter().map(|v| v as f32).collect())
-                .collect();
+            data.heights = heights;
             data.width = grid_width;
             data.height = grid_height;
             data.world_width = world_width;
