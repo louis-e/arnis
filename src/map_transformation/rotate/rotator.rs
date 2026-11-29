@@ -734,6 +734,22 @@ mod tests {
     }
 
     #[test]
+    fn every_column_of_a_turned_area_has_ground() {
+        for angle in [15.0, 30.0, -41.4] {
+            let mut xzbbox = XZBBox::rect_from_xz_lengths(100.0, 60.0).unwrap();
+            let mut ground = Ground::new_flat(-62);
+            rotate_world(angle, &mut Vec::new(), &mut xzbbox, &mut ground).unwrap();
+            for x in xzbbox.min_x()..=xzbbox.max_x() {
+                for z in xzbbox.min_z()..=xzbbox.max_z() {
+                    if xzbbox.contains(&XZPoint::new(x, z)) {
+                        assert!(ground.is_in_rotated_bounds(x, z), "({x}, {z}) at {angle}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_drawn_outline_turns_with_the_world() {
         let mut elements = Vec::new();
         // The west part of a 101x101 square, off the block grid as real outlines are.
