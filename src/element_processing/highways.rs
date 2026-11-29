@@ -292,6 +292,10 @@ impl<'a> RoadSurfaces<'a> {
                     *y += tunnel_approach_offset(approach, t as i32).min(0);
                 }
             }
+            // A sunk street is drawn a block below its profile.
+            for (y, &(x, z)) in ys.iter_mut().zip(cells.iter()) {
+                *y -= i32::from(self.editor.on_sunk_street(x, z));
+            }
             ys
         };
         WaySurface::new(cells, ys)
