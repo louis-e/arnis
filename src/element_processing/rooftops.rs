@@ -1240,7 +1240,11 @@ fn place_skylight(
 
 /// Aerial: a stone pole with a steel crossbar joined to its top and a rod above.
 fn place_mast(editor: &mut WorldEditor, x: i32, y: i32, z: i32, height: i32) {
-    let height = height.max(2);
+    // Too small a scale for a pole: the rod alone.
+    if height < 2 {
+        place(editor, LIGHTNING_ROD, x, y, z);
+        return;
+    }
     for dy in 0..height - 1 {
         place_connected(editor, ANDESITE_WALL, x, y + dy, z);
     }
