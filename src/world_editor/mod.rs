@@ -299,6 +299,8 @@ pub struct WorldEditor<'a> {
     /// The vehicular part of the roads, where trees keep their trunks out and leave
     /// more headroom than over a footway. Shared via Arc with the tile editors.
     carriageway: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
+    /// The streets run a block below their sidewalks, if any. Shared with the tile editors.
+    sunk_streets: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
     /// The sidewalks and paths mapped as their own ways, which a road's parking rows and
     /// second lane stop at. Shared via Arc with the tile editors.
     mapped_paths: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
@@ -456,6 +458,7 @@ impl<'a> WorldEditor<'a> {
             tree_pack: None,
             sealed_surface: None,
             carriageway: None,
+            sunk_streets: None,
             mapped_paths: None,
             junctions: None,
             kerb_strips: None,
@@ -545,6 +548,7 @@ impl<'a> WorldEditor<'a> {
             tree_pack: None,
             sealed_surface: None,
             carriageway: None,
+            sunk_streets: None,
             mapped_paths: None,
             junctions: None,
             kerb_strips: None,
@@ -634,6 +638,7 @@ impl<'a> WorldEditor<'a> {
             tree_pack: None,
             sealed_surface: None,
             carriageway: None,
+            sunk_streets: None,
             mapped_paths: None,
             junctions: None,
             kerb_strips: None,
@@ -805,6 +810,17 @@ impl<'a> WorldEditor<'a> {
     /// Sets the carriageway mask (shared across the main and tile editors).
     pub fn set_carriageway(&mut self, mask: Arc<crate::floodfill_cache::CoordinateBitmap>) {
         self.carriageway = Some(mask);
+    }
+
+    /// Sets the mask of streets run a block below their sidewalks.
+    pub fn set_sunk_streets(&mut self, mask: Arc<crate::floodfill_cache::CoordinateBitmap>) {
+        self.sunk_streets = Some(mask);
+    }
+
+    /// True on a street run a block below its sidewalks.
+    #[inline]
+    pub fn on_sunk_street(&self, x: i32, z: i32) -> bool {
+        self.sunk_streets.as_ref().is_some_and(|m| m.contains(x, z))
     }
 
     /// Sets the mapped sidewalk and path mask (shared across the main and tile editors).

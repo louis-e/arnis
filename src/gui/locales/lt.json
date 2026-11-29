@@ -879,5 +879,8 @@
   "lidar_limit": "Atsisiuntimo riba",
   "lidar_limit_desc": "Daugiausia, kiek lazerio duomenų atsisiunčia vienas paleidimas.",
   "lidar_limit_tip": "Daugiausia, kiek lazerio duomenų atsisiunčia vienas paleidimas. Talpykloje esantys neskaičiuojami. Viršijus tęsiama be jų. Vienas km² – apie 100–300 MB.",
-  "lidar_over_limit": "Lazerio duomenys praleisti: sričiai reikia apie {mb} MB, daugiau nei Atsisiuntimo riba ({limit} MB). Padidinkite: Generacijos nustatymai > Išplėstiniai > Lazerio duomenys."
+  "lidar_over_limit": "Lazerio duomenys praleisti: sričiai reikia apie {mb} MB, daugiau nei Atsisiuntimo riba ({limit} MB). Padidinkite: Generacijos nustatymai > Išplėstiniai > Lazerio duomenys.",
+  "lowered_streets": "Pakelti šaligatviai",
+  "lowered_streets_desc": "Miesto gatvės yra bloku žemiau šaligatvio, su bortu.",
+  "lowered_streets_tip": "Užstatytose vietovėse gatvės su šaligatviais yra bloku žemiau jų, atskirtos akmeniniu bortu. Įvažos, automobilių stovėjimo aikštelės, tiltai ir užmiesčio keliai lieka lygūs."
 }

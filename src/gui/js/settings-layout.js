@@ -179,6 +179,7 @@ const SEARCH_WORDS = {
   'canopy-height-toggle': 'forest trees',
   'lidar-toggle': 'lidar laser scan point cloud aerial photo orthophoto',
   'garden-detail-toggle': 'lidar laser hedges lawn yard backyard pool shed fence',
+  'lowered-streets-toggle': 'curb kerb sidewalk pavement street road lowered sunken step',
   'measured-trees-toggle': 'lidar laser canopy tree height',
   'measured-heights-toggle': 'lidar laser building height roof flat',
   'measured-roofs-toggle': 'lidar laser roof shape gabled hipped ridge',

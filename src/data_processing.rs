@@ -1481,6 +1481,13 @@ pub fn generate_world_with_options(
     let water_areas = Arc::new(flood_fill_cache.collect_water_areas(&elements, &clip_bbox));
     editor.set_water_areas(Arc::clone(&water_areas));
 
+    // Streets a block below their sidewalks. A One World piece decides its streets from its own
+    // part of the map, which could disagree across a seam, so the pieces stay level.
+    let lowered_streets = args.lowered_streets
+        && one_world.is_none()
+        && args.units.one_world_unit.is_none()
+        && !args.hytale;
+
     // Pre-build a bitmap of every (x, z) block coordinate covered by a rendered
     // road or path surface. Uses the same Bresenham + block_range geometry as
     // generate_highways_internal, so the bitmap is a 1:1 match of what gets placed.
@@ -1501,6 +1508,7 @@ pub fn generate_world_with_options(
                 args.scale,
                 args.water.water_detail,
                 &wall_footprints,
+                lowered_streets,
             )
         },
         || {
@@ -1556,6 +1564,7 @@ pub fn generate_world_with_options(
         paths: mapped_paths,
         cut: road_cut,
         junctions: road_junctions,
+        sunk: sunk_streets,
     } = road_coords;
     let kerb_strips = Arc::new(kerb_strips);
     for (x, z) in kerb_strips.cells() {
@@ -1583,6 +1592,10 @@ pub fn generate_world_with_options(
     editor.set_sealed_surface(Arc::clone(&sealed_surface));
 
     editor.set_carriageway(Arc::clone(&carriageway));
+    let sunk_streets = Arc::new(sunk_streets);
+    if lowered_streets {
+        editor.set_sunk_streets(Arc::clone(&sunk_streets));
+    }
     let mapped_paths = Arc::new(mapped_paths);
     editor.set_mapped_paths(Arc::clone(&mapped_paths));
     let road_junctions = Arc::new(road_junctions);
@@ -2327,6 +2340,9 @@ pub fn generate_world_with_options(
             }
             tile_editor.set_sealed_surface(Arc::clone(&sealed_surface));
             tile_editor.set_carriageway(Arc::clone(&carriageway));
+            if lowered_streets {
+                tile_editor.set_sunk_streets(Arc::clone(&sunk_streets));
+            }
             tile_editor.set_mapped_paths(Arc::clone(&mapped_paths));
             tile_editor.set_junctions(Arc::clone(&road_junctions));
             tile_editor.set_kerb_strips(Arc::clone(&kerb_strips));

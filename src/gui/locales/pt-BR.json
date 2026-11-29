@@ -879,5 +879,8 @@
   "lidar_limit": "Limite de download",
   "lidar_limit_desc": "O máximo que uma geração baixa de dados a laser.",
   "lidar_limit_tip": "O máximo que uma geração baixa de dados a laser. Varreduras em cache não contam. Acima disso, segue sem elas. Um km² tem cerca de 100–300 MB.",
-  "lidar_over_limit": "Dados a laser ignorados: a área precisa de cerca de {mb} MB, mais que o Limite de download de {limit} MB. Aumente em Configurações de personalização > Avançado > Dados a laser."
+  "lidar_over_limit": "Dados a laser ignorados: a área precisa de cerca de {mb} MB, mais que o Limite de download de {limit} MB. Aumente em Configurações de personalização > Avançado > Dados a laser.",
+  "lowered_streets": "Calçadas elevadas",
+  "lowered_streets_desc": "As ruas da cidade ficam um bloco abaixo da calçada, com meio-fio.",
+  "lowered_streets_tip": "Em áreas urbanas, ruas com calçada ficam um bloco abaixo dela, com meio-fio de pedra. Entradas de garagem, estacionamentos, pontes e estradas rurais ficam no mesmo nível."
 }

@@ -4260,8 +4260,89 @@ pub fn collect_road_surface_coords(
         scale,
         water_detail,
         &CoordinateBitmap::new_empty(),
+        false,
     )
     .roads
+}
+
+/// A street run a block below its sidewalks: a town street for traffic, at grade, with
+/// sidewalks tagged or buildings along most of it. Driveways, parking aisles, shared
+/// surfaces and motorways stay level.
+pub(crate) fn sinks_below_pavement(
+    way: &ProcessedWay,
+    walls: &CoordinateBitmap,
+    scale: f64,
+) -> bool {
+    let tags = &way.tags;
+    let street = tags.get("highway").is_some_and(|k| {
+        matches!(
+            k.as_str(),
+            "primary"
+                | "primary_link"
+                | "secondary"
+                | "secondary_link"
+                | "tertiary"
+                | "tertiary_link"
+                | "trunk"
+                | "trunk_link"
+                | "unclassified"
+                | "residential"
+                | "road"
+                | "busway"
+        )
+    });
+    let off_grade = ["bridge", "tunnel", "covered", "ford", "indoor"]
+        .iter()
+        .any(|k| tags.get(*k).is_some_and(|v| v != "no"))
+        || tags.get("layer").is_some_and(|l| l.trim() != "0")
+        || tags.get("area").is_some_and(|v| v == "yes");
+    if !street || off_grade {
+        return false;
+    }
+    let mut tagged = false;
+    for key in [
+        "sidewalk",
+        "sidewalk:both",
+        "sidewalk:left",
+        "sidewalk:right",
+    ] {
+        if let Some(v) = tags.get(key) {
+            if matches!(v.as_str(), "both" | "left" | "right" | "yes" | "separate") {
+                return true;
+            }
+            tagged = true;
+        }
+    }
+    !tagged && lined_by_buildings(&way.nodes, walls, scale)
+}
+
+/// Whether buildings stand within about 20 m of at least half the way, on one side or the other.
+fn lined_by_buildings(nodes: &[ProcessedNode], walls: &CoordinateBitmap, scale: f64) -> bool {
+    let reach = (20.0 * scale).round().max(4.0) as i32;
+    let (mut samples, mut lined) = (0u32, 0u32);
+    for pair in nodes.windows(2) {
+        let (x0, z0) = (f64::from(pair[0].x), f64::from(pair[0].z));
+        let (dx, dz) = (f64::from(pair[1].x) - x0, f64::from(pair[1].z) - z0);
+        let len = dx.hypot(dz);
+        if len < 1.0 {
+            continue;
+        }
+        let (ux, uz) = (dx / len, dz / len);
+        let mut t = 2.0;
+        while t < len {
+            let (cx, cz) = (x0 + ux * t, z0 + uz * t);
+            samples += 1;
+            let hit = [1.0, -1.0].iter().any(|side| {
+                (3..=reach).any(|d| {
+                    let d = f64::from(d) * side;
+                    walls.contains((cx - uz * d).round() as i32, (cz + ux * d).round() as i32)
+                })
+            });
+            lined += u32::from(hit);
+            t += 4.0;
+        }
+    }
+    samples > 0 && lined * 2 >= samples
 }
 
 /// True for highway types that carry vehicles rather than people on foot, bike or horse.
@@ -4338,6 +4419,7 @@ pub fn collect_road_and_carriageway_coords(
     scale: f64,
     water_detail: crate::water_detail::WaterDetail,
     building_footprints: &CoordinateBitmap,
+    sink: bool,
 ) -> RoadCoords {
     let editor = Some(editor);
     // The sidewalks first, which the roads beside them then stop at; read only where a road
@@ -4399,8 +4481,35 @@ pub fn collect_road_and_carriageway_coords(
         );
         (roads, carriageways, cut)
     };
-    let ((mut roads, mut carriageways, mut cut), (odd_roads, odd_carriageways, odd_cut)) =
-        rayon::join(|| half(0), || half(1));
+    // The sunk streets' whole stamps, parking rows and paint with them, never under a wall.
+    let sunk_streets = || {
+        if !sink {
+            return CoordinateBitmap::new_empty();
+        }
+        let mut sunk = CoordinateBitmap::new(xzbbox);
+        stamp_highway_surfaces(
+            elements,
+            editor,
+            scale,
+            water_detail,
+            building_footprints,
+            Some(&paths),
+            |e| {
+                matches!(e, ProcessedElement::Way(w)
+                    if sinks_below_pavement(w, building_footprints, scale))
+            },
+            false,
+            |_, x, z| {
+                if !building_footprints.contains(x, z) {
+                    sunk.set(x, z);
+                }
+            },
+            |_, _| {},
+        );
+        sunk
+    };
+    let (((mut roads, mut carriageways, mut cut), (odd_roads, odd_carriageways, odd_cut)), sunk) =
+        rayon::join(|| rayon::join(|| half(0), || half(1)), sunk_streets);
     roads.union_with(&odd_roads);
     carriageways.union_with(&odd_carriageways);
     drop((odd_roads, odd_carriageways));
@@ -4415,6 +4524,7 @@ pub fn collect_road_and_carriageway_coords(
         paths,
         cut: CutCells(cut),
         junctions,
+        sunk,
     }
 }
 
@@ -4432,6 +4542,8 @@ pub struct RoadCoords {
     pub cut: CutCells,
     /// Where three or more road arms meet, packed and sorted, as `road_junctions` finds them.
     pub junctions: Vec<u64>,
+    /// The town streets that run a block below their sidewalks; empty unless asked for.
+    pub sunk: CoordinateBitmap,
 }
 
 /// Cells a road's stamp covers but `cut_beside` leaves unpaved, packed and sorted.
@@ -8119,6 +8231,7 @@ mod tests {
             1.0,
             Default::default(),
             &houses,
+            false,
         );
         editor.set_mapped_paths(std::sync::Arc::new(coords.paths));
         let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
@@ -8382,6 +8495,7 @@ mod tests {
             1.0,
             Default::default(),
             &CoordinateBitmap::new_empty(),
+            false,
         );
         let (roads, lanes, paths) = (&coords.roads, &coords.carriageways, &coords.paths);
         // Two lanes, seven blocks, where nothing is mapped beside it; the second lane stops
@@ -8418,6 +8532,7 @@ mod tests {
             1.0,
             Default::default(),
             &houses,
+            false,
         );
         // The second lane stops at the wall; the cells it left are the cut the cars see,
         // the core in front of it is paved.
@@ -8975,6 +9090,50 @@ mod tests {
         assert!(!map.is_shared(0, 0) && !map.is_shared(20, 0) && !map.is_shared(10, 10));
         assert!(!map.is_shared(50, 50), "a loop's closing node is its own");
         assert_eq!(map.ends.get(&(10, 0)), Some(&vec![0]));
+    }
+
+    #[test]
+    fn town_streets_sink_below_their_sidewalks_and_the_rest_stay_level() {
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 199, 99).unwrap();
+        let way = |tags: &[(&str, &str)]| match line_way(1, &[(10, 50), (190, 50)], tags) {
+            ProcessedElement::Way(w) => w,
+            _ => unreachable!(),
+        };
+        let open = CoordinateBitmap::new(&xzbbox);
+        let mut lined = CoordinateBitmap::new(&xzbbox);
+        for x in 0..200 {
+            lined.set(x, 60);
+        }
+        let sinks = |tags: &[(&str, &str)], walls| sinks_below_pavement(&way(tags), walls, 1.0);
+        assert!(sinks(
+            &[("highway", "residential"), ("sidewalk", "both")],
+            &open
+        ));
+        assert!(sinks(&[("highway", "tertiary")], &lined));
+        assert!(!sinks(&[("highway", "tertiary")], &open), "a country road");
+        assert!(!sinks(
+            &[("highway", "residential"), ("sidewalk", "no")],
+            &lined
+        ));
+        assert!(
+            !sinks(&[("highway", "service")], &lined),
+            "a driveway or parking aisle"
+        );
+        assert!(
+            !sinks(&[("highway", "living_street")], &lined),
+            "a shared surface"
+        );
+        assert!(!sinks(&[("highway", "motorway")], &lined));
+        assert!(!sinks(
+            &[
+                ("highway", "primary"),
+                ("bridge", "yes"),
+                ("sidewalk", "both")
+            ],
+            &lined
+        ));
+        assert!(!sinks(&[("highway", "primary"), ("layer", "1")], &lined));
+        assert!(!sinks(&[("highway", "primary"), ("tunnel", "yes")], &lined));
     }
 
     #[test]

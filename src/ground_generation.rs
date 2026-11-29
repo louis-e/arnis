@@ -15,6 +15,10 @@
 
 use crate::args::Args;
 use crate::block_definitions::{
+    create_stair_with_properties, BlockWithProperties, StairFacing, StairShape, IRON_BARS,
+    SNOW_LAYER, STONE_STAIRS,
+};
+use crate::block_definitions::{
     Block, AIR, ANDESITE, ANDESITE_SLAB, BEDROCK, BLACK_CONCRETE, BRICK, CARROTS, COARSE_DIRT,
     COBBLESTONE, CRACKED_STONE_BRICKS, CYAN_TERRACOTTA, DEAD_BUSH, DIRT, DIRT_PATH, FARMLAND, FERN,
     GRASS, GRASS_BLOCK, GRAVEL, GRAY_CONCRETE, GRAY_CONCRETE_POWDER, HAY_BALE, LIGHT_GRAY_CONCRETE,
@@ -1043,9 +1047,23 @@ pub fn generate_ground_region(
                             let top = editor.get_block_absolute(x, ground_y, z);
                             let surface_is_water = top == Some(WATER);
 
+                            // Streets a block below their sidewalks, edged by a stair curb.
+                            let shift = if surface_is_water || building_footprints.contains(x, z) {
+                                0
+                            } else {
+                                street_step(editor, x, ground_y, z, street_here)
+                            };
+                            let (ground_y, top) = if shift == 0 {
+                                (ground_y, top)
+                            } else {
+                                let y = ground_y + shift;
+                                (y, editor.get_block_absolute(x, y, z))
+                            };
+
                             // The kerb: half a block of darker stone along the street, dropped at
                             // crossings and driveways; measured ground keeps its own surface.
                             if street_here
+                                && !beside_sunk_street(editor, x, z)
                                 && survey_ground.is_none()
                                 && snow == terrain_surface::Snow::None
                                 && top.is_some_and(|b| SIDEWALK_PAVING.contains(&b))
@@ -2238,7 +2256,10 @@ const STREET: &[Block] = &[
 /// A kerb slab: on a straight kerb, or on a kerb cell up to three steps along the kerb from one,
 /// so it follows a rounded corner; a long diagonal street, with no straight stretch, stays flat.
 fn kerb_slab(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
-    let street = |a: i32, b: i32| editor.check_for_block_absolute(a, y, b, Some(STREET), None);
+    // A sunk street counts as asphalt wherever its column has got to.
+    let street = |a: i32, b: i32| {
+        editor.on_sunk_street(a, b) || editor.check_for_block_absolute(a, y, b, Some(STREET), None)
+    };
     let kerb = |a: i32, b: i32| {
         !street(a, b)
             && [(1, 0), (-1, 0), (0, 1), (0, -1)]
@@ -2298,6 +2319,256 @@ fn pavement_block_with(concrete: bool, x: i32, z: i32) -> Block {
     }
 }
 
+/// The four sides, as (dx, dz) and the stair facing that turns its tall half away from them.
+const SIDES: [((i32, i32), StairFacing); 4] = [
+    ((0, -1), StairFacing::South),
+    ((0, 1), StairFacing::North),
+    ((1, 0), StairFacing::West),
+    ((-1, 0), StairFacing::East),
+];
+
+fn beside_sunk_street(editor: &WorldEditor, x: i32, z: i32) -> bool {
+    SIDES
+        .iter()
+        .any(|&((dx, dz), _)| editor.on_sunk_street(x + dx, z + dz))
+}
+
+/// Streets a block below their sidewalks. A sunk street's column drops a block. The row beside
+/// it is set to the street's level as a stone stair curb, and the sidewalk behind takes that
+/// level where its ground is a block off, so the curb is one step everywhere. Only the masks,
+/// the road levels and this column are read, so every tile builds it alike. Returns how far the
+/// column's surface moved.
+fn street_step(editor: &mut WorldEditor, x: i32, y: i32, z: i32, street_here: bool) -> i32 {
+    if editor.on_sunk_street(x, z) {
+        return if shift_column(editor, x, y, z, -1) {
+            -1
+        } else {
+            0
+        };
+    }
+    let sunk = |dx: i32, dz: i32| editor.on_sunk_street(x + dx, z + dz);
+    let level = |dx: i32, dz: i32| editor.get_ground_level(x + dx, z + dz);
+    let roads: Vec<usize> = (0..4)
+        .filter(|&i| sunk(SIDES[i].0 .0, SIDES[i].0 .1))
+        .collect();
+    let curb = if roads.is_empty() {
+        // The inside corner of a curb, where the street touches only a diagonal.
+        let corners: Vec<(i32, i32)> = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+            .into_iter()
+            .filter(|&(dx, dz)| sunk(dx, dz))
+            .collect();
+        match corners.as_slice() {
+            &[(dx, dz)] => Some((level(dx, dz), inner_curb(dx, dz))),
+            _ => None,
+        }
+    } else {
+        let street_level = roads
+            .iter()
+            .map(|&i| level(SIDES[i].0 .0, SIDES[i].0 .1))
+            .max()
+            .unwrap_or(y);
+        Some((street_level, outer_curb(&roads)))
+    };
+    if let Some((street_level, stair)) = curb {
+        let d = street_level - y;
+        if d.abs() > 1 || !shift_column(editor, x, y, z, d) {
+            return 0;
+        }
+        let top = street_level;
+        if let Some(stair) = stair {
+            if editor
+                .get_block_absolute(x, top + 1, z)
+                .is_none_or(|b| b == SNOW_LAYER)
+                && editor.get_block_absolute(x, top, z).is_some()
+            {
+                editor.set_block_with_properties_absolute(stair, x, top, z, None, Some(&[]));
+            }
+        }
+        return d;
+    }
+    // The sidewalk behind the curb takes the street's level, up to the walls along it.
+    if !street_here
+        || SIDES
+            .iter()
+            .any(|&((dx, dz), _)| editor.on_wall_footprint(x + dx, z + dz))
+    {
+        return 0;
+    }
+    let behind = SIDES.iter().find_map(|&((dx, dz), _)| {
+        (2..=8)
+            .take_while(|&k| !editor.on_wall_footprint(x + k * dx, z + k * dz))
+            .find(|&k| sunk(k * dx, k * dz))
+            .map(|k| level(k * dx, k * dz))
+    });
+    match behind {
+        Some(street_level) if (street_level - y).abs() == 1 => {
+            let d = street_level - y;
+            if shift_column(editor, x, y, z, d) {
+                d
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// The stair curb for a cell with the sunk street on the given sides: straight along one side,
+/// an outer corner round two that meet. None where the street lies on opposite sides.
+fn outer_curb(roads: &[usize]) -> Option<BlockWithProperties> {
+    let away = |i: usize| SIDES[i].1;
+    let shape = match *roads {
+        [a] => (away(a), StairShape::Straight),
+        [a, b] if SIDES[a].0 .0 == 0 && SIDES[b].0 .1 == 0 => {
+            (away(a), outer_turn(away(a), away(b)))
+        }
+        _ => return None,
+    };
+    Some(create_stair_with_properties(STONE_STAIRS, shape.0, shape.1))
+}
+
+/// The outer shape whose tall quarter lies between `facing` and `other`.
+fn outer_turn(facing: StairFacing, other: StairFacing) -> StairShape {
+    if other == counter_clockwise(facing) {
+        StairShape::OuterLeft
+    } else {
+        StairShape::OuterRight
+    }
+}
+
+/// The inner corner whose low quarter points at the diagonal (dx, dz) the street touches.
+fn inner_curb(dx: i32, dz: i32) -> Option<BlockWithProperties> {
+    let facing = if dz < 0 {
+        StairFacing::South
+    } else {
+        StairFacing::North
+    };
+    let front = if dx > 0 {
+        StairFacing::West
+    } else {
+        StairFacing::East
+    };
+    let shape = if front == counter_clockwise(facing) {
+        StairShape::InnerLeft
+    } else {
+        StairShape::InnerRight
+    };
+    Some(create_stair_with_properties(STONE_STAIRS, facing, shape))
+}
+
+fn counter_clockwise(facing: StairFacing) -> StairFacing {
+    match facing {
+        StairFacing::North => StairFacing::West,
+        StairFacing::West => StairFacing::South,
+        StairFacing::South => StairFacing::East,
+        StairFacing::East => StairFacing::North,
+    }
+}
+
+/// Moves a column's surface, and what stands on it, `d` blocks up or down. A post or trunk
+/// keeps its top and gains or loses a block at its foot. Nothing moves that holds a sign, a
+/// chest or anything else with data of its own, or that is taller than a few blocks and not a
+/// post. Returns false when the column stays.
+fn shift_column(editor: &mut WorldEditor, x: i32, y: i32, z: i32, d: i32) -> bool {
+    if d == 0 {
+        return true;
+    }
+    let mut top = y;
+    while top < y + 8 && editor.get_block_absolute(x, top + 1, z).is_some() {
+        top += 1;
+    }
+    let stack: Vec<Block> = ((y + 1)..=top)
+        .filter_map(|yy| editor.get_block_absolute(x, yy, z))
+        .collect();
+    if stack.iter().any(|b| holds_data(*b)) {
+        return false;
+    }
+    let post = stack.first().is_some_and(|b| is_post(*b)) && (d < 0 || stack.len() >= 3);
+    if !post && stack.len() > 5 {
+        return false;
+    }
+    let copy = |editor: &mut WorldEditor, from: i32, to: i32| match editor
+        .get_block_absolute(x, from, z)
+    {
+        Some(b) => {
+            let props = editor.block_properties_absolute(x, from, z);
+            editor.set_block_with_properties_absolute(
+                BlockWithProperties::new(b, props),
+                x,
+                to,
+                z,
+                None,
+                Some(&[]),
+            );
+        }
+        None => editor.set_block_absolute(AIR, x, to, z, None, Some(&[])),
+    };
+    match (d < 0, post) {
+        (true, true) => {
+            copy(editor, y, y - 1);
+            copy(editor, y + 1, y);
+        }
+        (true, false) => {
+            for yy in y..=top {
+                copy(editor, yy, yy - 1);
+            }
+            editor.set_block_absolute(AIR, x, top, z, None, Some(&[]));
+        }
+        (false, true) => copy(editor, y, y + 1),
+        // The old surface stays under the raised one.
+        (false, false) => {
+            for yy in (y..=top).rev() {
+                copy(editor, yy, yy + 1);
+            }
+        }
+    }
+    true
+}
+
+/// Lamp posts, poles, fences and trunks: a block more or less at the foot changes nothing.
+fn is_post(block: Block) -> bool {
+    let name = block.name();
+    block == IRON_BARS
+        || ["_wall", "_fence", "_log", "_wood", "_stem"]
+            .iter()
+            .any(|end| name.ends_with(end))
+}
+
+/// Blocks whose text, contents or second half live apart from them, which a move would lose.
+fn holds_data(block: Block) -> bool {
+    let name = block.name();
+    [
+        "sign",
+        "banner",
+        "chest",
+        "barrel",
+        "lectern",
+        "bell",
+        "skull",
+        "head",
+        "shulker",
+        "furnace",
+        "smoker",
+        "hopper",
+        "dropper",
+        "dispenser",
+        "spawner",
+        "beehive",
+        "bee_nest",
+        "campfire",
+        "pot",
+        "jukebox",
+        "bed",
+        "brewing",
+        "frame",
+        "shelf",
+        "vault",
+        "crafter",
+    ]
+    .iter()
+    .any(|k| name.contains(k))
+}
+
 /// A pavement: within reach of a street's lanes (past any parking row) with buildings along it,
 /// not the verge of a park or a field. Lanes and buildings are at least two blocks wide, so every
 /// other distance finds them.
@@ -2318,7 +2589,9 @@ fn street_side(editor: &WorldEditor, x: i32, z: i32) -> bool {
 /// corner into the cross street's kerb. A diagonal street's edge steps, and a slab on every step
 /// reads as scattered blocks.
 fn straight_kerb(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
-    let asphalt = |a: i32, b: i32| editor.check_for_block_absolute(a, y, b, Some(STREET), None);
+    let asphalt = |a: i32, b: i32| {
+        editor.on_sunk_street(a, b) || editor.check_for_block_absolute(a, y, b, Some(STREET), None)
+    };
     let kerb = |a: i32, b: i32, dx: i32, dz: i32| !asphalt(a, b) && asphalt(a + dx, b + dz);
     // Kerb cells for the side (dx, dz) from (a, b) along (ax, az), up to four.
     let run = |a: i32, b: i32, dx: i32, dz: i32, ax: i32, az: i32| {
@@ -2428,6 +2701,115 @@ mod tests {
         use crate::coordinate_system::geographic::LLBBox;
         let llbbox = LLBBox::new(41.0, -87.0, 41.01, -86.99).unwrap();
         WorldEditor::new(std::env::temp_dir(), bbox, llbbox)
+    }
+
+    // A street (x 10..=14) a block up from its pavement, with a car, a lamp post and a sign,
+    // and a row of houses at x 22.
+    fn sunk_street_world(bbox: &XZBBox) -> WorldEditor<'_> {
+        use crate::block_definitions::{BARREL, STONE_BRICK_WALL};
+        use crate::floodfill_cache::CoordinateBitmap;
+        let mut editor = street_editor(bbox);
+        let mut sunk = CoordinateBitmap::new(bbox);
+        let mut walls = CoordinateBitmap::new(bbox);
+        for x in 0..64 {
+            for z in 0..64 {
+                if (10..=14).contains(&x) {
+                    sunk.set(x, z);
+                    editor.register_road_surface_y(x, z, 1);
+                    editor.set_block_absolute(GRAY_CONCRETE_POWDER, x, 1, z, None, None);
+                } else {
+                    editor.set_block_absolute(LIGHT_GRAY_CONCRETE_POWDER, x, 0, z, None, None);
+                }
+            }
+            walls.set(22, x);
+        }
+        editor.set_sunk_streets(std::sync::Arc::new(sunk));
+        editor.set_wall_footprints(std::sync::Arc::new(walls));
+        editor.set_block_absolute(BLACK_CONCRETE, 12, 2, 20, None, None);
+        for y in 2..=8 {
+            editor.set_block_absolute(STONE_BRICK_WALL, 11, y, 30, None, None);
+        }
+        editor.set_block_absolute(BARREL, 16, 1, 40, None, None);
+        editor
+    }
+
+    fn step_all(editor: &mut WorldEditor, cells: &[(i32, i32)]) {
+        for &(x, z) in cells {
+            let y = if (10..=14).contains(&x) { 1 } else { 0 };
+            street_step(editor, x, y, z, true);
+        }
+    }
+
+    #[test]
+    fn a_sunk_street_is_one_stair_curb_below_its_sidewalk_in_any_order() {
+        use crate::block_definitions::STONE_BRICK_WALL;
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        let cells: Vec<(i32, i32)> = (0..64).flat_map(|x| (0..64).map(move |z| (x, z))).collect();
+        let mut forward = sunk_street_world(&bbox);
+        step_all(&mut forward, &cells);
+        let mut backward = sunk_street_world(&bbox);
+        step_all(
+            &mut backward,
+            &cells.iter().rev().copied().collect::<Vec<_>>(),
+        );
+        for &(x, z) in &cells {
+            for y in -2..=10 {
+                assert_eq!(
+                    forward.get_block_absolute(x, y, z),
+                    backward.get_block_absolute(x, y, z),
+                    "({x}, {y}, {z})"
+                );
+            }
+        }
+        let e = &forward;
+        // The street drops a block, and the car with it.
+        assert_eq!(e.get_block_absolute(12, 0, 5), Some(GRAY_CONCRETE_POWDER));
+        assert_eq!(e.get_block_absolute(12, 1, 5), None);
+        assert_eq!(e.get_block_absolute(12, 1, 20), Some(BLACK_CONCRETE));
+        assert_eq!(e.get_block_absolute(12, 2, 20), None);
+        // The lamp post keeps its top and reaches down to the street.
+        assert_eq!(e.get_block_absolute(11, 1, 30), Some(STONE_BRICK_WALL));
+        assert_eq!(e.get_block_absolute(11, 8, 30), Some(STONE_BRICK_WALL));
+        assert_eq!(e.get_block_absolute(11, 9, 30), None);
+        // The curb meets the street's own level, its tall side away from the street.
+        assert_eq!(e.get_block_absolute(15, 1, 5), Some(STONE_STAIRS));
+        assert_eq!(e.get_block_absolute(9, 1, 5), Some(STONE_STAIRS));
+        let facing = |x| {
+            e.block_properties_absolute(x, 1, 5).and_then(|p| match p {
+                fastnbt::Value::Compound(m) => m.get("facing").cloned(),
+                _ => None,
+            })
+        };
+        assert_eq!(facing(15), Some(fastnbt::Value::String("east".into())));
+        assert_eq!(facing(9), Some(fastnbt::Value::String("west".into())));
+        // The sidewalk behind takes that level up to the row along the houses.
+        for x in 16..=20 {
+            assert_eq!(
+                e.get_block_absolute(x, 1, 5),
+                Some(LIGHT_GRAY_CONCRETE_POWDER),
+                "x={x}"
+            );
+        }
+        assert_eq!(e.get_block_absolute(21, 1, 5), None);
+        // A barrel keeps its place, and its square of sidewalk with it.
+        assert_eq!(
+            e.get_block_absolute(16, 0, 40),
+            Some(LIGHT_GRAY_CONCRETE_POWDER)
+        );
+        assert!(e.get_block_absolute(16, 1, 40).is_some());
+    }
+
+    #[test]
+    fn curb_corners_take_the_game_own_shapes() {
+        let props = |b: BlockWithProperties| format!("{:?}", b.properties);
+        // Street to the north and east: the tall quarter is south-west.
+        let outer = outer_curb(&[0, 2]).unwrap();
+        assert!(props(outer.clone()).contains("south") && props(outer).contains("outer_right"));
+        // Only the north-east diagonal is street: the low quarter points there.
+        let inner = inner_curb(1, -1).unwrap();
+        assert!(props(inner.clone()).contains("south") && props(inner).contains("inner_right"));
+        // A strip between two lanes stays a full block.
+        assert!(outer_curb(&[0, 1]).is_none());
     }
 
     #[test]
