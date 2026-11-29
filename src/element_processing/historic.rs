@@ -276,10 +276,8 @@ fn core_block(x: i32, y: i32, z: i32) -> Block {
     }
 }
 
-/// Generates a pyramid from its outline: each column rises with its distance from the outline
-/// at the pyramid's slope (from its `height`, else 52°), up to a flat top where the tag is lower
-/// than the apex, as on Khufu. The stone shows its stepped courses; a ruin is a low platform. The
-/// Giza pyramids, by wikidata id, take their true slopes and what is left of their casing.
+/// A pyramid rising from its outline at its tagged slope (else 52°), flat-topped where the tag is
+/// lower than the apex; the Giza pyramids, by wikidata id, keep their true slopes and features.
 pub fn generate_pyramid(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -348,6 +346,9 @@ pub fn generate_pyramid(
         args.ground_level
     };
 
+    let top_i = top_i
+        .min(crate::world_editor::world_max_y() - base_y - 16)
+        .max(1);
     let column = |d: f64| -> i32 {
         match kind {
             PyramidKind::Stepped(tiers) if !ruined => {
@@ -388,7 +389,7 @@ pub fn generate_pyramid(
             } else if cased(x, z, y) {
                 SMOOTH_SANDSTONE
             } else if kind == PyramidKind::Menkaure
-                && rel <= 8
+                && rel <= (8.0 * args.scale).round() as i32
                 && (nz < -0.7 || pyramid_hash(x / 4, 0, z / 4) % 5 < 2)
             {
                 GRANITE
@@ -496,7 +497,7 @@ pub fn generate_pyramid(
                 );
             }
             // The last casing stones along the north foot.
-            for c in cells.iter().filter(|c| c.1 < 1.0 && c.2 .1 < -0.7) {
+            for c in cells.iter().filter(|c| c.1 < 1.5 && c.2 .1 < -0.7) {
                 editor.set_block_absolute(
                     SMOOTH_SANDSTONE,
                     c.0 .0,
