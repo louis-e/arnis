@@ -215,7 +215,7 @@ fn rise_above(metres: f64, scale: f64, ground: i32, base: i32, min: i32) -> i32 
 /// Mast shapes worth telling apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MastShape {
-    /// Iron bar pole with a lightning rod tip.
+    /// Stone pole with a lightning rod tip.
     Pole,
     /// Square lattice of corner legs and bracing.
     Lattice,
