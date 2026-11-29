@@ -2674,11 +2674,19 @@ fn generate_highways_internal(
                     };
                     // A column another road already surfaced keeps its level, so the two never
                     // stack. A ramp only takes one within a block of its own, not the street below.
+                    // A sunk street lies a block below the level its profile gives; a level
+                    // another road recorded is already the street's own.
                     let flat_y = |editor: &WorldEditor, cx: i32, cz: i32, offset: i32| {
                         let own = profile_y(cx, cz) + offset;
                         match editor.surface_override(cx, cz) {
                             Some(y) if offset == 0 && (!is_bridge_ramp || (y - own).abs() <= 1) => {
                                 y
+                            }
+                            _ if offset == 0
+                                && !is_bridge_ramp
+                                && editor.on_sunk_street(cx, cz) =>
+                            {
+                                own - 1
                             }
                             _ => own,
                         }
@@ -9134,6 +9142,27 @@ mod tests {
         ));
         assert!(!sinks(&[("highway", "primary"), ("layer", "1")], &lined));
         assert!(!sinks(&[("highway", "primary"), ("tunnel", "yes")], &lined));
+    }
+
+    #[test]
+    fn a_sunk_street_is_drawn_a_block_down_and_reads_so() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(199.0, 99.0).unwrap();
+        let ground = sloped_ground(200, 100, |_, _| 0.0);
+        let mut editor = tunnel_editor(&xzbbox, ground);
+        let mut sunk = CoordinateBitmap::new(&xzbbox);
+        for x in 0..200 {
+            for z in 40..=60 {
+                sunk.set(x, z);
+            }
+        }
+        editor.set_sunk_streets(std::sync::Arc::new(sunk));
+        let road = line_way(1, &[(10, 50), (190, 50)], &[("highway", "residential")]);
+        render_roads(&mut editor, &xzbbox, &[road]);
+        let level = editor.surface_override(100, 50).expect("a levelled street");
+        assert_eq!(level, editor.get_ground_level(100, 70) - 1);
+        assert_eq!(editor.get_ground_level(100, 50), level);
+        assert!(editor.get_block_absolute(100, level, 50).is_some());
+        assert!(editor.get_block_absolute(100, level + 1, 50).is_none());
     }
 
     #[test]

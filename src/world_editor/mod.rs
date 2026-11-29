@@ -2082,14 +2082,16 @@ impl<'a> WorldEditor<'a> {
                 return y;
             }
         }
-        if let Some(ground) = &self.ground {
+        let terrain = if let Some(ground) = &self.ground {
             ground.level(XZPoint::new(
                 x - self.ground_origin_x,
                 z - self.ground_origin_z,
             ))
         } else {
             0 // Default ground level if no terrain data
-        }
+        };
+        // A sunk street without a recorded level lies a block below the terrain.
+        terrain - i32::from(self.on_sunk_street(x, z))
     }
 
     /// True if no orthogonal neighbour sits lower, so a surface water source here stays boxed in and can't flow downhill.

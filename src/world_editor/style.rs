@@ -311,6 +311,7 @@ struct Terrain<'a> {
     origin: (i32, i32),
     overrides: &'a super::CoordMap<i32>,
     sealed: Option<&'a SealedSurfaceBitmap>,
+    sunk: Option<&'a crate::floodfill_cache::CoordinateBitmap>,
 }
 
 impl Terrain<'_> {
@@ -319,6 +320,7 @@ impl Terrain<'_> {
             return y;
         }
         self.ground.map_or(0, |g| g.level(self.point(x, z)))
+            - i32::from(self.sunk.is_some_and(|m| m.contains(x, z)))
     }
 
     fn point(&self, x: i32, z: i32) -> XZPoint {
@@ -357,6 +359,7 @@ impl WorldEditor<'_> {
             origin: (self.ground_origin_x, self.ground_origin_z),
             overrides: &self.road_surface_overrides,
             sealed: self.sealed_surface.as_deref(),
+            sunk: self.sunk_streets.as_deref(),
         };
         let Some(region) = self.world.regions.get_mut(&(rx, rz)) else {
             return;
@@ -1518,6 +1521,7 @@ mod tests {
             origin: (0, 0),
             overrides,
             sealed: None,
+            sunk: None,
         }
     }
 
