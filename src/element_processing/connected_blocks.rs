@@ -113,12 +113,86 @@ fn refresh_neighbours(
     }
 }
 
+/// A whole cube by name, whose face a wall, bar or fence joins in the game.
+fn whole_block(block: Block) -> bool {
+    const PARTIAL: &[&str] = &[
+        "slab",
+        "stairs",
+        "wall",
+        "fence",
+        "pane",
+        "bars",
+        "door",
+        "sign",
+        "carpet",
+        "chain",
+        "lantern",
+        "torch",
+        "button",
+        "plate",
+        "leaves",
+        "flower",
+        "sapling",
+        "rail",
+        "ladder",
+        "vine",
+        "banner",
+        "head",
+        "skull",
+        "pot",
+        "candle",
+        "rod",
+        "snow",
+        "bed",
+        "chest",
+        "bell",
+        "campfire",
+        "cake",
+        "anvil",
+        "cauldron",
+        "hopper",
+        "lectern",
+        "scaffolding",
+        "grass",
+        "fern",
+        "bush",
+        "roots",
+        "mushroom",
+        "cobweb",
+        "lever",
+    ];
+    block != AIR && block != WATER && !PARTIAL.iter().any(|p| block.name().contains(p))
+}
+
+/// The joined sides, plus the end of a run into the whole block it stops against, so a railing
+/// meets the wall instead of ending half a block short. Sides along a run stay open.
+pub(crate) fn tie_run_ends(
+    editor: &WorldEditor,
+    x: i32,
+    y: i32,
+    z: i32,
+    [north, south, east, west]: [bool; 4],
+) -> [bool; 4] {
+    let solid = |dx: i32, dz: i32| {
+        editor
+            .get_block_absolute(x + dx, y, z + dz)
+            .is_some_and(whole_block)
+    };
+    [
+        north || (south && solid(0, -1)),
+        south || (north && solid(0, 1)),
+        east || (west && solid(1, 0)),
+        west || (east && solid(-1, 0)),
+    ]
+}
+
 fn refresh(editor: &mut WorldEditor, block: Block, x: i32, y: i32, z: i32) {
     let sides = SIDES.map(|(dx, dz)| {
         editor
             .get_block_absolute(x + dx, y, z + dz)
             .is_some_and(|b| joins(block, b))
     });
+    let sides = tie_run_ends(editor, x, y, z, sides);
     editor.set_block_with_properties_absolute(joined(block, sides), x, y, z, Some(&[block]), None);
 }
 

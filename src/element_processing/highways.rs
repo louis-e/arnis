@@ -421,13 +421,14 @@ const WALKWAY_PROTECTED_SURFACES: &[Block] =
 
 /// What the parking rows of a road, outside its lanes, must not overwrite: the road list and
 /// the paving of a sidewalk or path mapped beside the road.
-const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 6 }>(
+const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 7 }>(
     ROAD_PROTECTED_SURFACES,
     &[
         SMOOTH_STONE,
         ANDESITE,
         STONE_BRICKS,
         LIGHT_GRAY_CONCRETE_POWDER,
+        STONE,
         GRAY_CONCRETE,
         POLISHED_ANDESITE,
     ],
@@ -508,9 +509,10 @@ pub(crate) fn surface_palette(
 /// Paving of sidewalks, paved paths and the built-up ground along a street: grey stones of
 /// several kinds laid together, as pavements are, rather than one flat grey.
 /// Each cell is laid by `ground_generation::pavement_block`; these are the blocks it lays.
-pub(crate) const SIDEWALK_PAVING: &[Block] = &[LIGHT_GRAY_CONCRETE_POWDER, ANDESITE, SMOOTH_STONE];
+pub(crate) const SIDEWALK_PAVING: &[Block] =
+    &[LIGHT_GRAY_CONCRETE_POWDER, ANDESITE, STONE, SMOOTH_STONE];
 
-/// A cell of a way's surface; pavements are laid in patches rather than block by block.
+/// A cell of a way's surface; pavements take `pavement_block`, the rest the palette's scatter.
 fn paving_block(x: i32, z: i32, block_types: &[Block]) -> Block {
     if block_types == SIDEWALK_PAVING {
         crate::ground_generation::pavement_block(x, z)
@@ -2343,6 +2345,15 @@ fn generate_highways_internal(
             };
             // A sidewalk, or a crossing out to the lanes, is drawn over a road's parking row
             // though not over its lanes, so the two meet at the kerb whichever is built first.
+            // A crossing's columns, where the kerb along the street drops.
+            let crossing_way =
+                ["crossing", "footway", "cycleway", "path"].iter().any(|k| {
+                    match way.tags.get(*k).map(String::as_str) {
+                        Some("crossing") => true,
+                        Some(v) => *k == "crossing" && v != "no",
+                        None => false,
+                    }
+                });
             let is_sidewalk = matches!(
                 way.tags.get("footway").map(String::as_str),
                 Some("sidewalk" | "crossing")
@@ -2928,6 +2939,9 @@ fn generate_highways_internal(
                                     }
                                     if !strip.is_empty() {
                                         levels.insert((set_x, set_z), (cell_y, use_absolute_y));
+                                    }
+                                    if crossing_way {
+                                        editor.mark_crossing(set_x, set_z);
                                     }
                                 }
 
