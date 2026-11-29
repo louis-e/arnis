@@ -19095,9 +19095,10 @@ fn place_roof_surface(
     tops
 }
 
-/// Attic windows in a gable end that faces open air: one centred, or a pair on a wide gable,
-/// two rows tall and at least two wide, a gable row under them and one over. About a third of
-/// buildings keep their gables blank, as many real ones do.
+/// Attic windows in a gable end that faces open air: one centred, or a pair on a wide gable, two
+/// rows tall where the gable allows, else one, and at least two cells wide. A gable end is a
+/// chain of cells, straight or stepped on a turned house. About a third of buildings keep their
+/// gables blank, as many real ones do.
 fn place_gable_windows(
     editor: &mut WorldEditor,
     floor_area: &[(i32, i32)],
@@ -19113,66 +19114,101 @@ fn place_gable_windows(
         .wrapping_mul(0x2545_F491_4F6C_DD1D)
         >> 40)
         % 100;
-    if config.trim.turned || roll < 35 {
+    if roll < 35 {
         return;
     }
     let own: FnvHashSet<(i32, i32)> = floor_area.iter().copied().collect();
     let abs = config.abs_terrain_offset;
     let (r0, r1) = (config.base_height + 1, config.base_height + 2);
-    // Gable-end cells by outward side and wall plane: (along, top).
-    type Side = ((i32, i32), i32);
-    let mut ends: FnvHashMap<Side, Vec<(i32, i32)>> = FnvHashMap::default();
-    for &(x, z) in floor_area {
-        let Some(&(top, _)) = tops.get(&(x, z)) else {
+    // Gable-end cells: an open side past which the roof carries on, with no other building there.
+    let gable: FnvHashSet<(i32, i32)> = floor_area
+        .iter()
+        .copied()
+        .filter(|&(x, z)| {
+            tops.contains_key(&(x, z))
+                && ROOF_SIDES.iter().any(|&(dx, dz)| {
+                    let o = (x + dx, z + dz);
+                    !own.contains(&o)
+                        && outside(o.0, o.1).is_some()
+                        && (1..=2).all(|d| {
+                            !config
+                                .trim
+                                .beside_others
+                                .contains(&(x + dx * d, z + dz * d))
+                        })
+                })
+        })
+        .collect();
+    let mut cells: Vec<(i32, i32)> = gable.iter().copied().collect();
+    cells.sort_unstable();
+    let mut seen: FnvHashSet<(i32, i32)> = FnvHashSet::default();
+    for start in cells {
+        if !seen.insert(start) {
+            continue;
+        }
+        // One gable end: the cells joined to it, corners included.
+        let mut chain = vec![start];
+        let mut i = 0;
+        while i < chain.len() {
+            let (x, z) = chain[i];
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let c = (x + dx, z + dz);
+                    if gable.contains(&c) && seen.insert(c) {
+                        chain.push(c);
+                    }
+                }
+            }
+            i += 1;
+        }
+        if chain.len() < 6 {
+            continue;
+        }
+        // Ordered along the line between its two farthest cells.
+        let far = |from: (i32, i32)| {
+            *chain
+                .iter()
+                .max_by_key(|c| ((c.0 - from.0).pow(2) + (c.1 - from.1).pow(2), **c))
+                .unwrap()
+        };
+        let a = far(chain[0]);
+        let b = far(a);
+        let (ux, uz) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+        let len2 = ux * ux + uz * uz;
+        if len2 < 25.0 {
+            continue;
+        }
+        let t = |c: &(i32, i32)| ((c.0 - a.0) as f64 * ux + (c.1 - a.1) as f64 * uz) / len2;
+        chain.sort_by(|p, q| t(p).total_cmp(&t(q)).then(p.cmp(q)));
+        let n = chain.len();
+        let around = |centre: f64, k: usize| -> Vec<(i32, i32)> {
+            let mut by: Vec<&(i32, i32)> = chain.iter().collect();
+            by.sort_by(|p, q| {
+                (t(p) - centre)
+                    .abs()
+                    .total_cmp(&(t(q) - centre).abs())
+                    .then(p.cmp(q))
+            });
+            by.into_iter().take(k).copied().collect()
+        };
+        let window: Vec<(i32, i32)> = if roll >= 75 && n >= 14 {
+            [around(0.25, 2), around(0.75, 2)].concat()
+        } else {
+            around(0.5, if n % 2 == 0 { 2 } else { 3 })
+        };
+        let top_at = |c: &(i32, i32)| tops.get(c).map_or(i32::MIN, |t| t.0);
+        // From the roof's own levels only, so every tile cuts the same window. A low gable
+        // takes a one-row light.
+        let rows: &[i32] = if window.iter().all(|c| top_at(c) >= r1 + 2) {
+            &[r0, r1]
+        } else if window.iter().all(|c| top_at(c) >= r0 + 2) {
+            &[r0]
+        } else {
             continue;
         };
-        for (dx, dz) in ROOF_SIDES {
-            let (ox, oz) = (x + dx, z + dz);
-            if own.contains(&(ox, oz))
-                || outside(ox, oz).is_none()
-                || (1..=2).any(|d| {
-                    config
-                        .trim
-                        .beside_others
-                        .contains(&(x + dx * d, z + dz * d))
-                })
-            {
-                continue;
-            }
-            let (plane, along) = if dx != 0 { (x, z) } else { (z, x) };
-            ends.entry(((dx, dz), plane))
-                .or_default()
-                .push((along, top));
-        }
-    }
-    for (((dx, _), plane), mut cells) in ends {
-        cells.sort_unstable();
-        for run in cells.chunk_by(|a, b| b.0 == a.0 + 1) {
-            let width = run.len() as i32;
-            if width < 6 {
-                continue;
-            }
-            let (a0, a1) = (run[0].0, run[run.len() - 1].0);
-            let top_at = |a: i32| run[(a - a0) as usize].1;
-            let window: Vec<i32> = if roll >= 75 && width >= 14 {
-                let p = a0 + width / 4 - 1;
-                vec![p, p + 1, a0 + a1 - p - 1, a0 + a1 - p]
-            } else if width % 2 == 0 {
-                vec![(a0 + a1) / 2, (a0 + a1) / 2 + 1]
-            } else {
-                let c = (a0 + a1) / 2;
-                vec![c - 1, c, c + 1]
-            };
-            let cell = |a: i32| if dx != 0 { (plane, a) } else { (a, plane) };
-            // From the roof's own levels only, so every tile cuts the same window.
-            if !window.iter().all(|&a| top_at(a) >= r1 + 2) {
-                continue;
-            }
-            for &a in &window {
-                let (x, z) = cell(a);
-                for r in [r0, r1] {
-                    editor.set_block_absolute(glass, x, r + abs, z, Some(&[wall]), None);
-                }
+        for &(x, z) in &window {
+            for &r in rows {
+                editor.set_block_absolute(glass, x, r + abs, z, Some(&[wall]), None);
             }
         }
     }
