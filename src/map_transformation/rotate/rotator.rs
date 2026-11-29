@@ -152,24 +152,31 @@ pub fn rotate_world(
         .ceil() as i32;
 
     // Turned about block centres, as nodes (rounded corners) and the ground (rounded back) are.
-    let outline: Option<Vec<XZPolygon>> = xzbbox.outline().map(|s| {
-        s.polygons()
+    // A plain rectangle becomes its own outline, so buildings that run past the area's edge are
+    // cut there and not left standing in the corners of the turned square.
+    let turn = |(x, z): (f64, f64)| {
+        let (rx, rz) = rotate_point(x - 0.5, z - 0.5, cx, cz, sin_r, cos_r);
+        (rx + 0.5, rz + 0.5)
+    };
+    let edges = vec![vec![vec![
+        (orig_min_x as f64, orig_min_z as f64),
+        (orig_max_x as f64 + 1.0, orig_min_z as f64),
+        (orig_max_x as f64 + 1.0, orig_max_z as f64 + 1.0),
+        (orig_min_x as f64, orig_max_z as f64 + 1.0),
+        (orig_min_x as f64, orig_min_z as f64),
+    ]]];
+    let polygons: Vec<XZPolygon> = xzbbox.outline().map_or(edges, |s| s.polygons().to_vec());
+    let outline: Option<Vec<XZPolygon>> = Some(
+        polygons
             .iter()
             .map(|rings| {
                 rings
                     .iter()
-                    .map(|ring| {
-                        ring.iter()
-                            .map(|&(x, z)| {
-                                let (rx, rz) = rotate_point(x - 0.5, z - 0.5, cx, cz, sin_r, cos_r);
-                                (rx + 0.5, rz + 0.5)
-                            })
-                            .collect()
-                    })
+                    .map(|ring| ring.iter().map(|&p| turn(p)).collect())
                     .collect()
             })
-            .collect()
-    });
+            .collect(),
+    );
     let rect = XZBBox::Rect(XZBBoxRect::new(
         XZPoint {
             x: new_min_x,
@@ -693,6 +700,31 @@ mod tests {
 
         // 45° rotation of a square produces a larger bounding rect
         assert!(new_area > orig_area);
+    }
+
+    #[test]
+    fn a_turned_rectangle_keeps_its_own_outline() {
+        let mut elements = Vec::new();
+        let mut xzbbox = XZBBox::rect_from_xz_lengths(100.0, 60.0).unwrap();
+        let mut ground = Ground::new_flat(-62);
+        let before = xzbbox.bounding_rect().total_blocks();
+        rotate_world(30.0, &mut elements, &mut xzbbox, &mut ground).unwrap();
+        let rect = xzbbox.bounding_rect();
+        let corner = XZPoint::new(rect.min().x, rect.min().z);
+        let centre = XZPoint::new(
+            (rect.min().x + rect.max().x) / 2,
+            (rect.min().z + rect.max().z) / 2,
+        );
+        assert!(
+            !xzbbox.contains(&corner),
+            "a corner of the turned square is outside the area"
+        );
+        assert!(xzbbox.contains(&centre));
+        let covered = xzbbox.outline().unwrap().covered_columns() as f64;
+        assert!(
+            (covered / before as f64 - 1.0).abs() < 0.04,
+            "{covered} of {before}"
+        );
     }
 
     #[test]
