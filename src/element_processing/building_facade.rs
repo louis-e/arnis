@@ -78,10 +78,16 @@ pub struct ColumnFacade {
 }
 
 impl ColumnFacade {
-    /// Whether the party neighbour covers this column at row `h`, with a row of margin over its roof.
+    /// Whether the party neighbour covers this column at row `h`, rounded up to whole storeys of
+    /// `cycle` rows from `start` so no window is cut short.
     #[inline]
-    pub fn party_at(self, h: i32) -> bool {
-        self.party && h <= self.party_top.saturating_add(1)
+    pub fn party_at(self, h: i32, start: i32, cycle: i32) -> bool {
+        if !self.party || self.party_top == i32::MAX {
+            return self.party;
+        }
+        let cycle = cycle.max(1);
+        let storeys = (self.party_top - start + cycle).div_euclid(cycle).max(0);
+        h <= start + storeys * cycle
     }
 
     /// A party column covered all the way up, which never takes a window.
@@ -300,13 +306,21 @@ pub fn compute_stepped_facade_plan(
                     let top = if opens_above {
                         neighbours
                             .iter()
-                            .map(|c| ctx.party_tops.top_at(c.0, c.1).unwrap_or(i32::MAX))
+                            .map(|c| {
+                                ctx.party_tops
+                                    .top_at(c.0, c.1, element.id)
+                                    .unwrap_or(i32::MAX)
+                            })
                             .max()
                             .unwrap_or(i32::MAX)
                     } else {
                         i32::MAX
                     };
-                    party_columns.insert((bx, bz), top);
+                    // A corner column takes the higher of its two walls' neighbours.
+                    party_columns
+                        .entry((bx, bz))
+                        .and_modify(|t: &mut i32| *t = (*t).max(top))
+                        .or_insert(top);
                     party_cols += 1;
                 }
             }

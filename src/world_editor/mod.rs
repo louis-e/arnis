@@ -308,7 +308,7 @@ pub struct WorldEditor<'a> {
     kerb_strips: Option<Arc<crate::element_processing::kerb_strips::KerbStrips>>,
     /// The buildings whose walls come down to the ground, which a road's strip stops at.
     wall_footprints: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
-    /// Columns a mapped pedestrian crossing is drawn over, where a kerb drops.
+    /// Columns of crossings, driveways and alleys, where a kerb drops.
     walk_crossings: FnvHashSet<(i32, i32)>,
     /// The water OSM maps as areas, block for block.
     water_areas: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
@@ -833,15 +833,15 @@ impl<'a> WorldEditor<'a> {
         self.wall_footprints.clone()
     }
 
-    /// Records a column of a mapped pedestrian crossing.
+    /// Records a column where the kerb drops: a crossing, driveway or alley.
     pub fn mark_crossing(&mut self, x: i32, z: i32) {
         self.walk_crossings.insert((x, z));
     }
 
-    /// True if a mapped pedestrian crossing is drawn within one column of (x, z).
+    /// True if a kerb drop is recorded within two columns of (x, z).
     pub fn near_crossing(&self, x: i32, z: i32) -> bool {
         !self.walk_crossings.is_empty()
-            && (-1..=1).any(|dx| (-1..=1).any(|dz| self.walk_crossings.contains(&(x + dx, z + dz))))
+            && (-2..=2).any(|dx| (-2..=2).any(|dz| self.walk_crossings.contains(&(x + dx, z + dz))))
     }
 
     /// True if a building whose walls reach the ground stands on this column.

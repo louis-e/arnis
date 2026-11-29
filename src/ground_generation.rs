@@ -1050,7 +1050,6 @@ pub fn generate_ground_region(
                                 && snow == terrain_surface::Snow::None
                                 && top.is_some_and(|b| SIDEWALK_PAVING.contains(&b))
                                 && !editor.near_crossing(x, z)
-                                && !driveway_mouth(editor, x, ground_y, z)
                                 && kerb_slab(editor, x, ground_y, z)
                             {
                                 editor.set_block_if_absent_absolute(
@@ -1280,21 +1279,39 @@ pub fn generate_ground_region(
                                 && !editor.block_exists_absolute(x, ground_y + 1, z)
                                 && !editor.under_mapped_crown(x, z)
                             {
-                                // A street tree stands in a pit of soil, not on the paving.
-                                editor.set_block_absolute(
-                                    COARSE_DIRT,
-                                    x,
-                                    ground_y,
-                                    z,
-                                    Some(SIDEWALK_PAVING),
-                                    None,
-                                );
+                                // A street tree stands in a pit of soil, not on the paving; the
+                                // paving comes back if no tree takes the pit.
+                                let paved = editor
+                                    .get_block_absolute(x, ground_y, z)
+                                    .filter(|b| SIDEWALK_PAVING.contains(b));
+                                if paved.is_some() {
+                                    editor.set_block_absolute(
+                                        COARSE_DIRT,
+                                        x,
+                                        ground_y,
+                                        z,
+                                        Some(SIDEWALK_PAVING),
+                                        None,
+                                    );
+                                }
                                 tree::Tree::create_from_canopy(
                                     editor,
                                     (x, 1, z),
                                     Some(building_footprints),
                                     Some(bridge_surface),
                                 );
+                                if let Some(b) = paved {
+                                    if !editor.block_exists_absolute(x, ground_y + 1, z) {
+                                        editor.set_block_absolute(
+                                            b,
+                                            x,
+                                            ground_y,
+                                            z,
+                                            Some(&[COARSE_DIRT]),
+                                            None,
+                                        );
+                                    }
+                                }
                             }
                             if survey_owned.is_some_and(|c| c.kind == crate::survey::Kind::Lawn)
                                 && ground_is_natural
@@ -2201,26 +2218,6 @@ fn salted_noise_with(x: i32, z: i32, scale: i32, salt: u32, hash: impl Fn(i32, i
     a * (1.0 - sv) + b * sv
 }
 
-/// A pavement cell where a driveway or alley meets the street: grey concrete behind it, away
-/// from the road. The kerb drops there.
-fn driveway_mouth(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
-    let street = |a: i32, b: i32| editor.check_for_block_absolute(a, y, b, Some(STREET), None);
-    [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
-        .iter()
-        .any(|&(dx, dz)| {
-            street(x + dx, z + dz)
-                && (1..=2).any(|k| {
-                    editor.check_for_block_absolute(
-                        x - k * dx,
-                        y,
-                        z - k * dz,
-                        Some(&[GRAY_CONCRETE]),
-                        None,
-                    )
-                })
-        })
-}
-
 /// A built-up cell beside a road's asphalt is its kerb: one row of plain stone along the street,
 /// so the mixed paving behind it reads as a pavement.
 fn beside_asphalt(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
@@ -2241,9 +2238,6 @@ const STREET: &[Block] = &[
 /// A kerb slab: on a straight kerb, or on a kerb cell up to three steps along the kerb from one,
 /// so it follows a rounded corner; a long diagonal street, with no straight stretch, stays flat.
 fn kerb_slab(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
-    if straight_kerb(editor, x, y, z) {
-        return true;
-    }
     let street = |a: i32, b: i32| editor.check_for_block_absolute(a, y, b, Some(STREET), None);
     let kerb = |a: i32, b: i32| {
         !street(a, b)
@@ -2251,6 +2245,12 @@ fn kerb_slab(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
                 .iter()
                 .any(|&(dx, dz)| street(a + dx, b + dz))
     };
+    if !kerb(x, z) {
+        return false;
+    }
+    if straight_kerb(editor, x, y, z) {
+        return true;
+    }
     let mut seen = vec![(x, z)];
     let mut ring = vec![(x, z)];
     for _ in 0..3 {
@@ -2290,10 +2290,10 @@ fn pavement_block_with(concrete: bool, x: i32, z: i32) -> Block {
         return SMOOTH_STONE;
     }
     // About as much andesite as concrete, block by block, as hand-built American pavements are.
+    // No plain stone: the ground pass reads that as rock.
     match land_cover::coord_hash(x, z) % 23 {
         0..=8 => ANDESITE,
-        9 | 10 => STONE,
-        11 => SMOOTH_STONE,
+        9..=11 => SMOOTH_STONE,
         _ => LIGHT_GRAY_CONCRETE_POWDER,
     }
 }
@@ -2464,17 +2464,8 @@ mod tests {
             None,
         );
         assert!(kerb_slab(&editor, 15, 0, 20));
-        // A driveway behind the kerb drops it.
-        editor.set_block_absolute(
-            GRAY_CONCRETE,
-            16,
-            0,
-            30,
-            Some(&[LIGHT_GRAY_CONCRETE_POWDER]),
-            None,
-        );
-        assert!(driveway_mouth(&editor, 15, 0, 30));
-        assert!(!driveway_mouth(&editor, 15, 0, 25));
+        // The row behind the kerb stays flat.
+        assert!(!kerb_slab(&editor, 16, 0, 20));
 
         // A diagonal edge, one step per block, has no straight stretch to follow.
         let mut editor = street_editor(&bbox);
@@ -2507,7 +2498,7 @@ mod tests {
         };
         let (concrete, andesite) = (count(LIGHT_GRAY_CONCRETE_POWDER), count(ANDESITE));
         assert!(concrete > 1200 && andesite > 1000, "{concrete} {andesite}");
-        assert!(count(STONE) > 0 && count(SMOOTH_STONE) > 0);
+        assert!(count(SMOOTH_STONE) > 0 && count(STONE) == 0);
     }
 
     #[test]

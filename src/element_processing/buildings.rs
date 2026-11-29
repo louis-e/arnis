@@ -3728,7 +3728,7 @@ impl BuildingConfig {
     /// of a column sits a block behind the wall face: glass, and the spandrels
     /// of a tower shaft, which recede with it so the piers run unbroken.
     fn set_back(&self, h: i32, col: ColumnFacade, block: Block, glazed: bool) -> bool {
-        if block == self.wall_block {
+        if block == self.wall_block || col.party_at(h, self.start_y_offset, self.floor_cycle) {
             return false;
         }
         glazed
@@ -3852,7 +3852,11 @@ impl BuildingConfig {
     /// it reads in bands of glass and panel. None at corners, which turn on
     /// their pier, and on the ground floor, which the lobby frames.
     fn curtain_face(&self, h: i32, col: ColumnFacade) -> Option<BlockWithProperties> {
-        if !self.finned_curtain() || col.corner || col.party_at(h) || h <= self.start_y_offset + 1 {
+        if !self.finned_curtain()
+            || col.corner
+            || col.party_at(h, self.start_y_offset, self.floor_cycle)
+            || h <= self.start_y_offset + 1
+        {
             return None;
         }
         if h <= self.lobby_top() && self.shopfront_column(col) {
@@ -6949,95 +6953,185 @@ pub struct Neighbours {
 
 type CellSet = FnvHashSet<(i32, i32)>;
 
-/// Wall tops, in blocks above the ground, of the buildings, found by cell: a party wall stands
-/// blank only as high as the neighbour it adjoins. An unmapped height counts as two storeys; too
-/// low a guess only hides windows behind the neighbour's wall.
+/// Tops of the buildings that touch another, by cell: a party wall stays blank up to its neighbour.
 #[derive(Default)]
 pub struct PartyTops {
+    nodes: Vec<(i32, i32)>,
     rings: Vec<PartyRing>,
-    grid: FnvHashMap<(i32, i32), Vec<u32>>,
-    /// Share of buildings whose wall above a lower neighbour has windows: blank fire walls are
-    /// the rule in Europe, lot-line windows common elsewhere.
+    /// (grid cell key, ring) sorted by key.
+    index: Vec<(i64, u32)>,
+    /// Share of buildings with windows above a lower neighbour; Europe keeps blank fire walls.
     pub window_share: f64,
+}
+
+/// A building's outline as a range of `PartyTops::nodes`, its bounding box and its top.
+struct PartyRing {
+    nodes: std::ops::Range<u32>,
+    bbox: [i32; 4],
+    top: i32,
+    /// The building's way, and its relation for a multipolygon's ring.
+    owners: [u64; 2],
 }
 
 const PARTY_GRID: i32 = 32;
 
-/// A building's outline, its bounding box and its wall top.
-type PartyRing = (Vec<(i32, i32)>, [i32; 4], i32);
+fn party_key(x: i32, z: i32) -> i64 {
+    (i64::from(x.div_euclid(PARTY_GRID)) << 32) | i64::from(z.div_euclid(PARTY_GRID) as u32)
+}
 
 impl PartyTops {
     pub fn build(
         elements: &[crate::osm_parser::ProcessedElement],
+        footprints: &CoordinateBitmap,
+        replaced: &crate::osm_parser::OutlineSuppression,
         scale: f64,
         window_share: f64,
     ) -> Self {
         use crate::osm_parser::{ProcessedElement, ProcessedMemberRole};
         let is_building = |tags: &HashMap<String, String>| {
-            tags.contains_key("building")
-                && !tags.contains_key("building:part")
+            (tags.contains_key("building") || tags.contains_key("building:part"))
                 && !is_underground_building(tags)
         };
         let mut tops = PartyTops {
             window_share,
             ..Default::default()
         };
-        let mut add = |nodes: &[ProcessedNode], tags: &HashMap<String, String>| {
-            if nodes.len() < 4 || landmark_neighbour(tags) || lifted_off_the_ground(tags) {
+        // An outline its parts replace, or a bridge between houses, stands on open ground: its
+        // top counts as zero, and a part standing on the cell gives its own.
+        let mut add = |owners: [u64; 2],
+                       nodes: &[ProcessedNode],
+                       tags: &HashMap<String, String>,
+                       open: bool| {
+            if nodes.len() < 4 || landmark_neighbour(tags) {
                 return;
             }
-            let m = neighbour_walls_m(nodes, tags, scale)
-                .or_else(|| parse_building_height_tag(tags).map(|h| h * 0.75))
-                .unwrap_or(7.0);
+            let open = open || lifted_off_the_ground(tags);
             let ring: Vec<(i32, i32)> = nodes.iter().map(|n| (n.x, n.z)).collect();
+            // Only a building that touches another can be a party neighbour; an outline its
+            // parts replace stands beside them whatever surrounds it.
+            let touches = ring.windows(2).any(|w| {
+                bresenham_line(w[0].0, 0, w[0].1, w[1].0, 0, w[1].1)
+                    .into_iter()
+                    .step_by(2)
+                    .any(|(x, _, z)| {
+                        [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
+                            (1..=2).any(|d| {
+                                let (cx, cz) = (x + dx * d, z + dz * d);
+                                footprints.contains(cx, cz) && !on_ring(&ring, cx, cz)
+                            })
+                        })
+                    })
+            });
+            if !touches && !open {
+                return;
+            }
+            // Generous, as a window hidden behind the neighbour is harmless and one into it is not:
+            // the mapped height with its roof, else the walls or the generator's guess (of
+            // three-metre storeys) and a storey of roof.
+            let metres = parse_building_height_tag(tags)
+                .or_else(|| mapped_parts(tags, HeightHint::default()).map(|(w, _)| w + 3.0))
+                .unwrap_or_else(|| {
+                    let kind = tags.get("building").map_or("yes", String::as_str);
+                    let area = ring_area_blocks(nodes).max(0.0) as usize;
+                    match infer_building_height(kind, tags, area, scale, owners[0]) {
+                        InferredHeight::Levels(l) => l * 3.0 + 3.0,
+                        InferredHeight::HallBlocks(b) => f64::from(b) / scale.max(0.01) + 3.0,
+                    }
+                });
+            let top = if open { 0.0 } else { metres * scale };
             let bbox = ring.iter().fold(
                 [i32::MAX, i32::MAX, i32::MIN, i32::MIN],
                 |[x0, z0, x1, z1], &(x, z)| [x0.min(x), z0.min(z), x1.max(x), z1.max(z)],
             );
-            let id = tops.rings.len() as u32;
+            let r = tops.rings.len() as u32;
             for gx in bbox[0].div_euclid(PARTY_GRID)..=bbox[2].div_euclid(PARTY_GRID) {
                 for gz in bbox[1].div_euclid(PARTY_GRID)..=bbox[3].div_euclid(PARTY_GRID) {
-                    tops.grid.entry((gx, gz)).or_default().push(id);
+                    tops.index
+                        .push((party_key(gx * PARTY_GRID, gz * PARTY_GRID), r));
                 }
             }
-            tops.rings.push((ring, bbox, (m * scale).round() as i32));
+            let start = tops.nodes.len() as u32;
+            tops.nodes.extend(ring);
+            tops.rings.push(PartyRing {
+                nodes: start..tops.nodes.len() as u32,
+                bbox,
+                top: top.ceil() as i32,
+                owners,
+            });
         };
         for element in elements {
             match element {
-                ProcessedElement::Way(w) if is_building(&w.tags) => add(&w.nodes, &w.tags),
+                ProcessedElement::Way(w) if is_building(&w.tags) => add(
+                    [w.id, w.id],
+                    &w.nodes,
+                    &w.tags,
+                    replaced.contains(&("way", w.id)),
+                ),
                 ProcessedElement::Relation(r) if is_building(&r.tags) => {
                     for m in r
                         .members
                         .iter()
                         .filter(|m| m.role == ProcessedMemberRole::Outer)
                     {
-                        add(&m.way.nodes, &r.tags);
+                        add(
+                            [m.way.id, r.id],
+                            &m.way.nodes,
+                            &r.tags,
+                            replaced.contains(&("relation", r.id)),
+                        );
                     }
                 }
                 _ => {}
             }
         }
+        tops.index.sort_unstable();
+        tops.nodes.shrink_to_fit();
+        tops.rings.shrink_to_fit();
         tops
     }
 
-    /// The highest wall top of the mapped buildings standing on (x, z), if any.
-    pub fn top_at(&self, x: i32, z: i32) -> Option<i32> {
-        let ids = self
-            .grid
-            .get(&(x.div_euclid(PARTY_GRID), z.div_euclid(PARTY_GRID)))?;
-        ids.iter()
-            .map(|&i| &self.rings[i as usize])
-            .filter(|(ring, b, _)| {
-                x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && inside_ring(ring, x, z)
+    /// The highest top of the buildings other than `own` standing on (x, z), if any.
+    pub fn top_at(&self, x: i32, z: i32, own: u64) -> Option<i32> {
+        let key = party_key(x, z);
+        let from = self.index.partition_point(|e| e.0 < key);
+        self.index[from..]
+            .iter()
+            .take_while(|e| e.0 == key)
+            .map(|&(_, r)| &self.rings[r as usize])
+            .filter(|r| {
+                let b = r.bbox;
+                !r.owners.contains(&own)
+                    && x >= b[0]
+                    && x <= b[2]
+                    && z >= b[1]
+                    && z <= b[3]
+                    && on_ring(
+                        &self.nodes[r.nodes.start as usize..r.nodes.end as usize],
+                        x,
+                        z,
+                    )
             })
-            .map(|r| r.2)
+            .map(|r| r.top)
             .max()
     }
 }
 
-/// Even-odd test of a cell centre against a closed ring of block coordinates.
-fn inside_ring(ring: &[(i32, i32)], x: i32, z: i32) -> bool {
+/// A cell inside a closed ring or on its outline, as the footprint fill may take either.
+fn on_ring(ring: &[(i32, i32)], x: i32, z: i32) -> bool {
     let (px, pz) = (x as f64 + 0.5, z as f64 + 0.5);
+    inside_ring(ring, x, z)
+        || ring.windows(2).any(|w| {
+            let (ax, az) = (w[0].0 as f64 + 0.5, w[0].1 as f64 + 0.5);
+            let (ex, ez) = (w[1].0 as f64 - w[0].0 as f64, w[1].1 as f64 - w[0].1 as f64);
+            let len2 = (ex * ex + ez * ez).max(1e-9);
+            let t = (((px - ax) * ex + (pz - az) * ez) / len2).clamp(0.0, 1.0);
+            (px - ax - t * ex).hypot(pz - az - t * ez) <= 0.75
+        })
+}
+
+/// Even-odd test of a cell against a closed ring, at the cell's corner as footprints are filled.
+fn inside_ring(ring: &[(i32, i32)], x: i32, z: i32) -> bool {
+    let (px, pz) = (x as f64, z as f64);
     let mut inside = false;
     for w in ring.windows(2) {
         let (x1, z1) = (w[0].0 as f64, w[0].1 as f64);
@@ -11065,7 +11159,10 @@ fn determine_wall_block_at_position_pristine(
     }
     // A masonry tower's base and capital are stone where the shaft is wall.
     match config.zoning {
-        Some(zoning) if block == config.wall_block && !col.party_at(h) => {
+        Some(zoning)
+            if block == config.wall_block
+                && !col.party_at(h, config.start_y_offset, config.floor_cycle) =>
+        {
             zoning.stone_at(h, config.start_y_offset).unwrap_or(block)
         }
         _ => block,
@@ -11082,7 +11179,7 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
     // cuts through the upper course, as its sill sits on the lower one.
     if let Some(base) = config.base_course_block {
         let window_cut = h > config.start_y_offset + 1
-            && !col.party_at(h)
+            && !col.party_at(h, config.start_y_offset, config.floor_cycle)
             && config.punched_windows()
             && config.slot_of(col).is_window();
         if h <= config.start_y_offset + config.base_course_rows() && !window_cut {
@@ -11094,7 +11191,7 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
 
     // Party walls render like windowless walls: no glazing into the attached neighbour of a
     // terraced row, up to its roof.
-    if !config.has_windows || col.party_at(h) {
+    if !config.has_windows || col.party_at(h, config.start_y_offset, config.floor_cycle) {
         let above_floor = h > config.start_y_offset + 1;
         // Glass carried around a corner reads as a box of panes. Only the glass
         // towers and curtain walls: a greenhouse is glass walled too and wants
@@ -11104,12 +11201,16 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
                 config.category,
                 BuildingCategory::GlassySkyscraper | BuildingCategory::GlassCornerSkyscraper
             ) || is_curtain_wall(config.category, config.has_windows, config.wall_block);
-        if col.corner && !col.party_at(h) && glass_tower {
+        if col.corner && !col.party_at(h, config.start_y_offset, config.floor_cycle) && glass_tower
+        {
             return corner_pier(config);
         }
         // Away from the lobby the curtain stands on a dark plinth rather
         // than running into the pavement.
-        if glass_tower && !col.party_at(h) && h <= config.start_y_offset + 1 {
+        if glass_tower
+            && !col.party_at(h, config.start_y_offset, config.floor_cycle)
+            && h <= config.start_y_offset + 1
+        {
             return config.shop_frame;
         }
         // A glass hall has no storeys to mark.
@@ -19095,10 +19196,8 @@ fn place_roof_surface(
     tops
 }
 
-/// Attic windows in a gable end that faces open air: one centred, or a pair on a wide gable, two
-/// rows tall where the gable allows, else one, and at least two cells wide. A gable end is a
-/// chain of cells, straight or stepped on a turned house. About a third of buildings keep their
-/// gables blank, as many real ones do.
+/// Attic windows in gable ends facing open air, straight or stepped; a third of buildings keep
+/// their gables blank, as many real ones do.
 fn place_gable_windows(
     editor: &mut WorldEditor,
     floor_area: &[(i32, i32)],
@@ -27591,18 +27690,48 @@ mod facade_integration_tests {
     }
 
     #[test]
-    fn party_tops_take_a_mapped_height_and_guess_two_storeys_otherwise() {
+    fn party_tops_take_a_mapped_height_and_guess_unmapped_ones_generously() {
         use crate::osm_parser::ProcessedElement;
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
         let tall = rect_way(1, 0, 0, 9, 9, &[("building", "yes"), ("height", "30")]);
         let plain = rect_way(2, 10, 0, 19, 9, &[("building", "yes")]);
+        let alone = rect_way(3, 40, 40, 49, 49, &[("building", "yes")]);
+        let mut footprints = CoordinateBitmap::new(&xz);
+        for (x0, x1, z0, z1) in [(0, 19, 0, 9), (40, 49, 40, 49)] {
+            for x in x0..=x1 {
+                for z in z0..=z1 {
+                    footprints.set(x, z);
+                }
+            }
+        }
         let tops = PartyTops::build(
-            &[ProcessedElement::Way(tall), ProcessedElement::Way(plain)],
+            &[
+                ProcessedElement::Way(tall),
+                ProcessedElement::Way(plain),
+                ProcessedElement::Way(alone),
+            ],
+            &footprints,
+            &[("way", 2)].into_iter().collect(),
             1.0,
             0.5,
         );
-        assert!(tops.top_at(5, 5).is_some_and(|t| (20..=30).contains(&t)));
-        assert_eq!(tops.top_at(15, 5), Some(7));
-        assert_eq!(tops.top_at(25, 5), None);
+        assert_eq!(tops.top_at(5, 5, 0), Some(30));
+        assert_eq!(
+            tops.top_at(5, 5, 1),
+            None,
+            "a building is no neighbour of its own"
+        );
+        assert_eq!(
+            tops.top_at(15, 5, 0),
+            Some(0),
+            "an outline its parts replace is open ground"
+        );
+        assert_eq!(
+            tops.top_at(45, 45, 0),
+            None,
+            "a detached building is not indexed"
+        );
+        assert_eq!(tops.top_at(25, 5, 0), None);
     }
 
     #[test]

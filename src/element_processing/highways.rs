@@ -421,14 +421,13 @@ const WALKWAY_PROTECTED_SURFACES: &[Block] =
 
 /// What the parking rows of a road, outside its lanes, must not overwrite: the road list and
 /// the paving of a sidewalk or path mapped beside the road.
-const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 7 }>(
+const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 6 }>(
     ROAD_PROTECTED_SURFACES,
     &[
         SMOOTH_STONE,
         ANDESITE,
         STONE_BRICKS,
         LIGHT_GRAY_CONCRETE_POWDER,
-        STONE,
         GRAY_CONCRETE,
         POLISHED_ANDESITE,
     ],
@@ -509,8 +508,7 @@ pub(crate) fn surface_palette(
 /// Paving of sidewalks, paved paths and the built-up ground along a street: grey stones of
 /// several kinds laid together, as pavements are, rather than one flat grey.
 /// Each cell is laid by `ground_generation::pavement_block`; these are the blocks it lays.
-pub(crate) const SIDEWALK_PAVING: &[Block] =
-    &[LIGHT_GRAY_CONCRETE_POWDER, ANDESITE, STONE, SMOOTH_STONE];
+pub(crate) const SIDEWALK_PAVING: &[Block] = &[LIGHT_GRAY_CONCRETE_POWDER, ANDESITE, SMOOTH_STONE];
 
 /// A cell of a way's surface; pavements take `pavement_block`, the rest the palette's scatter.
 fn paving_block(x: i32, z: i32, block_types: &[Block]) -> Block {
@@ -2343,17 +2341,17 @@ fn generate_highways_internal(
             } else {
                 SIDEWALK_PROTECTED_SURFACES
             };
-            // A sidewalk, or a crossing out to the lanes, is drawn over a road's parking row
-            // though not over its lanes, so the two meet at the kerb whichever is built first.
-            // A crossing's columns, where the kerb along the street drops.
-            let crossing_way =
-                ["crossing", "footway", "cycleway", "path"].iter().any(|k| {
+            // Where the kerb along a street drops: crossings, and driveways and alleys meeting it.
+            let crossing_way = way.tags.get("highway").map(String::as_str) == Some("service")
+                || ["crossing", "footway", "cycleway", "path"].iter().any(|k| {
                     match way.tags.get(*k).map(String::as_str) {
                         Some("crossing") => true,
                         Some(v) => *k == "crossing" && v != "no",
                         None => false,
                     }
                 });
+            // A sidewalk, or a crossing out to the lanes, is drawn over a road's parking row
+            // though not over its lanes, so the two meet at the kerb whichever is built first.
             let is_sidewalk = matches!(
                 way.tags.get("footway").map(String::as_str),
                 Some("sidewalk" | "crossing")
@@ -3254,6 +3252,12 @@ fn generate_highways_internal(
                                         };
                                         if white {
                                             paint(editor, WHITE_CONCRETE, sx, sz, block_types);
+                                        }
+                                        if matches!(
+                                            mark.kind,
+                                            CrossMark::Zebra | CrossMark::CrossingLines(_)
+                                        ) {
+                                            editor.mark_crossing(sx, sz);
                                         }
                                     }
                                 }

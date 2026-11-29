@@ -1687,6 +1687,8 @@ pub fn generate_world_with_options(
     }
     let party_tops = buildings::PartyTops::build(
         &elements,
+        &building_footprints,
+        &outline_suppression,
         args.scale,
         if region == buildings::BuildingRegion::Europe {
             0.3
