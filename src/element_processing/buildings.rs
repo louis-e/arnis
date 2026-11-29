@@ -13257,7 +13257,7 @@ fn generate_window_reveals(
     }
 }
 
-/// Thin head, bar and sill plates inside set-back windows; last, into open cells only.
+/// Thin head and sill plates inside set-back windows; last, into open cells only.
 fn generate_window_sashes(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -13301,7 +13301,6 @@ fn generate_window_sashes(
                 .is_some_and(|b| b == config.window_block || b == GLASS)
         };
         let plate = make_closed_trapdoor(head, facing_for_normal(wc.normal.0, wc.normal.1), "top");
-        let rail = if wc.normal.1 != 0 { CHAIN_X } else { CHAIN_Z };
         let mut h = from;
         while h < top_h {
             if !glazed_at(h, config, col) {
@@ -13326,10 +13325,6 @@ fn generate_window_sashes(
                     Some(&[AIR]),
                     None,
                 );
-            }
-            let mid = bottom + (top - bottom + 1) / 2;
-            if top - bottom >= 2 && glass_behind(editor, mid) {
-                editor.set_block_absolute(rail, bx, mid + abs, bz, Some(&[AIR]), None);
             }
             if glass_behind(editor, bottom) {
                 editor.set_block_absolute(sill, bx, bottom + abs, bz, Some(&[AIR]), None);

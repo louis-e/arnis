@@ -255,11 +255,17 @@ fn generate_mast(
 
     match mast_shape(element, height, roof.is_some()) {
         MastShape::Pole => {
+            // Set into a sloped or stepped roof, so the pole never hovers over a stair's low half.
+            if let Some(under) = editor.get_block_absolute(x, base, z).filter(|b| {
+                roof.is_some() && (b.name().ends_with("_stairs") || b.name().ends_with("_slab"))
+            }) {
+                editor.set_block_absolute(ANDESITE_WALL, x, base, z, Some(&[under]), None);
+            }
             for y in (base + 1)..top {
-                editor.set_block_absolute(IRON_BARS, x, y, z, Some(CANOPY), None);
+                editor.set_block_absolute(ANDESITE_WALL, x, y, z, Some(CANOPY), None);
             }
             editor.set_block_absolute(LIGHTNING_ROD, x, top, z, Some(CANOPY), None);
-            if height >= 6 {
+            if height >= 6 && lighting {
                 mast_head(editor, x, z, top - 2, 1, lighting);
             }
         }
@@ -1047,13 +1053,43 @@ mod tests {
         generate_man_made_nodes(&mut editor, &antenna, &args(), &footprints);
         assert_eq!(
             editor.get_block_absolute(10, ground + 9, 10),
-            Some(IRON_BARS)
+            Some(ANDESITE_WALL)
         );
         assert_eq!(
             editor.get_block_absolute(10, ground + 12, 10),
             Some(LIGHTNING_ROD)
         );
         assert_eq!(editor.get_block_absolute(10, ground + 13, 10), None);
+    }
+
+    #[test]
+    fn a_roof_mast_is_set_into_the_roof_stair_under_it() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&xzbbox);
+        let ground = editor.get_absolute_y(10, 0, 10);
+        let mut footprints = CoordinateBitmap::new(&xzbbox);
+        footprints.set(10, 10);
+        for y in (ground + 1)..=(ground + 7) {
+            editor.set_block_absolute(STONE, 10, y, 10, None, None);
+        }
+        editor.set_block_absolute(STONE_BRICK_STAIRS, 10, ground + 8, 10, None, None);
+        let mast = node(3, 10, 10, &[("man_made", "mast")]);
+        generate_man_made_nodes(&mut editor, &mast, &args(), &footprints);
+        for y in (ground + 8)..=(ground + 10) {
+            assert_eq!(
+                editor.get_block_absolute(10, y, 10),
+                Some(ANDESITE_WALL),
+                "{y}"
+            );
+        }
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            for y in (ground + 9)..=(ground + 15) {
+                assert_ne!(
+                    editor.get_block_absolute(10 + dx, y, 10 + dz),
+                    Some(WHITE_CONCRETE)
+                );
+            }
+        }
     }
 
     #[test]
