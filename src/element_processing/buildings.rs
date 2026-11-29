@@ -16159,6 +16159,7 @@ pub fn generate_buildings(
                     .any(|c| group_other_cells.contains(c)));
         let kit = FlatRoofKit {
             region: roof_ctx.region,
+            materials: roof_ctx.materials,
             cover: roof_cover,
             facade: &facade,
             residential: matches!(
@@ -16333,6 +16334,8 @@ fn facade_anchor(
 /// What the flat-roof pass needs beyond the building config.
 struct FlatRoofKit<'a> {
     region: BuildingRegion,
+    /// The finer region, for the roof plant homes carry outside North America and Europe.
+    materials: MaterialRegion,
     /// The roof covering, see `RoofMembrane`.
     cover: RoofMembrane,
     /// Party walls, where a neighbour may already stand as high as the roof.
@@ -16515,6 +16518,7 @@ fn rooftop_brief(
 ) -> RooftopBrief {
     RooftopBrief {
         region: kit.region,
+        materials: kit.materials,
         category,
         era: config.era,
         height: config.building_height,

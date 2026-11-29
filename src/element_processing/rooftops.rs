@@ -521,6 +521,7 @@ fn ring(r: i32) -> impl Iterator<Item = (i32, i32)> {
 /// What the fit-out needs to know about the building under the roof.
 pub(crate) struct RooftopBrief {
     pub region: BuildingRegion,
+    pub materials: MaterialRegion,
     pub category: BuildingCategory,
     pub era: ArchEra,
     /// Wall height in blocks.
@@ -803,6 +804,45 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
                     }
                 }
                 deck.reserve(x0, z0, w, d);
+            }
+        }
+    }
+
+    // Homes in warm and dry regions keep their own water on the roof: tanks where the mains run
+    // dry part of the day, solar water heaters where the sun heats it. Untagged halls the size of
+    // a warehouse are no homes.
+    if let Some((kind, share)) = home_water(brief) {
+        if brief.whole_building
+            && !brief.green
+            && brief.storeys() <= 12
+            && usable >= 6
+            && (brief.category != BuildingCategory::Default
+                || usable as f64 <= 400.0 * brief.scale * brief.scale)
+            && brief.scale >= 0.75
+            && rng.random_bool(share)
+        {
+            let (w, d) = match kind {
+                HomeWater::Tank { .. } => (1, 1),
+                HomeWater::SolarHeater => (2, 2),
+            };
+            let n = match kind {
+                HomeWater::Tank { .. } => (usable / 40).clamp(1, 6),
+                HomeWater::SolarHeater => (usable / 60).clamp(1, 3),
+            };
+            let (min_x, min_z) = (deck.grid.min_x, deck.grid.min_z);
+            let (gw, gh) = (deck.grid.width, deck.grid.height);
+            for i in 0..n {
+                let target = if i == 0 {
+                    end_a
+                } else {
+                    (
+                        min_x + rng.random_range(0..gw),
+                        min_z + rng.random_range(0..gh),
+                    )
+                };
+                if let Some((x, z)) = deck.find_near(target, w, d, 1, reach) {
+                    place_home_water(editor, deck, (x, z), kind, rng.random_bool(0.3));
+                }
             }
         }
     }
@@ -1189,6 +1229,85 @@ fn place_small_unit(
     deck.reserve(x, z, 1, 1);
 }
 
+#[derive(Clone, Copy)]
+enum HomeWater {
+    /// A plastic tank, black, or blue where `blue_too`.
+    Tank { blue_too: bool },
+    /// A tilted collector with its tank across the top, turned to the sun.
+    SolarHeater,
+}
+
+/// The water plant a home's flat roof carries in its region, and the share of homes with it.
+fn home_water(brief: &RooftopBrief) -> Option<(HomeWater, f64)> {
+    // An untagged block in these cities is most often housing.
+    let home = brief.residential
+        || matches!(
+            brief.category,
+            BuildingCategory::House | BuildingCategory::Residential | BuildingCategory::Default
+        );
+    if !home {
+        return None;
+    }
+    match brief.materials {
+        MaterialRegion::LatinAmerica => Some((HomeWater::Tank { blue_too: true }, 0.7)),
+        MaterialRegion::SouthernCone => Some((HomeWater::Tank { blue_too: false }, 0.4)),
+        MaterialRegion::SouthAsia | MaterialRegion::SubSaharanAfrica => {
+            Some((HomeWater::Tank { blue_too: false }, 0.6))
+        }
+        MaterialRegion::MiddleEast => Some((HomeWater::SolarHeater, 0.6)),
+        MaterialRegion::Mediterranean => Some((HomeWater::SolarHeater, 0.3)),
+        MaterialRegion::EastAsia => Some((HomeWater::SolarHeater, 0.4)),
+        _ => None,
+    }
+}
+
+fn place_home_water(
+    editor: &mut WorldEditor,
+    deck: &mut RoofDeck,
+    (x, z): (i32, i32),
+    kind: HomeWater,
+    alt: bool,
+) {
+    let y1 = deck.surface_y + 1;
+    match kind {
+        HomeWater::Tank { blue_too } => {
+            let body = if blue_too && alt {
+                BLUE_CONCRETE
+            } else {
+                BLACK_CONCRETE
+            };
+            place(editor, body, x, y1, z);
+            place_props(editor, bottom_slab(POLISHED_BLACKSTONE_SLAB), x, y1 + 1, z);
+            deck.reserve(x, z, 1, 1);
+        }
+        HomeWater::SolarHeater => {
+            // Tilted to the south on the northern sun's side; the tank rides its upper edge.
+            let panel = cached_prop_block(
+                DARK_PRISMARINE_STAIRS,
+                &[
+                    ("facing", "north"),
+                    ("half", "bottom"),
+                    ("shape", "straight"),
+                ],
+            );
+            for dx in 0..2 {
+                place_props(editor, panel.clone(), x + dx, y1, z + 1);
+                // The frame's two legs, joined to each other and to the collector's back.
+                let leg = crate::element_processing::connected_blocks::connected_fence(
+                    IRON_BARS,
+                    false,
+                    true,
+                    dx == 0,
+                    dx == 1,
+                );
+                place_props(editor, leg, x + dx, y1, z);
+                place(editor, WHITE_CONCRETE, x + dx, y1 + 1, z);
+            }
+            deck.reserve(x, z, 2, 2);
+        }
+    }
+}
+
 /// Vent stack, plumbing vent, mushroom vent or drain cap. European roofs keep
 /// to stacks and thin pipes.
 fn place_vent(
@@ -1403,6 +1522,36 @@ mod tests {
     }
 
     #[test]
+    fn homes_carry_the_water_plant_of_their_region() {
+        let brief = |materials: MaterialRegion, category: BuildingCategory| RooftopBrief {
+            region: BuildingRegion::Other,
+            materials,
+            category,
+            era: ArchEra::Unknown,
+            height: 12,
+            floor_cycle: 4,
+            wall: WHITE_CONCRETE,
+            scale: 1.0,
+            seed: 7,
+            residential: false,
+            whole_building: true,
+            sparse: false,
+            green: false,
+        };
+        let kind = |m, c| home_water(&brief(m, c)).map(|(k, _)| k);
+        assert!(matches!(
+            kind(MaterialRegion::LatinAmerica, BuildingCategory::Default),
+            Some(HomeWater::Tank { blue_too: true })
+        ));
+        assert!(matches!(
+            kind(MaterialRegion::MiddleEast, BuildingCategory::Residential),
+            Some(HomeWater::SolarHeater)
+        ));
+        assert!(kind(MaterialRegion::Central, BuildingCategory::Residential).is_none());
+        assert!(kind(MaterialRegion::SouthAsia, BuildingCategory::Office).is_none());
+    }
+
+    #[test]
     fn membrane_patches_are_low_frequency() {
         let m = RoofMembrane {
             base: SMOOTH_STONE,
@@ -1475,6 +1624,7 @@ mod tests {
         use crate::element_processing::building_test_support::test_editor;
         let brief = RooftopBrief {
             region: BuildingRegion::Europe,
+            materials: MaterialRegion::Central,
             category: BuildingCategory::Hospital,
             era: ArchEra::Unknown,
             height: 60,
