@@ -1068,7 +1068,7 @@ pub fn generate_ground_region(
                             // The kerb: half a block of darker stone along the street, dropped at
                             // crossings and driveways; measured ground keeps its own surface.
                             if street_here
-                                && !beside_sunk_street(editor, x, z)
+                                && !near_sunk_street(editor, x, z)
                                 && survey_ground.is_none()
                                 && snow == terrain_surface::Snow::None
                                 && top.is_some_and(|b| SIDEWALK_PAVING.contains(&b))
@@ -2341,10 +2341,12 @@ const SIDES: [((i32, i32), StairFacing); 4] = [
     ((-1, 0), StairFacing::East),
 ];
 
-fn beside_sunk_street(editor: &WorldEditor, x: i32, z: i32) -> bool {
-    SIDES
-        .iter()
-        .any(|&((dx, dz), _)| editor.on_sunk_street(x + dx, z + dz))
+/// Within two blocks of a sunk street, whose stair curb is the kerb there: a slab behind it
+/// would be a second one.
+fn near_sunk_street(editor: &WorldEditor, x: i32, z: i32) -> bool {
+    (-2i32..=2).any(|dx| {
+        (-2i32..=2).any(|dz| dx.abs() + dz.abs() <= 2 && editor.on_sunk_street(x + dx, z + dz))
+    })
 }
 
 /// Sets the row beside a sunk street to the level it was sunk from, as a stair curb or a
@@ -2361,9 +2363,15 @@ fn street_step(
     if !editor.lowers_streets() || editor.on_sunk_street(x, z) {
         return 0;
     }
+    // A path laid in asphalt is walked on: it takes a curb as a sidewalk does. A driveway or an
+    // alley comes down to the curb too, which drops for it.
+    let walked = |rx: i32, rz: i32| {
+        (editor.walks_by_sunk(rx, rz) && !editor.on_carriageway(rx, rz))
+            || editor.drives_by_sunk(rx, rz)
+    };
     // A level road keeps its height; its mouth on a sunk street may be a slab already.
     let road_at = |rx: i32, rz: i32| -> Option<i32> {
-        if !editor.surface_is_sealed(rx, rz) {
+        if !editor.surface_is_sealed(rx, rz) || walked(rx, rz) {
             return None;
         }
         let road_y = editor.surface_override(rx, rz)?;
@@ -2373,6 +2381,7 @@ fn street_step(
             .map(|_| road_y)
     };
     let on_road = road_at(x, z).is_some();
+    let walked_here = walked(x, z);
     // Level roads shape the town sidewalks beside them, never another road.
     let by_level_roads = street_here && !on_road;
     // The street beside, sunk or level, and the level its curb keeps.
@@ -2448,7 +2457,10 @@ fn street_step(
         match editor.get_block_absolute(x, top, z) {
             Some(surface) if open => {
                 let driven = editor.on_carriageway(x, z).then_some(STONE_BLOCK_SLAB);
-                if let Some(ramp) = ramp_for(surface).or(driven) {
+                // A walkway laid like a road drops in the curb's stone, as one in concrete does.
+                let ramp =
+                    ramp_for(surface).map(|r| if walked_here { STONE_BLOCK_SLAB } else { r });
+                if let Some(ramp) = ramp.or(driven) {
                     editor.set_block_absolute(ramp, x, top, z, None, Some(&[]));
                 } else if let Some(stair) = stair {
                     editor.set_block_with_properties_absolute(stair, x, top, z, None, Some(&[]));
@@ -2458,8 +2470,9 @@ fn street_step(
         }
         return d;
     }
-    // The sidewalk behind the curb takes the street's level, up to the walls along it.
-    if !street_here || editor.on_carriageway(x, z) {
+    // The sidewalk behind the curb takes the street's level, up to the walls along it. A
+    // square keeps its own, which would otherwise step where the sidewalk's reach ends.
+    if !street_here || editor.on_carriageway(x, z) || editor.in_square(x, z) {
         return 0;
     }
     // Only a sidewalk that runs on from the curb: every cell between is sidewalk the same

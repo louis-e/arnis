@@ -493,6 +493,25 @@ struct Plan<'r> {
     paths: &'r RoadMaskBitmap,
     /// The footways, paths and crosswalks walkers follow, as `walkways` finds them.
     walkways: Walkways,
+    /// Where a post may stand (no wall, no water), and where a road's lanes run.
+    ground: Ground<'r>,
+}
+
+/// What a post stands on beside a road: never a wall or water, nor a lane.
+#[derive(Clone, Copy)]
+pub(crate) struct Ground<'r> {
+    pub stands: &'r (dyn Fn(i32, i32) -> bool + Sync),
+    pub lane: &'r (dyn Fn(i32, i32) -> bool + Sync),
+}
+
+impl Ground<'static> {
+    #[cfg(test)]
+    pub(crate) fn open() -> Self {
+        Ground {
+            stands: &|_, _| true,
+            lane: &|_, _| false,
+        }
+    }
 }
 
 impl Plan<'_> {
@@ -527,7 +546,7 @@ impl Plan<'_> {
                     // the road on that side; the head then stands on the other.
                     self.kerb_cell(origin, (-side.0, -side.1), arm.half)
                 })
-                .or_else(|| island_cell(origin, self.road_mask));
+                .or_else(|| island_cell(origin, self.road_mask, self.ground));
             let Some((px, pz, off)) = kerb else {
                 continue;
             };
@@ -601,7 +620,7 @@ impl Plan<'_> {
                                 origin.0 + side.0 * f64::from(road.half),
                                 origin.1 + side.1 * f64::from(road.half),
                             );
-                            island_cell(ahead, self.road_mask)
+                            island_cell(ahead, self.road_mask, self.ground)
                         });
                     let Some((px, pz, _)) = kerb else {
                         continue;
@@ -674,6 +693,7 @@ impl SignalIndex {
             drives_on_left,
             road_mask,
             &RoadMaskBitmap::new_empty(),
+            Ground::open(),
             cycling,
         )
     }
@@ -686,6 +706,7 @@ impl SignalIndex {
         drives_on_left: bool,
         road_mask: &RoadMaskBitmap,
         paths: &RoadMaskBitmap,
+        ground: Ground<'_>,
         cycling: bool,
     ) -> Self {
         let nodes = signal_nodes(elements, scale);
@@ -701,6 +722,7 @@ impl SignalIndex {
             road_mask,
             paths,
             walkways: walkways(elements, nodes.values().map(|n| (n.x, n.z))),
+            ground,
         };
         for id in &ids {
             plan.node(*id, &nodes[id]);
@@ -821,10 +843,11 @@ impl Plan<'_> {
                 half,
                 self.road_mask,
                 &RoadMaskBitmap::new_empty(),
+                self.ground,
             )
         };
         let find = |o: (f64, f64)| {
-            kerb_cell(o, side, half, self.road_mask, self.paths)
+            kerb_cell(o, side, half, self.road_mask, self.paths, self.ground)
                 .filter(|&(x, z, _)| self.paths.contains(x, z))
         };
         let clear = |&(x, z, _): &(i32, i32, i32)| self.walkways.clear(x, z);
@@ -925,6 +948,7 @@ fn kerb_cell(
     half: i32,
     road_mask: &RoadMaskBitmap,
     paths: &RoadMaskBitmap,
+    ground: Ground<'_>,
 ) -> Option<(i32, i32, i32)> {
     let cell = |off: i32| {
         (
@@ -950,7 +974,12 @@ fn kerb_cell(
             .unwrap_or(off)
     };
     let (x, z) = cell(off);
-    Some((x, z, off))
+    if (ground.stands)(x, z) {
+        return Some((x, z, off));
+    }
+    // A wall or water where the road stops: the road's own edge, if no lane runs there.
+    let (ix, iz) = cell(off - 1);
+    ((ground.stands)(ix, iz) && !(ground.lane)(ix, iz)).then_some((ix, iz, off - 1))
 }
 
 /// In a junction paved wall to wall a head stands on the nearest traffic island, this
@@ -959,13 +988,19 @@ const ISLAND_REACH: i32 = 8;
 
 /// The nearest cell off the road within ISLAND_REACH of `origin`, as a kerb one block out,
 /// so that a mast from it stays short.
-fn island_cell(origin: (f64, f64), road_mask: &RoadMaskBitmap) -> Option<(i32, i32, i32)> {
+fn island_cell(
+    origin: (f64, f64),
+    road_mask: &RoadMaskBitmap,
+    ground: Ground<'_>,
+) -> Option<(i32, i32, i32)> {
     let (ox, oz) = (origin.0.floor() as i32, origin.1.floor() as i32);
     (1..=ISLAND_REACH).find_map(|r| {
         (-r..=r)
             .flat_map(|dx| (-r..=r).map(move |dz| (dx, dz)))
             .filter(|&(dx, dz)| dx.abs().max(dz.abs()) == r)
-            .filter(|&(dx, dz)| !road_mask.contains(ox + dx, oz + dz))
+            .filter(|&(dx, dz)| {
+                !road_mask.contains(ox + dx, oz + dz) && (ground.stands)(ox + dx, oz + dz)
+            })
             .min_by_key(|&(dx, dz)| (dx * dx + dz * dz, dx, dz))
             .map(|(dx, dz)| (ox + dx, oz + dz, 1))
     })
@@ -1318,11 +1353,18 @@ mod tests {
         let origin = (0.5, 0.5);
         // Without the sidewalk known, the pole crosses it; with it, it stands on its edge.
         assert_eq!(
-            kerb_cell(origin, (0.0, 1.0), 3, &mask, &RoadMaskBitmap::new_empty()),
+            kerb_cell(
+                origin,
+                (0.0, 1.0),
+                3,
+                &mask,
+                &RoadMaskBitmap::new_empty(),
+                Ground::open()
+            ),
             Some((0, 7, 7))
         );
         assert_eq!(
-            kerb_cell(origin, (0.0, 1.0), 3, &mask, &paths),
+            kerb_cell(origin, (0.0, 1.0), 3, &mask, &paths, Ground::open()),
             Some((0, 4, 4))
         );
     }
@@ -1334,12 +1376,47 @@ mod tests {
         let mask = road_mask((-30..=30).flat_map(|x| (-5..=2).map(move |z| (x, z))));
         let none = RoadMaskBitmap::new_empty();
         assert_eq!(
-            kerb_cell((0.5, 0.5), (0.0, 1.0), 5, &mask, &none),
+            kerb_cell((0.5, 0.5), (0.0, 1.0), 5, &mask, &none, Ground::open()),
             Some((0, 3, 3))
         );
         assert_eq!(
-            kerb_cell((0.5, 0.5), (0.0, -1.0), 5, &mask, &none),
+            kerb_cell((0.5, 0.5), (0.0, -1.0), 5, &mask, &none, Ground::open()),
             Some((0, -6, 6))
+        );
+    }
+
+    #[test]
+    fn a_pole_never_stands_in_a_wall() {
+        // The road paves out to z = 2; a house front stands at z = 3.
+        let mask = road_mask((-30..=30).flat_map(|x| (-5..=2).map(move |z| (x, z))));
+        let none = RoadMaskBitmap::new_empty();
+        let wall = |_: i32, z: i32| z != 3;
+        let ground = |lane: &'static (dyn Fn(i32, i32) -> bool + Sync)| Ground {
+            stands: &wall,
+            lane,
+        };
+        // The road's edge takes it where no lane runs there.
+        assert_eq!(
+            kerb_cell(
+                (0.5, 0.5),
+                (0.0, 1.0),
+                1,
+                &mask,
+                &none,
+                ground(&|_, _| false)
+            ),
+            Some((0, 2, 2))
+        );
+        assert_eq!(
+            kerb_cell(
+                (0.5, 0.5),
+                (0.0, 1.0),
+                1,
+                &mask,
+                &none,
+                ground(&|_, _| true)
+            ),
+            None
         );
     }
 
@@ -1357,6 +1434,7 @@ mod tests {
             drives_on_left: false,
             road_mask: &mask,
             paths: &paths,
+            ground: Ground::open(),
             walkways: Walkways {
                 lines: (-30..=30)
                     .map(|x| (x, line_z))

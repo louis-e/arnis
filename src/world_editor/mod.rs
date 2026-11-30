@@ -301,6 +301,13 @@ pub struct WorldEditor<'a> {
     carriageway: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
     /// The streets run a block below their sidewalks, if any. Shared with the tile editors.
     sunk_streets: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
+    /// While a building draws: what it sets out in front of its walls keeps the street clear.
+    relief_guard: bool,
+    /// The cells of squares and pedestrian areas. Shared with the tile editors.
+    squares: Option<Arc<fnv::FnvHashSet<(i32, i32)>>>,
+    /// Walkway cells, then driveway and alley cells, beside sunk streets, packed and sorted.
+    /// Shared with the tile editors.
+    walks_by_sunk: Option<Arc<(Vec<u64>, Vec<u64>)>>,
     /// The sidewalks and paths mapped as their own ways, which a road's parking rows and
     /// second lane stop at. Shared via Arc with the tile editors.
     mapped_paths: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
@@ -459,6 +466,9 @@ impl<'a> WorldEditor<'a> {
             sealed_surface: None,
             carriageway: None,
             sunk_streets: None,
+            relief_guard: false,
+            squares: None,
+            walks_by_sunk: None,
             mapped_paths: None,
             junctions: None,
             kerb_strips: None,
@@ -549,6 +559,9 @@ impl<'a> WorldEditor<'a> {
             sealed_surface: None,
             carriageway: None,
             sunk_streets: None,
+            relief_guard: false,
+            squares: None,
+            walks_by_sunk: None,
             mapped_paths: None,
             junctions: None,
             kerb_strips: None,
@@ -639,6 +652,9 @@ impl<'a> WorldEditor<'a> {
             sealed_surface: None,
             carriageway: None,
             sunk_streets: None,
+            relief_guard: false,
+            squares: None,
+            walks_by_sunk: None,
             mapped_paths: None,
             junctions: None,
             kerb_strips: None,
@@ -821,6 +837,55 @@ impl<'a> WorldEditor<'a> {
     #[inline]
     pub fn on_sunk_street(&self, x: i32, z: i32) -> bool {
         self.sunk_streets.as_ref().is_some_and(|m| m.contains(x, z))
+    }
+
+    pub fn set_squares(&mut self, squares: Arc<fnv::FnvHashSet<(i32, i32)>>) {
+        self.squares = (!squares.is_empty()).then_some(squares);
+    }
+
+    /// Whether (x, z) lies in a square or pedestrian area.
+    pub fn in_square(&self, x: i32, z: i32) -> bool {
+        self.squares.as_ref().is_some_and(|s| s.contains(&(x, z)))
+    }
+
+    pub fn set_walks_by_sunk(&mut self, cells: Arc<(Vec<u64>, Vec<u64>)>) {
+        self.walks_by_sunk = (!cells.0.is_empty() || !cells.1.is_empty()).then_some(cells);
+    }
+
+    /// Whether a footway, path or cycleway runs at (x, z) beside a sunk street.
+    pub fn walks_by_sunk(&self, x: i32, z: i32) -> bool {
+        let key = crate::element_processing::highways::pack_xz(x, z);
+        self.walks_by_sunk
+            .as_ref()
+            .is_some_and(|c| c.0.binary_search(&key).is_ok())
+    }
+
+    /// Whether a driveway or an alley runs at (x, z) beside a sunk street.
+    pub fn drives_by_sunk(&self, x: i32, z: i32) -> bool {
+        let key = crate::element_processing::highways::pack_xz(x, z);
+        self.walks_by_sunk
+            .as_ref()
+            .is_some_and(|c| c.1.binary_search(&key).is_ok())
+    }
+
+    pub fn set_relief_guard(&mut self, on: bool) {
+        self.relief_guard = on;
+    }
+
+    /// Whether a building's relief at (x, y, z) would stand in a street: on the lanes up to a
+    /// ground floor's height, or at body height on the only row of sidewalk beside them.
+    fn in_street_clearance(&self, x: i32, y: i32, z: i32) -> bool {
+        if self.carriageway.is_none() || self.on_wall_footprint(x, z) {
+            return false;
+        }
+        let h = y - self.get_ground_level(x, z);
+        if self.on_carriageway(x, z) {
+            return (1..=4).contains(&h);
+        }
+        (1..=2).contains(&h)
+            && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|&(dx, dz)| self.on_carriageway(x + dx, z + dz))
     }
 
     /// Whether town streets are lowered in this world.
@@ -3251,6 +3316,13 @@ impl<'a> WorldEditor<'a> {
         }
         // Drop writes to regions already flushed to disk (stream-to-disk eviction).
         if self.is_region_flushed(x, z) {
+            return;
+        }
+        // A building's relief goes only into empty cells, and never into the street.
+        if self.relief_guard
+            && override_whitelist.is_some_and(|w| w.contains(&AIR))
+            && self.in_street_clearance(x, absolute_y, z)
+        {
             return;
         }
         // A tile's halo repeats what the owning tile draws there, and the merge lets
