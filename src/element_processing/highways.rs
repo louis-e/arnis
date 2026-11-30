@@ -2347,13 +2347,10 @@ fn generate_highways_internal(
             };
             // Where the kerb along a street drops: crossings, and driveways and alleys meeting it.
             let crossing_way = way.tags.get("highway").map(String::as_str) == Some("service")
-                || ["crossing", "footway", "cycleway", "path"].iter().any(|k| {
-                    match way.tags.get(*k).map(String::as_str) {
-                        Some("crossing") => true,
-                        Some(v) => *k == "crossing" && v != "no",
-                        None => false,
-                    }
-                });
+                || crosses_the_road(&way.tags);
+            // Only what drives on a sunk street, or crosses it, is drawn down with it; a
+            // sidewalk or a cycle track along it keeps the curb's level.
+            let sinks_with_street = is_carriageway(highway_type) || crossing_way;
             // A sidewalk, or a crossing out to the lanes, is drawn over a road's parking row
             // though not over its lanes, so the two meet at the kerb whichever is built first.
             let is_sidewalk = matches!(
@@ -2688,6 +2685,7 @@ fn generate_highways_internal(
                             }
                             _ if offset == 0
                                 && !is_bridge_ramp
+                                && sinks_with_street
                                 && editor.on_sunk_street(cx, cz) =>
                             {
                                 own - 1
@@ -2793,6 +2791,18 @@ fn generate_highways_internal(
                                 let set_x: i32 = x + dx;
                                 let set_z: i32 = z + dz;
                                 if cut_here(editor, dx, dz, set_x, set_z) {
+                                    continue;
+                                }
+                                // A sunk street's lanes are its own: a sidewalk mapped across
+                                // them would leave a block standing in the street, and its level
+                                // would lift the street where it is drawn after.
+                                if flatten_width
+                                    && offset == 0
+                                    && !sinks_with_street
+                                    && bridge_member.is_none()
+                                    && !is_bridge_ramp
+                                    && editor.on_sunk_street(set_x, set_z)
+                                {
                                     continue;
                                 }
                                 if drown_over_water
@@ -3357,10 +3367,23 @@ fn generate_highways_internal(
             }
             for cell in strip {
                 let (x, z) = cell.cell;
+                // The street's own cells, when it is sunk.
+                if editor.on_sunk_street(x, z) {
+                    continue;
+                }
                 let block = paving_block(x, z, block_types);
                 match levels.get(&cell.from) {
                     Some(&(y, true)) => {
-                        editor.set_block_absolute(block, x, y, z, None, Some(surface_protect))
+                        // A road or another strip has laid this cell at its own level.
+                        if editor.surface_override(x, z).is_some_and(|laid| laid != y) {
+                            continue;
+                        }
+                        editor.set_block_absolute(block, x, y, z, None, Some(surface_protect));
+                        if editor.surface_override(x, z).is_none()
+                            && editor.get_block_absolute(x, y, z) == Some(block)
+                        {
+                            editor.register_road_surface_y(x, z, y);
+                        }
                     }
                     Some(&(y, false)) => {
                         editor.set_block(block, x, y, z, None, Some(surface_protect))
@@ -4280,8 +4303,8 @@ pub fn collect_road_surface_coords(
 /// A street run a block below its sidewalks: a town street for traffic, at grade, with
 /// sidewalks tagged or buildings along most of it. Driveways, parking aisles, shared
 /// surfaces and motorways stay level.
-/// Some(true) for a street that sinks, Some(false) for one that would but for the buildings
-/// along it, None for everything that stays level.
+/// Some(true) for a street that sinks, Some(false) for one that sinks only beside or between
+/// sunk streets, None for everything that stays level.
 fn street_sinks(way: &ProcessedWay, walls: &CoordinateBitmap, scale: f64) -> Option<bool> {
     let tags = &way.tags;
     let street = tags.get("highway").is_some_and(|k| {
@@ -4323,11 +4346,12 @@ fn street_sinks(way: &ProcessedWay, walls: &CoordinateBitmap, scale: f64) -> Opt
             tagged = true;
         }
     }
-    (!tagged).then(|| lined_by_buildings(&way.nodes, walls, scale))
+    Some(!tagged && lined_by_buildings(&way.nodes, walls, scale))
 }
 
-/// Which streets sink, by way id. A street that misses only for the buildings along it sinks
-/// too where sunk streets meet both its ends, so a stretch past a park keeps the street's level.
+/// Which streets sink, by way id. A town street that would stay level sinks too where it runs
+/// beside a sunk street, or where sunk streets meet both its ends, so a stretch past a park or
+/// the other half of a dual carriageway keeps the street's level.
 fn sunk_way_ids(
     elements: &[ProcessedElement],
     walls: &CoordinateBitmap,
@@ -4350,6 +4374,9 @@ fn sunk_way_ids(
             None => {}
         }
     }
+    // Twice, for a road of three carriageways side by side.
+    let maybe = sink_alongside(maybe, elements, &mut sunk, scale);
+    let maybe = sink_alongside(maybe, elements, &mut sunk, scale);
     let mut nodes: FnvHashMap<(i32, i32), u32> = FnvHashMap::default();
     let count = |w: &ProcessedWay, nodes: &mut FnvHashMap<(i32, i32), u32>| {
         let mut own: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
@@ -4374,8 +4401,21 @@ fn sunk_way_ids(
         };
         n.map(|n| (n.x, n.z))
     };
+    // A link tagged without sidewalks between two sunk streets is often one lane of a
+    // junction whose others stay level; only untagged streets are bridged.
+    let untagged = |w: &ProcessedWay| {
+        ![
+            "sidewalk",
+            "sidewalk:both",
+            "sidewalk:left",
+            "sidewalk:right",
+        ]
+        .iter()
+        .any(|k| w.tags.contains_key(*k))
+    };
     let bridged: Vec<&ProcessedWay> = maybe
         .into_iter()
+        .filter(|w| untagged(w))
         .filter(|w| {
             [false, true]
                 .iter()
@@ -4389,10 +4429,37 @@ fn sunk_way_ids(
     (sunk, nodes)
 }
 
+/// A footway, path or cycle track that crosses a road: it lies on the road with it.
+fn crosses_the_road(tags: &HashMap<String, String>) -> bool {
+    ["crossing", "footway", "cycleway", "path"].iter().any(|k| {
+        match tags.get(*k).map(String::as_str) {
+            Some("crossing") => true,
+            Some(v) => *k == "crossing" && v != "no",
+            None => false,
+        }
+    })
+}
+
 /// Whether buildings stand within about 20 m of at least half the way, on one side or the other.
 fn lined_by_buildings(nodes: &[ProcessedNode], walls: &CoordinateBitmap, scale: f64) -> bool {
     let reach = (20.0 * scale).round().max(4.0) as i32;
     let (mut samples, mut lined) = (0u32, 0u32);
+    along_way(nodes, 4.0, |cx, cz, ux, uz| {
+        samples += 1;
+        let hit = [1.0, -1.0].iter().any(|side| {
+            (3..=reach).any(|d| {
+                let d = f64::from(d) * side;
+                walls.contains((cx - uz * d).round() as i32, (cz + ux * d).round() as i32)
+            })
+        });
+        lined += u32::from(hit);
+    });
+    samples > 0 && lined * 2 >= samples
+}
+
+/// Points every `step` blocks along a way, from 2 blocks into each segment, with the
+/// segment's unit direction.
+fn along_way(nodes: &[ProcessedNode], step: f64, mut f: impl FnMut(f64, f64, f64, f64)) {
     for pair in nodes.windows(2) {
         let (x0, z0) = (f64::from(pair[0].x), f64::from(pair[0].z));
         let (dx, dz) = (f64::from(pair[1].x) - x0, f64::from(pair[1].z) - z0);
@@ -4403,19 +4470,57 @@ fn lined_by_buildings(nodes: &[ProcessedNode], walls: &CoordinateBitmap, scale: 
         let (ux, uz) = (dx / len, dz / len);
         let mut t = 2.0;
         while t < len {
-            let (cx, cz) = (x0 + ux * t, z0 + uz * t);
-            samples += 1;
-            let hit = [1.0, -1.0].iter().any(|side| {
-                (3..=reach).any(|d| {
-                    let d = f64::from(d) * side;
-                    walls.contains((cx - uz * d).round() as i32, (cz + ux * d).round() as i32)
-                })
-            });
-            lined += u32::from(hit);
-            t += 4.0;
+            f(x0 + ux * t, z0 + uz * t, ux, uz);
+            t += step;
         }
     }
-    samples > 0 && lined * 2 >= samples
+}
+
+/// Ways among `maybe` that run beside a sunk street for at least half their length, as the
+/// other carriageway or a turning lane of the same road, so the road is not a trench in a
+/// level one. Their ids join `sunk`; the rest are returned.
+fn sink_alongside<'a>(
+    maybe: Vec<&'a ProcessedWay>,
+    elements: &'a [ProcessedElement],
+    sunk: &mut fnv::FnvHashSet<u64>,
+    scale: f64,
+) -> Vec<&'a ProcessedWay> {
+    let reach = (10.0 * scale).max(3.0);
+    let cell = reach.ceil() as i32;
+    let mut grid: FnvHashMap<(i32, i32), Vec<[f64; 4]>> = FnvHashMap::default();
+    for e in elements {
+        if let ProcessedElement::Way(w) = e {
+            if sunk.contains(&w.id) {
+                along_way(&w.nodes, 2.0, |x, z, ux, uz| {
+                    let key = ((x as i32).div_euclid(cell), (z as i32).div_euclid(cell));
+                    grid.entry(key).or_default().push([x, z, ux, uz]);
+                });
+            }
+        }
+    }
+    // Near a sunk street and running with it, not across it as a side street does.
+    let beside_one = |x: f64, z: f64, ux: f64, uz: f64| {
+        let (kx, kz) = ((x as i32).div_euclid(cell), (z as i32).div_euclid(cell));
+        (-1..=1).any(|i| {
+            (-1..=1).any(|j| {
+                grid.get(&(kx + i, kz + j)).is_some_and(|pts| {
+                    pts.iter().any(|&[px, pz, pux, puz]| {
+                        (px - x).hypot(pz - z) <= reach && (ux * pux + uz * puz).abs() >= 0.9
+                    })
+                })
+            })
+        })
+    };
+    let (beside, rest): (Vec<_>, Vec<_>) = maybe.into_iter().partition(|w| {
+        let (mut samples, mut hits) = (0u32, 0u32);
+        along_way(&w.nodes, 2.0, |x, z, ux, uz| {
+            samples += 1;
+            hits += u32::from(beside_one(x, z, ux, uz));
+        });
+        samples > 0 && hits * 2 >= samples
+    });
+    sunk.extend(beside.iter().map(|w| w.id));
+    rest
 }
 
 /// True for highway types that carry vehicles rather than people on foot, bike or horse.
@@ -4557,7 +4662,7 @@ pub fn collect_road_and_carriageway_coords(
     // The sunk streets' whole stamps, parking rows and paint with them, never under a wall.
     let sunk_streets = || {
         if !sink {
-            return CoordinateBitmap::new_empty();
+            return (CoordinateBitmap::new_empty(), Vec::new());
         }
         let (ids, sunk_nodes) = sunk_way_ids(elements, building_footprints, scale);
         // Where a sunk street ends on a road that stays level, the junction keeps that road's
@@ -4642,12 +4747,42 @@ pub fn collect_road_and_carriageway_coords(
                 }
             }
         }
-        sunk
+        // A sidewalk or cycle track mapped over the street's parking rows keeps the curb's
+        // level; only those in the lanes are left to the street.
+        let mut walked = Vec::new();
+        stamp_highway_surfaces(
+            elements,
+            editor,
+            scale,
+            water_detail,
+            building_footprints,
+            Some(&paths),
+            |e| {
+                matches!(e, ProcessedElement::Way(w)
+                    if surface_highway_type(w).is_some_and(|t| !is_carriageway(t))
+                        && !crosses_the_road(&w.tags))
+            },
+            false,
+            |_, x, z| {
+                if sunk.contains(x, z) {
+                    walked.push((x, z));
+                }
+            },
+            |_, _| {},
+        );
+        (sunk, walked)
     };
-    let (((mut roads, mut carriageways, mut cut), (odd_roads, odd_carriageways, odd_cut)), sunk) =
-        rayon::join(|| rayon::join(|| half(0), || half(1)), sunk_streets);
+    let (
+        ((mut roads, mut carriageways, mut cut), (odd_roads, odd_carriageways, odd_cut)),
+        (mut sunk, walked),
+    ) = rayon::join(|| rayon::join(|| half(0), || half(1)), sunk_streets);
     roads.union_with(&odd_roads);
     carriageways.union_with(&odd_carriageways);
+    for (x, z) in walked {
+        if !carriageways.contains(x, z) {
+            sunk.clear(x, z);
+        }
+    }
     drop((odd_roads, odd_carriageways));
     cut.extend(odd_cut);
     cut.sort_unstable();
@@ -9229,6 +9364,40 @@ mod tests {
     }
 
     #[test]
+    fn the_other_carriageway_of_a_sunk_road_sinks_with_it_and_a_cross_street_does_not() {
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 199, 99).unwrap();
+        let open = CoordinateBitmap::new(&xzbbox);
+        let elems = vec![
+            line_way(
+                1,
+                &[(10, 40), (190, 40)],
+                &[
+                    ("highway", "secondary"),
+                    ("sidewalk", "right"),
+                    ("oneway", "yes"),
+                ],
+            ),
+            line_way(
+                2,
+                &[(190, 47), (10, 47)],
+                &[
+                    ("highway", "secondary"),
+                    ("sidewalk", "no"),
+                    ("oneway", "yes"),
+                ],
+            ),
+            line_way(
+                3,
+                &[(100, 0), (100, 99)],
+                &[("highway", "secondary"), ("sidewalk", "no")],
+            ),
+        ];
+        let (ids, _) = sunk_way_ids(&elems, &open, 1.0);
+        assert!(ids.contains(&1) && ids.contains(&2));
+        assert!(!ids.contains(&3));
+    }
+
+    #[test]
     fn town_streets_sink_below_their_sidewalks_and_the_rest_stay_level() {
         let xzbbox = XZBBox::rect_from_min_max(0, 0, 199, 99).unwrap();
         let way = |tags: &[(&str, &str)]| match line_way(1, &[(10, 50), (190, 50)], tags) {
@@ -9296,8 +9465,14 @@ mod tests {
             line_way(5, &[(120, 20), (180, 20)], &walked),
             // A railway across the first of them.
             line_way(6, &[(30, 5), (30, 35)], &[("railway", "rail")]),
+            // A sidewalk mapped along the last, over its parking row.
+            line_way(
+                7,
+                &[(125, 23), (175, 23)],
+                &[("highway", "footway"), ("footway", "sidewalk")],
+            ),
         ];
-        let sunk = collect_road_and_carriageway_coords(
+        let coords = collect_road_and_carriageway_coords(
             &elems,
             &editor,
             &xzbbox,
@@ -9305,8 +9480,16 @@ mod tests {
             Default::default(),
             &CoordinateBitmap::new_empty(),
             true,
-        )
-        .sunk;
+        );
+        let sunk = &coords.sunk;
+        for x in 130..=170 {
+            if !coords.carriageways.contains(x, 23) {
+                assert!(
+                    !sunk.contains(x, 23),
+                    "the sidewalk keeps the curb's level at {x}"
+                );
+            }
+        }
         assert!(sunk.contains(60, 70));
         assert!(
             !sunk.contains(100, 70),

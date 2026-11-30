@@ -823,6 +823,11 @@ impl<'a> WorldEditor<'a> {
         self.sunk_streets.as_ref().is_some_and(|m| m.contains(x, z))
     }
 
+    /// Whether town streets are lowered in this world.
+    pub fn lowers_streets(&self) -> bool {
+        self.sunk_streets.is_some()
+    }
+
     /// Sets the mapped sidewalk and path mask (shared across the main and tile editors).
     pub fn set_mapped_paths(&mut self, mask: Arc<crate::floodfill_cache::CoordinateBitmap>) {
         self.mapped_paths = Some(mask);
@@ -2001,6 +2006,7 @@ impl<'a> WorldEditor<'a> {
         match worker.send(rx, rz, region) {
             Ok(()) => {
                 self.flushed_regions.insert((rx, rz));
+                self.world.cleared.remove(&(rx, rz));
                 Ok(true)
             }
             Err((region, err)) => {
@@ -3185,6 +3191,17 @@ impl<'a> WorldEditor<'a> {
         );
     }
 
+    /// Empties a cell on purpose. Unlike a plain AIR write, a neighbouring tile's halo does not
+    /// fill it again when the tiles are merged.
+    pub fn clear_block_absolute(&mut self, x: i32, y: i32, z: i32) {
+        self.set_block_absolute(AIR, x, y, z, None, Some(&[]));
+        self.world
+            .cleared
+            .entry((x >> 9, z >> 9))
+            .or_default()
+            .push((x, y, z));
+    }
+
     /// Sets a block of the specified type at the given coordinates with absolute Y value.
     #[inline]
     pub fn set_block_absolute(
@@ -3400,6 +3417,7 @@ impl<'a> WorldEditor<'a> {
     #[cfg(test)]
     pub(crate) fn evict_region(&mut self, rx: i32, rz: i32) {
         self.world.regions.remove(&(rx, rz));
+        self.world.cleared.remove(&(rx, rz));
         self.flushed_regions.insert((rx, rz));
     }
 

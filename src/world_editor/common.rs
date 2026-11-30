@@ -1539,6 +1539,9 @@ pub(crate) type CoordMap<V> =
 #[derive(Default)]
 pub(crate) struct WorldToModify {
     pub regions: CoordMap<RegionToModify>,
+    /// Cells a tile emptied on purpose, by region. A neighbour's halo writes into any empty
+    /// cell, so a merge empties these again after it.
+    pub cleared: CoordMap<Vec<(i32, i32, i32)>>,
 }
 
 impl WorldToModify {
@@ -1950,7 +1953,25 @@ impl WorldToModify {
         authoritative_max_x: i32,
         authoritative_max_z: i32,
     ) {
-        for ((region_x, region_z), other_region) in other.regions {
+        let WorldToModify {
+            regions: other_regions,
+            cleared: other_cleared,
+        } = other;
+        let mut touched: Vec<(i32, i32)> = other_regions.keys().copied().collect();
+        for (region, cells) in other_cleared {
+            let own: Vec<(i32, i32, i32)> = cells
+                .into_iter()
+                .filter(|&(x, _, z)| {
+                    (authoritative_min_x..=authoritative_max_x).contains(&x)
+                        && (authoritative_min_z..=authoritative_max_z).contains(&z)
+                })
+                .collect();
+            if !own.is_empty() {
+                self.cleared.entry(region).or_default().extend(own);
+                touched.push(region);
+            }
+        }
+        for ((region_x, region_z), other_region) in other_regions {
             // Region block-coordinate bounds (32 chunks × 16 blocks = 512 per side)
             let r_min_x = region_x << 9;
             let r_max_x = r_min_x + 511;
@@ -2044,6 +2065,19 @@ impl WorldToModify {
                 }
 
                 Self::merge_chunk_lists(self_chunk, other_chunk.other);
+            }
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        for region in touched {
+            let Some(cells) = self.cleared.get(&region) else {
+                continue;
+            };
+            let cells = cells.clone();
+            for (x, y, z) in cells {
+                if self.get_block(x, y, z).is_some_and(|b| b != AIR) {
+                    self.set_block_with_properties(x, y, z, BlockWithProperties::new(AIR, None));
+                }
             }
         }
     }
@@ -2800,6 +2834,38 @@ mod tests {
         let mut merged = vec![entity(1, 3.4)];
         WorldToModify::dedup_extend(&mut merged, &[entity(1, 3.4), entity(2, 3.6)]);
         assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn a_cell_a_tile_cleared_stays_empty_whichever_tile_merges_first() {
+        // Tile A owns x 0..=99 and moved a street's surface from y 10 down to 9, clearing 10;
+        // tile B drew the same street at 10 in its halo.
+        let owner = || {
+            let mut w = WorldToModify::default();
+            w.set_block_with_properties(50, 9, 5, BlockWithProperties::new(STONE, None));
+            w.cleared.entry((0, 0)).or_default().push((50, 10, 5));
+            w
+        };
+        let halo = || {
+            let mut w = WorldToModify::default();
+            w.set_block_with_properties(50, 10, 5, BlockWithProperties::new(STONE, None));
+            w
+        };
+        for owner_first in [true, false] {
+            let mut main = WorldToModify::default();
+            if owner_first {
+                main.merge(owner(), 0, 0, 99, 99);
+                main.merge(halo(), 100, 0, 199, 99);
+            } else {
+                main.merge(halo(), 100, 0, 199, 99);
+                main.merge(owner(), 0, 0, 99, 99);
+            }
+            assert_eq!(main.get_block(50, 9, 5), Some(STONE), "{owner_first}");
+            assert!(
+                main.get_block(50, 10, 5).is_none_or(|b| b == AIR),
+                "{owner_first}"
+            );
+        }
     }
 
     #[test]
