@@ -761,6 +761,11 @@ fn beside_sunk(sunk: &CoordinateBitmap, x: i32, z: i32) -> bool {
         .any(|&(dx, dz)| sunk.contains(x + dx, z + dz))
 }
 
+/// Beside a sunk street or at its corner, as the inside corner of a mouth's curb is.
+fn touches_sunk(sunk: &CoordinateBitmap, x: i32, z: i32) -> bool {
+    (-1..=1).any(|dx| (-1..=1).any(|dz| sunk.contains(x + dx, z + dz)))
+}
+
 pub(crate) fn pack_xz(x: i32, z: i32) -> u64 {
     (u64::from(x as u32) << 32) | u64::from(z as u32)
 }
@@ -5135,7 +5140,7 @@ pub fn collect_road_and_carriageway_coords(
             },
             false,
             |_, x, z| {
-                if !sunk.contains(x, z) && beside_sunk(&sunk, x, z) {
+                if !sunk.contains(x, z) && touches_sunk(&sunk, x, z) {
                     drives.push(pack_xz(x, z));
                 }
             },
@@ -10000,6 +10005,45 @@ mod tests {
         assert!(!sunk.contains(30, 20), "the rails' level crossing");
         assert!(!sunk.contains(31, 21));
         assert!(sunk.contains(150, 20), "a light rail along the street");
+    }
+
+    #[test]
+    fn a_driveway_at_an_angle_drops_its_whole_mouth_to_the_curb() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(199.0, 99.0).unwrap();
+        let editor = WorldEditor::new(
+            std::env::temp_dir(),
+            &xzbbox,
+            crate::coordinate_system::geographic::LLBBox::new(48.0, 11.0, 48.1, 11.1).unwrap(),
+        );
+        let elems = vec![
+            // A street at a slant, so its edge steps, and a driveway meeting it.
+            line_way(
+                1,
+                &[(20, 90), (180, 10)],
+                &[("highway", "residential"), ("sidewalk", "both")],
+            ),
+            line_way(2, &[(80, 10), (100, 50)], &[("highway", "service")]),
+        ];
+        let coords = collect_road_and_carriageway_coords(
+            &elems,
+            &editor,
+            &xzbbox,
+            1.0,
+            Default::default(),
+            &CoordinateBitmap::new_empty(),
+            true,
+            None,
+        );
+        let (sunk, drives) = (&coords.sunk, &coords.walks_by_sunk.1);
+        assert!(sunk.contains(100, 50));
+        let corners: Vec<(i32, i32)> = (70..=110)
+            .flat_map(|x| (10..=60).map(move |z| (x, z)))
+            .filter(|&(x, z)| {
+                !sunk.contains(x, z) && !beside_sunk(sunk, x, z) && touches_sunk(sunk, x, z)
+            })
+            .filter(|&(x, z)| drives.binary_search(&pack_xz(x, z)).is_ok())
+            .collect();
+        assert!(!corners.is_empty(), "the mouth's inside corners");
     }
 
     #[test]
