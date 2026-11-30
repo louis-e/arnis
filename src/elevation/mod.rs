@@ -385,30 +385,56 @@ fn station_crossings(
     bbox: &LLBBox,
     height_grid: &[Vec<f64>],
 ) -> Vec<crate::water_depth::BoreCrossing> {
+    stations
+        .iter()
+        .filter_map(|s| {
+            let h = grid_height_at(bbox, height_grid, s.lat, s.lon)?;
+            Some(depth_over_floor(s.depth, h))
+        })
+        .collect()
+}
+
+/// The crossing a tunnel under dry ground asks for: a rail bore's depth under the lowest
+/// ground along any bored way.
+fn bore_ground_crossing(
+    bores: &[(f64, f64)],
+    bbox: &LLBBox,
+    height_grid: &[Vec<f64>],
+) -> Option<crate::water_depth::BoreCrossing> {
+    let lowest = bores
+        .iter()
+        .filter_map(|&(lat, lon)| grid_height_at(bbox, height_grid, lat, lon))
+        .reduce(f64::min)?;
+    Some(depth_over_floor(
+        crate::element_processing::railways::RAIL_TUNNEL_FLOOR_DEPTH,
+        lowest,
+    ))
+}
+
+/// The room asked is depth + 2 + BORE_ROOM over the floor; a hall or bore wants `depth` under
+/// the ground at `h` metres over the lowest a floor may lie.
+fn depth_over_floor(depth: i32, h: f64) -> crate::water_depth::BoreCrossing {
+    crate::water_depth::BoreCrossing {
+        depth: depth + crate::element_processing::tunnel_grade::FLOOR_GUARD
+            - 2
+            - crate::water_depth::BORE_ROOM,
+        lowest_m: h,
+    }
+}
+
+/// The grid's height at a point inside the area, if it has one.
+fn grid_height_at(bbox: &LLBBox, height_grid: &[Vec<f64>], lat: f64, lon: f64) -> Option<f64> {
     let gh = height_grid.len();
     let gw = height_grid.first().map_or(0, Vec::len);
-    if gw < 2 || gh < 2 {
-        return Vec::new();
+    if gw < 2 || gh < 2 || !peaks::inside(bbox, lat, lon) {
+        return None;
     }
     let (min_lat, max_lat) = (bbox.min().lat(), bbox.max().lat());
     let (min_lon, max_lon) = (bbox.min().lng(), bbox.max().lng());
-    stations
-        .iter()
-        .filter(|s| peaks::inside(bbox, s.lat, s.lon))
-        .filter_map(|s| {
-            let x = ((s.lon - min_lon) / (max_lon - min_lon) * (gw - 1) as f64).round() as usize;
-            let y = ((max_lat - s.lat) / (max_lat - min_lat) * (gh - 1) as f64).round() as usize;
-            let h = *height_grid.get(y)?.get(x)?;
-            // The room asked is depth + 2 + BORE_ROOM over the floor; a hall wants its depth
-            // over the lowest a floor may lie.
-            h.is_finite().then(|| crate::water_depth::BoreCrossing {
-                depth: s.depth + crate::element_processing::tunnel_grade::FLOOR_GUARD
-                    - 2
-                    - crate::water_depth::BORE_ROOM,
-                lowest_m: h,
-            })
-        })
-        .collect()
+    let x = ((lon - min_lon) / (max_lon - min_lon) * (gw - 1) as f64).round() as usize;
+    let y = ((max_lat - lat) / (max_lat - min_lat) * (gh - 1) as f64).round() as usize;
+    let h = *height_grid.get(y)?.get(x)?;
+    h.is_finite().then_some(h)
 }
 
 /// `compute_grid_dims` for a world whose block size is already known.
@@ -610,6 +636,10 @@ pub fn fetch_elevation_data(
     });
     // A station hall needs its depth over the floor too, on the ground over its platform.
     crossings.extend(station_crossings(&hints.stations, bbox, &height_grid));
+    // So does a tunnel under dry ground, where the ground along it is lowest.
+    if hints.bore_lift {
+        crossings.extend(bore_ground_crossing(&hints.bores, bbox, &height_grid));
+    }
     let (band, taller) = if crossings.is_empty() {
         (band, taller)
     } else {
@@ -944,6 +974,29 @@ mod band_tests {
             ..Default::default()
         };
         assert_eq!(pick(&hills, &elsewhere, true), band(false));
+    }
+
+    /// A rail tunnel under the valley floor keeps its cover: the lowest ground along any bored
+    /// way lifts the base until the bore fits over the world's floor.
+    #[test]
+    fn a_tunnel_under_the_lowest_ground_lifts_the_base_until_it_fits() {
+        let grid = vec![
+            vec![10.0, 10.0, 10.0],
+            vec![10.0, 2.0, 10.0],
+            vec![10.0, 10.0, 10.0],
+        ];
+        let centre = (46.005, 7.005);
+        let corner = (46.0099, 7.0001);
+        let c = bore_ground_crossing(&[corner, centre], &bbox(), &grid).unwrap();
+        assert_eq!(c.lowest_m, 2.0);
+        assert!(bore_ground_crossing(&[(47.0, 7.0)], &bbox(), &grid).is_none());
+        // On the area's lowest point the floor sits the bore's depth and the guard under it.
+        let lifted = band(false).with_bore_room(&[c], 2.0, 8.0, 1.0);
+        assert_eq!(
+            lifted.ground_level,
+            -64 + crate::element_processing::railways::RAIL_TUNNEL_FLOOR_DEPTH
+                + crate::element_processing::tunnel_grade::FLOOR_GUARD
+        );
     }
 
     /// A tunnel needs room under its water's carved bed: on the vanilla floor the deepest

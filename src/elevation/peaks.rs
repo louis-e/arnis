@@ -40,6 +40,9 @@ pub struct TerrainHints {
     /// Points along the ways bored as tunnels, so a fit with water over one can leave it
     /// room under the bed.
     pub bores: Vec<(f64, f64)>,
+    /// Whether the fit leaves each bored way its depth over the world's floor under dry
+    /// ground too.
+    pub bore_lift: bool,
     /// The roads, railways and waterways graded into the ground, as `(lat, lon)` lines, so
     /// the detail added to steep, coarsely sampled ground stays off them.
     pub graded: Vec<Vec<(f64, f64)>>,
@@ -83,6 +86,7 @@ impl TerrainHints {
             },
             overture_follows: Self::wants_overture(args),
             bores,
+            bore_lift: wants_structures(args),
             graded,
             // Only a run fitting its own height lifts the terrain for its halls.
             stations: if wants_structures(args) {

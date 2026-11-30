@@ -1953,19 +1953,27 @@ impl WorldToModify {
         authoritative_max_x: i32,
         authoritative_max_z: i32,
     ) {
-        let WorldToModify {
-            regions: other_regions,
-            cleared: other_cleared,
-        } = other;
-        let mut touched: Vec<(i32, i32)> = other_regions.keys().copied().collect();
+        let mut other = other;
+        let other_cleared = std::mem::take(&mut other.cleared);
+        let mut own_cleared = Vec::new();
         for (region, cells) in other_cleared {
+            // A cell the tile filled again after clearing it keeps what it placed there.
             let own: Vec<(i32, i32, i32)> = cells
                 .into_iter()
-                .filter(|&(x, _, z)| {
+                .filter(|&(x, y, z)| {
                     (authoritative_min_x..=authoritative_max_x).contains(&x)
                         && (authoritative_min_z..=authoritative_max_z).contains(&z)
+                        && other.get_block(x, y, z).is_none_or(|b| b == AIR)
                 })
                 .collect();
+            own_cleared.push((region, own));
+        }
+        let WorldToModify {
+            regions: other_regions,
+            ..
+        } = other;
+        let mut touched: Vec<(i32, i32)> = other_regions.keys().copied().collect();
+        for (region, own) in own_cleared {
             if !own.is_empty() {
                 self.cleared.entry(region).or_default().extend(own);
                 touched.push(region);
@@ -2070,15 +2078,15 @@ impl WorldToModify {
         touched.sort_unstable();
         touched.dedup();
         for region in touched {
-            let Some(cells) = self.cleared.get(&region) else {
+            let Some(cells) = self.cleared.get_mut(&region).map(std::mem::take) else {
                 continue;
             };
-            let cells = cells.clone();
-            for (x, y, z) in cells {
+            for &(x, y, z) in &cells {
                 if self.get_block(x, y, z).is_some_and(|b| b != AIR) {
                     self.set_block_with_properties(x, y, z, BlockWithProperties::new(AIR, None));
                 }
             }
+            self.cleared.insert(region, cells);
         }
     }
 
@@ -2866,6 +2874,18 @@ mod tests {
                 "{owner_first}"
             );
         }
+    }
+
+    #[test]
+    fn a_cell_its_own_tile_filled_again_keeps_the_block() {
+        // Tile A lowered the street, then put a snow layer on the new surface, in the cell it
+        // cleared.
+        let mut owner = WorldToModify::default();
+        owner.cleared.entry((0, 0)).or_default().push((50, 10, 5));
+        owner.set_block_with_properties(50, 10, 5, BlockWithProperties::new(SNOW_LAYER, None));
+        let mut main = WorldToModify::default();
+        main.merge(owner, 0, 0, 99, 99);
+        assert_eq!(main.get_block(50, 10, 5), Some(SNOW_LAYER));
     }
 
     #[test]
