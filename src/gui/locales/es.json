@@ -880,7 +880,7 @@
   "lidar_limit_desc": "Lo máximo que descarga una generación en datos láser.",
   "lidar_limit_tip": "Lo máximo que descarga una generación en datos láser. Los escaneos en caché no cuentan. Por encima, sigue sin ellos. Un km² son unos 100–300 MB.",
   "lidar_over_limit": "Datos láser omitidos: el área necesita unos {mb} MB, más que el Límite de descarga de {limit} MB. Auméntalo en Configuración de personalización > Avanzado > Datos láser.",
-  "lowered_streets": "Aceras elevadas",
+  "lowered_streets": "Calles rebajadas",
   "lowered_streets_desc": "Las calles de la ciudad quedan un bloque por debajo de la acera, con bordillo.",
   "lowered_streets_tip": "En zonas urbanas, las calles con acera quedan un bloque por debajo de ella, con un bordillo de piedra. Las entradas de garaje, los aparcamientos, los puentes y las carreteras rurales se quedan a nivel."
 }

@@ -880,7 +880,7 @@
   "lidar_limit_desc": "Höchstens so viel lädt ein Lauf an Laserdaten.",
   "lidar_limit_tip": "Höchstens so viel lädt ein Lauf an Laserdaten. Zwischengespeicherte Scans zählen nicht. Darüber läuft er ohne sie weiter. Ein Quadratkilometer sind etwa 100–300 MB.",
   "lidar_over_limit": "Laserdaten übersprungen: Das Gebiet braucht etwa {mb} MB, mehr als das Download-Limit von {limit} MB. Erhöhen unter Einstellungen > Erweitert > Laserdaten.",
-  "lowered_streets": "Erhöhte Gehwege",
+  "lowered_streets": "Abgesenkte Straßen",
   "lowered_streets_desc": "Stadtstraßen liegen einen Block unter dem Gehweg, mit Bordstein.",
   "lowered_streets_tip": "In bebauten Gebieten liegen Straßen mit Gehweg einen Block tiefer als der Gehweg, gesäumt von einem Bordstein. Einfahrten, Parkplätze, Brücken und Landstraßen bleiben eben."
 }

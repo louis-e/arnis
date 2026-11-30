@@ -880,7 +880,7 @@
   "lidar_limit_desc": "Mest laserdata en körning laddar ner.",
   "lidar_limit_tip": "Mest laserdata en körning laddar ner. Cachade skanningar räknas inte. Över gränsen fortsätter körningen utan dem. En km² är cirka 100–300 MB.",
   "lidar_over_limit": "Laserdata hoppades över: området behöver omkring {mb} MB, mer än Nedladdningsgräns på {limit} MB. Höj den under Anpassningsinställningar > Avancerat > Laserdata.",
-  "lowered_streets": "Upphöjda trottoarer",
+  "lowered_streets": "Sänkta gator",
   "lowered_streets_desc": "Gatorna i stan ligger ett block under trottoaren, med kantsten.",
   "lowered_streets_tip": "I bebyggda områden ligger gator med trottoar ett block lägre än trottoaren, med kantsten. Infarter, parkeringar, broar och landsvägar förblir plana."
 }
