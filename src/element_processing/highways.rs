@@ -4354,10 +4354,7 @@ pub(crate) fn path_core_candidate(
         || stamps_square(way)
         || way.tags.get("tunnel").map(String::as_str) == Some("building_passage")
         || !is_carriageway(highway_type)
-        || matches!(
-            highway_type,
-            "motorway" | "motorway_link" | "trunk" | "trunk_link"
-        )
+        || matches!(highway_type, "motorway" | "motorway_link")
     {
         return None;
     }

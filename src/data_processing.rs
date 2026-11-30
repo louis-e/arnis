@@ -1680,9 +1680,7 @@ pub fn generate_world_with_options(
                 &road_mask,
                 &mapped_paths,
                 crate::element_processing::traffic_lights::Ground {
-                    stands: &|x, z| {
-                        !wall_footprints.contains(x, z) && !editor.is_mapped_water(x, z)
-                    },
+                    stands: &|x, z| !wall_footprints.contains(x, z) && !editor.water_at(x, z),
                     lane: &|x, z| carriageway.contains(x, z),
                 },
                 extras.traffic_lights,
@@ -1856,7 +1854,7 @@ pub fn generate_world_with_options(
         use crate::element_processing::level_crossings::{CrossingPlan, Draw};
         let drives_on_left = sign_region.drives_on_left();
         let post_ground = crate::element_processing::traffic_lights::Ground {
-            stands: &|x, z| !wall_footprints.contains(x, z) && !editor.is_mapped_water(x, z),
+            stands: &|x, z| !wall_footprints.contains(x, z) && !editor.water_at(x, z),
             lane: &|x, z| carriageway.contains(x, z),
         };
         match planned_trains
