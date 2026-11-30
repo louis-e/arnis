@@ -2436,8 +2436,20 @@ fn street_step(
             _ => None,
         }
     } else {
-        let roads: Vec<usize> = sides.iter().map(|s| s.0).collect();
-        let level = sides.iter().map(|s| s.1).max().unwrap_or(y);
+        let high = sides.iter().map(|s| s.1).max().unwrap_or(y);
+        let low = sides.iter().map(|s| s.1).min().unwrap_or(y);
+        // Where the street climbs a block right at the curb, the curb keeps the lower side's
+        // level: a step above it and flush with the upper one, not two blocks over the lower.
+        let level = if any_sunk && high - low == 1 {
+            low
+        } else {
+            high
+        };
+        let roads: Vec<usize> = sides
+            .iter()
+            .filter(|s| level == high || s.1 == level)
+            .map(|s| s.0)
+            .collect();
         Some((level, outer_curb(&roads), any_sunk))
     };
     if let Some((street_level, stair, sunk)) = curb {
@@ -3157,6 +3169,40 @@ mod tests {
         for x in 7..=8 {
             assert_eq!(e.get_block_absolute(x, 2, 5), None, "x={x}");
         }
+    }
+
+    #[test]
+    fn a_curb_where_the_street_climbs_stands_one_step_over_the_lower_side() {
+        use crate::floodfill_cache::CoordinateBitmap;
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        let mut editor = street_editor(&bbox);
+        let mut sunk = CoordinateBitmap::new(&bbox);
+        // A street sunk to 0 along x 10..=14 up to z 9, then a block higher and a lane
+        // narrower (x 10..=13); the sidewalk beside the upper part lies at 2.
+        for x in 0..64 {
+            for z in 0..64 {
+                let street = if z < 10 {
+                    (10..=14).contains(&x)
+                } else {
+                    (10..=13).contains(&x)
+                };
+                let y = if street { i32::from(z >= 10) } else { 2 };
+                if street {
+                    sunk.set(x, z);
+                    editor.register_road_surface_y(x, z, y);
+                }
+                let block = if street {
+                    GRAY_CONCRETE_POWDER
+                } else {
+                    LIGHT_GRAY_CONCRETE_POWDER
+                };
+                editor.set_block_absolute(block, x, y, z, None, None);
+            }
+        }
+        editor.set_sunk_streets(std::sync::Arc::new(sunk));
+        street_step(&mut editor, 14, 2, 10, true, &|_, _, _| true);
+        assert_eq!(editor.get_block_absolute(14, 1, 10), Some(STONE_STAIRS));
+        assert_eq!(editor.get_block_absolute(14, 2, 10), None);
     }
 
     #[test]
