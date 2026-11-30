@@ -2456,10 +2456,17 @@ fn street_step(
             .is_none_or(|b| b == SNOW_LAYER);
         match editor.get_block_absolute(x, top, z) {
             Some(surface) if open => {
-                let driven = editor.on_carriageway(x, z).then_some(STONE_BLOCK_SLAB);
-                // A walkway laid like a road drops in the curb's stone, as one in concrete does.
-                let ramp =
-                    ramp_for(surface).map(|r| if walked_here { STONE_BLOCK_SLAB } else { r });
+                let lanes = editor.on_carriageway(x, z);
+                let driven = lanes.then_some(STONE_BLOCK_SLAB);
+                // Only a level road's lanes keep their dark slab; a walkway or a car park laid
+                // like a road drops in the curb's stone, as one in concrete does.
+                let ramp = ramp_for(surface).map(|r| {
+                    if walked_here || !lanes {
+                        STONE_BLOCK_SLAB
+                    } else {
+                        r
+                    }
+                });
                 if let Some(ramp) = ramp.or(driven) {
                     editor.set_block_absolute(ramp, x, top, z, None, Some(&[]));
                 } else if let Some(stair) = stair {
@@ -2472,16 +2479,30 @@ fn street_step(
     }
     // The sidewalk behind the curb takes the street's level, up to the walls along it. A
     // square keeps its own, which would otherwise step where the sidewalk's reach ends.
-    if !street_here || editor.on_carriageway(x, z) || editor.in_square(x, z) {
+    if !street_here || on_road || editor.on_carriageway(x, z) || editor.in_square(x, z) {
         return 0;
     }
+    // A car park or a yard in asphalt follows only where it runs on from the curb itself; one
+    // behind a sidewalk keeps its level. A path in asphalt is walked on and follows.
+    let lot = !walked_here
+        && !editor.on_mapped_path(x, z)
+        && editor
+            .get_block_absolute(x, y, z)
+            .is_some_and(|b| ramp_for(b).is_some());
+    let lot_on = |dx: i32, dz: i32, k: i32| {
+        (1..k).all(|j| {
+            let (cx, cz) = (x + j * dx, z + j * dz);
+            editor.surface_is_sealed(cx, cz) && !editor.on_mapped_path(cx, cz)
+        })
+    };
     // Only a sidewalk that runs on from the curb: every cell between is sidewalk the same
     // level could reach, so a lawn or a garden beyond keeps its ground.
     let sidewalk_on = |dx: i32, dz: i32, k: i32, level: i32| {
-        (1..k - 1).all(|j| {
-            let (cx, cz) = (x + j * dx, z + j * dz);
-            sidewalk(editor, cx, cz) && (level - editor.get_ground_level(cx, cz)).abs() <= reach
-        })
+        (!lot || lot_on(dx, dz, k))
+            && (1..k - 1).all(|j| {
+                let (cx, cz) = (x + j * dx, z + j * dz);
+                sidewalk(editor, cx, cz) && (level - editor.get_ground_level(cx, cz)).abs() <= reach
+            })
     };
     let look = |want_sunk: bool| {
         SIDES
@@ -2956,10 +2977,14 @@ mod tests {
         let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
         let mut editor = street_editor(&bbox);
         let mut sunk = CoordinateBitmap::new(&bbox);
-        // Street x 10..=14 sunk from 1 to 0; a driveway at 0 (z < 10) and a lot two blocks
-        // too high (z 20..=29) to its east, paving elsewhere.
+        let mut sealed = CoordinateBitmap::new(&bbox);
+        let mut lanes = CoordinateBitmap::new(&bbox);
+        // Street x 10..=14 sunk from 1 to 0; a level road at 0 (z < 10), a car park laid in
+        // the road's asphalt at 1 (z 10..=13) and a lot two blocks too high (z 20..=29) to its
+        // east, paving elsewhere.
         let east = |z: i32| match z {
             0..=9 => (GRAY_CONCRETE_POWDER, 0),
+            10..=13 => (CYAN_TERRACOTTA, 1),
             20..=29 => (GRAY_CONCRETE, 3),
             _ => (LIGHT_GRAY_CONCRETE_POWDER, 1),
         };
@@ -2970,6 +2995,12 @@ mod tests {
                     editor.register_road_surface_y(x, z, 0);
                     (GRAY_CONCRETE_POWDER, 0)
                 } else if x > 14 {
+                    if !(14..20).contains(&z) {
+                        sealed.set(x, z);
+                    }
+                    if z < 10 {
+                        lanes.set(x, z);
+                    }
                     east(z)
                 } else {
                     (LIGHT_GRAY_CONCRETE_POWDER, 1)
@@ -2978,6 +3009,8 @@ mod tests {
             }
         }
         editor.set_sunk_streets(std::sync::Arc::new(sunk));
+        editor.set_sealed_surface(std::sync::Arc::new(sealed));
+        editor.set_carriageway(std::sync::Arc::new(lanes));
         for x in 0..64 {
             for z in 0..64 {
                 let y = if x > 14 { east(z).1 } else { 1 };
@@ -2988,6 +3021,7 @@ mod tests {
             editor.get_block_absolute(15, 1, 5),
             Some(POLISHED_DEEPSLATE_SLAB)
         );
+        assert_eq!(editor.get_block_absolute(15, 1, 12), Some(STONE_BLOCK_SLAB));
         assert_eq!(editor.get_block_absolute(15, 1, 25), Some(STONE_BLOCK_SLAB));
         assert_eq!(editor.get_block_absolute(15, 1, 40), Some(STONE_STAIRS));
         for x in 16..=20 {
@@ -3087,6 +3121,41 @@ mod tests {
                 Some(LIGHT_GRAY_CONCRETE_POWDER),
                 "x={x}"
             );
+        }
+    }
+
+    #[test]
+    fn a_car_park_behind_the_sidewalk_keeps_its_level_and_a_path_in_asphalt_follows() {
+        use crate::floodfill_cache::CoordinateBitmap;
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        let mut e = sunk_street_world(&bbox);
+        // West of the street at z 5, x 2..=6 is a car park in the road's asphalt; at z 6 a
+        // mapped path laid in asphalt.
+        let mut paths = CoordinateBitmap::new(&bbox);
+        let mut sealed = CoordinateBitmap::new(&bbox);
+        for x in 2..=6 {
+            e.set_block_absolute(GRAY_CONCRETE_POWDER, x, 2, 5, None, Some(&[]));
+            e.set_block_absolute(GRAY_CONCRETE, x, 2, 6, None, Some(&[]));
+            sealed.set(x, 5);
+            paths.set(x, 6);
+        }
+        e.set_mapped_paths(std::sync::Arc::new(paths));
+        e.set_sealed_surface(std::sync::Arc::new(sealed));
+        for x in 0..64 {
+            for z in 0..64 {
+                street_step(&mut e, x, sidewalk_y(x), z, true, &|_, _, _| true);
+            }
+        }
+        for x in 2..=6 {
+            assert_eq!(
+                e.get_block_absolute(x, 2, 5),
+                Some(GRAY_CONCRETE_POWDER),
+                "x={x}"
+            );
+            assert_eq!(e.get_block_absolute(x, 2, 6), None, "x={x}");
+        }
+        for x in 7..=8 {
+            assert_eq!(e.get_block_absolute(x, 2, 5), None, "x={x}");
         }
     }
 
