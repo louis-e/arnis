@@ -4586,15 +4586,58 @@ fn sunk_way_ids(
 }
 
 /// The cells of the squares and pedestrian areas mapped as areas.
-pub fn square_cells(elements: &[ProcessedElement]) -> fnv::FnvHashSet<(i32, i32)> {
+pub fn square_cells(
+    elements: &[ProcessedElement],
+    sunk: &CoordinateBitmap,
+    scale: f64,
+) -> fnv::FnvHashSet<(i32, i32)> {
     let mut cells = fnv::FnvHashSet::default();
     for e in elements {
-        if let ProcessedElement::Way(w) = e {
-            if w.tags.get("highway").is_some_and(|h| h == "pedestrian")
-                && w.tags.get("area").is_some_and(|a| a == "yes")
-            {
-                let ring: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
-                cells.extend(crate::floodfill::flood_fill_area(&ring, None));
+        let ProcessedElement::Way(w) = e else {
+            continue;
+        };
+        if w.tags.get("highway").is_none_or(|h| h != "pedestrian") {
+            continue;
+        }
+        if w.tags.get("area").is_some_and(|a| a == "yes") {
+            let ring: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
+            cells.extend(crate::floodfill::flood_fill_area(&ring, None));
+            continue;
+        }
+        // A pedestrian street keeps its level as a square does, over its width, where it meets
+        // a sunk street: only there would the sidewalk behind the curb take it down.
+        let half = highway_block_range("pedestrian", &w.tags, scale).max(1);
+        let meets: Vec<(i32, i32)> = w
+            .nodes
+            .iter()
+            .map(|n| (n.x, n.z))
+            .filter(|&(x, z)| (-2..=2).any(|dx| (-2..=2).any(|dz| sunk.contains(x + dx, z + dz))))
+            .collect();
+        if meets.is_empty() {
+            continue;
+        }
+        let near = |x: i32, z: i32| {
+            meets
+                .iter()
+                .any(|&(mx, mz)| (x - mx).pow(2) + (z - mz).pow(2) <= 16 * 16)
+        };
+        for pair in w.nodes.windows(2) {
+            let (a, b) = ((pair[0].x, pair[0].z), (pair[1].x, pair[1].z));
+            let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).max(1);
+            for s in 0..=steps {
+                let t = f64::from(s) / f64::from(steps);
+                let x = a.0 + (f64::from(b.0 - a.0) * t).round() as i32;
+                let z = a.1 + (f64::from(b.1 - a.1) * t).round() as i32;
+                if !near(x, z) {
+                    continue;
+                }
+                for dx in -half..=half {
+                    for dz in -half..=half {
+                        if dx * dx + dz * dz <= half * half {
+                            cells.insert((x + dx, z + dz));
+                        }
+                    }
+                }
             }
         }
     }
@@ -10005,6 +10048,29 @@ mod tests {
         assert!(!sunk.contains(30, 20), "the rails' level crossing");
         assert!(!sunk.contains(31, 21));
         assert!(sunk.contains(150, 20), "a light rail along the street");
+    }
+
+    #[test]
+    fn a_pedestrian_street_keeps_its_level_where_it_meets_a_sunk_street() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(199.0, 99.0).unwrap();
+        let mut sunk = CoordinateBitmap::new(&xzbbox);
+        for x in 0..200 {
+            for z in 45..=55 {
+                sunk.set(x, z);
+            }
+        }
+        let elems = vec![
+            line_way(1, &[(100, 50), (100, 5)], &[("highway", "pedestrian")]),
+            line_way(2, &[(20, 5), (20, 30)], &[("highway", "pedestrian")]),
+        ];
+        let cells = square_cells(&elems, &sunk, 1.0);
+        assert!(cells.contains(&(100, 40)));
+        assert!(cells.contains(&(101, 42)));
+        assert!(!cells.contains(&(100, 10)), "far from the sunk street");
+        assert!(
+            !cells.iter().any(|&(x, _)| x < 50),
+            "a pedestrian street that meets none"
+        );
     }
 
     #[test]

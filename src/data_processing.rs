@@ -1621,7 +1621,7 @@ pub fn generate_world_with_options(
     editor.set_carriageway(Arc::clone(&carriageway));
     let sunk_streets = Arc::new(sunk_streets);
     let squares = Arc::new(if lowered_streets {
-        highways::square_cells(&elements)
+        highways::square_cells(&elements, &sunk_streets, args.scale)
     } else {
         Default::default()
     });
