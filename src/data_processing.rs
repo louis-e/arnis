@@ -992,6 +992,17 @@ fn macos_available_memory_mb() -> Option<u64> {
         .then(|| total / 100 * u64::from(level) / (1024 * 1024))
 }
 
+/// Where a signal pole or a crossing mast may stand: off walls, and a block clear of mapped
+/// water, whose banks and the water under a bridge's ends reach a block past the map.
+fn post_stands(
+    editor: &WorldEditor,
+    walls: &crate::floodfill_cache::CoordinateBitmap,
+    x: i32,
+    z: i32,
+) -> bool {
+    !walls.contains(x, z) && (-1..=1).all(|dx| (-1..=1).all(|dz| !editor.water_at(x + dx, z + dz)))
+}
+
 /// Generate world with explicit format options (used by GUI for Bedrock support)
 #[allow(clippy::too_many_arguments)]
 pub fn generate_world_with_options(
@@ -1680,7 +1691,7 @@ pub fn generate_world_with_options(
                 &road_mask,
                 &mapped_paths,
                 crate::element_processing::traffic_lights::Ground {
-                    stands: &|x, z| !wall_footprints.contains(x, z) && !editor.water_at(x, z),
+                    stands: &|x, z| post_stands(&editor, &wall_footprints, x, z),
                     lane: &|x, z| carriageway.contains(x, z),
                 },
                 extras.traffic_lights,
@@ -1854,7 +1865,7 @@ pub fn generate_world_with_options(
         use crate::element_processing::level_crossings::{CrossingPlan, Draw};
         let drives_on_left = sign_region.drives_on_left();
         let post_ground = crate::element_processing::traffic_lights::Ground {
-            stands: &|x, z| !wall_footprints.contains(x, z) && !editor.water_at(x, z),
+            stands: &|x, z| post_stands(&editor, &wall_footprints, x, z),
             lane: &|x, z| carriageway.contains(x, z),
         };
         match planned_trains
