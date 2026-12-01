@@ -349,7 +349,7 @@ fn family(stem: &str) -> Option<Family> {
             )
         }
         // Verdigris reads as Hytale's teal zinc.
-        "waxed_oxidized_cut_copper" => rock!(
+        "waxed_oxidized_cut_copper" | "waxed_weathered_cut_copper" => rock!(
             "Metal_Zinc",
             "Metal_Zinc_Stairs",
             "Metal_Zinc_Half",
@@ -658,9 +658,10 @@ fn special(name: &str, props: Option<&Value>) -> Option<HytaleCell> {
         "netherite_block" => HytaleCell::of("Rock_Volcanic_Brick_Smooth"),
         "lapis_block" => HytaleCell::of("Soil_Clay_Smooth_Blue"),
         "redstone_block" => HytaleCell::of("Soil_Clay_Smooth_Red2"),
-        "waxed_copper_block" | "waxed_exposed_copper" | "waxed_exposed_cut_copper" => {
-            HytaleCell::of("Metal_Copper")
-        }
+        "waxed_copper_block"
+        | "waxed_exposed_copper"
+        | "waxed_exposed_cut_copper"
+        | "waxed_exposed_copper_grate" => HytaleCell::of("Metal_Copper"),
         "waxed_oxidized_copper" | "waxed_oxidized_cut_copper" => HytaleCell::of("Metal_Zinc"),
         "amethyst_block" | "budding_amethyst" => HytaleCell::of("Rock_Crystal_Purple_Block"),
         "amethyst_cluster" | "large_amethyst_bud" => HytaleCell::of("Rock_Crystal_Purple_Large"),

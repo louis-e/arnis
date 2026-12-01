@@ -38,11 +38,11 @@ enum Source {
 struct Landmark {
     /// Shown in the placement log line.
     name: &'static str,
-    /// Wikidata QID of the object this model replaces.
+    /// Wikidata QID of the object this model replaces; empty when it has none.
     qid: &'static str,
     /// Fallback identity if the element lost its `wikidata` tag, and mapped parts the model replaces.
     osm_ids: &'static [(&'static str, u64)],
-    /// North-up at one block per metre.
+    /// One block per metre, turned by `turn`.
     model: Source,
     /// Point the anchor is pinned to.
     lat: f64,
@@ -66,6 +66,9 @@ struct Landmark {
     /// Blocks the model stands above its ground, so the build height can count it without
     /// decoding it. A test holds it to the model.
     height: i32,
+    /// Degrees the model is turned clockwise, as in a world made with that `--rotation`, where it
+    /// lands block for block; 0 is north-up.
+    turn: f64,
 }
 
 /// Anchors are measured by matching each model against its real OSM footprint.
@@ -105,6 +108,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 145.0,
         reach_m: 217,
         height: 84,
+        turn: 0.0,
     },
     Landmark {
         name: "Olympiahalle",
@@ -175,6 +179,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 50.0,
         reach_m: 238,
         height: 61,
+        turn: 0.0,
     },
     Landmark {
         name: "Olympia-Schwimmhalle",
@@ -222,6 +227,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 55.0,
         reach_m: 135,
         height: 69,
+        turn: 0.0,
     },
     Landmark {
         name: "Olympiaturm",
@@ -244,6 +250,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 22.0,
         reach_m: 22,
         height: 291,
+        turn: 0.0,
     },
     Landmark {
         name: "Elizabeth Tower",
@@ -264,6 +271,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 8.0,
         reach_m: 13,
         height: 96,
+        turn: 0.0,
     },
     Landmark {
         name: "Sydney Opera House",
@@ -285,6 +293,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 102.0,
         reach_m: 155,
         height: 64,
+        turn: 0.0,
     },
     Landmark {
         name: "Brandenburger Tor",
@@ -305,6 +314,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 38.0,
         reach_m: 46,
         height: 26,
+        turn: 0.0,
     },
     Landmark {
         name: "Reichstagsgebäude",
@@ -325,6 +335,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 74.0,
         reach_m: 92,
         height: 53,
+        turn: 0.0,
     },
     Landmark {
         name: "Elbphilharmonie",
@@ -345,6 +356,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 41.5,
         reach_m: 72,
         height: 100,
+        turn: 0.0,
     },
     Landmark {
         name: "Hollywood Sign",
@@ -364,6 +376,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 10.0,
         reach_m: 58,
         height: 14,
+        turn: 0.0,
     },
     Landmark {
         name: "Stonehenge",
@@ -384,6 +397,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 62.0,
         reach_m: 162,
         height: 8,
+        turn: 0.0,
     },
     Landmark {
         name: "Colosseum",
@@ -406,6 +420,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 80.0,
         reach_m: 100,
         height: 49,
+        turn: 0.0,
     },
     Landmark {
         name: "Cristo Redentor",
@@ -445,6 +460,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 18.0,
         reach_m: 32,
         height: 76,
+        turn: 0.0,
     },
     Landmark {
         name: "Taj Mahal",
@@ -469,6 +485,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 224.0,
         reach_m: 275,
         height: 76,
+        turn: 0.0,
     },
     Landmark {
         name: "Parthenon",
@@ -538,6 +555,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 20.5,
         reach_m: 50,
         height: 18,
+        turn: 0.0,
     },
     Landmark {
         name: "Arc de Triomphe",
@@ -560,6 +578,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 28.0,
         reach_m: 40,
         height: 50,
+        turn: 0.0,
     },
     Landmark {
         name: "Mount Rushmore",
@@ -592,6 +611,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 89.0,
         reach_m: 116,
         height: 85,
+        turn: 0.0,
     },
     Landmark {
         name: "Eiffel Tower",
@@ -641,6 +661,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 66.0,
         reach_m: 90,
         height: 330,
+        turn: 0.0,
     },
     Landmark {
         name: "Gateway Arch",
@@ -664,6 +685,7 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 95.0,
         reach_m: 98,
         height: 192,
+        turn: 0.0,
     },
     Landmark {
         name: "Space Needle",
@@ -686,6 +708,255 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 22.0,
         reach_m: 23,
         height: 186,
+        turn: 0.0,
+    },
+    // New York buildings from hand-written descriptions, each built square to its street front.
+    Landmark {
+        name: "Hotel Chelsea",
+        qid: "Q240711",
+        osm_ids: &[("way", 264_650_642)],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/hotel_chelsea.schem"
+        )),
+        // Middle of the mapped outline; the model is built square to West 23rd Street.
+        lat: 40.744_313_5,
+        lon: -73.996_877_4,
+        anchor_x: 26.0,
+        anchor_z: 15.0,
+        // Row 0 of the description; the floor slab under it is dug in.
+        ground_y: 1,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The outline, short of the neighbours on either side.
+        suppress_half_x: 27.0,
+        suppress_half_z: 15.0,
+        reach_m: 32,
+        height: 58,
+        turn: -29.0,
+    },
+    Landmark {
+        name: "New York Public Library",
+        qid: "Q7013887",
+        // The building and its eleven mapped parts.
+        osm_ids: &[
+            ("way", 265_302_076),
+            ("way", 292_055_454),
+            ("way", 292_055_455),
+            ("way", 292_055_456),
+            ("way", 292_055_457),
+            ("way", 292_055_458),
+            ("way", 292_055_802),
+            ("way", 292_055_803),
+            ("way", 292_055_804),
+            ("way", 292_055_805),
+            ("way", 292_055_806),
+            ("way", 292_055_807),
+        ],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/new_york_public_library.schem"
+        )),
+        // Middle of the mapped outline; terrace and steps reach out onto Fifth Avenue.
+        lat: 40.753_215_5,
+        lon: -73.982_221_9,
+        anchor_x: 44.0,
+        anchor_z: 59.0,
+        // Row 0 of the description; the floor slab under it is dug in.
+        ground_y: 2,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The outline, not Bryant Park behind it.
+        suppress_half_x: 43.0,
+        suppress_half_z: 57.0,
+        reach_m: 91,
+        height: 35,
+        turn: -29.0,
+    },
+    Landmark {
+        name: "Federal Hall",
+        qid: "Q858689",
+        // The hall, its building relation and the mapped portico columns and parts.
+        osm_ids: &[
+            ("way", 109_337_830),
+            ("relation", 11_519_481),
+            ("way", 276_177_584),
+            ("way", 276_177_585),
+            ("way", 276_177_586),
+            ("way", 276_177_587),
+            ("way", 276_177_588),
+            ("way", 276_177_589),
+            ("way", 276_177_590),
+            ("way", 276_177_593),
+            ("way", 276_177_595),
+            ("way", 276_177_598),
+            ("way", 276_177_602),
+            ("way", 276_177_605),
+            ("way", 276_177_607),
+            ("way", 276_177_610),
+            ("way", 276_177_614),
+            ("way", 276_177_616),
+            ("way", 276_177_619),
+        ],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/federal_hall.schem"
+        )),
+        // Middle of the mapped outline; the portico and steps face Wall Street.
+        lat: 40.707_321,
+        lon: -74.010_25,
+        anchor_x: 18.0,
+        anchor_z: 31.0,
+        // Row 0 of the description; the floor slab under it is dug in.
+        ground_y: 1,
+        // The site rises to Pine Street; its median ground is a layer above Wall Street.
+        ground_offset: -1,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The outline, not the tower against its east wall.
+        suppress_half_x: 15.0,
+        suppress_half_z: 29.0,
+        reach_m: 38,
+        height: 21,
+        turn: -36.3,
+    },
+    Landmark {
+        name: "Grand Central Terminal",
+        qid: "Q11290",
+        osm_ids: &[("way", 265_947_358)],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/grand_central_terminal.schem"
+        )),
+        // Middle of the mapped head house, built square to 42nd Street.
+        lat: 40.752_655,
+        lon: -73.977_260_6,
+        anchor_x: 63.0,
+        anchor_z: 54.0,
+        // Row 0 of the description; the floor slab under it is dug in.
+        ground_y: 3,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The head house; the subway entrance canopy at its south-west corner stays.
+        suppress_half_x: 59.0,
+        suppress_half_z: 52.0,
+        reach_m: 83,
+        height: 57,
+        turn: -29.1,
+    },
+    Landmark {
+        name: "New York Stock Exchange",
+        qid: "Q24084031",
+        // The block with the 11 Wall Street tower, its building relation and parts.
+        osm_ids: &[
+            ("way", 278_053_530),
+            ("relation", 11_519_485),
+            ("way", 378_259_074),
+            ("way", 378_259_075),
+            ("way", 378_259_076),
+            ("way", 378_259_077),
+            ("way", 378_259_078),
+            ("way", 378_259_079),
+            ("way", 378_259_080),
+            ("way", 378_259_081),
+            ("way", 378_259_082),
+            ("way", 378_259_083),
+            ("way", 378_259_084),
+        ],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/new_york_stock_exchange.schem"
+        )),
+        // Middle of the mapped block, built square to the Broad Street front.
+        lat: 40.707_039,
+        lon: -74.011_188_1,
+        anchor_x: 24.0,
+        anchor_z: 34.0,
+        // Row 0 of the description; the floor slab under it is dug in.
+        ground_y: 2,
+        // The block rises a storey to New Street; its median ground is a layer above Broad Street.
+        ground_offset: -1,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The block and nothing across its streets.
+        suppress_half_x: 23.0,
+        suppress_half_z: 34.0,
+        reach_m: 44,
+        height: 96,
+        turn: -25.6,
+    },
+    Landmark {
+        name: "St. Paul's Chapel",
+        qid: "Q1325500",
+        // The chapel, its building relation, steeple stages and portico columns.
+        osm_ids: &[
+            ("way", 277_904_752),
+            ("relation", 11_518_959),
+            ("way", 290_510_522),
+            ("way", 290_510_523),
+            ("way", 290_510_524),
+            ("way", 290_510_525),
+            ("way", 290_510_526),
+            ("way", 290_510_527),
+            ("way", 290_510_528),
+            ("way", 290_510_529),
+            ("way", 290_510_530),
+            ("way", 290_510_531),
+            ("way", 290_510_532),
+            ("way", 290_510_533),
+            ("way", 290_510_534),
+            ("way", 290_510_535),
+        ],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/st_pauls_chapel.schem"
+        )),
+        // Middle of the mapped outline, built square to Broadway.
+        lat: 40.711_327,
+        lon: -74.009_223_8,
+        anchor_x: 24.0,
+        anchor_z: 12.0,
+        // Row 0 of the description; the floor slab under it is dug in.
+        ground_y: 1,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The chapel; the churchyard round it stays.
+        suppress_half_x: 24.0,
+        suppress_half_z: 12.0,
+        reach_m: 29,
+        height: 67,
+        turn: -32.8,
+    },
+    Landmark {
+        name: "The Row, Washington Square North",
+        qid: "",
+        // Nos. 1 to 13, which have no Wikidata item: six houses mapped alone and Nos. 7 to 13 as one.
+        osm_ids: &[
+            ("way", 248_166_215),
+            ("way", 248_166_214),
+            ("way", 248_166_216),
+            ("way", 248_166_252),
+            ("way", 248_166_217),
+            ("way", 248_166_213),
+            ("way", 248_166_273),
+        ],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/washington_square_north_row.schem"
+        )),
+        // Middle of the row front; one house description serves all thirteen.
+        lat: 40.731_259,
+        lon: -73.996_06,
+        anchor_x: 61.0,
+        anchor_z: 33.0,
+        // Row 0 of the description; the floor slab under it is dug in.
+        ground_y: 2,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The houses, not the Washington Mews houses behind them.
+        suppress_half_x: 60.0,
+        suppress_half_z: 16.0,
+        reach_m: 71,
+        height: 20,
+        turn: -33.1,
     },
 ];
 
@@ -733,7 +1004,7 @@ pub fn tall_models_in(
                 || e.tags
                     .as_ref()
                     .and_then(|t| t.get("wikidata"))
-                    .is_some_and(|q| q.trim() == landmark.qid)
+                    .is_some_and(|q| landmark.is_qid(q))
         })
     };
     let in_reach = |landmark: &Landmark| {
@@ -760,7 +1031,13 @@ pub fn tall_models_in(
 
 /// Whether a bundled landmark model stands for this Wikidata QID.
 pub fn has_landmark(qid: &str) -> bool {
-    LANDMARKS.iter().any(|l| l.qid == qid)
+    LANDMARKS.iter().any(|l| l.is_qid(qid))
+}
+
+impl Landmark {
+    fn is_qid(&self, qid: &str) -> bool {
+        !self.qid.is_empty() && qid.trim() == self.qid
+    }
 }
 
 /// Whether this run places landmarks: `--props` (else `--no-3d`) allows them, and it builds
@@ -854,7 +1131,7 @@ fn suppressed_by(
     for element in elements {
         let key = (element.kind(), element.id());
         let tags = element.tags();
-        let is_landmark = tags.get("wikidata").map(|q| q.trim()) == Some(landmark.qid)
+        let is_landmark = tags.get("wikidata").is_some_and(|q| landmark.is_qid(q))
             || landmark.osm_ids.contains(&key);
         if is_landmark {
             out.insert(key);
@@ -909,16 +1186,16 @@ fn centroid_xz(element: &ProcessedElement) -> Option<(i32, i32)> {
     (n > 0).then(|| ((sx / n) as i32, (sz / n) as i32))
 }
 
-/// Sine/cosine of the world rotation, matching `map_transformation::rotate`.
+/// Sine/cosine of the world's rotation past the model's turn, matching `map_transformation::rotate`.
 #[inline]
-fn rotation_sin_cos(args: &Args) -> (f64, f64) {
-    args.rotation.to_radians().sin_cos()
+fn rotation_sin_cos(landmark: &Landmark, args: &Args) -> (f64, f64) {
+    (args.rotation - landmark.turn).to_radians().sin_cos()
 }
 
 /// World XZ to model XZ: undo the rotation and the scale.
 #[inline]
 fn to_model_xz(placement: &LandmarkPlacement, args: &Args, wx: f64, wz: f64) -> (f64, f64) {
-    let (sin_t, cos_t) = rotation_sin_cos(args);
+    let (sin_t, cos_t) = rotation_sin_cos(placement.landmark, args);
     let dx = (wx - placement.world_x as f64) / args.scale;
     let dz = (wz - placement.world_z as f64) / args.scale;
     (
@@ -930,7 +1207,7 @@ fn to_model_xz(placement: &LandmarkPlacement, args: &Args, wx: f64, wz: f64) -> 
 /// Model XZ to world XZ, the inverse of `to_model_xz`.
 #[inline]
 fn to_world_xz(placement: &LandmarkPlacement, args: &Args, mx: f64, mz: f64) -> (f64, f64) {
-    let (sin_t, cos_t) = rotation_sin_cos(args);
+    let (sin_t, cos_t) = rotation_sin_cos(placement.landmark, args);
     let dx = (mx - placement.landmark.anchor_x) * args.scale;
     let dz = (mz - placement.landmark.anchor_z) * args.scale;
     (
@@ -1196,7 +1473,9 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
     let base_y = base_ground_y(editor, args, placement);
     // Block states rotate in quarter turns only. Doing it once per palette
     // entry keeps it off the per-voxel path.
-    let quarter = (args.rotation / 90.0).round().rem_euclid(4.0) as u8;
+    let quarter = ((args.rotation - landmark.turn) / 90.0)
+        .round()
+        .rem_euclid(4.0) as u8;
     let palette: Vec<BlockWithProperties> = if quarter == 0 {
         model.palette.clone()
     } else {
@@ -1986,5 +2265,93 @@ mod tests {
                 assert_eq!(has, model.column(x, z).is_some(), "column ({x}, {z})");
             }
         }
+    }
+
+    // In a world turned as the model was drawn, every block lands on its own cell; unturned, the
+    // model turns back by its turn.
+    #[test]
+    fn a_turned_model_lands_block_for_block_in_a_world_turned_alike() {
+        use clap::Parser;
+        let world = |rotation: f64| {
+            Args::parse_from([
+                "arnis".to_string(),
+                "--bbox=40.70,-74.02,40.76,-73.97".to_string(),
+                format!("--rotation={rotation}"),
+            ])
+        };
+        let turned: Vec<&Landmark> = LANDMARKS.iter().filter(|l| l.turn != 0.0).collect();
+        assert!(!turned.is_empty());
+        for l in turned {
+            let placement = LandmarkPlacement {
+                landmark: l,
+                world_x: 100,
+                world_z: -40,
+            };
+            let args = world(l.turn);
+            for (wx, wz) in [(100, -40), (137, 3), (61, -77)] {
+                let (mx, mz) = to_model_xz(&placement, &args, wx as f64 + 0.5, wz as f64 + 0.5);
+                assert_eq!(mx - l.anchor_x, f64::from(wx - 100) + 0.5, "{}", l.name);
+                assert_eq!(mz - l.anchor_z, f64::from(wz + 40) + 0.5, "{}", l.name);
+            }
+            let args = world(0.0);
+            let (wx, wz) = to_world_xz(&placement, &args, l.anchor_x + 10.0, l.anchor_z);
+            let back = (-l.turn).to_radians();
+            assert!((wx - 100.0 - 10.0 * back.cos()).abs() < 1e-9, "{}", l.name);
+            assert!((wz + 40.0 - 10.0 * back.sin()).abs() < 1e-9, "{}", l.name);
+        }
+    }
+
+    // The loader drops a block name it does not know, which would leave a hole in the model.
+    #[test]
+    fn every_landmark_block_is_known() {
+        use std::io::Read;
+        for l in LANDMARKS {
+            let (Source::Schem(bytes) | Source::SchemOnTerrain(bytes) | Source::Terrain(bytes)) =
+                l.model
+            else {
+                continue;
+            };
+            let mut raw = Vec::new();
+            flate2::read::GzDecoder::new(bytes)
+                .read_to_end(&mut raw)
+                .unwrap();
+            let root: Value = fastnbt::from_bytes(&raw).unwrap();
+            let child = |v: &Value, key: &str| match v {
+                Value::Compound(c) => c.get(key).cloned(),
+                _ => None,
+            };
+            let schematic = child(&root, "Schematic").unwrap_or(root);
+            let palette = child(&schematic, "Blocks")
+                .and_then(|b| child(&b, "Palette"))
+                .or_else(|| child(&schematic, "Palette"));
+            let Some(Value::Compound(palette)) = palette else {
+                panic!("{} has no palette", l.name);
+            };
+            let named = palette.keys().filter(|k| *k != "minecraft:air").count();
+            let loaded = load_palettized(bytes).unwrap().palette.len();
+            assert_eq!(loaded, named, "{} drops block names", l.name);
+        }
+    }
+
+    #[test]
+    fn a_landmark_without_a_qid_matches_by_its_ids_only() {
+        let row = LANDMARKS.iter().find(|l| l.qid.is_empty()).unwrap();
+        assert!(!has_landmark(""));
+        let tagged: crate::osm_parser::OsmData = serde_json::from_str(
+            r#"{"elements": [
+                {"type": "node", "id": 1, "lat": 10.0, "lon": 10.0, "tags": {"wikidata": " "}}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(tall_models_in(&tagged, None).is_empty());
+        let mapped: crate::osm_parser::OsmData = serde_json::from_str(
+            r#"{"elements": [
+                {"type": "node", "id": 1, "lat": 40.73, "lon": -73.99},
+                {"type": "way", "id": 248166273, "nodes": [1], "tags": {"building": "university"}}
+            ]}"#,
+        )
+        .unwrap();
+        let found = tall_models_in(&mapped, None);
+        assert!(found.iter().any(|m| m.lat == row.lat), "{found:?}");
     }
 }

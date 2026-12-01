@@ -616,6 +616,12 @@ impl Block {
             527 => "barrier",
             528 => "lime_wool",
             529 => "lime_concrete_powder",
+            // New York landmark models.
+            530 => "pale_oak_fence",
+            531 => "smooth_sandstone_slab",
+            532 => "waxed_exposed_copper_door",
+            533 => "waxed_exposed_copper_grate",
+            534 => "waxed_weathered_cut_copper_slab",
             _ => return None,
         })
         // Block ids are u16 handles; keep the name and property tables in sync
@@ -1598,6 +1604,11 @@ pub const STRIPPED_WARPED_HYPHAE: Block = Block::new(526);
 pub const BARRIER: Block = Block::new(527);
 pub const LIME_WOOL: Block = Block::new(528);
 pub const LIME_CONCRETE_POWDER: Block = Block::new(529);
+pub const PALE_OAK_FENCE: Block = Block::new(530);
+pub const SMOOTH_SANDSTONE_SLAB: Block = Block::new(531);
+pub const WAXED_EXPOSED_COPPER_DOOR: Block = Block::new(532);
+pub const WAXED_EXPOSED_COPPER_GRATE: Block = Block::new(533);
+pub const WAXED_WEATHERED_CUT_COPPER_SLAB: Block = Block::new(534);
 pub const ORANGE_CONCRETE: Block = Block::new(145);
 pub const REDSTONE_LAMP: Block = Block::new(218);
 // Reuses the retired open-trapdoor slot.
