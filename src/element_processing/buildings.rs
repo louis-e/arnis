@@ -19242,26 +19242,45 @@ fn gable_ridge(
         .map(|(&c, _)| c)
         .collect();
     crest.sort_unstable();
-    let spread = |f: fn(&(i32, i32)) -> i32| {
-        let (lo, hi) = crest
-            .iter()
-            .map(f)
-            .fold((i32::MAX, i32::MIN), |(a, b), v| (a.min(v), b.max(v)));
-        hi - lo
-    };
-    let along_x = spread(|c| c.0) >= spread(|c| c.1);
-    let rows: FnvHashSet<i32> = crest
-        .iter()
-        .map(|&(x, z)| if along_x { z } else { x })
-        .collect();
-    if rows.len() > 2 || crest.len() < 3 * rows.len() {
+    if crest.len() < 3 {
         return None;
     }
-    let step = if along_x { (1, 0) } else { (0, 1) };
+    // A turned ridge steps across the grid: measure it along its own axis.
+    let n = crest.len() as f64;
+    let (mx, mz) = crest.iter().fold((0.0, 0.0), |(a, b), &(x, z)| {
+        (a + x as f64 / n, b + z as f64 / n)
+    });
+    let (sxx, szz, sxz) = crest.iter().fold((0.0, 0.0, 0.0), |(a, b, c), &(x, z)| {
+        let (dx, dz) = (x as f64 - mx, z as f64 - mz);
+        (a + dx * dx, b + dz * dz, c + dx * dz)
+    });
+    let angle = 0.5 * (2.0 * sxz).atan2(sxx - szz);
+    let (ax, az) = (angle.cos(), angle.sin());
+    let along = |&(x, z): &(i32, i32)| (x as f64 - mx) * ax + (z as f64 - mz) * az;
+    let across = |&(x, z): &(i32, i32)| ((x as f64 - mx) * -az + (z as f64 - mz) * ax).abs();
+    let (lo, hi) = crest
+        .iter()
+        .map(along)
+        .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    // One or two rows of crest make a ridge; more is a flat deck.
+    if crest.iter().map(across).fold(0.0, f64::max) > 1.5 || hi - lo < 2.0 {
+        return None;
+    }
+    let step = if ax.abs() >= az.abs() {
+        (ax.signum() as i32, 0)
+    } else {
+        (0, az.signum() as i32)
+    };
     let ends: Vec<((i32, i32), (i32, i32))> = crest
         .iter()
-        .flat_map(|&c| [(c, step), (c, (-step.0, -step.1))])
-        .filter(|&(c, d)| !surface.contains_key(&(c.0 + d.0, c.1 + d.1)))
+        .flat_map(|c| {
+            let t = along(c);
+            [
+                (t >= hi - 0.75).then_some((*c, step)),
+                (t <= lo + 0.75).then_some((*c, (-step.0, -step.1))),
+            ]
+        })
+        .flatten()
         .collect();
     Some((ridge, crest, step, ends))
 }
@@ -19288,7 +19307,7 @@ fn generate_gable_chimneys(
         }
         let shared = cells
             .iter()
-            .any(|c| party.contains(&(c.0 + d.0, c.1 + d.1)));
+            .any(|c| (1..=2).any(|k| party.contains(&(c.0 + d.0 * k, c.1 + d.1 * k))));
         let wanted = if shared {
             let key = cells
                 .iter()
@@ -19328,6 +19347,10 @@ fn generate_chimney_breast(
     let Some((ridge, _, step, ends)) = gable_ridge(surface) else {
         return false;
     };
+    let ends: Vec<((i32, i32), (i32, i32))> = ends
+        .into_iter()
+        .filter(|&(c, d)| !surface.contains_key(&(c.0 + d.0, c.1 + d.1)))
+        .collect();
     let abs = config.abs_terrain_offset;
     let eave_y = config.start_y_offset + config.building_height;
     let across = (step.1, step.0);

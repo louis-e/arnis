@@ -761,6 +761,29 @@ fn gable_chimneys_stand_on_the_ridge_ends() {
 }
 
 #[test]
+fn a_turned_ridge_still_finds_its_gable_ends() {
+    // A crest stepping across the grid, as on a house turned off the axes.
+    let surface: RoofSurface = (10..=30)
+        .flat_map(|x| {
+            let z = 14 + (x - 10) / 5;
+            [((x, z), 30), ((x, z + 4), 26), ((x, z - 4), 26)]
+        })
+        .collect();
+    let (_, _, step, ends) = gable_ridge(&surface).expect("a ridge");
+    assert_eq!(step, (1, 0));
+    assert!(ends.contains(&((30, 18), (1, 0))));
+    assert!(ends.contains(&((10, 14), (-1, 0))));
+    let xz = editor_box();
+    let placed = (0..20u64).any(|id| {
+        let mut e = test_editor(&xz);
+        generate_gable_chimneys(&mut e, &surface, 0, id, BRICK, &FnvHashSet::default())
+            && (e.get_block_absolute(10, 31, 14) == Some(BRICK)
+                || e.get_block_absolute(30, 31, 18) == Some(BRICK))
+    });
+    assert!(placed);
+}
+
+#[test]
 fn the_verge_gets_a_soffit_under_the_rule() {
     let soffit = gable_with_eave(EaveKind::Plain);
     // The rake trim west of the gable, one row down the north slope.
