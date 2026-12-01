@@ -802,3 +802,28 @@ fn humanitarian_wall_and_roof_tags_name_the_material() {
     assert!(block.is_some(), "iron sheet names a roof");
     assert!(is_sheet_metal("iron_sheet"));
 }
+
+#[test]
+fn only_a_plain_temple_outline_is_hipped_by_default() {
+    let ring = |pts: &[(i32, i32)]| -> Vec<ProcessedNode> {
+        pts.iter()
+            .chain(pts.first())
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: i as u64,
+                tags: Default::default(),
+                x,
+                z,
+            })
+            .collect()
+    };
+    assert!(near_convex(&ring(&[(0, 0), (30, 2), (28, 22), (-2, 20)])));
+    assert!(!near_convex(&ring(&[
+        (0, 0),
+        (30, 0),
+        (30, 10),
+        (10, 10),
+        (10, 30),
+        (0, 30)
+    ])));
+}

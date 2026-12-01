@@ -2990,7 +2990,7 @@ impl BuildingStyle {
             MaterialRegion::Japan | MaterialRegion::Korea | MaterialRegion::EastAsia
         ) && !roof_ctx.enclosed
             && !element.tags.contains_key("building:part")
-            && element.nodes.len() <= 7
+            && near_convex(&element.nodes)
             && east_asian_sacred(&element.tags, category)
         {
             // An East Asian temple or shrine hall stands under a hipped tile roof, not a flat one.
@@ -18008,6 +18008,48 @@ fn place_pent_roof(
     pent.trim.soffit = true;
     pent.trim.blocked = blocked;
     place_roof_eaves(editor, &seeds, &own, &pent, PitchMode::Stairs);
+}
+
+/// Whether an outline fills nine tenths of its convex hull: a hall a hip can cover cleanly.
+fn near_convex(nodes: &[ProcessedNode]) -> bool {
+    let mut pts: Vec<(i64, i64)> = nodes.iter().map(|n| (n.x as i64, n.z as i64)).collect();
+    let area = |p: &[(i64, i64)]| -> i64 {
+        (0..p.len())
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                a.0 * b.1 - b.0 * a.1
+            })
+            .sum::<i64>()
+            .abs()
+    };
+    let own = area(&pts);
+    pts.sort_unstable();
+    pts.dedup();
+    if pts.len() < 3 || own == 0 {
+        return false;
+    }
+    let cross = |o: (i64, i64), a: (i64, i64), b: (i64, i64)| {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    };
+    let mut hull: Vec<(i64, i64)> = Vec::with_capacity(2 * pts.len());
+    for pass in 0..2 {
+        let start = hull.len();
+        let iter: Box<dyn Iterator<Item = &(i64, i64)>> = if pass == 0 {
+            Box::new(pts.iter())
+        } else {
+            Box::new(pts.iter().rev())
+        };
+        for &p in iter {
+            while hull.len() >= start + 2
+                && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0
+            {
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+    }
+    10 * own >= 9 * area(&hull)
 }
 
 /// Temples, shrines and listed buildings: where East Asian roofs curve and their ridges stand
