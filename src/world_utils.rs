@@ -302,18 +302,19 @@ pub fn remove_untouched_template_region(world_path: &Path) {
 
 /// Seed for a world this build creates now.
 pub fn new_level_seed() -> i64 {
+    let (version, build) = (env!("CARGO_PKG_VERSION"), env!("ARNIS_BUILD_HASH"));
+    // A command-line run with --seed repeats its world, so date and chance stay out.
+    let look = crate::deterministic_rng::world_seed();
+    if look != 0 && !crate::progress::is_running_with_gui() {
+        return level_seed(0, version, build, fmix(look));
+    }
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    level_seed(
-        secs,
-        env!("CARGO_PKG_VERSION"),
-        env!("ARNIS_BUILD_HASH"),
-        crate::progress::is_running_with_gui(),
-    )
+    level_seed(secs, version, build, rand::random())
 }
 
-fn level_seed(secs: u64, version: &str, build: &str, gui: bool) -> i64 {
+fn level_seed(secs: u64, version: &str, build: &str, salt: u64) -> i64 {
     let release = version.split(['-', '+']).next().unwrap_or_default();
     let mut numbers = release.split('.').map(|n| n.parse::<u64>().unwrap_or(0));
     let mut next = |max: u64| numbers.next().unwrap_or(0).min(max);
@@ -329,23 +330,12 @@ fn level_seed(secs: u64, version: &str, build: &str, gui: bool) -> i64 {
         (None, _) if build == "unknown" => 2,
         (None, _) => 3,
     };
-    let os = if cfg!(target_os = "windows") {
-        0
-    } else if cfg!(target_os = "macos") {
-        1
-    } else if cfg!(target_os = "linux") {
-        2
-    } else {
-        3
-    };
-    let parts: [(u64, u32); 7] = [
-        (secs.saturating_sub(1_767_225_600) / 60, 22),
+    let parts: [(u64, u32); 5] = [
+        (secs.saturating_sub(1_767_225_600) / 86_400, 14),
         (version, 12),
         (prefix.unwrap_or(0), 16),
         (state, 2),
-        (os, 2),
-        (u64::from(gui), 1),
-        (u64::from(!cfg!(target_arch = "x86_64")), 1),
+        (salt, 12),
     ];
     let x = parts.iter().rev().fold(0u64, |acc, &(v, bits)| {
         (acc << bits) | (v & ((1u64 << bits) - 1))
@@ -1830,6 +1820,53 @@ mod tests {
     use crate::world_editor::WorldFormat;
 
     #[test]
+    fn new_worlds_get_seeds_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed_of = |name: &str| {
+            let world = dir.path().join(name);
+            write_world_skeleton(&world, name, true).unwrap();
+            let Value::Compound(root) = read_gzip_nbt(&world.join("level.dat")).unwrap() else {
+                panic!("root");
+            };
+            let Some(Value::Compound(data)) = root.get("Data") else {
+                panic!("Data");
+            };
+            let Some(Value::Compound(settings)) = data.get("WorldGenSettings") else {
+                panic!("WorldGenSettings");
+            };
+            match settings.get("seed") {
+                Some(Value::Long(seed)) => *seed,
+                other => panic!("seed is {other:?}"),
+            }
+        };
+        let seeds: std::collections::HashSet<i64> =
+            (0..6).map(|i| seed_of(&format!("World {i}"))).collect();
+        assert!(!seeds.contains(&-1743857021154781143));
+        // Six worlds in a row sharing one seed by chance is about 2^-60.
+        assert!(seeds.len() > 1, "{seeds:?}");
+    }
+
+    #[test]
+    fn level_seeds_are_stable_and_distinct() {
+        let t = 1_800_000_000;
+        let seed = |secs, build, salt| level_seed(secs, "3.5.0", build, salt);
+        assert_eq!(seed(t, "abc1234", 7), seed(t, "abc1234", 7));
+        assert_ne!(seed(t, "abc1234", 7), seed(t, "abc1234-dirty", 7));
+        assert_ne!(seed(t, "abc1234", 7), seed(t, "unknown", 7));
+        assert_ne!(
+            level_seed(t, "3.5.0", "abc1234", 7),
+            level_seed(t, "3.5.1", "abc1234", 7)
+        );
+        let salts: std::collections::HashSet<i64> =
+            (0..4096).map(|salt| seed(t, "abc1234", salt)).collect();
+        assert_eq!(salts.len(), 4096);
+        let days: std::collections::HashSet<i64> = (0..5000)
+            .map(|d| seed(t + d * 86_400, "abc1234", 7))
+            .collect();
+        assert_eq!(days.len(), 5000);
+    }
+
+    #[test]
     fn a_new_world_name_must_be_free_and_land_as_typed() {
         let save = tempfile::tempdir().unwrap();
         fs::create_dir(save.path().join("Paris")).unwrap();
@@ -2973,40 +3010,6 @@ mod lock_tests {
         assert!(bare.join("level.dat").is_file());
         assert!(bare.join("region").is_dir());
         assert!(!bare.join("region").join("r.0.0.mca").exists());
-    }
-
-    #[test]
-    fn a_new_world_gets_its_own_seed() {
-        let dir = tempfile::tempdir().unwrap();
-        let world = dir.path().join("Seeded");
-        write_world_skeleton(&world, "Seeded", true).unwrap();
-        let Value::Compound(root) = read_gzip_nbt(&world.join("level.dat")).unwrap() else {
-            panic!("root");
-        };
-        let Some(Value::Compound(data)) = root.get("Data") else {
-            panic!("Data");
-        };
-        let Some(Value::Compound(settings)) = data.get("WorldGenSettings") else {
-            panic!("WorldGenSettings");
-        };
-        assert!(matches!(settings.get("seed"), Some(Value::Long(s)) if *s != -1743857021154781143));
-    }
-
-    #[test]
-    fn level_seeds_are_stable_and_distinct() {
-        let t = 1_800_000_000;
-        let seed = |secs, version, build| level_seed(secs, version, build, false);
-        assert_eq!(seed(t, "3.5.0", "abc1234"), seed(t, "3.5.0", "abc1234"));
-        assert_ne!(
-            seed(t, "3.5.0", "abc1234"),
-            seed(t, "3.5.0", "abc1234-dirty")
-        );
-        assert_ne!(seed(t, "3.5.0", "abc1234"), seed(t, "3.5.1", "abc1234"));
-        assert_ne!(seed(t, "3.5.0", "abc1234"), seed(t, "3.5.0", "unknown"));
-        let minutes: std::collections::HashSet<i64> = (0..10_000)
-            .map(|m| seed(t + m * 60, "3.5.0", "abc1234"))
-            .collect();
-        assert_eq!(minutes.len(), 10_000);
     }
 
     #[test]
