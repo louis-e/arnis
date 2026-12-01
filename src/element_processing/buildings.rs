@@ -2985,6 +2985,15 @@ impl BuildingStyle {
             (parse_roof_type(roof_shape), true)
         } else if let Some(rt) = measured_roof {
             (rt, true)
+        } else if matches!(
+            roof_ctx.materials,
+            MaterialRegion::Japan | MaterialRegion::Korea | MaterialRegion::EastAsia
+        ) && !roof_ctx.enclosed
+            && !element.tags.contains_key("building:part")
+            && east_asian_sacred(&element.tags, category)
+        {
+            // An East Asian temple or shrine hall stands under a hipped tile roof, not a flat one.
+            (RoofType::Hipped, true)
         } else if let Some(rt) = preset.roof_type.filter(|_| !kind_taken) {
             let should_generate = preset.generate_roof.unwrap_or(rt != RoofType::Flat);
             (rt, should_generate)
@@ -9961,8 +9970,16 @@ fn build_footing(
             .base_course_block
             .unwrap_or_else(|| base_course_for_wall(config.wall_block))
     });
-    let glazed = footing.windows > 0 && plinth.is_some() && !wc.facade(facade).party;
+    let party = wc.facade(facade).party;
+    let glazed = footing.windows > 0 && plinth.is_some() && !party;
     let fc = config.floor_cycle.max(3);
+    // Whole storeys clear of the ground are built as storeys; the plinth takes the rest.
+    let storeys = if plinth.is_some() && !party {
+        ((s - footing.bottom) / fc).clamp(0, config.basement_storeys)
+    } else {
+        0
+    };
+    let plinth_top = s - storeys * fc;
     // Two rows of glass over the sill of each storey clear of the ground.
     let window_row = |y: i32| {
         let k = (s - y + fc - 1) / fc;
@@ -9978,8 +9995,10 @@ fn build_footing(
             }
             continue;
         }
-        let block =
-            plinth.unwrap_or_else(|| facade_texture_block(config.wall_block, bx, y, bz, config));
+        let block = match plinth {
+            Some(p) if y < plinth_top || storeys == 0 => p,
+            _ => facade_texture_block(config.wall_block, bx, y, bz, config),
+        };
         editor.set_block_absolute(block, bx, y + abs, bz, None, None);
     }
 }
@@ -10618,8 +10637,23 @@ fn full_block_like_its_stairs(roof: Block) -> Block {
     match roof {
         TILE_RED | ORANGE_TERRACOTTA => BRICK,
         TILE_ORANGE => GRANITE,
-        _ => roof,
+        _ => stone_of_stairless(roof).unwrap_or(roof),
     }
+}
+
+/// A coloured concrete roof has no stairs or slabs of its own and borrows a stone's; its full
+/// blocks are cut from that stone too, or they stripe the slope.
+fn stone_of_stairless(roof: Block) -> Option<Block> {
+    Some(match roof {
+        WHITE_CONCRETE => SMOOTH_QUARTZ,
+        GRAY_CONCRETE | BLACK_CONCRETE => POLISHED_BLACKSTONE_BRICKS,
+        LIGHT_GRAY_CONCRETE => STONE_BRICKS,
+        LIGHT_BLUE_CONCRETE => POLISHED_DIORITE,
+        CYAN_CONCRETE => DEEPSLATE_BRICKS,
+        GREEN_CONCRETE => MOSSY_COBBLESTONE,
+        BROWN_CONCRETE => MUD_BRICKS,
+        _ => return None,
+    })
 }
 
 /// The roof block under `--surface-patches`: stair-built roofs that are not mapped
@@ -17951,18 +17985,13 @@ fn place_pent_roof(
     place_roof_eaves(editor, &seeds, &own, &pent, PitchMode::Stairs);
 }
 
-/// A traditional East Asian building: a temple or shrine, or one listed or dated old.
-fn east_asian_traditional(
-    tags: &HashMap<String, String>,
-    category: BuildingCategory,
-    era: ArchEra,
-) -> bool {
-    matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
-        || matches!(
-            category,
-            BuildingCategory::Religious | BuildingCategory::Historic
-        )
-        || tags.contains_key("historic")
+/// Temples, shrines and listed buildings: where East Asian roofs curve and their ridges stand
+/// proud. Town houses of the same age have straight eaves and a low ridge.
+fn east_asian_sacred(tags: &HashMap<String, String>, category: BuildingCategory) -> bool {
+    matches!(
+        category,
+        BuildingCategory::Religious | BuildingCategory::Historic
+    ) || tags.contains_key("historic")
         || tags.contains_key("heritage")
         || matches!(
             tags.get("building").map(String::as_str),
@@ -17998,7 +18027,7 @@ fn eave_kind_for(
 ) -> EaveKind {
     use MaterialRegion as R;
     if matches!(materials, R::Japan | R::Korea | R::EastAsia) {
-        return if east_asian_traditional(tags, category, era) {
+        return if east_asian_sacred(tags, category) {
             EaveKind::Flared
         } else {
             EaveKind::Plain
@@ -18024,30 +18053,17 @@ fn eave_kind_for(
     }
 }
 
-/// Whether a tiled roof carries a raised ridge: traditional East Asian buildings, and the
-/// houses of Japan.
+/// Whether a tiled roof carries a raised ridge: temples, shrines and listed buildings in East
+/// Asia, where the ridge stands a block proud. On a town house it would be out of scale.
 fn takes_ridge_cap(
     tags: &HashMap<String, String>,
     category: BuildingCategory,
-    era: ArchEra,
     materials: MaterialRegion,
 ) -> bool {
-    use MaterialRegion as R;
-    match materials {
-        // Any kawara roof in Japan has its raised ridge, a town house's as much as a temple's.
-        R::Japan => {
-            east_asian_traditional(tags, category, era)
-                || (matches!(
-                    category,
-                    BuildingCategory::House
-                        | BuildingCategory::Residential
-                        | BuildingCategory::Commercial
-                        | BuildingCategory::Default
-                ) && !matches!(era, ArchEra::PostWarPanel | ArchEra::Contemporary))
-        }
-        R::Korea | R::EastAsia => east_asian_traditional(tags, category, era),
-        _ => false,
-    }
+    matches!(
+        materials,
+        MaterialRegion::Japan | MaterialRegion::Korea | MaterialRegion::EastAsia
+    ) && east_asian_sacred(tags, category)
 }
 
 /// The wall that caps a raised ridge, in the tone of its tile; None for sheet and slate roofs.
@@ -18241,7 +18257,7 @@ fn generate_building_roof(
             kit.materials,
             editor.geo_anchor(),
         ),
-        ridge_cap: takes_ridge_cap(&element.tags, category, config.era, kit.materials),
+        ridge_cap: takes_ridge_cap(&element.tags, category, kit.materials),
     };
 
     // Generate the roof using the pre-determined roof type from style
@@ -18348,8 +18364,10 @@ fn generate_building_roof(
     let period_flues = layout != ChimneyLayout::Ridge
         && config.condition == BuildingCondition::Normal
         && crate::osm_parser::building_start_year(&element.tags).is_some_and(|y| y < 1900);
+    // Subtropical Queensland houses were built without fireplaces.
+    let subtropical = kit.materials == MaterialRegion::Australasia && editor.geo_anchor().0 > -28.5;
     // chimneys only on pitched roofs, presets cannot force one onto flat
-    if (style.has_chimney || town_flues || period_flues)
+    if ((style.has_chimney && !subtropical) || town_flues || period_flues)
         && matches!(
             style.roof_type,
             RoofType::Gabled
@@ -19366,10 +19384,22 @@ fn generate_chimney_breast(
                     (1..=3).all(|k| {
                         let c = (x + d.0 * k, z + d.1 * k);
                         !party.contains(&c) && !others.contains(&c)
-                    }) && (config.start_y_offset + 1..=config.start_y_offset + 2).all(|y| {
-                        editor
-                            .get_block_absolute(x, y + abs, z)
-                            .is_none_or(|b| !b.name().ends_with("_door"))
+                    }) && (-2..=2).all(|k| {
+                        // No door, porch or trim on the stretch of wall the breast would cover.
+                        let wall = (x + across.0 * k, z + across.1 * k);
+                        let out = (wall.0 + d.0, wall.1 + d.1);
+                        let ground = editor
+                            .terrain_level(out.0, out.1)
+                            .unwrap_or(config.start_y_offset);
+                        (config.start_y_offset + 1..=config.start_y_offset + 3).all(|y| {
+                            editor
+                                .get_block_absolute(wall.0, y + abs, wall.1)
+                                .is_none_or(|b| !b.name().ends_with("_door"))
+                        }) && (ground + 1..eave_y).all(|y| {
+                            editor
+                                .get_block_absolute(out.0, y + abs, out.1)
+                                .is_none_or(|b| b == AIR)
+                        })
                     })
                 })
         })
@@ -20517,7 +20547,7 @@ fn place_roof_surface(
     let slab_full = if mode == PitchMode::Slabs && slab.is_some() {
         full_block_like_its_stairs(config.roof_block)
     } else {
-        config.roof_block
+        stone_of_stairless(config.roof_block).unwrap_or(config.roof_block)
     };
     let gable_fill = config.trim.gable_block.unwrap_or(slab_full);
     let mut tops = FnvHashMap::with_capacity_and_hasher(floor_area.len(), Default::default());
@@ -22727,17 +22757,24 @@ fn generate_sawtooth_roof(
         FnvHashMap::with_capacity_and_hasher(floor_area.len(), Default::default());
     let mut levels: RoofLevels =
         FnvHashMap::with_capacity_and_hasher(floor_area.len(), Default::default());
+    // On the grid the teeth keep one world rhythm, so halls built against each other line up.
+    let anchored = ridge.tent.is_none();
+    let first = (p_min.round() as i32).div_euclid(tooth);
     for &(x, z) in floor_area {
-        let p = index(x, z);
-        let mut i = (p * teeth / len.max(1)).clamp(0, teeth - 1);
-        while i + 1 < teeth && start(i + 1) <= p {
-            i += 1;
-        }
-        while i > 0 && start(i) > p {
-            i -= 1;
-        }
-        let width = start(i + 1) - start(i);
-        let t = p - start(i);
+        let (i, t, width) = if anchored {
+            let pw = coords(x, z).0.round() as i32;
+            (pw.div_euclid(tooth) - first, pw.rem_euclid(tooth), tooth)
+        } else {
+            let p = index(x, z);
+            let mut i = (p * teeth / len.max(1)).clamp(0, teeth - 1);
+            while i + 1 < teeth && start(i + 1) <= p {
+                i += 1;
+            }
+            while i > 0 && start(i) > p {
+                i -= 1;
+            }
+            (i, p - start(i), start(i + 1) - start(i))
+        };
         let rise = (width - 1 - t).max(0);
         let level = match mode {
             PitchMode::Slabs => 2 * eave + rise.min(2 * max_rise),

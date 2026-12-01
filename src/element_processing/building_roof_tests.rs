@@ -670,8 +670,11 @@ fn eaves_follow_the_regions_that_build_them() {
         eave_kind_for(&tags, house, old, at(kyoto.0, kyoto.1), kyoto),
         EaveKind::Plain
     );
-    assert!(takes_ridge_cap(&tags, house, old, MaterialRegion::Japan));
-    assert!(!takes_ridge_cap(&tags, house, old, MaterialRegion::Central));
+    // A temple's ridge stands proud; a town house's would be out of scale.
+    let sacred = BuildingCategory::Religious;
+    assert!(takes_ridge_cap(&temple, sacred, MaterialRegion::Japan));
+    assert!(!takes_ridge_cap(&tags, house, MaterialRegion::Japan));
+    assert!(!takes_ridge_cap(&temple, sacred, MaterialRegion::Central));
 }
 
 #[test]
