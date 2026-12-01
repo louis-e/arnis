@@ -2440,7 +2440,8 @@ fn street_step(
         let low = sides.iter().map(|s| s.1).min().unwrap_or(y);
         // Where the street climbs a block right at the curb, the curb keeps the lower side's
         // level: a step above it and flush with the upper one, not two blocks over the lower.
-        let level = if any_sunk && high - low == 1 {
+        // A level road's mouth keeps its own height and takes its slab at the upper side.
+        let level = if any_sunk && high - low == 1 && !on_road {
             low
         } else {
             high
@@ -3175,34 +3176,54 @@ mod tests {
     fn a_curb_where_the_street_climbs_stands_one_step_over_the_lower_side() {
         use crate::floodfill_cache::CoordinateBitmap;
         let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
-        let mut editor = street_editor(&bbox);
-        let mut sunk = CoordinateBitmap::new(&bbox);
         // A street sunk to 0 along x 10..=14 up to z 9, then a block higher and a lane
-        // narrower (x 10..=13); the sidewalk beside the upper part lies at 2.
-        for x in 0..64 {
-            for z in 0..64 {
-                let street = if z < 10 {
-                    (10..=14).contains(&x)
-                } else {
-                    (10..=13).contains(&x)
-                };
-                let y = if street { i32::from(z >= 10) } else { 2 };
-                if street {
-                    sunk.set(x, z);
-                    editor.register_road_surface_y(x, z, y);
+        // narrower (x 10..=13); beside the upper part lies a sidewalk, or a level road's
+        // mouth, at 2.
+        let build = |road: bool| {
+            let mut editor = street_editor(&bbox);
+            let mut sunk = CoordinateBitmap::new(&bbox);
+            let mut lanes = CoordinateBitmap::new(&bbox);
+            for x in 0..64 {
+                for z in 0..64 {
+                    let street = if z < 10 {
+                        (10..=14).contains(&x)
+                    } else {
+                        (10..=13).contains(&x)
+                    };
+                    let y = if street { i32::from(z >= 10) } else { 2 };
+                    let level_road = road && !street && x > 13;
+                    if street || level_road {
+                        editor.register_road_surface_y(x, z, y);
+                    }
+                    if street {
+                        sunk.set(x, z);
+                    }
+                    if level_road {
+                        lanes.set(x, z);
+                    }
+                    let block = if street || level_road {
+                        GRAY_CONCRETE_POWDER
+                    } else {
+                        LIGHT_GRAY_CONCRETE_POWDER
+                    };
+                    editor.set_block_absolute(block, x, y, z, None, None);
                 }
-                let block = if street {
-                    GRAY_CONCRETE_POWDER
-                } else {
-                    LIGHT_GRAY_CONCRETE_POWDER
-                };
-                editor.set_block_absolute(block, x, y, z, None, None);
             }
-        }
-        editor.set_sunk_streets(std::sync::Arc::new(sunk));
-        street_step(&mut editor, 14, 2, 10, true, &|_, _, _| true);
-        assert_eq!(editor.get_block_absolute(14, 1, 10), Some(STONE_STAIRS));
-        assert_eq!(editor.get_block_absolute(14, 2, 10), None);
+            editor.set_sealed_surface(std::sync::Arc::new(lanes.clone()));
+            editor.set_carriageway(std::sync::Arc::new(lanes));
+            editor.set_sunk_streets(std::sync::Arc::new(sunk));
+            street_step(&mut editor, 14, 2, 10, true, &|_, _, _| true);
+            editor
+        };
+        let e = build(false);
+        assert_eq!(e.get_block_absolute(14, 1, 10), Some(STONE_STAIRS));
+        assert_eq!(e.get_block_absolute(14, 2, 10), None);
+        // A level road keeps its height there and drops to its slab.
+        let e = build(true);
+        assert_eq!(
+            e.get_block_absolute(14, 2, 10),
+            Some(POLISHED_DEEPSLATE_SLAB)
+        );
     }
 
     #[test]
