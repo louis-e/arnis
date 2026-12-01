@@ -10322,96 +10322,6 @@ fn generate_loading_doors(
     taken
 }
 
-/// A row of lock-up garages: three-wide doors with a pier between, along the walls facing the
-/// lane, else along the longest free wall.
-fn place_garage_row(
-    editor: &mut WorldEditor,
-    element: &ProcessedWay,
-    config: &BuildingConfig,
-    facade: &FacadePlan,
-    passages: &CoordinateBitmap,
-) -> bool {
-    let nodes = &element.nodes;
-    let walls: Vec<(usize, &super::building_facade::SegmentFacade)> = facade
-        .segments
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| s.as_ref().map(|s| (i, s)))
-        .filter(|(i, s)| s.class != FacadeClass::Party && s.len >= 5 && *i + 1 < nodes.len())
-        .collect();
-    // Doors run along a long side; a short end on the street is not the access side.
-    let longest = walls.iter().map(|(_, s)| s.len).max().unwrap_or(0);
-    let mut fronts: Vec<(usize, &super::building_facade::SegmentFacade)> = walls
-        .iter()
-        .copied()
-        .filter(|(_, s)| s.class == FacadeClass::Street && s.len * 5 >= longest * 4)
-        .collect();
-    if fronts.is_empty() {
-        fronts.extend(walls.iter().copied().max_by_key(|(i, s)| (s.len, *i)));
-    }
-    let y = config.start_y_offset + config.abs_terrain_offset + 1;
-    // Painted sheet doors in light shades, which read as doors in the shade of the opening;
-    // one colour to a row.
-    let panel = [LIGHT_GRAY_CONCRETE, WHITE_TERRACOTTA, LIGHT_BLUE_TERRACOTTA]
-        [element_rng(element.id ^ 0x6A7A_0000_5EED_0001).random_range(0..3)];
-    let mut placed = false;
-    for (i, seg) in fronts {
-        let points: Vec<(i32, i32)> =
-            bresenham_line(nodes[i].x, 0, nodes[i].z, nodes[i + 1].x, 0, nodes[i + 1].z)
-                .into_iter()
-                .map(|(x, _, z)| (x, z))
-                .collect();
-        // Doors only in the straight runs of a wall that steps off the grid, so none jags.
-        // Each unit is a pier and a door three blocks wide; the wall's last block stays pier.
-        let mut runs: Vec<&[(i32, i32)]> = Vec::new();
-        let inner = &points[..points.len().saturating_sub(1)];
-        let mut from = 0;
-        for k in 1..=inner.len() {
-            let breaks =
-                k == inner.len() || (inner[k].0 != inner[k - 1].0 && inner[k].1 != inner[k - 1].1);
-            if breaks {
-                runs.push(&inner[from..k]);
-                from = k;
-            }
-        }
-        let (nx, nz) = seg.normal;
-        let doors: Vec<[(i32, i32); 3]> = runs
-            .iter()
-            .flat_map(|run| {
-                let units = run.len() / 4;
-                let start = (run.len() - 4 * units) / 2;
-                (0..units).map(move |k| [1, 2, 3].map(|j| run[start + 4 * k + j]))
-            })
-            .filter(|door| {
-                !door.iter().any(|&(x, z)| {
-                    passages.contains(x, z) || config.is_photo_column(x, z) || facade.is_party(x, z)
-                })
-            })
-            .collect();
-        // A pair of lock-ups keeps its plain door; only a row gets the garage doors.
-        if doors.len() < 3 {
-            continue;
-        }
-        for door in doors {
-            // The opening, the door a block inside it, and a stone sill where the ground meets it.
-            for (x, z) in door {
-                let ground = editor
-                    .get_block_absolute(x + nx, y - 1, z + nz)
-                    .is_some_and(|b| b != AIR);
-                if ground {
-                    editor.set_block_absolute(SMOOTH_STONE, x, y - 1, z, None, Some(&[]));
-                }
-                for dy in 0..2 {
-                    editor.set_block_absolute(AIR, x, y + dy, z, None, Some(&[]));
-                    editor.set_block_absolute(panel, x - nx, y + dy, z - nz, None, Some(&[]));
-                }
-            }
-            placed = true;
-        }
-    }
-    placed
-}
-
 /// Generates special doors for garages (double door) and sheds (single door)
 fn generate_special_doors(
     editor: &mut WorldEditor,
@@ -10419,7 +10329,6 @@ fn generate_special_doors(
     config: &BuildingConfig,
     wall_outline: &[(i32, i32)],
     building_passages: &CoordinateBitmap,
-    facade: &FacadePlan,
 ) {
     if wall_outline.is_empty() {
         return;
@@ -10435,12 +10344,6 @@ fn generate_special_doors(
     let mut rng = element_rng(element.id);
     let door_y = config.start_y_offset + config.abs_terrain_offset + 1;
 
-    if config.has_garage_door
-        && element.tags.get("building").map(String::as_str) == Some("garages")
-        && place_garage_row(editor, element, config, facade, building_passages)
-    {
-        return;
-    }
     if config.has_garage_door {
         // Place double spruce door on front face
         // Find a suitable wall segment (first one with enough length)
@@ -17161,14 +17064,7 @@ pub fn generate_buildings(
 
     // Generate special doors (garage doors, shed doors)
     if config.has_garage_door || config.has_single_door {
-        generate_special_doors(
-            editor,
-            element,
-            &config,
-            &wall_outline,
-            effective_passages,
-            &facade,
-        );
+        generate_special_doors(editor, element, &config, &wall_outline, effective_passages);
     }
 
     // Entrance doors overwrite the freshly built wall columns.

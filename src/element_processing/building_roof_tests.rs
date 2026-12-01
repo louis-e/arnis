@@ -468,32 +468,6 @@ mod slopes {
     }
 
     #[test]
-    fn a_row_of_garages_gets_a_door_per_unit_on_the_lane() {
-        let _guard = crate::mapillary::facades::TEST_GLOBALS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let editor = build(0, 0, true, &[("building", "garages")]);
-        // Openings in the wall, a painted door a block inside each.
-        let door = |x: i32| {
-            name(&editor, x, 1, SOUTH) == "air"
-                && [
-                    "light_gray_concrete",
-                    "white_terracotta",
-                    "light_blue_terracotta",
-                ]
-                .contains(&name(&editor, x, 1, SOUTH - 1).as_str())
-        };
-        let panels = (22..=46).filter(|&x| door(x)).count();
-        assert!(panels >= 15, "{panels} door panels");
-        // Doors three wide, a pier between.
-        let runs: Vec<i32> = (22..=46)
-            .filter(|&x| door(x) && !door(x - 1))
-            .map(|x| (x..=46).take_while(|&x| door(x)).count() as i32)
-            .collect();
-        assert!(runs.len() >= 5 && runs.iter().all(|&r| r == 3), "{runs:?}");
-    }
-
-    #[test]
     fn a_door_four_blocks_up_gets_a_flight_along_the_wall() {
         let _guard = crate::mapillary::facades::TEST_GLOBALS
             .lock()
