@@ -94,7 +94,8 @@ pub(crate) fn road_profile(
     held_road_profile(editor, way, block_range, connectivity, pin_at, |_, _| 0)
 }
 
-/// `road_profile`, with the cells within `hold_at` of a pinned node held to its level too.
+/// `road_profile`, with the cells within `hold_at` plus the way's own half of a pinned node
+/// held to its level too, as far as the ground stays within a block of it.
 fn held_road_profile(
     editor: &WorldEditor,
     way: &ProcessedWay,
@@ -2470,9 +2471,8 @@ fn generate_highways_internal(
             // Where the kerb along a street drops: crossings, and driveways and alleys meeting it.
             let crossing_way = way.tags.get("highway").map(String::as_str) == Some("service")
                 || crosses_the_road(&way.tags);
-            // Only what drives on a sunk street, or crosses it, is drawn down with it; a
-            // sidewalk or a cycle track along it keeps the curb's level, and a driveway or an
-            // alley, never sunk, leaves the street's cells to the street.
+            // Only what drives on or crosses a sunk street is drawn down with it; sidewalks,
+            // cycle tracks and driveways keep their level and leave its cells to it.
             let sinks_with_street = (is_carriageway(highway_type) && highway_type != "service")
                 || crosses_the_road(&way.tags);
             // A sidewalk, or a crossing out to the lanes, is drawn over a road's parking row
@@ -4540,7 +4540,38 @@ fn street_sinks(
             town * 2 >= samples.max(1) || lined_by_buildings(&way.nodes, walls, scale, 0.25),
         );
     }
-    Some(!tagged && lined_by_buildings(&way.nodes, walls, scale, 0.5))
+    if tagged {
+        return Some(false);
+    }
+    // A lane with houses right at it on both sides has no sidewalk; a passage's walls are its own.
+    let half = tags
+        .get("highway")
+        .map_or(1, |h| highway_block_range(h, tags, scale));
+    if !under_a_building(tags) && hemmed_in(&way.nodes, walls, half) {
+        return None;
+    }
+    Some(lined_by_buildings(&way.nodes, walls, scale, 0.5))
+}
+
+/// Whether walls stand right at a way's paved edge, `half` out, on both sides along at least
+/// half of it. A footprint starts a cell inside the wall line drawn around it.
+fn hemmed_in(nodes: &[ProcessedNode], walls: &CoordinateBitmap, half: i32) -> bool {
+    let (mut samples, mut hemmed) = (0u32, 0u32);
+    along_way(nodes, 4.0, |cx, cz, ux, uz| {
+        // Inside a footprint, as through a passage, the walls either side are one building's.
+        if walls.contains(cx.round() as i32, cz.round() as i32) {
+            return;
+        }
+        samples += 1;
+        let both = [1.0, -1.0].iter().all(|side| {
+            (1..=half + 2).any(|d| {
+                let d = f64::from(d) * side;
+                walls.contains((cx - uz * d).round() as i32, (cz + ux * d).round() as i32)
+            })
+        });
+        hemmed += u32::from(both);
+    });
+    samples > 0 && hemmed * 2 >= samples
 }
 
 /// How far past a street's kerb a tram's own bed counts as beside it.
@@ -4667,6 +4698,39 @@ pub fn square_cells(
 ) -> fnv::FnvHashSet<(i32, i32)> {
     let mut cells = fnv::FnvHashSet::default();
     for e in elements {
+        // A big square is often mapped as a multipolygon. Only rings that close are filled: one
+        // the area's edge cut open would close along a chord. Its holes are not square.
+        if let ProcessedElement::Relation(r) = e {
+            if r.tags.get("highway").is_some_and(|h| h == "pedestrian")
+                && r.tags.get("type").is_some_and(|t| t == "multipolygon")
+            {
+                let rings = |role: crate::osm_parser::ProcessedMemberRole| {
+                    let mut rings: Vec<Vec<ProcessedNode>> = r
+                        .members
+                        .iter()
+                        .filter(|m| m.role == role)
+                        .map(|m| m.way.nodes.clone())
+                        .collect();
+                    crate::element_processing::merge_way_segments(&mut rings);
+                    rings
+                        .into_iter()
+                        .map(|r| r.iter().map(|n| (n.x, n.z)).collect::<Vec<_>>())
+                        .filter(|r| r.len() >= 4 && r.first() == r.last())
+                        .collect::<Vec<_>>()
+                };
+                let mut square = fnv::FnvHashSet::default();
+                for ring in rings(crate::osm_parser::ProcessedMemberRole::Outer) {
+                    square.extend(crate::floodfill::flood_fill_area(&ring, None));
+                }
+                for ring in rings(crate::osm_parser::ProcessedMemberRole::Inner) {
+                    for cell in crate::floodfill::flood_fill_area(&ring, None) {
+                        square.remove(&cell);
+                    }
+                }
+                cells.extend(square);
+            }
+            continue;
+        }
         let ProcessedElement::Way(w) = e else {
             continue;
         };
@@ -5033,9 +5097,8 @@ pub fn collect_road_and_carriageway_coords(
             .into_iter()
             .map(|(at, (n, r))| (at, if n >= 2 { r } else { 2 }))
             .collect();
-        // The level end of a sunk street runs straight across it, past the level road's
-        // lanes and on to where its own profile climbs a block, so it meets the sunk part
-        // flush. One that leaves too little between its ends stays level whole.
+        // A sunk street's level end runs past the level road's lanes to where it climbs a
+        // block, meeting the sunk part flush; one too short for that stays level whole.
         let mut held: fnv::FnvHashSet<(i32, i32)> = fnv::FnvHashSet::default();
         let no_links = HighwayConnectivityMap::default();
         // How far the widest road at each junction reaches, as the renderer holds junctions.
@@ -5149,6 +5212,137 @@ pub fn collect_road_and_carriageway_coords(
                         }
                     }
                 }
+            }
+        }
+        // A level road that ends on a sunk street and climbs inside the junction would stand
+        // two blocks over it: the sunk street keeps the junction's level round its mouth.
+        let mut kept_mouths: FnvHashMap<(i32, i32), i32> = FnvHashMap::default();
+        if let Some(e) = editor {
+            for el in elements {
+                let ProcessedElement::Way(w) = el else {
+                    continue;
+                };
+                let Some(t) = surface_highway_type(w) else {
+                    continue;
+                };
+                // A driveway comes down to the curb on its own.
+                if ids.contains(&w.id) || !is_carriageway(t) || t == "service" || w.nodes.len() < 2
+                {
+                    continue;
+                }
+                let tips = [
+                    (w.nodes[0].x, w.nodes[0].z),
+                    (w.nodes[w.nodes.len() - 1].x, w.nodes[w.nodes.len() - 1].z),
+                ];
+                if !tips.iter().any(|tip| sunk_nodes.contains_key(tip)) {
+                    continue;
+                }
+                let half = highway_block_range(t, &w.tags, scale);
+                let landing = |x: i32, z: i32| bridges.and_then(|b| b.landing_y(x, z));
+                let ys = held_road_profile(
+                    e,
+                    w,
+                    half,
+                    &no_links,
+                    |x, z| {
+                        tips.contains(&(x, z))
+                            .then(|| landing(x, z).unwrap_or_else(|| junction_level(e, x, z)))
+                    },
+                    |x, z| widest.get(&pack_xz(x, z)).copied().unwrap_or(0),
+                );
+                let n = ys.len();
+                for (last, &tip) in [false, true].iter().zip(&tips) {
+                    if !sunk_nodes.contains_key(&tip) || landing(tip.0, tip.1).is_some() {
+                        continue;
+                    }
+                    let reach = widest
+                        .get(&pack_xz(tip.0, tip.1))
+                        .copied()
+                        .unwrap_or(half + 1);
+                    let at = |k: usize| if *last { n - 1 - k } else { k };
+                    // Only a climb at the sunk street's edge; one further out is a single step.
+                    let r = reach.max(1) as usize;
+                    if n <= r || !(r - 1..=r).any(|k| ys[at(k)] > ys[at(0)]) {
+                        continue;
+                    }
+                    let span = kept_mouths.entry(tip).or_default();
+                    *span = (*span).max(reach + half + 1);
+                }
+            }
+        }
+        let centre_cells = |w: &ProcessedWay| {
+            let mut cells: Vec<(i32, i32)> = vec![(w.nodes[0].x, w.nodes[0].z)];
+            for pair in w.nodes.windows(2) {
+                let line = bresenham_line(pair[0].x, 0, pair[0].z, pair[1].x, 0, pair[1].z);
+                cells.extend(line.iter().skip(1).map(|&(x, _, z)| (x, z)));
+            }
+            cells
+        };
+        let hold_around = |held: &mut fnv::FnvHashSet<(i32, i32)>, (x, z): (i32, i32), r: i32| {
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    held.insert((x + dx, z + dz));
+                }
+            }
+        };
+        // Only the sunk streets through the mouth are held, not one running beside them.
+        let sunk_ways = || {
+            elements.iter().filter_map(|e| match e {
+                ProcessedElement::Way(w) if ids.contains(&w.id) && w.nodes.len() >= 2 => Some(w),
+                _ => None,
+            })
+        };
+        if !kept_mouths.is_empty() {
+            for w in sunk_ways() {
+                let mouths: Vec<((i32, i32), i32)> = w
+                    .nodes
+                    .iter()
+                    .filter_map(|n| kept_mouths.get(&(n.x, n.z)).map(|&s| ((n.x, n.z), s)))
+                    .collect();
+                if mouths.is_empty() {
+                    continue;
+                }
+                // Across the street to its curbs, never further along it than the mouth's span.
+                let r = reach_of(w);
+                for c in centre_cells(w) {
+                    for &((x, z), s) in &mouths {
+                        if f64::from(c.0 - x).hypot(f64::from(c.1 - z)) > f64::from(s) {
+                            continue;
+                        }
+                        for dx in -r..=r {
+                            for dz in -r..=r {
+                                let (hx, hz) = (c.0 + dx, c.1 + dz);
+                                if (hx - x).abs().max((hz - z).abs()) <= s {
+                                    held.insert((hx, hz));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A sunk stretch too short between two held ones stays level with them.
+        for w in sunk_ways() {
+            let cells = centre_cells(w);
+            let kept: Vec<bool> = cells.iter().map(|c| held.contains(c)).collect();
+            let mut short = Vec::new();
+            let mut k = 0;
+            while k < cells.len() {
+                if kept[k] {
+                    k += 1;
+                    continue;
+                }
+                let start = k;
+                while k < cells.len() && !kept[k] {
+                    k += 1;
+                }
+                if start > 0 && k < cells.len() && k - start < least_run {
+                    short.extend_from_slice(&cells[start..k]);
+                }
+            }
+            let r = reach_of(w);
+            for c in short {
+                hold_around(&mut held, c, r);
             }
         }
         let mut sunk = CoordinateBitmap::new(xzbbox);
@@ -10070,6 +10264,33 @@ mod tests {
         ));
         assert!(sinks(&[("highway", "tertiary")], &lined));
         assert!(!sinks(&[("highway", "tertiary")], &open), "a country road");
+        // An old town's lane with its houses right at it on both sides stays at their doors,
+        // even between two sunk streets; with sidewalks tagged it still sinks.
+        let half = highway_block_range("residential", &HashMap::new(), 1.0);
+        let mut hemmed = CoordinateBitmap::new(&xzbbox);
+        for x in 0..200 {
+            hemmed.set(x, 50 + half + 1);
+            hemmed.set(x, 50 - half - 1);
+        }
+        let lane = way(&[("highway", "residential")]);
+        assert_eq!(street_sinks(&lane, &hemmed, &|_, _| false, 1.0), None);
+        assert!(sinks(
+            &[("highway", "residential"), ("sidewalk", "both")],
+            &hemmed
+        ));
+        // A passage through a building sinks with the streets it joins.
+        assert!(sinks(
+            &[("highway", "residential"), ("tunnel", "building_passage")],
+            &hemmed
+        ));
+        // So does a street mapped through a building without saying so.
+        let mut inside = CoordinateBitmap::new(&xzbbox);
+        for x in 0..200 {
+            for z in 40..=60 {
+                inside.set(x, z);
+            }
+        }
+        assert!(sinks(&[("highway", "residential")], &inside));
         assert!(
             !sinks(
                 &[("highway", "primary"), ("sidewalk:right", "separate")],
@@ -10217,6 +10438,67 @@ mod tests {
     }
 
     #[test]
+    fn a_sunk_street_keeps_its_level_where_a_side_road_climbs_out_of_it() {
+        // Flat up to the sunk street's edge, then a block a cell uphill to the north.
+        let ground = || sloped_ground(200, 100, |_, z| (z - 47).max(0) as f32);
+        let walked = [("highway", "residential"), ("sidewalk", "both")];
+        let side = [("highway", "residential"), ("sidewalk", "no")];
+        let tags: HashMap<String, String> = walked
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        // Another sunk street, not joined at the mouths, just past the reach of a hold.
+        let beside = 45 - highway_block_range("residential", &tags, 1.0) - 3;
+        let mask = |gap: i32| {
+            let xzbbox = XZBBox::rect_from_xz_lengths(199.0, 99.0).unwrap();
+            let editor = tunnel_editor(&xzbbox, ground());
+            let b = 60 + gap;
+            let elems = vec![
+                line_way(1, &[(5, 45), (60, 45), (b, 45), (195, 45)], &walked),
+                line_way(2, &[(5, beside), (195, beside)], &walked),
+                line_way(3, &[(60, 45), (60, 95)], &side),
+                line_way(4, &[(b, 45), (b, 95)], &side),
+            ];
+            collect_road_and_carriageway_coords(
+                &elems,
+                &editor,
+                &xzbbox,
+                1.0,
+                Default::default(),
+                &CoordinateBitmap::new_empty(),
+                true,
+                None,
+            )
+            .sunk
+        };
+        for gap in [16, 22, 28, 34, 90] {
+            let sunk = mask(gap);
+            assert!(
+                !sunk.contains(60, 45),
+                "gap {gap}: the mouth keeps its level"
+            );
+            assert!(sunk.contains(60, beside), "gap {gap}: the street beside it");
+            assert!(sunk.contains(20, 45), "gap {gap}: away from the mouths");
+            // No pit shorter than a few blocks between the held mouths.
+            let row: Vec<bool> = (60..=60 + gap).map(|x| sunk.contains(x, 45)).collect();
+            let mut k = 0;
+            while k < row.len() {
+                let start = k;
+                while k < row.len() && row[k] {
+                    k += 1;
+                }
+                assert!(
+                    k == start || k - start >= 8,
+                    "gap {gap}: a pit at {}",
+                    60 + start
+                );
+                k += 1;
+            }
+        }
+        assert!(mask(90).contains(105, 45), "between mouths far apart");
+    }
+
+    #[test]
     fn a_pedestrian_street_keeps_its_level_where_it_meets_a_sunk_street() {
         let xzbbox = XZBBox::rect_from_xz_lengths(199.0, 99.0).unwrap();
         let mut sunk = CoordinateBitmap::new(&xzbbox);
@@ -10237,6 +10519,50 @@ mod tests {
             !cells.iter().any(|&(x, _)| x < 50),
             "a pedestrian street that meets none"
         );
+    }
+
+    #[test]
+    fn a_square_mapped_as_a_multipolygon_keeps_its_level() {
+        let sunk = CoordinateBitmap::new_empty();
+        use crate::osm_parser::ProcessedMemberRole::{Inner, Outer};
+        let piece = |id: u64, role, pts: &[(i32, i32)]| match line_way(id, pts, &[]) {
+            ProcessedElement::Way(w) => crate::osm_parser::ProcessedMember {
+                role,
+                way: std::sync::Arc::new(w),
+            },
+            _ => unreachable!(),
+        };
+        let square = |id: u64, members| {
+            ProcessedElement::Relation(crate::osm_parser::ProcessedRelation {
+                id,
+                tags: [
+                    ("type".to_string(), "multipolygon".to_string()),
+                    ("highway".to_string(), "pedestrian".to_string()),
+                ]
+                .into(),
+                members,
+            })
+        };
+        // Its outline in two pieces, as members often are, around a building.
+        let whole = square(
+            9,
+            vec![
+                piece(1, Outer, &[(10, 10), (40, 10), (40, 40)]),
+                piece(2, Outer, &[(40, 40), (10, 40), (10, 10)]),
+                piece(
+                    3,
+                    Inner,
+                    &[(20, 20), (24, 20), (24, 24), (20, 24), (20, 20)],
+                ),
+            ],
+        );
+        // One the area's edge cut open, which would close along a chord.
+        let cut = square(10, vec![piece(4, Outer, &[(60, 10), (90, 10), (90, 40)])]);
+        let cells = square_cells(&[whole, cut], &sunk, 1.0);
+        assert!(cells.contains(&(30, 30)));
+        assert!(!cells.contains(&(22, 22)), "a building in it");
+        assert!(!cells.contains(&(50, 25)));
+        assert!(!cells.iter().any(|&(x, _)| x >= 60), "an open piece");
     }
 
     #[test]

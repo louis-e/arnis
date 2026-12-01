@@ -1051,11 +1051,23 @@ pub fn generate_ground_region(
                             let shift = if surface_is_water || building_footprints.contains(x, z) {
                                 0
                             } else {
-                                street_step(editor, x, ground_y, z, street_here, &|e, a, b| {
-                                    has_land_cover
-                                        && e.cover_class(a, b) == land_cover::LC_BUILT_UP
-                                        && street_side(e, a, b)
-                                })
+                                // A mapped sidewalk by a sunk street is one whatever the land
+                                // cover, as by a river.
+                                let mapped = editor.on_mapped_path(x, z)
+                                    && sunk_street_in_sight(editor, x, z);
+                                street_step(
+                                    editor,
+                                    x,
+                                    ground_y,
+                                    z,
+                                    street_here || mapped,
+                                    &|e, a, b| {
+                                        e.on_mapped_path(a, b)
+                                            || (has_land_cover
+                                                && e.cover_class(a, b) == land_cover::LC_BUILT_UP
+                                                && street_side(e, a, b))
+                                    },
+                                )
                             };
                             // The step may have laid a curb or a ramp without moving the column.
                             let (ground_y, top) = if !editor.lowers_streets() {
@@ -2254,6 +2266,7 @@ fn salted_noise_with(x: i32, z: i32, scale: i32, salt: u32, hash: impl Fn(i32, i
 fn beside_asphalt(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
     [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
         editor.on_sunk_street(x + dx, z + dz)
+            || editor.was_road_top(x + dx, y, z + dz)
             || editor.check_for_block_absolute(x + dx, y, z + dz, Some(STREET), None)
     })
 }
@@ -2272,7 +2285,9 @@ const STREET: &[Block] = &[
 fn kerb_slab(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
     // A sunk street counts as asphalt wherever its column has got to.
     let street = |a: i32, b: i32| {
-        editor.on_sunk_street(a, b) || editor.check_for_block_absolute(a, y, b, Some(STREET), None)
+        editor.on_sunk_street(a, b)
+            || editor.was_road_top(a, y, b)
+            || editor.check_for_block_absolute(a, y, b, Some(STREET), None)
     };
     let kerb = |a: i32, b: i32| {
         !street(a, b)
@@ -2341,6 +2356,13 @@ const SIDES: [((i32, i32), StairFacing); 4] = [
     ((-1, 0), StairFacing::East),
 ];
 
+/// A sunk street as far along a row or column as a sidewalk looks for its street.
+fn sunk_street_in_sight(editor: &WorldEditor, x: i32, z: i32) -> bool {
+    SIDES
+        .iter()
+        .any(|&((dx, dz), _)| (1..=8).any(|k| editor.on_sunk_street(x + k * dx, z + k * dz)))
+}
+
 /// Within two blocks of a sunk street, whose stair curb is the kerb there: a slab behind it
 /// would be a second one.
 fn near_sunk_street(editor: &WorldEditor, x: i32, z: i32) -> bool {
@@ -2377,7 +2399,7 @@ fn street_step(
         let road_y = editor.surface_override(rx, rz)?;
         editor
             .get_block_absolute(rx, road_y, rz)
-            .filter(|b| ROAD_TOPS.contains(b) || *b == POLISHED_DEEPSLATE_SLAB)
+            .filter(|b| ROAD_TOPS.contains(b) || editor.was_road_top(rx, road_y, rz))
             .map(|_| road_y)
     };
     let on_road = road_at(x, z).is_some();
@@ -2438,9 +2460,8 @@ fn street_step(
     } else {
         let high = sides.iter().map(|s| s.1).max().unwrap_or(y);
         let low = sides.iter().map(|s| s.1).min().unwrap_or(y);
-        // Where the street climbs a block right at the curb, the curb keeps the lower side's
-        // level: a step above it and flush with the upper one, not two blocks over the lower.
-        // A level road's mouth keeps its own height and takes its slab at the upper side.
+        // Where the street climbs a block at the curb, the curb stands a step over the lower
+        // side, not two; a level road's mouth keeps its height and slab at the upper side.
         let level = if any_sunk && high - low == 1 && !on_road {
             low
         } else {
@@ -2495,6 +2516,10 @@ fn street_step(
                     }
                 });
                 if let Some(ramp) = ramp.or(driven) {
+                    // Its neighbours read it as the road it was, whichever comes first.
+                    if ROAD_TOPS.contains(&surface) {
+                        editor.mark_slabbed_road_top(x, y, z);
+                    }
                     editor.set_block_absolute(ramp, x, top, z, None, Some(&[]));
                 } else if let Some(stair) = stair {
                     editor.set_block_with_properties_absolute(stair, x, top, z, None, Some(&[]));
@@ -2509,10 +2534,11 @@ fn street_step(
     if !street_here || on_road || editor.on_carriageway(x, z) || editor.in_square(x, z) {
         return 0;
     }
-    // A car park or a yard in asphalt follows only where it runs on from the curb itself; one
-    // behind a sidewalk keeps its level. A path in asphalt is walked on and follows.
+    // A car park in asphalt behind a sidewalk keeps its level; a path or a way in asphalt,
+    // which records its level, is walked on and follows.
     let lot = !walked_here
         && !editor.on_mapped_path(x, z)
+        && editor.surface_override(x, z).is_none()
         && editor
             .get_block_absolute(x, y, z)
             .is_some_and(|b| ramp_for(b).is_some());
@@ -2786,7 +2812,9 @@ fn street_side(editor: &WorldEditor, x: i32, z: i32) -> bool {
 /// reads as scattered blocks.
 fn straight_kerb(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
     let asphalt = |a: i32, b: i32| {
-        editor.on_sunk_street(a, b) || editor.check_for_block_absolute(a, y, b, Some(STREET), None)
+        editor.on_sunk_street(a, b)
+            || editor.was_road_top(a, y, b)
+            || editor.check_for_block_absolute(a, y, b, Some(STREET), None)
     };
     let kerb = |a: i32, b: i32, dx: i32, dz: i32| !asphalt(a, b) && asphalt(a + dx, b + dz);
     // Kerb cells for the side (dx, dz) from (a, b) along (ax, az), up to four.
@@ -2899,9 +2927,8 @@ mod tests {
         WorldEditor::new(std::env::temp_dir(), bbox, llbbox)
     }
 
-    // A street (x 10..=14) drawn sunk from level 1 to 0, with a car and a lamp post on it. The
-    // sidewalk east of it lies at 0 up to a row of houses at x 22, the one west of it at 2 up to
-    // houses at x 1, with a barrel on it.
+    // A street x 10..=14 sunk from 1 to 0 with a car and a lamp post on it; sidewalk at 0 east
+    // up to houses at x 22, at 2 west up to houses at x 1, with a barrel.
     fn sunk_street_world(bbox: &XZBBox) -> WorldEditor<'_> {
         use crate::block_definitions::{BARREL, STONE_BRICK_WALL};
         use crate::floodfill_cache::CoordinateBitmap;
@@ -2933,6 +2960,127 @@ mod tests {
         }
         editor.set_block_absolute(BARREL, 5, 3, 40, None, None);
         editor
+    }
+
+    #[test]
+    fn a_level_road_s_mouth_comes_out_the_same_in_any_order() {
+        use crate::floodfill_cache::CoordinateBitmap;
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        // A street x 10..=14 sunk from 1 to 0 up to z 26, where it ends; a level road at 1 runs
+        // east from it over z 20..=26, lanes on z 22..=24 and parking rows either side.
+        let build = || {
+            let mut e = street_editor(&bbox);
+            let (mut sunk, mut sealed, mut lanes) = (
+                CoordinateBitmap::new(&bbox),
+                CoordinateBitmap::new(&bbox),
+                CoordinateBitmap::new(&bbox),
+            );
+            for x in 0..64 {
+                for z in 0..64 {
+                    let (block, y) = if (10..=14).contains(&x) && z <= 26 {
+                        sunk.set(x, z);
+                        e.register_road_surface_y(x, z, 0);
+                        (GRAY_CONCRETE_POWDER, 0)
+                    } else if x > 14 && (20..=26).contains(&z) {
+                        sealed.set(x, z);
+                        e.register_road_surface_y(x, z, 1);
+                        if (22..=24).contains(&z) {
+                            lanes.set(x, z);
+                        }
+                        (GRAY_CONCRETE_POWDER, 1)
+                    } else {
+                        (LIGHT_GRAY_CONCRETE_POWDER, 1)
+                    };
+                    e.set_block_absolute(block, x, y, z, None, None);
+                }
+            }
+            e.set_sunk_streets(std::sync::Arc::new(sunk));
+            e.set_sealed_surface(std::sync::Arc::new(sealed));
+            e.set_carriageway(std::sync::Arc::new(lanes));
+            e
+        };
+        let cells: Vec<(i32, i32)> = (0..64).flat_map(|x| (0..64).map(move |z| (x, z))).collect();
+        // Each cell's kerb reads, as the ground pass makes them around its step.
+        let run = |order: &[(i32, i32)]| {
+            let mut e = build();
+            let mut reads = std::collections::HashMap::new();
+            for &(x, z) in order {
+                let y = if (10..=14).contains(&x) && z <= 26 {
+                    0
+                } else {
+                    1
+                };
+                let beside = beside_asphalt(&e, x, y, z);
+                let d = street_step(&mut e, x, y, z, true, &|_, _, _| true);
+                reads.insert((x, z), (beside, kerb_slab(&e, x, y + d, z)));
+            }
+            (e, reads)
+        };
+        let (forward, ahead) = run(&cells);
+        let (backward, behind) = run(&cells.iter().rev().copied().collect::<Vec<_>>());
+        for &(x, z) in &cells {
+            assert_eq!(ahead[&(x, z)], behind[&(x, z)], "reads at ({x}, {z})");
+            for y in -1..=3 {
+                assert_eq!(
+                    forward.get_block_absolute(x, y, z),
+                    backward.get_block_absolute(x, y, z),
+                    "({x}, {y}, {z})"
+                );
+            }
+        }
+        // The mouth: the dark slab at the lanes, the curb's stone at the parking rows; past the
+        // street's end the paving still lies beside the road.
+        assert_eq!(
+            forward.get_block_absolute(15, 1, 23),
+            Some(POLISHED_DEEPSLATE_SLAB)
+        );
+        assert_eq!(
+            forward.get_block_absolute(15, 1, 26),
+            Some(STONE_BLOCK_SLAB)
+        );
+        assert!(ahead[&(15, 27)].0);
+        assert!(forward.was_road_top(15, 1, 26) && !forward.was_road_top(15, 2, 26));
+    }
+
+    #[test]
+    fn a_post_keeps_its_top_when_its_column_moves() {
+        use crate::block_definitions::{GRASS, STONE_BRICK_WALL};
+        let bbox = XZBBox::rect_from_min_max(0, 0, 15, 15).unwrap();
+        let mut e = street_editor(&bbox);
+        let column = |e: &mut WorldEditor, x: i32, above: &[Block]| {
+            e.set_block_absolute(LIGHT_GRAY_CONCRETE_POWDER, x, 1, 0, None, None);
+            for (k, b) in above.iter().enumerate() {
+                e.set_block_absolute(*b, x, 2 + k as i32, 0, None, None);
+            }
+        };
+        column(&mut e, 0, &[STONE_BRICK_WALL; 3]);
+        column(&mut e, 1, &[STONE_BRICK_WALL; 3]);
+        column(&mut e, 2, &[GRASS]);
+        column(&mut e, 3, &[STONE_BRICKS; 6]);
+        // Raised, the surface takes the post's foot; lowered, the post reaches down to it.
+        assert!(shift_column(&mut e, 0, 1, 0, 1));
+        assert_eq!(
+            e.get_block_absolute(0, 2, 0),
+            Some(LIGHT_GRAY_CONCRETE_POWDER)
+        );
+        assert_eq!(e.get_block_absolute(0, 4, 0), Some(STONE_BRICK_WALL));
+        assert_eq!(e.get_block_absolute(0, 5, 0), None);
+        assert!(shift_column(&mut e, 1, 1, 0, -1));
+        assert_eq!(
+            e.get_block_absolute(1, 0, 0),
+            Some(LIGHT_GRAY_CONCRETE_POWDER)
+        );
+        assert_eq!(e.get_block_absolute(1, 1, 0), Some(STONE_BRICK_WALL));
+        assert_eq!(e.get_block_absolute(1, 4, 0), Some(STONE_BRICK_WALL));
+        // A plant moves with its ground; a tall stack that is no post stays.
+        assert!(shift_column(&mut e, 2, 1, 0, -1));
+        assert_eq!(e.get_block_absolute(2, 1, 0), Some(GRASS));
+        assert_eq!(e.get_block_absolute(2, 2, 0), None);
+        assert!(!shift_column(&mut e, 3, 1, 0, 1));
+        assert_eq!(
+            e.get_block_absolute(3, 1, 0),
+            Some(LIGHT_GRAY_CONCRETE_POWDER)
+        );
     }
 
     #[test]
@@ -3043,11 +3191,10 @@ mod tests {
         let mut sunk = CoordinateBitmap::new(&bbox);
         let mut sealed = CoordinateBitmap::new(&bbox);
         let mut lanes = CoordinateBitmap::new(&bbox);
-        // Street x 10..=14 sunk from 1 to 0; a level road at 0 (z < 10), a car park laid in
-        // the road's asphalt at 1 (z 10..=13) and a lot two blocks too high (z 20..=29) to its
-        // east, paving elsewhere.
+        // Street x 10..=14 sunk from 1 to 0; east of it a level road at 1 (z < 10), a car park
+        // in road asphalt at 1 (z 10..=13), a lot two too high (z 20..=29), paving elsewhere.
         let east = |z: i32| match z {
-            0..=9 => (GRAY_CONCRETE_POWDER, 0),
+            0..=9 => (GRAY_CONCRETE_POWDER, 1),
             10..=13 => (CYAN_TERRACOTTA, 1),
             20..=29 => (GRAY_CONCRETE, 3),
             _ => (LIGHT_GRAY_CONCRETE_POWDER, 1),
@@ -3064,6 +3211,7 @@ mod tests {
                     }
                     if z < 10 {
                         lanes.set(x, z);
+                        editor.register_road_surface_y(x, z, 1);
                     }
                     east(z)
                 } else {
@@ -3194,12 +3342,14 @@ mod tests {
         let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
         let mut e = sunk_street_world(&bbox);
         // West of the street at z 5, x 2..=6 is a car park in the road's asphalt; at z 6 a
-        // mapped path laid in asphalt.
+        // mapped path laid in asphalt, at z 7 a pedestrian street, which records its level.
         let mut paths = CoordinateBitmap::new(&bbox);
         let mut sealed = CoordinateBitmap::new(&bbox);
         for x in 2..=6 {
             e.set_block_absolute(GRAY_CONCRETE_POWDER, x, 2, 5, None, Some(&[]));
             e.set_block_absolute(GRAY_CONCRETE, x, 2, 6, None, Some(&[]));
+            e.set_block_absolute(GRAY_CONCRETE, x, 2, 7, None, Some(&[]));
+            e.register_road_surface_y(x, 7, 2);
             sealed.set(x, 5);
             paths.set(x, 6);
         }
@@ -3217,6 +3367,7 @@ mod tests {
                 "x={x}"
             );
             assert_eq!(e.get_block_absolute(x, 2, 6), None, "x={x}");
+            assert_eq!(e.get_block_absolute(x, 2, 7), None, "x={x}");
         }
         for x in 7..=8 {
             assert_eq!(e.get_block_absolute(x, 2, 5), None, "x={x}");
@@ -3227,9 +3378,8 @@ mod tests {
     fn a_curb_where_the_street_climbs_stands_one_step_over_the_lower_side() {
         use crate::floodfill_cache::CoordinateBitmap;
         let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
-        // A street sunk to 0 along x 10..=14 up to z 9, then a block higher and a lane
-        // narrower (x 10..=13); beside the upper part lies a sidewalk, or a level road's
-        // mouth, at 2.
+        // A street sunk to 0 along x 10..=14 to z 9, then a block higher on x 10..=13; beside
+        // the upper part a sidewalk, or a level road's mouth, at 2.
         let build = |road: bool| {
             let mut editor = street_editor(&bbox);
             let mut sunk = CoordinateBitmap::new(&bbox);

@@ -3402,6 +3402,8 @@ fn is_filled_area_relation(tags: &HashMap<String, String>) -> bool {
             tags.get("man_made").map(String::as_str),
             Some("pier" | "breakwater" | "groyne")
         )
+        // A square's outline keeps its level beside lowered streets.
+        || tags.get("highway").is_some_and(|h| h == "pedestrian")
 }
 
 /// Each member's role, None for members that are not rings of the relation. "part" only
@@ -5408,14 +5410,19 @@ mod osm_xml_tests {
         );
     }
 
-    /// A pier relation split over open ways gets the same assembled ring.
+    /// A pier or a square relation split over open ways gets the same assembled ring.
     #[test]
     fn a_split_pier_relation_arrives_as_one_closed_ring() {
-        let xml = SPLIT_BEACH.replace(
-            r#"<tag k="natural" v="beach"/>"#,
+        for tag in [
             r#"<tag k="man_made" v="pier"/>"#,
-        );
-        let (data, bounds) = parse(&xml);
+            r#"<tag k="highway" v="pedestrian"/>"#,
+        ] {
+            split_relation_closes(&SPLIT_BEACH.replace(r#"<tag k="natural" v="beach"/>"#, tag));
+        }
+    }
+
+    fn split_relation_closes(xml: &str) {
+        let (data, bounds) = parse(xml);
         let (elements, _, _, _, _) = parse_osm_data(
             data,
             bounds.unwrap(),
@@ -5428,7 +5435,7 @@ mod osm_xml_tests {
                 ProcessedElement::Relation(r) if r.id == 30 => Some(r),
                 _ => None,
             })
-            .expect("the pier relation is kept");
+            .expect("the relation is kept");
         assert_eq!(rel.members.len(), 1, "two open ways make one ring");
         let ring = &rel.members[0].way.nodes;
         let (first, last) = (&ring[0], ring.last().unwrap());
