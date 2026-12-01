@@ -453,6 +453,7 @@ mod slopes {
         assert!((22..=46).all(|x| !name(&none, x, 3, SOUTH).contains("glass")));
     }
 
+
     #[test]
     fn a_door_four_blocks_up_gets_a_flight_along_the_wall() {
         let _guard = crate::mapillary::facades::TEST_GLOBALS
@@ -483,3 +484,177 @@ mod slopes {
         assert!((1..4).all(|y| !name(&editor, door, y, SOUTH + 2).ends_with("_stairs")));
     }
 }
+
+// A slab or stair without the property sits at the bottom in game.
+fn half_at(editor: &WorldEditor, x: i32, y: i32, z: i32) -> String {
+    match editor.block_properties_absolute(x, y, z) {
+        Some(fastnbt::Value::Compound(map)) => match map.get("type").or_else(|| map.get("half")) {
+            Some(fastnbt::Value::String(s)) => s.clone(),
+            _ => "bottom".to_string(),
+        },
+        _ => "bottom".to_string(),
+    }
+}
+
+fn gable_with_eave(eave: EaveKind) -> WorldEditor<'static> {
+    let xz: &'static XZBBox = Box::leak(Box::new(editor_box()));
+    let cells = rect_cells(10, 10, 12, 9);
+    let mut editor = test_editor(xz);
+    let mut config = roof_config(&cells);
+    config.building_height = 8;
+    config.trim.eave = eave;
+    config.trim.soffit = true;
+    generate_gabled_roof(
+        &mut editor,
+        &cells,
+        &config,
+        GableProfile::Standard,
+        &RidgeFrame::grid(true),
+        None,
+    );
+    editor
+}
+
+#[test]
+fn a_kicked_eave_ends_in_a_half_step() {
+    let plain = gable_with_eave(EaveKind::Plain);
+    let kicked = gable_with_eave(EaveKind::Kicked);
+    // The outer ring north of the wall: a stair on main, a top slab when kicked.
+    assert_eq!(
+        plain.get_block_absolute(15, BASE - 1, 8),
+        Some(BRICK_STAIRS)
+    );
+    assert_eq!(kicked.get_block_absolute(15, BASE - 1, 8), Some(BRICK_SLAB));
+    assert_eq!(half_at(&kicked, 15, BASE - 1, 8), "top");
+    // The inner ring and the roof above are the same.
+    assert_eq!(kicked.get_block_absolute(15, BASE, 9), Some(BRICK_STAIRS));
+    assert_eq!(top(&plain, 15, 13), top(&kicked, 15, 13));
+}
+
+#[test]
+fn a_flared_eave_runs_out_level_and_curls_at_the_corners() {
+    let flared = gable_with_eave(EaveKind::Flared);
+    assert_eq!(flared.get_block_absolute(15, BASE, 8), Some(BRICK_SLAB));
+    assert_eq!(half_at(&flared, 15, BASE, 8), "bottom");
+    assert!(flared.get_block_absolute(15, BASE - 1, 8).is_none());
+    // On a hip the outer corners ride half a block higher than the sides.
+    let cells = rect_cells(10, 10, 12, 9);
+    let xz = editor_box();
+    let mut hip = test_editor(&xz);
+    let mut config = roof_config(&cells);
+    config.building_height = 8;
+    config.trim.eave = EaveKind::Flared;
+    generate_hipped_roof(&mut hip, &cells, &config);
+    assert_eq!(half_at(&hip, 15, BASE, 8), "bottom");
+    let corners = [(8, 8), (23, 8), (8, 20), (23, 20)];
+    assert!(
+        corners.iter().all(
+            |&(x, z)| hip.get_block_absolute(x, BASE, z) == Some(BRICK_SLAB)
+                && half_at(&hip, x, BASE, z) == "top"
+        ),
+        "{:?}",
+        corners.map(|(x, z)| (
+            hip.get_block_absolute(x, BASE, z),
+            half_at(&hip, x, BASE, z)
+        ))
+    );
+}
+
+#[test]
+fn a_raised_ridge_stops_short_of_the_gables() {
+    let cells = rect_cells(10, 10, 16, 9);
+    let xz = editor_box();
+    let mut editor = test_editor(&xz);
+    let mut config = roof_config(&cells);
+    config.building_height = 8;
+    config.roof_block = SLATE_DARK;
+    config.trim.ridge_cap = true;
+    generate_gabled_roof(
+        &mut editor,
+        &cells,
+        &config,
+        GableProfile::Standard,
+        &RidgeFrame::grid(true),
+        None,
+    );
+    let ridge = (BASE..BASE + 12)
+        .rev()
+        .find(|&y| editor.get_block_absolute(18, y, 14) == Some(DEEPSLATE_TILE_WALL))
+        .expect("a wall along the ridge");
+    assert_ne!(
+        editor.get_block_absolute(18, ridge - 1, 14),
+        Some(DEEPSLATE_TILE_SLAB)
+    );
+    // None over the gable wall itself.
+    assert_ne!(
+        editor.get_block_absolute(10, ridge, 14),
+        Some(DEEPSLATE_TILE_WALL)
+    );
+    // A sheet roof keeps its plain ridge.
+    assert_eq!(ridge_cap_wall(ZINC), None);
+}
+
+#[test]
+fn eaves_follow_the_regions_that_build_them() {
+    let tags = HashMap::new();
+    let temple: HashMap<String, String> = [("building", "temple")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let at = |lat: f64, lon: f64| MaterialRegion::at(lat, lon);
+    let house = BuildingCategory::House;
+    let old = ArchEra::Unknown;
+    // Munich, Salzburg, Bern, Strasbourg and Quebec kick; Berlin, Paris and Ottawa do not.
+    for (lat, lon) in [
+        (48.14, 11.58),
+        (47.80, 13.04),
+        (46.95, 7.45),
+        (48.58, 7.75),
+        (46.81, -71.21),
+    ] {
+        assert_eq!(
+            eave_kind_for(&tags, house, old, at(lat, lon), (lat, lon)),
+            EaveKind::Kicked,
+            "{lat},{lon}"
+        );
+    }
+    for (lat, lon) in [(52.52, 13.40), (48.86, 2.35), (45.42, -75.70)] {
+        assert_eq!(
+            eave_kind_for(&tags, house, old, at(lat, lon), (lat, lon)),
+            EaveKind::Plain,
+            "{lat},{lon}"
+        );
+    }
+    assert_eq!(
+        eave_kind_for(
+            &tags,
+            house,
+            ArchEra::Contemporary,
+            at(48.14, 11.58),
+            (48.14, 11.58)
+        ),
+        EaveKind::Plain
+    );
+    // Kyoto: a temple flares, a plain house does not.
+    let kyoto = (35.0, 135.78);
+    assert_eq!(
+        eave_kind_for(
+            &temple,
+            BuildingCategory::Religious,
+            old,
+            at(kyoto.0, kyoto.1),
+            kyoto
+        ),
+        EaveKind::Flared
+    );
+    assert_eq!(
+        eave_kind_for(&tags, house, old, at(kyoto.0, kyoto.1), kyoto),
+        EaveKind::Plain
+    );
+    assert!(takes_ridge_cap(&tags, house, old, MaterialRegion::Japan));
+    assert!(!takes_ridge_cap(&tags, house, old, MaterialRegion::Central));
+}
+
+
+
+
