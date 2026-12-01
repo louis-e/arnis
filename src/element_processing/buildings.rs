@@ -13267,14 +13267,16 @@ fn generate_window_frames(
         .window_frame
         .is_some_and(WindowFrameStyle::has_planters);
     let window_boxes = has_window_boxes(config, &element.tags);
-    // A row kit's hooded surrounds take no projecting sill on the street.
-    let kit_heads = config.row.is_some_and(|k| k.heads);
+    // A row kit's hoods, and a painted front, take no projecting sill on the street.
+    let no_sill = config
+        .row
+        .is_some_and(|k| k.heads || row_houses::painted_kit(&k, config.wall_block));
 
     for &wc in facade_columns(&element.nodes, config).iter() {
         if front_blocked(&wc, config, building_passages, facade, part_probe) {
             continue;
         }
-        let sills = sills && !(kit_heads && street_segment(facade, wc.seg));
+        let sills = sills && !(no_sill && street_segment(facade, wc.seg));
         let (bx, bz) = (wc.x, wc.z);
         let (lx, lz) = (bx + wc.normal.0, bz + wc.normal.1);
         let facing = facing_for_normal(wc.normal.0, wc.normal.1);
@@ -13334,7 +13336,8 @@ fn generate_window_frames(
 
         // Stair hoods over the window heads of ornate fabric: every storey
         // in North America, the piano nobile alone in Europe.
-        if slot.is_window() && proud {
+        // A row kit's hoods or courses are the one ornament its windows take.
+        if slot.is_window() && proud && config.row.is_none_or(|k| !k.heads && !k.courses) {
             for h in (config.ground_floor_top() + 2)..top_h {
                 let hooded = (config.window_archetype == WindowArchetype::Hooded
                     && (config.region != BuildingRegion::Europe
@@ -14197,7 +14200,7 @@ fn generate_facade_cornices(
             || config.ground == GroundFloor::Shopfront
             || config.row.is_some_and(|k| k.courses));
     // A false front carries the cornice above the roof instead.
-    let crowned = masonry && config.row.is_none_or(|k| k.false_front.is_none());
+    let crowned = masonry && config.row.is_none_or(|k| !k.false_front);
     if !masonry && !string_course {
         return;
     }
@@ -16227,12 +16230,17 @@ pub fn generate_buildings(
             wall_block,
             effective_building_height / floor_cycle,
         );
+    // Old rows of a row-house place take one trim stone per street.
+    let street_seed = roof_ctx
+        .place
+        .filter(|_| dressed)
+        .and_then(|_| row_houses::street_seed(element, &facade));
     let trim_block = white_stone_trim(element, wall_block).unwrap_or_else(|| {
         if painted_row {
             // White trim on a painted house.
             SMOOTH_QUARTZ
         } else {
-            trim_block_for_wall(wall_block, group_seed)
+            trim_block_for_wall(wall_block, street_seed.unwrap_or(group_seed))
         }
     });
     let top_band = (!dressed
@@ -16531,29 +16539,30 @@ pub fn generate_buildings(
             && !is_tall_building
             && config.has_windows
             && !element.tags.contains_key("building:part"),
-        seed: group_seed,
-        district: roof_ctx.district,
+        // The kit is the street's: the houses of one row share it.
+        seed: street_seed.unwrap_or(group_seed),
+        district: street_seed.unwrap_or(roof_ctx.district),
     });
-    // One ornament kit per window: the row kit's hoods take the place of shutters and surrounds.
+    // One ornament kit per window: a hood, or a flush surround, or a course on the floor line.
     let config = match row {
         Some(kit) => BuildingConfig {
             row,
-            has_parapet: config.has_parapet && kit.false_front.is_none(),
+            has_parapet: config.has_parapet && !kit.false_front,
             shutters: if kit.heads { None } else { config.shutters },
-            // A hooded window stands in a flush surround, its pier a column wider for it.
-            surrounds: config.surrounds || kit.heads,
-            pilasters: if kit.heads { None } else { config.pilasters },
-            bays: if kit.heads && !config.surrounds {
-                BayRhythm {
-                    pier: config.bays.pier + 1,
-                    ..config.bays
-                }
-            } else {
-                config.bays
-            },
-            // Hoods and a ledge at the same floor line would make a double band.
+            // A painted front keeps its colour between the windows.
+            surrounds: config.surrounds
+                && !kit.heads
+                && !kit.courses
+                && !row_houses::painted_kit(&kit, config.wall_block),
+            pilasters: None,
             coursed: (config.coursed && !kit.heads) || kit.courses,
             start_y_offset: config.start_y_offset + i32::from(kit.stoop),
+            // Darker glass reads on a pale painted front.
+            window_block: if row_houses::painted_kit(&kit, config.wall_block) {
+                GRAY_STAINED_GLASS
+            } else {
+                config.window_block
+            },
             ..config
         },
         None => config,
@@ -16973,7 +16982,7 @@ pub fn generate_buildings(
         &config,
         &facade,
         effective_passages,
-        !has_sloped_roof && config.row.is_some_and(|k| k.false_front.is_some()),
+        !has_sloped_roof && config.row.is_some_and(|k| k.false_front),
     );
     row_houses::window_heads(editor, element, &config, &facade, effective_passages);
     row_houses::front_gardens(

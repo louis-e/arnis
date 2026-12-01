@@ -88,7 +88,8 @@ const PLACES: &[(f64, f64, f64, f64, Tradition, f64)] = &[
         -79.480,
         -79.300,
         Tradition::BayAndGable,
-        0.6,
+        // Its bays are gabled and timber-trimmed; a stone stack reads as a gate, so none.
+        0.0,
     ),
     // Notting Hill and North Kensington, Brighton and Hove.
     (
@@ -143,26 +144,21 @@ pub(crate) fn place_at(lat: f64, lon: f64) -> Option<RowPlace> {
 
 /// Painted Victorian walls: one colour per house, from ochre and lavender to sage and cream.
 pub(super) const PAINTED_ROW_WALLS: WallPool = &[
-    (WHITE_CONCRETE, 10),
-    (YELLOW_TERRACOTTA, 5),
+    (SMOOTH_SANDSTONE, 9),
     (LIGHT_BLUE_TERRACOTTA, 9),
-    (CLAY, 7),
-    (WHITE_TERRACOTTA, 7),
-    (LIME_TERRACOTTA, 5),
+    (CLAY, 9),
+    (WHITE_TERRACOTTA, 8),
     (MUSHROOM_STEM, 8),
-    (SMOOTH_SANDSTONE, 7),
 ];
 
-/// Stucco terraces painted white and cream, with the odd pastel house.
+/// Stucco terraces in warm cream, with the odd pastel house.
 pub(super) const PAINTED_TERRACE_WALLS: WallPool = &[
-    (WHITE_CONCRETE, 18),
-    (CALCITE, 6),
-    (MUSHROOM_STEM, 7),
-    (LIGHT_BLUE_TERRACOTTA, 4),
-    (YELLOW_TERRACOTTA, 5),
-    (LIME_TERRACOTTA, 3),
-    (CLAY, 4),
-    (WHITE_TERRACOTTA, 7),
+    (MUSHROOM_STEM, 16),
+    (SMOOTH_SANDSTONE, 4),
+    (WHITE_TERRACOTTA, 5),
+    (WHITE_CONCRETE, 3),
+    (LIGHT_BLUE_TERRACOTTA, 3),
+    (CLAY, 3),
 ];
 
 /// Whether a wall is one of the painted colours.
@@ -213,6 +209,30 @@ pub(super) fn dressed_painted_row(ctx: &RoofContext, wall: Block, storeys: i32) 
         && (2..=5).contains(&storeys)
 }
 
+/// Whether a kit dresses a painted house.
+pub(super) fn painted_kit(kit: &RowKit, wall: Block) -> bool {
+    kit.tradition.is_some_and(Tradition::painted) && is_painted_wall(wall)
+}
+
+/// One seed for the houses of a street run: the side of the street their fronts face, in
+/// stretches of a block or so, so a row shares its kit and trim stone.
+pub(super) fn street_seed(element: &ProcessedWay, facade: &FacadePlan) -> Option<u64> {
+    let i = facade.front_segment?;
+    let s = facade.segments.get(i)?.as_ref()?;
+    let (a, b) = (element.nodes.get(i)?, element.nodes.get(i + 1)?);
+    let (mx, mz) = ((a.x + b.x) / 2, (a.z + b.z) / 2);
+    let n = s.normal;
+    // Where the street is, out from the wall, and how far along it.
+    let line = mx * n.0 + mz * n.1 + s.road_dist.unwrap_or(0);
+    let along = mz * n.0 - mx * n.1;
+    let side = ((n.0 + 1) * 3 + n.1 + 1) as u64;
+    Some(rooftops::hash2(
+        0x57EE_7000_0000_0000 ^ side,
+        line.div_euclid(8),
+        along.div_euclid(160),
+    ))
+}
+
 /// A parapet's coping; on a painted house plain grey flashing, never a coloured ring.
 pub(super) fn coping(config: &BuildingConfig) -> Block {
     if config
@@ -241,8 +261,8 @@ pub(crate) struct RowKit {
     /// None for a Main Street block outside the listed places.
     pub(super) tradition: Option<Tradition>,
     pub(super) bays: Option<BayReach>,
-    /// Steps of a stepped pediment over the street front's middle, if it has a false front.
-    pub(super) false_front: Option<i32>,
+    /// The street front rises over a flat roof to a bracket cornice.
+    pub(super) false_front: bool,
     /// A slab hood over every window with a console under either end.
     pub(super) heads: bool,
     /// A trim ledge round the street walls at every floor line.
@@ -332,19 +352,12 @@ pub(super) fn row_kit(f: &KitFacts) -> Option<RowKit> {
         Some(Tradition::Painted) if bays.is_none() => 0.8,
         Some(_) => 0.0,
     };
-    let false_front = (f.flat_roof && rng.random_bool(front_chance)).then(|| match tradition {
-        None if f.frontage >= 6 && rng.random_bool(0.45) => {
-            if f.frontage >= 12 {
-                3
-            } else {
-                2
-            }
-        }
-        _ => 0,
-    });
+    let false_front = f.flat_roof && rng.random_bool(front_chance);
     let (heads_below, courses_below) = match tradition {
-        None => (65, 85),
-        Some(Tradition::Painted) => (60, 85),
+        // Main Street windows take hoods; a band would run into the next block's hoods.
+        None => (65, 65),
+        // A painted front keeps its colour: hoods, never a white band across it.
+        Some(Tradition::Painted | Tradition::PaintedTerrace) => (75, 75),
         Some(Tradition::EasternRow) => (55, 80),
         Some(Tradition::Greystone) => (35, 80),
         // Cabbagetown keeps its shutters: a ledge at most.
@@ -352,13 +365,11 @@ pub(super) fn row_kit(f: &KitFacts) -> Option<RowKit> {
         Some(_) => (55, 75),
     };
     let roll = rng.random_range(0..100);
+    // Doorcases stay with the painted Victorians of the West, where they frame a slim
+    // porch; on brick and stucco rows they grew into portals wider than the door.
     let doorcase_chance = match tradition {
-        None => 0.0,
         Some(Tradition::Painted) => 0.85,
-        Some(Tradition::EasternRow) => 0.9,
-        Some(Tradition::Greystone) => 0.7,
-        Some(Tradition::BayAndGable) => 0.4,
-        Some(_) => 0.85,
+        _ => 0.0,
     };
     let doorcase = rng.random_bool(doorcase_chance);
     let stoop_chance = match tradition {
@@ -474,7 +485,7 @@ pub(super) fn plan_bays(
             .all(|&(x, z)| !footprints.contains(x + n.0, z + n.1))
     };
     spans.retain(|s| {
-        door_gap(s) >= 2 && open_beside(s) && cols[s.0 as usize..=s.1 as usize].iter().all(&clear)
+        door_gap(s) >= 3 && open_beside(s) && cols[s.0 as usize..=s.1 as usize].iter().all(&clear)
     });
     spans.sort_by_key(|s| std::cmp::Reverse((door_gap(s).min(64), s.0)));
     // One bay, or on a long front a pair mirrored about its middle.
@@ -518,7 +529,7 @@ pub(super) fn plan_bays(
     {
         return Vec::new();
     }
-    // Glass on every storey it spans, or it is a blind box.
+    // Glass on every storey and over half its face, or from the street it reads as a box.
     let storeys_glazed = |&(from, _): &(i32, i32)| {
         let col = cols[from as usize + 1].facade(facade);
         let mut h = bottom;
@@ -529,7 +540,9 @@ pub(super) fn plan_bays(
             }
             h = storey_top + 1;
         }
-        true
+        let from = bottom.max(config.start_y_offset + config.base_course_rows() + 1);
+        let glazed = (from..=top).filter(|&y| glazed_at(y, config, col)).count() as i32;
+        2 * glazed > top - from
     };
     chosen.retain(storeys_glazed);
     chosen
@@ -762,28 +775,9 @@ fn stair_facing_toward(dx: i32, dz: i32) -> StairFacing {
     }
 }
 
-/// Rows a pediment raises column `pos` of a front `len` long, over its middle half.
-fn pediment_rise(pos: i32, len: i32, steps: i32) -> i32 {
-    let mut width = (len / 2).max(2);
-    if (len - width) % 2 == 1 {
-        width += 1;
-    }
-    let mut rise = 0;
-    for _ in 0..steps {
-        let inset = (len - width) / 2;
-        if width < 2 || pos < inset || pos >= len - inset {
-            break;
-        }
-        rise += 1;
-        width -= 2;
-    }
-    rise
-}
-
 /// The false front of a flat-roofed row house or Main Street block: the street walls rise
-/// two rows over the roof to a cornice on paired brackets, a stepped pediment over the
-/// middle of a Main Street front, and a return round a free corner. One ring, its corners
-/// closed.
+/// two rows over the roof to a cornice on evenly spaced brackets, with a return round a
+/// free corner. One flat ring, its corners closed.
 pub(super) fn false_front(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -795,15 +789,15 @@ pub(super) fn false_front(
     let Some(kit) = config.row else {
         return;
     };
-    let Some(steps) = kit.false_front else {
+    if !kit.false_front {
         return;
-    };
+    }
     let abs = config.abs_terrain_offset;
     let top_h = config.start_y_offset + config.building_height;
     let base_top = top_h + 3;
     let columns = facade_columns(&element.nodes, config);
     let runs = columns.iter().map(|c| c.run + 1).max().unwrap_or(0);
-    // The front alone rises, with a short return round a free corner.
+    // The street fronts rise, with a short return round a free corner.
     let Some(front_run) = facade
         .front_segment
         .and_then(|f| columns.iter().find(|c| c.seg == f))
@@ -814,7 +808,19 @@ pub(super) fn false_front(
     if run_columns(&columns, front_run).len() < 5 {
         return;
     }
-    let street_run: Vec<bool> = (0..runs).map(|r| r == front_run).collect();
+    let street_run: Vec<bool> = (0..runs)
+        .map(|r| {
+            r == front_run
+                || columns.iter().any(|c| {
+                    c.run == r
+                        && facade
+                            .segments
+                            .get(c.seg)
+                            .and_then(|s| s.as_ref())
+                            .is_some_and(|s| s.class == FacadeClass::Street)
+                })
+        })
+        .collect();
     let stair = trim_stair(config.trim_block);
     let cap = rooftops::bottom_slab(trim_slab(config.trim_block));
     let mut placed: Vec<(i32, i32, i32)> = Vec::new();
@@ -837,16 +843,11 @@ pub(super) fn false_front(
                 continue;
             }
             let n = c.normal;
-            // A return turns only into open air, never over a neighbour's roof.
+            // Off the front it rises only over open air, never over a neighbour's roof.
             if r != front_run && footprints.contains(c.x + n.0, c.z + n.1) {
                 continue;
             }
-            let rise = if r == front_run && steps > 0 {
-                pediment_rise(c.pos, len, steps)
-            } else {
-                0
-            };
-            let top = base_top + rise;
+            let top = base_top;
             for h in (top_h + 2)..=top {
                 editor.set_block_absolute(config.wall_block, c.x, h + abs, c.z, None, Some(&[]));
             }
@@ -921,8 +922,9 @@ pub(super) fn false_front(
     settle_stair_corners(editor, &placed);
 }
 
-/// A hood over every street window: a row of upside-down trim stairs a pier wider than the
-/// glass either side, over the window's flush surround. Never at the very ends of a front.
+/// A hood over every street window two wide or more: a row of upside-down trim stairs a
+/// pier wider than the glass either side, whole or not at all. Never beside a bay or at
+/// the very ends of a front.
 pub(super) fn window_heads(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -942,44 +944,57 @@ pub(super) fn window_heads(
     for r in 0..runs {
         let cols = run_columns(&columns, r);
         let len = cols.len() as i32;
-        for c in cols.iter().filter(|c| c.pos > 0 && c.pos < len - 1) {
-            if !street_segment(facade, c.seg)
-                || c.stepped
-                || front_blocked(c, config, passages, facade, None)
+        for c in &cols {
+            let BaySlot::Window { k: 0, width, .. } = c.slot() else {
+                continue;
+            };
+            let (from, to) = (c.pos - 1, c.pos + width);
+            if width < 2 || from < 1 || to > len - 2 {
+                continue;
+            }
+            let span = &cols[from as usize..=to as usize];
+            if span.iter().any(|w| {
+                !street_segment(facade, w.seg)
+                    || w.stepped
+                    || facade.is_bay(w.x, w.z)
+                    || facade.is_door(w.x, w.z)
+                    || front_blocked(w, config, passages, facade, None)
+            }) || [cols[(from - 1) as usize], cols[(to + 1) as usize]]
+                .iter()
+                .any(|w| facade.is_bay(w.x, w.z))
             {
                 continue;
             }
             let col = c.facade(facade);
-            let window = if c.slot().is_window() {
-                Some(col)
-            } else {
-                [c.slot_at(-1), c.slot_at(1)]
-                    .into_iter()
-                    .find(|s| s.is_window())
-                    .map(|slot| ColumnFacade { slot, ..col })
-            };
-            let Some(window) = window else {
+            if config.shopfront_column(col) {
                 continue;
-            };
-            let (fx, fz) = (c.x + c.normal.0, c.z + c.normal.1);
+            }
             let facing = facing_for_normal(c.normal.0, c.normal.1);
-            let shop = config.shopfront_column(col);
-            let door = facade.is_door(c.x, c.z);
-            for h in (config.start_y_offset + 3)..=top_h {
-                if (shop && h <= config.lobby_top() + 1) || (door && h <= config.ground_floor_top())
-                {
+            for h in (config.ground_floor_top() + 2).min(config.start_y_offset + 3)..=top_h {
+                if !(glazed_at(h - 1, config, col) && !glazed_at(h, config, col)) {
                     continue;
                 }
-                if glazed_at(h - 1, config, window) && !glazed_at(h, config, window) {
+                let cells: Vec<(i32, i32)> = span
+                    .iter()
+                    .map(|w| (w.x + w.normal.0, w.z + w.normal.1))
+                    .collect();
+                if cells.iter().any(|&(x, z)| {
+                    editor
+                        .get_block_absolute(x, h + abs, z)
+                        .is_some_and(|b| b != AIR)
+                }) {
+                    continue;
+                }
+                for (x, z) in cells {
                     editor.set_block_with_properties_absolute(
                         upside_down_stair(stair, facing),
-                        fx,
+                        x,
                         h + abs,
-                        fz,
+                        z,
                         Some(&[AIR]),
                         None,
                     );
-                    placed.push((fx, h + abs, fz));
+                    placed.push((x, h + abs, z));
                 }
             }
         }
@@ -987,9 +1002,10 @@ pub(super) fn window_heads(
     settle_stair_corners(editor, &placed);
 }
 
-/// A doorcase round each street door: a pilaster either side of the door one block out,
-/// a lintel over it at the ground floor's head, and a cornice slab a block wider each side
-/// in the floor line. Built whole on solid footing, or not at all.
+/// A doorcase round each street door: a pilaster on the pier either side of the door's
+/// bay one block out, a lintel right over the door, and a cornice slab above, a block
+/// wider each side; glass of the bay above the door is walled up behind them. Built whole
+/// on solid footing, clear of any bay, or not at all.
 pub(super) fn doorcases(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -1005,10 +1021,6 @@ pub(super) fn doorcases(
     }
     let abs = config.abs_terrain_offset;
     let start = config.start_y_offset;
-    let head = config.ground_floor_top();
-    if !(3..=4).contains(&(head - start - 1)) {
-        return;
-    }
     let painted =
         kit.tradition.is_some_and(Tradition::painted) && is_painted_wall(config.wall_block);
     let pilaster = if painted {
@@ -1033,24 +1045,29 @@ pub(super) fn doorcases(
         };
         let cols = run_columns(&columns, door.run);
         let len = cols.len() as i32;
-        let is_door = |p: i32| {
-            (0..len).contains(&p) && facade.is_door(cols[p as usize].x, cols[p as usize].z)
+        // The door's bay: the door and any side light, between two piers.
+        let BaySlot::Window { k, width, .. } = door.slot() else {
+            continue;
         };
-        let (mut left, mut right) = (door.pos, door.pos);
-        while is_door(left - 1) {
-            left -= 1;
-        }
-        while is_door(right + 1) {
-            right += 1;
-        }
-        let (left, right) = (left - 1, right + 1);
-        if left < 0 || right >= len {
+        if width > 3 {
             continue;
         }
-        if (left..=right).any(|p| {
-            let c = cols[p as usize];
-            facade.is_party(c.x, c.z) || facade.is_bay(c.x, c.z)
-        }) {
+        let (left, right) = (door.pos - k - 1, door.pos - k + width);
+        // The frame stays off the house's end columns.
+        if left < 1 || right > len - 2 {
+            continue;
+        }
+        // The door is two high; the lintel caps the pilasters on the row over it.
+        let head = start + 3;
+        let gft = config.ground_floor_top();
+        if gft < head + 1 {
+            continue;
+        }
+        if (left..=right).any(|p| facade.is_party(cols[p as usize].x, cols[p as usize].z))
+            || ((left - 1)..=(right + 1))
+                .filter(|p| (0..len).contains(p))
+                .any(|p| facade.is_bay(cols[p as usize].x, cols[p as usize].z))
+        {
             continue;
         }
         let n = plan.normal;
@@ -1059,6 +1076,14 @@ pub(super) fn doorcases(
             let c = cols[p as usize];
             (c.x + n.0, c.z + n.1)
         };
+        // No glass behind a pilaster.
+        let glass = [left, right].iter().any(|&p| {
+            let col = cols[p as usize].facade(facade);
+            ((start + 1)..=(head + 1)).any(|h| glazed_at(h, config, col))
+        });
+        if glass {
+            continue;
+        }
         // Each pilaster stands on the ground within a few blocks, on a plinth down to it.
         let footing = |editor: &WorldEditor, (x, z): (i32, i32)| {
             let ground = editor.get_absolute_y(x, 0, z) - abs;
@@ -1108,13 +1133,46 @@ pub(super) fn doorcases(
                     .is_some_and(|b| b != AIR && !ledge(b))
             })
         });
-        if blocked {
+        // A neighbour's doorcase close by, at whatever height: two would crowd each other.
+        let t = (cols[1].x - cols[0].x, cols[1].z - cols[0].z);
+        let (lx, lz) = front(left);
+        let (rx, rz) = front(right);
+        let crowded = (1..=3).any(|k| {
+            [(lx - t.0 * k, lz - t.1 * k), (rx + t.0 * k, rz + t.1 * k)]
+                .iter()
+                .any(|&(x, z)| {
+                    (start - 1..=head + 2).any(|h| {
+                        editor.get_block_absolute(x, h + abs, z).is_some_and(|b| {
+                            b == QUARTZ_PILLAR || b == capital || b == pilaster.block
+                        })
+                    })
+                })
+        });
+        if blocked || crowded {
             continue;
         }
         for p in left..=right {
             let (x, z) = front(p);
             for h in rows.clone() {
                 editor.set_block_absolute(AIR, x, h + abs, z, None, Some(&[]));
+            }
+        }
+        for p in (left + 1)..right {
+            let c = cols[p as usize];
+            for h in head..=gft {
+                if editor
+                    .get_block_absolute(c.x, h + abs, c.z)
+                    .is_some_and(|b| b == config.window_block || b == GLASS)
+                {
+                    editor.set_block_absolute(
+                        config.wall_block,
+                        c.x,
+                        h + abs,
+                        c.z,
+                        None,
+                        Some(&[]),
+                    );
+                }
             }
         }
         for (p, depth) in [(left, fl), (right, fr)] {
@@ -1145,10 +1203,11 @@ pub(super) fn doorcases(
                 Some(&[]),
             );
         }
-        // The cornice slab reaches a block past each pilaster where the wall goes on.
-        for p in (left - 1).max(0)..=(right + 1).min(len - 1) {
-            let c = cols[p as usize];
-            if facade.is_party(c.x, c.z) && !(left..=right).contains(&p) {
+        // The cornice slab reaches a block past each pilaster, short of a bay.
+        let bay_at =
+            |p: i32| (0..len).contains(&p) && facade.is_bay(cols[p as usize].x, cols[p as usize].z);
+        for p in (left - 1)..=(right + 1) {
+            if (p < left && bay_at(p - 1)) || (p > right && bay_at(p + 1)) {
                 continue;
             }
             let (x, z) = front(p);
@@ -1157,8 +1216,8 @@ pub(super) fn doorcases(
                 x,
                 head + 1 + abs,
                 z,
+                Some(&[AIR]),
                 None,
-                Some(&[]),
             );
         }
     }
@@ -1518,20 +1577,11 @@ mod tests {
                 };
                 assert!(!(kit.heads && kit.courses));
                 if region == BuildingRegion::Europe {
-                    assert!(kit.false_front.is_none());
+                    assert!(!kit.false_front);
                     assert_ne!(kit.bays, Some(BayReach::Full));
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_pediment_steps_up_over_the_middle_of_the_front() {
-        let rises: Vec<i32> = (0..8).map(|p| pediment_rise(p, 8, 2)).collect();
-        assert_eq!(rises, [0, 0, 1, 2, 2, 1, 0, 0]);
-        let rises: Vec<i32> = (0..12).map(|p| pediment_rise(p, 12, 3)).collect();
-        assert_eq!(rises, [0, 0, 0, 1, 2, 3, 3, 2, 1, 0, 0, 0]);
-        assert!((0..8).all(|p| pediment_rise(p, 8, 0) == 0));
     }
 
     #[test]
@@ -1586,12 +1636,15 @@ mod tests {
         assert!(!dressed_painted_row(&sf, LIGHT_BLUE_TERRACOTTA, 8));
     }
 
-    /// A house in the middle of a row at (20, 20)-(27, 40), its front to the north with
-    /// six blocks before the street; every block it placed, by cell.
+    /// A house in the middle of a row at (20, 20)-(x1, 40), its front to the north with
+    /// six blocks before the street; every block it placed, by cell. The kit is the
+    /// street's, so each id stands on a street of its own, further south, read back at
+    /// these cells.
     fn row_house(
         lat: f64,
         lon: f64,
         id: u64,
+        x1: i32,
         tags: &[(&str, &str)],
     ) -> FnvHashMap<(i32, i32, i32), Block> {
         use crate::coordinate_system::cartesian::XZBBox;
@@ -1599,12 +1652,13 @@ mod tests {
         use crate::element_processing::building_test_support::{
             bitmap_with_rect, flat_ground_args, rect_way, test_editor_at,
         };
-        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
-        let ll = LLBBox::new(lat, lon, lat + 0.002, lon + 0.002).unwrap();
+        let dz = 8 * (id % 40) as i32;
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 380.0).unwrap();
+        let ll = LLBBox::new(lat, lon, lat + 0.004, lon + 0.002).unwrap();
         let mut editor = test_editor_at(&xz, ll);
-        let road = bitmap_with_rect(&xz, 0, 10, 59, 13);
-        let footprints = bitmap_with_rect(&xz, 10, 20, 37, 40);
-        let way = rect_way(id, 20, 20, 27, 40, tags);
+        let road = bitmap_with_rect(&xz, 0, 10 + dz, 59, 13 + dz);
+        let footprints = bitmap_with_rect(&xz, 10, 20 + dz, 45, 40 + dz);
+        let way = rect_way(id, 20, 20 + dz, x1, 40 + dz, tags);
         let cache = FloodFillCache::new();
         let passages = CoordinateBitmap::new_empty();
         let groups: FnvHashMap<u64, Vec<u64>> = FnvHashMap::default();
@@ -1627,7 +1681,7 @@ mod tests {
         for x in 0..60 {
             for z in 0..60 {
                 for y in -2..40 {
-                    if let Some(b) = editor.get_block_absolute(x, y, z) {
+                    if let Some(b) = editor.get_block_absolute(x, y, z + dz) {
                         out.insert((x, y, z), b);
                     }
                 }
@@ -1642,17 +1696,17 @@ mod tests {
     fn san_francisco_rows_wear_the_kit_and_berlin_rows_do_not() {
         let (mut doorcases, mut bays, mut fronts, mut crimson) = (0, 0, 0, 0);
         for id in 900..930u64 {
-            let sf = row_house(37.776, -122.433, id, HOUSE);
+            let sf = row_house(37.776, -122.433, id, 35, HOUSE);
             let count = |b: Block| sf.values().filter(|&&w| w == b).count();
             doorcases += usize::from(count(QUARTZ_PILLAR) > 0);
             crimson += usize::from(count(CRIMSON_DOOR) > 0);
             // A bay's piers stand a block before the wall, above the ground floor.
             bays += usize::from(
-                (6..12).any(|y| (21..27).any(|x| sf.get(&(x, y, 19)) == Some(&SMOOTH_QUARTZ))),
+                (6..12).any(|y| (21..35).any(|x| sf.get(&(x, y, 19)) == Some(&SMOOTH_QUARTZ))),
             );
             // The false front rises above the roof on the street wall alone.
-            let front = (20..=27).any(|x| (13..16).any(|y| sf.contains_key(&(x, y, 20))));
-            let back = (20..=27).any(|x| {
+            let front = (20..=35).any(|x| (13..16).any(|y| sf.contains_key(&(x, y, 20))));
+            let back = (20..=35).any(|x| {
                 (13..16).any(|y| {
                     sf.get(&(x, y, 40))
                         .is_some_and(|b| b.name().contains("terracotta") || *b == WHITE_CONCRETE)
@@ -1663,23 +1717,23 @@ mod tests {
             // Nothing stands in the houses next door.
             assert!(
                 !sf.keys()
-                    .any(|&(x, y, z)| y > 0 && (20..=40).contains(&z) && !(20..=27).contains(&x)),
+                    .any(|&(x, y, z)| y > 0 && (20..=40).contains(&z) && !(20..=35).contains(&x)),
                 "way {id} reaches into its neighbours"
             );
-            let berlin = row_house(52.53, 13.41, id, HOUSE);
+            let berlin = row_house(52.53, 13.41, id, 35, HOUSE);
             for b in [QUARTZ_PILLAR, CRIMSON_DOOR] {
                 assert!(
                     !berlin.values().any(|&w| w == b),
                     "way {id}: {b:?} in Berlin"
                 );
             }
-            let denver = row_house(39.74, -104.99, id, HOUSE);
+            let denver = row_house(39.74, -104.99, id, 35, HOUSE);
             assert!(!denver
                 .values()
                 .any(|&w| w == QUARTZ_PILLAR || w == CRIMSON_DOOR));
         }
         assert!(doorcases >= 6, "{doorcases} doorcases of 30");
-        assert!(bays >= 5, "{bays} bays of 30");
+        assert!(bays >= 2, "{bays} bays of 30");
         assert!(fronts >= 5, "{fronts} false fronts of 30");
         assert!((3..=20).contains(&crimson), "{crimson} crimson doors of 30");
     }
@@ -1693,7 +1747,8 @@ mod tests {
         ];
         let mut fronts = 0;
         for id in 940..960u64 {
-            let world = row_house(39.74, -104.99, id, block);
+            // A narrow front on a deep lot.
+            let world = row_house(39.74, -104.99, id, 31, block);
             let brick_top = |z: i32| {
                 (0..40)
                     .rev()
