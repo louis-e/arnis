@@ -361,7 +361,7 @@ impl Http {
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(READ_TIMEOUT)
-            .user_agent(crate::retrieve_data::OSM_USER_AGENT)
+            .user_agent(crate::retrieve_data::osm_user_agent())
             .build()
             .map_err(|e| format!("Mapillary HTTP client: {e}"))?;
         Ok(Self {
@@ -1456,7 +1456,7 @@ pub fn fetch_osm(cfg: &FetchConfig) -> Result<Value, String> {
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(Duration::from_secs(120))
-        .user_agent(crate::retrieve_data::OSM_USER_AGENT)
+        .user_agent(crate::retrieve_data::osm_user_agent())
         .build()
         .map_err(|e| format!("Overpass HTTP client: {e}"))?;
 
