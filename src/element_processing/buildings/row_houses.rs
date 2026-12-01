@@ -292,8 +292,7 @@ pub(super) fn row_run(f: &RowFacts) -> Option<RowRun> {
     })
 }
 
-/// The paint of a kit house of a painted run, over the dressed house main builds: the
-/// colours of its pool in a shuffled order along the attached cluster, so neighbours differ.
+/// A painted kit house's colour, shuffled along its cluster so neighbours differ.
 pub(super) fn painted_wall(
     ctx: &RoofContext,
     kit: &RowKit,
