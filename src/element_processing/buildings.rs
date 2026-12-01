@@ -10388,8 +10388,8 @@ fn place_garage_row(
                 })
             })
             .collect();
-        // A lone lock-up keeps its plain door; only a row gets the garage doors.
-        if doors.len() < 2 {
+        // A pair of lock-ups keeps its plain door; only a row gets the garage doors.
+        if doors.len() < 3 {
             continue;
         }
         for door in doors {
