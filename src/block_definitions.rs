@@ -616,6 +616,7 @@ impl Block {
             527 => "barrier",
             528 => "lime_wool",
             529 => "lime_concrete_powder",
+            530 => "crimson_door",
             _ => return None,
         })
         // Block ids are u16 handles; keep the name and property tables in sync
@@ -1598,6 +1599,7 @@ pub const STRIPPED_WARPED_HYPHAE: Block = Block::new(526);
 pub const BARRIER: Block = Block::new(527);
 pub const LIME_WOOL: Block = Block::new(528);
 pub const LIME_CONCRETE_POWDER: Block = Block::new(529);
+pub const CRIMSON_DOOR: Block = Block::new(530);
 pub const ORANGE_CONCRETE: Block = Block::new(145);
 pub const REDSTONE_LAMP: Block = Block::new(218);
 // Reuses the retired open-trapdoor slot.
