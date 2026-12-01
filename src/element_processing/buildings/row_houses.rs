@@ -294,6 +294,8 @@ pub(super) struct KitFacts {
     pub seed: u64,
     /// `district_seed`, so the houses of one row share their stoops.
     pub district: u64,
+    /// The building faces streets on two sides.
+    pub corner: bool,
 }
 
 /// The row kit of a building, if it is an old row house or Main Street block where those
@@ -352,12 +354,13 @@ pub(super) fn row_kit(f: &KitFacts) -> Option<RowKit> {
         Some(Tradition::Painted) if bays.is_none() => 0.8,
         Some(_) => 0.0,
     };
-    let false_front = f.flat_roof && rng.random_bool(front_chance);
+    // A corner keeps its cornice running round both streets.
+    let false_front = f.flat_roof && !f.corner && rng.random_bool(front_chance);
     let (heads_below, courses_below) = match tradition {
         // Main Street windows take hoods; a band would run into the next block's hoods.
         None => (65, 65),
-        // A painted front keeps its colour: hoods, never a white band across it.
-        Some(Tradition::Painted | Tradition::PaintedTerrace) => (75, 75),
+        // A painted front keeps its colour: its white goes on the bays, cornice and door.
+        Some(Tradition::Painted | Tradition::PaintedTerrace) => (0, 0),
         Some(Tradition::EasternRow) => (55, 80),
         Some(Tradition::Greystone) => (35, 80),
         // Cabbagetown keeps its shutters: a ledge at most.
@@ -971,7 +974,10 @@ pub(super) fn window_heads(
             }
             let facing = facing_for_normal(c.normal.0, c.normal.1);
             for h in (config.ground_floor_top() + 2).min(config.start_y_offset + 3)..=top_h {
-                if !(glazed_at(h - 1, config, col) && !glazed_at(h, config, col)) {
+                if !(glazed_at(h - 1, config, col)
+                    && !glazed_at(h, config, col)
+                    && !glazed_at(h + 1, config, col))
+                {
                     continue;
                 }
                 let cells: Vec<(i32, i32)> = span
@@ -1002,10 +1008,10 @@ pub(super) fn window_heads(
     settle_stair_corners(editor, &placed);
 }
 
-/// A doorcase round each street door: a pilaster on the pier either side of the door's
-/// bay one block out, a lintel right over the door, and a cornice slab above, a block
-/// wider each side; glass of the bay above the door is walled up behind them. Built whole
-/// on solid footing, clear of any bay, or not at all.
+/// A doorcase centred on each street door: a pilaster either side of the door one block
+/// out, a lintel right over the door, and a cornice slab above, a block wider each side.
+/// The door's own side light and fanlight behind the frame are walled up. Built whole on
+/// solid footing, clear of any bay, or not at all.
 pub(super) fn doorcases(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -1045,16 +1051,13 @@ pub(super) fn doorcases(
         };
         let cols = run_columns(&columns, door.run);
         let len = cols.len() as i32;
-        // The door's bay: the door and any side light, between two piers.
-        let BaySlot::Window { k, width, .. } = door.slot() else {
+        let BaySlot::Window { bay, .. } = door.slot() else {
             continue;
         };
-        if width > 3 {
-            continue;
-        }
-        let (left, right) = (door.pos - k - 1, door.pos - k + width);
-        // The frame stays off the house's end columns.
-        if left < 1 || right > len - 2 {
+        let (left, right) = (door.pos - 1, door.pos + 1);
+        // The frame and its cornice slab stay clear of the house's end columns, where a
+        // neighbour's front begins.
+        if left < 2 || right > len - 3 {
             continue;
         }
         // The door is two high; the lintel caps the pilasters on the row over it.
@@ -1076,12 +1079,13 @@ pub(super) fn doorcases(
             let c = cols[p as usize];
             (c.x + n.0, c.z + n.1)
         };
-        // No glass behind a pilaster.
-        let glass = [left, right].iter().any(|&p| {
-            let col = cols[p as usize].facade(facade);
-            ((start + 1)..=(head + 1)).any(|h| glazed_at(h, config, col))
-        });
-        if glass {
+        // Each pilaster stands on a pier or on the door's own side light, never before
+        // another window.
+        let own = |p: i32| match cols[p as usize].slot() {
+            BaySlot::Window { bay: b, .. } => b == bay,
+            _ => true,
+        };
+        if !own(left) || !own(right) {
             continue;
         }
         // Each pilaster stands on the ground within a few blocks, on a plinth down to it.
@@ -1157,9 +1161,10 @@ pub(super) fn doorcases(
                 editor.set_block_absolute(AIR, x, h + abs, z, None, Some(&[]));
             }
         }
-        for p in (left + 1)..right {
+        for p in left..=right {
             let c = cols[p as usize];
-            for h in head..=gft {
+            let from = if p == door.pos { head } else { start + 1 };
+            for h in from..=gft {
                 if editor
                     .get_block_absolute(c.x, h + abs, c.z)
                     .is_some_and(|b| b == config.window_block || b == GLASS)
@@ -1270,6 +1275,7 @@ pub(super) fn pilasters(
         for c in cols.iter().filter(|c| c.pos == 0 || c.pos == len - 1) {
             if !street_segment(facade, c.seg)
                 || c.stepped
+                || c.slot().is_window()
                 || front_blocked(c, config, passages, facade, None)
             {
                 continue;
@@ -1352,19 +1358,8 @@ pub(super) fn front_gardens(
         if n == (0, 0) || cols.iter().any(|c| c.stepped) {
             continue;
         }
-        // The door's bay is the path: the door and its glazed side light.
-        let door_bays: Vec<i32> = cols
-            .iter()
-            .filter(|c| facade.is_door(c.x, c.z))
-            .filter_map(|c| match c.slot() {
-                BaySlot::Window { bay, .. } => Some(bay),
-                _ => None,
-            })
-            .collect();
-        let path = |c: &WallColumn| {
-            facade.is_door(c.x, c.z)
-                || matches!(c.slot(), BaySlot::Window { bay, .. } if door_bays.contains(&bay))
-        };
+        // The path runs straight to the door.
+        let path = |c: &WallColumn| facade.is_door(c.x, c.z);
         // Every column of the front stands back as far as its shallowest.
         let depth = cols
             .iter()
@@ -1471,6 +1466,7 @@ mod tests {
             ordinary: true,
             seed: 7,
             district: 11,
+            corner: false,
         }
     }
 

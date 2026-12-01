@@ -11513,7 +11513,13 @@ fn band_block(config: &BuildingConfig, slot: BaySlot) -> Block {
         config.wall_block
     } else if config.window_archetype.recessed_spandrels() {
         config.spandrel_block
-    } else if config.dressed && (slot.is_wide_window() || config.surrounds) {
+    } else if config.dressed
+        && (slot.is_wide_window() || config.surrounds)
+        // A painted front keeps its colour between the storeys.
+        && config
+            .row
+            .is_none_or(|k| !row_houses::painted_kit(&k, config.wall_block))
+    {
         config.trim_block
     } else if let Some(panel) = config.window_panel {
         panel
@@ -13267,16 +13273,19 @@ fn generate_window_frames(
         .window_frame
         .is_some_and(WindowFrameStyle::has_planters);
     let window_boxes = has_window_boxes(config, &element.tags);
-    // A row kit's hoods, and a painted front, take no projecting sill on the street.
+    // A row kit's hoods or courses, and a painted front, take no projecting sill on the street.
+    let painted_front = config
+        .row
+        .is_some_and(|k| row_houses::painted_kit(&k, config.wall_block));
     let no_sill = config
         .row
-        .is_some_and(|k| k.heads || row_houses::painted_kit(&k, config.wall_block));
+        .is_some_and(|k| k.heads || k.courses || row_houses::painted_kit(&k, config.wall_block));
 
     for &wc in facade_columns(&element.nodes, config).iter() {
         if front_blocked(&wc, config, building_passages, facade, part_probe) {
             continue;
         }
-        let sills = sills && !(no_sill && street_segment(facade, wc.seg));
+        let sills = sills && !(no_sill && street_segment(facade, wc.seg)) && !painted_front;
         let (bx, bz) = (wc.x, wc.z);
         let (lx, lz) = (bx + wc.normal.0, bz + wc.normal.1);
         let facing = facing_for_normal(wc.normal.0, wc.normal.1);
@@ -13336,8 +13345,14 @@ fn generate_window_frames(
 
         // Stair hoods over the window heads of ornate fabric: every storey
         // in North America, the piano nobile alone in Europe.
-        // A row kit's hoods or courses are the one ornament its windows take.
-        if slot.is_window() && proud && config.row.is_none_or(|k| !k.heads && !k.courses) {
+        // A row kit's hoods or courses are the one ornament its windows take; a painted
+        // front takes none.
+        if slot.is_window()
+            && proud
+            && config.row.is_none_or(|k| {
+                !k.heads && !k.courses && !row_houses::painted_kit(&k, config.wall_block)
+            })
+        {
             for h in (config.ground_floor_top() + 2)..top_h {
                 let hooded = (config.window_archetype == WindowArchetype::Hooded
                     && (config.region != BuildingRegion::Europe
@@ -14195,7 +14210,12 @@ fn generate_facade_cornices(
     let ornate =
         config.era == ArchEra::HistoricOrnate || config.category == BuildingCategory::Historic;
     let floors = config.building_height / config.floor_cycle;
+    // A painted row house keeps its colour: no white band across it.
+    let painted = config
+        .row
+        .is_some_and(|k| row_houses::painted_kit(&k, config.wall_block));
     let string_course = config.is_ground_level
+        && !painted
         && ((masonry && floors >= if europe { 2 } else { 3 })
             || config.ground == GroundFloor::Shopfront
             || config.row.is_some_and(|k| k.courses));
@@ -16542,6 +16562,15 @@ pub fn generate_buildings(
         // The kit is the street's: the houses of one row share it.
         seed: street_seed.unwrap_or(group_seed),
         district: street_seed.unwrap_or(roof_ctx.district),
+        corner: facade
+            .segments
+            .iter()
+            .flatten()
+            .filter(|s| s.class == FacadeClass::Street)
+            .map(|s| s.normal)
+            .collect::<FnvHashSet<_>>()
+            .len()
+            >= 2,
     });
     // One ornament kit per window: a hood, or a flush surround, or a course on the floor line.
     let config = match row {
@@ -16555,7 +16584,11 @@ pub fn generate_buildings(
                 && !kit.courses
                 && !row_houses::painted_kit(&kit, config.wall_block),
             pilasters: None,
-            coursed: (config.coursed && !kit.heads) || kit.courses,
+            // A painted front takes no white band either.
+            coursed: (config.coursed
+                && !kit.heads
+                && !row_houses::painted_kit(&kit, config.wall_block))
+                || kit.courses,
             start_y_offset: config.start_y_offset + i32::from(kit.stoop),
             // Darker glass reads on a pale painted front.
             window_block: if row_houses::painted_kit(&kit, config.wall_block) {
