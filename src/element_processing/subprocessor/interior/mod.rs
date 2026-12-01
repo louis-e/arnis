@@ -509,6 +509,7 @@ mod tests {
             neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
             party_tops: crate::element_processing::buildings::no_party_tops(),
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
+            row_runs: crate::element_processing::buildings::no_row_runs(),
             interior_uses: &index,
         };
         let args = interior_args();
@@ -1026,6 +1027,7 @@ mod tests {
             neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
             party_tops: crate::element_processing::buildings::no_party_tops(),
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
+            row_runs: crate::element_processing::buildings::no_row_runs(),
             interior_uses: InteriorUseIndex::empty(),
         };
         generate_buildings(

@@ -32,7 +32,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod row_houses;
-use row_houses::{RowKit, RowPlace};
+#[cfg(test)]
+pub(crate) use row_houses::no_row_runs;
+pub(crate) use row_houses::rows_possible;
+use row_houses::RowKit;
+pub use row_houses::RowRuns;
 
 /// Lifecycle / damage state derived from OSM tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -678,8 +682,8 @@ pub(crate) struct RoofContext {
     /// Ringed by other buildings on all sides: a pavilion inside a hall or a
     /// courtyard infill, whose roof is under the neighbour's storeys.
     pub enclosed: bool,
-    /// The old row-house tradition of the place, if it has one.
-    pub place: Option<RowPlace>,
+    /// An old row house whose run takes a kit, as known before its wall is chosen.
+    pub row: Option<row_houses::RowRun>,
 }
 
 impl Default for RoofContext {
@@ -691,7 +695,7 @@ impl Default for RoofContext {
             materials: MaterialRegion::Other,
             district: 0,
             enclosed: false,
-            place: None,
+            row: None,
         }
     }
 }
@@ -4100,7 +4104,7 @@ fn pick_ground_floor(
     region: BuildingRegion,
     attached: bool,
     facade: &FacadePlan,
-    place: Option<RowPlace>,
+    scale: f64,
     group_seed: u64,
 ) -> GroundFloor {
     if matches!(
@@ -4139,18 +4143,18 @@ fn pick_ground_floor(
             }
         }
         BuildingCategory::Office => 0.40,
-        // North American row houses keep their front doors, and a row standing back from
-        // the street is houses, not shops.
+        // A North American house keeps its front door, and so do flats set back from the street.
         BuildingCategory::Residential | BuildingCategory::Default
             if region == BuildingRegion::NorthAmerica
                 && (matches!(
                     BuildingCategory::building_type(element),
                     "house" | "terrace" | "semidetached_house" | "detached" | "townhouse"
-                ) || facade
-                    .front_segment
-                    .and_then(|i| facade.segments[i].as_ref())
-                    .and_then(|s| s.road_dist)
-                    .is_none_or(|d| d > 4)) =>
+                ) || (category == BuildingCategory::Residential
+                    && facade
+                        .front_segment
+                        .and_then(|i| facade.segments[i].as_ref())
+                        .and_then(|s| s.road_dist)
+                        .is_some_and(|d| f64::from(d) > 4.0 * scale))) =>
         {
             0.0
         }
@@ -4158,12 +4162,7 @@ fn pick_ground_floor(
             if floors >= 3 && (attached || corner) =>
         {
             let base = match region {
-                // Old row-house places keep their shops to the commercial streets.
-                BuildingRegion::NorthAmerica => match place.map(|p| p.tradition) {
-                    None => 0.60,
-                    Some(row_houses::Tradition::EasternRow) => 0.45,
-                    Some(_) => 0.25,
-                },
+                BuildingRegion::NorthAmerica => 0.60,
                 BuildingRegion::Europe => 0.45,
                 BuildingRegion::Other => 0.30,
             };
@@ -6034,7 +6033,7 @@ fn determine_wall_block(
         _ => wall_typology(category, era, building_height, ctx),
     };
     // Each painted house draws its own colour, not the district's few.
-    if let Some(pool) = row_houses::painted_pool(ctx, category, typology, building_height, rng) {
+    if let Some(pool) = row_houses::painted_pool(ctx, category, typology, building_height) {
         return pool[weighted_index(pool.iter().map(|&(_, w)| u32::from(w)), rng)].0;
     }
     if let Some(pool) = typology.and_then(|t| regional_wall_pool(ctx.materials, t)) {
@@ -7271,6 +7270,8 @@ pub struct Neighbours {
     pub steps: InsetPlan,
     /// Wall tops of the buildings, for the party walls beside them.
     pub party_tops: PartyTops,
+    /// The street and run of each building fronting a street of old rows.
+    pub row_runs: RowRuns,
 }
 
 type CellSet = FnvHashSet<(i32, i32)>;
@@ -13241,19 +13242,16 @@ fn generate_window_frames(
         .window_frame
         .is_some_and(WindowFrameStyle::has_planters);
     let window_boxes = has_window_boxes(config, &element.tags);
-    // A row kit's hoods or courses, and a painted front, take no projecting sill on the street.
-    let painted_front = config
-        .row
-        .is_some_and(|k| row_houses::painted_kit(&k, config.wall_block));
-    let no_sill = config
-        .row
-        .is_some_and(|k| k.heads || k.courses || row_houses::painted_kit(&k, config.wall_block));
+    // A row kit's courses are the one ornament of its windows.
+    let coursed_kit = config.row.is_some_and(|k| k.courses);
 
     for &wc in facade_columns(&element.nodes, config).iter() {
         if front_blocked(&wc, config, building_passages, facade, part_probe) {
             continue;
         }
-        let sills = sills && !(no_sill && street_segment(facade, wc.seg)) && !painted_front;
+        // A window the kit hoods takes no other hood or sill.
+        let kit_head = facade.is_kit_head(wc.x, wc.z);
+        let sills = sills && !kit_head && !(coursed_kit && street_segment(facade, wc.seg));
         let (bx, bz) = (wc.x, wc.z);
         let (lx, lz) = (bx + wc.normal.0, bz + wc.normal.1);
         let facing = facing_for_normal(wc.normal.0, wc.normal.1);
@@ -13313,14 +13311,7 @@ fn generate_window_frames(
 
         // Stair hoods over the window heads of ornate fabric: every storey
         // in North America, the piano nobile alone in Europe.
-        // A row kit's hoods or courses are the one ornament its windows take; a painted
-        // front takes none.
-        if slot.is_window()
-            && proud
-            && config.row.is_none_or(|k| {
-                !k.heads && !k.courses && !row_houses::painted_kit(&k, config.wall_block)
-            })
-        {
+        if slot.is_window() && proud && !kit_head && !coursed_kit {
             for h in (config.ground_floor_top() + 2)..top_h {
                 let hooded = (config.window_archetype == WindowArchetype::Hooded
                     && (config.region != BuildingRegion::Europe
@@ -14178,17 +14169,10 @@ fn generate_facade_cornices(
     let ornate =
         config.era == ArchEra::HistoricOrnate || config.category == BuildingCategory::Historic;
     let floors = config.building_height / config.floor_cycle;
-    // A painted row house keeps its colour: no white band across it.
-    let painted = config
-        .row
-        .is_some_and(|k| row_houses::painted_kit(&k, config.wall_block));
     let string_course = config.is_ground_level
-        && !painted
         && ((masonry && floors >= if europe { 2 } else { 3 })
             || config.ground == GroundFloor::Shopfront
             || config.row.is_some_and(|k| k.courses));
-    // A false front carries the cornice above the roof instead.
-    let crowned = masonry && config.row.is_none_or(|k| !k.false_front);
     if !masonry && !string_course {
         return;
     }
@@ -14233,6 +14217,8 @@ fn generate_facade_cornices(
         if front_blocked(&wc, config, building_passages, facade, part_probe) {
             continue;
         }
+        // A false front carries the cornice above the roof instead.
+        let crowned = masonry && !facade.is_false_front(wc.x, wc.z);
         // A stepped wall keeps its cornice and courses flush, in trim stone.
         if wc.stepped {
             let mut flush = |h: i32| {
@@ -15796,8 +15782,57 @@ pub fn generate_buildings(
             scale: scale_factor,
             materials: MaterialRegion::at(lat, lon),
             district: district_seed(centre_x, centre_z, scale_factor),
-            place: row_houses::place_at(lat, lon),
+            row: None,
         }
+    };
+    // The street and run the building fronts, taken from the whole map.
+    let (street_seed, run_seed) = ctx
+        .row_runs
+        .get(element.id)
+        .map_or((None, group_seed), |(street, run)| (Some(street), run));
+    let row_facts = {
+        let (lat, lon) = editor.geo_at(centre_x, centre_z);
+        let front = facade
+            .front_segment
+            .and_then(|i| facade.segments[i].as_ref());
+        // The whole wall along the street the front faces.
+        let frontage: f64 = front.map_or(0.0, |f| {
+            facade
+                .segments
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| {
+                    s.as_ref()
+                        .is_some_and(|s| s.class == FacadeClass::Street && s.normal == f.normal)
+                })
+                .map(|(i, _)| {
+                    let (a, b) = (&element.nodes[i], &element.nodes[i + 1]);
+                    f64::from(a.x - b.x).hypot(f64::from(a.z - b.z))
+                })
+                .sum()
+        });
+        row_houses::RowFacts {
+            place: row_houses::place_at(lat, lon),
+            region,
+            category,
+            building_type,
+            era,
+            start_year,
+            storeys: building_height / floor_cycle,
+            attached: roof_ctx.attached,
+            frontage_m: frontage / scale_factor,
+            depth_ratio: cached_footprint_size as f64 / frontage.max(1.0).powi(2),
+            footprint_m2: cached_footprint_size as f64 / (scale_factor * scale_factor),
+            ordinary: min_level_offset == 0
+                && BuildingCondition::from_tags(&element.tags) == BuildingCondition::Normal
+                && !is_tall_building
+                && !element.tags.contains_key("building:part"),
+            rolls: row_houses::RunRolls::draw(run_seed),
+        }
+    };
+    let roof_ctx = RoofContext {
+        row: row_houses::row_run(&row_facts),
+        ..roof_ctx
     };
     let style = BuildingStyle::resolve(
         &preset,
@@ -16212,30 +16247,8 @@ pub fn generate_buildings(
         effective_building_height / floor_cycle,
     );
     let surrounds = surrounds && dressed;
-    let painted_row = dressed
-        && row_houses::dressed_painted_row(
-            &roof_ctx,
-            wall_block,
-            effective_building_height / floor_cycle,
-        );
-    // Old rows of a row-house place take one trim stone per street, one kit per run of
-    // attached houses.
-    let street_seed = roof_ctx
-        .place
-        .filter(|_| dressed)
-        .and_then(|_| row_houses::street_seed(element, &facade, 160));
-    let run_seed = roof_ctx
-        .place
-        .filter(|_| dressed && roof_ctx.attached)
-        .and_then(|_| row_houses::street_seed(element, &facade, 20));
-    let trim_block = white_stone_trim(element, wall_block).unwrap_or_else(|| {
-        if painted_row {
-            // White trim on a painted house.
-            SMOOTH_QUARTZ
-        } else {
-            trim_block_for_wall(wall_block, street_seed.unwrap_or(group_seed))
-        }
-    });
+    let main_trim = white_stone_trim(element, wall_block)
+        .unwrap_or_else(|| trim_block_for_wall(wall_block, group_seed));
     let top_band = (!dressed
         && style.roof_type == RoofType::Flat
         && min_level_offset == 0
@@ -16286,6 +16299,70 @@ pub fn generate_buildings(
     let window_reveal = window_reveal_for(category, dressed, roof_ctx, shutters, group_seed);
     let (hot_window_units, split_units) =
         air_conditioning_for(roof_ctx, climate, dressed, group_seed);
+    let ground = if (has_windows || is_curtain_wall(category, has_windows, wall_block))
+        && condition == BuildingCondition::Normal
+        && min_level_offset == 0
+    {
+        pick_ground_floor(
+            element,
+            category,
+            effective_building_height / floor_cycle,
+            roof_ctx.region,
+            roof_ctx.attached,
+            &facade,
+            scale_factor,
+            group_seed,
+        )
+    } else {
+        GroundFloor::Plain
+    };
+    // Surrounds and shutters dress the piers themselves.
+    let pilasters = if surrounds || shutters.is_some() {
+        None
+    } else {
+        pilasters_for(
+            category,
+            era,
+            dressed,
+            window_archetype,
+            wall_block,
+            main_trim,
+            effective_building_height / floor_cycle,
+            is_tall_building,
+            group_seed,
+        )
+    };
+    let row = row_houses::row_kit(&row_houses::KitFacts {
+        row: row_facts,
+        dressed,
+        has_windows,
+        flat_roof: style.roof_type == RoofType::Flat,
+        corner: facade
+            .segments
+            .iter()
+            .flatten()
+            .filter(|s| s.class == FacadeClass::Street)
+            .map(|s| s.normal)
+            .collect::<FnvHashSet<_>>()
+            .len()
+            >= 2,
+        shop: ground == GroundFloor::Shopfront,
+        dressed_piers: shutters.is_some() || pilasters.is_some(),
+    });
+    let painted_kit = row.is_some_and(|k| row_houses::painted_kit(&k, wall_block));
+    // A kit's trim stone is its street's, white on a painted house.
+    let trim_block = match row {
+        Some(_) if white_stone_trim(element, wall_block).is_none() => {
+            if painted_kit {
+                SMOOTH_QUARTZ
+            } else {
+                trim_block_for_wall(wall_block, street_seed.unwrap_or(group_seed))
+            }
+        }
+        _ => main_trim,
+    };
+    let pilasters =
+        pilasters.map(|(every, b)| (every, if b == main_trim { trim_block } else { b }));
     let sunshade = sunshade_for(
         category, dressed, roof_ctx, wall_block, trim_block, group_seed,
     );
@@ -16300,7 +16377,12 @@ pub fn generate_buildings(
         abs_terrain_offset,
         wall_block,
         floor_block: style.floor_block,
-        window_block,
+        // Darker glass reads on a pale painted front.
+        window_block: if painted_kit {
+            GRAY_STAINED_GLASS
+        } else {
+            window_block
+        },
         // Dressed fabric has one trim stone: bands, quoins and roof line
         // take the stone of its lintels and cornice.
         accent_block: if dressed && !masonry_tower {
@@ -16399,23 +16481,7 @@ pub fn generate_buildings(
                     || element_rng(group_seed ^ 0xBA5E_C0A2_5E11_0001).random_bool(0.70)))
             .then_some(base)
         },
-        ground: if (has_windows || is_curtain_wall(category, has_windows, wall_block))
-            && condition == BuildingCondition::Normal
-            && min_level_offset == 0
-        {
-            pick_ground_floor(
-                element,
-                category,
-                effective_building_height / floor_cycle,
-                roof_ctx.region,
-                roof_ctx.attached,
-                &facade,
-                roof_ctx.place,
-                group_seed,
-            )
-        } else {
-            GroundFloor::Plain
-        },
+        ground,
         trim_block,
         dressed,
         low_pitch_roof,
@@ -16439,33 +16505,21 @@ pub fn generate_buildings(
         sunshade,
         hot_window_units,
         split_units,
-        // Surrounds and shutters dress the piers themselves.
-        pilasters: if surrounds || shutters.is_some() {
-            None
-        } else {
-            pilasters_for(
-                category,
-                era,
-                dressed,
-                window_archetype,
-                wall_block,
-                trim_block,
-                effective_building_height / floor_cycle,
-                is_tall_building,
-                group_seed,
-            )
-        },
-        coursed: dressed
-            && roof_ctx.region == BuildingRegion::Europe
-            && effective_building_height >= 4 * floor_cycle
-            && !is_tall_building
-            && element_rng(group_seed ^ 0xC0A5_ED00_0000_0001).random_bool(
-                if roof_ctx.materials == MaterialRegion::France || era == ArchEra::HistoricOrnate {
-                    0.5
-                } else {
-                    0.15
-                },
-            ),
+        pilasters,
+        coursed: row.is_some_and(|k| k.courses)
+            || dressed
+                && roof_ctx.region == BuildingRegion::Europe
+                && effective_building_height >= 4 * floor_cycle
+                && !is_tall_building
+                && element_rng(group_seed ^ 0xC0A5_ED00_0000_0001).random_bool(
+                    if roof_ctx.materials == MaterialRegion::France
+                        || era == ArchEra::HistoricOrnate
+                    {
+                        0.5
+                    } else {
+                        0.15
+                    },
+                ),
         // A North American brick walk-up of four to eight storeys.
         fire_escape: roof_ctx.region == BuildingRegion::NorthAmerica
             && dressed
@@ -16485,7 +16539,8 @@ pub fn generate_buildings(
         window_panel: modern_accent.filter(|a| a.1).map(|a| a.0),
         floor_band: modern_accent.filter(|a| !a.1).map(|a| a.0),
         top_band,
-        surrounds,
+        // One ornament per window: a kit's hood or course stands in for the surround.
+        surrounds: surrounds && row.is_none_or(|k| !k.heads && !k.courses),
         shop_frame: {
             let options = shop_frame_options(roof_ctx.region);
             options[element_rng(group_seed ^ 0x5409_F2A3_0000_0003).random_range(0..options.len())]
@@ -16503,79 +16558,7 @@ pub fn generate_buildings(
             && rail == RailThrough::Into
             && (rail_hall_type(building_type)
                 || effective_building_height <= 2 * floor_cycle + GROUND_FLOOR_BONUS),
-        row: None,
-    };
-    let row = row_houses::row_kit(&row_houses::KitFacts {
-        place: roof_ctx.place,
-        region: roof_ctx.region,
-        category,
-        era,
-        storeys: effective_building_height / floor_cycle,
-        flat_roof: style.roof_type == RoofType::Flat,
-        attached: roof_ctx.attached,
-        dressed,
-        frontage: facade
-            .front_segment
-            .and_then(|i| facade.segments[i].as_ref())
-            .map_or(0, |s| s.len),
-        depth_ratio: {
-            let frontage = facade
-                .front_segment
-                .and_then(|i| facade.segments[i].as_ref())
-                .map_or(0, |s| s.len);
-            cached_footprint_size as f64 / f64::from(frontage.max(1)).powi(2)
-        },
-        footprint_m2: cached_footprint_size as f64 / (scale_factor * scale_factor),
-        shop: config.ground == GroundFloor::Shopfront,
-        ordinary: config.is_ground_level
-            && condition == BuildingCondition::Normal
-            && !is_tall_building
-            && config.has_windows
-            && !element.tags.contains_key("building:part"),
-        // The kit is the street's: the houses of one row share it.
-        seed: run_seed.unwrap_or(group_seed),
-        corner: facade
-            .segments
-            .iter()
-            .flatten()
-            .filter(|s| s.class == FacadeClass::Street)
-            .map(|s| s.normal)
-            .collect::<FnvHashSet<_>>()
-            .len()
-            >= 2,
-    });
-    // A false front only between two neighbours; a free corner keeps its cornice.
-    let row = row.map(|k| RowKit {
-        false_front: k.false_front
-            && !row_houses::free_corner(element, &config, &facade, ctx.building_footprints),
-        ..k
-    });
-    // One ornament kit per window: a hood, or a flush surround, or a course on the floor line.
-    let config = match row {
-        Some(kit) => BuildingConfig {
-            row,
-            has_parapet: config.has_parapet && !kit.false_front,
-            shutters: if kit.heads { None } else { config.shutters },
-            // A painted front keeps its colour between the windows.
-            surrounds: config.surrounds
-                && !kit.heads
-                && !kit.courses
-                && !row_houses::painted_kit(&kit, config.wall_block),
-            pilasters: None,
-            // A painted front takes no white band either.
-            coursed: (config.coursed
-                && !kit.heads
-                && !row_houses::painted_kit(&kit, config.wall_block))
-                || kit.courses,
-            // Darker glass reads on a pale painted front.
-            window_block: if row_houses::painted_kit(&kit, config.wall_block) {
-                GRAY_STAINED_GLASS
-            } else {
-                config.window_block
-            },
-            ..config
-        },
-        None => config,
+        row,
     };
     let start_y_offset = config.start_y_offset;
     // Over water a building stands on its plinth down to the bed, a houseboat on its hull;
@@ -16861,6 +16844,18 @@ pub fn generate_buildings(
     for (x, z) in generate_loading_doors(editor, element, &config, effective_passages, &facade) {
         facade.mark_door_column(x, z);
     }
+    facade.false_front_columns = row_houses::plan_false_front(
+        element,
+        &config,
+        &facade,
+        ctx.building_footprints,
+        has_sloped_roof,
+    )
+    .into_iter()
+    .collect();
+    facade.head_columns = row_houses::plan_heads(element, &config, &facade, effective_passages)
+        .into_iter()
+        .collect();
     row_houses::build_bays(editor, element, &config, &facade, &bays);
 
     // Facade relief: window dressing, balconies, wall depth features and
@@ -16969,16 +16964,7 @@ pub fn generate_buildings(
         part_probe,
     );
     row_houses::crown_bays(editor, element, &config, &facade, &bays, has_sloped_roof);
-    if !has_sloped_roof {
-        row_houses::false_front(
-            editor,
-            element,
-            &config,
-            &facade,
-            effective_passages,
-            ctx.building_footprints,
-        );
-    }
+    row_houses::false_front(editor, element, &config, &facade);
     row_houses::window_heads(editor, element, &config, &facade, effective_passages);
     row_houses::front_gardens(
         editor,
@@ -26635,11 +26621,8 @@ mod style_tests {
         blocks.extend_from_slice(&[IRON_TRAPDOOR, IRON_BARS, LADDER]);
         // The row-house kit's.
         blocks.extend_from_slice(&[
-            QUARTZ_PILLAR,
             SMOOTH_QUARTZ_SLAB,
             SMOOTH_QUARTZ_STAIRS,
-            CUT_SANDSTONE,
-            CHISELED_QUARTZ_BLOCK,
             BRICK_WALL,
             SANDSTONE_WALL,
             STONE_BRICK_WALL,
@@ -28552,6 +28535,7 @@ mod facade_integration_tests {
             neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
             party_tops: crate::element_processing::buildings::no_party_tops(),
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
+            row_runs: crate::element_processing::buildings::no_row_runs(),
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
         };
@@ -28676,6 +28660,7 @@ mod facade_integration_tests {
             neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
             party_tops: crate::element_processing::buildings::no_party_tops(),
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
+            row_runs: crate::element_processing::buildings::no_row_runs(),
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
         };
@@ -28988,6 +28973,7 @@ mod facade_integration_tests {
                 neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
                 party_tops: crate::element_processing::buildings::no_party_tops(),
                 inset_plan: crate::element_processing::buildings::no_inset_plan(),
+                row_runs: crate::element_processing::buildings::no_row_runs(),
                 interior_uses:
                     crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
             };
@@ -29716,6 +29702,7 @@ mod facade_integration_tests {
                 neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
                 party_tops: crate::element_processing::buildings::no_party_tops(),
                 inset_plan: crate::element_processing::buildings::no_inset_plan(),
+                row_runs: crate::element_processing::buildings::no_row_runs(),
                 interior_uses:
                     crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
             };
@@ -30890,6 +30877,7 @@ mod facade_dump {
                     neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
                     party_tops: crate::element_processing::buildings::no_party_tops(),
                     inset_plan: crate::element_processing::buildings::no_inset_plan(),
+                    row_runs: crate::element_processing::buildings::no_row_runs(),
                     interior_uses:
                         crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
                 };
@@ -31083,6 +31071,7 @@ mod doorstep_tests {
             neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
             party_tops: crate::element_processing::buildings::no_party_tops(),
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
+            row_runs: crate::element_processing::buildings::no_row_runs(),
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
         };

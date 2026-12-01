@@ -373,6 +373,7 @@ fn process_element(
                     neighbour_heights: &neighbours.heights,
                     party_tops: &neighbours.party_tops,
                     inset_plan: &neighbours.steps,
+                    row_runs: &neighbours.row_runs,
                     interior_uses,
                 };
                 editor.set_relief_guard(true);
@@ -737,6 +738,7 @@ fn process_element(
                     neighbour_heights: &neighbours.heights,
                     party_tops: &neighbours.party_tops,
                     inset_plan: &neighbours.steps,
+                    row_runs: &neighbours.row_runs,
                     interior_uses,
                 };
                 editor.set_relief_guard(true);
@@ -1752,10 +1754,24 @@ pub fn generate_world_with_options(
             0.6
         },
     );
+    // Streets and runs of attached houses, read once from the whole map.
+    let started = std::time::Instant::now();
+    let row_runs = {
+        let (lat, lon) = editor.geo_anchor();
+        if buildings::rows_possible(region, lat, lon) {
+            buildings::RowRuns::build(&elements, args.scale)
+        } else {
+            buildings::RowRuns::default()
+        }
+    };
+    let runs_time = started.elapsed();
+    bench.report("row_runs", runs_time);
+    bench.exclude(runs_time);
     let neighbours = buildings::Neighbours {
         heights,
         steps,
         party_tops,
+        row_runs,
     };
 
     let bridge_surface = bridges::BridgeSurfaceMap::build(
@@ -2378,6 +2394,7 @@ pub fn generate_world_with_options(
             tile_editor.set_ground(Arc::clone(&ground));
             tile_editor.set_water_field(Arc::clone(&big_water_field));
             tile_editor.set_ground_origin(xzbbox.min_x(), xzbbox.min_z());
+            tile_editor.set_geo_extent(&xzbbox);
             // Ground generation runs on tile editors, so they need the real scale.
             tile_editor.set_projection_info(&args.projection.to_string(), args.scale);
             tile_editor.set_props(args.props());

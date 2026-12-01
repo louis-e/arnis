@@ -387,6 +387,8 @@ pub struct WorldEditor<'a> {
     /// even though each tile has its own (haloed) xzbbox.
     ground_origin_x: i32,
     ground_origin_z: i32,
+    /// The whole area's block extent, where a tile editor's own bbox is only its tile.
+    geo_extent: Option<[i32; 4]>,
     /// Projection mode used for this generation ("local" or "web_mercator").
     projection: String,
     /// World scale in blocks per meter.
@@ -507,6 +509,7 @@ impl<'a> WorldEditor<'a> {
             flushed_regions: FnvHashSet::default(),
             ground_origin_x: xzbbox.min_x(),
             ground_origin_z: xzbbox.min_z(),
+            geo_extent: None,
             projection: "local".to_string(),
             scale: 1.0,
             bedrock_level_name: None,
@@ -602,6 +605,7 @@ impl<'a> WorldEditor<'a> {
             flushed_regions: FnvHashSet::default(),
             ground_origin_x: xzbbox.min_x(),
             ground_origin_z: xzbbox.min_z(),
+            geo_extent: None,
             projection: "local".to_string(),
             scale: 1.0,
             bedrock_level_name,
@@ -697,6 +701,7 @@ impl<'a> WorldEditor<'a> {
             flushed_regions: FnvHashSet::default(),
             ground_origin_x: xzbbox.min_x(),
             ground_origin_z: xzbbox.min_z(),
+            geo_extent: None,
             projection: "local".to_string(),
             scale: 1.0,
             bedrock_level_name: None,
@@ -2121,6 +2126,35 @@ impl<'a> WorldEditor<'a> {
     ) {
         self.world
             .merge(other, auth_min_x, auth_min_z, auth_max_x, auth_max_z);
+    }
+
+    pub fn set_geo_extent(&mut self, area: &XZBBox) {
+        self.geo_extent = Some([area.min_x(), area.min_z(), area.max_x(), area.max_z()]);
+    }
+
+    /// Latitude/longitude under a block: turned back onto the map in a turned world, then
+    /// laid on the area's bbox.
+    pub fn geo_at(&self, x: i32, z: i32) -> (f64, f64) {
+        let ((fx, fz), [x0, z0, x1, z1]) = self
+            .ground
+            .as_ref()
+            .and_then(|g| g.unturned(x, z))
+            .unwrap_or_else(|| {
+                let b = self.xzbbox;
+                (
+                    (f64::from(x), f64::from(z)),
+                    self.geo_extent
+                        .unwrap_or([b.min_x(), b.min_z(), b.max_x(), b.max_z()]),
+                )
+            });
+        let share = |v: f64, lo: i32, hi: i32| {
+            ((v - f64::from(lo) + 0.5) / f64::from(hi - lo + 1)).clamp(0.0, 1.0)
+        };
+        let (lo, hi) = (self.llbbox.min(), self.llbbox.max());
+        (
+            hi.lat() - share(fz, z0, z1) * (hi.lat() - lo.lat()),
+            lo.lng() + share(fx, x0, x1) * (hi.lng() - lo.lng()),
+        )
     }
 
     /// Calculate the absolute Y position from a ground-relative offset
