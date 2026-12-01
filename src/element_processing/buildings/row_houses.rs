@@ -8,8 +8,7 @@ use crate::osm_parser::ProcessedElement;
 /// The nineteenth-century row-house tradition of a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tradition {
-    /// Painted timber and stucco Victorians: the Bay Area, New Orleans, the Carolina
-    /// and Georgia coast, Key West, Cape May.
+    /// Painted Victorians: the Bay Area, New Orleans, Charleston, Savannah, Key West, Cape May.
     Painted,
     /// Brick and brownstone rows of Boston, New York, Philadelphia, Baltimore and Washington.
     EasternRow,
@@ -376,8 +375,7 @@ pub(super) struct KitFacts<'a> {
     pub dressed_piers: bool,
 }
 
-/// The row kit of a building, if it is an old row house or Main Street block where those
-/// kits are real. Every roll is the run's; the facts only filter them.
+/// The kit of an old row house or Main Street block; the run's rolls, filtered by its facts.
 pub(super) fn row_kit(f: &KitFacts) -> Option<RowKit> {
     let r = &f.row;
     if r.rolls.plain || !f.dressed || !f.has_windows || r.footprint_m2 > 1500.0 {
@@ -408,8 +406,7 @@ pub(super) fn row_kit(f: &KitFacts) -> Option<RowKit> {
         let share = r.place.map_or(0.0, |p| p.bay_share);
         (r.frontage_m >= 6.0 && rolls.bay < share).then_some(reach)
     });
-    // Italianate rows of the West and Main Street raise a false front; brick rows keep
-    // their cornice at the roof line.
+    // Western Italianate rows and Main Street raise a false front; brick rows keep their cornice.
     let front_chance = match tradition {
         None => 0.9,
         Some(Tradition::Painted) if bays.is_none() => 0.8,
@@ -446,8 +443,7 @@ const RUN_M: f64 = 24.0;
 const ATTACHED_GAP: f64 = 2.0;
 const GRID: i32 = 64;
 
-/// The street and run of every building that fronts a street, worked out from the whole
-/// map at once so tiles and processing order never change them.
+/// Street and run of every building fronting a street, read once from the whole map.
 #[derive(Default)]
 pub struct RowRuns {
     /// Way id to (street seed, run seed).
@@ -775,8 +771,7 @@ fn front_run(columns: &[WallColumn], facade: &FacadePlan) -> Option<usize> {
         .map(|c| c.run)
 }
 
-/// Bays of the street front, clear of the door and kept apart; from the ground where the
-/// front stands back and has no shop, else on corbels at the first floor line.
+/// Bays of the street front clear of the door: from the ground behind a garden, else on corbels.
 pub(super) fn plan_bays(
     editor: &WorldEditor,
     element: &ProcessedWay,
@@ -969,8 +964,7 @@ fn ring_cells(
     cells
 }
 
-/// Builds the bays: piers and glass a block out, the room opened into them, corbels
-/// under a raised bay and a sloping cap over a short one.
+/// Builds the bays: piers and glass a block out, corbels under a raised one, a cap on a short one.
 pub(super) fn build_bays(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -1065,8 +1059,7 @@ pub(super) fn build_bays(
     settle_stair_corners(editor, &placed);
 }
 
-/// Crowns the bays that reach the top of the wall: the cornice runs out round each one and
-/// a cap of trim slabs covers it, where no eave does.
+/// Runs the cornice round the bays that reach the top, capped in trim slabs under no eave.
 pub(super) fn crown_bays(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -1130,8 +1123,7 @@ fn stair_facing_toward(dx: i32, dz: i32) -> StairFacing {
     }
 }
 
-/// Whether a side wall next to the front's corners stands free: a false front there would
-/// end in mid-air, so the house keeps its cornice instead.
+/// Whether a side wall beside the front stands free, where a false front would end in mid-air.
 pub(super) fn free_corner(
     element: &ProcessedWay,
     config: &BuildingConfig,
@@ -1156,8 +1148,7 @@ pub(super) fn free_corner(
     })
 }
 
-/// Wall columns a false front raises: the whole straight street front of a flat-roofed
-/// house between two neighbours, to the lot line at either end.
+/// Columns a false front raises: a flat-roofed front between neighbours, lot line to lot line.
 pub(super) fn plan_false_front(
     element: &ProcessedWay,
     config: &BuildingConfig,
@@ -1249,8 +1240,7 @@ pub(super) fn false_front(
     settle_stair_corners(editor, &placed);
 }
 
-/// Street windows two wide or more that a kit hoods, each with its span of columns a pier
-/// wider either side; never beside a bay or at the very ends of a front.
+/// Street windows two wide or more a kit hoods, a pier either side, clear of bays and ends.
 fn head_spans(
     element: &ProcessedWay,
     config: &BuildingConfig,
@@ -1309,8 +1299,7 @@ pub(super) fn plan_heads(
         .collect()
 }
 
-/// A hood over every planned window: upside-down trim stairs a pier wider than the glass,
-/// whole or not at all; above the shop on a shopfront.
+/// A trim stair hood a pier wider than each planned window, whole or not at all, above any shop.
 pub(super) fn window_heads(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -1409,8 +1398,7 @@ fn railing_pier(wall: Block) -> Block {
     }
 }
 
-/// Front gardens before a house set back from the sidewalk: a path to each door, lawn,
-/// shrubs and flowers, closed by a railing or low wall that runs on across the lot lines.
+/// Front gardens before a house set back from the sidewalk, fenced on across the lot lines.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn front_gardens(
     editor: &mut WorldEditor,
@@ -1807,8 +1795,7 @@ mod tests {
         }
     }
 
-    /// Houses `w` wide and 15 deep in a row along a street `deg` degrees off the x axis, a
-    /// gap after every `split` houses, and a row across the street; ways in the given order.
+    /// Rows of houses `w` wide either side of a street `deg` degrees off, a gap every `split`.
     fn street_row(deg: f64, houses: usize, w: f64, split: usize) -> Vec<ProcessedElement> {
         use crate::osm_parser::ProcessedNode;
         let (s, c) = deg.to_radians().sin_cos();
@@ -1894,8 +1881,7 @@ mod tests {
         }
     }
 
-    /// A house in the middle of a row at (20, 20)-(x1, 40), its front to the north with six
-    /// blocks before its own street; every block it placed, by cell.
+    /// Every block placed by a house in a row at (20, 20)-(x1, 40), its street six blocks north.
     fn row_house(
         lat: f64,
         lon: f64,
