@@ -135,6 +135,15 @@ fn filter_tags(mut tags: HashMap<String, String>) -> HashMap<String, String> {
     {
         tags.remove("natural");
     }
+    // "many" or "mixed" names no shape: the roof is chosen as if unmapped.
+    if tags.get("roof:shape").is_some_and(|s| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "many" | "mixed" | "mix" | "multi" | "multiple"
+        )
+    }) {
+        tags.remove("roof:shape");
+    }
     // A pool is a basin, not a lake, to everything that reads the tags.
     if crate::element_processing::swimming_pools::is_swimming_pool(&tags) {
         if tags.get("natural").is_some_and(|n| n == "water") {
@@ -6207,6 +6216,16 @@ mod lifecycle_tests {
         assert_eq!(kept, tags(&[("leisure", "swimming_pool")]));
         let lake = filter_tags(tags(&[("natural", "water"), ("water", "lake")]));
         assert_eq!(lake.len(), 2, "a lake lost its tags");
+    }
+
+    #[test]
+    fn a_roof_of_many_shapes_is_read_as_unmapped() {
+        for shape in ["many", "mixed", "Mix"] {
+            let kept = filter_tags(tags(&[("building", "yes"), ("roof:shape", shape)]));
+            assert!(!kept.contains_key("roof:shape"), "{shape}");
+        }
+        let kept = filter_tags(tags(&[("building", "yes"), ("roof:shape", "hipped")]));
+        assert!(kept.contains_key("roof:shape"));
     }
 
     #[test]
