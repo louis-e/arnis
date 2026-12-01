@@ -127,7 +127,7 @@ impl RawImage {
 fn client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(timeout)
-        .user_agent(crate::retrieve_data::OSM_USER_AGENT)
+        .user_agent(crate::retrieve_data::osm_user_agent())
         .build()
         .map_err(|e| format!("Mapillary HTTP client: {e}"))
 }

@@ -44,18 +44,26 @@ pub fn overpass_urls() -> Vec<String> {
     }
 }
 
-/// User agent for OSM-facing requests (Overpass, Nominatim).
+/// Set by the app for itself, so the runs it starts are reported as the app too.
+pub const APP_RUN_ENV: &str = "ARNIS_APP_RUN";
+
+/// User agent for OSM-facing requests (Overpass, Nominatim) and the tile archives.
 ///
 /// The build hash rides in the comment field so `Arnis/<version>` stays the
 /// leading product token, and it tells an official release apart from a local
-/// build when a report only carries a version number.
-pub const OSM_USER_AGENT: &str = concat!(
-    "Arnis/",
-    env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/louis-e/arnis; build/",
-    env!("ARNIS_BUILD_HASH"),
-    ")"
-);
+/// build when a report only carries a version number. System, CPU and app or
+/// command line follow it.
+pub fn osm_user_agent() -> String {
+    let app = crate::progress::is_running_with_gui() || std::env::var_os(APP_RUN_ENV).is_some();
+    format!(
+        "Arnis/{} (+https://github.com/louis-e/arnis; build/{}; {}; {}; {})",
+        env!("CARGO_PKG_VERSION"),
+        env!("ARNIS_BUILD_HASH"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if app { "app" } else { "cli" }
+    )
+}
 
 /// Function to download data using reqwest
 fn download_with_reqwest(
@@ -66,7 +74,7 @@ fn download_with_reqwest(
     // reqwest's `gzip` feature sets Accept-Encoding and decodes; setting it here disables that.
     let client: Client = ClientBuilder::new()
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent(OSM_USER_AGENT)
+        .user_agent(osm_user_agent())
         .build()?;
 
     let response: Result<reqwest::blocking::Response, reqwest::Error> =
@@ -142,7 +150,7 @@ fn curl_args(url: &str, query: &str) -> Vec<String> {
         // Overpass sends ~7x less over the wire, and rejects requests advertising no encoding.
         "--compressed".to_string(),
         "-A".to_string(),
-        OSM_USER_AGENT.to_string(),
+        osm_user_agent(),
         format!("{url}?data={query}"),
     ]
 }
@@ -174,7 +182,7 @@ fn wget_args(url: &str, query: &str, compressed: bool) -> Vec<String> {
     if compressed {
         args.push("--compression=auto".to_string());
     }
-    args.push(format!("--user-agent={OSM_USER_AGENT}"));
+    args.push(format!("--user-agent={}", osm_user_agent()));
     args.push(format!("{url}?data={query}"));
     args
 }
@@ -719,7 +727,7 @@ pub fn fetch_area_name(lat: f64, lon: f64) -> Result<Option<String>, Box<dyn std
     }
     let client = Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent(OSM_USER_AGENT)
+        .user_agent(osm_user_agent())
         .build()?;
 
     let url = format!("https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat}&lon={lon}&addressdetails=1");
@@ -787,14 +795,24 @@ mod user_agent_tests {
 
     #[test]
     fn osm_user_agent_carries_version_and_build_hash() {
-        assert!(OSM_USER_AGENT.starts_with(concat!("Arnis/", env!("CARGO_PKG_VERSION"))));
-        assert!(OSM_USER_AGENT.contains("build/"));
+        let agent = osm_user_agent();
+        assert!(agent.starts_with(concat!(
+            "Arnis/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://github.com/louis-e/arnis; build/"
+        )));
+        let platform = format!("; {}; {}; ", std::env::consts::OS, std::env::consts::ARCH);
+        assert!(agent.contains(&platform), "{agent}");
+        assert!(
+            agent.ends_with("; cli)") || agent.ends_with("; app)"),
+            "{agent}"
+        );
 
         let hash = env!("ARNIS_BUILD_HASH");
         assert!(!hash.is_empty());
         // Only ASCII, and short enough that no server's header limit is in play.
-        assert!(OSM_USER_AGENT.is_ascii());
-        assert!(OSM_USER_AGENT.len() < 200);
+        assert!(agent.is_ascii());
+        assert!(agent.len() < 200);
     }
 }
 

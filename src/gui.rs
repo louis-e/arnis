@@ -171,6 +171,11 @@ fn prewarm_scratch() -> Result<NewWorldCleanup, String> {
 }
 
 pub fn run_gui() -> Result<(), String> {
+    // Before any thread reads the environment; the runs the app starts inherit it.
+    unsafe {
+        env::set_var(crate::retrieve_data::APP_RUN_ENV, "1");
+    }
+
     // Configure thread pool with 90% CPU cap to keep system responsive
     crate::floodfill_cache::configure_rayon_thread_pool(0.9);
 
