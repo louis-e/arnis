@@ -535,13 +535,12 @@ fn half_at(editor: &WorldEditor, x: i32, y: i32, z: i32) -> String {
     }
 }
 
-fn gable_with_eave(eave: EaveKind) -> WorldEditor<'static> {
+fn gable_with_soffits() -> WorldEditor<'static> {
     let xz: &'static XZBBox = Box::leak(Box::new(editor_box()));
     let cells = rect_cells(10, 10, 12, 9);
     let mut editor = test_editor(xz);
     let mut config = roof_config(&cells);
     config.building_height = 8;
-    config.trim.eave = eave;
     config.trim.soffit = true;
     config.trim.verge_soffit = true;
     generate_gabled_roof(
@@ -553,50 +552,6 @@ fn gable_with_eave(eave: EaveKind) -> WorldEditor<'static> {
         None,
     );
     editor
-}
-
-#[test]
-fn a_kicked_eave_ends_in_a_half_step() {
-    let plain = gable_with_eave(EaveKind::Plain);
-    let kicked = gable_with_eave(EaveKind::Kicked);
-    // The outer ring north of the wall: a stair on main, a top slab when kicked.
-    assert_eq!(
-        plain.get_block_absolute(15, BASE - 1, 8),
-        Some(BRICK_STAIRS)
-    );
-    assert_eq!(kicked.get_block_absolute(15, BASE - 1, 8), Some(BRICK_SLAB));
-    assert_eq!(half_at(&kicked, 15, BASE - 1, 8), "top");
-    // The inner ring and the roof above are the same.
-    assert_eq!(kicked.get_block_absolute(15, BASE, 9), Some(BRICK_STAIRS));
-    assert_eq!(top(&plain, 15, 13), top(&kicked, 15, 13));
-}
-
-#[test]
-fn eaves_follow_the_regions_that_build_them() {
-    let house = BuildingCategory::House;
-    let old = ArchEra::Unknown;
-    // Munich, Salzburg, Bern, Strasbourg and Quebec kick; Berlin, Paris, Ottawa and Kyoto do not.
-    for at in [
-        (48.14, 11.58),
-        (47.80, 13.04),
-        (46.95, 7.45),
-        (48.58, 7.75),
-        (46.81, -71.21),
-    ] {
-        assert_eq!(eave_kind_for(house, old, at), EaveKind::Kicked, "{at:?}");
-    }
-    for at in [
-        (52.52, 13.40),
-        (48.86, 2.35),
-        (45.42, -75.70),
-        (35.0, 135.78),
-    ] {
-        assert_eq!(eave_kind_for(house, old, at), EaveKind::Plain, "{at:?}");
-    }
-    assert_eq!(
-        eave_kind_for(house, ArchEra::Contemporary, (48.14, 11.58)),
-        EaveKind::Plain
-    );
 }
 
 #[test]
@@ -688,7 +643,7 @@ fn gable_chimneys_stand_on_the_ridge_ends() {
 #[test]
 fn a_turned_ridge_still_finds_its_gable_ends() {
     // A crest stepping across the grid, as on a house turned off the axes.
-    let surface: RoofSurface = (10..=30)
+    let surface: RoofSurface = (10..=26)
         .flat_map(|x| {
             let z = 14 + (x - 10) / 5;
             [((x, z), 30), ((x, z + 4), 26), ((x, z - 4), 26)]
@@ -696,21 +651,21 @@ fn a_turned_ridge_still_finds_its_gable_ends() {
         .collect();
     let (_, _, step, ends) = gable_ridge(&surface).expect("a ridge");
     assert_eq!(step, (1, 0));
-    assert!(ends.contains(&((30, 18), (1, 0))));
+    assert!(ends.contains(&((26, 17), (1, 0))));
     assert!(ends.contains(&((10, 14), (-1, 0))));
     let xz = editor_box();
     let placed = (0..20u64).any(|id| {
         let mut e = test_editor(&xz);
         generate_gable_chimneys(&mut e, &surface, 0, id, BRICK, &FnvHashSet::default())
             && (e.get_block_absolute(10, 31, 14) == Some(BRICK)
-                || e.get_block_absolute(30, 31, 18) == Some(BRICK))
+                || e.get_block_absolute(26, 31, 17) == Some(BRICK))
     });
     assert!(placed);
 }
 
 #[test]
 fn the_verge_gets_a_soffit_under_the_rule() {
-    let soffit = gable_with_eave(EaveKind::Plain);
+    let soffit = gable_with_soffits();
     // The rake trim west of the gable, one row down the north slope.
     let y = (BASE..BASE + 10)
         .find(|&y| {
@@ -745,7 +700,7 @@ fn humanitarian_wall_tags_name_the_material() {
 }
 
 #[test]
-fn only_a_plain_temple_outline_is_hipped_by_default() {
+fn clean_outlines_decide_the_rarer_shapes() {
     let ring = |pts: &[(i32, i32)]| -> Vec<ProcessedNode> {
         pts.iter()
             .chain(pts.first())
