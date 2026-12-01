@@ -4689,7 +4689,9 @@ pub fn square_cells(
         // A big square is often mapped as a multipolygon. Only rings that close are filled: one
         // the area's edge cut open would close along a chord. Its holes are not square.
         if let ProcessedElement::Relation(r) = e {
-            if r.tags.get("highway").is_some_and(|h| h == "pedestrian") {
+            if r.tags.get("highway").is_some_and(|h| h == "pedestrian")
+                && r.tags.get("type").is_some_and(|t| t == "multipolygon")
+            {
                 let rings = |role: crate::osm_parser::ProcessedMemberRole| {
                     let mut rings: Vec<Vec<ProcessedNode>> = r
                         .members
