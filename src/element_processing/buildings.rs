@@ -6032,18 +6032,18 @@ fn determine_wall_block(
         BuildingCategory::Religious => masonry_civic(ctx.materials).then_some(WallTypology::Civic),
         _ => wall_typology(category, era, building_height, ctx),
     };
-    // Each painted house draws its own colour, not the district's few.
-    if let Some(pool) = row_houses::painted_pool(ctx, category, typology, building_height) {
-        return pool[weighted_index(pool.iter().map(|&(_, w)| u32::from(w)), rng)].0;
-    }
-    if let Some(pool) = typology.and_then(|t| regional_wall_pool(ctx.materials, t)) {
-        let wall = pick_district_wall(pool, category, climate, ctx.district, rng);
-        // A church is not of planks where the town's halls may be.
-        if !(category == BuildingCategory::Religious && is_timber(wall)) {
-            return wall;
+    let wall = 'regional: {
+        if let Some(pool) = typology.and_then(|t| regional_wall_pool(ctx.materials, t)) {
+            let wall = pick_district_wall(pool, category, climate, ctx.district, rng);
+            // A church is not of planks where the town's halls may be.
+            if !(category == BuildingCategory::Religious && is_timber(wall)) {
+                break 'regional wall;
+            }
         }
-    }
-    get_wall_block_for_category(category, era, climate, rng)
+        get_wall_block_for_category(category, era, climate, rng)
+    };
+    // A painted house's colour is drawn apart, so its other rolls stay as they were.
+    row_houses::painted_wall(ctx, category, typology, building_height).unwrap_or(wall)
 }
 
 /// Regions whose civic buildings are of stone, brick or render rather than concrete.
@@ -14284,7 +14284,8 @@ fn generate_facade_cornices(
                 place(upside_down_stair(stair, facing), top_h - 1);
             }
         }
-        if config.coursed {
+        // A row kit's courses run on straight walls only.
+        if config.coursed || config.row.is_some_and(|k| k.courses) {
             for h in (course_h + 2)..(top_h - 1) {
                 if config.floor_row(h) == 0 {
                     place(ledge.clone(), h);
@@ -15786,10 +15787,8 @@ pub fn generate_buildings(
         }
     };
     // The street and run the building fronts, taken from the whole map.
-    let (street_seed, run_seed) = ctx
-        .row_runs
-        .get(element.id)
-        .map_or((None, group_seed), |(street, run)| (Some(street), run));
+    let run_id = ctx.row_runs.get(element.id);
+    let (street_seed, run_seed) = run_id.map_or((None, group_seed), |r| (Some(r.street), r.run));
     let row_facts = {
         let (lat, lon) = editor.geo_at(centre_x, centre_z);
         let front = facade
@@ -15827,7 +15826,9 @@ pub fn generate_buildings(
                 && BuildingCondition::from_tags(&element.tags) == BuildingCondition::Normal
                 && !is_tall_building
                 && !element.tags.contains_key("building:part"),
+            main_road: run_id.is_some_and(|r| r.main_road),
             rolls: row_houses::RunRolls::draw(run_seed),
+            order: run_id.map_or((group_seed, 0), |r| (r.cluster, r.slot)),
         }
     };
     let roof_ctx = RoofContext {
@@ -16506,20 +16507,17 @@ pub fn generate_buildings(
         hot_window_units,
         split_units,
         pilasters,
-        coursed: row.is_some_and(|k| k.courses)
-            || dressed
-                && roof_ctx.region == BuildingRegion::Europe
-                && effective_building_height >= 4 * floor_cycle
-                && !is_tall_building
-                && element_rng(group_seed ^ 0xC0A5_ED00_0000_0001).random_bool(
-                    if roof_ctx.materials == MaterialRegion::France
-                        || era == ArchEra::HistoricOrnate
-                    {
-                        0.5
-                    } else {
-                        0.15
-                    },
-                ),
+        coursed: dressed
+            && roof_ctx.region == BuildingRegion::Europe
+            && effective_building_height >= 4 * floor_cycle
+            && !is_tall_building
+            && element_rng(group_seed ^ 0xC0A5_ED00_0000_0001).random_bool(
+                if roof_ctx.materials == MaterialRegion::France || era == ArchEra::HistoricOrnate {
+                    0.5
+                } else {
+                    0.15
+                },
+            ),
         // A North American brick walk-up of four to eight storeys.
         fire_escape: roof_ctx.region == BuildingRegion::NorthAmerica
             && dressed

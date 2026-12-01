@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::osm_parser::ProcessedElement;
+use rand::seq::SliceRandom;
 
 /// The nineteenth-century row-house tradition of a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +160,7 @@ pub(super) const PAINTED_ROW_WALLS: WallPool = &[
     (LIGHT_BLUE_TERRACOTTA, 9),
     (CLAY, 9),
     (WHITE_TERRACOTTA, 8),
-    (MUSHROOM_STEM, 8),
+    (YELLOW_TERRACOTTA, 6),
 ];
 
 /// Stucco terraces in warm cream, with the odd pastel house.
@@ -215,6 +216,7 @@ impl RunRolls {
 pub(crate) struct RowRun {
     place: RowPlace,
     rolls: RunRolls,
+    order: (u64, u32),
 }
 
 /// What decides whether a building is an old row house, all known before its wall is chosen.
@@ -234,7 +236,11 @@ pub(super) struct RowFacts<'a> {
     pub footprint_m2: f64,
     /// At ground level, in normal condition, not a part or a tower.
     pub ordinary: bool,
+    /// It fronts a main road, whose buildings are shops and blocks, not row houses.
+    pub main_road: bool,
     pub rolls: RunRolls,
+    /// Its attached cluster's seed and its place along the cluster.
+    pub order: (u64, u32),
 }
 
 fn old(era: ArchEra) -> bool {
@@ -246,7 +252,7 @@ fn old(era: ArchEra) -> bool {
 
 /// The tradition an old row house follows, whatever its run rolled.
 fn tradition_of(f: &RowFacts) -> Option<Tradition> {
-    if !f.ordinary || !old(f.era) || f.frontage_m < 5.0 {
+    if !f.ordinary || !old(f.era) || f.frontage_m < 5.0 || f.main_road {
         return None;
     }
     let housing = matches!(
@@ -283,11 +289,27 @@ pub(super) fn row_run(f: &RowFacts) -> Option<RowRun> {
     Some(RowRun {
         place: f.place?,
         rolls: f.rolls,
+        order: f.order,
     })
 }
 
+/// The painted wall of an old row house of a painted run: the colours of its pool in a
+/// shuffled order along the attached cluster, so neighbours never share one.
+pub(super) fn painted_wall(
+    ctx: &RoofContext,
+    category: BuildingCategory,
+    typology: Option<WallTypology>,
+    building_height: i32,
+) -> Option<Block> {
+    let pool = painted_pool(ctx, category, typology, building_height)?;
+    let (cluster, slot) = ctx.row?.order;
+    let mut colours: Vec<Block> = pool.iter().map(|&(b, _)| b).collect();
+    colours.shuffle(&mut element_rng(cluster ^ 0x2085_4A11_0000_0004));
+    Some(colours[slot as usize % colours.len()])
+}
+
 /// The painted pool an old row house of a painted place draws its wall from.
-pub(super) fn painted_pool(
+fn painted_pool(
     ctx: &RoofContext,
     category: BuildingCategory,
     typology: Option<WallTypology>,
@@ -448,33 +470,34 @@ const GRID: i32 = 64;
 /// Street and run of every building fronting a street, read once from the whole map.
 #[derive(Default)]
 pub struct RowRuns {
-    /// Way id to (street seed, run seed).
-    by_way: FnvHashMap<u64, (u64, u64)>,
+    by_way: FnvHashMap<u64, RunId>,
 }
 
-/// Highways a house fronts.
-fn is_street(tags: &HashMap<String, String>) -> bool {
-    tags.get("highway").is_some_and(|h| {
-        matches!(
-            h.as_str(),
-            "motorway"
-                | "trunk"
-                | "primary"
-                | "secondary"
-                | "tertiary"
-                | "motorway_link"
-                | "trunk_link"
-                | "primary_link"
-                | "secondary_link"
-                | "tertiary_link"
-                | "unclassified"
-                | "residential"
-                | "living_street"
-                | "pedestrian"
-                | "road"
-        )
-    }) && !tags.contains_key("tunnel")
-        && tags.get("bridge").is_none_or(|b| b == "no")
+/// Where a building stands along its street.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunId {
+    /// Its street way and the side of it.
+    pub street: u64,
+    pub run: u64,
+    /// Its attached cluster along that side, and its place in it.
+    pub cluster: u64,
+    pub slot: u32,
+    /// The street is a main road.
+    pub main_road: bool,
+}
+
+/// Highways a house fronts: Some(true) for a main road.
+fn street_class(tags: &HashMap<String, String>) -> Option<bool> {
+    if tags.contains_key("tunnel") || tags.get("bridge").is_some_and(|b| b != "no") {
+        return None;
+    }
+    match tags.get("highway")?.as_str() {
+        "motorway" | "trunk" | "primary" | "secondary" | "motorway_link" | "trunk_link"
+        | "primary_link" | "secondary_link" => Some(true),
+        "tertiary" | "tertiary_link" | "unclassified" | "residential" | "living_street"
+        | "pedestrian" | "road" => Some(false),
+        _ => None,
+    }
 }
 
 type Pt = (f64, f64);
@@ -534,25 +557,26 @@ struct Fronting {
     ring: Vec<Pt>,
     bbox: [f64; 4],
     street: u64,
+    main_road: bool,
     along: f64,
 }
 
 impl RowRuns {
-    pub fn get(&self, id: u64) -> Option<(u64, u64)> {
+    pub fn get(&self, id: u64) -> Option<RunId> {
         self.by_way.get(&id).copied()
     }
 
     pub fn build(elements: &[ProcessedElement], scale: f64) -> Self {
         use rayon::prelude::*;
-        // Street segments: way, ends, and how far along the way the first end is.
-        let mut segs: Vec<(u64, Pt, Pt, f64)> = Vec::new();
+        // Street segments: way, ends, how far along the way the first end is, main road.
+        let mut segs: Vec<(u64, Pt, Pt, f64, bool)> = Vec::new();
         for e in elements {
             let ProcessedElement::Way(w) = e else {
                 continue;
             };
-            if w.nodes.len() < 2 || !is_street(&w.tags) {
+            let Some(main_road) = street_class(&w.tags).filter(|_| w.nodes.len() >= 2) else {
                 continue;
-            }
+            };
             let mut start = 0.0;
             for p in w.nodes.windows(2) {
                 let (a, b) = (
@@ -561,7 +585,7 @@ impl RowRuns {
                 );
                 let len = (b.0 - a.0).hypot(b.1 - a.1);
                 if len > 0.0 {
-                    segs.push((w.id, a, b, start));
+                    segs.push((w.id, a, b, start, main_road));
                 }
                 start += len;
             }
@@ -640,7 +664,7 @@ impl RowRuns {
                 if dist > reach {
                     return None;
                 }
-                let (way, a, b, start) = segs[i as usize];
+                let (way, a, b, start, main_road) = segs[i as usize];
                 let n = (ring.len() - 1) as f64;
                 let centre = ring[1..]
                     .iter()
@@ -652,6 +676,7 @@ impl RowRuns {
                     ring,
                     bbox,
                     street: mix(way, u64::from(side)),
+                    main_road,
                     along: start + t * (b.0 - a.0).hypot(b.1 - a.1),
                 })
             })
@@ -716,13 +741,24 @@ impl RowRuns {
                     .total_cmp(&fronting[b].along)
                     .then(fronting[a].id.cmp(&fronting[b].id))
             });
+            let street = fronting[members[0]].street;
+            let lowest = members.iter().map(|&m| fronting[m].id).min().unwrap_or(0);
+            let cluster = mix(street, lowest ^ 0xC1);
             let size = members.len().div_ceil(members.len().div_ceil(RUN_HOUSES));
-            for chunk in members.chunks(size) {
-                let street = fronting[chunk[0]].street;
+            for (k, chunk) in members.chunks(size).enumerate() {
                 let first = chunk.iter().map(|&m| fronting[m].id).min().unwrap_or(0);
                 let run = mix(street, first);
-                for &m in chunk {
-                    by_way.insert(fronting[m].id, (street, run));
+                for (i, &m) in chunk.iter().enumerate() {
+                    by_way.insert(
+                        fronting[m].id,
+                        RunId {
+                            street,
+                            run,
+                            cluster,
+                            slot: (k * size + i) as u32,
+                            main_road: fronting[m].main_road,
+                        },
+                    );
                 }
             }
         }
@@ -1557,7 +1593,9 @@ mod tests {
                 depth_ratio: 2.3,
                 footprint_m2: 150.0,
                 ordinary: true,
+                main_road: false,
                 rolls: unplain(7),
+                order: (1, 0),
             },
             dressed: true,
             has_windows: true,
@@ -1616,6 +1654,8 @@ mod tests {
         .is_none());
         assert!(row_kit(&with(facts(sf, na), |r| r.ordinary = false)).is_none());
         assert!(row_kit(&with(facts(sf, na), |r| r.storeys = 7)).is_none());
+        // A house on a main road stays as it was.
+        assert!(row_kit(&with(facts(sf, na), |r| r.main_road = true)).is_none());
         // A detached house with a wide front is a suburban house, not a row.
         let detached = with(facts(sf, na), |r| {
             r.attached = false;
@@ -1770,6 +1810,18 @@ mod tests {
         assert!(painted_pool(&sf, BuildingCategory::Residential, traditional, 30).is_none());
         let boston = ctx(42.343, -71.073);
         assert!(painted_pool(&boston, BuildingCategory::Residential, traditional, 12).is_none());
+        // Neighbours along a cluster never share a colour.
+        let walls: Vec<Block> = (0..8)
+            .map(|slot| {
+                let row = sf.row.map(|r| RowRun {
+                    order: (9, slot),
+                    ..r
+                });
+                let ctx = RoofContext { row, ..sf };
+                painted_wall(&ctx, BuildingCategory::Residential, traditional, 12).unwrap()
+            })
+            .collect();
+        assert!(walls.windows(2).all(|w| w[0] != w[1]), "{walls:?}");
         assert!(dressed_painted_row(&sf, LIGHT_BLUE_TERRACOTTA, 3));
         assert!(!dressed_painted_row(&boston, LIGHT_BLUE_TERRACOTTA, 3));
         assert!(!dressed_painted_row(&sf, LIGHT_BLUE_TERRACOTTA, 8));
@@ -1847,8 +1899,14 @@ mod tests {
         for deg in [0.0, 30.0, 45.0] {
             let elements = street_row(deg, 12, 6.0, 6);
             let runs = RowRuns::build(&elements, 1.0);
-            let near: Vec<(u64, u64)> = (100..112).map(|id| runs.get(id).unwrap()).collect();
-            let far: Vec<(u64, u64)> = (200..212).map(|id| runs.get(id).unwrap()).collect();
+            let pair = |id| runs.get(id).map(|r| (r.street, r.run)).unwrap();
+            let near: Vec<(u64, u64)> = (100..112).map(pair).collect();
+            let far: Vec<(u64, u64)> = (200..212).map(pair).collect();
+            // Neighbours take their places in turn along the street.
+            for side in [100..106, 106..112, 200..206, 206..212] {
+                let slots: Vec<u32> = side.map(|id| runs.get(id).unwrap().slot).collect();
+                assert_eq!(slots, (0..6).collect::<Vec<u32>>(), "{deg}°");
+            }
             // One street seed per side.
             assert!(near.iter().all(|r| r.0 == near[0].0), "{deg}°");
             assert!(far.iter().all(|r| r.0 == far[0].0), "{deg}°");
