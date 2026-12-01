@@ -4558,6 +4558,10 @@ fn street_sinks(
 fn hemmed_in(nodes: &[ProcessedNode], walls: &CoordinateBitmap, half: i32) -> bool {
     let (mut samples, mut hemmed) = (0u32, 0u32);
     along_way(nodes, 4.0, |cx, cz, ux, uz| {
+        // Inside a footprint, as through a passage, the walls either side are one building's.
+        if walls.contains(cx.round() as i32, cz.round() as i32) {
+            return;
+        }
         samples += 1;
         let both = [1.0, -1.0].iter().all(|side| {
             (1..=half + 2).any(|d| {
@@ -5298,13 +5302,21 @@ pub fn collect_road_and_carriageway_coords(
                 if mouths.is_empty() {
                     continue;
                 }
+                // Across the street to its curbs, never further along it than the mouth's span.
                 let r = reach_of(w);
                 for c in centre_cells(w) {
-                    let near = mouths.iter().any(|&((x, z), s)| {
-                        f64::from(c.0 - x).hypot(f64::from(c.1 - z)) <= f64::from(s)
-                    });
-                    if near {
-                        hold_around(&mut held, c, r);
+                    for &((x, z), s) in &mouths {
+                        if f64::from(c.0 - x).hypot(f64::from(c.1 - z)) > f64::from(s) {
+                            continue;
+                        }
+                        for dx in -r..=r {
+                            for dz in -r..=r {
+                                let (hx, hz) = (c.0 + dx, c.1 + dz);
+                                if (hx - x).abs().max((hz - z).abs()) <= s {
+                                    held.insert((hx, hz));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -10271,6 +10283,14 @@ mod tests {
             &[("highway", "residential"), ("tunnel", "building_passage")],
             &hemmed
         ));
+        // So does a street mapped through a building without saying so.
+        let mut inside = CoordinateBitmap::new(&xzbbox);
+        for x in 0..200 {
+            for z in 40..=60 {
+                inside.set(x, z);
+            }
+        }
+        assert!(sinks(&[("highway", "residential")], &inside));
         assert!(
             !sinks(
                 &[("highway", "primary"), ("sidewalk:right", "separate")],
