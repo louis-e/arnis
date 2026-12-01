@@ -4686,6 +4686,26 @@ pub fn square_cells(
 ) -> fnv::FnvHashSet<(i32, i32)> {
     let mut cells = fnv::FnvHashSet::default();
     for e in elements {
+        // A big square is often mapped as a multipolygon.
+        if let ProcessedElement::Relation(r) = e {
+            if r.tags.get("highway").is_some_and(|h| h == "pedestrian") {
+                let mut rings: Vec<Vec<ProcessedNode>> = r
+                    .members
+                    .iter()
+                    .filter(|m| m.role == crate::osm_parser::ProcessedMemberRole::Outer)
+                    .map(|m| m.way.nodes.clone())
+                    .collect();
+                crate::element_processing::merge_way_segments(&mut rings);
+                for ring in rings.iter().filter(|r| r.len() >= 3) {
+                    let mut ring: Vec<(i32, i32)> = ring.iter().map(|n| (n.x, n.z)).collect();
+                    if ring.first() != ring.last() {
+                        ring.push(ring[0]);
+                    }
+                    cells.extend(crate::floodfill::flood_fill_area(&ring, None));
+                }
+            }
+            continue;
+        }
         let ProcessedElement::Way(w) = e else {
             continue;
         };
@@ -10266,6 +10286,34 @@ mod tests {
             !cells.iter().any(|&(x, _)| x < 50),
             "a pedestrian street that meets none"
         );
+    }
+
+    #[test]
+    fn a_square_mapped_as_a_multipolygon_keeps_its_level() {
+        let sunk = CoordinateBitmap::new_empty();
+        // Its outline in two pieces, as members often are.
+        let piece = |id: u64, pts: &[(i32, i32)]| match line_way(id, pts, &[]) {
+            ProcessedElement::Way(w) => crate::osm_parser::ProcessedMember {
+                role: crate::osm_parser::ProcessedMemberRole::Outer,
+                way: std::sync::Arc::new(w),
+            },
+            _ => unreachable!(),
+        };
+        let square = ProcessedElement::Relation(crate::osm_parser::ProcessedRelation {
+            id: 9,
+            tags: [
+                ("type".to_string(), "multipolygon".to_string()),
+                ("highway".to_string(), "pedestrian".to_string()),
+            ]
+            .into(),
+            members: vec![
+                piece(1, &[(10, 10), (40, 10), (40, 40)]),
+                piece(2, &[(40, 40), (10, 40), (10, 10)]),
+            ],
+        });
+        let cells = square_cells(&[square], &sunk, 1.0);
+        assert!(cells.contains(&(25, 25)));
+        assert!(!cells.contains(&(50, 25)));
     }
 
     #[test]
