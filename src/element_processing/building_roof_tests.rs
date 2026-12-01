@@ -655,6 +655,90 @@ fn eaves_follow_the_regions_that_build_them() {
     assert!(!takes_ridge_cap(&tags, house, old, MaterialRegion::Central));
 }
 
+#[test]
+fn chimneys_stand_where_the_region_builds_them() {
+    let at = |lat: f64, lon: f64| MaterialRegion::at(lat, lon);
+    let layout = |lat: f64, lon: f64, era| {
+        chimney_layout(
+            at(lat, lon),
+            era,
+            BuildingCategory::House,
+            RoofType::Gabled,
+            (lat, lon),
+        )
+    };
+    assert_eq!(
+        layout(51.53, -0.10, ArchEra::Unknown),
+        ChimneyLayout::GableEnds
+    );
+    assert_eq!(
+        layout(52.37, 4.89, ArchEra::Unknown),
+        ChimneyLayout::GableEnds
+    );
+    assert_eq!(
+        layout(37.27, -76.70, ArchEra::Unknown),
+        ChimneyLayout::Breast
+    );
+    assert_eq!(
+        layout(42.36, -71.06, ArchEra::TraditionalPreWar),
+        ChimneyLayout::GableEnds
+    );
+    assert_eq!(
+        layout(42.36, -71.06, ArchEra::Unknown),
+        ChimneyLayout::Ridge
+    );
+    assert_eq!(layout(48.14, 11.58, ArchEra::Unknown), ChimneyLayout::Ridge);
+    assert_eq!(
+        chimney_layout(
+            at(51.53, -0.10),
+            ArchEra::Unknown,
+            BuildingCategory::House,
+            RoofType::Hipped,
+            (51.53, -0.10)
+        ),
+        ChimneyLayout::Ridge
+    );
+}
 
+#[test]
+fn gable_chimneys_stand_on_the_ridge_ends() {
+    let cells = rect_cells(10, 10, 16, 9);
+    let xz = editor_box();
+    let mut editor = test_editor(&xz);
+    let mut config = roof_config(&cells);
+    config.building_height = 8;
+    let surface = generate_gabled_roof(
+        &mut editor,
+        &cells,
+        &config,
+        GableProfile::Standard,
+        &RidgeFrame::grid(true),
+        None,
+    );
+    let ridge = *surface.values().max().unwrap();
+    // A party wall at each end: the stacks there are shared, so a neighbour's run agrees.
+    let party: FnvHashSet<(i32, i32)> = (10..19).flat_map(|z| [(9, z), (26, z)]).collect();
+    let placed = (0..20u64).any(|id| {
+        let mut e = test_editor(&xz);
+        generate_gable_chimneys(&mut e, &surface, 0, id, BRICK, &party)
+            && [(10, 14), (25, 14)]
+                .iter()
+                .any(|&(x, z)| e.get_block_absolute(x, ridge + 1, z) == Some(BRICK))
+    });
+    assert!(placed);
+    let mut a = test_editor(&xz);
+    let mut b = test_editor(&xz);
+    generate_gable_chimneys(&mut a, &surface, 0, 1, BRICK, &party);
+    generate_gable_chimneys(&mut b, &surface, 0, 99, BRICK, &party);
+    for x in [10, 25] {
+        assert_eq!(
+            a.get_block_absolute(x, ridge + 1, 14),
+            b.get_block_absolute(x, ridge + 1, 14),
+            "both houses agree on the shared stack at {x}"
+        );
+    }
+    // Never mid-ridge.
+    assert_ne!(a.get_block_absolute(17, ridge + 1, 14), Some(BRICK));
+}
 
 

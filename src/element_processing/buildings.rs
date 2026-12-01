@@ -18096,6 +18096,9 @@ fn generate_building_roof(
         && (element.tags.contains_key("roof:colour") || element.tags.contains_key("roof:material"));
 
     let curtain_glass = curtain_roof_glass(&element.tags, config.wall_block, config.window_block);
+    // Kept for the chimneys, which stand on party walls and keep off neighbours.
+    let party_cells = party_edge.clone();
+    let near_others = beside_others.clone();
 
     let trim = RoofTrim {
         gable_block: (!is_glass_wall(config.wall_block)).then_some(config.wall_block),
@@ -18235,8 +18238,19 @@ fn generate_building_roof(
             BuildingCategory::Residential | BuildingCategory::Historic | BuildingCategory::Hotel
         )
         && element_rng(config.style_seed ^ 0xC41E_0000_5EED_0004).random_bool(0.7);
+    let layout = chimney_layout(
+        kit.materials,
+        config.era,
+        category,
+        style.roof_type,
+        editor.geo_anchor(),
+    );
+    // A dated house from before central heating had its flues.
+    let period_flues = layout != ChimneyLayout::Ridge
+        && config.condition == BuildingCondition::Normal
+        && crate::osm_parser::building_start_year(&element.tags).is_some_and(|y| y < 1900);
     // chimneys only on pitched roofs, presets cannot force one onto flat
-    if (style.has_chimney || town_flues)
+    if (style.has_chimney || town_flues || period_flues)
         && matches!(
             style.roof_type,
             RoofType::Gabled
@@ -18254,15 +18268,37 @@ fn generate_building_roof(
         let stucco = row.is_some()
             && !is_glass_wall(config.wall_block)
             && element_rng(config.style_seed ^ 0xC41E_0000_5EED_0002).random_bool(0.5);
-        generate_chimney(
-            editor,
-            &surface,
-            config.start_y_offset + config.building_height + 1,
-            config.abs_terrain_offset,
-            element.id,
-            row,
-            if stucco { config.wall_block } else { BRICK },
-        );
+        let shaft = if stucco { config.wall_block } else { BRICK };
+        let placed = match layout {
+            ChimneyLayout::GableEnds => generate_gable_chimneys(
+                editor,
+                &surface,
+                config.abs_terrain_offset,
+                element.id,
+                shaft,
+                &party_cells,
+            ),
+            ChimneyLayout::Breast => generate_chimney_breast(
+                editor,
+                &surface,
+                &config,
+                element.id,
+                &party_cells,
+                &near_others,
+            ),
+            ChimneyLayout::Ridge => false,
+        };
+        if !placed {
+            generate_chimney(
+                editor,
+                &surface,
+                config.start_y_offset + config.building_height + 1,
+                config.abs_terrain_offset,
+                element.id,
+                row,
+                shaft,
+            );
+        }
     }
 
     // Lightning rod on peaked residential houses, 5% chance.
@@ -19039,6 +19075,246 @@ fn multiply_scale(value: i32, scale_factor: f64) -> i32 {
         let result = (value as f64) * scale_factor;
         result.floor() as i32
     }
+}
+
+/// Where a house's stacks stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChimneyLayout {
+    /// On the ridge, clear of the walls.
+    Ridge,
+    /// On the gable walls at the ridge ends, shared on a party wall: Britain and Ireland, the
+    /// Low Countries, northern France, colonial New England, old Australian houses.
+    GableEnds,
+    /// A brick breast outside a gable: the US South and Mid-Atlantic.
+    Breast,
+}
+
+fn chimney_layout(
+    materials: MaterialRegion,
+    era: ArchEra,
+    category: BuildingCategory,
+    roof: RoofType,
+    (lat, lon): (f64, f64),
+) -> ChimneyLayout {
+    use MaterialRegion as R;
+    if !matches!(roof, RoofType::Gabled | RoofType::Gambrel) {
+        return ChimneyLayout::Ridge;
+    }
+    let old = !matches!(era, ArchEra::PostWarPanel | ArchEra::Contemporary);
+    let pre_war = matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar);
+    let low_countries = (49.4..=53.7).contains(&lat) && (2.5..=7.3).contains(&lon);
+    let us_south = (29.5..=39.5).contains(&lat) && (-95.0..=-75.0).contains(&lon);
+    let new_england = (38.5..=45.5).contains(&lat) && lon >= -80.0;
+    match materials {
+        R::BritishIsles if old => ChimneyLayout::GableEnds,
+        R::BrickNorth if old && low_countries => ChimneyLayout::GableEnds,
+        R::France if old && lat >= 48.3 => ChimneyLayout::GableEnds,
+        R::Australasia if pre_war => ChimneyLayout::GableEnds,
+        R::NorthAmerica
+            if us_south
+                && old
+                && matches!(
+                    category,
+                    BuildingCategory::House
+                        | BuildingCategory::Residential
+                        | BuildingCategory::Historic
+                        | BuildingCategory::Default
+                ) =>
+        {
+            ChimneyLayout::Breast
+        }
+        R::NorthAmerica if new_england && pre_war => ChimneyLayout::GableEnds,
+        _ => ChimneyLayout::Ridge,
+    }
+}
+
+/// The ridge of a two-slope roof from its surface: its height, its one or two rows of crest
+/// cells, the step along it, and each crest cell at a gable end with the way out of it.
+#[allow(clippy::type_complexity)]
+fn gable_ridge(
+    surface: &RoofSurface,
+) -> Option<(
+    i32,
+    Vec<(i32, i32)>,
+    (i32, i32),
+    Vec<((i32, i32), (i32, i32))>,
+)> {
+    let ridge = *surface.values().max()?;
+    let mut crest: Vec<(i32, i32)> = surface
+        .iter()
+        .filter(|(_, &y)| y == ridge)
+        .map(|(&c, _)| c)
+        .collect();
+    crest.sort_unstable();
+    let spread = |f: fn(&(i32, i32)) -> i32| {
+        let (lo, hi) = crest
+            .iter()
+            .map(f)
+            .fold((i32::MAX, i32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        hi - lo
+    };
+    let along_x = spread(|c| c.0) >= spread(|c| c.1);
+    let rows: FnvHashSet<i32> = crest
+        .iter()
+        .map(|&(x, z)| if along_x { z } else { x })
+        .collect();
+    if rows.len() > 2 || crest.len() < 3 * rows.len() {
+        return None;
+    }
+    let step = if along_x { (1, 0) } else { (0, 1) };
+    let ends: Vec<((i32, i32), (i32, i32))> = crest
+        .iter()
+        .flat_map(|&c| [(c, step), (c, (-step.0, -step.1))])
+        .filter(|&(c, d)| !surface.contains_key(&(c.0 + d.0, c.1 + d.1)))
+        .collect();
+    Some((ridge, crest, step, ends))
+}
+
+/// Stacks on the gable walls at the ends of the ridge, a block or two above it with a pot per
+/// flue. On a party wall the stack is shared, and both houses agree on it by its place.
+fn generate_gable_chimneys(
+    editor: &mut WorldEditor,
+    surface: &RoofSurface,
+    abs: i32,
+    element_id: u64,
+    shaft: Block,
+    party: &FnvHashSet<(i32, i32)>,
+) -> bool {
+    let Some((ridge, _, step, ends)) = gable_ridge(surface) else {
+        return false;
+    };
+    let mut rng = element_rng(element_id ^ 0xC41E_0000_0000_0005);
+    let mut placed = false;
+    for d in [step, (-step.0, -step.1)] {
+        let cells: Vec<(i32, i32)> = ends.iter().filter(|e| e.1 == d).map(|e| e.0).collect();
+        if cells.is_empty() {
+            continue;
+        }
+        let shared = cells
+            .iter()
+            .any(|c| party.contains(&(c.0 + d.0, c.1 + d.1)));
+        let wanted = if shared {
+            let key = cells
+                .iter()
+                .map(|&c| c.min((c.0 + d.0, c.1 + d.1)))
+                .min()
+                .unwrap_or(cells[0]);
+            coord_rng(key.0, key.1, 0xC41E_0000_5EED_0006).random_bool(0.8)
+        } else {
+            rng.random_bool(0.65)
+        };
+        if !wanted {
+            continue;
+        }
+        let top = ridge + 1 + i32::from(rng.random_bool(0.5));
+        for &(x, z) in &cells {
+            for y in ridge..=top {
+                editor.set_block_absolute(shaft, x, y + abs, z, None, Some(&[]));
+            }
+            editor.set_block_absolute(EMPTY_FLOWER_POT, x, top + 1 + abs, z, None, None);
+        }
+        placed = true;
+    }
+    placed
+}
+
+/// A brick chimney breast outside a free gable, from the ground up past the ridge: three wide
+/// up to the eave on a one-cell ridge, then the flue over brick shoulders. Glass behind it
+/// is walled up; a door there, a party wall or a neighbour close by rules the side out.
+fn generate_chimney_breast(
+    editor: &mut WorldEditor,
+    surface: &RoofSurface,
+    config: &BuildingConfig,
+    element_id: u64,
+    party: &FnvHashSet<(i32, i32)>,
+    others: &FnvHashSet<(i32, i32)>,
+) -> bool {
+    let Some((ridge, _, step, ends)) = gable_ridge(surface) else {
+        return false;
+    };
+    let abs = config.abs_terrain_offset;
+    let eave_y = config.start_y_offset + config.building_height;
+    let across = (step.1, step.0);
+    let mut sides: Vec<(i32, i32)> = [step, (-step.0, -step.1)]
+        .into_iter()
+        .filter(|&d| {
+            let cells: Vec<(i32, i32)> = ends.iter().filter(|e| e.1 == d).map(|e| e.0).collect();
+            !cells.is_empty()
+                && cells.iter().all(|&(x, z)| {
+                    (1..=3).all(|k| {
+                        let c = (x + d.0 * k, z + d.1 * k);
+                        !party.contains(&c) && !others.contains(&c)
+                    }) && (config.start_y_offset + 1..=config.start_y_offset + 2).all(|y| {
+                        editor
+                            .get_block_absolute(x, y + abs, z)
+                            .is_none_or(|b| !b.name().ends_with("_door"))
+                    })
+                })
+        })
+        .collect();
+    if sides.is_empty() {
+        return false;
+    }
+    let pick = element_rng(element_id ^ 0xC41E_0000_0000_0007).random_range(0..sides.len());
+    let d = sides.swap_remove(pick);
+    let flue: Vec<(i32, i32)> = ends
+        .iter()
+        .filter(|e| e.1 == d)
+        .map(|e| (e.0 .0 + d.0, e.0 .1 + d.1))
+        .collect();
+    let body: Vec<(i32, i32)> = if flue.len() == 1 {
+        let o = flue[0];
+        vec![
+            (o.0 - across.0, o.1 - across.1),
+            o,
+            (o.0 + across.0, o.1 + across.1),
+        ]
+    } else {
+        flue.clone()
+    };
+    let top = ridge + 1;
+    for &(x, z) in &body {
+        let ground = editor.terrain_level(x, z).unwrap_or(config.start_y_offset);
+        let up_to = if flue.contains(&(x, z)) { top } else { eave_y };
+        for y in ground + 1..=up_to {
+            editor.set_block_absolute(BRICK, x, y + abs, z, None, Some(&[]));
+        }
+        // The wall behind keeps no glass.
+        let (wx, wz) = (x - d.0, z - d.1);
+        for y in config.start_y_offset + 1..=ridge {
+            if editor
+                .get_block_absolute(wx, y + abs, wz)
+                .is_some_and(|b| b == config.window_block || is_glass_wall(b))
+            {
+                editor.set_block_absolute(config.wall_block, wx, y + abs, wz, None, Some(&[]));
+            }
+        }
+        if !flue.contains(&(x, z)) {
+            let toward = if (x - flue[0].0) * across.0 + (z - flue[0].1) * across.1 > 0 {
+                (-across.0, -across.1)
+            } else {
+                across
+            };
+            let facing = match facing_for_normal(toward.0, toward.1) {
+                "north" => StairFacing::North,
+                "south" => StairFacing::South,
+                "east" => StairFacing::East,
+                _ => StairFacing::West,
+            };
+            editor.set_block_with_properties_absolute(
+                create_stair_with_properties(BRICK_STAIRS, facing, StairShape::Straight),
+                x,
+                eave_y + 1 + abs,
+                z,
+                None,
+                Some(&[]),
+            );
+        }
+    }
+    for &(x, z) in &flue {
+        editor.set_block_absolute(STONE_BRICK_SLAB, x, top + 1 + abs, z, None, None);
+    }
+    true
 }
 
 /// Chimney stacks in a row on the ridge of a pitched roof: one, sometimes
