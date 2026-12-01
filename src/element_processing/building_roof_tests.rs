@@ -181,7 +181,7 @@ fn sawtooth_teeth_face_their_glass_to_the_pole() {
     assert_eq!(glazed, rises, "{line:?}");
     // Open beneath: a hollow under a slope cell in the middle of the hall.
     let mid = (11..41)
-        .find(|&z| top(&editor, 15, z) > BASE + 1)
+        .find(|&z| top(&editor, 15, z) > BASE + 1 && top(&editor, 15, z) < top(&editor, 15, z - 1))
         .expect("a slope cell");
     assert!(editor.get_block_absolute(15, BASE, mid).is_none());
     // The southern hemisphere turns them round.
@@ -478,18 +478,15 @@ mod slopes {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let editor = build(0, 0, true, &[("building", "garages")]);
-        let doors = (22..=46)
-            .filter(|&x| name(&editor, x, 1, SOUTH).ends_with("_door"))
-            .count();
-        assert!(doors >= 12, "{doors} door leaves");
-        // Piers between the units.
-        let piers = (23..46)
-            .filter(|&x| {
-                !name(&editor, x, 1, SOUTH).ends_with("_door")
-                    && name(&editor, x - 1, 1, SOUTH).ends_with("_door")
-            })
-            .count();
-        assert!(piers >= 5, "{piers} piers");
+        let door = |x: i32| name(&editor, x, 1, SOUTH).ends_with("_trapdoor");
+        let panels = (22..=46).filter(|&x| door(x)).count();
+        assert!(panels >= 15, "{panels} door panels");
+        // Doors three wide, a pier between.
+        let runs: Vec<i32> = (22..=46)
+            .filter(|&x| door(x) && !door(x - 1))
+            .map(|x| (x..=46).take_while(|&x| door(x)).count() as i32)
+            .collect();
+        assert!(runs.len() >= 5 && runs.iter().all(|&r| r == 3), "{runs:?}");
     }
 
     #[test]
@@ -571,89 +568,29 @@ fn a_kicked_eave_ends_in_a_half_step() {
 }
 
 #[test]
-fn a_flared_eave_runs_out_level_and_curls_at_the_corners() {
-    let flared = gable_with_eave(EaveKind::Flared);
-    assert_eq!(flared.get_block_absolute(15, BASE, 8), Some(BRICK_SLAB));
-    assert_eq!(half_at(&flared, 15, BASE, 8), "bottom");
-    assert!(flared.get_block_absolute(15, BASE - 1, 8).is_none());
-    // On a hip the outer corners ride half a block higher than the sides.
-    let cells = rect_cells(10, 10, 12, 9);
-    let xz = editor_box();
-    let mut hip = test_editor(&xz);
-    let mut config = roof_config(&cells);
-    config.building_height = 8;
-    config.trim.eave = EaveKind::Flared;
-    generate_hipped_roof(&mut hip, &cells, &config);
-    assert_eq!(half_at(&hip, 15, BASE, 8), "bottom");
-    let corners = [(8, 8), (23, 8), (8, 20), (23, 20)];
-    assert!(
-        corners.iter().all(
-            |&(x, z)| hip.get_block_absolute(x, BASE, z) == Some(BRICK_SLAB)
-                && half_at(&hip, x, BASE, z) == "top"
-        ),
-        "{:?}",
-        corners.map(|(x, z)| (
-            hip.get_block_absolute(x, BASE, z),
-            half_at(&hip, x, BASE, z)
-        ))
-    );
-}
-
-#[test]
 fn eaves_follow_the_regions_that_build_them() {
-    let tags = HashMap::new();
-    let temple: HashMap<String, String> = [("building", "temple")]
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    let at = |lat: f64, lon: f64| MaterialRegion::at(lat, lon);
     let house = BuildingCategory::House;
     let old = ArchEra::Unknown;
-    // Munich, Salzburg, Bern, Strasbourg and Quebec kick; Berlin, Paris and Ottawa do not.
-    for (lat, lon) in [
+    // Munich, Salzburg, Bern, Strasbourg and Quebec kick; Berlin, Paris, Ottawa and Kyoto do not.
+    for at in [
         (48.14, 11.58),
         (47.80, 13.04),
         (46.95, 7.45),
         (48.58, 7.75),
         (46.81, -71.21),
     ] {
-        assert_eq!(
-            eave_kind_for(&tags, house, old, at(lat, lon), (lat, lon)),
-            EaveKind::Kicked,
-            "{lat},{lon}"
-        );
+        assert_eq!(eave_kind_for(house, old, at), EaveKind::Kicked, "{at:?}");
     }
-    for (lat, lon) in [(52.52, 13.40), (48.86, 2.35), (45.42, -75.70)] {
-        assert_eq!(
-            eave_kind_for(&tags, house, old, at(lat, lon), (lat, lon)),
-            EaveKind::Plain,
-            "{lat},{lon}"
-        );
+    for at in [
+        (52.52, 13.40),
+        (48.86, 2.35),
+        (45.42, -75.70),
+        (35.0, 135.78),
+    ] {
+        assert_eq!(eave_kind_for(house, old, at), EaveKind::Plain, "{at:?}");
     }
     assert_eq!(
-        eave_kind_for(
-            &tags,
-            house,
-            ArchEra::Contemporary,
-            at(48.14, 11.58),
-            (48.14, 11.58)
-        ),
-        EaveKind::Plain
-    );
-    // Kyoto: a temple flares, a plain house does not.
-    let kyoto = (35.0, 135.78);
-    assert_eq!(
-        eave_kind_for(
-            &temple,
-            BuildingCategory::Religious,
-            old,
-            at(kyoto.0, kyoto.1),
-            kyoto
-        ),
-        EaveKind::Flared
-    );
-    assert_eq!(
-        eave_kind_for(&tags, house, old, at(kyoto.0, kyoto.1), kyoto),
+        eave_kind_for(house, ArchEra::Contemporary, (48.14, 11.58)),
         EaveKind::Plain
     );
 }

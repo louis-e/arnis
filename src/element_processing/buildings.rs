@@ -9887,7 +9887,6 @@ const UNMAPPED_BASEMENT_STOREYS: i32 = 2;
 
 // Region and era extras go on a share of the buildings that qualify, so a street stays a mix.
 const KICKED_EAVE_SHARE: f64 = 0.6;
-const FLARED_EAVE_SHARE: f64 = 0.7;
 const GABLE_STACK_SHARE: f64 = 0.75;
 const CHIMNEY_BREAST_SHARE: f64 = 0.6;
 const PENT_ROOF_SHARE: f64 = 0.5;
@@ -10326,8 +10325,7 @@ fn generate_loading_doors(
     taken
 }
 
-/// Generates special doors for garages (double door) and sheds (single door)
-/// A row of lock-up garages: two-wide doors with a pier between, along the walls facing the
+/// A row of lock-up garages: three-wide doors with a pier between, along the walls facing the
 /// lane, else along the longest free wall.
 fn place_garage_row(
     editor: &mut WorldEditor,
@@ -10363,30 +10361,25 @@ fn place_garage_row(
                 .map(|(x, _, z)| (x, z))
                 .collect();
         let last = points.len() as i32 - 1;
-        let units = last / 3;
+        // A unit is a door three blocks wide and a pier: an up-and-over door set in its opening.
+        let units = (last - 1) / 4;
         if units < 1 {
             continue;
         }
-        let offset = 1 + (last - 3 * units) / 2;
-        let facing = facing_for_normal(seg.normal.0, seg.normal.1);
+        let offset = 1 + (last - 1 - 4 * units) / 2;
+        let panel =
+            make_open_trapdoor(IRON_TRAPDOOR, facing_for_normal(seg.normal.0, seg.normal.1));
         for k in 0..units {
-            let leaves = [offset + 3 * k, offset + 3 * k + 1].map(|j| points[j as usize]);
-            // On a slanted wall a pair goes only where the two leaves stand in one straight run.
-            let (a, b) = (leaves[0], leaves[1]);
-            if (a.0 - b.0).abs() + (a.1 - b.1).abs() != 1
-                || leaves.iter().any(|&(x, z)| {
-                    passages.contains(x, z) || config.is_photo_column(x, z) || facade.is_party(x, z)
-                })
-            {
+            let door = [0, 1, 2].map(|j| points[(offset + 4 * k + j) as usize]);
+            if door.iter().any(|&(x, z)| {
+                passages.contains(x, z) || config.is_photo_column(x, z) || facade.is_party(x, z)
+            }) {
                 continue;
             }
-            for (&(x, z), hinge) in leaves.iter().zip(["left", "right"]) {
-                for (half, dy) in [("lower", 0), ("upper", 1)] {
+            for &(x, z) in &door {
+                for dy in 0..2 {
                     editor.set_block_with_properties_absolute(
-                        cached_prop_block(
-                            SPRUCE_DOOR_LOWER,
-                            &[("half", half), ("facing", facing), ("hinge", hinge)],
-                        ),
+                        panel.clone(),
                         x,
                         y + dy,
                         z,
@@ -10401,6 +10394,7 @@ fn place_garage_row(
     placed
 }
 
+/// Generates special doors for garages (double door) and sheds (single door)
 fn generate_special_doors(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -17959,6 +17953,33 @@ fn place_pent_roof(
         return;
     };
     let columns = facade_columns(&element.nodes, config);
+    let nodes = &element.nodes;
+    // A pent only runs along a straight wall, or it would jog where the wall steps.
+    let straight = |seg: usize| {
+        seg + 1 < nodes.len()
+            && !segment_is_stepped(
+                nodes[seg].x,
+                nodes[seg].z,
+                nodes[seg + 1].x,
+                nodes[seg + 1].z,
+            )
+    };
+    // On a town house, one band along its longest straight street front.
+    let front = street_only
+        .then(|| {
+            facade
+                .segments
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| s.as_ref().map(|s| (i, s)))
+                .filter(|(i, s)| s.class == FacadeClass::Street && straight(*i))
+                .max_by_key(|(i, s)| (s.len, *i))
+                .map(|(i, _)| i)
+        })
+        .flatten();
+    if street_only && front.is_none() {
+        return;
+    }
     let own: FnvHashSet<(i32, i32)> = floor_area
         .iter()
         .copied()
@@ -17971,7 +17992,7 @@ fn place_pent_roof(
         let Some(side) = ROOF_SIDES.iter().position(|&n| n == wc.normal) else {
             continue;
         };
-        if col.party || wc.stepped || (street_only && !facade.is_street(wc.x, wc.z)) {
+        if col.party || wc.stepped || !straight(wc.seg) || front.is_some_and(|f| wc.seg != f) {
             continue;
         }
         let out = (wc.x + wc.normal.0, wc.z + wc.normal.1);
@@ -18052,8 +18073,7 @@ fn near_convex(nodes: &[ProcessedNode]) -> bool {
     10 * own >= 9 * area(&hull)
 }
 
-/// Temples, shrines and listed buildings: where East Asian roofs curve and their ridges stand
-/// proud. Town houses of the same age have straight eaves and a low ridge.
+/// Temples, shrines and listed buildings in East Asia, whose halls stand under hipped tile roofs.
 fn east_asian_sacred(tags: &HashMap<String, String>, category: BuildingCategory) -> bool {
     matches!(
         category,
@@ -18083,23 +18103,8 @@ fn kicked_eave_country(lat: f64, lon: f64) -> bool {
         || within((45.0, 50.0), (-75.0, -64.0))
 }
 
-/// How a building's eave ends: kicked on old houses where that is the custom, flared on
-/// traditional East Asian buildings.
-fn eave_kind_for(
-    tags: &HashMap<String, String>,
-    category: BuildingCategory,
-    era: ArchEra,
-    materials: MaterialRegion,
-    (lat, lon): (f64, f64),
-) -> EaveKind {
-    use MaterialRegion as R;
-    if matches!(materials, R::Japan | R::Korea | R::EastAsia) {
-        return if east_asian_sacred(tags, category) {
-            EaveKind::Flared
-        } else {
-            EaveKind::Plain
-        };
-    }
+/// How a building's eave ends: kicked on old houses where that is the custom.
+fn eave_kind_for(category: BuildingCategory, era: ArchEra, (lat, lon): (f64, f64)) -> EaveKind {
     let homely = matches!(
         category,
         BuildingCategory::House
@@ -18237,23 +18242,16 @@ fn generate_building_roof(
             .and_then(|i| kit.facade.segments.get(i)?.as_ref())
             .map(|seg| (-seg.normal.0, -seg.normal.1)),
         long_slope: None,
+        street: roof_area
+            .iter()
+            .copied()
+            .filter(|&(x, z)| kit.facade.is_street(x, z))
+            .collect(),
         hollow: false,
-        eave: match eave_kind_for(
-            &element.tags,
-            category,
-            config.era,
-            kit.materials,
-            editor.geo_anchor(),
-        ) {
+        eave: match eave_kind_for(category, config.era, editor.geo_anchor()) {
             EaveKind::Kicked
                 if !element_rng(config.style_seed ^ 0xEA7E_0000_5EED_0001)
                     .random_bool(KICKED_EAVE_SHARE) =>
-            {
-                EaveKind::Plain
-            }
-            EaveKind::Flared
-                if !element_rng(config.style_seed ^ 0xEA7E_0000_5EED_0002)
-                    .random_bool(FLARED_EAVE_SHARE) =>
             {
                 EaveKind::Plain
             }
@@ -19741,6 +19739,8 @@ struct RoofTrim {
     long_slope: Option<(f64, f64)>,
     /// Only the roof's outer columns are filled: a hall's sawtooth stays open beneath.
     hollow: bool,
+    /// Roof cells over the walls that face a street.
+    street: FnvHashSet<(i32, i32)>,
     /// How the outer eave ring ends.
     eave: EaveKind,
     /// Under the soffit rule, the gable overhang gets one too.
@@ -19754,8 +19754,6 @@ enum EaveKind {
     Plain,
     /// Flattened by half a step, as tile roofs on rafter feet in the Alps and Quebec.
     Kicked,
-    /// Running out level and curling up at the corners, as East Asian temple roofs.
-    Flared,
 }
 
 /// The storeys a sloped glass facade's backing marks: a spandrel on every
@@ -20939,15 +20937,11 @@ fn place_roof_eaves(
         create_stair_with_properties(stair_mat, facing, shape)
     };
     let eave = config.trim.eave;
-    let (y_inner, y_outer) = match (mode, eave, slab) {
-        (PitchMode::Stairs, EaveKind::Flared, Some(_)) => {
-            (config.base_height + abs, config.base_height + abs)
-        }
-        (PitchMode::Stairs, ..) => (config.base_height + abs, config.base_height - 1 + abs),
-        (PitchMode::Slabs, ..) => (config.base_height + abs, config.base_height + abs),
+    let (y_inner, y_outer) = match mode {
+        PitchMode::Stairs => (config.base_height + abs, config.base_height - 1 + abs),
+        PitchMode::Slabs => (config.base_height + abs, config.base_height + abs),
     };
-    // A kicked eave ends in a half step, a flared one runs out level. With one ring the half
-    // step is a lip at the inner ring itself.
+    // A kicked eave ends in a half step; with one ring the half step is a lip at the inner ring.
     let lip = eave == EaveKind::Kicked && short_eave && mode == PitchMode::Stairs;
     let ring_block = |stair: BlockWithProperties, upper: bool| -> BlockWithProperties {
         match (mode, slab) {
@@ -20955,17 +20949,7 @@ fn place_roof_eaves(
             (PitchMode::Stairs, Some(s)) if upper && lip => make_top_slab(s),
             (PitchMode::Slabs, Some(s)) => BlockWithProperties::simple(s),
             (PitchMode::Stairs, Some(s)) if !upper && eave == EaveKind::Kicked => make_top_slab(s),
-            (PitchMode::Stairs, Some(s)) if !upper && eave == EaveKind::Flared => {
-                BlockWithProperties::simple(s)
-            }
             _ => stair,
-        }
-    };
-    // A flared eave curls up half a block at its corners.
-    let curl = |block: BlockWithProperties| -> BlockWithProperties {
-        match slab {
-            Some(s) if eave == EaveKind::Flared => make_top_slab(s),
-            _ => block,
         }
     };
 
@@ -21022,7 +21006,7 @@ fn place_roof_eaves(
             continue;
         }
         editor.set_block_with_properties_absolute(
-            curl(ring_block(corner_stair(q), false)),
+            ring_block(corner_stair(q), false),
             cell.0,
             y_outer,
             cell.1,
@@ -21039,7 +21023,7 @@ fn place_roof_eaves(
             continue;
         }
         editor.set_block_with_properties_absolute(
-            curl(ring_block(side_stair(sides), false)),
+            ring_block(side_stair(sides), false),
             cell.0,
             y_outer,
             cell.1,
@@ -22684,11 +22668,20 @@ fn generate_butterfly_roof(
         Some((rx, rz)) => vec![(-rx, -rz)],
         None => ROOF_SIDES.to_vec(),
     };
+    // Along the street walls where the plan knows them, else the front side.
+    let street = &config.trim.street;
     for (&(x, z), &l) in &levels {
-        if faces
-            .iter()
-            .all(|&(dx, dz)| levels.contains_key(&(x + dx, z + dz)))
-        {
+        let edge = |sides: &[(i32, i32)]| {
+            sides
+                .iter()
+                .any(|&(dx, dz)| !levels.contains_key(&(x + dx, z + dz)))
+        };
+        let on_front = if street.is_empty() {
+            edge(&faces)
+        } else {
+            street.contains(&(x, z)) && edge(&ROOF_SIDES)
+        };
+        if !on_front {
             continue;
         }
         for y in l.div_euclid(2)..=peak {
@@ -22796,6 +22789,19 @@ fn generate_sawtooth_roof(
         };
         levels.insert((x, z), level);
         place.insert((x, z), (i, t));
+    }
+    // A tooth cut by the wall before its glass would hang open over the hall: it lies flat.
+    if anchored {
+        let inside: FnvHashSet<(i32, i32)> = floor_area.iter().copied().collect();
+        let flat = match mode {
+            PitchMode::Slabs => 2 * eave,
+            PitchMode::Stairs => 2 * eave + 1,
+        };
+        for (&(x, z), &(_, t)) in &place {
+            if !inside.contains(&(x + t * back.0, z + t * back.1)) {
+                levels.insert((x, z), flat);
+            }
+        }
     }
 
     config.trim.hollow = true;
@@ -23486,8 +23492,11 @@ fn generate_roof(
         None
     };
     // An off-centre ridge on a single wing: the long slope faces roof:direction, else the rear.
+    // Only on a plain outline on the grid: turned or rambling, its eaves come out ragged.
+    let plain_outline = !config.trim.turned && near_convex(&element.nodes);
     if roof_type == RoofType::Gabled
         && wings.is_none()
+        && plain_outline
         && element
             .tags
             .get("roof:shape")
@@ -23564,6 +23573,10 @@ fn generate_roof(
             );
         }
 
+        // On a winged or rambling outline the gablets jumble; a hip stands in.
+        RoofType::DutchGabled if wings.is_some() || !plain_outline => {
+            surface = generate_hipped_roof(editor, roof_area, &config);
+        }
         RoofType::DutchGabled => {
             surface = generate_gabled_roof(
                 editor,
@@ -23571,7 +23584,7 @@ fn generate_roof(
                 &config,
                 GableProfile::DutchGable,
                 &ridge,
-                wings.as_ref(),
+                None,
             );
         }
 
