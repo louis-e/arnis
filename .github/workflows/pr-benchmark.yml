@@ -32,8 +32,13 @@ jobs:
 
       - name: Run benchmark command with memory tracking
         id: benchmark
+        # The tile archive turns away cloud hosts unless the app makes the request, and the
+        # Overpass proxy is held to a request every few minutes: read the archive only, and
+        # show why if that fails.
+        env:
+          ARNIS_APP_RUN: "1"
         run: |
-          /usr/bin/time -v ./target/release/arnis --path="./world" --mode=geo-terrain --benchmark --bbox="48.114370 11.531525 48.159963 11.614609" 2> benchmark_log.txt
+          /usr/bin/time -v ./target/release/arnis --path="./world" --mode=geo-terrain --benchmark --bbox="48.114370 11.531525 48.159963 11.614609" --overpass-url=http://127.0.0.1:9 2> benchmark_log.txt || { tail -n 40 benchmark_log.txt; exit 1; }
           grep "Maximum resident set size" benchmark_log.txt | awk '{print $6}' > peak_mem_kb.txt
           peak_kb=$(cat peak_mem_kb.txt)
           peak_mb=$((peak_kb / 1024))
