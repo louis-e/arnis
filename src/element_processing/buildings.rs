@@ -2990,9 +2990,11 @@ impl BuildingStyle {
             MaterialRegion::Japan | MaterialRegion::Korea | MaterialRegion::EastAsia
         ) && !roof_ctx.enclosed
             && !element.tags.contains_key("building:part")
+            && element.nodes.len() <= 7
             && east_asian_sacred(&element.tags, category)
         {
             // An East Asian temple or shrine hall stands under a hipped tile roof, not a flat one.
+            // Only on a plain outline: a rambling one would hip into a maze.
             (RoofType::Hipped, true)
         } else if let Some(rt) = preset.roof_type.filter(|_| !kind_taken) {
             let should_generate = preset.generate_roof.unwrap_or(rt != RoofType::Flat);
@@ -9883,6 +9885,15 @@ const FOOTING_REACH: i32 = 6;
 /// Most basement storeys a building shows where it maps none.
 const UNMAPPED_BASEMENT_STOREYS: i32 = 2;
 
+// Region and era extras go on a share of the buildings that qualify, so a street stays a mix.
+const KICKED_EAVE_SHARE: f64 = 0.6;
+const FLARED_EAVE_SHARE: f64 = 0.7;
+const GABLE_STACK_SHARE: f64 = 0.75;
+const CHIMNEY_BREAST_SHARE: f64 = 0.6;
+const PENT_ROOF_SHARE: f64 = 0.5;
+const VERGE_SOFFIT_SHARE: f64 = 0.5;
+const BASEMENT_STOREY_SHARE: f64 = 0.6;
+
 /// The footing under each wall column, None where nothing is built below the floor.
 fn plan_footings(
     editor: &WorldEditor,
@@ -16614,7 +16625,19 @@ pub fn generate_buildings(
             .get("building:levels:underground")
             .and_then(|v| v.trim().parse::<f64>().ok())
             .filter(|n| n.is_finite())
-            .map_or(UNMAPPED_BASEMENT_STOREYS, |n| n.clamp(0.0, 4.0) as i32),
+            .map_or_else(
+                || {
+                    // Unmapped, a slope shows a lived-in basement on some houses only.
+                    if element_rng(element.id ^ 0xBA5E_0000_5EED_0001)
+                        .random_bool(BASEMENT_STOREY_SHARE)
+                    {
+                        UNMAPPED_BASEMENT_STOREYS
+                    } else {
+                        0
+                    }
+                },
+                |n| n.clamp(0.0, 4.0) as i32,
+            ),
         building_height: effective_building_height,
         floor_cycle,
         is_tall_building,
@@ -17088,6 +17111,8 @@ pub fn generate_buildings(
     for plan in &entrance_plans {
         render_entrance(editor, plan, &config, args);
     }
+    let pent_roll =
+        element_rng(config.style_seed ^ 0x9E47_0000_5EED_0001).random_bool(PENT_ROOF_SHARE);
     if let Some(street_only) = takes_pent_roof(
         &element.tags,
         &config,
@@ -17095,7 +17120,9 @@ pub fn generate_buildings(
         roof_ctx.materials,
         roof_ctx.attached,
         editor.geo_anchor(),
-    ) {
+    )
+    .filter(|_| pent_roll)
+    {
         place_pent_roof(
             editor,
             element,
@@ -17889,9 +17916,7 @@ fn takes_pent_roof(
     attached: bool,
     (lat, lon): (f64, f64),
 ) -> Option<bool> {
-    let tiled = config
-        .roof_block
-        .is_some_and(|b| ridge_cap_wall(b).is_some());
+    let tiled = config.roof_block.is_some_and(is_tile_roof);
     let pitched = !matches!(roof, RoofType::Flat | RoofType::Dome | RoofType::Onion);
     let storeys = config.building_height / config.floor_cycle.max(1);
     let old = !matches!(config.era, ArchEra::PostWarPanel | ArchEra::Contemporary);
@@ -18053,93 +18078,12 @@ fn eave_kind_for(
     }
 }
 
-/// Whether a tiled roof carries a raised ridge: temples, shrines and listed buildings in East
-/// Asia, where the ridge stands a block proud. On a town house it would be out of scale.
-fn takes_ridge_cap(
-    tags: &HashMap<String, String>,
-    category: BuildingCategory,
-    materials: MaterialRegion,
-) -> bool {
+/// A clay or slate tile roof, as a pent roof copies from the main roof.
+fn is_tile_roof(roof: Block) -> bool {
     matches!(
-        materials,
-        MaterialRegion::Japan | MaterialRegion::Korea | MaterialRegion::EastAsia
-    ) && east_asian_sacred(tags, category)
-}
-
-/// The wall that caps a raised ridge, in the tone of its tile; None for sheet and slate roofs.
-fn ridge_cap_wall(roof: Block) -> Option<Block> {
-    match roof {
-        SLATE_DARK => Some(DEEPSLATE_TILE_WALL),
-        SLATE => Some(POLISHED_DEEPSLATE_WALL),
-        GLAZED_BLACK => Some(BLACKSTONE_WALL),
-        TILE_BROWN => Some(NETHER_BRICK_WALL),
-        TILE_BRICK => Some(BRICK_WALL),
-        _ => None,
-    }
-}
-
-/// Raised ridge: the ridge course a full block of the roof with a wall of its tone along the
-/// top, stopping a cell short of each gable. Not on a capped deck.
-fn place_ridge_cap(
-    editor: &mut WorldEditor,
-    tops: &FnvHashMap<(i32, i32), (i32, RoofCap)>,
-    config: &RoofConfig,
-) {
-    let Some(wall) = ridge_cap_wall(config.roof_block) else {
-        return;
-    };
-    let Some(ridge) = tops.values().map(|t| t.0).max() else {
-        return;
-    };
-    let mut crest: Vec<(i32, i32)> = tops
-        .iter()
-        .filter(|(_, t)| t.0 == ridge)
-        .map(|(&c, _)| c)
-        .collect();
-    crest.sort_unstable();
-    let spread = |f: fn(&(i32, i32)) -> i32| {
-        let (lo, hi) = crest
-            .iter()
-            .map(f)
-            .fold((i32::MAX, i32::MIN), |(a, b), v| (a.min(v), b.max(v)));
-        hi - lo
-    };
-    let along_x = spread(|c| c.0) >= spread(|c| c.1);
-    let across = |&(x, z): &(i32, i32)| if along_x { z } else { x };
-    let rows: FnvHashSet<i32> = crest.iter().map(across).collect();
-    // One or two rows of crest make a ridge; more is a flat deck.
-    if rows.len() > 2 || crest.len() < 3 * rows.len() {
-        return;
-    }
-    let inside: FnvHashSet<(i32, i32)> = crest
-        .iter()
-        .copied()
-        .filter(|&(x, z)| {
-            ROOF_SIDES
-                .iter()
-                .all(|&(dx, dz)| tops.contains_key(&(x + dx, z + dz)))
-        })
-        .collect();
-    let step = if along_x { (1, 0) } else { (0, 1) };
-    let linked: Vec<(i32, i32)> = crest
-        .iter()
-        .copied()
-        .filter(|&(x, z)| {
-            inside.contains(&(x, z))
-                && (inside.contains(&(x + step.0, z + step.1))
-                    || inside.contains(&(x - step.0, z - step.1)))
-        })
-        .collect();
-    // A stepped crest would leave loose posts: cap only a straight ridge of some length.
-    if linked.len() < 4 * rows.len() || linked.len() * 5 < inside.len() * 4 {
-        return;
-    }
-    let abs = config.abs_terrain_offset;
-    let full = full_block_like_its_stairs(config.roof_block);
-    for &(x, z) in &linked {
-        editor.set_block_absolute(full, x, ridge + abs, z, None, Some(&[]));
-        super::connected_blocks::place_connected(editor, wall, x, ridge + 1 + abs, z);
-    }
+        roof,
+        SLATE_DARK | SLATE | GLAZED_BLACK | TILE_BROWN | TILE_BRICK
+    )
 }
 
 /// Handles roof generation including chimney placement and rooftop equipment
@@ -18223,6 +18167,8 @@ fn generate_building_roof(
         soffit: config.condition == BuildingCondition::Normal
             && (config.detail >= DetailTier::Enhanced
                 || (config.detail >= DetailTier::Standard && region != BuildingRegion::Europe)),
+        verge_soffit: element_rng(config.style_seed ^ 0x50FF_0000_5EED_0001)
+            .random_bool(VERGE_SOFFIT_SHARE),
         copper_dormers: config.era == ArchEra::HistoricOrnate
             && element_rng(config.style_seed ^ 0xC0FF_E400_0000_0001).random_bool(0.6),
         // A deep town block's capped top is a membrane; a house's stays tile.
@@ -18250,14 +18196,27 @@ fn generate_building_roof(
             .map(|seg| (-seg.normal.0, -seg.normal.1)),
         long_slope: None,
         hollow: false,
-        eave: eave_kind_for(
+        eave: match eave_kind_for(
             &element.tags,
             category,
             config.era,
             kit.materials,
             editor.geo_anchor(),
-        ),
-        ridge_cap: takes_ridge_cap(&element.tags, category, kit.materials),
+        ) {
+            EaveKind::Kicked
+                if !element_rng(config.style_seed ^ 0xEA7E_0000_5EED_0001)
+                    .random_bool(KICKED_EAVE_SHARE) =>
+            {
+                EaveKind::Plain
+            }
+            EaveKind::Flared
+                if !element_rng(config.style_seed ^ 0xEA7E_0000_5EED_0002)
+                    .random_bool(FLARED_EAVE_SHARE) =>
+            {
+                EaveKind::Plain
+            }
+            kind => kind,
+        },
     };
 
     // Generate the roof using the pre-determined roof type from style
@@ -18364,6 +18323,16 @@ fn generate_building_roof(
     let period_flues = layout != ChimneyLayout::Ridge
         && config.condition == BuildingCondition::Normal
         && crate::osm_parser::building_start_year(&element.tags).is_some_and(|y| y < 1900);
+    let share = match layout {
+        ChimneyLayout::GableEnds => GABLE_STACK_SHARE,
+        ChimneyLayout::Breast => CHIMNEY_BREAST_SHARE,
+        ChimneyLayout::Ridge => 1.0,
+    };
+    let layout = if element_rng(config.style_seed ^ 0xC41E_0000_5EED_0008).random_bool(share) {
+        layout
+    } else {
+        ChimneyLayout::Ridge
+    };
     // Subtropical Queensland houses were built without fireplaces.
     let subtropical = kit.materials == MaterialRegion::Australasia && editor.geo_anchor().0 > -28.5;
     // chimneys only on pitched roofs, presets cannot force one onto flat
@@ -19730,8 +19699,8 @@ struct RoofTrim {
     hollow: bool,
     /// How the outer eave ring ends.
     eave: EaveKind,
-    /// A ridge raised a block and capped with a wall, as on tiled East Asian roofs.
-    ridge_cap: bool,
+    /// Under the soffit rule, the gable overhang gets one too.
+    verge_soffit: bool,
 }
 
 /// The run of an eave's outer ring.
@@ -20813,7 +20782,9 @@ fn place_rake_trim(
             );
             // Under the soffit rule the verge gets one too: the trim's stair upside down,
             // facing down the slope.
-            if let (RoofCap::Stair(facing, _), true) = (cap, config.trim.soffit) {
+            if let (RoofCap::Stair(facing, _), true) =
+                (cap, config.trim.soffit && config.trim.verge_soffit)
+            {
                 editor.set_block_with_properties_absolute(
                     top_stair(create_stair_with_properties(
                         stair_mat,
@@ -21892,9 +21863,6 @@ fn generate_gabled_roof(
 
     let tops = place_roof_surface(editor, floor_area, &levels, config, mode, &outside, false);
     place_gable_windows(editor, floor_area, &tops, config, &outside);
-    if config.trim.ridge_cap {
-        place_ridge_cap(editor, &tops, config);
-    }
     if let Some(t) = dutch_setback {
         let step_of = |c: &(i32, i32)| match wings {
             Some(f) => owner
@@ -22344,9 +22312,6 @@ fn generate_hipped_roof_inner(
             .flatten()
     };
     let tops = place_roof_surface(editor, floor_area, &levels, config, mode, &outside, true);
-    if config.trim.ridge_cap && mansard_steep_h.is_none() {
-        place_ridge_cap(editor, &tops, config);
-    }
 
     if overhang {
         let seeds: Vec<((i32, i32), u8)> = all_side_eave_seeds(floor_area, &footprint)
@@ -22664,14 +22629,19 @@ fn generate_butterfly_roof(
     };
     let outside = |x: i32, z: i32| walled_edge_level(&levels, x, z);
     place_roof_surface(editor, floor_area, &levels, config, mode, &outside, false);
-    // A mapped parapet runs level with the high sides and hides the valley from the street.
+    // A mapped parapet runs level with the high sides and hides the valley from the street;
+    // the back shows the V.
     let (Some(wall), true) = (config.trim.gable_block, parapet) else {
         return;
     };
     let peak = levels.values().copied().max().unwrap_or(0).div_euclid(2);
     let abs = config.abs_terrain_offset;
+    let faces: Vec<(i32, i32)> = match config.trim.rear {
+        Some((rx, rz)) => vec![(-rx, -rz)],
+        None => ROOF_SIDES.to_vec(),
+    };
     for (&(x, z), &l) in &levels {
-        if ROOF_SIDES
+        if faces
             .iter()
             .all(|&(dx, dz)| levels.contains_key(&(x + dx, z + dz)))
         {

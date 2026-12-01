@@ -231,6 +231,7 @@ fn a_terrace_butterfly_runs_its_valley_between_the_party_walls() {
     config.building_height = 9;
     config.trim.gable_block = Some(WHITE_CONCRETE);
     config.trim.party = party_beside(10, 10, 6, 12, true, true);
+    config.trim.rear = Some((0, 1));
     generate_butterfly_roof(&mut editor, &cells, &config, &RidgeFrame::grid(true), true);
     assert!(top(&editor, 10, 16) > top(&editor, 12, 16));
     assert_eq!(top(&editor, 12, 12), top(&editor, 12, 18));
@@ -240,6 +241,8 @@ fn a_terrace_butterfly_runs_its_valley_between_the_party_walls() {
         editor.get_block_absolute(12, top(&editor, 12, 10), 10),
         Some(WHITE_CONCRETE)
     );
+    // The back shows the V.
+    assert!(top(&editor, 12, 21) < top(&editor, 10, 16));
 }
 
 /// Off-roof cells along the west and east walls of a rectangle: neighbours in a row.
@@ -435,22 +438,38 @@ mod slopes {
         let _guard = crate::mapillary::facades::TEST_GLOBALS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let editor = build(6, 0, false, &[]);
-        let glazed: Vec<i32> = (22..=46)
-            .filter(|&x| name(&editor, x, 3, SOUTH).contains("glass"))
-            .collect();
+        // Mapped, so the storey is there whatever the per-building roll says.
+        let editor = build(
+            6,
+            0,
+            false,
+            &[
+                ("building:levels", "2"),
+                ("building:levels:underground", "2"),
+            ],
+        );
+        let below =
+            |e: &WorldEditor, x: i32| (0..6).any(|y| name(e, x, y, SOUTH).contains("glass"));
+        let glazed: Vec<i32> = (22..=46).filter(|&x| below(&editor, x)).collect();
         assert!(glazed.len() >= 4, "{glazed:?}");
         // Each basement window sits under a window of the ground floor.
         for &x in &glazed {
-            assert_eq!(name(&editor, x, 4, SOUTH), name(&editor, x, 3, SOUTH));
             assert!(
                 (7..12).any(|y| name(&editor, x, y, SOUTH).contains("glass")),
                 "no window above {x}"
             );
         }
         // Mapped as having no storey below ground: plinth only.
-        let none = build(6, 0, false, &[("building:levels:underground", "0")]);
-        assert!((22..=46).all(|x| !name(&none, x, 3, SOUTH).contains("glass")));
+        let none = build(
+            6,
+            0,
+            false,
+            &[
+                ("building:levels", "2"),
+                ("building:levels:underground", "0"),
+            ],
+        );
+        assert!((22..=46).all(|x| !below(&none, x)));
     }
 
     #[test]
@@ -523,6 +542,7 @@ fn gable_with_eave(eave: EaveKind) -> WorldEditor<'static> {
     config.building_height = 8;
     config.trim.eave = eave;
     config.trim.soffit = true;
+    config.trim.verge_soffit = true;
     generate_gabled_roof(
         &mut editor,
         &cells,
@@ -577,40 +597,6 @@ fn a_flared_eave_runs_out_level_and_curls_at_the_corners() {
             half_at(&hip, x, BASE, z)
         ))
     );
-}
-
-#[test]
-fn a_raised_ridge_stops_short_of_the_gables() {
-    let cells = rect_cells(10, 10, 16, 9);
-    let xz = editor_box();
-    let mut editor = test_editor(&xz);
-    let mut config = roof_config(&cells);
-    config.building_height = 8;
-    config.roof_block = SLATE_DARK;
-    config.trim.ridge_cap = true;
-    generate_gabled_roof(
-        &mut editor,
-        &cells,
-        &config,
-        GableProfile::Standard,
-        &RidgeFrame::grid(true),
-        None,
-    );
-    let ridge = (BASE..BASE + 12)
-        .rev()
-        .find(|&y| editor.get_block_absolute(18, y, 14) == Some(DEEPSLATE_TILE_WALL))
-        .expect("a wall along the ridge");
-    assert_ne!(
-        editor.get_block_absolute(18, ridge - 1, 14),
-        Some(DEEPSLATE_TILE_SLAB)
-    );
-    // None over the gable wall itself.
-    assert_ne!(
-        editor.get_block_absolute(10, ridge, 14),
-        Some(DEEPSLATE_TILE_WALL)
-    );
-    // A sheet roof keeps its plain ridge.
-    assert_eq!(ridge_cap_wall(ZINC), None);
 }
 
 #[test]
@@ -670,11 +656,6 @@ fn eaves_follow_the_regions_that_build_them() {
         eave_kind_for(&tags, house, old, at(kyoto.0, kyoto.1), kyoto),
         EaveKind::Plain
     );
-    // A temple's ridge stands proud; a town house's would be out of scale.
-    let sacred = BuildingCategory::Religious;
-    assert!(takes_ridge_cap(&temple, sacred, MaterialRegion::Japan));
-    assert!(!takes_ridge_cap(&tags, house, MaterialRegion::Japan));
-    assert!(!takes_ridge_cap(&temple, sacred, MaterialRegion::Central));
 }
 
 #[test]
