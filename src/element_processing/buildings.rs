@@ -9045,13 +9045,16 @@ const SIDE_FLIGHT_MAX_DROP: i32 = 5;
 /// down along the wall, a block a cell, until they meet the ground. The side where the ground
 /// comes up soonest wins; a side that runs off the wall, into anything built or under ground is
 /// out. Returns the landing's ground, the steps with their heights, and the way they run.
+/// A side flight: the landing's ground, each step with its height, and the way it runs.
+type SideFlight = (i32, Vec<((i32, i32), i32)>, (i32, i32));
+
 fn plan_side_flight(
     editor: &WorldEditor,
     door: (i32, i32),
     normal: (i32, i32),
     floor_y: i32,
     abs: i32,
-) -> Option<(i32, Vec<((i32, i32), i32)>, (i32, i32))> {
+) -> Option<SideFlight> {
     let (nx, nz) = normal;
     let landing = (door.0 + nx, door.1 + nz);
     let landing_ground = editor.terrain_level(landing.0, landing.1)?;
@@ -18377,7 +18380,7 @@ fn generate_building_roof(
             ChimneyLayout::Breast => generate_chimney_breast(
                 editor,
                 &surface,
-                &config,
+                config,
                 element.id,
                 &party_cells,
                 &near_others,
@@ -21995,6 +21998,9 @@ fn generate_gabled_roof(
     heights
 }
 
+/// The step along the ridge at a roof cell.
+type StepOf<'a> = dyn Fn(&(i32, i32)) -> (i32, i32) + 'a;
+
 /// The gablets of a Dutch gable: where the ridge's gable rises above the hipped end, the step
 /// is walled in the gable block and the top course runs one cell on over the hip, as a verge.
 fn place_gablets(
@@ -22003,7 +22009,7 @@ fn place_gablets(
     taken: &FnvHashMap<(i32, i32), SlopeSample>,
     setback: i32,
     config: &RoofConfig,
-    step_of: &dyn Fn(&(i32, i32)) -> (i32, i32),
+    step_of: &StepOf,
 ) {
     let stair_mat = get_stair_block_for_material(config.roof_block);
     let slab = roof_slab_for_stair(stair_mat);
