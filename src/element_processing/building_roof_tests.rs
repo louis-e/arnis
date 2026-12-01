@@ -696,8 +696,8 @@ fn clean_outlines_decide_the_rarer_shapes() {
         (10, 30),
         (0, 30)
     ])));
-    // A rare shape name builds on a clean outline on the grid, not on a turned or jogged one;
-    // sawtooth teeth only on the grid.
+    // Gablets need a clean outline on the grid, else the roof is hipped; spellings of the common
+    // shapes build on any outline; sawtooth teeth only on the grid.
     let grid = ring(&[(0, 0), (20, 0), (20, 12), (0, 12)]);
     let turned = ring(&[(0, 0), (20, 5), (17, 17), (-3, 12)]);
     let jogged = ring(&[(0, 0), (9, 0), (9, 1), (20, 1), (20, 12), (0, 12)]);
@@ -705,9 +705,16 @@ fn clean_outlines_decide_the_rarer_shapes() {
         mapped_roof_type("dutch_gabled", &grid),
         RoofType::DutchGabled
     );
-    assert_eq!(mapped_roof_type("dutch_gabled", &turned), RoofType::Flat);
-    assert_eq!(mapped_roof_type("dutch_gabled", &jogged), RoofType::Flat);
+    assert_eq!(mapped_roof_type("dutch_gabled", &turned), RoofType::Hipped);
+    assert_eq!(mapped_roof_type("dutch_gabled", &jogged), RoofType::Hipped);
     assert_eq!(mapped_roof_type("hipped", &jogged), RoofType::Hipped);
+    for (spelling, shape) in [
+        ("2 faces (pitched)", RoofType::Gabled),
+        ("gabled_height_moved", RoofType::Gabled),
+        ("equal_hipped", RoofType::Hipped),
+    ] {
+        assert_eq!(mapped_roof_type(spelling, &turned), shape, "{spelling}");
+    }
     assert_eq!(mapped_roof_type("sawtooth", &grid), RoofType::Sawtooth);
     assert_eq!(mapped_roof_type("sawtooth", &turned), RoofType::Flat);
 }

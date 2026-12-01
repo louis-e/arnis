@@ -15420,49 +15420,14 @@ fn parse_roof_type(roof_shape: &str) -> RoofType {
     }
 }
 
-/// A mapped shape. The rarer names, mostly on hand-traced outlines, only build where the
-/// outline comes out clean, and sawtooth teeth only on the grid; elsewhere the slopes would
-/// jag, so the roof stays flat.
+/// A mapped shape. Spellings of the common shapes build as those do; a Dutch gable needs a
+/// clean outline for its gablets, else it is hipped, and sawtooth teeth only run on the grid.
 fn mapped_roof_type(roof_shape: &str, nodes: &[ProcessedNode]) -> RoofType {
-    let rare = matches!(
-        roof_shape
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
-            .as_str(),
-        "gabled_height_moved"
-            | "gabled_height_moved_flat"
-            | "2 faces (pitched)"
-            | "2 face (pitched)"
-            | "double_pitch"
-            | "crosspitched"
-            | "cross_gabled"
-            | "ridged"
-            | "gabled_irregular"
-            | "equal_hipped"
-            | "4 faces (hipped)"
-            | "more than 4 faces"
-            | "more_than_4_faces"
-            | "more than 4 faces (hipped)"
-            | "side_pyramidal"
-            | "hipped-and-gabled"
-            | "dutch_gabled"
-            | "round_gabled"
-            | "rounded"
-            | "side_mansard"
-            | "flat_mansard"
-            | "sloped"
-            | "round_skillion"
-    );
-    let shape = parse_roof_type(roof_shape);
-    // Teeth across a hall turned off the grid staircase along every crest.
-    let turned_teeth = shape == RoofType::Sawtooth && outline_is_turned(nodes);
-    if (rare && !clean_outline(nodes)) || turned_teeth {
-        RoofType::Flat
-    } else {
-        shape
+    match parse_roof_type(roof_shape) {
+        RoofType::DutchGabled if !clean_outline(nodes) => RoofType::Hipped,
+        // Teeth across a hall turned off the grid staircase along every crest.
+        RoofType::Sawtooth if outline_is_turned(nodes) => RoofType::Flat,
+        shape => shape,
     }
 }
 
