@@ -4531,7 +4531,35 @@ fn street_sinks(
             town * 2 >= samples.max(1) || lined_by_buildings(&way.nodes, walls, scale, 0.25),
         );
     }
-    Some(!tagged && lined_by_buildings(&way.nodes, walls, scale, 0.5))
+    if tagged {
+        return Some(false);
+    }
+    // A lane whose houses stand right at it on both sides has no sidewalk to sink below: its
+    // doors open onto it.
+    let half = tags
+        .get("highway")
+        .map_or(1, |h| highway_block_range(h, tags, scale));
+    if hemmed_in(&way.nodes, walls, half) {
+        return None;
+    }
+    Some(lined_by_buildings(&way.nodes, walls, scale, 0.5))
+}
+
+/// Whether walls stand right at a way's paved edge, `half` out, on both sides along at least
+/// half of it. A footprint starts a cell inside the wall line drawn around it.
+fn hemmed_in(nodes: &[ProcessedNode], walls: &CoordinateBitmap, half: i32) -> bool {
+    let (mut samples, mut hemmed) = (0u32, 0u32);
+    along_way(nodes, 4.0, |cx, cz, ux, uz| {
+        samples += 1;
+        let both = [1.0, -1.0].iter().all(|side| {
+            (2..=half + 2).any(|d| {
+                let d = f64::from(d) * side;
+                walls.contains((cx - uz * d).round() as i32, (cz + ux * d).round() as i32)
+            })
+        });
+        hemmed += u32::from(both);
+    });
+    samples > 0 && hemmed * 2 >= samples
 }
 
 /// How far past a street's kerb a tram's own bed counts as beside it.
@@ -10057,6 +10085,20 @@ mod tests {
         ));
         assert!(sinks(&[("highway", "tertiary")], &lined));
         assert!(!sinks(&[("highway", "tertiary")], &open), "a country road");
+        // An old town's lane with its houses right at it on both sides stays at their doors,
+        // even between two sunk streets; with sidewalks tagged it still sinks.
+        let half = highway_block_range("residential", &HashMap::new(), 1.0);
+        let mut hemmed = CoordinateBitmap::new(&xzbbox);
+        for x in 0..200 {
+            hemmed.set(x, 50 + half + 1);
+            hemmed.set(x, 50 - half - 1);
+        }
+        let lane = way(&[("highway", "residential")]);
+        assert_eq!(street_sinks(&lane, &hemmed, &|_, _| false, 1.0), None);
+        assert!(sinks(
+            &[("highway", "residential"), ("sidewalk", "both")],
+            &hemmed
+        ));
         assert!(
             !sinks(
                 &[("highway", "primary"), ("sidewalk:right", "separate")],
