@@ -94,7 +94,8 @@ pub(crate) fn road_profile(
     held_road_profile(editor, way, block_range, connectivity, pin_at, |_, _| 0)
 }
 
-/// `road_profile`, with the cells within `hold_at` of a pinned node held to its level too.
+/// `road_profile`, with the cells within `hold_at` plus the way's own half of a pinned node
+/// held to its level too, as far as the ground stays within a block of it.
 fn held_road_profile(
     editor: &WorldEditor,
     way: &ProcessedWay,
@@ -2461,9 +2462,8 @@ fn generate_highways_internal(
             // Where the kerb along a street drops: crossings, and driveways and alleys meeting it.
             let crossing_way = way.tags.get("highway").map(String::as_str) == Some("service")
                 || crosses_the_road(&way.tags);
-            // Only what drives on a sunk street, or crosses it, is drawn down with it; a
-            // sidewalk or a cycle track along it keeps the curb's level, and a driveway or an
-            // alley, never sunk, leaves the street's cells to the street.
+            // Only what drives on or crosses a sunk street is drawn down with it; sidewalks,
+            // cycle tracks and driveways keep their level and leave its cells to it.
             let sinks_with_street = (is_carriageway(highway_type) && highway_type != "service")
                 || crosses_the_road(&way.tags);
             // A sidewalk, or a crossing out to the lanes, is drawn over a road's parking row
@@ -4552,7 +4552,7 @@ fn hemmed_in(nodes: &[ProcessedNode], walls: &CoordinateBitmap, half: i32) -> bo
     along_way(nodes, 4.0, |cx, cz, ux, uz| {
         samples += 1;
         let both = [1.0, -1.0].iter().all(|side| {
-            (2..=half + 2).any(|d| {
+            (1..=half + 2).any(|d| {
                 let d = f64::from(d) * side;
                 walls.contains((cx - uz * d).round() as i32, (cz + ux * d).round() as i32)
             })
@@ -5085,9 +5085,8 @@ pub fn collect_road_and_carriageway_coords(
             .into_iter()
             .map(|(at, (n, r))| (at, if n >= 2 { r } else { 2 }))
             .collect();
-        // The level end of a sunk street runs straight across it, past the level road's
-        // lanes and on to where its own profile climbs a block, so it meets the sunk part
-        // flush. One that leaves too little between its ends stays level whole.
+        // A sunk street's level end runs past the level road's lanes to where it climbs a
+        // block, meeting the sunk part flush; one too short for that stays level whole.
         let mut held: fnv::FnvHashSet<(i32, i32)> = fnv::FnvHashSet::default();
         let no_links = HighwayConnectivityMap::default();
         // How far the widest road at each junction reaches, as the renderer holds junctions.
@@ -5198,6 +5197,65 @@ pub fn collect_road_and_carriageway_coords(
                         let side = (pz * ux - px * uz).abs();
                         if t >= -width && t < l && side <= width {
                             held.insert((node.0 + dx, node.1 + dz));
+                        }
+                    }
+                }
+            }
+        }
+        // A level road that ends on a sunk street and climbs inside the junction would stand
+        // two blocks over it: the sunk street keeps the junction's level round its mouth.
+        if let Some(e) = editor {
+            for el in elements {
+                let ProcessedElement::Way(w) = el else {
+                    continue;
+                };
+                let Some(t) = surface_highway_type(w) else {
+                    continue;
+                };
+                // A driveway comes down to the curb on its own.
+                if ids.contains(&w.id) || !is_carriageway(t) || t == "service" || w.nodes.len() < 2
+                {
+                    continue;
+                }
+                let tips = [
+                    (w.nodes[0].x, w.nodes[0].z),
+                    (w.nodes[w.nodes.len() - 1].x, w.nodes[w.nodes.len() - 1].z),
+                ];
+                if !tips.iter().any(|t| sunk_nodes.contains_key(t)) {
+                    continue;
+                }
+                let half = highway_block_range(t, &w.tags, scale);
+                let landing = |x: i32, z: i32| bridges.and_then(|b| b.landing_y(x, z));
+                let ys = held_road_profile(
+                    e,
+                    w,
+                    half,
+                    &no_links,
+                    |x, z| {
+                        tips.contains(&(x, z))
+                            .then(|| landing(x, z).unwrap_or_else(|| junction_level(e, x, z)))
+                    },
+                    |x, z| widest.get(&pack_xz(x, z)).copied().unwrap_or(0),
+                );
+                let n = ys.len();
+                for (last, &tip) in [false, true].iter().zip(&tips) {
+                    if !sunk_nodes.contains_key(&tip) || landing(tip.0, tip.1).is_some() {
+                        continue;
+                    }
+                    let reach = widest
+                        .get(&pack_xz(tip.0, tip.1))
+                        .copied()
+                        .unwrap_or(half + 1);
+                    let at = |k: usize| if *last { n - 1 - k } else { k };
+                    // Only a climb right at the sunk street's edge; one further out is a single step.
+                    let r = reach.max(1) as usize;
+                    if n <= r || !(r - 1..=r).any(|k| ys[at(k)] > ys[at(0)]) {
+                        continue;
+                    }
+                    let span = reach + half + 1;
+                    for dx in -span..=span {
+                        for dz in -span..=span {
+                            held.insert((tip.0 + dx, tip.1 + dz));
                         }
                     }
                 }
