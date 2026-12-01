@@ -399,6 +399,7 @@ fn map_structure_block(name: &str) -> Option<BlockWithProperties> {
         "deepslate_tile_stairs" => DEEPSLATE_TILE_STAIRS,
         "dripstone_block" => DRIPSTONE_BLOCK,
         "fern" => FERN,
+        "oak_planks" => OAK_PLANKS,
         "oxeye_daisy" => OXEYE_DAISY,
         "pale_oak_fence" => PALE_OAK_FENCE,
         "polished_granite_stairs" => POLISHED_GRANITE_STAIRS,
@@ -522,6 +523,18 @@ pub struct PalettizedSchematic {
 /// Load a gzipped Sponge `.schem` keeping palette indices. Unmapped entries are
 /// dropped, so the palette is dense and fits a `u8`.
 pub fn load_palettized(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
+    let mut schematic = load_palettized_in_box(gz_bytes)?;
+    // Drop empty layers below so the model's lowest block sits at y=0.
+    if let Some(min_y) = schematic.voxels.iter().map(|v| v.1).min() {
+        for v in &mut schematic.voxels {
+            v.1 -= min_y;
+        }
+    }
+    Ok(schematic)
+}
+
+/// As `load_palettized`, keeping the empty layers below, so files drawn in one box stay aligned.
+pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
     // Scoped so the decompressed NBT is freed before the voxel list grows.
     let root: Value = {
         let mut raw = Vec::new();
@@ -583,7 +596,6 @@ pub fn load_palettized(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
 
     let wl = width * length;
     let mut voxels: Vec<(i16, i16, i16, u8)> = Vec::new();
-    let mut min_y = i32::MAX;
     let mut seen = 0usize;
     for (i, idx) in varint_indices(data.iter().as_slice()).enumerate() {
         if i >= volume {
@@ -593,7 +605,6 @@ pub fn load_palettized(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
         if let Some(&slot) = idx_to_slot.get(&idx) {
             let i = i as i32;
             let y = i / wl;
-            min_y = min_y.min(y);
             voxels.push((
                 (i % width) as i16,
                 y as i16,
@@ -608,13 +619,6 @@ pub fn load_palettized(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
         ));
     }
 
-    // Drop empty layers below so the model's lowest block sits at y=0.
-    if min_y != i32::MAX && min_y != 0 {
-        let min_y = min_y as i16;
-        for v in &mut voxels {
-            v.1 -= min_y;
-        }
-    }
     voxels.shrink_to_fit();
 
     Ok(PalettizedSchematic {
