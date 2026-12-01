@@ -300,6 +300,70 @@ pub fn remove_untouched_template_region(world_path: &Path) {
     }
 }
 
+/// Seed for a world this build creates now.
+pub fn new_level_seed() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    level_seed(
+        secs,
+        env!("CARGO_PKG_VERSION"),
+        env!("ARNIS_BUILD_HASH"),
+        crate::progress::is_running_with_gui(),
+    )
+}
+
+fn level_seed(secs: u64, version: &str, build: &str, gui: bool) -> i64 {
+    let release = version.split(['-', '+']).next().unwrap_or_default();
+    let mut numbers = release.split('.').map(|n| n.parse::<u64>().unwrap_or(0));
+    let mut next = |max: u64| numbers.next().unwrap_or(0).min(max);
+    let version = (next(7) << 9) | (next(31) << 4) | next(15);
+    let (commit, suffix) = build.split_once('-').unwrap_or((build, ""));
+    let prefix = commit
+        .get(..4)
+        .filter(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|p| u64::from_str_radix(p, 16).ok());
+    let state = match (prefix, suffix) {
+        (Some(_), "") => 0,
+        (Some(_), _) => 1,
+        (None, _) if build == "unknown" => 2,
+        (None, _) => 3,
+    };
+    let os = if cfg!(target_os = "windows") {
+        0
+    } else if cfg!(target_os = "macos") {
+        1
+    } else if cfg!(target_os = "linux") {
+        2
+    } else {
+        3
+    };
+    let parts: [(u64, u32); 7] = [
+        (secs.saturating_sub(1_767_225_600) / 60, 22),
+        (version, 12),
+        (prefix.unwrap_or(0), 16),
+        (state, 2),
+        (os, 2),
+        (u64::from(gui), 1),
+        (u64::from(!cfg!(target_arch = "x86_64")), 1),
+    ];
+    let x = parts.iter().rev().fold(0u64, |acc, &(v, bits)| {
+        (acc << bits) | (v & ((1u64 << bits) - 1))
+    });
+    let x = x | ((fmix(x ^ SEED_KEY) >> 56) << 56);
+    fmix(x ^ SEED_KEY) as i64
+}
+
+const SEED_KEY: u64 = 0x6a09_e667_f3bc_c909;
+
+fn fmix(mut z: u64) -> u64 {
+    z ^= z >> 33;
+    z = z.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    z ^= z >> 33;
+    z = z.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    z ^ (z >> 33)
+}
+
 /// Writes `level.dat`, the icon and `region/` for a new Java world. One World
 /// skips the region template, whose placeholder chunks it would not overwrite.
 pub fn write_world_skeleton(
@@ -339,6 +403,10 @@ pub fn write_world_skeleton(
         if let Some(Value::Compound(ref mut data)) = root.get_mut("Data") {
             // Update LevelName
             data.insert("LevelName".to_string(), Value::String(unique_name.clone()));
+
+            if let Some(Value::Compound(settings)) = data.get_mut("WorldGenSettings") {
+                settings.insert("seed".to_string(), Value::Long(new_level_seed()));
+            }
 
             // Update LastPlayed to the current Unix time in milliseconds
             let current_time = std::time::SystemTime::now()
@@ -2905,6 +2973,40 @@ mod lock_tests {
         assert!(bare.join("level.dat").is_file());
         assert!(bare.join("region").is_dir());
         assert!(!bare.join("region").join("r.0.0.mca").exists());
+    }
+
+    #[test]
+    fn a_new_world_gets_its_own_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = dir.path().join("Seeded");
+        write_world_skeleton(&world, "Seeded", true).unwrap();
+        let Value::Compound(root) = read_gzip_nbt(&world.join("level.dat")).unwrap() else {
+            panic!("root");
+        };
+        let Some(Value::Compound(data)) = root.get("Data") else {
+            panic!("Data");
+        };
+        let Some(Value::Compound(settings)) = data.get("WorldGenSettings") else {
+            panic!("WorldGenSettings");
+        };
+        assert!(matches!(settings.get("seed"), Some(Value::Long(s)) if *s != -1743857021154781143));
+    }
+
+    #[test]
+    fn level_seeds_are_stable_and_distinct() {
+        let t = 1_800_000_000;
+        let seed = |secs, version, build| level_seed(secs, version, build, false);
+        assert_eq!(seed(t, "3.5.0", "abc1234"), seed(t, "3.5.0", "abc1234"));
+        assert_ne!(
+            seed(t, "3.5.0", "abc1234"),
+            seed(t, "3.5.0", "abc1234-dirty")
+        );
+        assert_ne!(seed(t, "3.5.0", "abc1234"), seed(t, "3.5.1", "abc1234"));
+        assert_ne!(seed(t, "3.5.0", "abc1234"), seed(t, "3.5.0", "unknown"));
+        let minutes: std::collections::HashSet<i64> = (0..10_000)
+            .map(|m| seed(t + m * 60, "3.5.0", "abc1234"))
+            .collect();
+        assert_eq!(minutes.len(), 10_000);
     }
 
     #[test]
