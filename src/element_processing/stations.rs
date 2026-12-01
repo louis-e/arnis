@@ -3282,10 +3282,10 @@ impl StationIndex {
             .collect();
         // Walls first, then the open space, so two walks that meet open into each other.
         for entrance in &entrances {
-            render_entrance(editor, entrance, voids, false);
+            render_entrance(editor, entrance, voids, false, post_apocalyptic);
         }
         for entrance in &entrances {
-            render_entrance(editor, entrance, voids, true);
+            render_entrance(editor, entrance, voids, true, post_apocalyptic);
         }
     }
 }
@@ -3577,6 +3577,36 @@ fn render_shed(editor: &mut WorldEditor, shed: &Shed) {
     }
 }
 
+/// `block` as Post-Apocalypse leaves it here, in patches set by world position so tiles agree.
+fn aged(block: Block, x: i32, y: i32, z: i32, ruined: bool) -> Block {
+    if !ruined {
+        return block;
+    }
+    let patch = mix(x.div_euclid(3) as u64, z.div_euclid(3) as u64);
+    worn(block, mix(patch, y as u64) % 100).unwrap_or(block)
+}
+
+/// A worn station finish for a roll out of 100, never a block a tunnel or cave carve clears.
+fn worn(block: Block, roll: u64) -> Option<Block> {
+    let (variant, share) = match block {
+        SMOOTH_QUARTZ | QUARTZ_BLOCK | QUARTZ_BRICKS | WHITE_CONCRETE | WHITE_TERRACOTTA
+            if roll < 20 =>
+        {
+            (CALCITE, 20)
+        }
+        SMOOTH_QUARTZ | QUARTZ_BLOCK | QUARTZ_BRICKS | WHITE_CONCRETE | WHITE_TERRACOTTA => {
+            (DRIPSTONE_BLOCK, 28)
+        }
+        CALCITE => (DRIPSTONE_BLOCK, 22),
+        SMOOTH_STONE | POLISHED_ANDESITE | LIGHT_GRAY_CONCRETE | GRAY_CONCRETE => {
+            (MOSSY_COBBLESTONE, 25)
+        }
+        POLISHED_DEEPSLATE => (CRACKED_DEEPSLATE_TILES, 25),
+        _ => return None,
+    };
+    (roll < share).then_some(variant)
+}
+
 fn render_hall(
     editor: &mut WorldEditor,
     hall: &Hall,
@@ -3592,67 +3622,48 @@ fn render_hall(
         if !editor.in_bounds(x, z) {
             continue;
         }
-        // Weathering follows world coordinates so it agrees across tiles. Both replacement
-        // blocks keep the hall sealed and are outside the cave carver's host rock set.
-        let weather_patch =
-            post_apocalyptic.then(|| mix(x.div_euclid(3) as u64, z.div_euclid(3) as u64));
-        let finish = |block, y| match weather_patch.map(|patch| mix(patch, y as u64) % 8) {
-            Some(0) => CRACKED_STONE_BRICKS,
-            Some(1) => MOSSY_STONE_BRICKS,
-            _ => block,
+        let wear = |block, y| aged(block, x, y, z, post_apocalyptic);
+        // Post-Apocalypse puts every light out.
+        let ceiling = if c.light && !post_apocalyptic {
+            SEA_LANTERN
+        } else {
+            wear(s.ceiling, roof)
         };
         match c.part {
             HallPart::Wall => {
                 put(editor, POLISHED_DEEPSLATE, x, f, z);
-                put(editor, finish(s.skirting, f + 1), x, f + 1, z);
+                put(editor, wear(s.skirting, f + 1), x, f + 1, z);
                 for y in f + 2..roof {
-                    put(
-                        editor,
-                        if y == f + 3 {
-                            hall.accent
-                        } else {
-                            finish(s.wall, y)
-                        },
-                        x,
-                        y,
-                        z,
-                    );
+                    let block = if y == f + 3 {
+                        hall.accent
+                    } else {
+                        wear(s.wall, y)
+                    };
+                    put(editor, block, x, y, z);
                 }
-                put(editor, finish(s.ceiling, roof), x, roof, z);
+                put(editor, wear(s.ceiling, roof), x, roof, z);
             }
             HallPart::Portal => {
                 put(editor, POLISHED_DEEPSLATE, x, f, z);
                 void(editor, voids, x, z, f + 1, f + 4);
-                put(editor, finish(s.wall, f + 5), x, f + 5, z);
-                put(editor, finish(s.ceiling, roof), x, roof, z);
+                put(editor, wear(s.wall, f + 5), x, f + 5, z);
+                put(editor, wear(s.ceiling, roof), x, roof, z);
             }
             HallPart::Trackbed => {
                 put(editor, POLISHED_DEEPSLATE, x, f, z);
                 void(editor, voids, x, z, f + 1, roof - 1);
-                put(
-                    editor,
-                    finish(if c.light { SEA_LANTERN } else { s.ceiling }, roof),
-                    x,
-                    roof,
-                    z,
-                );
+                put(editor, ceiling, x, roof, z);
             }
             HallPart::Platform(deck) => {
                 put(editor, POLISHED_DEEPSLATE, x, f, z);
                 let top = match deck {
                     Deck::Edge => POLISHED_ANDESITE,
                     Deck::Line => WHITE_CONCRETE,
-                    _ => finish(s.floor, f + 1),
+                    _ => wear(s.floor, f + 1),
                 };
                 put(editor, top, x, f + 1, z);
                 void(editor, voids, x, z, f + 2, roof - 1);
-                put(
-                    editor,
-                    finish(if c.light { SEA_LANTERN } else { s.ceiling }, roof),
-                    x,
-                    roof,
-                    z,
-                );
+                put(editor, ceiling, x, roof, z);
             }
         }
     }
@@ -3662,7 +3673,7 @@ fn render_hall(
             match c.prop {
                 Prop::Pillar => {
                     for y in f + 2..roof {
-                        put(editor, s.pillar, x, y, z);
+                        put(editor, aged(s.pillar, x, y, z, post_apocalyptic), x, y, z);
                     }
                 }
                 Prop::Bench(a, b) => {
@@ -3835,6 +3846,7 @@ fn render_entrance(
     entrance: &Entrance,
     voids: &mut Vec<StationVoid>,
     open: bool,
+    post_apocalyptic: bool,
 ) {
     let start = voids.len();
     let s = entrance.style;
@@ -3843,6 +3855,7 @@ fn render_entrance(
         if !editor.in_bounds(x, z) {
             continue;
         }
+        let wear = |block, y| aged(block, x, y, z, post_apocalyptic);
         match (c.part, open) {
             (
                 EntrancePart::Stair {
@@ -3854,7 +3867,7 @@ fn render_entrance(
                 false,
             ) => {
                 for fy in base..y {
-                    put(editor, s.wall, x, fy, z);
+                    put(editor, wear(s.wall, fy), x, fy, z);
                 }
                 put_with(
                     editor,
@@ -3864,7 +3877,7 @@ fn render_entrance(
                     z,
                 );
                 if let Some(r) = roof {
-                    put(editor, s.ceiling, x, r, z);
+                    put(editor, wear(s.ceiling, r), x, r, z);
                 }
             }
             (EntrancePart::Stair { y, roof, .. }, true) => match roof {
@@ -3885,7 +3898,7 @@ fn render_entrance(
                     } else if y == base + 2 {
                         entrance.accent
                     } else {
-                        s.wall
+                        wear(s.wall, y)
                     };
                     put(editor, block, x, y, z);
                 }
@@ -3902,14 +3915,14 @@ fn render_entrance(
                 );
             }
             (EntrancePart::Walk { floor, light }, false) => {
-                put(editor, s.floor, x, floor, z);
-                put(
-                    editor,
-                    if light { SEA_LANTERN } else { s.ceiling },
-                    x,
-                    floor + WALK_HEIGHT,
-                    z,
-                );
+                put(editor, wear(s.floor, floor), x, floor, z);
+                let top = floor + WALK_HEIGHT;
+                let ceiling = if light && !post_apocalyptic {
+                    SEA_LANTERN
+                } else {
+                    wear(s.ceiling, top)
+                };
+                put(editor, ceiling, x, top, z);
             }
             (EntrancePart::Walk { floor, .. }, true) => {
                 void(editor, voids, x, z, floor + 1, floor + WALK_HEIGHT - 1);
@@ -3924,7 +3937,7 @@ fn render_entrance(
                 false,
             ) => {
                 for fy in base..y {
-                    put(editor, s.floor, x, fy, z);
+                    put(editor, wear(s.floor, fy), x, fy, z);
                 }
                 put_with(
                     editor,
@@ -3933,7 +3946,7 @@ fn render_entrance(
                     y,
                     z,
                 );
-                put(editor, s.ceiling, x, top + 1, z);
+                put(editor, wear(s.ceiling, top + 1), x, top + 1, z);
             }
             (EntrancePart::HallStair { y, top, .. }, true) => {
                 void(editor, voids, x, z, y + 1, top);
@@ -4748,22 +4761,66 @@ mod tests {
         assert_eq!(ruined_voids, voids);
         carve_voids(&mut ruined, &ruined_voids);
 
-        let mut weathered = 0;
-        for c in &hall.cells {
-            for y in floor..=floor + HALL_HEIGHT {
-                let normal = editor.get_block_absolute(c.x, y, c.z);
-                let aged = ruined.get_block_absolute(c.x, y, c.z);
-                if normal != aged {
-                    assert!(normal.is_some_and(|block| block != AIR));
-                    assert!(matches!(
+        // Post-Apocalypse only wears the finish and puts the lights out, in hall and entrance.
+        let ceilings = [hall.style.ceiling, entrance.style.ceiling];
+        let (mut worn_hall, mut worn_entrance, mut lights) = (0, 0, 0);
+        let cells = hall.cells.iter().map(|c| (c.x, c.z, true));
+        for (x, z, in_hall) in cells.chain(entrance.cells.iter().map(|c| (c.x, c.z, false))) {
+            for y in floor..=8 {
+                let normal = editor.get_block_absolute(x, y, z);
+                let aged = ruined.get_block_absolute(x, y, z);
+                assert_ne!(aged, Some(SEA_LANTERN), "a light at {:?}", (x, y, z));
+                lights += usize::from(normal == Some(SEA_LANTERN));
+                if normal == aged {
+                    continue;
+                }
+                assert!(normal.is_some_and(|block| block != AIR));
+                let out =
+                    normal == Some(SEA_LANTERN) && aged.is_some_and(|b| ceilings.contains(&b));
+                assert!(
+                    out || matches!(
                         aged,
-                        Some(CRACKED_STONE_BRICKS | MOSSY_STONE_BRICKS)
-                    ));
-                    weathered += 1;
+                        Some(
+                            CALCITE | DRIPSTONE_BLOCK | MOSSY_COBBLESTONE | CRACKED_DEEPSLATE_TILES
+                        )
+                    ),
+                    "{normal:?} turned into {aged:?} at {:?}",
+                    (x, y, z)
+                );
+                if !out {
+                    *(if in_hall {
+                        &mut worn_hall
+                    } else {
+                        &mut worn_entrance
+                    }) += 1;
                 }
             }
         }
-        assert!(weathered > 0, "the apocalyptic hall should show weathering");
+        assert!(lights > 0 && worn_hall > 0 && worn_entrance > 0);
+    }
+
+    #[test]
+    fn worn_station_finishes_survive_every_carve() {
+        use crate::element_processing::{highways, railways};
+        let carved = [
+            railways::RAIL_TUNNEL_CARVE,
+            highways::TUNNEL_CARVE,
+            highways::TUNNEL_ROAD,
+            crate::caves::CAVE_HOST,
+        ]
+        .concat();
+        for s in HALL_STYLES {
+            for block in [s.wall, s.ceiling, s.floor, s.pillar, s.skirting] {
+                let variants: Vec<Block> = (0..100).filter_map(|roll| worn(block, roll)).collect();
+                assert!(!variants.is_empty(), "{block:?} never wears");
+                for variant in variants {
+                    assert!(
+                        !carved.contains(&variant),
+                        "{block:?} wears to {variant:?}, which a carve clears"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

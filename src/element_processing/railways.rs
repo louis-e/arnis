@@ -2156,6 +2156,14 @@ pub fn clear_rail_gauge(editor: &mut WorldEditor, building_footprints: &Coordina
     }
 }
 
+/// What a rail bore may overwrite: its shell blocks and ground-fill stone, so it ends up hollow.
+pub(crate) const RAIL_TUNNEL_CARVE: &[Block] = &[
+    STONE_BRICKS,
+    CRACKED_STONE_BRICKS,
+    MOSSY_STONE_BRICKS,
+    STONE,
+];
+
 /// Phase 2 of underground railway generation: carve the 3x3 air interior and place
 /// ceiling lights.  Called AFTER ground generation so that the carved
 /// air blocks are not overwritten by the underground stone fill.
@@ -2168,14 +2176,7 @@ pub fn carve_rail_tunnel_interior(
     editor: &mut WorldEditor,
     rail_tunnel_points: &[RailTunnelPoint],
 ) -> Vec<TunnelLight> {
-    // Whitelist: allow overwriting shell blocks and ground-fill STONE
-    // so the tunnel is actually hollow.
-    let carve_whitelist: &[Block] = &[
-        STONE_BRICKS,
-        CRACKED_STONE_BRICKS,
-        MOSSY_STONE_BRICKS,
-        STONE,
-    ];
+    let carve_whitelist = RAIL_TUNNEL_CARVE;
     let mut carved: HashSet<(i32, i32)> = HashSet::with_capacity(rail_tunnel_points.len());
     let mut lights = Vec::new();
     for &(bx, bz, floor_y, lantern) in rail_tunnel_points {
