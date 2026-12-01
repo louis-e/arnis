@@ -4543,12 +4543,11 @@ fn street_sinks(
     if tagged {
         return Some(false);
     }
-    // A lane whose houses stand right at it on both sides has no sidewalk to sink below: its
-    // doors open onto it.
+    // A lane with houses right at it on both sides has no sidewalk; a passage's walls are its own.
     let half = tags
         .get("highway")
         .map_or(1, |h| highway_block_range(h, tags, scale));
-    if hemmed_in(&way.nodes, walls, half) {
+    if !under_a_building(tags) && hemmed_in(&way.nodes, walls, half) {
         return None;
     }
     Some(lined_by_buildings(&way.nodes, walls, scale, 0.5))
@@ -5213,6 +5212,7 @@ pub fn collect_road_and_carriageway_coords(
         }
         // A level road that ends on a sunk street and climbs inside the junction would stand
         // two blocks over it: the sunk street keeps the junction's level round its mouth.
+        let mut kept_mouths: FnvHashMap<(i32, i32), i32> = FnvHashMap::default();
         if let Some(e) = editor {
             for el in elements {
                 let ProcessedElement::Way(w) = el else {
@@ -5230,7 +5230,7 @@ pub fn collect_road_and_carriageway_coords(
                     (w.nodes[0].x, w.nodes[0].z),
                     (w.nodes[w.nodes.len() - 1].x, w.nodes[w.nodes.len() - 1].z),
                 ];
-                if !tips.iter().any(|t| sunk_nodes.contains_key(t)) {
+                if !tips.iter().any(|tip| sunk_nodes.contains_key(tip)) {
                     continue;
                 }
                 let half = highway_block_range(t, &w.tags, scale);
@@ -5256,18 +5256,81 @@ pub fn collect_road_and_carriageway_coords(
                         .copied()
                         .unwrap_or(half + 1);
                     let at = |k: usize| if *last { n - 1 - k } else { k };
-                    // Only a climb right at the sunk street's edge; one further out is a single step.
+                    // Only a climb at the sunk street's edge; one further out is a single step.
                     let r = reach.max(1) as usize;
                     if n <= r || !(r - 1..=r).any(|k| ys[at(k)] > ys[at(0)]) {
                         continue;
                     }
-                    let span = reach + half + 1;
-                    for dx in -span..=span {
-                        for dz in -span..=span {
-                            held.insert((tip.0 + dx, tip.1 + dz));
-                        }
+                    let span = kept_mouths.entry(tip).or_default();
+                    *span = (*span).max(reach + half + 1);
+                }
+            }
+        }
+        let centre_cells = |w: &ProcessedWay| {
+            let mut cells: Vec<(i32, i32)> = vec![(w.nodes[0].x, w.nodes[0].z)];
+            for pair in w.nodes.windows(2) {
+                let line = bresenham_line(pair[0].x, 0, pair[0].z, pair[1].x, 0, pair[1].z);
+                cells.extend(line.iter().skip(1).map(|&(x, _, z)| (x, z)));
+            }
+            cells
+        };
+        let hold_around = |held: &mut fnv::FnvHashSet<(i32, i32)>, (x, z): (i32, i32), r: i32| {
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    held.insert((x + dx, z + dz));
+                }
+            }
+        };
+        // Only the sunk streets through the mouth are held, not one running beside them.
+        let sunk_ways = || {
+            elements.iter().filter_map(|e| match e {
+                ProcessedElement::Way(w) if ids.contains(&w.id) && w.nodes.len() >= 2 => Some(w),
+                _ => None,
+            })
+        };
+        if !kept_mouths.is_empty() {
+            for w in sunk_ways() {
+                let mouths: Vec<((i32, i32), i32)> = w
+                    .nodes
+                    .iter()
+                    .filter_map(|n| kept_mouths.get(&(n.x, n.z)).map(|&s| ((n.x, n.z), s)))
+                    .collect();
+                if mouths.is_empty() {
+                    continue;
+                }
+                let r = reach_of(w);
+                for c in centre_cells(w) {
+                    let near = mouths.iter().any(|&((x, z), s)| {
+                        f64::from(c.0 - x).hypot(f64::from(c.1 - z)) <= f64::from(s)
+                    });
+                    if near {
+                        hold_around(&mut held, c, r);
                     }
                 }
+            }
+        }
+        // A sunk stretch too short between two held ones stays level with them.
+        for w in sunk_ways() {
+            let cells = centre_cells(w);
+            let kept: Vec<bool> = cells.iter().map(|c| held.contains(c)).collect();
+            let mut short = Vec::new();
+            let mut k = 0;
+            while k < cells.len() {
+                if kept[k] {
+                    k += 1;
+                    continue;
+                }
+                let start = k;
+                while k < cells.len() && !kept[k] {
+                    k += 1;
+                }
+                if start > 0 && k < cells.len() && k - start < least_run {
+                    short.extend_from_slice(&cells[start..k]);
+                }
+            }
+            let r = reach_of(w);
+            for c in short {
+                hold_around(&mut held, c, r);
             }
         }
         let mut sunk = CoordinateBitmap::new(xzbbox);
@@ -10203,6 +10266,11 @@ mod tests {
             &[("highway", "residential"), ("sidewalk", "both")],
             &hemmed
         ));
+        // A passage through a building sinks with the streets it joins.
+        assert!(sinks(
+            &[("highway", "residential"), ("tunnel", "building_passage")],
+            &hemmed
+        ));
         assert!(
             !sinks(
                 &[("highway", "primary"), ("sidewalk:right", "separate")],
@@ -10347,6 +10415,67 @@ mod tests {
         assert!(!sunk.contains(30, 20), "the rails' level crossing");
         assert!(!sunk.contains(31, 21));
         assert!(sunk.contains(150, 20), "a light rail along the street");
+    }
+
+    #[test]
+    fn a_sunk_street_keeps_its_level_where_a_side_road_climbs_out_of_it() {
+        // Flat up to the sunk street's edge, then a block a cell uphill to the north.
+        let ground = || sloped_ground(200, 100, |_, z| (z - 47).max(0) as f32);
+        let walked = [("highway", "residential"), ("sidewalk", "both")];
+        let side = [("highway", "residential"), ("sidewalk", "no")];
+        let tags: HashMap<String, String> = walked
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        // Another sunk street, not joined at the mouths, just past the reach of a hold.
+        let beside = 45 - highway_block_range("residential", &tags, 1.0) - 3;
+        let mask = |gap: i32| {
+            let xzbbox = XZBBox::rect_from_xz_lengths(199.0, 99.0).unwrap();
+            let editor = tunnel_editor(&xzbbox, ground());
+            let b = 60 + gap;
+            let elems = vec![
+                line_way(1, &[(5, 45), (60, 45), (b, 45), (195, 45)], &walked),
+                line_way(2, &[(5, beside), (195, beside)], &walked),
+                line_way(3, &[(60, 45), (60, 95)], &side),
+                line_way(4, &[(b, 45), (b, 95)], &side),
+            ];
+            collect_road_and_carriageway_coords(
+                &elems,
+                &editor,
+                &xzbbox,
+                1.0,
+                Default::default(),
+                &CoordinateBitmap::new_empty(),
+                true,
+                None,
+            )
+            .sunk
+        };
+        for gap in [16, 22, 28, 34, 90] {
+            let sunk = mask(gap);
+            assert!(
+                !sunk.contains(60, 45),
+                "gap {gap}: the mouth keeps its level"
+            );
+            assert!(sunk.contains(60, beside), "gap {gap}: the street beside it");
+            assert!(sunk.contains(20, 45), "gap {gap}: away from the mouths");
+            // No pit shorter than a few blocks between the held mouths.
+            let row: Vec<bool> = (60..=60 + gap).map(|x| sunk.contains(x, 45)).collect();
+            let mut k = 0;
+            while k < row.len() {
+                let start = k;
+                while k < row.len() && row[k] {
+                    k += 1;
+                }
+                assert!(
+                    k == start || k - start >= 8,
+                    "gap {gap}: a pit at {}",
+                    60 + start
+                );
+                k += 1;
+            }
+        }
+        assert!(mask(90).contains(105, 45), "between mouths far apart");
     }
 
     #[test]

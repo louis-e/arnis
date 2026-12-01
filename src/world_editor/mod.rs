@@ -304,8 +304,8 @@ pub struct WorldEditor<'a> {
     /// Whether a street narrows to its core where its sidewalks are mapped inside it; off in
     /// One World pieces, which would each decide from their own part of the way.
     narrow_to_paths: bool,
-    /// Road-top cells the ground pass laid a slab on, still read as road by their neighbours.
-    slabbed_road_tops: FnvHashSet<(i32, i32)>,
+    /// Road tops the ground pass laid a slab on, by the height they had, still read as road.
+    slabbed_road_tops: FnvHashMap<(i32, i32), i32>,
     /// While a building draws: what it sets out in front of its walls keeps the street clear.
     relief_guard: bool,
     /// The cells of squares and pedestrian areas. Shared with the tile editors.
@@ -472,7 +472,7 @@ impl<'a> WorldEditor<'a> {
             carriageway: None,
             sunk_streets: None,
             narrow_to_paths: true,
-            slabbed_road_tops: FnvHashSet::default(),
+            slabbed_road_tops: FnvHashMap::default(),
             relief_guard: false,
             squares: None,
             walks_by_sunk: None,
@@ -567,7 +567,7 @@ impl<'a> WorldEditor<'a> {
             carriageway: None,
             sunk_streets: None,
             narrow_to_paths: true,
-            slabbed_road_tops: FnvHashSet::default(),
+            slabbed_road_tops: FnvHashMap::default(),
             relief_guard: false,
             squares: None,
             walks_by_sunk: None,
@@ -662,7 +662,7 @@ impl<'a> WorldEditor<'a> {
             carriageway: None,
             sunk_streets: None,
             narrow_to_paths: true,
-            slabbed_road_tops: FnvHashSet::default(),
+            slabbed_road_tops: FnvHashMap::default(),
             relief_guard: false,
             squares: None,
             walks_by_sunk: None,
@@ -852,12 +852,12 @@ impl<'a> WorldEditor<'a> {
         self.narrow_to_paths
     }
 
-    pub fn mark_slabbed_road_top(&mut self, x: i32, z: i32) {
-        self.slabbed_road_tops.insert((x, z));
+    pub fn mark_slabbed_road_top(&mut self, x: i32, y: i32, z: i32) {
+        self.slabbed_road_tops.insert((x, z), y);
     }
 
-    pub fn was_road_top(&self, x: i32, z: i32) -> bool {
-        self.slabbed_road_tops.contains(&(x, z))
+    pub fn was_road_top(&self, x: i32, y: i32, z: i32) -> bool {
+        self.slabbed_road_tops.get(&(x, z)) == Some(&y)
     }
 
     /// True on a street run a block below its sidewalks.
