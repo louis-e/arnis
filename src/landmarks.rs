@@ -66,10 +66,14 @@ struct Landmark {
     /// Blocks the model stands above its ground, so the build height can count it without
     /// decoding it. A test holds it to the model.
     height: i32,
-    /// Degrees the model is turned clockwise, as in a world made with that `--rotation`, where it
-    /// lands block for block; 0 is north-up.
+    /// Degrees the model is turned clockwise, as in a world made with that `--rotation`; 0 is
+    /// north-up. A turned model is placed only in a world turned within `TURN_TOLERANCE_DEG` of
+    /// it, block for block; elsewhere Arnis builds its own version.
     turn: f64,
 }
+
+/// How far a world may be turned from a turned model and still get it, unresampled.
+const TURN_TOLERANCE_DEG: f64 = 3.0;
 
 /// Anchors are measured by matching each model against its real OSM footprint.
 const LANDMARKS: &[Landmark] = &[
@@ -1038,6 +1042,20 @@ impl Landmark {
     fn is_qid(&self, qid: &str) -> bool {
         !self.qid.is_empty() && qid.trim() == self.qid
     }
+
+    /// Whether this world's turn suits the model.
+    fn fits(&self, args: &Args) -> bool {
+        self.turn == 0.0 || (args.rotation - self.turn).abs() <= TURN_TOLERANCE_DEG
+    }
+
+    /// Degrees the model turns against the world grid: a turned model stays square to it.
+    fn spin(&self, args: &Args) -> f64 {
+        if self.turn == 0.0 {
+            args.rotation
+        } else {
+            0.0
+        }
+    }
 }
 
 /// Whether this run places landmarks: `--props` (else `--no-3d`) allows them, and it builds
@@ -1065,7 +1083,7 @@ pub fn prescan(
         };
     }
 
-    for landmark in LANDMARKS {
+    for landmark in LANDMARKS.iter().filter(|l| l.fits(args)) {
         let Some((world_x, world_z)) = world_anchor(landmark.lat, landmark.lon, llbbox, args)
         else {
             continue;
@@ -1186,10 +1204,10 @@ fn centroid_xz(element: &ProcessedElement) -> Option<(i32, i32)> {
     (n > 0).then(|| ((sx / n) as i32, (sz / n) as i32))
 }
 
-/// Sine/cosine of the world's rotation past the model's turn, matching `map_transformation::rotate`.
+/// Sine/cosine of the model's turn against the world, matching `map_transformation::rotate`.
 #[inline]
 fn rotation_sin_cos(landmark: &Landmark, args: &Args) -> (f64, f64) {
-    (args.rotation - landmark.turn).to_radians().sin_cos()
+    landmark.spin(args).to_radians().sin_cos()
 }
 
 /// World XZ to model XZ: undo the rotation and the scale.
@@ -1473,9 +1491,7 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
     let base_y = base_ground_y(editor, args, placement);
     // Block states rotate in quarter turns only. Doing it once per palette
     // entry keeps it off the per-voxel path.
-    let quarter = ((args.rotation - landmark.turn) / 90.0)
-        .round()
-        .rem_euclid(4.0) as u8;
+    let quarter = (landmark.spin(args) / 90.0).round().rem_euclid(4.0) as u8;
     let palette: Vec<BlockWithProperties> = if quarter == 0 {
         model.palette.clone()
     } else {
@@ -2267,18 +2283,18 @@ mod tests {
         }
     }
 
-    // In a world turned as the model was drawn, every block lands on its own cell; unturned, the
-    // model turns back by its turn.
-    #[test]
-    fn a_turned_model_lands_block_for_block_in_a_world_turned_alike() {
+    fn world_turned(bbox: &str, rotation: f64) -> Args {
         use clap::Parser;
-        let world = |rotation: f64| {
-            Args::parse_from([
-                "arnis".to_string(),
-                "--bbox=40.70,-74.02,40.76,-73.97".to_string(),
-                format!("--rotation={rotation}"),
-            ])
-        };
+        Args::parse_from([
+            "arnis".to_string(),
+            format!("--bbox={bbox}"),
+            format!("--rotation={rotation}"),
+        ])
+    }
+
+    // Within the tolerance every block lands on its own cell, as at the model's own turn.
+    #[test]
+    fn a_turned_model_lands_block_for_block_in_a_world_turned_near_it() {
         let turned: Vec<&Landmark> = LANDMARKS.iter().filter(|l| l.turn != 0.0).collect();
         assert!(!turned.is_empty());
         for l in turned {
@@ -2287,17 +2303,68 @@ mod tests {
                 world_x: 100,
                 world_z: -40,
             };
-            let args = world(l.turn);
-            for (wx, wz) in [(100, -40), (137, 3), (61, -77)] {
-                let (mx, mz) = to_model_xz(&placement, &args, wx as f64 + 0.5, wz as f64 + 0.5);
-                assert_eq!(mx - l.anchor_x, f64::from(wx - 100) + 0.5, "{}", l.name);
-                assert_eq!(mz - l.anchor_z, f64::from(wz + 40) + 0.5, "{}", l.name);
+            for rotation in [l.turn, l.turn + 2.9, l.turn - 3.0] {
+                let args = world_turned("40.70,-74.02,40.76,-73.97", rotation);
+                assert!(l.fits(&args), "{} at {rotation}", l.name);
+                for (wx, wz) in [(100, -40), (137, 3), (61, -77)] {
+                    let (mx, mz) = to_model_xz(&placement, &args, wx as f64 + 0.5, wz as f64 + 0.5);
+                    assert_eq!(mx - l.anchor_x, f64::from(wx - 100) + 0.5, "{}", l.name);
+                    assert_eq!(mz - l.anchor_z, f64::from(wz + 40) + 0.5, "{}", l.name);
+                }
             }
-            let args = world(0.0);
-            let (wx, wz) = to_world_xz(&placement, &args, l.anchor_x + 10.0, l.anchor_z);
-            let back = (-l.turn).to_radians();
-            assert!((wx - 100.0 - 10.0 * back.cos()).abs() < 1e-9, "{}", l.name);
-            assert!((wz + 40.0 - 10.0 * back.sin()).abs() < 1e-9, "{}", l.name);
+        }
+    }
+
+    // Further off the model is left out and replaces nothing, so Arnis builds its own version.
+    #[test]
+    fn a_turned_model_stays_out_of_a_world_turned_away_from_it() {
+        let chelsea = landmark("Q240711");
+        let bbox = "40.7432,-73.9983,40.7454,-73.9953";
+        let ll = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let scan = |rotation: f64| {
+            let args = world_turned(bbox, rotation);
+            let (_, xz) = crate::projection::ProjectionSpec::from_args(&args)
+                .transformer(&ll)
+                .unwrap();
+            let (x, z) = world_anchor(chelsea.lat, chelsea.lon, ll, &args).unwrap();
+            // The mapped hotel and a building inside its box, by id and by place.
+            let way = |id: u64| {
+                ProcessedElement::Way(crate::osm_parser::ProcessedWay {
+                    id,
+                    nodes: vec![crate::osm_parser::ProcessedNode {
+                        id: 1,
+                        tags: HashMap::new(),
+                        x,
+                        z,
+                    }],
+                    tags: HashMap::from([("building".to_string(), "yes".to_string())]),
+                })
+            };
+            let elements = [way(264_650_642), way(1)];
+            prescan(&elements, &xz, ll, &args, None)
+        };
+        let near = scan(chelsea.turn + 1.0);
+        assert!(near
+            .placements
+            .iter()
+            .any(|p| p.landmark.qid == chelsea.qid));
+        assert!(near.suppressed().contains(&("way", 264_650_642)));
+        assert!(near.suppressed().contains(&("way", 1)));
+        for rotation in [0.0, chelsea.turn + 3.5, chelsea.turn - 10.0] {
+            let far = scan(rotation);
+            assert!(!far.placements.iter().any(|p| p.landmark.qid == chelsea.qid));
+            assert!(far.suppressed().is_empty(), "at {rotation}");
+        }
+    }
+
+    #[test]
+    fn unturned_models_follow_every_world_turn() {
+        for l in LANDMARKS.iter().filter(|l| l.turn == 0.0) {
+            for rotation in [0.0, -29.0, 17.5, 90.0] {
+                let args = world_turned("48.17,11.54,48.18,11.56", rotation);
+                assert!(l.fits(&args), "{}", l.name);
+                assert_eq!(l.spin(&args), rotation, "{}", l.name);
+            }
         }
     }
 
