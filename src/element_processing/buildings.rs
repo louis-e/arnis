@@ -8760,16 +8760,19 @@ fn render_entrance(
         );
 
         // Threshold block just outside the door (first writer wins the cell,
-        // and buildings run before roads).
+        // and buildings run before roads). A sunk lane leaves its old level open,
+        // so a door onto it gets none there.
         let threshold = config.base_course_block.unwrap_or(STONE_BRICKS);
-        editor.set_block_absolute(
-            threshold,
-            dx + nx,
-            config.start_y_offset + config.abs_terrain_offset,
-            dz + nz,
-            None,
-            None,
-        );
+        if !editor.on_sunk_street(dx + nx, dz + nz) {
+            editor.set_block_absolute(
+                threshold,
+                dx + nx,
+                config.start_y_offset + config.abs_terrain_offset,
+                dz + nz,
+                None,
+                None,
+            );
+        }
 
         // Doorstep stairs bridging a terrain drop in front of the door, but
         // only where the run lands on the ground: see `plan_doorstep_steps`.
@@ -8786,6 +8789,9 @@ fn render_entrance(
                     _ => StairFacing::West,
                 };
                 for ((sx, sz), step_y) in steps {
+                    if editor.on_sunk_street(sx, sz) {
+                        continue;
+                    }
                     let stair = create_stair_with_properties(
                         stair_base,
                         stair_facing,
@@ -29995,6 +30001,10 @@ mod doorstep_tests {
     /// The floor follows the *highest* terrain under the outline, so
     /// `inside_y - outside_y` is exactly the drop the run has to bridge.
     fn build(inside_y: i32, outside_y: i32, presets: bool) -> Fixture {
+        build_with(inside_y, outside_y, presets, false)
+    }
+
+    fn build_with(inside_y: i32, outside_y: i32, presets: bool, sunk: bool) -> Fixture {
         let xz = XZBBox::rect_from_min_max(0, 0, MAX_X, MAX_Z).unwrap();
         let road = bitmap_with_rect(&xz, 0, 12, MAX_X, 14);
         let footprints = CoordinateBitmap::new(&xz);
@@ -30009,6 +30019,16 @@ mod doorstep_tests {
         );
         let mut editor = test_editor(&xz);
         editor.set_map_decals(presets);
+        if sunk {
+            // A lowered street running right along the wall, in front of the door.
+            editor.set_sunk_streets(Arc::new(bitmap_with_rect(
+                &xz,
+                0,
+                WALL_Z - 3,
+                MAX_X,
+                WALL_Z - 1,
+            )));
+        }
         let heights: Vec<Vec<f32>> = (0..WORLD_L)
             .map(|z| {
                 let y = if (z as i32) < WALL_Z {
@@ -30147,6 +30167,21 @@ mod doorstep_tests {
         assert!(
             threshold.block.is_some() && !threshold.hangs(),
             "the threshold sits on the ground in front of the door: {threshold:?}"
+        );
+    }
+
+    /// A door straight onto a lowered street leaves the street's old level open.
+    #[test]
+    fn a_door_onto_a_sunk_street_puts_nothing_in_the_lane() {
+        let _guard = crate::mapillary::facades::TEST_GLOBALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let f = build_with(1, 0, false, true);
+        assert!(f.door.is_some());
+        assert!(
+            f.run.iter().all(|c| c.block.is_none()),
+            "nothing may stand in the lane: {:?}",
+            f.run
         );
     }
 
