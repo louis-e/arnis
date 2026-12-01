@@ -697,6 +697,21 @@
                     <input type="checkbox" class="switch" id="post-apocalyptic-toggle" name="post-apocalyptic-toggle">
                   </div>
                 </div>
+
+                <div class="settings-row setting-tile is-wide">
+                  <label for="lowered-streets-toggle" class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-footprints"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading">
+                        <span data-localize="lowered_streets">Lowered Streets</span><span class="tooltip-icon" data-tooltip-key="lowered_streets_tip" data-tooltip="In built-up areas, streets with sidewalks sit one block below the sidewalk, edged by a stone curb. Driveways, parking lots, bridges and country roads stay level.">?</span>
+                      </span>
+                      <span class="setting-desc" data-localize="lowered_streets_desc">City streets sit a block below the sidewalk, edged by a curb.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <input type="checkbox" class="switch" id="lowered-streets-toggle" name="lowered-streets-toggle" checked>
+                  </div>
+                </div>
               </div>
             </section>
 
@@ -2019,6 +2034,21 @@
                   <div class="settings-control rotation-control">
                     <input type="number" id="rotation-angle-input" min="-90" max="90" step="0.01" value="0">
                     <span class="rotation-unit">&deg;</span>
+                  </div>
+                </div>
+
+                <div class="settings-row setting-tile is-wide">
+                  <label for="align-streets-toggle" class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-compass"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading">
+                        <span data-localize="align_streets">Align to Streets</span><span class="tooltip-icon" data-tooltip-key="align_streets_tip" data-tooltip="Measures which way most buildings face when the world is generated and turns it so they line up with the block grid. An area without one leading direction stays as it is.">?</span>
+                      </span>
+                      <span class="setting-desc" data-localize="align_streets_desc">Turns the world so most buildings line up with the block grid.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <input type="checkbox" class="switch" id="align-streets-toggle" name="align-streets-toggle">
                   </div>
                 </div>
 

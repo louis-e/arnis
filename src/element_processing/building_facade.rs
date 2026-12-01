@@ -62,6 +62,8 @@ pub struct ColumnFacade {
     /// Segment walks must set this; the default only suits tests.
     pub wall_u: i32,
     pub party: bool,
+    /// Height up to which the party neighbour covers the wall; above it the wall is in view.
+    pub party_top: i32,
     pub street: bool,
     /// Within one block of where this wall run meets the next one.
     ///
@@ -75,11 +77,32 @@ pub struct ColumnFacade {
     pub shop: BaySlot,
 }
 
+impl ColumnFacade {
+    /// Whether the party neighbour covers this column at row `h`, rounded up to whole storeys of
+    /// `cycle` rows from `start` so no window is cut short.
+    #[inline]
+    pub fn party_at(self, h: i32, start: i32, cycle: i32) -> bool {
+        if !self.party || self.party_top == i32::MAX {
+            return self.party;
+        }
+        let cycle = cycle.max(1);
+        let storeys = (self.party_top - start + cycle).div_euclid(cycle).max(0);
+        h <= start + storeys * cycle
+    }
+
+    /// A party column covered all the way up, which never takes a window.
+    #[inline]
+    pub fn party_throughout(self) -> bool {
+        self.party && self.party_top == i32::MAX
+    }
+}
+
 impl Default for ColumnFacade {
     fn default() -> Self {
         Self {
             wall_u: 0,
             party: false,
+            party_top: i32::MAX,
             street: true,
             corner: false,
             slot: BaySlot::Lattice,
@@ -98,10 +121,12 @@ pub struct BuildingContext<'a> {
     pub building_footprints: &'a CoordinateBitmap,
     /// group_seed -> sorted member way ids; only groups with >= 2 members.
     pub group_members: &'a FnvHashMap<u64, Vec<u64>>,
-    /// building:part relations of a housing block, which take its storey height.
-    pub housing_relation_parts: &'a crate::osm_parser::HousingRelationParts,
+    /// building:part relation id -> the shared style seed of its building.
+    pub relation_part_groups: &'a crate::osm_parser::RelationPartGroups,
     /// Untagged buildings and the wall height of the tagged ones they share a wall with.
     pub neighbour_heights: &'a crate::element_processing::buildings::NeighbourHeights,
+    /// Wall tops of mapped neighbours, so a party wall above a lower one can open up.
+    pub party_tops: &'a crate::element_processing::buildings::PartyTops,
     /// Which walls of attached buildings step in under the eave.
     pub inset_plan: &'a crate::element_processing::buildings::InsetPlan,
     /// Tenants and surrounding areas per building, for interiors.
@@ -162,7 +187,8 @@ pub struct FacadePlan {
     /// Aligned with node pairs: segments\[i\] covers nodes\[i\]..nodes\[i+1\].
     /// None for degenerate segments (zero normal).
     pub segments: Vec<Option<SegmentFacade>>,
-    party_columns: FnvHashSet<(i32, i32)>,
+    /// Party columns and how high the neighbour covers each.
+    party_columns: FnvHashMap<(i32, i32), i32>,
     street_columns: FnvHashSet<(i32, i32)>,
     /// Keep-clear columns, filled by the entrance planner.
     pub door_columns: FnvHashSet<(i32, i32)>,
@@ -176,7 +202,7 @@ impl FacadePlan {
     pub fn empty() -> Self {
         Self {
             segments: Vec::new(),
-            party_columns: FnvHashSet::default(),
+            party_columns: FnvHashMap::default(),
             street_columns: FnvHashSet::default(),
             door_columns: FnvHashSet::default(),
             front_segment: None,
@@ -187,7 +213,13 @@ impl FacadePlan {
 
     #[inline]
     pub fn is_party(&self, x: i32, z: i32) -> bool {
-        !self.party_columns.is_empty() && self.party_columns.contains(&(x, z))
+        !self.party_columns.is_empty() && self.party_columns.contains_key(&(x, z))
+    }
+
+    /// How high the neighbour covers a party column; `i32::MAX` where unknown or kept blank.
+    #[inline]
+    pub fn party_top(&self, x: i32, z: i32) -> i32 {
+        self.party_columns.get(&(x, z)).copied().unwrap_or(i32::MAX)
     }
 
     #[inline]
@@ -233,7 +265,13 @@ pub fn compute_stepped_facade_plan(
     let setback_max = street_setback_max(scale) + inset;
 
     let mut segments: Vec<Option<SegmentFacade>> = Vec::new();
-    let mut party_columns: FnvHashSet<(i32, i32)> = FnvHashSet::default();
+    let mut party_columns: FnvHashMap<(i32, i32), i32> = FnvHashMap::default();
+    // Whether this building opens the wall it shows above a lower neighbour.
+    let opens_above = {
+        let roll =
+            (element.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f64 / (1u64 << 24) as f64;
+        roll < ctx.party_tops.window_share
+    };
     let mut segment_columns: Vec<Vec<(i32, i32)>> = Vec::new();
 
     let mut previous_node: Option<(i32, i32)> = None;
@@ -258,12 +296,31 @@ pub fn compute_stepped_facade_plan(
             // foreign footprint.
             let mut party_cols = 0usize;
             for &(bx, bz) in &points {
-                let is_party = (1..=2).any(|d| {
-                    let c = (bx + nx * d, bz + nz * d);
-                    ctx.building_footprints.contains(c.0, c.1) && !own_cells.contains(&c)
-                });
-                if is_party {
-                    party_columns.insert((bx, bz));
+                let neighbours: Vec<(i32, i32)> = (1..=2)
+                    .map(|d| (bx + nx * d, bz + nz * d))
+                    .filter(|c| {
+                        ctx.building_footprints.contains(c.0, c.1) && !own_cells.contains(c)
+                    })
+                    .collect();
+                if !neighbours.is_empty() {
+                    let top = if opens_above {
+                        neighbours
+                            .iter()
+                            .map(|c| {
+                                ctx.party_tops
+                                    .top_at(c.0, c.1, element.id)
+                                    .unwrap_or(i32::MAX)
+                            })
+                            .max()
+                            .unwrap_or(i32::MAX)
+                    } else {
+                        i32::MAX
+                    };
+                    // A corner column takes the higher of its two walls' neighbours.
+                    party_columns
+                        .entry((bx, bz))
+                        .and_modify(|t: &mut i32| *t = (*t).max(top))
+                        .or_insert(top);
                     party_cols += 1;
                 }
             }
@@ -348,7 +405,7 @@ pub fn compute_stepped_facade_plan(
     let mut street_columns: FnvHashSet<(i32, i32)> = FnvHashSet::default();
     for (seg, cols) in segments.iter().zip(&segment_columns) {
         if seg.as_ref().is_some_and(|s| s.class == FacadeClass::Street) {
-            street_columns.extend(cols.iter().filter(|c| !party_columns.contains(*c)));
+            street_columns.extend(cols.iter().filter(|c| !party_columns.contains_key(*c)));
         }
     }
 
@@ -468,7 +525,7 @@ mod tests {
         cache: FloodFillCache,
         passages: CoordinateBitmap,
         groups: FnvHashMap<u64, Vec<u64>>,
-        housing: crate::osm_parser::HousingRelationParts,
+        relation_parts: crate::osm_parser::RelationPartGroups,
     }
 
     impl Fixtures {
@@ -477,7 +534,7 @@ mod tests {
                 cache: FloodFillCache::new(),
                 passages: CoordinateBitmap::new_empty(),
                 groups: FnvHashMap::default(),
-                housing: Default::default(),
+                relation_parts: Default::default(),
             }
         }
         fn ctx<'a>(
@@ -492,8 +549,9 @@ mod tests {
                 road_mask: road,
                 building_footprints: footprints,
                 group_members: &self.groups,
-                housing_relation_parts: &self.housing,
+                relation_part_groups: &self.relation_parts,
                 neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
+                party_tops: crate::element_processing::buildings::no_party_tops(),
                 inset_plan: crate::element_processing::buildings::no_inset_plan(),
                 interior_uses: InteriorUseIndex::empty(),
             }

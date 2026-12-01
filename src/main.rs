@@ -1056,7 +1056,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     let args = args;
 
     // Parse raw data
-    let (mut parsed_elements, mut xzbbox, outline_suppression, part_groups, housing_parts) =
+    let (mut parsed_elements, mut xzbbox, outline_suppression, part_groups, relation_parts) =
         osm_parser::parse_osm_data(
             raw_data,
             effective_bbox,
@@ -1146,6 +1146,13 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     // Transform map (parsed_elements). Operations are defined in a json file
     map_transformation::transform_map(&mut parsed_elements, &mut xzbbox, &mut ground);
     bench.mark("transform_map");
+
+    // The street turn is measured on the parsed map, before anything that turns with it.
+    let args = {
+        let mut args = args;
+        map_transformation::align::settle(&mut args, &parsed_elements, &xzbbox);
+        args
+    };
 
     // The default spawn is picked in the unrotated area and turned with it, as in the GUI.
     let pre_rotation_bbox = xzbbox.clone();
@@ -1275,6 +1282,8 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         luanti_game,
         ground_level: args.ground_level,
         facades: facade_job,
+        preview_turn: (args.rotation.abs() > f64::EPSILON)
+            .then(|| (args.rotation.clamp(-90.0, 90.0), pre_rotation_bbox.clone())),
     };
 
     // Generate world
@@ -1287,7 +1296,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         generation_options,
         outline_suppression,
         part_groups,
-        housing_parts,
+        relation_parts,
     ) {
         Ok(saved_path) => {
             one_world::after_run(&args);

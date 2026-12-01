@@ -42,7 +42,7 @@ fn is_gate(block: Block) -> bool {
 }
 
 /// Whether `own` joins `neighbour`: its own family, or a fence gate (bars and panes never do).
-fn joins(own: Block, neighbour: Block) -> bool {
+pub(crate) fn joins(own: Block, neighbour: Block) -> bool {
     family(neighbour) == family(own) || (!is_bars_or_pane(own) && is_gate(neighbour))
 }
 
@@ -113,19 +113,111 @@ fn refresh_neighbours(
     }
 }
 
+/// A whole cube by name, whose face a wall, bar or fence joins in the game.
+fn whole_block(block: Block) -> bool {
+    const PARTIAL_ENDS: &[&str] = &[
+        "_slab",
+        "_stairs",
+        "_wall",
+        "_fence",
+        "_fence_gate",
+        "_pane",
+        "_door",
+        "_trapdoor",
+        "_sign",
+        "_carpet",
+        "_button",
+        "_pressure_plate",
+        "_leaves",
+        "_sapling",
+        "_banner",
+        "_head",
+        "_skull",
+        "_candle",
+        "_bed",
+        "_rail",
+        "_lantern",
+        "_torch",
+        "_rod",
+        "_chain",
+    ];
+    const PARTIAL: &[&str] = &[
+        "air",
+        "water",
+        "lava",
+        "iron_bars",
+        "chain",
+        "lantern",
+        "torch",
+        "ladder",
+        "vine",
+        "flower_pot",
+        "snow",
+        "chest",
+        "trapped_chest",
+        "ender_chest",
+        "bell",
+        "campfire",
+        "soul_campfire",
+        "cake",
+        "anvil",
+        "cauldron",
+        "hopper",
+        "lectern",
+        "scaffolding",
+        "short_grass",
+        "tall_grass",
+        "fern",
+        "large_fern",
+        "dead_bush",
+        "cobweb",
+        "lever",
+        "glass_pane",
+        "rail",
+    ];
+    let name = block.name();
+    !PARTIAL.contains(&name) && !PARTIAL_ENDS.iter().any(|e| name.ends_with(e))
+}
+
+/// The joined sides, plus the end of a run into the whole block it stops against, so a railing
+/// meets the wall instead of ending half a block short. Sides along a run stay open.
+pub(crate) fn tie_run_ends(
+    editor: &WorldEditor,
+    x: i32,
+    y: i32,
+    z: i32,
+    [north, south, east, west]: [bool; 4],
+) -> [bool; 4] {
+    let solid = |dx: i32, dz: i32| {
+        editor
+            .get_block_absolute(x + dx, y, z + dz)
+            .is_some_and(whole_block)
+    };
+    [
+        north || (south && solid(0, -1)),
+        south || (north && solid(0, 1)),
+        east || (west && solid(1, 0)),
+        west || (east && solid(-1, 0)),
+    ]
+}
+
 fn refresh(editor: &mut WorldEditor, block: Block, x: i32, y: i32, z: i32) {
-    let own = family(block);
-    let [north, south, east, west] = SIDES.map(|(dx, dz)| {
+    let sides = SIDES.map(|(dx, dz)| {
         editor
             .get_block_absolute(x + dx, y, z + dz)
             .is_some_and(|b| joins(block, b))
     });
-    let joined = if is_bars_or_pane(block) || own == Some(Family::Fence) {
+    let sides = tie_run_ends(editor, x, y, z, sides);
+    editor.set_block_with_properties_absolute(joined(block, sides), x, y, z, Some(&[block]), None);
+}
+
+/// A wall, fence, bar or pane joined on the given north, south, east and west sides.
+pub(crate) fn joined(block: Block, [north, south, east, west]: [bool; 4]) -> BlockWithProperties {
+    if is_bars_or_pane(block) || family(block) == Some(Family::Fence) {
         connected_fence(block, north, south, east, west)
     } else {
         connected_wall(block, north, south, east, west)
-    };
-    editor.set_block_with_properties_absolute(joined, x, y, z, Some(&[block]), None);
+    }
 }
 
 fn flag(v: bool) -> Value {

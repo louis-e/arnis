@@ -505,8 +505,9 @@ mod tests {
             road_mask: &road,
             building_footprints: &footprints,
             group_members: &groups,
-            housing_relation_parts: &Default::default(),
+            relation_part_groups: &Default::default(),
             neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
+            party_tops: crate::element_processing::buildings::no_party_tops(),
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
             interior_uses: &index,
         };
@@ -1021,8 +1022,9 @@ mod tests {
             road_mask: &road,
             building_footprints: &footprints,
             group_members: &groups,
-            housing_relation_parts: &Default::default(),
+            relation_part_groups: &Default::default(),
             neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
+            party_tops: crate::element_processing::buildings::no_party_tops(),
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
             interior_uses: InteriorUseIndex::empty(),
         };

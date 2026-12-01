@@ -23,6 +23,11 @@ pub fn set_world_seed(seed: u64) {
     WORLD_SEED.store(seed, Ordering::Relaxed);
 }
 
+/// The `--seed` set for this process, 0 when none was given.
+pub fn world_seed() -> u64 {
+    WORLD_SEED.load(Ordering::Relaxed)
+}
+
 /// `value` with the world seed mixed in, unchanged while the seed is 0.
 #[inline]
 pub fn seeded(value: u64) -> u64 {

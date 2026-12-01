@@ -300,6 +300,60 @@ pub fn remove_untouched_template_region(world_path: &Path) {
     }
 }
 
+/// Seed for a world this build creates now.
+pub fn new_level_seed() -> i64 {
+    let (version, build) = (env!("CARGO_PKG_VERSION"), env!("ARNIS_BUILD_HASH"));
+    // A command-line run with --seed repeats its world, so date and chance stay out.
+    let look = crate::deterministic_rng::world_seed();
+    if look != 0 && !crate::progress::is_running_with_gui() {
+        return level_seed(0, version, build, fmix(look));
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    level_seed(secs, version, build, rand::random())
+}
+
+fn level_seed(secs: u64, version: &str, build: &str, salt: u64) -> i64 {
+    let release = version.split(['-', '+']).next().unwrap_or_default();
+    let mut numbers = release.split('.').map(|n| n.parse::<u64>().unwrap_or(0));
+    let mut next = |max: u64| numbers.next().unwrap_or(0).min(max);
+    let version = (next(7) << 9) | (next(31) << 4) | next(15);
+    let (commit, suffix) = build.split_once('-').unwrap_or((build, ""));
+    let prefix = commit
+        .get(..4)
+        .filter(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|p| u64::from_str_radix(p, 16).ok());
+    let state = match (prefix, suffix) {
+        (Some(_), "") => 0,
+        (Some(_), _) => 1,
+        (None, _) if build == "unknown" => 2,
+        (None, _) => 3,
+    };
+    let parts: [(u64, u32); 5] = [
+        (secs.saturating_sub(1_767_225_600) / 86_400, 14),
+        (version, 12),
+        (prefix.unwrap_or(0), 16),
+        (state, 2),
+        (salt, 12),
+    ];
+    let x = parts.iter().rev().fold(0u64, |acc, &(v, bits)| {
+        (acc << bits) | (v & ((1u64 << bits) - 1))
+    });
+    let x = x | ((fmix(x ^ SEED_KEY) >> 56) << 56);
+    fmix(x ^ SEED_KEY) as i64
+}
+
+const SEED_KEY: u64 = 0x6a09_e667_f3bc_c909;
+
+fn fmix(mut z: u64) -> u64 {
+    z ^= z >> 33;
+    z = z.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    z ^= z >> 33;
+    z = z.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    z ^ (z >> 33)
+}
+
 /// Writes `level.dat`, the icon and `region/` for a new Java world. One World
 /// skips the region template, whose placeholder chunks it would not overwrite.
 pub fn write_world_skeleton(
@@ -339,6 +393,10 @@ pub fn write_world_skeleton(
         if let Some(Value::Compound(ref mut data)) = root.get_mut("Data") {
             // Update LevelName
             data.insert("LevelName".to_string(), Value::String(unique_name.clone()));
+
+            if let Some(Value::Compound(settings)) = data.get_mut("WorldGenSettings") {
+                settings.insert("seed".to_string(), Value::Long(new_level_seed()));
+            }
 
             // Update LastPlayed to the current Unix time in milliseconds
             let current_time = std::time::SystemTime::now()
@@ -1760,6 +1818,53 @@ fn move_player(
 mod tests {
     use super::*;
     use crate::world_editor::WorldFormat;
+
+    #[test]
+    fn new_worlds_get_seeds_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed_of = |name: &str| {
+            let world = dir.path().join(name);
+            write_world_skeleton(&world, name, true).unwrap();
+            let Value::Compound(root) = read_gzip_nbt(&world.join("level.dat")).unwrap() else {
+                panic!("root");
+            };
+            let Some(Value::Compound(data)) = root.get("Data") else {
+                panic!("Data");
+            };
+            let Some(Value::Compound(settings)) = data.get("WorldGenSettings") else {
+                panic!("WorldGenSettings");
+            };
+            match settings.get("seed") {
+                Some(Value::Long(seed)) => *seed,
+                other => panic!("seed is {other:?}"),
+            }
+        };
+        let seeds: std::collections::HashSet<i64> =
+            (0..6).map(|i| seed_of(&format!("World {i}"))).collect();
+        assert!(!seeds.contains(&-1743857021154781143));
+        // Six worlds in a row sharing one seed by chance is about 2^-60.
+        assert!(seeds.len() > 1, "{seeds:?}");
+    }
+
+    #[test]
+    fn level_seeds_are_stable_and_distinct() {
+        let t = 1_800_000_000;
+        let seed = |secs, build, salt| level_seed(secs, "3.5.0", build, salt);
+        assert_eq!(seed(t, "abc1234", 7), seed(t, "abc1234", 7));
+        assert_ne!(seed(t, "abc1234", 7), seed(t, "abc1234-dirty", 7));
+        assert_ne!(seed(t, "abc1234", 7), seed(t, "unknown", 7));
+        assert_ne!(
+            level_seed(t, "3.5.0", "abc1234", 7),
+            level_seed(t, "3.5.1", "abc1234", 7)
+        );
+        let salts: std::collections::HashSet<i64> =
+            (0..4096).map(|salt| seed(t, "abc1234", salt)).collect();
+        assert_eq!(salts.len(), 4096);
+        let days: std::collections::HashSet<i64> = (0..5000)
+            .map(|d| seed(t + d * 86_400, "abc1234", 7))
+            .collect();
+        assert_eq!(days.len(), 5000);
+    }
 
     #[test]
     fn a_new_world_name_must_be_free_and_land_as_typed() {

@@ -322,7 +322,7 @@ fn client() -> Result<Client> {
         // A host that never answers would otherwise hold off the Overpass fallback for 2 min.
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(120))
-        .user_agent(crate::retrieve_data::OSM_USER_AGENT)
+        .user_agent(crate::retrieve_data::osm_user_agent())
         .build()
         .map_err(|e| e.to_string())
 }
