@@ -2569,10 +2569,7 @@ pub fn generate_world_with_options(
                     &mut tile_editor,
                     &tile_tunnel_cells,
                 ));
-                // Post-Apocalypse puts every light out.
-                if !args.post_apocalyptic {
-                    highways::hang_tunnel_lights(&mut tile_editor, &lights);
-                }
+                highways::light_tunnels(&mut tile_editor, &lights, args.post_apocalyptic);
                 stations::carve_voids(&mut tile_editor, &tile_station_voids);
             }
             // Seal floating water/lava last: the water-depth carve and the tunnel carves
@@ -3055,9 +3052,7 @@ pub fn generate_world_with_options(
                 &tunnel_cells,
             ));
         }
-        if !args.post_apocalyptic {
-            highways::hang_tunnel_lights(&mut editor, &lights);
-        }
+        highways::light_tunnels(&mut editor, &lights, args.post_apocalyptic);
         stations::carve_voids(&mut editor, &station_voids);
     }
     drop(station_voids);

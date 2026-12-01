@@ -3332,7 +3332,7 @@ fn void(editor: &mut WorldEditor, voids: &mut Vec<StationVoid>, x: i32, z: i32, 
 
 /// Walls off the open space where nothing else bounds it, so without the ground fill no gap
 /// shows the void; only under the crust the ground pass lays anyway.
-fn seal(editor: &mut WorldEditor, voids: &[StationVoid], block: Block) {
+fn seal(editor: &mut WorldEditor, voids: &[StationVoid], block: impl Fn(i32, i32, i32) -> Block) {
     for &(x, z, lo, hi) in voids {
         for (nx, nz) in NEIGHBOURS4.map(|(dx, dz)| (x + dx, z + dz)) {
             if !editor.in_bounds(nx, nz) {
@@ -3340,13 +3340,13 @@ fn seal(editor: &mut WorldEditor, voids: &[StationVoid], block: Block) {
             }
             let top = hi.min(editor.get_ground_level(nx, nz) - CRUST);
             for y in lo..=top {
-                editor.set_block_absolute(block, nx, y, nz, None, None);
+                editor.set_block_absolute(block(nx, y, nz), nx, y, nz, None, None);
             }
         }
         let top = editor.get_ground_level(x, z) - CRUST;
         for y in [lo - 1, hi + 1] {
             if y <= top {
-                editor.set_block_absolute(block, x, y, z, None, None);
+                editor.set_block_absolute(block(x, y, z), x, y, z, None, None);
             }
         }
     }
@@ -3694,7 +3694,9 @@ fn render_hall(
             }
         }
     }
-    seal(editor, &voids[start..], s.wall);
+    seal(editor, &voids[start..], |x, y, z| {
+        aged(s.wall, x, y, z, post_apocalyptic)
+    });
 }
 
 /// The flight from a platform up through a hall's roof.
@@ -3963,7 +3965,9 @@ fn render_entrance(
         }
     }
     if open {
-        seal(editor, &voids[start..], s.wall);
+        seal(editor, &voids[start..], |x, y, z| {
+            aged(s.wall, x, y, z, post_apocalyptic)
+        });
     }
 }
 

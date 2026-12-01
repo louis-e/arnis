@@ -1827,6 +1827,14 @@ pub struct TunnelLight {
     pub hi: i32,
 }
 
+/// Hangs the tunnel lights unless the world is ruined.
+pub fn light_tunnels(editor: &mut WorldEditor, lights: &[TunnelLight], post_apocalyptic: bool) {
+    // Post-Apocalypse puts every light out.
+    if !post_apocalyptic {
+        hang_tunnel_lights(editor, lights);
+    }
+}
+
 /// Hangs tunnel lights once every bore is carved, since one carved later, such as a road
 /// tunnel across a rail one, can open the roof a light was hung from. A tile hangs only its
 /// own, so no copy from its halo hangs beside or under one.
@@ -8220,11 +8228,15 @@ mod tests {
             }
         }
         let lights = carve_highway_tunnel_interior(&mut editor, &cells);
-        hang_tunnel_lights(&mut editor, &lights);
+        let lit = |editor: &WorldEditor| {
+            (1..=8)
+                .find(|&y| editor.check_for_block_absolute(20, y, 20, Some(&[SEA_LANTERN]), None))
+        };
+        light_tunnels(&mut editor, &lights, true);
+        assert_eq!(lit(&editor), None, "Post-Apocalypse puts every light out");
+        light_tunnels(&mut editor, &lights, false);
 
-        let light = (1..=8)
-            .find(|&y| editor.check_for_block_absolute(20, y, 20, Some(&[SEA_LANTERN]), None))
-            .expect("the bore keeps its light");
+        let light = lit(&editor).expect("the bore keeps its light");
         assert!(
             editor.block_exists_absolute(20, light + 1, 20),
             "the light at y={light} hangs in the air"
