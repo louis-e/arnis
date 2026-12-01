@@ -292,14 +292,16 @@ pub(super) fn row_run(f: &RowFacts) -> Option<RowRun> {
     })
 }
 
-/// The painted wall of an old row house of a painted run: the colours of its pool in a
-/// shuffled order along the attached cluster, so neighbours never share one.
+/// The paint of a kit house of a painted run, over the dressed house main builds: the
+/// colours of its pool in a shuffled order along the attached cluster, so neighbours differ.
 pub(super) fn painted_wall(
     ctx: &RoofContext,
+    kit: &RowKit,
     category: BuildingCategory,
     typology: Option<WallTypology>,
     building_height: i32,
 ) -> Option<Block> {
+    kit.tradition.filter(|t| t.painted())?;
     let pool = painted_pool(ctx, category, typology, building_height)?;
     let (cluster, slot) = ctx.row?.order;
     let mut colours: Vec<Block> = pool.iter().map(|&(b, _)| b).collect();
@@ -332,13 +334,6 @@ fn painted_pool(
         Tradition::Painted => Some(PAINTED_ROW_WALLS),
         _ => (run.rolls.paint < TERRACE_PAINT_SHARE).then_some(PAINTED_TERRACE_WALLS),
     }
-}
-
-/// Whether an undated house of a painted run counts as dressed fabric.
-pub(super) fn dressed_painted_row(ctx: &RoofContext, wall: Block, storeys: i32) -> bool {
-    ctx.row.is_some_and(|r| r.place.tradition.painted())
-        && is_painted_wall(wall)
-        && (2..=5).contains(&storeys)
 }
 
 /// Whether a kit dresses a painted house.
@@ -1483,7 +1478,7 @@ pub(super) fn front_gardens(
             .map(|c| reach(editor, c))
             .min()
             .unwrap_or(0)
-            .min(5);
+            .min(3);
         if depth < 2 {
             continue;
         }
@@ -1800,6 +1795,7 @@ mod tests {
         let traditional = Some(WallTypology::Traditional);
         let pool = painted_pool(&sf, BuildingCategory::Residential, traditional, 12);
         assert_eq!(pool, Some(PAINTED_ROW_WALLS));
+        let kit = row_kit(&facts(place_at(37.776, -122.433), na)).unwrap();
         for typology in [Some(WallTypology::Modern), Some(WallTypology::Civic), None] {
             assert!(painted_pool(&sf, BuildingCategory::Residential, typology, 12).is_none());
         }
@@ -1817,13 +1813,23 @@ mod tests {
                     ..r
                 });
                 let ctx = RoofContext { row, ..sf };
-                painted_wall(&ctx, BuildingCategory::Residential, traditional, 12).unwrap()
+                painted_wall(&ctx, &kit, BuildingCategory::Residential, traditional, 12).unwrap()
             })
             .collect();
         assert!(walls.windows(2).all(|w| w[0] != w[1]), "{walls:?}");
-        assert!(dressed_painted_row(&sf, LIGHT_BLUE_TERRACOTTA, 3));
-        assert!(!dressed_painted_row(&boston, LIGHT_BLUE_TERRACOTTA, 3));
-        assert!(!dressed_painted_row(&sf, LIGHT_BLUE_TERRACOTTA, 8));
+        // A Main Street kit is never painted.
+        let main_st = RowKit {
+            tradition: None,
+            ..kit
+        };
+        assert!(painted_wall(
+            &sf,
+            &main_st,
+            BuildingCategory::Residential,
+            traditional,
+            12
+        )
+        .is_none());
         // A warehouse, a big block or a lone wide building of the place is not a row house.
         let sf_place = place_at(37.776, -122.433);
         for edit in [
@@ -1981,7 +1987,12 @@ mod tests {
         out
     }
 
-    const HOUSE: &[(&str, &str)] = &[("building", "house"), ("building:levels", "3")];
+    const HOUSE: &[(&str, &str)] = &[
+        ("building", "house"),
+        ("building:levels", "3"),
+        ("roof:shape", "flat"),
+        ("start_date", "1895"),
+    ];
 
     /// Highest row of a block at a cell that passes `keep`.
     fn top_at(
@@ -2003,9 +2014,9 @@ mod tests {
             let sf = row_house(37.776, -122.433, id, 35, HOUSE);
             let count = |b: Block| sf.values().filter(|&&w| w == b).count();
             crimson += usize::from(count(CRIMSON_DOOR) > 0);
-            // A bay's piers stand a block before the wall, above the ground floor.
+            // A bay's piers stand a block before the wall up two storeys, unlike a hood or sill.
             bays += usize::from(
-                (6..12).any(|y| (21..35).any(|x| sf.get(&(x, y, 19)) == Some(&SMOOTH_QUARTZ))),
+                (21..35).any(|x| (6..12).all(|y| sf.get(&(x, y, 19)).is_some_and(|&b| b != AIR))),
             );
             // The roof is the highest block in the middle of the lot.
             let roof = top_at(&sf, 27, 30, |_| true);

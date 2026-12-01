@@ -4603,9 +4603,6 @@ fn dressed_fabric(
                     | BLACK_CONCRETE
             );
             let town = roof_ctx.attached || storeys >= 3;
-            if row_houses::dressed_painted_row(&roof_ctx, wall_block, storeys) {
-                return true;
-            }
             match roof_ctx.region {
                 BuildingRegion::Europe if roof_ctx.materials == MaterialRegion::Nordic => {
                     town && !panel
@@ -6032,18 +6029,14 @@ fn determine_wall_block(
         BuildingCategory::Religious => masonry_civic(ctx.materials).then_some(WallTypology::Civic),
         _ => wall_typology(category, era, building_height, ctx),
     };
-    let wall = 'regional: {
-        if let Some(pool) = typology.and_then(|t| regional_wall_pool(ctx.materials, t)) {
-            let wall = pick_district_wall(pool, category, climate, ctx.district, rng);
-            // A church is not of planks where the town's halls may be.
-            if !(category == BuildingCategory::Religious && is_timber(wall)) {
-                break 'regional wall;
-            }
+    if let Some(pool) = typology.and_then(|t| regional_wall_pool(ctx.materials, t)) {
+        let wall = pick_district_wall(pool, category, climate, ctx.district, rng);
+        // A church is not of planks where the town's halls may be.
+        if !(category == BuildingCategory::Religious && is_timber(wall)) {
+            return wall;
         }
-        get_wall_block_for_category(category, era, climate, rng)
-    };
-    // A painted house's colour is drawn apart, so its other rolls stay as they were.
-    row_houses::painted_wall(ctx, category, typology, building_height).unwrap_or(wall)
+    }
+    get_wall_block_for_category(category, era, climate, rng)
 }
 
 /// Regions whose civic buildings are of stone, brick or render rather than concrete.
@@ -11482,13 +11475,7 @@ fn band_block(config: &BuildingConfig, slot: BaySlot) -> Block {
         config.wall_block
     } else if config.window_archetype.recessed_spandrels() {
         config.spandrel_block
-    } else if config.dressed
-        && (slot.is_wide_window() || config.surrounds)
-        // A painted front keeps its colour between the storeys.
-        && config
-            .row
-            .is_none_or(|k| !row_houses::painted_kit(&k, config.wall_block))
-    {
+    } else if config.dressed && (slot.is_wide_window() || config.surrounds) {
         config.trim_block
     } else if let Some(panel) = config.window_panel {
         panel
@@ -13233,7 +13220,10 @@ fn generate_window_frames(
     // Brick and stone outside Europe often hood every window in trim stone.
     let hooded_front = config.dressed
         && config.region != BuildingRegion::Europe
-        && is_masonry_wall(config.wall_block)
+        && (is_masonry_wall(config.wall_block)
+            || config
+                .row
+                .is_some_and(|k| row_houses::painted_kit(&k, config.wall_block)))
         && element_rng(config.style_seed ^ 0x400D_ED00_0000_0001).random_bool(0.35);
     let sill = make_top_slab(trim_slab(config.trim_block));
     let hood_stair = trim_stair(config.trim_block);
@@ -16350,7 +16340,12 @@ pub fn generate_buildings(
         shop: ground == GroundFloor::Shopfront,
         dressed_piers: shutters.is_some() || pilasters.is_some(),
     });
-    let painted_kit = row.is_some_and(|k| row_houses::painted_kit(&k, wall_block));
+    // A painted row house is the dressed house main builds, in a colour of its row.
+    let paint = row.and_then(|k| {
+        let typology = wall_typology(category, era, building_height, &roof_ctx);
+        row_houses::painted_wall(&roof_ctx, &k, category, typology, building_height)
+    });
+    let painted_kit = paint.is_some();
     // A kit's trim stone is its street's, white on a painted house.
     let trim_block = match row {
         Some(_) if white_stone_trim(element, wall_block).is_none() => {
@@ -16376,7 +16371,7 @@ pub fn generate_buildings(
         is_tall_building,
         start_y_offset,
         abs_terrain_offset,
-        wall_block,
+        wall_block: paint.unwrap_or(wall_block),
         floor_block: style.floor_block,
         // Darker glass reads on a pale painted front.
         window_block: if painted_kit {
