@@ -209,7 +209,7 @@ fn a_butterfly_falls_to_a_valley_down_the_middle() {
     let mut config = roof_config(&cells);
     config.building_height = 6;
     config.trim.gable_block = Some(WHITE_CONCRETE);
-    generate_butterfly_roof(&mut editor, &cells, &config, &RidgeFrame::grid(true));
+    generate_butterfly_roof(&mut editor, &cells, &config, &RidgeFrame::grid(true), false);
     let edge = top(&editor, 20, 10);
     let middle = top(&editor, 20, 15);
     assert!(edge > middle, "edge {edge} middle {middle}");
@@ -217,6 +217,27 @@ fn a_butterfly_falls_to_a_valley_down_the_middle() {
     // The long walls are carried up under the high edge.
     assert_eq!(
         editor.get_block_absolute(20, BASE, 10),
+        Some(WHITE_CONCRETE)
+    );
+}
+
+#[test]
+fn a_terrace_butterfly_runs_its_valley_between_the_party_walls() {
+    // Narrow and deep, party walls west and east: the valley runs north-south.
+    let cells = rect_cells(10, 10, 6, 12);
+    let xz = editor_box();
+    let mut editor = test_editor(&xz);
+    let mut config = roof_config(&cells);
+    config.building_height = 9;
+    config.trim.gable_block = Some(WHITE_CONCRETE);
+    config.trim.party = party_beside(10, 10, 6, 12, true, true);
+    generate_butterfly_roof(&mut editor, &cells, &config, &RidgeFrame::grid(true), true);
+    assert!(top(&editor, 10, 16) > top(&editor, 12, 16));
+    assert_eq!(top(&editor, 12, 12), top(&editor, 12, 18));
+    // Behind the parapet the front wall stands level at the party walls' height.
+    assert_eq!(top(&editor, 12, 10), top(&editor, 10, 16));
+    assert_eq!(
+        editor.get_block_absolute(12, top(&editor, 12, 10), 10),
         Some(WHITE_CONCRETE)
     );
 }

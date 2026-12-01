@@ -7383,6 +7383,19 @@ impl PartyTops {
         tops
     }
 
+    /// The top `own` itself is filed under at (x, z), if any.
+    pub fn own_top(&self, x: i32, z: i32, own: u64) -> Option<i32> {
+        let key = party_key(x, z);
+        let from = self.index.partition_point(|e| e.0 < key);
+        self.index[from..]
+            .iter()
+            .take_while(|e| e.0 == key)
+            .map(|&(_, r)| &self.rings[r as usize])
+            .filter(|r| r.owners.contains(&own))
+            .map(|r| r.top)
+            .max()
+    }
+
     /// The highest top of the buildings other than `own` standing on (x, z), if any.
     pub fn top_at(&self, x: i32, z: i32, own: u64) -> Option<i32> {
         let key = party_key(x, z);
@@ -9932,7 +9945,10 @@ fn build_footing(
     let (bx, bz) = (wc.x, wc.z);
     let s = config.start_y_offset;
     let abs = config.abs_terrain_offset;
-    let plinth = (footing.bottom < s
+    // A one-block step stays wall unless a plinth course runs above it anyway.
+    let exposed =
+        s - footing.bottom >= 2 || (footing.bottom < s && config.base_course_block.is_some());
+    let plinth = (exposed
         && config.condition != BuildingCondition::Construction
         && !config.is_photo_column(bx, bz))
     .then(|| {
@@ -17229,77 +17245,93 @@ pub fn generate_buildings(
         // Cells within an overhang's reach that belong to another building
         // or part: a pitched roof's eaves stop short of them.
         // And the cells of other buildings among them, which no gable window faces.
-        let (eave_blocked, beside_others, party_edge): (CellSet, CellSet, CellSet) =
-            if style.roof_type == RoofType::Flat {
-                Default::default()
-            } else {
-                let mut blocked = FnvHashSet::default();
-                let mut others = FnvHashSet::default();
-                // Cells just off the roof where a neighbour at least as tall as the walls stands
-                // within two blocks: the roof meets it at a party wall, not an eave.
-                let mut party = FnvHashSet::default();
-                let foreign = |c: (i32, i32)| {
-                    !roof_cells.contains(&c)
-                        && !eave_strip.contains(&c)
-                        && (ctx.building_footprints.contains(c.0, c.1)
-                            || group_other_cells.contains(&c))
-                };
-                for &(x, z) in &roof_area {
-                    if ROOF_SIDES
-                        .iter()
-                        .all(|&(dx, dz)| roof_cells.contains(&(x + dx, z + dz)))
-                    {
+        let (eave_blocked, beside_others, party_edge): (CellSet, CellSet, CellSet) = if style
+            .roof_type
+            == RoofType::Flat
+        {
+            Default::default()
+        } else {
+            let mut blocked = FnvHashSet::default();
+            let mut others = FnvHashSet::default();
+            // Cells just off the roof where a neighbour at least as tall as the walls stands
+            // within two blocks: the roof meets it at a party wall, not an eave.
+            let mut party = FnvHashSet::default();
+            // Another building only: a part of this one is its own massing.
+            let foreign = |c: (i32, i32)| {
+                !roof_cells.contains(&c)
+                    && !eave_strip.contains(&c)
+                    && !group_other_cells.contains(&c)
+                    && !hole_points.contains(&c)
+                    && ctx.building_footprints.contains(c.0, c.1)
+            };
+            let own_top = element
+                .nodes
+                .first()
+                .and_then(|n| ctx.party_tops.own_top(n.x, n.z, element.id));
+            let party_tolerance = (3.0 * scale_factor).round() as i32;
+            // A side_hipped roof is mapped with its gable where it touches a neighbour.
+            let mapped_side = element
+                .tags
+                .get("roof:shape")
+                .is_some_and(|s| s.trim().starts_with("side_"));
+            for &(x, z) in &roof_area {
+                if ROOF_SIDES
+                    .iter()
+                    .all(|&(dx, dz)| roof_cells.contains(&(x + dx, z + dz)))
+                {
+                    continue;
+                }
+                for &(dx, dz) in &ROOF_SIDES {
+                    let c1 = (x + dx, z + dz);
+                    if roof_cells.contains(&c1) {
                         continue;
                     }
-                    for &(dx, dz) in &ROOF_SIDES {
-                        let c1 = (x + dx, z + dz);
-                        if roof_cells.contains(&c1) {
+                    // A neighbour about as tall or taller; near equals both see a party wall.
+                    let tall = [c1, (x + 2 * dx, z + 2 * dz)].into_iter().any(|c| {
+                        foreign(c)
+                            && (mapped_side
+                                || match (ctx.party_tops.top_at(c.0, c.1, element.id), own_top) {
+                                    (Some(t), Some(o)) => t >= o - party_tolerance,
+                                    (Some(t), None) => t >= effective_building_height,
+                                    (None, _) => true,
+                                })
+                    });
+                    if tall {
+                        party.insert(c1);
+                    }
+                }
+                for dx in -2..=2 {
+                    for dz in -2..=2 {
+                        let c = (x + dx, z + dz);
+                        if roof_cells.contains(&c) {
                             continue;
                         }
-                        let tall = [c1, (x + 2 * dx, z + 2 * dz)].into_iter().any(|c| {
-                            foreign(c)
-                                && ctx
-                                    .party_tops
-                                    .top_at(c.0, c.1, element.id)
-                                    .is_none_or(|t| t >= effective_building_height)
-                        });
-                        if tall {
-                            party.insert(c1);
+                        // Stepped walls keep their eave on the outline: in its
+                        // own strip, never past it. A wall that stayed on the
+                        // line hangs its eave out a block, over a gap to a
+                        // neighbour a cell away as well, which closes it.
+                        let foreign = if inset_way.is_none() || hole_points.contains(&c) {
+                            ctx.building_footprints.contains(c.0, c.1)
+                        } else {
+                            let beside_kept = (-1..=1).any(|ox| {
+                                (-1..=1).any(|oz| kept_walls.contains(&(c.0 + ox, c.1 + oz)))
+                            });
+                            !eave_strip.contains(&c)
+                                && !(beside_kept && !ctx.building_footprints.contains(c.0, c.1))
+                        };
+                        if foreign || group_other_cells.contains(&c) {
+                            blocked.insert(c);
                         }
-                    }
-                    for dx in -2..=2 {
-                        for dz in -2..=2 {
-                            let c = (x + dx, z + dz);
-                            if roof_cells.contains(&c) {
-                                continue;
-                            }
-                            // Stepped walls keep their eave on the outline: in its
-                            // own strip, never past it. A wall that stayed on the
-                            // line hangs its eave out a block, over a gap to a
-                            // neighbour a cell away as well, which closes it.
-                            let foreign = if inset_way.is_none() || hole_points.contains(&c) {
-                                ctx.building_footprints.contains(c.0, c.1)
-                            } else {
-                                let beside_kept = (-1..=1).any(|ox| {
-                                    (-1..=1).any(|oz| kept_walls.contains(&(c.0 + ox, c.1 + oz)))
-                                });
-                                !eave_strip.contains(&c)
-                                    && !(beside_kept && !ctx.building_footprints.contains(c.0, c.1))
-                            };
-                            if foreign || group_other_cells.contains(&c) {
-                                blocked.insert(c);
-                            }
-                            if ctx.building_footprints.contains(c.0, c.1)
-                                && !eave_strip.contains(&c)
-                                || group_other_cells.contains(&c)
-                            {
-                                others.insert(c);
-                            }
+                        if ctx.building_footprints.contains(c.0, c.1) && !eave_strip.contains(&c)
+                            || group_other_cells.contains(&c)
+                        {
+                            others.insert(c);
                         }
                     }
                 }
-                (blocked, others, party)
-            };
+            }
+            (blocked, others, party)
+        };
         let hole_rings: Vec<&[ProcessedNode]> = hole_polygons
             .unwrap_or_default()
             .iter()
@@ -21764,20 +21796,49 @@ fn walled_edge_level(levels: &RoofLevels, x: i32, z: i32) -> Option<i32> {
 }
 
 /// Butterfly roof: two slopes falling 1:2 from the long walls to a valley down the middle,
-/// walled up at every edge.
+/// walled up at every edge, or behind a level parapet where one is mapped. In a terrace the
+/// valley runs front to back between the party walls.
 fn generate_butterfly_roof(
     editor: &mut WorldEditor,
     floor_area: &[(i32, i32)],
     config: &RoofConfig,
     ridge: &RidgeFrame,
+    parapet: bool,
 ) {
-    let across: Vec<f64> = floor_area
-        .iter()
-        .map(|&(x, z)| ridge_coords(ridge, x, z).1)
-        .collect();
-    let (lo, hi) = across
-        .iter()
-        .fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+    let across_of = |swap: bool| -> Vec<f64> {
+        floor_area
+            .iter()
+            .map(|&(x, z)| {
+                let (u, v) = ridge_coords(ridge, x, z);
+                if swap {
+                    u
+                } else {
+                    v
+                }
+            })
+            .collect()
+    };
+    let span = |vals: &[f64]| {
+        vals.iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)))
+    };
+    // The party walls stand at the high sides: the orientation that puts them farthest out.
+    let reach_of_party = |swap: bool| -> f64 {
+        let (lo, hi) = span(&across_of(swap));
+        let (mid, half) = ((lo + hi) / 2.0, ((hi - lo) / 2.0).max(1.0));
+        config
+            .trim
+            .party
+            .iter()
+            .map(|&(x, z)| {
+                let (u, v) = ridge_coords(ridge, x, z);
+                ((if swap { u } else { v }) - mid).abs() / half
+            })
+            .sum::<f64>()
+    };
+    let swap = !config.trim.party.is_empty() && reach_of_party(true) > reach_of_party(false);
+    let across = across_of(swap);
+    let (lo, hi) = span(&across);
     let half = ((hi - lo) / 2.0).max(1.0);
     let slabs = roof_slab_for_stair(get_stair_block_for_material(config.roof_block)).is_some();
     let cap = config.peak_cap.unwrap_or_else(|| {
@@ -21809,6 +21870,23 @@ fn generate_butterfly_roof(
     };
     let outside = |x: i32, z: i32| walled_edge_level(&levels, x, z);
     place_roof_surface(editor, floor_area, &levels, config, mode, &outside, false);
+    // A mapped parapet runs level with the high sides and hides the valley from the street.
+    let (Some(wall), true) = (config.trim.gable_block, parapet) else {
+        return;
+    };
+    let peak = levels.values().copied().max().unwrap_or(0).div_euclid(2);
+    let abs = config.abs_terrain_offset;
+    for (&(x, z), &l) in &levels {
+        if ROOF_SIDES
+            .iter()
+            .all(|&(dx, dz)| levels.contains_key(&(x + dx, z + dz)))
+        {
+            continue;
+        }
+        for y in l.div_euclid(2)..=peak {
+            editor.set_block_absolute(wall, x, y + abs, z, None, Some(&[]));
+        }
+    }
 }
 
 /// Sawtooth roof: rows of teeth across the hall, each a slope falling toward
@@ -22695,7 +22773,11 @@ fn generate_roof(
         }
 
         RoofType::Butterfly => {
-            generate_butterfly_roof(editor, roof_area, &config, &ridge);
+            let parapet = element
+                .tags
+                .get("building:parapet")
+                .is_some_and(|v| v != "no");
+            generate_butterfly_roof(editor, roof_area, &config, &ridge, parapet);
         }
 
         RoofType::Round => {
