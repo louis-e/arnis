@@ -209,7 +209,7 @@ fn a_butterfly_falls_to_a_valley_down_the_middle() {
     let mut config = roof_config(&cells);
     config.building_height = 6;
     config.trim.gable_block = Some(WHITE_CONCRETE);
-    generate_butterfly_roof(&mut editor, &cells, &config, &RidgeFrame::grid(true), false);
+    generate_butterfly_roof(&mut editor, &cells, &config, &RidgeFrame::grid(true));
     let edge = top(&editor, 20, 10);
     let middle = top(&editor, 20, 15);
     assert!(edge > middle, "edge {edge} middle {middle}");
@@ -232,16 +232,11 @@ fn a_terrace_butterfly_runs_its_valley_between_the_party_walls() {
     config.trim.gable_block = Some(WHITE_CONCRETE);
     config.trim.party = party_beside(10, 10, 6, 12, true, true);
     config.trim.rear = Some((0, 1));
-    generate_butterfly_roof(&mut editor, &cells, &config, &RidgeFrame::grid(true), true);
+    generate_butterfly_roof(&mut editor, &cells, &config, &RidgeFrame::grid(true));
     assert!(top(&editor, 10, 16) > top(&editor, 12, 16));
     assert_eq!(top(&editor, 12, 12), top(&editor, 12, 18));
-    // Behind the parapet the front wall stands level at the party walls' height.
-    assert_eq!(top(&editor, 12, 10), top(&editor, 10, 16));
-    assert_eq!(
-        editor.get_block_absolute(12, top(&editor, 12, 10), 10),
-        Some(WHITE_CONCRETE)
-    );
-    // The back shows the V.
+    // Both ends show the V.
+    assert!(top(&editor, 12, 10) < top(&editor, 10, 10));
     assert!(top(&editor, 12, 21) < top(&editor, 10, 16));
 }
 
@@ -478,7 +473,16 @@ mod slopes {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let editor = build(0, 0, true, &[("building", "garages")]);
-        let door = |x: i32| name(&editor, x, 1, SOUTH).ends_with("_trapdoor");
+        // Openings in the wall, a painted door a block inside each.
+        let door = |x: i32| {
+            name(&editor, x, 1, SOUTH) == "air"
+                && [
+                    "light_gray_concrete",
+                    "white_terracotta",
+                    "light_blue_terracotta",
+                ]
+                .contains(&name(&editor, x, 1, SOUTH - 1).as_str())
+        };
         let panels = (22..=46).filter(|&x| door(x)).count();
         assert!(panels >= 15, "{panels} door panels");
         // Doors three wide, a pier between.
@@ -719,7 +723,7 @@ fn the_verge_gets_a_soffit_under_the_rule() {
 }
 
 #[test]
-fn humanitarian_wall_and_roof_tags_name_the_material() {
+fn humanitarian_wall_tags_name_the_material() {
     let way = ProcessedWay {
         id: 5,
         nodes: vec![],
@@ -731,12 +735,12 @@ fn humanitarian_wall_and_roof_tags_name_the_material() {
     let mut rng = element_rng(5);
     let wall = determine_wall_block_from_tags(&way, BuildingCategory::House, &mut rng);
     assert!(wall.is_some_and(|b| b.name().contains("brick") || b == POLISHED_GRANITE));
+    // building:roof leaves the cover to the style.
     let roof: HashMap<String, String> = [("building:roof", "iron_sheet")]
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    let block = tagged_roof_block(&roof, true, None, &mut rng);
-    assert!(block.is_some(), "iron sheet names a roof");
+    assert!(tagged_roof_block(&roof, true, None, &mut rng).is_none());
     assert!(is_sheet_metal("iron_sheet"));
 }
 
@@ -763,4 +767,18 @@ fn only_a_plain_temple_outline_is_hipped_by_default() {
         (10, 30),
         (0, 30)
     ])));
+    // A rare shape name builds on a clean outline on the grid, not on a turned or jogged one;
+    // sawtooth teeth only on the grid.
+    let grid = ring(&[(0, 0), (20, 0), (20, 12), (0, 12)]);
+    let turned = ring(&[(0, 0), (20, 5), (17, 17), (-3, 12)]);
+    let jogged = ring(&[(0, 0), (9, 0), (9, 1), (20, 1), (20, 12), (0, 12)]);
+    assert_eq!(
+        mapped_roof_type("dutch_gabled", &grid),
+        RoofType::DutchGabled
+    );
+    assert_eq!(mapped_roof_type("dutch_gabled", &turned), RoofType::Flat);
+    assert_eq!(mapped_roof_type("dutch_gabled", &jogged), RoofType::Flat);
+    assert_eq!(mapped_roof_type("hipped", &jogged), RoofType::Hipped);
+    assert_eq!(mapped_roof_type("sawtooth", &grid), RoofType::Sawtooth);
+    assert_eq!(mapped_roof_type("sawtooth", &turned), RoofType::Flat);
 }

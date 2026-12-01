@@ -2982,7 +2982,18 @@ impl BuildingStyle {
         let kind_taken = element.tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG);
         let roof_kind = untaken_type(building_type, &element.tags);
         let (roof_type, generate_roof) = if let Some(roof_shape) = element.tags.get("roof:shape") {
-            (parse_roof_type(roof_shape), true)
+            let mapped = mapped_roof_type(roof_shape, &element.nodes);
+            // Behind a mapped parapet a butterfly's valley hides from the street, and at a
+            // block or two of rise it cannot be read from above either: the flat lid stays.
+            let behind_parapet = element
+                .tags
+                .get("building:parapet")
+                .is_some_and(|v| v != "no");
+            if mapped == RoofType::Butterfly && behind_parapet {
+                (RoofType::Flat, true)
+            } else {
+                (mapped, true)
+            }
         } else if let Some(rt) = measured_roof {
             (rt, true)
         } else if matches!(
@@ -10353,6 +10364,10 @@ fn place_garage_row(
         fronts.extend(walls.iter().copied().max_by_key(|(i, s)| (s.len, *i)));
     }
     let y = config.start_y_offset + config.abs_terrain_offset + 1;
+    // Painted sheet doors in light shades, which read as doors in the shade of the opening;
+    // one colour to a row.
+    let panel = [LIGHT_GRAY_CONCRETE, WHITE_TERRACOTTA, LIGHT_BLUE_TERRACOTTA]
+        [element_rng(element.id ^ 0x6A7A_0000_5EED_0001).random_range(0..3)];
     let mut placed = false;
     for (i, seg) in fronts {
         let points: Vec<(i32, i32)> =
@@ -10360,35 +10375,40 @@ fn place_garage_row(
                 .into_iter()
                 .map(|(x, _, z)| (x, z))
                 .collect();
-        let last = points.len() as i32 - 1;
-        // A unit is a door three blocks wide and a pier: an up-and-over door set in its opening.
-        let units = (last - 1) / 4;
-        if units < 1 {
-            continue;
+        // Doors only in the straight runs of a wall that steps off the grid, so none jags.
+        // Each unit is a pier and a door three blocks wide; the wall's last block stays pier.
+        let mut runs: Vec<&[(i32, i32)]> = Vec::new();
+        let inner = &points[..points.len().saturating_sub(1)];
+        let mut from = 0;
+        for k in 1..=inner.len() {
+            let breaks =
+                k == inner.len() || (inner[k].0 != inner[k - 1].0 && inner[k].1 != inner[k - 1].1);
+            if breaks {
+                runs.push(&inner[from..k]);
+                from = k;
+            }
         }
-        let offset = 1 + (last - 1 - 4 * units) / 2;
-        let panel =
-            make_open_trapdoor(IRON_TRAPDOOR, facing_for_normal(seg.normal.0, seg.normal.1));
-        for k in 0..units {
-            let door = [0, 1, 2].map(|j| points[(offset + 4 * k + j) as usize]);
-            if door.iter().any(|&(x, z)| {
-                passages.contains(x, z) || config.is_photo_column(x, z) || facade.is_party(x, z)
-            }) {
-                continue;
-            }
-            for &(x, z) in &door {
-                for dy in 0..2 {
-                    editor.set_block_with_properties_absolute(
-                        panel.clone(),
-                        x,
-                        y + dy,
-                        z,
-                        None,
-                        Some(&[]),
-                    );
+        let (nx, nz) = seg.normal;
+        for run in runs {
+            let units = run.len() / 4;
+            let start = (run.len() - 4 * units) / 2;
+            for k in 0..units {
+                let door = [1, 2, 3].map(|j| run[start + 4 * k + j]);
+                if door.iter().any(|&(x, z)| {
+                    passages.contains(x, z) || config.is_photo_column(x, z) || facade.is_party(x, z)
+                }) {
+                    continue;
                 }
+                // A concrete sill, the opening, and the door a block inside it.
+                for &(x, z) in &door {
+                    editor.set_block_absolute(SMOOTH_STONE, x, y - 1, z, None, Some(&[]));
+                    for dy in 0..2 {
+                        editor.set_block_absolute(AIR, x, y + dy, z, None, Some(&[]));
+                        editor.set_block_absolute(panel, x - nx, y + dy, z - nz, None, Some(&[]));
+                    }
+                }
+                placed = true;
             }
-            placed = true;
         }
     }
     placed
@@ -11118,10 +11138,7 @@ fn tagged_roof_block(
     chosen: Option<Block>,
     rng: &mut impl Rng,
 ) -> Option<Block> {
-    // Humanitarian mapping names the cover in building:roof.
-    let material = tags
-        .get("roof:material")
-        .or_else(|| tags.get("building:roof"));
+    let material = tags.get("roof:material");
     let colour = tags
         .get("roof:colour")
         .and_then(|c| color_text_to_rgb_tuple(c));
@@ -15502,6 +15519,61 @@ fn parse_roof_type(roof_shape: &str) -> RoofType {
     }
 }
 
+/// A mapped shape. The rarer names, mostly on hand-traced outlines, only build where the
+/// outline comes out clean, and sawtooth teeth only on the grid; elsewhere the slopes would
+/// jag, so the roof stays flat.
+fn mapped_roof_type(roof_shape: &str, nodes: &[ProcessedNode]) -> RoofType {
+    let rare = matches!(
+        roof_shape
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "gabled_height_moved"
+            | "gabled_height_moved_flat"
+            | "2 faces (pitched)"
+            | "2 face (pitched)"
+            | "double_pitch"
+            | "crosspitched"
+            | "cross_gabled"
+            | "ridged"
+            | "gabled_irregular"
+            | "equal_hipped"
+            | "4 faces (hipped)"
+            | "more than 4 faces"
+            | "more_than_4_faces"
+            | "more than 4 faces (hipped)"
+            | "side_pyramidal"
+            | "hipped-and-gabled"
+            | "dutch_gabled"
+            | "round_gabled"
+            | "rounded"
+            | "side_mansard"
+            | "flat_mansard"
+            | "sloped"
+            | "round_skillion"
+    );
+    let shape = parse_roof_type(roof_shape);
+    // Teeth across a hall turned off the grid staircase along every crest.
+    let turned_teeth = shape == RoofType::Sawtooth && outline_is_turned(nodes);
+    if (rare && !clean_outline(nodes)) || turned_teeth {
+        RoofType::Flat
+    } else {
+        shape
+    }
+}
+
+/// Near convex, every wall straight on the grid, none shorter than 2 m.
+fn clean_outline(nodes: &[ProcessedNode]) -> bool {
+    near_convex(nodes)
+        && nodes.windows(2).all(|w| {
+            let (dx, dz) = ((w[1].x - w[0].x).abs(), (w[1].z - w[0].z).abs());
+            dx + dz == 0 || (dx.min(dz) == 0 && dx.max(dz) >= 2)
+        })
+}
+
 /// A `roof:shape` naming an off-centre ridge, whose long slope faces `roof:direction`.
 fn is_saltbox_shape(roof_shape: &str) -> bool {
     matches!(
@@ -17105,28 +17177,6 @@ pub fn generate_buildings(
     for plan in &entrance_plans {
         render_entrance(editor, plan, &config, args);
     }
-    let pent_roll =
-        element_rng(config.style_seed ^ 0x9E47_0000_5EED_0001).random_bool(PENT_ROOF_SHARE);
-    if let Some(street_only) = takes_pent_roof(
-        &element.tags,
-        &config,
-        style.roof_type,
-        roof_ctx.materials,
-        roof_ctx.attached,
-        editor.geo_anchor(),
-    )
-    .filter(|_| pent_roll)
-    {
-        place_pent_roof(
-            editor,
-            element,
-            &config,
-            &facade,
-            &cached_floor_area,
-            ctx.building_footprints,
-            street_only,
-        );
-    }
     // A mapped entrance node sets a door of its own where it was mapped,
     // which the stepped wall no longer overwrites: the building's door
     // stands a block in, on the wall. An entrance came before the building
@@ -17195,6 +17245,29 @@ pub fn generate_buildings(
             &facade,
             Some(ctx.building_footprints),
             stepped_outline.as_ref(),
+        );
+    }
+    // After the balconies, so the pent can stay clear of them.
+    let pent_roll =
+        element_rng(config.style_seed ^ 0x9E47_0000_5EED_0001).random_bool(PENT_ROOF_SHARE);
+    if let Some(street_only) = takes_pent_roof(
+        &element.tags,
+        &config,
+        style.roof_type,
+        roof_ctx.materials,
+        roof_ctx.attached,
+        editor.geo_anchor(),
+    )
+    .filter(|_| pent_roll)
+    {
+        place_pent_roof(
+            editor,
+            element,
+            &config,
+            &facade,
+            &cached_floor_area,
+            ctx.building_footprints,
+            street_only,
         );
     }
     generate_window_life(
@@ -17953,33 +18026,6 @@ fn place_pent_roof(
         return;
     };
     let columns = facade_columns(&element.nodes, config);
-    let nodes = &element.nodes;
-    // A pent only runs along a straight wall, or it would jog where the wall steps.
-    let straight = |seg: usize| {
-        seg + 1 < nodes.len()
-            && !segment_is_stepped(
-                nodes[seg].x,
-                nodes[seg].z,
-                nodes[seg + 1].x,
-                nodes[seg + 1].z,
-            )
-    };
-    // On a town house, one band along its longest straight street front.
-    let front = street_only
-        .then(|| {
-            facade
-                .segments
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| s.as_ref().map(|s| (i, s)))
-                .filter(|(i, s)| s.class == FacadeClass::Street && straight(*i))
-                .max_by_key(|(i, s)| (s.len, *i))
-                .map(|(i, _)| i)
-        })
-        .flatten();
-    if street_only && front.is_none() {
-        return;
-    }
     let own: FnvHashSet<(i32, i32)> = floor_area
         .iter()
         .copied()
@@ -17992,7 +18038,7 @@ fn place_pent_roof(
         let Some(side) = ROOF_SIDES.iter().position(|&n| n == wc.normal) else {
             continue;
         };
-        if col.party || wc.stepped || !straight(wc.seg) || front.is_some_and(|f| wc.seg != f) {
+        if col.party || wc.stepped || (street_only && !facade.is_street(wc.x, wc.z)) {
             continue;
         }
         let out = (wc.x + wc.normal.0, wc.z + wc.normal.1);
@@ -18005,7 +18051,53 @@ fn place_pent_roof(
         }
         seeds.push(((wc.x, wc.z), 1 << side));
     }
-    if seeds.len() < 3 {
+    // One straight band per side: a side whose wall steps gets none, as its band would jog.
+    // A town house keeps only its longest street side.
+    let mut lines: FnvHashMap<u8, FnvHashSet<i32>> = FnvHashMap::default();
+    for &((x, z), bit) in &seeds {
+        let across = if bit & 0b0011 != 0 { x } else { z };
+        lines.entry(bit).or_default().insert(across);
+    }
+    let run = |bit: u8| seeds.iter().filter(|(_, b)| *b == bit).count();
+    let mut keep: Vec<u8> = lines
+        .iter()
+        .filter(|(_, l)| l.len() == 1)
+        .map(|(&bit, _)| bit)
+        .collect();
+    if street_only {
+        keep = keep
+            .into_iter()
+            .max_by_key(|&bit| (run(bit), bit))
+            .into_iter()
+            .collect();
+    }
+    seeds.retain(|(_, bit)| keep.contains(bit));
+    // The band runs the whole side or not at all, clear of balconies, signs and glass.
+    let base = config.start_y_offset + config.grammar_anchor() + config.floor_cycle;
+    let y = base + config.abs_terrain_offset;
+    let full = keep.iter().all(|&bit| {
+        let normal = ROOF_SIDES[bit.trailing_zeros() as usize];
+        let across = |x: i32, z: i32| if bit & 0b0011 != 0 { x } else { z };
+        let line = lines[&bit].iter().next().copied();
+        columns
+            .iter()
+            .filter(|wc| wc.normal == normal && Some(across(wc.x, wc.z)) == line)
+            .filter(|wc| !wc.facade(facade).party)
+            .all(|wc| seeds.iter().any(|&(c, _)| c == (wc.x, wc.z)))
+    });
+    let clear = seeds.iter().all(|&((x, z), bit)| {
+        let (nx, nz) = ROOF_SIDES[bit.trailing_zeros() as usize];
+        let glass = editor
+            .get_block_absolute(x, y, z)
+            .is_some_and(|b| b == config.window_block || b == GLASS);
+        !glass
+            && (y..=y + 2).all(|yy| {
+                editor
+                    .get_block_absolute(x + nx, yy, z + nz)
+                    .is_none_or(|b| b == AIR)
+            })
+    });
+    if seeds.len() < 3 || !full || !clear {
         return;
     }
     // A corner column is walked once per wall: its sides join, so the eave turns there.
@@ -18024,9 +18116,8 @@ fn place_pent_roof(
         config.abs_terrain_offset,
     );
     pent.roof_block = roof;
-    pent.base_height = config.start_y_offset + config.grammar_anchor() + config.floor_cycle;
+    pent.base_height = base;
     pent.trim.short_eave = true;
-    pent.trim.soffit = true;
     pent.trim.blocked = blocked;
     place_roof_eaves(editor, &seeds, &own, &pent, PitchMode::Stairs);
 }
@@ -18242,11 +18333,6 @@ fn generate_building_roof(
             .and_then(|i| kit.facade.segments.get(i)?.as_ref())
             .map(|seg| (-seg.normal.0, -seg.normal.1)),
         long_slope: None,
-        street: roof_area
-            .iter()
-            .copied()
-            .filter(|&(x, z)| kit.facade.is_street(x, z))
-            .collect(),
         hollow: false,
         eave: match eave_kind_for(category, config.era, editor.geo_anchor()) {
             EaveKind::Kicked
@@ -19351,7 +19437,8 @@ fn generate_gable_chimneys(
         if !wanted {
             continue;
         }
-        let top = ridge + 1 + i32::from(rng.random_bool(0.5));
+        // A shared stack also clears the neighbour's roof, which may stand a little higher.
+        let top = ridge + 1 + i32::from(shared) + i32::from(rng.random_bool(0.5));
         for &(x, z) in &cells {
             for y in ridge..=top {
                 editor.set_block_absolute(shaft, x, y + abs, z, None, Some(&[]));
@@ -19739,8 +19826,6 @@ struct RoofTrim {
     long_slope: Option<(f64, f64)>,
     /// Only the roof's outer columns are filled: a hall's sawtooth stays open beneath.
     hollow: bool,
-    /// Roof cells over the walls that face a street.
-    street: FnvHashSet<(i32, i32)>,
     /// How the outer eave ring ends.
     eave: EaveKind,
     /// Under the soffit rule, the gable overhang gets one too.
@@ -22590,7 +22675,6 @@ fn generate_butterfly_roof(
     floor_area: &[(i32, i32)],
     config: &RoofConfig,
     ridge: &RidgeFrame,
-    parapet: bool,
 ) {
     let across_of = |swap: bool| -> Vec<f64> {
         floor_area
@@ -22657,37 +22741,6 @@ fn generate_butterfly_roof(
     };
     let outside = |x: i32, z: i32| walled_edge_level(&levels, x, z);
     place_roof_surface(editor, floor_area, &levels, config, mode, &outside, false);
-    // A mapped parapet runs level with the high sides and hides the valley from the street;
-    // the back shows the V.
-    let (Some(wall), true) = (config.trim.gable_block, parapet) else {
-        return;
-    };
-    let peak = levels.values().copied().max().unwrap_or(0).div_euclid(2);
-    let abs = config.abs_terrain_offset;
-    let faces: Vec<(i32, i32)> = match config.trim.rear {
-        Some((rx, rz)) => vec![(-rx, -rz)],
-        None => ROOF_SIDES.to_vec(),
-    };
-    // Along the street walls where the plan knows them, else the front side.
-    let street = &config.trim.street;
-    for (&(x, z), &l) in &levels {
-        let edge = |sides: &[(i32, i32)]| {
-            sides
-                .iter()
-                .any(|&(dx, dz)| !levels.contains_key(&(x + dx, z + dz)))
-        };
-        let on_front = if street.is_empty() {
-            edge(&faces)
-        } else {
-            street.contains(&(x, z)) && edge(&ROOF_SIDES)
-        };
-        if !on_front {
-            continue;
-        }
-        for y in l.div_euclid(2)..=peak {
-            editor.set_block_absolute(wall, x, y + abs, z, None, Some(&[]));
-        }
-    }
 }
 
 /// Sawtooth roof: rows of teeth across the hall, each a slope falling toward
@@ -22813,6 +22866,18 @@ fn generate_sawtooth_roof(
     let glass = config.trim.window_block.unwrap_or(GLASS);
     let solid = full_block_like_its_stairs(config.roof_block);
     let mullion = config.trim.gable_block.unwrap_or(solid);
+    // A tooth ending above a lower one along its row is walled shut, not left open.
+    let row = [(back.1, back.0), (-back.1, -back.0)];
+    for (&(x, z), &(y, _)) in &tops {
+        for (dx, dz) in row {
+            let Some(&(y_n, _)) = tops.get(&(x + dx, z + dz)) else {
+                continue;
+            };
+            for yy in y_n + 1..y {
+                editor.set_block_absolute(mullion, x, yy + abs, z, None, None);
+            }
+        }
+    }
     for &(x, z) in floor_area {
         let Some(&(i, t)) = place.get(&(x, z)) else {
             continue;
@@ -23601,11 +23666,7 @@ fn generate_roof(
         }
 
         RoofType::Butterfly => {
-            let parapet = element
-                .tags
-                .get("building:parapet")
-                .is_some_and(|v| v != "no");
-            generate_butterfly_roof(editor, roof_area, &config, &ridge, parapet);
+            generate_butterfly_roof(editor, roof_area, &config, &ridge);
         }
 
         RoofType::Round => {
