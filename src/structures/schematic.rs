@@ -516,14 +516,14 @@ pub struct PalettizedSchematic {
     pub length: i32,
     /// One entry per accepted palette id; index with a voxel's `.3`.
     pub palette: Vec<BlockWithProperties>,
-    /// (x, y, z, palette index), y floored so the lowest layer is 0.
+    /// (x, y, z, palette index); `load_palettized` floors y so the lowest layer is 0.
     pub voxels: Vec<(i16, i16, i16, u8)>,
 }
 
 /// Load a gzipped Sponge `.schem` keeping palette indices. Unmapped entries are
 /// dropped, so the palette is dense and fits a `u8`.
 pub fn load_palettized(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
-    let mut schematic = load_palettized_in_box(gz_bytes)?;
+    let (mut schematic, _) = load_palettized_in_box(gz_bytes)?;
     // Drop empty layers below so the model's lowest block sits at y=0.
     if let Some(min_y) = schematic.voxels.iter().map(|v| v.1).min() {
         for v in &mut schematic.voxels {
@@ -533,8 +533,9 @@ pub fn load_palettized(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
     Ok(schematic)
 }
 
-/// As `load_palettized`, keeping the empty layers below, so files drawn in one box stay aligned.
-pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
+/// As `load_palettized`, keeping the empty layers below so files drawn in one box stay aligned;
+/// also the box's height.
+pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i32), String> {
     // Scoped so the decompressed NBT is freed before the voxel list grows.
     let root: Value = {
         let mut raw = Vec::new();
@@ -621,12 +622,15 @@ pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<PalettizedSchematic, St
 
     voxels.shrink_to_fit();
 
-    Ok(PalettizedSchematic {
-        width,
-        length,
-        palette,
-        voxels,
-    })
+    Ok((
+        PalettizedSchematic {
+            width,
+            length,
+            palette,
+            voxels,
+        },
+        height,
+    ))
 }
 
 /// Load a gzipped Sponge `.schem` (v2 or v3) keeping all mapped blocks + states.
