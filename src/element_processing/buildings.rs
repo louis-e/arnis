@@ -5676,6 +5676,7 @@ fn determine_wall_block_from_tags(
         "building:material",
         "building:facade:material",
         "facade:material",
+        "building:walls",
     ]
     .iter()
     .find_map(|k| element.tags.get(*k));
@@ -5699,6 +5700,7 @@ fn determine_wall_block_from_tags(
         .get("building:material")
         .or_else(|| element.tags.get("building:facade:material"))
         .or_else(|| element.tags.get("facade:material"))
+        .or_else(|| element.tags.get("building:walls"))
         .filter(|m| !painted_metal(m, &element.tags))
     {
         // Brick, stone, render and concrete: the material is the texture and
@@ -10292,12 +10294,87 @@ fn generate_loading_doors(
 }
 
 /// Generates special doors for garages (double door) and sheds (single door)
+/// A row of lock-up garages: two-wide doors with a pier between, along the walls facing the
+/// lane, else along the longest free wall.
+fn place_garage_row(
+    editor: &mut WorldEditor,
+    element: &ProcessedWay,
+    config: &BuildingConfig,
+    facade: &FacadePlan,
+    passages: &CoordinateBitmap,
+) -> bool {
+    let nodes = &element.nodes;
+    let walls: Vec<(usize, &super::building_facade::SegmentFacade)> = facade
+        .segments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.as_ref().map(|s| (i, s)))
+        .filter(|(i, s)| s.class != FacadeClass::Party && s.len >= 5 && *i + 1 < nodes.len())
+        .collect();
+    // Doors run along a long side; a short end on the street is not the access side.
+    let longest = walls.iter().map(|(_, s)| s.len).max().unwrap_or(0);
+    let mut fronts: Vec<(usize, &super::building_facade::SegmentFacade)> = walls
+        .iter()
+        .copied()
+        .filter(|(_, s)| s.class == FacadeClass::Street && s.len * 5 >= longest * 4)
+        .collect();
+    if fronts.is_empty() {
+        fronts.extend(walls.iter().copied().max_by_key(|(i, s)| (s.len, *i)));
+    }
+    let y = config.start_y_offset + config.abs_terrain_offset + 1;
+    let mut placed = false;
+    for (i, seg) in fronts {
+        let points: Vec<(i32, i32)> =
+            bresenham_line(nodes[i].x, 0, nodes[i].z, nodes[i + 1].x, 0, nodes[i + 1].z)
+                .into_iter()
+                .map(|(x, _, z)| (x, z))
+                .collect();
+        let last = points.len() as i32 - 1;
+        let units = last / 3;
+        if units < 1 {
+            continue;
+        }
+        let offset = 1 + (last - 3 * units) / 2;
+        let facing = facing_for_normal(seg.normal.0, seg.normal.1);
+        for k in 0..units {
+            let leaves = [offset + 3 * k, offset + 3 * k + 1].map(|j| points[j as usize]);
+            // On a slanted wall a pair goes only where the two leaves stand in one straight run.
+            let (a, b) = (leaves[0], leaves[1]);
+            if (a.0 - b.0).abs() + (a.1 - b.1).abs() != 1
+                || leaves.iter().any(|&(x, z)| {
+                    passages.contains(x, z) || config.is_photo_column(x, z) || facade.is_party(x, z)
+                })
+            {
+                continue;
+            }
+            for (&(x, z), hinge) in leaves.iter().zip(["left", "right"]) {
+                for (half, dy) in [("lower", 0), ("upper", 1)] {
+                    editor.set_block_with_properties_absolute(
+                        cached_prop_block(
+                            SPRUCE_DOOR_LOWER,
+                            &[("half", half), ("facing", facing), ("hinge", hinge)],
+                        ),
+                        x,
+                        y + dy,
+                        z,
+                        None,
+                        Some(&[]),
+                    );
+                }
+            }
+            placed = true;
+        }
+    }
+    placed
+}
+
 fn generate_special_doors(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
     config: &BuildingConfig,
     wall_outline: &[(i32, i32)],
     building_passages: &CoordinateBitmap,
+    facade: &FacadePlan,
 ) {
     if wall_outline.is_empty() {
         return;
@@ -10313,6 +10390,12 @@ fn generate_special_doors(
     let mut rng = element_rng(element.id);
     let door_y = config.start_y_offset + config.abs_terrain_offset + 1;
 
+    if config.has_garage_door
+        && element.tags.get("building").map(String::as_str) == Some("garages")
+        && place_garage_row(editor, element, config, facade, building_passages)
+    {
+        return;
+    }
     if config.has_garage_door {
         // Place double spruce door on front face
         // Find a suitable wall segment (first one with enough length)
@@ -10993,7 +11076,10 @@ fn tagged_roof_block(
     chosen: Option<Block>,
     rng: &mut impl Rng,
 ) -> Option<Block> {
-    let material = tags.get("roof:material");
+    // Humanitarian mapping names the cover in building:roof.
+    let material = tags
+        .get("roof:material")
+        .or_else(|| tags.get("building:roof"));
     let colour = tags
         .get("roof:colour")
         .and_then(|c| color_text_to_rgb_tuple(c));
@@ -11060,6 +11146,9 @@ fn is_sheet_metal(material: &str) -> bool {
             | "corrugatediron"
             | "corrugatedsteel"
             | "corrugatedmetal"
+            | "ironsheet"
+            | "ironsheets"
+            | "cgi"
     )
 }
 
@@ -16948,7 +17037,14 @@ pub fn generate_buildings(
 
     // Generate special doors (garage doors, shed doors)
     if config.has_garage_door || config.has_single_door {
-        generate_special_doors(editor, element, &config, &wall_outline, effective_passages);
+        generate_special_doors(
+            editor,
+            element,
+            &config,
+            &wall_outline,
+            effective_passages,
+            &facade,
+        );
     }
 
     // Entrance doors overwrite the freshly built wall columns.
@@ -20659,6 +20755,22 @@ fn place_rake_trim(
                 Some(&[AIR]),
                 None,
             );
+            // Under the soffit rule the verge gets one too: the trim's stair upside down,
+            // facing down the slope.
+            if let (RoofCap::Stair(facing, _), true) = (cap, config.trim.soffit) {
+                editor.set_block_with_properties_absolute(
+                    top_stair(create_stair_with_properties(
+                        stair_mat,
+                        facing.opposite(),
+                        StairShape::Straight,
+                    )),
+                    o.0,
+                    y - 1 + abs,
+                    o.1,
+                    None,
+                    None,
+                );
+            }
             trims.push((o, (dx, dz)));
         }
     }

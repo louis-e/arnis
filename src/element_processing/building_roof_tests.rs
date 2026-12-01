@@ -453,6 +453,25 @@ mod slopes {
         assert!((22..=46).all(|x| !name(&none, x, 3, SOUTH).contains("glass")));
     }
 
+    #[test]
+    fn a_row_of_garages_gets_a_door_per_unit_on_the_lane() {
+        let _guard = crate::mapillary::facades::TEST_GLOBALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let editor = build(0, 0, true, &[("building", "garages")]);
+        let doors = (22..=46)
+            .filter(|&x| name(&editor, x, 1, SOUTH).ends_with("_door"))
+            .count();
+        assert!(doors >= 12, "{doors} door leaves");
+        // Piers between the units.
+        let piers = (23..46)
+            .filter(|&x| {
+                !name(&editor, x, 1, SOUTH).ends_with("_door")
+                    && name(&editor, x - 1, 1, SOUTH).ends_with("_door")
+            })
+            .count();
+        assert!(piers >= 5, "{piers} piers");
+    }
 
     #[test]
     fn a_door_four_blocks_up_gets_a_flight_along_the_wall() {
@@ -741,4 +760,38 @@ fn gable_chimneys_stand_on_the_ridge_ends() {
     assert_ne!(a.get_block_absolute(17, ridge + 1, 14), Some(BRICK));
 }
 
+#[test]
+fn the_verge_gets_a_soffit_under_the_rule() {
+    let soffit = gable_with_eave(EaveKind::Plain);
+    // The rake trim west of the gable, one row down the north slope.
+    let y = (BASE..BASE + 10)
+        .find(|&y| {
+            soffit.get_block_absolute(9, y, 11) == Some(BRICK_STAIRS)
+                && half_at(&soffit, 9, y, 11) == "bottom"
+        })
+        .expect("rake trim");
+    assert_eq!(soffit.get_block_absolute(9, y - 1, 11), Some(BRICK_STAIRS));
+    assert_eq!(half_at(&soffit, 9, y - 1, 11), "top");
+}
 
+#[test]
+fn humanitarian_wall_and_roof_tags_name_the_material() {
+    let way = ProcessedWay {
+        id: 5,
+        nodes: vec![],
+        tags: [("building", "house"), ("building:walls", "brick")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    };
+    let mut rng = element_rng(5);
+    let wall = determine_wall_block_from_tags(&way, BuildingCategory::House, &mut rng);
+    assert!(wall.is_some_and(|b| b.name().contains("brick") || b == POLISHED_GRANITE));
+    let roof: HashMap<String, String> = [("building:roof", "iron_sheet")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let block = tagged_roof_block(&roof, true, None, &mut rng);
+    assert!(block.is_some(), "iron sheet names a roof");
+    assert!(is_sheet_metal("iron_sheet"));
+}
