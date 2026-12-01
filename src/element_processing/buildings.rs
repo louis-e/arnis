@@ -19396,7 +19396,8 @@ fn generate_chimney_breast(
                         let c = (x + d.0 * k, z + d.1 * k);
                         !party.contains(&c) && !others.contains(&c)
                     }) && (-2..=2).all(|k| {
-                        // No door, porch or trim on the stretch of wall the breast would cover.
+                        // No door on the stretch of wall, and no porch or steps where the
+                        // breast would stand.
                         let wall = (x + across.0 * k, z + across.1 * k);
                         let out = (wall.0 + d.0, wall.1 + d.1);
                         let ground = editor
@@ -19406,11 +19407,12 @@ fn generate_chimney_breast(
                             editor
                                 .get_block_absolute(wall.0, y + abs, wall.1)
                                 .is_none_or(|b| !b.name().ends_with("_door"))
-                        }) && (ground + 1..eave_y).all(|y| {
-                            editor
-                                .get_block_absolute(out.0, y + abs, out.1)
-                                .is_none_or(|b| b == AIR)
-                        })
+                        }) && (k.abs() > 1
+                            || (ground + 1..=config.start_y_offset + 3).all(|y| {
+                                editor
+                                    .get_block_absolute(out.0, y + abs, out.1)
+                                    .is_none_or(|b| b == AIR)
+                            }))
                     })
                 })
         })
