@@ -160,7 +160,6 @@ pub(super) const PAINTED_ROW_WALLS: WallPool = &[
     (LIGHT_BLUE_TERRACOTTA, 9),
     (CLAY, 9),
     (WHITE_TERRACOTTA, 8),
-    (YELLOW_TERRACOTTA, 6),
 ];
 
 /// Stucco terraces in warm cream, with the odd pastel house.
