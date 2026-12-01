@@ -43,6 +43,8 @@ pub struct GenerationOptions {
     /// fetches. Idle unless the feature is on. Joined below, before the
     /// buildings go up.
     pub facades: crate::mapillary::FacadeJob,
+    /// The world's turn and its unturned area, so the map preview is laid back onto the map.
+    pub preview_turn: Option<(f64, XZBBox)>,
 }
 
 /// Shoelace area of a way's projected ring, in blocks squared.
@@ -3278,23 +3280,29 @@ pub fn generate_world_with_options(
         if let Some(parent) = png_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        let turn = options.preview_turn.clone().filter(|_| one_world.is_none());
+        let shown = turn.as_ref().map_or(&own_rect, |(_, pre)| pre);
         let result = map_preview::PreviewResult {
             png_path: png_path.clone(),
             min_lat: llbbox.min().lat(),
             max_lat: llbbox.max().lat(),
             min_lon: llbbox.min().lng(),
             max_lon: llbbox.max().lng(),
-            min_mc_x: own_rect.min_x(),
-            max_mc_x: own_rect.max_x(),
-            min_mc_z: own_rect.min_z(),
-            max_mc_z: own_rect.max_z(),
+            min_mc_x: shown.min_x(),
+            max_mc_x: shown.max_x(),
+            min_mc_z: shown.min_z(),
+            max_mc_z: shown.max_z(),
         };
         let finalize = move || {
             // Skip if a newer generation already started.
             if !map_preview::epoch_is_current(preview_epoch) {
                 return;
             }
-            match p.finalize(&png_path) {
+            let written = match &turn {
+                Some((angle, pre)) => p.finalize_turned(&png_path, *angle, pre),
+                None => p.finalize(&png_path),
+            };
+            match written {
                 Ok(path) => {
                     if map_preview::record_preview_result(preview_epoch, result) {
                         println!("Map preview saved to: {}", path.display());

@@ -3265,7 +3265,7 @@ fn gui_start_generation(
                 mob_spawning: crate::args::MobSpawning::from_str_lossy(&mob_spawning),
                 map_item,
                 // Frontend refuses previews for rotated worlds, skip the work there.
-                map_preview: !world_format.is_sandbox() && rotation_angle.abs() <= f64::EPSILON,
+                map_preview: !world_format.is_sandbox(),
                 signage: crate::args::SignageLevel::from_str_lossy(&signage),
                 // The settings toggle and the token together: the toggle is what
                 // the user turns off to keep a saved token without paying for the
@@ -3509,6 +3509,7 @@ fn gui_start_generation(
                 luanti_game,
                 ground_level: args.ground_level,
                 facades: crate::mapillary::FacadeJob::default(),
+                preview_turn: None,
             };
 
             // Calculate MC spawn coordinates from lat/lng if spawn point was provided
@@ -3842,8 +3843,6 @@ fn gui_start_generation(
                     let mut args = args;
                     map_transformation::align::settle(&mut args, &parsed_elements, &xzbbox);
                     let turned = args.align_to_streets && args.rotation.abs() > f64::EPSILON;
-                    // As for a typed angle: the map preview covers the unturned area only.
-                    args.map_preview &= !turned;
                     let args = args;
                     let mut generation_options = generation_options.clone();
                     if turned {
@@ -3857,6 +3856,8 @@ fn gui_start_generation(
 
                     // Apply rotation if specified
                     if args.rotation.abs() > f64::EPSILON {
+                        generation_options.preview_turn =
+                            Some((args.rotation.clamp(-90.0, 90.0), xzbbox.clone()));
                         map_transformation::rotate::rotate_world(
                             args.rotation.clamp(-90.0, 90.0),
                             &mut parsed_elements,

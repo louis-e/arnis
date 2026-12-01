@@ -1282,6 +1282,8 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         luanti_game,
         ground_level: args.ground_level,
         facades: facade_job,
+        preview_turn: (args.rotation.abs() > f64::EPSILON)
+            .then(|| (args.rotation.clamp(-90.0, 90.0), pre_rotation_bbox.clone())),
     };
 
     // Generate world
