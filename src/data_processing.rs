@@ -373,8 +373,10 @@ fn process_element(
                     inset_plan: &neighbours.steps,
                     interior_uses,
                 };
+                editor.set_relief_guard(true);
                 let anchor =
                     buildings::generate_buildings(editor, way, args, None, None, &ctx, group_seed);
+                editor.set_relief_guard(false);
                 if signage {
                     signage::generate_building_signage(editor, way, anchor);
                 }
@@ -562,8 +564,6 @@ fn process_element(
                     building_footprints,
                     flood_fill_cache,
                 );
-            } else if way.tags.get("service").map(String::as_str) == Some("siding") {
-                highways::generate_siding(editor, way, bridge_surface);
             } else if let Some(form) = statues::form(&way.tags) {
                 statues::place_on_way(editor, way, form);
             } else if way.tags.get("tomb").map(String::as_str) == Some("pyramid") {
@@ -737,7 +737,9 @@ fn process_element(
                     inset_plan: &neighbours.steps,
                     interior_uses,
                 };
+                editor.set_relief_guard(true);
                 buildings::generate_building_from_relation(editor, rel, args, &ctx, xzbbox);
+                editor.set_relief_guard(false);
             }
             Some(RelationArea::Water) => {
                 water_areas::generate_water_areas_from_relation(
@@ -990,6 +992,17 @@ fn macos_available_memory_mb() -> Option<u64> {
         .then(|| total / 100 * u64::from(level) / (1024 * 1024))
 }
 
+/// Where a signal pole or a crossing mast may stand: off walls, and a block clear of mapped
+/// water, whose banks and the water under a bridge's ends reach a block past the map.
+fn post_stands(
+    editor: &WorldEditor,
+    walls: &crate::floodfill_cache::CoordinateBitmap,
+    x: i32,
+    z: i32,
+) -> bool {
+    !walls.contains(x, z) && (-1..=1).all(|dx| (-1..=1).all(|dz| !editor.water_at(x + dx, z + dz)))
+}
+
 /// Generate world with explicit format options (used by GUI for Bedrock support)
 #[allow(clippy::too_many_arguments)]
 pub fn generate_world_with_options(
@@ -1110,6 +1123,7 @@ pub fn generate_world_with_options(
             args.disable_height_limit,
         )
     };
+    editor.set_narrow_to_paths(one_world.is_none());
     // Voxy and DH render from stored light, so an unlit LOD cache would be a
     // black horizon. The toggles imply baked lighting rather than silently
     // producing that. A One World builds its caches from every region after the run.
@@ -1396,7 +1410,8 @@ pub fn generate_world_with_options(
     emit_gui_progress_update(19.5, "Processing data...");
 
     // Build highway connectivity map once before processing
-    let mut highway_connectivity = highways::build_highway_connectivity_map(&elements);
+    let mut highway_connectivity = highways::build_highway_connectivity_map(&elements)
+        .with_junction_reach(&elements, args.scale);
     // Each area clips ways at its own padding, so roads keep level where areas meet; a piece
     // meets its neighbours at its own edge, not its halo's.
     if one_world.is_some() {
@@ -1481,6 +1496,24 @@ pub fn generate_world_with_options(
     let water_areas = Arc::new(flood_fill_cache.collect_water_areas(&elements, &clip_bbox));
     editor.set_water_areas(Arc::clone(&water_areas));
 
+    // Streets a block below their sidewalks. A One World piece decides its streets from its own
+    // part of the map, which could disagree across a seam, so the pieces stay level.
+    let lowered_streets = args.lowered_streets
+        && one_world.is_none()
+        && args.units.one_world_unit.is_none()
+        && !args.hytale;
+
+    // Before the road masks, which leave a bridge's ramps level.
+    let bridge_outlines =
+        crate::element_processing::bridge_styles::BridgeOutlineIndex::build(&elements);
+    let bridge_structures = bridges::BridgeStructureMap::build(
+        &elements,
+        &editor,
+        &highway_connectivity,
+        &bridge_outlines,
+        args.scale,
+    );
+
     // Pre-build a bitmap of every (x, z) block coordinate covered by a rendered
     // road or path surface. Uses the same Bresenham + block_range geometry as
     // generate_highways_internal, so the bitmap is a 1:1 match of what gets placed.
@@ -1501,6 +1534,8 @@ pub fn generate_world_with_options(
                 args.scale,
                 args.water.water_detail,
                 &wall_footprints,
+                lowered_streets,
+                Some(&bridge_structures),
             )
         },
         || {
@@ -1556,6 +1591,8 @@ pub fn generate_world_with_options(
         paths: mapped_paths,
         cut: road_cut,
         junctions: road_junctions,
+        sunk: sunk_streets,
+        walks_by_sunk,
     } = road_coords;
     let kerb_strips = Arc::new(kerb_strips);
     for (x, z) in kerb_strips.cells() {
@@ -1583,6 +1620,18 @@ pub fn generate_world_with_options(
     editor.set_sealed_surface(Arc::clone(&sealed_surface));
 
     editor.set_carriageway(Arc::clone(&carriageway));
+    let sunk_streets = Arc::new(sunk_streets);
+    let squares = Arc::new(if lowered_streets {
+        highways::square_cells(&elements, &sunk_streets, args.scale)
+    } else {
+        Default::default()
+    });
+    editor.set_squares(Arc::clone(&squares));
+    let walks_by_sunk = Arc::new(walks_by_sunk);
+    editor.set_walks_by_sunk(Arc::clone(&walks_by_sunk));
+    if lowered_streets {
+        editor.set_sunk_streets(Arc::clone(&sunk_streets));
+    }
     let mapped_paths = Arc::new(mapped_paths);
     editor.set_mapped_paths(Arc::clone(&mapped_paths));
     let road_junctions = Arc::new(road_junctions);
@@ -1642,6 +1691,10 @@ pub fn generate_world_with_options(
                 sign_region.drives_on_left(),
                 &road_mask,
                 &mapped_paths,
+                crate::element_processing::traffic_lights::Ground {
+                    stands: &|x, z| post_stands(&editor, &wall_footprints, x, z),
+                    lane: &|x, z| carriageway.contains(x, z),
+                },
                 extras.traffic_lights,
             ),
         )
@@ -1702,15 +1755,6 @@ pub fn generate_world_with_options(
         party_tops,
     };
 
-    let bridge_outlines =
-        crate::element_processing::bridge_styles::BridgeOutlineIndex::build(&elements);
-    let bridge_structures = bridges::BridgeStructureMap::build(
-        &elements,
-        &editor,
-        &highway_connectivity,
-        &bridge_outlines,
-        args.scale,
-    );
     let bridge_surface = bridges::BridgeSurfaceMap::build(
         &elements,
         &bridge_structures,
@@ -1821,6 +1865,10 @@ pub fn generate_world_with_options(
     let crossings = {
         use crate::element_processing::level_crossings::{CrossingPlan, Draw};
         let drives_on_left = sign_region.drives_on_left();
+        let post_ground = crate::element_processing::traffic_lights::Ground {
+            stands: &|x, z| post_stands(&editor, &wall_footprints, x, z),
+            lane: &|x, z| carriageway.contains(x, z),
+        };
         match planned_trains
             .as_ref()
             .filter(|net| java && !net.is_empty())
@@ -1831,10 +1879,18 @@ pub fn generate_world_with_options(
                 args.scale,
                 drives_on_left,
                 &road_mask,
+                post_ground,
             )),
             None => (!args.skip_objects()).then(|| {
                 let draw = if java { Draw::Displays } else { Draw::Blocks };
-                CrossingPlan::standing(&elements, args.scale, drives_on_left, &road_mask, draw)
+                CrossingPlan::standing(
+                    &elements,
+                    args.scale,
+                    drives_on_left,
+                    &road_mask,
+                    post_ground,
+                    draw,
+                )
             }),
         }
     }
@@ -2315,6 +2371,7 @@ pub fn generate_world_with_options(
                 None,
                 false,
             );
+            tile_editor.set_narrow_to_paths(one_world.is_none());
             tile_editor.set_ground(Arc::clone(&ground));
             tile_editor.set_water_field(Arc::clone(&big_water_field));
             tile_editor.set_ground_origin(xzbbox.min_x(), xzbbox.min_z());
@@ -2327,6 +2384,11 @@ pub fn generate_world_with_options(
             }
             tile_editor.set_sealed_surface(Arc::clone(&sealed_surface));
             tile_editor.set_carriageway(Arc::clone(&carriageway));
+            if lowered_streets {
+                tile_editor.set_sunk_streets(Arc::clone(&sunk_streets));
+                tile_editor.set_squares(Arc::clone(&squares));
+                tile_editor.set_walks_by_sunk(Arc::clone(&walks_by_sunk));
+            }
             tile_editor.set_mapped_paths(Arc::clone(&mapped_paths));
             tile_editor.set_junctions(Arc::clone(&road_junctions));
             tile_editor.set_kerb_strips(Arc::clone(&kerb_strips));

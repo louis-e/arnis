@@ -133,6 +133,7 @@ const SETTINGS = [
   { id: 'rotation-angle-input', kind: 'number', store: NONE },
   // A preference, unlike the angle: it holds for every area.
   { id: 'align-streets-toggle', kind: 'checkbox', store: OWN },
+  { id: 'lowered-streets-toggle', kind: 'checkbox', store: OWN },
 
   { id: 'enable-luanti-toggle', kind: 'checkbox', store: EXTERNAL },
   // Turning Hytale off gives Advanced back, so a reset does it before resetting Advanced.

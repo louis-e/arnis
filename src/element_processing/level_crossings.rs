@@ -21,7 +21,7 @@ use crate::block_definitions::{
 use crate::element_processing::cars::drivable;
 use crate::element_processing::highways::highway_block_range;
 use crate::element_processing::road_markings::oneway_sign;
-use crate::element_processing::traffic_lights::{kerb_side, yaw_of};
+use crate::element_processing::traffic_lights::{kerb_side, yaw_of, Ground};
 use crate::element_processing::trains::{Mode, TrackAt, TrainNetwork};
 use crate::floodfill_cache::RoadMaskBitmap;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
@@ -300,6 +300,7 @@ impl CrossingPlan {
         scale: f64,
         drives_on_left: bool,
         road_mask: &RoadMaskBitmap,
+        ground: Ground<'_>,
     ) -> Self {
         Self::plan(
             elements,
@@ -307,6 +308,7 @@ impl CrossingPlan {
             scale,
             drives_on_left,
             road_mask,
+            ground,
             Draw::Models,
         )
     }
@@ -318,9 +320,18 @@ impl CrossingPlan {
         scale: f64,
         drives_on_left: bool,
         road_mask: &RoadMaskBitmap,
+        ground: Ground<'_>,
         draw: Draw,
     ) -> Self {
-        Self::plan(elements, None, scale, drives_on_left, road_mask, draw)
+        Self::plan(
+            elements,
+            None,
+            scale,
+            drives_on_left,
+            road_mask,
+            ground,
+            draw,
+        )
     }
 
     fn plan(
@@ -329,6 +340,7 @@ impl CrossingPlan {
         scale: f64,
         drives_on_left: bool,
         road_mask: &RoadMaskBitmap,
+        ground: Ground<'_>,
         draw: Draw,
     ) -> Self {
         let size = scale.clamp(0.6, 2.0);
@@ -479,10 +491,21 @@ impl CrossingPlan {
                             (origin.1 + side.1 * f64::from(off)).floor() as i32,
                         )
                     };
-                    let post = (half + 1..=half + KERB_REACH)
+                    let off = (half + 1..=half + KERB_REACH)
+                        .find(|&off| {
+                            let (x, z) = cell(off);
+                            !road_mask.contains(x, z)
+                        })
+                        .unwrap_or(half + 1);
+                    // Never in a wall, water or a lane: before a wall the road's own edge,
+                    // or no mast.
+                    let Some(post) = [off, off - 1]
+                        .into_iter()
                         .map(cell)
-                        .find(|&(x, z)| !road_mask.contains(x, z))
-                        .unwrap_or_else(|| cell(half + 1));
+                        .find(|&(x, z)| (ground.stands)(x, z) && !(ground.lane)(x, z))
+                    else {
+                        continue;
+                    };
                     // From the mast in to the middle of a two-way road, or right across a
                     // one-way one.
                     let out = (f64::from(post.0) + 0.5 - origin.0) * side.0
@@ -628,7 +651,9 @@ impl CrossingPlan {
             if !plan.crossings[x].lamps {
                 continue;
             }
-            plan.signed.extend(&cluster.nodes);
+            if !cluster.gates.is_empty() {
+                plan.signed.extend(&cluster.nodes);
+            }
             for gate in &cluster.gates {
                 let g = plan.gates.len();
                 plan.gates.push(Gate {
@@ -1526,11 +1551,18 @@ pub(crate) mod scene {
     }
 
     pub(crate) fn plan(elements: &[ProcessedElement], drives_on_left: bool) -> CrossingPlan {
-        CrossingPlan::build(elements, &trains(elements), 1.0, drives_on_left, &mask())
+        CrossingPlan::build(
+            elements,
+            &trains(elements),
+            1.0,
+            drives_on_left,
+            &mask(),
+            Ground::open(),
+        )
     }
 
     pub(crate) fn standing(elements: &[ProcessedElement], draw: Draw) -> CrossingPlan {
-        CrossingPlan::standing(elements, 1.0, false, &mask(), draw)
+        CrossingPlan::standing(elements, 1.0, false, &mask(), Ground::open(), draw)
     }
 }
 
@@ -2102,7 +2134,14 @@ mod tests {
     fn the_pack_closes_a_crossing_for_every_train_of_its_timetable() {
         let elements = scene::elements(&[], &[]);
         let trains = scene::trains(&elements);
-        let plan = CrossingPlan::build(&elements, &trains, 1.0, false, &scene::mask());
+        let plan = CrossingPlan::build(
+            &elements,
+            &trains,
+            1.0,
+            false,
+            &scene::mask(),
+            Ground::open(),
+        );
         let functions = plan.pack_functions(&trains, |_| true);
         let text = |name: &str| {
             functions

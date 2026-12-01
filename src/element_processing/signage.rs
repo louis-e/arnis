@@ -44,6 +44,12 @@ pub struct IntersectionPost {
 /// Node id -> post; built once before element processing.
 pub type IntersectionIndex = HashMap<u64, IntersectionPost>;
 
+/// A level crossing node and the headings of the tracks over it.
+pub type CrossingRails = ((i32, i32), Vec<(f64, f64)>);
+
+/// A track through a level crossing node: the node and the track's heading.
+type TrackLine = ((i32, i32), (f64, f64));
+
 /// Everything the placement code needs; shared read-only across tile threads.
 pub struct SignageContext {
     pub registry: DecalRegistry,
@@ -52,6 +58,8 @@ pub struct SignageContext {
     pub intersections: IntersectionIndex,
     /// Node id -> which way its stop, give-way or crossing sign faces.
     pub node_headings: HashMap<u64, NodeSignHeading>,
+    /// Level crossing node -> where it is and the headings of the tracks over it.
+    pub crossing_rails: HashMap<u64, CrossingRails>,
     pub scale: f64,
     /// Placement tally for the end-of-run summary.
     report: Mutex<PlacementReport>,
@@ -73,6 +81,7 @@ impl SignageContext {
             region: SignRegion::Germanic,
             intersections: IntersectionIndex::new(),
             node_headings: HashMap::new(),
+            crossing_rails: HashMap::new(),
             scale: 1.0,
             report: Mutex::new(PlacementReport::new()),
         }
@@ -81,6 +90,7 @@ impl SignageContext {
     /// Frees what only element placement reads: the node sign headings.
     pub fn release_placement_masks(&mut self) {
         self.node_headings = HashMap::new();
+        self.crossing_rails = HashMap::new();
     }
 
     fn has(&self, key: &DecalKey) -> bool {
@@ -752,6 +762,28 @@ impl<'a> RoadNet<'a> {
     }
 }
 
+/// Each level crossing node, where it is and the headings of the tracks over it.
+pub fn build_crossing_rails(elements: &[ProcessedElement]) -> HashMap<u64, CrossingRails> {
+    let mut out: HashMap<u64, CrossingRails> = HashMap::new();
+    for element in elements {
+        let ProcessedElement::Way(way) = element else {
+            continue;
+        };
+        if !way.tags.contains_key("railway") {
+            continue;
+        }
+        for (i, node) in way.nodes.iter().enumerate() {
+            if node.tags.get("railway").map(String::as_str) == Some("level_crossing") {
+                if let Some(dir) = way_direction_at(&way.nodes, i) {
+                    let rails = out.entry(node.id).or_insert(((node.x, node.z), Vec::new()));
+                    rails.1.push(dir);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Heading for every stop, give-way and crossing node on a road. Stop and give-way signs are
 /// for the traffic `direction` names, else the traffic a one-way road carries, else the
 /// traffic driving to the nearest junction along the road. A node that is itself a junction
@@ -988,6 +1020,7 @@ pub fn build_context(
     let region = SignRegion::detect(lat, lon);
     let intersections = build_intersection_index(elements, args.scale);
     let node_headings = build_node_headings(elements, level, args.scale);
+    let crossing_rails = build_crossing_rails(elements);
 
     let mut keys: BTreeSet<DecalKey> = BTreeSet::new();
     for element in elements {
@@ -1010,6 +1043,7 @@ pub fn build_context(
         region,
         intersections,
         node_headings,
+        crossing_rails,
         scale: args.scale,
         report: Mutex::new(PlacementReport::new()),
     })
@@ -1892,6 +1926,19 @@ pub fn generate_highway_node_signage(
     };
     let (x, z) = (node.x, node.z);
     let heading = ctx.node_headings.get(&node.id).copied();
+    if ctx.crossing_rails.contains_key(&node.id) {
+        // The tracks of every crossing nearby, so a cross between two tracks clears both.
+        let rails: Vec<TrackLine> = ctx
+            .crossing_rails
+            .values()
+            .filter(|(at, _)| (at.0 - x).abs() <= 12 && (at.1 - z).abs() <= 12)
+            .flat_map(|(at, dirs)| dirs.iter().map(move |&d| (*at, d)))
+            .collect();
+        crossing_posts(
+            editor, &ctx, node, &rails, heading, footprints, road_mask, &key,
+        );
+        return;
+    }
     // With a known heading the post stands past the kerb that traffic keeps to.
     let kerb = heading.and_then(|h| kerb_beside(editor, &ctx, x, z, h, footprints));
     let (px, pz) = match kerb {
@@ -1935,6 +1982,82 @@ pub fn generate_highway_node_signage(
     }
     if placed {
         ctx.note("stop/give-way/crossing signs", px, head, pz);
+    }
+}
+
+/// A level crossing's cross on each approach, on its kerb, set back clear of the tracks and
+/// facing the traffic coming; or, with no road to go by, on the nearest cell clear of them.
+#[allow(clippy::too_many_arguments)]
+fn crossing_posts(
+    editor: &mut WorldEditor,
+    ctx: &SignageContext,
+    node: &ProcessedNode,
+    rails: &[TrackLine],
+    heading: Option<NodeSignHeading>,
+    footprints: &BuildingFootprintBitmap,
+    road_mask: &RoadMaskBitmap,
+    key: &DecalKey,
+) {
+    let (x, z) = (node.x, node.z);
+    let gap = 2.5 * ctx.scale.max(1.0);
+    let clear = |cx: i32, cz: i32| {
+        rails.iter().all(|&((tx, tz), r)| {
+            let (dx, dz) = (f64::from(cx - tx), f64::from(cz - tz));
+            (dx * r.1 - dz * r.0).abs() >= gap
+        })
+    };
+    let mut posts: Vec<((i32, i32), i8)> = Vec::new();
+    if let Some(h) = heading {
+        let mut ways = vec![h.dir];
+        if h.both_ways {
+            ways.push((-h.dir.0, -h.dir.1));
+        }
+        for d in ways {
+            let back = (1..=8).find_map(|s| {
+                let s = f64::from(s);
+                let (ox, oz) = (x - (d.0 * s).round() as i32, z - (d.1 * s).round() as i32);
+                kerb_beside(
+                    editor,
+                    ctx,
+                    ox,
+                    oz,
+                    NodeSignHeading { dir: d, ..h },
+                    footprints,
+                )
+                .filter(|&(cx, cz)| clear(cx, cz))
+            });
+            if let Some(p) = back {
+                posts.push((p, facing_for_dir(-d.0, -d.1)));
+            }
+        }
+    }
+    if posts.is_empty() {
+        let reach = 10;
+        let mut near: Vec<(i32, i32)> = (-reach..=reach)
+            .flat_map(|dx| (-reach..=reach).map(move |dz| (dx, dz)))
+            .filter(|&(dx, dz)| dx * dx + dz * dz <= reach * reach)
+            .collect();
+        near.sort_by_key(|&(dx, dz)| dx * dx + dz * dz);
+        if let Some(p) = near
+            .into_iter()
+            .map(|(dx, dz)| (x + dx, z + dz))
+            .find(|&(cx, cz)| {
+                editor.owns(cx, cz)
+                    && clear(cx, cz)
+                    && !road_mask.contains(cx, cz)
+                    && post_ground(editor, footprints, cx, cz, POST_SHAFT + 1).is_some()
+            })
+        {
+            posts.push((p, facing_for_dir(f64::from(x - p.0), f64::from(z - p.1))));
+        }
+    }
+    for ((px, pz), facing) in posts {
+        let ground = editor.get_absolute_y(px, 0, pz);
+        if let Some(head) = traffic_sign_post(editor, px, ground, pz) {
+            if editor.place_decal(px, head, pz, facing, key) {
+                ctx.note("stop/give-way/crossing signs", px, head, pz);
+            }
+        }
     }
 }
 
@@ -2905,6 +3028,54 @@ mod tests {
         // parking row, not in it.
         assert!(x < 28, "west kerb: {frames:?}");
         assert_eq!(z, 19, "frame on the north face: {frames:?}");
+    }
+
+    #[test]
+    fn level_crossing_crosses_stand_clear_of_the_tracks_on_each_approach() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(64.0, 64.0).unwrap();
+        let mut editor = crate::element_processing::building_test_support::test_editor(&xzbbox);
+        let key = DecalKey::Traffic(TrafficSign::LevelCrossing);
+        let mut ctx = test_ctx(vec![key.clone()]);
+        // A road along z, lanes x = 30..=34, crossed by a track along x at z = 32.
+        let mut carriageway = crate::floodfill_cache::CoordinateBitmap::new(&xzbbox);
+        for z in 0..64 {
+            for x in 30..=34 {
+                carriageway.set(x, z);
+            }
+        }
+        editor.set_carriageway(std::sync::Arc::new(carriageway));
+        ctx.node_headings.insert(
+            7,
+            NodeSignHeading {
+                dir: (0.0, 1.0),
+                both_ways: true,
+                kerb: 2,
+            },
+        );
+        ctx.crossing_rails.insert(7, ((32, 32), vec![(1.0, 0.0)]));
+        let ctx = std::sync::Arc::new(ctx);
+        editor.set_map_decals(true);
+        editor.set_signage(std::sync::Arc::clone(&ctx));
+
+        let node = sign_node(7, 32, 32, &[("railway", "level_crossing")]);
+        let empty = crate::floodfill_cache::CoordinateBitmap::new_empty();
+        generate_highway_node_signage(&mut editor, &node, &empty, &empty);
+
+        let frames: Vec<(i32, i32, i32)> = editor
+            .item_frames()
+            .iter()
+            .map(|f| (f.x, f.y, f.z))
+            .collect();
+        assert_eq!(frames.len(), 2, "{frames:?}");
+        // Southbound on the west kerb before the track, northbound on the east one after it.
+        assert!(
+            frames.iter().any(|&(x, _, z)| x < 30 && z < 30),
+            "{frames:?}"
+        );
+        assert!(
+            frames.iter().any(|&(x, _, z)| x > 34 && z > 34),
+            "{frames:?}"
+        );
     }
 
     #[test]

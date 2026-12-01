@@ -4167,6 +4167,7 @@ function applyOneWorldPins(info) {
   if (rotationInput && parseFloat(rotationInput.value) !== 0 && window.updateRotation) window.updateRotation(0);
   setSettingsRowAvailable('rotation-angle-input', false, 'reason_not_one_world');
   setSettingsRowAvailable('align-streets-toggle', false, 'reason_not_one_world');
+  setSettingsRowAvailable('lowered-streets-toggle', false, 'reason_not_one_world');
   postToMap({ type: 'setRotationLocked', locked: true });
   syncShapesRect();
 
@@ -4195,6 +4196,7 @@ function releaseOneWorldPins() {
   pinGroundLevel(null);
   setSettingsRowAvailable('rotation-angle-input', true);
   setSettingsRowAvailable('align-streets-toggle', true);
+  setSettingsRowAvailable('lowered-streets-toggle', true);
   if (window.refreshAlignStreets) window.refreshAlignStreets();
   restoreNaturalRows();
   postToMap({ type: 'setRotationLocked', locked: false });
@@ -5212,6 +5214,7 @@ async function startGeneration(confirmed = false, prewarm = false) {
         worldFormat: getEffectiveWorldFormat(),
         rotationAngle: rotationAngle,
         alignToStreets: alignToStreets,
+        loweredStreets: !oneWorld && document.getElementById("lowered-streets-toggle").checked,
         celestialBodyName: selectedCelestialBody,
         pauseMenu: gameplayToggle('pause-menu-toggle'),
         discoveries: gameplayToggle('discoveries-toggle'),

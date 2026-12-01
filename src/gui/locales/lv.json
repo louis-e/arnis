@@ -879,5 +879,8 @@
   "lidar_limit": "Lejupielādes limits",
   "lidar_limit_desc": "Cik daudz lāzera datu lejupielādē viena palaišana.",
   "lidar_limit_tip": "Cik daudz lāzera datu lejupielādē viena palaišana. Kešatmiņā esošie neskaitās. Pārsniedzot palaišana turpinās bez tiem. Viens km² ir ap 100–300 MB.",
-  "lidar_over_limit": "Lāzera dati izlaisti: apgabalam vajag ap {mb} MB, vairāk nekā Lejupielādes limits ({limit} MB). Palieliniet to: Personalizācijas iestatījumi > Papildu > Lāzera dati."
+  "lidar_over_limit": "Lāzera dati izlaisti: apgabalam vajag ap {mb} MB, vairāk nekā Lejupielādes limits ({limit} MB). Palieliniet to: Personalizācijas iestatījumi > Papildu > Lāzera dati.",
+  "lowered_streets": "Pazeminātas ielas",
+  "lowered_streets_desc": "Pilsētas ielas ir bloku zemāk par ietvi, ar apmali.",
+  "lowered_streets_tip": "Apbūvētās vietās ielas ar ietvēm ir bloku zemāk par ietvi, ar akmens apmali. Iebrauktuves, stāvvietas, tilti un lauku ceļi paliek vienā līmenī."
 }

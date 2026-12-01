@@ -879,5 +879,8 @@
   "lidar_limit": "Limite de téléchargement",
   "lidar_limit_desc": "Maximum téléchargé par génération pour le laser.",
   "lidar_limit_tip": "Maximum téléchargé par génération pour les données laser. Les scans en cache ne comptent pas. Au-delà, la génération continue sans eux. Un km² fait environ 100–300 Mo.",
-  "lidar_over_limit": "Données laser ignorées : la zone demande environ {mb} MB, plus que la Limite de téléchargement de {limit} MB. Augmentez-la dans Paramètres de personnalisation > Avancé > Données laser."
+  "lidar_over_limit": "Données laser ignorées : la zone demande environ {mb} MB, plus que la Limite de téléchargement de {limit} MB. Augmentez-la dans Paramètres de personnalisation > Avancé > Données laser.",
+  "lowered_streets": "Rues abaissées",
+  "lowered_streets_desc": "Les rues en ville sont un bloc sous le trottoir, avec une bordure.",
+  "lowered_streets_tip": "En zone bâtie, les rues avec trottoir sont un bloc plus bas que celui-ci, avec une bordure en pierre. Les entrées de garage, les parkings, les ponts et les routes de campagne restent de plain-pied."
 }

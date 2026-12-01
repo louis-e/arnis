@@ -822,7 +822,6 @@
   "projects_upkeep": "Light & LODs",
   "projects_upkeep_tip": "Bakes light into the areas built without it and builds the Voxy and Distant Horizons LOD caches over every area, as Bake lighting and the Pre-generate LOD settings ask. Nothing is generated.",
   "projects_upkeep_none": "Nothing to do yet. Turn on one of these first:",
-  "projects_upkeep_none": "Nothing to do yet. Turn on one of these first:",
   "projects_empty": "No worlds yet. Build one with One World on.",
   "projects_view": "View",
   "projects_view_list": "List",
@@ -880,5 +879,8 @@
   "lidar_limit": "Download Limit",
   "lidar_limit_desc": "Most a run downloads for laser data.",
   "lidar_limit_tip": "Most a run downloads for laser data. Cached scans do not count. Past it the run goes on without them. A square kilometre is about 100–300 MB.",
-  "lidar_over_limit": "Laser data skipped: the area needs about {mb} MB, more than the Download Limit of {limit} MB. Raise it under Settings > Advanced > Laser Data."
+  "lidar_over_limit": "Laser data skipped: the area needs about {mb} MB, more than the Download Limit of {limit} MB. Raise it under Settings > Advanced > Laser Data.",
+  "lowered_streets": "Lowered Streets",
+  "lowered_streets_desc": "City streets sit a block below the sidewalk, edged by a curb.",
+  "lowered_streets_tip": "In built-up areas, streets with sidewalks sit one block below the sidewalk, edged by a stone curb. Driveways, parking lots, bridges and country roads stay level."
 }

@@ -286,6 +286,11 @@ pub struct Args {
     #[arg(long, default_value_t = false)]
     pub align_to_streets: bool,
 
+    /// City streets a block below their sidewalks, edged by a stone curb (off with
+    /// --lowered-streets=false; not in One World pieces)
+    #[arg(long = "lowered-streets", default_value_t = true, action = ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
+    pub lowered_streets: bool,
+
     /// Keep the vanilla build height (Y -64 to 319) and compress taller terrain to fit. By
     /// default an area that needs more room gets a bundled pack that extends the build
     /// height (Java 1.21.4+: Y -2032 to 2031, experimental; Bedrock 1.21.120+: up to Y 511).

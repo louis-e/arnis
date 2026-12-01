@@ -879,5 +879,8 @@
   "lidar_limit": "Limit pobierania",
   "lidar_limit_desc": "Najwięcej danych laserowych na jedno uruchomienie.",
   "lidar_limit_tip": "Najwięcej danych laserowych pobieranych na jedno uruchomienie. Skany w pamięci podręcznej się nie liczą. Powyżej generowanie idzie bez nich. Jeden km² to około 100–300 MB.",
-  "lidar_over_limit": "Pominięto dane laserowe: obszar wymaga ok. {mb} MB, więcej niż Limit pobierania ({limit} MB). Zwiększ go w Ustawienia personalizacji > Zaawansowane > Dane laserowe."
+  "lidar_over_limit": "Pominięto dane laserowe: obszar wymaga ok. {mb} MB, więcej niż Limit pobierania ({limit} MB). Zwiększ go w Ustawienia personalizacji > Zaawansowane > Dane laserowe.",
+  "lowered_streets": "Obniżone ulice",
+  "lowered_streets_desc": "Ulice w mieście leżą blok niżej niż chodnik, z krawężnikiem.",
+  "lowered_streets_tip": "W zabudowie ulice z chodnikami leżą blok niżej niż chodnik i są obramowane kamiennym krawężnikiem. Wjazdy, parkingi, mosty i drogi poza miastem zostają na jednym poziomie."
 }
