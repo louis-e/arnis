@@ -2464,11 +2464,25 @@ fn street_step(
             return 0;
         }
         let top = street_level;
-        let open = editor
+        // Grass and flowers on a verge give way to its curb.
+        let cover = editor
             .get_block_absolute(x, top + 1, z)
-            .is_none_or(|b| b == SNOW_LAYER);
+            .filter(|&b| ground_cover(b));
+        let open = cover.is_some()
+            || editor
+                .get_block_absolute(x, top + 1, z)
+                .is_none_or(|b| b == SNOW_LAYER);
         match editor.get_block_absolute(x, top, z) {
             Some(surface) if open => {
+                if let Some(plant) = cover {
+                    editor.clear_block_absolute(x, top + 1, z);
+                    if editor
+                        .get_block_absolute(x, top + 2, z)
+                        .is_some_and(|b| b.name() == plant.name())
+                    {
+                        editor.clear_block_absolute(x, top + 2, z);
+                    }
+                }
                 let lanes = editor.on_carriageway(x, z);
                 let driven = lanes.then_some(STONE_BLOCK_SLAB);
                 // Only a level road's lanes keep their dark slab; a walkway or a car park laid
@@ -2544,6 +2558,25 @@ fn street_step(
         }
         _ => 0,
     }
+}
+
+/// Grass, ferns and flowers growing on the ground.
+fn ground_cover(block: Block) -> bool {
+    let name = block.name();
+    matches!(
+        name,
+        "short_grass"
+            | "tall_grass"
+            | "fern"
+            | "large_fern"
+            | "dandelion"
+            | "poppy"
+            | "allium"
+            | "cornflower"
+            | "oxeye_daisy"
+            | "azure_bluet"
+            | "lily_of_the_valley"
+    ) || name.ends_with("_tulip")
 }
 
 /// The surfaces a road is laid in, paint included.
@@ -2900,6 +2933,26 @@ mod tests {
         }
         editor.set_block_absolute(BARREL, 5, 3, 40, None, None);
         editor
+    }
+
+    #[test]
+    fn grass_and_flowers_on_a_verge_give_way_to_its_curb() {
+        use crate::block_definitions::{GRASS, GRASS_BLOCK, TALL_GRASS_BOTTOM, TALL_GRASS_TOP};
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        let mut e = sunk_street_world(&bbox);
+        for z in [50, 51] {
+            e.set_block_absolute(GRASS_BLOCK, 15, 0, z, None, Some(&[]));
+        }
+        e.set_block_absolute(GRASS, 15, 1, 50, None, None);
+        e.set_block_absolute(TALL_GRASS_BOTTOM, 15, 1, 51, None, None);
+        e.set_block_absolute(TALL_GRASS_TOP, 15, 2, 51, None, None);
+        let cells: Vec<(i32, i32)> = (0..64).flat_map(|x| (0..64).map(move |z| (x, z))).collect();
+        step_all(&mut e, &cells);
+        for z in [50, 51] {
+            assert_eq!(e.get_block_absolute(15, 1, z), Some(STONE_STAIRS), "z={z}");
+            assert_eq!(e.get_block_absolute(15, 2, z), None, "z={z}");
+            assert_eq!(e.get_block_absolute(15, 3, z), None, "z={z}");
+        }
     }
 
     fn sidewalk_y(x: i32) -> i32 {
