@@ -267,10 +267,12 @@ fn tradition_of(f: &RowFacts) -> Option<Tradition> {
                 f.era == ArchEra::HistoricOrnate || f.building_type == "terrace",
                 |y| y < 1914,
             );
+        // A row house stands on a lot or two, 15 m of street at most.
         housing
             && victorian
             && (2..=max_storeys).contains(&f.storeys)
             && f.footprint_m2 <= 800.0
+            && f.frontage_m <= 15.0
             && (f.attached || f.frontage_m <= detached_frontage)
     })
 }
@@ -437,8 +439,8 @@ pub(super) fn row_kit(f: &KitFacts) -> Option<RowKit> {
 
 /// How far from a street a building may stand and still front it.
 const STREET_REACH_M: f64 = 30.0;
-/// Street front one run covers at most: the few houses a builder put up together.
-const RUN_M: f64 = 24.0;
+/// Most houses in one run: the few a builder put up together.
+const RUN_HOUSES: usize = 4;
 /// Buildings this close stand against each other, as the facade plan reads a party wall.
 const ATTACHED_GAP: f64 = 2.0;
 const GRID: i32 = 64;
@@ -705,8 +707,7 @@ impl RowRuns {
             let r = root(&mut parent, i);
             clusters.entry(r).or_default().push(i);
         }
-        // A long cluster splits into runs along the street.
-        let run_len = RUN_M * scale;
+        // A long cluster splits into even runs, counted so rounding never moves a split.
         let mut by_way = FnvHashMap::default();
         for members in clusters.values_mut() {
             members.sort_by(|&a, &b| {
@@ -715,21 +716,14 @@ impl RowRuns {
                     .total_cmp(&fronting[b].along)
                     .then(fronting[a].id.cmp(&fronting[b].id))
             });
-            let mut start = 0;
-            while start < members.len() {
-                let from = fronting[members[start]].along;
-                let end = members[start..]
-                    .iter()
-                    .position(|&m| fronting[m].along - from >= run_len)
-                    .map_or(members.len(), |k| start + k);
-                let chunk = &members[start..end];
+            let size = members.len().div_ceil(members.len().div_ceil(RUN_HOUSES));
+            for chunk in members.chunks(size) {
                 let street = fronting[chunk[0]].street;
                 let first = chunk.iter().map(|&m| fronting[m].id).min().unwrap_or(0);
                 let run = mix(street, first);
                 for &m in chunk {
                     by_way.insert(fronting[m].id, (street, run));
                 }
-                start = end;
             }
         }
         Self { by_way }
@@ -1789,6 +1783,7 @@ mod tests {
                 r.frontage_m = 30.0;
             },
             |r| r.storeys = 6,
+            |r| r.frontage_m = 20.0,
             |r| r.era = ArchEra::Contemporary,
         ] {
             assert!(row_run(&with(facts(sf_place, na), edit).row).is_none());
@@ -1858,17 +1853,13 @@ mod tests {
             assert!(near.iter().all(|r| r.0 == near[0].0), "{deg}°");
             assert!(far.iter().all(|r| r.0 == far[0].0), "{deg}°");
             assert_ne!(near[0].0, far[0].0);
-            // The gap splits the row; each half runs on in runs of about four houses.
+            // The gap splits the row; each half of six makes two runs of three.
             for side in [&near, &far] {
-                assert_eq!(side[0].1, side[1].1, "{deg}°");
-                assert_eq!(side[2].1, side[3].1, "{deg}°");
-                assert_ne!(side[5].1, side[6].1, "{deg}°: the gap");
+                for (a, b) in [(0, 2), (3, 5), (6, 8), (9, 11)] {
+                    assert!(side[a..=b].iter().all(|r| r.1 == side[a].1), "{deg}°");
+                }
                 let distinct: FnvHashSet<u64> = side.iter().map(|r| r.1).collect();
-                assert!(
-                    (3..=6).contains(&distinct.len()),
-                    "{deg}°: {} runs",
-                    distinct.len()
-                );
+                assert_eq!(distinct.len(), 4, "{deg}°");
             }
             // Any order of the map gives the same runs.
             let mut shuffled = elements;
