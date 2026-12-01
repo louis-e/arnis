@@ -8,7 +8,7 @@ use crate::clipping::is_invented_node_id;
 use crate::decals::region::SignRegion;
 use crate::element_processing::highways::{
     highway_block_range, in_road_stamp, in_side_stamp, lane_marking_count, path_core_candidate,
-    stamp_reach, stamps_square, surface_palette, wall_core,
+    sidewalks_run_along, stamp_reach, stamps_square, surface_palette, wall_core,
 };
 use crate::element_processing::raceways::RacewayPaint;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
@@ -117,8 +117,11 @@ pub struct CarriagewayClip {
     /// The half the road keeps against what stands beside it, where past it the road may
     /// leave the ground unpaved; None where it paves its whole stamp.
     core: Option<i32>,
-    /// The core a road with none of its own keeps where its sidewalks are mapped inside it.
+    /// The core a road with none of its own keeps where its sidewalks are mapped inside it,
+    /// and the road's nodes and kerb reach, to ask that as the road does.
     path_core: Option<i32>,
+    road_nodes: Vec<(i32, i32)>,
+    kerb: i32,
     /// Whether a verge may take back what the road gains past its core, as `cut_beside`.
     verges: bool,
     /// How far the road's kerb reaches left and right of the way running along `along`.
@@ -132,17 +135,8 @@ impl CarriagewayClip {
     /// a way of its own runs inside its stamp, as `kept_core` narrows it.
     pub fn kept_core(&self, on_path: impl Fn(i32, i32) -> bool) -> Option<i32> {
         self.core.or_else(|| {
-            self.path_core.filter(|&core| {
-                self.centre.iter().any(|&(cx, cz)| {
-                    (-self.half..=self.half).any(|dx| {
-                        (-self.half..=self.half).any(|dz| {
-                            in_road_stamp(dx, dz, self.half)
-                                && !in_road_stamp(dx, dz, core)
-                                && on_path(cx + dx, cz + dz)
-                        })
-                    })
-                })
-            })
+            self.path_core
+                .filter(|&core| sidewalks_run_along(&self.road_nodes, core, self.kerb, &on_path))
         })
     }
 
@@ -760,12 +754,25 @@ impl RoadMarkingIndex {
                         .filter(|&(x, z)| to_crossing(x, z) <= road.half + paint)
                         .collect();
                     // Zebras span the road kerb to kerb: nobody parks by a crossing.
+                    let highway = &road.way.tags["highway"];
+                    let path_core = path_core_candidate(road.way, highway, scale);
                     let clip = CarriagewayClip {
                         centre,
                         half: road.half,
                         square: road.square,
-                        core: wall_core(road.way, &road.way.tags["highway"], scale),
-                        path_core: path_core_candidate(road.way, &road.way.tags["highway"], scale),
+                        core: wall_core(road.way, highway, scale),
+                        path_core,
+                        road_nodes: if path_core.is_some() {
+                            road.way.nodes.iter().map(|n| (n.x, n.z)).collect()
+                        } else {
+                            Vec::new()
+                        },
+                        kerb: crate::element_processing::road_width::road_halves(
+                            highway,
+                            &road.way.tags,
+                            scale,
+                        )
+                        .kerb,
                         verges: !crate::element_processing::road_width::parks_along(&road.way.tags),
                         sides: crate::element_processing::road_width::kerb_sides(
                             &road.way.tags["highway"],
@@ -2187,6 +2194,36 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    #[test]
+    fn a_crossing_keeps_the_road_s_width_unless_its_sidewalks_run_along_it() {
+        let zebra = [
+            ("highway", "footway"),
+            ("footway", "crossing"),
+            ("crossing", "zebra"),
+        ];
+        let elements = vec![
+            way(
+                1,
+                vec![plain(10, 10, 50), plain(2, 50, 50), plain(11, 110, 50)],
+                &[("highway", "tertiary")],
+            ),
+            way(
+                5,
+                vec![plain(20, 50, 40), plain(2, 50, 50), plain(21, 50, 60)],
+                &zebra,
+            ),
+        ];
+        let index = build(&elements);
+        let clip = &index.crossing_clips(5).expect("clipped")[0];
+        let kerb = highway_block_range("tertiary", &HashMap::new(), 1.0);
+        // A sidewalk mapped along the whole street, inside its stamp, narrows it.
+        let along = |_: i32, z: i32| z == 50 + kerb;
+        assert!(clip.kept_core(along).is_some());
+        // One ending by the crossing alone does not, as the road does not narrow for it.
+        let short = |x: i32, z: i32| z == 50 + kerb && (45..=55).contains(&x);
+        assert_eq!(clip.kept_core(short), None);
     }
 
     #[test]

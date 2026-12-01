@@ -974,7 +974,8 @@ fn kerb_cell(
             .unwrap_or(off)
     };
     let (x, z) = cell(off);
-    if (ground.stands)(x, z) {
+    // A sidewalk mapped over another approach's lanes is no place for a pole either.
+    if (ground.stands)(x, z) && !(ground.lane)(x, z) {
         return Some((x, z, off));
     }
     // A wall or water where the road stops: the road's own edge, if no lane runs there.
@@ -1417,6 +1418,24 @@ mod tests {
                 ground(&|_, _| true)
             ),
             None
+        );
+        // A sidewalk mapped over another approach's lane at z = 4 is passed over too.
+        let open = |_: i32, _: i32| true;
+        let paths = road_mask((-30..=30).map(|x| (x, 4)));
+        let wide = road_mask((-30..=30).flat_map(|x| (-5..=6).map(move |z| (x, z))));
+        assert_eq!(
+            kerb_cell(
+                (0.5, 0.5),
+                (0.0, 1.0),
+                1,
+                &wide,
+                &paths,
+                Ground {
+                    stands: &open,
+                    lane: &|_, z| z == 4,
+                }
+            ),
+            Some((0, 3, 3))
         );
     }
 

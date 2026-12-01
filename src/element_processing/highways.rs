@@ -4377,14 +4377,24 @@ fn path_core(
 ) -> Option<i32> {
     let core = path_core_candidate(way, highway_type, scale)?;
     let kerb = road_width::road_halves(highway_type, &way.tags, scale).kerb;
-    // Along a quarter of the way at least, so a cross street's sidewalk ending at it is not
-    // taken for its own.
+    let nodes: Vec<(i32, i32)> = way.nodes.iter().map(|n| (n.x, n.z)).collect();
+    sidewalks_run_along(&nodes, core, kerb, on_path).then_some(core)
+}
+
+/// Whether mapped paths run inside a road's stamp, past `core`, along a quarter of the way
+/// at least, so a cross street's sidewalk ending at it is not taken for its own.
+pub(crate) fn sidewalks_run_along(
+    nodes: &[(i32, i32)],
+    core: i32,
+    kerb: i32,
+    on_path: impl Fn(i32, i32) -> bool,
+) -> bool {
     let (mut samples, mut hits) = (0u32, 0u32);
-    for pair in way.nodes.windows(2) {
-        let (ax, az) = (f64::from(pair[0].x) + 0.5, f64::from(pair[0].z) + 0.5);
+    for pair in nodes.windows(2) {
+        let (ax, az) = (f64::from(pair[0].0) + 0.5, f64::from(pair[0].1) + 0.5);
         let (dx, dz) = (
-            f64::from(pair[1].x - pair[0].x),
-            f64::from(pair[1].z - pair[0].z),
+            f64::from(pair[1].0 - pair[0].0),
+            f64::from(pair[1].1 - pair[0].1),
         );
         let len = dx.hypot(dz);
         if len < 1.0 {
@@ -4403,7 +4413,7 @@ fn path_core(
             hits += u32::from(found);
         }
     }
-    (hits >= 3 && hits * 4 >= samples).then_some(core)
+    hits >= 3 && hits * 4 >= samples
 }
 
 /// How far a road's stamp reaches from a centreline cell along the unit direction
@@ -4478,11 +4488,14 @@ fn street_sinks(
                 | "busway"
         )
     });
-    // A passage through a building or under a roof is still at the street's grade.
-    let off_grade = (["bridge", "tunnel", "ford", "indoor"]
+    // A passage through a building is still at the street's grade; a bridge, covered or
+    // not, never is.
+    let off_grade = ["bridge", "ford", "indoor"]
         .iter()
         .any(|k| tags.get(*k).is_some_and(|v| v != "no"))
-        && !under_a_building(tags))
+        || tags
+            .get("tunnel")
+            .is_some_and(|v| v != "no" && v != "building_passage")
         || tags.get("layer").is_some_and(|l| l.trim() != "0")
         || tags.get("area").is_some_and(|v| v == "yes");
     if !street || off_grade {
@@ -9974,6 +9987,24 @@ mod tests {
             &open
         ));
         assert!(!sinks(&[("highway", "primary"), ("tunnel", "yes")], &lined));
+        // A covered bridge keeps its deck, and a street under a roof still sinks.
+        assert!(!sinks(
+            &[
+                ("highway", "residential"),
+                ("bridge", "yes"),
+                ("covered", "yes"),
+                ("sidewalk", "both")
+            ],
+            &lined
+        ));
+        assert!(sinks(
+            &[
+                ("highway", "residential"),
+                ("covered", "yes"),
+                ("sidewalk", "both")
+            ],
+            &lined
+        ));
     }
 
     #[test]
