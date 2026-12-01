@@ -1471,15 +1471,12 @@ pub(super) fn front_gardens(
                 .take_while(|&d| free(editor, c.x + n.0 * d, c.z + n.1 * d))
                 .count() as i32
         };
-        // Every column of the front stands back as far as its shallowest.
-        let depth = cols
+        // One depth for every garden, so neighbouring fences run in one line.
+        let depth = 3;
+        if cols
             .iter()
-            .filter(|c| !facade.is_party(c.x, c.z))
-            .map(|c| reach(editor, c))
-            .min()
-            .unwrap_or(0)
-            .min(3);
-        if depth < 2 {
+            .any(|c| !facade.is_party(c.x, c.z) && reach(editor, c) < depth)
+        {
             continue;
         }
         for c in cols
