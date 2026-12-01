@@ -192,6 +192,8 @@ pub struct FacadePlan {
     street_columns: FnvHashSet<(i32, i32)>,
     /// Keep-clear columns, filled by the entrance planner.
     pub door_columns: FnvHashSet<(i32, i32)>,
+    /// Wall columns behind a projecting bay, which carries its own dressing.
+    pub bay_columns: FnvHashSet<(i32, i32)>,
     /// Street segment closest to a road (tie-break: longer, then first).
     pub front_segment: Option<usize>,
     pub corner: Option<CornerPlan>,
@@ -205,6 +207,7 @@ impl FacadePlan {
             party_columns: FnvHashMap::default(),
             street_columns: FnvHashSet::default(),
             door_columns: FnvHashSet::default(),
+            bay_columns: FnvHashSet::default(),
             front_segment: None,
             corner: None,
             has_any_street: false,
@@ -234,6 +237,11 @@ impl FacadePlan {
 
     pub fn mark_door_column(&mut self, x: i32, z: i32) {
         self.door_columns.insert((x, z));
+    }
+
+    #[inline]
+    pub fn is_bay(&self, x: i32, z: i32) -> bool {
+        !self.bay_columns.is_empty() && self.bay_columns.contains(&(x, z))
     }
 }
 
@@ -436,6 +444,7 @@ pub fn compute_stepped_facade_plan(
         party_columns,
         street_columns,
         door_columns: FnvHashSet::default(),
+        bay_columns: FnvHashSet::default(),
         front_segment,
         corner,
         has_any_street,
