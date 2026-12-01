@@ -308,6 +308,8 @@ pub struct WorldEditor<'a> {
     kerb_strips: Option<Arc<crate::element_processing::kerb_strips::KerbStrips>>,
     /// The buildings whose walls come down to the ground, which a road's strip stops at.
     wall_footprints: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
+    /// Columns of crossings, driveways and alleys, where a kerb drops.
+    walk_crossings: FnvHashSet<(i32, i32)>,
     /// The water OSM maps as areas, block for block.
     water_areas: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
     /// Mapped tree trunks, shared via Arc with the tile editors.
@@ -458,6 +460,7 @@ impl<'a> WorldEditor<'a> {
             junctions: None,
             kerb_strips: None,
             wall_footprints: None,
+            walk_crossings: FnvHashSet::default(),
             water_areas: None,
             mapped_trunks: None,
             standing_trunks: None,
@@ -546,6 +549,7 @@ impl<'a> WorldEditor<'a> {
             junctions: None,
             kerb_strips: None,
             wall_footprints: None,
+            walk_crossings: FnvHashSet::default(),
             water_areas: None,
             mapped_trunks: None,
             standing_trunks: None,
@@ -634,6 +638,7 @@ impl<'a> WorldEditor<'a> {
             junctions: None,
             kerb_strips: None,
             wall_footprints: None,
+            walk_crossings: FnvHashSet::default(),
             water_areas: None,
             mapped_trunks: None,
             standing_trunks: None,
@@ -826,6 +831,25 @@ impl<'a> WorldEditor<'a> {
     /// The buildings whose walls reach the ground, where they are known.
     pub fn wall_footprints(&self) -> Option<Arc<crate::floodfill_cache::CoordinateBitmap>> {
         self.wall_footprints.clone()
+    }
+
+    /// Records a column where the kerb drops: a crossing, driveway or alley.
+    pub fn mark_crossing(&mut self, x: i32, z: i32) {
+        self.walk_crossings.insert((x, z));
+    }
+
+    /// True if a kerb drop is recorded within two columns of (x, z).
+    pub fn near_crossing(&self, x: i32, z: i32) -> bool {
+        !self.walk_crossings.is_empty()
+            && (-2..=2).any(|dx| (-2..=2).any(|dz| self.walk_crossings.contains(&(x + dx, z + dz))))
+    }
+
+    /// True if a building whose walls reach the ground stands on this column.
+    #[inline]
+    pub fn on_wall_footprint(&self, x: i32, z: i32) -> bool {
+        self.wall_footprints
+            .as_ref()
+            .is_some_and(|w| w.contains(x, z))
     }
 
     /// Sets the strips paved between sidewalks and roads (shared with the tile editors).
@@ -2396,7 +2420,6 @@ impl<'a> WorldEditor<'a> {
     }
 
     /// Stored properties of the block at an absolute position, if any.
-    #[cfg(test)]
     pub fn block_properties_absolute(&self, x: i32, absolute_y: i32, z: i32) -> Option<Value> {
         self.world
             .get_properties(x, absolute_y, z)

@@ -421,9 +421,16 @@ const WALKWAY_PROTECTED_SURFACES: &[Block] =
 
 /// What the parking rows of a road, outside its lanes, must not overwrite: the road list and
 /// the paving of a sidewalk or path mapped beside the road.
-const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 3 }>(
+const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 6 }>(
     ROAD_PROTECTED_SURFACES,
-    &[SMOOTH_STONE, GRAY_CONCRETE, POLISHED_ANDESITE],
+    &[
+        SMOOTH_STONE,
+        ANDESITE,
+        STONE_BRICKS,
+        LIGHT_GRAY_CONCRETE_POWDER,
+        GRAY_CONCRETE,
+        POLISHED_ANDESITE,
+    ],
 );
 
 /// What a red bicycle path or race track paint must not overwrite: the road list
@@ -498,6 +505,20 @@ pub(crate) fn surface_palette(
     }
 }
 
+/// Paving of sidewalks, paved paths and the built-up ground along a street: grey stones of
+/// several kinds laid together, as pavements are, rather than one flat grey.
+/// Each cell is laid by `ground_generation::pavement_block`; these are the blocks it lays.
+pub(crate) const SIDEWALK_PAVING: &[Block] = &[LIGHT_GRAY_CONCRETE_POWDER, ANDESITE, SMOOTH_STONE];
+
+/// A cell of a way's surface; pavements take `pavement_block`, the rest the palette's scatter.
+fn paving_block(x: i32, z: i32, block_types: &[Block]) -> Block {
+    if block_types == SIDEWALK_PAVING {
+        crate::ground_generation::pavement_block(x, z)
+    } else {
+        semirandom_surface(x, z, block_types)
+    }
+}
+
 /// Asphalt where no car drives: a step lighter than the road's and without its speckle, so a
 /// shared foot and cycle path reads apart from the street it runs beside.
 const PATH_ASPHALT: &[Block] = &[POLISHED_ANDESITE];
@@ -566,7 +587,7 @@ fn car_free_paving(highway_type: &str, tags: &HashMap<String, String>) -> Option
     };
     Some(match hard_surface(surface)? {
         HardSurface::Asphalt => PATH_ASPHALT,
-        HardSurface::Paving => &[SMOOTH_STONE],
+        HardSurface::Paving => SIDEWALK_PAVING,
     })
 }
 
@@ -584,7 +605,7 @@ fn pedestrian_paving(tags: &HashMap<String, String>) -> Option<&'static [Block]>
         None => return None,
     };
     Some(match hard_surface(surface)? {
-        HardSurface::Paving => &[SMOOTH_STONE],
+        HardSurface::Paving => SIDEWALK_PAVING,
         HardSurface::Asphalt => &[GRAY_CONCRETE],
     })
 }
@@ -2237,15 +2258,20 @@ fn generate_highways_internal(
             } else {
                 &[STONE]
             };
-            let surface_block: Block = pedestrian_paving(&way.tags)
-                .unwrap_or_else(|| get_blocks_for_surface_way(way, fallback))[0];
+            let paving = pedestrian_paving(&way.tags)
+                .unwrap_or_else(|| get_blocks_for_surface_way(way, fallback));
 
             // Fill the area using flood fill cache
             let filled_area = flood_fill_cache.get_or_compute(way, args.timeout.as_ref());
 
             for &(x, z) in filled_area.iter() {
                 if !editor.nested_area_owns(x, z) {
-                    editor.set_block(surface_block, x, 0, z, None, None);
+                    let block = if paving == SIDEWALK_PAVING {
+                        crate::ground_generation::pavement_block(x, z)
+                    } else {
+                        paving[0]
+                    };
+                    editor.set_block(block, x, 0, z, None, None);
                 }
             }
         } else {
@@ -2315,6 +2341,15 @@ fn generate_highways_internal(
             } else {
                 SIDEWALK_PROTECTED_SURFACES
             };
+            // Where the kerb along a street drops: crossings, and driveways and alleys meeting it.
+            let crossing_way = way.tags.get("highway").map(String::as_str) == Some("service")
+                || ["crossing", "footway", "cycleway", "path"].iter().any(|k| {
+                    match way.tags.get(*k).map(String::as_str) {
+                        Some("crossing") => true,
+                        Some(v) => *k == "crossing" && v != "no",
+                        None => false,
+                    }
+                });
             // A sidewalk, or a crossing out to the lanes, is drawn over a road's parking row
             // though not over its lanes, so the two meet at the kerb whichever is built first.
             let is_sidewalk = matches!(
@@ -2865,9 +2900,8 @@ fn generate_highways_internal(
                                     // Track paint goes over asphalt whichever was laid first.
                                     let race =
                                         race_paint.and_then(|p| p.at(race_deck, set_x, set_z));
-                                    let effective_block = race.unwrap_or_else(|| {
-                                        semirandom_surface(set_x, set_z, block_types)
-                                    });
+                                    let effective_block = race
+                                        .unwrap_or_else(|| paving_block(set_x, set_z, block_types));
                                     // The parking rows outside the lanes stop at a
                                     // sidewalk mapped alongside, whichever is built first.
                                     let parking_row = !square_stamp
@@ -2903,6 +2937,9 @@ fn generate_highways_internal(
                                     }
                                     if !strip.is_empty() {
                                         levels.insert((set_x, set_z), (cell_y, use_absolute_y));
+                                    }
+                                    if crossing_way {
+                                        editor.mark_crossing(set_x, set_z);
                                     }
                                 }
 
@@ -3216,6 +3253,12 @@ fn generate_highways_internal(
                                         if white {
                                             paint(editor, WHITE_CONCRETE, sx, sz, block_types);
                                         }
+                                        if matches!(
+                                            mark.kind,
+                                            CrossMark::Zebra | CrossMark::CrossingLines(_)
+                                        ) {
+                                            editor.mark_crossing(sx, sz);
+                                        }
                                     }
                                 }
                             }
@@ -3302,7 +3345,7 @@ fn generate_highways_internal(
             }
             for cell in strip {
                 let (x, z) = cell.cell;
-                let block = semirandom_surface(x, z, block_types);
+                let block = paving_block(x, z, block_types);
                 match levels.get(&cell.from) {
                     Some(&(y, true)) => {
                         editor.set_block_absolute(block, x, y, z, None, Some(surface_protect))
@@ -5596,27 +5639,27 @@ mod tests {
             (
                 "footway",
                 &[("footway", "sidewalk"), ("surface", "asphalt")][..],
-                POLISHED_ANDESITE,
+                &[POLISHED_ANDESITE][..],
             ),
             // A pedestrian street keeps its grey: some are a former road's whole width.
-            ("pedestrian", &[("surface", "asphalt")], GRAY_CONCRETE),
-            ("pedestrian", &[], GRAY_CONCRETE),
-            ("footway", &[("surface", "paved")], SMOOTH_STONE),
-            ("pedestrian", &[("surface", "sett")], SMOOTH_STONE),
+            ("pedestrian", &[("surface", "asphalt")], &[GRAY_CONCRETE]),
+            ("pedestrian", &[], &[GRAY_CONCRETE]),
+            ("footway", &[("surface", "paved")], SIDEWALK_PAVING),
+            ("pedestrian", &[("surface", "sett")], SIDEWALK_PAVING),
             // A footway or steps with no surface tagged are asphalt, as a park's paths are.
-            ("footway", &[], POLISHED_ANDESITE),
-            ("steps", &[], POLISHED_ANDESITE),
+            ("footway", &[], &[POLISHED_ANDESITE]),
+            ("steps", &[], &[POLISHED_ANDESITE]),
             // A sidewalk with no surface tagged is paved.
-            ("footway", &[("footway", "sidewalk")], SMOOTH_STONE),
+            ("footway", &[("footway", "sidewalk")], SIDEWALK_PAVING),
             (
                 "footway",
                 &[("footway", "sidewalk"), ("surface", "gravel")],
-                GRAVEL,
+                &[GRAVEL],
             ),
         ] {
             let mut tags = tags(kv);
             tags.insert("highway".into(), highway.into());
-            assert_eq!(surface_palette(highway, &tags), &[want], "{highway} {kv:?}");
+            assert_eq!(surface_palette(highway, &tags), want, "{highway} {kv:?}");
         }
         // A square is filled with its first block.
         let square = tags(&[
@@ -5624,7 +5667,7 @@ mod tests {
             ("area", "yes"),
             ("surface", "paving_stones"),
         ]);
-        assert_eq!(pedestrian_paving(&square), Some(&[SMOOTH_STONE][..]));
+        assert_eq!(pedestrian_paving(&square), Some(SIDEWALK_PAVING));
     }
 
     #[test]
@@ -5645,8 +5688,8 @@ mod tests {
         for (highway, kv, want) in [
             ("bridleway", &[("surface", "asphalt")][..], PATH_ASPHALT),
             ("steps", &[("surface", "asphalt")], PATH_ASPHALT),
-            ("path", &[("surface", "paving_stones")], &[SMOOTH_STONE]),
-            ("path", &[("surface", "concrete")], &[SMOOTH_STONE]),
+            ("path", &[("surface", "paving_stones")], SIDEWALK_PAVING),
+            ("path", &[("surface", "concrete")], SIDEWALK_PAVING),
             (
                 "cycleway",
                 &[("surface", "concrete:plates")],

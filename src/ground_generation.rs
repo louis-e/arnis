@@ -15,16 +15,17 @@
 
 use crate::args::Args;
 use crate::block_definitions::{
-    Block, AIR, BEDROCK, BLACK_CONCRETE, BRICK, CARROTS, COARSE_DIRT, COBBLESTONE,
-    CRACKED_STONE_BRICKS, CYAN_TERRACOTTA, DEAD_BUSH, DIRT, DIRT_PATH, FARMLAND, FERN, GRASS,
-    GRASS_BLOCK, GRAVEL, GRAY_CONCRETE, GRAY_CONCRETE_POWDER, HAY_BALE, LIGHT_GRAY_CONCRETE,
-    MOSS_BLOCK, MUD, OAK_PLANKS, PACKED_ICE, PODZOL, POLISHED_ANDESITE, POTATOES, RED_SAND, SAND,
-    SANDSTONE, SMOOTH_STONE, SNOW_BLOCK, STONE, STONE_BRICKS, TALL_GRASS_BOTTOM, TALL_GRASS_TOP,
-    WATER, WHEAT, WHITE_CONCRETE, YELLOW_CONCRETE,
+    Block, AIR, ANDESITE, ANDESITE_SLAB, BEDROCK, BLACK_CONCRETE, BRICK, CARROTS, COARSE_DIRT,
+    COBBLESTONE, CRACKED_STONE_BRICKS, CYAN_TERRACOTTA, DEAD_BUSH, DIRT, DIRT_PATH, FARMLAND, FERN,
+    GRASS, GRASS_BLOCK, GRAVEL, GRAY_CONCRETE, GRAY_CONCRETE_POWDER, HAY_BALE, LIGHT_GRAY_CONCRETE,
+    LIGHT_GRAY_CONCRETE_POWDER, MOSS_BLOCK, MUD, OAK_PLANKS, PACKED_ICE, PODZOL, POLISHED_ANDESITE,
+    POTATOES, RED_SAND, SAND, SANDSTONE, SMOOTH_STONE, SNOW_BLOCK, STONE, STONE_BRICKS,
+    TALL_GRASS_BOTTOM, TALL_GRASS_TOP, WATER, WHEAT, WHITE_CONCRETE, YELLOW_CONCRETE,
 };
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::element_processing::bridges::BridgeSurfaceMap;
 use crate::element_processing::field_texture::{place_cover, CroplandGrid, Plot};
+use crate::element_processing::highways::SIDEWALK_PAVING;
 use crate::element_processing::swimming_pools;
 use crate::element_processing::tree;
 use crate::floodfill_cache::BuildingFootprintBitmap;
@@ -674,6 +675,9 @@ pub fn generate_ground_region(
                             } else {
                                 0
                             };
+                            // A pavement along a street with buildings, worked out once.
+                            let street_here =
+                                cover_here == land_cover::LC_BUILT_UP && street_side(editor, x, z);
                             let rock = terrain_surface::Rock::at(climate, x, z, |sx, sz| {
                                 let p = XZPoint::new(sx - xzbbox.min_x(), sz - xzbbox.min_z());
                                 ground.ecoregion(p)
@@ -818,6 +822,12 @@ pub fn generate_ground_region(
                                             }
                                             _ => (FARMLAND, DIRT),
                                         },
+                                        land_cover::LC_BUILT_UP
+                                            if street_here
+                                                && beside_asphalt(editor, x, ground_y, z) =>
+                                        {
+                                            (SMOOTH_STONE, STONE)
+                                        }
                                         land_cover::LC_BUILT_UP if garden_here => {
                                             gardened = true;
                                             garden_surface(
@@ -826,6 +836,9 @@ pub fn generate_ground_region(
                                                 climate,
                                                 rock == terrain_surface::Rock::Red,
                                             )
+                                        }
+                                        land_cover::LC_BUILT_UP if street_here => {
+                                            (pavement_block(x, z), STONE)
                                         }
                                         // Ground reads the flag from args; roads and roofs read the
                                         // process flag set from the same args (surfaces::patches).
@@ -1030,6 +1043,23 @@ pub fn generate_ground_region(
                             let top = editor.get_block_absolute(x, ground_y, z);
                             let surface_is_water = top == Some(WATER);
 
+                            // The kerb: half a block of darker stone along the street, dropped at
+                            // crossings and driveways; measured ground keeps its own surface.
+                            if street_here
+                                && survey_ground.is_none()
+                                && snow == terrain_surface::Snow::None
+                                && top.is_some_and(|b| SIDEWALK_PAVING.contains(&b))
+                                && !editor.near_crossing(x, z)
+                                && kerb_slab(editor, x, ground_y, z)
+                            {
+                                editor.set_block_if_absent_absolute(
+                                    ANDESITE_SLAB,
+                                    x,
+                                    ground_y + 1,
+                                    z,
+                                );
+                            }
+
                             // Snow layers, also over any surface a mapped feature set before
                             // full cover could. Skip water (placed block or ESA-classified,
                             // e.g. a steep lake edge where rock sits at ground_y). On natural
@@ -1177,7 +1207,13 @@ pub fn generate_ground_region(
                                         x,
                                         ground_y,
                                         z,
-                                        Some(&[SMOOTH_STONE, STONE_BRICKS, CRACKED_STONE_BRICKS]),
+                                        Some(&[
+                                            SMOOTH_STONE,
+                                            STONE_BRICKS,
+                                            CRACKED_STONE_BRICKS,
+                                            ANDESITE,
+                                            LIGHT_GRAY_CONCRETE_POWDER,
+                                        ]),
                                         None,
                                     ));
                             // Where the canopy map reaches, it decides which columns get
@@ -1243,12 +1279,39 @@ pub fn generate_ground_region(
                                 && !editor.block_exists_absolute(x, ground_y + 1, z)
                                 && !editor.under_mapped_crown(x, z)
                             {
+                                // A street tree stands in a pit of soil, not on the paving; the
+                                // paving comes back if no tree takes the pit.
+                                let paved = editor
+                                    .get_block_absolute(x, ground_y, z)
+                                    .filter(|b| SIDEWALK_PAVING.contains(b));
+                                if paved.is_some() {
+                                    editor.set_block_absolute(
+                                        COARSE_DIRT,
+                                        x,
+                                        ground_y,
+                                        z,
+                                        Some(SIDEWALK_PAVING),
+                                        None,
+                                    );
+                                }
                                 tree::Tree::create_from_canopy(
                                     editor,
                                     (x, 1, z),
                                     Some(building_footprints),
                                     Some(bridge_surface),
                                 );
+                                if let Some(b) = paved {
+                                    if !editor.block_exists_absolute(x, ground_y + 1, z) {
+                                        editor.set_block_absolute(
+                                            b,
+                                            x,
+                                            ground_y,
+                                            z,
+                                            Some(&[COARSE_DIRT]),
+                                            None,
+                                        );
+                                    }
+                                }
                             }
                             if survey_owned.is_some_and(|c| c.kind == crate::survey::Kind::Lawn)
                                 && ground_is_natural
@@ -2155,6 +2218,133 @@ fn salted_noise_with(x: i32, z: i32, scale: i32, salt: u32, hash: impl Fn(i32, i
     a * (1.0 - sv) + b * sv
 }
 
+/// A built-up cell beside a road's asphalt is its kerb: one row of plain stone along the street,
+/// so the mixed paving behind it reads as a pavement.
+fn beside_asphalt(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
+    [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        .iter()
+        .any(|&(dx, dz)| editor.check_for_block_absolute(x + dx, y, z + dz, Some(STREET), None))
+}
+
+/// The street surface a kerb runs along: asphalt and the paint on it, so a zebra or a stop line
+/// does not cut the kerb.
+const STREET: &[Block] = &[
+    GRAY_CONCRETE_POWDER,
+    CYAN_TERRACOTTA,
+    WHITE_CONCRETE,
+    YELLOW_CONCRETE,
+];
+
+/// A kerb slab: on a straight kerb, or on a kerb cell up to three steps along the kerb from one,
+/// so it follows a rounded corner; a long diagonal street, with no straight stretch, stays flat.
+fn kerb_slab(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
+    let street = |a: i32, b: i32| editor.check_for_block_absolute(a, y, b, Some(STREET), None);
+    let kerb = |a: i32, b: i32| {
+        !street(a, b)
+            && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|&(dx, dz)| street(a + dx, b + dz))
+    };
+    if !kerb(x, z) {
+        return false;
+    }
+    if straight_kerb(editor, x, y, z) {
+        return true;
+    }
+    let mut seen = vec![(x, z)];
+    let mut ring = vec![(x, z)];
+    for _ in 0..3 {
+        let mut next = Vec::new();
+        for &(a, b) in &ring {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let c = (a + dx, b + dz);
+                    if seen.contains(&c) || !kerb(c.0, c.1) {
+                        continue;
+                    }
+                    if straight_kerb(editor, c.0, y, c.1) {
+                        return true;
+                    }
+                    seen.push(c);
+                    next.push(c);
+                }
+            }
+        }
+        ring = next;
+    }
+    false
+}
+
+/// Pavement: light grey concrete and andesite mixed block by block, or in Europe smooth stone flags,
+/// whose joints read as laid slabs. Patches of andesite read as stains; single blocks do not.
+pub(crate) fn pavement_block(x: i32, z: i32) -> Block {
+    pavement_block_with(
+        crate::element_processing::surfaces::concrete_pavements(),
+        x,
+        z,
+    )
+}
+
+fn pavement_block_with(concrete: bool, x: i32, z: i32) -> Block {
+    if !concrete {
+        return SMOOTH_STONE;
+    }
+    // About as much andesite as concrete, block by block, as hand-built American pavements are.
+    // No plain stone: the ground pass reads that as rock.
+    match land_cover::coord_hash(x, z) % 23 {
+        0..=8 => ANDESITE,
+        9..=11 => SMOOTH_STONE,
+        _ => LIGHT_GRAY_CONCRETE_POWDER,
+    }
+}
+
+/// A pavement: within reach of a street's lanes (past any parking row) with buildings along it,
+/// not the verge of a park or a field. Lanes and buildings are at least two blocks wide, so every
+/// other distance finds them.
+fn street_side(editor: &WorldEditor, x: i32, z: i32) -> bool {
+    let near = |hit: &dyn Fn(i32, i32) -> bool, reach: &[i32]| {
+        reach
+            .iter()
+            .any(|&k| hit(x + k, z) || hit(x - k, z) || hit(x, z + k) || hit(x, z - k))
+    };
+    near(&|a, b| editor.on_carriageway(a, b), &[1, 3, 5, 6])
+        && near(
+            &|a, b| editor.on_wall_footprint(a, b),
+            &[1, 2, 4, 6, 8, 10, 12, 14, 16],
+        )
+}
+
+/// A kerb cell on a straight edge (five in a line), or on a run of three that turns a street
+/// corner into the cross street's kerb. A diagonal street's edge steps, and a slab on every step
+/// reads as scattered blocks.
+fn straight_kerb(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
+    let asphalt = |a: i32, b: i32| editor.check_for_block_absolute(a, y, b, Some(STREET), None);
+    let kerb = |a: i32, b: i32, dx: i32, dz: i32| !asphalt(a, b) && asphalt(a + dx, b + dz);
+    // Kerb cells for the side (dx, dz) from (a, b) along (ax, az), up to four.
+    let run = |a: i32, b: i32, dx: i32, dz: i32, ax: i32, az: i32| {
+        (1..=4)
+            .take_while(|&k| kerb(a + k * ax, b + k * az, dx, dz))
+            .count() as i32
+    };
+    [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
+        .iter()
+        .any(|&(dx, dz)| {
+            if !asphalt(x + dx, z + dz) {
+                return false;
+            }
+            let (ax, az) = (dz.abs(), dx.abs());
+            let (fwd, back) = (run(x, z, dx, dz, ax, az), run(x, z, dx, dz, -ax, -az));
+            if fwd + back + 1 >= 5 {
+                return true;
+            }
+            fwd + back + 1 >= 3
+                && [(1, fwd), (-1, back)].iter().any(|&(s, r)| {
+                    let (ex, ez) = (x + s * r * ax, z + s * r * az);
+                    asphalt(ex + s * ax, ez + s * az) && run(ex, ez, s * ax, s * az, -dx, -dz) >= 2
+                })
+        })
+}
+
 /// Built-up paving for `--surface-patches`: stone bricks with worn patches of
 /// cracked bricks, stone and cobblestone, in about the shares of the speckle.
 pub(crate) fn built_up_patch(x: i32, z: i32) -> (Block, Block) {
@@ -2233,6 +2423,83 @@ pub(crate) fn patch_noise(x: i32, z: i32, scale: i32, salt: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn street_editor(bbox: &XZBBox) -> WorldEditor<'_> {
+        use crate::coordinate_system::geographic::LLBBox;
+        let llbbox = LLBBox::new(41.0, -87.0, 41.01, -86.99).unwrap();
+        WorldEditor::new(std::env::temp_dir(), bbox, llbbox)
+    }
+
+    #[test]
+    fn a_kerb_slab_runs_the_straight_edge_and_turns_the_corner_but_not_a_diagonal() {
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        let mut editor = street_editor(&bbox);
+        // A street along z (x 10..=14) meeting one along x (z 40..=44); pavement in the corner.
+        for x in 0..64 {
+            for z in 0..64 {
+                let road = (10..=14).contains(&x) || (40..=44).contains(&z);
+                let block = if road {
+                    GRAY_CONCRETE_POWDER
+                } else {
+                    LIGHT_GRAY_CONCRETE_POWDER
+                };
+                editor.set_block_absolute(block, x, 0, z, None, None);
+            }
+        }
+        for z in 2..39 {
+            assert!(kerb_slab(&editor, 15, 0, z), "straight kerb at z={z}");
+        }
+        assert!(
+            kerb_slab(&editor, 15, 39, 39) || kerb_slab(&editor, 15, 0, 39),
+            "corner"
+        );
+        assert!(!kerb_slab(&editor, 20, 0, 20), "inside the pavement");
+        // A zebra's paint does not cut the kerb.
+        editor.set_block_absolute(
+            WHITE_CONCRETE,
+            14,
+            0,
+            20,
+            Some(&[GRAY_CONCRETE_POWDER]),
+            None,
+        );
+        assert!(kerb_slab(&editor, 15, 0, 20));
+        // The row behind the kerb stays flat.
+        assert!(!kerb_slab(&editor, 16, 0, 20));
+
+        // A diagonal edge, one step per block, has no straight stretch to follow.
+        let mut editor = street_editor(&bbox);
+        for x in 0..64 {
+            for z in 0..64 {
+                let block = if x > z {
+                    GRAY_CONCRETE_POWDER
+                } else {
+                    LIGHT_GRAY_CONCRETE_POWDER
+                };
+                editor.set_block_absolute(block, x, 0, z, None, None);
+            }
+        }
+        for d in 5..55 {
+            assert!(!kerb_slab(&editor, d, 0, d), "diagonal at {d}");
+        }
+    }
+
+    #[test]
+    fn pavements_are_stone_flags_in_europe_and_mixed_concrete_elsewhere() {
+        let cells = (0..60).flat_map(|x| (0..60).map(move |z| (x, z)));
+        assert!(cells
+            .clone()
+            .all(|(x, z)| pavement_block_with(false, x, z) == SMOOTH_STONE));
+        let count = |b: Block| {
+            cells
+                .clone()
+                .filter(|&(x, z)| pavement_block_with(true, x, z) == b)
+                .count()
+        };
+        let (concrete, andesite) = (count(LIGHT_GRAY_CONCRETE_POWDER), count(ANDESITE));
+        assert!(concrete > 1200 && andesite > 1000, "{concrete} {andesite}");
+        assert!(count(SMOOTH_STONE) > 0 && count(STONE) == 0);
+    }
 
     #[test]
     fn only_a_closed_stand_counts_as_one() {

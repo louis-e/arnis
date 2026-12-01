@@ -369,6 +369,7 @@ fn process_element(
                     group_members,
                     housing_relation_parts,
                     neighbour_heights: &neighbours.heights,
+                    party_tops: &neighbours.party_tops,
                     inset_plan: &neighbours.steps,
                     interior_uses,
                 };
@@ -732,6 +733,7 @@ fn process_element(
                     group_members,
                     housing_relation_parts,
                     neighbour_heights: &neighbours.heights,
+                    party_tops: &neighbours.party_tops,
                     inset_plan: &neighbours.steps,
                     interior_uses,
                 };
@@ -1057,6 +1059,18 @@ pub fn generate_world_with_options(
     parking_lots::orient_parking_lots(&mut elements);
 
     crate::element_processing::surfaces::set_patches(args.surface_patches);
+    // The job's anchor, so the pieces of a One World pave alike either side of a region line.
+    let place = *ground.anchor().unwrap_or(&llbbox);
+    let (lo, hi) = (place.min(), place.max());
+    let region = crate::element_processing::buildings::MaterialRegion::at(
+        (lo.lat() + hi.lat()) / 2.0,
+        (lo.lng() + hi.lng()) / 2.0,
+    )
+    .building_region();
+    // Hytale's concrete powder is an olive clay; stone flags read as paving there.
+    crate::element_processing::surfaces::set_concrete_pavements(
+        region != crate::element_processing::buildings::BuildingRegion::Europe && !args.hytale,
+    );
 
     // --road-detail compact leaves the minor ways out before anything sees them.
     if args.road_detail != road_detail::RoadDetail::Max {
@@ -1671,7 +1685,22 @@ pub fn generate_world_with_options(
         bench.report(label, time);
         bench.exclude(time);
     }
-    let neighbours = buildings::Neighbours { heights, steps };
+    let party_tops = buildings::PartyTops::build(
+        &elements,
+        &building_footprints,
+        &outline_suppression,
+        args.scale,
+        if region == buildings::BuildingRegion::Europe {
+            0.3
+        } else {
+            0.6
+        },
+    );
+    let neighbours = buildings::Neighbours {
+        heights,
+        steps,
+        party_tops,
+    };
 
     let bridge_outlines =
         crate::element_processing::bridge_styles::BridgeOutlineIndex::build(&elements);

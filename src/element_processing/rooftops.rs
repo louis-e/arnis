@@ -1238,12 +1238,22 @@ fn place_skylight(
     deck.reserve(x0, z0, w, d);
 }
 
-/// Radio mast or aerial: a thin steel pole with a rod on top.
+/// Aerial: a stone pole with a steel crossbar joined to its top and a rod above.
 fn place_mast(editor: &mut WorldEditor, x: i32, y: i32, z: i32, height: i32) {
-    for dy in 0..height {
-        place(editor, IRON_BARS, x, y + dy, z);
+    // Too small a scale for a pole: the rod alone.
+    if height < 2 {
+        place(editor, LIGHTNING_ROD, x, y, z);
+        return;
     }
-    place(editor, LIGHTNING_ROD, x, y + height, z);
+    for dy in 0..height - 1 {
+        place_connected(editor, ANDESITE_WALL, x, y + dy, z);
+    }
+    let top = y + height - 1;
+    let (dx, dz) = if (x ^ z) & 1 == 0 { (1, 0) } else { (0, 1) };
+    for k in [0, -1, 1] {
+        place_connected(editor, IRON_BARS, x + k * dx, top, z + k * dz);
+    }
+    place(editor, LIGHTNING_ROD, x, top + 1, z);
 }
 
 /// Mechanical penthouse on a tower: a plant room set back from the parapet
