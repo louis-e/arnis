@@ -722,7 +722,7 @@ impl BedrockWriter {
 
             // World identity
             level_name: self.level_name.clone(),
-            random_seed: 0,
+            random_seed: crate::world_utils::new_level_seed(),
 
             // Spawn location (Y derived from terrain elevation)
             spawn_x,

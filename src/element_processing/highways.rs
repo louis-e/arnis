@@ -1828,6 +1828,14 @@ pub struct TunnelLight {
     pub hi: i32,
 }
 
+/// Hangs the tunnel lights unless the world is ruined.
+pub fn light_tunnels(editor: &mut WorldEditor, lights: &[TunnelLight], post_apocalyptic: bool) {
+    // Post-Apocalypse puts every light out.
+    if !post_apocalyptic {
+        hang_tunnel_lights(editor, lights);
+    }
+}
+
 /// Hangs tunnel lights once every bore is carved, since one carved later, such as a road
 /// tunnel across a rail one, can open the roof a light was hung from. A tile hangs only its
 /// own, so no copy from its halo hangs beside or under one.
@@ -1848,64 +1856,65 @@ pub fn hang_tunnel_lights(editor: &mut WorldEditor, lights: &[TunnelLight]) {
     }
 }
 
+/// What the bore may swallow: its placeholder, ground fill, approach paving, cut surfaces.
+pub(crate) const TUNNEL_CARVE: &[Block] = &[
+    STONE_BRICKS,
+    CRACKED_STONE_BRICKS,
+    MOSSY_STONE_BRICKS,
+    STONE,
+    WATER,
+    GRAY_CONCRETE_POWDER,
+    CYAN_TERRACOTTA,
+    GRAY_CONCRETE,
+    BLACK_CONCRETE,
+    LIGHT_GRAY_CONCRETE,
+    WHITE_CONCRETE,
+    YELLOW_CONCRETE,
+    POLISHED_ANDESITE,
+    SMOOTH_STONE,
+    GRASS_BLOCK,
+    DIRT,
+    COARSE_DIRT,
+    PODZOL,
+    MUD,
+    CLAY,
+    SAND,
+    SANDSTONE,
+    GRAVEL,
+    ANDESITE,
+    COBBLESTONE,
+    TUFF,
+    DEEPSLATE,
+    SNOW_BLOCK,
+    SNOW_LAYERS[0],
+    SNOW_LAYERS[1],
+    SNOW_LAYERS[2],
+    SNOW_LAYERS[3],
+    SNOW_LAYERS[4],
+    SNOW_LAYERS[5],
+    SNOW_LAYERS[6],
+    MOSS_BLOCK,
+    FARMLAND,
+];
+
+/// Whitelist for laying the floor over carved air, placeholder, or fill stone.
+/// SEA_LANTERN so a crossing bore's light is paved over, not embedded.
+pub(crate) const TUNNEL_ROAD: &[Block] = &[
+    AIR,
+    STONE,
+    STONE_BRICKS,
+    CRACKED_STONE_BRICKS,
+    MOSSY_STONE_BRICKS,
+    WATER,
+    SEA_LANTERN,
+];
+
 // Phase 2: carve the interior, then lay the road last so no carve can eat it. Returns the
 // lights to hang once every tunnel is carved.
 pub fn carve_highway_tunnel_interior(
     editor: &mut WorldEditor,
     tunnel_cells: &[HighwayTunnelCell],
 ) -> Vec<TunnelLight> {
-    // What the bore may swallow: its placeholder, ground fill, approach paving, cut surfaces.
-    const CARVE_WL: &[Block] = &[
-        STONE_BRICKS,
-        CRACKED_STONE_BRICKS,
-        MOSSY_STONE_BRICKS,
-        STONE,
-        WATER,
-        GRAY_CONCRETE_POWDER,
-        CYAN_TERRACOTTA,
-        GRAY_CONCRETE,
-        BLACK_CONCRETE,
-        LIGHT_GRAY_CONCRETE,
-        WHITE_CONCRETE,
-        YELLOW_CONCRETE,
-        POLISHED_ANDESITE,
-        SMOOTH_STONE,
-        GRASS_BLOCK,
-        DIRT,
-        COARSE_DIRT,
-        PODZOL,
-        MUD,
-        CLAY,
-        SAND,
-        SANDSTONE,
-        GRAVEL,
-        ANDESITE,
-        COBBLESTONE,
-        TUFF,
-        DEEPSLATE,
-        SNOW_BLOCK,
-        SNOW_LAYERS[0],
-        SNOW_LAYERS[1],
-        SNOW_LAYERS[2],
-        SNOW_LAYERS[3],
-        SNOW_LAYERS[4],
-        SNOW_LAYERS[5],
-        SNOW_LAYERS[6],
-        MOSS_BLOCK,
-        FARMLAND,
-    ];
-    // Whitelist for laying the floor over carved air, placeholder, or fill stone.
-    // SEA_LANTERN so a crossing bore's light is paved over, not embedded.
-    const ROAD_WL: &[Block] = &[
-        AIR,
-        STONE,
-        STONE_BRICKS,
-        CRACKED_STONE_BRICKS,
-        MOSSY_STONE_BRICKS,
-        WATER,
-        SEA_LANTERN,
-    ];
-
     for cell in tunnel_cells {
         let hw = cell.half_width;
         // Stop at the portal; past it carving leaves a gap the bore cannot repave.
@@ -1923,7 +1932,7 @@ pub fn carve_highway_tunnel_interior(
                         .min(editor.terrain_level(cx, cz).unwrap_or(cell.carve_top))
                 };
                 for y in (cell.road_y + 1)..=top {
-                    editor.set_block_absolute(AIR, cx, y, cz, Some(CARVE_WL), None);
+                    editor.set_block_absolute(AIR, cx, y, cz, Some(TUNNEL_CARVE), None);
                 }
             }
         }
@@ -1938,7 +1947,7 @@ pub fn carve_highway_tunnel_interior(
                     continue;
                 }
                 let surf = semirandom_surface(cx, cz, cell.palette);
-                editor.set_block_absolute(surf, cx, cell.road_y, cz, Some(ROAD_WL), None);
+                editor.set_block_absolute(surf, cx, cell.road_y, cz, Some(TUNNEL_ROAD), None);
             }
         }
     }
@@ -8338,11 +8347,15 @@ mod tests {
             }
         }
         let lights = carve_highway_tunnel_interior(&mut editor, &cells);
-        hang_tunnel_lights(&mut editor, &lights);
+        let lit = |editor: &WorldEditor| {
+            (1..=8)
+                .find(|&y| editor.check_for_block_absolute(20, y, 20, Some(&[SEA_LANTERN]), None))
+        };
+        light_tunnels(&mut editor, &lights, true);
+        assert_eq!(lit(&editor), None, "Post-Apocalypse puts every light out");
+        light_tunnels(&mut editor, &lights, false);
 
-        let light = (1..=8)
-            .find(|&y| editor.check_for_block_absolute(20, y, 20, Some(&[SEA_LANTERN]), None))
-            .expect("the bore keeps its light");
+        let light = lit(&editor).expect("the bore keeps its light");
         assert!(
             editor.block_exists_absolute(20, light + 1, 20),
             "the light at y={light} hangs in the air"

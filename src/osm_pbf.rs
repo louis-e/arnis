@@ -467,7 +467,7 @@ fn client() -> Result<reqwest::blocking::Client> {
         .connect_timeout(Duration::from_secs(30))
         // Per read, not per transfer: a country is hundreds of megabytes.
         .timeout(Duration::from_secs(120))
-        .user_agent(crate::retrieve_data::OSM_USER_AGENT)
+        .user_agent(crate::retrieve_data::osm_user_agent())
         .build()
         .map_err(|e| e.to_string())
 }

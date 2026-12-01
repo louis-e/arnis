@@ -2487,7 +2487,11 @@ pub fn generate_world_with_options(
 
             release_tile_fills(&tile_fill_ids[tile_idx], &fill_readers, &flood_fill_cache);
             let mut tile_station_voids: Vec<stations::StationVoid> = Vec::new();
-            stations.render(&mut tile_editor, &mut tile_station_voids);
+            stations.render(
+                &mut tile_editor,
+                &mut tile_station_voids,
+                args.post_apocalyptic,
+            );
 
             // Per-tile ground + ore + ESA-water over strict bounds (parallel);
             // neighbour reads use the editor halo from intersection assignment.
@@ -2565,7 +2569,7 @@ pub fn generate_world_with_options(
                     &mut tile_editor,
                     &tile_tunnel_cells,
                 ));
-                highways::hang_tunnel_lights(&mut tile_editor, &lights);
+                highways::light_tunnels(&mut tile_editor, &lights, args.post_apocalyptic);
                 stations::carve_voids(&mut tile_editor, &tile_station_voids);
             }
             // Seal floating water/lava last: the water-depth carve and the tunnel carves
@@ -2938,7 +2942,7 @@ pub fn generate_world_with_options(
 
         process_pb.inc(element_counter % pb_batch_size);
         process_pb.finish();
-        stations.render(&mut editor, &mut station_voids);
+        stations.render(&mut editor, &mut station_voids, args.post_apocalyptic);
         bench.mark("elements_sequential");
     }
 
@@ -3048,7 +3052,7 @@ pub fn generate_world_with_options(
                 &tunnel_cells,
             ));
         }
-        highways::hang_tunnel_lights(&mut editor, &lights);
+        highways::light_tunnels(&mut editor, &lights, args.post_apocalyptic);
         stations::carve_voids(&mut editor, &station_voids);
     }
     drop(station_voids);
