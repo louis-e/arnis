@@ -4686,23 +4686,34 @@ pub fn square_cells(
 ) -> fnv::FnvHashSet<(i32, i32)> {
     let mut cells = fnv::FnvHashSet::default();
     for e in elements {
-        // A big square is often mapped as a multipolygon.
+        // A big square is often mapped as a multipolygon. Only rings that close are filled: one
+        // the area's edge cut open would close along a chord. Its holes are not square.
         if let ProcessedElement::Relation(r) = e {
             if r.tags.get("highway").is_some_and(|h| h == "pedestrian") {
-                let mut rings: Vec<Vec<ProcessedNode>> = r
-                    .members
-                    .iter()
-                    .filter(|m| m.role == crate::osm_parser::ProcessedMemberRole::Outer)
-                    .map(|m| m.way.nodes.clone())
-                    .collect();
-                crate::element_processing::merge_way_segments(&mut rings);
-                for ring in rings.iter().filter(|r| r.len() >= 3) {
-                    let mut ring: Vec<(i32, i32)> = ring.iter().map(|n| (n.x, n.z)).collect();
-                    if ring.first() != ring.last() {
-                        ring.push(ring[0]);
-                    }
-                    cells.extend(crate::floodfill::flood_fill_area(&ring, None));
+                let rings = |role: crate::osm_parser::ProcessedMemberRole| {
+                    let mut rings: Vec<Vec<ProcessedNode>> = r
+                        .members
+                        .iter()
+                        .filter(|m| m.role == role)
+                        .map(|m| m.way.nodes.clone())
+                        .collect();
+                    crate::element_processing::merge_way_segments(&mut rings);
+                    rings
+                        .into_iter()
+                        .map(|r| r.iter().map(|n| (n.x, n.z)).collect::<Vec<_>>())
+                        .filter(|r| r.len() >= 4 && r.first() == r.last())
+                        .collect::<Vec<_>>()
+                };
+                let mut square = fnv::FnvHashSet::default();
+                for ring in rings(crate::osm_parser::ProcessedMemberRole::Outer) {
+                    square.extend(crate::floodfill::flood_fill_area(&ring, None));
                 }
+                for ring in rings(crate::osm_parser::ProcessedMemberRole::Inner) {
+                    for cell in crate::floodfill::flood_fill_area(&ring, None) {
+                        square.remove(&cell);
+                    }
+                }
+                cells.extend(square);
             }
             continue;
         }
@@ -10291,29 +10302,45 @@ mod tests {
     #[test]
     fn a_square_mapped_as_a_multipolygon_keeps_its_level() {
         let sunk = CoordinateBitmap::new_empty();
-        // Its outline in two pieces, as members often are.
-        let piece = |id: u64, pts: &[(i32, i32)]| match line_way(id, pts, &[]) {
+        use crate::osm_parser::ProcessedMemberRole::{Inner, Outer};
+        let piece = |id: u64, role, pts: &[(i32, i32)]| match line_way(id, pts, &[]) {
             ProcessedElement::Way(w) => crate::osm_parser::ProcessedMember {
-                role: crate::osm_parser::ProcessedMemberRole::Outer,
+                role,
                 way: std::sync::Arc::new(w),
             },
             _ => unreachable!(),
         };
-        let square = ProcessedElement::Relation(crate::osm_parser::ProcessedRelation {
-            id: 9,
-            tags: [
-                ("type".to_string(), "multipolygon".to_string()),
-                ("highway".to_string(), "pedestrian".to_string()),
-            ]
-            .into(),
-            members: vec![
-                piece(1, &[(10, 10), (40, 10), (40, 40)]),
-                piece(2, &[(40, 40), (10, 40), (10, 10)]),
+        let square = |id: u64, members| {
+            ProcessedElement::Relation(crate::osm_parser::ProcessedRelation {
+                id,
+                tags: [
+                    ("type".to_string(), "multipolygon".to_string()),
+                    ("highway".to_string(), "pedestrian".to_string()),
+                ]
+                .into(),
+                members,
+            })
+        };
+        // Its outline in two pieces, as members often are, around a building.
+        let whole = square(
+            9,
+            vec![
+                piece(1, Outer, &[(10, 10), (40, 10), (40, 40)]),
+                piece(2, Outer, &[(40, 40), (10, 40), (10, 10)]),
+                piece(
+                    3,
+                    Inner,
+                    &[(20, 20), (24, 20), (24, 24), (20, 24), (20, 20)],
+                ),
             ],
-        });
-        let cells = square_cells(&[square], &sunk, 1.0);
-        assert!(cells.contains(&(25, 25)));
+        );
+        // One the area's edge cut open, which would close along a chord.
+        let cut = square(10, vec![piece(4, Outer, &[(60, 10), (90, 10), (90, 40)])]);
+        let cells = square_cells(&[whole, cut], &sunk, 1.0);
+        assert!(cells.contains(&(30, 30)));
+        assert!(!cells.contains(&(22, 22)), "a building in it");
         assert!(!cells.contains(&(50, 25)));
+        assert!(!cells.iter().any(|&(x, _)| x >= 60), "an open piece");
     }
 
     #[test]
