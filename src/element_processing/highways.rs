@@ -563,7 +563,6 @@ pub(crate) fn surface_palette(
         return blocks;
     }
     match highway_type {
-        // A service way carries cars, and with no surface tagged is asphalt, as when tagged.
         "footway" | "pedestrian" | "steps" => &[GRAY_CONCRETE],
         "path" | "bridleway" => &[DIRT_PATH],
         // Sand trap for runaway vehicles.
@@ -2668,13 +2667,20 @@ fn generate_highways_internal(
             // everywhere for a crossing that shares no node with a road. Every stamp along
             // the crossing asks about the cells it covers, so each answer is kept.
             let carriageway_memo = std::cell::RefCell::new(CellMemo::default());
+            // Each road's core is asked about once: it reads the whole road.
+            let kept_cores: Vec<Option<i32>> = crossing_clips.map_or_else(Vec::new, |clips| {
+                clips
+                    .iter()
+                    .map(|c| c.kept_core(|x, z| editor.on_mapped_path(x, z)))
+                    .collect()
+            });
             let carriageway_at = |editor: &WorldEditor, cx: i32, cz: i32| {
                 let clips = crossing_clips?;
                 carriageway_memo.borrow_mut().get_or(cx, cz, || {
                     clips
                         .iter()
-                        .find(|c| {
-                            let kept = c.kept_core(|x, z| editor.on_mapped_path(x, z));
+                        .zip(&kept_cores)
+                        .find(|&(c, &kept)| {
                             c.contains(cx, cz)
                                 && !kept.is_some_and(|core| {
                                     !c.in_core(core, cx, cz) && {
@@ -2693,7 +2699,7 @@ fn generate_highways_internal(
                                     }
                                 })
                         })
-                        .map(|c| c.palette())
+                        .map(|(c, _)| c.palette())
                 })
             };
 
@@ -4598,7 +4604,7 @@ fn sunk_way_ids(
     (sunk, nodes)
 }
 
-/// The cells of the squares and pedestrian areas mapped as areas.
+/// The cells of squares and pedestrian areas, and of pedestrian streets near a sunk street.
 pub fn square_cells(
     elements: &[ProcessedElement],
     sunk: &CoordinateBitmap,
@@ -4958,7 +4964,7 @@ pub fn collect_road_and_carriageway_coords(
         for e in elements {
             if let ProcessedElement::Way(w) = e {
                 if !ids.contains(&w.id) && surface_highway_type(w).is_some_and(is_carriageway) {
-                    let last = w.nodes.len() - 1;
+                    let last = w.nodes.len().saturating_sub(1);
                     for (k, n) in w.nodes.iter().enumerate() {
                         let a = level_arms.entry((n.x, n.z)).or_default();
                         a.0 += if k == 0 || k == last { 1 } else { 2 };

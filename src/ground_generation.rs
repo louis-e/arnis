@@ -2521,13 +2521,11 @@ fn street_step(
         SIDES
             .iter()
             .filter_map(|&((dx, dz), _)| {
+                // The nearest street only: a sunk one beyond a level road is not this sidewalk's.
                 (2..=8)
                     .take_while(|&k| !editor.on_wall_footprint(x + k * dx, z + k * dz))
-                    .find_map(|k| {
-                        street_at(k * dx, k * dz)
-                            .filter(|s| s.1 == want_sunk && sidewalk_on(dx, dz, k, s.0))
-                            .map(|s| (k, s))
-                    })
+                    .find_map(|k| street_at(k * dx, k * dz).map(|s| (k, s)))
+                    .filter(|&(k, s)| s.1 == want_sunk && sidewalk_on(dx, dz, k, s.0))
             })
             .min_by_key(|&(k, _)| k)
             .map(|(_, s)| s)

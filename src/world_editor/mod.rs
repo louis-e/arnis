@@ -860,7 +860,7 @@ impl<'a> WorldEditor<'a> {
             .is_some_and(|c| c.0.binary_search(&key).is_ok())
     }
 
-    /// Whether a driveway or an alley runs at (x, z) beside a sunk street.
+    /// Whether a service way runs at (x, z) within a cell of a sunk street, diagonals too.
     pub fn drives_by_sunk(&self, x: i32, z: i32) -> bool {
         let key = crate::element_processing::highways::pack_xz(x, z);
         self.walks_by_sunk
