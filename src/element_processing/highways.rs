@@ -4534,6 +4534,36 @@ fn street_sinks(
     Some(!tagged && lined_by_buildings(&way.nodes, walls, scale, 0.5))
 }
 
+/// How far past a street's kerb a tram's own bed counts as beside it.
+const TRAM_BED_REACH: i32 = 6;
+
+/// The cells of trams and light rails laid at grade.
+fn own_tram_beds(elements: &[ProcessedElement]) -> fnv::FnvHashSet<(i32, i32)> {
+    let mut cells = fnv::FnvHashSet::default();
+    for e in elements {
+        let ProcessedElement::Way(w) = e else {
+            continue;
+        };
+        let tram = w
+            .tags
+            .get("railway")
+            .is_some_and(|r| matches!(r.as_str(), "tram" | "light_rail"));
+        let raised = ["bridge", "tunnel"]
+            .iter()
+            .any(|k| w.tags.get(*k).is_some_and(|v| v != "no"))
+            || w.tags.get("layer").is_some_and(|l| l.trim() != "0");
+        if !tram || raised {
+            continue;
+        }
+        for pair in w.nodes.windows(2) {
+            for (x, _, z) in bresenham_line(pair[0].x, 0, pair[0].z, pair[1].x, 0, pair[1].z) {
+                cells.insert((x, z));
+            }
+        }
+    }
+    cells
+}
+
 /// Which streets sink, by way id: also those beside a sunk street or between two sunk ends.
 fn sunk_way_ids(
     elements: &[ProcessedElement],
@@ -4544,6 +4574,7 @@ fn sunk_way_ids(
 ) -> (fnv::FnvHashSet<u64>, FnvHashMap<(i32, i32), u32>) {
     let mut sunk = fnv::FnvHashSet::default();
     let mut maybe = Vec::new();
+    let trams = own_tram_beds(elements);
     for e in elements {
         let ProcessedElement::Way(w) = e else {
             continue;
@@ -4551,6 +4582,19 @@ fn sunk_way_ids(
         // A bridge's ramp climbs to the deck from the street's own level.
         if surface_highway_type(w).is_none() || ramp(w.id) {
             continue;
+        }
+        // A tram on its own bed beside the street, as between two carriageways, crosses the
+        // streets around at its own level: the street keeps it too.
+        if !trams.is_empty() {
+            if let Some(t) = surface_highway_type(w) {
+                let kerb = road_width::road_halves(t, &w.tags, scale).kerb;
+                let nodes: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
+                if sidewalks_run_along(&nodes, kerb, kerb + TRAM_BED_REACH, |x, z| {
+                    trams.contains(&(x, z))
+                }) {
+                    continue;
+                }
+            }
         }
         match street_sinks(w, walls, built_up, scale) {
             Some(true) => {
@@ -9959,6 +10003,37 @@ mod tests {
         ];
         let (ids, _) = sunk_way_ids(&elems, &open, &|_, _| false, &|id| id == 4, 1.0);
         assert!(!ids.contains(&4));
+    }
+
+    #[test]
+    fn a_road_with_a_tram_on_its_own_bed_beside_it_stays_level() {
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 199, 99).unwrap();
+        let open = CoordinateBitmap::new(&xzbbox);
+        let carriageway = |id: u64, z: i32| {
+            line_way(
+                id,
+                &[(10, z), (190, z)],
+                &[
+                    ("highway", "secondary"),
+                    ("sidewalk", "right"),
+                    ("oneway", "yes"),
+                ],
+            )
+        };
+        let tram = |id: u64, z: i32| line_way(id, &[(0, z), (199, z)], &[("railway", "tram")]);
+        // Two carriageways with the tracks between them.
+        let elems = vec![
+            carriageway(1, 30),
+            carriageway(2, 45),
+            tram(3, 37),
+            tram(4, 38),
+        ];
+        let (ids, _) = sunk_way_ids(&elems, &open, &|_, _| false, &|_| false, 1.0);
+        assert!(!ids.contains(&1) && !ids.contains(&2));
+        // A tram in the street itself goes down with it.
+        let elems = vec![carriageway(1, 30), tram(3, 30)];
+        let (ids, _) = sunk_way_ids(&elems, &open, &|_, _| false, &|_| false, 1.0);
+        assert!(ids.contains(&1));
     }
 
     #[test]
