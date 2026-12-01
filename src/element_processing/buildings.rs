@@ -9101,29 +9101,7 @@ fn render_entrance(
         // and buildings run before roads). A sunk lane leaves its old level open,
         // so a door onto it gets none there.
         let threshold = config.base_course_block.unwrap_or(STONE_BRICKS);
-        if config.row.is_some_and(|k| k.stoop) {
-            // A step up to a door on its plinth.
-            let step = create_stair_with_properties(
-                get_stair_block_for_material(threshold),
-                match facing_for_normal(-nx, -nz) {
-                    "north" => StairFacing::North,
-                    "south" => StairFacing::South,
-                    "east" => StairFacing::East,
-                    _ => StairFacing::West,
-                },
-                StairShape::Straight,
-            );
-            if !editor.on_sunk_street(dx + nx, dz + nz) {
-                editor.set_block_with_properties_absolute(
-                    step,
-                    dx + nx,
-                    config.start_y_offset + config.abs_terrain_offset,
-                    dz + nz,
-                    None,
-                    None,
-                );
-            }
-        } else if !editor.on_sunk_street(dx + nx, dz + nz) {
+        if !editor.on_sunk_street(dx + nx, dz + nz) {
             editor.set_block_absolute(
                 threshold,
                 dx + nx,
@@ -9558,23 +9536,13 @@ fn build_wall_ring(
         let is_passage = building_passages.contains(bx, bz);
 
         // Foundation pillars below terrain. Skipped in passage zones.
-        let stoop = config.row.is_some_and(|k| k.stoop);
-        let plinth = config.base_course_block.unwrap_or(STONE_BRICKS);
         if args.terrain() && config.is_ground_level && !is_passage {
             let local_ground_level = editor.terrain_level(bx, bz).unwrap_or(args.ground_level);
 
             for y in local_ground_level..config.start_y_offset + 1 {
-                // A house up a step stands on its plinth.
-                let block = if stoop && y == config.start_y_offset {
-                    plinth
-                } else {
-                    facade_texture_block(config.wall_block, bx, y, bz, config)
-                };
+                let block = facade_texture_block(config.wall_block, bx, y, bz, config);
                 editor.set_block_absolute(block, bx, y + config.abs_terrain_offset, bz, None, None);
             }
-        } else if stoop && config.is_ground_level && !is_passage {
-            let y = config.start_y_offset + config.abs_terrain_offset;
-            editor.set_block_absolute(plinth, bx, y, bz, None, None);
         }
 
         // Generate wall blocks with windows.
@@ -16250,11 +16218,16 @@ pub fn generate_buildings(
             wall_block,
             effective_building_height / floor_cycle,
         );
-    // Old rows of a row-house place take one trim stone per street.
+    // Old rows of a row-house place take one trim stone per street, one kit per run of
+    // attached houses.
     let street_seed = roof_ctx
         .place
         .filter(|_| dressed)
-        .and_then(|_| row_houses::street_seed(element, &facade));
+        .and_then(|_| row_houses::street_seed(element, &facade, 160));
+    let run_seed = roof_ctx
+        .place
+        .filter(|_| dressed && roof_ctx.attached)
+        .and_then(|_| row_houses::street_seed(element, &facade, 20));
     let trim_block = white_stone_trim(element, wall_block).unwrap_or_else(|| {
         if painted_row {
             // White trim on a painted house.
@@ -16560,8 +16533,7 @@ pub fn generate_buildings(
             && config.has_windows
             && !element.tags.contains_key("building:part"),
         // The kit is the street's: the houses of one row share it.
-        seed: street_seed.unwrap_or(group_seed),
-        district: street_seed.unwrap_or(roof_ctx.district),
+        seed: run_seed.unwrap_or(group_seed),
         corner: facade
             .segments
             .iter()
@@ -16571,6 +16543,12 @@ pub fn generate_buildings(
             .collect::<FnvHashSet<_>>()
             .len()
             >= 2,
+    });
+    // A false front only between two neighbours; a free corner keeps its cornice.
+    let row = row.map(|k| RowKit {
+        false_front: k.false_front
+            && !row_houses::free_corner(element, &config, &facade, ctx.building_footprints),
+        ..k
     });
     // One ornament kit per window: a hood, or a flush surround, or a course on the floor line.
     let config = match row {
@@ -16589,7 +16567,6 @@ pub fn generate_buildings(
                 && !kit.heads
                 && !row_houses::painted_kit(&kit, config.wall_block))
                 || kit.courses,
-            start_y_offset: config.start_y_offset + i32::from(kit.stoop),
             // Darker glass reads on a pale painted front.
             window_block: if row_houses::painted_kit(&kit, config.wall_block) {
                 GRAY_STAINED_GLASS
@@ -16864,16 +16841,9 @@ pub fn generate_buildings(
     }
 
     // Entrance doors overwrite the freshly built wall columns.
-    if config.row.is_some_and(|k| k.doorcase) && config.ground == GroundFloor::Plain {
-        for plan in &mut entrance_plans {
-            plan.canopy = false;
-            plan.lantern = false;
-        }
-    }
     for plan in &entrance_plans {
         render_entrance(editor, plan, &config, args);
     }
-    row_houses::doorcases(editor, element, &config, &facade, &entrance_plans);
     // A mapped entrance node sets a door of its own where it was mapped,
     // which the stepped wall no longer overwrites: the building's door
     // stands a block in, on the wall. An entrance came before the building
@@ -17009,14 +16979,6 @@ pub fn generate_buildings(
             ctx.building_footprints,
         );
     }
-    row_houses::pilasters(
-        editor,
-        element,
-        &config,
-        &facade,
-        effective_passages,
-        !has_sloped_roof && config.row.is_some_and(|k| k.false_front),
-    );
     row_houses::window_heads(editor, element, &config, &facade, effective_passages);
     row_houses::front_gardens(
         editor,
