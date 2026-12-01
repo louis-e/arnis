@@ -301,6 +301,9 @@ pub struct WorldEditor<'a> {
     carriageway: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
     /// The streets run a block below their sidewalks, if any. Shared with the tile editors.
     sunk_streets: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
+    /// Whether a street narrows to its core where its sidewalks are mapped inside it; off in
+    /// One World pieces, which would each decide from their own part of the way.
+    narrow_to_paths: bool,
     /// While a building draws: what it sets out in front of its walls keeps the street clear.
     relief_guard: bool,
     /// The cells of squares and pedestrian areas. Shared with the tile editors.
@@ -466,6 +469,7 @@ impl<'a> WorldEditor<'a> {
             sealed_surface: None,
             carriageway: None,
             sunk_streets: None,
+            narrow_to_paths: true,
             relief_guard: false,
             squares: None,
             walks_by_sunk: None,
@@ -559,6 +563,7 @@ impl<'a> WorldEditor<'a> {
             sealed_surface: None,
             carriageway: None,
             sunk_streets: None,
+            narrow_to_paths: true,
             relief_guard: false,
             squares: None,
             walks_by_sunk: None,
@@ -652,6 +657,7 @@ impl<'a> WorldEditor<'a> {
             sealed_surface: None,
             carriageway: None,
             sunk_streets: None,
+            narrow_to_paths: true,
             relief_guard: false,
             squares: None,
             walks_by_sunk: None,
@@ -831,6 +837,14 @@ impl<'a> WorldEditor<'a> {
     /// Sets the mask of streets run a block below their sidewalks.
     pub fn set_sunk_streets(&mut self, mask: Arc<crate::floodfill_cache::CoordinateBitmap>) {
         self.sunk_streets = Some(mask);
+    }
+
+    pub fn set_narrow_to_paths(&mut self, narrow: bool) {
+        self.narrow_to_paths = narrow;
+    }
+
+    pub fn narrows_to_paths(&self) -> bool {
+        self.narrow_to_paths
     }
 
     /// True on a street run a block below its sidewalks.

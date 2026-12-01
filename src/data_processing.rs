@@ -1123,6 +1123,7 @@ pub fn generate_world_with_options(
             args.disable_height_limit,
         )
     };
+    editor.set_narrow_to_paths(one_world.is_none());
     // Voxy and DH render from stored light, so an unlit LOD cache would be a
     // black horizon. The toggles imply baked lighting rather than silently
     // producing that. A One World builds its caches from every region after the run.
@@ -2370,6 +2371,7 @@ pub fn generate_world_with_options(
                 None,
                 false,
             );
+            tile_editor.set_narrow_to_paths(one_world.is_none());
             tile_editor.set_ground(Arc::clone(&ground));
             tile_editor.set_water_field(Arc::clone(&big_water_field));
             tile_editor.set_ground_origin(xzbbox.min_x(), xzbbox.min_z());

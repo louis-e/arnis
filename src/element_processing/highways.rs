@@ -2505,7 +2505,7 @@ fn generate_highways_internal(
                 .collect();
             // How far the road paves into a building standing against it, or a verge.
             let kept_by_walls = kept_core(way, highway_type, scale_factor, |x, z| {
-                editor.on_mapped_path(x, z)
+                editor.narrows_to_paths() && editor.on_mapped_path(x, z)
             });
             // Whether the stamp of the centreline cell (dx, dz) back leaves (x, z) unpaved.
             // Rows of parked cars tagged on it are the road's own, which no verge takes back.
@@ -2671,7 +2671,9 @@ fn generate_highways_internal(
             let kept_cores: Vec<Option<i32>> = crossing_clips.map_or_else(Vec::new, |clips| {
                 clips
                     .iter()
-                    .map(|c| c.kept_core(|x, z| editor.on_mapped_path(x, z)))
+                    .map(|c| {
+                        c.kept_core(|x, z| editor.narrows_to_paths() && editor.on_mapped_path(x, z))
+                    })
                     .collect()
             });
             let carriageway_at = |editor: &WorldEditor, cx: i32, cz: i32| {
@@ -5716,7 +5718,7 @@ fn stamp_highway_surfaces(
 
         let square = stamps_square(way);
         let kept_by_walls = kept_core(way, highway_type, scale, |x, z| {
-            paths.is_some_and(|p| p.contains(x, z))
+            editor.is_none_or(|e| e.narrows_to_paths()) && paths.is_some_and(|p| p.contains(x, z))
         });
         let verges = !road_width::parks_along(&way.tags);
         let sides = road_width::kerb_sides(highway_type, &way.tags, scale);
@@ -9251,6 +9253,45 @@ mod tests {
         for x in [30, 80, 90, 100] {
             assert!(!paths.contains(x, 47) && lanes.contains(x, 47), "{x}");
         }
+    }
+
+    #[test]
+    fn a_one_world_piece_keeps_a_street_s_width_over_its_mapped_sidewalks() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(120.0, 120.0).unwrap();
+        let tags = [("highway", "tertiary"), ("sidewalk:both", "separate")];
+        let street = line_way(1, &[(10, 50), (110, 50)], &tags);
+        // Its sidewalk mapped a block inside its kerb.
+        let ProcessedElement::Way(w) = &street else {
+            unreachable!()
+        };
+        let kerb = road_width::road_halves("tertiary", &w.tags, 1.0).kerb;
+        let sidewalk = line_way(
+            2,
+            &[(10, 50 + kerb), (110, 50 + kerb)],
+            &[("highway", "footway"), ("footway", "sidewalk")],
+        );
+        let lanes = |elems: &[ProcessedElement], narrow: bool| {
+            let mut editor = test_editor(&xzbbox);
+            editor.set_narrow_to_paths(narrow);
+            let coords = collect_road_and_carriageway_coords(
+                elems,
+                &editor,
+                &xzbbox,
+                1.0,
+                Default::default(),
+                &CoordinateBitmap::new_empty(),
+                false,
+                None,
+            );
+            (40..=60)
+                .map(|z| coords.carriageways.contains(60, z))
+                .collect::<Vec<_>>()
+        };
+        let both = [street.clone(), sidewalk];
+        let alone = lanes(&[street], true);
+        assert_ne!(lanes(&both, true), alone);
+        // Each piece would decide from its own part of the way, so none narrows.
+        assert_eq!(lanes(&both, false), alone);
     }
 
     #[test]
