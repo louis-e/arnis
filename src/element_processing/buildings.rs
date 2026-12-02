@@ -7437,12 +7437,28 @@ impl PartyTops {
     pub fn walls_at(&self, x: i32, z: i32, own: u64) -> Option<i32> {
         self.rings_at(x, z, own).map(|r| r.walls).max()
     }
+
+    /// `own`'s walls, as estimated for its neighbours, looked up from a cell of its own.
+    pub fn own_walls(&self, x: i32, z: i32, own: u64) -> Option<i32> {
+        let key = party_key(x, z);
+        let from = self.index.partition_point(|e| e.0 < key);
+        self.index[from..]
+            .iter()
+            .take_while(|e| e.0 == key)
+            .map(|&(_, r)| &self.rings[r as usize])
+            .filter(|r| r.owners.contains(&own))
+            .map(|r| r.walls)
+            .max()
+    }
 }
 
-/// A neighbour whose walls reach to within a block of the eave is a party wall; a lower
-/// garage or shed is not. One the index does not know counts.
-fn party_neighbour(walls: Option<i32>, eave: i32, scale: f64) -> bool {
-    walls.is_none_or(|w| w >= eave - (scale.round() as i32).max(1))
+/// A neighbour whose walls reach to within a block of its own is a party wall; a lower garage
+/// or shed is not. One the index does not know counts.
+fn party_neighbour(walls: Option<i32>, own: Option<i32>, scale: f64) -> bool {
+    match (walls, own) {
+        (Some(w), Some(o)) => w >= o - (scale.round() as i32).max(1),
+        _ => true,
+    }
 }
 
 /// A cell inside a closed ring or on its outline, as the footprint fill may take either.
@@ -17298,6 +17314,92 @@ pub fn generate_buildings(
             explicit_pass: invented_massing,
             crown: tower_crown,
         };
+        // A side_hipped roof is mapped with its gable where it touches a neighbour.
+        let mapped_side = element
+            .tags
+            .get("roof:shape")
+            .is_some_and(|s| s.trim().starts_with("side_"));
+        // Another building only: a part of this one is its own massing.
+        let foreign = |c: (i32, i32)| {
+            !roof_cells.contains(&c)
+                && !eave_strip.contains(&c)
+                && !group_other_cells.contains(&c)
+                && !hole_points.contains(&c)
+                && ctx.building_footprints.contains(c.0, c.1)
+        };
+        // A neighbour at least as tall as the walls: the roof meets it at a party wall.
+        // Both walls as the index estimates them, so the two sides agree.
+        let own_walls = roof_area
+            .first()
+            .and_then(|&(x, z)| ctx.party_tops.own_walls(x, z, element.id));
+        let party_at = |c: (i32, i32)| {
+            foreign(c)
+                && (mapped_side
+                    || party_neighbour(
+                        ctx.party_tops.walls_at(c.0, c.1, element.id),
+                        own_walls,
+                        scale_factor,
+                    ))
+        };
+        // A pitched roof also covers the one-cell gap the two outlines' rasters leave to a
+        // party neighbour, and a pit walled in where outlines meet at a corner, so the roofs
+        // meet without a slot.
+        let other_wall = |c: (i32, i32)| ctx.party_tops.walls_at(c.0, c.1, element.id);
+        let pitched_cells: FnvHashSet<(i32, i32)> = if style.roof_type == RoofType::Flat {
+            FnvHashSet::default()
+        } else {
+            let sides =
+                |(x, z): (i32, i32)| ROOF_SIDES.iter().map(move |&(dx, dz)| (x + dx, z + dz));
+            let rim: FnvHashSet<(i32, i32)> = roof_area
+                .iter()
+                .flat_map(|&c| sides(c))
+                .filter(|&c| {
+                    !roof_cells.contains(&c)
+                        && !eave_strip.contains(&c)
+                        && !group_other_cells.contains(&c)
+                        && !hole_points.contains(&c)
+                        && !ctx.building_footprints.contains(c.0, c.1)
+                })
+                .collect();
+            let gaps: FnvHashSet<(i32, i32)> = rim
+                .iter()
+                .copied()
+                .filter(|&c| sides(c).any(party_at))
+                .collect();
+            let covered = |c: (i32, i32)| roof_cells.contains(&c) || gaps.contains(&c);
+            let pits: Vec<(i32, i32)> = rim
+                .iter()
+                .copied()
+                .filter(|&c| {
+                    !gaps.contains(&c)
+                        && other_wall(c).is_none()
+                        && sides(c).all(|n| {
+                            covered(n)
+                                || ctx.building_footprints.contains(n.0, n.1)
+                                || other_wall(n).is_some()
+                        })
+                        && sides(c).filter(|&n| !covered(n)).any(|n| {
+                            party_at(n)
+                                || other_wall(n).is_some_and(|w| {
+                                    party_neighbour(Some(w), own_walls, scale_factor)
+                                })
+                        })
+                })
+                .collect();
+            roof_cells
+                .iter()
+                .copied()
+                .chain(gaps.iter().copied())
+                .chain(pits)
+                .collect()
+        };
+        let pitched_area = if pitched_cells.len() > roof_cells.len() {
+            let mut area: Vec<(i32, i32)> = pitched_cells.iter().copied().collect();
+            area.sort_unstable();
+            area
+        } else {
+            roof_area.clone()
+        };
         // Cells within an overhang's reach that belong to another building
         // or part: a pitched roof's eaves stop short of them.
         // And the cells of other buildings among them, which no gable window faces.
@@ -17307,51 +17409,28 @@ pub fn generate_buildings(
             } else {
                 let mut blocked = FnvHashSet::default();
                 let mut others = FnvHashSet::default();
-                // Cells just off the roof where a neighbour at least as tall as the walls stands
-                // within two blocks: the roof meets it at a party wall, not an eave.
+                // Cells just off the roof where a party neighbour stands within two blocks.
                 let mut party = FnvHashSet::default();
-                // Another building only: a part of this one is its own massing.
-                let foreign = |c: (i32, i32)| {
-                    !roof_cells.contains(&c)
-                        && !eave_strip.contains(&c)
-                        && !group_other_cells.contains(&c)
-                        && !hole_points.contains(&c)
-                        && ctx.building_footprints.contains(c.0, c.1)
-                };
-                // A side_hipped roof is mapped with its gable where it touches a neighbour.
-                let mapped_side = element
-                    .tags
-                    .get("roof:shape")
-                    .is_some_and(|s| s.trim().starts_with("side_"));
-                for &(x, z) in &roof_area {
+                for &(x, z) in &pitched_area {
                     if ROOF_SIDES
                         .iter()
-                        .all(|&(dx, dz)| roof_cells.contains(&(x + dx, z + dz)))
+                        .all(|&(dx, dz)| pitched_cells.contains(&(x + dx, z + dz)))
                     {
                         continue;
                     }
                     for &(dx, dz) in &ROOF_SIDES {
                         let c1 = (x + dx, z + dz);
-                        if roof_cells.contains(&c1) {
+                        if pitched_cells.contains(&c1) {
                             continue;
                         }
-                        let tall = [c1, (x + 2 * dx, z + 2 * dz)].into_iter().any(|c| {
-                            foreign(c)
-                                && (mapped_side
-                                    || party_neighbour(
-                                        ctx.party_tops.walls_at(c.0, c.1, element.id),
-                                        effective_building_height,
-                                        scale_factor,
-                                    ))
-                        });
-                        if tall {
+                        if [c1, (x + 2 * dx, z + 2 * dz)].into_iter().any(party_at) {
                             party.insert(c1);
                         }
                     }
                     for dx in -2..=2 {
                         for dz in -2..=2 {
                             let c = (x + dx, z + dz);
-                            if roof_cells.contains(&c) {
+                            if pitched_cells.contains(&c) {
                                 continue;
                             }
                             // Stepped walls keep their eave on the outline: in its
@@ -17391,7 +17470,7 @@ pub fn generate_buildings(
             element,
             &config,
             &style,
-            &roof_area,
+            &pitched_area,
             category,
             preferred_ridge_along_x,
             podium_tower.is_some(),
@@ -30017,14 +30096,25 @@ mod facade_integration_tests {
         let shed_walls = tops.walls_at(12, 5, 1).expect("the shed is indexed");
         // A shed against a two-storey house is no party wall for the house, but the house is
         // one for the shed.
-        assert!(!party_neighbour(Some(shed_walls), house_walls, 1.0));
-        assert!(party_neighbour(Some(house_walls), shed_walls, 1.0));
+        assert_eq!(tops.own_walls(5, 5, 1), Some(house_walls));
+        assert_eq!(tops.own_walls(12, 5, 2), Some(shed_walls));
+        assert!(!party_neighbour(Some(shed_walls), Some(house_walls), 1.0));
+        assert!(party_neighbour(Some(house_walls), Some(shed_walls), 1.0));
         // An equal neighbour is.
         assert_eq!(tops.walls_at(5, 15, 1), Some(house_walls));
-        assert!(party_neighbour(tops.walls_at(5, 15, 1), house_walls, 1.0));
+        assert!(party_neighbour(
+            tops.walls_at(5, 15, 1),
+            Some(house_walls),
+            1.0
+        ));
         // A multipolygon's outer ring counts for its neighbours, never for itself.
-        assert!(party_neighbour(tops.walls_at(15, 15, 3), house_walls, 1.0));
+        assert!(party_neighbour(
+            tops.walls_at(15, 15, 3),
+            Some(house_walls),
+            1.0
+        ));
         assert_eq!(tops.walls_at(15, 15, 50), None);
+        assert_eq!(tops.own_walls(15, 15, 50), Some(house_walls));
         assert_eq!(tops.walls_at(15, 15, 4), None);
     }
 
@@ -30066,6 +30156,74 @@ mod facade_integration_tests {
         let terraced = steep_house(true);
         assert!(glass_in(&terraced, &[20, 21]));
         assert!(!glass_in(&terraced, &[33, 34]), "window into the neighbour");
+    }
+
+    #[test]
+    fn a_pitched_roof_covers_the_raster_gap_to_its_neighbour() {
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        // A house turned off the grid, its neighbour a little over a block past its east end.
+        let corners = [(20, 20), (35, 25), (32, 34), (17, 29), (20, 20)];
+        let way = ProcessedWay {
+            id: 7,
+            nodes: corners
+                .iter()
+                .enumerate()
+                .map(|(i, &(x, z))| ProcessedNode {
+                    id: 700 + i as u64,
+                    tags: HashMap::new(),
+                    x,
+                    z,
+                })
+                .collect(),
+            tags: [
+                ("building", "house"),
+                ("building:levels", "2"),
+                ("roof:shape", "gabled"),
+            ]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        };
+        let uv = |x: i32, z: i32| {
+            let (fx, fz) = (f64::from(x - 20), f64::from(z - 20));
+            (
+                (fx * 15.0 + fz * 5.0) / 250f64.sqrt(),
+                (fz * 9.0 - fx * 3.0) / 90f64.sqrt(),
+            )
+        };
+        let own = |x: i32, z: i32| {
+            let (u, v) = uv(x, z);
+            (0.0..=15.8).contains(&u) && (0.0..=9.5).contains(&v)
+        };
+        let neighbour = |x: i32, z: i32| {
+            let (u, v) = uv(x, z);
+            (17.0..30.0).contains(&u) && (0.0..9.5).contains(&v)
+        };
+        let mut editor = test_editor(&xz);
+        let mut footprints = CoordinateBitmap::new(&xz);
+        for x in 10..55 {
+            for z in 10..50 {
+                if own(x, z) || neighbour(x, z) {
+                    footprints.set(x, z);
+                }
+            }
+        }
+        run_building(&mut editor, &way, &CoordinateBitmap::new(&xz), &footprints);
+        // Cells between the two outlines left open: slots seen from above.
+        let beside = |x: i32, z: i32, f: &dyn Fn(i32, i32) -> bool| {
+            ROOF_SIDES.iter().any(|&(dx, dz)| f(x + dx, z + dz))
+        };
+        let slots = (10..55)
+            .flat_map(|x| (10..50).map(move |z| (x, z)))
+            .filter(|&(x, z)| {
+                !own(x, z)
+                    && !neighbour(x, z)
+                    && beside(x, z, &neighbour)
+                    && beside(x, z, &own)
+                    && !(9..40).any(|y| solid(&editor, x, y, z))
+            })
+            .count();
+        assert_eq!(slots, 0);
     }
 
     // OSM outlines follow the roof edge. The walls step in a block so the
