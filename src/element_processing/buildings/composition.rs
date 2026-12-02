@@ -354,56 +354,6 @@ pub(super) fn landing_row(config: &BuildingConfig, h: i32) -> bool {
     line(h) || line(h + 1)
 }
 
-/// The columns past the street dress: rear walls, and the sides beyond the first bay round
-/// the corner off the street.
-pub(super) fn plain_columns(
-    element: &ProcessedWay,
-    config: &BuildingConfig,
-    facade: &FacadePlan,
-) -> FnvHashSet<(i32, i32)> {
-    let mut out = FnvHashSet::default();
-    for wc in facade_columns(&element.nodes, config).iter() {
-        let Some(seg) = facade.segments.get(wc.seg).and_then(|s| s.as_ref()) else {
-            continue;
-        };
-        if seg.class != FacadeClass::Rear {
-            continue;
-        }
-        let wrap = wc.upper.lead + wc.upper.window + wc.upper.pier;
-        let near = |node: usize| {
-            element
-                .nodes
-                .get(node)
-                .is_some_and(|n| (n.x - wc.x).abs().max((n.z - wc.z).abs()) < wrap)
-        };
-        if (seg.side[0] && near(wc.seg)) || (seg.side[1] && near(wc.seg + 1)) {
-            continue;
-        }
-        out.insert((wc.x, wc.z));
-    }
-    out.retain(|&(x, z)| !facade.is_street(x, z));
-    out
-}
-
-/// Whether a building keeps its street dress off its rear walls: pre-war fabric in rows or
-/// of three storeys and more, on most of it.
-pub(super) fn plain_rear(
-    era: ArchEra,
-    dressed: bool,
-    region: BuildingRegion,
-    attached: bool,
-    storeys: f64,
-    facade: &FacadePlan,
-    seed: u64,
-) -> bool {
-    (matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
-        || (era == ArchEra::Unknown && dressed))
-        && region != BuildingRegion::Other
-        && (attached || storeys >= 3.0)
-        && facade.has_any_street
-        && element_rng(seed ^ 0x9EA2_0000_0000_0001).random_bool(0.75)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::style_tests::test_config;
@@ -520,22 +470,5 @@ mod tests {
         let short = rect_way(6, 20, 20, 40, 31, &[("building", "apartments")]);
         let facade = plan_for(&short, &road, &footprints);
         assert!(plan_stair_sections(&short, &config, &facade, &passages, &inputs, &[]).is_none());
-    }
-
-    #[test]
-    fn the_rear_is_plain_past_the_first_bay_round_the_street_corner() {
-        let xz = XZBBox::rect_from_xz_lengths(80.0, 80.0).unwrap();
-        let road = bitmap_with_rect(&xz, 0, 12, 79, 14);
-        let footprints = CoordinateBitmap::new(&xz);
-        let way = rect_way(7, 20, 20, 45, 45, &[("building", "apartments")]);
-        let facade = plan_for(&way, &road, &footprints);
-        let config = portrait(18);
-        let plain = plain_columns(&way, &config, &facade);
-        // The street front keeps its dress, the rear has none.
-        assert!((21..45).all(|x| !plain.contains(&(x, 20))));
-        assert!((21..45).all(|x| plain.contains(&(x, 45))));
-        // The east side wraps its first bay off the street corner, then is plain.
-        assert!(!plain.contains(&(45, 22)));
-        assert!(plain.contains(&(45, 35)));
     }
 }

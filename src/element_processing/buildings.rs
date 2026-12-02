@@ -6,8 +6,8 @@ use crate::clipping::clip_way_to_bbox;
 use crate::colors::color_text_to_rgb_tuple;
 use crate::deterministic_rng::{coord_rng, element_rng};
 use crate::element_processing::building_facade::{
-    compute_facade_plan, compute_stepped_facade_plan, facade_stat, BaySlot, BuildingContext,
-    ColumnFacade, FacadeAnchor, FacadeClass, FacadePlan, MIN_FACADE_FOOTPRINT,
+    compute_facade_plan, compute_stepped_facade_plan, BaySlot, BuildingContext, ColumnFacade,
+    FacadeAnchor, FacadeClass, FacadePlan, MIN_FACADE_FOOTPRINT,
 };
 use crate::element_processing::building_inset;
 use crate::element_processing::fortifications;
@@ -32,7 +32,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod composition;
-mod half_timber;
 
 /// Lifecycle / damage state derived from OSM tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3429,8 +3428,6 @@ struct BuildingConfig {
     /// Track runs into it at ground level: one hall over the tracks, with no storeys
     /// and no passage walls inside.
     rail_hall: bool,
-    /// Half-timbered walls, if any.
-    timber: Option<half_timber::TimberFrame>,
     /// A front composed about its middle bay, if any.
     axis: Option<composition::AxisKit>,
 }
@@ -9251,7 +9248,6 @@ impl WallColumn {
             corner: self.corner(),
             slot: self.slot(),
             shop: self.shop_slot(),
-            plain: facade.is_plain(self.x, self.z),
             stair: facade.is_stair(self.x, self.z),
         }
     }
@@ -9638,11 +9634,6 @@ fn build_wall_ring(
         let backdrop = (shop && door_top == i32::MIN && !flat && !is_passage)
             .then(|| shop_backdrop_cell(config, wc, floor_cells, &ring_cells))
             .flatten();
-        // Off the grid posts and rails turn to ragged stairs: such a wall stays plaster.
-        let timber = config
-            .timber
-            .filter(|_| !flat && !is_passage && !wc.stepped && wc.normal != (0, 0))
-            .map(|t| (t, half_timber::timber_column(&t, wc)));
         for h in wall_start..=column_top {
             let block = determine_wall_block_at_position(bx, h, bz, config, col, flat);
             let glazed = !flat
@@ -9650,23 +9641,6 @@ fn build_wall_ring(
                     || block == GLASS
                     || block == config.display_glass());
             kind.windowed |= glazed;
-            if let Some((t, tc)) = &timber {
-                let framed = !glazed && h > door_top && !(shop && h <= config.lobby_top());
-                if let Some(cell) = framed
-                    .then(|| half_timber::timber_cell(config, t, wc, col, tc, h))
-                    .flatten()
-                {
-                    editor.set_block_with_properties_absolute(
-                        cell,
-                        bx,
-                        h + config.abs_terrain_offset,
-                        bz,
-                        None,
-                        None,
-                    );
-                    continue;
-                }
-            }
             // The curtain's glass and the band along its floor lines stand
             // back behind its fins; its corner piers stay in the wall plane.
             let curtain_cell = curtain
@@ -11678,7 +11652,6 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
                 return config.window_block;
             }
             if config.rustication
-                && !col.plain
                 && h > config.start_y_offset + config.base_course_rows()
                 && (h - config.start_y_offset) % 2 == 0
             {
@@ -13055,7 +13028,7 @@ fn generate_corner_quoins(
         // A corner block a photograph reaches belongs to the photograph: the
         // quoin would overwrite the one column two ring segments share, which
         // is exactly where a photographed wall meets a normal one.
-        if facade.is_party(cx, cz) || config.is_flat_column(cx, cz) || facade.is_plain(cx, cz) {
+        if facade.is_party(cx, cz) || config.is_flat_column(cx, cz) {
             continue;
         }
         // When only the street corner qualified (roll failed), frame it alone.
@@ -13287,7 +13260,7 @@ fn generate_window_frames(
         // in the trim stone, and the head row over it; the band row under
         // it is trim already.
         // On a stepped wall a frame would run round every tread.
-        if config.surrounds && !wc.stepped && !col.plain {
+        if config.surrounds && !wc.stepped {
             let head =
                 |c: ColumnFacade, h: i32| glazed_at(h - 1, config, c) && !glazed_at(h, config, c);
             let neighbours: Vec<ColumnFacade> = if slot.is_window() {
@@ -13325,7 +13298,7 @@ fn generate_window_frames(
 
         // Stair hoods over the window heads of ornate fabric: every storey
         // in North America, the piano nobile alone in Europe.
-        if slot.is_window() && proud && !col.plain {
+        if slot.is_window() && proud {
             for h in (config.ground_floor_top() + 2)..top_h {
                 let hooded = (config.window_archetype == WindowArchetype::Hooded
                     && (config.region != BuildingRegion::Europe
@@ -14236,12 +14209,7 @@ fn generate_facade_cornices(
         if front_blocked(&wc, config, building_passages, facade, part_probe) {
             continue;
         }
-        // Past the street dress the wall keeps a plain cornice of its own block.
-        let plain = facade.is_plain(wc.x, wc.z);
         // A stepped wall keeps its cornice and courses flush, in trim stone.
-        if wc.stepped && plain {
-            continue;
-        }
         if wc.stepped {
             let mut flush = |h: i32| {
                 editor.set_block_absolute(
@@ -14275,18 +14243,8 @@ fn generate_facade_cornices(
         let facing = facing_for_normal(wc.normal.0, wc.normal.1);
         let col = wc.facade(facade);
         // Dentils need solid wall behind them, not a window head.
-        let dentil = !plain
-            && (ornate || deep_cornice)
-            && wc.pos % 2 == 0
-            && !glazed_at(top_h - 1, config, col);
-        let (stair, cap) = if plain {
-            (
-                trim_stair(config.wall_block),
-                rooftops::bottom_slab(trim_slab(config.wall_block)),
-            )
-        } else {
-            (stair, cap.clone())
-        };
+        let dentil =
+            (ornate || deep_cornice) && wc.pos % 2 == 0 && !glazed_at(top_h - 1, config, col);
         let mut place = |block: BlockWithProperties, h: i32| {
             placed.push((lx, h + config.abs_terrain_offset, lz));
             editor.set_block_with_properties_absolute(
@@ -14312,12 +14270,9 @@ fn generate_facade_cornices(
             }
             if dentil {
                 place(ledge.clone(), top_h - 1);
-            } else if bracketed && !plain && !wc.slot().is_window() && wc.slot_at(-1).is_window() {
+            } else if bracketed && !wc.slot().is_window() && wc.slot_at(-1).is_window() {
                 place(upside_down_stair(stair, facing), top_h - 1);
             }
-        }
-        if plain {
-            continue;
         }
         if config.coursed {
             for h in (course_h + 2)..(top_h - 1) {
@@ -14697,7 +14652,6 @@ fn place_pilasters(
         if wc.slot().is_window()
             || wc.upper.len < 12
             || facade.is_door(wc.x, wc.z)
-            || facade.is_plain(wc.x, wc.z)
             || front_blocked(wc, config, building_passages, facade, part_probe)
         {
             continue;
@@ -15337,7 +15291,6 @@ pub fn generate_buildings(
         if let Some((e, y)) = inferred {
             era = e;
             inferred_year = Some(y);
-            facade_stat("era_prewar", element.id);
         }
     }
 
@@ -15919,49 +15872,6 @@ pub fn generate_buildings(
             has_single_door = false;
         }
         BuildingCondition::Disused | BuildingCondition::Normal => {}
-    }
-    // Listed or framed buildings around it: the evidence of an old town.
-    let old_town_marks = ctx.eras.map_or(0, |index| {
-        let (cx, cz) = super::building_eras::outline_centre(&element.nodes);
-        index.old_town_marks(cx, cz)
-    });
-    // Half-timbering where it is mapped: a frame where the walls run on the grid, plaster
-    // either way, not the planks the material alone gives.
-    let framed_tag = half_timber::is_mapped(&element.tags)
-        && !crate::mapillary::facades::has_building(element.id);
-    let timber = (framed_tag
-        && has_windows
-        && condition == BuildingCondition::Normal
-        && min_level_offset == 0
-        && !is_tall_building)
-        .then(|| {
-            let (lat, lon) = editor.geo_anchor();
-            half_timber::timber_frame_for(&half_timber::TimberInputs {
-                tags: &element.tags,
-                materials: roof_ctx.materials,
-                lat,
-                lon,
-                seed: group_seed,
-                clean_walls: {
-                    let (mut on, mut all) = (0.0, 0.0);
-                    for w in element.nodes.windows(2) {
-                        let len =
-                            f64::from((w[1].x - w[0].x).pow(2) + (w[1].z - w[0].z).pow(2)).sqrt();
-                        all += len;
-                        if !segment_is_stepped(w[0].x, w[0].z, w[1].x, w[1].z) {
-                            on += len;
-                        }
-                    }
-                    on >= 0.6 * all
-                },
-            })
-        })
-        .flatten();
-    if framed_tag {
-        wall_block = half_timber::infill_for(group_seed);
-    }
-    if timber.is_some() {
-        facade_stat("timber", element.id);
     }
 
     // A town wall or gate is solid masonry, with nothing of a house about it; a gate or
@@ -16571,39 +16481,7 @@ pub fn generate_buildings(
             && rail == RailThrough::Into
             && (rail_hall_type(building_type)
                 || effective_building_height <= 2 * floor_cycle + GROUND_FLOOR_BONUS),
-        timber,
         axis: None,
-    };
-    // A framed wall is its own dress: a post up each pier between windows two wide,
-    // none of the masonry's trim or the timber frames of a plastered house.
-    let config = match timber {
-        Some(_) => BuildingConfig {
-            window_archetype: WindowArchetype::Portrait,
-            bays: BayRhythm {
-                window: 2,
-                pier: 3,
-                corner: 3,
-            },
-            dressed: false,
-            window_frame: None,
-            window_reveal: None,
-            shutters: None,
-            surrounds: false,
-            pilasters: None,
-            rustication: false,
-            coursed: false,
-            top_band: None,
-            window_panel: None,
-            floor_band: None,
-            use_accent_lines: false,
-            use_accent_roof_line: false,
-            fire_escape: false,
-            attic_style: false,
-            top_treatment: false,
-            piano_nobile: false,
-            ..config
-        },
-        None => config,
     };
     // Over water a building stands on its plinth down to the bed, a houseboat on its hull;
     // a boathouse keeps the water it shelters.
@@ -16788,7 +16666,6 @@ pub fn generate_buildings(
     // middle a block proud where there is free ground before it.
     let axis_front = facade.front_segment.filter(|&seg| {
         config.punched_windows()
-            && config.timber.is_none()
             && config.is_ground_level
             && !config.is_tall_building
             && config.condition == BuildingCondition::Normal
@@ -16843,10 +16720,6 @@ pub fn generate_buildings(
                     && inset_way.is_none()
                     && !cells.is_empty()
                     && cells.iter().all(free);
-                facade_stat("axis", element.id);
-                if project {
-                    facade_stat("axis_projection", element.id);
-                }
                 BuildingConfig {
                     axis: Some(composition::AxisKit { seg, project }),
                     ..with_axis
@@ -16861,7 +16734,6 @@ pub fn generate_buildings(
     let mut entrance_plans = plan_mapped_entrances(element, &config, &facade, group_seed);
     // A slab of flats has a door per stair section, its stair lit half a storey up.
     let stairs = (config.punched_windows()
-        && config.timber.is_none()
         && config.axis.is_none()
         && config.is_ground_level
         && config.condition == BuildingCondition::Normal
@@ -16886,7 +16758,6 @@ pub fn generate_buildings(
             )
         });
     if let Some((plans, columns)) = stairs {
-        facade_stat("stairs", element.id);
         if entrance_plans.is_empty() {
             entrance_plans = plans;
         }
@@ -16925,24 +16796,6 @@ pub fn generate_buildings(
             facade.mark_door_column(dx + plan.normal.0, dz + plan.normal.1);
         }
     }
-    // The street dress stays on the walls seen from the street.
-    if config.timber.is_none()
-        && composition::plain_rear(
-            era,
-            config.dressed && old_town_marks >= 2,
-            roof_ctx.region,
-            roof_ctx.attached,
-            storeys,
-            &facade,
-            group_seed,
-        )
-    {
-        facade.plain_columns = composition::plain_columns(element, &config, &facade);
-        if !facade.plain_columns.is_empty() {
-            facade_stat("plain_rear", element.id);
-        }
-    }
-
     let (wall_outline, corner_count, wall_segments) = build_wall_ring(
         editor,
         &element.nodes,
@@ -17780,7 +17633,6 @@ fn generate_building_roof(
 
     let trim = RoofTrim {
         gable_block: (!is_glass_wall(config.wall_block)).then_some(config.wall_block),
-        gable_frame: config.timber.map(|t| t.frame),
         window_block: Some(config.window_block),
         window_phase: Some(config.window_phase),
         // Munich and its like show no fascia; detailed buildings elsewhere do.
@@ -18928,8 +18780,6 @@ struct RoofConfig {
 struct RoofTrim {
     /// Wall block for gable triangles and dormer cheeks, None keeps the roof block.
     gable_block: Option<Block>,
-    /// A half-timbered gable's frame: posts about its middle and a collar every third row.
-    gable_frame: Option<Block>,
     /// The building's window glass, for the dormers.
     window_block: Option<Block>,
     /// Window rhythm phase of the walls, so dormers stand on the window axes.
@@ -19763,45 +19613,6 @@ fn place_roof_surface(
         config.roof_block
     };
     let gable_fill = config.trim.gable_block.unwrap_or(slab_full);
-    // Each gable line's middle, by the side it faces and its line, for a framed gable.
-    let grid_ref = &grid;
-    let gable_sides = |x: i32, z: i32| {
-        ROOF_SIDES.iter().copied().filter(move |&(dx, dz)| {
-            grid_ref.get(x + dx, z + dz).is_none() && outside(x + dx, z + dz).is_some()
-        })
-    };
-    let mut gable_lines: FnvHashMap<((i32, i32), i32), (i32, i32)> = FnvHashMap::default();
-    if config.trim.gable_frame.is_some() {
-        for &(x, z) in floor_area {
-            for side in gable_sides(x, z) {
-                let (line, along) = if side.0 != 0 { (x, z) } else { (z, x) };
-                let span = gable_lines.entry((side, line)).or_insert((along, along));
-                *span = (span.0.min(along), span.1.max(along));
-            }
-        }
-    }
-    let gable_frame_at = |x: i32, z: i32, yy: i32| -> Option<BlockWithProperties> {
-        let frame = config.trim.gable_frame?;
-        let side = gable_sides(x, z).next()?;
-        let (line, along) = if side.0 != 0 { (x, z) } else { (z, x) };
-        // A gable off the grid breaks into short lines; those stay plain.
-        let (lo, hi) = *gable_lines
-            .get(&(side, line))
-            .filter(|(lo, hi)| hi - lo >= 4)?;
-        let rise = yy - config.base_height;
-        let axis = if side.0 != 0 { "z" } else { "x" };
-        if rise % 4 == 3 {
-            return Some(cached_prop_block(frame, &[("axis", axis)]));
-        }
-        // Posts four apart, even about the middle: a king post on an odd span.
-        let d = 2 * along - lo - hi;
-        let post = if d % 2 == 0 {
-            d.rem_euclid(8) == 0
-        } else {
-            (d.abs() + 1) % 8 == 4
-        };
-        post.then(|| cached_prop_block(frame, &[("axis", "y")]))
-    };
     let mut tops = FnvHashMap::with_capacity_and_hasher(floor_area.len(), Default::default());
     // Patches span several cells, so each seeds its stream once.
     let mut sheet_patches: FnvHashMap<(i32, i32), bool> = FnvHashMap::default();
@@ -19888,12 +19699,7 @@ fn place_roof_surface(
         let fill = if gable { gable_fill } else { slab_full };
         let rule = (overwrite_inner || edge).then_some(replace_any);
         for yy in config.base_height..y {
-            match gable.then(|| gable_frame_at(x, z, yy)).flatten() {
-                Some(post) => {
-                    editor.set_block_with_properties_absolute(post, x, yy + abs, z, None, rule)
-                }
-                None => editor.set_block_absolute(fill, x, yy + abs, z, None, rule),
-            }
+            editor.set_block_absolute(fill, x, yy + abs, z, None, rule);
         }
         editor.set_block_with_properties_absolute(block, x, y + abs, z, None, rule);
         tops.insert((x, z), (y, cap));
@@ -25681,7 +25487,6 @@ mod style_tests {
             preset_shell: Arc::default(),
             passage_height: BUILDING_PASSAGE_HEIGHT,
             rail_hall: false,
-            timber: None,
             axis: None,
         }
     }

@@ -157,14 +157,6 @@ impl StreetRanks {
     }
 }
 
-/// One line per building and facade feature it got, with `ARNIS_FACADE_STATS` set.
-pub(crate) fn facade_stat(kind: &str, id: u64) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("ARNIS_FACADE_STATS").is_some()) {
-        eprintln!("FACADESTAT {kind} {id}");
-    }
-}
-
 /// Fraction of a segment's columns that must touch a neighbor footprint for
 /// the whole segment to classify as a party wall.
 const PARTY_SEGMENT_MIN_FRACTION: f32 = 0.5;
@@ -224,8 +216,6 @@ pub struct ColumnFacade {
     pub slot: BaySlot,
     /// Shopfront or lobby layout at this column, for the ground floor.
     pub shop: BaySlot,
-    /// Past the street dress: a rear wall, or a side beyond its first bay.
-    pub plain: bool,
     /// A slab's stair, lit by landing windows half a storey up.
     pub stair: bool,
 }
@@ -260,7 +250,6 @@ impl Default for ColumnFacade {
             corner: false,
             slot: BaySlot::Lattice,
             shop: BaySlot::Lattice,
-            plain: false,
             stair: false,
         }
     }
@@ -317,67 +306,6 @@ pub struct SegmentFacade {
     pub len: i32,
     /// Best street the wall faces: 1 a street, 2 a service way, 3 a path, 0 none.
     pub rank: u8,
-    /// A rear wall turning a visible corner off a street wall, at its start and end node.
-    pub side: [bool; 2],
-}
-
-/// Marks the rear walls that turn a convex corner off a street wall.
-fn mark_sides(
-    element: &ProcessedWay,
-    segments: &mut [Option<SegmentFacade>],
-    own_cells: &FnvHashSet<(i32, i32)>,
-    ctx: &BuildingContext<'_>,
-    inset: i32,
-) {
-    let n = segments.len();
-    let closed = match (element.nodes.first(), element.nodes.last()) {
-        (Some(a), Some(b)) => a.x == b.x && a.z == b.z,
-        _ => false,
-    };
-    let street = |k: usize| {
-        segments[k]
-            .as_ref()
-            .filter(|s| s.class == FacadeClass::Street)
-            .map(|s| s.normal)
-    };
-    let mut marks = vec![[false; 2]; n];
-    for (i, mark) in marks.iter_mut().enumerate() {
-        let Some(seg) = segments[i]
-            .as_ref()
-            .filter(|s| s.class == FacadeClass::Rear)
-        else {
-            continue;
-        };
-        let before = if i > 0 {
-            Some(i - 1)
-        } else {
-            closed.then(|| n - 1)
-        };
-        let after = if i + 1 < n {
-            Some(i + 1)
-        } else {
-            closed.then_some(0)
-        };
-        for (end, other, node) in [(0, before, i), (1, after, i + 1)] {
-            let Some(normal) = other.and_then(street) else {
-                continue;
-            };
-            let Some(v) = element.nodes.get(node) else {
-                continue;
-            };
-            if normal == seg.normal {
-                continue;
-            }
-            let dx = v.x + (normal.0 + seg.normal.0) * (1 + inset);
-            let dz = v.z + (normal.1 + seg.normal.1) * (1 + inset);
-            mark[end] = !own_cells.contains(&(dx, dz)) && !ctx.building_footprints.contains(dx, dz);
-        }
-    }
-    for (seg, mark) in segments.iter_mut().zip(marks) {
-        if let Some(seg) = seg {
-            seg.side = mark;
-        }
-    }
 }
 
 /// A street corner: two consecutive perpendicular street-facing segments.
@@ -420,8 +348,6 @@ pub struct FacadePlan {
     pub has_any_street: bool,
     /// The wall a terraced roof turns its ridge along: the nearest way of any kind.
     pub ridge_front: Option<usize>,
-    /// Columns past the street dress: rear walls and sides beyond their first bay.
-    pub plain_columns: FnvHashSet<(i32, i32)>,
     /// Stair columns of a block of flats and the door row they climb from.
     pub stair_columns: FnvHashSet<(i32, i32)>,
 }
@@ -437,14 +363,8 @@ impl FacadePlan {
             corner: None,
             has_any_street: false,
             ridge_front: None,
-            plain_columns: FnvHashSet::default(),
             stair_columns: FnvHashSet::default(),
         }
-    }
-
-    #[inline]
-    pub fn is_plain(&self, x: i32, z: i32) -> bool {
-        !self.plain_columns.is_empty() && self.plain_columns.contains(&(x, z))
     }
 
     #[inline]
@@ -496,7 +416,6 @@ impl FacadePlan {
             seg.class = FacadeClass::Street;
             seg.rank = 2;
             seg.road_dist = Some(d);
-            seg.side = [false; 2];
         }
         for seg in self.segments.iter_mut().flatten() {
             if seg.class == FacadeClass::Open {
@@ -713,7 +632,6 @@ pub fn compute_stepped_facade_plan(
                 tangent,
                 len,
                 rank: rank.unwrap_or(0),
-                side: [false; 2],
             }));
             segment_columns.push(points);
         }
@@ -756,7 +674,6 @@ pub fn compute_stepped_facade_plan(
                 seg.class = FacadeClass::Rear;
             }
         }
-        mark_sides(element, &mut segments, own_cells, ctx, inset);
     }
 
     // Street columns: bresenham columns of street segments, minus party cells.
@@ -798,7 +715,6 @@ pub fn compute_stepped_facade_plan(
         corner,
         has_any_street,
         ridge_front,
-        plain_columns: FnvHashSet::default(),
         stair_columns: FnvHashSet::default(),
     }
 }
@@ -1001,10 +917,6 @@ mod tests {
         assert_eq!(seg_class(&plan, 2), FacadeClass::Rear);
         assert!(!plan.is_street(30, 32));
         assert!(!plan.is_street(40, 26));
-        // The east and west walls turn the street corner.
-        assert_eq!(plan.segments[1].as_ref().unwrap().side, [true, false]);
-        assert_eq!(plan.segments[3].as_ref().unwrap().side, [false, true]);
-        assert_eq!(plan.segments[2].as_ref().unwrap().side, [false, false]);
 
         // With nothing but the footway near, it fronts that lane, though not as a shop street.
         let path_only = bitmap_with_rect(&xz, 44, 0, 44, 59);
