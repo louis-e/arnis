@@ -16758,6 +16758,8 @@ pub fn generate_buildings(
             storeys,
             scale: scale_factor,
             seed: group_seed,
+            lat: editor.geo_anchor().0,
+            lon: editor.geo_anchor().1,
         })
         .filter(composition::stair_block)
         .and_then(|inputs| {

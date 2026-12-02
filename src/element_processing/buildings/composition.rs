@@ -164,6 +164,14 @@ pub(super) struct StairInputs<'a> {
     pub storeys: f64,
     pub scale: f64,
     pub seed: u64,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// The former GDR and all of Berlin, roughly: slab country whatever its material region.
+fn east_german(lat: f64, lon: f64) -> bool {
+    let west = if lat < 51.6 { 10.0 } else { 10.95 };
+    (50.4..=54.6).contains(&lat) && (west..=15.1).contains(&lon)
 }
 
 fn eastern(materials: MaterialRegion) -> bool {
@@ -199,6 +207,7 @@ pub(super) fn stair_block(i: &StairInputs) -> bool {
         ArchEra::PostWarPanel => true,
         ArchEra::Unknown => {
             eastern(i.materials)
+                || east_german(i.lat, i.lon)
                 || (i.tags.get("building").is_some_and(|b| b == "apartments")
                     && i.tags.contains_key("building:flats"))
         }
@@ -479,6 +488,8 @@ mod tests {
             storeys: 4.0,
             scale: 1.0,
             seed: 1,
+            lat: 48.85,
+            lon: 2.35,
         };
         let mapped = [EntrancePlan {
             x: 40,
@@ -498,6 +509,38 @@ mod tests {
     }
 
     #[test]
+    fn undated_slabs_take_sections_in_berlin_and_the_east_not_in_paris_or_london() {
+        let tags: HashMap<String, String> = [("building", "apartments")]
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        let at = |lat: f64, lon: f64| {
+            (0..200u64)
+                .filter(|&seed| {
+                    stair_block(&StairInputs {
+                        tags: &tags,
+                        era: ArchEra::Unknown,
+                        materials: MaterialRegion::Central,
+                        storeys: 6.0,
+                        scale: 1.0,
+                        seed,
+                        lat,
+                        lon,
+                    })
+                })
+                .count()
+        };
+        // Marzahn, the Märkisches Viertel, Halle-Neustadt.
+        assert!(at(52.54, 13.56) > 100);
+        assert!(at(52.60, 13.35) > 100);
+        assert!(at(51.48, 11.91) > 100);
+        // Paris, London, Hamburg.
+        assert_eq!(at(48.85, 2.35), 0);
+        assert_eq!(at(51.51, -0.12), 0);
+        assert_eq!(at(53.55, 9.99), 0);
+    }
+
+    #[test]
     fn a_slab_gets_a_door_and_a_stair_column_per_section() {
         let xz = XZBBox::rect_from_xz_lengths(120.0, 60.0).unwrap();
         let road = bitmap_with_rect(&xz, 0, 12, 119, 14);
@@ -513,6 +556,8 @@ mod tests {
             storeys: 4.0,
             scale: 1.0,
             seed: 1,
+            lat: 48.85,
+            lon: 2.35,
         };
         let passages = CoordinateBitmap::new_empty();
         let (doors, stairs) =
