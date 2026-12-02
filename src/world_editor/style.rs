@@ -79,6 +79,8 @@ pub(crate) struct WorldStyle<'a> {
     pub ruins: bool,
     /// Building footprints, which the ruins break open and pile rubble around.
     pub footprints: Option<&'a CoordinateBitmap>,
+    /// Mapped wall columns on the outlines omitted from the filled interiors.
+    pub ruin_outlines: Option<&'a CoordinateBitmap>,
     /// A ground marking snow leaves bare: the blueprint's building outline.
     pub bare: Option<Block>,
 }
@@ -366,10 +368,14 @@ impl WorldEditor<'_> {
         let Some(region) = self.world.regions.get_mut(&(rx, rz)) else {
             return;
         };
-        let tops = style
-            .footprints
-            .filter(|_| style.ruins)
-            .map(|f| RegionTops::build((rx << 9, rz << 9), region.chunks.iter(), f));
+        let tops = style.footprints.filter(|_| style.ruins).map(|f| {
+            RegionTops::build(
+                (rx << 9, rz << 9),
+                region.chunks.iter(),
+                f,
+                style.ruin_outlines,
+            )
+        });
         for ((cx, cz), chunk) in region.chunks.iter_mut() {
             let base = (((rx << 5) + cx) << 4, ((rz << 5) + cz) << 4);
             let columns: Vec<(Column, i32)> = (0..16u8)
@@ -391,7 +397,7 @@ impl WorldEditor<'_> {
                     let plan = plans
                         .as_ref()
                         .and_then(|p| p[usize::from(col.lz)][usize::from(col.lx)]);
-                    if let Some(plan) = plan.filter(|_| in_building(&col)) {
+                    if let Some(plan) = plan {
                         ruin_building(chunk, col, ground_y, plan, &mut fires);
                     } else {
                         ruin_open_ground(chunk, col, ground_y, &terrain, style, &mut fires);
@@ -400,7 +406,9 @@ impl WorldEditor<'_> {
                 // Once every wall of the chunk has come down as far as it will.
                 if let (Some(footprints), Some(plans)) = (style.footprints, &plans) {
                     for &(col, ground_y) in &columns {
-                        if !in_building(&col) {
+                        if !in_building(&col)
+                            && plans[usize::from(col.lz)][usize::from(col.lx)].is_none()
+                        {
                             drop_overhangs(chunk, col, ground_y, plans);
                             hang_vines(chunk, col, ground_y, footprints);
                         }
@@ -604,6 +612,7 @@ impl RegionTops {
         min: (i32, i32),
         chunks: impl Iterator<Item = ((i32, i32), &'c ChunkToModify)>,
         footprints: &CoordinateBitmap,
+        outlines: Option<&CoordinateBitmap>,
     ) -> Self {
         let mut tops = vec![NO_TOP; 512 * 512];
         for ((cx, cz), chunk) in chunks {
@@ -614,7 +623,8 @@ impl RegionTops {
                         min.0 + cx * 16 + i32::from(lx),
                         min.1 + cz * 16 + i32::from(lz),
                     );
-                    if !footprints.contains(x, z) {
+                    if !footprints.contains(x, z) && !outlines.is_some_and(|map| map.contains(x, z))
+                    {
                         continue;
                     }
                     if let Some((y, _)) = (Column { lx, lz, x, z }).top_in(chunk, &sections) {
@@ -694,14 +704,26 @@ fn plan_ruins(
         }
         corner
     };
-    for &(col, _) in columns {
+    for &(col, ground_y) in columns {
         let (x, z) = (col.x, col.z);
-        if !footprints.contains(x, z) {
-            continue;
-        }
         let Some(top) = tops.get(x, z) else {
             continue;
         };
+        if !footprints.contains(x, z) {
+            // An exterior wall inherits the decay of the building just inside it.
+            // Keep the interior plan based on the fill, whose edges also mark the eaves.
+            if top > ground_y + 1 {
+                if let Some((1, wx, wz)) = nearest_footprint(footprints, x, z) {
+                    plans[usize::from(col.lz)][usize::from(col.lx)] = Some(RuinPlan {
+                        decay: decay_of(corner_of(wx, wz), wx, wz),
+                        wall: true,
+                        eave: top,
+                        top,
+                    });
+                }
+            }
+            continue;
+        }
         let wall = is_wall(x, z);
         // The lowest wall top in sight along the axes, inside this building.
         let mut eave = top;
@@ -1688,7 +1710,7 @@ mod tests {
     }
 
     fn tops_of(chunk: &ChunkToModify, footprints: &CoordinateBitmap) -> RegionTops {
-        RegionTops::build((0, 0), std::iter::once(((0, 0), chunk)), footprints)
+        RegionTops::build((0, 0), std::iter::once(((0, 0), chunk)), footprints, None)
     }
 
     #[test]
@@ -1748,6 +1770,38 @@ mod tests {
                 assert_eq!(plan.eave, 20);
             }
         }
+    }
+
+    #[test]
+    fn ruins_weather_the_mapped_wall_without_changing_the_roof_plan() {
+        let (mut chunk, columns, footprints) = square_building(10, 20);
+        chunk.set_block(6, 25, 6, STONE_BRICKS);
+        chunk.set_block(1, 0, 7, GRASS_BLOCK);
+        chunk.set_block(1, 4, 6, GLASS);
+        let mut outlines = CoordinateBitmap::new(
+            &crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(-64, -64, 64, 64)
+                .unwrap(),
+        );
+        outlines.set(1, 6);
+        outlines.set(1, 7);
+        let original = plan_ruins(&columns, &footprints, &tops_of(&chunk, &footprints));
+        let tops = RegionTops::build(
+            (0, 0),
+            std::iter::once(((0, 0), &chunk)),
+            &footprints,
+            Some(&outlines),
+        );
+        let styled = plan_ruins(&columns, &footprints, &tops);
+        let wall = styled[6][1].expect("the mapped wall stands on the polygon edge");
+        assert!(original[6][1].is_none() && wall.wall);
+        assert!(styled[7][1].is_none(), "bare ground keeps its own plan");
+        let inside = styled[6][6].unwrap();
+        let was = original[6][6].unwrap();
+        assert_eq!(
+            (inside.eave, inside.top, inside.wall),
+            (was.eave, was.top, was.wall)
+        );
+        assert_eq!(inside.decay, was.decay);
     }
 
     #[test]
