@@ -163,6 +163,7 @@ fn sawtooth_teeth_face_their_glass_to_the_pole() {
         &RidgeFrame::grid(true),
         None,
         false,
+        1.0,
     );
     // Along a line north to south the roof falls toward the south in each tooth.
     let line: Vec<i32> = (10..42).map(|z| top(&editor, 15, z)).collect();
@@ -196,6 +197,7 @@ fn sawtooth_teeth_face_their_glass_to_the_pole() {
         &RidgeFrame::grid(true),
         None,
         true,
+        1.0,
     );
     let line: Vec<i32> = (10..42).map(|z| top(&south, 15, z)).collect();
     assert!(line.windows(2).filter(|w| w[0] > w[1] + 1).count() >= 3);
@@ -231,7 +233,6 @@ fn a_terrace_butterfly_runs_its_valley_between_the_party_walls() {
     config.building_height = 9;
     config.trim.gable_block = Some(WHITE_CONCRETE);
     config.trim.party = party_beside(10, 10, 6, 12, true, true);
-    config.trim.rear = Some((0, 1));
     generate_butterfly_roof(&mut editor, &cells, &config, &RidgeFrame::grid(true));
     assert!(top(&editor, 10, 16) > top(&editor, 12, 16));
     assert_eq!(top(&editor, 12, 12), top(&editor, 12, 18));
@@ -466,36 +467,6 @@ mod slopes {
         );
         assert!((22..=46).all(|x| !below(&none, x)));
     }
-
-    #[test]
-    fn a_door_four_blocks_up_gets_a_flight_along_the_wall() {
-        let _guard = crate::mapillary::facades::TEST_GLOBALS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let editor = build(4, 0, true, &[]);
-        let door = (22..=46)
-            .find(|&x| name(&editor, x, 5, SOUTH).ends_with("_door"))
-            .expect("a door on the street side");
-        // Stairs one row out from the wall, a block lower each cell, resting on stone.
-        let row = SOUTH + 1;
-        let steps: Vec<(i32, i32)> = (1..4)
-            .flat_map(|k| [door - k, door + k])
-            .filter_map(|x| {
-                (0..4)
-                    .find(|&y| name(&editor, x, y, row).ends_with("_stairs"))
-                    .map(|y| (x, y))
-            })
-            .collect();
-        assert_eq!(steps.len(), 3, "{steps:?}");
-        for &(x, y) in &steps {
-            assert_eq!((x - door).abs(), 4 - y, "a block down per cell: {steps:?}");
-            for below in 1..y {
-                assert_ne!(name(&editor, x, below, row), "air", "hangs at {x},{below}");
-            }
-        }
-        // Nothing straight out from the door below the threshold.
-        assert!((1..4).all(|y| !name(&editor, door, y, SOUTH + 2).ends_with("_stairs")));
-    }
 }
 
 // A slab or stair without the property sits at the bottom in game.
@@ -593,7 +564,7 @@ fn gable_chimneys_stand_on_the_ridge_ends() {
     let party: FnvHashSet<(i32, i32)> = (10..19).flat_map(|z| [(9, z), (26, z)]).collect();
     let placed = (0..20u64).any(|id| {
         let mut e = test_editor(&xz);
-        generate_gable_chimneys(&mut e, &surface, 0, id, BRICK, &party)
+        generate_gable_chimneys(&mut e, &surface, 0, id, BRICK, &party, 1.0)
             && [(10, 14), (25, 14)]
                 .iter()
                 .any(|&(x, z)| e.get_block_absolute(x, ridge + 1, z) == Some(BRICK))
@@ -601,8 +572,8 @@ fn gable_chimneys_stand_on_the_ridge_ends() {
     assert!(placed);
     let mut a = test_editor(&xz);
     let mut b = test_editor(&xz);
-    generate_gable_chimneys(&mut a, &surface, 0, 1, BRICK, &party);
-    generate_gable_chimneys(&mut b, &surface, 0, 99, BRICK, &party);
+    generate_gable_chimneys(&mut a, &surface, 0, 1, BRICK, &party, 1.0);
+    generate_gable_chimneys(&mut b, &surface, 0, 99, BRICK, &party, 1.0);
     for x in [10, 25] {
         assert_eq!(
             a.get_block_absolute(x, ridge + 1, 14),
@@ -612,6 +583,44 @@ fn gable_chimneys_stand_on_the_ridge_ends() {
     }
     // Never mid-ridge.
     assert_ne!(a.get_block_absolute(17, ridge + 1, 14), Some(BRICK));
+}
+
+#[test]
+fn mirrored_neighbours_build_one_shared_stack() {
+    let xz = editor_box();
+    let gable = |x0: i32| {
+        let cells = rect_cells(x0, 10, 12, 9);
+        let mut editor = test_editor(&xz);
+        let mut config = roof_config(&cells);
+        config.building_height = 8;
+        generate_gabled_roof(
+            &mut editor,
+            &cells,
+            &config,
+            GableProfile::Standard,
+            &RidgeFrame::grid(true),
+            None,
+        )
+    };
+    // Two houses side by side, x 10..=21 and 22..=33, each with the other as its party wall.
+    let (a, b) = (gable(10), gable(22));
+    let party_a: FnvHashSet<(i32, i32)> = (10..19).map(|z| (22, z)).collect();
+    let party_b: FnvHashSet<(i32, i32)> = (10..19).map(|z| (21, z)).collect();
+    let column = |e: &WorldEditor, x: i32| {
+        (BASE..BASE + 30)
+            .filter(|&y| e.get_block_absolute(x, y, 14) == Some(BRICK))
+            .max()
+    };
+    let mut shared = 0;
+    for (id_a, id_b) in [(1u64, 2u64), (7, 40), (13, 99), (21, 5)] {
+        let (mut ea, mut eb) = (test_editor(&xz), test_editor(&xz));
+        generate_gable_chimneys(&mut ea, &a, 0, id_a, BRICK, &party_a, 1.0);
+        generate_gable_chimneys(&mut eb, &b, 0, id_b, BRICK, &party_b, 1.0);
+        // Both halves of the stack on the shared wall, or neither, and of one height.
+        assert_eq!(column(&ea, 21), column(&eb, 22), "{id_a} {id_b}");
+        shared += usize::from(column(&ea, 21).is_some());
+    }
+    assert!(shared > 0);
 }
 
 #[test]
@@ -630,7 +639,7 @@ fn a_turned_ridge_still_finds_its_gable_ends() {
     let xz = editor_box();
     let placed = (0..20u64).any(|id| {
         let mut e = test_editor(&xz);
-        generate_gable_chimneys(&mut e, &surface, 0, id, BRICK, &FnvHashSet::default())
+        generate_gable_chimneys(&mut e, &surface, 0, id, BRICK, &FnvHashSet::default(), 1.0)
             && (e.get_block_absolute(10, 31, 14) == Some(BRICK)
                 || e.get_block_absolute(26, 31, 17) == Some(BRICK))
     });
@@ -664,12 +673,6 @@ fn humanitarian_wall_tags_name_the_material() {
     let mut rng = element_rng(5);
     let wall = determine_wall_block_from_tags(&way, BuildingCategory::House, &mut rng);
     assert!(wall.is_some_and(|b| b.name().contains("brick") || b == POLISHED_GRANITE));
-    // building:roof leaves the cover to the style.
-    let roof: HashMap<String, String> = [("building:roof", "iron_sheet")]
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    assert!(tagged_roof_block(&roof, true, None, &mut rng).is_none());
     assert!(is_sheet_metal("iron_sheet"));
 }
 
@@ -702,19 +705,93 @@ fn clean_outlines_decide_the_rarer_shapes() {
     let turned = ring(&[(0, 0), (20, 5), (17, 17), (-3, 12)]);
     let jogged = ring(&[(0, 0), (9, 0), (9, 1), (20, 1), (20, 12), (0, 12)]);
     assert_eq!(
-        mapped_roof_type("dutch_gabled", &grid),
+        mapped_roof_type("dutch_gabled", &grid, 1.0),
         RoofType::DutchGabled
     );
-    assert_eq!(mapped_roof_type("dutch_gabled", &turned), RoofType::Hipped);
-    assert_eq!(mapped_roof_type("dutch_gabled", &jogged), RoofType::Hipped);
-    assert_eq!(mapped_roof_type("hipped", &jogged), RoofType::Hipped);
+    assert_eq!(
+        mapped_roof_type("dutch_gabled", &turned, 1.0),
+        RoofType::Hipped
+    );
+    assert_eq!(
+        mapped_roof_type("dutch_gabled", &jogged, 1.0),
+        RoofType::Hipped
+    );
+    assert_eq!(mapped_roof_type("hipped", &jogged, 1.0), RoofType::Hipped);
     for (spelling, shape) in [
         ("2 faces (pitched)", RoofType::Gabled),
         ("gabled_height_moved", RoofType::Gabled),
         ("equal_hipped", RoofType::Hipped),
     ] {
-        assert_eq!(mapped_roof_type(spelling, &turned), shape, "{spelling}");
+        assert_eq!(
+            mapped_roof_type(spelling, &turned, 1.0),
+            shape,
+            "{spelling}"
+        );
     }
-    assert_eq!(mapped_roof_type("sawtooth", &grid), RoofType::Sawtooth);
-    assert_eq!(mapped_roof_type("sawtooth", &turned), RoofType::Flat);
+    assert!(!names_a_roof_shape("Mixed") && !names_a_roof_shape("many"));
+    assert!(names_a_roof_shape("hipped"));
+    assert_eq!(mapped_roof_type("sawtooth", &grid, 1.0), RoofType::Sawtooth);
+    assert_eq!(mapped_roof_type("sawtooth", &turned, 1.0), RoofType::Flat);
+}
+
+/// A roof's cells and the off-roof cells along its party walls.
+type RoofWithParty = (Vec<(i32, i32)>, FnvHashSet<(i32, i32)>);
+
+/// An 8 by 16 rectangle turned `deg` degrees, with party walls at both ends (`ends`) or at one
+/// end and one long side.
+fn turned_row_house(deg: f64, ends: bool) -> RoofWithParty {
+    let (w, l) = (8.0, 16.0);
+    let (c, s) = (deg.to_radians().cos(), deg.to_radians().sin());
+    let uv = |x: i32, z: i32| {
+        let (fx, fz) = (f64::from(x) - 30.0, f64::from(z) - 30.0);
+        (fx * c + fz * s, -fx * s + fz * c)
+    };
+    let inside = |x: i32, z: i32| {
+        let (u, v) = uv(x, z);
+        u.abs() <= l / 2.0 && v.abs() <= w / 2.0
+    };
+    let cells: Vec<(i32, i32)> = (10..50)
+        .flat_map(|x| (10..50).map(move |z| (x, z)))
+        .filter(|&(x, z)| inside(x, z))
+        .collect();
+    let party = cells
+        .iter()
+        .flat_map(|&(x, z)| [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)])
+        .filter(|&(x, z)| !inside(x, z))
+        .filter(|&(x, z)| {
+            let (u, v) = uv(x, z);
+            if ends {
+                u.abs() > l / 2.0 - 0.5
+            } else {
+                u > l / 2.0 - 0.5 || v > w / 2.0 - 0.5
+            }
+        })
+        .collect();
+    (cells, party)
+}
+
+#[test]
+fn a_turned_row_house_keeps_its_party_walls() {
+    let (cells, party) = turned_row_house(30.0, true);
+    let footprint: FnvHashSet<(i32, i32)> = cells.iter().copied().collect();
+    let (dist, walled) = turned_hip_distances(&cells, &footprint, &party);
+    assert!(walled);
+    // Along the party walls the roof stands as high as mid-roof: no hip runs down to them.
+    let at_party = cells
+        .iter()
+        .filter(|&&(x, z)| {
+            ROOF_SIDES
+                .iter()
+                .any(|&(dx, dz)| party.contains(&(x + dx, z + dz)))
+        })
+        .map(|c| dist[c])
+        .max()
+        .unwrap();
+    assert!(at_party >= 3, "{at_party}");
+    let plain = eave_distances(&cells);
+    assert!(cells.iter().any(|c| plain[c] < dist[c]));
+    // Party walls turning a corner leave the hips, as on the grid.
+    let (cells, party) = turned_row_house(30.0, false);
+    let footprint: FnvHashSet<(i32, i32)> = cells.iter().copied().collect();
+    assert!(!turned_hip_distances(&cells, &footprint, &party).1);
 }
