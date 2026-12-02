@@ -435,7 +435,10 @@ pub struct FacadePlan {
     pub segments: Vec<Option<SegmentFacade>>,
     /// Party columns and how high the neighbour covers each.
     party_columns: FnvHashMap<(i32, i32), i32>,
+    /// Walls some way reaches: they keep the street dress, balconies and window life.
     street_columns: FnvHashSet<(i32, i32)>,
+    /// Walls on the building's best street: its shop glass and lobby.
+    front_columns: FnvHashSet<(i32, i32)>,
     /// Keep-clear columns, filled by the entrance planner.
     pub door_columns: FnvHashSet<(i32, i32)>,
     /// Street segment closest to a road (tie-break: longer, then first).
@@ -454,6 +457,7 @@ impl FacadePlan {
             segments: Vec::new(),
             party_columns: FnvHashMap::default(),
             street_columns: FnvHashSet::default(),
+            front_columns: FnvHashSet::default(),
             door_columns: FnvHashSet::default(),
             front_segment: None,
             corner: None,
@@ -523,13 +527,13 @@ impl FacadePlan {
         self.front_segment = Some(i);
         self.has_any_street = true;
         self.corner = None;
-        self.street_columns.clear();
         let (a, b) = (&element.nodes[i], &element.nodes[i + 1]);
-        self.street_columns.extend(
-            bresenham_line(a.x, 0, a.z, b.x, 0, b.z)
-                .into_iter()
-                .map(|(x, _, z)| (x, z)),
-        );
+        let wall: Vec<(i32, i32)> = bresenham_line(a.x, 0, a.z, b.x, 0, b.z)
+            .into_iter()
+            .map(|(x, _, z)| (x, z))
+            .collect();
+        self.street_columns.extend(wall.iter().copied());
+        self.front_columns = wall.into_iter().collect();
     }
 
     #[inline]
@@ -546,6 +550,11 @@ impl FacadePlan {
     #[inline]
     pub fn is_street(&self, x: i32, z: i32) -> bool {
         self.street_columns.contains(&(x, z))
+    }
+
+    #[inline]
+    pub fn is_front(&self, x: i32, z: i32) -> bool {
+        self.front_columns.contains(&(x, z))
     }
 
     #[inline]
@@ -829,11 +838,20 @@ pub fn compute_stepped_facade_plan(
         }
     }
 
-    // Street columns: bresenham columns of street segments, minus party cells.
+    // Street columns: every wall a way reaches, as before the ranking; front columns: the
+    // walls on the best street. Both minus party cells.
     let mut street_columns: FnvHashSet<(i32, i32)> = FnvHashSet::default();
+    let mut front_columns: FnvHashSet<(i32, i32)> = FnvHashSet::default();
     for (seg, cols) in segments.iter().zip(&segment_columns) {
-        if seg.as_ref().is_some_and(|s| s.class == FacadeClass::Street) {
-            street_columns.extend(cols.iter().filter(|c| !party_columns.contains_key(*c)));
+        let Some(s) = seg.as_ref().filter(|s| s.class != FacadeClass::Party) else {
+            continue;
+        };
+        let free = cols.iter().filter(|c| !party_columns.contains_key(*c));
+        if s.class == FacadeClass::Street {
+            front_columns.extend(free.clone());
+        }
+        if s.rank > 0 {
+            street_columns.extend(free);
         }
     }
 
@@ -869,6 +887,7 @@ pub fn compute_stepped_facade_plan(
         segments,
         party_columns,
         street_columns,
+        front_columns,
         door_columns: FnvHashSet::default(),
         front_segment,
         corner,
@@ -1187,8 +1206,8 @@ mod tests {
         assert_eq!(seg_class(&plan, 0), FacadeClass::Street);
         assert_eq!(seg_class(&plan, 1), FacadeClass::Rear);
         assert_eq!(seg_class(&plan, 2), FacadeClass::Rear);
-        assert!(!plan.is_street(30, 32));
-        assert!(!plan.is_street(40, 26));
+        assert!(!plan.is_front(30, 32));
+        assert!(!plan.is_front(40, 26));
 
         // With nothing but the footway near, it fronts that lane.
         let path_only = bitmap_with_rect(&xz, 44, 0, 44, 59);

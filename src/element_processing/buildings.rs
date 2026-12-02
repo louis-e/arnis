@@ -9240,7 +9240,7 @@ impl WallColumn {
             wall_u: self.u,
             party: facade.is_party(self.x, self.z),
             party_top: facade.party_top(self.x, self.z),
-            street: !facade.has_any_street || facade.is_street(self.x, self.z),
+            street: !facade.has_any_street || facade.is_front(self.x, self.z),
             corner: self.corner(),
             slot: self.slot(),
             shop: self.shop_slot(),
@@ -12794,7 +12794,7 @@ fn generate_balconies(
             .segments
             .get(pc.seg)
             .and_then(|s| s.as_ref())
-            .is_some_and(|s| s.class == FacadeClass::Rear);
+            .is_some_and(|s| s.class == FacadeClass::Rear && s.rank == 0);
         // Banded balconies skip windows until five columns are clear.
         let period = width + config.bays.pier;
         let step = (5 + period - 1) / period;
