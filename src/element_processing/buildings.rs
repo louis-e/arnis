@@ -4133,6 +4133,9 @@ fn pick_ground_floor(
     if tagged_shop {
         return GroundFloor::Shopfront;
     }
+    if facade.lane {
+        return GroundFloor::Plain;
+    }
     let corner = facade.corner.is_some();
     let chance = match category {
         BuildingCategory::Commercial | BuildingCategory::Hotel => {
@@ -19826,12 +19829,17 @@ fn place_roof_surface(
         let (lo, hi) = *gable_lines.get(&(side, line))?;
         let rise = yy - config.base_height;
         let axis = if side.0 != 0 { "z" } else { "x" };
-        if rise % 3 == 2 {
+        if rise % 4 == 3 {
             return Some(cached_prop_block(frame, &[("axis", axis)]));
         }
-        // Posts two apart about the middle; an odd span has a king post.
-        ((2 * along - lo - hi).rem_euclid(4) == 0)
-            .then(|| cached_prop_block(frame, &[("axis", "y")]))
+        // Posts four apart, even about the middle: a king post on an odd span.
+        let d = 2 * along - lo - hi;
+        let post = if d % 2 == 0 {
+            d.rem_euclid(8) == 0
+        } else {
+            (d.abs() + 1) % 8 == 4
+        };
+        post.then(|| cached_prop_block(frame, &[("axis", "y")]))
     };
     let mut tops = FnvHashMap::with_capacity_and_hasher(floor_area.len(), Default::default());
     // Patches span several cells, so each seeds its stream once.

@@ -418,6 +418,8 @@ pub struct FacadePlan {
     pub front_segment: Option<usize>,
     pub corner: Option<CornerPlan>,
     pub has_any_street: bool,
+    /// Its only front is a footway or lane: the door goes there, no shop.
+    pub lane: bool,
     /// Columns past the street dress: rear walls and sides beyond their first bay.
     pub plain_columns: FnvHashSet<(i32, i32)>,
     /// Stair columns of a block of flats and the door row they climb from.
@@ -434,6 +436,7 @@ impl FacadePlan {
             front_segment: None,
             corner: None,
             has_any_street: false,
+            lane: false,
             plain_columns: FnvHashSet::default(),
             stair_columns: FnvHashSet::default(),
         }
@@ -718,14 +721,14 @@ pub fn compute_stepped_facade_plan(
     }
 
     // The walls on the best street the building has are its fronts: a service way only
-    // where no street comes near, a footway or path never.
+    // where no street comes near, a footway or lane only where neither does.
     let best_rank = segments
         .iter()
         .flatten()
         .filter(|s| s.class != FacadeClass::Party && s.rank > 0)
         .map(|s| s.rank)
-        .min()
-        .filter(|&r| r <= 2);
+        .min();
+    let lane = best_rank == Some(3);
     for seg in segments.iter_mut().flatten() {
         if seg.class != FacadeClass::Party && best_rank.is_some_and(|r| seg.rank == r) {
             seg.class = FacadeClass::Street;
@@ -783,6 +786,7 @@ pub fn compute_stepped_facade_plan(
         front_segment,
         corner,
         has_any_street,
+        lane,
         plain_columns: FnvHashSet::default(),
         stair_columns: FnvHashSet::default(),
     }
@@ -991,12 +995,13 @@ mod tests {
         assert_eq!(plan.segments[3].as_ref().unwrap().side, [false, true]);
         assert_eq!(plan.segments[2].as_ref().unwrap().side, [false, false]);
 
-        // With nothing but the footway near, no wall is a street front.
+        // With nothing but the footway near, it fronts that lane, though not as a shop street.
         let path_only = bitmap_with_rect(&xz, 44, 0, 44, 59);
         let mut ctx = fx.ctx(&path_only, &footprints);
         ctx.streets = Some(&ranks);
         let plan = compute_facade_plan(&way, &ctx, 1.0, &own);
-        assert!(!plan.has_any_street);
+        assert!(plan.lane);
+        assert_eq!(seg_class(&plan, 1), FacadeClass::Street);
         // Without ranks the footway is a street, as before.
         let plan = compute_facade_plan(&way, &fx.ctx(&path_only, &footprints), 1.0, &own);
         assert_eq!(seg_class(&plan, 1), FacadeClass::Street);
