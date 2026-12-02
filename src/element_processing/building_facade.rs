@@ -391,6 +391,9 @@ pub struct SegmentFacade {
     pub class: FacadeClass,
     /// Minimum sampled outward distance to a road surface, if any.
     pub road_dist: Option<i32>,
+    /// The same to the nearest mapped way within the setback, ranked or not: what the
+    /// roof turns its ridge to.
+    pub way_dist: Option<i32>,
     /// Axis-snapped outward normal.
     pub normal: (i32, i32),
     /// Step direction along the segment.
@@ -693,10 +696,17 @@ pub fn compute_stepped_facade_plan(
             // Samples reaching a street of each rank or better, 1 to 3.
             let mut hits = [0usize; 4];
             let mut min_dist: Option<i32> = None;
+            let (mut way_hits, mut way_dist) = (0usize, None::<i32>);
             for &i in &sample_idx {
                 let (bx, bz) = points[i.min(points.len().saturating_sub(1))];
                 let mut best = 4u8;
                 let mut first: Option<i32> = None;
+                if let Some(d) =
+                    (1..=setback_max).find(|&d| ctx.road_mask.contains(bx + nx * d, bz + nz * d))
+                {
+                    way_hits += 1;
+                    way_dist = Some(way_dist.map_or(d, |w: i32| w.min(d)));
+                }
                 let mut gap = 0;
                 for d in 1..=setback_max + reach {
                     let (px, pz) = (bx + nx * d, bz + nz * d);
@@ -758,6 +768,7 @@ pub fn compute_stepped_facade_plan(
             segments.push(Some(SegmentFacade {
                 class,
                 road_dist: rank.and(min_dist),
+                way_dist: way_dist.filter(|_| way_hits >= needed),
                 normal: (nx, nz),
                 tangent,
                 len,
@@ -795,10 +806,8 @@ pub fn compute_stepped_facade_plan(
         .iter()
         .enumerate()
         .filter_map(|(i, s)| {
-            let s = s
-                .as_ref()
-                .filter(|s| s.class != FacadeClass::Party && s.rank > 0)?;
-            Some((i, s.road_dist?, s.len))
+            let s = s.as_ref().filter(|s| s.class != FacadeClass::Party)?;
+            Some((i, s.way_dist?, s.len))
         })
         .min_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)))
         .map(|(i, _, _)| i);
