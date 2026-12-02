@@ -1,30 +1,14 @@
-//! Facade kit: loggias, an expressed frame with balconies in it, glass fins on
-//! curtain walls, service floors in towers, striped shop awnings and segmental
-//! window heads. Each comes on a share of the buildings where real ones have it,
+//! Facade kit: loggias, an expressed frame with balconies in it, striped shop
+//! awnings and segmental window heads. Each comes on a share of the buildings where real ones have it,
 //! rolled once per building, and repeats per bay and storey.
 
 use super::*;
-
-/// Debug counters for demo runs: with `FKSTAT` set, a line per building and feature.
-pub(super) fn stat(what: &str, id: u64, at: Option<(i32, i32, (i32, i32))>) {
-    static ON: once_cell::sync::Lazy<bool> =
-        once_cell::sync::Lazy::new(|| std::env::var_os("FKSTAT").is_some());
-    if *ON {
-        match at {
-            Some((x, z, (nx, nz))) => eprintln!("FKSTAT {what} {id} {x} {z} {nx} {nz}"),
-            None => eprintln!("FKSTAT {what} {id}"),
-        }
-    }
-}
 
 /// What of the kit a building carries; all off on most.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct FacadeKit {
     pub(super) loggia: Option<Loggia>,
     pub(super) frame: Option<Frame>,
-    /// Glass blades standing out from the mullions of a curtain wall.
-    pub(super) fins: Option<Block>,
-    pub(super) service: Option<ServiceFloors>,
     /// Trapdoors of the two stripes of a shop awning.
     pub(super) stripes: Option<[Block; 2]>,
     /// Segmental arched heads over the windows.
@@ -76,20 +60,6 @@ pub(super) struct Frame {
     every: i32,
 }
 
-/// Louvred plant floors up a tower, or open refuge floors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ServiceFloors {
-    every: i32,
-    /// Open to the air rather than louvred.
-    refuge: bool,
-}
-
-impl ServiceFloors {
-    fn at(self, storey: i32, storeys: i32) -> bool {
-        storey >= self.every && storey % self.every == 0 && storey < storeys - 2
-    }
-}
-
 /// What the kit is chosen from besides the config.
 pub(super) struct KitInputs<'a> {
     pub(super) element: &'a ProcessedWay,
@@ -97,40 +67,23 @@ pub(super) struct KitInputs<'a> {
     pub(super) facade: &'a FacadePlan,
     pub(super) flat_roof: bool,
     pub(super) start_year: Option<i32>,
-    pub(super) geo: (f64, f64),
     /// Stands on residential land, where an untyped block of storeys is flats.
     pub(super) residential_land: bool,
 }
 
 pub(super) fn pick(config: &BuildingConfig, inp: &KitInputs) -> FacadeKit {
-    let id = config.element_id;
     let loggia = pick_loggia(config, inp);
     let frame = if loggia.is_none() {
         pick_frame(config, inp)
     } else {
         None
     };
-    let kit = FacadeKit {
+    FacadeKit {
         loggia,
         frame,
-        fins: pick_fins(config),
-        service: pick_service(config, inp),
         stripes: pick_stripes(config, inp),
         segmental: pick_segmental(config, inp),
-    };
-    for (on, what) in [
-        (kit.loggia.is_some(), "loggia"),
-        (kit.frame.is_some(), "frame"),
-        (kit.fins.is_some(), "fins"),
-        (kit.service.is_some(), "service"),
-        (kit.stripes.is_some(), "stripes"),
-        (kit.segmental, "segmental"),
-    ] {
-        if on {
-            stat(what, id, None);
-        }
     }
-    kit
 }
 
 /// Storeys of the wall, the ground floor counted.
@@ -163,6 +116,44 @@ fn long_side(inp: &KitInputs) -> Option<(i32, i32)> {
         .map(|(n, _)| n)
 }
 
+/// Whether a straight (not stepped) wall of `len` or more faces `normal`;
+/// the details skip stepped walls, so a building without one keeps its bays.
+fn straight_wall(inp: &KitInputs, normal: (i32, i32), len: i32) -> bool {
+    let nodes = &inp.element.nodes;
+    inp.facade
+        .segments
+        .iter()
+        .enumerate()
+        .any(|(i, s)| match (s, nodes.get(i), nodes.get(i + 1)) {
+            (Some(s), Some(a), Some(b)) => {
+                s.class != FacadeClass::Party
+                    && s.len >= len
+                    && (normal == (0, 0) || s.normal == normal)
+                    && !segment_is_stepped(a.x, a.z, b.x, b.z)
+            }
+            _ => false,
+        })
+}
+
+/// Balconies hung in a band up the front, which a loggia or frame would take away.
+fn hung_balconies(config: &BuildingConfig) -> bool {
+    matches!(
+        config.balcony_band,
+        BalconyBand::EveryBay | BalconyBand::Alternating
+    )
+}
+
+/// Blocks one flat step off a wall's tone, never a contrasting colour; none
+/// for a wall without a near neighbour.
+fn near_tones(wall: Block) -> &'static [Block] {
+    match wall {
+        WHITE_CONCRETE | CALCITE | QUARTZ_BLOCK | SMOOTH_QUARTZ => &[SMOOTH_STONE],
+        LIGHT_GRAY_CONCRETE | LIGHT_GRAY_CONCRETE_POWDER => &[WHITE_CONCRETE, SMOOTH_STONE],
+        SMOOTH_STONE | POLISHED_ANDESITE | STONE_BRICKS => &[LIGHT_GRAY_CONCRETE],
+        _ => &[],
+    }
+}
+
 fn roll(seed: u64, salt: u64) -> f64 {
     element_rng(seed ^ salt).random::<f64>()
 }
@@ -178,6 +169,7 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
         || !config.is_ground_level
         || config.condition != BuildingCondition::Normal
         || config.fire_escape
+        || hung_balconies(config)
         || inp.element.tags.contains_key("building:part")
         || !matches!(
             config.window_archetype,
@@ -214,25 +206,22 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
         M::Central | M::CentralEast | M::EastEurope | M::CentralAsia if postwar => 0.45,
         _ => return None,
     };
-    stat("loggia_q", config.element_id, None);
     let mut rng = element_rng(config.style_seed ^ 0x1066_1A00_0000_0001);
     if !rng.random_bool(chance) {
         return None;
     }
-    let front = long_side(inp)?;
+    let front = long_side(inp).filter(|&n| straight_wall(inp, n, 6))?;
     let both = match materials {
         M::Korea => 0.6,
         M::Central | M::CentralEast | M::EastEurope | M::CentralAsia => 0.5,
         _ => 0.25,
     };
-    let back = if rng.random_bool(both) {
+    let back = if rng.random_bool(both) && straight_wall(inp, (-front.0, -front.1), 6) {
         (-front.0, -front.1)
     } else {
         (0, 0)
     };
     let asia = matches!(materials, M::Japan | M::Korea | M::EastAsia);
-    // East Asian slabs run their loggias the width of the flat between thin
-    // cross walls; elsewhere each sits in a bay, every one or in stacks.
     // East Asian slabs run their loggias the width of the flat between thin
     // cross walls; elsewhere a loggia three wide sits in every bay or in
     // stacks between stacks of windows.
@@ -266,18 +255,12 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
         )
     };
     // A parapet in the wall's own block reads as a window made smaller, so a
-    // solid one is a panel of its own tone, and a storey of three rows, with
-    // a single row open over it, takes a rail.
-    const PANELS: [Block; 3] = [WHITE_CONCRETE, LIGHT_GRAY_CONCRETE, SMOOTH_STONE];
-    let panel = PANELS
-        .iter()
-        .copied()
-        .filter(|&b| b != config.wall_block)
-        .nth(rng.random_range(0..2))
-        .unwrap_or(WHITE_CONCRETE);
-    let solid = config.floor_cycle >= 4 && rng.random_bool(0.6);
+    // solid one is a panel one step off the wall's tone; a wall with no such
+    // step, or a storey of three rows, takes a rail.
+    let tones = near_tones(config.wall_block);
+    let solid = config.floor_cycle >= 4 && rng.random_bool(0.6) && !tones.is_empty();
     let parapet = if solid {
-        Parapet::Solid(panel)
+        Parapet::Solid(tones[rng.random_range(0..tones.len())])
     } else if config.era == ArchEra::Contemporary || asia || rng.random_bool(0.5) {
         Parapet::Rail(GLASS_PANE)
     } else {
@@ -381,7 +364,6 @@ pub(super) fn generate_loggias(
     } else {
         config.window_block
     };
-    let mut touched: Vec<(usize, i32)> = Vec::new();
     for wc in columns.iter() {
         if !wc.loggia || wc.normal == (0, 0) || config.is_flat_column(wc.x, wc.z) {
             continue;
@@ -462,7 +444,6 @@ pub(super) fn generate_loggias(
                         );
                     }
                 }
-                touched.push((wc.run, wc.upper.len));
             } else {
                 // The pier runs back as the loggia's side wall.
                 for d in 1..=2 {
@@ -473,17 +454,6 @@ pub(super) fn generate_loggias(
                 }
             }
         }
-    }
-    report("loggia", config.element_id, &columns, &touched);
-}
-
-/// The middle column of the longest wall run a feature went on, for the debug counters.
-fn report(what: &str, id: u64, columns: &[WallColumn], touched: &[(usize, i32)]) {
-    let Some(&(run, len)) = touched.iter().max_by_key(|t| t.1) else {
-        return;
-    };
-    if let Some(wc) = columns.iter().find(|c| c.run == run && c.pos == len / 2) {
-        stat(&format!("{what}_built"), id, Some((wc.x, wc.z, wc.normal)));
     }
 }
 
@@ -496,6 +466,10 @@ fn pick_frame(config: &BuildingConfig, inp: &KitInputs) -> Option<Frame> {
         || config.condition != BuildingCondition::Normal
         || config.fire_escape
         || config.is_tall_building
+        || hung_balconies(config)
+        // A front with piers or bands of its own reads the frame as scaffolding.
+        || config.pilasters.is_some()
+        || config.floor_band.is_some()
         || inp.element.tags.contains_key("building:part")
         || !matches!(
             config.window_archetype,
@@ -511,21 +485,17 @@ fn pick_frame(config: &BuildingConfig, inp: &KitInputs) -> Option<Frame> {
         ArchEra::Unknown if inp.flat_roof => 0.15,
         _ => return None,
     };
-    stat("frame_q", config.element_id, None);
+    if !straight_wall(inp, (0, 0), 8) {
+        return None;
+    }
     let mut rng = element_rng(config.style_seed ^ 0xF4A3_E000_0000_0001);
     if !rng.random_bool(chance) {
         return None;
     }
-    // One flat step off the wall's tone, never a contrasting colour.
-    let tones: &[Block] = match config.wall_block {
-        WHITE_CONCRETE | CALCITE | QUARTZ_BLOCK | WHITE_TERRACOTTA | MUSHROOM_STEM
-        | SMOOTH_QUARTZ => &[LIGHT_GRAY_CONCRETE],
-        LIGHT_GRAY_CONCRETE | SMOOTH_STONE | POLISHED_ANDESITE | LIGHT_GRAY_CONCRETE_POWDER => {
-            &[WHITE_CONCRETE, GRAY_CONCRETE]
-        }
-        GRAY_CONCRETE | CYAN_TERRACOTTA | GRAY_TERRACOTTA => &[LIGHT_GRAY_CONCRETE],
-        _ => &[WHITE_CONCRETE, LIGHT_GRAY_CONCRETE],
-    };
+    let tones = near_tones(config.wall_block);
+    if tones.is_empty() {
+        return None;
+    }
     Some(Frame {
         block: tones[rng.random_range(0..tones.len())],
         every: 2,
@@ -570,9 +540,12 @@ pub(super) fn generate_frame(
             .unwrap_or(-1)
     };
     let mut cells: FnvHashMap<(i32, i32), Vec<(i32, i32)>> = FnvHashMap::default();
-    let mut touched: Vec<(usize, i32)> = Vec::new();
     for wc in columns.iter() {
-        if wc.stepped || wc.upper.count == 0 || front_blocked(wc, config, passages, facade, None) {
+        // A run of fewer than two frame bays would carry a lone post.
+        if wc.stepped
+            || wc.upper.count < 2 * frame.every
+            || front_blocked(wc, config, passages, facade, None)
+        {
             continue;
         }
         cells.entry((wc.x, wc.z)).or_default().push(wc.normal);
@@ -611,7 +584,6 @@ pub(super) fn generate_frame(
                 );
             }
         }
-        touched.push((wc.run, wc.upper.len));
     }
     // A convex corner closes the frame across its diagonal.
     for (&(x, z), normals) in &cells {
@@ -624,248 +596,6 @@ pub(super) fn generate_frame(
             editor.set_block_absolute(frame.block, dx, h + abs, dz, Some(&[AIR]), None);
         }
     }
-    report("frame", config.element_id, &columns, &touched);
-}
-
-/// Glass blades on the mullions of a share of contemporary curtain walls
-/// whose mullions stand every second column.
-fn pick_fins(config: &BuildingConfig) -> Option<Block> {
-    if !config.finned_curtain()
-        || config.bays.window != 1
-        || config.condition != BuildingCondition::Normal
-        || matches!(
-            config.era,
-            ArchEra::PostWarPanel | ArchEra::TraditionalPreWar | ArchEra::HistoricOrnate
-        )
-        || !matches!(
-            config.category,
-            BuildingCategory::Office
-                | BuildingCategory::Commercial
-                | BuildingCategory::TallBuilding
-                | BuildingCategory::ModernSkyscraper
-                | BuildingCategory::ContemporarySkyscraper
-                | BuildingCategory::GlassySkyscraper
-                | BuildingCategory::GlassCornerSkyscraper
-        )
-    {
-        return None;
-    }
-    stat("fins_q", config.element_id, None);
-    (roll(config.style_seed, 0xF125_0000_0000_0001) < 0.4).then_some(GLASS_PANE)
-}
-
-/// A pane a block out from every mullion, across the floor lines, square to the wall.
-pub(super) fn generate_glass_fins(
-    editor: &mut WorldEditor,
-    element: &ProcessedWay,
-    config: &BuildingConfig,
-    passages: &CoordinateBitmap,
-    facade: &FacadePlan,
-) {
-    let Some(pane) = config.kit.fins else {
-        return;
-    };
-    let abs = config.abs_terrain_offset;
-    let top = config.start_y_offset + config.building_height;
-    let mut touched: Vec<(usize, i32)> = Vec::new();
-    let columns = facade_columns(&element.nodes, config);
-    for wc in columns.iter() {
-        if wc.stepped || front_blocked(wc, config, passages, facade, None) {
-            continue;
-        }
-        let col = wc.facade(facade);
-        if col.corner || config.slot_of(col) != BaySlot::Pier {
-            continue;
-        }
-        let (nx, nz) = wc.normal;
-        let blade = crate::element_processing::connected_blocks::connected_fence(
-            pane,
-            nz != 0,
-            nz != 0,
-            nx != 0,
-            nx != 0,
-        );
-        for h in config.lobby_top() + 1..=top {
-            if config.curtain_face(h, col).is_none() {
-                continue;
-            }
-            editor.set_block_with_properties_absolute(
-                blade.clone(),
-                wc.x + nx,
-                h + abs,
-                wc.z + nz,
-                Some(&[AIR]),
-                None,
-            );
-            touched.push((wc.run, wc.upper.len));
-        }
-    }
-    report("fins", config.element_id, &columns, &touched);
-}
-
-/// Refuge floors in the towers of Hong Kong and mainland China, which their
-/// fire codes ask for, and plant floors in the tallest North American towers.
-fn pick_service(config: &BuildingConfig, inp: &KitInputs) -> Option<ServiceFloors> {
-    // A tower drawn in parts gets them on the parts that rise from the ground,
-    // which count their storeys from the same floor.
-    if !config.is_tall_building
-        || !config.is_ground_level
-        || config.condition != BuildingCondition::Normal
-        || !(config.punched_windows() || config.finned_curtain())
-    {
-        return None;
-    }
-    let (lat, lon) = inp.geo;
-    let storeys = storeys(config);
-    let metres = f64::from(config.building_height) / inp.roof_ctx.scale.max(0.1);
-    if metres >= 100.0 {
-        stat("service_q", config.element_id, None);
-    }
-    let hong_kong = (22.15..22.6).contains(&lat) && (113.8..114.45).contains(&lon);
-    let taiwan = (21.8..25.4).contains(&lat) && (119.9..122.1).contains(&lon);
-    let service = match inp.roof_ctx.materials {
-        MaterialRegion::EastAsia if hong_kong && storeys > 25 => ServiceFloors {
-            every: 20,
-            refuge: true,
-        },
-        MaterialRegion::EastAsia if !hong_kong && !taiwan && metres >= 100.0 => ServiceFloors {
-            every: 15,
-            refuge: true,
-        },
-        // A part of a tower is lower than the tower; one rising 100 m stands for a tall one.
-        MaterialRegion::NorthAmerica
-        | MaterialRegion::Canada
-        | MaterialRegion::NorthAmericaSunbelt
-            if (metres >= 200.0
-                || (metres >= 100.0 && inp.element.tags.contains_key("building:part")))
-                && matches!(config.era, ArchEra::Contemporary | ArchEra::Unknown) =>
-        {
-            ServiceFloors {
-                every: 20,
-                refuge: false,
-            }
-        }
-        _ => return None,
-    };
-    // Shared by the parts of one tower through the style seed.
-    let share = if service.refuge { 0.8 } else { 0.6 };
-    (storeys > service.every + 2 && roll(config.style_seed, 0x5E2F_1CE0_0000_0001) < share)
-        .then_some(service)
-}
-
-/// Every service storey as one band across the wall between its corner
-/// piers: louvres before a dark plant room, or for a refuge floor open to
-/// the air between columns every six blocks, railed, the core dark behind.
-pub(super) fn generate_service_floors(
-    editor: &mut WorldEditor,
-    element: &ProcessedWay,
-    config: &BuildingConfig,
-    passages: &CoordinateBitmap,
-    facade: &FacadePlan,
-    floor: &FnvHashSet<(i32, i32)>,
-) {
-    let Some(service) = config.kit.service else {
-        return;
-    };
-    let abs = config.abs_terrain_offset;
-    let total = storeys(config);
-    let columns = facade_columns(&element.nodes, config);
-    let ring: FnvHashSet<(i32, i32)> = columns.iter().map(|c| (c.x, c.z)).collect();
-    let open = |c: (i32, i32)| floor.contains(&c) && !ring.contains(&c);
-    let mut touched: Vec<(usize, i32)> = Vec::new();
-    let force = Some(&[][..]);
-    for wc in columns.iter() {
-        if wc.normal == (0, 0) || passages.contains(wc.x, wc.z) || config.is_flat_column(wc.x, wc.z)
-        {
-            continue;
-        }
-        let col = wc.facade(facade);
-        if col.corner || wc.pos == 0 || wc.pos == wc.upper.len - 1 {
-            continue;
-        }
-        let (nx, nz) = wc.normal;
-        let back = |d: i32| (wc.x - nx * d, wc.z - nz * d);
-        let louvre = make_closed_trapdoor(IRON_TRAPDOOR, facing_for_normal(nx, nz), "top");
-        let along = (-nz, nx);
-        let rail = crate::element_processing::connected_blocks::connected_fence(
-            IRON_BARS,
-            along.1 != 0,
-            along.1 != 0,
-            along.0 != 0,
-            along.0 != 0,
-        );
-        // Columns of a refuge floor stand every six blocks out from the middle of the run.
-        let post = service.refuge && (wc.pos - wc.upper.len / 2).rem_euclid(6) == 0;
-        for s in (service.every..total).step_by(service.every as usize) {
-            if !service.at(s, total) {
-                continue;
-            }
-            let base = config.start_y_offset + config.grammar_anchor() + s * config.floor_cycle;
-            for h in base + 1..base + config.floor_cycle {
-                if col.party_at(h, config.start_y_offset, config.floor_cycle) {
-                    continue;
-                }
-                let y = h + abs;
-                let mullion =
-                    config.curtain_face(h, col).is_some() && config.slot_of(col) == BaySlot::Pier;
-                if post {
-                    editor.set_block_absolute(config.wall_block, wc.x, y, wc.z, None, force);
-                    continue;
-                }
-                if service.refuge {
-                    let first = h == base + 1;
-                    if first {
-                        editor.set_block_with_properties_absolute(
-                            rail.clone(),
-                            wc.x,
-                            y,
-                            wc.z,
-                            None,
-                            force,
-                        );
-                    } else {
-                        editor.set_block_absolute(AIR, wc.x, y, wc.z, None, force);
-                    }
-                    if open(back(1)) {
-                        editor.set_block_absolute(AIR, back(1).0, y, back(1).1, None, force);
-                        if open(back(2)) {
-                            editor.set_block_absolute(
-                                GRAY_CONCRETE,
-                                back(2).0,
-                                y,
-                                back(2).1,
-                                None,
-                                force,
-                            );
-                        }
-                    }
-                } else {
-                    if !mullion {
-                        editor.set_block_with_properties_absolute(
-                            louvre.clone(),
-                            wc.x,
-                            y,
-                            wc.z,
-                            None,
-                            force,
-                        );
-                    }
-                    if open(back(1)) {
-                        editor.set_block_absolute(
-                            GRAY_CONCRETE,
-                            back(1).0,
-                            y,
-                            back(1).1,
-                            None,
-                            force,
-                        );
-                    }
-                }
-            }
-            touched.push((wc.run, wc.upper.len));
-        }
-    }
-    report("service", config.element_id, &columns, &touched);
 }
 
 /// Stripes on a share of shop awnings, most in Europe.
@@ -877,17 +607,15 @@ fn pick_stripes(config: &BuildingConfig, inp: &KitInputs) -> Option<[Block; 2]> 
         BuildingRegion::Europe => 0.5,
         _ => 0.2,
     };
-    stat("stripes_q", config.element_id, None);
     let mut rng = element_rng(config.style_seed ^ 0x5791_9E00_0000_0001);
     if !rng.random_bool(chance) {
         return None;
     }
-    const PAIRS: [[Block; 2]; 5] = [
+    // A pale stripe beside a coloured one; dark wood beside pale read as tiles.
+    const PAIRS: [[Block; 2]; 3] = [
         [PALE_OAK_TRAPDOOR, WARPED_TRAPDOOR],
         [PALE_OAK_TRAPDOOR, ACACIA_TRAPDOOR],
-        [PALE_OAK_TRAPDOOR, DARK_OAK_TRAPDOOR],
-        [BIRCH_TRAPDOOR, SPRUCE_TRAPDOOR],
-        [PALE_OAK_TRAPDOOR, JUNGLE_TRAPDOOR],
+        [BIRCH_TRAPDOOR, JUNGLE_TRAPDOOR],
     ];
     Some(PAIRS[rng.random_range(0..PAIRS.len())])
 }
@@ -901,16 +629,17 @@ pub(super) fn striped_awning(
     wc: &WallColumn,
     stripes: [Block; 2],
     y: i32,
-) {
-    let BaySlot::Window { k, .. } = wc.shop_slot() else {
-        return;
+) -> bool {
+    // A window of one or two stripes reads as a plain awning of the paler wood.
+    let BaySlot::Window { k, width, .. } = wc.shop_slot() else {
+        return false;
     };
+    // Nor a window the corner cuts short.
+    let first = wc.pos - k;
+    if width < 3 || first < 1 || first + width > wc.shop.len - 1 {
+        return false;
+    }
     let block = stripes[(k % 2) as usize];
-    stat(
-        "stripes_built",
-        config.element_id,
-        Some((wc.x, wc.z, wc.normal)),
-    );
     let (nx, nz) = wc.normal;
     let facing = facing_for_normal(nx, nz);
     editor.set_block_with_properties_absolute(
@@ -931,6 +660,7 @@ pub(super) fn striped_awning(
             None,
         );
     }
+    true
 }
 
 /// Segmental arched heads on a share of pre-1914 European masonry fronts.
@@ -950,12 +680,17 @@ fn pick_segmental(config: &BuildingConfig, inp: &KitInputs) -> bool {
         )
         || is_timber(config.wall_block)
         || is_glass_wall(config.wall_block)
+        || config.wall_block.name().contains("concrete")
+        // A band on every floor line runs into the heads.
+        || config.floor_band.is_some()
+        // An undated flat-roofed block is more likely modern than nineteenth-century.
+        || (config.era == ArchEra::Unknown && inp.flat_roof)
         // The town blocks of the nineteenth century, not the older houses of the old towns.
         || storeys(config) < 4
+        || !straight_wall(inp, (0, 0), 6)
     {
         return false;
     }
-    stat("segmental_q", config.element_id, None);
     roll(config.style_seed, 0x5E61_E000_0000_0001) < 0.3
 }
 
@@ -974,6 +709,15 @@ pub(super) fn segmental_head(
     let (lx, lz) = (wc.x + nx, wc.z + nz);
     let y = h + config.abs_terrain_offset;
     let facing = facing_for_normal(nx, nz);
+    // The top storey's heads would notch the attic course and the cornice.
+    let top = config.start_y_offset + config.building_height;
+    let course = config.ground_floor_top() + 1;
+    let attic = (course + 2..top - 1)
+        .rev()
+        .find(|&r| config.floor_row(r) == 0);
+    if attic.is_none_or(|a| h >= a) {
+        return false;
+    }
     let head = |c: ColumnFacade| glazed_at(h - 1, config, c) && !glazed_at(h, config, c);
     if wc.slot().is_wide_window() {
         if head(col) {
@@ -984,11 +728,6 @@ pub(super) fn segmental_head(
                 lz,
                 Some(&[AIR]),
                 None,
-            );
-            stat(
-                "segmental_built",
-                config.element_id,
-                Some((wc.x, wc.z, wc.normal)),
             );
             return true;
         }
@@ -1130,12 +869,13 @@ mod tests {
             ("building:levels", "6"),
             ("start_date", "1972"),
         ];
-        let with = (1000..1040u64)
+        // Fronts with a band of hung balconies keep them, so the share is small.
+        let with = (1000..1100u64)
             .filter(|&id| loggia_cells(&world(halle(), id, flats)) > 0)
             .count();
         assert!(
-            (5..=32).contains(&with),
-            "{with} of 40 post-war blocks got loggias"
+            (3..=50).contains(&with),
+            "{with} of 100 post-war blocks got loggias"
         );
         let old: &[(&str, &str)] = &[
             ("building", "apartments"),
@@ -1215,30 +955,29 @@ mod tests {
     }
 
     #[test]
-    fn staggered_balconies_skip_alternate_storeys() {
-        let flats: &[(&str, &str)] = &[
-            ("building", "apartments"),
-            ("building:levels", "8"),
-            ("start_date", "2005"),
+    fn prewar_houses_get_porches_on_a_share() {
+        let house: &[(&str, &str)] = &[
+            ("building", "house"),
+            ("building:levels", "2"),
+            ("roof:shape", "gabled"),
+            ("start_date", "1910"),
         ];
-        let mut staggered = 0;
-        for id in 1300..1400u64 {
-            let w = world(halle(), id, flats);
-            // Balcony floors two out from the street front, by storey.
-            let mut rows: Vec<i32> = w
-                .iter()
-                .filter(|&(&(_, _, z), &b)| z == 18 && b.name().ends_with("_slab"))
-                .map(|(&(_, y, _), _)| y)
-                .collect();
-            rows.sort_unstable();
-            rows.dedup();
-            if rows.len() >= 2 && rows.windows(2).all(|p| p[1] - p[0] >= 6) {
-                staggered += 1;
-            }
-        }
+        let chicago = LLBBox::new(41.88, -87.80, 41.89, -87.79).unwrap();
+        let with = (1500..1520u64)
+            .filter(|&id| {
+                let w = world_of(chicago, id, (20, 20, 33, 31), house);
+                // Posts on the street-side row, a deck under them.
+                w.iter().any(|(&(x, y, z), &b)| {
+                    z == 20
+                        && b == BIRCH_FENCE
+                        && w.get(&(x, y - 1, z))
+                            .is_some_and(|d| d.name().ends_with("_slab"))
+                })
+            })
+            .count();
         assert!(
-            staggered > 0,
-            "no front with balconies on every other storey"
+            (3..20).contains(&with),
+            "{with} of 20 pre-war houses got porches"
         );
     }
 }

@@ -3429,7 +3429,7 @@ struct BuildingConfig {
     /// Track runs into it at ground level: one hall over the tracks, with no storeys
     /// and no passage walls inside.
     rail_hall: bool,
-    /// Loggias, frames, fins, service floors, striped awnings, segmental heads.
+    /// Loggias, frames, striped awnings, segmental heads.
     kit: facade_kit::FacadeKit,
 }
 
@@ -4800,10 +4800,6 @@ enum BalconyBand {
     EveryBay,
     /// Balconies on every other bay, stacked vertically.
     Alternating,
-    /// Balconies on every bay of every second storey.
-    EverySecondStorey,
-    /// Balconies on every other bay, the bays swapping from storey to storey.
-    Staggered,
     /// The Paris front: a balcony the length of the street front on the second
     /// storey and on the top one, French railings in the windows between.
     Filant,
@@ -4839,29 +4835,12 @@ fn pick_balcony_band(
     }
     // A residential tower stacks its balconies up the street front, where
     // singles scattered over a dozen storeys would read as noise.
-    let stagger = |band: BalconyBand| {
-        // A share of modern blocks hang them on every second storey or swap bays by storey.
-        let modern = !matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar);
-        if !modern || category != BuildingCategory::Residential || building_height < 4 * floor_cycle
-        {
-            return band;
-        }
-        facade_kit::stat("stagger_q", group_seed, None);
-        let r = element_rng(group_seed ^ 0x57A6_6E2E_0000_0001).random_range(0u32..100);
-        let staggered = match band {
-            BalconyBand::EveryBay if r < 30 => BalconyBand::EverySecondStorey,
-            BalconyBand::Alternating if r < 30 => BalconyBand::Staggered,
-            _ => return band,
-        };
-        facade_kit::stat("stagger", group_seed, None);
-        staggered
-    };
     if tall {
-        return stagger(if roll < 50 {
+        return if roll < 50 {
             BalconyBand::EveryBay
         } else {
             BalconyBand::Alternating
-        });
+        };
     }
     if old_european(era, region) {
         // Five storeys and more of Paris or a town built after it.
@@ -4882,9 +4861,9 @@ fn pick_balcony_band(
     if roll < 30 {
         BalconyBand::Scattered
     } else if roll < 60 {
-        stagger(BalconyBand::EveryBay)
+        BalconyBand::EveryBay
     } else {
-        stagger(BalconyBand::Alternating)
+        BalconyBand::Alternating
     }
 }
 
@@ -12566,10 +12545,7 @@ fn generate_balconies(
     // A tower only takes a band of them up its street front.
     let banded = matches!(
         config.balcony_band,
-        BalconyBand::EveryBay
-            | BalconyBand::Alternating
-            | BalconyBand::EverySecondStorey
-            | BalconyBand::Staggered
+        BalconyBand::EveryBay | BalconyBand::Alternating
     );
     if (config.is_tall_building && !banded)
         || !matches!(
@@ -12771,9 +12747,7 @@ fn generate_balconies(
         let step = (5 + period - 1) / period;
         let band_step = match config.balcony_band {
             BalconyBand::Scattered | BalconyBand::Filant => None,
-            BalconyBand::EveryBay | BalconyBand::EverySecondStorey | BalconyBand::Staggered => {
-                Some(step)
-            }
+            BalconyBand::EveryBay => Some(step),
             BalconyBand::Alternating => Some(2 * step),
         };
         let plan_col = pc.facade(plan_facade);
@@ -12785,18 +12759,8 @@ fn generate_balconies(
             {
                 continue;
             }
-            let storey = storey_of(config, h + 1);
             let wants = match band_step {
-                Some(step) => {
-                    plan_facade.is_street(pc.x, pc.z)
-                        && match config.balcony_band {
-                            BalconyBand::EverySecondStorey => bay % step == 0 && storey % 2 == 1,
-                            BalconyBand::Staggered => {
-                                bay % step == 0 && (bay / step + storey) % 2 == 1
-                            }
-                            _ => bay % step == 0,
-                        }
-                }
+                Some(step) => plan_facade.is_street(pc.x, pc.z) && bay % step == 0,
                 // One roll per bay, not per storey: the odd balcony comes as
                 // a stack up the wall, where singles read as noise.
                 None => {
@@ -12823,12 +12787,6 @@ fn generate_balconies(
             }
             if let Some(span) = spans.iter().find(|span| site.fits(span, normal, h, depth)) {
                 site.build(editor, span, normal, h, seed(bx, bz, h));
-                if matches!(
-                    config.balcony_band,
-                    BalconyBand::EverySecondStorey | BalconyBand::Staggered
-                ) {
-                    facade_kit::stat("stagger_built", element.id, Some((bx, bz, normal)));
-                }
             }
         }
     }
@@ -14470,8 +14428,9 @@ fn generate_storefront_awnings(
             continue;
         }
         if let Some(stripes) = config.kit.stripes {
-            facade_kit::striped_awning(editor, config, &wc, stripes, awning_y);
-            continue;
+            if facade_kit::striped_awning(editor, config, &wc, stripes, awning_y) {
+                continue;
+            }
         }
         editor.set_block_with_properties_absolute(
             make_closed_trapdoor(awning, facing_for_normal(wc.normal.0, wc.normal.1), "top"),
@@ -16006,6 +15965,11 @@ pub fn generate_buildings(
                 start_year,
                 road: ctx.road_mask,
                 footprints: ctx.building_footprints,
+                residential_land: editor.garden_land().is_some_and(|land| {
+                    cached_floor_area
+                        .iter()
+                        .any(|&(x, z)| land.residential.contains(x, z))
+                }),
             })
         })
         .flatten();
@@ -16018,9 +15982,6 @@ pub fn generate_buildings(
         )
     });
     let porch = porch.filter(|_| porch_inset.is_some());
-    if porch.is_some() {
-        facade_kit::stat("porch", element.id, None);
-    }
     let inset = may_inset
         // A building against its neighbours steps as the plan made for them all.
         .then(|| match ctx.inset_plan.get(&element.id) {
@@ -16590,7 +16551,6 @@ pub fn generate_buildings(
             facade: &facade,
             flat_roof: !has_sloped_roof,
             start_year,
-            geo: editor.geo_anchor(),
             residential_land: editor.garden_land().is_some_and(|land| {
                 cached_floor_area
                     .iter()
@@ -16751,15 +16711,6 @@ pub fn generate_buildings(
         Some(room_fill),
     );
     facade_kit::generate_loggias(editor, element, &config, &facade, room_fill);
-    facade_kit::generate_service_floors(
-        editor,
-        element,
-        &config,
-        effective_passages,
-        &facade,
-        room_fill,
-    );
-    facade_kit::generate_glass_fins(editor, element, &config, effective_passages, &facade);
 
     // A courtyard ring's normals point into the building, so its glass
     // stays in the wall plane.

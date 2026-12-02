@@ -3,7 +3,6 @@
 //! posts under the main roof's eave, or under a roof of its own at the
 //! ground-storey ceiling where the house has an upper storey.
 
-use super::facade_kit::stat;
 use super::*;
 use crate::element_processing::building_facade::SegmentFacade;
 
@@ -37,6 +36,8 @@ pub(super) struct PorchInputs<'a> {
     pub(super) start_year: Option<i32>,
     pub(super) road: &'a CoordinateBitmap,
     pub(super) footprints: &'a CoordinateBitmap,
+    /// Stands on residential land, where an untyped small building is a house.
+    pub(super) residential_land: bool,
 }
 
 /// The side of the house facing the nearest road, however deep its front
@@ -67,10 +68,11 @@ fn road_side(inp: &PorchInputs) -> Option<usize> {
 }
 
 fn is_detached_house(inp: &PorchInputs) -> bool {
-    let house_type = matches!(
-        BuildingCategory::building_type(inp.element),
-        "house" | "detached" | "bungalow" | "villa" | "farm" | "residential" | "yes"
-    );
+    let house_type = match BuildingCategory::building_type(inp.element) {
+        "house" | "detached" | "bungalow" | "villa" | "farm" => true,
+        "residential" | "yes" => inp.residential_land,
+        _ => false,
+    };
     let small = (40.0..=450.0).contains(&inp.footprint_m2);
     let party = inp
         .facade
@@ -78,7 +80,7 @@ fn is_detached_house(inp: &PorchInputs) -> bool {
         .iter()
         .flatten()
         .any(|s| s.class == FacadeClass::Party);
-    let house = inp.category == BuildingCategory::House
+    let house = (inp.category == BuildingCategory::House && (house_type || inp.residential_land))
         || (house_type
             && matches!(
                 inp.category,
@@ -148,7 +150,7 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
     ) || inp.start_year.is_some_and(|y| y < 1950);
     let modern = matches!(inp.era, ArchEra::PostWarPanel | ArchEra::Contemporary);
     let (kind, chance) = match inp.materials {
-        M::NorthAmerica | M::NorthAmericaSunbelt | M::Canada => (
+        M::NorthAmerica | M::Canada => (
             PorchKind::Porch,
             if old {
                 0.7
@@ -156,6 +158,17 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
                 0.1
             } else {
                 0.4
+            },
+        ),
+        // The Sunbelt's suburbs are post-war ranch houses, a front porch the exception.
+        M::NorthAmericaSunbelt => (
+            PorchKind::Porch,
+            if old {
+                0.5
+            } else if modern {
+                0.05
+            } else {
+                0.1
             },
         ),
         M::Australasia => (
@@ -194,7 +207,6 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
     if len_of(&run) < 7 || !convex_ends(inp.element, &run) {
         return None;
     }
-    stat("porch_q", inp.element.id, None);
     let mut rng = element_rng(inp.element.id ^ 0x9020_C400_0000_0001);
     if !rng.random_bool(chance) {
         return None;
@@ -230,13 +242,16 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
     Some(Porch { kind, edges })
 }
 
+/// A porch edge's outer row of cells and its outward normal.
+type PorchRow = (Vec<(i32, i32)>, (i32, i32));
+
 /// The strip cells of a porch: the outline's row of each porch edge, which
 /// carries the posts and rail, and the row inside it.
 fn porch_rows(
     outline: &[ProcessedNode],
     porch: &Porch,
     strip: &FnvHashSet<(i32, i32)>,
-) -> Vec<(Vec<(i32, i32)>, (i32, i32))> {
+) -> Vec<PorchRow> {
     let outward = outward_side(outline);
     let mut rows = Vec::new();
     for (i, w) in outline.windows(2).enumerate() {
@@ -307,7 +322,6 @@ pub(super) fn generate(
     // The ground-storey ceiling, or for a single storey the top of the wall.
     let roof_y = (config.ground_floor_top() + 1).min(s + config.building_height);
     let top_scan = s + config.building_height + 3;
-    let mut touched = None;
     for (line, normal) in &rows {
         let (nx, nz) = *normal;
         let inner = |c: (i32, i32)| (c.0 - nx, c.1 - nz);
@@ -359,6 +373,13 @@ pub(super) fn generate(
                 })
             })
             .collect();
+        // Where the main eave covers part of the row, the rest is roofed level
+        // with it, so the two read as one eave rather than a roof on a roof.
+        let level = if own {
+            roof_y
+        } else {
+            eave.iter().flatten().copied().min().unwrap_or(roof_y)
+        };
         for (i, &c) in line.iter().enumerate() {
             let post = posts.contains(&i);
             if post {
@@ -367,10 +388,7 @@ pub(super) fn generate(
                 let to = if own {
                     roof_y - 1
                 } else {
-                    match hit {
-                        Some(y) => y - 1,
-                        None => roof_y - 1,
-                    }
+                    hit.unwrap_or(level) - 1
                 };
                 for y in s + 1..=to {
                     editor.set_block_with_properties_absolute(
@@ -447,6 +465,12 @@ pub(super) fn generate(
             Some(st) => create_stair_with_properties(st, outer_facing, StairShape::Straight),
             None => BlockWithProperties::simple(slab),
         };
+        // Under a storey the porch roof takes the place of the sills along it.
+        let (white, black): (Option<&[Block]>, Option<&[Block]>) = if own {
+            (None, Some(&[]))
+        } else {
+            (Some(&[AIR]), None)
+        };
         for (i, &c) in line.iter().enumerate() {
             if !own && eave[i].is_some() {
                 continue;
@@ -456,25 +480,21 @@ pub(super) fn generate(
                 editor.set_block_with_properties_absolute(
                     make_top_slab(slab),
                     ic.0,
-                    roof_y + abs,
+                    level + abs,
                     ic.1,
-                    Some(&[AIR]),
-                    None,
+                    white,
+                    black,
                 );
             }
             editor.set_block_with_properties_absolute(
                 outer.clone(),
                 c.0,
-                roof_y + abs,
+                level + abs,
                 c.1,
-                Some(&[AIR]),
-                None,
+                white,
+                black,
             );
         }
-        touched = Some((line[n / 2], *normal));
-    }
-    if let Some((c, normal)) = touched {
-        stat("porch_built", config.element_id, Some((c.0, c.1, normal)));
     }
 }
 

@@ -117,17 +117,11 @@ fn free_edges_by(
         .collect()
 }
 
-/// The ring with every edge flagged in `step` moved one block inward, the
-/// corners where two moved edges meet mitred, and a step where a moved edge
-/// runs on straight into one that stays. `step[i]` is the edge from
-/// `nodes[i]` to `nodes[i + 1]`. None where the ring is open, degenerate or too
-/// sharp to move cleanly.
-pub(crate) fn inset_ring(nodes: &[ProcessedNode], step: &[bool]) -> Option<Vec<ProcessedNode>> {
-    let depths: Vec<i32> = step.iter().map(|&s| i32::from(s)).collect();
-    inset_ring_by(nodes, &depths)
-}
-
-/// `inset_ring` with each edge moved in by its own number of blocks.
+/// The ring with each edge moved inward by its depth in blocks, the corners
+/// where two moved edges meet mitred, and a step where a moved edge runs on
+/// straight into one that stays. `depths[i]` is the edge from `nodes[i]` to
+/// `nodes[i + 1]`. None where the ring is open, degenerate or too sharp to
+/// move cleanly.
 fn inset_ring_by(nodes: &[ProcessedNode], depths: &[i32]) -> Option<Vec<ProcessedNode>> {
     let n = nodes.len().checked_sub(1)?;
     if n < 3 || depths.len() != n {
@@ -802,7 +796,7 @@ mod tests {
                     z,
                 })
                 .collect();
-        let ring = inset_ring(&nodes, &[false, true, true, true, true]).unwrap();
+        let ring = inset_ring_by(&nodes, &[0, 1, 1, 1, 1]).unwrap();
         assert_eq!(
             corners(&ring),
             vec![
@@ -829,6 +823,6 @@ mod tests {
                 z,
             })
             .collect();
-        assert!(inset_ring(&nodes, &[true; 4]).is_none());
+        assert!(inset_ring_by(&nodes, &[1; 4]).is_none());
     }
 }
