@@ -177,10 +177,14 @@ pub(super) fn place_axis_heads(
         return;
     }
     let normal = first.normal;
-    let t = if bay.len() >= 2 {
-        ((last.x - first.x).signum(), (last.z - first.z).signum())
-    } else {
+    // Along the wall by its main axis; a wall a block off the grid keeps its cells.
+    let (dx, dz) = (last.x - first.x, last.z - first.z);
+    let t = if bay.len() < 2 {
         (-normal.1, normal.0)
+    } else if dx.abs() >= dz.abs() {
+        (dx.signum(), 0)
+    } else {
+        (0, dz.signum())
     };
     let width = bay.len() as i32;
     let col = first.facade(facade);
@@ -196,7 +200,16 @@ pub(super) fn place_axis_heads(
     let facing = facing_for_normal(normal.0, normal.1);
     let abs = config.abs_terrain_offset;
     let pediment = |editor: &mut WorldEditor, h: i32| {
-        let at = |k: i32| (first.x + t.0 * k + normal.0, first.z + t.1 * k + normal.1);
+        let at = |k: i32| {
+            let c = if k < 0 {
+                (first.x - t.0, first.z - t.1)
+            } else if k >= width {
+                (last.x + t.0, last.z + t.1)
+            } else {
+                (bay[k as usize].x, bay[k as usize].z)
+            };
+            (c.0 + normal.0, c.1 + normal.1)
+        };
         for k in -1..=width {
             let (x, z) = at(k);
             editor.set_block_with_properties_absolute(
@@ -422,7 +435,9 @@ fn stairs_over(
             .map(String::as_str);
         let stair = match kind {
             Some("staircase") => true,
-            Some("yes" | "main" | "home") => era == ArchEra::PostWarPanel,
+            Some("yes" | "main" | "home") => {
+                matches!(era, ArchEra::PostWarPanel | ArchEra::Unknown)
+            }
             _ => false,
         };
         if !stair || facade.is_party(door.x, door.z) {
@@ -506,4 +521,140 @@ pub(super) fn plain_rear(
         && (attached || storeys >= 3.0)
         && facade.has_any_street
         && element_rng(seed ^ 0x9EA2_0000_0000_0001).random_bool(0.75)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::style_tests::test_config;
+    use super::*;
+    use crate::coordinate_system::cartesian::XZBBox;
+    use crate::element_processing::building_facade::compute_facade_plan;
+    use crate::element_processing::building_test_support::{bitmap_with_rect, rect_way};
+
+    fn plan_for(
+        way: &ProcessedWay,
+        road: &CoordinateBitmap,
+        footprints: &CoordinateBitmap,
+    ) -> FacadePlan {
+        let cache = FloodFillCache::new();
+        let passages = CoordinateBitmap::new_empty();
+        let groups = FnvHashMap::default();
+        let parts = Default::default();
+        let ctx = BuildingContext {
+            flood_fill_cache: &cache,
+            building_passages: &passages,
+            rail_passages: crate::element_processing::railways::RailPassages::none(),
+            road_mask: road,
+            building_footprints: footprints,
+            group_members: &groups,
+            relation_part_groups: &parts,
+            neighbour_heights: no_neighbour_heights(),
+            party_tops: no_party_tops(),
+            inset_plan: no_inset_plan(),
+            interior_uses:
+                crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            streets: None,
+            eras: None,
+        };
+        let xs = way.nodes.iter().map(|n| n.x);
+        let zs = way.nodes.iter().map(|n| n.z);
+        let (x0, x1) = (xs.clone().min().unwrap(), xs.max().unwrap());
+        let (z0, z1) = (zs.clone().min().unwrap(), zs.max().unwrap());
+        let own: FnvHashSet<(i32, i32)> = (x0..=x1)
+            .flat_map(|x| (z0..=z1).map(move |z| (x, z)))
+            .collect();
+        compute_facade_plan(way, &ctx, 1.0, &own)
+    }
+
+    fn portrait(height: i32) -> BuildingConfig {
+        BuildingConfig {
+            category: BuildingCategory::Residential,
+            bays: WindowArchetype::Portrait.rhythm(),
+            ..test_config(height, false, false)
+        }
+    }
+
+    #[test]
+    fn landing_windows_straddle_each_floor_line_above_the_ground_storey() {
+        // Ground storey rows 1..=5, floor lines at 6, 10, 14, top 18.
+        let config = portrait(18);
+        let rows: Vec<i32> = (1..=18).filter(|&h| landing_row(&config, h)).collect();
+        assert_eq!(rows, vec![5, 6, 9, 10, 13, 14]);
+    }
+
+    #[test]
+    fn an_axis_front_has_an_odd_count_of_bays_about_its_middle() {
+        let even = BayLayout::plan(26, WindowArchetype::Portrait.rhythm());
+        assert_eq!(even.count % 2, 0);
+        let odd = even.odd();
+        assert_eq!(odd.count, even.count - 1);
+        // The same pier at both ends.
+        let first = (0..26).find(|&p| odd.slot(p).is_window()).unwrap();
+        let last = (0..26).rev().find(|&p| odd.slot(p).is_window()).unwrap();
+        assert_eq!(first, 25 - last);
+    }
+
+    #[test]
+    fn a_slab_gets_a_door_and_a_stair_column_per_section() {
+        let xz = XZBBox::rect_from_xz_lengths(120.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 12, 119, 14);
+        let footprints = CoordinateBitmap::new(&xz);
+        let way = rect_way(5, 20, 20, 79, 31, &[("building", "apartments")]);
+        let facade = plan_for(&way, &road, &footprints);
+        let config = portrait(18);
+        let tags = way.tags.clone();
+        let inputs = StairInputs {
+            tags: &tags,
+            era: ArchEra::PostWarPanel,
+            materials: MaterialRegion::Central,
+            storeys: 4.0,
+            scale: 1.0,
+            seed: 1,
+        };
+        let passages = CoordinateBitmap::new_empty();
+        let (doors, stairs) =
+            plan_stair_sections(&way, &config, &facade, &passages, &inputs, &[]).unwrap();
+        // 60 m at 14 m a section.
+        assert_eq!(doors.len(), 4);
+        // On the street wall, each a pair under a stair two columns wide.
+        assert!(doors.iter().all(|d| d.z == 20 && d.double && d.canopy));
+        assert_eq!(stairs.len(), 8);
+        assert!(stairs.iter().all(|&(_, z)| z == 20));
+        // The sections are spread along the wall.
+        let mut xs: Vec<i32> = doors.iter().map(|d| d.x).collect();
+        xs.sort_unstable();
+        assert!(xs.windows(2).all(|w| w[1] - w[0] >= 10), "{xs:?}");
+        // From the mapped flats: 32 flats over 4 storeys, two a landing.
+        let mut tags = tags.clone();
+        tags.insert("building:flats".into(), "32".into());
+        tags.insert("building:levels".into(), "4".into());
+        let inputs = StairInputs {
+            tags: &tags,
+            ..inputs
+        };
+        let (doors, _) =
+            plan_stair_sections(&way, &config, &facade, &passages, &inputs, &[]).unwrap();
+        assert_eq!(doors.len(), 4);
+        // A short block is no slab.
+        let short = rect_way(6, 20, 20, 40, 31, &[("building", "apartments")]);
+        let facade = plan_for(&short, &road, &footprints);
+        assert!(plan_stair_sections(&short, &config, &facade, &passages, &inputs, &[]).is_none());
+    }
+
+    #[test]
+    fn the_rear_is_plain_past_the_first_bay_round_the_street_corner() {
+        let xz = XZBBox::rect_from_xz_lengths(80.0, 80.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 12, 79, 14);
+        let footprints = CoordinateBitmap::new(&xz);
+        let way = rect_way(7, 20, 20, 45, 45, &[("building", "apartments")]);
+        let facade = plan_for(&way, &road, &footprints);
+        let config = portrait(18);
+        let plain = plain_columns(&way, &config, &facade);
+        // The street front keeps its dress, the rear has none.
+        assert!((21..45).all(|x| !plain.contains(&(x, 20))));
+        assert!((21..45).all(|x| plain.contains(&(x, 45))));
+        // The east side wraps its first bay off the street corner, then is plain.
+        assert!(!plain.contains(&(45, 22)));
+        assert!(plain.contains(&(45, 35)));
+    }
 }

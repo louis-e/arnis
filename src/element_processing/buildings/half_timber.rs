@@ -244,33 +244,43 @@ impl TimberColumn {
 pub(super) fn timber_column(frame: &TimberFrame, wc: &WallColumn) -> TimberColumn {
     let (len, i) = (wc.upper.len, wc.pos);
     let window = |p: i32| p >= 0 && p < len && wc.upper.slot(p).is_window();
-    let jamb = |p: i32| p == 0 || p == len - 1 || (!window(p) && (window(p - 1) || window(p + 1)));
-    if len <= 2 || jamb(i) {
+    let plain = TimberColumn {
+        post: false,
+        panel: None,
+    };
+    if len <= 2 || i == 0 || i == len - 1 {
         return TimberColumn {
-            post: len <= 2 || !window(i),
+            post: true,
             panel: None,
         };
     }
     if window(i) {
-        return TimberColumn {
-            post: false,
-            panel: None,
-        };
+        return plain;
     }
+    // The solid stretch this column stands in, between windows or the corner posts.
     let (mut a, mut b) = (i, i);
-    while a > 0 && !jamb(a - 1) && !window(a - 1) {
+    while a > 1 && !window(a - 1) {
         a -= 1;
     }
-    while b + 1 < len && !jamb(b + 1) && !window(b + 1) {
+    while b + 2 < len && !window(b + 1) {
         b += 1;
     }
     let width = b - a + 1;
+    let end = !window(a - 1) || !window(b + 1);
+    if !end {
+        // A pier between two windows: a post up its middle, plaster either side.
+        let off = 2 * (i - a) - (width - 1);
+        return TimberColumn {
+            post: off.abs() <= 1 && (width % 2 == 1 || off != 0),
+            panel: None,
+        };
+    }
     if frame.brace == Brace::Studs {
-        // Odd offsets from the jamb stand as studs, the ends kept even about the middle.
+        // Close studding: a stud on every other column, even about the stretch.
         let post = (i - a) % 2 == 1 && (b - i) % 2 == 1;
         return TimberColumn { post, panel: None };
     }
-    // A wide blind field is split by studs into panels two or three wide.
+    // A blind stretch at a corner is split by studs into panels two or three wide.
     let studs = (1..=width / 3)
         .find(|&k| {
             let rest = width - k;
@@ -496,5 +506,82 @@ mod tests {
         );
         // Outside the regions nothing is rolled.
         assert_eq!(share(&[], Some(1650), true, 44.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::super::{BayLayout, BayRhythm, BaySlot, WallColumn};
+    use super::*;
+
+    fn column(layout: BayLayout, pos: i32) -> WallColumn {
+        WallColumn {
+            x: pos,
+            z: 0,
+            seg: 0,
+            normal: (0, -1),
+            u: pos,
+            run: 0,
+            pos,
+            upper: layout,
+            shop: layout,
+            stepped: false,
+        }
+    }
+
+    #[test]
+    fn posts_stand_at_the_corners_and_up_the_middle_of_every_pier() {
+        let frame = TimberFrame {
+            frame: DARK_OAK_LOG,
+            brace: Brace::Feet,
+            joists: true,
+            ground: TimberGround::Framed,
+            jetty: false,
+        };
+        let rhythm = BayRhythm {
+            window: 2,
+            pier: 3,
+            corner: 3,
+        };
+        // Lead 4, windows of 2, 3 and 2, piers of 3: 0-3 end, 4-5, 6-8, 9-11, 12-14, 15-16.
+        let layout = BayLayout::plan(21, rhythm);
+        let cols: Vec<TimberColumn> = (0..21)
+            .map(|p| timber_column(&frame, &column(layout, p)))
+            .collect();
+        let posts: Vec<i32> = (0..21).filter(|&p| cols[p as usize].post).collect();
+        assert_eq!(posts, vec![0, 7, 13, 20]);
+        // The blind stretch by each corner post is one braced panel.
+        assert_eq!(cols[1].panel, Some((0, 3, true)));
+        assert_eq!(cols[19].panel.map(|p| (p.1, p.2)), Some((3, false)));
+        assert!(cols[4].panel.is_none() && !cols[4].post);
+        // Mirrored about the middle.
+        for p in 0..21 {
+            assert_eq!(cols[p as usize].post, cols[20 - p as usize].post);
+        }
+        assert!(layout.slot(10).is_window() && layout.slot(7) == BaySlot::Pier);
+    }
+
+    #[test]
+    fn close_studding_puts_a_stud_on_every_other_blind_column() {
+        let frame = TimberFrame {
+            frame: DARK_OAK_LOG,
+            brace: Brace::Studs,
+            joists: false,
+            ground: TimberGround::Framed,
+            jetty: false,
+        };
+        // A blind wall: no window fits.
+        let layout = BayLayout::plan(
+            7,
+            BayRhythm {
+                window: 9,
+                pier: 1,
+                corner: 1,
+            },
+        );
+        let posts: Vec<bool> = (0..7)
+            .map(|p| timber_column(&frame, &column(layout, p)).is_post())
+            .collect();
+        assert_eq!(posts, vec![true, false, true, false, true, false, true]);
     }
 }

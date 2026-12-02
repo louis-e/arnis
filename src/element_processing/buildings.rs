@@ -16593,21 +16593,20 @@ pub fn generate_buildings(
         timber,
         axis: None,
     };
-    // A framed wall is its own dress: posts between windows two wide, none of the
-    // masonry's trim.
+    // A framed wall is its own dress: a post up each pier between windows two wide,
+    // none of the masonry's trim or the timber frames of a plastered house.
     let config = match timber {
         Some(_) => BuildingConfig {
             window_archetype: WindowArchetype::Portrait,
             bays: BayRhythm {
                 window: 2,
-                pier: if element_rng(group_seed ^ 0x7153_B3A0_0000_0004).random_bool(0.5) {
-                    1
-                } else {
-                    3
-                },
+                pier: 3,
                 corner: 3,
             },
             dressed: false,
+            window_frame: None,
+            window_reveal: None,
+            shutters: None,
             surrounds: false,
             pilasters: None,
             rustication: false,
@@ -16825,9 +16824,10 @@ pub fn generate_buildings(
                 storeys,
                 seed: group_seed,
             })
-            && facade.segments[seg]
-                .as_ref()
-                .is_some_and(|s| s.tangent.0 == 0 || s.tangent.1 == 0)
+            && matches!(
+                (element.nodes.get(seg), element.nodes.get(seg + 1)),
+                (Some(a), Some(b)) if !segment_is_stepped(a.x, a.z, b.x, b.z)
+            )
     });
     let config = match axis_front {
         Some(seg) => {
@@ -16844,12 +16844,7 @@ pub fn generate_buildings(
                 .iter()
                 .find(|c| c.seg == seg)
                 .map_or(0, |c| c.upper.count);
-            let enough = bays
-                >= if category == BuildingCategory::House {
-                    3
-                } else {
-                    5
-                };
+            let enough = bays >= 3;
             if !enough || composition::axis_span(&columns, seg).is_none() {
                 config
             } else {
@@ -16860,7 +16855,11 @@ pub fn generate_buildings(
                         && !editor.is_mapped_water(x, z)
                 };
                 let cells = composition::projection_cells(&columns, seg);
+                let straight = facade.segments[seg]
+                    .as_ref()
+                    .is_some_and(|s| s.tangent.0 == 0 || s.tangent.1 == 0);
                 let project = composition::wants_projection(group_seed)
+                    && straight
                     && inset_way.is_none()
                     && !cells.is_empty()
                     && cells.iter().all(free);
@@ -17814,6 +17813,7 @@ fn generate_building_roof(
 
     let trim = RoofTrim {
         gable_block: (!is_glass_wall(config.wall_block)).then_some(config.wall_block),
+        gable_frame: config.timber.map(|t| t.frame),
         window_block: Some(config.window_block),
         window_phase: Some(config.window_phase),
         // Munich and its like show no fascia; detailed buildings elsewhere do.
@@ -18961,6 +18961,8 @@ struct RoofConfig {
 struct RoofTrim {
     /// Wall block for gable triangles and dormer cheeks, None keeps the roof block.
     gable_block: Option<Block>,
+    /// A half-timbered gable's frame: posts about its middle and a collar every third row.
+    gable_frame: Option<Block>,
     /// The building's window glass, for the dormers.
     window_block: Option<Block>,
     /// Window rhythm phase of the walls, so dormers stand on the window axes.
@@ -19794,6 +19796,37 @@ fn place_roof_surface(
         config.roof_block
     };
     let gable_fill = config.trim.gable_block.unwrap_or(slab_full);
+    // Each gable line's middle, by the side it faces and its line, for a framed gable.
+    let grid_ref = &grid;
+    let gable_sides = |x: i32, z: i32| {
+        ROOF_SIDES.iter().copied().filter(move |&(dx, dz)| {
+            grid_ref.get(x + dx, z + dz).is_none() && outside(x + dx, z + dz).is_some()
+        })
+    };
+    let mut gable_lines: FnvHashMap<((i32, i32), i32), (i32, i32)> = FnvHashMap::default();
+    if config.trim.gable_frame.is_some() {
+        for &(x, z) in floor_area {
+            for side in gable_sides(x, z) {
+                let (line, along) = if side.0 != 0 { (x, z) } else { (z, x) };
+                let span = gable_lines.entry((side, line)).or_insert((along, along));
+                *span = (span.0.min(along), span.1.max(along));
+            }
+        }
+    }
+    let gable_frame_at = |x: i32, z: i32, yy: i32| -> Option<BlockWithProperties> {
+        let frame = config.trim.gable_frame?;
+        let side = gable_sides(x, z).next()?;
+        let (line, along) = if side.0 != 0 { (x, z) } else { (z, x) };
+        let (lo, hi) = *gable_lines.get(&(side, line))?;
+        let rise = yy - config.base_height;
+        let axis = if side.0 != 0 { "z" } else { "x" };
+        if rise % 3 == 2 {
+            return Some(cached_prop_block(frame, &[("axis", axis)]));
+        }
+        // Posts two apart about the middle; an odd span has a king post.
+        ((2 * along - lo - hi).rem_euclid(4) == 0)
+            .then(|| cached_prop_block(frame, &[("axis", "y")]))
+    };
     let mut tops = FnvHashMap::with_capacity_and_hasher(floor_area.len(), Default::default());
     // Patches span several cells, so each seeds its stream once.
     let mut sheet_patches: FnvHashMap<(i32, i32), bool> = FnvHashMap::default();
@@ -19880,7 +19913,12 @@ fn place_roof_surface(
         let fill = if gable { gable_fill } else { slab_full };
         let rule = (overwrite_inner || edge).then_some(replace_any);
         for yy in config.base_height..y {
-            editor.set_block_absolute(fill, x, yy + abs, z, None, rule);
+            match gable.then(|| gable_frame_at(x, z, yy)).flatten() {
+                Some(post) => {
+                    editor.set_block_with_properties_absolute(post, x, yy + abs, z, None, rule)
+                }
+                None => editor.set_block_absolute(fill, x, yy + abs, z, None, rule),
+            }
         }
         editor.set_block_with_properties_absolute(block, x, y + abs, z, None, rule);
         tops.insert((x, z), (y, cap));
@@ -25598,7 +25636,7 @@ mod style_tests {
         assert!(count(&luanti, GLOWSTONE) > 0);
     }
 
-    fn test_config(height: i32, attic: bool, top: bool) -> BuildingConfig {
+    pub(super) fn test_config(height: i32, attic: bool, top: bool) -> BuildingConfig {
         BuildingConfig {
             is_ground_level: true,
             building_height: height,
