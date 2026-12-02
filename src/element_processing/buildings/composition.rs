@@ -181,6 +181,9 @@ pub(super) fn stair_block(i: &StairInputs) -> bool {
         && element_rng(i.seed ^ 0x57A1_25EC_0000_0001).random_bool(0.85)
 }
 
+/// New doors for the sections, and the stair columns over every section door.
+pub(super) type StairPlan = (Vec<EntrancePlan>, FnvHashSet<(i32, i32)>);
+
 /// Doors and stair columns of a slab's sections, on its longest free wall: a street wall
 /// first, then one a path reaches. None where no wall is long enough to be a slab's.
 pub(super) fn plan_stair_sections(
@@ -190,7 +193,7 @@ pub(super) fn plan_stair_sections(
     passages: &CoordinateBitmap,
     inputs: &StairInputs,
     mapped: &[EntrancePlan],
-) -> Option<(Vec<EntrancePlan>, FnvHashSet<(i32, i32)>)> {
+) -> Option<StairPlan> {
     let min_len = (28.0 * inputs.scale).round() as i32;
     let total: i32 = facade.segments.iter().flatten().map(|s| s.len).sum();
     let party: i32 = facade

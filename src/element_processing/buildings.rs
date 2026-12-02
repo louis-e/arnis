@@ -16866,7 +16866,7 @@ pub fn generate_buildings(
         && config.is_ground_level
         && config.condition == BuildingCondition::Normal
         && config.ground == GroundFloor::Plain)
-        .then(|| composition::StairInputs {
+        .then_some(composition::StairInputs {
             tags: &element.tags,
             era,
             materials: roof_ctx.materials,

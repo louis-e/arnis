@@ -430,7 +430,7 @@ mod layout_tests {
             },
         );
         let posts: Vec<bool> = (0..7)
-            .map(|p| timber_column(&frame, &column(layout, p)).is_post())
+            .map(|p| timber_column(&frame, &column(layout, p)).post)
             .collect();
         assert_eq!(posts, vec![true, false, true, false, true, false, true]);
     }
