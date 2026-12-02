@@ -1,0 +1,506 @@
+//! Porches, verandas and engawa: a detached house's wall steps two blocks in
+//! along one or two free sides, the strip in front of it becomes a deck on
+//! posts under the main roof's eave, or under a roof of its own at the
+//! ground-storey ceiling where the house has an upper storey.
+
+use super::facade_kit::stat;
+use super::*;
+use crate::element_processing::building_facade::SegmentFacade;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PorchKind {
+    /// North American front porch: deck, posts, railing.
+    Porch,
+    /// Australian and New Zealand veranda, round a corner on some.
+    Veranda,
+    /// Japanese engawa on the garden side: deck and posts, no railing.
+    Engawa,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Porch {
+    pub(super) kind: PorchKind,
+    /// Outline edges the porch runs along, by node pair.
+    pub(super) edges: Vec<bool>,
+}
+
+/// What the porch choice reads off the house before its walls are laid out.
+pub(super) struct PorchInputs<'a> {
+    pub(super) element: &'a ProcessedWay,
+    pub(super) category: BuildingCategory,
+    pub(super) era: ArchEra,
+    pub(super) materials: MaterialRegion,
+    pub(super) facade: &'a FacadePlan,
+    pub(super) storeys: f64,
+    pub(super) footprint_m2: f64,
+    pub(super) attached: bool,
+    pub(super) start_year: Option<i32>,
+    pub(super) road: &'a CoordinateBitmap,
+    pub(super) footprints: &'a CoordinateBitmap,
+}
+
+/// The side of the house facing the nearest road, however deep its front
+/// yard: a suburban house stands farther back than a street front is looked for.
+fn road_side(inp: &PorchInputs) -> Option<usize> {
+    let nodes = &inp.element.nodes;
+    let own: FnvHashSet<(i32, i32)> = building_inset::ring_cells(nodes).collect();
+    let mut best: Option<(i32, usize)> = None;
+    for (i, seg) in inp.facade.segments.iter().enumerate() {
+        let Some(seg) = seg else { continue };
+        let (a, b) = (&nodes[i], &nodes[i + 1]);
+        let mid = ((a.x + b.x) / 2, (a.z + b.z) / 2);
+        let (nx, nz) = seg.normal;
+        for d in 1..=32 {
+            let c = (mid.0 + nx * d, mid.1 + nz * d);
+            if inp.road.contains(c.0, c.1) {
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, i));
+                }
+                break;
+            }
+            if d > 2 && inp.footprints.contains(c.0, c.1) && !own.contains(&c) {
+                break;
+            }
+        }
+    }
+    best.map(|(_, i)| i)
+}
+
+fn is_detached_house(inp: &PorchInputs) -> bool {
+    let house_type = matches!(
+        BuildingCategory::building_type(inp.element),
+        "house" | "detached" | "bungalow" | "villa" | "farm" | "residential" | "yes"
+    );
+    let small = (40.0..=450.0).contains(&inp.footprint_m2);
+    let party = inp
+        .facade
+        .segments
+        .iter()
+        .flatten()
+        .any(|s| s.class == FacadeClass::Party);
+    let house = inp.category == BuildingCategory::House
+        || (house_type
+            && matches!(
+                inp.category,
+                BuildingCategory::Residential | BuildingCategory::Default
+            ));
+    house && small && !party && !inp.attached && inp.storeys <= 2.5
+}
+
+/// Edges in a straight line with `i`, consecutive with it and facing the same way.
+fn straight_with(segs: &[Option<SegmentFacade>], i: usize) -> Vec<usize> {
+    let Some(normal) = segs[i].as_ref().map(|s| s.normal) else {
+        return Vec::new();
+    };
+    let n = segs.len();
+    let same = |j: usize| segs[j].as_ref().is_some_and(|s| s.normal == normal);
+    let mut out = vec![i];
+    let mut j = i;
+    while out.len() < n {
+        j = (j + n - 1) % n;
+        if !same(j) || out.contains(&j) {
+            break;
+        }
+        out.push(j);
+    }
+    j = i;
+    while out.len() < n {
+        j = (j + 1) % n;
+        if !same(j) || out.contains(&j) {
+            break;
+        }
+        out.push(j);
+    }
+    out
+}
+
+/// Whether the run of edges ends on convex corners both ways, a whole side
+/// of the house, not the leg of an L meeting the other wing.
+fn convex_ends(element: &ProcessedWay, run: &[usize]) -> bool {
+    let nodes = &element.nodes;
+    let n = nodes.len() - 1;
+    if n < 3 {
+        return false;
+    }
+    let outward = outward_side(nodes);
+    let at = |i: usize| (nodes[i % n].x, nodes[i % n].z);
+    let convex = |v: usize| {
+        let p = at(v + n - 1);
+        let q = at(v + 1);
+        corner_is_convex(p, at(v), q, outward)
+    };
+    run.iter().all(|&j| {
+        let starts = !run.contains(&((j + n - 1) % n));
+        let ends = !run.contains(&((j + 1) % n));
+        (!starts || convex(j)) && (!ends || convex(j + 1))
+    })
+}
+
+/// A porch for a share of the detached houses where porches are the habit.
+pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
+    use MaterialRegion as M;
+    if !is_detached_house(inp) || inp.element.tags.contains_key("building:part") {
+        return None;
+    }
+    let old = matches!(
+        inp.era,
+        ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar
+    ) || inp.start_year.is_some_and(|y| y < 1950);
+    let modern = matches!(inp.era, ArchEra::PostWarPanel | ArchEra::Contemporary);
+    let (kind, chance) = match inp.materials {
+        M::NorthAmerica | M::NorthAmericaSunbelt | M::Canada => (
+            PorchKind::Porch,
+            if old {
+                0.7
+            } else if modern {
+                0.1
+            } else {
+                0.4
+            },
+        ),
+        M::Australasia => (
+            PorchKind::Veranda,
+            if old {
+                0.75
+            } else if modern {
+                0.1
+            } else {
+                0.45
+            },
+        ),
+        M::Japan if !modern => (PorchKind::Engawa, if old { 0.5 } else { 0.15 }),
+        _ => return None,
+    };
+    let segs = &inp.facade.segments;
+    let len_of = |edges: &[usize]| -> i32 {
+        edges
+            .iter()
+            .filter_map(|&j| segs[j].as_ref())
+            .map(|s| s.len)
+            .sum()
+    };
+    // The front, or for an engawa the garden side: away from the street, the sunny one first.
+    let side = match kind {
+        PorchKind::Engawa => segs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.as_ref().map(|s| (i, s)))
+            .filter(|(_, s)| s.class != FacadeClass::Street && s.class != FacadeClass::Party)
+            .max_by_key(|(i, s)| (s.normal == (0, 1), len_of(&straight_with(segs, *i))))
+            .map(|(i, _)| i),
+        _ => inp.facade.front_segment.or_else(|| road_side(inp)),
+    }?;
+    let run = straight_with(segs, side);
+    if len_of(&run) < 7 || !convex_ends(inp.element, &run) {
+        return None;
+    }
+    stat("porch_q", inp.element.id, None);
+    let mut rng = element_rng(inp.element.id ^ 0x9020_C400_0000_0001);
+    if !rng.random_bool(chance) {
+        return None;
+    }
+    let mut edges = vec![false; segs.len()];
+    for &j in &run {
+        edges[j] = true;
+    }
+    // A veranda turns the corner onto one side of the house on some.
+    if kind == PorchKind::Veranda && rng.random_bool(0.45) {
+        let n = segs.len();
+        let ends = [run.iter().copied().min().unwrap_or(side), side];
+        let candidates = [
+            (ends[0] + n - 1) % n,
+            (run.iter().copied().max().unwrap_or(side) + 1) % n,
+        ];
+        let pick = candidates[rng.random_range(0..2)];
+        if let Some(s) = segs[pick].as_ref() {
+            let front = segs[side].as_ref().map(|f| f.normal).unwrap_or((0, 0));
+            let square = s.normal.0 * front.0 + s.normal.1 * front.1 == 0;
+            let side_run = straight_with(segs, pick);
+            if square
+                && s.class != FacadeClass::Party
+                && s.len >= 6
+                && convex_ends(inp.element, &side_run)
+            {
+                for j in side_run {
+                    edges[j] = true;
+                }
+            }
+        }
+    }
+    Some(Porch { kind, edges })
+}
+
+/// The strip cells of a porch: the outline's row of each porch edge, which
+/// carries the posts and rail, and the row inside it.
+fn porch_rows(
+    outline: &[ProcessedNode],
+    porch: &Porch,
+    strip: &FnvHashSet<(i32, i32)>,
+) -> Vec<(Vec<(i32, i32)>, (i32, i32))> {
+    let outward = outward_side(outline);
+    let mut rows = Vec::new();
+    for (i, w) in outline.windows(2).enumerate() {
+        if !porch.edges.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let normal = compute_outward_normal(w[0].x, w[0].z, w[1].x, w[1].z, outward);
+        if normal == (0, 0) {
+            continue;
+        }
+        let line: Vec<(i32, i32)> = bresenham_line(w[0].x, 0, w[0].z, w[1].x, 0, w[1].z)
+            .into_iter()
+            .map(|(x, _, z)| (x, z))
+            .filter(|c| strip.contains(c))
+            .collect();
+        rows.push((line, normal));
+    }
+    rows
+}
+
+/// Whether the porch takes a roof of its own at the ground-storey ceiling:
+/// a house with a storey over it, where the main eave is a storey too high.
+pub(super) fn own_roof(config: &BuildingConfig) -> bool {
+    config.building_height - config.grammar_anchor() >= 2 * config.floor_cycle
+}
+
+/// The outer row of the porch, which the main roof keeps its second eave
+/// ring off where the porch takes a roof of its own.
+pub(super) fn outer_cells(
+    outline: &[ProcessedNode],
+    porch: &Porch,
+    strip: &FnvHashSet<(i32, i32)>,
+) -> Vec<(i32, i32)> {
+    porch_rows(outline, porch, strip)
+        .into_iter()
+        .flat_map(|(line, _)| line)
+        .collect()
+}
+
+/// Builds the deck, posts, rail and, where it needs one, the porch roof,
+/// once the house and its roof stand.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn generate(
+    editor: &mut WorldEditor,
+    args: &Args,
+    outline: &[ProcessedNode],
+    porch: &Porch,
+    config: &BuildingConfig,
+    facade: &FacadePlan,
+    strip: &FnvHashSet<(i32, i32)>,
+    road: &CoordinateBitmap,
+    footprints: &CoordinateBitmap,
+) {
+    let abs = config.abs_terrain_offset;
+    let s = config.start_y_offset;
+    let force = Some(&[][..]);
+    let (deck, post_block, rail_block) = match porch.kind {
+        PorchKind::Porch => (SPRUCE_SLAB, BIRCH_FENCE, BIRCH_FENCE),
+        PorchKind::Veranda => (SPRUCE_SLAB, BIRCH_FENCE, BIRCH_FENCE),
+        PorchKind::Engawa => (DARK_OAK_SLAB, DARK_OAK_FENCE, DARK_OAK_FENCE),
+    };
+    let plinth = base_course_for_wall(config.wall_block);
+    let rows = porch_rows(outline, porch, strip);
+    if rows.iter().all(|(line, _)| line.is_empty()) {
+        return;
+    }
+    let own = own_roof(config);
+    // The ground-storey ceiling, or for a single storey the top of the wall.
+    let roof_y = (config.ground_floor_top() + 1).min(s + config.building_height);
+    let top_scan = s + config.building_height + 3;
+    let mut touched = None;
+    for (line, normal) in &rows {
+        let (nx, nz) = *normal;
+        let inner = |c: (i32, i32)| (c.0 - nx, c.1 - nz);
+        let n = line.len();
+        if n < 3 {
+            continue;
+        }
+        // The deck over both rows, its edge down to the ground.
+        for &c in line {
+            for cell in [c, inner(c)] {
+                if !strip.contains(&cell) {
+                    continue;
+                }
+                editor.set_block_with_properties_absolute(
+                    make_top_slab(deck),
+                    cell.0,
+                    s + abs,
+                    cell.1,
+                    None,
+                    force,
+                );
+                if args.terrain() {
+                    let ground = editor
+                        .terrain_level(cell.0, cell.1)
+                        .unwrap_or(args.ground_level);
+                    for y in ground..s {
+                        editor.set_block_absolute(plinth, cell.0, y + abs, cell.1, None, force);
+                    }
+                }
+            }
+        }
+        // Posts evenly along the outer row, the ends included.
+        let spans = (((n - 1) as f64) / 3.0).round().max(1.0) as usize;
+        let posts: Vec<usize> = (0..=spans)
+            .map(|i| (i * (n - 1) + spans / 2) / spans)
+            .collect();
+        let door = |c: (i32, i32)| facade.is_door(inner(c).0, inner(c).1);
+        let gap: Vec<bool> = (0..n)
+            .map(|i| (i.saturating_sub(1)..=(i + 1).min(n - 1)).any(|j| door(line[j])))
+            .collect();
+        // The main eave over each cell of the outer row, before the posts go up.
+        let eave: Vec<Option<i32>> = line
+            .iter()
+            .map(|c| {
+                (s + 2..=top_scan).find(|&y| {
+                    editor
+                        .get_block_absolute(c.0, y + abs, c.1)
+                        .is_some_and(|b| b != AIR)
+                })
+            })
+            .collect();
+        for (i, &c) in line.iter().enumerate() {
+            let post = posts.contains(&i);
+            if post {
+                // Up to whatever roof hangs over it, the porch's own or the main eave.
+                let hit = eave[i];
+                let to = if own {
+                    roof_y - 1
+                } else {
+                    match hit {
+                        Some(y) => y - 1,
+                        None => roof_y - 1,
+                    }
+                };
+                for y in s + 1..=to {
+                    editor.set_block_with_properties_absolute(
+                        crate::element_processing::connected_blocks::connected_fence(
+                            post_block, false, false, false, false,
+                        ),
+                        c.0,
+                        y + abs,
+                        c.1,
+                        None,
+                        force,
+                    );
+                }
+            } else if porch.kind != PorchKind::Engawa && !gap[i] {
+                let along = (-nz, nx);
+                editor.set_block_with_properties_absolute(
+                    crate::element_processing::connected_blocks::connected_fence(
+                        rail_block,
+                        along.1 != 0,
+                        along.1 != 0,
+                        along.0 != 0,
+                        along.0 != 0,
+                    ),
+                    c.0,
+                    s + 1 + abs,
+                    c.1,
+                    None,
+                    force,
+                );
+            }
+            // Steps down to the path before the door.
+            if gap[i] && porch.kind != PorchKind::Engawa && args.terrain() {
+                for d in 1..=3 {
+                    let (sx, sz) = (c.0 + nx * d, c.1 + nz * d);
+                    let ground = editor.terrain_level(sx, sz).unwrap_or(args.ground_level);
+                    let y = s + 1 - d;
+                    if ground >= y || road.contains(sx, sz) || footprints.contains(sx, sz) {
+                        break;
+                    }
+                    let facing = match facing_for_normal(-nx, -nz) {
+                        "north" => StairFacing::North,
+                        "south" => StairFacing::South,
+                        "east" => StairFacing::East,
+                        _ => StairFacing::West,
+                    };
+                    editor.set_block_with_properties_absolute(
+                        create_stair_with_properties(
+                            STONE_BRICK_STAIRS,
+                            facing,
+                            StairShape::Straight,
+                        ),
+                        sx,
+                        y + abs,
+                        sz,
+                        None,
+                        force,
+                    );
+                    for fy in ground..y {
+                        editor.set_block_absolute(plinth, sx, fy + abs, sz, None, force);
+                    }
+                }
+            }
+        }
+        // A shed roof of its own in the main roof's material: a flat inner row
+        // against the wall, the outer row stepping down.
+        let (slab, stair) = roof_material(editor, line, *normal, s + config.building_height, abs);
+        let outer_facing = match facing_for_normal(-nx, -nz) {
+            "north" => StairFacing::North,
+            "south" => StairFacing::South,
+            "east" => StairFacing::East,
+            _ => StairFacing::West,
+        };
+        let outer = match stair {
+            Some(st) => create_stair_with_properties(st, outer_facing, StairShape::Straight),
+            None => BlockWithProperties::simple(slab),
+        };
+        for (i, &c) in line.iter().enumerate() {
+            if !own && eave[i].is_some() {
+                continue;
+            }
+            let ic = inner(c);
+            if strip.contains(&ic) {
+                editor.set_block_with_properties_absolute(
+                    make_top_slab(slab),
+                    ic.0,
+                    roof_y + abs,
+                    ic.1,
+                    Some(&[AIR]),
+                    None,
+                );
+            }
+            editor.set_block_with_properties_absolute(
+                outer.clone(),
+                c.0,
+                roof_y + abs,
+                c.1,
+                Some(&[AIR]),
+                None,
+            );
+        }
+        touched = Some((line[n / 2], *normal));
+    }
+    if let Some((c, normal)) = touched {
+        stat("porch_built", config.element_id, Some((c.0, c.1, normal)));
+    }
+}
+
+/// The slab, and the stair if it is laid in stairs, of the main roof's eave
+/// over the porch, to roof the porch in.
+fn roof_material(
+    editor: &WorldEditor,
+    line: &[(i32, i32)],
+    (nx, nz): (i32, i32),
+    wall_top: i32,
+    abs: i32,
+) -> (Block, Option<Block>) {
+    for &(x, z) in line {
+        for c in [(x - nx, z - nz), (x - 2 * nx, z - 2 * nz)] {
+            for y in wall_top - 1..=wall_top + 8 {
+                let Some(b) = editor.get_block_absolute(c.0, y + abs, c.1) else {
+                    continue;
+                };
+                if b.name().ends_with("_stairs") {
+                    return (roof_slab_for_stair(b).unwrap_or(SPRUCE_SLAB), Some(b));
+                }
+                if b.name().ends_with("_slab") {
+                    return (b, None);
+                }
+            }
+        }
+    }
+    (SPRUCE_SLAB, Some(SPRUCE_STAIRS))
+}

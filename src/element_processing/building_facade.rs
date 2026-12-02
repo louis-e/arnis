@@ -75,6 +75,8 @@ pub struct ColumnFacade {
     pub slot: BaySlot,
     /// Shopfront or lobby layout at this column, for the ground floor.
     pub shop: BaySlot,
+    /// On a wall run whose upper windows are loggias.
+    pub loggia: bool,
 }
 
 impl ColumnFacade {
@@ -107,6 +109,7 @@ impl Default for ColumnFacade {
             corner: false,
             slot: BaySlot::Lattice,
             shop: BaySlot::Lattice,
+            loggia: false,
         }
     }
 }
