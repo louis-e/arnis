@@ -148,7 +148,7 @@ fn hung_balconies(config: &BuildingConfig) -> bool {
 fn near_tones(wall: Block) -> &'static [Block] {
     match wall {
         WHITE_CONCRETE | CALCITE | QUARTZ_BLOCK | SMOOTH_QUARTZ => &[SMOOTH_STONE],
-        LIGHT_GRAY_CONCRETE | LIGHT_GRAY_CONCRETE_POWDER => &[WHITE_CONCRETE, SMOOTH_STONE],
+        LIGHT_GRAY_CONCRETE | LIGHT_GRAY_CONCRETE_POWDER => &[SMOOTH_STONE],
         SMOOTH_STONE | POLISHED_ANDESITE | STONE_BRICKS => &[LIGHT_GRAY_CONCRETE],
         _ => &[],
     }
