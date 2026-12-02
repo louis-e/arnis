@@ -277,6 +277,10 @@ pub(super) fn timber_column(frame: &TimberFrame, wc: &WallColumn) -> TimberColum
             panel: None,
         };
     }
+    // Off the grid a brace or stud row turns to a ragged staircase: plaster between posts.
+    if wc.stepped {
+        return plain;
+    }
     if frame.brace == Brace::Studs {
         // Close studding: a stud on every other column, even about the stretch.
         let post = (i - a) % 2 == 1 && (b - i) % 2 == 1;
@@ -378,8 +382,9 @@ pub(super) fn timber_cell(
     if tc.post {
         return log("y");
     }
+    // The eave covers the wall plate; the floor lines carry the rails.
     let floor_line = !ground && config.floor_row(h) == 0;
-    if h == top || floor_line {
+    if floor_line {
         let ends = frame.joists && floor_line && wc.pos % 2 == 0;
         return log(if ends { across } else { along });
     }
@@ -392,7 +397,7 @@ pub(super) fn timber_cell(
         (plinth + 1, gft)
     } else {
         let lo = h - config.floor_row(h) + 1;
-        (lo, (lo + config.floor_cycle - 2).min(top - 1))
+        (lo, (lo + config.floor_cycle - 2).min(top))
     };
     let rows = hi - lo + 1;
     if rows < 2 {
