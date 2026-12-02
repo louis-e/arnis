@@ -19826,7 +19826,10 @@ fn place_roof_surface(
         let frame = config.trim.gable_frame?;
         let side = gable_sides(x, z).next()?;
         let (line, along) = if side.0 != 0 { (x, z) } else { (z, x) };
-        let (lo, hi) = *gable_lines.get(&(side, line))?;
+        // A gable off the grid breaks into short lines; those stay plain.
+        let (lo, hi) = *gable_lines
+            .get(&(side, line))
+            .filter(|(lo, hi)| hi - lo >= 4)?;
         let rise = yy - config.base_height;
         let axis = if side.0 != 0 { "z" } else { "x" };
         if rise % 4 == 3 {
