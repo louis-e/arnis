@@ -1,12 +1,9 @@
 //! Half-timbered walls: dark posts and rails over plaster infill, laid on the window bays,
 //! where the building is mapped so or stands in an old town of a timber-framing region.
 
-use super::{
-    cached_prop_block, BuildingCategory, BuildingConfig, ColumnFacade, MaterialRegion, WallColumn,
-};
+use super::{cached_prop_block, BuildingConfig, ColumnFacade, MaterialRegion, WallColumn};
 use crate::block_definitions::*;
 use crate::deterministic_rng::element_rng;
-use crate::osm_parser::ArchEra;
 use rand::Rng;
 use std::collections::HashMap;
 
@@ -45,23 +42,11 @@ pub(super) struct TimberFrame {
 /// What decides whether a building is half-timbered.
 pub(super) struct TimberInputs<'a> {
     pub tags: &'a HashMap<String, String>,
-    pub category: BuildingCategory,
-    pub era: ArchEra,
-    /// Its date, mapped or read off its neighbours.
-    pub year: Option<i32>,
     pub materials: MaterialRegion,
     pub lat: f64,
     pub lon: f64,
-    pub storeys: f64,
-    pub footprint_m2: f64,
-    pub attached: bool,
-    pub pitched: bool,
     pub seed: u64,
-    /// A part rolls nothing: only mapped framing reaches it.
-    pub part: bool,
-    /// Listed or mapped half-timbered buildings around it, which an old town has.
-    pub old_town: usize,
-    /// Walls low enough and mostly on the grid for a frame to read cleanly.
+    /// Walls mostly on the grid, where a frame reads cleanly.
     pub clean_walls: bool,
 }
 
@@ -104,25 +89,25 @@ fn mapped_timber(tags: &HashMap<String, String>) -> Option<bool> {
     }
 }
 
-/// Share of the undated houses of an old town that are framed, where the region frames.
-fn regional_share(materials: MaterialRegion, lat: f64, lon: f64) -> Option<(f64, Region)> {
+/// The timber-framing region a place lies in, which sets its brace habits.
+fn region_of(materials: MaterialRegion, lat: f64, lon: f64) -> Option<Region> {
     use MaterialRegion as M;
     let within = |a: f64, b: f64, c: f64, d: f64| (a..=b).contains(&lat) && (c..=d).contains(&lon);
     if materials == M::France && within(47.4, 49.15, 6.8, 8.3) {
-        return Some((0.5, Region::Alsace));
+        return Some(Region::Alsace);
     }
     if materials == M::France && within(48.2, 50.1, -1.95, 1.85) {
-        return Some((0.35, Region::Normandy));
+        return Some(Region::Normandy);
     }
     if materials == M::BritishIsles && within(50.6, 54.2, -3.1, 1.8) {
-        return Some((0.12, Region::England));
+        return Some(Region::England);
     }
     if materials == M::Nordic && within(54.55, 57.8, 8.0, 12.7) {
-        return Some((0.2, Region::Denmark));
+        return Some(Region::Denmark);
     }
     if matches!(materials, M::Central | M::CentralEast | M::BrickNorth) {
         if within(46.8, 47.75, 6.9, 9.9) {
-            return Some((0.2, Region::Switzerland));
+            return Some(Region::Switzerland);
         }
         let germany = within(47.75, 55.1, 6.0, 15.0)
             // The Netherlands, Bohemia and Austria inside that box.
@@ -130,7 +115,7 @@ fn regional_share(materials: MaterialRegion, lat: f64, lon: f64) -> Option<(f64,
             && !(lat < 50.3 && lon > 12.5)
             && !(lat < 48.7 && lon > 13.0);
         if germany {
-            return Some((0.3, Region::Germany));
+            return Some(Region::Germany);
         }
     }
     None
@@ -146,51 +131,18 @@ enum Region {
     England,
 }
 
-/// The frame a building is built with, if any: always where it is mapped, else on a share
-/// of the old houses of the timber-framing regions, most of the dated ones before 1800.
+/// Whether the building is mapped as timber framed: plastered panels whatever its walls.
+pub(super) fn is_mapped(tags: &HashMap<String, String>) -> bool {
+    mapped_timber(tags).is_some()
+}
+
+/// The frame of a building mapped as timber framed, where its walls show one cleanly.
 pub(super) fn timber_frame_for(i: &TimberInputs) -> Option<TimberFrame> {
     let mapped = mapped_timber(i.tags);
-    let regional = regional_share(i.materials, i.lat, i.lon);
-    if mapped.is_none() {
-        if i.part {
-            return None;
-        }
-        let (share, _) = regional?;
-        let other_style = i.tags.contains_key("building:architecture")
-            || i.tags.contains_key("building:material")
-            || i.tags.contains_key("building:facade:material")
-            || i.tags.contains_key("building:colour");
-        let kind = matches!(
-            i.category,
-            BuildingCategory::House
-                | BuildingCategory::Residential
-                | BuildingCategory::Default
-                | BuildingCategory::Commercial
-                | BuildingCategory::Hotel
-        );
-        let fits = kind
-            && i.clean_walls
-            && i.pitched
-            && !other_style
-            && (1.5..=3.5).contains(&i.storeys)
-            && (30.0..=350.0).contains(&i.footprint_m2)
-            && matches!(i.era, ArchEra::Unknown | ArchEra::TraditionalPreWar);
-        if !fits {
-            return None;
-        }
-        let share = match i.year {
-            Some(y) if y < 1800 => 0.6,
-            Some(y) if y < 1870 => 0.25,
-            Some(_) => return None,
-            // An undated house of an old town stands in a row among listed or framed ones.
-            None if i.attached && i.old_town >= 2 => share,
-            None => return None,
-        };
-        if !element_rng(i.seed ^ 0x7153_B3A0_0000_0001).random_bool(share) {
-            return None;
-        }
+    if mapped.is_none() || !i.clean_walls {
+        return None;
     }
-    let region = regional.map(|r| r.1);
+    let region = region_of(i.materials, i.lat, i.lon);
     let mut rng = element_rng(i.seed ^ 0x7153_B3A0_0000_0002);
     // Normandy and Tudor England stud closely; the German lands brace their panels.
     let brace = match region {
@@ -234,12 +186,6 @@ pub(super) struct TimberColumn {
     panel: Option<(i32, i32, bool)>,
 }
 
-impl TimberColumn {
-    pub(super) fn is_post(&self) -> bool {
-        self.post
-    }
-}
-
 /// How the frame stands at a wall column, from the bays of its run.
 pub(super) fn timber_column(frame: &TimberFrame, wc: &WallColumn) -> TimberColumn {
     let (len, i) = (wc.upper.len, wc.pos);
@@ -254,7 +200,8 @@ pub(super) fn timber_column(frame: &TimberFrame, wc: &WallColumn) -> TimberColum
             panel: None,
         };
     }
-    if window(i) {
+    // A narrow wall keeps its corner posts and rails, no more.
+    if window(i) || len <= 4 {
         return plain;
     }
     // The solid stretch this column stands in, between windows or the corner posts.
@@ -275,7 +222,7 @@ pub(super) fn timber_column(frame: &TimberFrame, wc: &WallColumn) -> TimberColum
             panel: None,
         };
     }
-    if frame.brace == Brace::Studs {
+    if frame.brace == Brace::Studs && width >= 5 {
         // Close studding: a stud on every other column, even about the stretch.
         let post = (i - a) % 2 == 1 && (b - i) % 2 == 1;
         return TimberColumn { post, panel: None };
@@ -384,106 +331,33 @@ pub(super) fn timber_cell(
 mod tests {
     use super::*;
 
-    fn inputs(tags: &[(&str, &str)], year: Option<i32>, attached: bool) -> TimberFrame {
+    fn frame(tags: &[(&str, &str)], lat: f64, clean_walls: bool) -> Option<TimberFrame> {
         let tags: HashMap<String, String> = tags
             .iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
-        let hits = (0..400u64)
-            .filter_map(|seed| {
-                timber_frame_for(&TimberInputs {
-                    tags: &tags,
-                    category: BuildingCategory::Residential,
-                    era: ArchEra::Unknown,
-                    year,
-                    materials: MaterialRegion::CentralEast,
-                    lat: 51.79,
-                    lon: 11.14,
-                    storeys: 2.5,
-                    footprint_m2: 120.0,
-                    attached,
-                    pitched: true,
-                    seed,
-                    part: false,
-                    old_town: 3,
-                    clean_walls: true,
-                })
-            })
-            .collect::<Vec<_>>();
-        assert!(!hits.is_empty());
-        hits[0]
-    }
-
-    fn share(tags: &[(&str, &str)], year: Option<i32>, attached: bool, lat: f64) -> f64 {
-        let tags: HashMap<String, String> = tags
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-            .collect();
-        let n = (0..1000u64)
-            .filter(|&seed| {
-                timber_frame_for(&TimberInputs {
-                    tags: &tags,
-                    category: BuildingCategory::Residential,
-                    era: ArchEra::Unknown,
-                    year,
-                    materials: MaterialRegion::CentralEast,
-                    lat,
-                    lon: 11.14,
-                    storeys: 2.5,
-                    footprint_m2: 120.0,
-                    attached,
-                    pitched: true,
-                    seed,
-                    part: false,
-                    old_town: 3,
-                    clean_walls: true,
-                })
-                .is_some()
-            })
-            .count();
-        n as f64 / 1000.0
+        timber_frame_for(&TimberInputs {
+            tags: &tags,
+            materials: MaterialRegion::CentralEast,
+            lat,
+            lon: 11.14,
+            seed: 7,
+            clean_walls,
+        })
     }
 
     #[test]
-    fn mapped_framing_always_frames_and_an_umgebinde_has_its_log_room() {
-        assert_eq!(
-            share(
-                &[("building:material", "timber_framing")],
-                None,
-                false,
-                51.79
-            ),
-            1.0
-        );
+    fn mapped_framing_frames_where_the_walls_allow_and_an_umgebinde_has_its_log_room() {
+        let mapped = [("building:material", "timber_framing")];
+        assert!(frame(&mapped, 51.79, true).is_some());
         // Mapped framing applies outside the regions too.
-        assert_eq!(
-            share(
-                &[("building:material", "timber_framing")],
-                None,
-                false,
-                40.0
-            ),
-            1.0
-        );
-        let f = inputs(&[("building:architecture", "umgebinde")], None, false);
+        assert!(frame(&mapped, 40.0, true).is_some());
+        // Walls off the grid stay plaster.
+        assert!(frame(&mapped, 51.79, false).is_none());
+        // Nothing unmapped is framed.
+        assert!(frame(&[], 51.79, true).is_none());
+        let f = frame(&[("building:architecture", "umgebinde")], 51.79, true).unwrap();
         assert_eq!(f.ground, TimberGround::Logs);
-    }
-
-    #[test]
-    fn old_town_houses_take_a_share_and_new_or_detached_ones_none() {
-        let row = share(&[], None, true, 51.79);
-        assert!((0.2..0.4).contains(&row), "{row}");
-        assert_eq!(share(&[], None, false, 51.79), 0.0);
-        let old = share(&[], Some(1650), false, 51.79);
-        assert!((0.5..0.7).contains(&old), "{old}");
-        assert_eq!(share(&[], Some(1965), true, 51.79), 0.0);
-        // A mapped other material keeps it.
-        assert_eq!(
-            share(&[("building:material", "brick")], None, true, 51.79),
-            0.0
-        );
-        // Outside the regions nothing is rolled.
-        assert_eq!(share(&[], Some(1650), true, 44.0), 0.0);
     }
 }
 

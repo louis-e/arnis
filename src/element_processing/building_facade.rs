@@ -418,8 +418,8 @@ pub struct FacadePlan {
     pub front_segment: Option<usize>,
     pub corner: Option<CornerPlan>,
     pub has_any_street: bool,
-    /// Its only front is a service way, footway or lane: the door goes there, no shop.
-    pub lane: bool,
+    /// The wall a terraced roof turns its ridge along: the nearest way of any kind.
+    pub ridge_front: Option<usize>,
     /// Columns past the street dress: rear walls and sides beyond their first bay.
     pub plain_columns: FnvHashSet<(i32, i32)>,
     /// Stair columns of a block of flats and the door row they climb from.
@@ -436,7 +436,7 @@ impl FacadePlan {
             front_segment: None,
             corner: None,
             has_any_street: false,
-            lane: false,
+            ridge_front: None,
             plain_columns: FnvHashSet::default(),
             stair_columns: FnvHashSet::default(),
         }
@@ -728,7 +728,18 @@ pub fn compute_stepped_facade_plan(
         .filter(|s| s.class != FacadeClass::Party && s.rank > 0)
         .map(|s| s.rank)
         .min();
-    let lane = best_rank.is_some_and(|r| r >= 2);
+    // The roof keeps to the nearest way of any kind, as the front was before the ranking.
+    let ridge_front = segments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let s = s
+                .as_ref()
+                .filter(|s| s.class != FacadeClass::Party && s.rank > 0)?;
+            Some((i, s.road_dist?, s.len))
+        })
+        .min_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)))
+        .map(|(i, _, _)| i);
     for seg in segments.iter_mut().flatten() {
         if seg.class != FacadeClass::Party && best_rank.is_some_and(|r| seg.rank == r) {
             seg.class = FacadeClass::Street;
@@ -786,7 +797,7 @@ pub fn compute_stepped_facade_plan(
         front_segment,
         corner,
         has_any_street,
-        lane,
+        ridge_front,
         plain_columns: FnvHashSet::default(),
         stair_columns: FnvHashSet::default(),
     }
@@ -1000,7 +1011,6 @@ mod tests {
         let mut ctx = fx.ctx(&path_only, &footprints);
         ctx.streets = Some(&ranks);
         let plan = compute_facade_plan(&way, &ctx, 1.0, &own);
-        assert!(plan.lane);
         assert_eq!(seg_class(&plan, 1), FacadeClass::Street);
         // Without ranks the footway is a street, as before.
         let plan = compute_facade_plan(&way, &fx.ctx(&path_only, &footprints), 1.0, &own);

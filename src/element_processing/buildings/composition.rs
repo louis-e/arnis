@@ -18,12 +18,8 @@ pub(super) struct AxisInputs<'a> {
     pub category: BuildingCategory,
     pub era: ArchEra,
     pub year: Option<i32>,
-    pub region: BuildingRegion,
     pub materials: MaterialRegion,
     pub attached: bool,
-    /// Built as traditional masonry fabric, as undated European town fabric is.
-    pub dressed: bool,
-    pub storeys: f64,
     pub seed: u64,
 }
 
@@ -44,9 +40,8 @@ fn civic(tags: &HashMap<String, String>, category: BuildingCategory) -> bool {
     })
 }
 
-/// Whether a front is composed about its middle bay: on a share of the pre-1914 European
-/// fabric, of civic buildings and of Georgian and Federal houses. Never on a front with
-/// none of those cues.
+/// Whether a front is composed about its middle bay: on a share of the pre-1914 civic
+/// buildings and of Georgian and Federal houses. Never on a front with none of those cues.
 pub(super) fn wants_axis(i: &AxisInputs) -> bool {
     let arch = i
         .tags
@@ -60,26 +55,12 @@ pub(super) fn wants_axis(i: &AxisInputs) -> bool {
                 i.materials,
                 MaterialRegion::NorthAmerica | MaterialRegion::BritishIsles
             ));
-    let old = (matches!(i.era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
-        && i.year.is_none_or(|y| y < 1914))
-        || (i.era == ArchEra::Unknown && i.dressed);
-    let share = if georgian && i.category == BuildingCategory::House && !i.attached {
-        0.7
-    } else if civic(i.tags, i.category) && old {
-        0.7
-    } else if old
-        && i.region == BuildingRegion::Europe
-        && i.storeys >= 3.0
-        && matches!(
-            i.category,
-            BuildingCategory::Residential
-                | BuildingCategory::Default
-                | BuildingCategory::Commercial
-                | BuildingCategory::Hotel
-                | BuildingCategory::Office
-        )
+    let old = matches!(i.era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
+        && i.year.is_none_or(|y| y < 1914);
+    let share = if (georgian && i.category == BuildingCategory::House && !i.attached)
+        || (civic(i.tags, i.category) && old)
     {
-        0.45
+        0.7
     } else {
         return false;
     };
@@ -148,109 +129,6 @@ pub(super) fn axis_door(columns: &[WallColumn], seg: usize) -> Option<(usize, i3
             BaySlot::Window { k, width, bay } if bay == mid && k == 0 => Some((i, width)),
             _ => None,
         })
-}
-
-/// A pediment over the axis window of the first floor, and over an axis door.
-pub(super) fn place_axis_heads(
-    editor: &mut WorldEditor,
-    element: &ProcessedWay,
-    config: &BuildingConfig,
-    facade: &FacadePlan,
-) {
-    let Some(kit) = config.axis else {
-        return;
-    };
-    let columns = facade_columns(&element.nodes, config);
-    let Some((run, _, _, mid)) = axis_span(&columns, kit.seg) else {
-        return;
-    };
-    let mut bay: Vec<&WallColumn> = columns
-        .iter()
-        .filter(|c| c.run == run && matches!(c.slot(), BaySlot::Window { bay, .. } if bay == mid))
-        .collect();
-    bay.sort_by_key(|c| c.pos);
-    bay.dedup_by_key(|c| c.pos);
-    let (Some(first), Some(last)) = (bay.first().copied(), bay.last().copied()) else {
-        return;
-    };
-    if first.stepped || first.normal == (0, 0) {
-        return;
-    }
-    let normal = first.normal;
-    // Along the wall by its main axis; a wall a block off the grid keeps its cells.
-    let (dx, dz) = (last.x - first.x, last.z - first.z);
-    let t = if bay.len() < 2 {
-        (-normal.1, normal.0)
-    } else if dx.abs() >= dz.abs() {
-        (dx.signum(), 0)
-    } else {
-        (0, dz.signum())
-    };
-    let width = bay.len() as i32;
-    let col = first.facade(facade);
-    // The first head row over the windows of the first floor.
-    let gft = config.ground_floor_top();
-    let Some(head) = (gft + 2..gft + 2 + config.floor_cycle)
-        .find(|&h| glazed_at(h - 1, config, col) && !glazed_at(h, config, col))
-    else {
-        return;
-    };
-    let stair = trim_stair(config.trim_block);
-    let slab = trim_slab(config.trim_block);
-    let facing = facing_for_normal(normal.0, normal.1);
-    let abs = config.abs_terrain_offset;
-    let pediment = |editor: &mut WorldEditor, h: i32| {
-        let at = |k: i32| {
-            let c = if k < 0 {
-                (first.x - t.0, first.z - t.1)
-            } else if k >= width {
-                (last.x + t.0, last.z + t.1)
-            } else {
-                (bay[k as usize].x, bay[k as usize].z)
-            };
-            (c.0 + normal.0, c.1 + normal.1)
-        };
-        for k in -1..=width {
-            let (x, z) = at(k);
-            editor.set_block_with_properties_absolute(
-                upside_down_stair(stair, facing),
-                x,
-                h + abs,
-                z,
-                None,
-                None,
-            );
-        }
-        // A low gable over the hood, where it stays clear of the window above.
-        if glazed_at(h + 1, config, col) {
-            return;
-        }
-        let up = facing_for_normal(t.0, t.1);
-        let down = facing_for_normal(-t.0, -t.1);
-        for k in -1..=width {
-            let (x, z) = at(k);
-            let block = if k == -1 || k == width {
-                BlockWithProperties::simple(slab)
-            } else if width % 2 == 1 && k == width / 2 {
-                BlockWithProperties::simple(config.trim_block)
-            } else if 2 * k < width - 1 {
-                make_prop_block(stair, &[("facing", up), ("half", "bottom")])
-            } else {
-                make_prop_block(stair, &[("facing", down), ("half", "bottom")])
-            };
-            editor.set_block_with_properties_absolute(block, x, h + 1 + abs, z, None, None);
-        }
-    };
-    if head + 1 < config.start_y_offset + config.building_height {
-        pediment(editor, head);
-        facade_stat("axis_head", element.id);
-    }
-    // The door on the axis takes the same head, where the ground floor is tall enough.
-    let door = facade.is_door(first.x, first.z);
-    let door_head = config.start_y_offset + 3;
-    if door && door_head + 1 < gft && !glazed_at(door_head, config, col) {
-        pediment(editor, door_head);
-    }
 }
 
 /// What decides stair sections.

@@ -4133,9 +4133,6 @@ fn pick_ground_floor(
     if tagged_shop {
         return GroundFloor::Shopfront;
     }
-    if facade.lane {
-        return GroundFloor::Plain;
-    }
     let corner = facade.corner.is_some();
     let chance = match category {
         BuildingCategory::Commercial | BuildingCategory::Hotel => {
@@ -15923,48 +15920,47 @@ pub fn generate_buildings(
         }
         BuildingCondition::Disused | BuildingCondition::Normal => {}
     }
-    // Half-timbering where it is mapped, or on a share of the old towns that frame.
-    let timber = (has_windows
+    // Listed or framed buildings around it: the evidence of an old town.
+    let old_town_marks = ctx.eras.map_or(0, |index| {
+        let (cx, cz) = super::building_eras::outline_centre(&element.nodes);
+        index.old_town_marks(cx, cz)
+    });
+    // Half-timbering where it is mapped: a frame where the walls run on the grid, plaster
+    // either way, not the planks the material alone gives.
+    let framed_tag = half_timber::is_mapped(&element.tags)
+        && !crate::mapillary::facades::has_building(element.id);
+    let timber = (framed_tag
+        && has_windows
         && condition == BuildingCondition::Normal
         && min_level_offset == 0
-        && !is_tall_building
-        && !crate::mapillary::facades::has_building(element.id))
-    .then(|| {
-        let (lat, lon) = editor.geo_anchor();
-        half_timber::timber_frame_for(&half_timber::TimberInputs {
-            tags: &element.tags,
-            category,
-            era,
-            year: start_year.or(inferred_year),
-            materials: roof_ctx.materials,
-            lat,
-            lon,
-            storeys,
-            footprint_m2: cached_footprint_size as f64 / (scale_factor * scale_factor),
-            attached: roof_ctx.attached,
-            pitched: style.generate_roof && style.roof_type != RoofType::Flat,
-            seed: group_seed,
-            part: element.tags.contains_key("building:part"),
-            old_town: ctx.eras.map_or(0, |index| {
-                let (cx, cz) = super::building_eras::outline_centre(&element.nodes);
-                index.old_town_marks(cx, cz)
-            }),
-            clean_walls: building_height <= 4 * floor_cycle && {
-                let (mut on, mut all) = (0.0, 0.0);
-                for w in element.nodes.windows(2) {
-                    let len = f64::from((w[1].x - w[0].x).pow(2) + (w[1].z - w[0].z).pow(2)).sqrt();
-                    all += len;
-                    if !segment_is_stepped(w[0].x, w[0].z, w[1].x, w[1].z) {
-                        on += len;
+        && !is_tall_building)
+        .then(|| {
+            let (lat, lon) = editor.geo_anchor();
+            half_timber::timber_frame_for(&half_timber::TimberInputs {
+                tags: &element.tags,
+                materials: roof_ctx.materials,
+                lat,
+                lon,
+                seed: group_seed,
+                clean_walls: {
+                    let (mut on, mut all) = (0.0, 0.0);
+                    for w in element.nodes.windows(2) {
+                        let len =
+                            f64::from((w[1].x - w[0].x).pow(2) + (w[1].z - w[0].z).pow(2)).sqrt();
+                        all += len;
+                        if !segment_is_stepped(w[0].x, w[0].z, w[1].x, w[1].z) {
+                            on += len;
+                        }
                     }
-                }
-                on >= 0.6 * all
-            },
+                    on >= 0.6 * all
+                },
+            })
         })
-    })
-    .flatten();
-    if timber.is_some() {
+        .flatten();
+    if framed_tag {
         wall_block = half_timber::infill_for(group_seed);
+    }
+    if timber.is_some() {
         facade_stat("timber", element.id);
     }
 
@@ -16802,11 +16798,8 @@ pub fn generate_buildings(
                 category,
                 era,
                 year: start_year.or(inferred_year),
-                region: roof_ctx.region,
                 materials: roof_ctx.materials,
                 attached: roof_ctx.attached,
-                dressed: config.dressed,
-                storeys,
                 seed: group_seed,
             })
             && matches!(
@@ -16936,7 +16929,7 @@ pub fn generate_buildings(
     if config.timber.is_none()
         && composition::plain_rear(
             era,
-            config.dressed,
+            config.dressed && old_town_marks >= 2,
             roof_ctx.region,
             roof_ctx.attached,
             storeys,
@@ -17120,7 +17113,6 @@ pub fn generate_buildings(
         &facade,
         part_probe,
     );
-    composition::place_axis_heads(editor, element, &config, &facade);
 
     // Add corner quoins (accent-block columns at building corners)
     if !is_part {
@@ -17250,7 +17242,8 @@ pub fn generate_buildings(
         let preferred_ridge_along_x =
             if matches!(building_type, "terrace" | "semidetached_house") || roof_ctx.attached {
                 front_plan
-                    .front_segment
+                    .ridge_front
+                    .or(front_plan.front_segment)
                     .and_then(|i| front_plan.segments[i].as_ref())
                     .map(|seg| seg.normal.0 == 0)
             } else {
