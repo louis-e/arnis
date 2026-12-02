@@ -418,7 +418,7 @@ pub struct FacadePlan {
     pub front_segment: Option<usize>,
     pub corner: Option<CornerPlan>,
     pub has_any_street: bool,
-    /// Its only front is a footway or lane: the door goes there, no shop.
+    /// Its only front is a service way, footway or lane: the door goes there, no shop.
     pub lane: bool,
     /// Columns past the street dress: rear walls and sides beyond their first bay.
     pub plain_columns: FnvHashSet<(i32, i32)>,
@@ -728,7 +728,7 @@ pub fn compute_stepped_facade_plan(
         .filter(|s| s.class != FacadeClass::Party && s.rank > 0)
         .map(|s| s.rank)
         .min();
-    let lane = best_rank == Some(3);
+    let lane = best_rank.is_some_and(|r| r >= 2);
     for seg in segments.iter_mut().flatten() {
         if seg.class != FacadeClass::Party && best_rank.is_some_and(|r| seg.rank == r) {
             seg.class = FacadeClass::Street;

@@ -221,7 +221,10 @@ pub(super) fn place_axis_heads(
                 None,
             );
         }
-        // A low gable: slabs at the ends, stairs rising to the middle.
+        // A low gable over the hood, where it stays clear of the window above.
+        if glazed_at(h + 1, config, col) {
+            return;
+        }
         let up = facing_for_normal(t.0, t.1);
         let down = facing_for_normal(-t.0, -t.1);
         for k in -1..=width {

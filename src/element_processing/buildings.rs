@@ -9641,15 +9641,12 @@ fn build_wall_ring(
         let backdrop = (shop && door_top == i32::MIN && !flat && !is_passage)
             .then(|| shop_backdrop_cell(config, wc, floor_cells, &ring_cells))
             .flatten();
+        // Off the grid posts and rails turn to ragged stairs: such a wall stays plaster.
         let timber = config
             .timber
-            .filter(|_| !flat && !is_passage && wc.normal != (0, 0))
+            .filter(|_| !flat && !is_passage && !wc.stepped && wc.normal != (0, 0))
             .map(|t| (t, half_timber::timber_column(&t, wc)));
-        // A jettied ground storey stands a block back, its face where the glass would be set.
-        let jetty = timber.is_some() && half_timber::jettied(config, wc, facade);
-        let gft = config.ground_floor_top();
         for h in wall_start..=column_top {
-            let low = jetty && h <= gft;
             let block = determine_wall_block_at_position(bx, h, bz, config, col, flat);
             let glazed = !flat
                 && (block == config.window_block
@@ -9662,12 +9659,11 @@ fn build_wall_ring(
                     .then(|| half_timber::timber_cell(config, t, wc, col, tc, h))
                     .flatten()
                 {
-                    let (fx, fz) = if low { inner } else { (bx, bz) };
                     editor.set_block_with_properties_absolute(
                         cell,
-                        fx,
+                        bx,
                         h + config.abs_terrain_offset,
-                        fz,
+                        bz,
                         None,
                         None,
                     );
@@ -9686,11 +9682,10 @@ fn build_wall_ring(
                 .as_ref()
                 .filter(|_| block == config.window_block && !wc.stepped && h > door_top);
             let set_back = pane.is_none()
-                && !low
                 && h > door_top
                 && ((recess && config.set_back(h, col, block, glazed))
                     || (curtain_cell && (face.is_some() || !in_fill || config.floor_row(h) != 0)));
-            let (x, z) = if set_back || low { inner } else { (bx, bz) };
+            let (x, z) = if set_back { inner } else { (bx, bz) };
             if let Some(pane) = pane {
                 editor.set_block_with_properties_absolute(
                     pane.clone(),
@@ -9746,18 +9741,6 @@ fn build_wall_ring(
                     );
                 }
             }
-        }
-
-        // A bracket under each post of a jetty.
-        if jetty && timber.is_some_and(|(_, tc)| tc.is_post()) {
-            editor.set_block_with_properties_absolute(
-                half_timber::corbel(wc.normal),
-                bx,
-                gft + config.abs_terrain_offset,
-                bz,
-                None,
-                None,
-            );
         }
 
         // Place passage ceiling lintel
@@ -13390,13 +13373,10 @@ fn generate_window_frames(
             }
         }
         // Ground-floor windows sit on the plinth row.
-        // Under a jetty the ground storey stands a block back: nothing hangs on its line.
-        let jetty = half_timber::jettied(config, &wc, facade);
         if sills
             && proud
             && slot.is_wide_window()
             && !col.stair
-            && !jetty
             && !door_column
             && !config.shopfront_column(col)
             && glazed_at(config.start_y_offset + 2, config, col)
@@ -13434,10 +13414,7 @@ fn generate_window_frames(
                 config.start_y_offset + 2
             };
             for h in from..=top_h {
-                if glazed_at(h, config, beside)
-                    && !(door_column && config.entrance_row(h))
-                    && !(jetty && h <= config.ground_floor_top())
-                {
+                if glazed_at(h, config, beside) && !(door_column && config.entrance_row(h)) {
                     place(editor, &shutter_block, h);
                 }
             }
@@ -13659,9 +13636,7 @@ fn generate_window_reveals(
         };
         let block = make_open_trapdoor(frame, facing_for_normal(side * along.0, side * along.1));
         let col = wc.facade(facade);
-        let from = if half_timber::jettied(config, wc, facade) {
-            config.ground_floor_top() + 1
-        } else if config.shopfront_column(col) {
+        let from = if config.shopfront_column(col) {
             config.lobby_top() + 1
         } else {
             config.start_y_offset + 1
@@ -13725,11 +13700,6 @@ fn generate_window_sashes(
                 .is_some_and(|b| b == config.window_block || b == GLASS)
         };
         let plate = make_closed_trapdoor(head, facing_for_normal(wc.normal.0, wc.normal.1), "top");
-        let from = if half_timber::jettied(config, wc, facade) {
-            from.max(config.ground_floor_top() + 1)
-        } else {
-            from
-        };
         let mut h = from;
         while h < top_h {
             if !glazed_at(h, config, col) {
@@ -14104,9 +14074,8 @@ fn generate_window_life(
                 })
             });
 
-        let jetty = half_timber::jettied(config, wc, facade);
         for h in (config.start_y_offset + 1)..=top_h {
-            if h <= gft && (config.shopfront_column(col) || jetty) {
+            if h <= gft && config.shopfront_column(col) {
                 continue;
             }
             if !glazed_at(h, config, col) {
@@ -15980,6 +15949,17 @@ pub fn generate_buildings(
                 let (cx, cz) = super::building_eras::outline_centre(&element.nodes);
                 index.old_town_marks(cx, cz)
             }),
+            clean_walls: building_height <= 4 * floor_cycle && {
+                let (mut on, mut all) = (0.0, 0.0);
+                for w in element.nodes.windows(2) {
+                    let len = f64::from((w[1].x - w[0].x).pow(2) + (w[1].z - w[0].z).pow(2)).sqrt();
+                    all += len;
+                    if !segment_is_stepped(w[0].x, w[0].z, w[1].x, w[1].z) {
+                        on += len;
+                    }
+                }
+                on >= 0.6 * all
+            },
         })
     })
     .flatten();
@@ -16952,19 +16932,6 @@ pub fn generate_buildings(
             facade.mark_door_column(dx + plan.normal.0, dz + plan.normal.1);
         }
     }
-    // A door under a jetty stands in the ground storey's wall, a block back.
-    if config.timber.is_some_and(|t| t.jetty) {
-        let columns = facade_columns(&element.nodes, &config);
-        for plan in entrance_plans.iter_mut() {
-            let under = columns.iter().any(|c| {
-                (c.x, c.z) == (plan.x, plan.z) && half_timber::jettied(&config, c, &facade)
-            });
-            if under {
-                plan.x -= plan.normal.0;
-                plan.z -= plan.normal.1;
-            }
-        }
-    }
     // The street dress stays on the walls seen from the street.
     if config.timber.is_none()
         && composition::plain_rear(
@@ -17277,14 +17244,22 @@ pub fn generate_buildings(
         BuildingCondition::Construction | BuildingCondition::Ruined
     );
     if style.generate_roof && !skip_roof {
-        // Terraced fabric prefers its ridge parallel to the fronting street.
+        // Terraced fabric prefers its ridge parallel to the fronting street, unless that
+        // street meets only its narrow end: a ridge across a deep plot is a vast roof.
         // Its front is the outline's: stepped walls choose none of their own.
         let front_plan = outline_facade.as_ref().unwrap_or(&facade);
+        let longest = front_plan
+            .segments
+            .iter()
+            .flatten()
+            .map(|s| s.len)
+            .fold(0, i32::max);
         let preferred_ridge_along_x =
             if matches!(building_type, "terrace" | "semidetached_house") || roof_ctx.attached {
                 front_plan
                     .front_segment
                     .and_then(|i| front_plan.segments[i].as_ref())
+                    .filter(|seg| 2 * seg.len >= longest)
                     .map(|seg| seg.normal.0 == 0)
             } else {
                 None

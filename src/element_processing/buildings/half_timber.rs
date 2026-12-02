@@ -2,8 +2,7 @@
 //! where the building is mapped so or stands in an old town of a timber-framing region.
 
 use super::{
-    cached_prop_block, make_prop_block, BuildingCategory, BuildingConfig, ColumnFacade, FacadePlan,
-    MaterialRegion, WallColumn,
+    cached_prop_block, BuildingCategory, BuildingConfig, ColumnFacade, MaterialRegion, WallColumn,
 };
 use crate::block_definitions::*;
 use crate::deterministic_rng::element_rng;
@@ -41,8 +40,6 @@ pub(super) struct TimberFrame {
     /// Joist ends along the floor lines.
     pub joists: bool,
     pub ground: TimberGround,
-    /// The ground storey stands a block back under the first floor on the street.
-    pub jetty: bool,
 }
 
 /// What decides whether a building is half-timbered.
@@ -64,6 +61,8 @@ pub(super) struct TimberInputs<'a> {
     pub part: bool,
     /// Listed or mapped half-timbered buildings around it, which an old town has.
     pub old_town: usize,
+    /// Walls low enough and mostly on the grid for a frame to read cleanly.
+    pub clean_walls: bool,
 }
 
 fn norm(v: &str) -> String {
@@ -170,6 +169,7 @@ pub(super) fn timber_frame_for(i: &TimberInputs) -> Option<TimberFrame> {
                 | BuildingCategory::Hotel
         );
         let fits = kind
+            && i.clean_walls
             && i.pitched
             && !other_style
             && (1.5..=3.5).contains(&i.storeys)
@@ -214,15 +214,13 @@ pub(super) fn timber_frame_for(i: &TimberInputs) -> Option<TimberFrame> {
         brace,
         joists: rng.random_bool(0.6),
         ground,
-        jetty: ground != TimberGround::Logs && rng.random_bool(0.5),
     })
 }
 
 /// Plaster for the panels: white or cream.
 pub(super) fn infill_for(seed: u64) -> Block {
     match element_rng(seed ^ 0x7153_B3A0_0000_0003).random_range(0..10u32) {
-        0..=5 => WHITE_CONCRETE,
-        6..=7 => MUSHROOM_STEM,
+        0..=6 => WHITE_CONCRETE,
         _ => SMOOTH_SANDSTONE,
     }
 }
@@ -277,10 +275,6 @@ pub(super) fn timber_column(frame: &TimberFrame, wc: &WallColumn) -> TimberColum
             panel: None,
         };
     }
-    // Off the grid a brace or stud row turns to a ragged staircase: plaster between posts.
-    if wc.stepped {
-        return plain;
-    }
     if frame.brace == Brace::Studs {
         // Close studding: a stud on every other column, even about the stretch.
         let post = (i - a) % 2 == 1 && (b - i) % 2 == 1;
@@ -312,37 +306,6 @@ pub(super) fn timber_column(frame: &TimberFrame, wc: &WallColumn) -> TimberColum
         post: false,
         panel: Some((at, panel_w, 2 * start + panel_w - 1 < len - 1)),
     }
-}
-
-/// Whether the ground storey of a wall column stands a block back under the floor above:
-/// street walls between the corner posts, under at least one full storey.
-pub(super) fn jettied(config: &BuildingConfig, wc: &WallColumn, facade: &FacadePlan) -> bool {
-    let Some(frame) = config.timber.filter(|t| t.jetty) else {
-        return false;
-    };
-    let upper = config.building_height - (config.ground_floor_top() - config.start_y_offset);
-    frame.ground != TimberGround::Logs
-        && upper > config.floor_cycle
-        && wc.normal != (0, 0)
-        && !wc.stepped
-        && wc.upper.len >= 5
-        && wc.pos > 0
-        && wc.pos < wc.upper.len - 1
-        && facade.is_street(wc.x, wc.z)
-        && !facade.is_party(wc.x, wc.z)
-        && !config.shopfront_column(wc.facade(facade))
-}
-
-/// The bracket under a post of a jetty: an upside-down stair of the frame's wood, its foot
-/// against the ground storey.
-pub(super) fn corbel(normal: (i32, i32)) -> crate::block_definitions::BlockWithProperties {
-    make_prop_block(
-        DARK_OAK_STAIRS,
-        &[
-            ("facing", super::facing_for_normal(-normal.0, -normal.1)),
-            ("half", "top"),
-        ],
-    )
 }
 
 /// The frame block at row `h` of a wall column, None for plaster or what the wall has.
@@ -383,13 +346,14 @@ pub(super) fn timber_cell(
         return log("y");
     }
     // The eave covers the wall plate; the floor lines carry the rails.
-    let floor_line = !ground && config.floor_row(h) == 0;
+    let floor_line = !ground && config.floor_row(h) == 0 && h < top;
     if floor_line {
         let ends = frame.joists && floor_line && wc.pos % 2 == 0;
         return log(if ends { across } else { along });
     }
     let (at, width, left) = tc.panel?;
-    if width < 2 || !matches!(frame.brace, Brace::Feet | Brace::Cross) {
+    // A brace wants room: in a panel under three wide it only zigzags.
+    if width < 3 || !matches!(frame.brace, Brace::Feet | Brace::Cross) {
         return None;
     }
     // The rows between the rails of this storey.
@@ -405,10 +369,13 @@ pub(super) fn timber_cell(
     }
     let j = h - lo;
     let rise = (j * (width - 1) + (rows - 1) / 2) / (rows - 1);
-    let on = match frame.brace {
-        Brace::Feet if left => at == rise,
-        Brace::Feet => at == width - 1 - rise,
-        _ => at == rise || at == width - 1 - rise,
+    let cross = frame.brace == Brace::Cross && width >= 4 && rows >= 4;
+    let on = if cross {
+        at == rise || at == width - 1 - rise
+    } else if left {
+        at == rise
+    } else {
+        at == width - 1 - rise
     };
     on.then(|| cached_prop_block(frame.frame, &[("axis", along)]))
 }
@@ -439,6 +406,7 @@ mod tests {
                     seed,
                     part: false,
                     old_town: 3,
+                    clean_walls: true,
                 })
             })
             .collect::<Vec<_>>();
@@ -468,6 +436,7 @@ mod tests {
                     seed,
                     part: false,
                     old_town: 3,
+                    clean_walls: true,
                 })
                 .is_some()
             })
@@ -545,7 +514,6 @@ mod layout_tests {
             brace: Brace::Feet,
             joists: true,
             ground: TimberGround::Framed,
-            jetty: false,
         };
         let rhythm = BayRhythm {
             window: 2,
@@ -577,7 +545,6 @@ mod layout_tests {
             brace: Brace::Studs,
             joists: false,
             ground: TimberGround::Framed,
-            jetty: false,
         };
         // A blind wall: no window fits.
         let layout = BayLayout::plan(
