@@ -26,6 +26,8 @@ pub struct EraIndex {
     cell: i32,
     radius: i32,
     grid: FnvHashMap<(i32, i32), Vec<Dated>>,
+    /// Listed buildings and mapped half-timbering: the marks of an old town.
+    old: FnvHashMap<(i32, i32), Vec<(i32, i32)>>,
 }
 
 /// Era bin of a year, as `era_for_year` draws it.
@@ -41,11 +43,29 @@ impl EraIndex {
     pub fn build(elements: &[ProcessedElement], scale: f64) -> Self {
         let radius = (RADIUS_M * scale).round().max(1.0) as i32;
         let mut grid: FnvHashMap<(i32, i32), Vec<Dated>> = FnvHashMap::default();
+        let mut old: FnvHashMap<(i32, i32), Vec<(i32, i32)>> = FnvHashMap::default();
         for e in elements {
             let ProcessedElement::Way(w) = e else {
                 continue;
             };
-            if !w.tags.contains_key("building") || w.nodes.len() < 3 || is_listed(&w.tags) {
+            if !w.tags.contains_key("building") || w.nodes.len() < 3 {
+                continue;
+            }
+            let framed = ["building:material", "building:architecture"]
+                .iter()
+                .any(|k| {
+                    w.tags.get(*k).is_some_and(|v| {
+                        let v = v.to_ascii_lowercase();
+                        v.contains("timber") || v.contains("fachwerk") || v == "umgebinde"
+                    })
+                });
+            if is_listed(&w.tags) || framed {
+                let (x, z) = centroid(w.nodes.iter().map(|n| (n.x, n.z)));
+                old.entry((x.div_euclid(radius), z.div_euclid(radius)))
+                    .or_default()
+                    .push((x, z));
+            }
+            if is_listed(&w.tags) {
                 continue;
             }
             let Some(year) = building_start_year(&w.tags) else {
@@ -67,7 +87,22 @@ impl EraIndex {
             cell: radius,
             radius,
             grid,
+            old,
         }
+    }
+
+    /// Listed or mapped half-timbered buildings within the radius of `(x, z)`.
+    pub fn old_town_marks(&self, x: i32, z: i32) -> usize {
+        let (cx, cz) = (x.div_euclid(self.cell), z.div_euclid(self.cell));
+        let r2 = i64::from(self.radius).pow(2);
+        (cx - 1..=cx + 1)
+            .flat_map(|gx| (cz - 1..=cz + 1).map(move |gz| (gx, gz)))
+            .flat_map(|k| self.old.get(&k).into_iter().flatten())
+            .filter(|&&(ox, oz)| {
+                let (dx, dz) = (i64::from(ox - x), i64::from(oz - z));
+                dx * dx + dz * dz <= r2
+            })
+            .count()
     }
 
     /// The era most of the dated buildings around `(x, z)` share, and their middle year,
@@ -208,6 +243,24 @@ mod tests {
             .map(|i| dated(i + 1, 1000 + i as i32 * 15, 0, Some("1965"), &[]))
             .collect();
         assert!(EraIndex::build(&far, 1.0).infer(0, 0).is_none());
+    }
+
+    #[test]
+    fn listed_and_framed_buildings_mark_an_old_town() {
+        let mut els: Vec<ProcessedElement> = (0..3)
+            .map(|i| dated(i + 1, i as i32 * 15, 0, None, &[("heritage", "4")]))
+            .collect();
+        els.push(dated(
+            9,
+            50,
+            0,
+            None,
+            &[("building:material", "timber_framing")],
+        ));
+        els.push(dated(10, 900, 0, None, &[("heritage", "4")]));
+        let index = EraIndex::build(&els, 1.0);
+        assert_eq!(index.old_town_marks(20, 10), 4);
+        assert_eq!(index.old_town_marks(600, 600), 0);
     }
 
     #[test]

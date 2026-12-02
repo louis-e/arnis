@@ -329,11 +329,7 @@ pub(super) fn plan_stair_sections(
         .iter()
         .enumerate()
         .filter_map(|(i, s)| s.as_ref().map(|s| (i, s)))
-        .filter(|(_, s)| {
-            s.class != FacadeClass::Party
-                && s.len >= min_len
-                && (s.tangent.0 == 0 || s.tangent.1 == 0)
-        })
+        .filter(|(_, s)| s.class != FacadeClass::Party && s.len >= min_len)
         .max_by_key(|(_, s)| (s.class == FacadeClass::Street, s.rank > 0, s.len))?;
     let wall: Vec<&WallColumn> = columns.iter().filter(|c| c.seg == seg_index).collect();
     let layout = wall.first()?.upper;
@@ -407,7 +403,8 @@ pub(super) fn plan_stair_sections(
             z: door.z,
             normal: seg.normal,
             tangent: seg.tangent,
-            double: cols.len() >= 2,
+            // A pair only where the second leaf steps along the grid.
+            double: cols.len() >= 2 && (seg.tangent.0 == 0 || seg.tangent.1 == 0),
             style,
             canopy: true,
             lantern: false,

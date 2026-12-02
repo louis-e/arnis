@@ -62,6 +62,8 @@ pub(super) struct TimberInputs<'a> {
     pub seed: u64,
     /// A part rolls nothing: only mapped framing reaches it.
     pub part: bool,
+    /// Listed or mapped half-timbered buildings around it, which an old town has.
+    pub old_town: usize,
 }
 
 fn norm(v: &str) -> String {
@@ -180,8 +182,8 @@ pub(super) fn timber_frame_for(i: &TimberInputs) -> Option<TimberFrame> {
             Some(y) if y < 1800 => 0.6,
             Some(y) if y < 1870 => 0.25,
             Some(_) => return None,
-            // An undated house of an old town stands in a row.
-            None if i.attached => share,
+            // An undated house of an old town stands in a row among listed or framed ones.
+            None if i.attached && i.old_town >= 2 => share,
             None => return None,
         };
         if !element_rng(i.seed ^ 0x7153_B3A0_0000_0001).random_bool(share) {
@@ -431,6 +433,7 @@ mod tests {
                     pitched: true,
                     seed,
                     part: false,
+                    old_town: 3,
                 })
             })
             .collect::<Vec<_>>();
@@ -459,6 +462,7 @@ mod tests {
                     pitched: true,
                     seed,
                     part: false,
+                    old_town: 3,
                 })
                 .is_some()
             })

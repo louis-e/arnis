@@ -15975,6 +15975,10 @@ pub fn generate_buildings(
             pitched: style.generate_roof && style.roof_type != RoofType::Flat,
             seed: group_seed,
             part: element.tags.contains_key("building:part"),
+            old_town: ctx.eras.map_or(0, |index| {
+                let (cx, cz) = super::building_eras::outline_centre(&element.nodes);
+                index.old_town_marks(cx, cz)
+            }),
         })
     })
     .flatten();
@@ -16844,7 +16848,9 @@ pub fn generate_buildings(
                 .iter()
                 .find(|c| c.seg == seg)
                 .map_or(0, |c| c.upper.count);
-            let enough = bays >= 3;
+            // Narrow old houses keep their own rhythm; a tall town front of three bays and
+            // any front of five are composed.
+            let enough = bays >= 5 || (bays >= 3 && storeys >= 4.0);
             if !enough || composition::axis_span(&columns, seg).is_none() {
                 config
             } else {
