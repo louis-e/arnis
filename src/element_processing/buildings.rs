@@ -17244,22 +17244,14 @@ pub fn generate_buildings(
         BuildingCondition::Construction | BuildingCondition::Ruined
     );
     if style.generate_roof && !skip_roof {
-        // Terraced fabric prefers its ridge parallel to the fronting street, unless that
-        // street meets only its narrow end: a ridge across a deep plot is a vast roof.
+        // Terraced fabric prefers its ridge parallel to the fronting street.
         // Its front is the outline's: stepped walls choose none of their own.
         let front_plan = outline_facade.as_ref().unwrap_or(&facade);
-        let longest = front_plan
-            .segments
-            .iter()
-            .flatten()
-            .map(|s| s.len)
-            .fold(0, i32::max);
         let preferred_ridge_along_x =
             if matches!(building_type, "terrace" | "semidetached_house") || roof_ctx.attached {
                 front_plan
                     .front_segment
                     .and_then(|i| front_plan.segments[i].as_ref())
-                    .filter(|seg| 2 * seg.len >= longest)
                     .map(|seg| seg.normal.0 == 0)
             } else {
                 None
