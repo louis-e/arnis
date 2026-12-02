@@ -15356,24 +15356,22 @@ pub fn generate_buildings(
             group_seed,
         ));
     }
-    // An undated building takes the era the dated ones around it agree on.
+    // An undated building takes the era the dated ones around it agree on, when that is
+    // pre-war: a post-war estate mixes its decades and the modern kits misread its houses.
     let mut inferred_year = None;
     if era == ArchEra::Unknown
         && start_year.is_none()
         && !element.tags.contains_key("building:part")
     {
         let (cx, cz) = super::building_eras::outline_centre(&element.nodes);
-        if let Some((e, y)) = ctx.eras.and_then(|index| index.infer(cx, cz)) {
+        let inferred = ctx
+            .eras
+            .and_then(|index| index.infer(cx, cz))
+            .filter(|(e, _)| matches!(e, ArchEra::TraditionalPreWar | ArchEra::HistoricOrnate));
+        if let Some((e, y)) = inferred {
             era = e;
             inferred_year = Some(y);
-            facade_stat(
-                match e {
-                    ArchEra::PostWarPanel => "era_postwar",
-                    ArchEra::Contemporary => "era_contemporary",
-                    _ => "era_prewar",
-                },
-                element.id,
-            );
+            facade_stat("era_prewar", element.id);
         }
     }
 
