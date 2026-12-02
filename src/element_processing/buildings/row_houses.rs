@@ -681,7 +681,12 @@ impl RowRuns {
     }
 
     /// In One World each building rolls alone, so the pieces either side of a seam agree.
-    pub fn build(elements: &[ProcessedElement], scale: f64, one_world: bool) -> Self {
+    pub fn build(
+        elements: &[ProcessedElement],
+        xzbbox: &crate::coordinate_system::cartesian::XZBBox,
+        scale: f64,
+        one_world: bool,
+    ) -> Self {
         use rayon::prelude::*;
         let mut streets: Vec<&ProcessedWay> = elements
             .iter()
@@ -728,20 +733,40 @@ impl RowRuns {
         }
         let reach = STREET_REACH_M * scale;
         let (min_area, max_area) = (10.0 * scale * scale, 1500.0 * scale * scale);
+        // Relation buildings, under the ids and tags their rings are built with.
+        let relation_ways: Vec<ProcessedWay> = elements
+            .iter()
+            .filter_map(|e| match e {
+                ProcessedElement::Relation(r) if r.tags.contains_key("building") => Some(r),
+                _ => None,
+            })
+            .flat_map(|r| {
+                relation_outer_rings(r, xzbbox)
+                    .into_iter()
+                    .map(|(id, nodes)| ProcessedWay {
+                        id,
+                        tags: r.tags.clone(),
+                        nodes,
+                    })
+            })
+            .collect();
         let mut ways: Vec<&ProcessedWay> = elements
             .iter()
             .filter_map(|e| match e {
                 ProcessedElement::Way(w)
-                    if w.nodes.len() >= 4
-                        && w.nodes.first().map(|n| n.id) == w.nodes.last().map(|n| n.id)
-                        && w.tags.contains_key("building")
-                        && !w.tags.contains_key("building:part")
-                        && !is_underground_building(&w.tags)
-                        && (min_area..=max_area).contains(&ring_area_blocks(&w.nodes)) =>
+                    if w.nodes.first().map(|n| n.id) == w.nodes.last().map(|n| n.id) =>
                 {
                     Some(w)
                 }
                 _ => None,
+            })
+            .chain(&relation_ways)
+            .filter(|w| {
+                w.nodes.len() >= 4
+                    && w.tags.contains_key("building")
+                    && !w.tags.contains_key("building:part")
+                    && !is_underground_building(&w.tags)
+                    && (min_area..=max_area).contains(&ring_area_blocks(&w.nodes))
             })
             .collect();
         ways.sort_unstable_by_key(|w| w.id);
@@ -2053,11 +2078,53 @@ mod tests {
         out
     }
 
+    fn area() -> crate::coordinate_system::cartesian::XZBBox {
+        crate::coordinate_system::cartesian::XZBBox::rect_from_xz_lengths(2000.0, 2000.0).unwrap()
+    }
+
+    #[test]
+    fn a_relation_house_joins_its_row_and_reads_its_road() {
+        use crate::osm_parser::{ProcessedMember, ProcessedMemberRole, ProcessedRelation};
+        let mut elements = street_row(0.0, 12, 6.0, 12);
+        if let ProcessedElement::Way(street) = &mut elements[0] {
+            street.tags.insert("highway".into(), "primary".into());
+        }
+        // House 103 mapped as a multipolygon instead of a way.
+        let pos = elements
+            .iter()
+            .position(|e| matches!(e, ProcessedElement::Way(w) if w.id == 103))
+            .unwrap();
+        let ProcessedElement::Way(mut outline) = elements.remove(pos) else {
+            unreachable!()
+        };
+        let tags = std::mem::take(&mut outline.tags);
+        elements.push(ProcessedElement::Relation(ProcessedRelation {
+            id: 55,
+            tags: [("type", "multipolygon")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .chain(tags)
+                .collect(),
+            members: vec![ProcessedMember {
+                role: ProcessedMemberRole::Outer,
+                way: std::sync::Arc::new(outline),
+            }],
+        }));
+        let runs = RowRuns::build(&elements, &area(), 1.0, false);
+        let house = runs
+            .get(relation_ring_id(55, 0))
+            .expect("relation house has a run");
+        let neighbour = runs.get(102).unwrap();
+        assert_eq!(house.road, Road::Major);
+        assert_eq!((house.street, house.run), (neighbour.street, neighbour.run));
+        assert_eq!(house.slot, 3);
+    }
+
     #[test]
     fn runs_follow_the_street_at_any_angle_and_any_order() {
         for deg in [0.0, 30.0, 45.0] {
             let elements = street_row(deg, 12, 6.0, 6);
-            let runs = RowRuns::build(&elements, 1.0, false);
+            let runs = RowRuns::build(&elements, &area(), 1.0, false);
             let pair = |id| runs.get(id).map(|r| (r.street, r.run)).unwrap();
             let near: Vec<(Option<u64>, u64)> = (100..112).map(pair).collect();
             let far: Vec<(Option<u64>, u64)> = (200..212).map(pair).collect();
@@ -2082,7 +2149,7 @@ mod tests {
             let mut shuffled = elements;
             shuffled.reverse();
             shuffled.rotate_left(5);
-            let again = RowRuns::build(&shuffled, 1.0, false);
+            let again = RowRuns::build(&shuffled, &area(), 1.0, false);
             for id in (100..112).chain(200..212) {
                 assert_eq!(again.get(id), runs.get(id), "{deg}°, way {id}");
             }
@@ -2148,10 +2215,10 @@ mod tests {
     #[test]
     fn a_street_mapped_in_pieces_is_one_street() {
         for deg in [0.0, 30.0, 45.0] {
-            let single = RowRuns::build(&street_row(deg, 12, 6.0, 6), 1.0, false);
+            let single = RowRuns::build(&street_row(deg, 12, 6.0, 6), &area(), 1.0, false);
             for shared in [true, false] {
                 let elements = split_street_row(deg, shared);
-                let runs = RowRuns::build(&elements, 1.0, false);
+                let runs = RowRuns::build(&elements, &area(), 1.0, false);
                 // The row runs on across the join as if its street were one way.
                 for id in (100..112).chain(200..212) {
                     assert_eq!(runs.get(id), single.get(id), "{deg}°, {shared}, way {id}");
@@ -2169,7 +2236,7 @@ mod tests {
                 let mut shuffled = elements;
                 shuffled.reverse();
                 shuffled.rotate_left(7);
-                let again = RowRuns::build(&shuffled, 1.0, false);
+                let again = RowRuns::build(&shuffled, &area(), 1.0, false);
                 for id in (100..112).chain(200..212).chain(300..304) {
                     assert_eq!(again.get(id), runs.get(id), "{deg}°, way {id}");
                 }
@@ -2191,11 +2258,14 @@ mod tests {
         let (a, b) = (clip(100..108), clip(104..112));
         // Runs read from each piece split the terrace where the piece ends.
         let (wa, wb) = (
-            RowRuns::build(&a, 1.0, false),
-            RowRuns::build(&b, 1.0, false),
+            RowRuns::build(&a, &area(), 1.0, false),
+            RowRuns::build(&b, &area(), 1.0, false),
         );
         assert!((104..108).any(|id| wa.get(id) != wb.get(id)));
-        let (ra, rb) = (RowRuns::build(&a, 1.0, true), RowRuns::build(&b, 1.0, true));
+        let (ra, rb) = (
+            RowRuns::build(&a, &area(), 1.0, true),
+            RowRuns::build(&b, &area(), 1.0, true),
+        );
         let london = place_at(51.513, -0.203);
         let kit = |r: RunId| {
             row_kit(&with(facts(london, BuildingRegion::Europe), |f| {
@@ -2217,7 +2287,7 @@ mod tests {
     #[test]
     fn houses_of_one_run_share_their_kit() {
         // A street row, each house built through the run the map gives it.
-        let runs = RowRuns::build(&street_row(0.0, 12, 6.0, 12), 1.0, false);
+        let runs = RowRuns::build(&street_row(0.0, 12, 6.0, 12), &area(), 1.0, false);
         let dated: &[(&str, &str)] = &[
             ("building", "house"),
             ("building:levels", "3"),
@@ -2379,13 +2449,19 @@ mod tests {
                     .any(|&(x, y, z)| y > 0 && (20..=40).contains(&z) && !(20..=35).contains(&x)),
                 "way {id} reaches into its neighbours"
             );
-            // A mapped material is never painted over.
-            let mapped = [HOUSE, &[("building:material", "brick")]].concat();
-            let brick = row_house(37.776, -122.433, id, 35, &mapped, no_row_runs());
-            assert!(
-                !brick.values().any(|&w| w == CRIMSON_DOOR),
-                "way {id}: mapped brick"
-            );
+            // A mapped material or colour is never painted over, even one Arnis can't read.
+            for tag in [
+                ("building:material", "brick"),
+                ("building:material", "unobtainium"),
+                ("building:colour", "oxblood-ish"),
+            ] {
+                let mapped = [HOUSE, &[tag]].concat();
+                let built = row_house(37.776, -122.433, id, 35, &mapped, no_row_runs());
+                assert!(
+                    !built.values().any(|&w| w == CRIMSON_DOOR),
+                    "way {id}: mapped {tag:?}"
+                );
+            }
             let berlin = row_house(52.53, 13.41, id, 35, HOUSE, no_row_runs());
             assert!(
                 !berlin.values().any(|&w| w == CRIMSON_DOOR),

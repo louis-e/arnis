@@ -2866,7 +2866,8 @@ impl BuildingStyle {
         // enters later, in `resolve`, because it belongs to the building rather
         // than to its category and the facade store is what knows it.
         let tagged = determine_wall_block_from_tags(element, category, rng);
-        let wall_from_defaults = tagged.is_none() && preset.wall_block.is_none();
+        let wall_from_defaults =
+            tagged.is_none() && preset.wall_block.is_none() && !wall_tags_mapped(&element.tags);
         let wall_block = tagged.or(preset.wall_block).unwrap_or_else(|| {
             determine_wall_block(
                 element,
@@ -5690,6 +5691,20 @@ fn accent_for_wall(wall: Block, rng: &mut impl Rng) -> Block {
 }
 
 /// Wall block from an OSM material/colour tag, or None if no tag is set.
+/// Whether the wall's colour or material is mapped, resolvable or not.
+fn wall_tags_mapped(tags: &HashMap<String, String>) -> bool {
+    [
+        "building:colour",
+        "colour",
+        "building:material",
+        "building:facade:material",
+        "facade:material",
+        "building:cladding",
+    ]
+    .iter()
+    .any(|k| tags.contains_key(*k))
+}
+
 fn determine_wall_block_from_tags(
     element: &ProcessedWay,
     category: BuildingCategory,

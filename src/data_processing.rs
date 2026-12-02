@@ -1154,7 +1154,13 @@ pub fn generate_world_with_options(
     editor.set_start_with_map(args.map_item);
     editor.set_size_options(crate::world_utils::WorldSizeOptions::of(args));
     editor.set_map_decals(world_format == WorldFormat::JavaAnvil);
+    let mercator = {
+        let spec = crate::projection::ProjectionSpec::from_args(args);
+        (spec.kind == crate::projection::ProjectionKind::WebMercator)
+            .then(|| spec.mercator(&llbbox))
+    };
     editor.set_projection_info(&args.projection.to_string(), args.scale);
+    editor.set_mercator(mercator);
     if let Some(run) = one_world {
         editor.set_merge_into_existing(crate::world_utils::WorldLayout::of(&run.world_dir));
         editor.set_write_bounds(own_rect.clone());
@@ -1759,7 +1765,7 @@ pub fn generate_world_with_options(
     let row_runs = {
         let (lat, lon) = editor.geo_anchor();
         if buildings::rows_possible(region, lat, lon) {
-            buildings::RowRuns::build(&elements, args.scale, one_world.is_some())
+            buildings::RowRuns::build(&elements, &xzbbox, args.scale, one_world.is_some())
         } else {
             buildings::RowRuns::default()
         }
@@ -2397,6 +2403,7 @@ pub fn generate_world_with_options(
             tile_editor.set_geo_extent(&xzbbox);
             // Ground generation runs on tile editors, so they need the real scale.
             tile_editor.set_projection_info(&args.projection.to_string(), args.scale);
+            tile_editor.set_mercator(mercator);
             tile_editor.set_props(args.props());
             tile_editor.set_map_decals(world_format == WorldFormat::JavaAnvil);
             if let Some(ref tp) = tree_pack {

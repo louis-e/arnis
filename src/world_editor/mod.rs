@@ -389,6 +389,8 @@ pub struct WorldEditor<'a> {
     ground_origin_z: i32,
     /// The whole area's block extent, where a tile editor's own bbox is only its tile.
     geo_extent: Option<[i32; 4]>,
+    /// The map projection when it is Web Mercator, for turning blocks back into lat/lon.
+    mercator: Option<crate::projection::WebMercatorProjection>,
     /// Projection mode used for this generation ("local" or "web_mercator").
     projection: String,
     /// World scale in blocks per meter.
@@ -510,6 +512,7 @@ impl<'a> WorldEditor<'a> {
             ground_origin_x: xzbbox.min_x(),
             ground_origin_z: xzbbox.min_z(),
             geo_extent: None,
+            mercator: None,
             projection: "local".to_string(),
             scale: 1.0,
             bedrock_level_name: None,
@@ -606,6 +609,7 @@ impl<'a> WorldEditor<'a> {
             ground_origin_x: xzbbox.min_x(),
             ground_origin_z: xzbbox.min_z(),
             geo_extent: None,
+            mercator: None,
             projection: "local".to_string(),
             scale: 1.0,
             bedrock_level_name,
@@ -702,6 +706,7 @@ impl<'a> WorldEditor<'a> {
             ground_origin_x: xzbbox.min_x(),
             ground_origin_z: xzbbox.min_z(),
             geo_extent: None,
+            mercator: None,
             projection: "local".to_string(),
             scale: 1.0,
             bedrock_level_name: None,
@@ -2132,8 +2137,12 @@ impl<'a> WorldEditor<'a> {
         self.geo_extent = Some([area.min_x(), area.min_z(), area.max_x(), area.max_z()]);
     }
 
+    pub fn set_mercator(&mut self, mercator: Option<crate::projection::WebMercatorProjection>) {
+        self.mercator = mercator;
+    }
+
     /// Latitude/longitude under a block: turned back onto the map in a turned world, then
-    /// laid on the area's bbox.
+    /// through the Mercator inverse, or laid on the area's bbox in the local projection.
     pub fn geo_at(&self, x: i32, z: i32) -> (f64, f64) {
         let ((fx, fz), [x0, z0, x1, z1]) = self
             .ground
@@ -2147,6 +2156,9 @@ impl<'a> WorldEditor<'a> {
                         .unwrap_or([b.min_x(), b.min_z(), b.max_x(), b.max_z()]),
                 )
             });
+        if let Some(p) = self.mercator {
+            return (p.lat_for_z(fz + 0.5), p.lon_for_x(fx + 0.5));
+        }
         let share = |v: f64, lo: i32, hi: i32| {
             ((v - f64::from(lo) + 0.5) / f64::from(hi - lo + 1)).clamp(0.0, 1.0)
         };
@@ -4477,6 +4489,23 @@ mod eviction_guard_tests {
             assert!(!editor.place_wall_sign(10, 5, 10, facing, &["x"]));
         }
         assert!(editor.place_wall_sign(10, 5, 10, 2, &["x"]));
+    }
+
+    #[test]
+    fn geo_at_inverts_the_mercator_map() {
+        use crate::coordinate_system::transformation::CoordTransformer;
+        use crate::projection::WebMercatorProjection;
+        // A tall area, where Mercator latitude is far from linear.
+        let llbbox = LLBBox::new(50.0, 9.9, 60.0, 10.0).unwrap();
+        let proj = WebMercatorProjection::new(55.0, 9.95, 0.01);
+        let (_, xzbbox) = CoordTransformer::with_projection(&llbbox, 0.01, proj).unwrap();
+        let mut editor = WorldEditor::new(std::env::temp_dir(), &xzbbox, llbbox);
+        editor.set_mercator(Some(proj));
+        for lat in [50.5, 53.0, 57.0, 59.5] {
+            let z = proj.z_for_lat(lat).floor() as i32;
+            let (got, _) = editor.geo_at(0, z);
+            assert!((got - lat).abs() < 0.01, "{lat}: {got}");
+        }
     }
 }
 
