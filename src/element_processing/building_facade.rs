@@ -198,8 +198,6 @@ pub struct FacadePlan {
     pub bay_columns: FnvHashSet<(i32, i32)>,
     /// Wall columns a row house's false front raises, which keep no cornice of their own.
     pub false_front_columns: FnvHashSet<(i32, i32)>,
-    /// Window columns a row kit hoods, which take no other hood or sill.
-    pub head_columns: FnvHashSet<(i32, i32)>,
     /// Street segment closest to a road (tie-break: longer, then first).
     pub front_segment: Option<usize>,
     pub corner: Option<CornerPlan>,
@@ -215,7 +213,6 @@ impl FacadePlan {
             door_columns: FnvHashSet::default(),
             bay_columns: FnvHashSet::default(),
             false_front_columns: FnvHashSet::default(),
-            head_columns: FnvHashSet::default(),
             front_segment: None,
             corner: None,
             has_any_street: false,
@@ -255,11 +252,6 @@ impl FacadePlan {
     #[inline]
     pub fn is_false_front(&self, x: i32, z: i32) -> bool {
         !self.false_front_columns.is_empty() && self.false_front_columns.contains(&(x, z))
-    }
-
-    #[inline]
-    pub fn is_kit_head(&self, x: i32, z: i32) -> bool {
-        !self.head_columns.is_empty() && self.head_columns.contains(&(x, z))
     }
 }
 
@@ -464,7 +456,6 @@ pub fn compute_stepped_facade_plan(
         door_columns: FnvHashSet::default(),
         bay_columns: FnvHashSet::default(),
         false_front_columns: FnvHashSet::default(),
-        head_columns: FnvHashSet::default(),
         front_segment,
         corner,
         has_any_street,

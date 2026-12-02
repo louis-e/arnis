@@ -1759,7 +1759,7 @@ pub fn generate_world_with_options(
     let row_runs = {
         let (lat, lon) = editor.geo_anchor();
         if buildings::rows_possible(region, lat, lon) {
-            buildings::RowRuns::build(&elements, args.scale)
+            buildings::RowRuns::build(&elements, args.scale, one_world.is_some())
         } else {
             buildings::RowRuns::default()
         }

@@ -2828,6 +2828,8 @@ pub struct BuildingStyle {
     // Wall depth
     pub wall_depth_style: WallDepthStyle,
     pub has_parapet: bool,
+    /// The wall is the region's or category's pick, not mapped, preset or photographed.
+    pub wall_from_defaults: bool,
 }
 
 impl BuildingStyle {
@@ -2863,19 +2865,19 @@ impl BuildingStyle {
         // Priority: OSM tag > preset > category palette. A photographed colour
         // enters later, in `resolve`, because it belongs to the building rather
         // than to its category and the facade store is what knows it.
-        let wall_block = determine_wall_block_from_tags(element, category, rng)
-            .or(preset.wall_block)
-            .unwrap_or_else(|| {
-                determine_wall_block(
-                    element,
-                    category,
-                    era,
-                    climate,
-                    building_height,
-                    &roof_ctx,
-                    rng,
-                )
-            });
+        let tagged = determine_wall_block_from_tags(element, category, rng);
+        let wall_from_defaults = tagged.is_none() && preset.wall_block.is_none();
+        let wall_block = tagged.or(preset.wall_block).unwrap_or_else(|| {
+            determine_wall_block(
+                element,
+                category,
+                era,
+                climate,
+                building_height,
+                &roof_ctx,
+                rng,
+            )
+        });
 
         // Floor block: from preset or random
         // Glassy and banded towers take dark slabs, which their glass shows.
@@ -3272,6 +3274,7 @@ impl BuildingStyle {
             has_single_door,
             wall_depth_style,
             has_parapet,
+            wall_from_defaults,
         };
 
         // A building with facade textures takes the lab's whole-building
@@ -3299,6 +3302,7 @@ impl BuildingStyle {
     /// wherever no photograph covers it.
     fn with_wall_block(mut self, wall_block: Block) -> Self {
         self.wall_block = wall_block;
+        self.wall_from_defaults = false;
         self
     }
 }
@@ -3675,6 +3679,11 @@ fn pick_window_frame(
 }
 
 impl BuildingConfig {
+    /// The wall main builds, under any row-house paint.
+    fn own_wall(&self) -> Block {
+        self.row.map_or(self.wall_block, |k| k.main_wall)
+    }
+
     /// Whether the wall column at `(bx, bz)` is one a facade photograph
     /// covers, and so is built as a plain shell in `wall_block` for the
     /// texture to override.
@@ -8768,7 +8777,7 @@ fn plan_synthetic_entrance(
     } else if row_houses::painted_door(config, group_seed) {
         DoorStyle::Crimson
     } else {
-        door_style_for(config.category, config.wall_block, group_seed)
+        door_style_for(config.category, config.own_wall(), group_seed)
     };
     let mut dress_rng = element_rng(group_seed ^ 0xD00E_57E9_0000_0013);
     // A shopfront has its awnings instead.
@@ -8836,7 +8845,7 @@ fn plan_unit_entrances(
     for p in existing {
         served[unit_of(p.x - p.normal.0, p.z - p.normal.1)] = true;
     }
-    let style = door_style_for(config.category, config.wall_block, group_seed);
+    let style = door_style_for(config.category, config.own_wall(), group_seed);
     let mut out = Vec::new();
     for (unit, anchor) in anchors.iter().enumerate() {
         if served[unit] {
@@ -8922,7 +8931,7 @@ fn plan_mapped_entrances(
     {
         return plans;
     }
-    let style = door_style_for(config.category, config.wall_block, group_seed);
+    let style = door_style_for(config.category, config.own_wall(), group_seed);
     let n_nodes = element.nodes.len();
     let mut seen: FnvHashSet<(i32, i32)> = FnvHashSet::default();
     for (i, node) in element.nodes.iter().enumerate() {
@@ -13220,10 +13229,7 @@ fn generate_window_frames(
     // Brick and stone outside Europe often hood every window in trim stone.
     let hooded_front = config.dressed
         && config.region != BuildingRegion::Europe
-        && (is_masonry_wall(config.wall_block)
-            || config
-                .row
-                .is_some_and(|k| row_houses::painted_kit(&k, config.wall_block)))
+        && is_masonry_wall(config.own_wall())
         && element_rng(config.style_seed ^ 0x400D_ED00_0000_0001).random_bool(0.35);
     let sill = make_top_slab(trim_slab(config.trim_block));
     let hood_stair = trim_stair(config.trim_block);
@@ -13232,16 +13238,11 @@ fn generate_window_frames(
         .window_frame
         .is_some_and(WindowFrameStyle::has_planters);
     let window_boxes = has_window_boxes(config, &element.tags);
-    // A row kit's courses are the one ornament of its windows.
-    let coursed_kit = config.row.is_some_and(|k| k.courses);
 
     for &wc in facade_columns(&element.nodes, config).iter() {
         if front_blocked(&wc, config, building_passages, facade, part_probe) {
             continue;
         }
-        // A window the kit hoods takes no other hood or sill.
-        let kit_head = facade.is_kit_head(wc.x, wc.z);
-        let sills = sills && !kit_head && !(coursed_kit && street_segment(facade, wc.seg));
         let (bx, bz) = (wc.x, wc.z);
         let (lx, lz) = (bx + wc.normal.0, bz + wc.normal.1);
         let facing = facing_for_normal(wc.normal.0, wc.normal.1);
@@ -13301,7 +13302,7 @@ fn generate_window_frames(
 
         // Stair hoods over the window heads of ornate fabric: every storey
         // in North America, the piano nobile alone in Europe.
-        if slot.is_window() && proud && !kit_head && !coursed_kit {
+        if slot.is_window() && proud {
             for h in (config.ground_floor_top() + 2)..top_h {
                 let hooded = (config.window_archetype == WindowArchetype::Hooded
                     && (config.region != BuildingRegion::Europe
@@ -15778,7 +15779,7 @@ pub fn generate_buildings(
     };
     // The street and run the building fronts, taken from the whole map.
     let run_id = ctx.row_runs.get(element.id);
-    let (street_seed, run_seed) = run_id.map_or((None, group_seed), |r| (Some(r.street), r.run));
+    let (street_seed, run_seed) = run_id.map_or((None, group_seed), |r| (r.street, r.run));
     let row_facts = {
         let (lat, lon) = editor.geo_at(centre_x, centre_z);
         let front = facade
@@ -15816,7 +15817,7 @@ pub fn generate_buildings(
                 && BuildingCondition::from_tags(&element.tags) == BuildingCondition::Normal
                 && !is_tall_building
                 && !element.tags.contains_key("building:part"),
-            main_road: run_id.is_some_and(|r| r.main_road),
+            road: run_id.map_or(row_houses::Road::Local, |r| r.road),
             rolls: row_houses::RunRolls::draw(run_seed),
             order: run_id.map_or((group_seed, 0), |r| (r.cluster, r.slot)),
         }
@@ -16325,6 +16326,7 @@ pub fn generate_buildings(
     };
     let row = row_houses::row_kit(&row_houses::KitFacts {
         row: row_facts,
+        wall: wall_block,
         dressed,
         has_windows,
         flat_roof: style.roof_type == RoofType::Flat,
@@ -16340,12 +16342,17 @@ pub fn generate_buildings(
         shop: ground == GroundFloor::Shopfront,
         dressed_piers: shutters.is_some() || pilasters.is_some(),
     });
-    // A painted row house is the dressed house main builds, in a colour of its row.
-    let paint = row.and_then(|k| {
+    // A painted row house is the dressed house main builds, in a colour of its row, unless
+    // its wall was mapped or photographed.
+    let paint = row.filter(|_| style.wall_from_defaults).and_then(|k| {
         let typology = wall_typology(category, era, building_height, &roof_ctx);
         row_houses::painted_wall(&roof_ctx, &k, category, typology, building_height)
     });
     let painted_kit = paint.is_some();
+    let row = row.map(|k| RowKit {
+        painted: painted_kit,
+        ..k
+    });
     // A kit's trim stone is its street's, white on a painted house.
     let trim_block = match row {
         Some(_) if white_stone_trim(element, wall_block).is_none() => {
@@ -16533,7 +16540,7 @@ pub fn generate_buildings(
         floor_band: modern_accent.filter(|a| !a.1).map(|a| a.0),
         top_band,
         // One ornament per window: a kit's hood or course stands in for the surround.
-        surrounds: surrounds && row.is_none_or(|k| !k.heads && !k.courses),
+        surrounds,
         shop_frame: {
             let options = shop_frame_options(roof_ctx.region);
             options[element_rng(group_seed ^ 0x5409_F2A3_0000_0003).random_range(0..options.len())]
@@ -16846,9 +16853,6 @@ pub fn generate_buildings(
     )
     .into_iter()
     .collect();
-    facade.head_columns = row_houses::plan_heads(element, &config, &facade, effective_passages)
-        .into_iter()
-        .collect();
     row_houses::build_bays(editor, element, &config, &facade, &bays);
 
     // Facade relief: window dressing, balconies, wall depth features and
