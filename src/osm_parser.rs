@@ -825,8 +825,14 @@ const ORNATE_STYLES: &[&str] = &[
     "beauxarts",
     "wilhelminianstyle",
     "queenanne",
+    // Stalinist high-rises and avenues are ornate classical masonry, not panel blocks.
+    "stalinistneoclassicism",
+    "stalinist",
+    "stalinistempire",
+    "socialistclassicism",
+    "socialistrealism",
 ];
-const BRUTALIST_STYLES: &[&str] = &["brutalist", "constructivism", "stalinistneoclassicism"];
+const BRUTALIST_STYLES: &[&str] = &["brutalist", "constructivism"];
 const MODERN_STYLES: &[&str] = &[
     "modern",
     "contemporary",
@@ -951,7 +957,7 @@ pub(crate) fn is_masonry_material(material: &str) -> bool {
 
 /// Whether the building is listed or marked historic. `no` on these keys is
 /// an explicit negation, not a signal.
-fn is_listed(tags: &HashMap<String, String>) -> bool {
+pub(crate) fn is_listed(tags: &HashMap<String, String>) -> bool {
     let present_and_not_no =
         |key: &str| tags.get(key).is_some_and(|v| !v.eq_ignore_ascii_case("no"));
     present_and_not_no("historic")
@@ -6002,6 +6008,13 @@ mod arch_era_tests {
             (&[("historic", "no")], Unknown),
             (&[("building:architecture", "art_deco")], HistoricOrnate),
             (&[("building:architecture", "brutalist")], PostWarPanel),
+            (
+                &[
+                    ("building:architecture", "stalinist_neoclassicism"),
+                    ("start_date", "1952"),
+                ],
+                HistoricOrnate,
+            ),
             (&[("building:architecture", "bauhaus")], Contemporary),
             (&[("start_date", "1890")], TraditionalPreWar),
             (&[("start_date", "1965")], PostWarPanel),

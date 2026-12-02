@@ -510,6 +510,8 @@ mod tests {
             party_tops: crate::element_processing::buildings::no_party_tops(),
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
             interior_uses: &index,
+            streets: None,
+            eras: None,
         };
         let args = interior_args();
         for e in elements {
@@ -1027,6 +1029,8 @@ mod tests {
             party_tops: crate::element_processing::buildings::no_party_tops(),
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
             interior_uses: InteriorUseIndex::empty(),
+            streets: None,
+            eras: None,
         };
         generate_buildings(
             &mut editor,

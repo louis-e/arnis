@@ -374,6 +374,8 @@ fn process_element(
                     party_tops: &neighbours.party_tops,
                     inset_plan: &neighbours.steps,
                     interior_uses,
+                    streets: neighbours.streets.as_ref(),
+                    eras: neighbours.eras.as_ref(),
                 };
                 editor.set_relief_guard(true);
                 let anchor =
@@ -738,6 +740,8 @@ fn process_element(
                     party_tops: &neighbours.party_tops,
                     inset_plan: &neighbours.steps,
                     interior_uses,
+                    streets: neighbours.streets.as_ref(),
+                    eras: neighbours.eras.as_ref(),
                 };
                 editor.set_relief_guard(true);
                 buildings::generate_building_from_relation(editor, rel, args, &ctx, xzbbox);
@@ -1756,6 +1760,19 @@ pub fn generate_world_with_options(
         heights,
         steps,
         party_tops,
+        streets: Some(
+            crate::element_processing::building_facade::StreetRanks::build(
+                &elements,
+                &xzbbox,
+                args.scale,
+                Arc::clone(&carriageway),
+            ),
+        ),
+        // A One World piece sees only its own part of the map, which could date one
+        // building two ways across a seam.
+        eras: one_world.is_none().then(|| {
+            crate::element_processing::building_eras::EraIndex::build(&elements, args.scale)
+        }),
     };
 
     let bridge_surface = bridges::BridgeSurfaceMap::build(

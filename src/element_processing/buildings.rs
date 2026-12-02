@@ -6,8 +6,8 @@ use crate::clipping::clip_way_to_bbox;
 use crate::colors::color_text_to_rgb_tuple;
 use crate::deterministic_rng::{coord_rng, element_rng};
 use crate::element_processing::building_facade::{
-    compute_facade_plan, compute_stepped_facade_plan, BaySlot, BuildingContext, ColumnFacade,
-    FacadeAnchor, FacadeClass, FacadePlan, MIN_FACADE_FOOTPRINT,
+    compute_facade_plan, compute_stepped_facade_plan, facade_stat, BaySlot, BuildingContext,
+    ColumnFacade, FacadeAnchor, FacadeClass, FacadePlan, MIN_FACADE_FOOTPRINT,
 };
 use crate::element_processing::building_inset;
 use crate::element_processing::fortifications;
@@ -7233,6 +7233,10 @@ pub struct Neighbours {
     pub steps: InsetPlan,
     /// Wall tops of the buildings, for the party walls beside them.
     pub party_tops: PartyTops,
+    /// Which paving makes a street front.
+    pub streets: Option<super::building_facade::StreetRanks>,
+    /// Eras of the dated buildings, for the undated ones.
+    pub eras: Option<super::building_eras::EraIndex>,
 }
 
 type CellSet = FnvHashSet<(i32, i32)>;
@@ -15215,6 +15219,26 @@ pub fn generate_buildings(
             group_seed,
         ));
     }
+    // An undated building takes the era the dated ones around it agree on.
+    let mut inferred_year = None;
+    if era == ArchEra::Unknown
+        && start_year.is_none()
+        && !element.tags.contains_key("building:part")
+    {
+        let (cx, cz) = super::building_eras::outline_centre(&element.nodes);
+        if let Some((e, y)) = ctx.eras.and_then(|index| index.infer(cx, cz)) {
+            era = e;
+            inferred_year = Some(y);
+            facade_stat(
+                match e {
+                    ArchEra::PostWarPanel => "era_postwar",
+                    ArchEra::Contemporary => "era_contemporary",
+                    _ => "era_prewar",
+                },
+                element.id,
+            );
+        }
+    }
 
     let min_level_offset = if let Some(mh) = element.tags.get("min_height") {
         mh.trim_end_matches('m')
@@ -15649,10 +15673,16 @@ pub fn generate_buildings(
     // keeps counting the group as its own, so the procedural walls between
     // two parts stay as they are.
     let own_fill: FnvHashSet<(i32, i32)> = cached_floor_area.iter().copied().collect();
+    // A house set back from any street has its front where its driveway ends.
+    let driveway_front = garden_grounds && storeys <= 3.0 && !housing_group;
     let mut facade = if min_level_offset == 0 && cached_footprint_size >= MIN_FACADE_FOOTPRINT {
         let mut own_cells = own_fill.clone();
         own_cells.extend(group_other_cells.iter().copied());
-        compute_facade_plan(element, ctx, args.scale, &own_cells)
+        let mut plan = compute_facade_plan(element, ctx, args.scale, &own_cells);
+        if driveway_front {
+            plan.take_driveway_front(element, ctx);
+        }
+        plan
     } else {
         FacadePlan::empty()
     };
@@ -15988,7 +16018,10 @@ pub fn generate_buildings(
     if inset_way.is_some() && cached_footprint_size >= MIN_FACADE_FOOTPRINT {
         let mut own_cells = own_fill.clone();
         own_cells.extend(group_other_cells.iter().copied());
-        let stepped = compute_stepped_facade_plan(element, ctx, args.scale, &own_cells, 1);
+        let mut stepped = compute_stepped_facade_plan(element, ctx, args.scale, &own_cells, 1);
+        if driveway_front {
+            stepped.take_driveway_front(element, ctx);
+        }
         outline_facade = Some(std::mem::replace(&mut facade, stepped));
     }
 
@@ -28317,6 +28350,8 @@ mod facade_integration_tests {
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            streets: None,
+            eras: None,
         };
         generate_buildings(editor, way, args, None, None, &ctx, way.id);
     }
@@ -28441,6 +28476,8 @@ mod facade_integration_tests {
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            streets: None,
+            eras: None,
         };
         generate_buildings(&mut editor, &way, &flat_args(), None, None, &ctx, way.id);
         editor
@@ -28753,6 +28790,8 @@ mod facade_integration_tests {
                 inset_plan: crate::element_processing::buildings::no_inset_plan(),
                 interior_uses:
                     crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+                streets: None,
+                eras: None,
             };
             generate_building_from_relation(&mut editor, &relation, &flat_args(), &ctx, &xz);
             editor.highest_block_between(30, 20, -64, 300)
@@ -29481,6 +29520,8 @@ mod facade_integration_tests {
                 inset_plan: crate::element_processing::buildings::no_inset_plan(),
                 interior_uses:
                     crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+                streets: None,
+                eras: None,
             };
             generate_buildings(editor, &way, &args, None, Some(&hole), &ctx, way.id);
         };
@@ -30655,6 +30696,8 @@ mod facade_dump {
                     inset_plan: crate::element_processing::buildings::no_inset_plan(),
                     interior_uses:
                         crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+                    streets: None,
+                    eras: None,
                 };
                 generate_buildings(&mut editor, &way, &args, None, None, &ctx, way.id);
 
@@ -30848,6 +30891,8 @@ mod doorstep_tests {
             inset_plan: crate::element_processing::buildings::no_inset_plan(),
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            streets: None,
+            eras: None,
         };
         generate_buildings(&mut editor, &way, &args, None, None, &ctx, way.id);
 
