@@ -7,7 +7,7 @@ use crate::colors::color_text_to_rgb_tuple;
 use crate::deterministic_rng::{coord_rng, element_rng};
 use crate::element_processing::building_facade::{
     compute_facade_plan, compute_stepped_facade_plan, BaySlot, BuildingContext, ColumnFacade,
-    FacadeAnchor, FacadeClass, FacadePlan, MIN_FACADE_FOOTPRINT,
+    CornerPlan, FacadeAnchor, FacadeClass, FacadePlan, MIN_FACADE_FOOTPRINT,
 };
 use crate::element_processing::building_inset;
 use crate::element_processing::fortifications;
@@ -8664,7 +8664,34 @@ fn plan_synthetic_entrance(
     } else {
         seg_index
     };
+    let on = |seg: usize, corner: Option<&CornerPlan>| {
+        entrance_on_segment(
+            element,
+            config,
+            facade,
+            building_passages,
+            group_seed,
+            seg,
+            corner,
+        )
+    };
+    // A front with no room for a door hands it to the longest free wall.
+    on(seg_index, corner_pick).or_else(|| {
+        let other = longest_free_segment(facade).filter(|&i| i != seg_index)?;
+        on(other, None)
+    })
+}
 
+/// The door on wall `seg_index`, in a window bay nearest its middle or its corner.
+fn entrance_on_segment(
+    element: &ProcessedWay,
+    config: &BuildingConfig,
+    facade: &FacadePlan,
+    building_passages: &CoordinateBitmap,
+    group_seed: u64,
+    seg_index: usize,
+    corner_pick: Option<&CornerPlan>,
+) -> Option<EntrancePlan> {
     let seg = facade.segments.get(seg_index)?.as_ref()?;
     if seg.len < 4 {
         return None;
@@ -29193,6 +29220,33 @@ mod facade_integration_tests {
             || (21..=31).any(|z| door_on(&editor, 21, z) || door_on(&editor, 39, z));
         assert!(street_wall, "door should be on the street-facing wall");
         assert!(!other_walls, "no doors on the other walls");
+    }
+
+    // A street wall too narrow for a door hands it to the longest free wall.
+    #[test]
+    fn a_front_with_no_room_for_a_door_hands_it_on() {
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 12, 59, 14);
+        let footprints = CoordinateBitmap::new(&xz);
+        let way = rect_way(
+            43,
+            20,
+            20,
+            23,
+            40,
+            &[
+                ("building", "house"),
+                ("building:levels", "2"),
+                ("roof:shape", "flat"),
+            ],
+        );
+        let mut editor = test_editor(&xz);
+        run_building(&mut editor, &way, &road, &footprints);
+        let doors = (19..=24)
+            .flat_map(|x| (19..=41).map(move |z| (x, z)))
+            .filter(|&(x, z)| editor.check_for_block(x, 1, z, Some(DOOR_BLOCKS)))
+            .count();
+        assert!(doors > 0, "the house keeps a door");
     }
 
     #[test]
