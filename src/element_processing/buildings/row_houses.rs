@@ -2379,6 +2379,13 @@ mod tests {
                     .any(|&(x, y, z)| y > 0 && (20..=40).contains(&z) && !(20..=35).contains(&x)),
                 "way {id} reaches into its neighbours"
             );
+            // A mapped material is never painted over.
+            let mapped = [HOUSE, &[("building:material", "brick")]].concat();
+            let brick = row_house(37.776, -122.433, id, 35, &mapped, no_row_runs());
+            assert!(
+                !brick.values().any(|&w| w == CRIMSON_DOOR),
+                "way {id}: mapped brick"
+            );
             let berlin = row_house(52.53, 13.41, id, 35, HOUSE, no_row_runs());
             assert!(
                 !berlin.values().any(|&w| w == CRIMSON_DOOR),
