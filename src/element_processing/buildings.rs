@@ -17009,16 +17009,12 @@ pub fn generate_buildings(
             } else {
                 Vec::new()
             };
-            // Loggias are outdoors: nothing furnishes them or relays their slab.
-            let interior_footprint: Vec<(i32, i32)> = cached_floor_area
-                .iter()
-                .copied()
-                .filter(|c| !loggia_cells.contains(c))
-                .collect();
+            // Loggias are outdoors on their storeys: nothing furnishes them there.
+            let outdoor: Vec<(i32, i32)> = loggia_cells.iter().copied().collect();
             generate_building_interior(
                 editor,
                 &InteriorRequest {
-                    footprint: &interior_footprint,
+                    footprint: &cached_floor_area,
                     floor_levels: &floor_levels,
                     start_y_offset,
                     building_height: effective_building_height,
@@ -17034,6 +17030,8 @@ pub fn generate_buildings(
                     scale: args.scale,
                     floor_block: config.floor_block,
                     seed: group_seed,
+                    outdoor: &outdoor,
+                    outdoor_from: config.ground_floor_top() + 1,
                 },
             );
         }

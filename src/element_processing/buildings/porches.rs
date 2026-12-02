@@ -39,24 +39,48 @@ pub(super) struct PorchInputs<'a> {
     pub(super) own_roof: bool,
 }
 
-/// The outline edge a mapped entrance stands on, where the door goes first.
-fn entrance_edge(nodes: &[ProcessedNode], segs: &[Option<SegmentFacade>]) -> Option<usize> {
-    let n = segs.len();
-    (0..n)
-        .find(|&k| {
-            let tags = &nodes[k].tags;
-            [tags.get("entrance"), tags.get("door")]
-                .iter()
-                .flatten()
-                .any(|v| v.as_str() != "no")
+/// The wall of the main mapped entrance, as the door code places it: a
+/// ground-level entrance that is no service or garage door, `main` first,
+/// on the longer of the two walls at its node.
+fn main_entrance_wall(nodes: &[ProcessedNode]) -> Option<usize> {
+    let n = nodes.len().checked_sub(1)?;
+    let rank = |k: usize| -> Option<u8> {
+        let tags = &nodes[k].tags;
+        let entrance = tags.get("entrance").map(String::as_str);
+        let door = tags.get("door").map(String::as_str);
+        let upper = tags
+            .get("level")
+            .and_then(|l| l.trim().parse::<f64>().ok())
+            .is_some_and(|l| l != 0.0);
+        if (entrance.is_none() && door.is_none())
+            || upper
+            || entrance == Some("no")
+            || door == Some("no")
+            || matches!(entrance, Some("service" | "garage"))
+            || door == Some("garage")
+        {
+            return None;
+        }
+        Some(match entrance {
+            Some("main") => 0,
+            Some("yes" | "home") | None => 1,
+            _ => 2,
         })
-        .map(|k| {
-            if segs[k].is_some() {
-                k
-            } else {
-                (k + n - 1) % n
-            }
-        })
+    };
+    let k = (0..n).filter_map(|k| rank(k).map(|r| (r, k))).min()?.1;
+    let len = |j: usize| {
+        (nodes[j].x - nodes[j + 1].x)
+            .abs()
+            .max((nodes[j].z - nodes[j + 1].z).abs())
+    };
+    // The first node has no wall before it in the door code's walk.
+    Some(
+        if k > 0 && len(k - 1) > 0 && (len(k - 1) >= len(k) || len(k) == 0) {
+            k - 1
+        } else {
+            k
+        },
+    )
 }
 
 fn is_detached_house(inp: &PorchInputs) -> bool {
@@ -234,7 +258,7 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
             .max_by_key(|(i, s)| (s.normal == (0, 1), len_of(&straight_with(segs, *i))))
             .map(|(i, _)| i),
         // Where the door goes: a mapped entrance, the front, else the longest free wall.
-        _ => entrance_edge(&inp.element.nodes, segs)
+        _ => main_entrance_wall(&inp.element.nodes)
             .or(inp.facade.front_segment)
             .or_else(|| longest_free_segment(inp.facade)),
     }?;
@@ -290,26 +314,14 @@ pub(super) fn door_on_porch(
     plan: &FacadePlan,
 ) -> bool {
     let nodes = &outline.nodes;
-    let n = nodes.len().saturating_sub(1);
-    let on_run = |k: usize| {
-        porch.edges.get(k).copied().unwrap_or(false)
-            || porch
-                .edges
-                .get((k + n - 1) % n.max(1))
-                .copied()
-                .unwrap_or(false)
-    };
-    let mapped: Vec<usize> = (0..n)
-        .filter(|&k| {
-            let tags = &nodes[k].tags;
-            [tags.get("entrance"), tags.get("door")]
-                .iter()
-                .flatten()
-                .any(|v| v.as_str() != "no")
-        })
-        .collect();
-    if !mapped.is_empty() {
-        return mapped.into_iter().any(on_run);
+    let mapped = nodes.iter().any(|p| {
+        [p.tags.get("entrance"), p.tags.get("door")]
+            .iter()
+            .flatten()
+            .any(|v| v.as_str() != "no")
+    });
+    if mapped {
+        return main_entrance_wall(nodes).is_some_and(|w| porch.edges.get(w) == Some(&true));
     }
     let Some(j) = porch.edges.iter().position(|&e| e) else {
         return false;
@@ -528,7 +540,7 @@ pub(super) fn generate(
                 );
             }
             // Steps down to the path before the door.
-            if gap[i] && !post && porch.kind != PorchKind::Engawa && args.terrain() {
+            if gap[i] && porch.kind != PorchKind::Engawa && args.terrain() {
                 for d in 1..=3 {
                     let (sx, sz) = (c.0 + nx * d, c.1 + nz * d);
                     let ground = editor.terrain_level(sx, sz).unwrap_or(args.ground_level);
@@ -631,4 +643,48 @@ fn roof_material(
         }
     }
     (SPRUCE_SLAB, Some(SPRUCE_STAIRS))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A closed ring of `points`, with an `entrance` tag on the nodes listed in `entrances`.
+    fn ring(points: &[(i32, i32)], entrances: &[(usize, &str)]) -> Vec<ProcessedNode> {
+        let mut nodes: Vec<ProcessedNode> = points
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: i as u64,
+                tags: entrances
+                    .iter()
+                    .filter(|(k, _)| *k == i)
+                    .map(|(_, v)| ("entrance".to_string(), v.to_string()))
+                    .collect(),
+                x,
+                z,
+            })
+            .collect();
+        nodes.push(nodes[0].clone());
+        nodes
+    }
+
+    #[test]
+    fn the_main_entrance_wins_over_a_service_door_listed_first() {
+        let nodes = ring(
+            &[(10, 0), (10, 8), (5, 8), (0, 8), (0, 0), (5, 0)],
+            &[(2, "service"), (5, "main")],
+        );
+        let wall = main_entrance_wall(&nodes).expect("a main entrance");
+        assert!(
+            nodes[wall].z == 0 && nodes[wall + 1].z == 0,
+            "the door wall is the front, not edge {wall}"
+        );
+    }
+
+    #[test]
+    fn a_corner_door_belongs_to_the_longer_wall() {
+        let nodes = ring(&[(0, 0), (10, 0), (10, 4), (0, 4)], &[(1, "yes")]);
+        assert_eq!(main_entrance_wall(&nodes), Some(0));
+    }
 }
