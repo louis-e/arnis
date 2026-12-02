@@ -1946,10 +1946,12 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
             let terrain = editor.get_ground_level(wx, wz);
             // Bottom of what carries load, to bridge any gap under it.
             let mut bearing: Option<i32> = None;
+            let mut own_rows = (0, Vec::new());
 
             if !own.is_empty() {
                 let column_low = own.iter().map(|c| i32::from(c[0].1)).min().unwrap_or(0);
                 let (column_bottom, layers) = lay(&own);
+                own_rows = (column_bottom, layers.clone());
                 let column_top = column_bottom + layers.len() as i32;
 
                 // Inside the interior this is a hole, so cut down to the model.
@@ -2001,14 +2003,30 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
                 }
             }
 
-            // A shared wall fills only what the neighbour leaves empty.
+            // A shared wall fills only what the neighbour leaves empty. Below full scale it is
+            // ranked with this column's own blocks, so a wall beats the floor behind it.
             if !shared.is_empty() {
-                let (bottom, layers) = lay(&shared);
+                let merge = outside.is_some() && !own.is_empty();
+                let (bottom, layers) = if merge {
+                    lay(&[own.as_slice(), shared.as_slice()].concat())
+                } else {
+                    lay(&shared)
+                };
+                let own_at = |y: i32| {
+                    usize::try_from(y - own_rows.0)
+                        .ok()
+                        .and_then(|i| own_rows.1.get(i).copied().flatten())
+                        .filter(|_| merge)
+                };
                 for (y, slot) in (bottom..).zip(layers) {
                     let Some(slot) = slot.filter(|_| y >= world_floor) else {
                         continue;
                     };
-                    if editor.get_block_absolute(wx, y, wz).is_none() {
+                    let free = match own_at(y) {
+                        Some(mine) => mine != slot,
+                        None => editor.get_block_absolute(wx, y, wz).is_none(),
+                    };
+                    if free {
                         editor.set_block_with_properties_absolute(
                             palette[slot as usize].clone(),
                             wx,
@@ -3113,6 +3131,70 @@ mod tests {
             }
             assert!(cells > 0, "{}", l.name);
         }
+    }
+
+    // At half scale a shared wall is ranked with the model's own blocks in the cell it shares.
+    #[test]
+    fn half_scale_ranks_shared_walls_with_the_model() {
+        use clap::Parser;
+        let bbox = XZBBox::rect_from_min_max(-600, -600, 600, 600).unwrap();
+        let llbbox = LLBBox::new(48.17, 11.54, 48.18, 11.56).unwrap();
+        let mut checked = 0usize;
+        for l in LANDMARKS.iter().filter(|l| l.shared_walls.is_some()) {
+            let model = Model::load(l).unwrap();
+            let args = Args::parse_from([
+                "arnis".to_string(),
+                "--bbox=48.17,11.54,48.18,11.56".to_string(),
+                "--scale=0.5".to_string(),
+                format!("--rotation={}", l.turn.unwrap_or_default()),
+            ]);
+            let placement = LandmarkPlacement {
+                landmark: l,
+                world_x: 0,
+                world_z: 0,
+            };
+            let mut editor =
+                WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+            let base = base_ground_y(&editor, &args, &placement);
+            place_one(&mut editor, &args, &placement);
+            let outside = model.outside();
+            let reach = (f64::from(l.reach_m) * 0.5).ceil() as i32 + 2;
+            for wz in -reach..=reach {
+                for wx in -reach..=reach {
+                    let spots = model_spots(&placement, &args, wx, wz);
+                    let own: Vec<Column> = spots
+                        .iter()
+                        .filter_map(|&(x, z)| model.column(x, z))
+                        .collect();
+                    let shared: Vec<Column> = spots
+                        .iter()
+                        .filter_map(|&(x, z)| model.shared_column(x, z))
+                        .collect();
+                    if own.is_empty() || shared.is_empty() {
+                        continue;
+                    }
+                    let both = [own.as_slice(), shared.as_slice()].concat();
+                    let (low, layers) =
+                        column_layers(&both, l.ground_y, 0.5, &model.palette, outside.as_ref());
+                    for (y, slot) in (base + low..).zip(layers) {
+                        let Some(block) = slot.map(|s| model.palette[s as usize].block) else {
+                            continue;
+                        };
+                        if block == AIR {
+                            continue;
+                        }
+                        checked += 1;
+                        assert_eq!(
+                            editor.get_block_absolute(wx, y, wz),
+                            Some(block),
+                            "{} at {wx} {y} {wz}",
+                            l.name
+                        );
+                    }
+                }
+            }
+        }
+        assert!(checked > 0);
     }
 
     // Every block of a New York drawing hangs on its ground layer through faces, not edges.
