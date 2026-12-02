@@ -210,6 +210,10 @@ pub struct ColumnFacade {
     pub slot: BaySlot,
     /// Shopfront or lobby layout at this column, for the ground floor.
     pub shop: BaySlot,
+    /// Past the street dress: a rear wall, or a side beyond its first bay.
+    pub plain: bool,
+    /// A slab's stair, lit by landing windows half a storey up.
+    pub stair: bool,
 }
 
 impl ColumnFacade {
@@ -242,6 +246,8 @@ impl Default for ColumnFacade {
             corner: false,
             slot: BaySlot::Lattice,
             shop: BaySlot::Lattice,
+            plain: false,
+            stair: false,
         }
     }
 }
