@@ -3892,14 +3892,10 @@ impl BuildingConfig {
     }
 
     /// Bays of a straight wall run `len` columns long, upper floors and ground.
-    fn run_layouts(&self, len: i32) -> (BayLayout, BayLayout) {
+    fn run_layouts(&self, len: i32, axis_wall: bool) -> (BayLayout, BayLayout) {
         let upper = BayLayout::plan(len, self.bays);
-        // A front composed about its middle has a middle bay.
-        let upper = if self.axis.is_some() {
-            upper.odd()
-        } else {
-            upper
-        };
+        // A front composed about its middle has a middle bay; its other walls keep theirs.
+        let upper = if axis_wall { upper.odd() } else { upper };
         self.with_shopfront(upper)
     }
 
@@ -9475,8 +9471,15 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
         }
         run_len.push(pos);
     }
-    let layouts: Vec<(BayLayout, BayLayout)> =
-        run_len.iter().map(|&len| config.run_layouts(len)).collect();
+    let axis_run = config
+        .axis
+        .and_then(|kit| placed.get(kit.seg)?.first())
+        .map(|&(run, _)| run);
+    let layouts: Vec<(BayLayout, BayLayout)> = run_len
+        .iter()
+        .enumerate()
+        .map(|(run, &len)| config.run_layouts(len, axis_run == Some(run)))
+        .collect();
 
     let mut out = Vec::with_capacity(points.iter().map(Vec::len).sum());
     for seg in 0..n_seg {
@@ -12085,6 +12088,15 @@ fn ridge_frame(
         }
     };
     RidgeFrame { along_x, tent }
+}
+
+/// Area of a closed outline in square blocks.
+fn outline_area(nodes: &[ProcessedNode]) -> f64 {
+    let twice: i64 = nodes
+        .windows(2)
+        .map(|w| i64::from(w[0].x) * i64::from(w[1].z) - i64::from(w[1].x) * i64::from(w[0].z))
+        .sum();
+    twice.abs() as f64 / 2.0
 }
 
 /// Whether a wall segment leaves the grid steeply enough to step every few blocks.
@@ -15282,13 +15294,13 @@ pub fn generate_buildings(
     if era == ArchEra::Unknown
         && start_year.is_none()
         && !element.tags.contains_key("building:part")
+        && super::building_eras::takes_neighbours_era(
+            &element.tags,
+            outline_area(&element.nodes) / (scale_factor * scale_factor),
+        )
     {
         let (cx, cz) = super::building_eras::outline_centre(&element.nodes);
-        let inferred = ctx
-            .eras
-            .and_then(|index| index.infer(cx, cz))
-            .filter(|(e, _)| matches!(e, ArchEra::TraditionalPreWar | ArchEra::HistoricOrnate));
-        if let Some((e, y)) = inferred {
+        if let Some((e, y)) = ctx.eras.and_then(|index| index.infer(cx, cz)) {
             era = e;
             inferred_year = Some(y);
         }
@@ -16708,6 +16720,7 @@ pub fn generate_buildings(
                 let free = |&(x, z): &(i32, i32)| {
                     !ctx.building_footprints.contains(x, z)
                         && !ctx.road_mask.contains(x, z)
+                        && !ctx.streets.is_some_and(|s| s.is_front(x, z))
                         && !effective_passages.contains(x, z)
                         && !editor.is_mapped_water(x, z)
                 };
@@ -24590,7 +24603,7 @@ mod style_tests {
         use crate::element_processing::building_facade::ColumnFacade;
         let mut c = paired_window_tower(20);
         c.ground = GroundFloor::Lobby;
-        let (upper, shop) = c.run_layouts(31);
+        let (upper, shop) = c.run_layouts(31, false);
         assert_eq!(upper, shop);
         for i in 0..31 {
             let col = ColumnFacade {
@@ -24606,7 +24619,7 @@ mod style_tests {
         // A glass tower's lobby keeps its own wider rhythm.
         c.window_archetype = WindowArchetype::Piers;
         c.bays = WindowArchetype::Piers.rhythm();
-        let (upper, shop) = c.run_layouts(31);
+        let (upper, shop) = c.run_layouts(31, false);
         assert_ne!(upper, shop);
     }
 

@@ -1,5 +1,5 @@
-//! Composed fronts: a stair section per entrance on slabs of flats, a front laid out about
-//! its middle bay, and the street dress kept to the walls seen from the street.
+//! Composed fronts: a stair section per entrance on slabs of flats, and a civic or
+//! Georgian front laid out about its middle bay.
 
 use super::*;
 
@@ -23,21 +23,44 @@ pub(super) struct AxisInputs<'a> {
     pub seed: u64,
 }
 
+/// A civic building by what it is: a town hall, court, ministry, museum, library, school or
+/// church. A heritage listing alone says nothing of that.
 fn civic(tags: &HashMap<String, String>, category: BuildingCategory) -> bool {
     matches!(
         category,
-        BuildingCategory::School | BuildingCategory::Historic
+        BuildingCategory::School | BuildingCategory::Religious
     ) || tags.get("building").is_some_and(|b| {
         matches!(
             b.as_str(),
-            "townhall" | "civic" | "public" | "government" | "museum" | "courthouse"
+            "townhall"
+                | "civic"
+                | "public"
+                | "government"
+                | "museum"
+                | "courthouse"
+                | "library"
+                | "school"
+                | "university"
+                | "college"
+                | "church"
+                | "cathedral"
+                | "chapel"
+                | "religious"
         )
     }) || tags.get("amenity").is_some_and(|a| {
         matches!(
             a.as_str(),
-            "townhall" | "courthouse" | "library" | "school" | "university" | "college"
+            "townhall"
+                | "courthouse"
+                | "library"
+                | "school"
+                | "university"
+                | "college"
+                | "place_of_worship"
+                | "arts_centre"
         )
-    })
+    }) || tags.get("office").is_some_and(|o| o == "government")
+        || tags.get("tourism").is_some_and(|t| t == "museum")
 }
 
 /// Whether a front is composed about its middle bay: on a share of the pre-1914 civic
@@ -57,8 +80,10 @@ pub(super) fn wants_axis(i: &AxisInputs) -> bool {
             ));
     let old = matches!(i.era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
         && i.year.is_none_or(|y| y < 1914);
-    let share = if (georgian && i.category == BuildingCategory::House && !i.attached)
-        || (civic(i.tags, i.category) && old)
+    // A house in a row is never the civic kind, whatever it is used for.
+    let share = if !i.attached
+        && ((georgian && i.category == BuildingCategory::House)
+            || (civic(i.tags, i.category) && old))
     {
         0.7
     } else {
@@ -169,9 +194,14 @@ pub(super) fn stair_block(i: &StairInputs) -> bool {
             | MaterialRegion::EastAsia
             | MaterialRegion::Korea
     );
+    // An undated block is a slab where slabs are the stock, or where its flats are mapped.
     let era = match i.era {
         ArchEra::PostWarPanel => true,
-        ArchEra::Unknown => true,
+        ArchEra::Unknown => {
+            eastern(i.materials)
+                || (i.tags.get("building").is_some_and(|b| b == "apartments")
+                    && i.tags.contains_key("building:flats"))
+        }
         ArchEra::Contemporary => eastern(i.materials),
         _ => false,
     };
@@ -215,7 +245,9 @@ pub(super) fn plan_stair_sections(
         .filter_map(|(i, s)| s.as_ref().map(|s| (i, s)))
         .filter(|(_, s)| s.class != FacadeClass::Party && s.len >= min_len)
         .max_by_key(|(_, s)| (s.class == FacadeClass::Street, s.rank > 0, s.len))?;
-    let wall: Vec<&WallColumn> = columns.iter().filter(|c| c.seg == seg_index).collect();
+    // The whole straight run the wall belongs to: its bays may span collinear segments.
+    let run = columns.iter().find(|c| c.seg == seg_index)?.run;
+    let wall: Vec<&WallColumn> = columns.iter().filter(|c| c.run == run).collect();
     let layout = wall.first()?.upper;
     if layout.count < 3 || layout.window < 2 {
         return None;
@@ -274,7 +306,9 @@ pub(super) fn plan_stair_sections(
             .iter()
             .filter(|c| matches!(c.slot(), BaySlot::Window { bay: b, .. } if b == bay))
             .collect();
-        let door = cols.first()?;
+        let Some(door) = cols.first() else {
+            continue;
+        };
         if cols
             .iter()
             .any(|c| passages.contains(c.x, c.z) || facade.is_party(c.x, c.z))
@@ -423,6 +457,44 @@ mod tests {
         let first = (0..26).find(|&p| odd.slot(p).is_window()).unwrap();
         let last = (0..26).rev().find(|&p| odd.slot(p).is_window()).unwrap();
         assert_eq!(first, 25 - last);
+    }
+
+    #[test]
+    fn a_mapped_stair_entrance_gets_its_stair_column_and_no_new_doors() {
+        let xz = XZBBox::rect_from_xz_lengths(120.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 12, 119, 14);
+        let footprints = CoordinateBitmap::new(&xz);
+        let mut way = rect_way(12, 20, 20, 79, 31, &[("building", "apartments")]);
+        let mut door = way.nodes[0].clone();
+        door.x = 40;
+        door.tags.insert("entrance".into(), "staircase".into());
+        way.nodes.insert(1, door);
+        let facade = plan_for(&way, &road, &footprints);
+        let config = portrait(18);
+        let tags = way.tags.clone();
+        let inputs = StairInputs {
+            tags: &tags,
+            era: ArchEra::PostWarPanel,
+            materials: MaterialRegion::Central,
+            storeys: 4.0,
+            scale: 1.0,
+            seed: 1,
+        };
+        let mapped = [EntrancePlan {
+            x: 40,
+            z: 20,
+            normal: (0, -1),
+            tangent: (1, 0),
+            double: false,
+            style: door_style_for(config.category, config.wall_block, 1),
+            canopy: false,
+            lantern: false,
+        }];
+        let passages = CoordinateBitmap::new_empty();
+        let (doors, stairs) =
+            plan_stair_sections(&way, &config, &facade, &passages, &inputs, &mapped).unwrap();
+        assert!(doors.is_empty());
+        assert!(!stairs.is_empty() && stairs.iter().all(|&(x, z)| z == 20 && (x - 40).abs() <= 3));
     }
 
     #[test]

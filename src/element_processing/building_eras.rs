@@ -1,5 +1,7 @@
 //! The era of an undated building, read off the dated, unlisted buildings around it.
 
+use std::collections::HashMap;
+
 use fnv::FnvHashMap;
 
 use crate::osm_parser::{
@@ -121,8 +123,37 @@ impl EraIndex {
                 acc >= top / 2.0
             })
             .map_or(years[0].0, |y| y.0);
-        Some((era_for_year(year), year))
+        // Only a pre-war majority dates a building: a post-war estate mixes its decades.
+        let era = era_for_year(year);
+        (era == ArchEra::TraditionalPreWar).then_some((era, year))
     }
+}
+
+/// Whether a building may take its neighbours' era: houses, flats and small mixed-use
+/// fabric of five storeys or fewer on a modest plot, not towers, halls or institutions.
+pub fn takes_neighbours_era(tags: &HashMap<String, String>, footprint_m2: f64) -> bool {
+    let kind = tags.get("building").is_some_and(|b| {
+        matches!(
+            b.as_str(),
+            "yes"
+                | "house"
+                | "detached"
+                | "semidetached_house"
+                | "terrace"
+                | "townhouse"
+                | "residential"
+                | "apartments"
+                | "commercial"
+                | "retail"
+        )
+    });
+    let number = |k: &str| {
+        tags.get(k)
+            .and_then(|v| v.trim().trim_end_matches('m').trim().parse::<f64>().ok())
+    };
+    kind && number("building:levels").is_none_or(|l| l <= 5.0)
+        && number("height").is_none_or(|h| h <= 20.0)
+        && footprint_m2 <= 1500.0
 }
 
 fn centroid(points: impl Iterator<Item = (i32, i32)>) -> (i32, i32) {
@@ -182,15 +213,49 @@ mod tests {
     }
 
     #[test]
-    fn a_clear_majority_dates_the_undated() {
+    fn a_clear_pre_war_majority_dates_the_undated() {
         let mut els: Vec<ProcessedElement> = (0..6)
+            .map(|i| dated(i + 1, i as i32 * 15, 0, Some("1890"), &[]))
+            .collect();
+        els.push(dated(20, 40, 30, Some("1965"), &[]));
+        let index = EraIndex::build(&els, 1.0);
+        let (era, year) = index.infer(40, 10).expect("six of seven are pre-war");
+        assert_eq!(era, ArchEra::TraditionalPreWar);
+        assert_eq!(year, 1890);
+    }
+
+    #[test]
+    fn a_post_war_majority_dates_nothing() {
+        let els: Vec<ProcessedElement> = (0..7)
             .map(|i| dated(i + 1, i as i32 * 15, 0, Some("1965"), &[]))
             .collect();
-        els.push(dated(20, 40, 30, Some("1890"), &[]));
-        let index = EraIndex::build(&els, 1.0);
-        let (era, year) = index.infer(40, 10).expect("six of seven are post-war");
-        assert_eq!(era, ArchEra::PostWarPanel);
-        assert_eq!(year, 1965);
+        assert!(EraIndex::build(&els, 1.0).infer(40, 10).is_none());
+    }
+
+    #[test]
+    fn only_modest_houses_and_flats_take_their_neighbours_era() {
+        let tags = |kv: &[(&str, &str)]| -> HashMap<String, String> {
+            kv.iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
+        };
+        assert!(takes_neighbours_era(
+            &tags(&[("building", "apartments")]),
+            400.0
+        ));
+        assert!(!takes_neighbours_era(
+            &tags(&[("building", "apartments"), ("building:levels", "9")]),
+            400.0
+        ));
+        assert!(!takes_neighbours_era(&tags(&[("building", "yes")]), 4000.0));
+        assert!(!takes_neighbours_era(
+            &tags(&[("building", "school")]),
+            400.0
+        ));
+        assert!(!takes_neighbours_era(
+            &tags(&[("building", "yes"), ("height", "35")]),
+            400.0
+        ));
     }
 
     #[test]

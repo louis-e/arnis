@@ -1761,12 +1761,7 @@ pub fn generate_world_with_options(
         steps,
         party_tops,
         streets: Some(
-            crate::element_processing::building_facade::StreetRanks::build(
-                &elements,
-                &xzbbox,
-                args.scale,
-                Arc::clone(&carriageway),
-            ),
+            crate::element_processing::building_facade::StreetRanks::build(&elements, args.scale),
         ),
         // A One World piece sees only its own part of the map, which could date one
         // building two ways across a seam.
