@@ -9439,6 +9439,23 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
     }
     let layouts: Vec<(BayLayout, BayLayout)> =
         run_len.iter().map(|&len| config.run_layouts(len)).collect();
+    // A run takes loggias whole or not at all: a bay carved across a straight
+    // and a stepped segment would stop half way.
+    let loggia_run: Vec<bool> = runs
+        .iter()
+        .enumerate()
+        .map(|(r, segs)| {
+            run_len[r] >= 6
+                && segs.iter().all(|&seg| {
+                    let (a, b) = (&nodes[seg], &nodes[seg + 1]);
+                    (a.x, a.z) == (b.x, b.z)
+                        || (!segment_is_stepped(a.x, a.z, b.x, b.z)
+                            && config.kit.loggia.is_some_and(|l| {
+                                l.faces(compute_outward_normal(a.x, a.z, b.x, b.z, outward))
+                            }))
+                })
+        })
+        .collect();
 
     let mut out = Vec::with_capacity(points.iter().map(Vec::len).sum());
     for seg in 0..n_seg {
@@ -9447,7 +9464,6 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
         let seg_axis_x = segment_axis_x(a.x, a.z, b.x, b.z);
         let start_axis_x = segment_start_axis_x(nodes, seg + 1, seg_axis_x);
         let stepped = segment_is_stepped(a.x, a.z, b.x, b.z);
-        let loggia = !stepped && config.kit.loggia.is_some_and(|l| l.faces(normal));
         for (idx, &(x, z)) in points[seg].iter().enumerate() {
             let (run, pos) = placed[seg][idx];
             out.push(WallColumn {
@@ -9461,7 +9477,7 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
                 upper: layouts[run].0,
                 shop: layouts[run].1,
                 stepped,
-                loggia: loggia && run_len[run] >= 6,
+                loggia: loggia_run[run],
             });
         }
     }
@@ -14471,6 +14487,16 @@ impl SteppedOutline<'_> {
         let d = len.clamp(1, 2);
         self.strip.contains(&(c.0 + step.0 * d, c.1 + step.1 * d))
     }
+
+    /// Whether that edge stepped two blocks in, as a porch's does: the cell
+    /// inside its line is strip as well.
+    fn edge_stepped_twice(&self, c: (i32, i32), towards: (i32, i32), inward: (i32, i32)) -> bool {
+        let step = ((towards.0 - c.0).signum(), (towards.1 - c.1).signum());
+        let len = (towards.0 - c.0).abs().max((towards.1 - c.1).abs());
+        let d = len.clamp(1, 2);
+        let on = (c.0 + step.0 * d, c.1 + step.1 * d);
+        self.strip.contains(&on) && self.strip.contains(&(on.0 + inward.0, on.1 + inward.1))
+    }
 }
 
 /// Vertical drainpipe runs hugging two facade corners, a staple of hand-built city blocks.
@@ -14538,6 +14564,11 @@ fn generate_corner_downpipes(
             }
             let (mut ox, mut oz) = (c.0 + dx, c.1 + dz);
             if let Some(s) = stepped {
+                // A pipe beside a porch would hang in the porch.
+                if s.edge_stepped_twice(c, p, (-ax, -az)) || s.edge_stepped_twice(c, q, (-bx, -bz))
+                {
+                    return None;
+                }
                 if s.edge_stepped(c, p) {
                     (ox, oz) = (ox - ax, oz - az);
                 }
@@ -15950,6 +15981,11 @@ pub fn generate_buildings(
         && !outline_traces_walls(&element.tags)
         // A photographed facade is fitted to the mapped wall line.
         && !crate::mapillary::facades::has_building(element.id);
+    let residential_land = editor.garden_land().is_some_and(|land| {
+        cached_floor_area
+            .iter()
+            .any(|&(x, z)| land.residential.contains(x, z))
+    });
     // A detached house with a porch steps that side in two blocks.
     let porch = (may_inset && ctx.inset_plan.get(&element.id).is_none())
         .then(|| {
@@ -15963,18 +15999,14 @@ pub fn generate_buildings(
                 footprint_m2: cached_footprint_size as f64 / (scale_factor * scale_factor),
                 attached: roof_ctx.attached,
                 start_year,
-                road: ctx.road_mask,
-                footprints: ctx.building_footprints,
-                residential_land: editor.garden_land().is_some_and(|land| {
-                    cached_floor_area
-                        .iter()
-                        .any(|&(x, z)| land.residential.contains(x, z))
-                }),
+                residential_land,
                 roof_type: style.roof_type,
                 own_roof: effective_building_height - GROUND_FLOOR_BONUS >= 2 * floor_cycle,
             })
         })
         .flatten();
+    // The door must land on the porch: an engawa aside, no porch where the
+    // stepped walls' plan would put it elsewhere.
     let porch_inset = porch.as_ref().and_then(|p| {
         building_inset::porch_inset(
             &element.nodes,
@@ -15982,6 +16014,20 @@ pub fn generate_buildings(
             ctx.building_footprints,
             &p.edges,
         )
+        .filter(|i| {
+            p.kind == porches::PorchKind::Engawa || {
+                let way = ProcessedWay {
+                    id: element.id,
+                    nodes: i.nodes.clone(),
+                    tags: element.tags.clone(),
+                };
+                let mut own = own_fill.clone();
+                own.extend(i.strip.iter().copied());
+                own.extend(group_other_cells.iter().copied());
+                let plan = compute_stepped_facade_plan(&way, ctx, args.scale, &own, 1);
+                porches::door_on_porch(element, p, &way, &plan)
+            }
+        })
     });
     let porch = porch.filter(|_| porch_inset.is_some());
     let inset = may_inset
@@ -16553,11 +16599,7 @@ pub fn generate_buildings(
             facade: &facade,
             flat_roof: !has_sloped_roof,
             start_year,
-            residential_land: editor.garden_land().is_some_and(|land| {
-                cached_floor_area
-                    .iter()
-                    .any(|&(x, z)| land.residential.contains(x, z))
-            }),
+            residential_land,
         },
     );
     let config = BuildingConfig {
@@ -16712,7 +16754,7 @@ pub fn generate_buildings(
         &facade,
         Some(room_fill),
     );
-    facade_kit::generate_loggias(editor, element, &config, &facade, room_fill);
+    let loggia_cells = facade_kit::generate_loggias(editor, element, &config, &facade, room_fill);
 
     // A courtyard ring's normals point into the building, so its glass
     // stays in the wall plane.
@@ -16967,10 +17009,16 @@ pub fn generate_buildings(
             } else {
                 Vec::new()
             };
+            // Loggias are outdoors: nothing furnishes them or relays their slab.
+            let interior_footprint: Vec<(i32, i32)> = cached_floor_area
+                .iter()
+                .copied()
+                .filter(|c| !loggia_cells.contains(c))
+                .collect();
             generate_building_interior(
                 editor,
                 &InteriorRequest {
-                    footprint: &cached_floor_area,
+                    footprint: &interior_footprint,
                     floor_levels: &floor_levels,
                     start_y_offset,
                     building_height: effective_building_height,

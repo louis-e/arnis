@@ -1,7 +1,5 @@
-//! Porches, verandas and engawa: a detached house's wall steps two blocks in
-//! along one or two free sides, the strip in front of it becomes a deck on
-//! posts under the main roof's eave, or under a roof of its own at the
-//! ground-storey ceiling where the house has an upper storey.
+//! Porches, verandas and engawa: a house's wall steps two blocks in along one
+//! side, and the strip becomes a deck on posts under the eave or a roof of its own.
 
 use super::*;
 use crate::element_processing::building_facade::SegmentFacade;
@@ -10,7 +8,7 @@ use crate::element_processing::building_facade::SegmentFacade;
 pub(super) enum PorchKind {
     /// North American front porch: deck, posts, railing.
     Porch,
-    /// Australian and New Zealand veranda, round a corner on some.
+    /// Australian and New Zealand veranda.
     Veranda,
     /// Japanese engawa on the garden side: deck and posts, no railing.
     Engawa,
@@ -34,8 +32,6 @@ pub(super) struct PorchInputs<'a> {
     pub(super) footprint_m2: f64,
     pub(super) attached: bool,
     pub(super) start_year: Option<i32>,
-    pub(super) road: &'a CoordinateBitmap,
-    pub(super) footprints: &'a CoordinateBitmap,
     /// Stands on residential land, where an untyped small building is a house.
     pub(super) residential_land: bool,
     pub(super) roof_type: RoofType,
@@ -43,31 +39,24 @@ pub(super) struct PorchInputs<'a> {
     pub(super) own_roof: bool,
 }
 
-/// The side of the house facing the nearest road, however deep its front
-/// yard: a suburban house stands farther back than a street front is looked for.
-fn road_side(inp: &PorchInputs) -> Option<usize> {
-    let nodes = &inp.element.nodes;
-    let own: FnvHashSet<(i32, i32)> = building_inset::ring_cells(nodes).collect();
-    let mut best: Option<(i32, usize)> = None;
-    for (i, seg) in inp.facade.segments.iter().enumerate() {
-        let Some(seg) = seg else { continue };
-        let (a, b) = (&nodes[i], &nodes[i + 1]);
-        let mid = ((a.x + b.x) / 2, (a.z + b.z) / 2);
-        let (nx, nz) = seg.normal;
-        for d in 1..=32 {
-            let c = (mid.0 + nx * d, mid.1 + nz * d);
-            if inp.road.contains(c.0, c.1) {
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, i));
-                }
-                break;
+/// The outline edge a mapped entrance stands on, where the door goes first.
+fn entrance_edge(nodes: &[ProcessedNode], segs: &[Option<SegmentFacade>]) -> Option<usize> {
+    let n = segs.len();
+    (0..n)
+        .find(|&k| {
+            let tags = &nodes[k].tags;
+            [tags.get("entrance"), tags.get("door")]
+                .iter()
+                .flatten()
+                .any(|v| v.as_str() != "no")
+        })
+        .map(|k| {
+            if segs[k].is_some() {
+                k
+            } else {
+                (k + n - 1) % n
             }
-            if d > 2 && inp.footprints.contains(c.0, c.1) && !own.contains(&c) {
-                break;
-            }
-        }
-    }
-    best.map(|(_, i)| i)
+        })
 }
 
 fn is_detached_house(inp: &PorchInputs) -> bool {
@@ -119,9 +108,7 @@ fn straight_with(segs: &[Option<SegmentFacade>], i: usize) -> Vec<usize> {
     out
 }
 
-/// Whether the outline is a rectangle near enough that its roof has no wing,
-/// valley or extra hip to meet a porch: four corners and most of the
-/// smallest rectangle round it filled.
+/// Four corners filling most of the smallest rectangle round them: no wing or valley.
 fn near_rectangle(nodes: &[ProcessedNode]) -> bool {
     let n = nodes.len().saturating_sub(1);
     if n < 4 {
@@ -246,7 +233,10 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
             .filter(|(_, s)| s.class != FacadeClass::Street && s.class != FacadeClass::Party)
             .max_by_key(|(i, s)| (s.normal == (0, 1), len_of(&straight_with(segs, *i))))
             .map(|(i, _)| i),
-        _ => inp.facade.front_segment.or_else(|| road_side(inp)),
+        // Where the door goes: a mapped entrance, the front, else the longest free wall.
+        _ => entrance_edge(&inp.element.nodes, segs)
+            .or(inp.facade.front_segment)
+            .or_else(|| longest_free_segment(inp.facade)),
     }?;
     let run = straight_with(segs, side);
     // A run off the grid jogs every few blocks, and its porch roof with it;
@@ -261,14 +251,22 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
     if len_of(&run) < 7 || !on_grid || !convex_ends(inp.element, &run) || !near_rectangle(nodes) {
         return None;
     }
-    // Under a storey the porch roofs itself against the wall. On a plain
-    // rectangle a gable or hip either covers the whole run with its eave or,
-    // at a gable end, none of it, where the porch takes a roof of its own.
+    // Under a storey the porch roofs itself. Else it sits under a straight
+    // eave: any side of a hip, the long side of a gable (ridge along the longer side).
+    let (nx, nz) = segs[side].as_ref().map_or((0, 0), |s| s.normal);
+    let depth = {
+        let along = nodes.iter().map(|p| p.x * nx + p.z * nz);
+        along.clone().max().unwrap_or(0) - along.min().unwrap_or(0) + 1
+    };
+    let tagged_ridge = ["roof:direction", "roof:orientation"]
+        .iter()
+        .any(|k| inp.element.tags.contains_key(*k));
     let eave_side = inp.own_roof
-        || matches!(
-            inp.roof_type,
-            RoofType::Gabled | RoofType::Hipped | RoofType::Pyramidal
-        );
+        || match inp.roof_type {
+            RoofType::Hipped | RoofType::Pyramidal => true,
+            RoofType::Gabled => len_of(&run) >= depth && !tagged_ridge,
+            _ => false,
+        };
     if !eave_side {
         return None;
     }
@@ -281,6 +279,68 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
         edges[j] = true;
     }
     Some(Porch { kind, edges })
+}
+
+/// Whether the house's door lands on the porch: a mapped entrance on the porch
+/// run, or else the door the stepped walls' plan places, on the porch side.
+pub(super) fn door_on_porch(
+    outline: &ProcessedWay,
+    porch: &Porch,
+    stepped: &ProcessedWay,
+    plan: &FacadePlan,
+) -> bool {
+    let nodes = &outline.nodes;
+    let n = nodes.len().saturating_sub(1);
+    let on_run = |k: usize| {
+        porch.edges.get(k).copied().unwrap_or(false)
+            || porch
+                .edges
+                .get((k + n - 1) % n.max(1))
+                .copied()
+                .unwrap_or(false)
+    };
+    let mapped: Vec<usize> = (0..n)
+        .filter(|&k| {
+            let tags = &nodes[k].tags;
+            [tags.get("entrance"), tags.get("door")]
+                .iter()
+                .flatten()
+                .any(|v| v.as_str() != "no")
+        })
+        .collect();
+    if !mapped.is_empty() {
+        return mapped.into_iter().any(on_run);
+    }
+    let Some(j) = porch.edges.iter().position(|&e| e) else {
+        return false;
+    };
+    let outward = outward_side(nodes);
+    let normal = compute_outward_normal(
+        nodes[j].x,
+        nodes[j].z,
+        nodes[j + 1].x,
+        nodes[j + 1].z,
+        outward,
+    );
+    // As plan_synthetic_entrance: the front, else the longest free wall, passing over one too short.
+    let too_short = |i: usize| {
+        let span = match (stepped.nodes.get(i), stepped.nodes.get(i + 1)) {
+            (Some(a), Some(b)) => (a.x - b.x).abs().max((a.z - b.z).abs()) + 1,
+            _ => 0,
+        };
+        plan.segments
+            .get(i)
+            .and_then(|s| s.as_ref())
+            .is_none_or(|s| s.len < 4)
+            || span < 5
+    };
+    let door = plan.front_segment.or_else(|| longest_free_segment(plan));
+    let door = match door {
+        Some(i) if too_short(i) => longest_free_segment(plan).filter(|&i| !too_short(i)),
+        d => d,
+    };
+    door.and_then(|i| plan.segments.get(i)?.as_ref())
+        .is_some_and(|s| s.normal == normal)
 }
 
 /// A porch edge's outer row of cells and its outward normal.
@@ -349,10 +409,9 @@ pub(super) fn generate(
     let abs = config.abs_terrain_offset;
     let s = config.start_y_offset;
     let force = Some(&[][..]);
-    let (deck, post_block, rail_block) = match porch.kind {
-        PorchKind::Porch => (SPRUCE_SLAB, BIRCH_FENCE, BIRCH_FENCE),
-        PorchKind::Veranda => (SPRUCE_SLAB, BIRCH_FENCE, BIRCH_FENCE),
-        PorchKind::Engawa => (DARK_OAK_SLAB, DARK_OAK_FENCE, DARK_OAK_FENCE),
+    let (deck, fence) = match porch.kind {
+        PorchKind::Porch | PorchKind::Veranda => (SPRUCE_SLAB, BIRCH_FENCE),
+        PorchKind::Engawa => (DARK_OAK_SLAB, DARK_OAK_FENCE),
     };
     let plinth = base_course_for_wall(config.wall_block);
     let rows = porch_rows(outline, porch, strip);
@@ -396,13 +455,21 @@ pub(super) fn generate(
         }
         // Posts evenly along the outer row, the ends included.
         let spans = (((n - 1) as f64) / 3.0).round().max(1.0) as usize;
-        let posts: Vec<usize> = (0..=spans)
-            .map(|i| (i * (n - 1) + spans / 2) / spans)
-            .collect();
         let door = |c: (i32, i32)| facade.is_door(inner(c).0, inner(c).1);
         let gap: Vec<bool> = (0..n)
             .map(|i| (i.saturating_sub(1)..=(i + 1).min(n - 1)).any(|j| door(line[j])))
             .collect();
+        // A post in the door's gap moves to the nearest cell beside it.
+        let mut posts: Vec<usize> = Vec::new();
+        for i in 0..=spans {
+            let at = (i * (n - 1) + spans / 2) / spans;
+            let free = (0..n)
+                .filter(|&k| !gap[k] && !posts.contains(&k))
+                .min_by_key(|&k| k.abs_diff(at));
+            if let Some(k) = free {
+                posts.push(k);
+            }
+        }
         // The main eave over each cell of the outer row, before the posts go up.
         let eave: Vec<Option<i32>> = line
             .iter()
@@ -434,7 +501,7 @@ pub(super) fn generate(
                 for y in s + 1..=to {
                     editor.set_block_with_properties_absolute(
                         crate::element_processing::connected_blocks::connected_fence(
-                            post_block, false, false, false, false,
+                            fence, false, false, false, false,
                         ),
                         c.0,
                         y + abs,
@@ -447,7 +514,7 @@ pub(super) fn generate(
                 let along = (-nz, nx);
                 editor.set_block_with_properties_absolute(
                     crate::element_processing::connected_blocks::connected_fence(
-                        rail_block,
+                        fence,
                         along.1 != 0,
                         along.1 != 0,
                         along.0 != 0,
@@ -461,7 +528,7 @@ pub(super) fn generate(
                 );
             }
             // Steps down to the path before the door.
-            if gap[i] && porch.kind != PorchKind::Engawa && args.terrain() {
+            if gap[i] && !post && porch.kind != PorchKind::Engawa && args.terrain() {
                 for d in 1..=3 {
                     let (sx, sz) = (c.0 + nx * d, c.1 + nz * d);
                     let ground = editor.terrain_level(sx, sz).unwrap_or(args.ground_level);

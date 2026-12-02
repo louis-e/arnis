@@ -117,11 +117,8 @@ fn free_edges_by(
         .collect()
 }
 
-/// The ring with each edge moved inward by its depth in blocks, the corners
-/// where two moved edges meet mitred, and a step where a moved edge runs on
-/// straight into one that stays. `depths[i]` is the edge from `nodes[i]` to
-/// `nodes[i + 1]`. None where the ring is open, degenerate or too sharp to
-/// move cleanly.
+/// The ring with edge `i` (`nodes[i]` to `nodes[i + 1]`) moved in `depths[i]`
+/// blocks, corners mitred; None where it is open, degenerate or too sharp.
 fn inset_ring_by(nodes: &[ProcessedNode], depths: &[i32]) -> Option<Vec<ProcessedNode>> {
     let n = nodes.len().checked_sub(1)?;
     if n < 3 || depths.len() != n {
@@ -437,9 +434,7 @@ fn inset_with(
     inset_by(nodes, own, outline, &depths, false)
 }
 
-/// The walls of a detached house stepped in a block under its eave and two
-/// along the edges flagged in `porch`, which must stand free, for a porch
-/// under a roof. None where the step leaves too little house.
+/// A house's free walls stepped in one block, two along the free `porch` edges.
 pub(crate) fn porch_inset(
     nodes: &[ProcessedNode],
     fill: &[(i32, i32)],
@@ -459,8 +454,7 @@ pub(crate) fn porch_inset(
     inset_by(nodes, &own, &outline, &depths, true)
 }
 
-/// `inset_with` by a depth per edge. A porch house keeps the room its porch
-/// roof gives it, so only its span is checked, not how many rings it keeps.
+/// `inset_with` by a depth per edge; a porch house only has its span checked.
 fn inset_by(
     nodes: &[ProcessedNode],
     own: &FnvHashSet<(i32, i32)>,

@@ -1,5 +1,5 @@
-//! Facade kit: loggias, striped shop awnings and segmental window heads. Each comes on a share of the buildings where real ones have it,
-//! rolled once per building, and repeats per bay and storey.
+//! Facade kit: loggias, striped shop awnings and segmental window heads,
+//! each rolled once per building and repeated per bay and storey.
 
 use super::*;
 
@@ -21,8 +21,8 @@ pub(super) struct Loggia {
     /// Every bay, or every other one in stacks.
     every: i32,
     parapet: Parapet,
-    /// Window and pier widths of the whole building, if the loggias set them.
-    bays: Option<BayRhythm>,
+    /// Window and pier widths of the whole building.
+    bays: BayRhythm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,9 +148,45 @@ fn roll(seed: u64, salt: u64) -> f64 {
     element_rng(seed ^ salt).random::<f64>()
 }
 
-/// Loggias on post-war and later flats where they are the habit: Japan, Korea
-/// and China, southern Europe and Latin America, and the estates of Central
-/// and Eastern Europe.
+/// Post-war fabric: dated so, or undated and unrendered, free-standing of five
+/// storeys or a long flat-roofed slab.
+fn postwar(config: &BuildingConfig, inp: &KitInputs) -> bool {
+    if let Some(y) = inp.start_year {
+        return y >= 1945;
+    }
+    let five = storeys(config) >= 5;
+    match config.era {
+        ArchEra::PostWarPanel | ArchEra::Contemporary => true,
+        ArchEra::Unknown => {
+            !config.dressed
+                || (five && !inp.roof_ctx.attached)
+                || (five && inp.flat_roof && is_slab(&inp.element.nodes, inp.roof_ctx.scale))
+        }
+        _ => false,
+    }
+}
+
+/// Clearly pre-1914 fabric: dated so, listed, or of a pre-war era, and never
+/// what `postwar` reads as post-war.
+fn pre_1914(config: &BuildingConfig, inp: &KitInputs) -> bool {
+    let listed = ["heritage", "listed_status", "historic"]
+        .iter()
+        .any(|k| inp.element.tags.get(*k).is_some_and(|v| v != "no"));
+    match inp.start_year {
+        Some(y) => y < 1914,
+        None => {
+            !postwar(config, inp)
+                && (listed
+                    || matches!(
+                        config.era,
+                        ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar
+                    ))
+        }
+    }
+}
+
+/// Loggias on post-war and later flats in East Asia, southern Europe, Latin
+/// America and the estates of Central and Eastern Europe.
 fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
     use MaterialRegion as M;
     if !housing(config, inp)
@@ -170,6 +206,7 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
                 | WindowArchetype::Ribbon
         )
         || storeys(config) < 4
+        || pre_1914(config, inp)
     {
         return None;
     }
@@ -177,18 +214,7 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
         config.era,
         ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar
     );
-    // Undated European fabric reads as old; a free-standing block of five
-    // storeys, or a long flat-roofed slab, is post-war.
-    let five = storeys(config) >= 5;
-    let postwar = match config.era {
-        ArchEra::PostWarPanel | ArchEra::Contemporary => true,
-        ArchEra::Unknown => {
-            !config.dressed
-                || (five && !inp.roof_ctx.attached)
-                || (five && inp.flat_roof && is_slab(&inp.element.nodes))
-        }
-        _ => false,
-    };
+    let postwar = postwar(config, inp);
     let materials = inp.roof_ctx.materials;
     let chance = match materials {
         M::Japan | M::Korea | M::EastAsia if !old => 0.5,
@@ -212,9 +238,7 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
         (0, 0)
     };
     let asia = matches!(materials, M::Japan | M::Korea | M::EastAsia);
-    // East Asian slabs run their loggias the width of the flat between thin
-    // cross walls; elsewhere a loggia three wide sits in every bay or in
-    // stacks between stacks of windows.
+    // East Asia runs them the width of the flat; elsewhere every bay or in stacks.
     let (every, bays) = if asia {
         let window = if rng.random_bool(0.5) { 4 } else { 3 };
         (
@@ -244,9 +268,7 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
             },
         )
     };
-    // A parapet in the wall's own block reads as a window made smaller, so a
-    // solid one is a panel one step off the wall's tone; a wall with no such
-    // step, or a storey of three rows, takes a rail.
+    // A solid parapet is a panel a tone off the wall; else, or in a low storey, a rail.
     let tones = near_tones(config.wall_block);
     let solid = config.floor_cycle >= 4 && rng.random_bool(0.6) && !tones.is_empty();
     let parapet = if solid {
@@ -260,7 +282,7 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
         faces: [front, back],
         every,
         parapet,
-        bays: Some(bays),
+        bays,
     })
 }
 
@@ -281,19 +303,20 @@ fn housing(config: &BuildingConfig, inp: &KitInputs) -> bool {
     }
 }
 
-/// A long, thin block: a wall forty blocks or more, about a flat and a stair deep.
-fn is_slab(nodes: &[ProcessedNode]) -> bool {
+/// A long, thin block: a wall of 40 m or more, about 16 m deep.
+fn is_slab(nodes: &[ProcessedNode], scale: f64) -> bool {
+    let scale = scale.max(0.1);
     let longest = nodes
         .windows(2)
         .map(|w| f64::from(w[1].x - w[0].x).hypot(f64::from(w[1].z - w[0].z)))
         .fold(0.0, f64::max);
-    longest >= 40.0 && ring_area_blocks(nodes) / longest <= 16.0
+    longest >= 40.0 * scale && ring_area_blocks(nodes) / longest <= 16.0 * scale
 }
 
 /// The bays a loggia building lays its walls out in.
 pub(super) fn bays(kit: &FacadeKit, bays: BayRhythm, surrounds: bool) -> BayRhythm {
-    if let Some(own) = kit.loggia.and_then(|l| l.bays) {
-        return own;
+    if let Some(l) = kit.loggia {
+        return l.bays;
     }
     // Arches either side of a pier need a block of wall between them.
     if kit.segmental && !surrounds {
@@ -323,18 +346,18 @@ pub(super) fn loggia_block(
     })
 }
 
-/// Carves the loggias the wall left open: room a block deep behind the
-/// opening, the glass two back, the piers beside them run back to it, and a
-/// rail in the opening where the parapet is one.
+/// Carves the loggias the wall left open, a block deep with the glass behind;
+/// returns the cells carved, which the interior leaves alone.
 pub(super) fn generate_loggias(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
     config: &BuildingConfig,
     facade: &FacadePlan,
     floor: &FnvHashSet<(i32, i32)>,
-) {
+) -> FnvHashSet<(i32, i32)> {
+    let mut carved = FnvHashSet::default();
     let Some(l) = config.kit.loggia else {
-        return;
+        return carved;
     };
     let columns = facade_columns(&element.nodes, config);
     let ring: FnvHashSet<(i32, i32)> = columns.iter().map(|c| (c.x, c.z)).collect();
@@ -358,6 +381,7 @@ pub(super) fn generate_loggias(
         if !here && !beside {
             continue;
         }
+        carved.extend((1..=2).map(back).filter(|&c| open(c)));
         let along = if nx != 0 { (0, 1) } else { (1, 0) };
         for h in config.ground_floor_top() + 1..=top {
             let r = config.floor_row(h);
@@ -437,6 +461,7 @@ pub(super) fn generate_loggias(
             }
         }
     }
+    carved
 }
 
 /// Stripes on a share of shop awnings, most in Europe.
@@ -461,9 +486,7 @@ fn pick_stripes(config: &BuildingConfig, inp: &KitInputs) -> Option<[Block; 2]> 
     Some(PAIRS[rng.random_range(0..PAIRS.len())])
 }
 
-/// The trapdoors of a striped awning at a shop window column: the upper row
-/// a block out under the sign band, a lower row a block further out and down
-/// where the ground floor is tall enough, the stripes running down the slope.
+/// A striped awning at a shop window column, two rows where the storey allows.
 pub(super) fn striped_awning(
     editor: &mut WorldEditor,
     config: &BuildingConfig,
@@ -471,11 +494,10 @@ pub(super) fn striped_awning(
     stripes: [Block; 2],
     y: i32,
 ) -> bool {
-    // A window of one or two stripes reads as a plain awning of the paler wood.
+    // Narrow windows, and those a corner cuts short, keep the plain awning.
     let BaySlot::Window { k, width, .. } = wc.shop_slot() else {
         return false;
     };
-    // Nor a window the corner cuts short.
     let first = wc.pos - k;
     if width < 3 || first < 1 || first + width > wc.shop.len - 1 {
         return false;
@@ -510,11 +532,7 @@ fn pick_segmental(config: &BuildingConfig, inp: &KitInputs) -> bool {
         || !config.dressed
         || config.coursed
         || config.condition != BuildingCondition::Normal
-        || inp.start_year.is_some_and(|y| y >= 1914)
-        || !matches!(
-            config.era,
-            ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar | ArchEra::Unknown
-        )
+        || !pre_1914(config, inp)
         || !matches!(
             config.window_archetype,
             WindowArchetype::Portrait | WindowArchetype::Wide
@@ -524,8 +542,6 @@ fn pick_segmental(config: &BuildingConfig, inp: &KitInputs) -> bool {
         || config.wall_block.name().contains("concrete")
         // A band on every floor line runs into the heads.
         || config.floor_band.is_some()
-        // An undated flat-roofed block is more likely modern than nineteenth-century.
-        || (config.era == ArchEra::Unknown && inp.flat_roof)
         // The town blocks of the nineteenth century, not the older houses of the old towns.
         || storeys(config) < 4
         || !straight_wall(inp, (0, 0), 6)
@@ -545,7 +561,7 @@ pub(super) fn segmental_head(
     tangent: (i32, i32),
     h: i32,
     stair: Block,
-) -> bool {
+) {
     let (nx, nz) = wc.normal;
     let (lx, lz) = (wc.x + nx, wc.z + nz);
     let y = h + config.abs_terrain_offset;
@@ -557,7 +573,7 @@ pub(super) fn segmental_head(
         .rev()
         .find(|&r| config.floor_row(r) == 0);
     if attic.is_none_or(|a| h >= a) {
-        return false;
+        return;
     }
     let head = |c: ColumnFacade| glazed_at(h - 1, config, c) && !glazed_at(h, config, c);
     if wc.slot().is_wide_window() {
@@ -570,9 +586,8 @@ pub(super) fn segmental_head(
                 Some(&[AIR]),
                 None,
             );
-            return true;
         }
-        return false;
+        return;
     }
     // A springer on the pier column next to the window, rising toward it.
     for side in [-1, 1] {
@@ -600,9 +615,8 @@ pub(super) fn segmental_head(
             Some(&[AIR]),
             None,
         );
-        return true;
+        return;
     }
-    false
 }
 
 #[cfg(test)]
@@ -635,11 +649,23 @@ mod tests {
     fn world_of(
         ll: LLBBox,
         id: u64,
-        (x0, z0, x1, z1): (i32, i32, i32, i32),
+        rect: (i32, i32, i32, i32),
         tags: &[(&str, &str)],
     ) -> HashMap<(i32, i32, i32), Block> {
+        world_back(ll, id, rect, 2, tags, false)
+    }
+
+    /// `world_of` with the road's near edge `back` blocks north of the building.
+    fn world_back(
+        ll: LLBBox,
+        id: u64,
+        (x0, z0, x1, z1): (i32, i32, i32, i32),
+        back: i32,
+        tags: &[(&str, &str)],
+        interior: bool,
+    ) -> HashMap<(i32, i32, i32), Block> {
         let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
-        let road = bitmap_with_rect(&xz, 0, z0 - 5, 69, z0 - 2);
+        let road = bitmap_with_rect(&xz, 0, z0 - back - 3, 69, z0 - back);
         let footprints = bitmap_with_rect(&xz, x0, z0, x1, z1);
         let way = rect_way(id, x0, z0, x1, z1, tags);
         let mut editor = test_editor_at(&xz, ll);
@@ -660,7 +686,9 @@ mod tests {
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
         };
-        generate_buildings(&mut editor, &way, &args(), None, None, &ctx, way.id);
+        let mut args = args();
+        args.interior = interior;
+        generate_buildings(&mut editor, &way, &args, None, None, &ctx, way.id);
         let mut out = HashMap::new();
         for x in 0..70 {
             for z in 0..60 {
@@ -746,36 +774,35 @@ mod tests {
         let mut seen = 0;
         for id in 1100..1140u64 {
             let w = world(tokyo(), id, flats);
-            let cells = loggia_cells(&w);
-            if cells == 0 {
+            if loggia_cells(&w) == 0 {
                 continue;
             }
             seen += 1;
-            // Every opened column stands on a parapet or rail in the wall plane, no glass there.
-            for (&(x, y, z), &b) in &w {
-                if z != 22 || !is_glass(b) {
-                    continue;
-                }
-                if w.get(&(x, y, 20))
-                    .is_some_and(|&f| is_glass(f) && f != GLASS_PANE)
-                {
-                    panic!("way {id}: glass in the plane before the loggia at {x},{y}");
+            let at = |x: i32, y: i32, z: i32| w.get(&(x, y, z)).copied().unwrap_or(AIR);
+            // A loggia row: open room a block in, glass two in.
+            let open = |x: i32, y: i32| at(x, y, 21) == AIR && is_glass(at(x, y, 22));
+            for x in 10..=45 {
+                for y in 1..110 {
+                    if !open(x, y) {
+                        continue;
+                    }
+                    let b = at(x, y, 20);
+                    assert!(
+                        !is_glass(b) || b == GLASS_PANE,
+                        "way {id}: glass in the plane before the loggia at {x},{y}"
+                    );
+                    // The lowest row of each storey's opening stands on a parapet or rail.
+                    if !open(x, y - 1) {
+                        assert!(b != AIR, "way {id}: no parapet or rail at {x},{y}");
+                    }
+                    assert!(
+                        at(x, y, 19) == AIR || at(x, y, 20) != AIR,
+                        "way {id}: something hangs before an open loggia at {x},{y}"
+                    );
                 }
             }
-            // Nothing floats a block out before a loggia.
-            let out = w
-                .iter()
-                .filter(|&(&(x, y, z), &b)| {
-                    z == 19
-                        && b != AIR
-                        && y > 8
-                        && w.get(&(x, y, 22)).is_some_and(|&g| is_glass(g))
-                        && w.get(&(x, y, 20)).is_none_or(|&f| f == AIR)
-                })
-                .count();
-            assert_eq!(out, 0, "way {id}: something hangs before an open loggia");
         }
-        assert!(seen > 0, "no loggias among 40 Tokyo flats");
+        assert!(seen > 0, "no loggias among 40 Tokyo towers");
     }
 
     #[test]
@@ -789,18 +816,36 @@ mod tests {
         let mut seen = 0;
         for id in 1200..1260u64 {
             let w = world(prague(), id, old);
-            // A bottom stair beside a top stair, a block out from the street front.
-            let springer = w.iter().any(|(&(x, y, z), &b)| {
-                z == 19
-                    && b.name().ends_with("_stairs")
-                    && w.get(&(x + 1, y, z))
-                        .is_some_and(|n| n.name().ends_with("_stairs"))
+            let stair = |x: i32, y: i32, z: i32| {
+                w.get(&(x, y, z))
+                    .is_some_and(|b| b.name().ends_with("_stairs"))
+            };
+            // Repeated runs of a window plus two springers; hoods and cornices differ.
+            let arch = (18..=21).any(|z| {
+                (1..60).any(|y| {
+                    let mut runs = 0;
+                    let mut x = 8;
+                    while x <= 47 {
+                        if !stair(x, y, z) {
+                            x += 1;
+                            continue;
+                        }
+                        let start = x;
+                        while stair(x, y, z) {
+                            x += 1;
+                        }
+                        if (4..=5).contains(&(x - start)) {
+                            runs += 1;
+                        }
+                    }
+                    runs >= 3
+                })
             });
-            if springer {
+            if arch {
                 seen += 1;
             }
         }
-        assert!(seen > 0, "no segmental heads among 60 old Prague fronts");
+        assert!(seen > 0, "no segmental arches among 60 old Prague fronts");
     }
 
     #[test]
@@ -828,5 +873,98 @@ mod tests {
             (3..20).contains(&with),
             "{with} of 20 pre-war houses got porches"
         );
+    }
+
+    #[test]
+    fn a_porch_always_has_the_door() {
+        let house: &[(&str, &str)] = &[
+            ("building", "house"),
+            ("building:levels", "2"),
+            ("roof:shape", "gabled"),
+            ("start_date", "1910"),
+        ];
+        let chicago = LLBBox::new(41.88, -87.80, 41.89, -87.79).unwrap();
+        // Narrow and deep, its front ten blocks back from the road.
+        let mut porches = 0;
+        for (id, (x0, z0, x1, z1)) in (1600..1640u64)
+            .map(|id| (id, (30, 25, 37, 38)))
+            .chain((1640..1680u64).map(|id| (id, (30, 25, 39, 40))))
+        {
+            let w = world_back(chicago, id, (x0, z0, x1, z1), 11, house, false);
+            let post = |x: i32, z: i32| {
+                (1..8).any(|y| {
+                    w.get(&(x, y, z)) == Some(&BIRCH_FENCE)
+                        && w.get(&(x, y - 1, z))
+                            .is_some_and(|d| d.name().ends_with("_slab"))
+                })
+            };
+            let door = |x: i32, z: i32| {
+                (1..8).any(|y| {
+                    w.get(&(x, y, z))
+                        .is_some_and(|b| b.name().ends_with("_door"))
+                })
+            };
+            // Posts away from the corners, which two sides share.
+            let sides = [
+                (
+                    (x0 + 1..x1).any(|x| post(x, z0)),
+                    (x0..=x1).any(|x| door(x, z0 + 2)),
+                ),
+                (
+                    (x0 + 1..x1).any(|x| post(x, z1)),
+                    (x0..=x1).any(|x| door(x, z1 - 2)),
+                ),
+                (
+                    (z0 + 1..z1).any(|z| post(x0, z)),
+                    (z0..=z1).any(|z| door(x0 + 2, z)),
+                ),
+                (
+                    (z0 + 1..z1).any(|z| post(x1, z)),
+                    (z0..=z1).any(|z| door(x1 - 2, z)),
+                ),
+            ];
+            for (porch, has_door) in sides {
+                assert!(!porch || has_door, "way {id}: a porch without the door");
+                porches += usize::from(porch);
+            }
+        }
+        assert!(porches > 0, "no porch on any of the deep houses");
+    }
+
+    #[test]
+    fn interiors_leave_loggias_alone() {
+        let tower: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "16"),
+            ("start_date", "1985"),
+        ];
+        let mut seen = 0;
+        for id in 1100..1130u64 {
+            let rect = (10, 20, 45, 36);
+            let plain = world_back(tokyo(), id, rect, 2, tower, false);
+            if loggia_cells(&plain) == 0 {
+                continue;
+            }
+            let furnished = world_back(tokyo(), id, rect, 2, tower, true);
+            seen += 1;
+            for (&(x, y, z), &b) in &plain {
+                let loggia = (21..=22).contains(&z)
+                    && plain.get(&(x, y, 21)).is_some_and(|&a| a == AIR)
+                    && plain.get(&(x, y, 22)).is_some_and(|&g| is_glass(g));
+                let slab = (21..=22).contains(&z)
+                    && [y - 1, y + 1].iter().any(|&v| {
+                        plain.get(&(x, v, 21)).is_some_and(|&a| a == AIR)
+                            && plain.get(&(x, v, 22)).is_some_and(|&g| is_glass(g))
+                    });
+                if loggia || slab {
+                    assert_eq!(
+                        furnished.get(&(x, y, z)),
+                        Some(&b),
+                        "way {id}: the interior changed a loggia at {x},{y},{z}"
+                    );
+                }
+            }
+        }
+        assert!(seen > 0, "no loggias among 30 Tokyo towers");
     }
 }
