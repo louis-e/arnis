@@ -46,6 +46,19 @@ pub(crate) fn fronting_highway(highway: &str) -> bool {
     )
 }
 
+/// A way a building fronts: a street, the sidewalk along one, or the edge of a square.
+fn fronting_way(highway: &str, tags: &std::collections::HashMap<String, String>) -> bool {
+    let area = tags.get("area").is_some_and(|v| v == "yes");
+    if area {
+        return highway == "pedestrian";
+    }
+    fronting_highway(highway)
+        || (matches!(highway, "footway" | "path" | "cycleway")
+            && ["footway", "path", "cycleway"]
+                .iter()
+                .any(|k| tags.get(*k).is_some_and(|v| v == "sidewalk")))
+}
+
 /// What each paved cell can make of the wall facing it: 1 a street front, 2 a service way
 /// (driveway, alley, parking aisle), 3 a footway or path. And where driveways end.
 pub struct StreetRanks {
@@ -71,9 +84,10 @@ impl StreetRanks {
             let Some(highway) = w.tags.get("highway").map(String::as_str) else {
                 continue;
             };
+            let square = highway == "pedestrian" && w.tags.get("area").is_some_and(|v| v == "yes");
             let below = w.tags.get("tunnel").is_some_and(|t| t != "no")
                 || w.tags.get("indoor").is_some_and(|v| v == "yes")
-                || w.tags.get("area").is_some_and(|v| v == "yes")
+                || (w.tags.get("area").is_some_and(|v| v == "yes") && !square)
                 || w.tags
                     .get("level")
                     .and_then(|l| l.parse::<i32>().ok())
@@ -87,7 +101,7 @@ impl StreetRanks {
                 end.0 += if k == 0 || k == last { 1 } else { 2 };
                 end.1 |= highway == "service" && (k == 0 || k == last);
             }
-            if !fronting_highway(highway) {
+            if !fronting_way(highway, &w.tags) {
                 continue;
             }
             let r = highway_block_range(highway, &w.tags, scale).max(1);
@@ -928,6 +942,22 @@ mod tests {
             carriageway: Arc::new(c),
             drive_ends,
         }
+    }
+
+    #[test]
+    fn a_sidewalk_or_square_fronts_and_a_plain_footway_does_not() {
+        let tags = |kv: &[(&str, &str)]| -> std::collections::HashMap<String, String> {
+            kv.iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
+        };
+        assert!(fronting_way("footway", &tags(&[("footway", "sidewalk")])));
+        assert!(fronting_way("pedestrian", &tags(&[("area", "yes")])));
+        assert!(fronting_way("residential", &tags(&[])));
+        assert!(!fronting_way("footway", &tags(&[])));
+        assert!(!fronting_way("footway", &tags(&[("footway", "crossing")])));
+        assert!(!fronting_way("service", &tags(&[("service", "alley")])));
+        assert!(!fronting_way("footway", &tags(&[("area", "yes")])));
     }
 
     #[test]
