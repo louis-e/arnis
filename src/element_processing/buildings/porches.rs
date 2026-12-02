@@ -38,6 +38,9 @@ pub(super) struct PorchInputs<'a> {
     pub(super) footprints: &'a CoordinateBitmap,
     /// Stands on residential land, where an untyped small building is a house.
     pub(super) residential_land: bool,
+    pub(super) roof_type: RoofType,
+    /// The house has a storey over the porch, which then takes a roof of its own.
+    pub(super) own_roof: bool,
 }
 
 /// The side of the house facing the nearest road, however deep its front
@@ -114,6 +117,48 @@ fn straight_with(segs: &[Option<SegmentFacade>], i: usize) -> Vec<usize> {
         out.push(j);
     }
     out
+}
+
+/// Whether the outline is a rectangle near enough that its roof has no wing,
+/// valley or extra hip to meet a porch: four corners and most of the
+/// smallest rectangle round it filled.
+fn near_rectangle(nodes: &[ProcessedNode]) -> bool {
+    let n = nodes.len().saturating_sub(1);
+    if n < 4 {
+        return false;
+    }
+    let at = |i: usize| (f64::from(nodes[i % n].x), f64::from(nodes[i % n].z));
+    let corners = (0..n)
+        .filter(|&i| {
+            let (p, v, q) = (at(i + n - 1), at(i), at(i + 1));
+            let (ax, az) = (v.0 - p.0, v.1 - p.1);
+            let (bx, bz) = (q.0 - v.0, q.1 - v.1);
+            let (la, lb) = (ax.hypot(az), bx.hypot(bz));
+            la > 0.0 && lb > 0.0 && (ax * bx + az * bz) / (la * lb) < 0.9
+        })
+        .count();
+    if corners != 4 {
+        return false;
+    }
+    let area = ring_area_blocks(nodes);
+    let box_area = (0..n)
+        .filter_map(|i| {
+            let (p, q) = (at(i), at(i + 1));
+            let len = (q.0 - p.0).hypot(q.1 - p.1);
+            (len > 0.0).then(|| {
+                let (ux, uz) = ((q.0 - p.0) / len, (q.1 - p.1) / len);
+                let (mut u, mut v) = ((f64::MAX, f64::MIN), (f64::MAX, f64::MIN));
+                for k in 0..n {
+                    let (x, z) = at(k);
+                    let (a, b) = (x * ux + z * uz, z * ux - x * uz);
+                    u = (u.0.min(a), u.1.max(a));
+                    v = (v.0.min(b), v.1.max(b));
+                }
+                (u.1 - u.0) * (v.1 - v.0)
+            })
+        })
+        .fold(f64::MAX, f64::min);
+    area >= 0.85 * box_area
 }
 
 /// Whether the run of edges ends on convex corners both ways, a whole side
@@ -204,7 +249,27 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
         _ => inp.facade.front_segment.or_else(|| road_side(inp)),
     }?;
     let run = straight_with(segs, side);
-    if len_of(&run) < 7 || !convex_ends(inp.element, &run) {
+    // A run off the grid jogs every few blocks, and its porch roof with it;
+    // a single jog along the run reads as straight.
+    let nodes = &inp.element.nodes;
+    let on_grid = run.iter().all(|&j| {
+        nodes
+            .get(j)
+            .zip(nodes.get(j + 1))
+            .is_some_and(|(a, b)| (a.x - b.x).abs().min((a.z - b.z).abs()) <= 1)
+    });
+    if len_of(&run) < 7 || !on_grid || !convex_ends(inp.element, &run) || !near_rectangle(nodes) {
+        return None;
+    }
+    // Under a storey the porch roofs itself against the wall. On a plain
+    // rectangle a gable or hip either covers the whole run with its eave or,
+    // at a gable end, none of it, where the porch takes a roof of its own.
+    let eave_side = inp.own_roof
+        || matches!(
+            inp.roof_type,
+            RoofType::Gabled | RoofType::Hipped | RoofType::Pyramidal
+        );
+    if !eave_side {
         return None;
     }
     let mut rng = element_rng(inp.element.id ^ 0x9020_C400_0000_0001);
@@ -214,30 +279,6 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
     let mut edges = vec![false; segs.len()];
     for &j in &run {
         edges[j] = true;
-    }
-    // A veranda turns the corner onto one side of the house on some.
-    if kind == PorchKind::Veranda && rng.random_bool(0.45) {
-        let n = segs.len();
-        let ends = [run.iter().copied().min().unwrap_or(side), side];
-        let candidates = [
-            (ends[0] + n - 1) % n,
-            (run.iter().copied().max().unwrap_or(side) + 1) % n,
-        ];
-        let pick = candidates[rng.random_range(0..2)];
-        if let Some(s) = segs[pick].as_ref() {
-            let front = segs[side].as_ref().map(|f| f.normal).unwrap_or((0, 0));
-            let square = s.normal.0 * front.0 + s.normal.1 * front.1 == 0;
-            let side_run = straight_with(segs, pick);
-            if square
-                && s.class != FacadeClass::Party
-                && s.len >= 6
-                && convex_ends(inp.element, &side_run)
-            {
-                for j in side_run {
-                    edges[j] = true;
-                }
-            }
-        }
     }
     Some(Porch { kind, edges })
 }

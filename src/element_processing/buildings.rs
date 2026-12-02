@@ -3429,7 +3429,7 @@ struct BuildingConfig {
     /// Track runs into it at ground level: one hall over the tracks, with no storeys
     /// and no passage walls inside.
     rail_hall: bool,
-    /// Loggias, frames, striped awnings, segmental heads.
+    /// Loggias, striped awnings, segmental heads.
     kit: facade_kit::FacadeKit,
 }
 
@@ -15970,6 +15970,8 @@ pub fn generate_buildings(
                         .iter()
                         .any(|&(x, z)| land.residential.contains(x, z))
                 }),
+                roof_type: style.roof_type,
+                own_roof: effective_building_height - GROUND_FLOOR_BONUS >= 2 * floor_cycle,
             })
         })
         .flatten();
@@ -16789,9 +16791,6 @@ pub fn generate_buildings(
         &facade,
         part_probe,
     );
-    if !is_part {
-        facade_kit::generate_frame(editor, element, &config, effective_passages, &facade);
-    }
     let fire_escape = !is_part
         && generate_fire_escape(
             editor,
@@ -16802,10 +16801,8 @@ pub fn generate_buildings(
             ctx.building_footprints,
             &eave_strip,
         );
-    // Loggias and a frame's balconies take the place of balconies hung out.
-    let kit_balconies =
-        config.kit.loggia.is_some() || config.kit.frame.is_some() || porch.is_some();
-    if !is_part && !fire_escape && !kit_balconies {
+    // A porch takes the place of balconies hung out.
+    if !is_part && !fire_escape && porch.is_none() {
         generate_balconies(
             editor,
             element,

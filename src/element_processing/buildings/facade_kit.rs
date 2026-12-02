@@ -1,5 +1,4 @@
-//! Facade kit: loggias, an expressed frame with balconies in it, striped shop
-//! awnings and segmental window heads. Each comes on a share of the buildings where real ones have it,
+//! Facade kit: loggias, striped shop awnings and segmental window heads. Each comes on a share of the buildings where real ones have it,
 //! rolled once per building, and repeats per bay and storey.
 
 use super::*;
@@ -8,7 +7,6 @@ use super::*;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct FacadeKit {
     pub(super) loggia: Option<Loggia>,
-    pub(super) frame: Option<Frame>,
     /// Trapdoors of the two stripes of a shop awning.
     pub(super) stripes: Option<[Block; 2]>,
     /// Segmental arched heads over the windows.
@@ -52,14 +50,6 @@ impl Loggia {
     }
 }
 
-/// Members a block proud along every floor line and up the bay edges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Frame {
-    block: Block,
-    /// Bays between two posts.
-    every: i32,
-}
-
 /// What the kit is chosen from besides the config.
 pub(super) struct KitInputs<'a> {
     pub(super) element: &'a ProcessedWay,
@@ -73,14 +63,8 @@ pub(super) struct KitInputs<'a> {
 
 pub(super) fn pick(config: &BuildingConfig, inp: &KitInputs) -> FacadeKit {
     let loggia = pick_loggia(config, inp);
-    let frame = if loggia.is_none() {
-        pick_frame(config, inp)
-    } else {
-        None
-    };
     FacadeKit {
         loggia,
-        frame,
         stripes: pick_stripes(config, inp),
         segmental: pick_segmental(config, inp),
     }
@@ -135,12 +119,18 @@ fn straight_wall(inp: &KitInputs, normal: (i32, i32), len: i32) -> bool {
         })
 }
 
-/// Balconies hung in a band up the front, which a loggia or frame would take away.
+/// Whether the building may hang balconies of its own, a band or the odd
+/// stack, which a loggia must never take the place of.
 fn hung_balconies(config: &BuildingConfig) -> bool {
     matches!(
-        config.balcony_band,
-        BalconyBand::EveryBay | BalconyBand::Alternating
-    )
+        config.category,
+        BuildingCategory::Residential | BuildingCategory::House
+    ) && config.punched_windows()
+        && (!config.is_tall_building
+            || matches!(
+                config.balcony_band,
+                BalconyBand::EveryBay | BalconyBand::Alternating
+            ))
 }
 
 /// Blocks one flat step off a wall's tone, never a contrasting colour; none
@@ -302,15 +292,7 @@ fn is_slab(nodes: &[ProcessedNode]) -> bool {
 
 /// The bays a loggia building lays its walls out in.
 pub(super) fn bays(kit: &FacadeKit, bays: BayRhythm, surrounds: bool) -> BayRhythm {
-    if let Some(own) = kit
-        .loggia
-        .and_then(|l| l.bays)
-        .or(kit.frame.map(|_| BayRhythm {
-            window: 3,
-            pier: 1,
-            corner: 1,
-        }))
-    {
+    if let Some(own) = kit.loggia.and_then(|l| l.bays) {
         return own;
     }
     // Arches either side of a pier need a block of wall between them.
@@ -453,147 +435,6 @@ pub(super) fn generate_loggias(
                     }
                 }
             }
-        }
-    }
-}
-
-/// An expressed frame on contemporary flats.
-fn pick_frame(config: &BuildingConfig, inp: &KitInputs) -> Option<Frame> {
-    if config.category != BuildingCategory::Residential
-        || !config.punched_windows()
-        || config.dressed
-        || !config.is_ground_level
-        || config.condition != BuildingCondition::Normal
-        || config.fire_escape
-        || config.is_tall_building
-        || hung_balconies(config)
-        // A front with piers or bands of its own reads the frame as scaffolding.
-        || config.pilasters.is_some()
-        || config.floor_band.is_some()
-        || inp.element.tags.contains_key("building:part")
-        || !matches!(
-            config.window_archetype,
-            WindowArchetype::Portrait | WindowArchetype::Wide
-        )
-        || storeys(config) < 4
-        || is_glass_wall(config.wall_block)
-    {
-        return None;
-    }
-    let chance = match config.era {
-        ArchEra::Contemporary => 0.3,
-        ArchEra::Unknown if inp.flat_roof => 0.15,
-        _ => return None,
-    };
-    if !straight_wall(inp, (0, 0), 8) {
-        return None;
-    }
-    let mut rng = element_rng(config.style_seed ^ 0xF4A3_E000_0000_0001);
-    if !rng.random_bool(chance) {
-        return None;
-    }
-    let tones = near_tones(config.wall_block);
-    if tones.is_empty() {
-        return None;
-    }
-    Some(Frame {
-        block: tones[rng.random_range(0..tones.len())],
-        every: 2,
-    })
-}
-
-/// The frame a block proud: a member along each floor line over the ground
-/// floor, posts at the run ends and between every `every` bays, turned round
-/// the corners; glass rails across alternate frame bays make shallow
-/// balconies on the members.
-pub(super) fn generate_frame(
-    editor: &mut WorldEditor,
-    element: &ProcessedWay,
-    config: &BuildingConfig,
-    passages: &CoordinateBitmap,
-    facade: &FacadePlan,
-) {
-    let Some(frame) = config.kit.frame else {
-        return;
-    };
-    let columns = facade_columns(&element.nodes, config);
-    let abs = config.abs_terrain_offset;
-    let top = config.start_y_offset + config.building_height;
-    let gft = config.ground_floor_top();
-    // Which columns carry posts and which frame bay each column is in.
-    let post = |wc: &WallColumn| -> bool {
-        if wc.pos == 0 || wc.pos == wc.upper.len - 1 {
-            return true;
-        }
-        match (wc.slot(), wc.slot_at(-1)) {
-            (BaySlot::Pier, BaySlot::Window { bay, .. }) => (bay + 1) % frame.every == 0,
-            _ => false,
-        }
-    };
-    let frame_bay = |wc: &WallColumn| -> i32 {
-        (0..=wc.pos)
-            .rev()
-            .find_map(|d| match wc.slot_at(d - wc.pos) {
-                BaySlot::Window { bay, .. } => Some(bay / frame.every),
-                _ => None,
-            })
-            .unwrap_or(-1)
-    };
-    let mut cells: FnvHashMap<(i32, i32), Vec<(i32, i32)>> = FnvHashMap::default();
-    for wc in columns.iter() {
-        // A run of fewer than two frame bays would carry a lone post.
-        if wc.stepped
-            || wc.upper.count < 2 * frame.every
-            || front_blocked(wc, config, passages, facade, None)
-        {
-            continue;
-        }
-        cells.entry((wc.x, wc.z)).or_default().push(wc.normal);
-        let (ox, oz) = (wc.x + wc.normal.0, wc.z + wc.normal.1);
-        let col = wc.facade(facade);
-        let is_post = post(wc);
-        let shop = config.shopfront_column(col) || facade.is_door(wc.x, wc.z);
-        let from = if shop {
-            gft + 1
-        } else {
-            config.start_y_offset + 1
-        };
-        let fb = frame_bay(wc);
-        let balcony = !is_post && fb >= 0 && fb % 2 == 0 && wc.upper.count >= 2;
-        let along = (-wc.normal.1, wc.normal.0);
-        let rail = crate::element_processing::connected_blocks::connected_fence(
-            GLASS_PANE,
-            along.1 != 0,
-            along.1 != 0,
-            along.0 != 0,
-            along.0 != 0,
-        );
-        for h in from..=top {
-            let y = h + abs;
-            let member = h > gft && h < top && config.floor_row(h) == 0;
-            if member || is_post {
-                editor.set_block_absolute(frame.block, ox, y, oz, Some(&[AIR]), None);
-            } else if balcony && h > gft + 1 && h < top && config.floor_row(h) == 1 {
-                editor.set_block_with_properties_absolute(
-                    rail.clone(),
-                    ox,
-                    y,
-                    oz,
-                    Some(&[AIR]),
-                    None,
-                );
-            }
-        }
-    }
-    // A convex corner closes the frame across its diagonal.
-    for (&(x, z), normals) in &cells {
-        let [a, b] = match normals.as_slice() {
-            [a, b] if a != b && a.0 * b.0 + a.1 * b.1 == 0 => [*a, *b],
-            _ => continue,
-        };
-        let (dx, dz) = (x + a.0 + b.0, z + a.1 + b.1);
-        for h in gft + 1..=top {
-            editor.set_block_absolute(frame.block, dx, h + abs, dz, Some(&[AIR]), None);
         }
     }
 }
@@ -863,20 +704,28 @@ mod tests {
     }
 
     #[test]
-    fn loggias_come_on_a_share_of_postwar_flats_only() {
+    fn loggias_come_on_a_share_of_postwar_towers_only() {
+        let tower: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "16"),
+            ("start_date", "1985"),
+        ];
+        let with = (1000..1060u64)
+            .filter(|&id| loggia_cells(&world(tokyo(), id, tower)) > 0)
+            .count();
+        assert!(
+            (3..=50).contains(&with),
+            "{with} of 60 post-war towers got loggias"
+        );
+        // A block that may hang balconies of its own keeps them instead.
         let flats: &[(&str, &str)] = &[
             ("building", "apartments"),
             ("building:levels", "6"),
             ("start_date", "1972"),
         ];
-        // Fronts with a band of hung balconies keep them, so the share is small.
-        let with = (1000..1100u64)
-            .filter(|&id| loggia_cells(&world(halle(), id, flats)) > 0)
-            .count();
-        assert!(
-            (3..=50).contains(&with),
-            "{with} of 100 post-war blocks got loggias"
-        );
+        for id in 1000..1030u64 {
+            assert_eq!(loggia_cells(&world(halle(), id, flats)), 0, "way {id}");
+        }
         let old: &[(&str, &str)] = &[
             ("building", "apartments"),
             ("building:levels", "5"),
@@ -891,7 +740,7 @@ mod tests {
     fn a_loggia_keeps_its_parapet_and_glass_in_order() {
         let flats: &[(&str, &str)] = &[
             ("building", "apartments"),
-            ("building:levels", "8"),
+            ("building:levels", "16"),
             ("start_date", "1985"),
         ];
         let mut seen = 0;
