@@ -61,14 +61,24 @@ fn fronting_way(highway: &str, tags: &HashMap<String, String>) -> bool {
                 .any(|k| tags.get(*k).is_some_and(|v| v == "sidewalk")))
 }
 
-/// A square: a pedestrian or footway area, or a mapped place=square.
+/// A square: a pedestrian area or a mapped place=square.
 fn is_square(tags: &HashMap<String, String>) -> bool {
-    let area = tags.get("area").is_some_and(|v| v == "yes");
-    (area
-        && tags
-            .get("highway")
-            .is_some_and(|h| matches!(h.as_str(), "pedestrian" | "footway")))
+    (tags.get("area").is_some_and(|v| v == "yes")
+        && tags.get("highway").is_some_and(|h| h == "pedestrian"))
         || tags.get("place").is_some_and(|p| p == "square")
+}
+
+/// Under ground, indoors or in a tunnel: nothing a facade faces.
+fn below_ground(tags: &HashMap<String, String>) -> bool {
+    tags.get("tunnel").is_some_and(|t| t != "no")
+        || tags.get("indoor").is_some_and(|v| v == "yes")
+        || tags
+            .get("location")
+            .is_some_and(|v| v == "underground" || v == "indoor")
+        || tags
+            .get("level")
+            .and_then(|l| l.split(';').next()?.trim().parse::<i32>().ok())
+            .is_some_and(|l| l < 0)
 }
 
 /// Service ways a building turns its back to: alleys, driveways and parking aisles.
@@ -162,6 +172,9 @@ impl StreetRanks {
             })
         };
         for w in ways() {
+            if below_ground(&w.tags) {
+                continue;
+            }
             if is_square(&w.tags) {
                 fronts.fill_ring(&w.nodes);
                 continue;
@@ -169,14 +182,8 @@ impl StreetRanks {
             let Some(highway) = w.tags.get("highway").map(String::as_str) else {
                 continue;
             };
-            let below = w.tags.get("tunnel").is_some_and(|t| t != "no")
-                || w.tags.get("indoor").is_some_and(|v| v == "yes")
-                || w.tags.get("area").is_some_and(|v| v == "yes")
-                || w.tags
-                    .get("level")
-                    .and_then(|l| l.parse::<i32>().ok())
-                    .is_some_and(|l| l < 0);
-            if below {
+            // Other paved areas, a footway area among them, rank with the footways.
+            if w.tags.get("area").is_some_and(|v| v == "yes") {
                 continue;
             }
             if highway == "service" {
@@ -387,6 +394,7 @@ pub enum FacadeClass {
 }
 
 /// Classification of one wall segment (nodes\[i\] → nodes\[i+1\]).
+#[derive(Clone)]
 pub struct SegmentFacade {
     pub class: FacadeClass,
     /// Minimum sampled outward distance to a road surface, if any.
@@ -710,15 +718,26 @@ pub fn compute_stepped_facade_plan(
                 let (bx, bz) = points[i.min(points.len().saturating_sub(1))];
                 let mut best = 4u8;
                 let mut first: Option<i32> = None;
-                if let Some(d) =
-                    (1..=setback_max).find(|&d| ctx.road_mask.contains(bx + nx * d, bz + nz * d))
-                {
-                    way_hits += 1;
-                    way_dist = Some(way_dist.map_or(d, |w: i32| w.min(d)));
+                // As before the ranking: the first road within the setback, short of a neighbour.
+                for d in 1..=setback_max {
+                    let (px, pz) = (bx + nx * d, bz + nz * d);
+                    if ctx.road_mask.contains(px, pz) {
+                        way_hits += 1;
+                        way_dist = Some(way_dist.map_or(d, |w: i32| w.min(d)));
+                        break;
+                    }
+                    if ctx.building_footprints.contains(px, pz) && !own_cells.contains(&(px, pz)) {
+                        break;
+                    }
                 }
                 let mut gap = 0;
                 for d in 1..=setback_max + reach {
                     let (px, pz) = (bx + nx * d, bz + nz * d);
+                    // A neighbour in the way means the road behind it belongs to that
+                    // building, not to this wall.
+                    if ctx.building_footprints.contains(px, pz) && !own_cells.contains(&(px, pz)) {
+                        break;
+                    }
                     let paved = ctx.road_mask.contains(px, pz)
                         || ctx.streets.is_some_and(|s| s.is_front(px, pz));
                     if paved {
@@ -733,12 +752,6 @@ pub fn compute_stepped_facade_plan(
                         if best == 1 {
                             break;
                         }
-                    } else if ctx.building_footprints.contains(px, pz)
-                        && !own_cells.contains(&(px, pz))
-                    {
-                        // A neighbour in the way means the road behind it belongs
-                        // to that building, not to this wall.
-                        break;
                     } else if first.is_some() {
                         gap += 1;
                         if gap > gap_max {
@@ -795,20 +808,27 @@ pub fn compute_stepped_facade_plan(
     } else {
         FnvHashSet::default()
     };
-    for &i in &door_segments {
-        if let Some(seg) = segments[i].as_mut() {
-            seg.rank = 1;
-            seg.road_dist = Some(seg.road_dist.unwrap_or(1));
-        }
-    }
-
     // The walls on the best street the building has are its fronts: a footway or service
     // way only where no street comes near, an alley, driveway or aisle where nothing else does.
-    let best_rank = segments
+    // A door wall ranks as a street, but only on a building some way reaches.
+    let reached = segments
         .iter()
         .flatten()
-        .filter(|s| s.class != FacadeClass::Party && s.rank > 0)
-        .map(|s| s.rank)
+        .any(|s| s.class != FacadeClass::Party && s.rank > 0);
+    let ranks: Vec<u8> = segments
+        .iter()
+        .enumerate()
+        .map(|(i, s)| match s {
+            Some(s) if reached && door_segments.contains(&i) => 1,
+            Some(s) => s.rank,
+            None => 0,
+        })
+        .collect();
+    let best_rank = segments
+        .iter()
+        .zip(&ranks)
+        .filter(|(s, &r)| s.as_ref().is_some_and(|s| s.class != FacadeClass::Party) && r > 0)
+        .map(|(_, &r)| r)
         .min();
     // The roof keeps to the nearest way of any kind, as the front was before the ranking.
     let ridge_front = segments
@@ -820,8 +840,9 @@ pub fn compute_stepped_facade_plan(
         })
         .min_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)))
         .map(|(i, _, _)| i);
-    for seg in segments.iter_mut().flatten() {
-        if seg.class != FacadeClass::Party && best_rank.is_some_and(|r| seg.rank == r) {
+    for (seg, &r) in segments.iter_mut().zip(&ranks) {
+        let Some(seg) = seg.as_mut() else { continue };
+        if seg.class != FacadeClass::Party && best_rank.is_some_and(|b| r == b) {
             seg.class = FacadeClass::Street;
         } else if seg.class == FacadeClass::Open {
             seg.road_dist = None;
@@ -881,7 +902,19 @@ pub fn compute_stepped_facade_plan(
         }
     }
 
-    let corner = detect_street_corner(element, &segments, own_cells, ctx, scale, inset);
+    // A wall that is a front only for its door turns no street corner.
+    let corner = {
+        let mut ways_only = segments.clone();
+        for (seg, i) in ways_only.iter_mut().zip(0..) {
+            if let Some(seg) = seg
+                .as_mut()
+                .filter(|s| s.rank == 0 && door_segments.contains(&i))
+            {
+                seg.class = FacadeClass::Rear;
+            }
+        }
+        detect_street_corner(element, &ways_only, own_cells, ctx, scale, inset)
+    };
 
     FacadePlan {
         segments,
@@ -1064,6 +1097,13 @@ mod tests {
         ])));
         assert!(is_square(&tags(&[("place", "square")])));
         assert!(!is_square(&tags(&[("highway", "pedestrian")])));
+        assert!(!is_square(&tags(&[
+            ("highway", "footway"),
+            ("area", "yes")
+        ])));
+        assert!(below_ground(&tags(&[("level", "-1")])));
+        assert!(below_ground(&tags(&[("tunnel", "building_passage")])));
+        assert!(!below_ground(&tags(&[("tunnel", "no")])));
         assert!(fronting_way("residential", &tags(&[])));
         assert!(!fronting_way("footway", &tags(&[])));
         assert!(!fronting_way("footway", &tags(&[("footway", "crossing")])));
@@ -1104,12 +1144,40 @@ mod tests {
         assert_eq!(seg_class(&plan, 0), FacadeClass::Rear);
         assert!(matches!(plan.front_segment, Some(2 | 3)));
         assert!(plan.corner.is_none());
-        // A service door does not count; an alley yard still goes to the back.
-        let alley = ranks(&[], &[(0, 16, 59, 17)], &[]);
-        ctx.streets = Some(&alley);
+        // A service door decides nothing: both walls stay fronts, as without a door.
         let plan = compute_facade_plan(&shop_with_door("service"), &ctx, 1.0, &own);
-        assert_eq!(seg_class(&plan, 0), FacadeClass::Rear);
+        assert_eq!(seg_class(&plan, 0), FacadeClass::Street);
         assert_eq!(seg_class(&plan, 2), FacadeClass::Street);
+    }
+
+    #[test]
+    fn a_stair_door_on_a_blind_gable_turns_no_street_corner() {
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 12, 59, 14);
+        let ranks = ranks(&[(0, 12, 59, 14)], &[], &[]);
+        let footprints = CoordinateBitmap::new(&xz);
+        let fx = Fixtures::new();
+        let own = own_cells_rect(20, 20, 40, 32);
+        let mut ctx = fx.ctx(&road, &footprints);
+        ctx.streets = Some(&ranks);
+        // A detached block of flats, the street north, its stair door on the east gable.
+        let mut way = rect_way(13, 20, 20, 40, 32, &[("building", "apartments")]);
+        let mut door = way.nodes[1].clone();
+        door.z = 26;
+        door.tags.insert("entrance".into(), "staircase".into());
+        way.nodes.insert(2, door);
+        let plan = compute_facade_plan(&way, &ctx, 1.0, &own);
+        assert!(plan.corner.is_none());
+        assert!(!plan.is_street(40, 29));
+        assert_eq!(seg_class(&plan, 0), FacadeClass::Street);
+        // The same with the door on the corner node.
+        let mut way = rect_way(14, 20, 20, 40, 32, &[("building", "apartments")]);
+        way.nodes[1]
+            .tags
+            .insert("entrance".into(), "staircase".into());
+        let plan = compute_facade_plan(&way, &ctx, 1.0, &own);
+        assert!(plan.corner.is_none());
+        assert!(!plan.is_street(40, 26));
     }
 
     #[test]

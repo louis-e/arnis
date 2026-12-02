@@ -151,7 +151,22 @@ pub fn takes_neighbours_era(tags: &HashMap<String, String>, footprint_m2: f64) -
         tags.get(k)
             .and_then(|v| v.trim().trim_end_matches('m').trim().parse::<f64>().ok())
     };
-    kind && number("building:levels").is_none_or(|l| l <= 5.0)
+    // An institution keeps its own look whatever its neighbours' age.
+    let institution = [
+        "amenity",
+        "office",
+        "government",
+        "healthcare",
+        "tourism",
+        "historic",
+        "religion",
+        "public_transport",
+        "military",
+    ]
+    .iter()
+    .any(|k| tags.contains_key(*k));
+    kind && !institution
+        && number("building:levels").is_none_or(|l| l <= 5.0)
         && number("height").is_none_or(|h| h <= 20.0)
         && footprint_m2 <= 1500.0
 }
@@ -250,6 +265,14 @@ mod tests {
         assert!(!takes_neighbours_era(&tags(&[("building", "yes")]), 4000.0));
         assert!(!takes_neighbours_era(
             &tags(&[("building", "school")]),
+            400.0
+        ));
+        assert!(!takes_neighbours_era(
+            &tags(&[("building", "yes"), ("amenity", "townhall")]),
+            400.0
+        ));
+        assert!(!takes_neighbours_era(
+            &tags(&[("building", "yes"), ("office", "government")]),
             400.0
         ));
         assert!(!takes_neighbours_era(
