@@ -464,9 +464,9 @@ pub(super) fn generate_loggias(
     carved
 }
 
-/// Stripes on a share of shop awnings, most in Europe.
+/// Stripes on a share of the shop awnings of older fronts, most in Europe.
 fn pick_stripes(config: &BuildingConfig, inp: &KitInputs) -> Option<[Block; 2]> {
-    if config.ground != GroundFloor::Shopfront {
+    if config.ground != GroundFloor::Shopfront || postwar(config, inp) {
         return None;
     }
     let chance = match inp.roof_ctx.region {
