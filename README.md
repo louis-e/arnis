@@ -21,7 +21,7 @@ Additionally, you can customize various generation settings, such as world scale
 
 ### Agent skills marketplace
 
-This repository ships an agent-agnostic skills marketplace at [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json). Install the `arnis` plugin to get skills for CLI world generation and contributing to the codebase (`skills/`).
+This repository ships an agent-agnostic skills marketplace at [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json). The plugin lives under [`plugins/arnis/`](plugins/arnis/) (not the repo root) and teaches agents to drive the CLI and contribute to the codebase.
 
 ```sh
 # Point any agent that reads .agents marketplaces at this repo, then install arnis@arnis

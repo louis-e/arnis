@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "arnis",
-      "source": "./",
+      "source": "./plugins/arnis",
       "description": "Generate real-world Minecraft, Bedrock, Luanti, and Hytale worlds with the Arnis CLI, and contribute to the Rust codebase.",
       "category": "development",
       "keywords": [
