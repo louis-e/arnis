@@ -34,6 +34,15 @@ impl StairFacing {
             StairFacing::West => "west",
         }
     }
+
+    pub fn opposite(self) -> Self {
+        match self {
+            StairFacing::North => StairFacing::South,
+            StairFacing::East => StairFacing::West,
+            StairFacing::South => StairFacing::North,
+            StairFacing::West => StairFacing::East,
+        }
+    }
 }
 
 impl StairShape {
@@ -2227,6 +2236,8 @@ pub fn get_roof_block_for_material(material: &str, rng: &mut impl rand::Rng) -> 
         | "corrugated"
         | "cgi"
         | "tin"
+        | "ironsheet"
+        | "ironsheets"
         | "sheetmetal"
         | "metalsheet"
         | "metalplates" => &[
