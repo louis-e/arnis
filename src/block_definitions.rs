@@ -631,6 +631,7 @@ impl Block {
             532 => "waxed_exposed_copper_door",
             533 => "waxed_exposed_copper_grate",
             534 => "waxed_weathered_cut_copper_slab",
+            535 => "crimson_door",
             _ => return None,
         })
         // Block ids are u16 handles; keep the name and property tables in sync
@@ -1618,6 +1619,7 @@ pub const SMOOTH_SANDSTONE_SLAB: Block = Block::new(531);
 pub const WAXED_EXPOSED_COPPER_DOOR: Block = Block::new(532);
 pub const WAXED_EXPOSED_COPPER_GRATE: Block = Block::new(533);
 pub const WAXED_WEATHERED_CUT_COPPER_SLAB: Block = Block::new(534);
+pub const CRIMSON_DOOR: Block = Block::new(535);
 pub const ORANGE_CONCRETE: Block = Block::new(145);
 pub const REDSTONE_LAMP: Block = Block::new(218);
 // Reuses the retired open-trapdoor slot.

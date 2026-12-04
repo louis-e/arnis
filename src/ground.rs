@@ -1599,6 +1599,19 @@ impl Ground {
         self.rotation_mask = Some(mask);
     }
 
+    /// In a turned world, a block turned back onto the map and the area's extent there.
+    pub fn unturned(&self, x: i32, z: i32) -> Option<((f64, f64), [i32; 4])> {
+        let m = self.rotation_mask.as_ref()?;
+        let (dx, dz) = (f64::from(x) - m.cx, f64::from(z) - m.cz);
+        Some((
+            (
+                dx * m.cos + dz * m.neg_sin + m.cx,
+                -dx * m.neg_sin + dz * m.cos + m.cz,
+            ),
+            [m.orig_min_x, m.orig_min_z, m.orig_max_x, m.orig_max_z],
+        ))
+    }
+
     /// Returns `true` if the coordinate is inside the rotated original bbox.
     /// When no rotation was applied, always returns `true`.
     #[inline(always)]
