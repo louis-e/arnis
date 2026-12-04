@@ -685,6 +685,9 @@ mod tests {
             inset_plan: no_inset_plan(),
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            row_runs: crate::element_processing::buildings::no_row_runs(),
+            streets: None,
+            eras: None,
         };
         let mut args = args();
         args.interior = interior;
