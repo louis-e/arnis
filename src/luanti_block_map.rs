@@ -915,8 +915,14 @@ fn to_mineclonia_node(block: Block, props: Option<&Value>) -> LuantiNode {
         527 => "air",
         528 => "mcl_wool:lime",
         529 => "mcl_colorblocks:concrete_powder_lime",
+        // Copper door and grate as the nearest node.
+        530 => "mcl_fences:pale_oak_fence",
+        531 => "mcl_stairs:slab_sandstonesmooth2",
+        532 => return conv_door(props, block.id(), "iron"),
+        533 => "mcl_copper:block_exposed_cut",
+        534 => "mcl_stairs:slab_copper_weathered_cut",
         // No crimson door in mcl_doors: the dark oak one.
-        530 => return conv_door(props, block.id(), "dark_oak"),
+        535 => return conv_door(props, block.id(), "dark_oak"),
         _ => "mcl_core:stone",
     };
     LuantiNode {

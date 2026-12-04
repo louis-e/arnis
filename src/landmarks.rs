@@ -15,7 +15,9 @@ use crate::block_definitions::{
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::coordinate_system::geographic::{LLBBox, LLPoint};
 use crate::osm_parser::ProcessedElement;
-use crate::structures::schematic::{load_palettized, rotate_props, PalettizedSchematic};
+use crate::structures::schematic::{
+    load_palettized, load_palettized_in_box, rotate_props, PalettizedSchematic,
+};
 use crate::world_editor::WorldEditor;
 
 /// Where a landmark's blocks come from.
@@ -38,11 +40,11 @@ enum Source {
 struct Landmark {
     /// Shown in the placement log line.
     name: &'static str,
-    /// Wikidata QID of the object this model replaces.
+    /// Wikidata QID of the object this model replaces; empty when it has none.
     qid: &'static str,
     /// Fallback identity if the element lost its `wikidata` tag, and mapped parts the model replaces.
     osm_ids: &'static [(&'static str, u64)],
-    /// North-up at one block per metre.
+    /// One block per metre.
     model: Source,
     /// Point the anchor is pinned to.
     lat: f64,
@@ -66,7 +68,77 @@ struct Landmark {
     /// Blocks the model stands above its ground, so the build height can count it without
     /// decoding it. A test holds it to the model.
     height: i32,
+    /// A `Schem` model's walls shared with its neighbours, a `.schem` drawn in the model's box.
+    /// They go only where a neighbour leaves the cell empty.
+    shared_walls: Option<&'static [u8]>,
+    /// The `--rotation` the model is drawn square to; it goes only into worlds within
+    /// `TURN_TOLERANCE_DEG` of it, unresampled. `None` turns with any world.
+    turn: Option<f64>,
 }
+
+/// How far a world may be turned from a model's `turn` and still get it.
+const TURN_TOLERANCE_DEG: f64 = 3.0;
+
+// The building and its eleven mapped parts.
+const NEW_YORK_PUBLIC_LIBRARY_IDS: &[(&str, u64)] = &[
+    ("way", 265_302_076),
+    ("way", 292_055_454),
+    ("way", 292_055_455),
+    ("way", 292_055_456),
+    ("way", 292_055_457),
+    ("way", 292_055_458),
+    ("way", 292_055_802),
+    ("way", 292_055_803),
+    ("way", 292_055_804),
+    ("way", 292_055_805),
+    ("way", 292_055_806),
+    ("way", 292_055_807),
+];
+// The block with the 11 Wall Street tower, its building relation and parts.
+const NEW_YORK_STOCK_EXCHANGE_IDS: &[(&str, u64)] = &[
+    ("way", 278_053_530),
+    ("relation", 11_519_485),
+    ("way", 378_259_074),
+    ("way", 378_259_075),
+    ("way", 378_259_076),
+    ("way", 378_259_077),
+    ("way", 378_259_078),
+    ("way", 378_259_079),
+    ("way", 378_259_080),
+    ("way", 378_259_081),
+    ("way", 378_259_082),
+    ("way", 378_259_083),
+    ("way", 378_259_084),
+];
+// The chapel, its building relation, steeple stages and portico columns.
+const ST_PAULS_CHAPEL_IDS: &[(&str, u64)] = &[
+    ("way", 277_904_752),
+    ("relation", 11_518_959),
+    ("way", 290_510_522),
+    ("way", 290_510_523),
+    ("way", 290_510_524),
+    ("way", 290_510_525),
+    ("way", 290_510_526),
+    ("way", 290_510_527),
+    ("way", 290_510_528),
+    ("way", 290_510_529),
+    ("way", 290_510_530),
+    ("way", 290_510_531),
+    ("way", 290_510_532),
+    ("way", 290_510_533),
+    ("way", 290_510_534),
+    ("way", 290_510_535),
+];
+// Nos. 1 to 13, which have no Wikidata item: six houses mapped alone and Nos. 7 to 13 as one.
+const WASHINGTON_SQUARE_NORTH_ROW_IDS: &[(&str, u64)] = &[
+    ("way", 248_166_215),
+    ("way", 248_166_214),
+    ("way", 248_166_216),
+    ("way", 248_166_252),
+    ("way", 248_166_217),
+    ("way", 248_166_213),
+    ("way", 248_166_273),
+];
 
 /// Anchors are measured by matching each model against its real OSM footprint.
 const LANDMARKS: &[Landmark] = &[
@@ -105,6 +177,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 145.0,
         reach_m: 217,
         height: 84,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Olympiahalle",
@@ -175,6 +249,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 50.0,
         reach_m: 238,
         height: 61,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Olympia-Schwimmhalle",
@@ -222,6 +298,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 55.0,
         reach_m: 135,
         height: 69,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Olympiaturm",
@@ -244,6 +322,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 22.0,
         reach_m: 22,
         height: 291,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Elizabeth Tower",
@@ -264,6 +344,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 8.0,
         reach_m: 13,
         height: 96,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Sydney Opera House",
@@ -285,6 +367,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 102.0,
         reach_m: 155,
         height: 64,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Brandenburger Tor",
@@ -305,6 +389,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 38.0,
         reach_m: 46,
         height: 26,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Reichstagsgebäude",
@@ -325,6 +411,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 74.0,
         reach_m: 92,
         height: 53,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Elbphilharmonie",
@@ -345,6 +433,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 41.5,
         reach_m: 72,
         height: 100,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Hollywood Sign",
@@ -364,6 +454,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 10.0,
         reach_m: 58,
         height: 14,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Stonehenge",
@@ -384,6 +476,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 62.0,
         reach_m: 162,
         height: 8,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Colosseum",
@@ -406,6 +500,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 80.0,
         reach_m: 100,
         height: 49,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Cristo Redentor",
@@ -445,6 +541,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 18.0,
         reach_m: 32,
         height: 76,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Taj Mahal",
@@ -469,6 +567,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 224.0,
         reach_m: 275,
         height: 76,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Parthenon",
@@ -538,6 +638,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 20.5,
         reach_m: 50,
         height: 18,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Arc de Triomphe",
@@ -560,6 +662,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 28.0,
         reach_m: 40,
         height: 50,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Mount Rushmore",
@@ -592,6 +696,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 89.0,
         reach_m: 116,
         height: 85,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Eiffel Tower",
@@ -641,6 +747,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 66.0,
         reach_m: 90,
         height: 330,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Gateway Arch",
@@ -664,6 +772,8 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 95.0,
         reach_m: 98,
         height: 192,
+        shared_walls: None,
+        turn: None,
     },
     Landmark {
         name: "Space Needle",
@@ -686,6 +796,361 @@ const LANDMARKS: &[Landmark] = &[
         suppress_half_z: 22.0,
         reach_m: 23,
         height: 186,
+        shared_walls: None,
+        turn: None,
+    },
+    // New York buildings: one drawing square to the streets and, for most, one north-up.
+    Landmark {
+        name: "Hotel Chelsea",
+        qid: "Q240711",
+        osm_ids: &[("way", 264_650_642)],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/hotel_chelsea.schem"
+        )),
+        // Middle of the mapped outline; the model is built square to West 23rd Street.
+        lat: 40.744_313_5,
+        lon: -73.996_877_4,
+        anchor_x: 28.0,
+        anchor_z: 15.0,
+        ground_y: 1,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The outline, short of the neighbours on either side.
+        suppress_half_x: 27.0,
+        suppress_half_z: 12.0,
+        reach_m: 34,
+        height: 58,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/hotel_chelsea_shared.schem"
+        )),
+        turn: Some(-29.0),
+    },
+    Landmark {
+        name: "Hotel Chelsea",
+        qid: "Q240711",
+        osm_ids: &[("way", 264_650_642)],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/hotel_chelsea_unturned.schem"
+        )),
+        lat: 40.744_340_6,
+        lon: -73.996_972_6,
+        anchor_x: 22.0,
+        anchor_z: 22.0,
+        ground_y: 1,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The outline, short of the neighbours on either side.
+        suppress_half_x: 15.0,
+        suppress_half_z: 9.0,
+        reach_m: 49,
+        height: 58,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/hotel_chelsea_unturned_shared.schem"
+        )),
+        turn: Some(0.0),
+    },
+    Landmark {
+        name: "New York Public Library",
+        qid: "Q7013887",
+        osm_ids: NEW_YORK_PUBLIC_LIBRARY_IDS,
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/new_york_public_library.schem"
+        )),
+        // Middle of the mapped outline; terrace and steps reach out onto Fifth Avenue.
+        lat: 40.753_215_5,
+        lon: -73.982_233_8,
+        anchor_x: 43.0,
+        anchor_z: 59.0,
+        ground_y: 2,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The outline, not Bryant Park behind it.
+        suppress_half_x: 40.0,
+        suppress_half_z: 56.0,
+        reach_m: 92,
+        height: 35,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/new_york_public_library_shared.schem"
+        )),
+        turn: Some(-29.0),
+    },
+    Landmark {
+        name: "New York Public Library",
+        qid: "Q7013887",
+        osm_ids: NEW_YORK_PUBLIC_LIBRARY_IDS,
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/new_york_public_library_unturned.schem"
+        )),
+        lat: 40.753_260_5,
+        lon: -73.982_162_4,
+        anchor_x: 70.0,
+        anchor_z: 66.0,
+        ground_y: 1,
+        ground_offset: -1,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The outline, not Bryant Park behind it.
+        suppress_half_x: 29.0,
+        suppress_half_z: 38.0,
+        reach_m: 107,
+        height: 35,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/new_york_public_library_unturned_shared.schem"
+        )),
+        turn: Some(0.0),
+    },
+    Landmark {
+        name: "Federal Hall",
+        qid: "Q858689",
+        // The hall, its building relation and the mapped portico columns and parts.
+        osm_ids: &[
+            ("way", 109_337_830),
+            ("relation", 11_519_481),
+            ("way", 276_177_584),
+            ("way", 276_177_585),
+            ("way", 276_177_586),
+            ("way", 276_177_587),
+            ("way", 276_177_588),
+            ("way", 276_177_589),
+            ("way", 276_177_590),
+            ("way", 276_177_593),
+            ("way", 276_177_595),
+            ("way", 276_177_598),
+            ("way", 276_177_602),
+            ("way", 276_177_605),
+            ("way", 276_177_607),
+            ("way", 276_177_610),
+            ("way", 276_177_614),
+            ("way", 276_177_616),
+            ("way", 276_177_619),
+        ],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/federal_hall.schem"
+        )),
+        // Middle of the mapped outline; the portico and steps face Wall Street.
+        lat: 40.707_321,
+        lon: -74.010_25,
+        anchor_x: 18.0,
+        anchor_z: 31.0,
+        ground_y: 1,
+        // The site rises to Pine Street; its median ground is a layer above Wall Street.
+        ground_offset: -1,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The outline, not the tower against its east wall.
+        suppress_half_x: 14.0,
+        suppress_half_z: 28.0,
+        reach_m: 38,
+        height: 21,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/federal_hall_shared.schem"
+        )),
+        turn: Some(-36.3),
+    },
+    Landmark {
+        name: "Grand Central Terminal",
+        qid: "Q11290",
+        osm_ids: &[("way", 265_947_358)],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/grand_central_terminal.schem"
+        )),
+        // Middle of the mapped head house, built square to 42nd Street.
+        lat: 40.752_655,
+        lon: -73.977_260_6,
+        anchor_x: 63.0,
+        anchor_z: 54.0,
+        ground_y: 3,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The head house; the subway entrance canopy at its south-west corner stays.
+        suppress_half_x: 59.0,
+        suppress_half_z: 52.0,
+        reach_m: 83,
+        height: 57,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/grand_central_terminal_shared.schem"
+        )),
+        turn: Some(-29.1),
+    },
+    Landmark {
+        name: "Grand Central Terminal",
+        qid: "Q11290",
+        osm_ids: &[("way", 265_947_358)],
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/grand_central_terminal_unturned.schem"
+        )),
+        lat: 40.752_655,
+        lon: -73.977_284_3,
+        anchor_x: 77.0,
+        anchor_z: 74.0,
+        ground_y: 3,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The head house; the subway entrance canopy at its south-west corner stays.
+        suppress_half_x: 50.0,
+        suppress_half_z: 32.0,
+        reach_m: 111,
+        height: 54,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/grand_central_terminal_unturned_shared.schem"
+        )),
+        turn: Some(0.0),
+    },
+    Landmark {
+        name: "New York Stock Exchange",
+        qid: "Q24084031",
+        osm_ids: NEW_YORK_STOCK_EXCHANGE_IDS,
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/new_york_stock_exchange.schem"
+        )),
+        // Middle of the mapped block, built square to the Broad Street front.
+        lat: 40.707_012,
+        lon: -74.011_211_9,
+        anchor_x: 24.0,
+        anchor_z: 38.0,
+        ground_y: 2,
+        // The block rises a storey to New Street; its median ground is a layer above Broad Street.
+        ground_offset: -1,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The block and nothing across its streets.
+        suppress_half_x: 21.0,
+        suppress_half_z: 27.0,
+        reach_m: 45,
+        height: 96,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/new_york_stock_exchange_shared.schem"
+        )),
+        turn: Some(-25.6),
+    },
+    Landmark {
+        name: "New York Stock Exchange",
+        qid: "Q24084031",
+        osm_ids: NEW_YORK_STOCK_EXCHANGE_IDS,
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/new_york_stock_exchange_unturned.schem"
+        )),
+        lat: 40.707_012,
+        lon: -74.011_2,
+        anchor_x: 33.0,
+        anchor_z: 42.0,
+        ground_y: 2,
+        // The block rises a storey to New Street; its median ground is a layer above Broad Street.
+        ground_offset: -1,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The block and nothing across its streets.
+        suppress_half_x: 13.0,
+        suppress_half_z: 25.0,
+        reach_m: 54,
+        height: 96,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/new_york_stock_exchange_unturned_shared.schem"
+        )),
+        turn: Some(0.0),
+    },
+    Landmark {
+        name: "St. Paul's Chapel",
+        qid: "Q1325500",
+        osm_ids: ST_PAULS_CHAPEL_IDS,
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/st_pauls_chapel.schem"
+        )),
+        // Middle of the mapped outline, built square to Broadway.
+        lat: 40.711_309,
+        lon: -74.009_188_1,
+        anchor_x: 27.0,
+        anchor_z: 12.0,
+        ground_y: 1,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The chapel; the churchyard round it stays.
+        suppress_half_x: 19.0,
+        suppress_half_z: 11.0,
+        reach_m: 30,
+        height: 67,
+        shared_walls: None,
+        turn: Some(-32.8),
+    },
+    Landmark {
+        name: "St. Paul's Chapel",
+        qid: "Q1325500",
+        osm_ids: ST_PAULS_CHAPEL_IDS,
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/st_pauls_chapel_unturned.schem"
+        )),
+        lat: 40.711_327,
+        lon: -74.009_223_8,
+        anchor_x: 25.0,
+        anchor_z: 19.0,
+        ground_y: 1,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The chapel; the churchyard round it stays.
+        suppress_half_x: 13.0,
+        suppress_half_z: 7.0,
+        reach_m: 39,
+        height: 67,
+        shared_walls: None,
+        turn: Some(0.0),
+    },
+    Landmark {
+        name: "The Row, Washington Square North",
+        qid: "",
+        osm_ids: WASHINGTON_SQUARE_NORTH_ROW_IDS,
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/washington_square_north_row.schem"
+        )),
+        // Middle of the row front; all thirteen houses share one design.
+        lat: 40.731_187,
+        lon: -73.996_131_3,
+        anchor_x: 61.0,
+        anchor_z: 42.0,
+        ground_y: 2,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The houses, not the Washington Mews houses behind them.
+        suppress_half_x: 59.0,
+        suppress_half_z: 4.0,
+        reach_m: 75,
+        height: 20,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/washington_square_north_row_shared.schem"
+        )),
+        turn: Some(-33.1),
+    },
+    Landmark {
+        name: "The Row, Washington Square North",
+        qid: "",
+        osm_ids: WASHINGTON_SQUARE_NORTH_ROW_IDS,
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/washington_square_north_row_unturned.schem"
+        )),
+        lat: 40.731_142,
+        lon: -73.995_905_5,
+        anchor_x: 71.0,
+        anchor_z: 56.0,
+        ground_y: 2,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The houses, not the Washington Mews houses behind them.
+        suppress_half_x: 14.0,
+        suppress_half_z: 6.0,
+        reach_m: 91,
+        height: 21,
+        shared_walls: Some(include_bytes!(
+            "../assets/structures/landmarks/washington_square_north_row_unturned_shared.schem"
+        )),
+        turn: Some(0.0),
     },
 ];
 
@@ -723,9 +1188,11 @@ impl LandmarkPrescan {
 /// The landmarks this world may hold, each a tall model as high as it stands, so the build
 /// height counts them even where their OSM element carries no height: those whose element is
 /// in `data`, and those within reach of `bbox`, which `prescan` places whether or not it is.
+/// `rotation` is the world's, or `None` while it is not settled yet, which counts every drawing.
 pub fn tall_models_in(
     data: &crate::osm_parser::OsmData,
     bbox: Option<&LLBBox>,
+    rotation: Option<f64>,
 ) -> Vec<crate::elevation::TallModel> {
     let in_data = |landmark: &Landmark| {
         data.elements().iter().any(|e| {
@@ -733,7 +1200,7 @@ pub fn tall_models_in(
                 || e.tags
                     .as_ref()
                     .and_then(|t| t.get("wikidata"))
-                    .is_some_and(|q| q.trim() == landmark.qid)
+                    .is_some_and(|q| landmark.is_qid(q))
         })
     };
     let in_reach = |landmark: &Landmark| {
@@ -749,7 +1216,7 @@ pub fn tall_models_in(
     };
     LANDMARKS
         .iter()
-        .filter(|l| in_data(l) || in_reach(l))
+        .filter(|l| rotation.is_none_or(|r| l.fits(r)) && (in_data(l) || in_reach(l)))
         .map(|l| crate::elevation::TallModel {
             lat: l.lat,
             lon: l.lon,
@@ -760,7 +1227,28 @@ pub fn tall_models_in(
 
 /// Whether a bundled landmark model stands for this Wikidata QID.
 pub fn has_landmark(qid: &str) -> bool {
-    LANDMARKS.iter().any(|l| l.qid == qid)
+    LANDMARKS.iter().any(|l| l.is_qid(qid))
+}
+
+impl Landmark {
+    fn is_qid(&self, qid: &str) -> bool {
+        !self.qid.is_empty() && qid.trim() == self.qid
+    }
+
+    /// Whether a world with this rotation suits the model.
+    fn fits(&self, rotation: f64) -> bool {
+        self.turn
+            .is_none_or(|turn| (rotation - turn).abs() <= TURN_TOLERANCE_DEG)
+    }
+
+    /// Degrees the model turns against the world grid; one with a `turn` stays square to it.
+    fn spin(&self, args: &Args) -> f64 {
+        if self.turn.is_some() {
+            0.0
+        } else {
+            args.rotation
+        }
+    }
 }
 
 /// Whether this run places landmarks: `--props` (else `--no-3d`) allows them, and it builds
@@ -788,7 +1276,7 @@ pub fn prescan(
         };
     }
 
-    for landmark in LANDMARKS {
+    for landmark in LANDMARKS.iter().filter(|l| l.fits(args.rotation)) {
         let Some((world_x, world_z)) = world_anchor(landmark.lat, landmark.lon, llbbox, args)
         else {
             continue;
@@ -854,7 +1342,7 @@ fn suppressed_by(
     for element in elements {
         let key = (element.kind(), element.id());
         let tags = element.tags();
-        let is_landmark = tags.get("wikidata").map(|q| q.trim()) == Some(landmark.qid)
+        let is_landmark = tags.get("wikidata").is_some_and(|q| landmark.is_qid(q))
             || landmark.osm_ids.contains(&key);
         if is_landmark {
             out.insert(key);
@@ -909,16 +1397,16 @@ fn centroid_xz(element: &ProcessedElement) -> Option<(i32, i32)> {
     (n > 0).then(|| ((sx / n) as i32, (sz / n) as i32))
 }
 
-/// Sine/cosine of the world rotation, matching `map_transformation::rotate`.
+/// Sine/cosine of the model's turn against the world, matching `map_transformation::rotate`.
 #[inline]
-fn rotation_sin_cos(args: &Args) -> (f64, f64) {
-    args.rotation.to_radians().sin_cos()
+fn rotation_sin_cos(landmark: &Landmark, args: &Args) -> (f64, f64) {
+    landmark.spin(args).to_radians().sin_cos()
 }
 
 /// World XZ to model XZ: undo the rotation and the scale.
 #[inline]
 fn to_model_xz(placement: &LandmarkPlacement, args: &Args, wx: f64, wz: f64) -> (f64, f64) {
-    let (sin_t, cos_t) = rotation_sin_cos(args);
+    let (sin_t, cos_t) = rotation_sin_cos(placement.landmark, args);
     let dx = (wx - placement.world_x as f64) / args.scale;
     let dz = (wz - placement.world_z as f64) / args.scale;
     (
@@ -930,7 +1418,7 @@ fn to_model_xz(placement: &LandmarkPlacement, args: &Args, wx: f64, wz: f64) -> 
 /// Model XZ to world XZ, the inverse of `to_model_xz`.
 #[inline]
 fn to_world_xz(placement: &LandmarkPlacement, args: &Args, mx: f64, mz: f64) -> (f64, f64) {
-    let (sin_t, cos_t) = rotation_sin_cos(args);
+    let (sin_t, cos_t) = rotation_sin_cos(placement.landmark, args);
     let dx = (mx - placement.landmark.anchor_x) * args.scale;
     let dz = (mz - placement.landmark.anchor_z) * args.scale;
     (
@@ -947,6 +1435,9 @@ struct Model {
     voxels: Vec<(i16, i16, i16, u8)>,
     /// (offset, length) into `voxels`, indexed by `slot`.
     columns: Vec<(u32, u32)>,
+    /// The shared walls, stored as `voxels` and `columns` are; empty without any.
+    shared: Vec<(i16, i16, i16, u8)>,
+    shared_columns: Vec<(u32, u32)>,
     /// Columns dug out down to the model. Elsewhere the ground stays.
     excavated: Vec<bool>,
     /// For a model on terrain, each column's standing part, or `DRAPED`, indexed by `slot`,
@@ -962,47 +1453,66 @@ struct Model {
 
 impl Model {
     fn load(landmark: &Landmark) -> Result<Self, String> {
-        let mut parsed = match landmark.model {
-            Source::Schem(bytes) | Source::SchemOnTerrain(bytes) | Source::Terrain(bytes) => {
-                load_palettized(bytes)?
+        let (mut parsed, own) = match (&landmark.model, landmark.shared_walls) {
+            (&Source::Schem(bytes), Some(walls)) => with_shared_walls(bytes, walls)?,
+            (Source::Schem(bytes) | Source::SchemOnTerrain(bytes) | Source::Terrain(bytes), _) => {
+                let parsed = load_palettized(bytes)?;
+                let own = parsed.voxels.len();
+                (parsed, own)
             }
-            Source::Built(build) | Source::OnTerrain(build) => build(),
+            (Source::Built(build) | Source::OnTerrain(build), _) => {
+                let parsed = build();
+                let own = parsed.voxels.len();
+                (parsed, own)
+            }
         };
         join_connectables(&mut parsed);
         let mut voxels = parsed.voxels;
+        let mut shared = voxels.split_off(own);
         if voxels.is_empty() {
             return Err("no mapped blocks".to_string());
         }
         voxels.sort_unstable_by_key(|v| (v.0, v.2, v.1));
+        shared.sort_unstable_by_key(|v| (v.0, v.2, v.1));
 
-        let min_x = i32::from(voxels.iter().map(|v| v.0).min().unwrap_or(0));
-        let max_x = i32::from(voxels.iter().map(|v| v.0).max().unwrap_or(0));
-        let min_z = i32::from(voxels.iter().map(|v| v.2).min().unwrap_or(0));
-        let max_z = i32::from(voxels.iter().map(|v| v.2).max().unwrap_or(0));
-        let max_y = i32::from(voxels.iter().map(|v| v.1).max().unwrap_or(0));
+        let all = || voxels.iter().chain(&shared);
+        let min_x = i32::from(all().map(|v| v.0).min().unwrap_or(0));
+        let max_x = i32::from(all().map(|v| v.0).max().unwrap_or(0));
+        let min_z = i32::from(all().map(|v| v.2).min().unwrap_or(0));
+        let max_z = i32::from(all().map(|v| v.2).max().unwrap_or(0));
+        let max_y = i32::from(all().map(|v| v.1).max().unwrap_or(0));
 
         let span_x = (max_x - min_x + 1) as usize;
         let span_z = (max_z - min_z + 1) as usize;
-        let mut columns = vec![(0u32, 0u32); span_x * span_z];
-        let mut interior = vec![false; span_x * span_z];
         let is_marker: Vec<bool> = parsed
             .palette
             .iter()
             .map(|b| landmark.interior_marker.contains(&b.block))
             .collect();
-
-        let mut start = 0usize;
-        while start < voxels.len() {
-            let (x, _, z, _) = voxels[start];
-            let mut end = start + 1;
-            while end < voxels.len() && voxels[end].0 == x && voxels[end].2 == z {
-                end += 1;
+        let index = |voxels: &[(i16, i16, i16, u8)]| {
+            let mut columns = vec![(0u32, 0u32); span_x * span_z];
+            let mut interior = vec![false; span_x * span_z];
+            let mut start = 0usize;
+            while start < voxels.len() {
+                let (x, _, z, _) = voxels[start];
+                let mut end = start + 1;
+                while end < voxels.len() && voxels[end].0 == x && voxels[end].2 == z {
+                    end += 1;
+                }
+                let slot =
+                    (i32::from(x) - min_x) as usize + (i32::from(z) - min_z) as usize * span_x;
+                columns[slot] = (start as u32, (end - start) as u32);
+                interior[slot] = voxels[start..end].iter().any(|v| is_marker[v.3 as usize]);
+                start = end;
             }
-            let slot = (i32::from(x) - min_x) as usize + (i32::from(z) - min_z) as usize * span_x;
-            columns[slot] = (start as u32, (end - start) as u32);
-            interior[slot] = voxels[start..end].iter().any(|v| is_marker[v.3 as usize]);
-            start = end;
-        }
+            (columns, interior)
+        };
+        let (columns, interior) = index(&voxels);
+        let shared_columns = if shared.is_empty() {
+            Vec::new()
+        } else {
+            index(&shared).0
+        };
 
         let excavated = if landmark.interior_marker.is_empty() {
             vec![true; span_x * span_z]
@@ -1035,6 +1545,8 @@ impl Model {
             palette: parsed.palette,
             voxels,
             columns,
+            shared,
+            shared_columns,
             excavated,
             parts,
             min_x,
@@ -1060,10 +1572,162 @@ impl Model {
         (len > 0).then(|| &self.voxels[offset as usize..(offset + len) as usize])
     }
 
+    #[inline]
+    fn shared_column(&self, x: i32, z: i32) -> Option<&[(i16, i16, i16, u8)]> {
+        let (offset, len) = *self.shared_columns.get(self.slot(x, z)?)?;
+        (len > 0).then(|| &self.shared[offset as usize..(offset + len) as usize])
+    }
+
     /// True where the ground is cut away rather than closing over the model.
     #[inline]
     fn excavated(&self, x: i32, z: i32) -> bool {
         self.slot(x, z).is_some_and(|s| self.excavated[s])
+    }
+
+    fn outside(&self) -> Option<Outside> {
+        let bounds = (self.min_x, self.max_x, self.min_z, self.max_z, self.max_y);
+        Outside::new(
+            self.voxels.iter().chain(&self.shared),
+            &self.palette,
+            bounds,
+        )
+    }
+}
+
+/// A model with the shared walls after its own voxels, both laid out from the lower of their
+/// lowest layers; the count is how many voxels are its own.
+fn with_shared_walls(model: &[u8], walls: &[u8]) -> Result<(PalettizedSchematic, usize), String> {
+    let (mut parsed, height) = load_palettized_in_box(model)?;
+    let (walls, walls_height) = load_palettized_in_box(walls)?;
+    if (walls.width, walls_height, walls.length) != (parsed.width, height, parsed.length) {
+        return Err("the shared walls are not drawn in the model's box".to_string());
+    }
+    let own = parsed.voxels.len();
+    let base = parsed.palette.len();
+    if base + walls.palette.len() > 256 {
+        return Err("more than 256 blocks with the shared walls".to_string());
+    }
+    parsed.palette.extend(walls.palette);
+    parsed.voxels.extend(
+        walls
+            .voxels
+            .iter()
+            .map(|&(x, y, z, slot)| (x, y, z, slot + base as u8)),
+    );
+    if let Some(low) = parsed.voxels.iter().map(|v| v.1).min() {
+        for v in &mut parsed.voxels {
+            v.1 -= low;
+        }
+    }
+    Ok((parsed, own))
+}
+
+/// Which empty cells of a model's box open to the outside, so a wall tells from what is behind it.
+struct Outside {
+    min_x: i32,
+    min_z: i32,
+    span_x: usize,
+    span_z: usize,
+    height: usize,
+    /// One bit per cell, x fastest, then z, then y.
+    outside: Vec<u64>,
+}
+
+fn bit(bits: &[u64], i: usize) -> bool {
+    bits[i >> 6] >> (i & 63) & 1 == 1
+}
+
+fn set_bit(bits: &mut [u64], i: usize) {
+    bits[i >> 6] |= 1 << (i & 63);
+}
+
+impl Outside {
+    /// The cells of the box round `voxels` that open to the outside through faces; loose plants
+    /// count as open. `None` when the box is too big to index.
+    fn new<'v>(
+        voxels: impl Iterator<Item = &'v (i16, i16, i16, u8)>,
+        palette: &[BlockWithProperties],
+        (min_x, max_x, min_z, max_z, max_y): (i32, i32, i32, i32, i32),
+    ) -> Option<Self> {
+        let span_x = (max_x - min_x + 1) as usize;
+        let span_z = (max_z - min_z + 1) as usize;
+        let height = (max_y + 1) as usize;
+        let cells = span_x * span_z * height;
+        if cells > u32::MAX as usize {
+            return None;
+        }
+        let layer = span_x * span_z;
+        let mut solid = vec![0u64; cells.div_ceil(64)];
+        for v in voxels {
+            let block = palette[v.3 as usize].block;
+            if block != AIR && !crate::ground_decoration::LOOSE_PLANTS.contains(&block) {
+                let x = (i32::from(v.0) - min_x) as usize;
+                let z = (i32::from(v.2) - min_z) as usize;
+                set_bit(&mut solid, v.1 as usize * layer + z * span_x + x);
+            }
+        }
+        let mut outside = vec![0u64; solid.len()];
+        let mut stack: Vec<u32> = Vec::new();
+        let reach = |i: usize, outside: &mut Vec<u64>, stack: &mut Vec<u32>| {
+            if !bit(&solid, i) && !bit(outside, i) {
+                set_bit(outside, i);
+                stack.push(i as u32);
+            }
+        };
+        for i in 0..cells {
+            let (x, z, y) = (i % span_x, i / span_x % span_z, i / layer);
+            if x == 0 || z == 0 || y == 0 || x + 1 == span_x || z + 1 == span_z || y + 1 == height {
+                reach(i, &mut outside, &mut stack);
+            }
+        }
+        while let Some(i) = stack.pop() {
+            let i = i as usize;
+            let (x, z, y) = (i % span_x, i / span_x % span_z, i / layer);
+            if x > 0 {
+                reach(i - 1, &mut outside, &mut stack);
+            }
+            if x + 1 < span_x {
+                reach(i + 1, &mut outside, &mut stack);
+            }
+            if z > 0 {
+                reach(i - span_x, &mut outside, &mut stack);
+            }
+            if z + 1 < span_z {
+                reach(i + span_x, &mut outside, &mut stack);
+            }
+            if y > 0 {
+                reach(i - layer, &mut outside, &mut stack);
+            }
+            if y + 1 < height {
+                reach(i + layer, &mut outside, &mut stack);
+            }
+        }
+        Some(Outside {
+            min_x,
+            min_z,
+            span_x,
+            span_z,
+            height,
+            outside,
+        })
+    }
+
+    /// Whether a voxel faces the outside sideways; past the box counts as outside.
+    fn facade(&self, v: &(i16, i16, i16, u8)) -> bool {
+        let (x, y, z) = (
+            i32::from(v.0) - self.min_x,
+            i32::from(v.1),
+            i32::from(v.2) - self.min_z,
+        );
+        [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]
+            .into_iter()
+            .any(|(nx, nz)| {
+                if nx < 0 || nz < 0 || nx as usize >= self.span_x || nz as usize >= self.span_z {
+                    return true;
+                }
+                let i = (y as usize * self.span_z + nz as usize) * self.span_x + nx as usize;
+                y as usize >= self.height || bit(&self.outside, i)
+            })
     }
 }
 
@@ -1196,7 +1860,7 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
     let base_y = base_ground_y(editor, args, placement);
     // Block states rotate in quarter turns only. Doing it once per palette
     // entry keeps it off the per-voxel path.
-    let quarter = (args.rotation / 90.0).round().rem_euclid(4.0) as u8;
+    let quarter = (landmark.spin(args) / 90.0).round().rem_euclid(4.0) as u8;
     let palette: Vec<BlockWithProperties> = if quarter == 0 {
         model.palette.clone()
     } else {
@@ -1251,60 +1915,82 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
     // dug-in model would smear its buried courses across bedrock. Skip them.
     let world_floor = crate::world_editor::min_y() + 1;
     let mut placed = 0usize;
+    // Below full scale a world column merges several model columns; walls win over what's behind.
+    let outside = (args.scale < 1.0).then(|| model.outside()).flatten();
+    let lay = |columns: &[Column]| {
+        let (low, layers) = column_layers(
+            columns,
+            landmark.ground_y,
+            args.scale,
+            &palette,
+            outside.as_ref(),
+        );
+        (base_y + low, layers)
+    };
 
     // Sampling the destination grid keeps it hole-free at any rotation or scale.
     for wz in min_z..=max_z {
         for wx in min_x..=max_x {
-            let (mx, mz) = to_model_xz(placement, args, wx as f64 + 0.5, wz as f64 + 0.5);
-            let (model_x, model_z) = (mx.floor() as i32, mz.floor() as i32);
-            let Some(column) = model.column(model_x, model_z) else {
+            let spots = model_spots(placement, args, wx, wz);
+            let own: Vec<Column> = spots
+                .iter()
+                .filter_map(|&(x, z)| model.column(x, z))
+                .collect();
+            let shared: Vec<Column> = spots
+                .iter()
+                .filter_map(|&(x, z)| model.shared_column(x, z))
+                .collect();
+            if own.is_empty() && shared.is_empty() {
                 continue;
-            };
-
+            }
             let terrain = editor.get_ground_level(wx, wz);
-            let column_low = i32::from(column[0].1);
-            let column_bottom = layer(column_low - landmark.ground_y);
-            let column_top = layer(i32::from(column[column.len() - 1].1) + 1 - landmark.ground_y);
+            // Bottom of what carries load, to bridge any gap under it.
+            let mut bearing: Option<i32> = None;
+            let mut own_rows = (0, Vec::new());
 
-            // Inside the interior this is a hole, so cut down to the model.
-            // Outside, cut only what stands where the model breaks through.
-            // A span overhead keeps what stands on the ground under it.
-            let span = column_low > bury_below;
-            let clear_from = if model.excavated(model_x, model_z) {
-                if span {
-                    column_bottom
-                } else {
-                    column_bottom.min(terrain + 1)
-                }
-            } else if column_top > terrain {
-                if span {
-                    column_bottom.max(terrain + 1)
-                } else {
-                    terrain + 1
-                }
-            } else {
-                clear_top
-            };
-            for y in clear_from.max(world_floor)..clear_top {
-                if editor.get_block_absolute(wx, y, wz).is_some() {
-                    editor.set_block_absolute(AIR, wx, y, wz, None, Some(&[]));
-                }
-            }
-            // Bridge any gap under a load-bearing column so nothing floats.
-            // Starting under its lowest block keeps a below-grade section hollow.
-            if column_low <= bury_below {
-                let floor = (column_bottom - MAX_FOUNDATION_DEPTH).max(world_floor);
-                let mut y = column_bottom - 1;
-                while y >= floor && editor.get_block_absolute(wx, y, wz).is_none() {
-                    editor.set_block_absolute(STONE, wx, y, wz, None, Some(&[]));
-                    y -= 1;
-                }
-            }
+            if !own.is_empty() {
+                let column_low = own.iter().map(|c| i32::from(c[0].1)).min().unwrap_or(0);
+                let (column_bottom, layers) = lay(&own);
+                own_rows = (column_bottom, layers.clone());
+                let column_top = column_bottom + layers.len() as i32;
 
-            for &(_, my, _, slot) in column {
-                let y0 = layer(i32::from(my) - landmark.ground_y);
-                let y1 = layer(i32::from(my) + 1 - landmark.ground_y).max(y0 + 1);
-                for y in y0.max(world_floor)..y1 {
+                // Inside the interior this is a hole, so cut down to the model.
+                // Outside, cut only what stands where the model breaks through.
+                // A span overhead keeps what stands on the ground under it.
+                let span = column_low > bury_below;
+                let clear_from = if spots.iter().any(|&(x, z)| model.excavated(x, z)) {
+                    if span {
+                        column_bottom
+                    } else {
+                        column_bottom.min(terrain + 1)
+                    }
+                } else if column_top > terrain {
+                    if span {
+                        column_bottom.max(terrain + 1)
+                    } else {
+                        terrain + 1
+                    }
+                } else {
+                    clear_top
+                };
+                // Beside a neighbour only what this column builds is cleared, so a taller one keeps its wall.
+                let top = if shared.is_empty() {
+                    clear_top
+                } else {
+                    column_top.min(clear_top)
+                };
+                for y in clear_from.max(world_floor)..top {
+                    if editor.get_block_absolute(wx, y, wz).is_some() {
+                        editor.set_block_absolute(AIR, wx, y, wz, None, Some(&[]));
+                    }
+                }
+                if column_low <= bury_below {
+                    bearing = Some(column_bottom);
+                }
+                for (y, slot) in (column_bottom..).zip(layers) {
+                    let Some(slot) = slot.filter(|_| y >= world_floor) else {
+                        continue;
+                    };
                     editor.set_block_with_properties_absolute(
                         palette[slot as usize].clone(),
                         wx,
@@ -1314,6 +2000,57 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
                         Some(&[]),
                     );
                     placed += 1;
+                }
+            }
+
+            // A shared wall fills only what the neighbour leaves empty. Below full scale it is
+            // ranked with this column's own blocks, so a wall beats the floor behind it.
+            if !shared.is_empty() {
+                let merge = outside.is_some() && !own.is_empty();
+                let (bottom, layers) = if merge {
+                    lay(&[own.as_slice(), shared.as_slice()].concat())
+                } else {
+                    lay(&shared)
+                };
+                let own_at = |y: i32| {
+                    usize::try_from(y - own_rows.0)
+                        .ok()
+                        .and_then(|i| own_rows.1.get(i).copied().flatten())
+                        .filter(|_| merge)
+                };
+                for (y, slot) in (bottom..).zip(layers) {
+                    let Some(slot) = slot.filter(|_| y >= world_floor) else {
+                        continue;
+                    };
+                    let free = match own_at(y) {
+                        Some(mine) => mine != slot,
+                        None => editor.get_block_absolute(wx, y, wz).is_none(),
+                    };
+                    if free {
+                        editor.set_block_with_properties_absolute(
+                            palette[slot as usize].clone(),
+                            wx,
+                            y,
+                            wz,
+                            None,
+                            Some(&[]),
+                        );
+                        placed += 1;
+                    }
+                }
+                if shared.iter().any(|c| i32::from(c[0].1) <= bury_below) {
+                    bearing = Some(bearing.map_or(bottom, |b| b.min(bottom)));
+                }
+            }
+
+            // Bridge any gap under a load-bearing column so nothing floats.
+            // Starting under its lowest block keeps a below-grade section hollow.
+            if let Some(bottom) = bearing {
+                let floor = (bottom - MAX_FOUNDATION_DEPTH).max(world_floor);
+                let mut y = bottom - 1;
+                while y >= floor && editor.get_block_absolute(wx, y, wz).is_none() {
+                    editor.set_block_absolute(STONE, wx, y, wz, None, Some(&[]));
+                    y -= 1;
                 }
             }
         }
@@ -1509,7 +2246,8 @@ fn stand_on_terrain(
                 },
             };
             let base = ground + 1 + scaled_offset(landmark, args);
-            let (low, layers) = column_layers(&columns, landmark.ground_y, args.scale, palette);
+            let (low, layers) =
+                column_layers(&columns, landmark.ground_y, args.scale, palette, None);
             let bottom = base + low;
             let top = bottom + layers.len() as i32;
             let clear_top = top.max(base + (f64::from(height) * args.scale).round() as i32);
@@ -1552,22 +2290,13 @@ fn stand_on_terrain(
 /// A model column: its voxels from the lowest up.
 type Column<'m> = &'m [(i16, i16, i16, u8)];
 
-/// The model columns a world column shows, the one setting its part last, and that part. Below
-/// full scale a world column spans all those whose middle falls in it, and the tallest, then
-/// fullest, sets the part.
-fn covering_columns<'m>(
-    model: &'m Model,
-    parts: &[u32],
-    placement: &LandmarkPlacement,
-    args: &Args,
-    wx: i32,
-    wz: i32,
-) -> Option<(Vec<Column<'m>>, u32)> {
-    let at = |x: i32, z: i32| Some((model.column(x, z)?, parts[model.slot(x, z)?]));
+/// The model columns a world column shows: the one under its middle, or below full scale all
+/// those whose middle falls in it.
+fn model_spots(placement: &LandmarkPlacement, args: &Args, wx: i32, wz: i32) -> Vec<(i32, i32)> {
     let (mx, mz) = to_model_xz(placement, args, wx as f64 + 0.5, wz as f64 + 0.5);
-    let centre = || at(mx.floor() as i32, mz.floor() as i32).map(|(c, p)| (vec![c], p));
+    let centre = vec![(mx.floor() as i32, mz.floor() as i32)];
     if args.scale >= 1.0 {
-        return centre();
+        return centre;
     }
     let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
         .map(|(dx, dz)| to_model_xz(placement, args, wx as f64 + dx, wz as f64 + dz));
@@ -1577,21 +2306,35 @@ fn covering_columns<'m>(
         (low, values.fold(f64::NEG_INFINITY, f64::max).ceil() as i32)
     };
     let ((x0, x1), (z0, z1)) = (span(|c| c.0), span(|c| c.1));
-    let mut found = false;
-    let mut columns: Vec<(Column<'m>, u32)> = Vec::new();
-    for z in z0..=z1 {
-        for x in x0..=x1 {
+    let spots: Vec<(i32, i32)> = (z0..=z1)
+        .flat_map(|z| (x0..=x1).map(move |x| (x, z)))
+        .filter(|&(x, z)| {
             let (cx, cz) = to_world_xz(placement, args, x as f64 + 0.5, z as f64 + 0.5);
-            if (cx.floor() as i32, cz.floor() as i32) != (wx, wz) {
-                continue;
-            }
-            found = true;
-            columns.extend(at(x, z));
-        }
+            (cx.floor() as i32, cz.floor() as i32) == (wx, wz)
+        })
+        .collect();
+    if spots.is_empty() {
+        centre
+    } else {
+        spots
     }
-    if !found {
-        return centre();
-    }
+}
+
+/// The model columns a world column shows, the one setting its part last, and that part. Below
+/// full scale the tallest, then fullest, sets the part.
+fn covering_columns<'m>(
+    model: &'m Model,
+    parts: &[u32],
+    placement: &LandmarkPlacement,
+    args: &Args,
+    wx: i32,
+    wz: i32,
+) -> Option<(Vec<Column<'m>>, u32)> {
+    let at = |(x, z): (i32, i32)| Some((model.column(x, z)?, parts[model.slot(x, z)?]));
+    let mut columns: Vec<(Column<'m>, u32)> = model_spots(placement, args, wx, wz)
+        .into_iter()
+        .filter_map(at)
+        .collect();
     let rank = |c: Column| (c[c.len() - 1].1, c.len());
     columns.sort_by_key(|&(c, _)| rank(c));
     let part = columns.last()?.1;
@@ -1600,13 +2343,14 @@ fn covering_columns<'m>(
 
 /// Columns laid out in world layers from their lowest, offset from the ground layer, as for
 /// other landmarks: each model layer covers at least one world layer. Where several share one,
-/// a plain block beats one with states, that a plant, that air; then the higher layer, then the
-/// later column.
+/// a solid block facing `outside` beats one behind it, then a plain block one with states, that
+/// a plant, that air; then the higher layer, then the later column.
 fn column_layers(
     columns: &[Column],
     ground_y: i32,
     scale: f64,
     palette: &[BlockWithProperties],
+    outside: Option<&Outside>,
 ) -> (i32, Vec<Option<u8>>) {
     let offset = |dy: i32| (f64::from(dy) * scale).round() as i32;
     let low = columns
@@ -1615,7 +2359,8 @@ fn column_layers(
         .min()
         .unwrap_or(0);
     let mut layers: Vec<Option<(u8, u8)>> = Vec::new();
-    for &(_, my, _, slot) in columns.iter().flat_map(|c| c.iter()) {
+    for voxel in columns.iter().flat_map(|c| c.iter()) {
+        let &(_, my, _, slot) = voxel;
         let dy = i32::from(my) - ground_y;
         let start = offset(dy);
         let end = offset(dy + 1).max(start + 1);
@@ -1629,6 +2374,12 @@ fn column_layers(
         } else {
             3
         };
+        let class = class
+            + if class >= 2 && outside.is_some_and(|o| o.facade(voxel)) {
+                4
+            } else {
+                0
+            };
         for y in start..end {
             let i = (y - low) as usize;
             if layers.len() <= i {
@@ -1695,7 +2446,7 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        let found = tall_models_in(&data, None);
+        let found = tall_models_in(&data, None, Some(0.0));
         assert_eq!(found.len(), 2, "{found:?}");
         let tower = landmark(TOWER);
         let olympiaturm = found.iter().find(|m| m.lat == tower.lat).unwrap();
@@ -1703,13 +2454,13 @@ mod tests {
         assert!(olympiaturm.height_m > 280.0, "{olympiaturm:?}");
         let empty: crate::osm_parser::OsmData =
             serde_json::from_str(r#"{"elements": []}"#).unwrap();
-        assert!(tall_models_in(&empty, None).is_empty());
+        assert!(tall_models_in(&empty, None, Some(0.0)).is_empty());
         // Placed from its anchor even when the bbox stops short of its OSM outline.
         let near = LLBBox::new(48.1740, 11.5530, 48.1743, 11.5536).unwrap();
-        let reached = tall_models_in(&empty, Some(&near));
+        let reached = tall_models_in(&empty, Some(&near), Some(0.0));
         assert!(reached.iter().any(|m| m.lat == tower.lat), "{reached:?}");
         let far = LLBBox::new(48.0, 11.0, 48.01, 11.01).unwrap();
-        assert!(tall_models_in(&empty, Some(&far)).is_empty());
+        assert!(tall_models_in(&empty, Some(&far), Some(0.0)).is_empty());
     }
 
     // Below full scale a model layer still shows: a lintel five up keeps a world layer over its
@@ -1722,33 +2473,27 @@ mod tests {
             .map(|y| (0, y, 0, 0))
             .chain([(0, 15, 0, 1)])
             .collect();
-        let (low, layers) = column_layers(&[&trilithon], 10, 0.5, &palette);
+        let (low, layers) = column_layers(&[&trilithon], 10, 0.5, &palette, None);
         assert_eq!(low, -1);
         assert_eq!(layers.last(), Some(&Some(1)));
         assert!(layers.iter().all(Option::is_some));
         let ditch = [(0, 8, 0, 2), (0, 9, 0, 3)];
         assert_eq!(
-            column_layers(&[&ditch], 10, 0.5, &palette),
+            column_layers(&[&ditch], 10, 0.5, &palette, None),
             (-1, vec![Some(2)])
         );
         let turf = [(1, 9, 0, 2), (1, 10, 0, 3)];
         let stone = [(0, 9, 0, 0), (0, 10, 0, 0)];
-        let merged = column_layers(&[&turf, &stone], 10, 0.5, &palette);
+        let merged = column_layers(&[&turf, &stone], 10, 0.5, &palette, None);
         assert_eq!(merged, (-1, vec![Some(0), Some(0)]));
-        let (low, layers) = column_layers(&[&trilithon], 10, 1.0, &palette);
+        let (low, layers) = column_layers(&[&trilithon], 10, 1.0, &palette, None);
         assert_eq!((low, layers.len()), (-2, trilithon.len()));
     }
 
     #[test]
     fn every_landmark_height_is_its_models() {
         for l in LANDMARKS {
-            let model = match l.model {
-                Source::Schem(bytes) | Source::SchemOnTerrain(bytes) | Source::Terrain(bytes) => {
-                    load_palettized(bytes).unwrap()
-                }
-                Source::Built(build) | Source::OnTerrain(build) => build(),
-            };
-            let top = model.voxels.iter().map(|v| i32::from(v.1)).max().unwrap() + 1;
+            let top = Model::load(l).unwrap().max_y + 1;
             assert_eq!(
                 l.height,
                 top - l.ground_y + l.ground_offset.max(0),
@@ -1788,11 +2533,23 @@ mod tests {
 
     #[test]
     fn landmark_identities_are_unique() {
-        let mut qids: Vec<&str> = LANDMARKS.iter().map(|l| l.qid).collect();
-        qids.sort_unstable();
-        let count = qids.len();
-        qids.dedup();
-        assert_eq!(qids.len(), count, "duplicate landmark QID");
+        // A building drawn more than once has turns no world can fit two of.
+        for (i, a) in LANDMARKS.iter().enumerate() {
+            for b in &LANDMARKS[i + 1..] {
+                if a.qid != b.qid || a.name != b.name {
+                    assert!(
+                        a.qid.is_empty() || a.qid != b.qid,
+                        "{} shares a QID",
+                        a.name
+                    );
+                    continue;
+                }
+                let (Some(x), Some(y)) = (a.turn, b.turn) else {
+                    panic!("{} is listed twice", a.name);
+                };
+                assert!((x - y).abs() > 2.0 * TURN_TOLERANCE_DEG, "{}", a.name);
+            }
+        }
     }
 
     #[test]
@@ -1986,5 +2743,665 @@ mod tests {
                 assert_eq!(has, model.column(x, z).is_some(), "column ({x}, {z})");
             }
         }
+    }
+
+    fn world_turned(bbox: &str, rotation: f64) -> Args {
+        use clap::Parser;
+        Args::parse_from([
+            "arnis".to_string(),
+            format!("--bbox={bbox}"),
+            format!("--rotation={rotation}"),
+        ])
+    }
+
+    fn drawing(qid: &str, turn: f64) -> &'static Landmark {
+        LANDMARKS
+            .iter()
+            .find(|l| l.qid == qid && l.turn == Some(turn))
+            .unwrap_or_else(|| panic!("no drawing of {qid} at {turn}"))
+    }
+
+    const CHELSEA: &str = "Q240711";
+    const CHELSEA_BBOX: &str = "40.7432,-73.9983,40.7454,-73.9953";
+
+    // Within the tolerance every block lands on its own cell, as at the drawing's own turn.
+    #[test]
+    fn a_drawing_lands_block_for_block_in_a_world_turned_near_it() {
+        let drawn: Vec<&Landmark> = LANDMARKS.iter().filter(|l| l.turn.is_some()).collect();
+        assert!(!drawn.is_empty());
+        for l in drawn {
+            let placement = LandmarkPlacement {
+                landmark: l,
+                world_x: 100,
+                world_z: -40,
+            };
+            let turn = l.turn.unwrap_or_default();
+            for rotation in [turn, turn + 2.9, turn - 3.0] {
+                let args = world_turned("40.70,-74.02,40.76,-73.97", rotation);
+                assert!(l.fits(rotation), "{} at {rotation}", l.name);
+                for (wx, wz) in [(100, -40), (137, 3), (61, -77)] {
+                    let (mx, mz) = to_model_xz(&placement, &args, wx as f64 + 0.5, wz as f64 + 0.5);
+                    assert_eq!(mx - l.anchor_x, f64::from(wx - 100) + 0.5, "{}", l.name);
+                    assert_eq!(mz - l.anchor_z, f64::from(wz + 40) + 0.5, "{}", l.name);
+                }
+            }
+        }
+    }
+
+    // In a world turned like it each drawing stands on its mapped outline: the model column on an
+    // outline corner lands on that node's cell, and would miss with the turn's sign flipped.
+    #[test]
+    fn each_drawing_stands_on_its_mapped_corner() {
+        let corners = [
+            (
+                "Hotel Chelsea",
+                -29.0,
+                "40.7432,-73.9983,40.7454,-73.9953",
+                40.744_536_9,
+                -73.997_065_8,
+                2,
+                1,
+            ),
+            (
+                "New York Public Library",
+                -29.0,
+                "40.75195,-73.98387,40.75449,-73.98055",
+                40.753_836_9,
+                -73.982_331_5,
+                3,
+                3,
+            ),
+            (
+                "Federal Hall",
+                -36.3,
+                "40.70620,-74.01173,40.70846,-74.00877",
+                40.707_604_7,
+                -74.010_188_1,
+                3,
+                2,
+            ),
+            (
+                "Grand Central Terminal",
+                -29.1,
+                "40.75148,-73.97880,40.75374,-73.97584",
+                40.752_524_6,
+                -73.978_187_6,
+                1,
+                104,
+            ),
+            (
+                "New York Stock Exchange",
+                -25.6,
+                "40.70590,-74.01268,40.70816,-74.00972",
+                40.707_392_3,
+                -74.011_248_9,
+                3,
+                1,
+            ),
+            (
+                "St. Paul's Chapel",
+                -32.8,
+                "40.71017,-74.01068,40.71243,-74.00772",
+                40.711_439_8,
+                -74.009_445_2,
+                0,
+                11,
+            ),
+            (
+                "The Row, Washington Square North",
+                -33.1,
+                "40.73012,-73.99754,40.73238,-73.99458",
+                40.731_068_7,
+                -73.995_387_4,
+                120,
+                19,
+            ),
+            (
+                "Hotel Chelsea",
+                0.0,
+                "40.7432,-73.9983,40.7454,-73.9953",
+                40.744_338_8,
+                -73.996_595_3,
+                54,
+                22,
+            ),
+            (
+                "New York Public Library",
+                0.0,
+                "40.75195,-73.98387,40.75449,-73.98055",
+                40.752_996_4,
+                -73.982_956_4,
+                3,
+                95,
+            ),
+            (
+                "Grand Central Terminal",
+                0.0,
+                "40.75148,-73.97880,40.75374,-73.97584",
+                40.752_796_7,
+                -73.976_361_8,
+                155,
+                58,
+            ),
+            (
+                "New York Stock Exchange",
+                0.0,
+                "40.70590,-74.01268,40.70816,-74.00972",
+                40.707_392_3,
+                -74.011_248_9,
+                29,
+                0,
+            ),
+            (
+                "St. Paul's Chapel",
+                0.0,
+                "40.71017,-74.01068,40.71243,-74.00772",
+                40.711_291_6,
+                -74.008_923,
+                50,
+                23,
+            ),
+            (
+                "The Row, Washington Square North",
+                0.0,
+                "40.73012,-73.99754,40.73238,-73.99458",
+                40.731_068_7,
+                -73.995_387_4,
+                115,
+                64,
+            ),
+        ];
+        let drawn = LANDMARKS.iter().filter(|l| l.turn.is_some()).count();
+        assert_eq!(corners.len(), drawn);
+        for (name, turn, bbox, lat, lon, mx, mz) in corners {
+            let l = LANDMARKS
+                .iter()
+                .find(|l| l.name == name && l.turn == Some(turn))
+                .unwrap_or_else(|| panic!("no drawing of {name} at {turn}"));
+            let b: Vec<f64> = bbox.split(',').map(|v| v.parse().unwrap()).collect();
+            let ll = LLBBox::new(b[0], b[1], b[2], b[3]).unwrap();
+            let lands = |rotation: f64| {
+                let args = world_turned(bbox, rotation);
+                let (world_x, world_z) = world_anchor(l.lat, l.lon, ll, &args).unwrap();
+                let placement = LandmarkPlacement {
+                    landmark: l,
+                    world_x,
+                    world_z,
+                };
+                let (wx, wz) =
+                    to_world_xz(&placement, &args, f64::from(mx) + 0.5, f64::from(mz) + 0.5);
+                let corner = world_anchor(lat, lon, ll, &args).unwrap();
+                (wx.floor() as i32, wz.floor() as i32) == corner
+            };
+            assert!(lands(turn), "{name} at {turn}");
+            if turn != 0.0 {
+                assert!(!lands(-turn), "{name} at {}", -turn);
+            }
+        }
+    }
+
+    // A building drawn twice gets the drawing near the world's turn; between them it is left out
+    // and replaces nothing, so Arnis builds its own version.
+    #[test]
+    fn a_building_takes_the_drawing_turned_like_the_world() {
+        let street = drawing(CHELSEA, -29.0);
+        drawing(CHELSEA, 0.0);
+        let ll = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let scan = |rotation: f64| {
+            let args = world_turned(CHELSEA_BBOX, rotation);
+            let (_, xz) = crate::projection::ProjectionSpec::from_args(&args)
+                .transformer(&ll)
+                .unwrap();
+            let (x, z) = world_anchor(street.lat, street.lon, ll, &args).unwrap();
+            // The mapped hotel and a building inside its box, by id and by place.
+            let way = |id: u64| {
+                ProcessedElement::Way(crate::osm_parser::ProcessedWay {
+                    id,
+                    nodes: vec![crate::osm_parser::ProcessedNode {
+                        id: 1,
+                        tags: HashMap::new(),
+                        x,
+                        z,
+                    }],
+                    tags: HashMap::from([("building".to_string(), "yes".to_string())]),
+                })
+            };
+            let elements = [way(264_650_642), way(1)];
+            prescan(&elements, &xz, ll, &args, None)
+        };
+        let turns = |scan: &LandmarkPrescan| -> Vec<Option<f64>> {
+            let placed = scan.placements.iter().filter(|p| p.landmark.qid == CHELSEA);
+            placed.map(|p| p.landmark.turn).collect()
+        };
+        for (rotation, turn) in [(-28.0, -29.0), (2.0, 0.0)] {
+            let near = scan(rotation);
+            assert_eq!(turns(&near), [Some(turn)], "at {rotation}");
+            assert!(near.suppressed().contains(&("way", 264_650_642)));
+            assert!(near.suppressed().contains(&("way", 1)));
+        }
+        for rotation in [-15.0, -32.5, 3.5, 40.0] {
+            let far = scan(rotation);
+            assert!(turns(&far).is_empty(), "at {rotation}");
+            assert!(far.suppressed().is_empty(), "at {rotation}");
+        }
+    }
+
+    #[test]
+    fn models_without_a_drawn_turn_follow_every_world_turn() {
+        for l in LANDMARKS.iter().filter(|l| l.turn.is_none()) {
+            for rotation in [0.0, -29.0, 17.5, 90.0] {
+                let args = world_turned("48.17,11.54,48.18,11.56", rotation);
+                assert!(l.fits(rotation), "{}", l.name);
+                assert_eq!(l.spin(&args), rotation, "{}", l.name);
+            }
+        }
+    }
+
+    // Alone the shared walls stand whole. Beside a taller neighbour its wall stays above the
+    // model's own columns, and in them wherever the model doesn't clear its own column.
+    #[test]
+    fn shared_walls_fill_only_cells_a_neighbour_leaves_empty() {
+        use crate::block_definitions::SPONGE;
+        let l = drawing(CHELSEA, -29.0);
+        let model = Model::load(l).unwrap();
+        assert!(!model.shared.is_empty());
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let placement = LandmarkPlacement {
+            landmark: l,
+            world_x: 100,
+            world_z: 100,
+        };
+        let bbox = XZBBox::rect_from_min_max(0, 0, 200, 200).unwrap();
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let editor =
+            || WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+        let base = base_ground_y(&editor(), &args, &placement);
+        let g = l.ground_y;
+        let cell = |x: i16, y: i32, z: i16| {
+            let (wx, wz) = to_world_xz(&placement, &args, f64::from(x) + 0.5, f64::from(z) + 0.5);
+            (wx.floor() as i32, base + y - g, wz.floor() as i32)
+        };
+
+        let mut alone = editor();
+        place_one(&mut alone, &args, &placement);
+        for v in &model.shared {
+            let (x, y, z) = cell(v.0, i32::from(v.1), v.2);
+            let block = model.palette[v.3 as usize].block;
+            assert_eq!(alone.get_block_absolute(x, y, z), Some(block), "{v:?}");
+        }
+
+        // A neighbour in every shared column, from the shared wall's foot to past the model's top.
+        let mut beside = editor();
+        let top = model.max_y + 10;
+        let columns: HashSet<(i16, i16)> = model.shared.iter().map(|v| (v.0, v.2)).collect();
+        let own_cells: HashSet<(i16, i16, i16)> =
+            model.voxels.iter().map(|v| (v.0, v.1, v.2)).collect();
+        let foot = |x: i16, z: i16| {
+            let walls = model.shared_column(x.into(), z.into()).unwrap();
+            i32::from(walls[0].1)
+        };
+        for &(x, z) in &columns {
+            for y in foot(x, z)..=top {
+                if !own_cells.contains(&(x, y as i16, z)) {
+                    let (wx, wy, wz) = cell(x, y, z);
+                    beside.set_block_absolute(SPONGE, wx, wy, wz, None, None);
+                }
+            }
+        }
+        let terrain = beside.get_ground_level(cell(0, 0, 0).0, cell(0, 0, 0).2);
+        place_one(&mut beside, &args, &placement);
+        // As placement clears a column with its own blocks: from its foot, or the ground where it
+        // reaches down, up to its top.
+        let cleared = |x: i16, y: i32, z: i16| {
+            model.column(x.into(), z.into()).is_some_and(|c| {
+                let (low, high) = (i32::from(c[0].1), i32::from(c[c.len() - 1].1));
+                let from = if low > g + 2 {
+                    low
+                } else {
+                    low.min(terrain + 1 - base + g)
+                };
+                (from..=high).contains(&y)
+            })
+        };
+        for &(x, z) in &columns {
+            for y in foot(x, z)..=top {
+                if own_cells.contains(&(x, y as i16, z)) {
+                    continue;
+                }
+                let (wx, wy, wz) = cell(x, y, z);
+                let kept = beside.get_block_absolute(wx, wy, wz) == Some(SPONGE);
+                assert_eq!(kept, !cleared(x, y, z), "{x} {y} {z}");
+            }
+        }
+    }
+
+    // At half scale no loose plant takes a world cell from a solid block of the model.
+    #[test]
+    fn half_scale_plants_never_replace_solid_blocks() {
+        use crate::ground_decoration::LOOSE_PLANTS;
+        use clap::Parser;
+        let bbox = XZBBox::rect_from_min_max(-600, -600, 600, 600).unwrap();
+        let llbbox = LLBBox::new(48.17, 11.54, 48.18, 11.56).unwrap();
+        for l in LANDMARKS {
+            let model = Model::load(l).unwrap();
+            if model.parts.is_some() {
+                continue;
+            }
+            let args = Args::parse_from([
+                "arnis".to_string(),
+                "--bbox=48.17,11.54,48.18,11.56".to_string(),
+                "--scale=0.5".to_string(),
+                format!("--rotation={}", l.turn.unwrap_or_default()),
+            ]);
+            let placement = LandmarkPlacement {
+                landmark: l,
+                world_x: 0,
+                world_z: 0,
+            };
+            let mut editor =
+                WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+            let base = base_ground_y(&editor, &args, &placement);
+            place_one(&mut editor, &args, &placement);
+            let reach = (f64::from(l.reach_m) * 0.5).ceil() as i32 + 2;
+            let layer = |dy: i32| (f64::from(dy) * 0.5).round() as i32;
+            let mut cells = 0usize;
+            for wz in -reach..=reach {
+                for wx in -reach..=reach {
+                    for (x, z) in model_spots(&placement, &args, wx, wz) {
+                        for &(_, my, _, slot) in model.column(x, z).unwrap_or(&[]) {
+                            let block = model.palette[slot as usize].block;
+                            if block == AIR || LOOSE_PLANTS.contains(&block) {
+                                continue;
+                            }
+                            let dy = i32::from(my) - l.ground_y;
+                            let y0 = layer(dy);
+                            for y in y0..layer(dy + 1).max(y0 + 1) {
+                                let got = editor.get_block_absolute(wx, base + y, wz);
+                                cells += 1;
+                                assert!(
+                                    !got.is_some_and(|b| LOOSE_PLANTS.contains(&b)),
+                                    "{} at {wx} {} {wz}",
+                                    l.name,
+                                    base + y
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(cells > 0, "{}", l.name);
+        }
+    }
+
+    // At half scale a shared wall is ranked with the model's own blocks in the cell it shares.
+    #[test]
+    fn half_scale_ranks_shared_walls_with_the_model() {
+        use clap::Parser;
+        let bbox = XZBBox::rect_from_min_max(-600, -600, 600, 600).unwrap();
+        let llbbox = LLBBox::new(48.17, 11.54, 48.18, 11.56).unwrap();
+        let mut checked = 0usize;
+        for l in LANDMARKS.iter().filter(|l| l.shared_walls.is_some()) {
+            let model = Model::load(l).unwrap();
+            let args = Args::parse_from([
+                "arnis".to_string(),
+                "--bbox=48.17,11.54,48.18,11.56".to_string(),
+                "--scale=0.5".to_string(),
+                format!("--rotation={}", l.turn.unwrap_or_default()),
+            ]);
+            let placement = LandmarkPlacement {
+                landmark: l,
+                world_x: 0,
+                world_z: 0,
+            };
+            let mut editor =
+                WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+            let base = base_ground_y(&editor, &args, &placement);
+            place_one(&mut editor, &args, &placement);
+            let outside = model.outside();
+            let reach = (f64::from(l.reach_m) * 0.5).ceil() as i32 + 2;
+            for wz in -reach..=reach {
+                for wx in -reach..=reach {
+                    let spots = model_spots(&placement, &args, wx, wz);
+                    let own: Vec<Column> = spots
+                        .iter()
+                        .filter_map(|&(x, z)| model.column(x, z))
+                        .collect();
+                    let shared: Vec<Column> = spots
+                        .iter()
+                        .filter_map(|&(x, z)| model.shared_column(x, z))
+                        .collect();
+                    if own.is_empty() || shared.is_empty() {
+                        continue;
+                    }
+                    let both = [own.as_slice(), shared.as_slice()].concat();
+                    let (low, layers) =
+                        column_layers(&both, l.ground_y, 0.5, &model.palette, outside.as_ref());
+                    for (y, slot) in (base + low..).zip(layers) {
+                        let Some(block) = slot.map(|s| model.palette[s as usize].block) else {
+                            continue;
+                        };
+                        if block == AIR {
+                            continue;
+                        }
+                        checked += 1;
+                        assert_eq!(
+                            editor.get_block_absolute(wx, y, wz),
+                            Some(block),
+                            "{} at {wx} {y} {wz}",
+                            l.name
+                        );
+                    }
+                }
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    // Every block of a New York drawing hangs on its ground layer through faces, not edges.
+    #[test]
+    fn new_york_drawings_have_no_loose_pieces() {
+        for l in LANDMARKS.iter().filter(|l| l.turn.is_some()) {
+            let model = Model::load(l).unwrap();
+            let cells: HashSet<(i16, i16, i16)> = model
+                .voxels
+                .iter()
+                .chain(&model.shared)
+                .map(|v| (v.0, v.1, v.2))
+                .collect();
+            let mut seen: HashSet<(i16, i16, i16)> = cells
+                .iter()
+                .copied()
+                .filter(|c| i32::from(c.1) <= l.ground_y)
+                .collect();
+            let mut stack: Vec<(i16, i16, i16)> = seen.iter().copied().collect();
+            while let Some((x, y, z)) = stack.pop() {
+                for n in [
+                    (x - 1, y, z),
+                    (x + 1, y, z),
+                    (x, y - 1, z),
+                    (x, y + 1, z),
+                    (x, y, z - 1),
+                    (x, y, z + 1),
+                ] {
+                    if cells.contains(&n) && seen.insert(n) {
+                        stack.push(n);
+                    }
+                }
+            }
+            assert_eq!(seen.len(), cells.len(), "{} has loose pieces", l.name);
+        }
+    }
+
+    // Each model column is laid out on its own at full scale and above, as it was before
+    // columns could merge.
+    #[test]
+    fn full_and_double_scale_lay_out_each_column_alone() {
+        use clap::Parser;
+        for l in LANDMARKS {
+            let model = Model::load(l).unwrap();
+            let placement = LandmarkPlacement {
+                landmark: l,
+                world_x: 0,
+                world_z: 0,
+            };
+            for scale in [1.0, 2.0] {
+                let args = Args::parse_from([
+                    "arnis".to_string(),
+                    "--bbox=48.17,11.54,48.18,11.56".to_string(),
+                    format!("--scale={scale}"),
+                ]);
+                assert_eq!(model_spots(&placement, &args, 7, -3).len(), 1);
+                let offset = |dy: i32| (f64::from(dy) * scale).round() as i32;
+                for &(start, len) in &model.columns {
+                    let column = &model.voxels[start as usize..(start + len) as usize];
+                    if column.is_empty() {
+                        continue;
+                    }
+                    let (low, layers) =
+                        column_layers(&[column], l.ground_y, scale, &model.palette, None);
+                    let mut alone = vec![None; layers.len()];
+                    for &(_, my, _, slot) in column {
+                        let dy = i32::from(my) - l.ground_y;
+                        let y0 = offset(dy);
+                        for y in y0..offset(dy + 1).max(y0 + 1) {
+                            alone[(y - low) as usize] = Some(slot);
+                        }
+                    }
+                    assert_eq!(layers, alone, "{} at scale {scale}", l.name);
+                }
+            }
+        }
+    }
+
+    // At half scale a one-block wall wins its world column over the floor behind it.
+    #[test]
+    fn half_scale_keeps_a_thin_wall_before_the_floor_behind_it() {
+        use crate::block_definitions::{BRICK, OAK_PLANKS};
+        let palette = [BRICK, OAK_PLANKS].map(BlockWithProperties::simple);
+        // A walled 4 by 4 yard, floored inside.
+        let mut voxels = Vec::new();
+        for x in 0..4i16 {
+            for z in 0..4i16 {
+                let rim = x == 0 || z == 0 || x == 3 || z == 3;
+                for y in 0..4i16 {
+                    if rim {
+                        voxels.push((x, y, z, 0));
+                    } else if y == 0 {
+                        voxels.push((x, y, z, 1));
+                    }
+                }
+            }
+        }
+        let outside = Outside::new(voxels.iter(), &palette, (0, 3, 0, 3, 3)).unwrap();
+        let wall: Vec<_> = voxels
+            .iter()
+            .copied()
+            .filter(|v| (v.0, v.2) == (0, 1))
+            .collect();
+        let floor: Vec<_> = voxels
+            .iter()
+            .copied()
+            .filter(|v| (v.0, v.2) == (1, 1))
+            .collect();
+        let columns: [Column; 2] = [&wall, &floor];
+        let (_, merged) = column_layers(&columns, 0, 0.5, &palette, Some(&outside));
+        assert_eq!(merged[0], Some(0));
+        let (_, unsorted) = column_layers(&columns, 0, 0.5, &palette, None);
+        assert_eq!(unsorted[0], Some(1));
+
+        // A tuft in the open still gives way to a solid block behind a wall.
+        use crate::block_definitions::{GRASS, STONE};
+        assert!(crate::ground_decoration::LOOSE_PLANTS.contains(&GRASS));
+        let palette = [STONE, GRASS].map(BlockWithProperties::simple);
+        let mut voxels: Vec<_> = (0..3i16)
+            .flat_map(|x| (0..3i16).map(move |z| (x, 1, z, 0)))
+            .collect();
+        voxels.push((5, 2, 5, 1));
+        let outside = Outside::new(voxels.iter(), &palette, (0, 5, 0, 5, 2)).unwrap();
+        let (inner, tuft) = ([(1, 1, 1, 0)], [(5, 2, 5, 1)]);
+        let columns: [Column; 2] = [&inner, &tuft];
+        let merged = column_layers(&columns, 0, 0.5, &palette, Some(&outside));
+        assert_eq!(merged, (1, vec![Some(0)]));
+    }
+
+    // The loader drops a block name it does not know, which would leave a hole in the model.
+    #[test]
+    fn every_landmark_block_is_known() {
+        use std::io::Read;
+        let files = LANDMARKS.iter().flat_map(|l| {
+            let model = match l.model {
+                Source::Schem(b) | Source::SchemOnTerrain(b) | Source::Terrain(b) => Some(b),
+                Source::Built(_) | Source::OnTerrain(_) => None,
+            };
+            [model, l.shared_walls]
+                .into_iter()
+                .flatten()
+                .map(move |b| (l, b))
+        });
+        for (l, bytes) in files {
+            let mut raw = Vec::new();
+            flate2::read::GzDecoder::new(bytes)
+                .read_to_end(&mut raw)
+                .unwrap();
+            let root: Value = fastnbt::from_bytes(&raw).unwrap();
+            let child = |v: &Value, key: &str| match v {
+                Value::Compound(c) => c.get(key).cloned(),
+                _ => None,
+            };
+            let schematic = child(&root, "Schematic").unwrap_or(root);
+            let palette = child(&schematic, "Blocks")
+                .and_then(|b| child(&b, "Palette"))
+                .or_else(|| child(&schematic, "Palette"));
+            let Some(Value::Compound(palette)) = palette else {
+                panic!("{} has no palette", l.name);
+            };
+            let named = palette.keys().filter(|k| *k != "minecraft:air").count();
+            let loaded = load_palettized(bytes).unwrap().palette.len();
+            assert_eq!(loaded, named, "{} drops block names", l.name);
+        }
+    }
+
+    #[test]
+    fn a_landmark_without_a_qid_matches_by_its_ids_only() {
+        let row = LANDMARKS.iter().find(|l| l.qid.is_empty()).unwrap();
+        assert!(!has_landmark(""));
+        let tagged: crate::osm_parser::OsmData = serde_json::from_str(
+            r#"{"elements": [
+                {"type": "node", "id": 1, "lat": 10.0, "lon": 10.0, "tags": {"wikidata": " "}}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(tall_models_in(&tagged, None, Some(0.0)).is_empty());
+        let mapped: crate::osm_parser::OsmData = serde_json::from_str(
+            r#"{"elements": [
+                {"type": "node", "id": 1, "lat": 40.73, "lon": -73.99},
+                {"type": "way", "id": 248166273, "nodes": [1], "tags": {"building": "university"}}
+            ]}"#,
+        )
+        .unwrap();
+        let found = tall_models_in(&mapped, None, row.turn);
+        assert!(found.iter().any(|m| m.lat == row.lat), "{found:?}");
+    }
+
+    // Only the drawing that fits the world's turn counts towards the build height; while the
+    // turn is unsettled every drawing does.
+    #[test]
+    fn only_a_fitting_drawing_counts_as_tall() {
+        let data: crate::osm_parser::OsmData = serde_json::from_str(
+            r#"{"elements": [
+                {"type": "node", "id": 1, "lat": 40.7527, "lon": -73.9772},
+                {"type": "way", "id": 265947358, "nodes": [1], "tags": {"building": "yes"}}
+            ]}"#,
+        )
+        .unwrap();
+        let heights = |rotation: Option<f64>| {
+            let found = tall_models_in(&data, None, rotation);
+            found.iter().map(|m| m.height_m).collect::<Vec<f64>>()
+        };
+        let (street, north) = (drawing("Q11290", -29.1), drawing("Q11290", 0.0));
+        assert_eq!(heights(Some(-28.0)), [f64::from(street.height)]);
+        assert_eq!(heights(Some(1.0)), [f64::from(north.height)]);
+        assert!(heights(Some(-15.0)).is_empty());
+        assert_eq!(heights(None).len(), 2);
     }
 }
