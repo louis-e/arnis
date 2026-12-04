@@ -75,7 +75,13 @@ impl TerrainHints {
                     Vec::new()
                 };
                 if crate::landmarks::placed(args) {
-                    models.extend(crate::landmarks::tall_models_in(data, args.bbox.as_ref()));
+                    // Align to Streets settles the rotation later, so then every drawing counts.
+                    let rotation = (!args.align_to_streets).then_some(args.rotation);
+                    models.extend(crate::landmarks::tall_models_in(
+                        data,
+                        args.bbox.as_ref(),
+                        rotation,
+                    ));
                 }
                 models
             },

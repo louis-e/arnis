@@ -373,6 +373,8 @@ pub struct BuildingContext<'a> {
     pub party_tops: &'a crate::element_processing::buildings::PartyTops,
     /// Which walls of attached buildings step in under the eave.
     pub inset_plan: &'a crate::element_processing::buildings::InsetPlan,
+    /// The street and run of each building fronting a street of old rows.
+    pub row_runs: &'a crate::element_processing::buildings::RowRuns,
     /// Tenants and surrounding areas per building, for interiors.
     pub interior_uses: &'a InteriorUseIndex,
     /// Which paving makes a street front; without, every road and path does.
@@ -449,6 +451,10 @@ pub struct FacadePlan {
     front_columns: FnvHashSet<(i32, i32)>,
     /// Keep-clear columns, filled by the entrance planner.
     pub door_columns: FnvHashSet<(i32, i32)>,
+    /// Wall columns behind a projecting bay, which carries its own dressing.
+    pub bay_columns: FnvHashSet<(i32, i32)>,
+    /// Wall columns a row house's false front raises, which keep no cornice of their own.
+    pub false_front_columns: FnvHashSet<(i32, i32)>,
     /// Street segment closest to a road (tie-break: longer, then first).
     pub front_segment: Option<usize>,
     pub corner: Option<CornerPlan>,
@@ -467,6 +473,8 @@ impl FacadePlan {
             street_columns: FnvHashSet::default(),
             front_columns: FnvHashSet::default(),
             door_columns: FnvHashSet::default(),
+            bay_columns: FnvHashSet::default(),
+            false_front_columns: FnvHashSet::default(),
             front_segment: None,
             corner: None,
             has_any_street: false,
@@ -572,6 +580,16 @@ impl FacadePlan {
 
     pub fn mark_door_column(&mut self, x: i32, z: i32) {
         self.door_columns.insert((x, z));
+    }
+
+    #[inline]
+    pub fn is_bay(&self, x: i32, z: i32) -> bool {
+        !self.bay_columns.is_empty() && self.bay_columns.contains(&(x, z))
+    }
+
+    #[inline]
+    pub fn is_false_front(&self, x: i32, z: i32) -> bool {
+        !self.false_front_columns.is_empty() && self.false_front_columns.contains(&(x, z))
     }
 }
 
@@ -922,6 +940,8 @@ pub fn compute_stepped_facade_plan(
         street_columns,
         front_columns,
         door_columns: FnvHashSet::default(),
+        bay_columns: FnvHashSet::default(),
+        false_front_columns: FnvHashSet::default(),
         front_segment,
         corner,
         has_any_street,
@@ -1041,6 +1061,7 @@ mod tests {
                 neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
                 party_tops: crate::element_processing::buildings::no_party_tops(),
                 inset_plan: crate::element_processing::buildings::no_inset_plan(),
+                row_runs: crate::element_processing::buildings::no_row_runs(),
                 interior_uses: InteriorUseIndex::empty(),
                 streets: None,
                 eras: None,

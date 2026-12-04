@@ -429,6 +429,7 @@ mod tests {
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
             streets: None,
             eras: None,
+            row_runs: crate::element_processing::buildings::no_row_runs(),
         };
         let xs = way.nodes.iter().map(|n| n.x);
         let zs = way.nodes.iter().map(|n| n.z);
