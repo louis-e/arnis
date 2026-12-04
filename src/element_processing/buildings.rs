@@ -7870,6 +7870,61 @@ fn parse_building_height_tag(tags: &HashMap<String, String>) -> Option<f64> {
     (height.is_finite() && height <= MAX_PLAUSIBLE_HEIGHT_M).then_some(height)
 }
 
+/// Mean widths of a church a mapped `height` must pass to be its tower's or spire's.
+const TOWER_TOP_PER_WIDTH: f64 = 2.0;
+/// Mean widths of a church its nave's ridge stands at.
+const NAVE_TOP_PER_WIDTH: f64 = 1.2;
+const MIN_NAVE_TOP_M: f64 = 8.0;
+/// Length over mean width (a square's is 2) below which the outline may be all tower or dome.
+const MIN_NAVE_ELONGATION: f64 = 2.2;
+/// Shorter than this, an outline may be the tower alone.
+const MIN_NAVE_LENGTH_M: f64 = 20.0;
+
+/// Nave top in metres of a long place of worship mapped to its tower's top; None otherwise.
+fn nave_top_m(element: &ProcessedWay, scale: f64) -> Option<f64> {
+    let tags = &element.tags;
+    let building = tags.get("building")?.as_str();
+    let worship = is_religious_type(building)
+        || (building == "yes"
+            && tags.get("amenity").map(String::as_str) == Some("place_of_worship"));
+    let nodes = &element.nodes;
+    if !worship
+        || tags.contains_key("building:part")
+        || tags.contains_key("tower:type")
+        || is_towerish(element)
+        || lifted_off_the_ground(tags)
+        || nodes.len() < 4
+        || nodes.first().map(|n| (n.x, n.z)) != nodes.last().map(|n| (n.x, n.z))
+    {
+        return None;
+    }
+    let height = parse_building_height_tag(tags)?;
+    // Storeys that fill half the height are a block's, mapped as a church.
+    let storeys = tags
+        .get("building:levels")
+        .and_then(|l| l.trim().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    if storeys * 3.0 >= height / 2.0 {
+        return None;
+    }
+    let mut length: f64 = 1.0;
+    for (i, a) in nodes.iter().enumerate() {
+        for b in &nodes[i + 1..] {
+            length = length.max(f64::from(a.x - b.x).hypot(f64::from(a.z - b.z)));
+        }
+    }
+    let width = ring_area_blocks(nodes) / length;
+    if width <= 0.0
+        || length < MIN_NAVE_LENGTH_M * scale
+        || length < MIN_NAVE_ELONGATION * width
+        || height * scale <= TOWER_TOP_PER_WIDTH * width
+    {
+        return None;
+    }
+    let nave = (NAVE_TOP_PER_WIDTH * width / scale).max(MIN_NAVE_TOP_M);
+    (nave < height).then_some(nave)
+}
+
 /// Untagged towers read better on the taller commercial rhythm; a part keeps the cycle its
 /// group shares.
 fn takes_commercial_rhythm(
@@ -15749,6 +15804,20 @@ pub fn generate_buildings(
     if SKIP_WAY_IDS.contains(&element.id) {
         return None;
     }
+
+    // Every height reader below must see the nave's top, not the tower's.
+    let nave;
+    let element = match nave_top_m(element, args.scale) {
+        Some(top) => {
+            let mut way = element.clone();
+            way.tags.insert("height".to_string(), format!("{top:.1}"));
+            // One under the tower's top may be the spire's; the nave's roof is sized as unmapped.
+            way.tags.remove("roof:height");
+            nave = way;
+            &nave
+        }
+        None => element,
+    };
 
     // Tank-style structures route to their own cylindrical renderer.
     if crate::element_processing::man_made::is_tank_structure(element) {
@@ -25014,6 +25083,71 @@ mod height_tests {
         assert!(tagged_neighbour_heights(&[annex, chimney], 1.0).is_empty());
     }
 
+    // Sibiu's Lutheran cathedral carries its 74 m tower on its whole 75 by 26 m outline.
+    #[test]
+    fn a_tower_height_on_a_whole_church_gives_way_to_its_nave() {
+        use crate::element_processing::building_test_support::rect_way;
+        let top = |scale: f64, tags: &[(&str, &str)]| {
+            let s = |m: f64| (m * scale).round() as i32;
+            nave_top_m(&rect_way(1, 0, 0, s(75.0), s(26.0), tags), scale)
+        };
+        let cathedral = [("building", "cathedral"), ("height", "74")];
+        let nave = top(1.0, &cathedral).unwrap();
+        assert!((25.0..35.0).contains(&nave), "{nave}");
+        assert!((top(2.0, &cathedral).unwrap() - nave).abs() < 1.0);
+        for tower in [
+            &[
+                ("building", "yes"),
+                ("amenity", "place_of_worship"),
+                ("height", "74"),
+            ][..],
+            &[
+                ("building", "church"),
+                ("building:levels", "4"),
+                ("height", "74"),
+            ],
+        ] {
+            assert!(top(1.0, tower).is_some(), "{tower:?}");
+        }
+        for kept in [
+            &[("building", "church"), ("height", "45")][..],
+            &[("building", "church")],
+            &[("building", "yes"), ("height", "74")],
+            &[
+                ("building", "apartments"),
+                ("amenity", "place_of_worship"),
+                ("height", "74"),
+            ],
+            &[("building:part", "church"), ("height", "74")],
+            &[
+                ("building", "church"),
+                ("tower:type", "bell_tower"),
+                ("height", "74"),
+            ],
+            &[
+                ("building", "church"),
+                ("man_made", "tower"),
+                ("height", "74"),
+            ],
+            &[
+                ("building", "church"),
+                ("min_height", "10"),
+                ("height", "74"),
+            ],
+            &[
+                ("building", "church"),
+                ("building:levels", "14"),
+                ("height", "74"),
+            ],
+        ] {
+            assert_eq!(top(1.0, kept), None, "{kept:?}");
+        }
+        // A square church, or one too short for a nave and a tower, may be all tower.
+        let tall = [("building", "church"), ("height", "74")];
+        assert_eq!(nave_top_m(&rect_way(1, 0, 0, 30, 30, &tall), 1.0), None);
+        assert_eq!(nave_top_m(&rect_way(1, 0, 0, 18, 7, &tall), 1.0), None);
+    }
+
     // Walls are matched to walls: a gabled neighbour's `height` is its ridge,
     // so the pitch under it comes off, and one raised off the ground is no
     // wall to rise to.
@@ -30493,6 +30627,52 @@ mod facade_integration_tests {
             .iter()
             .map(|&(x, z)| editor.highest_block_between(x, z, 0, 400).unwrap())
             .collect()
+    }
+
+    /// The highest block of a building over cells x 10..=x1, z 10..=z1 with these tags.
+    fn building_top(x1: i32, z1: i32, tags: &[(&str, &str)]) -> i32 {
+        use crate::element_processing::building_test_support::bitmap_with_rect;
+        let xz = XZBBox::rect_from_xz_lengths(100.0, 60.0).unwrap();
+        let mut editor = test_editor(&xz);
+        let way = rect_way(1, 10, 10, x1, z1, tags);
+        let footprints = bitmap_with_rect(&xz, 11, 11, x1 - 1, z1 - 1);
+        run_building(
+            &mut editor,
+            &way,
+            &CoordinateBitmap::new_empty(),
+            &footprints,
+        );
+        (10..=x1)
+            .flat_map(|x| (10..=z1).map(move |z| (x, z)))
+            .filter_map(|(x, z)| editor.highest_block_between(x, z, 0, 400))
+            .max()
+            .unwrap()
+    }
+
+    // Sibiu's Lutheran cathedral carries its 74 m tower on its whole 75 by 26 m outline.
+    #[test]
+    fn a_church_mapped_to_its_tower_top_is_built_to_its_nave() {
+        fn church<'a>(kind: &'a str, height: &'a str) -> [(&'a str, &'a str); 3] {
+            [
+                ("building", kind),
+                ("amenity", "place_of_worship"),
+                ("height", height),
+            ]
+        }
+        let nave = building_top(84, 35, &church("cathedral", "74"));
+        assert!((24..=34).contains(&nave), "nave top {nave}");
+        let nave = building_top(84, 35, &church("yes", "74"));
+        assert!((24..=34).contains(&nave), "nave top {nave}");
+        let mut spire = church("church", "74").to_vec();
+        spire.extend([("roof:shape", "gabled"), ("roof:height", "40")]);
+        let nave = building_top(84, 35, &spire);
+        assert!((24..=34).contains(&nave), "nave top {nave}");
+        // A nave of its own height, a compact church, a part and a block keep their height.
+        assert!(building_top(84, 35, &church("church", "40")) >= 38);
+        assert!(building_top(30, 30, &church("church", "60")) >= 58);
+        let part = [("building:part", "church"), ("height", "74")];
+        assert!(building_top(84, 35, &part) >= 72);
+        assert!(building_top(84, 35, &[("building", "office"), ("height", "74")]) >= 72);
     }
 
     #[test]
