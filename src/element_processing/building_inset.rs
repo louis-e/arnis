@@ -117,28 +117,26 @@ fn free_edges_by(
         .collect()
 }
 
-/// The ring with every edge flagged in `step` moved one block inward, the
-/// corners where two moved edges meet mitred, and a step where a moved edge
-/// runs on straight into one that stays. `step[i]` is the edge from
-/// `nodes[i]` to `nodes[i + 1]`. None where the ring is open, degenerate or too
-/// sharp to move cleanly.
-pub(crate) fn inset_ring(nodes: &[ProcessedNode], step: &[bool]) -> Option<Vec<ProcessedNode>> {
+/// The ring with edge `i` (`nodes[i]` to `nodes[i + 1]`) moved in `depths[i]`
+/// blocks, corners mitred; None where it is open, degenerate or too sharp.
+fn inset_ring_by(nodes: &[ProcessedNode], depths: &[i32]) -> Option<Vec<ProcessedNode>> {
     let n = nodes.len().checked_sub(1)?;
-    if n < 3 || step.len() != n {
+    if n < 3 || depths.len() != n {
         return None;
     }
+    let deepest = f64::from(depths.iter().copied().max().unwrap_or(1).max(1));
     let (first, last) = (&nodes[0], &nodes[n]);
     if (first.x, first.z) != (last.x, last.z) {
         return None;
     }
-    // Distinct corners with the step flag of the edge leaving each.
-    let mut corners: Vec<(usize, bool)> = Vec::with_capacity(n);
+    // Distinct corners with the depth of the edge leaving each.
+    let mut corners: Vec<(usize, i32)> = Vec::with_capacity(n);
     for i in 0..n {
         let (a, b) = (&nodes[i], &nodes[i + 1]);
         if (a.x, a.z) == (b.x, b.z) {
             continue;
         }
-        corners.push((i, step[i]));
+        corners.push((i, depths[i]));
     }
     let m = corners.len();
     if m < 3 {
@@ -159,7 +157,7 @@ pub(crate) fn inset_ring(nodes: &[ProcessedNode], step: &[bool]) -> Option<Vec<P
             (dz / len * outward, -dx / len * outward),
         )
     };
-    let offset = |k: usize| if corners[k % m].1 { 1.0 } else { 0.0 };
+    let offset = |k: usize| f64::from(corners[k % m].1);
 
     // Where each corner goes: (on the incoming edge's line, on the outgoing one).
     let mut moved: Vec<((f64, f64), (f64, f64))> = Vec::with_capacity(m);
@@ -184,7 +182,7 @@ pub(crate) fn inset_ring(nodes: &[ProcessedNode], step: &[bool]) -> Option<Vec<P
         // Meet of the two offset lines.
         let s = ((on_i.0 - on_p.0) * tiz - (on_i.1 - on_p.1) * tix) / cross;
         let meet = (on_p.0 + tpx * s, on_p.1 + tpz * s);
-        if (meet.0 - v.0).hypot(meet.1 - v.1) > MAX_CORNER_SHIFT {
+        if (meet.0 - v.0).hypot(meet.1 - v.1) > MAX_CORNER_SHIFT * deepest {
             return None;
         }
         moved.push((meet, meet));
@@ -432,10 +430,42 @@ fn inset_with(
     outline: &FnvHashSet<(i32, i32)>,
     step: &[bool],
 ) -> Option<OutlineInset> {
-    if !step.iter().any(|&s| s) {
+    let depths: Vec<i32> = step.iter().map(|&s| i32::from(s)).collect();
+    inset_by(nodes, own, outline, &depths, false)
+}
+
+/// A house's free walls stepped in one block, two along the free `porch` edges.
+pub(crate) fn porch_inset(
+    nodes: &[ProcessedNode],
+    fill: &[(i32, i32)],
+    footprints: &CoordinateBitmap,
+    porch: &[bool],
+) -> Option<OutlineInset> {
+    let (own, outline) = own_and_outline(nodes, fill)?;
+    let free = free_edges(nodes, &outline, footprints);
+    if porch.len() != free.len() || porch.iter().zip(&free).any(|(&p, &f)| p && !f) {
         return None;
     }
-    let ring = inset_ring(nodes, step)?;
+    let depths: Vec<i32> = porch
+        .iter()
+        .zip(&free)
+        .map(|(&p, &f)| if p { 2 } else { i32::from(f) })
+        .collect();
+    inset_by(nodes, &own, &outline, &depths, true)
+}
+
+/// `inset_with` by a depth per edge; a porch house only has its span checked.
+fn inset_by(
+    nodes: &[ProcessedNode],
+    own: &FnvHashSet<(i32, i32)>,
+    outline: &FnvHashSet<(i32, i32)>,
+    depths: &[i32],
+    porch: bool,
+) -> Option<OutlineInset> {
+    if !depths.iter().any(|&d| d > 0) {
+        return None;
+    }
+    let ring = inset_ring_by(nodes, depths)?;
     // Every wall stays inside the outline.
     if ring_cells(&ring).any(|c| !outline.contains(&c)) {
         return None;
@@ -478,12 +508,13 @@ fn inset_with(
     // Made narrower than a house the step suits.
     // Only how the two compare below `MIN_SHRUNK_RINGS` counts, so neither is peeled past it.
     let stepped_rings = rings(&stepped, MIN_SHRUNK_RINGS);
-    let cramped =
-        stepped_rings < MIN_SHRUNK_RINGS && stepped_rings < rings(outline, stepped_rings + 1);
+    let cramped = !porch
+        && stepped_rings < MIN_SHRUNK_RINGS
+        && stepped_rings < rings(outline, stepped_rings + 1);
     if inner.is_empty()
         || fin
         || cramped
-        || sx.min(sz) < MIN_INSET_SPAN
+        || sx.min(sz) < MIN_INSET_SPAN + i32::from(porch)
         || (stepped.len() as f64) < (1.0 - MAX_INSET_LOSS) * outline.len() as f64
     {
         return None;
@@ -759,7 +790,7 @@ mod tests {
                     z,
                 })
                 .collect();
-        let ring = inset_ring(&nodes, &[false, true, true, true, true]).unwrap();
+        let ring = inset_ring_by(&nodes, &[0, 1, 1, 1, 1]).unwrap();
         assert_eq!(
             corners(&ring),
             vec![
@@ -786,6 +817,6 @@ mod tests {
                 z,
             })
             .collect();
-        assert!(inset_ring(&nodes, &[true; 4]).is_none());
+        assert!(inset_ring_by(&nodes, &[1; 4]).is_none());
     }
 }

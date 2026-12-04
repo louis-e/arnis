@@ -318,6 +318,8 @@ pub struct ColumnFacade {
     pub shop: BaySlot,
     /// A slab's stair, lit by landing windows half a storey up.
     pub stair: bool,
+    /// On a wall run whose upper windows are loggias.
+    pub loggia: bool,
 }
 
 impl ColumnFacade {
@@ -351,6 +353,7 @@ impl Default for ColumnFacade {
             slot: BaySlot::Lattice,
             shop: BaySlot::Lattice,
             stair: false,
+            loggia: false,
         }
     }
 }
