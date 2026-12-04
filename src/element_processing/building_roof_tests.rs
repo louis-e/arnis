@@ -396,6 +396,8 @@ mod slopes {
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
             row_runs: crate::element_processing::buildings::no_row_runs(),
+            streets: None,
+            eras: None,
         };
         generate_buildings(&mut editor, &way, &args, None, None, &ctx, way.id);
         editor

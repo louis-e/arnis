@@ -12,6 +12,7 @@ pub mod bridge_styles;
 pub mod bridge_towers;
 pub mod bridges;
 pub(crate) mod building_construction;
+pub mod building_eras;
 pub mod building_facade;
 pub(crate) mod building_inset;
 #[cfg(test)]

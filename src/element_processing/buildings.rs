@@ -7,7 +7,7 @@ use crate::colors::color_text_to_rgb_tuple;
 use crate::deterministic_rng::{coord_rng, element_rng};
 use crate::element_processing::building_facade::{
     compute_facade_plan, compute_stepped_facade_plan, BaySlot, BuildingContext, ColumnFacade,
-    FacadeAnchor, FacadeClass, FacadePlan, MIN_FACADE_FOOTPRINT,
+    CornerPlan, FacadeAnchor, FacadeClass, FacadePlan, MIN_FACADE_FOOTPRINT,
 };
 use crate::element_processing::building_inset;
 use crate::element_processing::fortifications;
@@ -37,6 +37,7 @@ pub(crate) use row_houses::no_row_runs;
 pub(crate) use row_houses::rows_possible;
 use row_houses::RowKit;
 pub use row_houses::RowRuns;
+mod composition;
 
 /// Lifecycle / damage state derived from OSM tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3466,6 +3467,8 @@ struct BuildingConfig {
     /// Track runs into it at ground level: one hall over the tracks, with no storeys
     /// and no passage walls inside.
     rail_hall: bool,
+    /// A front composed about its middle bay, if any.
+    axis: Option<composition::AxisKit>,
 }
 
 /// Base, shaft and capital of a masonry tower: a stone base of one to four
@@ -3933,8 +3936,11 @@ impl BuildingConfig {
     }
 
     /// Bays of a straight wall run `len` columns long, upper floors and ground.
-    fn run_layouts(&self, len: i32) -> (BayLayout, BayLayout) {
-        self.with_shopfront(BayLayout::plan(len, self.bays))
+    fn run_layouts(&self, len: i32, axis_wall: bool) -> (BayLayout, BayLayout) {
+        let upper = BayLayout::plan(len, self.bays);
+        // A front composed about its middle has a middle bay; its other walls keep theirs.
+        let upper = if axis_wall { upper.odd() } else { upper };
+        self.with_shopfront(upper)
     }
 
     /// A run's upper bays and the shopfront under them.
@@ -5227,6 +5233,22 @@ impl BayLayout {
             }
             layout.lead = spare / 2;
             return layout;
+        }
+    }
+
+    /// The layout with one window fewer where its count is even, keeping it centred.
+    fn odd(self) -> Self {
+        if self.count < 4 || self.count % 2 == 1 {
+            return self;
+        }
+        let count = self.count - 1;
+        let spare = self.len - count * self.window - (count - 1) * self.pier;
+        Self {
+            count,
+            lead: spare / 2,
+            wide_window: spare % 2 == 1,
+            wide_pier: false,
+            ..self
         }
     }
 
@@ -7314,6 +7336,10 @@ pub struct Neighbours {
     pub party_tops: PartyTops,
     /// The street and run of each building fronting a street of old rows.
     pub row_runs: RowRuns,
+    /// Which paving makes a street front.
+    pub streets: Option<super::building_facade::StreetRanks>,
+    /// Eras of the dated buildings, for the undated ones.
+    pub eras: Option<super::building_eras::EraIndex>,
 }
 
 type CellSet = FnvHashSet<(i32, i32)>;
@@ -8773,7 +8799,34 @@ fn plan_synthetic_entrance(
     } else {
         seg_index
     };
+    let on = |seg: usize, corner: Option<&CornerPlan>| {
+        entrance_on_segment(
+            element,
+            config,
+            facade,
+            building_passages,
+            group_seed,
+            seg,
+            corner,
+        )
+    };
+    // A front with no room for a door hands it to the longest free wall.
+    on(seg_index, corner_pick).or_else(|| {
+        let other = longest_free_segment(facade).filter(|&i| i != seg_index)?;
+        on(other, None)
+    })
+}
 
+/// The door on wall `seg_index`, in a window bay nearest its middle or its corner.
+fn entrance_on_segment(
+    element: &ProcessedWay,
+    config: &BuildingConfig,
+    facade: &FacadePlan,
+    building_passages: &CoordinateBitmap,
+    group_seed: u64,
+    seg_index: usize,
+    corner_pick: Option<&CornerPlan>,
+) -> Option<EntrancePlan> {
     let seg = facade.segments.get(seg_index)?.as_ref()?;
     if seg.len < 4 {
         return None;
@@ -8795,7 +8848,15 @@ fn plan_synthetic_entrance(
     }
 
     let mut pos_rng = element_rng(group_seed ^ 0xD00E_57E9_0000_0011);
-    let target = if let Some(corner) = corner_pick {
+    // A front composed about its middle has its door there: a pair in a bay of two.
+    let axis_door = config
+        .axis
+        .filter(|a| a.seg == seg_index && corner_pick.is_none())
+        .and_then(|a| composition::axis_door(&facade_columns(&element.nodes, config), a.seg))
+        .map(|(i, width)| (i + (width as usize - 1) / 2, width % 2 == 0));
+    let target = if let Some((i, _)) = axis_door {
+        i
+    } else if let Some(corner) = corner_pick {
         // 2-3 columns in from the corner vertex end of the segment.
         let from_corner = 2 + pos_rng.random_range(0..2u32) as usize;
         if corner.seg_a == seg_index {
@@ -8807,17 +8868,18 @@ fn plan_synthetic_entrance(
         let jitter: f64 = pos_rng.random_range(-0.15..0.15);
         ((points.len() as f64) * (0.5 + jitter)) as usize
     };
-    let wants_double = (config.ground == GroundFloor::Lobby
-        || matches!(
-            config.category,
-            BuildingCategory::Commercial
-                | BuildingCategory::Office
-                | BuildingCategory::Hotel
-                | BuildingCategory::School
-                | BuildingCategory::Hospital
-        ))
-        && seg.len >= 8
-        && (seg.tangent.0 == 0 || seg.tangent.1 == 0);
+    let wants_double = axis_door.is_some_and(|(_, pair)| pair)
+        || ((config.ground == GroundFloor::Lobby
+            || matches!(
+                config.category,
+                BuildingCategory::Commercial
+                    | BuildingCategory::Office
+                    | BuildingCategory::Hotel
+                    | BuildingCategory::School
+                    | BuildingCategory::Hospital
+            ))
+            && seg.len >= 8
+            && (seg.tangent.0 == 0 || seg.tangent.1 == 0));
 
     // The door takes a window bay of the ground floor, the shop's or the
     // storey's above, so it lines up with the facade; nearest the target
@@ -8861,7 +8923,8 @@ fn plan_synthetic_entrance(
     } else {
         (nearest(&|_| true)?, false)
     };
-    let (x, z) = points[idx];
+    // A projecting middle stands a block out of the outline.
+    let (x, z) = columns.get(idx).map_or(points[idx], |c| (c.x, c.z));
 
     let style = if config.ground == GroundFloor::Lobby {
         DoorStyle::Iron
@@ -8871,12 +8934,13 @@ fn plan_synthetic_entrance(
         door_style_for(config.category, config.own_wall(), group_seed)
     };
     let mut dress_rng = element_rng(group_seed ^ 0xD00E_57E9_0000_0013);
-    // A shopfront has its awnings instead.
-    let canopy = (double
-        || matches!(
-            config.category,
-            BuildingCategory::Commercial | BuildingCategory::Hotel
-        ))
+    // A shopfront has its awnings instead, an axis door its pediment.
+    let canopy = axis_door.is_none()
+        && (double
+            || matches!(
+                config.category,
+                BuildingCategory::Commercial | BuildingCategory::Hotel
+            ))
         && config.ground != GroundFloor::Shopfront
         && dress_rng.random_bool(0.60);
     let lantern = !canopy
@@ -9340,10 +9404,11 @@ impl WallColumn {
             wall_u: self.u,
             party: facade.is_party(self.x, self.z),
             party_top: facade.party_top(self.x, self.z),
-            street: !facade.has_any_street || facade.is_street(self.x, self.z),
+            street: !facade.has_any_street || facade.is_front(self.x, self.z),
             corner: self.corner(),
             slot: self.slot(),
             shop: self.shop_slot(),
+            stair: facade.is_stair(self.x, self.z),
         }
     }
 }
@@ -9365,7 +9430,7 @@ fn facade_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Rc<[WallC
     // stepped ring takes its windows from.
     type Memo = Option<(
         Vec<(i32, i32)>,
-        (BayRhythm, bool, Option<u64>),
+        (BayRhythm, bool, Option<u64>, Option<composition::AxisKit>),
         Rc<[WallColumn]>,
     )>;
     thread_local! {
@@ -9375,6 +9440,7 @@ fn facade_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Rc<[WallC
         config.bays,
         config.masonry_lobby(),
         config.eave_outline.as_ref().map(|_| config.element_id),
+        config.axis,
     );
     LAST.with(|last| {
         let mut last = last.borrow_mut();
@@ -9407,6 +9473,9 @@ fn lay_out_facade_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> V
         if !same {
             keep_outline_bays(&mut columns, &lay_out_ring_columns(outline, config), config);
         }
+    }
+    if let Some(kit) = config.axis.filter(|a| a.project) {
+        composition::project_axis(&mut columns, kit);
     }
     columns
 }
@@ -9566,8 +9635,15 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
         }
         run_len.push(pos);
     }
-    let layouts: Vec<(BayLayout, BayLayout)> =
-        run_len.iter().map(|&len| config.run_layouts(len)).collect();
+    let axis_run = config
+        .axis
+        .and_then(|kit| placed.get(kit.seg)?.first())
+        .map(|&(run, _)| run);
+    let layouts: Vec<(BayLayout, BayLayout)> = run_len
+        .iter()
+        .enumerate()
+        .map(|(run, &len)| config.run_layouts(len, axis_run == Some(run)))
+        .collect();
 
     let mut out = Vec::with_capacity(points.iter().map(Vec::len).sum());
     for seg in 0..n_seg {
@@ -9688,7 +9764,7 @@ fn build_wall_ring(
         // A wall cell inside the floor fill (on a slanted wall) would take a
         // floor slab wherever the wall left it open.
         let in_fill = floor_cells.is_some_and(|f| f.contains(&(bx, bz)));
-        let recess = config.recess_windows && set_in && !in_fill;
+        let recess = config.recess_windows && set_in && !in_fill && !col.stair;
         // A curtain wall's glass stands back behind its fins, but keeps to
         // such a cell along the floor line.
         let curtain = config.finned_curtain() && set_in;
@@ -11921,6 +11997,13 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
     } else {
         // Punched windows, laid out per wall run so every run is symmetric
         // and turns its corners on solid piers.
+        if col.stair {
+            return if composition::landing_row(config, h) {
+                config.window_block
+            } else {
+                config.wall_block
+            };
+        }
         let slot = config.slot_of(col);
         if let Some(lancets) = config.lancets {
             let glazed = slot.is_window()
@@ -12374,6 +12457,15 @@ fn ridge_frame(
         }
     };
     RidgeFrame { along_x, tent }
+}
+
+/// Area of a closed outline in square blocks.
+fn outline_area(nodes: &[ProcessedNode]) -> f64 {
+    let twice: i64 = nodes
+        .windows(2)
+        .map(|w| i64::from(w[0].x) * i64::from(w[1].z) - i64::from(w[1].x) * i64::from(w[0].z))
+        .sum();
+    twice.abs() as f64 / 2.0
 }
 
 /// Whether a wall segment leaves the grid steeply enough to step every few blocks.
@@ -13026,6 +13118,7 @@ fn generate_balconies(
         if config.balcony_band == BalconyBand::Filant
             || k != (width - 1) / 2
             || front_blocked(pc, config, building_passages, plan_facade, None)
+            || plan_facade.is_stair(pc.x, pc.z)
         {
             continue;
         }
@@ -13080,7 +13173,7 @@ fn generate_balconies(
             .segments
             .get(pc.seg)
             .and_then(|s| s.as_ref())
-            .is_some_and(|s| s.class == FacadeClass::Rear);
+            .is_some_and(|s| s.class == FacadeClass::Rear && s.rank == 0);
         // Banded balconies skip windows until five columns are clear.
         let period = width + config.bays.pier;
         let step = (5 + period - 1) / period;
@@ -13615,7 +13708,7 @@ fn generate_window_frames(
 
         // The bands between storeys.
         for h in (config.ground_floor_top() + 1)..top_h {
-            if config.floor_row(h) != 0 || !sills || !proud || !slot.is_wide_window() {
+            if config.floor_row(h) != 0 || !sills || !proud || !slot.is_wide_window() || col.stair {
                 continue;
             }
             if glazed_at(h + 1, config, col) {
@@ -13644,6 +13737,7 @@ fn generate_window_frames(
         if sills
             && proud
             && slot.is_wide_window()
+            && !col.stair
             && !door_column
             && !config.shopfront_column(col)
             && glazed_at(config.start_y_offset + 2, config, col)
@@ -13657,7 +13751,11 @@ fn generate_window_frames(
             continue;
         };
         // On a stepped wall they would stand a tread off their window.
-        if slot.is_window() || !proud {
+        // Nor beside a stair's landing windows, which sit half a storey off.
+        let stair_beside = [(-wc.normal.1, wc.normal.0), (wc.normal.1, -wc.normal.0)]
+            .iter()
+            .any(|&(tx, tz)| facade.is_stair(bx + tx, bz + tz));
+        if slot.is_window() || !proud || stair_beside {
             continue;
         }
         let shutter_block = make_open_trapdoor(shutter_base, facing);
@@ -14310,6 +14408,7 @@ fn generate_window_life(
         };
         let (bx, bz) = (wc.x, wc.z);
         if facade.is_door(bx, bz)
+            || facade.is_stair(bx, bz)
             || front_blocked(wc, config, building_passages, facade, part_probe)
         {
             continue;
@@ -15651,6 +15750,23 @@ pub fn generate_buildings(
             group_seed,
         ));
     }
+    // An undated building takes the era the dated ones around it agree on, when that is
+    // pre-war: a post-war estate mixes its decades and the modern kits misread its houses.
+    let mut inferred_year = None;
+    if era == ArchEra::Unknown
+        && start_year.is_none()
+        && !element.tags.contains_key("building:part")
+        && super::building_eras::takes_neighbours_era(
+            &element.tags,
+            outline_area(&element.nodes) / (scale_factor * scale_factor),
+        )
+    {
+        let (cx, cz) = super::building_eras::outline_centre(&element.nodes);
+        if let Some((e, y)) = ctx.eras.and_then(|index| index.infer(cx, cz)) {
+            era = e;
+            inferred_year = Some(y);
+        }
+    }
 
     let min_level_offset = if let Some(mh) = element.tags.get("min_height") {
         mh.trim_end_matches('m')
@@ -16085,10 +16201,16 @@ pub fn generate_buildings(
     // keeps counting the group as its own, so the procedural walls between
     // two parts stay as they are.
     let own_fill: FnvHashSet<(i32, i32)> = cached_floor_area.iter().copied().collect();
+    // A house set back from any street has its front where its driveway ends.
+    let driveway_front = garden_grounds && storeys <= 3.0 && !housing_group;
     let mut facade = if min_level_offset == 0 && cached_footprint_size >= MIN_FACADE_FOOTPRINT {
         let mut own_cells = own_fill.clone();
         own_cells.extend(group_other_cells.iter().copied());
-        compute_facade_plan(element, ctx, args.scale, &own_cells)
+        let mut plan = compute_facade_plan(element, ctx, args.scale, &own_cells);
+        if driveway_front {
+            plan.take_driveway_front(element, ctx);
+        }
+        plan
     } else {
         FacadePlan::empty()
     };
@@ -16474,7 +16596,10 @@ pub fn generate_buildings(
     if inset_way.is_some() && cached_footprint_size >= MIN_FACADE_FOOTPRINT {
         let mut own_cells = own_fill.clone();
         own_cells.extend(group_other_cells.iter().copied());
-        let stepped = compute_stepped_facade_plan(element, ctx, args.scale, &own_cells, 1);
+        let mut stepped = compute_stepped_facade_plan(element, ctx, args.scale, &own_cells, 1);
+        if driveway_front {
+            stepped.take_driveway_front(element, ctx);
+        }
         outline_facade = Some(std::mem::replace(&mut facade, stepped));
     }
 
@@ -16950,6 +17075,7 @@ pub fn generate_buildings(
             && (rail_hall_type(building_type)
                 || effective_building_height <= 2 * floor_cycle + GROUND_FLOOR_BONUS),
         row,
+        axis: None,
     };
     let start_y_offset = config.start_y_offset;
     // Over water a building stands on its plinth down to the bed, a houseboat on its hull;
@@ -17131,10 +17257,110 @@ pub fn generate_buildings(
     });
     let open_hall = interior_plan.as_ref().is_some_and(|p| p.open_hall);
 
+    // A front composed about its middle bay, on a share of the fabric that has one; its
+    // middle a block proud where there is free ground before it.
+    let axis_front = facade.front_segment.filter(|&seg| {
+        config.punched_windows()
+            && config.is_ground_level
+            && !config.is_tall_building
+            && config.condition == BuildingCondition::Normal
+            && config.ground != GroundFloor::Lobby
+            && composition::wants_axis(&composition::AxisInputs {
+                tags: &element.tags,
+                category,
+                era,
+                year: start_year.or(inferred_year),
+                materials: roof_ctx.materials,
+                attached: roof_ctx.attached,
+                seed: group_seed,
+            })
+            && matches!(
+                (element.nodes.get(seg), element.nodes.get(seg + 1)),
+                (Some(a), Some(b)) if !segment_is_stepped(a.x, a.z, b.x, b.z)
+            )
+    });
+    let config = match axis_front {
+        Some(seg) => {
+            let kit = composition::AxisKit {
+                seg,
+                project: false,
+            };
+            let with_axis = BuildingConfig {
+                axis: Some(kit),
+                ..config.clone()
+            };
+            let columns = facade_columns(&element.nodes, &with_axis);
+            let bays = columns
+                .iter()
+                .find(|c| c.seg == seg)
+                .map_or(0, |c| c.upper.count);
+            // Narrow old houses keep their own rhythm; a tall town front of three bays and
+            // any front of five are composed.
+            let enough = bays >= 5 || (bays >= 3 && storeys >= 4.0);
+            if !enough || composition::axis_span(&columns, seg).is_none() {
+                config
+            } else {
+                let free = |&(x, z): &(i32, i32)| {
+                    !ctx.building_footprints.contains(x, z)
+                        && !ctx.road_mask.contains(x, z)
+                        && !ctx.streets.is_some_and(|s| s.is_front(x, z))
+                        && !effective_passages.contains(x, z)
+                        && !editor.is_mapped_water(x, z)
+                };
+                let cells = composition::projection_cells(&columns, seg);
+                let straight = facade.segments[seg]
+                    .as_ref()
+                    .is_some_and(|s| s.tangent.0 == 0 || s.tangent.1 == 0);
+                let project = composition::wants_projection(group_seed)
+                    && straight
+                    && inset_way.is_none()
+                    && !cells.is_empty()
+                    && cells.iter().all(free);
+                BuildingConfig {
+                    axis: Some(composition::AxisKit { seg, project }),
+                    ..with_axis
+                }
+            }
+        }
+        None => config,
+    };
+
     // Entrances are planned before the decoration passes so their columns
     // stay clear of shutters, sills and pilasters.
     let mut entrance_plans = plan_mapped_entrances(element, &config, &facade, group_seed);
-    if entrance_plans.is_empty() {
+    // A slab of flats has a door per stair section, its stair lit half a storey up.
+    let stairs = (config.punched_windows()
+        && config.axis.is_none()
+        && config.is_ground_level
+        && config.condition == BuildingCondition::Normal
+        && config.ground == GroundFloor::Plain)
+        .then_some(composition::StairInputs {
+            tags: &element.tags,
+            era,
+            materials: roof_ctx.materials,
+            storeys,
+            scale: scale_factor,
+            seed: group_seed,
+            lat: editor.geo_anchor().0,
+            lon: editor.geo_anchor().1,
+        })
+        .filter(composition::stair_block)
+        .and_then(|inputs| {
+            composition::plan_stair_sections(
+                element,
+                &config,
+                &facade,
+                effective_passages,
+                &inputs,
+                &entrance_plans,
+            )
+        });
+    if let Some((plans, columns)) = stairs {
+        if entrance_plans.is_empty() {
+            entrance_plans = plans;
+        }
+        facade.stair_columns = columns;
+    } else if entrance_plans.is_empty() {
         if let Some(plan) =
             plan_synthetic_entrance(element, &config, &facade, effective_passages, group_seed)
         {
@@ -17500,7 +17726,8 @@ pub fn generate_buildings(
         let preferred_ridge_along_x =
             if matches!(building_type, "terrace" | "semidetached_house") || roof_ctx.attached {
                 front_plan
-                    .front_segment
+                    .ridge_front
+                    .or(front_plan.front_segment)
                     .and_then(|i| front_plan.segments[i].as_ref())
                     .map(|seg| seg.normal.0 == 0)
             } else {
@@ -26142,7 +26369,7 @@ mod style_tests {
         use crate::element_processing::building_facade::ColumnFacade;
         let mut c = paired_window_tower(20);
         c.ground = GroundFloor::Lobby;
-        let (upper, shop) = c.run_layouts(31);
+        let (upper, shop) = c.run_layouts(31, false);
         assert_eq!(upper, shop);
         for i in 0..31 {
             let col = ColumnFacade {
@@ -26158,7 +26385,7 @@ mod style_tests {
         // A glass tower's lobby keeps its own wider rhythm.
         c.window_archetype = WindowArchetype::Piers;
         c.bays = WindowArchetype::Piers.rhythm();
-        let (upper, shop) = c.run_layouts(31);
+        let (upper, shop) = c.run_layouts(31, false);
         assert_ne!(upper, shop);
     }
 
@@ -26969,7 +27196,7 @@ mod style_tests {
         assert!(count(&luanti, GLOWSTONE) > 0);
     }
 
-    fn test_config(height: i32, attic: bool, top: bool) -> BuildingConfig {
+    pub(super) fn test_config(height: i32, attic: bool, top: bool) -> BuildingConfig {
         BuildingConfig {
             is_ground_level: true,
             basement_storeys: UNMAPPED_BASEMENT_STOREYS,
@@ -27041,6 +27268,7 @@ mod style_tests {
             passage_height: BUILDING_PASSAGE_HEIGHT,
             rail_hall: false,
             row: None,
+            axis: None,
         }
     }
 
@@ -30076,6 +30304,8 @@ mod facade_integration_tests {
             row_runs: crate::element_processing::buildings::no_row_runs(),
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            streets: None,
+            eras: None,
         };
         generate_buildings(editor, way, args, None, None, &ctx, way.id);
     }
@@ -30201,6 +30431,8 @@ mod facade_integration_tests {
             row_runs: crate::element_processing::buildings::no_row_runs(),
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            streets: None,
+            eras: None,
         };
         generate_buildings(&mut editor, &way, &flat_args(), None, None, &ctx, way.id);
         editor
@@ -30655,6 +30887,8 @@ mod facade_integration_tests {
                 row_runs: crate::element_processing::buildings::no_row_runs(),
                 interior_uses:
                     crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+                streets: None,
+                eras: None,
             };
             generate_building_from_relation(&mut editor, &relation, &flat_args(), &ctx, &xz);
             editor.highest_block_between(30, 20, -64, 300)
@@ -30888,6 +31122,33 @@ mod facade_integration_tests {
             || (21..=31).any(|z| door_on(&editor, 21, z) || door_on(&editor, 39, z));
         assert!(street_wall, "door should be on the street-facing wall");
         assert!(!other_walls, "no doors on the other walls");
+    }
+
+    // A street wall too narrow for a door hands it to the longest free wall.
+    #[test]
+    fn a_front_with_no_room_for_a_door_hands_it_on() {
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 12, 59, 14);
+        let footprints = CoordinateBitmap::new(&xz);
+        let way = rect_way(
+            43,
+            20,
+            20,
+            23,
+            40,
+            &[
+                ("building", "house"),
+                ("building:levels", "2"),
+                ("roof:shape", "flat"),
+            ],
+        );
+        let mut editor = test_editor(&xz);
+        run_building(&mut editor, &way, &road, &footprints);
+        let doors = (19..=24)
+            .flat_map(|x| (19..=41).map(move |z| (x, z)))
+            .filter(|&(x, z)| editor.check_for_block(x, 1, z, Some(DOOR_BLOCKS)))
+            .count();
+        assert!(doors > 0, "the house keeps a door");
     }
 
     #[test]
@@ -31384,6 +31645,8 @@ mod facade_integration_tests {
                 row_runs: crate::element_processing::buildings::no_row_runs(),
                 interior_uses:
                     crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+                streets: None,
+                eras: None,
             };
             generate_buildings(editor, &way, &args, None, Some(&hole), &ctx, way.id);
         };
@@ -32559,6 +32822,8 @@ mod facade_dump {
                     row_runs: crate::element_processing::buildings::no_row_runs(),
                     interior_uses:
                         crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+                    streets: None,
+                    eras: None,
                 };
                 generate_buildings(&mut editor, &way, &args, None, None, &ctx, way.id);
 
@@ -32753,6 +33018,8 @@ mod doorstep_tests {
             row_runs: crate::element_processing::buildings::no_row_runs(),
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            streets: None,
+            eras: None,
         };
         generate_buildings(&mut editor, &way, &args, None, None, &ctx, way.id);
 

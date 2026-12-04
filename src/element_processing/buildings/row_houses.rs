@@ -2374,6 +2374,8 @@ mod tests {
             party_tops: no_party_tops(),
             inset_plan: no_inset_plan(),
             row_runs: runs,
+            streets: None,
+            eras: None,
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
         };
