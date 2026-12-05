@@ -2455,6 +2455,7 @@ mod tests {
             for tag in [
                 ("building:material", "brick"),
                 ("building:material", "unobtainium"),
+                ("building:walls", "unobtainium"),
                 ("building:colour", "oxblood-ish"),
             ] {
                 let mapped = [HOUSE, &[tag]].concat();
