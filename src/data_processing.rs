@@ -2433,6 +2433,7 @@ pub fn generate_world_with_options(
             tile_editor.set_kerb_strips(Arc::clone(&kerb_strips));
             tile_editor.set_wall_footprints(Arc::clone(&wall_footprints));
             tile_editor.set_water_areas(Arc::clone(&water_areas));
+            landmarks.mark_replaced(&mut tile_editor);
             tile_editor.set_garden_land(Arc::clone(&garden_land));
             tile_editor.set_mapped_trunks(Arc::clone(&mapped_trunks));
             if let Some(trunks) = &standing_trunks {
@@ -2904,6 +2905,7 @@ pub fn generate_world_with_options(
         let pb_batch_size: u64 = (elements_count as u64 / desired_updates).max(1);
         let mut element_counter: u64 = 0;
 
+        landmarks.mark_replaced(&mut editor);
         for (index, element) in elements.into_iter().enumerate() {
             element_counter += 1;
             let suppression_key = (element.kind(), element.id());

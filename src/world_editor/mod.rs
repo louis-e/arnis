@@ -449,8 +449,8 @@ pub struct WorldEditor<'a> {
     frame_cells: FnvHashSet<(i32, i32, i32)>,
     /// Trunk slots a schematic tree already stands in.
     tree_slots: FnvHashSet<(i32, i32)>,
-    /// Door nodes on an outline whose walls stepped in under the eave: the
-    /// building set their door on the stepped wall, so none stands in the strip.
+    /// Door nodes that set no door of their own: on an outline whose walls stepped in under
+    /// the eave the building set it on the stepped wall, and a landmark replaces its building.
     stepped_doors: FnvHashSet<(i32, i32)>,
     /// Set for a One World run: merge into the world's existing regions.
     merge_into_existing: Option<crate::world_utils::WorldLayout>,
@@ -1571,8 +1571,13 @@ impl<'a> WorldEditor<'a> {
         self.stepped_doors.insert((x, z));
     }
 
-    /// Whether the door node at (x, z) has its door on a stepped wall.
-    pub fn door_stepped_in(&self, x: i32, z: i32) -> bool {
+    /// Marks the door node at (x, z) as on a building a landmark replaces.
+    pub fn drop_door(&mut self, x: i32, z: i32) {
+        self.stepped_doors.insert((x, z));
+    }
+
+    /// Whether the door node at (x, z) sets no door: stepped in, or dropped.
+    pub fn door_taken(&self, x: i32, z: i32) -> bool {
         self.stepped_doors.contains(&(x, z))
     }
 

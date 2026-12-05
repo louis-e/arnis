@@ -1259,6 +1259,8 @@ pub struct LandmarkPlacement {
 pub struct LandmarkPrescan {
     placements: Vec<LandmarkPlacement>,
     suppressed: HashSet<(&'static str, u64)>,
+    /// Entrances mapped on what the landmarks replace, which get no door of their own.
+    doors: Vec<(i32, i32)>,
 }
 
 impl LandmarkPrescan {
@@ -1367,6 +1369,7 @@ pub fn prescan(
         return LandmarkPrescan {
             placements,
             suppressed,
+            doors: Vec::new(),
         };
     }
 
@@ -1402,10 +1405,36 @@ pub fn prescan(
         placements.push(placement);
     }
 
+    let doors = entrances_on(elements, &suppressed);
     LandmarkPrescan {
         placements,
         suppressed,
+        doors,
     }
+}
+
+/// Cells of the entrance and door nodes on the outlines of `replaced`.
+fn entrances_on(
+    elements: &[ProcessedElement],
+    replaced: &HashSet<(&'static str, u64)>,
+) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    for element in elements {
+        if !replaced.contains(&(element.kind(), element.id())) {
+            continue;
+        }
+        let ways: Vec<&crate::osm_parser::ProcessedWay> = match element {
+            ProcessedElement::Way(way) => vec![way],
+            ProcessedElement::Relation(rel) => rel.members.iter().map(|m| m.way.as_ref()).collect(),
+            ProcessedElement::Node(_) => continue,
+        };
+        let doors = ways
+            .iter()
+            .flat_map(|w| &w.nodes)
+            .filter(|n| n.tags.contains_key("door") || n.tags.contains_key("entrance"));
+        out.extend(doors.map(|n| (n.x, n.z)));
+    }
+    out
 }
 
 /// Project an anchor into world XZ the way the parser projects node coords.
@@ -1922,6 +1951,14 @@ fn erode(mask: &[bool], span_x: usize, span_z: usize, r: usize) -> Vec<bool> {
 }
 
 impl LandmarkPrescan {
+    /// Leaves what the replaced buildings would in an editor that processes elements: their
+    /// mapped entrances set no door, the landmark stands there.
+    pub fn mark_replaced(&self, editor: &mut WorldEditor) {
+        for &(x, z) in &self.doors {
+            editor.drop_door(x, z);
+        }
+    }
+
     pub fn placement_count(&self) -> usize {
         self.placements.len()
     }
@@ -3145,6 +3182,67 @@ mod tests {
             assert!(far.placements.is_empty(), "at {rotation}");
             assert!(far.suppressed().is_empty(), "at {rotation}");
         }
+    }
+
+    // An entrance mapped on a building a landmark replaces sets no door, as the model stands there;
+    // one on a building across the square still does.
+    #[test]
+    fn entrances_on_a_replaced_building_set_no_door() {
+        use crate::block_definitions::DARK_OAK_DOOR_LOWER;
+        use crate::osm_parser::{ProcessedNode, ProcessedWay};
+        let ll = LLBBox::new(48.13664, 11.57416, 48.13894, 11.57779).unwrap();
+        let args = world_turned(MARIENPLATZ_BBOX, 0.0);
+        let (_, xz) = crate::projection::ProjectionSpec::from_args(&args)
+            .transformer(&ll)
+            .unwrap();
+        let node = |id: u64, lat: f64, lon: f64, entrance: bool| {
+            let (x, z) = world_anchor(lat, lon, ll, &args).unwrap();
+            let tags = if entrance {
+                HashMap::from([("entrance".to_string(), "yes".to_string())])
+            } else {
+                HashMap::new()
+            };
+            ProcessedNode { id, tags, x, z }
+        };
+        let way = |id: u64, nodes: Vec<ProcessedNode>, key: &str| {
+            ProcessedElement::Way(ProcessedWay {
+                id,
+                nodes,
+                tags: HashMap::from([(key.to_string(), "yes".to_string())]),
+            })
+        };
+        // The Prunkhof entrance in the tower portal, and a shop door across Marienplatz.
+        let portal = node(2_330_735_089, 48.137_449_2, 11.575_479_1, true);
+        let across = node(9, 48.136_95, 11.575_60, true);
+        let elements = [
+            way(
+                224_253_373,
+                vec![
+                    node(1, 48.137_44, 11.575_40, false),
+                    portal.clone(),
+                    node(2, 48.137_42, 11.575_55, false),
+                ],
+                "building:part",
+            ),
+            way(
+                5,
+                vec![across.clone(), node(3, 48.136_90, 11.575_70, false)],
+                "building",
+            ),
+            ProcessedElement::Node(portal.clone()),
+            ProcessedElement::Node(across.clone()),
+        ];
+        let scan = prescan(&elements, &xz, ll, &args, None);
+        assert!(scan.suppressed().contains(&("way", 224_253_373)));
+        let mut editor = WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &xz, ll);
+        scan.mark_replaced(&mut editor);
+        for n in [&portal, &across] {
+            crate::element_processing::doors::generate_doors(&mut editor, n);
+        }
+        let door =
+            |n: &ProcessedNode| editor.check_for_block(n.x, 1, n.z, Some(&[DARK_OAK_DOOR_LOWER]));
+        assert!(!door(&portal));
+        assert!(door(&across));
     }
 
     // Both Rathaus drawings reach the outline's corners at ground level: within a block, and within
