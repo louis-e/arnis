@@ -1,0 +1,22 @@
+{
+  "name": "arnis",
+  "version": "3.5.0",
+  "description": "Generate real-world geography as Minecraft Java/Bedrock, Luanti, or Hytale worlds from OpenStreetMap and elevation data, and contribute to the Arnis Rust codebase.",
+  "author": {
+    "name": "louis-e",
+    "url": "https://github.com/louis-e"
+  },
+  "homepage": "https://arnismc.com",
+  "repository": "https://github.com/louis-e/arnis",
+  "license": "Apache-2.0",
+  "keywords": [
+    "arnis",
+    "minecraft",
+    "openstreetmap",
+    "world-generation",
+    "cli",
+    "rust",
+    "tauri",
+    "agent-skills"
+  ]
+}
