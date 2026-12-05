@@ -1268,18 +1268,12 @@ impl LandmarkPrescan {
         &self.suppressed
     }
 
-    /// Regions each landmark writes to, so stream-to-disk keeps them resident until it is in: those
-    /// its footprint covers, as `place_one` stamps only there.
+    /// Regions each landmark reads or writes, so stream-to-disk keeps them resident until it is in.
     pub fn placement_regions(&self, args: &Args) -> Vec<Vec<(i32, i32)>> {
         self.placements
             .iter()
             .map(|p| match Model::load(p.landmark) {
-                Ok(model) => {
-                    let (x0, x1, z0, z1) = footprint_bounds(p, args, &model);
-                    let xs = (x0 >> 9)..=(x1 >> 9);
-                    xs.flat_map(|rx| ((z0 >> 9)..=(z1 >> 9)).map(move |rz| (rx, rz)))
-                        .collect()
-                }
+                Ok(model) => held_regions(p, args, &model),
                 Err(_) => {
                     let r = (p.landmark.reach_m as f64 * args.scale).ceil() as i32;
                     crate::models_3d::region_keys_around(p.world_x, p.world_z, r)
@@ -2007,6 +2001,35 @@ impl LandmarkPrescan {
     }
 }
 
+/// Regions under the model's footprint, which `place_one` stamps, and under its base-height sample.
+fn held_regions(placement: &LandmarkPlacement, args: &Args, model: &Model) -> Vec<(i32, i32)> {
+    let (fx0, fx1, fz0, fz1) = footprint_bounds(placement, args, model);
+    let (sx0, sx1, sz0, sz1) = sample_bounds(placement, args);
+    let (x0, x1, z0, z1) = (fx0.min(sx0), fx1.max(sx1), fz0.min(sz0), fz1.max(sz1));
+    ((x0 >> 9)..=(x1 >> 9))
+        .flat_map(|rx| ((z0 >> 9)..=(z1 >> 9)).map(move |rz| (rx, rz)))
+        .collect()
+}
+
+/// World AABB of the base-height sample: the suppress box's corners, rounded as the samples are.
+fn sample_bounds(placement: &LandmarkPlacement, args: &Args) -> (i32, i32, i32, i32) {
+    let l = placement.landmark;
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+    for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let (mx, mz) = (
+            l.anchor_x + sx * l.suppress_half_x,
+            l.anchor_z + sz * l.suppress_half_z,
+        );
+        let (wx, wz) = to_world_xz(placement, args, mx, mz);
+        let (wx, wz) = (wx.round() as i32, wz.round() as i32);
+        min_x = min_x.min(wx);
+        max_x = max_x.max(wx);
+        min_z = min_z.min(wz);
+        max_z = max_z.max(wz);
+    }
+    (min_x, max_x, min_z, max_z)
+}
+
 /// World AABB of the model's footprint, its four corners turned into the world: all it writes.
 fn footprint_bounds(
     placement: &LandmarkPlacement,
@@ -2566,25 +2589,35 @@ fn column_layers(
     (low, layers.collect())
 }
 
+/// The cells the base height is read at: a 17 by 17 grid over the suppress box.
+fn ground_samples<'a>(
+    placement: &'a LandmarkPlacement,
+    args: &'a Args,
+) -> impl Iterator<Item = (i32, i32)> + 'a {
+    const SAMPLES: i32 = 16;
+    let landmark = placement.landmark;
+    (0..=SAMPLES).flat_map(move |i| {
+        (0..=SAMPLES).map(move |j| {
+            let mx = landmark.anchor_x
+                + landmark.suppress_half_x * (2.0 * i as f64 / SAMPLES as f64 - 1.0);
+            let mz = landmark.anchor_z
+                + landmark.suppress_half_z * (2.0 * j as f64 / SAMPLES as f64 - 1.0);
+            let (wx, wz) = to_world_xz(placement, args, mx, mz);
+            (wx.round() as i32, wz.round() as i32)
+        })
+    })
+}
+
 /// Deepest foundation built when terrain falls away below a landmark.
 const MAX_FOUNDATION_DEPTH: i32 = 64;
 
 /// Median terrain over the replaced area plus the offset, so a slope cannot drag
 /// the build. Only the ground layer is held above bedrock; buried courses drop.
 fn base_ground_y(editor: &WorldEditor, args: &Args, placement: &LandmarkPlacement) -> i32 {
-    const SAMPLES: i32 = 16;
     let landmark = placement.landmark;
-    let mut levels: Vec<i32> = Vec::with_capacity(((SAMPLES + 1) * (SAMPLES + 1)) as usize);
-    for i in 0..=SAMPLES {
-        for j in 0..=SAMPLES {
-            let mx = landmark.anchor_x
-                + landmark.suppress_half_x * (2.0 * i as f64 / SAMPLES as f64 - 1.0);
-            let mz = landmark.anchor_z
-                + landmark.suppress_half_z * (2.0 * j as f64 / SAMPLES as f64 - 1.0);
-            let (wx, wz) = to_world_xz(placement, args, mx, mz);
-            levels.push(editor.get_ground_level(wx.round() as i32, wz.round() as i32));
-        }
-    }
+    let mut levels: Vec<i32> = ground_samples(placement, args)
+        .map(|(x, z)| editor.get_ground_level(x, z))
+        .collect();
     levels.sort_unstable();
     let base = levels[levels.len() / 2] + 1 + scaled_offset(landmark, args);
     // One course above the lowest writable layer so the ground layer exists.
@@ -3354,36 +3387,53 @@ mod tests {
         }
     }
 
-    // A landmark keeps resident only the regions its footprint covers, each cell it stamps in one of them.
+    // Each landmark keeps resident the regions it stamps and reads its base height in, at any scale
+    // and turn, anchored near a region corner so its footprint spans several.
     #[test]
-    fn a_landmark_holds_only_the_regions_it_stamps() {
-        for turn in [-18.4, 0.0] {
-            let l = drawing(RATHAUS, turn);
-            let model = Model::load(l).unwrap();
-            let args = world_turned(MARIENPLATZ_BBOX, turn);
-            // Anchored near a region corner, so the footprint spans four regions.
-            let scan = LandmarkPrescan {
-                placements: vec![LandmarkPlacement {
-                    landmark: l,
-                    world_x: 520,
-                    world_z: 1020,
-                }],
-                suppressed: HashSet::new(),
+    fn a_landmark_holds_the_regions_it_stamps_and_reads() {
+        use clap::Parser;
+        use rayon::prelude::*;
+        LANDMARKS.par_iter().for_each(|l| {
+            let model = Model::load(l).unwrap_or_else(|e| panic!("{}: {e}", l.name));
+            let turns: Vec<f64> = match l.turn {
+                Some(t) => vec![t - 3.0, t, t + 3.0],
+                None => vec![0.0, 17.0, 45.0, -33.0],
             };
-            let regions = &scan.placement_regions(&args)[0];
-            assert_eq!(regions.len(), 4, "{turn}");
-            let (x0, x1, z0, z1) = footprint_bounds(&scan.placements[0], &args, &model);
-            for wz in z0 - 2..=z1 + 2 {
-                for wx in x0 - 2..=x1 + 2 {
-                    let stamped = model_spots(&scan.placements[0], &args, wx, wz)
-                        .iter()
-                        .any(|&(x, z)| model.column(x, z).is_some());
-                    if stamped {
-                        assert!(regions.contains(&(wx >> 9, wz >> 9)), "{turn}: {wx} {wz}");
+            for scale in ["0.5", "1", "2"] {
+                for &turn in &turns {
+                    let args = Args::parse_from([
+                        "arnis".to_string(),
+                        "--bbox=48.17,11.54,48.18,11.56".to_string(),
+                        format!("--rotation={turn}"),
+                        format!("--scale={scale}"),
+                    ]);
+                    let placement = LandmarkPlacement {
+                        landmark: l,
+                        world_x: 1030,
+                        world_z: 1020,
+                    };
+                    let regions = held_regions(&placement, &args, &model);
+                    let held = |x: i32, z: i32| regions.contains(&(x >> 9, z >> 9));
+                    let what = format!("{} at {turn} x{scale}", l.name);
+                    for (x, z) in ground_samples(&placement, &args) {
+                        assert!(held(x, z), "{what}: sample {x} {z}");
+                    }
+                    let (x0, x1, z0, z1) = footprint_bounds(&placement, &args, &model);
+                    for wz in z0 - 2..=z1 + 2 {
+                        for wx in x0 - 2..=x1 + 2 {
+                            let stamped =
+                                model_spots(&placement, &args, wx, wz)
+                                    .iter()
+                                    .any(|&(x, z)| {
+                                        model.column(x, z).is_some()
+                                            || model.shared_column(x, z).is_some()
+                                    });
+                            assert!(!stamped || held(wx, wz), "{what}: cell {wx} {wz}");
+                        }
                     }
                 }
             }
-        }
+        });
     }
 
     // A drawn anchor sits on a whole cell: at a half cell a model cell's middle is a world cell's edge.
