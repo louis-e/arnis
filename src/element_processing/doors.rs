@@ -16,8 +16,8 @@ pub fn generate_doors(editor: &mut WorldEditor, element: &ProcessedNode) {
 
         let x: i32 = element.x;
         let z: i32 = element.z;
-        // Its building set the door on a stepped wall, or a landmark replaces the building.
-        if editor.door_taken(x, z) {
+        // Its building stepped its wall in and set the door there, or a landmark stands in its place.
+        if editor.door_stepped_in(x, z) || editor.door_replaced(element.id) {
             return;
         }
 

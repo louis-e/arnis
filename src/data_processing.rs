@@ -254,6 +254,73 @@ fn release_tile_fills(ids: &[u64], readers: &FnvHashMap<u64, AtomicU32>, cache: 
     }
 }
 
+/// What a building is generated with, as `process_element` passes it.
+#[allow(clippy::too_many_arguments)]
+fn building_context<'a>(
+    flood_fill_cache: &'a FloodFillCache,
+    building_passages: &'a CoordinateBitmap,
+    rail_passages: &'a railways::RailPassages,
+    road_mask: &'a CoordinateBitmap,
+    building_footprints: &'a CoordinateBitmap,
+    group_members: &'a FnvHashMap<u64, Vec<u64>>,
+    relation_part_groups: &'a RelationPartGroups,
+    neighbours: &'a buildings::Neighbours,
+    interior_uses: &'a InteriorUseIndex,
+) -> BuildingContext<'a> {
+    BuildingContext {
+        flood_fill_cache,
+        building_passages,
+        rail_passages,
+        road_mask,
+        building_footprints,
+        group_members,
+        relation_part_groups,
+        neighbour_heights: &neighbours.heights,
+        party_tops: &neighbours.party_tops,
+        inset_plan: &neighbours.steps,
+        row_runs: &neighbours.row_runs,
+        interior_uses,
+        streets: neighbours.streets.as_ref(),
+        eras: neighbours.eras.as_ref(),
+    }
+}
+
+/// A building a landmark replaces goes through its own generation as far as its ground marks,
+/// so open ground near it reads as it would beside the building.
+fn mark_replaced_building(
+    editor: &mut WorldEditor<'_>,
+    element: &ProcessedElement,
+    args: &Args,
+    ctx: &BuildingContext<'_>,
+    part_groups: &PartGroups,
+    xzbbox: &XZBBox,
+) {
+    if args.mode == GenerationMode::Blueprint {
+        return;
+    }
+    editor.set_ground_marks_only(true);
+    match element {
+        // As `process_element` routes it: piers, rides, fuel canopies and station halls go elsewhere.
+        ProcessedElement::Way(way)
+            if (way.tags.contains_key("building") || way.tags.contains_key("building:part"))
+                && way.tags.get("man_made").map(String::as_str) != Some("pier")
+                && !attractions::claims(&way.tags)
+                && !fuel_stations::is_station_canopy(editor, way)
+                && !editor.stations().is_some_and(|s| s.draws_building(way.id)) =>
+        {
+            let group_seed = part_groups.get(&way.id).copied().unwrap_or(way.id);
+            buildings::generate_buildings(editor, way, args, None, None, ctx, group_seed);
+        }
+        ProcessedElement::Relation(rel)
+            if matches!(RelationArea::of(&rel.tags), Some(RelationArea::Building)) =>
+        {
+            buildings::generate_building_from_relation(editor, rel, args, ctx, xzbbox);
+        }
+        _ => {}
+    }
+    editor.set_ground_marks_only(false);
+}
+
 /// Process a single element by dispatching to the appropriate element processor.
 ///
 /// Extracted from the main loop so the same dispatch runs in both the sequential
@@ -362,7 +429,7 @@ fn process_element(
             } else if way.tags.contains_key("building") || way.tags.contains_key("building:part") {
                 // parts of one building share a style seed so untagged parts match
                 let group_seed = part_groups.get(&way.id).copied().unwrap_or(way.id);
-                let ctx = BuildingContext {
+                let ctx = building_context(
                     flood_fill_cache,
                     building_passages,
                     rail_passages,
@@ -370,14 +437,9 @@ fn process_element(
                     building_footprints,
                     group_members,
                     relation_part_groups,
-                    neighbour_heights: &neighbours.heights,
-                    party_tops: &neighbours.party_tops,
-                    inset_plan: &neighbours.steps,
-                    row_runs: &neighbours.row_runs,
+                    neighbours,
                     interior_uses,
-                    streets: neighbours.streets.as_ref(),
-                    eras: neighbours.eras.as_ref(),
-                };
+                );
                 editor.set_relief_guard(true);
                 let anchor =
                     buildings::generate_buildings(editor, way, args, None, None, &ctx, group_seed);
@@ -729,7 +791,7 @@ fn process_element(
                 blueprint::generate_relation_outline(editor, rel);
             }
             Some(RelationArea::Building) => {
-                let ctx = BuildingContext {
+                let ctx = building_context(
                     flood_fill_cache,
                     building_passages,
                     rail_passages,
@@ -737,14 +799,9 @@ fn process_element(
                     building_footprints,
                     group_members,
                     relation_part_groups,
-                    neighbour_heights: &neighbours.heights,
-                    party_tops: &neighbours.party_tops,
-                    inset_plan: &neighbours.steps,
-                    row_runs: &neighbours.row_runs,
+                    neighbours,
                     interior_uses,
-                    streets: neighbours.streets.as_ref(),
-                    eras: neighbours.eras.as_ref(),
-                };
+                );
                 editor.set_relief_guard(true);
                 buildings::generate_building_from_relation(editor, rel, args, &ctx, xzbbox);
                 editor.set_relief_guard(false);
@@ -1836,8 +1893,7 @@ pub fn generate_world_with_options(
 
     // Resolved before the 3D archetypes so they never claim a landmark's element.
     let relief = editor.elevation_blocks_per_meter();
-    let mut landmarks = crate::landmarks::prescan(&elements, &xzbbox, llbbox, args, relief);
-    landmarks.keep_tall_ground(&elements, &outline_suppression, &part_groups, args.scale);
+    let landmarks = crate::landmarks::prescan(&elements, &xzbbox, llbbox, args, relief);
     // 3D model pipeline pre-scan: elements rendered as 3D models instead of
     // voxels are recorded here and skipped by the element loop below.
     let models_3d_pipeline = args.use_3d.then(|| {
@@ -2434,7 +2490,7 @@ pub fn generate_world_with_options(
             tile_editor.set_kerb_strips(Arc::clone(&kerb_strips));
             tile_editor.set_wall_footprints(Arc::clone(&wall_footprints));
             tile_editor.set_water_areas(Arc::clone(&water_areas));
-            landmarks.mark_replaced(&mut tile_editor);
+            landmarks.pass_doors(&mut tile_editor);
             tile_editor.set_garden_land(Arc::clone(&garden_land));
             tile_editor.set_mapped_trunks(Arc::clone(&mapped_trunks));
             if let Some(trunks) = &standing_trunks {
@@ -2485,6 +2541,30 @@ pub fn generate_world_with_options(
                     || stadium_suppressed.contains(&suppression_key)
                     || outline_suppression.contains(&suppression_key)
                 {
+                    if has_landmarks
+                        && landmark_suppressed.contains(&suppression_key)
+                        && !outline_suppression.contains(&suppression_key)
+                    {
+                        let ctx = building_context(
+                            &flood_fill_cache,
+                            &building_passages,
+                            &rail_passages,
+                            &road_mask,
+                            &building_footprints,
+                            &group_members,
+                            &relation_parts,
+                            &neighbours,
+                            &interior_uses,
+                        );
+                        mark_replaced_building(
+                            &mut tile_editor,
+                            element,
+                            args,
+                            &ctx,
+                            &part_groups,
+                            &clip_bbox,
+                        );
+                    }
                     continue;
                 }
                 process_element(
@@ -2906,7 +2986,7 @@ pub fn generate_world_with_options(
         let pb_batch_size: u64 = (elements_count as u64 / desired_updates).max(1);
         let mut element_counter: u64 = 0;
 
-        landmarks.mark_replaced(&mut editor);
+        landmarks.pass_doors(&mut editor);
         for (index, element) in elements.into_iter().enumerate() {
             element_counter += 1;
             let suppression_key = (element.kind(), element.id());
@@ -2915,6 +2995,30 @@ pub fn generate_world_with_options(
                 || stadium_suppressed.contains(&suppression_key)
                 || outline_suppression.contains(&suppression_key)
             {
+                if has_landmarks
+                    && landmark_suppressed.contains(&suppression_key)
+                    && !outline_suppression.contains(&suppression_key)
+                {
+                    let ctx = building_context(
+                        &flood_fill_cache,
+                        &building_passages,
+                        &rail_passages,
+                        &road_mask,
+                        &building_footprints,
+                        &group_members,
+                        &relation_parts,
+                        &neighbours,
+                        &interior_uses,
+                    );
+                    mark_replaced_building(
+                        &mut editor,
+                        &element,
+                        args,
+                        &ctx,
+                        &part_groups,
+                        &clip_bbox,
+                    );
+                }
                 // Still the last reader on record, so release its fills.
                 release_finished_fills(&mut flood_fill_cache, &fills_expiring_at, index);
                 continue;
