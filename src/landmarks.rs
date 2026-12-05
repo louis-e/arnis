@@ -1206,11 +1206,12 @@ const LANDMARKS: &[Landmark] = &[
         model: Source::Schem(include_bytes!(
             "../assets/structures/landmarks/neues_rathaus.schem"
         )),
-        // Middle of the block, square to the Marienplatz front; half a cell back, as OSM nodes land.
+        // Middle of the block, square to the Marienplatz front. Whole cells: at a half cell, a model
+        // cell's middle falls on a world cell's edge.
         lat: 48.137_763_7,
         lon: 11.575_921_1,
-        anchor_x: 60.5,
-        anchor_z: 55.5,
+        anchor_x: 60.0,
+        anchor_z: 56.0,
         ground_y: 0,
         ground_offset: 0,
         interior_marker: &[],
@@ -1232,8 +1233,8 @@ const LANDMARKS: &[Landmark] = &[
         )),
         lat: 48.137_765_0,
         lon: 11.575_920_8,
-        anchor_x: 73.5,
-        anchor_z: 73.5,
+        anchor_x: 74.0,
+        anchor_z: 74.0,
         ground_y: 0,
         ground_offset: 0,
         interior_marker: &[],
@@ -3114,7 +3115,7 @@ mod tests {
                 48.137_267_5,
                 11.576_369_9,
                 109,
-                97,
+                98,
             ),
             (
                 "Neues Rathaus",
@@ -3122,8 +3123,8 @@ mod tests {
                 MARIENPLATZ_BBOX,
                 48.137_989_3,
                 11.576_850_0,
-                142,
-                48,
+                143,
+                49,
             ),
         ];
         let drawn = LANDMARKS.iter().filter(|l| l.turn.is_some()).count();
@@ -3384,16 +3385,17 @@ mod tests {
         assert!(!tall(48.1369, 11.5756));
     }
 
-    // Both Rathaus drawings reach the outline's corners at ground level: within a block, and within
-    // three at the Kleubereck, where the corner oriel stands on a pier set back from the corner.
+    // Both Rathaus drawings reach the outline's corners at ground level, as stamped: within a block,
+    // and within two at the Kleubereck, whose oriel stands on a pier set back from the corner, and at
+    // the Dienerstrasse corner, whose ground floor stands back under the raised Marienplatz front.
     #[test]
     fn the_rathaus_ground_floor_meets_its_mapped_corners() {
         let ll = LLBBox::new(48.13664, 11.57416, 48.13894, 11.57779).unwrap();
         let corners = [
             (48.137_566_0, 11.575_099_7, 1),
-            (48.138_310_3, 11.575_419_5, 3),
+            (48.138_310_3, 11.575_419_5, 2),
             (48.137_989_3, 11.576_850_0, 1),
-            (48.137_267_5, 11.576_369_9, 1),
+            (48.137_267_5, 11.576_369_9, 2),
         ];
         for turn in [-18.4, 0.0] {
             let l = drawing(RATHAUS, turn);
@@ -3405,23 +3407,25 @@ mod tests {
                 world_x,
                 world_z,
             };
-            let ground: Vec<(i32, i32)> = model
+            let ground: HashSet<(i32, i32)> = model
                 .voxels
                 .iter()
                 .filter(|v| (1..=3).contains(&(i32::from(v.1) - l.ground_y)))
-                .map(|v| {
-                    let (x, z) = (f64::from(v.0) + 0.5, f64::from(v.2) + 0.5);
-                    let (wx, wz) = to_world_xz(&placement, &args, x, z);
-                    (wx.floor() as i32, wz.floor() as i32)
-                })
+                .map(|v| (i32::from(v.0), i32::from(v.2)))
                 .collect();
             for (lat, lon, within) in corners {
                 let (cx, cz) = world_anchor(lat, lon, ll, &args).unwrap();
-                let off = ground
-                    .iter()
-                    .map(|&(x, z)| (x - cx).abs().max((z - cz).abs()))
-                    .min()
-                    .unwrap();
+                let off = (0..=4)
+                    .find(|&r| {
+                        (-r..=r).any(|dx| {
+                            (-r..=r).any(|dz| {
+                                model_spots(&placement, &args, cx + dx, cz + dz)
+                                    .iter()
+                                    .any(|spot| ground.contains(spot))
+                            })
+                        })
+                    })
+                    .unwrap_or(5);
                 assert!(off <= within, "{turn}: corner {lat} {lon} is {off} off");
             }
         }
