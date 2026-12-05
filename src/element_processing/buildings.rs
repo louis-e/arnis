@@ -15796,6 +15796,8 @@ pub fn generate_buildings(
     };
     let flood_fill_cache = ctx.flood_fill_cache;
     let building_passages = ctx.building_passages;
+    // A building a landmark replaces goes as far as its ground marks and builds nothing.
+    let marks_only = editor.ground_marks_only();
     // Early return for underground buildings
     if is_underground_building(&element.tags) {
         return None;
@@ -15825,6 +15827,9 @@ pub fn generate_buildings(
             let cells = flood_fill_cache.get_or_compute(element, args.timeout.as_ref());
             mark_tall(editor, &cells);
         }
+        if marks_only {
+            return None;
+        }
         let processed_element = crate::osm_parser::ProcessedElement::Way(element.clone());
         crate::element_processing::man_made::generate_tank_structure(
             editor,
@@ -15836,6 +15841,9 @@ pub fn generate_buildings(
 
     // Intercept tomb=pyramid: generate a sandstone pyramid instead of a building
     if element.tags.get("tomb").map(|v| v.as_str()) == Some("pyramid") {
+        if marks_only {
+            return None;
+        }
         historic::generate_pyramid(editor, element, args, flood_fill_cache);
         return None;
     }
@@ -15990,6 +15998,9 @@ pub fn generate_buildings(
 
     // Handle shelter amenity
     if element.tags.get("amenity").map(String::as_str) == Some("shelter") {
+        if marks_only {
+            return None;
+        }
         generate_shelter(editor, element, &cached_floor_area, scale_factor);
         return None;
     }
@@ -15999,6 +16010,9 @@ pub fn generate_buildings(
     // with building:part="roof" (but no "building" tag) would otherwise fall
     // through to the full building pipeline and render as small boxy buildings.
     if element.tags.get("building:part").map(|v| v.as_str()) == Some("roof") {
+        if marks_only {
+            return None;
+        }
         generate_roof_only_structure(
             editor,
             element,
@@ -16021,6 +16035,9 @@ pub fn generate_buildings(
             cached_footprint_size,
             group_seed,
         );
+        if marks_only {
+            return None;
+        }
         generate_bridge_support(
             editor,
             element,
@@ -16036,6 +16053,9 @@ pub fn generate_buildings(
     if let Some(btype) = element.tags.get("building") {
         match btype.as_str() {
             "shed" if element.tags.contains_key("bicycle_parking") => {
+                if marks_only {
+                    return None;
+                }
                 generate_bicycle_parking_shed(editor, element, &cached_floor_area);
                 return None;
             }
@@ -16062,6 +16082,9 @@ pub fn generate_buildings(
                 if storeys >= TALL_STOREYS {
                     mark_tall(editor, &cached_floor_area);
                 }
+                if marks_only {
+                    return None;
+                }
                 crate::element_processing::parking_garage::generate_parking_garage(
                     editor,
                     &cached_floor_area,
@@ -16072,6 +16095,9 @@ pub fn generate_buildings(
                 return None;
             }
             "roof" => {
+                if marks_only {
+                    return None;
+                }
                 generate_roof_only_structure(
                     editor,
                     element,
@@ -16088,6 +16114,9 @@ pub fn generate_buildings(
                 if !element.tags.contains_key("min_height")
                     && !element.tags.contains_key("building:min_level") =>
             {
+                if marks_only {
+                    return None;
+                }
                 generate_bridge(editor, element, flood_fill_cache, args.timeout.as_ref());
                 return None;
             }
@@ -16121,6 +16150,9 @@ pub fn generate_buildings(
             );
             if storeys >= TALL_STOREYS {
                 mark_tall(editor, &cached_floor_area);
+            }
+            if marks_only {
+                return None;
             }
             crate::element_processing::parking_garage::generate_parking_garage(
                 editor,
@@ -16231,6 +16263,9 @@ pub fn generate_buildings(
     };
     if storeys >= TALL_STOREYS {
         mark_tall(editor, &cached_floor_area);
+    }
+    if marks_only {
+        return None;
     }
 
     // A building going up is a frame of slabs and columns, not a finished shell.
@@ -24273,6 +24308,7 @@ pub fn generate_building_from_relation(
     for member in &relation.members {
         if member.way.id == crate::structures::starship::STARBASE_PAD2_INNER_RING_WAY
             && member.role == ProcessedMemberRole::Inner
+            && !editor.ground_marks_only()
         {
             crate::structures::starship::place_on_launch_mount(editor, &member.way);
         }
@@ -30607,6 +30643,102 @@ mod facade_integration_tests {
             eras: None,
         };
         generate_buildings(editor, way, args, None, None, &ctx, way.id);
+    }
+
+    // A replaced building leaves only its tall mark, as generation reads it, and builds nothing.
+    #[test]
+    fn a_replaced_building_leaves_only_its_ground_marks() {
+        use crate::osm_parser::{ProcessedMember, ProcessedRelation};
+        use crate::world_editor::GroundMark;
+        let xz = XZBBox::rect_from_xz_lengths(240.0, 40.0).unwrap();
+        let mut editor = test_editor(&xz);
+        let empty = CoordinateBitmap::new_empty();
+        let height = ("height", "26");
+        editor.set_ground_marks_only(true);
+        for way in [
+            rect_way(1, 10, 10, 24, 20, &[("building", "yes"), height]),
+            rect_way(2, 50, 10, 64, 20, &[("building:part", "roof"), height]),
+            rect_way(
+                3,
+                90,
+                10,
+                104,
+                20,
+                &[("building", "yes"), height, ("location", "underground")],
+            ),
+            rect_way(4, 170, 10, 184, 20, &[("man_made", "water_tower")]),
+            rect_way(5, 210, 10, 224, 20, &[("building", "roof"), height]),
+        ] {
+            run_building(&mut editor, &way, &empty, &empty);
+        }
+        let corner = |id: u64, x: i32, z: i32| ProcessedNode {
+            id,
+            tags: HashMap::new(),
+            x,
+            z,
+        };
+        let ring = [
+            corner(40, 130, 10),
+            corner(41, 144, 10),
+            corner(42, 144, 20),
+            corner(43, 130, 20),
+        ];
+        let outer = |id: u64, nodes: Vec<ProcessedNode>| ProcessedMember {
+            role: ProcessedMemberRole::Outer,
+            way: std::sync::Arc::new(ProcessedWay {
+                id,
+                nodes,
+                tags: HashMap::new(),
+            }),
+        };
+        let relation = ProcessedRelation {
+            id: 7,
+            tags: HashMap::from([
+                ("type".to_string(), "multipolygon".to_string()),
+                ("building".to_string(), "yes".to_string()),
+                ("height".to_string(), "26".to_string()),
+            ]),
+            members: vec![
+                outer(10, ring[..3].to_vec()),
+                outer(11, vec![ring[2].clone(), ring[3].clone(), ring[0].clone()]),
+            ],
+        };
+        let cache = FloodFillCache::new();
+        let groups: FnvHashMap<u64, Vec<u64>> = FnvHashMap::default();
+        let ctx = BuildingContext {
+            flood_fill_cache: &cache,
+            building_passages: &empty,
+            rail_passages: crate::element_processing::railways::RailPassages::none(),
+            road_mask: &empty,
+            building_footprints: &empty,
+            group_members: &groups,
+            relation_part_groups: &Default::default(),
+            neighbour_heights: no_neighbour_heights(),
+            party_tops: no_party_tops(),
+            inset_plan: no_inset_plan(),
+            row_runs: no_row_runs(),
+            interior_uses:
+                crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            streets: None,
+            eras: None,
+        };
+        generate_building_from_relation(&mut editor, &relation, &flat_args(), &ctx, &xz);
+        editor.set_ground_marks_only(false);
+        let tall = |x: i32| {
+            editor
+                .ground_marks(GroundMark::Tall)
+                .is_some_and(|m| m.contains(x, 15))
+        };
+        assert!(tall(17), "tall building");
+        assert!(!tall(57), "roof on posts");
+        assert!(!tall(97), "underground");
+        assert!(tall(137), "outer ring over two ways");
+        assert!(tall(177), "water tower");
+        assert!(!tall(217), "building=roof");
+        let built = (0..240)
+            .flat_map(|x| (0..40).map(move |z| (x, z)))
+            .find(|&(x, z)| editor.highest_block_between(x, z, 1, 400).is_some());
+        assert_eq!(built, None);
     }
 
     /// The highest block of a house over cells x 10..=24, z 10..=20 with these
