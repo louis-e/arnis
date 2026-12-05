@@ -891,11 +891,16 @@ fn process_element(
 }
 
 /// The run's world styles, with the building footprints the ruins need.
-fn world_style<'a>(args: &Args, footprints: Option<&'a CoordinateBitmap>) -> WorldStyle<'a> {
+fn world_style<'a>(
+    args: &Args,
+    footprints: Option<&'a CoordinateBitmap>,
+    ruin_outlines: Option<&'a CoordinateBitmap>,
+) -> WorldStyle<'a> {
     WorldStyle {
         winter: args.winter,
         ruins: args.post_apocalyptic,
         footprints,
+        ruin_outlines,
         bare: (args.mode == GenerationMode::Blueprint).then_some(blueprint::OUTLINE),
     }
 }
@@ -1472,8 +1477,11 @@ pub fn generate_world_with_options(
     // Uses a memory-efficient bitmap (~1 bit per coordinate) instead of a HashSet (~24 bytes per coordinate)
     // The walls that come down to the ground among them come in the same pass, each
     // building filled once for both.
-    let (building_footprints, wall_footprints) =
-        flood_fill_cache.collect_building_and_wall_footprints(&elements, &clip_bbox);
+    let mut ruin_outlines = args
+        .post_apocalyptic
+        .then(|| CoordinateBitmap::new(&clip_bbox));
+    let (building_footprints, wall_footprints) = flood_fill_cache
+        .collect_building_and_wall_footprints(&elements, &clip_bbox, ruin_outlines.as_mut());
 
     // Tenants and surrounding areas per building, for interiors furnished by use.
     let interior_uses = if args.interior {
@@ -2316,7 +2324,7 @@ pub fn generate_world_with_options(
         let road_regions: HashSet<(i32, i32)> =
             model_regions.iter().copied().chain(spawn_region).collect();
         // The styles read every region's roads, which then go when it is written.
-        let keep_roads = world_style(args, None).is_active();
+        let keep_roads = world_style(args, None, None).is_active();
 
         if eviction_active {
             let (flush_threads, flush_queue) = crate::world_editor::flush_pool_params(
@@ -2769,7 +2777,11 @@ pub fn generate_world_with_options(
                                     editor.style_region(
                                         d.0,
                                         d.1,
-                                        &world_style(args, Some(&building_footprints)),
+                                        &world_style(
+                                            args,
+                                            Some(&building_footprints),
+                                            ruin_outlines.as_ref(),
+                                        ),
                                     );
                                     if keep_roads && !model_regions.contains(&d) {
                                         editor.release_road_surface_overrides(d.0, d.1);
@@ -3038,7 +3050,7 @@ pub fn generate_world_with_options(
     // road mask itself when nothing else was sealed, so releasing it here is what
     // actually frees the bitmap.
     // The styles still read the roads off it, at the end.
-    let styled = world_style(args, None).is_active();
+    let styled = world_style(args, None, None).is_active();
     if !styled {
         editor.release_sealed_surface();
     }
@@ -3067,7 +3079,6 @@ pub fn generate_world_with_options(
     drop(rail_joins);
     editor.release_water_field();
     drop(big_water_field);
-    // The ruins break buildings open where these say they stand.
     let building_footprints = args.post_apocalyptic.then_some(building_footprints);
     drop(building_passages);
     drop(rail_passages);
@@ -3132,7 +3143,7 @@ pub fn generate_world_with_options(
     // Every region still in memory is styled here, streaming or not: the ones already
     // flushed were styled on the way out.
     if styled {
-        let style = world_style(args, building_footprints.as_ref());
+        let style = world_style(args, building_footprints.as_ref(), ruin_outlines.as_ref());
         for (rx, rz) in editor.resident_region_keys() {
             editor.style_region(rx, rz, &style);
         }
@@ -3140,6 +3151,7 @@ pub fn generate_world_with_options(
         bench.mark("world_style");
     }
     drop(building_footprints);
+    drop(ruin_outlines);
 
     if eviction_active {
         // Flush deferred (rail-tunnel-touched) regions now the global carve has run on them.
