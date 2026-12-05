@@ -140,6 +140,52 @@ const WASHINGTON_SQUARE_NORTH_ROW_IDS: &[(&str, u64)] = &[
     ("way", 248_166_273),
 ];
 
+// The town hall's multipolygon and the 41 building parts mapped inside it and on its front line.
+const NEUES_RATHAUS_IDS: &[(&str, u64)] = &[
+    ("relation", 147_095),
+    ("way", 105_070_991),
+    ("way", 219_431_689),
+    ("way", 222_518_027),
+    ("way", 222_518_028),
+    ("way", 222_518_030),
+    ("way", 223_907_239),
+    ("way", 223_907_241),
+    ("way", 223_907_242),
+    ("way", 223_907_278),
+    ("way", 223_907_279),
+    ("way", 223_907_281),
+    ("way", 223_907_284),
+    ("way", 223_907_285),
+    ("way", 224_138_001),
+    ("way", 224_138_002),
+    ("way", 224_138_003),
+    ("way", 224_138_004),
+    ("way", 224_138_007),
+    ("way", 224_138_008),
+    ("way", 224_138_009),
+    ("way", 224_138_010),
+    ("way", 224_138_012),
+    ("way", 224_253_363),
+    ("way", 224_253_364),
+    ("way", 224_253_365),
+    ("way", 224_253_366),
+    ("way", 224_253_367),
+    ("way", 224_253_368),
+    ("way", 224_253_369),
+    ("way", 224_253_371),
+    ("way", 224_253_373),
+    ("way", 224_253_375),
+    ("way", 224_253_377),
+    ("way", 224_253_378),
+    ("way", 224_253_380),
+    ("way", 224_253_381),
+    ("way", 224_253_383),
+    ("way", 224_253_385),
+    ("way", 224_253_386),
+    ("way", 224_253_387),
+    ("way", 497_647_021),
+];
+
 /// Anchors are measured by matching each model against its real OSM footprint.
 const LANDMARKS: &[Landmark] = &[
     Landmark {
@@ -1152,6 +1198,55 @@ const LANDMARKS: &[Landmark] = &[
         )),
         turn: Some(0.0),
     },
+    // Munich's Neues Rathaus fills its block, so it shares no walls.
+    Landmark {
+        name: "Neues Rathaus",
+        qid: "Q152979",
+        osm_ids: NEUES_RATHAUS_IDS,
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/neues_rathaus.schem"
+        )),
+        // Middle of the block, square to the Marienplatz front. Whole cells: at a half cell, a model
+        // cell's middle falls on a world cell's edge.
+        lat: 48.137_763_7,
+        lon: 11.575_921_1,
+        anchor_x: 60.0,
+        anchor_z: 56.0,
+        ground_y: 0,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // Inside the outline; the parts on the front line are matched by id.
+        suppress_half_x: 48.0,
+        suppress_half_z: 40.0,
+        reach_m: 76,
+        height: 85,
+        shared_walls: None,
+        turn: Some(-18.4),
+    },
+    Landmark {
+        name: "Neues Rathaus",
+        qid: "Q152979",
+        osm_ids: NEUES_RATHAUS_IDS,
+        model: Source::Schem(include_bytes!(
+            "../assets/structures/landmarks/neues_rathaus_unturned.schem"
+        )),
+        lat: 48.137_765_0,
+        lon: 11.575_920_8,
+        anchor_x: 74.0,
+        anchor_z: 74.0,
+        ground_y: 0,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // Inside the outline; the parts on the front line are matched by id.
+        suppress_half_x: 42.0,
+        suppress_half_z: 30.0,
+        reach_m: 94,
+        height: 85,
+        shared_walls: None,
+        turn: Some(0.0),
+    },
 ];
 
 /// A landmark resolved to a spot in this world.
@@ -1173,13 +1268,16 @@ impl LandmarkPrescan {
         &self.suppressed
     }
 
-    /// Regions each landmark may write to, so stream-to-disk keeps them resident.
-    pub fn placement_regions(&self, scale: f64) -> Vec<Vec<(i32, i32)>> {
+    /// Regions each landmark reads or writes, so stream-to-disk keeps them resident until it is in.
+    pub fn placement_regions(&self, args: &Args) -> Vec<Vec<(i32, i32)>> {
         self.placements
             .iter()
-            .map(|p| {
-                let r = (p.landmark.reach_m as f64 * scale).ceil() as i32;
-                crate::models_3d::region_keys_around(p.world_x, p.world_z, r)
+            .map(|p| match Model::load(p.landmark) {
+                Ok(model) => held_regions(p, args, &model),
+                Err(_) => {
+                    let r = (p.landmark.reach_m as f64 * args.scale).ceil() as i32;
+                    crate::models_3d::region_keys_around(p.world_x, p.world_z, r)
+                }
             })
             .collect()
     }
@@ -1311,6 +1409,33 @@ pub fn prescan(
     LandmarkPrescan {
         placements,
         suppressed,
+    }
+}
+
+/// Entrance and door node ids on `element`'s walls, the outline of a building relation only where
+/// it is no building of its own.
+fn entrances(element: &ProcessedElement, mut found: impl FnMut(u64)) {
+    let mut ring = |way: &crate::osm_parser::ProcessedWay| {
+        let doors = way
+            .nodes
+            .iter()
+            .filter(|n| n.tags.contains_key("door") || n.tags.contains_key("entrance"));
+        doors.for_each(|n| found(n.id));
+    };
+    let building = |tags: &HashMap<String, String>| {
+        tags.contains_key("building") || tags.contains_key("building:part")
+    };
+    match element {
+        ProcessedElement::Way(way) => ring(way),
+        ProcessedElement::Relation(rel) => {
+            let parts = rel.tags.get("type").map(String::as_str) == Some("building");
+            for member in &rel.members {
+                if !parts || !building(&member.way.tags) {
+                    ring(&member.way);
+                }
+            }
+        }
+        ProcessedElement::Node(_) => {}
     }
 }
 
@@ -1828,6 +1953,39 @@ fn erode(mask: &[bool], span_x: usize, span_z: usize, r: usize) -> Vec<bool> {
 }
 
 impl LandmarkPrescan {
+    /// Entrances on what the landmarks replace, less those a building `drawn` keeps also carries.
+    pub fn replaced_doors(
+        &self,
+        elements: &[ProcessedElement],
+        drawn: impl Fn(&(&'static str, u64)) -> bool,
+    ) -> Option<Arc<fnv::FnvHashSet<u64>>> {
+        if self.suppressed.is_empty() {
+            return None;
+        }
+        let mut doors = fnv::FnvHashSet::default();
+        for element in elements {
+            if self.suppressed.contains(&(element.kind(), element.id())) {
+                entrances(element, |id| {
+                    doors.insert(id);
+                });
+            }
+        }
+        if doors.is_empty() {
+            return None;
+        }
+        for element in elements {
+            let tags = element.tags();
+            if (tags.contains_key("building") || tags.contains_key("building:part"))
+                && drawn(&(element.kind(), element.id()))
+            {
+                entrances(element, |id| {
+                    doors.remove(&id);
+                });
+            }
+        }
+        (!doors.is_empty()).then(|| Arc::new(doors))
+    }
+
     pub fn placement_count(&self) -> usize {
         self.placements.len()
     }
@@ -1841,6 +1999,57 @@ impl LandmarkPrescan {
             place_one(editor, args, &self.placements[i]);
         }
     }
+}
+
+/// Regions under the model's footprint, which `place_one` stamps, and under its base-height sample.
+fn held_regions(placement: &LandmarkPlacement, args: &Args, model: &Model) -> Vec<(i32, i32)> {
+    let (fx0, fx1, fz0, fz1) = footprint_bounds(placement, args, model);
+    let (sx0, sx1, sz0, sz1) = sample_bounds(placement, args);
+    let (x0, x1, z0, z1) = (fx0.min(sx0), fx1.max(sx1), fz0.min(sz0), fz1.max(sz1));
+    ((x0 >> 9)..=(x1 >> 9))
+        .flat_map(|rx| ((z0 >> 9)..=(z1 >> 9)).map(move |rz| (rx, rz)))
+        .collect()
+}
+
+/// World AABB of the base-height sample: the suppress box's corners, rounded as the samples are.
+fn sample_bounds(placement: &LandmarkPlacement, args: &Args) -> (i32, i32, i32, i32) {
+    let l = placement.landmark;
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+    for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let (mx, mz) = (
+            l.anchor_x + sx * l.suppress_half_x,
+            l.anchor_z + sz * l.suppress_half_z,
+        );
+        let (wx, wz) = to_world_xz(placement, args, mx, mz);
+        let (wx, wz) = (wx.round() as i32, wz.round() as i32);
+        min_x = min_x.min(wx);
+        max_x = max_x.max(wx);
+        min_z = min_z.min(wz);
+        max_z = max_z.max(wz);
+    }
+    (min_x, max_x, min_z, max_z)
+}
+
+/// World AABB of the model's footprint, its four corners turned into the world: all it writes.
+fn footprint_bounds(
+    placement: &LandmarkPlacement,
+    args: &Args,
+    model: &Model,
+) -> (i32, i32, i32, i32) {
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+    for (cx, cz) in [
+        (model.min_x, model.min_z),
+        (model.max_x + 1, model.min_z),
+        (model.min_x, model.max_z + 1),
+        (model.max_x + 1, model.max_z + 1),
+    ] {
+        let (wx, wz) = to_world_xz(placement, args, cx as f64, cz as f64);
+        min_x = min_x.min(wx.floor() as i32);
+        max_x = max_x.max(wx.ceil() as i32);
+        min_z = min_z.min(wz.floor() as i32);
+        max_z = max_z.max(wz.ceil() as i32);
+    }
+    (min_x, max_x, min_z, max_z)
 }
 
 fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacement) {
@@ -1881,21 +2090,7 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
     // Columns reaching the ground layer carry load; roof spans do not.
     let bury_below = landmark.ground_y + 2;
 
-    // World AABB of the model footprint: transform its four corners.
-    let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
-    for (cx, cz) in [
-        (model.min_x, model.min_z),
-        (model.max_x + 1, model.min_z),
-        (model.min_x, model.max_z + 1),
-        (model.max_x + 1, model.max_z + 1),
-    ] {
-        let (wx, wz) = to_world_xz(placement, args, cx as f64, cz as f64);
-        min_x = min_x.min(wx.floor() as i32);
-        max_x = max_x.max(wx.ceil() as i32);
-        min_z = min_z.min(wz.floor() as i32);
-        max_z = max_z.max(wz.ceil() as i32);
-    }
-
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = footprint_bounds(placement, args, &model);
     let (world_min_x, world_min_z) = editor.get_min_coords();
     let (world_max_x, world_max_z) = editor.get_max_coords();
     min_x = min_x.max(world_min_x);
@@ -2394,25 +2589,35 @@ fn column_layers(
     (low, layers.collect())
 }
 
+/// The cells the base height is read at: a 17 by 17 grid over the suppress box.
+fn ground_samples<'a>(
+    placement: &'a LandmarkPlacement,
+    args: &'a Args,
+) -> impl Iterator<Item = (i32, i32)> + 'a {
+    const SAMPLES: i32 = 16;
+    let landmark = placement.landmark;
+    (0..=SAMPLES).flat_map(move |i| {
+        (0..=SAMPLES).map(move |j| {
+            let mx = landmark.anchor_x
+                + landmark.suppress_half_x * (2.0 * i as f64 / SAMPLES as f64 - 1.0);
+            let mz = landmark.anchor_z
+                + landmark.suppress_half_z * (2.0 * j as f64 / SAMPLES as f64 - 1.0);
+            let (wx, wz) = to_world_xz(placement, args, mx, mz);
+            (wx.round() as i32, wz.round() as i32)
+        })
+    })
+}
+
 /// Deepest foundation built when terrain falls away below a landmark.
 const MAX_FOUNDATION_DEPTH: i32 = 64;
 
 /// Median terrain over the replaced area plus the offset, so a slope cannot drag
 /// the build. Only the ground layer is held above bedrock; buried courses drop.
 fn base_ground_y(editor: &WorldEditor, args: &Args, placement: &LandmarkPlacement) -> i32 {
-    const SAMPLES: i32 = 16;
     let landmark = placement.landmark;
-    let mut levels: Vec<i32> = Vec::with_capacity(((SAMPLES + 1) * (SAMPLES + 1)) as usize);
-    for i in 0..=SAMPLES {
-        for j in 0..=SAMPLES {
-            let mx = landmark.anchor_x
-                + landmark.suppress_half_x * (2.0 * i as f64 / SAMPLES as f64 - 1.0);
-            let mz = landmark.anchor_z
-                + landmark.suppress_half_z * (2.0 * j as f64 / SAMPLES as f64 - 1.0);
-            let (wx, wz) = to_world_xz(placement, args, mx, mz);
-            levels.push(editor.get_ground_level(wx.round() as i32, wz.round() as i32));
-        }
-    }
+    let mut levels: Vec<i32> = ground_samples(placement, args)
+        .map(|(x, z)| editor.get_ground_level(x, z))
+        .collect();
     levels.sort_unstable();
     let base = levels[levels.len() / 2] + 1 + scaled_offset(landmark, args);
     // One course above the lowest writable layer so the ground layer exists.
@@ -2763,6 +2968,8 @@ mod tests {
 
     const CHELSEA: &str = "Q240711";
     const CHELSEA_BBOX: &str = "40.7432,-73.9983,40.7454,-73.9953";
+    const RATHAUS: &str = "Q152979";
+    const MARIENPLATZ_BBOX: &str = "48.13664,11.57416,48.13894,11.57779";
 
     // Within the tolerance every block lands on its own cell, as at the drawing's own turn.
     #[test]
@@ -2910,6 +3117,24 @@ mod tests {
                 115,
                 64,
             ),
+            (
+                "Neues Rathaus",
+                -18.4,
+                MARIENPLATZ_BBOX,
+                48.137_267_5,
+                11.576_369_9,
+                109,
+                98,
+            ),
+            (
+                "Neues Rathaus",
+                0.0,
+                MARIENPLATZ_BBOX,
+                48.137_989_3,
+                11.576_850_0,
+                143,
+                49,
+            ),
         ];
         let drawn = LANDMARKS.iter().filter(|l| l.turn.is_some()).count();
         assert_eq!(corners.len(), drawn);
@@ -2983,6 +3208,284 @@ mod tests {
             let far = scan(rotation);
             assert!(turns(&far).is_empty(), "at {rotation}");
             assert!(far.suppressed().is_empty(), "at {rotation}");
+        }
+    }
+
+    // The Neues Rathaus takes its own drawing near -18.4 and the north-up one near 0, and either
+    // replaces the parts mapped on its front line; between them Arnis builds its own town hall.
+    #[test]
+    fn the_rathaus_takes_the_drawing_turned_like_the_world() {
+        let ll = LLBBox::new(48.13664, 11.57416, 48.13894, 11.57779).unwrap();
+        let scan = |rotation: f64| {
+            let args = world_turned(MARIENPLATZ_BBOX, rotation);
+            let (_, xz) = crate::projection::ProjectionSpec::from_args(&args)
+                .transformer(&ll)
+                .unwrap();
+            let part = |id: u64, lat: f64, lon: f64| {
+                let (x, z) = world_anchor(lat, lon, ll, &args).unwrap();
+                ProcessedElement::Way(crate::osm_parser::ProcessedWay {
+                    id,
+                    nodes: vec![crate::osm_parser::ProcessedNode {
+                        id: 1,
+                        tags: HashMap::new(),
+                        x,
+                        z,
+                    }],
+                    tags: HashMap::from([("building:part".to_string(), "yes".to_string())]),
+                })
+            };
+            // A pinnacle on the front line, a part in the block's middle and one across Marienplatz.
+            let elements = [
+                part(224_253_373, 48.137_404_7, 11.575_757_5),
+                part(1, 48.137_76, 11.575_92),
+                part(2, 48.136_908_4, 11.575_483_4),
+            ];
+            prescan(&elements, &xz, ll, &args, None)
+        };
+        for (rotation, turn) in [(-18.4, -18.4), (-16.0, -18.4), (-21.0, -18.4), (2.5, 0.0)] {
+            let near = scan(rotation);
+            let placed: Vec<Option<f64>> =
+                near.placements.iter().map(|p| p.landmark.turn).collect();
+            assert_eq!(placed, [Some(turn)], "at {rotation}");
+            assert!(near.suppressed().contains(&("way", 224_253_373)));
+            assert!(near.suppressed().contains(&("way", 1)));
+            assert!(!near.suppressed().contains(&("way", 2)), "at {rotation}");
+        }
+        for rotation in [-9.0, -21.5, 3.5, 18.4] {
+            let far = scan(rotation);
+            assert!(far.placements.is_empty(), "at {rotation}");
+            assert!(far.suppressed().is_empty(), "at {rotation}");
+        }
+    }
+
+    // Entrances on what a landmark replaces set no door, matched by node: one shared with a building
+    // still drawn keeps it, as does another in the same cell; one shared with an outline its parts
+    // replace, or on a building relation's untagged outline, does not.
+    #[test]
+    fn entrances_on_a_replaced_building_set_no_door() {
+        use crate::block_definitions::DARK_OAK_DOOR_LOWER;
+        use crate::element_processing::doors::generate_doors;
+        use crate::osm_parser::{
+            ProcessedMember, ProcessedMemberRole, ProcessedNode, ProcessedRelation, ProcessedWay,
+        };
+        use clap::Parser;
+        let ll = LLBBox::new(48.13664, 11.57416, 48.13894, 11.57779).unwrap();
+        for scale in ["1", "0.5"] {
+            let args = Args::parse_from([
+                "arnis".to_string(),
+                format!("--bbox={MARIENPLATZ_BBOX}"),
+                format!("--scale={scale}"),
+            ]);
+            let (_, xz) = crate::projection::ProjectionSpec::from_args(&args)
+                .transformer(&ll)
+                .unwrap();
+            let node = |id: u64, lat: f64, lon: f64, entrance: bool| {
+                let (x, z) = world_anchor(lat, lon, ll, &args).unwrap();
+                let tags = if entrance {
+                    HashMap::from([("entrance".to_string(), "yes".to_string())])
+                } else {
+                    HashMap::new()
+                };
+                ProcessedNode { id, tags, x, z }
+            };
+            let way = |id: u64, nodes: Vec<ProcessedNode>, key: &str| {
+                ProcessedElement::Way(ProcessedWay {
+                    id,
+                    nodes,
+                    tags: HashMap::from([(key.to_string(), "yes".to_string())]),
+                })
+            };
+            // The Prunkhof entrance in the tower portal, one the part shares with a shop that stays,
+            // and a shop door across Marienplatz.
+            let portal = node(2_330_735_089, 48.137_449_2, 11.575_479_1, true);
+            let shared = node(8, 48.137_43, 11.575_52, true);
+            let across = node(9, 48.136_95, 11.575_60, true);
+            // Another of the shop's doors in the portal's own cell, as two close nodes land at half scale.
+            let beside = ProcessedNode {
+                id: 10,
+                ..portal.clone()
+            };
+            // One the part shares with an outline its parts replace, and a gate on the town hall
+            // relation's untagged outline.
+            let outlined = node(11, 48.137_43, 11.575_45, true);
+            let gate = node(12, 48.137_60, 11.575_20, true);
+            let elements = [
+                way(
+                    224_253_373,
+                    vec![
+                        node(1, 48.137_44, 11.575_40, false),
+                        portal.clone(),
+                        outlined.clone(),
+                        shared.clone(),
+                        node(2, 48.137_42, 11.575_55, false),
+                    ],
+                    "building:part",
+                ),
+                way(
+                    6,
+                    vec![
+                        shared.clone(),
+                        beside.clone(),
+                        node(3, 48.136_80, 11.575_40, false),
+                        node(4, 48.136_80, 11.575_52, false),
+                    ],
+                    "building",
+                ),
+                way(
+                    5,
+                    vec![across.clone(), node(7, 48.136_90, 11.575_70, false)],
+                    "building",
+                ),
+                way(
+                    13,
+                    vec![
+                        outlined.clone(),
+                        node(14, 48.136_80, 11.575_45, false),
+                        node(15, 48.136_80, 11.575_30, false),
+                    ],
+                    "building",
+                ),
+                ProcessedElement::Relation(ProcessedRelation {
+                    id: 147_095,
+                    tags: HashMap::from([("type".to_string(), "building".to_string())]),
+                    members: vec![ProcessedMember {
+                        role: ProcessedMemberRole::Outer,
+                        way: std::sync::Arc::new(ProcessedWay {
+                            id: 16,
+                            nodes: vec![gate.clone(), node(17, 48.138_00, 11.575_30, false)],
+                            tags: HashMap::new(),
+                        }),
+                    }],
+                }),
+            ];
+            let scan = prescan(&elements, &xz, ll, &args, None);
+            assert!(scan.suppressed().contains(&("way", 224_253_373)), "{scale}");
+            assert!(
+                scan.suppressed().contains(&("relation", 147_095)),
+                "{scale}"
+            );
+            assert!(!scan.suppressed().contains(&("way", 6)), "{scale}");
+            assert!(!scan.suppressed().contains(&("way", 13)), "{scale}");
+            // Way 13 stands for an outline its parts replace, which is never drawn.
+            let drawn =
+                |k: &(&'static str, u64)| !scan.suppressed().contains(k) && *k != ("way", 13);
+            let mut editor =
+                WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &xz, ll);
+            if let Some(doors) = scan.replaced_doors(&elements, drawn) {
+                editor.set_replaced_doors(doors);
+            }
+            let mut door = |n: &ProcessedNode| {
+                generate_doors(&mut editor, n);
+                editor.check_for_block(n.x, 1, n.z, Some(&[DARK_OAK_DOOR_LOWER]))
+            };
+            assert!(!door(&portal), "{scale}");
+            assert!(!door(&outlined), "{scale}");
+            assert!(!door(&gate), "{scale}");
+            assert!(door(&shared), "{scale}");
+            assert!(door(&across), "{scale}");
+            assert!(door(&beside), "{scale}");
+        }
+    }
+
+    // Each landmark keeps resident the regions it stamps and reads its base height in, at any scale
+    // and turn, anchored near a region corner so its footprint spans several.
+    #[test]
+    fn a_landmark_holds_the_regions_it_stamps_and_reads() {
+        use clap::Parser;
+        use rayon::prelude::*;
+        LANDMARKS.par_iter().for_each(|l| {
+            let model = Model::load(l).unwrap_or_else(|e| panic!("{}: {e}", l.name));
+            let turns: Vec<f64> = match l.turn {
+                Some(t) => vec![t - 3.0, t, t + 3.0],
+                None => vec![0.0, 17.0, 45.0, -33.0],
+            };
+            for scale in ["0.5", "1", "2"] {
+                for &turn in &turns {
+                    let args = Args::parse_from([
+                        "arnis".to_string(),
+                        "--bbox=48.17,11.54,48.18,11.56".to_string(),
+                        format!("--rotation={turn}"),
+                        format!("--scale={scale}"),
+                    ]);
+                    let placement = LandmarkPlacement {
+                        landmark: l,
+                        world_x: 1030,
+                        world_z: 1020,
+                    };
+                    let regions = held_regions(&placement, &args, &model);
+                    let held = |x: i32, z: i32| regions.contains(&(x >> 9, z >> 9));
+                    let what = format!("{} at {turn} x{scale}", l.name);
+                    for (x, z) in ground_samples(&placement, &args) {
+                        assert!(held(x, z), "{what}: sample {x} {z}");
+                    }
+                    let (x0, x1, z0, z1) = footprint_bounds(&placement, &args, &model);
+                    for wz in z0 - 2..=z1 + 2 {
+                        for wx in x0 - 2..=x1 + 2 {
+                            let stamped =
+                                model_spots(&placement, &args, wx, wz)
+                                    .iter()
+                                    .any(|&(x, z)| {
+                                        model.column(x, z).is_some()
+                                            || model.shared_column(x, z).is_some()
+                                    });
+                            assert!(!stamped || held(wx, wz), "{what}: cell {wx} {wz}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // A drawn anchor sits on a whole cell: at a half cell a model cell's middle is a world cell's edge.
+    #[test]
+    fn drawn_anchors_sit_on_whole_cells() {
+        for l in LANDMARKS.iter().filter(|l| l.turn.is_some()) {
+            assert_eq!(l.anchor_x, l.anchor_x.trunc(), "{} at {:?}", l.name, l.turn);
+            assert_eq!(l.anchor_z, l.anchor_z.trunc(), "{} at {:?}", l.name, l.turn);
+        }
+    }
+
+    // Both Rathaus drawings, as stamped, reach the outline's corners at ground level within these blocks.
+    #[test]
+    fn the_rathaus_ground_floor_meets_its_mapped_corners() {
+        let ll = LLBBox::new(48.13664, 11.57416, 48.13894, 11.57779).unwrap();
+        let corners = [
+            (48.137_566_0, 11.575_099_7, 1),
+            (48.138_310_3, 11.575_419_5, 2),
+            (48.137_989_3, 11.576_850_0, 1),
+            (48.137_267_5, 11.576_369_9, 2),
+        ];
+        for turn in [-18.4, 0.0] {
+            let l = drawing(RATHAUS, turn);
+            let model = Model::load(l).unwrap();
+            let args = world_turned(MARIENPLATZ_BBOX, turn);
+            let (world_x, world_z) = world_anchor(l.lat, l.lon, ll, &args).unwrap();
+            let placement = LandmarkPlacement {
+                landmark: l,
+                world_x,
+                world_z,
+            };
+            let ground: HashSet<(i32, i32)> = model
+                .voxels
+                .iter()
+                .filter(|v| (1..=3).contains(&(i32::from(v.1) - l.ground_y)))
+                .map(|v| (i32::from(v.0), i32::from(v.2)))
+                .collect();
+            for (lat, lon, within) in corners {
+                let (cx, cz) = world_anchor(lat, lon, ll, &args).unwrap();
+                let off = (0..=4)
+                    .find(|&r| {
+                        (-r..=r).any(|dx| {
+                            (-r..=r).any(|dz| {
+                                model_spots(&placement, &args, cx + dx, cz + dz)
+                                    .iter()
+                                    .any(|spot| ground.contains(spot))
+                            })
+                        })
+                    })
+                    .unwrap_or(5);
+                assert!(off <= within, "{turn}: corner {lat} {lon} is {off} off");
+            }
         }
     }
 
@@ -3197,9 +3700,9 @@ mod tests {
         assert!(checked > 0);
     }
 
-    // Every block of a New York drawing hangs on its ground layer through faces, not edges.
+    // Every block of a drawing hangs on its ground layer through faces, not edges.
     #[test]
-    fn new_york_drawings_have_no_loose_pieces() {
+    fn drawings_have_no_loose_pieces() {
         for l in LANDMARKS.iter().filter(|l| l.turn.is_some()) {
             let model = Model::load(l).unwrap();
             let cells: HashSet<(i16, i16, i16)> = model

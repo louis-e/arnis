@@ -452,6 +452,10 @@ pub struct WorldEditor<'a> {
     /// Door nodes on an outline whose walls stepped in under the eave: the
     /// building set their door on the stepped wall, so none stands in the strip.
     stepped_doors: FnvHashSet<(i32, i32)>,
+    /// Door nodes on buildings a landmark replaces, which set no door.
+    replaced_doors: Option<Arc<FnvHashSet<u64>>>,
+    /// Set while a building a landmark replaces leaves its ground marks and builds nothing.
+    ground_marks_only: bool,
     /// Set for a One World run: merge into the world's existing regions.
     merge_into_existing: Option<crate::world_utils::WorldLayout>,
     /// A piece of a job builds past its own area and writes only inside these block bounds.
@@ -545,6 +549,8 @@ impl<'a> WorldEditor<'a> {
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
             stepped_doors: FnvHashSet::default(),
+            replaced_doors: None,
+            ground_marks_only: false,
             merge_into_existing: None,
             write_bounds: None,
             metadata_extent: None,
@@ -642,6 +648,8 @@ impl<'a> WorldEditor<'a> {
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
             stepped_doors: FnvHashSet::default(),
+            replaced_doors: None,
+            ground_marks_only: false,
             merge_into_existing: None,
             write_bounds: None,
             metadata_extent: None,
@@ -739,6 +747,8 @@ impl<'a> WorldEditor<'a> {
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
             stepped_doors: FnvHashSet::default(),
+            replaced_doors: None,
+            ground_marks_only: false,
             merge_into_existing: None,
             write_bounds: None,
             metadata_extent: None,
@@ -1574,6 +1584,25 @@ impl<'a> WorldEditor<'a> {
     /// Whether the door node at (x, z) has its door on a stepped wall.
     pub fn door_stepped_in(&self, x: i32, z: i32) -> bool {
         self.stepped_doors.contains(&(x, z))
+    }
+
+    pub fn set_replaced_doors(&mut self, doors: Arc<FnvHashSet<u64>>) {
+        self.replaced_doors = Some(doors);
+    }
+
+    /// Whether door node `id` lies on a building a landmark replaces.
+    pub fn door_replaced(&self, id: u64) -> bool {
+        self.replaced_doors
+            .as_ref()
+            .is_some_and(|d| d.contains(&id))
+    }
+
+    pub fn set_ground_marks_only(&mut self, on: bool) {
+        self.ground_marks_only = on;
+    }
+
+    pub fn ground_marks_only(&self) -> bool {
+        self.ground_marks_only
     }
 
     /// Strict bounds of a tile editor (inclusive), used by placements that must run in
