@@ -1268,13 +1268,22 @@ impl LandmarkPrescan {
         &self.suppressed
     }
 
-    /// Regions each landmark may write to, so stream-to-disk keeps them resident.
-    pub fn placement_regions(&self, scale: f64) -> Vec<Vec<(i32, i32)>> {
+    /// Regions each landmark writes to, so stream-to-disk keeps them resident until it is in: those
+    /// its footprint covers, as `place_one` stamps only there.
+    pub fn placement_regions(&self, args: &Args) -> Vec<Vec<(i32, i32)>> {
         self.placements
             .iter()
-            .map(|p| {
-                let r = (p.landmark.reach_m as f64 * scale).ceil() as i32;
-                crate::models_3d::region_keys_around(p.world_x, p.world_z, r)
+            .map(|p| match Model::load(p.landmark) {
+                Ok(model) => {
+                    let (x0, x1, z0, z1) = footprint_bounds(p, args, &model);
+                    let xs = (x0 >> 9)..=(x1 >> 9);
+                    xs.flat_map(|rx| ((z0 >> 9)..=(z1 >> 9)).map(move |rz| (rx, rz)))
+                        .collect()
+                }
+                Err(_) => {
+                    let r = (p.landmark.reach_m as f64 * args.scale).ceil() as i32;
+                    crate::models_3d::region_keys_around(p.world_x, p.world_z, r)
+                }
             })
             .collect()
     }
@@ -1998,6 +2007,28 @@ impl LandmarkPrescan {
     }
 }
 
+/// World AABB of the model's footprint, its four corners turned into the world: all it writes.
+fn footprint_bounds(
+    placement: &LandmarkPlacement,
+    args: &Args,
+    model: &Model,
+) -> (i32, i32, i32, i32) {
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+    for (cx, cz) in [
+        (model.min_x, model.min_z),
+        (model.max_x + 1, model.min_z),
+        (model.min_x, model.max_z + 1),
+        (model.max_x + 1, model.max_z + 1),
+    ] {
+        let (wx, wz) = to_world_xz(placement, args, cx as f64, cz as f64);
+        min_x = min_x.min(wx.floor() as i32);
+        max_x = max_x.max(wx.ceil() as i32);
+        min_z = min_z.min(wz.floor() as i32);
+        max_z = max_z.max(wz.ceil() as i32);
+    }
+    (min_x, max_x, min_z, max_z)
+}
+
 fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacement) {
     let landmark = placement.landmark;
     let model = match Model::load(landmark) {
@@ -2036,21 +2067,7 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
     // Columns reaching the ground layer carry load; roof spans do not.
     let bury_below = landmark.ground_y + 2;
 
-    // World AABB of the model footprint: transform its four corners.
-    let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
-    for (cx, cz) in [
-        (model.min_x, model.min_z),
-        (model.max_x + 1, model.min_z),
-        (model.min_x, model.max_z + 1),
-        (model.max_x + 1, model.max_z + 1),
-    ] {
-        let (wx, wz) = to_world_xz(placement, args, cx as f64, cz as f64);
-        min_x = min_x.min(wx.floor() as i32);
-        max_x = max_x.max(wx.ceil() as i32);
-        min_z = min_z.min(wz.floor() as i32);
-        max_z = max_z.max(wz.ceil() as i32);
-    }
-
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = footprint_bounds(placement, args, &model);
     let (world_min_x, world_min_z) = editor.get_min_coords();
     let (world_max_x, world_max_z) = editor.get_max_coords();
     min_x = min_x.max(world_min_x);
@@ -3334,6 +3351,38 @@ mod tests {
             assert!(door(&shared), "{scale}");
             assert!(door(&across), "{scale}");
             assert!(door(&beside), "{scale}");
+        }
+    }
+
+    // A landmark keeps resident only the regions its footprint covers, each cell it stamps in one of them.
+    #[test]
+    fn a_landmark_holds_only_the_regions_it_stamps() {
+        for turn in [-18.4, 0.0] {
+            let l = drawing(RATHAUS, turn);
+            let model = Model::load(l).unwrap();
+            let args = world_turned(MARIENPLATZ_BBOX, turn);
+            // Anchored near a region corner, so the footprint spans four regions.
+            let scan = LandmarkPrescan {
+                placements: vec![LandmarkPlacement {
+                    landmark: l,
+                    world_x: 520,
+                    world_z: 1020,
+                }],
+                suppressed: HashSet::new(),
+            };
+            let regions = &scan.placement_regions(&args)[0];
+            assert_eq!(regions.len(), 4, "{turn}");
+            let (x0, x1, z0, z1) = footprint_bounds(&scan.placements[0], &args, &model);
+            for wz in z0 - 2..=z1 + 2 {
+                for wx in x0 - 2..=x1 + 2 {
+                    let stamped = model_spots(&scan.placements[0], &args, wx, wz)
+                        .iter()
+                        .any(|&(x, z)| model.column(x, z).is_some());
+                    if stamped {
+                        assert!(regions.contains(&(wx >> 9, wz >> 9)), "{turn}: {wx} {wz}");
+                    }
+                }
+            }
         }
     }
 

@@ -2370,7 +2370,7 @@ pub fn generate_world_with_options(
                 .unwrap_or_default();
             units.extend(planes.placement_regions());
             units.extend(stadiums.placement_regions());
-            units.extend(landmarks.placement_regions(args.scale));
+            units.extend(landmarks.placement_regions(args));
             deferred = crate::deferred_placement::DeferredPlacements::new(units, |r| {
                 real_regions.contains(&r)
             });
