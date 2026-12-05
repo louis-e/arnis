@@ -19372,6 +19372,31 @@ fn storeys_of_m(m: f64) -> f64 {
     ((m - f64::from(GROUND_FLOOR_BONUS)) / 3.0).max(0.0)
 }
 
+/// Whether a building counts as tall for its grounds as `generate_buildings` reads it, but
+/// for a height raised to its neighbours'; `group_seed` as it passes it.
+pub(crate) fn tall_for_grounds(
+    way: &ProcessedWay,
+    footprint_cells: usize,
+    scale_factor: f64,
+    group_seed: u64,
+) -> bool {
+    let building_type = way
+        .tags
+        .get("building")
+        .or_else(|| way.tags.get("building:part"))
+        .map_or("yes", String::as_str);
+    let seed = crate::osm_parser::seed_without_residential_mark(group_seed);
+    wall_storeys(
+        way,
+        building_type,
+        None,
+        footprint_cells,
+        scale_factor,
+        seed,
+        (0, 0),
+    ) >= TALL_STOREYS
+}
+
 /// Storeys of wall a building stands, from its tags as the generator reads them rather
 /// than its height in blocks, which the scale rounds: a mapped `height` less the roof over
 /// it, else `building:levels` or its relation's, else the storeys the generator infers.

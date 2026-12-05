@@ -1836,7 +1836,8 @@ pub fn generate_world_with_options(
 
     // Resolved before the 3D archetypes so they never claim a landmark's element.
     let relief = editor.elevation_blocks_per_meter();
-    let landmarks = crate::landmarks::prescan(&elements, &xzbbox, llbbox, args, relief);
+    let mut landmarks = crate::landmarks::prescan(&elements, &xzbbox, llbbox, args, relief);
+    landmarks.keep_tall_ground(&elements, &outline_suppression, &part_groups, args.scale);
     // 3D model pipeline pre-scan: elements rendered as 3D models instead of
     // voxels are recorded here and skipped by the element loop below.
     let models_3d_pipeline = args.use_3d.then(|| {

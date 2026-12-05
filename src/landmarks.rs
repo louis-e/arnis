@@ -1261,6 +1261,8 @@ pub struct LandmarkPrescan {
     suppressed: HashSet<(&'static str, u64)>,
     /// Entrances mapped on what the landmarks replace, which get no door of their own.
     doors: Vec<(i32, i32)>,
+    /// Ground of the tall buildings they replace, near which open ground stays paved.
+    tall_ground: Vec<(i32, i32)>,
 }
 
 impl LandmarkPrescan {
@@ -1370,6 +1372,7 @@ pub fn prescan(
             placements,
             suppressed,
             doors: Vec::new(),
+            tall_ground: Vec::new(),
         };
     }
 
@@ -1410,6 +1413,7 @@ pub fn prescan(
         placements,
         suppressed,
         doors,
+        tall_ground: Vec::new(),
     }
 }
 
@@ -1951,9 +1955,69 @@ fn erode(mask: &[bool], span_x: usize, span_z: usize, r: usize) -> Vec<bool> {
 }
 
 impl LandmarkPrescan {
-    /// Leaves what the replaced buildings would in an editor that processes elements: their
-    /// mapped entrances set no door, the landmark stands there.
+    /// Notes the ground of the tall buildings among those replaced, which they would have marked
+    /// for their grounds: not an outline its parts replace, which is never drawn.
+    pub fn keep_tall_ground(
+        &mut self,
+        elements: &[ProcessedElement],
+        outlines: &HashSet<(&'static str, u64)>,
+        part_groups: &crate::osm_parser::PartGroups,
+        scale: f64,
+    ) {
+        use crate::element_processing::buildings::tall_for_grounds;
+        use crate::osm_parser::{ProcessedMemberRole, ProcessedWay};
+        if self.suppressed.is_empty() {
+            return;
+        }
+        for element in elements {
+            let key = (element.kind(), element.id());
+            let tags = element.tags();
+            if !self.suppressed.contains(&key)
+                || outlines.contains(&key)
+                || !(tags.contains_key("building") || tags.contains_key("building:part"))
+            {
+                continue;
+            }
+            let rings: Vec<&ProcessedWay> = match element {
+                ProcessedElement::Way(way) => vec![way],
+                // A building relation's parts stand on their own; a multipolygon's outers carry its tags.
+                ProcessedElement::Relation(rel)
+                    if tags.get("type").map(String::as_str) != Some("building") =>
+                {
+                    rel.members
+                        .iter()
+                        .filter(|m| m.role == ProcessedMemberRole::Outer)
+                        .map(|m| m.way.as_ref())
+                        .collect()
+                }
+                _ => continue,
+            };
+            let seed = part_groups
+                .get(&element.id())
+                .copied()
+                .unwrap_or(element.id());
+            for ring in rings {
+                let cells: Vec<(i32, i32)> = ring.nodes.iter().map(|n| (n.x, n.z)).collect();
+                let ground = crate::floodfill::flood_fill_area(&cells, None);
+                let read = ProcessedWay {
+                    id: element.id(),
+                    nodes: ring.nodes.clone(),
+                    tags: tags.clone(),
+                };
+                if tall_for_grounds(&read, ground.len(), scale, seed) {
+                    self.tall_ground.extend(ground);
+                }
+            }
+        }
+    }
+
+    /// Leaves what the replaced buildings would in an editor that processes elements: open
+    /// ground near a tall one stays paved, and their mapped entrances set no door, the
+    /// landmark stands there.
     pub fn mark_replaced(&self, editor: &mut WorldEditor) {
+        for &(x, z) in &self.tall_ground {
+            editor.mark_ground(crate::world_editor::GroundMark::Tall, x, z);
+        }
         for &(x, z) in &self.doors {
             editor.drop_door(x, z);
         }
@@ -3243,6 +3307,81 @@ mod tests {
             |n: &ProcessedNode| editor.check_for_block(n.x, 1, n.z, Some(&[DARK_OAK_DOOR_LOWER]));
         assert!(!door(&portal));
         assert!(door(&across));
+    }
+
+    // A tall building a landmark replaces still marks its ground tall, so open ground near it stays
+    // paved as beside the building; a low one, and one the landmark leaves, mark nothing here.
+    #[test]
+    fn a_replaced_tall_building_keeps_its_ground_tall() {
+        use crate::osm_parser::{ProcessedNode, ProcessedWay};
+        use crate::world_editor::GroundMark;
+        let ll = LLBBox::new(48.13664, 11.57416, 48.13894, 11.57779).unwrap();
+        let args = world_turned(MARIENPLATZ_BBOX, 0.0);
+        let (_, xz) = crate::projection::ProjectionSpec::from_args(&args)
+            .transformer(&ll)
+            .unwrap();
+        let cell = |lat: f64, lon: f64| world_anchor(lat, lon, ll, &args).unwrap();
+        // A block about 11 m square from its south-west corner.
+        let block = |id: u64, lat: f64, lon: f64, tags: &[(&str, &str)]| {
+            let corners = [
+                (0.0, 0.0),
+                (0.0, 1.5e-4),
+                (1e-4, 1.5e-4),
+                (1e-4, 0.0),
+                (0.0, 0.0),
+            ];
+            let nodes = corners
+                .iter()
+                .enumerate()
+                .map(|(i, (dlat, dlon))| {
+                    let (x, z) = cell(lat + dlat, lon + dlon);
+                    ProcessedNode {
+                        id: id * 10 + i as u64,
+                        tags: HashMap::new(),
+                        x,
+                        z,
+                    }
+                })
+                .collect();
+            let tags = tags.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+            ProcessedElement::Way(ProcessedWay {
+                id,
+                nodes,
+                tags: tags.collect(),
+            })
+        };
+        let part = [("building:part", "yes")];
+        let elements = [
+            block(224_253_373, 48.1376, 11.5754, &[part[0], ("height", "26")]),
+            block(224_138_012, 48.1380, 11.5760, &[part[0], ("height", "8")]),
+            block(
+                223_907_279,
+                48.1376,
+                11.5764,
+                &[("building", "government"), ("height", "30")],
+            ),
+            block(
+                5,
+                48.1369,
+                11.5756,
+                &[("building", "yes"), ("height", "30")],
+            ),
+        ];
+        let mut scan = prescan(&elements, &xz, ll, &args, None);
+        let outlines = HashSet::from([("way", 223_907_279)]);
+        scan.keep_tall_ground(&elements, &outlines, &HashMap::new(), args.scale);
+        let mut editor = WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &xz, ll);
+        scan.mark_replaced(&mut editor);
+        let marks = editor.ground_marks(GroundMark::Tall).unwrap();
+        let tall = |lat: f64, lon: f64| {
+            let (x, z) = cell(lat + 5e-5, lon + 7.5e-5);
+            marks.contains(x, z)
+        };
+        assert!(tall(48.1376, 11.5754));
+        assert!(!tall(48.1380, 11.5760));
+        // An outline its parts replace is never drawn, so it marks nothing either.
+        assert!(!tall(48.1376, 11.5764));
+        assert!(!tall(48.1369, 11.5756));
     }
 
     // Both Rathaus drawings reach the outline's corners at ground level: within a block, and within
