@@ -5739,21 +5739,23 @@ fn accent_for_wall(wall: Block, rng: &mut impl Rng) -> Block {
     options[rng.random_range(0..options.len())]
 }
 
-/// Wall block from an OSM material/colour tag, or None if no tag is set.
+/// Keys a wall material is mapped under; the first one set wins.
+const WALL_MATERIAL_KEYS: [&str; 4] = [
+    "building:material",
+    "building:facade:material",
+    "facade:material",
+    "building:walls",
+];
+
 /// Whether the wall's colour or material is mapped, resolvable or not.
 fn wall_tags_mapped(tags: &HashMap<String, String>) -> bool {
-    [
-        "building:colour",
-        "colour",
-        "building:material",
-        "building:facade:material",
-        "facade:material",
-        "building:cladding",
-    ]
-    .iter()
-    .any(|k| tags.contains_key(*k))
+    WALL_MATERIAL_KEYS
+        .iter()
+        .chain(&["building:cladding", "building:colour", "colour"])
+        .any(|k| tags.contains_key(*k))
 }
 
+/// Wall block from an OSM material/colour tag, or None if no tag is set.
 fn determine_wall_block_from_tags(
     element: &ProcessedWay,
     category: BuildingCategory,
@@ -5766,14 +5768,7 @@ fn determine_wall_block_from_tags(
     // A castle takes its mapped stone, brick or render, else the colour it maps with no
     // material, in stone where a stone comes near it, else its castle stone. The material is
     // the one the code below builds with: the first of its keys.
-    let material = [
-        "building:material",
-        "building:facade:material",
-        "facade:material",
-        "building:walls",
-    ]
-    .iter()
-    .find_map(|k| element.tags.get(*k));
+    let material = WALL_MATERIAL_KEYS.iter().find_map(|k| element.tags.get(*k));
     let mapped_material = material.is_some() || element.tags.contains_key("building:cladding");
     let masonry = material.is_some_and(|m| crate::osm_parser::is_masonry_material(m));
     if of_a_castle(element) && !masonry {
@@ -5789,14 +5784,7 @@ fn determine_wall_block_from_tags(
                     .unwrap_or_else(|| wall_block_for_colour_tag(rgb, rng))
             });
     }
-    if let Some(material) = element
-        .tags
-        .get("building:material")
-        .or_else(|| element.tags.get("building:facade:material"))
-        .or_else(|| element.tags.get("facade:material"))
-        .or_else(|| element.tags.get("building:walls"))
-        .filter(|m| !painted_metal(m, &element.tags))
-    {
+    if let Some(material) = material.filter(|m| !painted_metal(m, &element.tags)) {
         // Brick, stone, render and concrete: the material is the texture and
         // a tagged colour picks its shade.
         if let Some(block) = facade_tone_for_material(material, &element.tags, rng) {
