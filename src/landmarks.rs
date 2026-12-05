@@ -1260,8 +1260,6 @@ pub struct LandmarkPlacement {
 pub struct LandmarkPrescan {
     placements: Vec<LandmarkPlacement>,
     suppressed: HashSet<(&'static str, u64)>,
-    /// Entrance nodes on what the landmarks replace, none when nothing is.
-    doors: Option<Arc<fnv::FnvHashSet<u64>>>,
 }
 
 impl LandmarkPrescan {
@@ -1370,7 +1368,6 @@ pub fn prescan(
         return LandmarkPrescan {
             placements,
             suppressed,
-            doors: None,
         };
     }
 
@@ -1406,51 +1403,37 @@ pub fn prescan(
         placements.push(placement);
     }
 
-    let doors = entrances_on(elements, &suppressed);
     LandmarkPrescan {
         placements,
         suppressed,
-        doors: (!doors.is_empty()).then(|| Arc::new(doors)),
     }
 }
 
-/// Entrance and door nodes on the outlines of `replaced`, less those a building that stays
-/// shares with them.
-fn entrances_on(
-    elements: &[ProcessedElement],
-    replaced: &HashSet<(&'static str, u64)>,
-) -> fnv::FnvHashSet<u64> {
-    let mut doors = fnv::FnvHashSet::default();
-    let mut kept = fnv::FnvHashSet::default();
-    if replaced.is_empty() {
-        return doors;
-    }
-    for element in elements {
-        let tags = element.tags();
-        // A building relation's parts and outline are ways of their own; a multipolygon's rings
-        // are its walls.
-        let ways: Vec<&crate::osm_parser::ProcessedWay> = match element {
-            ProcessedElement::Way(way) => vec![way],
-            ProcessedElement::Relation(rel)
-                if tags.get("type").map(String::as_str) != Some("building") =>
-            {
-                rel.members.iter().map(|m| m.way.as_ref()).collect()
-            }
-            _ => continue,
-        };
-        let entrances = ways
+/// Entrance and door node ids on `element`'s walls, the outline of a building relation only where
+/// it is no building of its own.
+fn entrances(element: &ProcessedElement, mut found: impl FnMut(u64)) {
+    let mut ring = |way: &crate::osm_parser::ProcessedWay| {
+        let doors = way
+            .nodes
             .iter()
-            .flat_map(|w| &w.nodes)
-            .filter(|n| n.tags.contains_key("door") || n.tags.contains_key("entrance"))
-            .map(|n| n.id);
-        if replaced.contains(&(element.kind(), element.id())) {
-            doors.extend(entrances);
-        } else if tags.contains_key("building") || tags.contains_key("building:part") {
-            kept.extend(entrances);
+            .filter(|n| n.tags.contains_key("door") || n.tags.contains_key("entrance"));
+        doors.for_each(|n| found(n.id));
+    };
+    let building = |tags: &HashMap<String, String>| {
+        tags.contains_key("building") || tags.contains_key("building:part")
+    };
+    match element {
+        ProcessedElement::Way(way) => ring(way),
+        ProcessedElement::Relation(rel) => {
+            let parts = rel.tags.get("type").map(String::as_str) == Some("building");
+            for member in &rel.members {
+                if !parts || !building(&member.way.tags) {
+                    ring(&member.way);
+                }
+            }
         }
+        ProcessedElement::Node(_) => {}
     }
-    doors.retain(|id| !kept.contains(id));
-    doors
 }
 
 /// Project an anchor into world XZ the way the parser projects node coords.
@@ -1967,11 +1950,37 @@ fn erode(mask: &[bool], span_x: usize, span_z: usize, r: usize) -> Vec<bool> {
 }
 
 impl LandmarkPrescan {
-    /// Hands `editor` the entrances on what the landmarks replace, which set no door.
-    pub fn pass_doors(&self, editor: &mut WorldEditor) {
-        if let Some(doors) = &self.doors {
-            editor.set_replaced_doors(Arc::clone(doors));
+    /// Entrances on what the landmarks replace, less those a building `drawn` keeps also carries.
+    pub fn replaced_doors(
+        &self,
+        elements: &[ProcessedElement],
+        drawn: impl Fn(&(&'static str, u64)) -> bool,
+    ) -> Option<Arc<fnv::FnvHashSet<u64>>> {
+        if self.suppressed.is_empty() {
+            return None;
         }
+        let mut doors = fnv::FnvHashSet::default();
+        for element in elements {
+            if self.suppressed.contains(&(element.kind(), element.id())) {
+                entrances(element, |id| {
+                    doors.insert(id);
+                });
+            }
+        }
+        if doors.is_empty() {
+            return None;
+        }
+        for element in elements {
+            let tags = element.tags();
+            if (tags.contains_key("building") || tags.contains_key("building:part"))
+                && drawn(&(element.kind(), element.id()))
+            {
+                entrances(element, |id| {
+                    doors.remove(&id);
+                });
+            }
+        }
+        (!doors.is_empty()).then(|| Arc::new(doors))
     }
 
     pub fn placement_count(&self) -> usize {
@@ -3199,13 +3208,16 @@ mod tests {
         }
     }
 
-    // Entrances on a building a landmark replaces set no door, matched by node: one it shares with a
-    // building that stays keeps its door, as does another in the same cell at half scale.
+    // Entrances on what a landmark replaces set no door, matched by node: one shared with a building
+    // still drawn keeps it, as does another in the same cell; one shared with an outline its parts
+    // replace, or on a building relation's untagged outline, does not.
     #[test]
     fn entrances_on_a_replaced_building_set_no_door() {
         use crate::block_definitions::DARK_OAK_DOOR_LOWER;
         use crate::element_processing::doors::generate_doors;
-        use crate::osm_parser::{ProcessedNode, ProcessedWay};
+        use crate::osm_parser::{
+            ProcessedMember, ProcessedMemberRole, ProcessedNode, ProcessedRelation, ProcessedWay,
+        };
         use clap::Parser;
         let ll = LLBBox::new(48.13664, 11.57416, 48.13894, 11.57779).unwrap();
         for scale in ["1", "0.5"] {
@@ -3238,17 +3250,22 @@ mod tests {
             let portal = node(2_330_735_089, 48.137_449_2, 11.575_479_1, true);
             let shared = node(8, 48.137_43, 11.575_52, true);
             let across = node(9, 48.136_95, 11.575_60, true);
-            // The shop's other door in the portal's cell, as nodes a metre apart share one at half scale.
+            // Another of the shop's doors in the portal's own cell, as two close nodes land at half scale.
             let beside = ProcessedNode {
                 id: 10,
                 ..portal.clone()
             };
+            // One the part shares with an outline its parts replace, and a gate on the town hall
+            // relation's untagged outline.
+            let outlined = node(11, 48.137_43, 11.575_45, true);
+            let gate = node(12, 48.137_60, 11.575_20, true);
             let elements = [
                 way(
                     224_253_373,
                     vec![
                         node(1, 48.137_44, 11.575_40, false),
                         portal.clone(),
+                        outlined.clone(),
                         shared.clone(),
                         node(2, 48.137_42, 11.575_55, false),
                     ],
@@ -3269,18 +3286,51 @@ mod tests {
                     vec![across.clone(), node(7, 48.136_90, 11.575_70, false)],
                     "building",
                 ),
+                way(
+                    13,
+                    vec![
+                        outlined.clone(),
+                        node(14, 48.136_80, 11.575_45, false),
+                        node(15, 48.136_80, 11.575_30, false),
+                    ],
+                    "building",
+                ),
+                ProcessedElement::Relation(ProcessedRelation {
+                    id: 147_095,
+                    tags: HashMap::from([("type".to_string(), "building".to_string())]),
+                    members: vec![ProcessedMember {
+                        role: ProcessedMemberRole::Outer,
+                        way: std::sync::Arc::new(ProcessedWay {
+                            id: 16,
+                            nodes: vec![gate.clone(), node(17, 48.138_00, 11.575_30, false)],
+                            tags: HashMap::new(),
+                        }),
+                    }],
+                }),
             ];
             let scan = prescan(&elements, &xz, ll, &args, None);
             assert!(scan.suppressed().contains(&("way", 224_253_373)), "{scale}");
+            assert!(
+                scan.suppressed().contains(&("relation", 147_095)),
+                "{scale}"
+            );
             assert!(!scan.suppressed().contains(&("way", 6)), "{scale}");
+            assert!(!scan.suppressed().contains(&("way", 13)), "{scale}");
+            // Way 13 stands for an outline its parts replace, which is never drawn.
+            let drawn =
+                |k: &(&'static str, u64)| !scan.suppressed().contains(k) && *k != ("way", 13);
             let mut editor =
                 WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &xz, ll);
-            scan.pass_doors(&mut editor);
+            if let Some(doors) = scan.replaced_doors(&elements, drawn) {
+                editor.set_replaced_doors(doors);
+            }
             let mut door = |n: &ProcessedNode| {
                 generate_doors(&mut editor, n);
                 editor.check_for_block(n.x, 1, n.z, Some(&[DARK_OAK_DOOR_LOWER]))
             };
             assert!(!door(&portal), "{scale}");
+            assert!(!door(&outlined), "{scale}");
+            assert!(!door(&gate), "{scale}");
             assert!(door(&shared), "{scale}");
             assert!(door(&across), "{scale}");
             assert!(door(&beside), "{scale}");

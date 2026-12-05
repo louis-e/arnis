@@ -2238,6 +2238,13 @@ pub fn generate_world_with_options(
         crate::element_processing::stadiums::prescan(&elements, args, &taken)
     };
     let stadium_suppressed = stadiums.suppressed();
+    // Entrances on what a landmark replaces set no door, unless a building still drawn shares them.
+    let replaced_doors = landmarks.replaced_doors(&elements, |key| {
+        !(landmark_suppressed.contains(key)
+            || outline_suppression.contains(key)
+            || models_3d_suppressed.contains(key)
+            || stadium_suppressed.contains(key))
+    });
 
     // Post-merge placements, numbered in the order they go in: 3D models, planes, then
     // landmarks, last because they clear their own footprint.
@@ -2490,7 +2497,9 @@ pub fn generate_world_with_options(
             tile_editor.set_kerb_strips(Arc::clone(&kerb_strips));
             tile_editor.set_wall_footprints(Arc::clone(&wall_footprints));
             tile_editor.set_water_areas(Arc::clone(&water_areas));
-            landmarks.pass_doors(&mut tile_editor);
+            if let Some(doors) = &replaced_doors {
+                tile_editor.set_replaced_doors(Arc::clone(doors));
+            }
             tile_editor.set_garden_land(Arc::clone(&garden_land));
             tile_editor.set_mapped_trunks(Arc::clone(&mapped_trunks));
             if let Some(trunks) = &standing_trunks {
@@ -2986,7 +2995,9 @@ pub fn generate_world_with_options(
         let pb_batch_size: u64 = (elements_count as u64 / desired_updates).max(1);
         let mut element_counter: u64 = 0;
 
-        landmarks.pass_doors(&mut editor);
+        if let Some(doors) = &replaced_doors {
+            editor.set_replaced_doors(Arc::clone(doors));
+        }
         for (index, element) in elements.into_iter().enumerate() {
             element_counter += 1;
             let suppression_key = (element.kind(), element.id());

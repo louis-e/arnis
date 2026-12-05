@@ -30645,14 +30645,12 @@ mod facade_integration_tests {
         generate_buildings(editor, way, args, None, None, &ctx, way.id);
     }
 
-    // A building a landmark replaces goes as far as its tall mark and builds nothing: a tall one marks
-    // its ground, a roof on posts or one underground does not, and a multipolygon whose outer ring
-    // runs over two ways marks the whole ring.
+    // A replaced building leaves only its tall mark, as generation reads it, and builds nothing.
     #[test]
     fn a_replaced_building_leaves_only_its_ground_marks() {
         use crate::osm_parser::{ProcessedMember, ProcessedRelation};
         use crate::world_editor::GroundMark;
-        let xz = XZBBox::rect_from_xz_lengths(160.0, 40.0).unwrap();
+        let xz = XZBBox::rect_from_xz_lengths(240.0, 40.0).unwrap();
         let mut editor = test_editor(&xz);
         let empty = CoordinateBitmap::new_empty();
         let height = ("height", "26");
@@ -30668,6 +30666,8 @@ mod facade_integration_tests {
                 20,
                 &[("building", "yes"), height, ("location", "underground")],
             ),
+            rect_way(4, 170, 10, 184, 20, &[("man_made", "water_tower")]),
+            rect_way(5, 210, 10, 224, 20, &[("building", "roof"), height]),
         ] {
             run_building(&mut editor, &way, &empty, &empty);
         }
@@ -30733,7 +30733,9 @@ mod facade_integration_tests {
         assert!(!tall(57), "roof on posts");
         assert!(!tall(97), "underground");
         assert!(tall(137), "outer ring over two ways");
-        let built = (0..160)
+        assert!(tall(177), "water tower");
+        assert!(!tall(217), "building=roof");
+        let built = (0..240)
             .flat_map(|x| (0..40).map(move |z| (x, z)))
             .find(|&(x, z)| editor.highest_block_between(x, z, 1, 400).is_some());
         assert_eq!(built, None);
