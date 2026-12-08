@@ -44,6 +44,12 @@ const SPEED_UNIT: f64 = 10_000.0;
 /// Hundredths of a degree in a radian.
 const CDEG: f64 = 18_000.0 / PI;
 
+/// How much of its length and width a car someone drives runs into things by: a little less
+/// than its model, so it scrapes past a post or through a tight gap rather than stopping
+/// dead at it, the model clipping a few pixels at most.
+const PROBE_ALONG: f64 = 0.9;
+const PROBE_ACROSS: f64 = 0.75;
+
 /// Another car's body as circles along it, as (distances from its middle, radius) in metres
 /// at 1:1, for a car and for a bus or a truck.
 const BODY: (&[f64], f64) = (&[-1.8, -0.9, 0.0, 0.9, 1.8], 1.0);
@@ -67,9 +73,11 @@ pub struct Body {
 }
 
 /// Every file driving adds to the pack, as (path, text), for cars of `kinds` built `size`
-/// blocks to the metre on a world of `scale` blocks to the metre.
-pub fn pack_files(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
-    let mut out = functions(kinds, size, scale.clamp(0.05, 3.0));
+/// blocks to the metre on a world of `scale` blocks to the metre. With `police`, the driving
+/// calls the police chase (`police.rs`): its police cars drive with it, and it hears of
+/// cars taken, crashes and speeding.
+pub fn pack_files(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String, String)> {
+    let mut out = functions(kinds, size, scale.clamp(0.05, 3.0), police);
     out.extend(predicates());
     out.extend(block_tags());
     out
@@ -83,7 +91,7 @@ fn f(name: &str, text: impl Into<String>) -> (String, String) {
 }
 
 /// A speed in metres a second, in the pack's units.
-fn speed(mps: f64, scale: f64) -> i32 {
+pub(crate) fn speed(mps: f64, scale: f64) -> i32 {
     (mps * scale / 20.0 * SPEED_UNIT).round() as i32
 }
 
@@ -95,19 +103,21 @@ fn accel(mps2: f64, scale: f64) -> i32 {
 /// What a kind of car steers and stands on: half its length and width, its axles from its
 /// middle, its wheelbase in thousandths of a block, and how fast it turns at full lock for
 /// its speed. All `size` blocks to the metre.
-fn geometry(body: &Body, size: f64) -> String {
+pub(crate) fn geometry(body: &Body, size: f64) -> String {
     let axle = 0.3 * body.length * size;
     let radius = (1.2 * body.length).max(4.5) * size;
     format!(
         "{{l:{:.3}d,w:{:.3}d,a:{axle:.3}d,b:{},t:{}}}",
-        body.length / 2.0 * size,
-        body.width / 2.0 * size,
+        body.length / 2.0 * size * PROBE_ALONG,
+        body.width / 2.0 * size * PROBE_ACROSS,
         (2.0 * axle * 1000.0).round() as i32,
         (CDEG / radius).round() as i32,
     )
 }
 
-fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
+fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String, String)> {
+    // A line only the chase has.
+    let chase = |line: &'static str| if police { line } else { "" };
     let top = speed(TOP_MPS, scale);
     let gas = accel(GAS, scale);
     let d = |m: f64| format!("{:.2}", m * size);
@@ -147,7 +157,9 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
              scoreboard players set #100 arnis.car 100\n\
              scoreboard players set #5730 arnis.car 5730\n\
              scoreboard players set #10000 arnis.car 10000\n\
-             scoreboard players set #1e7 arnis.car 10000000\n",
+             scoreboard players set #1e7 arnis.car 10000000\n\
+             {police_load}",
+            police_load = chase("function arnis:cars/police/load\n"),
             rev = -speed(REVERSE_MPS, scale),
             gas_min = (gas / 10).max(1),
             brake = accel(BRAKE, scale),
@@ -164,7 +176,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
 
     out.push(f(
         "tick",
-        "# Who sits in a car, which a driven car does not stop for, kept to the tick.\n\
+        String::from("# Who sits in a car, which a driven car does not stop for, kept to the tick.\n\
          execute as @a[tag=arnis.riding] run function arnis:cars/wheel/riding\n\
          # A rider who presses W or S takes the wheel of the car they sit in. Cars being driven\n\
          # move every tick.\n\
@@ -177,6 +189,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          tag @a[tag=arnis.wheel_hint,tag=!arnis.riding] remove arnis.wheel_hint\n\
          scoreboard players add #wheel_t arnis 1\n\
          execute if score #wheel_t arnis matches 20.. run function arnis:cars/wheel/second\n",
+        ) + chase("function arnis:cars/police/tick\n"),
     ));
     out.push(f(
         "riding",
@@ -190,14 +203,19 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
     ));
     out.push(f(
         "take",
-        "# Run as the seat: its car leaves the traffic, if nobody drives it yet.\n\
-         scoreboard players operation #id arnis.car = @s arnis.car\n\
-         execute at @s as @e[type=marker,tag=arnis.car,tag=!arnis.car.driven,distance=..14] if score @s arnis.car = #id arnis.car at @s run function arnis:cars/wheel/start\n",
+        format!(
+            "# Run as the seat: its car leaves the traffic, if nobody drives it yet.\n\
+             {thief}scoreboard players operation #id arnis.car = @s arnis.car\n\
+             execute at @s as @e[type=marker,tag=arnis.car,tag=!arnis.car.driven,distance=..14] if score @s arnis.car = #id arnis.car at @s run function arnis:cars/wheel/start\n\
+             {done}",
+            thief = chase("execute on passengers run tag @s add arnis.thief\n"),
+            done = chase("tag @a[tag=arnis.thief] remove arnis.thief\n"),
+        ),
     ));
     out.push(f(
         "start",
         format!(
-            "tag @s add arnis.car.driven\n\
+            "{stolen}tag @s add arnis.car.driven\n\
              tag @s remove arnis.car.parked\n\
              tag @s remove arnis.car.gate\n\
              tag @s remove arnis.car.held\n\
@@ -216,6 +234,8 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
              data modify entity @s data.wg set from storage arnis:wheel g\n\
              # It moves every tick now, so its parts glide over one tick.\n\
              execute as @e[type=!interaction,tag=arnis.car.part,distance=..14] if score @s arnis.car = #id arnis.car run data merge entity @s {{teleport_duration:1}}\n",
+            stolen = chase("# A car taken from the traffic is stolen; one left parked is not.\n\
+                             execute unless entity @s[tag=arnis.car.parked] as @a[tag=arnis.thief] run function arnis:cars/police/stolen\n"),
             hint = HINT_SECONDS * 20,
             default = geometry(&kinds[0], size),
         ),
@@ -233,7 +253,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
 
     out.push(f(
         "drive",
-        "# A car someone drives, each tick: what they press, then its speed, steering and way, its\n\
+        format!("# A car someone drives, each tick: what they press, then its speed, steering and way, its\n\
          # lights and the speedometer.\n\
          scoreboard players operation #id arnis.car = @s arnis.car\n\
          tag @s add arnis.car.me\n\
@@ -245,15 +265,15 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          scoreboard players set #kj arnis.car 0\n\
          scoreboard players set #kh arnis.car 0\n\
          execute as @e[type=block_display,tag=arnis.car.seat,distance=..14] if score @s arnis.car = #id arnis.car on passengers run function arnis:cars/wheel/keys\n\
-         # Nobody at the wheel: the handbrake holds it, and it parks once it stands on the ground.\n\
+         {brain}# Nobody at the wheel: the handbrake holds it, and it parks once it stands on the ground.\n\
          execute if score #rider arnis.car matches 0 run scoreboard players set #kj arnis.car 1\n\
          scoreboard players operation #v arnis.car = @s arnis.wv\n\
          scoreboard players operation #s arnis.car = @s arnis.ws\n\
          function arnis:cars/wheel/pedals\n\
-         function arnis:cars/wheel/steer\n\
+         {steer}\
          function arnis:cars/wheel/turn\n\
          function arnis:cars/wheel/go\n\
-         scoreboard players operation @s arnis.wv = #v arnis.car\n\
+         {after}{brush}scoreboard players operation @s arnis.wv = #v arnis.car\n\
          scoreboard players operation @s arnis.ws = #s arnis.car\n\
          execute if score #rider arnis.car matches 0 if score #v arnis.car matches 0 if score #y arnis.car = #gt arnis.car at @s run return run function arnis:cars/wheel/leave\n\
          execute at @s run function arnis:cars/wheel/lights\n\
@@ -263,6 +283,16 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          tag @a[tag=arnis.at_wheel] add arnis.driving\n\
          tag @a[tag=arnis.at_wheel] remove arnis.at_wheel\n\
          tag @s remove arnis.car.me\n",
+            brain = chase("execute if entity @s[tag=arnis.police] run function arnis:cars/police/brain\n"),
+            steer = if police {
+                "execute unless entity @s[tag=arnis.police] run function arnis:cars/wheel/steer\n\
+                 execute if entity @s[tag=arnis.police] run function arnis:cars/police/wheel\n"
+            } else {
+                "function arnis:cars/wheel/steer\n"
+            },
+            after = chase("execute if entity @s[tag=arnis.police] run function arnis:cars/police/after\n"),
+            brush = chase("execute if score #walk arnis.car matches 1 unless entity @s[tag=arnis.police] run function arnis:cars/police/brush\n"),
+        ),
     ));
     let mut keys = String::from(
         "# Run as the driver: what they hold down this tick.\n\
@@ -385,6 +415,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
         "go",
         "# Where the car would be after this tick, from its speed and its size.\n\
          scoreboard players set #hit arnis.car 0\n\
+         scoreboard players set #walk arnis.car 0\n\
          execute store result storage arnis:wheel m.d double 0.0001 run scoreboard players get #v arnis.car\n\
          execute store result storage arnis:wheel m.h double 0.00005 run scoreboard players get #v arnis.car\n\
          data modify storage arnis:wheel m merge from entity @s data.wg\n\
@@ -461,7 +492,9 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
              execute if entity @e[type=item_display,tag=arnis.parked,distance=..{car}] run scoreboard players set #cn arnis.car 1\n\
              execute if score #cn arnis.car matches 1 run function arnis:cars/wheel/cars\n\
              execute if entity @e[type=interaction,tag=arnis.tp,distance=..{train}] run scoreboard players set #hit arnis.car 1\n\
-             execute if score #hit arnis.car matches 0 if entity @e[tag=arnis.walker,distance=..{person}] run scoreboard players set #hit arnis.car 2\n\
+             # A driver goes through people walking, who come to no harm; the police stop for them.\n\
+             execute if score #hit arnis.car matches 0 if entity @s[tag=arnis.police] if entity @e[tag=arnis.walker,distance=..{person}] run scoreboard players set #hit arnis.car 2\n\
+             execute unless entity @s[tag=arnis.police] if entity @e[tag=arnis.walker,distance=..{person}] run scoreboard players set #walk arnis.car 1\n\
              execute if score #hit arnis.car matches 0 if entity @a[gamemode=!spectator,tag=!arnis.riding,distance=..{person}] run scoreboard players set #hit arnis.car 2\n",
             reach = d(reach(LONG_BODY)),
             car = d(reach(BODY)),
@@ -483,8 +516,8 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
             long = d(reach(LONG_BODY)),
         ),
     ));
-    out.push(f("body", circles(BODY, &d)));
-    out.push(f("body_long", circles(LONG_BODY, &d)));
+    out.push(f("body", circles(BODY, &d, police)));
+    out.push(f("body_long", circles(LONG_BODY, &d, police)));
     out.push(f(
         "column",
         "# The ground at a spot, in thousandths of a block, from the layer the wheels are in down\n\
@@ -511,7 +544,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
     ));
     out.push(f(
         "crash",
-        "# Stopped where it stood, as it was turned, and still coming down if it was falling. Into\n\
+        String::from("# Stopped where it stood, as it was turned, and still coming down if it was falling. Into\n\
          # a wall, a train or another car it knocks.\n\
          tp @s ~ ~ ~\n\
          execute unless score #dyaw arnis.car matches 0 store result entity @s Rotation[0] float 0.01 run scoreboard players get #yaw_was arnis.car\n\
@@ -520,6 +553,10 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          scoreboard players set #v arnis.car 0\n\
          execute rotated as @s rotated ~ 0 run function arnis:cars/wheel/axles with storage arnis:wheel m\n\
          function arnis:cars/wheel/rest\n",
+        ) + chase(
+            "function arnis:cars/police/bump\n\
+             tag @e[tag=arnis.car.bumped] remove arnis.car.bumped\n",
+        ),
     ));
     out.push(f(
         "height",
@@ -591,8 +628,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
         "playsound minecraft:block.note_block.bit neutral @a ~ ~1 ~ 1.5 0.71\n\
          playsound minecraft:block.note_block.bit neutral @a ~ ~1 ~ 1.5 0.89\n",
     ));
-    out.push(f(
-        "speedo",
+    let speedo = String::from(
         "scoreboard players set @s arnis.wh 0\n\
          scoreboard players operation #kmh arnis.car = #av arnis.car\n\
          scoreboard players operation #kmh arnis.car *= #w_kmh arnis.car\n\
@@ -602,7 +638,20 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          execute if score @s arnis.wt matches 1.. run return run title @a[tag=arnis.at_wheel] actionbar {\"color\":\"gray\",\"text\":\"W gas, S brake and reverse, A D steer, Space handbrake, Ctrl horn, Shift get out\"}\n\
          execute if score #v arnis.car matches 0.. run title @a[tag=arnis.at_wheel] actionbar [{\"color\":\"white\",\"score\":{\"name\":\"#kmh\",\"objective\":\"arnis.car\"}},{\"color\":\"gray\",\"text\":\" km/h\"}]\n\
          execute if score #v arnis.car matches ..-1 run title @a[tag=arnis.at_wheel] actionbar [{\"color\":\"gold\",\"text\":\"R  \"},{\"color\":\"white\",\"score\":{\"name\":\"#kmh\",\"objective\":\"arnis.car\"}},{\"color\":\"gray\",\"text\":\" km/h\"}]\n",
-    ));
+    );
+    // With the chase on, its speedometer shows the stars too.
+    let speedo = if police {
+        let cut = speedo
+            .find("execute if score #v arnis.car matches 0..")
+            .expect("the speedometer shows the speed");
+        format!(
+            "{}execute as @a[tag=arnis.at_wheel] run function arnis:cars/police/speedo\n",
+            &speedo[..cut]
+        )
+    } else {
+        speedo
+    };
+    out.push(f("speedo", speedo));
     out.push(f(
         "leave",
         "# Nobody at the wheel any more: the car stands where it was left, level and lights off,\n\
@@ -659,20 +708,76 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
     out
 }
 
+/// The same driving for the Bedrock script, in blocks and ticks: speeds in blocks a tick,
+/// changes of speed in blocks a tick squared, steering in fractions of full lock a tick.
+pub fn bedrock_rules(scale: f64) -> serde_json::Value {
+    let s = scale.clamp(0.05, 3.0);
+    let v = |mps: f64| mps * s / 20.0;
+    let a = |mps2: f64| mps2 * s / 400.0;
+    serde_json::json!({
+        "top": v(TOP_MPS),
+        "reverse": v(REVERSE_MPS),
+        "gas": a(GAS),
+        "brake": a(BRAKE),
+        "rgas": a(REVERSE_GAS),
+        "hand": a(HANDBRAKE),
+        "roll": a(ROLLING),
+        "air": a(AIR_AT_TOP),
+        "grip": a(GRIP),
+        "slide": v(SLIDE_MPS),
+        "knock": v(KNOCK_MPS),
+        "steer_rate": f64::from(STEER_RATE) / 100.0,
+        "steer_back": f64::from(STEER_BACK) / 100.0,
+        "climb": f64::from(CLIMB) / 1000.0,
+        "gravity": f64::from(GRAVITY) / 1000.0,
+        "hint": HINT_SECONDS,
+        "tow_after": TOW_AFTER,
+        "tow_near": TOW_NEAR,
+        "kmh": 3.6 * 20.0 / s,
+        "body": BODY.0.iter().map(|m| m * s).collect::<Vec<_>>(),
+        "body_r": BODY.1 * s,
+        "long_body": LONG_BODY.0.iter().map(|m| m * s).collect::<Vec<_>>(),
+        "long_body_r": LONG_BODY.1 * s,
+        "person": 0.8 * s,
+    })
+}
+
+/// A kind of car as the Bedrock script drives it, `size` blocks to the metre: half its
+/// length and width, its axles from its middle, and the radius it turns round, in blocks.
+pub fn bedrock_kind(body: &Body, size: f64) -> serde_json::Value {
+    serde_json::json!([
+        body.length / 2.0 * size * PROBE_ALONG,
+        body.width / 2.0 * size * PROBE_ACROSS,
+        0.3 * body.length * size,
+        (1.2 * body.length).max(4.5) * size,
+    ])
+}
+
 /// How far from a spot the middle of a car with this body can be while the spot is inside it.
 fn reach((along, radius): (&[f64], f64)) -> f64 {
     along.iter().fold(0.0f64, |m, a| m.max(a.abs())) + radius + 0.1
 }
 
 /// Run as another car: whether the driven car, moved to the spot checked, is in its body.
-fn circles((along, radius): (&[f64], f64), d: &impl Fn(f64) -> String) -> String {
+/// With `bumped`, a car hit is tagged so, for the police chase to tell what was hit.
+fn circles((along, radius): (&[f64], f64), d: &impl Fn(f64) -> String, bumped: bool) -> String {
     let mut out = String::new();
+    let hit = if bumped { "#in" } else { "#hit" };
+    if bumped {
+        out.push_str("scoreboard players set #in arnis.car 0\n");
+    }
     for a in along {
         let _ = writeln!(
             out,
-            "execute positioned ^ ^ ^{} if entity @e[type=marker,tag=arnis.car.me,distance=..{}] run scoreboard players set #hit arnis.car 1",
+            "execute positioned ^ ^ ^{} if entity @e[type=marker,tag=arnis.car.me,distance=..{}] run scoreboard players set {hit} arnis.car 1",
             d(*a),
             d(radius),
+        );
+    }
+    if bumped {
+        out.push_str(
+            "execute if score #in arnis.car matches 1 run scoreboard players set #hit arnis.car 1\n\
+             execute if score #in arnis.car matches 1 run tag @s add arnis.car.bumped\n",
         );
     }
     out
@@ -844,7 +949,7 @@ mod tests {
         assert_eq!(speed(TOP_MPS, 1.0), 13_500);
         assert_eq!(accel(GAS, 1.0), 100);
         assert_eq!(accel(BRAKE, 1.0), 200);
-        let files = pack_files(&kinds(), 1.0, 1.0);
+        let files = pack_files(&kinds(), 1.0, 1.0, false);
         let kmh = |v: i64| v * load_number(&files, "w_kmh") / 10_000_000;
         assert_eq!(kmh(13_500), 97);
         // Up to 50 km/h in four to six and a half seconds, by the pack's own arithmetic.
@@ -856,7 +961,7 @@ mod tests {
         }
         assert!((80..130).contains(&ticks), "{ticks}");
         // No score overflows at the largest world scale.
-        let files = pack_files(&kinds(), 3.0, 3.0);
+        let files = pack_files(&kinds(), 3.0, 3.0, false);
         let top = load_number(&files, "w_top");
         assert!(top * top < i64::from(i32::MAX));
         assert!(top * load_number(&files, "w_kmh") < i64::from(i32::MAX));
@@ -865,7 +970,7 @@ mod tests {
 
     #[test]
     fn turning_is_tight_when_slow_and_held_by_grip_when_fast() {
-        let files = pack_files(&kinds(), 1.0, 1.0);
+        let files = pack_files(&kinds(), 1.0, 1.0, false);
         let grip = load_number(&files, "w_grip");
         let bus = file(&files, "kind").lines().next_back().unwrap();
         let tight: i64 = bus
@@ -887,7 +992,7 @@ mod tests {
 
     #[test]
     fn every_function_and_predicate_driving_names_is_in_the_pack() {
-        let files = pack_files(&kinds(), 1.0, 1.0);
+        let files = pack_files(&kinds(), 1.0, 1.0, false);
         let has = |p: &str| files.iter().any(|(q, _)| q == p);
         for (path, text) in &files {
             for (at, _) in text.match_indices("function arnis:cars/wheel/") {
@@ -929,15 +1034,15 @@ mod tests {
             .filter(|(p, _)| p.contains("/predicate/"))
             .count();
         assert_eq!(predicates, KEYS.len() * 3);
-        // Each kind gets its own size.
+        // Each kind gets its own size, its outline a little smaller than its body.
         assert!(file(&files, "kind").contains(
-            "@s[tag=arnis.k_bus] run data modify storage arnis:wheel g set value {l:5.000d,w:1.250d,a:3.000d,b:6000,t:477}"
+            "@s[tag=arnis.k_bus] run data modify storage arnis:wheel g set value {l:4.500d,w:0.938d,a:3.000d,b:6000,t:477}"
         ));
     }
 
     #[test]
     fn a_car_left_by_its_driver_settles_before_it_parks() {
-        let files = pack_files(&kinds(), 1.0, 1.0);
+        let files = pack_files(&kinds(), 1.0, 1.0, false);
         let drive = file(&files, "drive");
         // Nobody at the wheel: braked, and parked only standing on the ground.
         assert!(
@@ -962,14 +1067,14 @@ mod tests {
     fn the_view_stays_the_drivers_own() {
         // The game sets a turned view at once each tick without blending it into the frames
         // between, so following the car would judder; the mouse turns the view smoothly.
-        for (path, text) in pack_files(&kinds(), 1.0, 1.0) {
+        for (path, text) in pack_files(&kinds(), 1.0, 1.0, false) {
             assert!(!text.contains("rotate @"), "{path}");
         }
     }
 
     #[test]
     fn parked_cars_from_the_map_are_in_the_way_too() {
-        let files = pack_files(&kinds(), 1.0, 1.0);
+        let files = pack_files(&kinds(), 1.0, 1.0, false);
         assert!(file(&files, "ahead")
             .contains("@e[type=item_display,tag=arnis.parked,distance=..2.90]"));
         assert!(file(&files, "cars").contains(

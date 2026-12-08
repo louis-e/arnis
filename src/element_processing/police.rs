@@ -1,0 +1,1428 @@
+//! The police chase on Java. Taking a car from the traffic, crashing into cars, nearly
+//! running people over and speeding make a player wanted, one star to five. Police cars come
+//! from the roads around them with their lights flashing and sirens on, follow the lanes
+//! towards them and drive straight at them once close, and the traffic pulls over to let
+//! them by. Standing still next to a police car for a few seconds is getting caught: the car
+//! is taken and the player is brought to the nearest police station on the map, or the town
+//! hall or the spawn where it has none. Out of their sight for a while, the stars go.
+//!
+//! The police drive with the same physics as players (`driving.rs`); this decides what they
+//! press.
+
+use super::driving::speed;
+use crate::osm_parser::{ProcessedElement, ProcessedMemberRole};
+use crate::vehicle_models::{self, Look};
+use std::fmt::Write as _;
+
+/// The police car, and its light bar dark, with its left half lit and its right half lit.
+pub const CAR_MODEL: &str = "car_police";
+pub const BAR_MODELS: [&str; 3] = ["police_bar_off", "police_bar_a", "police_bar_b"];
+const LIVERY: &str = "std";
+const SILVER: &str = "minecraft:light_gray_concrete";
+const BLUE: &str = "minecraft:blue_concrete";
+/// The siren, a mono Ogg Vorbis file 1.3 s long, and how many ticks that is.
+const SIREN: &[u8] = include_bytes!("../../assets/minecraft/sounds/police_siren.ogg");
+const SIREN_TICKS: i32 = 26;
+/// How far a siren carries, in blocks.
+const SIREN_RANGE: i32 = 96;
+
+/// Heat each offence adds, and the totals the stars come at.
+const HEAT_STEAL: i32 = 150;
+const HEAT_CRASH: i32 = 50;
+const HEAT_RAM_POLICE: i32 = 150;
+const HEAT_NEAR_MISS: i32 = 60;
+const HEAT_MAX: i32 = 2000;
+const STARS: [i32; 5] = [100, 300, 600, 1000, 1500];
+/// Speeding, in km/h, and the heat it adds every fifth of a second at each.
+const SPEEDING_KMH: [(i32, i32); 2] = [(65, 1), (85, 2)];
+/// Stopping short of someone at this speed or more is a near miss, in metres a second.
+const NEAR_MISS_MPS: f64 = 4.0;
+/// Seconds out of sight of every police car before the heat goes, and how much a second.
+const LOST_AFTER: i32 = 10;
+const COOL_DOWN: i32 = 20;
+/// How close a police car has to be to see a player, in blocks.
+const SEEN: i32 = 64;
+/// Police cars after one player: one more than their stars, up to this; and in the world.
+const UNITS: i32 = 5;
+const UNITS_ALL: i32 = 10;
+/// Police cars come on a lane at least this far from the player they are after and at most
+/// that far, just out of every player's sight, so they are there within seconds.
+const SPAWN_NEAR: i32 = 32;
+const SPAWN_FAR: i32 = 96;
+const SPAWN_HIDDEN: i32 = 24;
+/// A police car with no wanted player this close leaves the chase.
+const GIVE_UP: i32 = 220;
+/// Within this a police car drives straight at the player rather than along the lanes.
+const HUNT: i32 = 24;
+/// Speeds in metres a second: flat out, at a bend, round a corner, closing in, near and
+/// creeping up; patrolling, and how fast a new police car is already going.
+const TOP_MPS: f64 = 31.0;
+const BEND_MPS: f64 = 17.0;
+const CORNER_MPS: f64 = 9.0;
+const CLOSE_MPS: f64 = 12.0;
+const NEAR_MPS: f64 = 7.0;
+const CREEP_MPS: f64 = 3.5;
+const PATROL_MPS: f64 = 12.0;
+const NEW_UNIT_MPS: f64 = 10.0;
+/// A police car looks this many blocks ahead along the lane, and a block more for every
+/// metre a second it goes, so it turns in and slows for a bend in time.
+const LOOK_BLOCKS: i32 = 6;
+const LOOK_PER_MPS: f64 = 1.0;
+/// Hundredths of full lock a police car turns its wheel by a tick at most.
+const WHEEL_RATE: i32 = 12;
+/// Standing still with a police car this close for three seconds is getting caught, or this
+/// far for six, as when it waits behind the traffic; a car counts as standing below this
+/// speed, in metres a second.
+const BUST_CLOSE: i32 = 8;
+const BUST_FAR: i32 = 16;
+const BUST_POINTS: i32 = 6;
+const BUST_MPS: f64 = 1.5;
+/// Seconds after being caught before offences count again.
+const GRACE: i32 = 20;
+/// Cars ahead of a police car pull over this far to the side, in this many ticks, and wait
+/// until this many ticks have gone before they go on.
+const PULL_OVER: f64 = 3.0;
+const PULL_OVER_STEPS: i32 = 12;
+const PULL_OVER_TICKS: i32 = 100;
+/// Ticks a police car runs into something, or waits behind cars with no way round, before
+/// it backs out, and ticks it backs out for; after this many times it leaves where nobody
+/// sees it go, and another comes from the roads around.
+const STUCK_TICKS: i32 = 12;
+const BLOCKED_TICKS: i32 = 40;
+const BACK_OUT_TICKS: i32 = 20;
+const GIVE_UP_STUCK: i32 = 2;
+/// Seconds a police car with nobody to chase patrols before it leaves, out of sight.
+const PATROL_SECONDS: i32 = 60;
+/// Seconds a police car may get no nearer the player before it leaves, out of sight, for
+/// another from a road that leads there.
+const NO_PROGRESS_SECONDS: i32 = 8;
+/// Ticks between two near misses that count, for one driver.
+const NEAR_MISS_TICKS: i32 = 20;
+/// Display entities are sent this far, as for the traffic.
+const VIEW_RANGE: f32 = 3.0;
+
+/// Where a caught player is brought: a police station, else the town hall, else the spawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refuge {
+    Station,
+    TownHall,
+    Spawn,
+}
+
+/// What the chase needs from the cars: their size and the world's scale, a police car's
+/// driving geometry, and where caught players are brought, on the road outside.
+pub struct Setup {
+    pub size: f64,
+    pub scale: f64,
+    pub geometry: String,
+    pub refuges: Vec<([f64; 3], Refuge)>,
+}
+
+/// What a police car runs into things by, in metres at 1:1: shorter and narrower than its
+/// model, so it slips past posts, trunks and gaps in the traffic that would stop a car its
+/// size, and turns tighter.
+pub const PROBE_LENGTH: f64 = 4.4;
+pub const PROBE_WIDTH: f64 = 1.2;
+
+/// The looks the resource pack draws for the chase: the car, then the bar's three.
+pub fn looks() -> Vec<Look> {
+    let mut car = Look::plain(CAR_MODEL, LIVERY, SILVER);
+    car.colours[2] = BLUE;
+    std::iter::once(car)
+        .chain(
+            BAR_MODELS
+                .iter()
+                .map(|m| Look::plain(m, LIVERY, "minecraft:black_concrete")),
+        )
+        .collect()
+}
+
+/// The siren's sound event and file, for the resource pack.
+pub fn sound_files() -> Vec<(String, Vec<u8>)> {
+    vec![
+        (
+            "assets/arnis/sounds.json".to_string(),
+            format!(
+                "{{\"police.siren\":{{\"sounds\":[{{\"name\":\"arnis:police_siren\",\"attenuation_distance\":{SIREN_RANGE}}}]}}}}"
+            )
+            .into_bytes(),
+        ),
+        (
+            "assets/arnis/sounds/police_siren.ogg".to_string(),
+            SIREN.to_vec(),
+        ),
+    ]
+}
+
+/// Police stations and town halls on the map, as (x, z, which), each once.
+pub fn refuges_on_map(elements: &[ProcessedElement]) -> Vec<(f64, f64, Refuge)> {
+    let mut out: Vec<(f64, f64, Refuge)> = Vec::new();
+    for element in elements {
+        let which = match element.tags().get("amenity").map(String::as_str) {
+            Some("police") => Refuge::Station,
+            Some("townhall") => Refuge::TownHall,
+            _ => continue,
+        };
+        let points: Vec<(f64, f64)> = match element {
+            ProcessedElement::Node(n) => vec![(f64::from(n.x), f64::from(n.z))],
+            ProcessedElement::Way(w) => w
+                .nodes
+                .iter()
+                .map(|n| (f64::from(n.x), f64::from(n.z)))
+                .collect(),
+            ProcessedElement::Relation(r) => r
+                .members
+                .iter()
+                .filter(|m| m.role != ProcessedMemberRole::Inner)
+                .flat_map(|m| m.way.nodes.iter().map(|n| (f64::from(n.x), f64::from(n.z))))
+                .collect(),
+        };
+        if points.is_empty() {
+            continue;
+        }
+        let k = points.len() as f64;
+        let x = points.iter().map(|p| p.0).sum::<f64>() / k;
+        let z = points.iter().map(|p| p.1).sum::<f64>() / k;
+        // A station mapped as a building and as a point inside it is one station.
+        if out
+            .iter()
+            .any(|&(ox, oz, w)| w == which && (ox - x).hypot(oz - z) < 30.0)
+        {
+            continue;
+        }
+        out.push((x, z, which));
+    }
+    out
+}
+
+/// The refuges caught players are brought to: the map's police stations, else its town
+/// halls, else the spawn, each where `road` finds the road outside it, or left out.
+pub fn pick_refuges(
+    on_map: &[(f64, f64, Refuge)],
+    spawn: Option<(f64, f64)>,
+    road: impl Fn(f64, f64) -> Option<[f64; 3]>,
+) -> Vec<([f64; 3], Refuge)> {
+    for which in [Refuge::Station, Refuge::TownHall] {
+        let found: Vec<_> = on_map
+            .iter()
+            .filter(|r| r.2 == which)
+            .filter_map(|&(x, z, w)| road(x, z).map(|p| (p, w)))
+            .take(64)
+            .collect();
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    spawn
+        .and_then(|(x, z)| road(x, z))
+        .map(|p| vec![(p, Refuge::Spawn)])
+        .unwrap_or_default()
+}
+
+fn f(name: &str, text: impl Into<String>) -> (String, String) {
+    (
+        format!("data/arnis/function/cars/police/{name}.mcfunction"),
+        text.into(),
+    )
+}
+
+/// The summons of a police car's displays, `$(x) $(y) $(z)` and `$(y1)` a block up filled in
+/// by the macro: the body and its light bar a block up, as the traffic's are, and the brake
+/// lamps where it stands.
+fn body(size: f64) -> String {
+    let looks = looks();
+    let lift = vehicle_models::LIFT;
+    let part = |tags: &str, model: &str, item: &str, up: bool, extra: &str| {
+        format!(
+            "$summon item_display $(x) {} $(z) {{Tags:[\"arnis.car.part\"{tags}],teleport_duration:1,view_range:{VIEW_RANGE}f,{}}}\n",
+            if up { "$(y1)" } else { "$(y)" },
+            vehicle_models::display_snbt(model, item, size, false, if up { lift } else { 0.0 }, extra),
+        )
+    };
+    [
+        part(
+            ",\"arnis.car.lift\"",
+            CAR_MODEL,
+            &vehicle_models::item_model(&looks[0]),
+            true,
+            "",
+        ),
+        part(
+            ",\"arnis.car.lift\",\"arnis.police.bar\"",
+            BAR_MODELS[0],
+            &vehicle_models::item_model(&looks[1]),
+            true,
+            "",
+        ),
+        part(
+            ",\"arnis.car.tail\"",
+            CAR_MODEL,
+            &vehicle_models::brake_item_model(CAR_MODEL),
+            false,
+            ",brightness:{sky:7,block:7}",
+        ),
+    ]
+    .concat()
+}
+
+/// Every function of the chase, as (path, text).
+pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
+    let scale = setup.scale.clamp(0.05, 3.0);
+    let sp = |mps: f64| speed(mps, scale);
+    let bars: Vec<String> = looks()[1..]
+        .iter()
+        .map(vehicle_models::item_model)
+        .collect();
+    let mut out = Vec::new();
+
+    let mut load = String::from(
+        "# A player's heat, stars, seconds out of sight, seconds being caught, seconds of grace\n\
+         # and deaths; a police car's ticks stuck, ticks backing out, times stuck, whether it hit\n\
+         # something with its foot down and seconds idle; a car pulling over, its ticks and steps.\n",
+    );
+    for objective in [
+        "arnis.heat",
+        "arnis.wanted",
+        "arnis.lost",
+        "arnis.bust",
+        "arnis.wcool",
+        "arnis.ps",
+        "arnis.pr",
+        "arnis.pn",
+        "arnis.ph",
+        "arnis.pb",
+        "arnis.pi",
+        "arnis.pq",
+        "arnis.pg",
+        "arnis.pm",
+        "arnis.yt",
+        "arnis.yo",
+    ] {
+        let _ = writeln!(load, "scoreboard objectives add {objective} dummy");
+    }
+    let _ = write!(
+        load,
+        "scoreboard objectives add arnis.deaths deathCount\n\
+         scoreboard players set #pf arnis 0\n\
+         scoreboard players set #psir arnis 0\n\
+         scoreboard players set #psec arnis 0\n\
+         scoreboard players set #20 arnis 20\n\
+         scoreboard players set #w_ptop arnis.car {top}\n\
+         scoreboard players set #w_pbend arnis.car {bend}\n\
+         scoreboard players set #w_pturn arnis.car {corner}\n\
+         scoreboard players set #w_pclose arnis.car {close}\n\
+         scoreboard players set #w_pnear arnis.car {near}\n\
+         scoreboard players set #w_pcreep arnis.car {creep}\n\
+         scoreboard players set #w_ppatrol arnis.car {patrol}\n\
+         scoreboard players set #w_pband arnis.car {band}\n\
+         scoreboard players set #w_plook arnis.car {look}\n\
+         scoreboard players set #w_miss arnis.car {miss}\n\
+         scoreboard players set #w_bust arnis.car {bust}\n\
+         scoreboard players set #p_units arnis.car {UNITS}\n\
+         scoreboard players set #heat_max arnis.car {HEAT_MAX}\n\
+         scoreboard players set #6 arnis.car 6\n\
+         scoreboard players set #9 arnis.car 9\n",
+        top = sp(TOP_MPS),
+        bend = sp(BEND_MPS),
+        corner = sp(CORNER_MPS),
+        close = sp(CLOSE_MPS),
+        near = sp(NEAR_MPS),
+        creep = sp(CREEP_MPS),
+        patrol = sp(PATROL_MPS),
+        band = sp(0.5).max(1),
+        look = sp(LOOK_PER_MPS).max(1),
+        miss = sp(NEAR_MISS_MPS),
+        bust = sp(BUST_MPS),
+    );
+    out.push(f("load", load));
+
+    out.push(f(
+        "tick",
+        format!(
+            "# The lights flash in turn every six ticks and the siren sounds over and over; the\n\
+             # traffic ahead pulls over, and once a second the chase is weighed up.\n\
+             scoreboard players add #pf arnis 1\n\
+             execute if score #pf arnis matches 12.. run scoreboard players set #pf arnis 0\n\
+             execute if score #pf arnis matches 0 as @e[type=marker,tag=arnis.police.on] at @s run function arnis:cars/police/bar_a\n\
+             execute if score #pf arnis matches 6 as @e[type=marker,tag=arnis.police.on] at @s run function arnis:cars/police/bar_b\n\
+             execute if score #pf arnis matches 3 as @e[type=marker,tag=arnis.police.on] at @s run function arnis:cars/police/clear_way\n\
+             execute if score #pf arnis matches 9 as @e[type=marker,tag=arnis.police.on] at @s run function arnis:cars/police/clear_way\n\
+             execute as @e[type=marker,tag=arnis.car.yield] at @s run function arnis:cars/police/yielding\n\
+             scoreboard players add #psir arnis 1\n\
+             execute if score #psir arnis matches {SIREN_TICKS}.. run scoreboard players set #psir arnis 0\n\
+             execute if score #psir arnis matches 0 as @e[type=marker,tag=arnis.police.on] at @s run playsound arnis:police.siren neutral @a[distance=..{SIREN_RANGE}] ~ ~1 ~ 1 1\n\
+             scoreboard players add #psec arnis 1\n\
+             execute if score #psec arnis matches 20.. run function arnis:cars/police/second\n"
+        ),
+    ));
+    for (name, item) in ["bar_off", "bar_a", "bar_b"].iter().zip(&bars) {
+        out.push(f(
+            name,
+            format!(
+                "scoreboard players operation #id arnis.car = @s arnis.car\n\
+                 execute positioned ~ ~1 ~ as @e[type=item_display,tag=arnis.police.bar,distance=..0.5] if score @s arnis.car = #id arnis.car run data modify entity @s item.components.\"minecraft:item_model\" set value \"{item}\"\n"
+            ),
+        ));
+    }
+
+    // A police car's mind, each tick before it drives: whom it is after, where it goes, and
+    // the keys it presses for that.
+    out.push(f(
+        "brain",
+        format!(
+            "# Run as the police car from its driving: nobody sits in it, the keys are pressed here.\n\
+             scoreboard players set #rider arnis.car 1\n\
+             tag @a[tag=arnis.ptarget] remove arnis.ptarget\n\
+             tag @a[scores={{arnis.wanted=1..}},gamemode=!spectator,distance=..{GIVE_UP},sort=nearest,limit=1] add arnis.ptarget\n\
+             execute unless entity @a[tag=arnis.ptarget] run return run function arnis:cars/police/idle\n\
+             execute unless entity @s[tag=arnis.police.on] run function arnis:cars/police/on\n\
+             scoreboard players set @s arnis.pi 0\n\
+             execute if score @s arnis.pr matches 1.. run return run function arnis:cars/police/back_out\n\
+             # Up against something with its foot down and getting nowhere: it backs out.\n\
+             execute if score @s arnis.ph matches 1.. if score @s arnis.wv matches -300..300 run scoreboard players add @s arnis.ps 1\n\
+             execute unless score @s arnis.ph matches 1.. run scoreboard players set @s arnis.ps 0\n\
+             execute if score @s arnis.ps matches {STUCK_TICKS}.. run return run function arnis:cars/police/stuck\n\
+             # Waiting behind cars with no way round, as in a jam: it backs out and tries another.\n\
+             execute if entity @s[tag=arnis.police.blocked] run scoreboard players add @s arnis.pb 1\n\
+             execute unless entity @s[tag=arnis.police.blocked] run scoreboard players set @s arnis.pb 0\n\
+             tag @s remove arnis.police.blocked\n\
+             execute if score @s arnis.pb matches {BLOCKED_TICKS}.. run return run function arnis:cars/police/stuck\n\
+             # Close by with nothing solid in between: straight at them. Else along the roads.\n\
+             scoreboard players set #clear arnis.car 0\n\
+             execute if entity @a[tag=arnis.ptarget,distance=..{HUNT}] facing entity @a[tag=arnis.ptarget,limit=1] feet positioned ~ ~1 ~ run function arnis:cars/police/sight\n\
+             execute if score #clear arnis.car matches 1 run return run function arnis:cars/police/hunt\n\
+             scoreboard players operation #want arnis.car = #w_ptop arnis.car\n\
+             function arnis:cars/police/route\n"
+        ),
+    ));
+    out.push(f(
+        "on",
+        "tag @s add arnis.police.on\n\
+         function arnis:cars/police/bar_a\n",
+    ));
+    out.push(f(
+        "off",
+        "tag @s remove arnis.police.on\n\
+         function arnis:cars/police/bar_off\n",
+    ));
+    out.push(f(
+        "idle",
+        "# Nobody wanted near: lights off, and on along the lanes at a patrol's pace.\n\
+         execute if entity @s[tag=arnis.police.on] run function arnis:cars/police/off\n\
+         scoreboard players set @s arnis.pr 0\n\
+         scoreboard players operation #want arnis.car = #w_ppatrol arnis.car\n\
+         function arnis:cars/police/route\n",
+    ));
+    out.push(f(
+        "hunt",
+        format!(
+            "# Straight at the player: fast from afar, slower closing in, and to a stop beside them.\n\
+             execute facing entity @a[tag=arnis.ptarget,limit=1] feet run function arnis:cars/police/face\n\
+             function arnis:cars/police/steer\n\
+             scoreboard players operation #want arnis.car = #w_ptop arnis.car\n\
+             execute if entity @a[tag=arnis.ptarget,distance=..{HUNT}] run scoreboard players operation #want arnis.car = #w_pbend arnis.car\n\
+             execute if entity @a[tag=arnis.ptarget,distance=..14] run scoreboard players operation #want arnis.car = #w_pclose arnis.car\n\
+             execute if entity @a[tag=arnis.ptarget,distance=..9] run scoreboard players operation #want arnis.car = #w_pnear arnis.car\n\
+             execute if entity @a[tag=arnis.ptarget,distance=..6] run scoreboard players operation #want arnis.car = #w_pcreep arnis.car\n\
+             execute if entity @a[tag=arnis.ptarget,distance=..4.5] run scoreboard players set #want arnis.car 0\n\
+             function arnis:cars/police/drive\n"
+        ),
+    ));
+    out.push(f(
+        "sight",
+        "scoreboard players set #clear arnis.car 1\n\
+         scoreboard players set #steps arnis.car 0\n\
+         function arnis:cars/police/sight_step\n",
+    ));
+    out.push(f(
+        "sight_step",
+        "# Every block and a half towards the player, a block over the ground: nothing solid there.\n\
+         execute unless block ~ ~ ~ #arnis:car_pass run return run scoreboard players set #clear arnis.car 0\n\
+         execute if entity @a[tag=arnis.ptarget,distance=..2] run return 0\n\
+         scoreboard players add #steps arnis.car 1\n\
+         execute if score #steps arnis.car matches 20.. run return 0\n\
+         execute positioned ^ ^ ^1.5 run function arnis:cars/police/sight_step\n",
+    ));
+    out.push(f(
+        "face",
+        "# Run facing where the police car is to go: that way, in #ty. The car is turned there and\n\
+         # back in the same moment, which nobody sees.\n\
+         execute store result score #cy arnis.car run data get entity @s Rotation[0] 100\n\
+         execute store result score #cp arnis.car run data get entity @s Rotation[1] 100\n\
+         tp @s ~ ~ ~ ~ ~\n\
+         execute store result score #ty arnis.car run data get entity @s Rotation[0] 100\n\
+         execute store result entity @s Rotation[0] float 0.01 run scoreboard players get #cy arnis.car\n\
+         execute store result entity @s Rotation[1] float 0.01 run scoreboard players get #cp arnis.car\n",
+    ));
+    out.push(f(
+        "steer",
+        "# The wheel to turn to, #ps in hundredths of full lock: as far as the way is off, full lock\n\
+         # from 20 degrees.\n\
+         scoreboard players operation #dy arnis.car = #ty arnis.car\n\
+         scoreboard players operation #dy arnis.car -= #cy arnis.car\n\
+         execute if score #dy arnis.car matches 18001.. run scoreboard players remove #dy arnis.car 36000\n\
+         execute if score #dy arnis.car matches 18001.. run scoreboard players remove #dy arnis.car 36000\n\
+         execute if score #dy arnis.car matches ..-18001 run scoreboard players add #dy arnis.car 36000\n\
+         execute if score #dy arnis.car matches ..-18001 run scoreboard players add #dy arnis.car 36000\n\
+         scoreboard players operation #ady arnis.car = #dy arnis.car\n\
+         execute if score #ady arnis.car matches ..-1 run scoreboard players operation #ady arnis.car *= #neg1 arnis.car\n\
+         scoreboard players operation #ps arnis.car = #dy arnis.car\n\
+         scoreboard players operation #ps arnis.car /= #20 arnis\n\
+         execute if score #ps arnis.car matches 101.. run scoreboard players set #ps arnis.car 100\n\
+         execute if score #ps arnis.car matches ..-101 run scoreboard players set #ps arnis.car -100\n",
+    ));
+    out.push(f(
+        "wheel",
+        format!(
+            "# Run in the driving instead of the keys' steering: the wheel towards #ps, as fast as a\n\
+             # driver turns it.\n\
+             scoreboard players operation #pd arnis.car = #ps arnis.car\n\
+             scoreboard players operation #pd arnis.car -= #s arnis.car\n\
+             execute if score #pd arnis.car matches {WHEEL_RATE}.. run scoreboard players set #pd arnis.car {WHEEL_RATE}\n\
+             execute if score #pd arnis.car matches ..-{WHEEL_RATE} run scoreboard players set #pd arnis.car -{WHEEL_RATE}\n\
+             scoreboard players operation #s arnis.car += #pd arnis.car\n"
+        ),
+    ));
+    out.push(f(
+        "drive",
+        "# Slower the further it has to turn and for cars close ahead, then the pedals for the speed\n\
+         # it wants: gas below it, brake above it, and the handbrake into a sharp corner.\n\
+         execute if score #ady arnis.car matches 1500.. run scoreboard players operation #want arnis.car < #w_pbend arnis.car\n\
+         execute if score #ady arnis.car matches 3500.. run scoreboard players operation #want arnis.car < #w_pturn arnis.car\n\
+         execute if score #ady arnis.car matches 7000.. run scoreboard players operation #want arnis.car < #w_pcreep arnis.car\n\
+         execute rotated as @s rotated ~ 0 positioned ^ ^ ^9 if entity @e[type=marker,tag=arnis.car,tag=!arnis.car.me,tag=!arnis.car.yield,distance=..3.5] run scoreboard players operation #want arnis.car < #w_pclose arnis.car\n\
+         execute rotated as @s rotated ~ 0 positioned ^ ^ ^5 if entity @e[type=marker,tag=arnis.car,tag=!arnis.car.me,tag=!arnis.car.yield,distance=..2.6] unless entity @a[tag=arnis.ptarget,distance=..8] run function arnis:cars/police/around\n\
+         scoreboard players operation #pv arnis.car = @s arnis.wv\n\
+         scoreboard players operation #lo arnis.car = #want arnis.car\n\
+         scoreboard players operation #lo arnis.car -= #w_pband arnis.car\n\
+         scoreboard players operation #hi arnis.car = #want arnis.car\n\
+         scoreboard players operation #hi arnis.car += #w_pband arnis.car\n\
+         execute if score #pv arnis.car < #lo arnis.car run scoreboard players set #kf arnis.car 1\n\
+         execute if score #pv arnis.car > #hi arnis.car run scoreboard players set #kb arnis.car 1\n\
+         execute if score #want arnis.car matches 0 if score #pv arnis.car matches 1.. run scoreboard players set #kb arnis.car 1\n\
+         scoreboard players operation #hi arnis.car += #w_pbend arnis.car\n\
+         execute if score #ady arnis.car matches 4500.. if score #pv arnis.car > #hi arnis.car run scoreboard players set #kj arnis.car 1\n",
+    ));
+    out.push(f(
+        "after",
+        "# Run as the police car after it moved: still driven by nobody, and whether it ran into\n\
+         # something with its foot down.\n\
+         scoreboard players set #rider arnis.car 1\n\
+         scoreboard players set @s arnis.ph 0\n\
+         execute if score #kf arnis.car matches 1 if score #hit arnis.car matches 1.. run scoreboard players set @s arnis.ph 1\n",
+    ));
+    out.push(f(
+        "around",
+        "# A car in the way: round it on whichever side has room, up a kerb and over the pavement\n\
+         # if need be, slowly; else wait behind it.\n\
+         scoreboard players set #tlo arnis.car -1100\n\
+         scoreboard players set #thi arnis.car 1100\n\
+         execute store result score #y arnis.car run data get entity @s Pos[1] 1000\n\
+         scoreboard players operation #y0 arnis.car = #y arnis.car\n\
+         scoreboard players operation #y0 arnis.car /= #1000 arnis\n\
+         scoreboard players operation #y0 arnis.car *= #1000 arnis\n\
+         scoreboard players operation #want arnis.car < #w_pnear arnis.car\n\
+         execute rotated as @s rotated ~ 0 positioned ^2.8 ^ ^4 run function arnis:cars/police/room\n\
+         execute if score #room arnis.car matches 1 run return run scoreboard players set #ps arnis.car -70\n\
+         execute rotated as @s rotated ~ 0 positioned ^-2.8 ^ ^4 run function arnis:cars/police/room\n\
+         execute if score #room arnis.car matches 1 run return run scoreboard players set #ps arnis.car 70\n\
+         execute rotated as @s rotated ~ 0 positioned ^4 ^ ^3 run function arnis:cars/police/room\n\
+         execute if score #room arnis.car matches 1 run return run scoreboard players set #ps arnis.car -100\n\
+         execute rotated as @s rotated ~ 0 positioned ^-4 ^ ^3 run function arnis:cars/police/room\n\
+         execute if score #room arnis.car matches 1 run return run scoreboard players set #ps arnis.car 100\n\
+         scoreboard players operation #want arnis.car < #w_pcreep arnis.car\n\
+         tag @s add arnis.police.blocked\n\
+         execute rotated as @s rotated ~ 0 positioned ^ ^ ^4 if entity @e[type=marker,tag=arnis.car,tag=!arnis.car.me,distance=..2] run scoreboard players set #want arnis.car 0\n",
+    ));
+    out.push(f(
+        "stuck",
+        format!(
+            "scoreboard players set @s arnis.ps 0\n\
+             scoreboard players set @s arnis.pb 0\n\
+             scoreboard players set @s arnis.pr {BACK_OUT_TICKS}\n\
+             scoreboard players add @s arnis.pn 1\n"
+        ),
+    ));
+    out.push(f(
+        "back_out",
+        "# Backing away from what it ran into, its nose turning towards the player as it goes.\n\
+         scoreboard players remove @s arnis.pr 1\n\
+         execute facing entity @a[tag=arnis.ptarget,limit=1] feet run function arnis:cars/police/face\n\
+         function arnis:cars/police/steer\n\
+         scoreboard players operation #ps arnis.car *= #neg1 arnis.car\n\
+         scoreboard players set #kb arnis.car 1\n",
+    ));
+
+    // Along the lanes: towards a point a little way ahead, the further the faster it goes.
+    out.push(f(
+        "route",
+        format!(
+            "execute unless data entity @s data.s run return run function arnis:cars/police/off_road\n\
+             scoreboard players operation #la arnis.car = @s arnis.wv\n\
+             execute if score #la arnis.car matches ..-1 run scoreboard players set #la arnis.car 0\n\
+             scoreboard players operation #la arnis.car /= #w_plook arnis.car\n\
+             scoreboard players add #la arnis.car {LOOK_BLOCKS}\n\
+             execute store result storage arnis:police l int 1 run scoreboard players get #la arnis.car\n\
+             execute store result score #tx arnis.car run data get entity @a[tag=arnis.ptarget,limit=1] Pos[0]\n\
+             execute store result score #tz arnis.car run data get entity @a[tag=arnis.ptarget,limit=1] Pos[2]\n\
+             scoreboard players set #hops arnis.car 4\n\
+             function arnis:cars/police/follow\n"
+        ),
+    ));
+    out.push(f(
+        "follow",
+        "data remove storage arnis:police wp\n\
+         function arnis:cars/police/point with entity @s data\n\
+         execute unless data storage arnis:police wp.x run return run function arnis:cars/police/next with entity @s data\n\
+         data modify storage arnis:police wp.l set from storage arnis:police l\n\
+         scoreboard players set #close arnis.car 0\n\
+         function arnis:cars/police/close with storage arnis:police wp\n\
+         scoreboard players remove #hops arnis.car 1\n\
+         execute if score #close arnis.car matches 1 if score #hops arnis.car matches 1.. run return run function arnis:cars/police/onward\n\
+         function arnis:cars/police/aim with storage arnis:police wp\n",
+    ));
+    out.push(f(
+        "point",
+        "$data modify storage arnis:police wp set from storage arnis:cars seg[$(s)].p[$(i)]\n",
+    ));
+    out.push(f(
+        "close",
+        "$execute if entity @s[x=$(x),y=$(y),z=$(z),distance=..$(l)] run scoreboard players set #close arnis.car 1\n",
+    ));
+    out.push(f(
+        "onward",
+        "execute store result score #i arnis.car run data get entity @s data.i\n\
+         execute store result entity @s data.i int 1 run scoreboard players add #i arnis.car 1\n\
+         function arnis:cars/police/follow\n",
+    ));
+    out.push(f(
+        "next",
+        "# At the end of a lane: of the lanes it leads on to, the one ending nearest the player, or\n\
+         # any of them on patrol. Where it leads nowhere the car is off the lanes.\n\
+         $data modify storage arnis:police cand set from storage arnis:cars seg[$(s)].n\n\
+         data remove storage arnis:police best\n\
+         scoreboard players set #best arnis.car 2147483647\n\
+         execute unless entity @a[tag=arnis.ptarget] run function arnis:cars/police/any\n\
+         execute if entity @a[tag=arnis.ptarget] if data storage arnis:police cand[0] run function arnis:cars/police/candidate\n\
+         execute unless data storage arnis:police best run return run function arnis:cars/police/lane_lost\n\
+         data modify entity @s data.s set from storage arnis:police best.s\n\
+         data modify entity @s data.i set from storage arnis:police best.i\n\
+         scoreboard players remove #hops arnis.car 1\n\
+         execute if score #hops arnis.car matches 1.. run return run function arnis:cars/police/follow\n\
+         function arnis:cars/police/off_road\n",
+    ));
+    out.push(f(
+        "lane_lost",
+        "data remove entity @s data.s\n\
+         function arnis:cars/police/off_road\n",
+    ));
+    out.push(f(
+        "any",
+        "execute store result score #n arnis.car run data get storage arnis:police cand\n\
+         execute if score #n arnis.car matches ..0 run return 0\n\
+         execute store result score #r arnis.car run random value 0..999\n\
+         scoreboard players operation #r arnis.car %= #n arnis.car\n\
+         execute store result storage arnis:police k int 1 run scoreboard players get #r arnis.car\n\
+         function arnis:cars/police/any_pick with storage arnis:police\n",
+    ));
+    out.push(f(
+        "any_pick",
+        "$data modify storage arnis:police best set from storage arnis:police cand[$(k)]\n",
+    ));
+    out.push(f(
+        "candidate",
+        "data modify storage arnis:police c set from storage arnis:police cand[0]\n\
+         data remove storage arnis:police cand[0]\n\
+         data remove storage arnis:police ce\n\
+         function arnis:cars/police/lane_end with storage arnis:police c\n\
+         execute if data storage arnis:police ce.x run function arnis:cars/police/measure\n\
+         execute if data storage arnis:police cand[0] run function arnis:cars/police/candidate\n",
+    ));
+    out.push(f(
+        "lane_end",
+        "$data modify storage arnis:police ce set from storage arnis:cars seg[$(s)].p[-1]\n",
+    ));
+    out.push(f(
+        "measure",
+        "execute store result score #dx arnis.car run data get storage arnis:police ce.x\n\
+         execute store result score #dz arnis.car run data get storage arnis:police ce.z\n\
+         scoreboard players operation #dx arnis.car -= #tx arnis.car\n\
+         scoreboard players operation #dz arnis.car -= #tz arnis.car\n\
+         execute if score #dx arnis.car matches 30000.. run scoreboard players set #dx arnis.car 30000\n\
+         execute if score #dx arnis.car matches ..-30000 run scoreboard players set #dx arnis.car -30000\n\
+         execute if score #dz arnis.car matches 30000.. run scoreboard players set #dz arnis.car 30000\n\
+         execute if score #dz arnis.car matches ..-30000 run scoreboard players set #dz arnis.car -30000\n\
+         scoreboard players operation #dx arnis.car *= #dx arnis.car\n\
+         scoreboard players operation #dz arnis.car *= #dz arnis.car\n\
+         scoreboard players operation #dx arnis.car += #dz arnis.car\n\
+         execute if score #dx arnis.car < #best arnis.car run function arnis:cars/police/better\n",
+    ));
+    out.push(f(
+        "better",
+        "scoreboard players operation #best arnis.car = #dx arnis.car\n\
+         data modify storage arnis:police best set from storage arnis:police c\n",
+    ));
+    out.push(f(
+        "aim",
+        "# Far from the lane, as after chasing someone off it: straight at them, or back to it.\n\
+         tag @s remove arnis.police.astray\n\
+         $execute unless entity @s[x=$(x),y=$(y),z=$(z),distance=..48] run tag @s add arnis.police.astray\n\
+         execute if entity @s[tag=arnis.police.astray] if entity @a[tag=arnis.ptarget] run return run function arnis:cars/police/hunt\n\
+         $execute facing $(x) $(y) $(z) run function arnis:cars/police/face\n\
+         function arnis:cars/police/steer\n\
+         function arnis:cars/police/drive\n",
+    ));
+    out.push(f(
+        "off_road",
+        "# Off the lanes: after the player if there is one, else standing until back on a lane.\n\
+         tag @s add arnis.police.astray\n\
+         execute if entity @a[tag=arnis.ptarget] run return run function arnis:cars/police/hunt\n\
+         scoreboard players set #want arnis.car 0\n\
+         scoreboard players set #ady arnis.car 0\n\
+         scoreboard players set #ps arnis.car 0\n\
+         function arnis:cars/police/drive\n",
+    ));
+    // Back onto a lane near where it is, once a second while away from its own.
+    out.push(f(
+        "relane",
+        "execute store result score #cx arnis.car run data get entity @s Pos[0]\n\
+         execute store result score #cz arnis.car run data get entity @s Pos[2]\n\
+         scoreboard players operation #cx arnis.car /= #spot_cell arnis.car\n\
+         scoreboard players operation #cz arnis.car /= #spot_cell arnis.car\n\
+         execute store result storage arnis:police rl.cx int 1 run scoreboard players get #cx arnis.car\n\
+         execute store result storage arnis:police rl.cz int 1 run scoreboard players get #cz arnis.car\n\
+         function arnis:cars/police/relane_cell with storage arnis:police rl\n",
+    ));
+    out.push(f(
+        "relane_cell",
+        "$execute store result score #n arnis.car run data get storage arnis:cars grid.\"$(cx)_$(cz)\"\n\
+         execute if score #n arnis.car matches ..0 run return 0\n\
+         execute store result score #r arnis.car run random value 0..999999\n\
+         scoreboard players operation #r arnis.car %= #n arnis.car\n\
+         execute store result storage arnis:police rl.k int 1 run scoreboard players get #r arnis.car\n\
+         function arnis:cars/police/relane_spot with storage arnis:police rl\n",
+    ));
+    out.push(f(
+        "relane_spot",
+        "$data modify storage arnis:police rl.s set from storage arnis:cars grid.\"$(cx)_$(cz)\"[$(k)][0]\n\
+         $data modify storage arnis:police rl.i set from storage arnis:cars grid.\"$(cx)_$(cz)\"[$(k)][1]\n\
+         data remove storage arnis:police wp\n\
+         function arnis:cars/police/point with storage arnis:police rl\n\
+         execute unless data storage arnis:police wp.x run return 0\n\
+         data modify storage arnis:police wp.l set value 40\n\
+         scoreboard players set #close arnis.car 0\n\
+         function arnis:cars/police/close with storage arnis:police wp\n\
+         execute if score #close arnis.car matches 0 run return 0\n\
+         data modify entity @s data.s set from storage arnis:police rl.s\n\
+         data modify entity @s data.i set from storage arnis:police rl.i\n\
+         tag @s remove arnis.police.astray\n",
+    ));
+
+    // The traffic ahead of a police car pulls over to the side for a few seconds.
+    out.push(f(
+        "clear_way",
+        "execute rotated as @s rotated ~ 0 positioned ^ ^ ^10 as @e[type=marker,tag=arnis.car,tag=!arnis.car.driven,tag=!arnis.car.parked,tag=!arnis.car.yield,distance=..7] at @s run function arnis:cars/police/pull_over\n",
+    ));
+    out.push(f(
+        "pull_over",
+        format!(
+            "# To the right if there is room there, else to the left; nowhere if neither has. It stays\n\
+             # at its height, so only ground about level with the road will do.\n\
+             scoreboard players set #tlo arnis.car -500\n\
+             scoreboard players set #thi arnis.car 500\n\
+             execute store result score #y arnis.car run data get entity @s Pos[1] 1000\n\
+             scoreboard players operation #y0 arnis.car = #y arnis.car\n\
+             scoreboard players operation #y0 arnis.car /= #1000 arnis\n\
+             scoreboard players operation #y0 arnis.car *= #1000 arnis\n\
+             execute rotated as @s rotated ~ 0 positioned ^-{half} ^ ^ run function arnis:cars/police/room\n\
+             execute if score #room arnis.car matches 1 rotated as @s rotated ~ 0 positioned ^-{full} ^ ^ run function arnis:cars/police/room\n\
+             execute if score #room arnis.car matches 1 run return run function arnis:cars/police/yield {{side:-{step}}}\n\
+             execute rotated as @s rotated ~ 0 positioned ^{half} ^ ^ run function arnis:cars/police/room\n\
+             execute if score #room arnis.car matches 1 rotated as @s rotated ~ 0 positioned ^{full} ^ ^ run function arnis:cars/police/room\n\
+             execute if score #room arnis.car matches 1 run function arnis:cars/police/yield {{side:{step}}}\n",
+            half = PULL_OVER / 2.0,
+            full = PULL_OVER,
+            step = PULL_OVER / f64::from(PULL_OVER_STEPS),
+        ),
+    ));
+    out.push(f(
+        "room",
+        "# Room for a car here: drivable ground about level with the road, and nothing on it.\n\
+         scoreboard players set #room arnis.car 0\n\
+         execute if entity @e[type=marker,tag=arnis.car,tag=!arnis.car.me,distance=..2.5] run return 0\n\
+         execute if entity @e[type=item_display,tag=arnis.parked,distance=..2.5] run return 0\n\
+         execute if entity @e[tag=arnis.walker,distance=..1.8] run return 0\n\
+         execute if entity @a[gamemode=!spectator,distance=..1.8] run return 0\n\
+         function arnis:cars/wheel/column\n\
+         execute if score #g arnis.car matches 2147483647 run return 0\n\
+         scoreboard players operation #g arnis.car -= #y0 arnis.car\n\
+         execute if score #g arnis.car >= #tlo arnis.car if score #g arnis.car <= #thi arnis.car run scoreboard players set #room arnis.car 1\n",
+    ));
+    out.push(f(
+        "yield",
+        format!(
+            "$data modify entity @s data.ys set value $(side)d\n\
+             tag @s add arnis.car.yield\n\
+             scoreboard players set @s arnis.yt {PULL_OVER_TICKS}\n\
+             scoreboard players set @s arnis.yo 0\n"
+        ),
+    ));
+    out.push(f(
+        "yielding",
+        format!(
+            "# Each tick: slowing down and over to the side, then waiting, then back to its lane.\n\
+             scoreboard players remove @s arnis.yt 1\n\
+             execute if score @s arnis.yt matches ..0 run return run function arnis:cars/police/rejoin\n\
+             execute if score @s arnis.yo matches {PULL_OVER_STEPS}.. run return 0\n\
+             scoreboard players add @s arnis.yo 1\n\
+             execute store result score #c arnis.car run data get entity @s data.c\n\
+             scoreboard players operation #c arnis.car *= #3 arnis.car\n\
+             scoreboard players operation #c arnis.car /= #4 arnis\n\
+             execute store result entity @s data.c int 1 run scoreboard players get #c arnis.car\n\
+             execute store result storage arnis:police y.f double 0.0005 run scoreboard players get #c arnis.car\n\
+             data modify storage arnis:police y.s set from entity @s data.ys\n\
+             scoreboard players operation #id arnis.car = @s arnis.car\n\
+             function arnis:cars/police/shift with storage arnis:police y\n\
+             tag @s add arnis.car.still\n"
+        ),
+    ));
+    out.push(f(
+        "shift",
+        "execute as @e[type=!marker,tag=arnis.car.part,tag=!arnis.car.seat,distance=..1.1] if score @s arnis.car = #id arnis.car run tag @s add arnis.car.go\n\
+         $execute rotated as @s rotated ~ 0 run tp @s ^$(s) ^ ^$(f)\n\
+         tp @e[tag=arnis.car.go,distance=..1.1] @s\n\
+         execute at @s run tp @e[tag=arnis.car.go,tag=arnis.car.lift,distance=..0.1] ~ ~1 ~\n\
+         execute at @s run tag @e[tag=arnis.car.go,distance=..1.1] remove arnis.car.go\n\
+         execute if entity @s[tag=arnis.car.ridden] at @s run function arnis:cars/seat_move with entity @s data\n",
+    ));
+    out.push(f(
+        "rejoin",
+        "# Back into the traffic from where it stands; a point it already drew level with is passed.\n\
+         tag @s remove arnis.car.yield\n\
+         scoreboard players reset @s arnis.yt\n\
+         scoreboard players reset @s arnis.yo\n\
+         data remove entity @s data.ys\n\
+         execute if data entity @s data.x run function arnis:cars/police/passed with entity @s data\n",
+    ));
+    out.push(f(
+        "passed",
+        "scoreboard players set #red arnis.car 0\n\
+         $execute if entity @s[x=$(x),y=$(y),z=$(z),distance=..6] run function arnis:cars/arrive with entity @s data\n",
+    ));
+
+    // Once a second: every player's standing with the police, and every police car's.
+    out.push(f(
+        "second",
+        "scoreboard players set #psec arnis 0\n\
+         execute as @a at @s run function arnis:cars/police/player\n\
+         execute as @e[type=marker,tag=arnis.police] at @s run function arnis:cars/police/unit\n",
+    ));
+    out.push(f(
+        "player",
+        format!(
+            "execute if score @s arnis.wcool matches 1.. run scoreboard players remove @s arnis.wcool 1\n\
+             # Dying, or watching as a spectator, ends the chase.\n\
+             execute if score @s arnis.deaths matches 1.. run function arnis:cars/police/clear\n\
+             execute if entity @s[gamemode=spectator] if score @s arnis.heat matches 1.. run function arnis:cars/police/clear\n\
+             execute unless score @s arnis.heat matches 1.. run return run function arnis:cars/police/calm\n\
+             execute if entity @e[type=marker,tag=arnis.police,distance=..{SEEN}] run scoreboard players set @s arnis.lost 0\n\
+             execute unless entity @e[type=marker,tag=arnis.police,distance=..{SEEN}] run scoreboard players add @s arnis.lost 1\n\
+             execute if score @s arnis.lost matches {LOST_AFTER}.. run scoreboard players remove @s arnis.heat {COOL_DOWN}\n\
+             scoreboard players operation @s arnis.heat > #zero arnis.car\n\
+             scoreboard players operation @s arnis.heat < #heat_max arnis.car\n\
+             scoreboard players operation #was arnis.car = @s arnis.wanted\n\
+             function arnis:cars/police/stars\n\
+             execute if score @s arnis.wanted > #was arnis.car run function arnis:cars/police/more\n\
+             execute if score @s arnis.wanted matches 0 if score #was arnis.car matches 1.. run function arnis:cars/police/away\n\
+             execute if score @s arnis.wanted matches 0 run return 0\n\
+             function arnis:cars/police/caught\n\
+             execute if score @s arnis.wanted matches 1.. if dimension minecraft:overworld run function arnis:cars/police/reinforce\n\
+             execute if score @s arnis.wanted matches 1.. unless entity @s[tag=arnis.driving] unless entity @s[tag=arnis.riding] run function arnis:cars/police/hud\n"
+        ),
+    ));
+    let mut stars = String::from("scoreboard players set @s arnis.wanted 0\n");
+    for (k, heat) in STARS.iter().enumerate() {
+        let _ = writeln!(
+            stars,
+            "execute if score @s arnis.heat matches {heat}.. run scoreboard players set @s arnis.wanted {}",
+            k + 1
+        );
+    }
+    out.push(f("stars", stars));
+    out.push(f(
+        "calm",
+        "scoreboard players set @s arnis.wanted 0\n\
+         scoreboard players set @s arnis.lost 0\n\
+         scoreboard players set @s arnis.bust 0\n",
+    ));
+    out.push(f(
+        "clear",
+        "scoreboard players set @s arnis.deaths 0\n\
+         scoreboard players set @s arnis.heat 0\n\
+         function arnis:cars/police/calm\n",
+    ));
+    out.push(f(
+        "more",
+        "playsound minecraft:block.note_block.bell player @s ~ ~ ~ 0.7 0.71\n\
+         playsound minecraft:block.note_block.bell player @s ~ ~ ~ 0.7 0.53\n",
+    ));
+    out.push(f(
+        "away",
+        "scoreboard players set @s arnis.lost 0\n\
+         scoreboard players set @s arnis.bust 0\n\
+         title @s actionbar {\"text\":\"You lost the police\",\"color\":\"green\"}\n\
+         playsound minecraft:block.note_block.chime player @s ~ ~ ~ 0.8 1.2\n",
+    ));
+    out.push(f(
+        "caught",
+        format!(
+            "# Standing still by a police car, on foot or in a car: twice as quick close up.\n\
+             execute unless entity @e[type=marker,tag=arnis.police,distance=..{BUST_FAR}] run return run scoreboard players set @s arnis.bust 0\n\
+             scoreboard players set #ms arnis.car 0\n\
+             execute if entity @s[tag=arnis.driving] run function arnis:cars/police/my_speed\n\
+             execute if score #ms arnis.car > #w_bust arnis.car run return run scoreboard players set @s arnis.bust 0\n\
+             scoreboard players add @s arnis.bust 1\n\
+             execute if entity @e[type=marker,tag=arnis.police,distance=..{BUST_CLOSE}] run scoreboard players add @s arnis.bust 1\n\
+             execute if score @s arnis.bust matches {BUST_POINTS}.. run return run function arnis:cars/police/busted\n\
+             playsound minecraft:block.note_block.bass player @s ~ ~ ~ 0.9 0.6\n"
+        ),
+    ));
+    out.push(f(
+        "my_speed",
+        "scoreboard players operation #id arnis.car = @s arnis.car\n\
+         execute as @e[type=marker,tag=arnis.car.driven,tag=!arnis.police,distance=..14] if score @s arnis.car = #id arnis.car run scoreboard players operation #ms arnis.car = @s arnis.wv\n\
+         execute if score #ms arnis.car matches ..-1 run scoreboard players operation #ms arnis.car *= #neg1 arnis.car\n",
+    ));
+    out.push(f(
+        "busted",
+        format!(
+            "# Caught: the car is taken, and the player is brought away.\n\
+             title @s times 5 50 15\n\
+             title @s title {{\"text\":\"BUSTED\",\"color\":\"red\",\"bold\":true}}\n\
+             playsound minecraft:block.iron_door.close player @s ~ ~ ~ 1 0.8\n\
+             effect give @s minecraft:blindness 2 0 true\n\
+             scoreboard players operation #id arnis.car = @s arnis.car\n\
+             ride @s dismount\n\
+             execute if entity @s[tag=arnis.driving] as @e[type=marker,tag=arnis.car.driven,tag=!arnis.police,distance=..14] if score @s arnis.car = #id arnis.car at @s run function arnis:cars/despawn\n\
+             tag @s remove arnis.driving\n\
+             tag @s remove arnis.riding\n\
+             scoreboard players reset @s arnis.car\n\
+             function arnis:cars/police/clear\n\
+             scoreboard players set @s arnis.wcool {GRACE}\n\
+             function arnis:cars/police/refuge\n"
+        ),
+    ));
+    out.push(f("refuge", refuge_function(&setup.refuges)));
+    out.push(f(
+        "brought",
+        "$tp @s $(x) $(y) $(z)\n\
+         $title @s subtitle {\"text\":\"$(said)\",\"color\":\"gray\"}\n",
+    ));
+    out.push(f(
+        "reinforce",
+        format!(
+            "# One police car more than the stars, up to a few, from the roads around; one a second.\n\
+             execute store result score #pc arnis.car if entity @e[type=marker,tag=arnis.police,distance=..{GIVE_UP}]\n\
+             scoreboard players operation #pw arnis.car = @s arnis.wanted\n\
+             scoreboard players add #pw arnis.car 1\n\
+             scoreboard players operation #pw arnis.car < #p_units arnis.car\n\
+             execute if score #pc arnis.car >= #pw arnis.car run return 0\n\
+             execute store result score #pa arnis.car if entity @e[type=marker,tag=arnis.police]\n\
+             execute if score #pa arnis.car matches {UNITS_ALL}.. run return 0\n\
+             execute unless score #segs arnis.car matches 1.. run return 0\n\
+             tag @s add arnis.pwant\n\
+             execute store result score #wx arnis.car run data get entity @s Pos[0]\n\
+             execute store result score #wz arnis.car run data get entity @s Pos[2]\n\
+             execute store result score #px arnis.car run data get entity @s Pos[0]\n\
+             execute store result score #pz arnis.car run data get entity @s Pos[2]\n\
+             scoreboard players operation #px arnis.car /= #spot_cell arnis.car\n\
+             scoreboard players operation #pz arnis.car /= #spot_cell arnis.car\n\
+             scoreboard players set #psp arnis.car 0\n\
+             scoreboard players set #tries arnis.car 32\n\
+             function arnis:cars/police/spawn_try\n\
+             tag @s remove arnis.pwant\n"
+        ),
+    ));
+    out.push(f(
+        "spawn_try",
+        "execute store result score #cx arnis.car run random value -1..1\n\
+         execute store result score #cz arnis.car run random value -1..1\n\
+         scoreboard players operation #cx arnis.car += #px arnis.car\n\
+         scoreboard players operation #cz arnis.car += #pz arnis.car\n\
+         execute store result storage arnis:police sp.cx int 1 run scoreboard players get #cx arnis.car\n\
+         execute store result storage arnis:police sp.cz int 1 run scoreboard players get #cz arnis.car\n\
+         function arnis:cars/police/spawn_cell with storage arnis:police sp\n\
+         scoreboard players remove #tries arnis.car 1\n\
+         execute if score #psp arnis.car matches 0 if score #tries arnis.car matches 1.. run function arnis:cars/police/spawn_try\n",
+    ));
+    out.push(f(
+        "spawn_cell",
+        "$execute store result score #n arnis.car run data get storage arnis:cars grid.\"$(cx)_$(cz)\"\n\
+         execute if score #n arnis.car matches ..0 run return 0\n\
+         execute store result score #r arnis.car run random value 0..999999\n\
+         scoreboard players operation #r arnis.car %= #n arnis.car\n\
+         execute store result storage arnis:police sp.k int 1 run scoreboard players get #r arnis.car\n\
+         function arnis:cars/police/spawn_spot with storage arnis:police sp\n",
+    ));
+    out.push(f(
+        "spawn_spot",
+        "$data modify storage arnis:police sp.s set from storage arnis:cars grid.\"$(cx)_$(cz)\"[$(k)][0]\n\
+         $data modify storage arnis:police sp.a set from storage arnis:cars grid.\"$(cx)_$(cz)\"[$(k)][1]\n\
+         execute store result score #i arnis.car run data get storage arnis:police sp.a\n\
+         execute store result storage arnis:police sp.i int 1 run scoreboard players add #i arnis.car 1\n\
+         function arnis:cars/police/spawn_lane with storage arnis:police sp\n",
+    ));
+    out.push(f(
+        "spawn_lane",
+        "# Where on the lane, and which way it runs on from there.\n\
+         data remove storage arnis:police on\n\
+         $data modify storage arnis:police here set from storage arnis:cars seg[$(s)].p[$(a)]\n\
+         $data modify storage arnis:police on set from storage arnis:cars seg[$(s)].p[$(i)]\n\
+         execute unless data storage arnis:police on.x run return 0\n\
+         # Only where the lane runs towards the player, so the car comes their way.\n\
+         execute store result score #hx arnis.car run data get storage arnis:police here.x\n\
+         execute store result score #hz arnis.car run data get storage arnis:police here.z\n\
+         execute store result score #dx arnis.car run data get storage arnis:police on.x\n\
+         execute store result score #dz arnis.car run data get storage arnis:police on.z\n\
+         scoreboard players operation #dx arnis.car -= #hx arnis.car\n\
+         scoreboard players operation #dz arnis.car -= #hz arnis.car\n\
+         scoreboard players operation #hx arnis.car *= #neg1 arnis.car\n\
+         scoreboard players operation #hz arnis.car *= #neg1 arnis.car\n\
+         scoreboard players operation #hx arnis.car += #wx arnis.car\n\
+         scoreboard players operation #hz arnis.car += #wz arnis.car\n\
+         scoreboard players operation #dx arnis.car *= #hx arnis.car\n\
+         scoreboard players operation #dz arnis.car *= #hz arnis.car\n\
+         scoreboard players operation #dx arnis.car += #dz arnis.car\n\
+         execute if score #dx arnis.car matches ..0 run return 0\n\
+         data modify storage arnis:police sp.x set from storage arnis:police here.x\n\
+         data modify storage arnis:police sp.y set from storage arnis:police here.y\n\
+         data modify storage arnis:police sp.z set from storage arnis:police here.z\n\
+         execute store result score #y arnis.car run data get storage arnis:police here.y 1000\n\
+         execute store result storage arnis:police sp.y1 double 0.001 run scoreboard players add #y arnis.car 1000\n\
+         data modify storage arnis:police sp.nx set from storage arnis:police on.x\n\
+         data modify storage arnis:police sp.nz set from storage arnis:police on.z\n\
+         function arnis:cars/police/spawn_at with storage arnis:police sp\n",
+    ));
+    out.push(f(
+        "spawn_at",
+        format!(
+            "$execute positioned $(x) $(y) $(z) unless loaded ~ ~ ~ run return 0\n\
+             $execute positioned $(x) $(y) $(z) if entity @a[distance=..{SPAWN_HIDDEN}] run return 0\n\
+             $execute positioned $(x) $(y) $(z) if entity @a[tag=arnis.pwant,distance=..{SPAWN_NEAR}] run return 0\n\
+             $execute positioned $(x) $(y) $(z) unless entity @a[tag=arnis.pwant,distance=..{SPAWN_FAR}] run return 0\n\
+             $execute positioned $(x) $(y) $(z) if entity @e[type=marker,tag=arnis.car,distance=..12] run return 0\n\
+             $summon marker $(x) $(y) $(z) {{Tags:[\"arnis.car\",\"arnis.car.driven\",\"arnis.police\",\"arnis.police.new\"],data:{{s:$(s),i:$(i),c:0,w:0,q:0,b:0b,u:0d,f:0d,wg:{geometry}}}}}\n\
+             $execute as @e[type=marker,tag=arnis.police.new] at @s facing $(nx) ~ $(nz) run tp @s ~ ~ ~ ~ 0\n\
+             function arnis:cars/police/body with storage arnis:police sp\n\
+             execute as @e[type=marker,tag=arnis.police.new] at @s run function arnis:cars/police/fit\n\
+             # It has a while to find the player before they count as out of sight.\n\
+             scoreboard players set @a[tag=arnis.pwant] arnis.lost 0\n\
+             scoreboard players set #psp arnis.car 1\n",
+            geometry = setup.geometry,
+        ),
+    ));
+    out.push(f("body", body(setup.size)));
+    out.push(f(
+        "fit",
+        format!(
+            "# Its parts take its number and its heading, and it sets off.\n\
+             tag @s remove arnis.police.new\n\
+             function arnis:cars/claim\n\
+             scoreboard players operation #id arnis.car = @s arnis.car\n\
+             execute as @e[type=!marker,tag=arnis.car.part,distance=..1.1] if score @s arnis.car = #id arnis.car run tag @s add arnis.car.go\n\
+             tp @e[tag=arnis.car.go,distance=..1.1] @s\n\
+             execute at @s run tp @e[tag=arnis.car.go,tag=arnis.car.lift,distance=..0.1] ~ ~1 ~\n\
+             execute at @s run tag @e[tag=arnis.car.go,distance=..1.1] remove arnis.car.go\n\
+             scoreboard players set @s arnis.wv {start}\n\
+             scoreboard players set @s arnis.ws 0\n\
+             scoreboard players set @s arnis.wy 0\n\
+             scoreboard players set @s arnis.wh 0\n\
+             scoreboard players set @s arnis.wt 0\n\
+             scoreboard players set @s arnis.ps 0\n\
+             scoreboard players set @s arnis.pr 0\n\
+             scoreboard players set @s arnis.pn 0\n\
+             scoreboard players set @s arnis.ph 0\n\
+             scoreboard players set @s arnis.pb 0\n\
+             scoreboard players set @s arnis.pq 0\n\
+             scoreboard players set @s arnis.pg 0\n\
+             scoreboard players set @s arnis.pi 0\n",
+            start = sp(NEW_UNIT_MPS),
+        ),
+    ));
+    out.push(f(
+        "unit",
+        format!(
+            "# A police car leaves where nobody sees it go: when nobody wanted is near any more, after\n\
+             # patrolling a while, or when it keeps running into things.\n\
+             execute unless entity @a[scores={{arnis.wanted=1..}},distance=..{GIVE_UP}] run scoreboard players add @s arnis.pi 1\n\
+             execute if score @s arnis.pi matches {PATROL_SECONDS}.. unless entity @a[distance=..{SPAWN_HIDDEN}] run return run function arnis:cars/despawn\n\
+             execute if score @s arnis.pi matches 3.. unless entity @a[distance=..{SPAWN_FAR}] run return run function arnis:cars/despawn\n\
+             execute if score @s arnis.pn matches {GIVE_UP_STUCK}.. unless entity @a[distance=..{SPAWN_HIDDEN}] run return run function arnis:cars/despawn\n\
+             execute if entity @a[scores={{arnis.wanted=1..}},distance=..{GIVE_UP}] run function arnis:cars/police/progress\n\
+             execute if score @s arnis.pg matches {NO_PROGRESS_SECONDS}.. unless entity @a[distance=..{SPAWN_HIDDEN}] run return run function arnis:cars/despawn\n\
+             execute if entity @s[tag=arnis.police.astray] run function arnis:cars/police/relane\n"
+        ),
+    ));
+
+    out.push(f(
+        "progress",
+        format!(
+            "# Whether it got nearer the nearest wanted player this second: a tenth nearer than it\n\
+             # has been, or close by already.\n\
+             execute store result score #ux arnis.car run data get entity @s Pos[0]\n\
+             execute store result score #uz arnis.car run data get entity @s Pos[2]\n\
+             execute as @a[scores={{arnis.wanted=1..}},distance=..{GIVE_UP},sort=nearest,limit=1] run function arnis:cars/police/where\n\
+             scoreboard players operation #ux arnis.car -= #tx arnis.car\n\
+             scoreboard players operation #uz arnis.car -= #tz arnis.car\n\
+             scoreboard players operation #ux arnis.car *= #ux arnis.car\n\
+             scoreboard players operation #uz arnis.car *= #uz arnis.car\n\
+             scoreboard players operation #ux arnis.car += #uz arnis.car\n\
+             scoreboard players operation #uz arnis.car = #ux arnis.car\n\
+             scoreboard players operation #uz arnis.car *= #10 arnis.car\n\
+             scoreboard players operation #best arnis.car = @s arnis.pq\n\
+             scoreboard players operation #best arnis.car *= #9 arnis.car\n\
+             scoreboard players add @s arnis.pg 1\n\
+             execute unless score @s arnis.pq matches 1.. run scoreboard players set @s arnis.pg 0\n\
+             execute unless score @s arnis.pq matches 1.. run return run scoreboard players operation @s arnis.pq = #ux arnis.car\n\
+             execute if score #uz arnis.car < #best arnis.car run scoreboard players set @s arnis.pg 0\n\
+             execute if score #uz arnis.car < #best arnis.car run scoreboard players operation @s arnis.pq = #ux arnis.car\n\
+             execute if score #ux arnis.car matches ..{close} run scoreboard players set @s arnis.pg 0\n",
+            close = HUNT * HUNT,
+        ),
+    ));
+    out.push(f(
+        "where",
+        "execute store result score #tx arnis.car run data get entity @s Pos[0]\n\
+         execute store result score #tz arnis.car run data get entity @s Pos[2]\n",
+    ));
+    out.push(f(
+        "brush",
+        format!(
+            "# Run as a car that drove through someone walking: a near miss, at speed, once a while.\n\
+             execute if score #av arnis.car < #w_miss arnis.car run return 0\n\
+             execute as @a[tag=arnis.at_wheel] unless score @s arnis.pm matches 1.. unless score @s arnis.wcool matches 1.. run scoreboard players add @s arnis.heat {HEAT_NEAR_MISS}\n\
+             scoreboard players set @a[tag=arnis.at_wheel] arnis.pm {NEAR_MISS_TICKS}\n"
+        ),
+    ));
+
+    // Offences, as the driving reports them.
+    out.push(f(
+        "stolen",
+        format!(
+            "# Run as a player taking the wheel of a car from the traffic.\n\
+             execute unless score @s arnis.wcool matches 1.. run scoreboard players add @s arnis.heat {HEAT_STEAL}\n"
+        ),
+    ));
+    out.push(f(
+        "bump",
+        format!(
+            "# Run as a car that ran into something. A police car ramming a driven car slows it down;\n\
+             # a driver hitting cars at speed, or stopping short of people, is reported.\n\
+             execute if entity @s[tag=arnis.police] if score #av arnis.car >= #w_knock arnis.car as @e[type=marker,tag=arnis.car.bumped,tag=arnis.car.driven,tag=!arnis.police] run function arnis:cars/police/rammed\n\
+             execute if entity @s[tag=arnis.police] run return 0\n\
+             scoreboard players set #heat arnis.car 0\n\
+             execute if score #hit arnis.car matches 2 if score #av arnis.car >= #w_miss arnis.car run scoreboard players set #heat arnis.car {HEAT_NEAR_MISS}\n\
+             execute if score #hit arnis.car matches 1 if score #av arnis.car >= #w_knock arnis.car if entity @e[tag=arnis.car.bumped] run scoreboard players set #heat arnis.car {HEAT_CRASH}\n\
+             execute if score #hit arnis.car matches 1 if score #av arnis.car >= #w_knock arnis.car if entity @e[tag=arnis.car.bumped,tag=arnis.police] run scoreboard players set #heat arnis.car {HEAT_RAM_POLICE}\n\
+             execute if score #heat arnis.car matches 1.. as @a[tag=arnis.at_wheel] unless score @s arnis.wcool matches 1.. run scoreboard players operation @s arnis.heat += #heat arnis.car\n"
+        ),
+    ));
+    out.push(f(
+        "rammed",
+        "scoreboard players operation @s arnis.wv *= #6 arnis.car\n\
+         scoreboard players operation @s arnis.wv /= #10 arnis.car\n",
+    ));
+    out.push(f("speedo", speedo()));
+    out.push(f("hud", hud(None)));
+    out.push(f("hud_reverse", hud(Some(true))));
+    out
+}
+
+/// The chase for the Bedrock script: the same rules, in blocks and ticks, the police car's
+/// size as `bedrock_kind` gives it, and where caught players are brought.
+pub fn bedrock_rules(
+    scale: f64,
+    kind: serde_json::Value,
+    refuges: &[([f64; 3], Refuge)],
+) -> serde_json::Value {
+    let s = scale.clamp(0.05, 3.0);
+    let v = |mps: f64| mps * s / 20.0;
+    let said = |which: &Refuge| match which {
+        Refuge::Station => "Brought to the police station",
+        Refuge::TownHall => "Brought to the town hall",
+        Refuge::Spawn => "Let go with a warning",
+    };
+    serde_json::json!({
+        "kind": kind,
+        "heat": {
+            "steal": HEAT_STEAL,
+            "crash": HEAT_CRASH,
+            "ram": HEAT_RAM_POLICE,
+            "near_miss": HEAT_NEAR_MISS,
+            "max": HEAT_MAX,
+            "stars": STARS,
+            "speeding": SPEEDING_KMH,
+            "lost_after": LOST_AFTER,
+            "cool_down": COOL_DOWN,
+            "grace": GRACE,
+        },
+        "near_miss": v(NEAR_MISS_MPS),
+        "seen": SEEN,
+        "units": UNITS,
+        "units_all": UNITS_ALL,
+        "spawn": [SPAWN_NEAR, SPAWN_FAR, SPAWN_HIDDEN],
+        "give_up": GIVE_UP,
+        "hunt": HUNT,
+        "speeds": {
+            "top": v(TOP_MPS),
+            "bend": v(BEND_MPS),
+            "corner": v(CORNER_MPS),
+            "close": v(CLOSE_MPS),
+            "near": v(NEAR_MPS),
+            "creep": v(CREEP_MPS),
+            "patrol": v(PATROL_MPS),
+            "start": v(NEW_UNIT_MPS),
+        },
+        "look": [LOOK_BLOCKS, LOOK_PER_MPS * 20.0 / s],
+        "wheel_rate": f64::from(WHEEL_RATE) / 100.0,
+        "bust": [BUST_CLOSE, BUST_FAR, BUST_POINTS],
+        "bust_speed": v(BUST_MPS),
+        "pull_over": [PULL_OVER, PULL_OVER_STEPS, PULL_OVER_TICKS],
+        "stuck": [STUCK_TICKS, BACK_OUT_TICKS, GIVE_UP_STUCK, BLOCKED_TICKS],
+        "patrol_seconds": PATROL_SECONDS,
+        "no_progress": NO_PROGRESS_SECONDS,
+        "near_miss_ticks": NEAR_MISS_TICKS,
+        "siren_ticks": SIREN_TICKS,
+        "refuges": refuges
+            .iter()
+            .map(|([x, y, z], which)| serde_json::json!([x, y, z, said(which)]))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// The function that brings a caught player to the nearest refuge, if there is one: the
+/// refuges by how far they are, in rings, the first within each ring further out.
+fn refuge_function(refuges: &[([f64; 3], Refuge)]) -> String {
+    let mut out = String::new();
+    if refuges.is_empty() {
+        out.push_str(
+            "# Nowhere to bring the player: they are let go where they were caught.\n\
+             title @s subtitle {\"text\":\"The police took the car\",\"color\":\"gray\"}\n",
+        );
+        return out;
+    }
+    for ring in [64, 128, 256, 512, 1024, 2048, 4096, 30_000_000] {
+        for ([x, y, z], which) in refuges {
+            let said = match which {
+                Refuge::Station => "Brought to the police station",
+                Refuge::TownHall => "Brought to the town hall",
+                Refuge::Spawn => "Let go with a warning",
+            };
+            let _ = writeln!(
+                out,
+                "execute positioned {x:.2} {y:.2} {z:.2} if entity @s[distance=..{ring}] run return run function arnis:cars/police/brought {{x:{x:.2},y:{y:.2},z:{z:.2},said:\"{said}\"}}"
+            );
+        }
+    }
+    out
+}
+
+/// The text of the stars, `n` lit, then the speed while driving (reversing or not), then a
+/// warning while a police car is about to catch the player.
+fn stars_json(n: usize, driving: Option<bool>, stop: bool) -> String {
+    let mut parts = vec![
+        format!(
+            "{{\"text\":\"{}\",\"color\":\"gold\"}}",
+            "\u{2605}".repeat(n)
+        ),
+        format!(
+            "{{\"text\":\"{}\",\"color\":\"dark_gray\"}}",
+            "\u{2605}".repeat(5 - n)
+        ),
+    ];
+    if let Some(reverse) = driving {
+        parts.push("{\"text\":\"   \"}".to_string());
+        if reverse {
+            parts.push("{\"text\":\"R  \",\"color\":\"gold\"}".to_string());
+        }
+        parts.push(
+            "{\"score\":{\"name\":\"#kmh\",\"objective\":\"arnis.car\"},\"color\":\"white\"}"
+                .to_string(),
+        );
+        parts.push("{\"text\":\" km/h\",\"color\":\"gray\"}".to_string());
+    }
+    if stop {
+        parts.push("{\"text\":\"   Stop, police!\",\"color\":\"red\"}".to_string());
+    }
+    format!("[{}]", parts.join(","))
+}
+
+/// The stars on screen, run as the player: `driving` with the speed too.
+fn hud(driving: Option<bool>) -> String {
+    let mut out = String::new();
+    for stop in [true, false] {
+        for n in 1..=5 {
+            let _ = writeln!(
+                out,
+                "execute if score @s arnis.wanted matches {n}{} run return run title @s actionbar {}",
+                if stop {
+                    " if score @s arnis.bust matches 1.."
+                } else {
+                    ""
+                },
+                stars_json(n, driving, stop)
+            );
+        }
+    }
+    out
+}
+
+/// The speedometer while the chase is on, run as the driver with the speed in #kmh: speeding
+/// counts unless the police lost sight of them, and any stars come before the speed.
+fn speedo() -> String {
+    let mut out = format!(
+        "execute if score @s arnis.pm matches 1.. run scoreboard players remove @s arnis.pm 4\n\
+         scoreboard players set #seen arnis.car 1\n\
+         execute if score @s arnis.lost matches {LOST_AFTER}.. run scoreboard players set #seen arnis.car 0\n"
+    );
+    for (kmh, heat) in SPEEDING_KMH {
+        let _ = writeln!(
+            out,
+            "execute if score #seen arnis.car matches 1 if score #kmh arnis.car matches {kmh}.. unless score @s arnis.wcool matches 1.. run scoreboard players add @s arnis.heat {heat}"
+        );
+    }
+    out.push_str(
+        "execute unless score @s arnis.wanted matches 1.. if score #v arnis.car matches 0.. run return run title @s actionbar [{\"score\":{\"name\":\"#kmh\",\"objective\":\"arnis.car\"},\"color\":\"white\"},{\"text\":\" km/h\",\"color\":\"gray\"}]\n\
+         execute unless score @s arnis.wanted matches 1.. run return run title @s actionbar [{\"text\":\"R  \",\"color\":\"gold\"},{\"score\":{\"name\":\"#kmh\",\"objective\":\"arnis.car\"},\"color\":\"white\"},{\"text\":\" km/h\",\"color\":\"gray\"}]\n\
+         execute if score #v arnis.car matches ..-1 run return run function arnis:cars/police/hud_reverse\n",
+    );
+    out.push_str(&hud(Some(false)));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    fn files(refuges: Vec<([f64; 3], Refuge)>) -> HashMap<String, String> {
+        pack_files(&Setup {
+            size: 1.0,
+            scale: 1.0,
+            geometry: "{l:2.350d,w:0.900d,a:1.410d,b:2820,t:1016}".to_string(),
+            refuges,
+        })
+        .into_iter()
+        .collect()
+    }
+
+    #[test]
+    fn every_function_the_chase_calls_is_in_it_and_macros_have_variables() {
+        let files = files(vec![([10.5, 64.0, 20.5], Refuge::Station)]);
+        let names: HashSet<String> = files
+            .keys()
+            .map(|p| {
+                p.trim_start_matches("data/arnis/function/")
+                    .trim_end_matches(".mcfunction")
+                    .to_string()
+            })
+            .collect();
+        // What the base pack and the driving provide.
+        let elsewhere = [
+            "cars/claim",
+            "cars/despawn",
+            "cars/arrive",
+            "cars/seat_move",
+            "cars/wheel/column",
+        ];
+        for (path, text) in &files {
+            for line in text.lines() {
+                assert!(
+                    !line.starts_with('$') || line.contains("$("),
+                    "{path}: a macro line without a variable fails to load: {line}"
+                );
+                for call in line.split("function arnis:").skip(1) {
+                    let name = call.split([' ', '\n']).next().unwrap();
+                    assert!(
+                        names.contains(name) || elsewhere.contains(&name),
+                        "{path} calls {name}, which is nowhere"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_stars_come_with_the_heat_and_go_out_of_sight() {
+        let files = files(Vec::new());
+        let stars = &files["data/arnis/function/cars/police/stars.mcfunction"];
+        for (k, heat) in STARS.iter().enumerate() {
+            assert!(stars.contains(&format!(
+                "matches {heat}.. run scoreboard players set @s arnis.wanted {}",
+                k + 1
+            )));
+        }
+        const {
+            // Stealing a car alone is a star, and five stars are as far as it goes.
+            assert!(HEAT_STEAL >= STARS[0] && HEAT_MAX >= STARS[4]);
+            // Out of sight, even five stars are gone within two minutes.
+            assert!(LOST_AFTER + HEAT_MAX / COOL_DOWN < 120);
+        }
+        // A police car outruns a car a player drives, a little.
+        assert!((27.0..35.0).contains(&TOP_MPS));
+    }
+
+    #[test]
+    fn a_caught_player_goes_to_the_nearest_refuge_or_stays_without_one() {
+        let none = files(Vec::new());
+        let text = &none["data/arnis/function/cars/police/refuge.mcfunction"];
+        assert!(!text.contains("brought"));
+        let two = files(vec![
+            ([0.5, 70.0, 0.5], Refuge::Station),
+            ([900.5, 64.0, 0.5], Refuge::Station),
+        ]);
+        let text = &two["data/arnis/function/cars/police/refuge.mcfunction"];
+        let first: Vec<&str> = text.lines().take(2).collect();
+        assert!(first[0].contains("distance=..64]") && first[0].contains("x:0.50"));
+        assert!(first[1].contains("distance=..64]") && first[1].contains("x:900.50"));
+        assert!(text
+            .lines()
+            .last()
+            .unwrap()
+            .contains("distance=..30000000]"));
+    }
+
+    #[test]
+    fn stations_come_first_then_town_halls_then_the_spawn() {
+        let road = |x: f64, z: f64| (x.abs() < 1000.0).then_some([x, 64.0, z]);
+        let map = [
+            (5.0, 5.0, Refuge::TownHall),
+            (100.0, 0.0, Refuge::Station),
+            (5000.0, 0.0, Refuge::Station),
+        ];
+        let picked = pick_refuges(&map, Some((0.0, 0.0)), road);
+        assert_eq!(picked, vec![([100.0, 64.0, 0.0], Refuge::Station)]);
+        let picked = pick_refuges(&map[..1], Some((0.0, 0.0)), road);
+        assert_eq!(picked, vec![([5.0, 64.0, 5.0], Refuge::TownHall)]);
+        let picked = pick_refuges(&[], Some((7.0, 3.0)), road);
+        assert_eq!(picked, vec![([7.0, 64.0, 3.0], Refuge::Spawn)]);
+        assert!(pick_refuges(&[], None, road).is_empty());
+    }
+
+    #[test]
+    fn the_car_and_its_light_bar_are_drawn_and_the_siren_is_mono_vorbis() {
+        let looks = looks();
+        assert_eq!(looks.len(), 4);
+        assert_eq!(looks[0].colours[0], SILVER);
+        assert_eq!(looks[0].colours[2], BLUE);
+        // An Ogg stream of Vorbis in one channel: the game only places mono sounds in the world.
+        assert_eq!(&SIREN[..4], b"OggS");
+        let vorbis = SIREN.windows(7).position(|w| w == b"\x01vorbis").unwrap();
+        assert_eq!(SIREN[vorbis + 11], 1, "channels");
+        let body = body(1.0);
+        assert_eq!(body.matches("summon item_display").count(), 3);
+        assert!(body.contains("arnis:vehicle/car_police_std"));
+        assert!(body.contains("arnis:vehicle/police_bar_off_std"));
+        assert!(body.contains("arnis:vehicle/car_police_brake"));
+    }
+}

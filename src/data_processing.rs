@@ -2184,6 +2184,7 @@ pub fn generate_world_with_options(
             train_network.as_ref(),
             extras.traffic_lights,
             crossings.as_deref(),
+            extras.police,
         );
         looks.extend(ship_plan.iter().flat_map(|plan| plan.possible_looks()));
         let parked = parked_looks(parked_car_models);
@@ -2198,6 +2199,11 @@ pub fn generate_world_with_options(
     }
 
     // The elements are gone by the time the pack is written.
+    let police_refuges = if extras.police {
+        crate::element_processing::police::refuges_on_map(&elements)
+    } else {
+        Vec::new()
+    };
     let extras_places = extras.wants_places().then(|| {
         let (mut places, settlement) = crate::datapack::discoveries::collect(&elements, &xzbbox);
         let rel = |x: i32, z: i32| {
@@ -3371,10 +3377,22 @@ pub fn generate_world_with_options(
         );
         // Every editor is done laying rails, so the record can be read in place.
         let laid = rail_heights.as_ref().and_then(|h| h.lock().ok());
+        let chase = extras
+            .police
+            .then(|| crate::element_processing::cars::Chase {
+                on_map: police_refuges.clone(),
+                spawn: Some(
+                    options
+                        .spawn_point
+                        .unwrap_or_else(|| xzbbox.default_spawn()),
+                )
+                .map(|(x, z)| (f64::from(x), f64::from(z))),
+            });
         match crate::bedrock_addon::vehicles(
             car_network.as_deref(),
             train_network.as_ref(),
             |way, x, z| laid.as_ref().and_then(|m| m.get(&(way, x, z)).copied()),
+            chase.as_ref(),
         ) {
             Some(addon) => {
                 editor.set_bedrock_addon(addon);
@@ -3599,15 +3617,32 @@ pub fn generate_world_with_options(
         };
         extras.crossings = !crossing_functions.is_empty();
         // The boats are on the train network by now.
-        let vehicle_pack = crate::vehicle_models::java_pack(
+        let mut vehicle_pack = crate::vehicle_models::java_pack(
             &pack_looks(
                 car_network.as_deref(),
                 train_network.as_ref(),
                 extras.traffic_lights,
                 crossings.as_deref(),
+                extras.police,
             ),
             &parked_looks(parked_car_models),
         );
+        if extras.police {
+            vehicle_pack.extend(crate::element_processing::police::sound_files());
+        }
+        // Where a caught player is brought when the map has no police station or town hall.
+        let chase = extras
+            .police
+            .then(|| crate::element_processing::cars::Chase {
+                on_map: police_refuges,
+                spawn: Some(
+                    options
+                        .spawn_point
+                        .or_else(|| crate::map_item::read_spawn_xz(&output_path))
+                        .unwrap_or_else(|| xzbbox.default_spawn()),
+                )
+                .map(|(x, z)| (f64::from(x), f64::from(z))),
+            });
         let legacy = (!java_version.item_models()).then(|| {
             let mut numbers = crate::java_version::model_numbers();
             let car_numbers = car_network
@@ -3650,7 +3685,7 @@ pub fn generate_world_with_options(
                     functions.extend(net.body_functions());
                     functions.push(net.kind_function());
                     functions.push(net.seat_function());
-                    functions.extend(net.driving_files());
+                    functions.extend(net.driving_files(chase.as_ref()));
                     functions.push((
                         "data/arnis/function/cars/network.mcfunction".to_string(),
                         net.storage_function(),
@@ -3743,7 +3778,11 @@ fn pack_looks(
     trains: Option<&crate::element_processing::trains::TrainNetwork>,
     signals: bool,
     crossings: Option<&crate::element_processing::level_crossings::CrossingPlan>,
+    police: bool,
 ) -> Vec<crate::vehicle_models::Look> {
+    let police = police
+        .then(crate::element_processing::police::looks)
+        .unwrap_or_default();
     cars.iter()
         .flat_map(|net| net.java_looks())
         .chain(trains.iter().flat_map(|net| net.java_looks()))
@@ -3754,6 +3793,7 @@ fn pack_looks(
                 .flatten(),
         )
         .chain(crossings.iter().flat_map(|plan| plan.looks()))
+        .chain(police)
         .collect()
 }
 

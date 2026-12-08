@@ -499,6 +499,14 @@ pub struct Args {
     #[arg(long, alias = "moving-cars", default_value_t = false)]
     pub moving_vehicles: bool,
 
+    /// Police chase, with --moving-vehicles: taking a car from the traffic, crashing into
+    /// cars, nearly running people over and speeding make you wanted, one star to five.
+    /// Police cars come with lights and sirens, the traffic pulls over for them, and standing
+    /// still next to one for a few seconds gets you caught and brought to the nearest police
+    /// station. Out of their sight, the stars go. Java 1.21.4+ or Bedrock 1.21.120+.
+    #[arg(long, default_value_t = false)]
+    pub police_chase: bool,
+
     /// People who walk the mapped footways, sidewalks, squares, pedestrian streets and
     /// paths, busier by day and near shops and sights, waiting at kerbs and, with
     /// --traffic-lights, for the green man. Cars stop for them. Java 1.21.9+ shows them as mannequins in the
@@ -1703,6 +1711,7 @@ pub fn apply_body_defaults(args: &mut Args) {
     args.traffic_lights = false;
     args.discoveries = false;
     args.moving_vehicles = false;
+    args.police_chase = false;
     args.pedestrians = false;
     // Nothing lives there, and the one barren biome would still spawn zombies.
     args.mob_spawning = MobSpawning::Off;
@@ -1907,11 +1916,13 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
         (args.disasters, "--disasters"),
         (args.body_gravity, "--body-gravity"),
         (args.moving_vehicles, "--moving-vehicles"),
+        (args.police_chase, "--police-chase"),
         (args.pedestrians, "--pedestrians"),
     ];
     if !args.java() {
-        // Bedrock runs the vehicles from an add-on of its own.
-        let java_only = |flag: &str| args.sandbox() || flag != "--moving-vehicles";
+        // Bedrock runs the vehicles and the chase from an add-on of its own.
+        let java_only =
+            |flag: &str| args.sandbox() || !matches!(flag, "--moving-vehicles" | "--police-chase");
         if let Some((_, flag)) = extras.iter().find(|(on, flag)| *on && java_only(flag)) {
             return Err(format!(
                 "{flag} runs from a Java Edition data pack and is not available for Bedrock, Luanti or Hytale worlds."
@@ -1926,6 +1937,18 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
     }
     if args.body_gravity && args.body.is_earth() {
         return Err("--body-gravity only applies to --body moon or --body mars.".to_string());
+    }
+    if args.police_chase && !args.moving_vehicles {
+        return Err(
+            "--police-chase needs --moving-vehicles, whose cars it chases you in.".to_string(),
+        );
+    }
+    // The police cars are drawn by item models and driven by the keys' driving.
+    if args.police_chase && args.java() && !args.mc_version.item_models() {
+        return Err(format!(
+            "--police-chase does not run in a world for Minecraft {}. Use the default, 1.21.4 or newer.",
+            args.mc_version.name()
+        ));
     }
 
     if args.mc_version != JavaVersion::default() {
