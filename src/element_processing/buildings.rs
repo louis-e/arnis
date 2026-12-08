@@ -4829,6 +4829,8 @@ fn modern_accent_for(
                 | BuildingCategory::Default
         )
         || is_glass_wall(wall_block)
+        // Concrete bands and panels do not belong on a timber front.
+        || is_timber(wall_block)
     {
         return None;
     }
@@ -7276,6 +7278,55 @@ fn housing_scale(building_type: &str) -> bool {
         "static_caravan",
     ];
     TYPES.contains(&building_type) || building_type == "yes"
+}
+
+/// The age an undated free-standing building's type and shape give away; old fabric stands in rows.
+fn inferred_era(
+    element: &ProcessedWay,
+    building_type: &str,
+    storeys: f64,
+    attached: bool,
+    scale: f64,
+) -> ArchEra {
+    if attached || building_tag(&element.tags, "wikidata").is_some() {
+        return ArchEra::Unknown;
+    }
+    let footprint_m2 = outline_area(&element.nodes) / (scale * scale);
+    match building_type {
+        "office" => ArchEra::Contemporary,
+        "retail" | "commercial" | "supermarket" if footprint_m2 >= 400.0 => ArchEra::Contemporary,
+        // A long thin slab of flats; an untyped one only with its height mapped, not guessed.
+        "apartments" | "residential" | "yes"
+            if storeys >= 4.0 && (building_type != "yes" || has_mapped_height(&element.tags)) =>
+        {
+            let (long, deep) = outline_extent(&element.nodes);
+            let (long, deep) = (long / scale, deep / scale);
+            if long >= 35.0 && deep <= 18.0 && long >= 2.5 * deep {
+                ArchEra::PostWarPanel
+            } else {
+                ArchEra::Unknown
+            }
+        }
+        _ => ArchEra::Unknown,
+    }
+}
+
+/// Length of an outline along its longest wall and its depth across it.
+fn outline_extent(nodes: &[ProcessedNode]) -> (f64, f64) {
+    let longest = nodes
+        .windows(2)
+        .map(|w| (f64::from(w[1].x - w[0].x), f64::from(w[1].z - w[0].z)))
+        .max_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)));
+    let Some((dx, dz)) = longest.filter(|d| d.0.hypot(d.1) > 0.0) else {
+        return (0.0, 0.0);
+    };
+    let len = dx.hypot(dz);
+    let (ux, uz) = (dx / len, dz / len);
+    let span = |f: &dyn Fn(f64, f64) -> f64| {
+        let vals = nodes.iter().map(|n| f(f64::from(n.x), f64::from(n.z)));
+        vals.clone().fold(f64::MIN, f64::max) - vals.fold(f64::MAX, f64::min)
+    };
+    (span(&|x, z| x * ux + z * uz), span(&|x, z| z * ux - x * uz))
 }
 
 /// Block height of an upper floor: from mapped height and levels, else 3 for housing, else 4.
@@ -13803,6 +13854,11 @@ fn generate_corner_quoins(
     if config.wall_block == quoin_block || !(config.dressed || house) {
         return;
     }
+    // Stone quoins dress a town front; an undated one- or two-storey building is plain.
+    let low = config.building_height < 3 * config.floor_cycle;
+    if config.dressed && config.era == ArchEra::Unknown && low {
+        return;
+    }
 
     // Too-small buildings look odd with quoins
     let bounds = BuildingBounds::from_nodes(&element.nodes);
@@ -16809,6 +16865,15 @@ pub fn generate_buildings(
             business: hosts_business(ctx.interior_uses.tenants(element.id)),
         }
     };
+    if era == ArchEra::Unknown && !element.tags.contains_key("building:part") {
+        era = inferred_era(
+            element,
+            building_type,
+            storeys,
+            roof_ctx.attached,
+            scale_factor,
+        );
+    }
     // The street and run the building fronts, taken from the whole map.
     let run_id = ctx.row_runs.get(element.id);
     let (street_seed, run_seed) = run_id.map_or((None, group_seed), |r| (r.street, r.run));
@@ -17279,6 +17344,7 @@ pub fn generate_buildings(
             let chance = match (era, category) {
                 (ArchEra::HistoricOrnate, _) | (_, BuildingCategory::Historic) => 1.0,
                 (ArchEra::TraditionalPreWar, _) => 0.6,
+                // An undated building of one or two storeys is a plain house or a post-war one.
                 (
                     ArchEra::Unknown,
                     BuildingCategory::Residential
@@ -17286,7 +17352,7 @@ pub fn generate_buildings(
                     | BuildingCategory::Commercial
                     | BuildingCategory::Hotel
                     | BuildingCategory::Office,
-                ) => 0.5,
+                ) if effective_building_height >= 3 * floor_cycle => 0.5,
                 _ => 0.0,
             } * if brick { 0.6 } else { 1.0 };
             chance > 0.0 && element_rng(group_seed ^ 0xFA5C_4E40_0000_0001).random_bool(chance)
@@ -29934,6 +30000,32 @@ mod style_tests {
     }
 
     #[test]
+    fn an_undated_slab_or_office_standing_free_takes_its_likely_age() {
+        use crate::element_processing::building_test_support::rect_way;
+        let slab = rect_way(1, 0, 0, 58, 11, &[("building", "yes"), ("height", "17")]);
+        let guessed = rect_way(4, 0, 0, 58, 11, &[("building", "yes")]);
+        let block = rect_way(2, 0, 0, 30, 14, &[("building", "apartments")]);
+        let office = rect_way(3, 0, 0, 44, 13, &[("building", "office")]);
+        let era = |w: &ProcessedWay, storeys, attached| {
+            inferred_era(
+                w,
+                BuildingCategory::building_type(w),
+                storeys,
+                attached,
+                1.0,
+            )
+        };
+        assert_eq!(era(&slab, 5.0, false), ArchEra::PostWarPanel);
+        assert_eq!(era(&guessed, 5.0, false), ArchEra::Unknown);
+        // Old fabric stands in rows; a short block or a low one says nothing.
+        assert_eq!(era(&slab, 5.0, true), ArchEra::Unknown);
+        assert_eq!(era(&slab, 3.0, false), ArchEra::Unknown);
+        assert_eq!(era(&block, 5.0, false), ArchEra::Unknown);
+        assert_eq!(era(&office, 2.0, false), ArchEra::Contemporary);
+        assert_eq!(era(&office, 2.0, true), ArchEra::Unknown);
+    }
+
+    #[test]
     fn nordic_houses_are_painted_boards_without_shutters() {
         use crate::element_processing::building_test_support::rect_way;
         let house = rect_way(9, 0, 0, 10, 8, &[("building", "house")]);
@@ -32946,7 +33038,12 @@ mod facade_integration_tests {
         assert!(hot > 0, "no window unit on two dozen Mumbai walk-ups");
 
         // Not in Europe, not on offices or modern blocks.
-        let office: &[(&str, &str)] = &[("building", "office"), ("building:levels", "6")];
+        // Brick, so no smooth stone pier between two panes reads as a unit.
+        let office: &[(&str, &str)] = &[
+            ("building", "office"),
+            ("building:levels", "6"),
+            ("building:material", "brick"),
+        ];
         let modern: &[(&str, &str)] = &[
             ("building", "apartments"),
             ("building:levels", "6"),
