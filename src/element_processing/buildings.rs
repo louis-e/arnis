@@ -1977,8 +1977,7 @@ const JAPAN_HOUSE_WALLS: WallPool = &[
     (SMOOTH_STONE, 4),
 ];
 
-/// Low Japanese houses in a row: old dark timber fronts, and the mortar and siding of the
-/// new houses packed between them.
+/// Old low Japanese houses in a row: dark timber fronts beside mortar and plaster.
 const JAPAN_TOWNHOUSE_WALLS: WallPool = &[
     (DARK_OAK_PLANKS, 14),
     (SPRUCE_PLANKS, 10),
@@ -6514,7 +6513,7 @@ fn determine_wall_block(
         ),
     };
     let pool = typology.and_then(|t| {
-        townhouse_pool(category, t, building_height, ctx)
+        townhouse_pool(category, era, t, building_height, ctx)
             .or_else(|| {
                 matches!(t, WallTypology::House | WallTypology::Traditional)
                     .then(|| row_houses::row_wall_pool(ctx))
@@ -6534,14 +6533,16 @@ fn determine_wall_block(
     get_wall_block_for_category(category, era, climate, rng)
 }
 
-/// A low house in a Japanese row is as often an old wooden townhouse as a new one.
+/// A low old house in a Japanese row is a wooden townhouse; a newer one takes the ordinary pool.
 fn townhouse_pool(
     category: BuildingCategory,
+    era: ArchEra,
     typology: WallTypology,
     building_height: i32,
     ctx: &RoofContext,
 ) -> Option<WallPool> {
     (ctx.materials == MaterialRegion::Japan
+        && matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
         && ctx.attached
         && matches!(typology, WallTypology::House | WallTypology::Traditional)
         && matches!(
@@ -30523,6 +30524,28 @@ mod style_tests {
         assert_eq!(era(&office, 2.0, false), ArchEra::Unknown);
         assert_eq!(era(&deep_office, 3.0, false), ArchEra::Contemporary);
         assert_eq!(era(&deep_office, 3.0, true), ArchEra::Unknown);
+    }
+
+    #[test]
+    fn only_old_japanese_rows_take_the_timber_townhouse_walls() {
+        let ctx = RoofContext {
+            region: BuildingRegion::Other,
+            materials: MaterialRegion::Japan,
+            attached: true,
+            ..RoofContext::default()
+        };
+        let pool = |era| {
+            townhouse_pool(
+                BuildingCategory::Default,
+                era,
+                WallTypology::Traditional,
+                8,
+                &ctx,
+            )
+        };
+        assert!(pool(ArchEra::TraditionalPreWar) == Some(JAPAN_TOWNHOUSE_WALLS));
+        assert!(pool(ArchEra::Unknown).is_none());
+        assert!(pool(ArchEra::Contemporary).is_none());
     }
 
     #[test]
