@@ -2472,6 +2472,7 @@ fn piece_argv(args: &Args, world_path: &Path, flags: &[String]) -> Vec<std::ffi:
         ("--zombie-outbreak", args.zombie_outbreak),
         ("--disasters", args.disasters),
         ("--moving-vehicles", args.moving_vehicles),
+        ("--police-chase", args.police_chase),
         ("--pedestrians", args.pedestrians),
     ];
     values.extend(switches.iter().filter(|f| f.1).map(|f| f.0.to_string()));
@@ -2870,6 +2871,7 @@ fn gui_start_generation(
     zombie_outbreak: bool,
     disasters: bool,
     moving_vehicles: bool,
+    police_chase: bool,
     pedestrians: bool,
     body_gravity: bool,
     one_world: bool,
@@ -3319,6 +3321,7 @@ fn gui_start_generation(
                 zombie_outbreak,
                 disasters,
                 moving_vehicles,
+                police_chase: police_chase && moving_vehicles,
                 pedestrians,
                 live: Default::default(),
                 progress: None,
@@ -3344,6 +3347,10 @@ fn gui_start_generation(
             // above) has to apply the body rules on its own.
             // The frontend sends none of the extras 1.20.1 cannot run; this keeps a stale
             // setting out, before anything follows from it.
+            // Nor a chase without the police cars' item models.
+            if !args.mc_version.item_models() {
+                args.police_chase = false;
+            }
             if !args.mc_version.macros() {
                 args.moving_vehicles = false;
                 args.pedestrians = false;
