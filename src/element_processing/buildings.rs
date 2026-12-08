@@ -4080,8 +4080,18 @@ impl BuildingConfig {
             2
         } else {
             3
-        };
+        } + i32::from(self.four_row_housing());
         (self.start_y_offset + 1 + rows).min(self.ground_floor_top())
+    }
+
+    /// Whether this is housing the four-row variant built in storeys of four rows.
+    fn four_row_housing(&self) -> bool {
+        four_row_storeys()
+            && self.floor_cycle == 4
+            && matches!(
+                self.category,
+                BuildingCategory::House | BuildingCategory::Residential | BuildingCategory::Default
+            )
     }
 
     /// Glazed rows a punched window of an upper storey is capped at, if any.
@@ -4089,6 +4099,7 @@ impl BuildingConfig {
     /// three on the piano nobile, so a solid head row stays over each.
     fn window_row_cap(&self, h: i32) -> Option<i32> {
         let capped = self.region == BuildingRegion::Europe
+            && !self.four_row_housing()
             && !matches!(
                 self.window_archetype,
                 WindowArchetype::Ribbon
@@ -4245,6 +4256,12 @@ impl BuildingConfig {
     #[inline]
     fn glass_backed(&self) -> bool {
         self.shell_glass == ShellGlass::Backed
+    }
+
+    /// Whether punched windows look into an empty shell, which a lining behind them hides.
+    #[inline]
+    fn lined_windows(&self) -> bool {
+        self.recess_windows && self.shell_glass == ShellGlass::Plain && self.punched_windows()
     }
 
     /// What stands in the wall plane in front of curtain glass set back at
@@ -4531,6 +4548,16 @@ fn tagged_shop(tags: &HashMap<String, String>) -> bool {
                 "restaurant" | "cafe" | "bar" | "pub" | "fast_food" | "bank" | "pharmacy"
             )
         })
+}
+
+/// Flush band in a darker tone that crowns a modern flat top under its coping.
+fn crown_band_for(wall: Block) -> Option<Block> {
+    let band = if is_light_stone(wall) || wall == WHITE_TERRACOTTA {
+        POLISHED_ANDESITE
+    } else {
+        GRAY_CONCRETE
+    };
+    (band != wall && !is_glass_wall(wall)).then_some(band)
 }
 
 /// Fascia band (and sign zone) of a plain low shop or hall: two rows, three on a tall hall.
@@ -7493,6 +7520,34 @@ fn outline_extent(nodes: &[ProcessedNode]) -> (f64, f64) {
     (u.max(v), u.min(v))
 }
 
+/// Whether older housing takes storeys of four rows (`ARNIS_FOUR_ROW_STOREYS=1`), read once.
+fn four_row_storeys() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ARNIS_FOUR_ROW_STOREYS").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Housing of no mapped height that is old: dated or listed pre-war, or undated town fabric in Europe.
+fn four_row_housing(
+    element: &ProcessedWay,
+    building_type: &str,
+    era: ArchEra,
+    (lat, lon): (f64, f64),
+) -> bool {
+    let detached = matches!(
+        building_type,
+        "house" | "detached" | "bungalow" | "villa" | "cabin" | "farm" | "hut" | "static_caravan"
+    );
+    housing_scale(building_type)
+        && !matches!(building_type, "shed" | "hut" | "static_caravan")
+        && parse_building_height_tag(&element.tags).is_none()
+        && !element.tags.contains_key("building:part")
+        && match era {
+            ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar => true,
+            ArchEra::Unknown => !detached && BuildingRegion::at(lat, lon) == BuildingRegion::Europe,
+            _ => false,
+        }
+}
+
 /// Block height of an upper floor: from mapped height and levels, else 3 for housing, else 4.
 fn floor_cycle_for(
     building_type: &str,
@@ -10083,6 +10138,43 @@ fn render_entrance(
         }
     }
 
+    // A door in a window bay stands under a solid head, and so does the bay's glass beside it.
+    if config.ground == GroundFloor::Plain && config.punched_windows() {
+        let abs = config.abs_terrain_offset;
+        let head = config.start_y_offset + 3;
+        let is_glass = |b: Option<Block>| {
+            b.is_some_and(|b| {
+                b == config.window_block || b == GLASS || config.window_pane == Some(b)
+            })
+        };
+        // In the wall plane, or set back a block behind an open face.
+        let glazed = |editor: &WorldEditor, t: i32| {
+            let (x, z) = (plan.x + plan.tangent.0 * t, plan.z + plan.tangent.1 * t);
+            let face = editor.get_block_absolute(x, head + abs, z);
+            is_glass(face)
+                || (face.is_none_or(|b| b == AIR)
+                    && is_glass(editor.get_block_absolute(x - nx, head + abs, z - nz)))
+        };
+        let leaves = if plan.double { 2 } else { 1 };
+        if (0..leaves).any(|t| glazed(editor, t)) {
+            let mut span: Vec<i32> = (0..leaves).collect();
+            for (step, from) in [(-1, 0), (1, leaves - 1)] {
+                span.extend(
+                    (1..=3)
+                        .map(|d| from + step * d)
+                        .take_while(|&t| glazed(editor, t)),
+                );
+            }
+            for t in span {
+                let (x, z) = (plan.x + plan.tangent.0 * t, plan.z + plan.tangent.1 * t);
+                editor.set_block_absolute(config.trim_block, x, head + abs, z, None, Some(&[]));
+                if is_glass(editor.get_block_absolute(x - nx, head + abs, z - nz)) {
+                    editor.set_block_absolute(AIR, x - nx, head + abs, z - nz, None, Some(&[]));
+                }
+            }
+        }
+    }
+
     // Canopy: closed top-half trapdoors one block out, spanning the doorway.
     if plan.canopy {
         let span: &[i32] = if plan.double {
@@ -10636,6 +10728,25 @@ fn build_wall_ring(
             floor_cells,
             &ring_cells,
         );
+        // Two blocks in behind punched glass in an empty shell: a dark room, never daylight.
+        let lining = floor_cells
+            .filter(|_| {
+                config.lined_windows()
+                    && wc.normal != (0, 0)
+                    && !flat
+                    && !is_passage
+                    && !col.party_throughout()
+            })
+            .and_then(|f| {
+                let open = |c: (i32, i32)| f.contains(&c) && !ring_cells.contains(&c);
+                let second = (inner.0 - wc.normal.0, inner.1 - wc.normal.1);
+                (open(inner) && open(second)).then_some(second)
+            });
+        let door_rows = if facade.is_door(bx, bz) {
+            config.start_y_offset + 2
+        } else {
+            i32::MIN
+        };
         // Entrances and shop windows keep the room behind them open.
         let shop = config.shopfront_column(col);
         let backing_from = if shop {
@@ -10704,6 +10815,18 @@ fn build_wall_ring(
                         None,
                     );
                 }
+            }
+            if let Some((cx, cz)) =
+                lining.filter(|_| glazed && h > door_rows && !(shop && h <= config.lobby_top()))
+            {
+                editor.set_block_absolute(
+                    window_lining(block),
+                    cx,
+                    h + config.abs_terrain_offset,
+                    cz,
+                    None,
+                    None,
+                );
             }
             // Only behind the shop or lobby glass: the floors above can glaze
             // with the same tint.
@@ -10809,8 +10932,6 @@ struct Footing {
     /// Basement storeys built as storeys: a window's, or on a pier the lower of the windows
     /// either side, so the plinth line steps only between bays.
     storeys: i32,
-    /// The ground falls far enough for a plinth: two metres, not a kerb.
-    exposed: bool,
 }
 
 /// How far, in metres, below its own ground a footing follows the ground in front of the wall.
@@ -10839,7 +10960,6 @@ fn plan_footings(
     let s = config.start_y_offset;
     let fc = config.floor_cycle.max(3);
     let reach = multiply_scale(FOOTING_REACH, args.scale).max(1);
-    let kerb = multiply_scale(2, args.scale).max(1);
     let mut footings: Vec<Option<Footing>> = columns
         .iter()
         .map(|wc| {
@@ -10858,7 +10978,6 @@ fn plan_footings(
                 bottom,
                 windows: ((s - bottom) / fc).clamp(0, config.basement_storeys),
                 storeys: 0,
-                exposed: s - bottom >= kerb,
             })
         })
         .collect();
@@ -10937,9 +11056,8 @@ fn build_footing(
     let s = config.start_y_offset;
     let abs = config.abs_terrain_offset;
     let party = wc.facade(facade).party;
-    // A kerb-high step stays wall, and a party wall is the neighbour's too.
-    let plinth = (footing.exposed
-        && !party
+    // Every footing row in view is plinth stone; a party wall is the neighbour's.
+    let plinth = (!party
         && config.condition != BuildingCondition::Construction
         && !config.is_photo_column(bx, bz))
     .then(|| {
@@ -11010,6 +11128,16 @@ fn glass_backing_cells(
 /// shops and halls look from a sunlit street, rather than daylight through
 /// the building's other side.
 const SHOP_BACKDROP: Block = GRAY_CONCRETE;
+
+/// What a punched window of an empty shell shows two blocks in: a dark room, a shade lighter
+/// behind clear glass, where black would read as a hole.
+fn window_lining(glass: Block) -> Block {
+    if matches!(glass, GLASS | GLASS_PANE) {
+        CYAN_TERRACOTTA
+    } else {
+        GRAY_CONCRETE
+    }
+}
 
 /// The cell a shopfront column's backdrop stands in: three blocks in, so a
 /// shallow room shows behind the glass set back into the first. None with
@@ -12922,7 +13050,7 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
         // their window columns but glaze only part of the storey.
         let rows = if config.attic_style && role == FloorRole::Top {
             floor_row == config.floor_cycle - 1
-        } else if config.top_treatment && role == FloorRole::Top && config.floor_cycle >= 3 {
+        } else if config.top_treatment && role == FloorRole::Top && config.floor_cycle >= 4 {
             floor_row < config.floor_cycle - 1
         } else {
             archetype_allows_window(config.window_archetype, floor_row, config.floor_cycle)
@@ -14220,6 +14348,19 @@ fn generate_corner_quoins(
     if config.dressed && config.era == ArchEra::Unknown && low {
         return;
     }
+    // On a front under 8 m between party walls a quoin would be a stripe down half of it.
+    let party = facade
+        .segments
+        .iter()
+        .flatten()
+        .any(|s| s.class == FacadeClass::Party);
+    let front_m = facade
+        .front_segment
+        .and_then(|i| facade.segments[i].as_ref())
+        .map(|s| f64::from(s.len) / editor.scale());
+    if party && front_m.is_some_and(|m| m < 8.0) {
+        return;
+    }
 
     // Too-small buildings look odd with quoins
     let bounds = BuildingBounds::from_nodes(&element.nodes);
@@ -14532,11 +14673,20 @@ fn generate_window_frames(
         if config.surrounds && !wc.stepped {
             let head =
                 |c: ColumnFacade, h: i32| glazed_at(h - 1, config, c) && !glazed_at(h, config, c);
+            // A jamb only where the pier is wide enough to keep wall between two: a narrow
+            // pier stays wall and its windows keep their heads alone.
+            let wide_pier = |s: i32| {
+                (1..=2).all(|d| {
+                    let pos = wc.pos - s * d;
+                    (0..wc.upper.len).contains(&pos) && !wc.slot_at(-s * d).is_window()
+                })
+            };
             let neighbours: Vec<ColumnFacade> = if slot.is_window() {
                 vec![col]
             } else {
                 [-1, 1]
                     .into_iter()
+                    .filter(|&s| wide_pier(s))
                     .map(|s| wc.slot_at(s))
                     .filter(|s| s.is_window())
                     .map(|s| ColumnFacade { slot: s, ..col })
@@ -14595,10 +14745,13 @@ fn generate_window_frames(
             }
         }
 
-        // The bands between storeys.
+        // The bands between storeys: a proud sill only under the piano nobile of a storey of four
+        // rows or more, where it does not crowd the head of the window below.
         for h in (config.ground_floor_top() + 1)..top_h {
             let sill_window = slot.is_wide_window() || row_window(config, slot);
-            if config.floor_row(h) != 0 || !sills || !proud || !sill_window || col.stair {
+            let nobile = config.floor_cycle >= 4 && config.nobile_storey(h);
+            if config.floor_row(h) != 0 || !sills || !proud || !sill_window || col.stair || !nobile
+            {
                 continue;
             }
             if glazed_at(h + 1, config, col) {
@@ -14622,17 +14775,6 @@ fn generate_window_frames(
                     }
                 }
             }
-        }
-        // Ground-floor windows sit on the plinth row.
-        if sills
-            && proud
-            && (slot.is_wide_window() || row_window(config, slot))
-            && !col.stair
-            && !door_column
-            && !config.shopfront_column(col)
-            && glazed_at(config.start_y_offset + 2, config, col)
-        {
-            place(editor, &sill, config.start_y_offset + 1);
         }
 
         // Shutters hang on a pier beside a window, where the pier is wide
@@ -15371,7 +15513,7 @@ fn generate_window_life(
                             behind.0,
                             h + abs,
                             behind.1,
-                            Some(&[AIR]),
+                            Some(&[AIR, GRAY_CONCRETE, CYAN_TERRACOTTA]),
                             None,
                         );
                     }
@@ -15388,13 +15530,23 @@ fn generate_window_life(
             if config.floor_row(h) != 0
                 || !glazed_at(h + 1, config, col)
                 || !window_box_at(config, wc, h)
-                || editor.get_block_absolute(lx, h + abs, lz) != Some(sill)
+                || !(empty(editor, lx, h, lz)
+                    || editor.get_block_absolute(lx, h + abs, lz) == Some(sill))
                 || !empty(editor, lx, h + 1, lz)
                 || !empty(editor, fx, h, fz)
                 || !empty(editor, fx, h + 1, fz)
             {
                 continue;
             }
+            // A box stands on a ledge of its own where the window has no sill.
+            editor.set_block_with_properties_absolute(
+                make_top_slab(sill),
+                lx,
+                h + abs,
+                lz,
+                Some(&[AIR]),
+                None,
+            );
             let flowering =
                 coord_rng(bx, bz.wrapping_add(h * 13), config.element_id ^ 0xF10B).random_bool(0.6);
             let plant = if flowering {
@@ -15448,7 +15600,20 @@ fn generate_facade_cornices(
         && ((masonry && floors >= if europe { 2 } else { 3 })
             || config.ground == GroundFloor::Shopfront
             || config.row.is_some_and(|k| k.courses));
-    if !masonry && !string_course {
+    // Every flat top of two storeys or more is crowned: old brick and stone by a cornice, the
+    // rest by a flush band under the coping.
+    let flat_top = !has_sloped_roof
+        && floors >= 2
+        && config.top_band.is_none()
+        && config.zoning.is_none()
+        && !config.use_accent_roof_line;
+    let modern = matches!(config.era, ArchEra::PostWarPanel | ArchEra::Contemporary);
+    let cornice = masonry || (flat_top && !modern && is_masonry_wall(config.own_wall()));
+    let band = flat_top
+        .then(|| crown_band_for(config.wall_block))
+        .flatten()
+        .filter(|_| !cornice);
+    if !cornice && !string_course && band.is_none() {
         return;
     }
     let top_h = config.start_y_offset + config.building_height;
@@ -15493,7 +15658,20 @@ fn generate_facade_cornices(
             continue;
         }
         // A false front carries the cornice above the roof instead.
-        let crowned = masonry && !facade.is_false_front(wc.x, wc.z);
+        let crowned = cornice && !facade.is_false_front(wc.x, wc.z);
+        if let Some(band) = band {
+            let parapet = if config.has_parapet { 2 } else { 1 };
+            for (d, over) in (1..=parapet).zip([config.wall_block, AIR]) {
+                editor.set_block_absolute(
+                    band,
+                    wc.x,
+                    top_h + d + config.abs_terrain_offset,
+                    wc.z,
+                    Some(&[over]),
+                    None,
+                );
+            }
+        }
         // A stepped wall keeps its cornice and courses flush, in trim stone.
         if wc.stepped {
             let mut flush = |h: i32| {
@@ -15559,15 +15737,13 @@ fn generate_facade_cornices(
                 place(upside_down_stair(stair, facing), top_h - 1);
             }
         }
+        // Courses lie flush in trim stone: a ledge on every floor reads as shelves.
+        let mut flush: Vec<i32> = Vec::new();
         // A row kit's courses run on straight walls only.
         if config.coursed || config.row.is_some_and(|k| k.courses) {
-            for h in (course_h + 2)..(top_h - 1) {
-                if config.floor_row(h) == 0 {
-                    place(ledge.clone(), h);
-                }
-            }
+            flush.extend(((course_h + 2)..(top_h - 1)).filter(|&h| config.floor_row(h) == 0));
         } else if let Some(h) = attic_course {
-            place(ledge.clone(), h);
+            flush.push(h);
         }
         if let Some(zoning) = config.zoning {
             // The belt over the base stands out a block further on a corbel,
@@ -15579,7 +15755,22 @@ fn generate_facade_cornices(
                 place(ledge.clone(), capital);
             }
         } else if string_course && course_h < top_h - 1 {
-            place(ledge.clone(), course_h);
+            // Over a shopfront the ledge is the shop's cornice.
+            if config.ground == GroundFloor::Shopfront {
+                place(ledge.clone(), course_h);
+            } else {
+                flush.push(course_h);
+            }
+        }
+        for h in flush {
+            editor.set_block_absolute(
+                config.trim_block,
+                wc.x,
+                h + config.abs_terrain_offset,
+                wc.z,
+                Some(&[config.wall_block]),
+                None,
+            );
         }
         // The outer row of the belt and of the crowning cornice.
         let mut outer = |editor: &mut WorldEditor, block: BlockWithProperties, h: i32| {
@@ -16993,6 +17184,26 @@ pub fn generate_buildings(
         )
     };
 
+    // Older housing of no mapped height in storeys of four rows, a testing variant.
+    let (floor_cycle, building_height, is_tall_building) = if four_row_storeys()
+        && floor_cycle == 3
+        && four_row_housing(element, building_type, era, editor.geo_anchor())
+        && min_level_offset == 0
+    {
+        let (h, tall) = calculate_building_height(
+            element,
+            building_type,
+            min_level,
+            scale_factor,
+            relation_levels,
+            4,
+            cached_footprint_size,
+            group_seed,
+        );
+        (4, h, tall)
+    } else {
+        (floor_cycle, building_height, is_tall_building)
+    };
     // An untagged building of storeys in a row takes the storeys and eave its neighbours agree on.
     let row_height = match ctx.neighbour_heights.get(&element.id) {
         Some(neighbours)
@@ -17955,6 +18166,15 @@ pub fn generate_buildings(
         category, dressed, roof_ctx, wall_block, trim_block, group_seed,
     );
 
+    // An old town front of three storeys or more over a plain ground floor stands on a base storey.
+    let base_storey = dressed
+        && !house_typology
+        && ground == GroundFloor::Plain
+        && storeys >= 3.0
+        && min_level_offset == 0
+        && condition == BuildingCondition::Normal
+        && (matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
+            || (era == ArchEra::Unknown && roof_ctx.attached));
     // Create config struct for cleaner function calls
     let config = BuildingConfig {
         is_ground_level: min_level_offset == 0,
@@ -18047,23 +18267,24 @@ pub fn generate_buildings(
         balcony_band,
         balcony_kit,
         french_windows,
-        rustication: matches!(
-            category,
-            BuildingCategory::House
-                | BuildingCategory::Residential
-                | BuildingCategory::Commercial
-                | BuildingCategory::Hotel
-                | BuildingCategory::Historic
-        ) && min_level_offset == 0
-            && condition == BuildingCondition::Normal
-            && detail >= DetailTier::Standard
-            && match era {
-                ArchEra::HistoricOrnate => true,
-                ArchEra::TraditionalPreWar => {
-                    element_rng(group_seed ^ 0x0BA5_E5A0_0000_000A).random_bool(0.70)
-                }
-                _ => false,
-            },
+        rustication: base_storey
+            || (matches!(
+                category,
+                BuildingCategory::House
+                    | BuildingCategory::Residential
+                    | BuildingCategory::Commercial
+                    | BuildingCategory::Hotel
+                    | BuildingCategory::Historic
+            ) && min_level_offset == 0
+                && condition == BuildingCondition::Normal
+                && detail >= DetailTier::Standard
+                && match era {
+                    ArchEra::HistoricOrnate => true,
+                    ArchEra::TraditionalPreWar => {
+                        element_rng(group_seed ^ 0x0BA5_E5A0_0000_000A).random_bool(0.70)
+                    }
+                    _ => false,
+                }),
         base_course_block: {
             let eligible = min_level_offset == 0
                 && has_windows
@@ -19543,9 +19764,18 @@ fn generate_building_roof(
         config.era,
         ArchEra::Unknown | ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar
     );
+    // A roof whose face shows five rows or more over a town front always lights it.
+    let (min_x, max_x, min_z, max_z) = roof_area.iter().fold(
+        (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
+        |(a, b, c, d), &(x, z)| (a.min(x), b.max(x), c.min(z), d.max(z)),
+    );
+    let big_roof = (max_x - min_x + 1).min(max_z - min_z + 1) >= 10
+        && !config.low_pitch_roof
+        && category != BuildingCategory::House
+        && storeys >= 2;
     let dormer_chance = match (style.roof_type, region) {
-        (RoofType::Mansard, BuildingRegion::NorthAmerica) => 0.5,
-        (RoofType::Mansard, _) => 0.95,
+        (RoofType::Mansard, _) => 1.0,
+        _ if big_roof => 1.0,
         (_, BuildingRegion::Europe) if !pre_war => 0.15,
         (_, BuildingRegion::Europe) if town_block => 0.65,
         (_, BuildingRegion::Europe) if category == BuildingCategory::House => 0.3,
@@ -22141,8 +22371,24 @@ fn place_gable_windows(
             continue;
         };
         for &(x, z) in &window {
+            // The attic behind is lined, so no window shows the sky through the far gable.
+            let inward = ROOF_SIDES
+                .iter()
+                .find(|&&(dx, dz)| !own.contains(&(x + dx, z + dz)))
+                .map(|&(dx, dz)| (x - 2 * dx, z - 2 * dz))
+                .filter(|c| own.contains(c));
             for &r in rows {
                 editor.set_block_absolute(glass, x, r + abs, z, Some(&[wall]), None);
+                if let Some((lx, lz)) = inward {
+                    editor.set_block_absolute(
+                        window_lining(glass),
+                        lx,
+                        r + abs,
+                        lz,
+                        Some(&[AIR]),
+                        None,
+                    );
+                }
             }
         }
     }
@@ -30180,6 +30426,38 @@ mod style_tests {
         }
     }
 
+    // The four-row variant takes old housing of no mapped height only.
+    #[test]
+    fn four_row_storeys_are_for_old_housing() {
+        use crate::element_processing::building_test_support::rect_way;
+        let old = |tags: &[(&str, &str)], era, at| {
+            let way = rect_way(1, 0, 0, 10, 12, tags);
+            four_row_housing(&way, tags[0].1, era, at)
+        };
+        let munich = (48.14, 11.58);
+        let flats = [("building", "apartments")];
+        assert!(old(&flats, ArchEra::TraditionalPreWar, munich));
+        assert!(old(&flats, ArchEra::Unknown, munich));
+        assert!(!old(&flats, ArchEra::Contemporary, munich));
+        assert!(!old(&[("building", "house")], ArchEra::Unknown, munich));
+        assert!(old(
+            &[("building", "house")],
+            ArchEra::HistoricOrnate,
+            munich
+        ));
+        assert!(!old(&flats, ArchEra::Unknown, (40.71, -74.0)));
+        assert!(!old(
+            &[("building", "apartments"), ("height", "15")],
+            ArchEra::Unknown,
+            munich
+        ));
+        assert!(!old(
+            &[("building", "office")],
+            ArchEra::TraditionalPreWar,
+            munich
+        ));
+    }
+
     // A pitched roof holds the storeys it counts; height, roof:height and roof:angle stay in charge.
     #[test]
     fn a_pitched_roof_rises_for_its_roof_storeys() {
@@ -30200,6 +30478,15 @@ mod style_tests {
         }
         assert_eq!(roof_storeys(&tag_map(&house("2")), RoofType::Gabled), 2.0);
         assert_eq!(roof_storeys(&tag_map(&house("2")), RoofType::Flat), 0.0);
+    }
+
+    // A modern flat top is crowned by a darker flush band, never in glass.
+    #[test]
+    fn a_modern_flat_top_takes_a_darker_band() {
+        assert_eq!(crown_band_for(WHITE_CONCRETE), Some(POLISHED_ANDESITE));
+        assert_eq!(crown_band_for(BRICK), Some(GRAY_CONCRETE));
+        assert_eq!(crown_band_for(GRAY_CONCRETE), None);
+        assert_eq!(crown_band_for(GRAY_STAINED_GLASS), None);
     }
 
     // Roofs the tags settle; `roof:levels=0` alone settles none.
@@ -34039,27 +34326,12 @@ mod facade_integration_tests {
         }
         assert!(boxes > 0, "no window box on eight old blocks");
 
-        // A coursed front, a ledge along every storey, keeps its boxes on the ledge.
+        // An old Paris front keeps its boxes, on ledges of their own.
         let mut coursed_boxes = 0;
         for id in 400..416u64 {
-            let world = dwelling_world(paris(), id, old);
-            let ledge_rows = (1..40)
-                .filter(|&y| {
-                    let slabs = (12..=43)
-                        .filter(|&x| {
-                            world
-                                .get(&(x, y, 19))
-                                .is_some_and(|b| b.name().ends_with("_slab"))
-                        })
-                        .count();
-                    slabs >= 28
-                })
-                .count();
-            if ledge_rows >= 4 {
-                coursed_boxes += window_boxes(&world).len();
-            }
+            coursed_boxes += window_boxes(&dwelling_world(paris(), id, old)).len();
         }
-        assert!(coursed_boxes > 0, "no window box on a coursed Paris front");
+        assert!(coursed_boxes > 0, "no window box on an old Paris front");
 
         // Not on new blocks, offices, or in North America.
         let new: &[(&str, &str)] = &[
@@ -34263,6 +34535,28 @@ mod facade_integration_tests {
         );
     }
 
+    // A door in a window bay stands under a solid head, not under glass.
+    #[test]
+    fn a_door_stands_under_a_solid_head() {
+        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "3")];
+        for id in 780..786u64 {
+            let world = dwelling_world(berlin(), id, flats);
+            let doors: Vec<(i32, i32, i32)> = world
+                .iter()
+                .filter(|&(&(_, _, z), b)| z == 20 && b.name().ends_with("_door"))
+                .map(|(&c, _)| c)
+                .collect();
+            let Some(&(x, y0, _)) = doors.iter().min_by_key(|c| c.1) else {
+                continue;
+            };
+            let head = world.get(&(x, y0 + 2, 20));
+            assert!(
+                head.is_some_and(|&b| b != AIR && !is_glass(b)),
+                "way {id}: {head:?} over the door at x {x}"
+            );
+        }
+    }
+
     /// A sill, hood, string course or cornice: a slab or a stair.
     fn is_ledge(b: Block) -> bool {
         b.name().ends_with("_slab") || b.name().ends_with("_stairs")
@@ -34274,6 +34568,30 @@ mod facade_integration_tests {
             .iter()
             .filter(|&(&(x, y, z), &b)| z == 19 && (11..=44).contains(&x) && y > 7 && is_ledge(b))
             .count()
+    }
+
+    // With no interior, every window of the street front shows a lining two blocks in, no daylight.
+    #[test]
+    fn punched_windows_of_an_empty_shell_are_lined() {
+        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "4")];
+        for id in 760..764u64 {
+            let world = dwelling_world(berlin(), id, flats);
+            let glass: Vec<(i32, i32)> = (12..=43)
+                .flat_map(|x| (2..18).map(move |y| (x, y)))
+                .filter(|&(x, y)| {
+                    [20, 21]
+                        .iter()
+                        .any(|&z| world.get(&(x, y, z)).is_some_and(|&b| is_glass(b)))
+                })
+                .collect();
+            assert!(!glass.is_empty(), "way {id}: no windows");
+            for (x, y) in glass {
+                assert!(
+                    world.get(&(x, y, 22)).is_some_and(|&b| b != AIR),
+                    "way {id}: daylight behind the window at ({x}, {y})"
+                );
+            }
+        }
     }
 
     #[test]
@@ -34300,6 +34618,38 @@ mod facade_integration_tests {
                 proud_of_street_front(&dwelling_world(berlin(), id, old)) > 0,
                 "way {id}: a pre-war front lost its cornice"
             );
+        }
+    }
+
+    // A storey of three rows has no proud sill, nor does any course; the cornice stays proud.
+    #[test]
+    fn three_row_storeys_carry_no_shelves() {
+        let old: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("start_date", "1900"),
+        ];
+        for id in 740..746u64 {
+            let world = dwelling_world(berlin(), id, old);
+            let top = (0..40)
+                .rev()
+                .find(|&y| (12..=43).any(|x| world.contains_key(&(x, y, 20))))
+                .unwrap();
+            // A shelf is one slab deep and bare; a balcony runs deeper, a window box stands on one.
+            let slab =
+                |c: &(i32, i32, i32)| world.get(c).is_some_and(|b| b.name().ends_with("_slab"));
+            let shelves = world
+                .iter()
+                .filter(|&(&(x, y, z), &b)| {
+                    z == 19
+                        && (11..=44).contains(&x)
+                        && y < top - 2
+                        && b.name().ends_with("_slab")
+                        && !slab(&(x, y, 18))
+                        && world.get(&(x, y + 1, 19)).is_none_or(|&a| a == AIR)
+                })
+                .count();
+            assert_eq!(shelves, 0, "way {id}: slabs stand proud between storeys");
         }
     }
 
@@ -35116,9 +35466,11 @@ mod doorstep_tests {
             .unwrap_or_default();
         let wall_has_glass = (22..=52).any(|x| {
             (floor..=floor + 8).any(|y| {
-                editor
-                    .get_block_absolute(x, y, WALL_Z)
-                    .is_some_and(|b| b.name().contains("glass"))
+                (WALL_Z..=WALL_Z + 1).any(|z| {
+                    editor
+                        .get_block_absolute(x, y, z)
+                        .is_some_and(|b| b.name().contains("glass"))
+                })
             })
         });
         Fixture {
