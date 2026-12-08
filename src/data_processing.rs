@@ -3614,6 +3614,7 @@ pub fn generate_world_with_options(
                 .as_ref()
                 .map(|net| net.model_numbers_storage(&mut |id| numbers.number(id)));
             crate::datapack::Legacy {
+                version: java_version,
                 numbers,
                 car_numbers,
             }

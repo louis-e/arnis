@@ -737,7 +737,10 @@ pub fn install(world: &Path, ctx: &PackContext) -> Result<(), String> {
         // that the pack defines a model for gets drawn.
         let (format, numbered) = match numbers.as_mut() {
             Some(n) => (
-                crate::java_version::JavaVersion::V1_21_1.resource_pack_format(),
+                ctx.legacy
+                    .as_ref()
+                    .map_or(crate::java_version::JavaVersion::V1_21_1, |l| l.version)
+                    .resource_pack_format(),
                 crate::vehicle_models::numbered_models(&ctx.vehicle_pack, n),
             ),
             None => (crate::mapillary::displays::RESOURCEPACK_FORMAT, Vec::new()),
@@ -833,7 +836,7 @@ fn current_files(ctx: &PackContext) -> Vec<(String, Vec<u8>)> {
 
     out.push((
         "pack.mcmeta".to_string(),
-        pretty(&pack_mcmeta(ex, ctx.legacy.is_some())),
+        pretty(&pack_mcmeta(ex, ctx.legacy.as_ref().map(|l| l.version))),
     ));
     out.push((
         "pack.png".to_string(),
@@ -1024,7 +1027,7 @@ fn current_files(ctx: &PackContext) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-fn pack_mcmeta(ex: Extras, legacy: bool) -> Value {
+fn pack_mcmeta(ex: Extras, legacy: Option<crate::java_version::JavaVersion>) -> Value {
     let mut features = Vec::new();
     for (on, name) in [
         (ex.gravity, "gravity"),
@@ -1044,13 +1047,9 @@ fn pack_mcmeta(ex: Extras, legacy: bool) -> Value {
     }
     // Every overlay names `formats` too: 1.21.9+ requires it of all overlays as soon as one
     // reaches below format 82, which these do.
-    let base = if legacy {
-        crate::java_version::JavaVersion::V1_21_1.data_pack_format()
-    } else {
-        BASE_FORMAT
-    };
+    let base = legacy.map_or(BASE_FORMAT, |v| v.data_pack_format());
     let overlays: Vec<Value> = legacy
-        .then_some(legacy::OVERLAY)
+        .map(|_| legacy::OVERLAY)
         .iter()
         .chain(OVERLAYS.iter())
         .map(|&(min, dir)| {
@@ -1237,6 +1236,7 @@ mod tests {
             CROSSINGS,
             WALK,
             legacy::BASE,
+            legacy::BASE_1_20_1,
         ]
         .iter()
         .flat_map(|set| set.iter().map(|(p, _)| *p))
@@ -1385,6 +1385,7 @@ mod tests {
         let mut c = ctx(all());
         let current = files(&c);
         c.legacy = Some(Legacy {
+            version: crate::java_version::JavaVersion::V1_21_1,
             numbers: crate::java_version::ModelNumbers::default(),
             car_numbers: Some("data modify storage arnis:cars numbers set value {}\n".into()),
         });
@@ -1443,10 +1444,110 @@ mod tests {
     }
 
     #[test]
+    fn a_1_20_1_pack_holds_a_copy_under_the_folder_names_1_20_1_reads() {
+        use crate::java_version::JavaVersion;
+        let extras = Extras {
+            traffic_lights: true,
+            discoveries: true,
+            pause_menu: true,
+            ..Extras::default()
+        };
+        let mut c = ctx(extras);
+        c.legacy = Some(Legacy {
+            version: JavaVersion::V1_21_1,
+            numbers: crate::java_version::ModelNumbers::default(),
+            car_numbers: None,
+        });
+        let newer = files(&c);
+        c.legacy.as_mut().unwrap().version = JavaVersion::V1_20_1;
+        let old = files(&c);
+        let text = |set: &[(String, Vec<u8>)], p: &str| {
+            set.iter()
+                .find(|(f, _)| f == p)
+                .map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+        };
+        let meta: Value = serde_json::from_str(&text(&old, "pack.mcmeta").unwrap()).unwrap();
+        assert_eq!(meta["pack"]["pack_format"], 15);
+        assert_eq!(meta["overlays"]["entries"][0]["directory"], "ov61");
+        // What 1.21 and later read is the 1.21.1 pack, and each base file has its twin.
+        for (p, b) in &newer {
+            if p == "pack.mcmeta" {
+                continue;
+            }
+            assert!(old.contains(&(p.clone(), b.clone())), "{p}");
+            if let Some(twin) = legacy::path_before_1_21(p) {
+                assert!(old.iter().any(|(q, _)| *q == twin), "{twin}");
+            }
+        }
+        let twins: Vec<&(String, Vec<u8>)> = old
+            .iter()
+            .filter(|(p, _)| !newer.iter().any(|(q, _)| q == p))
+            .collect();
+        assert!(twins
+            .iter()
+            .any(|(p, _)| p == "data/minecraft/tags/functions/tick.json"));
+        for (p, b) in &twins {
+            assert!(
+                ["/functions/", "/advancements/", "/tags/functions/"]
+                    .iter()
+                    .any(|d| p.contains(d)),
+                "{p}"
+            );
+            let t = String::from_utf8_lossy(b);
+            if p.ends_with(".mcfunction") {
+                // Nothing 1.20.1 cannot parse.
+                for line in t.lines() {
+                    assert!(!line.starts_with('$'), "{p}: {line}");
+                    // A call with arguments left as it was.
+                    let call = line.find("function ").map(|i| &line[i + 9..]);
+                    assert!(!call.is_some_and(|c| c.contains(" {")), "{p}: {line}");
+                    for later in [
+                        "return run",
+                        " random ",
+                        " with storage",
+                        " with entity",
+                        "components",
+                        "item_model",
+                    ] {
+                        assert!(!line.contains(later), "{p}: {line}");
+                    }
+                }
+            }
+            if p.contains("/advancements/") {
+                let a: Value = serde_json::from_str(&t).unwrap();
+                if let Some(icon) = a.pointer("/display/icon") {
+                    assert!(
+                        icon.get("item").is_some() && icon.get("id").is_none(),
+                        "{p}"
+                    );
+                }
+            }
+        }
+        // A trip with fixed arguments runs written out, under the same condition.
+        let trips = text(&old, "data/arnis/functions/menu/destinations.mcfunction").unwrap();
+        assert!(!trips.contains("menu/go"), "{trips}");
+        assert!(
+            trips.contains("matches 1 in minecraft:overworld store success score #ok arnis run spreadplayers 1 2 0 1 under "),
+            "{trips}"
+        );
+        assert!(trips.contains("if score #ok arnis matches 0 in minecraft:overworld run spreadplayers 1 2 0 3 false @s"), "{trips}");
+        let catch_up = text(&old, "data/arnis/functions/traffic/catch_up.mcfunction").unwrap();
+        assert!(catch_up.contains("matches 0 run function arnis:traffic/car/green"));
+        assert_eq!(
+            text(&old, "data/arnis/functions/util/ground_step.mcfunction").unwrap(),
+            String::from_utf8_lossy(legacy::BASE_1_20_1[1].1)
+        );
+    }
+
+    #[test]
     fn each_1_21_1_function_replaces_one_the_pack_ships() {
         let shipped = files(&ctx(all()));
         for (path, _) in legacy::BASE {
             let base = path.strip_prefix("v48/").unwrap();
+            assert!(shipped.iter().any(|(p, _)| p == base), "{path}");
+        }
+        for (path, _) in legacy::BASE_1_20_1 {
+            let base = path.strip_prefix("v15/").unwrap();
             assert!(shipped.iter().any(|(p, _)| p == base), "{path}");
         }
     }

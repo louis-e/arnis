@@ -354,8 +354,9 @@ pub struct Args {
     #[arg(long = "world-type", value_enum, default_value_t = WorldType::Void)]
     pub world_type: WorldType,
 
-    /// Java only: the oldest Minecraft version the world opens in. 1.21.1 swaps in blocks it
-    /// has for newer ones and leaves out the facade panels
+    /// Java only: the oldest Minecraft version the world opens in. 1.21.1 and 1.20.1 swap in
+    /// blocks they have for newer ones and leave out the facade panels; of the gameplay
+    /// extras, 1.20.1 runs the traffic lights, discoveries and the pause menu's credits
     #[arg(long = "mc-version", value_enum, value_name = "VERSION", default_value_t = JavaVersion::V1_21_4)]
     pub mc_version: JavaVersion,
 
@@ -1648,7 +1649,10 @@ pub fn apply_feature_needs(args: &mut Args) {
         && args.mapillary_facade_mode.places_displays()
         && args.mapillary_facades_wanted()
     {
-        println!("Note: Minecraft 1.21.1 has no facade photo panels; Mapillary facades are built as blocks.");
+        println!(
+            "Note: Minecraft {} has no facade photo panels; Mapillary facades are built as blocks.",
+            args.mc_version.name()
+        );
         args.mapillary_facade_mode = FacadeMode::Blocks;
     }
 }
@@ -1933,6 +1937,23 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
                 "--mc-version {} is not available with --one-world yet.",
                 args.mc_version.name()
             ));
+        }
+        // Built on function arguments and /random, which 1.20.1 has not.
+        if !args.mc_version.macros() {
+            for (on, flag) in [
+                (args.moving_vehicles, "--moving-vehicles"),
+                (args.pedestrians, "--pedestrians"),
+                (args.body_gravity, "--body-gravity"),
+                (args.zombie_outbreak, "--zombie-outbreak"),
+                (args.disasters, "--disasters"),
+            ] {
+                if on {
+                    return Err(format!(
+                        "{flag} does not run in a world for Minecraft {}. Use --mc-version 1.21.1 or newer.",
+                        args.mc_version.name()
+                    ));
+                }
+            }
         }
     }
 
@@ -2484,6 +2505,26 @@ mod tests {
             &[&old[..], &["--moving-vehicles", "--disasters"]].concat()
         ))
         .is_ok());
+        // 1.20.1 runs only some of the gameplay extras.
+        let oldest = ["--mc-version", "1.20.1"];
+        assert_eq!(parse(&oldest).mc_version, JavaVersion::V1_20_1);
+        assert!(validate_args(&parse(
+            &[
+                &oldest[..],
+                &["--traffic-lights", "--discoveries", "--pause-menu"]
+            ]
+            .concat()
+        ))
+        .is_ok());
+        for refused in [
+            "--moving-vehicles",
+            "--pedestrians",
+            "--zombie-outbreak",
+            "--disasters",
+        ] {
+            let err = validate_args(&parse(&[&oldest[..], &[refused]].concat())).unwrap_err();
+            assert!(err.contains(refused) && err.contains("1.20.1"), "{err}");
+        }
         let unknown = Args::try_parse_from([
             "arnis",
             "--output-dir",
@@ -2491,11 +2532,11 @@ mod tests {
             "--bbox",
             "1,2,3,4",
             "--mc-version",
-            "1.20.1",
+            "1.19.4",
         ])
         .unwrap_err()
         .to_string();
-        assert!(unknown.contains("1.20.1"), "{unknown}");
+        assert!(unknown.contains("1.19.4"), "{unknown}");
         for refused in [
             &["--bedrock"][..],
             &["--luanti"],

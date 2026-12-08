@@ -1587,7 +1587,11 @@ fn create_chunk_nbt_with_lighting(
 
     // Build root-level chunk NBT (modern format — no Level wrapper)
     let mut root = HashMap::from([
-        ("DataVersion".to_string(), Value::Int(DATA_VERSION)),
+        // An older target's own, so a later game upgrades what is written for it.
+        (
+            "DataVersion".to_string(),
+            Value::Int(DATA_VERSION.min(crate::java_version::target().data_version())),
+        ),
         ("xPos".to_string(), Value::Int(chunk.x_pos)),
         ("yPos".to_string(), Value::Int(world_min_section as i32)),
         ("zPos".to_string(), Value::Int(chunk.z_pos)),
@@ -1615,6 +1619,7 @@ fn create_chunk_nbt_with_lighting(
             if let Value::List(list) = value {
                 let mut list = Value::List(dedup_compound_list(list));
                 crate::java_version::number_item_models_for_target(&mut list);
+                crate::java_version::items_for_target(&mut list);
                 root.insert(key.clone(), list);
                 continue;
             }

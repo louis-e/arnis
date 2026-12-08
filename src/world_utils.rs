@@ -1011,11 +1011,16 @@ pub fn install_tall_datapack(
     let dp_root = world_path.join("datapacks").join(TALL_DATAPACK_NAME);
 
     // (overlay directory, embedded bytes); empty directory = base data/ tree.
-    let dim_files: [(&str, &[u8]); 3] = [
-        ("", OVERWORLD_JSON),
-        ("overlay_attributes", OVERLAY_ATTRIBUTES_JSON),
-        ("overlay_2601", OVERLAY_2601_JSON),
+    let mut dim_files: Vec<(&str, std::borrow::Cow<[u8]>)> = vec![
+        ("", OVERWORLD_JSON.into()),
+        ("overlay_attributes", OVERLAY_ATTRIBUTES_JSON.into()),
+        ("overlay_2601", OVERLAY_2601_JSON.into()),
     ];
+    if version == crate::java_version::JavaVersion::V1_20_1 {
+        // 1.20.1 reads the base in its own form; 1.20.5 and later read the bundled one.
+        dim_files[0].1 = dimension_before_1_20_5(OVERWORLD_JSON)?.into();
+        dim_files.push((TALL_FLAT_OVERLAY.1, OVERWORLD_JSON.into()));
+    }
     for (overlay, bytes) in dim_files {
         let mut dim_dir = dp_root.clone();
         if !overlay.is_empty() {
@@ -1029,7 +1034,7 @@ pub fn install_tall_datapack(
             .map_err(|e| format!("Failed to create datapack directories: {e}"))?;
         fs::write(
             dim_dir.join("overworld.json"),
-            dimension_with_range(bytes, min_y, max_y)?,
+            dimension_with_range(&bytes, min_y, max_y)?,
         )
         .map_err(|e| format!("Failed to write overworld.json: {e}"))?;
     }
@@ -1046,6 +1051,28 @@ pub fn install_tall_datapack(
 }
 
 /// The bundled pack.mcmeta, its base layer reaching down to `version`'s pack format.
+/// The overlay a 1.20.1 world's tall pack gives 1.20.5 and later the bundled dimension in,
+/// from the first format that reads it, through the last before `overlay_attributes`.
+const TALL_FLAT_OVERLAY: ((u32, u32), &str) = ((41, 89), "overlay_flat");
+
+/// A dimension type as 1.20.1 reads it, with its light level range wrapped in `value`.
+fn dimension_before_1_20_5(bundled: &[u8]) -> Result<Vec<u8>, String> {
+    let mut dim: serde_json::Value = serde_json::from_slice(bundled)
+        .map_err(|e| format!("Failed to read the bundled overworld.json: {e}"))?;
+    let light = &mut dim["monster_spawn_light_level"];
+    if let Some(range) = light.as_object_mut() {
+        let min = range.remove("min_inclusive");
+        let max = range.remove("max_inclusive");
+        if let (Some(min), Some(max)) = (min, max) {
+            range.insert(
+                "value".to_string(),
+                serde_json::json!({ "min_inclusive": min, "max_inclusive": max }),
+            );
+        }
+    }
+    serde_json::to_vec_pretty(&dim).map_err(|e| format!("Failed to write overworld.json: {e}"))
+}
+
 fn tall_mcmeta(
     bundled: &[u8],
     version: crate::java_version::JavaVersion,
@@ -1056,6 +1083,23 @@ fn tall_mcmeta(
     }
     let mut meta: serde_json::Value = serde_json::from_slice(bundled)
         .map_err(|e| format!("Failed to read the bundled pack.mcmeta: {e}"))?;
+    if version == crate::java_version::JavaVersion::V1_20_1 {
+        // Every version from 1.20.2 has to read the overlays, so each names its range both
+        // ways, and the flat dimension goes first.
+        let ((min, max), dir) = TALL_FLAT_OVERLAY;
+        let mut entries = vec![serde_json::json!({
+            "min_format": [min, 0], "max_format": [max, i32::MAX], "directory": dir
+        })];
+        if let Some(bundled) = meta["overlays"]["entries"].as_array() {
+            entries.extend(bundled.iter().cloned());
+        }
+        for e in &mut entries {
+            let lo = e["min_format"][0].clone();
+            let hi = e["max_format"][0].clone();
+            e["formats"] = serde_json::json!({ "min_inclusive": lo, "max_inclusive": hi });
+        }
+        meta["overlays"]["entries"] = entries.into();
+    }
     let pack = &mut meta["pack"];
     pack["pack_format"] = format.into();
     pack["supported_formats"]["min_inclusive"] = format.into();
@@ -2734,6 +2778,42 @@ mod tests {
         .unwrap();
         assert_eq!(meta["overlays"], bundled["overlays"]);
         assert_eq!(meta["pack"]["max_format"], bundled["pack"]["max_format"]);
+    }
+
+    #[test]
+    fn a_1_20_1_tall_pack_has_its_own_dimension_and_later_versions_theirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = PathBuf::from(create_new_world(tmp.path()).unwrap());
+        install_tall_datapack(&world, -128, 399, JavaVersion::V1_20_1).unwrap();
+        let pack = world.join("datapacks").join(TALL_DATAPACK_NAME);
+        let meta = read_json(&pack.join("pack.mcmeta"));
+        assert_eq!(meta["pack"]["pack_format"], 15);
+        let entries = meta["overlays"]["entries"].as_array().unwrap();
+        assert_eq!(entries[0]["directory"], "overlay_flat");
+        assert_eq!(entries.len(), 3);
+        // Read from 1.20.2 on, and by 1.21.9 and later as well.
+        for e in entries {
+            assert_eq!(e["formats"]["min_inclusive"], e["min_format"][0], "{e}");
+            assert_eq!(e["formats"]["max_inclusive"], e["max_format"][0], "{e}");
+        }
+        let dim = |dir: &str| {
+            read_json(
+                &pack
+                    .join(dir)
+                    .join("data/minecraft/dimension_type/overworld.json"),
+            )
+        };
+        let base = dim("");
+        assert_eq!(base["min_y"], -128);
+        assert_eq!(
+            base["monster_spawn_light_level"]["value"],
+            serde_json::json!({ "min_inclusive": 0, "max_inclusive": 7 })
+        );
+        let flat = dim("overlay_flat");
+        assert_eq!(flat["min_y"], -128);
+        assert_eq!(flat["monster_spawn_light_level"]["max_inclusive"], 7);
+        // The range the world was written for reads back from the 1.20.1 base too.
+        assert_eq!(tall_datapack_range(&world), Some((-128, 399)));
     }
 
     #[test]

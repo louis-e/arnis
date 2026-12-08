@@ -1,7 +1,9 @@
 //! The pack of a world written for 1.21.1: a base layer for 1.21.1 made from the one 1.21.4
 //! runs, which moves to an overlay. Displays name their model by number, attributes by old ids.
+//! A 1.20.1 world's pack also holds its files under the folder names 1.20.1 reads.
 
-use crate::java_version::{attribute_before_1_21_2, ModelNumbers};
+use crate::java_version::{attribute_before_1_21_2, JavaVersion, ModelNumbers};
+use std::collections::HashMap;
 
 /// The overlay that gives 1.21.4 and later the files the base layer has for 1.21.1.
 pub const OVERLAY: (u32, &str) = (61, "ov61");
@@ -14,11 +16,19 @@ pub const BASE: &[(&str, &[u8])] = static_files![
     "v48/data/arnis/function/trains/air_gear1.mcfunction",
 ];
 
+/// Base files 1.20.1 runs in a version of their own, having no `return run`.
+pub const BASE_1_20_1: &[(&str, &[u8])] = static_files![
+    "v15/data/arnis/function/traffic/catch_up.mcfunction",
+    "v15/data/arnis/function/util/ground_step.mcfunction",
+];
+
 const CAR_NETWORK: &str = "data/arnis/function/cars/network.mcfunction";
 
 /// What the 1.21.1 layer needs beyond the files.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Legacy {
+    /// 1.21.1, or 1.20.1 for a pack that holds a 1.20.1 copy too.
+    pub version: JavaVersion,
     pub numbers: ModelNumbers,
     /// The storage line that gives each car colour its model number, with cars.
     pub car_numbers: Option<String>,
@@ -56,7 +66,158 @@ pub fn layer(
         out.push((path, text.into_bytes()));
     }
     out.extend(moved);
+    if legacy.version == JavaVersion::V1_20_1 {
+        let old = before_1_21(&out);
+        out.extend(old);
+    }
     out
+}
+
+/// The folders 1.21 renamed, as (new, old) under a namespace.
+const RENAMED: &[(&str, &str)] = &[
+    ("function", "functions"),
+    ("advancement", "advancements"),
+    ("predicate", "predicates"),
+    ("loot_table", "loot_tables"),
+    ("item_modifier", "item_modifiers"),
+    ("recipe", "recipes"),
+    ("structure", "structures"),
+    ("tags/function", "tags/functions"),
+    ("tags/block", "tags/blocks"),
+    ("tags/item", "tags/items"),
+    ("tags/entity_type", "tags/entity_types"),
+    ("tags/fluid", "tags/fluids"),
+    ("tags/game_event", "tags/game_events"),
+];
+
+/// Where 1.20.1 reads a base file, or `None` for one it has no folder for.
+pub(super) fn path_before_1_21(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("data/")?;
+    let (namespace, rest) = rest.split_once('/')?;
+    RENAMED.iter().find_map(|(new, old)| {
+        let tail = rest.strip_prefix(new)?.strip_prefix('/')?;
+        Some(format!("data/{namespace}/{old}/{tail}"))
+    })
+}
+
+/// The base files again under the folder names 1.20.1 reads, as 1.20.1 runs them. 1.21 and
+/// later read only the new names, and 1.20.1 only the old, so each finds its own.
+fn before_1_21(files: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+    // Functions taking arguments, by id: 1.20.1 has none, so a call with fixed ones is
+    // written out where it stands.
+    let macros: HashMap<String, String> = files
+        .iter()
+        .filter(|(p, _)| !p.starts_with("ov") && p.ends_with(".mcfunction"))
+        .filter_map(|(p, b)| {
+            let text = String::from_utf8_lossy(b);
+            let rest = p.strip_prefix("data/")?;
+            let (namespace, rest) = rest.split_once("/function/")?;
+            let id = format!("{namespace}:{}", rest.strip_suffix(".mcfunction")?);
+            text.lines()
+                .any(|l| l.starts_with('$'))
+                .then(|| (id, text.into_owned()))
+        })
+        .collect();
+    files
+        .iter()
+        .filter(|(p, _)| !p.starts_with("ov"))
+        .filter_map(|(path, bytes)| {
+            let old = path_before_1_21(path)?;
+            let bytes = if path.ends_with(".mcfunction") {
+                match BASE_1_20_1
+                    .iter()
+                    .find(|(p, _)| p.strip_prefix("v15/") == Some(path.as_str()))
+                {
+                    Some((_, own)) => own.to_vec(),
+                    None => function_1_20_1(&String::from_utf8_lossy(bytes), &macros).into_bytes(),
+                }
+            } else if old.contains("/advancements/") {
+                advancement_1_20_1(bytes)
+            } else {
+                bytes.clone()
+            };
+            Some((old, bytes))
+        })
+        .collect()
+}
+
+/// A function as 1.20.1 runs it, from the 1.21.1 one. One taking arguments is left empty, its
+/// calls written out in its place.
+fn function_1_20_1(text: &str, macros: &HashMap<String, String>) -> String {
+    if text.lines().any(|l| l.starts_with('$')) {
+        return "# Takes arguments, which 1.20.1 has not; its callers run it written out.\n"
+            .to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let line = line.replace(
+            "item.components.\"minecraft:custom_model_data\"",
+            "item.tag.CustomModelData",
+        );
+        match inline_call(&line, macros) {
+            Some(lines) => out.push_str(&lines),
+            None => out.push_str(&line),
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// A call with fixed arguments, `[execute ... run ]function <id> {k:v,...}`, as the lines of
+/// the function it calls with them filled in, each under the call's conditions.
+fn inline_call(line: &str, macros: &HashMap<String, String>) -> Option<String> {
+    let at = find_word(line, "function ")?;
+    let (id, args) = line[at + "function ".len()..].split_once(' ')?;
+    let body = macros.get(id)?;
+    let args = args.trim().strip_prefix('{')?.strip_suffix('}')?;
+    let values: HashMap<&str, &str> = args
+        .split(',')
+        .map(|kv| {
+            let (k, v) = kv.split_once(':')?;
+            Some((k.trim(), v.trim().trim_matches('"')))
+        })
+        .collect::<Option<_>>()?;
+    let prefix = line[..at].trim_end();
+    let under = if prefix.is_empty() {
+        None
+    } else {
+        Some(prefix.strip_prefix("execute ")?.strip_suffix(" run")?)
+    };
+    let mut out = Vec::new();
+    for l in body.lines() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let mut l = l.strip_prefix('$').unwrap_or(l).to_string();
+        for (k, v) in &values {
+            l = l.replace(&format!("$({k})"), v);
+        }
+        out.push(match (under, l.strip_prefix("execute ")) {
+            (None, _) => l,
+            (Some(u), Some(rest)) => format!("execute {u} {rest}"),
+            (Some(u), None) => format!("execute {u} run {l}"),
+        });
+    }
+    Some(out.join("\n"))
+}
+
+/// An advancement as 1.20.1 reads it: its icon names the item as `item`.
+fn advancement_1_20_1(bytes: &[u8]) -> Vec<u8> {
+    let Ok(mut json) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return bytes.to_vec();
+    };
+    if let Some(icon) = json
+        .pointer_mut("/display/icon")
+        .and_then(|i| i.as_object_mut())
+    {
+        if let Some(id) = icon.remove("id") {
+            icon.insert("item".to_string(), id);
+        }
+        icon.remove("components");
+        icon.remove("count");
+    }
+    serde_json::to_vec_pretty(&json).unwrap_or_else(|_| bytes.to_vec())
 }
 
 /// A function as 1.21.1 runs it.
@@ -294,6 +455,7 @@ mod tests {
             ),
         ];
         let legacy = Legacy {
+            version: JavaVersion::V1_21_1,
             numbers: ModelNumbers::default(),
             car_numbers: Some("data modify storage arnis:cars numbers set value {}\n".to_string()),
         };

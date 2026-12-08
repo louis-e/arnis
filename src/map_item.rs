@@ -291,7 +291,9 @@ fn map_item_entry(map_id: i32, slot: i8) -> Value {
     // 1.20.5+ item format: lowercase count (Int) with components, not Count (Byte) + tag.
     item.insert("count".to_string(), Value::Int(1));
     item.insert("components".to_string(), Value::Compound(components));
-    Value::Compound(item)
+    let mut item = Value::Compound(item);
+    crate::java_version::items_for_target(&mut item);
+    item
 }
 
 fn is_filled_map(entry: &Value) -> bool {
@@ -313,8 +315,13 @@ fn item_map_id(entry: &Value) -> Option<i32> {
     let Value::Compound(m) = entry else {
         return None;
     };
-    match m.get("components") {
-        Some(Value::Compound(c)) => match c.get("minecraft:map_id") {
+    match (m.get("components"), m.get("tag")) {
+        (Some(Value::Compound(c)), _) => match c.get("minecraft:map_id") {
+            Some(Value::Int(id)) => Some(*id),
+            _ => None,
+        },
+        // As 1.20.1 saves it.
+        (_, Some(Value::Compound(t))) => match t.get("map") {
             Some(Value::Int(id)) => Some(*id),
             _ => None,
         },

@@ -3342,9 +3342,18 @@ fn gui_start_generation(
             }
             // Same helper the CLI uses. Anything read before this point (the world prep
             // above) has to apply the body rules on its own.
+            // The frontend sends none of the extras 1.20.1 cannot run; this keeps a stale
+            // setting out, before anything follows from it.
+            if !args.mc_version.macros() {
+                args.moving_vehicles = false;
+                args.pedestrians = false;
+                args.body_gravity = false;
+                args.zombie_outbreak = false;
+                args.disasters = false;
+            }
             crate::args::apply_body_defaults(&mut args);
             crate::args::apply_feature_needs(&mut args);
-            // The frontend sends no preset facades for 1.21.1; this keeps a stale setting out.
+            // Nor preset facades before 1.21.4.
             if !args.mc_version.item_models() {
                 args.building_facades = false;
             }
