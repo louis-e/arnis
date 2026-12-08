@@ -7447,9 +7447,6 @@ fn housing_scale(building_type: &str) -> bool {
     TYPES.contains(&building_type) || building_type == "yes"
 }
 
-/// Mean depth of an office plan, in metres, beyond which it is post-war.
-const DEEP_PLAN_M: f64 = 20.0;
-
 /// The age an undated free-standing building's type and shape give away; old fabric stands in rows.
 fn inferred_era(
     element: &ProcessedWay,
@@ -7465,8 +7462,8 @@ fn inferred_era(
     let (long, deep) = outline_extent(&element.nodes);
     let (long, deep) = (long / scale, deep / scale);
     match building_type {
-        // Too deep to be lit from its windows, as offices were before the war.
-        "office" if long > 0.0 && footprint_m2 / long >= DEEP_PLAN_M => ArchEra::Contemporary,
+        // An office block standing alone is modern unless its tags or its old core say otherwise.
+        "office" => ArchEra::Contemporary,
         "retail" | "commercial" | "supermarket" if footprint_m2 >= 400.0 => ArchEra::Contemporary,
         // A long thin slab of flats; an untyped one only with its height mapped, not guessed.
         "apartments" | "residential" | "yes"
@@ -30704,8 +30701,8 @@ mod style_tests {
         assert_eq!(era(&block, 5.0, false), ArchEra::Unknown);
         assert_eq!(era(&pieced, 5.0, false), ArchEra::PostWarPanel);
         assert_eq!(era(&turned, 5.0, false), ArchEra::PostWarPanel);
-        // An office lit from its windows may be of any age; a deep plan is post-war.
-        assert_eq!(era(&office, 2.0, false), ArchEra::Unknown);
+        // An office standing alone is modern, however narrow its plan; one in a row says nothing.
+        assert_eq!(era(&office, 2.0, false), ArchEra::Contemporary);
         assert_eq!(era(&deep_office, 3.0, false), ArchEra::Contemporary);
         assert_eq!(era(&deep_office, 3.0, true), ArchEra::Unknown);
     }
