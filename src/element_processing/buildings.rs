@@ -632,10 +632,12 @@ impl MaterialRegion {
             return R::SubSaharanAfrica;
         }
         if (-120.0..=-30.0).contains(&lon) && (-60.0..15.0).contains(&lat) {
-            return if lat >= -30.0 {
-                R::LatinAmerica
-            } else if lon < Self::andes_border(lat) {
+            // The Peruvian border runs from the coast north of Arica to the tripoint at 17.5°S.
+            let peru = lat > -18.35 + (lon + 70.4) * 0.94;
+            return if lat < -17.5 && lon < Self::andes_border(lat) && !peru {
                 R::Chile
+            } else if lat >= -30.0 {
+                R::LatinAmerica
             } else {
                 R::SouthernCone
             };
@@ -647,7 +649,7 @@ impl MaterialRegion {
         R::Other
     }
 
-    /// Longitude of the Chilean-Argentine border at `lat`, south of 30°S.
+    /// Longitude of Chile's eastern border at `lat`, south of 17.5°S.
     fn andes_border(lat: f64) -> f64 {
         // The islands south of the Beagle Channel are Chilean; Tierra del Fuego is split at 68.6°W.
         if lat < -54.87 {
@@ -669,6 +671,16 @@ impl MaterialRegion {
                 (-35.0, -70.4),
                 (-33.0, -70.0),
                 (-30.0, -69.9),
+                (-28.0, -69.1),
+                (-26.9, -68.3),
+                (-25.0, -68.5),
+                (-24.4, -68.3),
+                (-23.8, -67.3),
+                (-22.8, -67.2),
+                (-21.2, -68.25),
+                (-19.3, -68.65),
+                (-18.2, -69.1),
+                (-17.5, -69.5),
             ],
             lat,
         )
@@ -30281,6 +30293,18 @@ mod style_tests {
             (-41.133, -71.310, R::SouthernCone),
             (-54.935, -67.605, R::Chile),
             (-54.801, -68.303, R::SouthernCone),
+            // The Atacama towns are Chile's; Tacna, Salta and the altiplano are not.
+            (-18.478, -70.312, R::Chile),
+            (-20.214, -70.152, R::Chile),
+            (-22.456, -68.926, R::Chile),
+            (-23.650, -70.400, R::Chile),
+            (-27.366, -70.332, R::Chile),
+            (-29.902, -71.252, R::Chile),
+            (-18.013, -70.251, R::LatinAmerica),
+            (-24.789, -65.410, R::LatinAmerica),
+            (-20.460, -66.825, R::LatinAmerica),
+            (-16.500, -68.150, R::LatinAmerica),
+            (-27.451, -58.987, R::LatinAmerica),
             (-34.901, -56.164, R::SouthernCone),
             (64.181, -51.694, R::Nordic),
             // Europe's edges.
