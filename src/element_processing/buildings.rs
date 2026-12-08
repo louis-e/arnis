@@ -7412,6 +7412,9 @@ fn housing_scale(building_type: &str) -> bool {
     TYPES.contains(&building_type) || building_type == "yes"
 }
 
+/// Mean depth of an office plan, in metres, beyond which it is post-war.
+const DEEP_PLAN_M: f64 = 20.0;
+
 /// The age an undated free-standing building's type and shape give away; old fabric stands in rows.
 fn inferred_era(
     element: &ProcessedWay,
@@ -7424,15 +7427,16 @@ fn inferred_era(
         return ArchEra::Unknown;
     }
     let footprint_m2 = outline_area(&element.nodes) / (scale * scale);
+    let (long, deep) = outline_extent(&element.nodes);
+    let (long, deep) = (long / scale, deep / scale);
     match building_type {
-        "office" => ArchEra::Contemporary,
+        // Too deep to be lit from its windows, as offices were before the war.
+        "office" if long > 0.0 && footprint_m2 / long >= DEEP_PLAN_M => ArchEra::Contemporary,
         "retail" | "commercial" | "supermarket" if footprint_m2 >= 400.0 => ArchEra::Contemporary,
         // A long thin slab of flats; an untyped one only with its height mapped, not guessed.
         "apartments" | "residential" | "yes"
             if storeys >= 4.0 && (building_type != "yes" || has_mapped_height(&element.tags)) =>
         {
-            let (long, deep) = outline_extent(&element.nodes);
-            let (long, deep) = (long / scale, deep / scale);
             if long >= 35.0 && deep <= 18.0 && long >= 2.5 * deep {
                 ArchEra::PostWarPanel
             } else {
@@ -7443,22 +7447,18 @@ fn inferred_era(
     }
 }
 
-/// Length of an outline along its longest wall and its depth across it.
+/// Length of an outline along its dominant direction and its depth across it.
 fn outline_extent(nodes: &[ProcessedNode]) -> (f64, f64) {
-    let longest = nodes
-        .windows(2)
-        .map(|w| (f64::from(w[1].x - w[0].x), f64::from(w[1].z - w[0].z)))
-        .max_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)));
-    let Some((dx, dz)) = longest.filter(|d| d.0.hypot(d.1) > 0.0) else {
+    if nodes.is_empty() {
         return (0.0, 0.0);
-    };
-    let len = dx.hypot(dz);
-    let (ux, uz) = (dx / len, dz / len);
+    }
+    let (s, c) = dominant_axis_angle(nodes).sin_cos();
     let span = |f: &dyn Fn(f64, f64) -> f64| {
         let vals = nodes.iter().map(|n| f(f64::from(n.x), f64::from(n.z)));
         vals.clone().fold(f64::MIN, f64::max) - vals.fold(f64::MAX, f64::min)
     };
-    (span(&|x, z| x * ux + z * uz), span(&|x, z| z * ux - x * uz))
+    let (u, v) = (span(&|x, z| x * c + z * s), span(&|x, z| z * c - x * s));
+    (u.max(v), u.min(v))
 }
 
 /// Block height of an upper floor: from mapped height and levels, else 3 for housing, else 4.
@@ -30481,6 +30481,31 @@ mod style_tests {
         let guessed = rect_way(4, 0, 0, 58, 11, &[("building", "yes")]);
         let block = rect_way(2, 0, 0, 30, 14, &[("building", "apartments")]);
         let office = rect_way(3, 0, 0, 44, 13, &[("building", "office")]);
+        let deep_office = rect_way(5, 0, 0, 40, 30, &[("building", "office")]);
+        let ring = |id, pts: &[(i32, i32)], tags: &[(&str, &str)]| ProcessedWay {
+            id,
+            tags: tags
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            nodes: pts
+                .iter()
+                .enumerate()
+                .map(|(i, &(x, z))| ProcessedNode {
+                    id: id * 100 + i as u64,
+                    tags: HashMap::new(),
+                    x,
+                    z,
+                })
+                .collect(),
+        };
+        // The long walls mapped as several short edges, and the same slab turned off the grid.
+        let tags = [("building", "apartments")];
+        let mut pts: Vec<(i32, i32)> = (0..=5).map(|i| (i * 12, 0)).collect();
+        pts.extend((0..=5).rev().map(|i| (i * 12, 12)));
+        pts.push((0, 0));
+        let pieced = ring(6, &pts, &tags);
+        let turned = ring(7, &[(0, 0), (52, 30), (46, 40), (-6, 10), (0, 0)], &tags);
         let era = |w: &ProcessedWay, storeys, attached| {
             inferred_era(
                 w,
@@ -30496,8 +30521,12 @@ mod style_tests {
         assert_eq!(era(&slab, 5.0, true), ArchEra::Unknown);
         assert_eq!(era(&slab, 3.0, false), ArchEra::Unknown);
         assert_eq!(era(&block, 5.0, false), ArchEra::Unknown);
-        assert_eq!(era(&office, 2.0, false), ArchEra::Contemporary);
-        assert_eq!(era(&office, 2.0, true), ArchEra::Unknown);
+        assert_eq!(era(&pieced, 5.0, false), ArchEra::PostWarPanel);
+        assert_eq!(era(&turned, 5.0, false), ArchEra::PostWarPanel);
+        // An office lit from its windows may be of any age; a deep plan is post-war.
+        assert_eq!(era(&office, 2.0, false), ArchEra::Unknown);
+        assert_eq!(era(&deep_office, 3.0, false), ArchEra::Contemporary);
+        assert_eq!(era(&deep_office, 3.0, true), ArchEra::Unknown);
     }
 
     #[test]
