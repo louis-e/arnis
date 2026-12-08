@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use fastnbt::Value;
 
-use super::common::{world_max_y, ChunkToModify, SectionToModify};
+use super::common::{min_y, world_max_y, ChunkToModify, SectionToModify, WorldColumnBitVec};
 use super::WorldEditor;
 use crate::block_definitions::{
     intern_props, Block, BlockWithProperties, AIR, ANDESITE, BIRCH_LEAVES, BLACK_CONCRETE, BRICK,
@@ -28,8 +28,6 @@ use crate::floodfill_cache::{CoordinateBitmap, SealedSurfaceBitmap};
 use crate::ground::Ground;
 use crate::ground_generation::patch_noise;
 use crate::land_cover::{coord_hash, LC_WATER};
-use crate::world_editor::common::WorldColumnBitVec;
-use crate::world_editor::min_y;
 
 const SALT_JAG: u32 = 0x4A41_4747;
 const SALT_HOLE: u32 = 0x484F_4C45;
@@ -1355,14 +1353,9 @@ fn rubble(h: u64) -> Block {
     }
 }
 
-fn checked_substract_y(y: i32) -> Option<i32> {
-    if y <= min_y() {
-        None
-    } else {
-        Some(y - 1)
-    }
-}
-
+/// Lays snow over the column's top, buries its small plants, and freezes open water. Snow
+/// falls on through the cells marked transparent to it, the lift carriers, and settles again
+/// on whatever lies under them.
 fn snow_over(
     chunk: &mut ChunkToModify,
     col: Column,
@@ -1370,110 +1363,73 @@ fn snow_over(
     terrain: &Terrain,
     bare: Option<Block>,
 ) {
-    let Some((mut pos_y, initial_block)) = col.top(chunk) else {
+    let Some((mut y, block)) = col.top(chunk) else {
         return;
     };
-    snow_over_single(
-        chunk,
-        col,
-        ground_y,
-        terrain,
-        pos_y,
-        initial_block,
-        true,
-        bare,
-    );
-
-    if let Some(transparent_to_snow_col) = terrain.transparent_to_snow.get_column((col.x, col.z)) {
-        'main: loop {
-            let mut nb_transparent_to_snow_block_traversed = 0;
-            let mut over_is_air = false;
-            while transparent_to_snow_col.get(pos_y) {
-                nb_transparent_to_snow_block_traversed += 1;
-                pos_y = match checked_substract_y(pos_y) {
-                    Some(v) => v,
-                    None => {
-                        break 'main;
-                    }
-                };
+    snow_on(chunk, col, ground_y, terrain, bare, y, block, true);
+    let Some(see_through) = terrain.transparent_to_snow.get_column((col.x, col.z)) else {
+        return;
+    };
+    while see_through.get(y) {
+        // Down through the marked cells, then through the air under them.
+        while see_through.get(y) {
+            y -= 1;
+        }
+        let mut open = false;
+        let block = loop {
+            if y < min_y() {
+                return;
             }
-            if nb_transparent_to_snow_block_traversed == 0 {
-                break;
-            }
-
-            let first_block;
-            loop {
-                match col.get(chunk, pos_y) {
-                    Some(AIR) | None => {
-                        over_is_air = true;
-                        pos_y = match checked_substract_y(pos_y) {
-                            Some(v) => v,
-                            None => {
-                                break 'main;
-                            }
-                        };
-                        continue;
-                    }
-                    Some(other) => {
-                        first_block = other;
-                        break;
-                    }
+            match col.get(chunk, y) {
+                Some(b) if kind(b) != Kind::Air => break b,
+                _ => {
+                    open = true;
+                    y -= 1;
                 }
             }
-
-            snow_over_single(
-                chunk,
-                col,
-                ground_y,
-                terrain,
-                pos_y,
-                first_block,
-                over_is_air,
-                bare,
-            );
-        }
+        };
+        snow_on(chunk, col, ground_y, terrain, bare, y, block, open);
     }
 }
 
-/// Lays snow over the column's top, buries its small plants, and freezes open water.
-/// pos_y is the first non-air block that need to be filled, pos_block is the kind of said block.
-/// This may different from the (predicted) ground_y, if the block to fill is aerial. Will never snow on underground floor.
+/// Snows on `block` at `top`, the highest the snow reaches in the column. `open` says whether
+/// the cell above is empty, as it is at the top; else a marked cell fills it, and there is
+/// no room for a layer of snow.
 #[allow(clippy::too_many_arguments)]
-fn snow_over_single(
+fn snow_on(
     chunk: &mut ChunkToModify,
     col: Column,
     ground_y: i32,
     terrain: &Terrain,
-    pos_y: i32,
-    pos_block: Block,
-    over_is_air: bool,
     bare: Option<Block>,
+    top: i32,
+    block: Block,
+    open: bool,
 ) {
-    let on_ground = pos_y <= ground_y + 1;
-    match kind(pos_block) {
+    let on_ground = top <= ground_y + 1;
+    match kind(block) {
         Kind::Water => {
             if terrain.freezes(col.x, col.z) {
-                col.set(chunk, pos_y, ICE);
+                col.set(chunk, top, ICE);
             }
         }
         Kind::Plant => {
-            col.set(chunk, pos_y, snow_layer(col, on_ground, false));
-            snowy_ground(chunk, col, pos_y - 1, true);
+            col.set(chunk, top, snow_layer(col, on_ground, false));
+            snowy_ground(chunk, col, top - 1, true);
         }
         Kind::TallPlant => {
-            let lower = col.get(chunk, pos_y - 1);
-            let at =
-                if lower == Some(pos_block) || lower.is_some_and(|b| kind(b) == Kind::TallPlant) {
-                    col.set(chunk, pos_y, AIR);
-                    pos_y - 1
-                } else {
-                    pos_y
-                };
+            let lower = col.get(chunk, top - 1);
+            let at = if lower == Some(block) || lower.is_some_and(|b| kind(b) == Kind::TallPlant) {
+                col.set(chunk, top, AIR);
+                top - 1
+            } else {
+                top
+            };
             col.set(chunk, at, snow_layer(col, on_ground, false));
             snowy_ground(chunk, col, at - 1, true);
         }
-        Kind::Leaves | Kind::Solid | Kind::Shaped if pos_y < world_max_y() => {
-            if on_ground && bare == Some(pos_block) {
+        Kind::Leaves | Kind::Solid | Kind::Shaped if top < world_max_y() => {
+            if on_ground && bare == Some(block) {
                 return;
             }
             // Ploughed roads keep only scattered ridges of snow.
@@ -1481,22 +1437,22 @@ fn snow_over_single(
             if road && patch_noise(col.x, col.z, 3, SALT_PLOW) < 0.92 {
                 return;
             }
-            if kind(pos_block) == Kind::Shaped
-                && !full_top(col.properties(chunk, pos_y, pos_block).as_deref())
+            if kind(block) == Kind::Shaped
+                && !full_top(col.properties(chunk, top, block).as_deref())
             {
                 // Snow slides off a bottom slab or stair, so most such roofs turn white.
                 if patch_noise(col.x, col.z, 10, SALT_ROOF) < WHITE_ROOF_SHARE {
-                    if let Some(white) = whitened(pos_block) {
-                        col.swap(chunk, pos_y, white);
+                    if let Some(white) = whitened(block) {
+                        col.swap(chunk, top, white);
                     }
                 }
                 return;
             }
-            let thin = road || kind(pos_block) == Kind::Leaves;
-            if over_is_air {
-                col.set(chunk, pos_y + 1, snow_layer(col, on_ground, thin));
+            let thin = road || kind(block) == Kind::Leaves;
+            if open {
+                col.set(chunk, top + 1, snow_layer(col, on_ground, thin));
             }
-            snowy_ground(chunk, col, pos_y, over_is_air);
+            snowy_ground(chunk, col, top, open);
         }
         _ => {}
     }
@@ -1540,21 +1496,14 @@ fn snow_layer(col: Column, on_ground: bool, thin: bool) -> Block {
 
 /// Grass and podzol under snow turn to their snowy variants, which the game only does on
 /// a block update. Farmland, paths and mud sit lower than a full block, which snow needs,
-/// so they turn to dirt.
-fn snowy_ground(chunk: &mut ChunkToModify, col: Column, y: i32, covered_by_snow: bool) {
-    let previous_block = col.get(chunk, y);
-    let snowy = if covered_by_snow {
-        match previous_block {
-            Some(GRASS_BLOCK) => SNOWY_GRASS_BLOCK,
-            Some(PODZOL) => SNOWY_PODZOL,
-            Some(FARMLAND | DIRT_PATH | MUD) => DIRT,
-            _ => return,
-        }
-    } else {
-        match previous_block {
-            Some(GRASS_BLOCK | PODZOL | FARMLAND | DIRT_PATH | MUD) => SNOW_BLOCK,
-            _ => return,
-        }
+/// so they turn to dirt. Without room for a layer over it, `y` turns to snow itself.
+fn snowy_ground(chunk: &mut ChunkToModify, col: Column, y: i32, layered: bool) {
+    let snowy = match col.get(chunk, y) {
+        Some(GRASS_BLOCK | PODZOL | FARMLAND | DIRT_PATH | MUD) if !layered => SNOW_BLOCK,
+        Some(GRASS_BLOCK) => SNOWY_GRASS_BLOCK,
+        Some(PODZOL) => SNOWY_PODZOL,
+        Some(FARMLAND | DIRT_PATH | MUD) => DIRT,
+        _ => return,
     };
     col.set(chunk, y, snowy);
 }
@@ -2050,6 +1999,57 @@ mod tests {
         snow_over(&mut chunk, col, 0, &terrain, None);
         assert_eq!(col.get(&chunk, 0), Some(DIRT));
         assert!(col.get(&chunk, 1).is_some_and(|b| kind(b) == Kind::Snowy));
+    }
+
+    #[test]
+    fn snow_falls_through_a_lift_cabin_onto_the_ground() {
+        let overrides = Default::default();
+        let col = Column {
+            lx: 3,
+            lz: 4,
+            x: 3,
+            z: 4,
+        };
+        // A cabin: floor at 10, its air at 11 and 12, roof at 13.
+        let cabin = [(0, GRASS_BLOCK), (10, STONE), (13, STONE)];
+        let mut marked = WorldColumnBitVec::default();
+        for y in 10..=13 {
+            marked.set((col.x, y, col.z), true);
+        }
+
+        let terrain = terrain_without_ground(&overrides, &marked);
+        let mut chunk = chunk_with(&cabin);
+        snow_over(&mut chunk, col, 0, &terrain, None);
+        assert!(col.get(&chunk, 14).is_some_and(|b| kind(b) == Kind::Snowy));
+        assert_eq!(col.get(&chunk, 11), None, "no snow inside the cabin");
+        assert_eq!(col.get(&chunk, 0), Some(SNOWY_GRASS_BLOCK));
+        assert!(col.get(&chunk, 1).is_some_and(|b| kind(b) == Kind::Snowy));
+
+        // Unmarked, the roof shelters the ground as any roof does.
+        let unmarked = WorldColumnBitVec::default();
+        let terrain = terrain_without_ground(&overrides, &unmarked);
+        let mut chunk = chunk_with(&cabin);
+        snow_over(&mut chunk, col, 0, &terrain, None);
+        assert_eq!(col.get(&chunk, 0), Some(GRASS_BLOCK));
+        assert_eq!(col.get(&chunk, 1), None);
+    }
+
+    #[test]
+    fn ground_right_under_a_carrier_turns_to_snow() {
+        let overrides = Default::default();
+        let col = Column {
+            lx: 3,
+            lz: 4,
+            x: 3,
+            z: 4,
+        };
+        let mut marked = WorldColumnBitVec::default();
+        marked.set((col.x, 1, col.z), true);
+        let terrain = terrain_without_ground(&overrides, &marked);
+        let mut chunk = chunk_with(&[(0, GRASS_BLOCK), (1, STONE)]);
+        snow_over(&mut chunk, col, 0, &terrain, None);
+        assert_eq!(col.get(&chunk, 1), Some(STONE));
+        assert_eq!(col.get(&chunk, 0), Some(SNOW_BLOCK));
     }
 
     #[test]

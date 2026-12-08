@@ -3504,19 +3504,15 @@ fn render_props(editor: &mut WorldEditor, c: &DeckCell, y: i32, low: bool, name:
                 None,
             );
         }
-        Prop::Hanging => {
-            editor.set_block_with_properties_absolute(
-                with_props(LANTERN, &[("hanging", "true")]),
-                x,
-                y + c.roof.unwrap_or(CANOPY_LIFT) - 2,
-                z,
-                None,
-                None,
-            );
-        }
-        Prop::Bin => {
-            editor.set_block_absolute(CAULDRON, x, y, z, None, None);
-        }
+        Prop::Hanging => editor.set_block_with_properties_absolute(
+            with_props(LANTERN, &[("hanging", "true")]),
+            x,
+            y + c.roof.unwrap_or(CANOPY_LIFT) - 2,
+            z,
+            None,
+            None,
+        ),
+        Prop::Bin => editor.set_block_absolute(CAULDRON, x, y, z, None, None),
         Prop::BoardPost => {
             for dy in 0..3 {
                 editor.set_block_absolute(STONE_BRICK_WALL, x, y + dy, z, None, None);

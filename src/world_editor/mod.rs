@@ -358,8 +358,9 @@ pub struct WorldEditor<'a> {
     /// Uses the cheap coordinate hasher (not SipHash): `get_ground_level` sits on a hot
     /// path (called per-block during placement), and the merge thread extends it per tile.
     road_surface_overrides: CoordMap<i32>,
-    /// Block where this is true will be transparent to snow
-    pub(crate) transparent_to_snow: WorldColumnBitVec,
+    /// Cells the winter style's snow falls through: lift carriers, which travel the rope.
+    /// Only the owner's cells, as with the road overrides, so a tile's halo adds none.
+    transparent_to_snow: WorldColumnBitVec,
     /// Bridge pier columns and their material, extended to the bed by the water carve.
     support_columns: FnvHashMap<(i32, i32), Block>,
     /// Hedge columns, whose leaves the road cleanup must not take for stray bushes.
@@ -2578,6 +2579,29 @@ impl<'a> WorldEditor<'a> {
         }
     }
 
+    /// Lets the winter style's snow fall through the cell. A tile marks only the cells it
+    /// owns: its halo's blocks land only where the owner left air.
+    pub(crate) fn mark_transparent_to_snow(&mut self, x: i32, y: i32, z: i32) {
+        if self.owns(x, z) {
+            self.transparent_to_snow.set((x, y, z), true);
+        }
+    }
+
+    /// Take this editor's snow-transparent cells (tile editors hand theirs to the main editor).
+    pub(crate) fn take_transparent_to_snow(&mut self) -> WorldColumnBitVec {
+        std::mem::take(&mut self.transparent_to_snow)
+    }
+
+    /// Merge a tile's snow-transparent cells, which are all in the tile's own bounds.
+    pub(crate) fn merge_transparent_to_snow(&mut self, cells: WorldColumnBitVec) {
+        self.transparent_to_snow.merge(cells);
+    }
+
+    /// Drops one region's snow-transparent cells once it is styled and written.
+    pub(crate) fn release_transparent_to_snow(&mut self, rx: i32, rz: i32) {
+        self.transparent_to_snow.clear_region(rx, rz);
+    }
+
     /// Get the water-appropriate Y level at a world coordinate.
     /// On steep terrain, snaps to the local minimum to compensate for
     /// spatial misalignment between water data and the elevation DEM.
@@ -3376,7 +3400,6 @@ impl<'a> WorldEditor<'a> {
     }
 
     /// Sets a block of the specified type at the given coordinates with absolute Y value.
-    /// Return true if the block was placed
     #[inline]
     pub fn set_block_absolute(
         &mut self,
@@ -3386,7 +3409,7 @@ impl<'a> WorldEditor<'a> {
         z: i32,
         override_whitelist: Option<&[Block]>,
         override_blacklist: Option<&[Block]>,
-    ) -> bool {
+    ) {
         self.set_block_with_properties_absolute(
             BlockWithProperties {
                 block,
@@ -3409,9 +3432,29 @@ impl<'a> WorldEditor<'a> {
     }
 
     /// Sets a block with properties at the given coordinates with absolute Y value.
-    /// Return true if the block was placed
     #[inline]
     pub fn set_block_with_properties_absolute(
+        &mut self,
+        block_with_props: BlockWithProperties,
+        x: i32,
+        absolute_y: i32,
+        z: i32,
+        override_whitelist: Option<&[Block]>,
+        override_blacklist: Option<&[Block]>,
+    ) {
+        self.try_set_block_with_properties_absolute(
+            block_with_props,
+            x,
+            absolute_y,
+            z,
+            override_whitelist,
+            override_blacklist,
+        );
+    }
+
+    /// [`Self::set_block_with_properties_absolute`], returning whether the block was written.
+    #[inline]
+    pub fn try_set_block_with_properties_absolute(
         &mut self,
         block_with_props: BlockWithProperties,
         x: i32,

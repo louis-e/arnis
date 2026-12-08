@@ -47,7 +47,12 @@ pub(crate) fn joins(own: Block, neighbour: Block) -> bool {
 }
 
 /// Places a wall, bar or fence (into an empty cell) joined to its neighbours, updating them too.
-pub(crate) fn place_connected(
+pub(crate) fn place_connected(editor: &mut WorldEditor, block: Block, x: i32, y: i32, z: i32) {
+    try_place_connected(editor, block, x, y, z);
+}
+
+/// [`place_connected`], returning whether the cell now holds the joined `block`.
+pub(crate) fn try_place_connected(
     editor: &mut WorldEditor,
     block: Block,
     x: i32,

@@ -7,7 +7,9 @@
 use crate::block_definitions::*;
 use crate::clipping::is_invented_node_id;
 use crate::coordinate_system::cartesian::XZBBox;
-use crate::element_processing::connected_blocks::{four_connected_line, place_connected};
+use crate::element_processing::connected_blocks::{
+    four_connected_line, place_connected, try_place_connected,
+};
 use crate::element_processing::structure_kit::{
     axis_of, beam, concrete_for_colour, facing_name, mix, place, stair_backed, top_slab, with_prop,
     with_props, Frame,
@@ -1605,59 +1607,21 @@ fn place_on_rope(
     }
 }
 
-fn set_block_absolute_transparent_to_snow(
-    editor: &mut WorldEditor,
-    block: Block,
-    x: i32,
-    absolute_y: i32,
-    z: i32,
-    override_whitelist: Option<&[Block]>,
-    override_blacklist: Option<&[Block]>,
-) {
-    let placed = editor.set_block_absolute(
-        block,
-        x,
-        absolute_y,
-        z,
-        override_whitelist,
-        override_blacklist,
-    );
-    if placed {
-        editor.transparent_to_snow.set((x, absolute_y, z), true);
+/// Carriers travel the rope, so the winter style's snow falls past them onto the ground: each
+/// cell one fills is marked for it.
+fn carrier_part(editor: &mut WorldEditor, block: BlockWithProperties, x: i32, y: i32, z: i32) {
+    if editor.try_set_block_with_properties_absolute(block, x, y, z, None, None) {
+        editor.mark_transparent_to_snow(x, y, z);
     }
 }
 
-fn set_block_with_properties_absolute_transparent_to_snow(
-    editor: &mut WorldEditor,
-    block_with_props: BlockWithProperties,
-    x: i32,
-    absolute_y: i32,
-    z: i32,
-    override_whitelist: Option<&[Block]>,
-    override_blacklist: Option<&[Block]>,
-) {
-    let placed = editor.set_block_with_properties_absolute(
-        block_with_props,
-        x,
-        absolute_y,
-        z,
-        override_whitelist,
-        override_blacklist,
-    );
-    if placed {
-        editor.transparent_to_snow.set((x, absolute_y, z), true);
-    }
+fn carrier_block(editor: &mut WorldEditor, block: Block, x: i32, y: i32, z: i32) {
+    carrier_part(editor, BlockWithProperties::simple(block), x, y, z);
 }
 
-fn place_connected_transparent_to_snow(
-    editor: &mut WorldEditor,
-    block: Block,
-    x: i32,
-    y: i32,
-    z: i32,
-) {
-    if place_connected(editor, block, x, y, z) {
-        editor.transparent_to_snow.set((x, y, z), true);
+fn carrier_connected(editor: &mut WorldEditor, block: Block, x: i32, y: i32, z: i32) {
+    if try_place_connected(editor, block, x, y, z) {
+        editor.mark_transparent_to_snow(x, y, z);
     }
 }
 
@@ -1676,127 +1640,98 @@ fn draw_carrier(
     match carrier {
         Carrier::Chair { half, bubble } => {
             for y in hy - 2..=hy {
-                set_block_absolute_transparent_to_snow(editor, CHAIN_Y, hx, y, hz, None, None);
+                carrier_block(editor, CHAIN_Y, hx, y, hz);
             }
             let back = (-fwd.0, -fwd.1);
             for r in -half..=half {
                 // Tall padded backrest in the lift colour, seat in front of it.
                 let (x, z) = at(0, r);
-                set_block_absolute_transparent_to_snow(editor, colour, x, hy - 3, z, None, None);
-                set_block_absolute_transparent_to_snow(editor, colour, x, hy - 4, z, None, None);
+                carrier_block(editor, colour, x, hy - 3, z);
+                carrier_block(editor, colour, x, hy - 4, z);
                 let (sx, sz) = at(1, r);
-                set_block_with_properties_absolute_transparent_to_snow(
+                carrier_part(
                     editor,
                     stair_backed(POLISHED_DEEPSLATE_STAIRS, back),
                     sx,
                     hy - 4,
                     sz,
-                    None,
-                    None,
                 );
             }
             if bubble {
                 let glass = bubble_glass(colour);
                 for r in -half..=half {
                     let (x, z) = at(1, r);
-                    set_block_absolute_transparent_to_snow(editor, glass, x, hy - 2, z, None, None);
+                    carrier_block(editor, glass, x, hy - 2, z);
                     let (x, z) = at(2, r);
-                    set_block_absolute_transparent_to_snow(editor, glass, x, hy - 3, z, None, None);
+                    carrier_block(editor, glass, x, hy - 3, z);
                 }
             } else {
                 // Armrests, safety bar and footrest.
                 for r in [-half, half] {
                     let (x, z) = at(1, r);
-                    place_connected_transparent_to_snow(editor, IRON_BARS, x, hy - 3, z);
+                    carrier_connected(editor, IRON_BARS, x, hy - 3, z);
                 }
                 for r in -half..=half {
                     let (x, z) = at(2, r);
-                    place_connected_transparent_to_snow(editor, IRON_BARS, x, hy - 3, z);
-                    set_block_with_properties_absolute_transparent_to_snow(
-                        editor,
-                        top_slab(POLISHED_BLACKSTONE_SLAB),
-                        x,
-                        hy - 5,
-                        z,
-                        None,
-                        None,
-                    );
+                    carrier_connected(editor, IRON_BARS, x, hy - 3, z);
+                    carrier_part(editor, top_slab(POLISHED_BLACKSTONE_SLAB), x, hy - 5, z);
                 }
                 let (x, z) = at(2, 0);
-                set_block_absolute_transparent_to_snow(editor, IRON_BARS, x, hy - 4, z, None, None);
+                carrier_block(editor, IRON_BARS, x, hy - 4, z);
             }
         }
         Carrier::Cabin { half_w, half_l } => {
-            set_block_absolute_transparent_to_snow(editor, CHAIN_Y, hx, hy, hz, None, None);
-            set_block_absolute_transparent_to_snow(editor, CHAIN_Y, hx, hy - 1, hz, None, None);
+            carrier_block(editor, CHAIN_Y, hx, hy, hz);
+            carrier_block(editor, CHAIN_Y, hx, hy - 1, hz);
             cabin_body(editor, colour, &at, hy - 2, half_w, half_l, 2);
         }
         Carrier::Tram { half_w, half_l } => {
-            //TODO: should this really be transparent to snow?
             for f in -2..=2 {
                 let (x, z) = at(f, 0);
-                set_block_absolute_transparent_to_snow(
-                    editor,
-                    POLISHED_DEEPSLATE,
-                    x,
-                    hy,
-                    z,
-                    None,
-                    None,
-                );
+                carrier_block(editor, POLISHED_DEEPSLATE, x, hy, z);
             }
             for f in [-1, 1] {
                 let (x, z) = at(f, 0);
                 for y in hy - 3..hy {
-                    set_block_absolute_transparent_to_snow(
-                        editor,
-                        POLISHED_DEEPSLATE_WALL,
-                        x,
-                        y,
-                        z,
-                        None,
-                        None,
-                    );
+                    carrier_block(editor, POLISHED_DEEPSLATE_WALL, x, y, z);
                 }
             }
             cabin_body(editor, colour, &at, hy - 4, half_w, half_l, 2);
         }
         Carrier::Bar { half } => {
             for y in hy - 3..=hy {
-                set_block_absolute_transparent_to_snow(editor, CHAIN_Y, hx, y, hz, None, None);
+                carrier_block(editor, CHAIN_Y, hx, y, hz);
             }
             for r in -half..=half {
                 let (x, z) = at(0, r);
-                place_connected_transparent_to_snow(editor, IRON_BARS, x, hy - 4, z);
+                carrier_connected(editor, IRON_BARS, x, hy - 4, z);
             }
         }
         Carrier::JBar => {
             for y in hy - 3..=hy {
-                set_block_absolute_transparent_to_snow(editor, CHAIN_Y, hx, y, hz, None, None);
+                carrier_block(editor, CHAIN_Y, hx, y, hz);
             }
             for r in 0..=1 {
                 let (x, z) = at(0, r);
-                place_connected_transparent_to_snow(editor, IRON_BARS, x, hy - 4, z);
+                carrier_connected(editor, IRON_BARS, x, hy - 4, z);
             }
         }
         Carrier::Platter => {
             for y in hy - 3..=hy {
-                set_block_absolute_transparent_to_snow(editor, CHAIN_Y, hx, y, hz, None, None);
+                carrier_block(editor, CHAIN_Y, hx, y, hz);
             }
-            set_block_with_properties_absolute_transparent_to_snow(
+            carrier_part(
                 editor,
                 with_props(IRON_TRAPDOOR, &[("half", "top"), ("open", "false")]),
                 hx,
                 hy - 4,
                 hz,
-                None,
-                None,
             );
         }
         Carrier::Bucket => {
-            set_block_absolute_transparent_to_snow(editor, CHAIN_Y, hx, hy, hz, None, None);
-            set_block_absolute_transparent_to_snow(editor, CHAIN_Y, hx, hy - 1, hz, None, None);
-            set_block_absolute_transparent_to_snow(editor, CAULDRON, hx, hy - 2, hz, None, None);
+            carrier_block(editor, CHAIN_Y, hx, hy, hz);
+            carrier_block(editor, CHAIN_Y, hx, hy - 1, hz);
+            carrier_block(editor, CAULDRON, hx, hy - 2, hz);
         }
     }
 }
@@ -1819,12 +1754,13 @@ fn cabin_body(
             let rim = f.abs() == half_l || r.abs() == half_w;
             // Rounded corners top and bottom.
             if !corner {
-                set_block_absolute_transparent_to_snow(editor, colour, x, roof, z, None, None);
-                set_block_absolute_transparent_to_snow(editor, colour, x, floor, z, None, None);
+                carrier_block(editor, colour, x, roof, z);
+                carrier_block(editor, colour, x, floor, z);
             }
             if !rim {
+                // The cabin's air too, or the snow would settle on its floor.
                 for y in floor + 1..roof {
-                    editor.transparent_to_snow.set((x, y, z), true);
+                    editor.mark_transparent_to_snow(x, y, z);
                 }
                 continue;
             }
@@ -1832,7 +1768,7 @@ fn cabin_body(
             let post = corner || (f.abs() == half_l && r % 2 == 0 && half_w > 1 && r != 0);
             for y in floor + 1..roof {
                 let block = if post { colour } else { GRAY_STAINED_GLASS };
-                set_block_absolute_transparent_to_snow(editor, block, x, y, z, None, None);
+                carrier_block(editor, block, x, y, z);
             }
         }
     }

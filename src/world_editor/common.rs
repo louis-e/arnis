@@ -1699,7 +1699,7 @@ impl WorldToModify {
 
     /// [`Self::set_block_with_properties`], except an occupied cell is only overwritten when
     /// `replace(existing)` agrees. Resolves the cell once instead of a read and then a write.
-    /// Return true if the block was placed
+    /// Returns whether the block was written.
     #[inline]
     pub fn set_block_with_properties_if(
         &mut self,
@@ -1727,9 +1727,10 @@ impl WorldToModify {
                 return false;
             }
         }
-        // A cell with no section (or above the ceiling) reads as empty, which is always written.
+        // A cell with no section reads as empty, which is always written; above the ceiling
+        // nothing is.
         self.set_block_with_properties(x, y, z, block_with_props);
-        true
+        y <= world_max_y()
     }
 
     /// Set a block only if the cell is empty (AIR). Thin `#[inline]` wrapper over [`set_with_props_if_absent`].
@@ -2343,7 +2344,8 @@ impl WorldToModify {
     }
 }
 
-/// Store a boolean value for each block in a column, defaulting to false, optimised for all values being near a single point
+/// One column's set cells, from `min_y` up. It starts at the first cell set, so the few
+/// heights a lift carrier spans fit inline, without a heap allocation.
 #[derive(Default, Clone)]
 pub(crate) struct ColumnBitVec {
     min_y: i32,
@@ -2351,97 +2353,89 @@ pub(crate) struct ColumnBitVec {
 }
 
 impl ColumnBitVec {
-    pub fn insert(&mut self, key_y: i32, value: bool) {
-        if key_y < self.min_y {
+    pub fn insert(&mut self, y: i32, value: bool) {
+        if self.values.is_empty() {
             if !value {
                 return;
             }
-            // need to shift the vec downward
-            let shift_amount = self.min_y - key_y;
-            debug_assert!(shift_amount > 0);
-            self.values = repeat_n(false, shift_amount as usize)
-                .chain(self.values.iter())
-                .collect();
-            self.min_y = key_y
+            self.min_y = y;
+        } else if y < self.min_y {
+            if !value {
+                return;
+            }
+            let shift = (self.min_y - y) as usize;
+            self.values = repeat_n(false, shift).chain(self.values.iter()).collect();
+            self.min_y = y;
         }
-
-        let offset = key_y - self.min_y;
-        debug_assert!(offset >= 0);
-        let offset = offset as usize;
+        let offset = (y - self.min_y) as usize;
         if offset >= self.values.len() {
-            // need to extend vec upward
             if !value {
                 return;
             }
             self.values.resize(offset + 1, false);
         }
-
         self.values.set(offset, value);
     }
 
-    pub fn get(&self, key_y: i32) -> bool {
-        if key_y < self.min_y {
-            return false;
-        }
-
-        let offset = key_y - self.min_y;
-        debug_assert!(offset >= 0);
-        let offset = offset as usize;
-        self.values.get(offset).unwrap_or(false)
+    pub fn get(&self, y: i32) -> bool {
+        y >= self.min_y && self.values.get((y - self.min_y) as usize).unwrap_or(false)
     }
 
-    pub fn iter<'a>(&'a self) -> impl Iterator<Item = (i32, bool)> + use<'a> {
-        (self.min_y..).zip(self.values.iter())
-    }
-
+    /// Sets every cell `other` has set, and clears none.
     pub fn merge(&mut self, other: &Self) {
-        for (k, v) in other.iter() {
-            self.insert(k, v);
+        for (y, set) in (other.min_y..).zip(other.values.iter()) {
+            if set {
+                self.insert(y, true);
+            }
         }
     }
 }
 
-/// Store a boolean for each 3d coordinate in a world, defaulting to false
-/// Optimise for case where true y-value are close together (< 32 difference in the y vector)
+/// A set of world cells, by column; cheap while few columns hold any, as with lift carriers.
 #[derive(Default, Clone)]
 pub(crate) struct WorldColumnBitVec {
     columns: CoordMap<ColumnBitVec>,
 }
 
 impl WorldColumnBitVec {
-    /// Coordinates are (x, y, z)
-    pub fn set(&mut self, key: (i32, i32, i32), value: bool) {
-        self.columns
-            .entry((key.0, key.2))
-            .and_modify(|c| c.insert(key.1, value))
-            .or_insert_with(|| {
-                let mut c = ColumnBitVec::default();
-                c.insert(key.1, value);
-                c
-            });
+    /// Coordinates are (x, y, z).
+    pub fn set(&mut self, (x, y, z): (i32, i32, i32), value: bool) {
+        if value {
+            self.columns.entry((x, z)).or_default().insert(y, true);
+        } else if let Some(column) = self.columns.get_mut(&(x, z)) {
+            column.insert(y, false);
+        }
     }
 
-    pub fn merge(&mut self, other: &Self) {
-        for (other_coord, other_column) in other.columns.iter() {
-            if let Some(self_column) = self.columns.get_mut(other_coord) {
-                self_column.merge(other_column);
-            } else {
-                self.columns.insert(*other_coord, other_column.clone());
+    /// Sets every cell `other` has set, and clears none.
+    pub fn merge(&mut self, other: Self) {
+        if self.columns.is_empty() {
+            self.columns = other.columns;
+            return;
+        }
+        for (xz, column) in other.columns {
+            match self.columns.entry(xz) {
+                std::collections::hash_map::Entry::Occupied(mut held) => {
+                    held.get_mut().merge(&column)
+                }
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(column);
+                }
             }
         }
     }
 
-    /// Coordinates are (x, z)
-    pub fn get_column(&self, coord: (i32, i32)) -> Option<&ColumnBitVec> {
-        self.columns.get(&coord)
+    /// Coordinates are (x, z).
+    pub fn get_column(&self, (x, z): (i32, i32)) -> Option<&ColumnBitVec> {
+        self.columns.get(&(x, z))
     }
 
+    /// Drops the columns of region (rx, rz). There are few, so this walks them rather than
+    /// the region's 262,144 cells.
     pub fn clear_region(&mut self, rx: i32, rz: i32) {
-        let (x0, z0) = (rx << 9, rz << 9);
-        for z in z0..z0 + 512 {
-            for x in x0..x0 + 512 {
-                self.columns.remove(&(x, z));
-            }
+        if !self.columns.is_empty() {
+            self.columns
+                .retain(|&(x, z), _| (x >> 9, z >> 9) != (rx, rz));
         }
     }
 }
@@ -3569,5 +3563,56 @@ mod columnbitvec_tests {
         assert!(!world.get_column((1, 3)).unwrap().get(1));
 
         assert!(world.get_column((3, 1)).is_none());
+    }
+
+    #[test]
+    fn a_column_starts_at_its_first_set_cell() {
+        let mut column = ColumnBitVec::default();
+        column.insert(300, true);
+        assert_eq!((column.min_y, column.values.len()), (300, 1));
+        column.insert(296, true);
+        assert_eq!((column.min_y, column.values.len()), (296, 5));
+        assert!(column.get(300) && column.get(296) && !column.get(298) && !column.get(0));
+    }
+
+    #[test]
+    fn merging_sets_cells_and_clears_none() {
+        let mut a = ColumnBitVec::default();
+        a.insert(10, true);
+        let mut b = ColumnBitVec::default();
+        b.insert(8, true);
+        b.insert(12, true);
+        a.merge(&b);
+        assert!(a.get(8) && a.get(10) && a.get(12));
+        assert!(!a.get(9) && !a.get(11));
+
+        let mut world = WorldColumnBitVec::default();
+        world.set((0, 10, 0), true);
+        let mut tile = WorldColumnBitVec::default();
+        tile.set((0, 12, 0), true);
+        tile.set((5, 70, 5), true);
+        world.merge(tile);
+        let column = world.get_column((0, 0)).unwrap();
+        assert!(column.get(10) && column.get(12));
+        assert!(world.get_column((5, 5)).unwrap().get(70));
+    }
+
+    #[test]
+    fn clearing_a_region_keeps_its_neighbours() {
+        let mut world = WorldColumnBitVec::default();
+        world.set((511, 80, 0), true);
+        world.set((512, 80, 0), true);
+        world.set((-1, 80, 0), true);
+        world.clear_region(0, 0);
+        assert!(world.get_column((511, 0)).is_none());
+        assert!(world.get_column((512, 0)).is_some());
+        assert!(world.get_column((-1, 0)).is_some());
+    }
+
+    #[test]
+    fn clearing_a_cell_adds_no_column() {
+        let mut world = WorldColumnBitVec::default();
+        world.set((4, 64, 4), false);
+        assert!(world.get_column((4, 4)).is_none());
     }
 }
