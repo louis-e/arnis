@@ -512,11 +512,6 @@ impl MaterialRegion {
         }
     }
 
-    /// The Aachen-Düren bay and the Jülich plain: brick beside render under dark roofs.
-    pub(crate) fn in_rhineland(lat: f64, lon: f64) -> bool {
-        (50.7..51.0).contains(&lat) && (6.0..6.7).contains(&lon)
-    }
-
     /// Outside the North American and European boxes. Borders are traced
     /// coarsely, along the lines where building habits change.
     fn elsewhere(lat: f64, lon: f64) -> Self {
@@ -746,8 +741,6 @@ pub(crate) struct RoofContext {
     pub row: Option<row_houses::RowRun>,
     /// A shop, cafe, bank or office is inside it, on a through road where streets are ranked.
     pub business: bool,
-    /// In the Rhineland bay west of Cologne, where brick and render stand under dark roofs.
-    pub rhineland: bool,
 }
 
 impl Default for RoofContext {
@@ -761,7 +754,6 @@ impl Default for RoofContext {
             enclosed: false,
             row: None,
             business: false,
-            rhineland: false,
         }
     }
 }
@@ -1400,18 +1392,6 @@ const BRICK_NORTH_TRADITIONAL_WALLS: WallPool = &[
     (MUSHROOM_STEM, 4),
     (LIGHT_GRAY_CONCRETE, 3),
     (CALCITE, 2),
-];
-
-/// The Rhineland bay: brick beside white and pale render and painted brick.
-const RHINELAND_WALLS: WallPool = &[
-    (BRICK, 22),
-    (POLISHED_GRANITE, 5),
-    (MUD_BRICKS, 3),
-    (WHITE_CONCRETE, 24),
-    (WHITE_TERRACOTTA, 8),
-    (MUSHROOM_STEM, 8),
-    (SMOOTH_SANDSTONE, 6),
-    (CALCITE, 5),
 ];
 
 /// British terraces: yellow-brown London stock and red brick, white stucco,
@@ -2207,9 +2187,8 @@ const AUSTRALASIA_MODERN_WALLS: WallPool = &[
 
 /// Every regional pool, for the export-coverage test.
 #[cfg(test)]
-const REGIONAL_WALL_POOLS: [WallPool; 63] = [
+const REGIONAL_WALL_POOLS: [WallPool; 62] = [
     MAIN_STREET_WALLS,
-    RHINELAND_WALLS,
     row_houses::EASTERN_ROW_WALLS,
     row_houses::GREYSTONE_ROW_WALLS,
     MODERN_OFFICE_WALLS,
@@ -6531,7 +6510,6 @@ fn determine_wall_block(
             })
             .or_else(|| main_street_pool(category, t, ctx))
             .or_else(|| office_pool(category, t, ctx))
-            .or_else(|| rhineland_pool(t, ctx))
             .or_else(|| regional_wall_pool(ctx.materials, t))
     });
     if let Some(pool) = pool {
@@ -6542,14 +6520,6 @@ fn determine_wall_block(
         }
     }
     get_wall_block_for_category(category, era, climate, rng)
-}
-
-/// Houses and street fabric of the Rhineland bay.
-fn rhineland_pool(typology: WallTypology, ctx: &RoofContext) -> Option<WallPool> {
-    (ctx.rhineland
-        && ctx.materials == MaterialRegion::BrickNorth
-        && matches!(typology, WallTypology::House | WallTypology::Traditional))
-    .then_some(RHINELAND_WALLS)
 }
 
 /// A low house in a Japanese row is as often an old wooden townhouse as a new one.
@@ -11464,16 +11434,6 @@ const BRICK_NORTH_ROOFS: RoofPool = &[
     (GLAZED_BLACK, 10),
 ];
 
-/// The Rhineland bay: dark tile and slate first, red-brown tile second.
-const RHINELAND_ROOFS: RoofPool = &[
-    (SLATE_DARK, 40),
-    (GLAZED_BLACK, 20),
-    (TILE_BROWN, 12),
-    (TILE_BRICK, 18),
-    (TILE_RED, 5),
-    (SLATE, 5),
-];
-
 /// Britain and Ireland: Welsh slate first, red tile second.
 const BRITISH_ROOFS: RoofPool = &[(SLATE_DARK, 65), (TILE_BRICK, 25), (TILE_ORANGE, 10)];
 
@@ -11702,9 +11662,8 @@ const INDUSTRIAL_ROOFS: RoofPool = &[(ZINC, 45), (SLATE, 30), (SLATE_DARK, 25)];
 
 /// Every roof pool, for the export-coverage and stair tests.
 #[cfg(test)]
-const ROOF_POOLS: [RoofPool; 28] = [
+const ROOF_POOLS: [RoofPool; 27] = [
     CENTRAL_ROOFS,
-    RHINELAND_ROOFS,
     CENTRAL_EAST_ROOFS,
     BRICK_NORTH_ROOFS,
     BRITISH_ROOFS,
@@ -11784,7 +11743,6 @@ fn pitched_roof_block(
         match ctx.materials {
             R::Central => CENTRAL_ROOFS,
             R::CentralEast => CENTRAL_EAST_ROOFS,
-            R::BrickNorth if ctx.rhineland => RHINELAND_ROOFS,
             R::BrickNorth => BRICK_NORTH_ROOFS,
             R::BritishIsles => BRITISH_ROOFS,
             R::France => FRANCE_ROOFS,
@@ -17088,7 +17046,6 @@ pub fn generate_buildings(
             district: district_seed(centre_x, centre_z, scale_factor),
             row: None,
             business: hosts_business(ctx.interior_uses.tenants(element.id)),
-            rhineland: MaterialRegion::in_rhineland(lat, lon),
         }
     };
     if era == ArchEra::Unknown && !element.tags.contains_key("building:part") {
@@ -30433,45 +30390,6 @@ mod style_tests {
         ] {
             assert_eq!(BuildingRegion::at(lat, lon), want, "{lat},{lon}");
         }
-    }
-
-    #[test]
-    fn the_rhineland_bay_renders_its_brick_under_dark_roofs() {
-        for (lat, lon, want) in [
-            (50.885, 6.464, true),
-            (50.776, 6.084, true),
-            (50.922, 6.361, true),
-            (51.194, 6.442, false),
-            (50.938, 6.960, false),
-        ] {
-            assert_eq!(MaterialRegion::in_rhineland(lat, lon), want, "{lat},{lon}");
-        }
-        let ctx = |district| RoofContext {
-            region: BuildingRegion::Europe,
-            materials: MaterialRegion::BrickNorth,
-            district,
-            rhineland: true,
-            ..RoofContext::default()
-        };
-        assert!(rhineland_pool(WallTypology::Traditional, &ctx(1)) == Some(RHINELAND_WALLS));
-        assert!(rhineland_pool(WallTypology::Modern, &ctx(1)).is_none());
-        let dark = (0..40u64)
-            .flat_map(|d| (0..20u64).map(move |s| (d, s)))
-            .filter(|&(d, s)| {
-                matches!(
-                    pitched_roof_block(
-                        BuildingCategory::Default,
-                        ArchEra::Unknown,
-                        RoofType::Gabled,
-                        BRICK,
-                        ctx(d),
-                        s,
-                    ),
-                    SLATE_DARK | GLAZED_BLACK | SLATE
-                )
-            })
-            .count();
-        assert!(dark > 400, "{dark}/800 dark");
     }
 
     #[test]
