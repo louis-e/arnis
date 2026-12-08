@@ -4419,6 +4419,10 @@ fn pick_ground_floor(
     if tagged_shop(&element.tags) {
         return GroundFloor::Shopfront;
     }
+    // Mapped without a shop, it has none.
+    if element.tags.get("shop").is_some_and(|v| v.trim() == "no") {
+        return GroundFloor::Plain;
+    }
     // A North American house keeps its front door, and so do flats set back from the street.
     let american_home = region == BuildingRegion::NorthAmerica
         && (matches!(
@@ -30305,6 +30309,18 @@ mod style_tests {
         assert_eq!(mapped(Default, true), 0.0);
         assert_eq!(mapped(BuildingCategory::House, false), 0.0);
         assert_eq!(mapped(BuildingCategory::Religious, false), 0.0);
+        // `shop=no` keeps the shopfront the street would give it off.
+        use crate::element_processing::building_test_support::rect_way;
+        let mut facade = FacadePlan::empty();
+        facade.has_any_street = true;
+        let ground = |tags: &[(&str, &str)], seed: u64| {
+            let way = rect_way(seed, 0, 0, 12, 10, tags);
+            let main = Frontage::Main;
+            pick_ground_floor(&way, Default, 4, eu, true, &facade, 1.0, seed, true, main)
+        };
+        assert!((0..40).any(|s| ground(&[("building", "yes")], s) == GroundFloor::Shopfront));
+        let no_shop = [("building", "yes"), ("shop", "no")];
+        assert!((0..40).all(|s| ground(&no_shop, s) == GroundFloor::Plain));
     }
 
     #[test]
