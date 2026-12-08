@@ -49,6 +49,8 @@ pub struct TerrainHints {
     /// Points of the platforms halls are dug round, with how deep under the street each
     /// hall's floor goes, so the fit leaves it room over the world's floor.
     pub stations: Vec<StationHint>,
+    /// The buildings, to take out of a surface model that counts their roofs as ground.
+    pub buildings: crate::elevation::surface_model::Buildings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,6 +101,12 @@ impl TerrainHints {
                 station_hints(data)
             } else {
                 Vec::new()
+            },
+            // Only Mapterhorn says where its source is a surface model.
+            buildings: if args.terrain() && !args.aws_only_elevation {
+                buildings(data)
+            } else {
+                Default::default()
             },
         }
     }
@@ -600,6 +608,109 @@ fn is_building(tags: &HashMap<String, String>) -> bool {
         || tags.get("man_made").map(String::as_str) == Some("tower")
 }
 
+/// Every building above ground with the height its tags give it, or a common one.
+fn buildings(data: &crate::osm_parser::OsmData) -> crate::elevation::surface_model::Buildings {
+    use crate::element_processing::buildings::{mapped_walls_m, HeightHint};
+    use crate::elevation::surface_model::{Buildings, UNMAPPED_HEIGHT_M};
+    let above_ground = |tags: &HashMap<String, String>| {
+        is_building(tags)
+            && !matches!(
+                tags.get("building").map(String::as_str),
+                Some("roof" | "no" | "bridge" | "construction")
+            )
+            && tags.get("location").map(String::as_str) != Some("underground")
+            && !tags
+                .get("layer")
+                .and_then(|l| l.parse::<i32>().ok())
+                .is_some_and(|l| l < 0)
+    };
+    let height = |tags: &HashMap<String, String>| {
+        mapped_walls_m(tags, HeightHint::default()).map_or(UNMAPPED_HEIGHT_M, |(walls, _)| walls)
+    };
+    let elements = data.elements();
+    // An outline its parts stand in for counts by its parts: its own height is often its
+    // tallest part's or a spire's, and would stand over the whole footprint.
+    let replaced = crate::osm_parser::outlines_replaced_by_parts(data);
+    // Building ways by their index, relations by theirs with their member ways' ids.
+    let mut ways: Vec<(usize, f64)> = Vec::new();
+    let mut relations: Vec<(usize, f64)> = Vec::new();
+    let mut members: HashMap<u64, Option<usize>> = HashMap::new();
+    for (i, e) in elements.iter().enumerate() {
+        let Some(tags) = e.tags.as_ref().filter(|t| above_ground(t)) else {
+            continue;
+        };
+        if replaced.contains(&(e.r#type.as_str(), e.id)) {
+            continue;
+        }
+        match e.r#type.as_str() {
+            "way" if e.nodes.is_some() => ways.push((i, height(tags))),
+            "relation" => {
+                let rings = e.members.iter().filter(|m| m.r#type == "way");
+                members.extend(rings.map(|m| (m.r#ref, None)));
+                relations.push((i, height(tags)));
+            }
+            _ => {}
+        }
+    }
+    if ways.is_empty() && relations.is_empty() {
+        return Buildings::default();
+    }
+    for (i, e) in elements.iter().enumerate() {
+        if e.r#type == "way" {
+            if let Some(slot) = members.get_mut(&e.id) {
+                *slot = Some(i);
+            }
+        }
+    }
+    // A relation's outer or inner ways; the inner rings are courtyards.
+    let member_nodes = |i: usize, inner: bool| -> Vec<Vec<u64>> {
+        elements[i]
+            .members
+            .iter()
+            .filter(|m| m.r#type == "way" && (m.role == "inner") == inner)
+            .filter_map(|m| members.get(&m.r#ref).copied().flatten())
+            .filter_map(|w| elements[w].nodes.clone())
+            .collect()
+    };
+    // Every node an outline needs, then their coordinates in one pass.
+    let mut coords: HashMap<u64, (f64, f64)> = HashMap::new();
+    let mut need = |nodes: &[u64]| {
+        coords.extend(nodes.iter().map(|&n| (n, (f64::NAN, f64::NAN))));
+    };
+    for &(i, _) in &ways {
+        need(elements[i].nodes.as_deref().unwrap_or_default());
+    }
+    for w in members.values().flatten() {
+        need(elements[*w].nodes.as_deref().unwrap_or_default());
+    }
+    for e in elements.iter().filter(|e| e.r#type == "node") {
+        if let (Some(c), Some(lat), Some(lon)) = (coords.get_mut(&e.id), e.lat, e.lon) {
+            *c = (lat, lon);
+        }
+    }
+    coords.retain(|_, c| c.0.is_finite());
+    let mut buildings = Buildings::default();
+    for (i, height_m) in ways {
+        let nodes = elements[i].nodes.as_deref().unwrap_or_default();
+        buildings.push(
+            [nodes
+                .iter()
+                .filter_map(|n| coords.get(n).copied())
+                .collect()],
+            height_m,
+        );
+    }
+    for (i, height_m) in relations {
+        let outer = crate::osm_parser::stitch_rings(member_nodes(i, false), &coords);
+        if outer.is_empty() {
+            continue;
+        }
+        let inner = crate::osm_parser::stitch_rings(member_nodes(i, true), &coords);
+        buildings.push(outer.into_iter().chain(inner), height_m);
+    }
+    buildings
+}
+
 /// Even on a footprint this wide, a building that stays under the vanilla ceiling needs no
 /// closer look.
 const WIDEST_FOOTPRINT_M: f64 = 1000.0;
@@ -826,6 +937,18 @@ pub fn tall_structures_in(
 /// Spread of the bump. Fitted on Corcovado, whose OSM building `ele`s fall from
 /// the summit by about 20 m at 20 m out and 45 m at 50 m.
 const SIGMA_M: f64 = 60.0;
+/// Steepest a bump's flank may get, as a gradient: 70 degrees on a needle the DEM smeared
+/// or moved, as on Corcovado, whose GLO-30 top stands 150 m off the node and 80 m low, so
+/// a needle keeps `SIGMA_M` up to a lift of about 190 m. 50 degrees on the flank of ground
+/// higher within `FLANK_REACH_M`: there the DEM keeps a whole stretch too low, as below
+/// Aconcagua's south summit, and a lift at `SIGMA_M` stood on it as a smooth horn. A
+/// taller lift widens instead.
+const NEEDLE_MAX_GRADIENT: f64 = 2.75;
+const FLANK_MAX_GRADIENT: f64 = 1.19;
+/// Ground rising past the DEM's top beside the node within this reach puts it on a flank.
+const FLANK_REACH_M: f64 = 1000.0;
+/// Steepest gradient of a Gaussian of height 1 and width 1: sqrt(2 / e).
+const GAUSS_MAX_GRADIENT: f64 = 0.8578;
 /// The lift never takes a cell above a cone this steep down from the summit, or
 /// a DEM rising to one side would carry the top off the surveyed point. 45
 /// degrees matches the terraces below Corcovado's summit.
@@ -964,8 +1087,8 @@ enum Shape {
     /// Steepens the relief above `base`, scaled by `gain` so the DEM's top lands on
     /// the tagged height.
     Stretch { base: f64, gain: f64 },
-    /// Raises the node by `lift`, fading out over `SIGMA_M`.
-    Bump { lift: f64 },
+    /// Raises the node by `lift`, fading out over `sigma` metres.
+    Bump { lift: f64, sigma: f64 },
 }
 
 /// How to lift the summit tagged `ele` at grid point (gx, gy), if it needs it.
@@ -1030,10 +1153,28 @@ fn plan_lift(
     // a bump on the node brings that back without lifting its flanks.
     let keeps_summit =
         keeps_summit && drop_at(STRETCH_RADIUS_M).is_some_and(|d| d >= STRETCH_DEPTH * shortfall);
+    let sigma = if keeps_summit {
+        SIGMA_M
+    } else {
+        let on_flank = rises_within(
+            grid,
+            gx,
+            gy,
+            FLANK_REACH_M,
+            m_per_cell,
+            near_top + SUMMIT_NOISE_M,
+        );
+        let max_gradient = if on_flank {
+            FLANK_MAX_GRADIENT
+        } else {
+            NEEDLE_MAX_GRADIENT
+        };
+        SIGMA_M.max(GAUSS_MAX_GRADIENT * (ele - at_node) / max_gradient)
+    };
     let reach_m = if keeps_summit {
         STRETCH_REACH_M
     } else {
-        3.0 * SIGMA_M
+        3.0 * sigma
     };
     let reach = (reach_m / m_per_cell).ceil() as isize;
     if let Some(pad) = seam_pad {
@@ -1044,14 +1185,25 @@ fn plan_lift(
     }
     let shape = if keeps_summit {
         let d_top = ((tx - gx).powi(2) + (ty - gy).powi(2)).sqrt() * m_per_cell;
-        Shape::Stretch {
-            base: dem_top - STRETCH_DEPTH * shortfall,
-            gain: 1.0 / (STRETCH_DEPTH * stretch_fade(d_top)),
-        }
+        let base = dem_top - STRETCH_DEPTH * shortfall;
+        // The gain that lands the DEM's top on the tag lifts ground nearer the node, where
+        // the stretch is stronger, past it, and the cap cut that flat: a level disc a
+        // hundred metres across on Aconcagua. The highest any cell may get, so the top
+        // keeps its shape and only its highest point reaches the tag.
+        let gain = cells_within(cx, cy, reach, w, h)
+            .filter_map(|(x, y)| {
+                let v = grid[y][x];
+                let d = ((x as f64 - gx).powi(2) + (y as f64 - gy).powi(2)).sqrt() * m_per_cell;
+                let pull = (v - base) * stretch_fade(d);
+                (v.is_finite() && pull > 0.0).then(|| (ele - v).max(0.0) / pull)
+            })
+            .fold(1.0 / (STRETCH_DEPTH * stretch_fade(d_top)), f64::min);
+        Shape::Stretch { base, gain }
     } else {
         // Relative to the node's own cell, so the summit lands on the tagged height.
         Shape::Bump {
             lift: ele - at_node,
+            sigma,
         }
     };
     Some(Lift {
@@ -1088,9 +1240,9 @@ impl Lift {
                     *v = v.max((*v + (*v - base) * gain * stretch_fade(d)).min(cap));
                 }
                 Shape::Stretch { .. } => {}
-                Shape::Bump { lift } => {
+                Shape::Bump { lift, sigma } => {
                     let room = ((self.ele - CONE_SLOPE * d).min(cap) - *v).max(0.0);
-                    *v += (lift * (-(d / SIGMA_M).powi(2)).exp()).min(room);
+                    *v += (lift * (-(d / sigma).powi(2)).exp()).min(room);
                 }
             }
         }
@@ -1115,6 +1267,31 @@ fn highest_within(grid: &[Vec<f64>], gx: f64, gy: f64, radius_m: f64, m_per_cell
         .map(|(x, y)| grid[y][x])
         .filter(|v| v.is_finite())
         .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// Whether the DEM rises above `height` within `radius_m` of a grid point, sampled at most
+/// `RISE_SAMPLES` cells across so a wide reach stays cheap on a fine grid.
+fn rises_within(
+    grid: &[Vec<f64>],
+    gx: f64,
+    gy: f64,
+    radius_m: f64,
+    m_per_cell: f64,
+    height: f64,
+) -> bool {
+    const RISE_SAMPLES: f64 = 400.0;
+    let (h, w) = (grid.len(), grid[0].len());
+    let r = radius_m / m_per_cell;
+    let step = ((2.0 * r / RISE_SAMPLES).ceil() as usize).max(1);
+    let (cx, cy) = (gx.round() as usize, gy.round() as usize);
+    let reach = r.ceil() as usize;
+    let (x0, x1) = (cx.saturating_sub(reach), (cx + reach).min(w - 1));
+    let (y0, y1) = (cy.saturating_sub(reach), (cy + reach).min(h - 1));
+    (y0..=y1).step_by(step).any(|y| {
+        (x0..=x1).step_by(step).any(|x| {
+            (x as f64 - gx).powi(2) + (y as f64 - gy).powi(2) <= r * r && grid[y][x] > height
+        })
+    })
 }
 
 /// Mean DEM height `radius_m` out from a grid point, over `SIDES` directions on the grid.
@@ -1749,6 +1926,75 @@ mod tests {
             let (now, was) = (row[x] - row[x + 1], before[120][x] - before[120][x + 1]);
             assert!(now <= 1.5 * was + 0.5, "{now} against {was} at cell {x}");
         }
+    }
+
+    #[test]
+    fn a_stretched_top_keeps_a_point_instead_of_a_level_disc() {
+        // A rounded top 25 m short of the tag, with a knob 60 m off the node a little
+        // higher than the top itself, as on Aconcagua's broad GLO-30 summit.
+        let (n, cell) = (241usize, 5.0);
+        let grid: Vec<Vec<f64>> = (0..n)
+            .map(|y| {
+                (0..n)
+                    .map(|x| {
+                        let d2 =
+                            ((x as f64 - 120.0).powi(2) + (y as f64 - 120.0).powi(2)) * cell * cell;
+                        let k2 =
+                            ((x as f64 - 132.0).powi(2) + (y as f64 - 120.0).powi(2)) * cell * cell;
+                        6930.0 - 0.0015 * d2 + 8.0 * (-k2 / 100.0).exp()
+                    })
+                    .collect()
+            })
+            .collect();
+        let b = bbox();
+        let peak = PeakHint {
+            lat: (b.min().lat() + b.max().lat()) / 2.0,
+            lon: (b.min().lng() + b.max().lng()) / 2.0,
+            ele_m: 6955.0,
+        };
+        let mut lifted = grid.clone();
+        raise_peaks(&mut lifted, &b, &[peak], cell, None);
+        let top = lifted.iter().flatten().fold(f64::MIN, |a, &v| a.max(v));
+        assert!((top - 6955.0).abs() < 1e-6, "top {top}");
+        let level = lifted.iter().flatten().filter(|&&v| v > top - 0.5).count();
+        assert!(level <= 3, "{level} cells within half a metre of the top");
+        assert!(lifted[120][120] > 6945.0, "node {}", lifted[120][120]);
+    }
+
+    #[test]
+    fn a_lift_on_the_flank_of_a_higher_summit_widens_instead_of_standing_as_a_horn() {
+        // A cone peaking at 1000 m; the node sits 900 m down its side, 180 m under its tag.
+        let (n, cell) = (401usize, 5.0);
+        let grid: Vec<Vec<f64>> = (0..n)
+            .map(|y| {
+                (0..n)
+                    .map(|x| {
+                        let d =
+                            ((x as f64 - 300.0).powi(2) + (y as f64 - 200.0).powi(2)).sqrt() * cell;
+                        1000.0 - 0.4 * d
+                    })
+                    .collect()
+            })
+            .collect();
+        let b = bbox();
+        let peak = PeakHint {
+            lat: (b.min().lat() + b.max().lat()) / 2.0,
+            lon: b.min().lng() + 120.0 / 400.0 * (b.max().lng() - b.min().lng()),
+            ele_m: 820.0,
+        };
+        let mut lifted = grid.clone();
+        raise_peaks(&mut lifted, &b, &[peak], cell, None);
+        assert!(
+            (lifted[200][120] - 820.0).abs() < 1.0,
+            "node {}",
+            lifted[200][120]
+        );
+        // At the bump's 60 m its side would fall 2.6 m a metre on top of the DEM's 0.4; at
+        // 50 degrees it stays under 1.6.
+        let steepest = (40..200)
+            .map(|x| (lifted[200][x + 1] - lifted[200][x]).abs() / cell)
+            .fold(0.0, f64::max);
+        assert!(steepest < 1.65, "steepest {steepest}");
     }
 
     #[test]

@@ -194,6 +194,302 @@ pub fn repair_terrain_anomalies(heights: &mut [Vec<f64>], m_per_cell: f64) {
     }
 }
 
+/// Source pixels up to this size model the bare earth: national LiDAR and 10 m terrain
+/// models. GLO-30 is a surface model, with bridges and boats on its water.
+const MEASURED_GROUND_PX_M: f32 = 10.0;
+
+/// Least relief within two cells for a terrain model's water cell to be ground under the
+/// water mask. A terrain model's water is flat to a few centimetres; the foot of a cliff, a
+/// rock or a beach the mask reaches over is not. Where one body of water lies at two levels,
+/// as where a survey's river meets GLO-30's 2 m lower, the higher stays water.
+const GROUND_RELIEF_M: f64 = 0.05;
+
+/// Water cells a fine terrain model measured on uneven ground: their water neighbours within
+/// two cells the same model measured differ by `GROUND_RELIEF_M` or more. GLO-30's water
+/// beside a survey's, at another level, does not count. One bit a cell, rows of words.
+fn uneven_measured_water(
+    heights: &[Vec<f64>],
+    lc_grid: &[Vec<u8>],
+    source: &crate::elevation::provider::SourcePixels,
+) -> Vec<Vec<u64>> {
+    const REACH: usize = 2;
+    let h = heights.len();
+    let w = heights.first().map_or(0, Vec::len);
+    if lc_grid.len() != h || lc_grid.iter().any(|r| r.len() != w) {
+        return vec![vec![0; w.div_ceil(64)]; h];
+    }
+    (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let mut bits = vec![0u64; w.div_ceil(64)];
+            let (y0, y1) = (y.saturating_sub(REACH), (y + REACH).min(h - 1));
+            let measured = |x: usize, y: usize| source.at(x, y) <= MEASURED_GROUND_PX_M;
+            for x in 0..w {
+                if lc_grid[y][x] != LC_WATER || !measured(x, y) {
+                    continue;
+                }
+                let (x0, x1) = (x.saturating_sub(REACH), (x + REACH).min(w - 1));
+                let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+                for yy in y0..=y1 {
+                    for xx in x0..=x1 {
+                        let v = heights[yy][xx];
+                        if lc_grid[yy][xx] == LC_WATER && v.is_finite() && measured(xx, yy) {
+                            lo = lo.min(v);
+                            hi = hi.max(v);
+                        }
+                    }
+                }
+                if hi - lo >= GROUND_RELIEF_M {
+                    bits[x / 64] |= 1 << (x % 64);
+                }
+            }
+            bits
+        })
+        .collect()
+}
+
+/// Lifts a sea floor the source carries to the sea's surface, where the other sources stop.
+/// The sea levels at its surface anyway, and floor left under ground the shoreline misses
+/// reads as holes hundreds of blocks deep, or splits off as water far below the sea.
+///
+/// Water whose shore lies at sea level is the sea. Ground far deeper than any polder near it
+/// is sea floor where it should not be: under water it comes up to the sea's surface, under
+/// land it is filled from the ground around, as a hole in the data. Its rim goes with it,
+/// `pixel_reach_m` around, as far as the source's sampling smears one pixel. A basin such
+/// as the Dead Sea has its shore far under sea level and keeps its depth. Returns the cells
+/// lifted or filled.
+pub fn lift_sea_floor(
+    heights: &mut [Vec<f64>],
+    lc_grid: &[Vec<u8>],
+    m_per_cell: f64,
+    pixel_reach_m: f64,
+) -> usize {
+    // A shore this close to 0 m is the sea's.
+    const SEA_SHORE_M: f64 = 3.0;
+    // Deeper than the lowest polders (Zuidplaspolder, 6.7 m) and this near the sea, ground
+    // is sea floor.
+    const STRAY_FLOOR_M: f64 = -8.0;
+    const STRAY_REACH_M: f64 = 1000.0;
+    // One byte of flags a cell, and queues only as long as a front.
+    const SEEN: u8 = 1;
+    const SEA: u8 = 2;
+    const SORTED: u8 = 4;
+    const REACHED: u8 = 8;
+    const HOLE: u8 = 16;
+    let h = heights.len();
+    let w = heights.first().map_or(0, Vec::len);
+    if w == 0 || lc_grid.len() != h || lc_grid.iter().any(|r| r.len() != w) {
+        return 0;
+    }
+    let water = |i: usize| lc_grid[i / w][i % w] == LC_WATER;
+    let height = |heights: &[Vec<f64>], i: usize| heights[i / w][i % w];
+    let neighbours = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        [
+            (x > 0).then(|| i - 1),
+            (x + 1 < w).then(|| i + 1),
+            (y > 0).then(|| i - w),
+            (y + 1 < h).then(|| i + w),
+        ]
+        .into_iter()
+        .flatten()
+    };
+    let mut flags = vec![0u8; w * h];
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut shore: Vec<f64> = Vec::new();
+    // Each water body, then again to mark it sea or not by the median height of its shore.
+    for start in 0..w * h {
+        if flags[start] & SEEN != 0 || !water(start) {
+            continue;
+        }
+        shore.clear();
+        flags[start] |= SEEN;
+        queue.push_back(start);
+        while let Some(i) = queue.pop_front() {
+            let mut on_shore = false;
+            for n in neighbours(i) {
+                if !water(n) {
+                    on_shore = true;
+                } else if flags[n] & SEEN == 0 {
+                    flags[n] |= SEEN;
+                    queue.push_back(n);
+                }
+            }
+            let v = height(heights, i);
+            if on_shore && v.is_finite() {
+                shore.push(v);
+            }
+        }
+        if shore.is_empty() {
+            continue;
+        }
+        let mid = shore.len() / 2;
+        shore.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+        let mark = if shore[mid].abs() <= SEA_SHORE_M {
+            SEA | SORTED
+        } else {
+            SORTED
+        };
+        flags[start] |= mark;
+        queue.push_back(start);
+        while let Some(i) = queue.pop_front() {
+            for n in neighbours(i) {
+                if water(n) && flags[n] & SORTED == 0 {
+                    flags[n] |= mark;
+                    queue.push_back(n);
+                }
+            }
+        }
+    }
+    // The sea's edge, where both passes below set out from.
+    let edge: Vec<usize> = (0..w * h)
+        .filter(|&i| flags[i] & SEA != 0 && neighbours(i).any(|n| flags[n] & SEA == 0))
+        .collect();
+    let mut lifted = 0usize;
+    let mut lift = |heights: &mut [Vec<f64>], i: usize, below: f64| {
+        let v = &mut heights[i / w][i % w];
+        if *v < below {
+            *v = 0.0;
+            lifted += 1;
+        }
+    };
+    // The sea itself. Land under sea level beside it stays: a polder behind its dike, which
+    // a coarse source does not resolve, lies there too.
+    for (i, flag) in flags.iter().enumerate() {
+        if flag & SEA != 0 {
+            lift(heights, i, 0.0);
+        }
+    }
+    // Floor far under sea level within reach of the sea, wherever it is, front by front:
+    // under water up to the sea's surface, under land a hole to fill.
+    let reach = if m_per_cell > 0.0 {
+        (STRAY_REACH_M / m_per_cell).ceil() as usize
+    } else {
+        0
+    };
+    let mut holes: Vec<usize> = Vec::new();
+    let mut front = edge;
+    let mut next: Vec<usize> = Vec::new();
+    for _ in 0..reach {
+        for &i in &front {
+            for n in neighbours(i) {
+                if flags[n] & (SEA | REACHED) == 0 {
+                    flags[n] |= REACHED;
+                    if water(n) {
+                        lift(heights, n, STRAY_FLOOR_M);
+                    } else if height(heights, n) < STRAY_FLOOR_M {
+                        flags[n] |= HOLE;
+                        holes.push(n);
+                    }
+                    next.push(n);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        std::mem::swap(&mut front, &mut next);
+        next.clear();
+    }
+    // The rim the source's sampling smeared the floor over, on land.
+    let rim = if m_per_cell > 0.0 {
+        (pixel_reach_m.max(0.0) / m_per_cell).ceil() as usize
+    } else {
+        0
+    };
+    front.clone_from(&holes);
+    next.clear();
+    for _ in 0..rim {
+        for &i in &front {
+            for n in neighbours(i) {
+                if flags[n] & HOLE == 0 && !water(n) {
+                    flags[n] |= HOLE;
+                    holes.push(n);
+                    next.push(n);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        std::mem::swap(&mut front, &mut next);
+        next.clear();
+    }
+    drop(front);
+    drop(next);
+    let filled = fill_holes(heights, &mut flags, HOLE, holes, &neighbours);
+    if lifted + filled > 0 {
+        eprintln!(
+            "Land cover repair: lifted {lifted} cells of sea floor to the sea's surface, filled {filled} under land from the ground around"
+        );
+    }
+    lifted + filled
+}
+
+/// Fills the `holes` (cells flagged `hole`) from the ground around them, layer by layer
+/// inward, each cell the mean of its neighbours already known, then relaxes them twice a
+/// layer so the patch bends smoothly instead of in the layers' facets. Returns the cells
+/// filled.
+fn fill_holes<N: Iterator<Item = usize>>(
+    heights: &mut [Vec<f64>],
+    flags: &mut [u8],
+    hole: u8,
+    holes: Vec<usize>,
+    neighbours: &impl Fn(usize) -> N,
+) -> usize {
+    let w = heights.first().map_or(0, Vec::len);
+    let filled = holes.len();
+    let at = |heights: &[Vec<f64>], i: usize| heights[i / w][i % w];
+    let mut pending = holes.clone();
+    let mut ready: Vec<(usize, f64)> = Vec::new();
+    let mut layers = 0usize;
+    while !pending.is_empty() {
+        ready.clear();
+        pending.retain(|&i| {
+            let (mut sum, mut count) = (0.0, 0u32);
+            for n in neighbours(i) {
+                let v = at(heights, n);
+                if flags[n] & hole == 0 && v.is_finite() {
+                    sum += v;
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                ready.push((i, sum / f64::from(count)));
+            }
+            count == 0
+        });
+        if ready.is_empty() {
+            // Nothing known around at all: the sea's surface.
+            for &i in &pending {
+                heights[i / w][i % w] = 0.0;
+                flags[i] &= !hole;
+            }
+            break;
+        }
+        for &(i, v) in &ready {
+            heights[i / w][i % w] = v;
+            flags[i] &= !hole;
+        }
+        layers += 1;
+    }
+    let mut relaxed = vec![0.0; holes.len()];
+    for _ in 0..2 * layers {
+        for (r, &i) in relaxed.iter_mut().zip(&holes) {
+            let (mut sum, mut count) = (0.0, 0u32);
+            for n in neighbours(i) {
+                sum += at(heights, n);
+                count += 1;
+            }
+            *r = sum / f64::from(count.max(1));
+        }
+        for (&r, &i) in relaxed.iter().zip(&holes) {
+            heights[i / w][i % w] = r;
+        }
+    }
+    filled
+}
+
 /// Apply land-cover-aware repair to the raw elevation grid (in meters).
 ///
 /// This runs after the general MAD cleanup to target artifacts that are
@@ -226,6 +522,7 @@ pub fn apply_land_cover_repair(
     built_up_sigma_cells: f64,
     coastal_pull_distance_cells: u32,
     m_per_cell: f64,
+    source: Option<&crate::elevation::provider::SourcePixels>,
     report: &dyn Fn(f64),
 ) {
     let grid_h = heights.len();
@@ -253,7 +550,20 @@ pub fn apply_land_cover_repair(
     // rivers are skipped, so downstream passes (pull-down BFS, Gaussian
     // source-masking) use the real water surface and not the contaminated
     // classification.
-    let is_water_surface = level_water_surfaces(heights, &land_cover.grid, m_per_cell);
+    // Ground a fine source measures over the water is ground: such sources model the bare
+    // earth, with no bridge decks or boats over the water to flatten away.
+    // Only where the provider said where its surface model lies: elsewhere GLO-30 it resampled
+    // into a finer level would count as measured, and a bridge over its water as ground.
+    let uneven = source
+        .filter(|s| s.height() == heights.len() && s.knows_surface_model())
+        .map(|s| uneven_measured_water(heights, &land_cover.grid, s));
+    let measured = |x: usize, y: usize| {
+        uneven
+            .as_ref()
+            .is_some_and(|rows| rows[y][x / 64] >> (x % 64) & 1 == 1)
+    };
+    let is_water_surface =
+        level_water_surfaces_with(heights, &land_cover.grid, m_per_cell, &measured);
 
     // Reclassify LC_WATER cells that weren't actually flattened to water
     // surface (ESA-misclassified riverbank walls / piers / shoreline
@@ -287,6 +597,16 @@ pub fn apply_land_cover_repair(
     if coastal_pull_distance_cells > 0 {
         pull_coastal_land_toward_water(heights, &is_water_surface, coastal_pull_distance_cells);
     }
+}
+
+/// `level_water_surfaces_with`, measuring nothing.
+#[cfg(test)]
+fn level_water_surfaces(
+    heights: &mut [Vec<f64>],
+    lc_grid: &[Vec<u8>],
+    m_per_cell: f64,
+) -> Vec<Vec<bool>> {
+    level_water_surfaces_with(heights, lc_grid, m_per_cell, &|_, _| false)
 }
 
 /// Flatten the water surface of each connected `LC_WATER` component and
@@ -327,10 +647,16 @@ pub fn apply_land_cover_repair(
 /// The returned bool grid marks which cells actually became water surface,
 /// so the coastal pull-down and Gaussian source-masking operate on the
 /// real water surface rather than the ESA classification.
-fn level_water_surfaces(
+///
+/// Cells `measured` says a bare-earth source put over the surface stay as terrain wherever
+/// in the body they lie: the foot of a cliff the water mask reaches over, a sea stack, a
+/// training wall in a river. Otherwise only the cells along the shore stay, and the water
+/// digs a pit with walls into the cliff behind them.
+fn level_water_surfaces_with(
     heights: &mut [Vec<f64>],
     lc_grid: &[Vec<u8>],
     m_per_cell: f64,
+    measured: &(dyn Fn(usize, usize) -> bool + Sync),
 ) -> Vec<Vec<bool>> {
     // Histogram bin width for mode estimation. 1 m is tight enough to
     // resolve a distinct water-surface peak vs bathymetric tail.
@@ -589,7 +915,8 @@ fn level_water_surfaces(
                         continue;
                     }
                     let at_or_below = orig <= surface + WATER_UP_TOLERANCE_M;
-                    let flatten = at_or_below || !has_non_water_neighbor(lc_grid, cx, cy);
+                    let flatten = at_or_below
+                        || (!has_non_water_neighbor(lc_grid, cx, cy) && !measured(cx, cy));
                     if flatten {
                         heights[cy][cx] = surface;
                         is_water_surface[cy][cx] = true;
@@ -669,7 +996,7 @@ fn level_water_surfaces(
             // A wall is land here, so water it encloses above the surface is no pit to dig.
             let shore =
                 has_non_water_neighbor(lc_grid, cx, cy) || next_to(&walls_mask, w, h, cx, cy);
-            if at_or_below || !shore {
+            if at_or_below || (!shore && !measured(cx, cy)) {
                 heights[cy][cx] = surface;
                 is_water_surface[cy][cx] = true;
                 cells_leveled += 1;
@@ -3556,6 +3883,126 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A lake 200 cells across at 10 m whose mask runs 40 cells up the hillside to the east,
+    /// where the ground climbs to 50 m: a water mask past the foot of a cliff.
+    fn lake_over_a_slope() -> (Vec<Vec<f64>>, Vec<Vec<u8>>) {
+        let n = 300usize;
+        let heights = (0..n)
+            .map(|_| (0..n).map(|x| 10.0 + (x as f64 - 200.0).max(0.0)).collect())
+            .collect();
+        let mut lc = vec![vec![LC_GRASSLAND; n]; n];
+        for row in lc.iter_mut().take(250).skip(50) {
+            for c in row.iter_mut().take(240).skip(10) {
+                *c = LC_WATER;
+            }
+        }
+        (heights, lc)
+    }
+
+    #[test]
+    fn measured_ground_under_the_water_mask_is_kept() {
+        let (mut heights, lc) = lake_over_a_slope();
+        let surface = level_water_surfaces_with(&mut heights, &lc, 1.0, &|_, _| true);
+        // The slope keeps its height all the way into the mask, not only along its edge.
+        assert!(
+            (heights[150][230] - 40.0).abs() < 1e-9,
+            "{}",
+            heights[150][230]
+        );
+        assert!(!surface[150][230]);
+        assert!((heights[150][100] - 10.0).abs() < 1e-9);
+        assert!(surface[150][100]);
+    }
+
+    #[test]
+    fn coarse_ground_under_the_water_mask_is_flattened_inside() {
+        let (mut heights, lc) = lake_over_a_slope();
+        level_water_surfaces(&mut heights, &lc, 1.0);
+        // Only the mask's edge keeps its height; inside, the water digs into the slope.
+        assert!(
+            (heights[150][230] - 10.0).abs() < 1e-9,
+            "{}",
+            heights[150][230]
+        );
+        assert!(
+            (heights[150][239] - 49.0).abs() < 1e-9,
+            "{}",
+            heights[150][239]
+        );
+    }
+
+    #[test]
+    fn the_sea_floor_comes_up_and_a_basin_below_sea_level_stays() {
+        let n = 200usize;
+        // Sea in the west at -40 m and deeper, land at 5 m in the east with a pit of sea
+        // floor 30 cells inland, cut off from the sea by the beach.
+        let mut heights: Vec<Vec<f64>> = (0..n)
+            .map(|_| {
+                (0..n)
+                    .map(|x| {
+                        if x < 100 {
+                            -40.0 - (100 - x) as f64
+                        } else {
+                            5.0
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut lc = vec![vec![LC_GRASSLAND; n]; n];
+        for row in lc.iter_mut() {
+            for c in row.iter_mut().take(100) {
+                *c = LC_WATER;
+            }
+        }
+        // The sea's shore stands at sea level.
+        for row in heights.iter_mut() {
+            row[99] = 0.0;
+        }
+        for row in heights.iter_mut().take(110).skip(90) {
+            for v in row.iter_mut().take(140).skip(130) {
+                *v = -300.0;
+            }
+        }
+        // A polder at 5 m under sea level right behind the beach, which a coarse source does
+        // not resolve, joined to the sea through ground under sea level.
+        for row in heights.iter_mut().take(60).skip(40) {
+            for v in row.iter_mut().take(130).skip(100) {
+                *v = -5.0;
+            }
+        }
+        // Its rim, which the sampling smeared the pit over.
+        for row in heights.iter_mut().take(112).skip(88) {
+            for (x, v) in row.iter_mut().enumerate().take(142).skip(128) {
+                if (128..130).contains(&x) || (140..142).contains(&x) {
+                    *v = -2.0;
+                }
+            }
+        }
+        let lifted = lift_sea_floor(&mut heights, &lc, 1.0, 2.0);
+        assert!(lifted > 0);
+        assert_eq!(heights[50][20], 0.0, "sea floor");
+        for (y, x) in [(100, 135), (100, 128), (100, 141)] {
+            assert!(
+                (heights[y][x] - 5.0).abs() < 0.01,
+                "pit filled from the land around: {}",
+                heights[y][x]
+            );
+        }
+        assert_eq!(heights[100][150], 5.0, "land");
+        assert_eq!(heights[50][110], -5.0, "polder");
+
+        // A lake whose shore lies 400 m under sea level is a basin, not the sea.
+        let mut basin: Vec<Vec<f64>> = vec![vec![-380.0; n]; n];
+        for row in basin.iter_mut() {
+            for v in row.iter_mut().take(100) {
+                *v = -400.0;
+            }
+        }
+        assert_eq!(lift_sea_floor(&mut basin, &lc, 1.0, 2.0), 0);
+        assert_eq!(basin[50][20], -400.0);
     }
 
     #[test]
