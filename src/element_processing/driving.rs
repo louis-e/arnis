@@ -34,7 +34,7 @@ const CLIMB: i32 = 250;
 const GRAVITY: i32 = 80;
 /// Seconds the keys are shown after taking the wheel.
 const HINT_SECONDS: i32 = 5;
-/// A parked car is towed away after this many seconds with nobody within this many blocks.
+/// A parked car is removed after this many seconds with nobody within this many blocks.
 const TOW_AFTER: i32 = 120;
 const TOW_NEAR: i32 = 32;
 
@@ -257,7 +257,6 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          scoreboard players operation @s arnis.ws = #s arnis.car\n\
          execute if score #rider arnis.car matches 0 if score #v arnis.car matches 0 if score #y arnis.car = #gt arnis.car at @s run return run function arnis:cars/wheel/leave\n\
          execute at @s run function arnis:cars/wheel/lights\n\
-         execute unless score #dyaw arnis.car matches 0 run function arnis:cars/wheel/view\n\
          execute if score #kh arnis.car matches 1 if score @s arnis.wh matches 0 at @s run function arnis:cars/wheel/horn\n\
          scoreboard players add @s arnis.wh 1\n\
          execute if score @s arnis.wh matches 4.. run function arnis:cars/wheel/speedo\n\
@@ -588,13 +587,6 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          execute unless score #v arnis.car matches 0 run tag @s remove arnis.car.still\n",
     ));
     out.push(f(
-        "view",
-        "# The driver looks where the car turns.\n\
-         execute store result storage arnis:wheel r.r double 0.01 run scoreboard players get #dyaw arnis.car\n\
-         execute as @a[tag=arnis.at_wheel,limit=1] run function arnis:cars/wheel/look with storage arnis:wheel r\n",
-    ));
-    out.push(f("look", "$rotate @s ~$(r) ~\n"));
-    out.push(f(
         "horn",
         "playsound minecraft:block.note_block.bit neutral @a ~ ~1 ~ 1.5 0.71\n\
          playsound minecraft:block.note_block.bit neutral @a ~ ~1 ~ 1.5 0.89\n",
@@ -655,8 +647,8 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
     out.push(f(
         "tow",
         format!(
-            "# A car left standing where nobody has been near it for a while is towed away, so a\n\
-             # lane it stands in does not stay blocked.\n\
+            "# A car left standing where nobody has been near it for a while is removed, so a lane\n\
+             # it stands in does not stay blocked.\n\
              execute if entity @a[distance=..{TOW_NEAR}] run return run data modify entity @s data.q set value 0\n\
              execute store result score #q arnis.car run data get entity @s data.q\n\
              scoreboard players add #q arnis.car 1\n\
@@ -964,6 +956,15 @@ mod tests {
         assert!(file(&files, "crash").contains("function arnis:cars/wheel/axles"));
         // A car taken from a fast road starts no faster than a driven car can go.
         assert!(file(&files, "start").contains("arnis.wv < #w_top arnis.car"));
+    }
+
+    #[test]
+    fn the_view_stays_the_drivers_own() {
+        // The game sets a turned view at once each tick without blending it into the frames
+        // between, so following the car would judder; the mouse turns the view smoothly.
+        for (path, text) in pack_files(&kinds(), 1.0, 1.0) {
+            assert!(!text.contains("rotate @"), "{path}");
+        }
     }
 
     #[test]
