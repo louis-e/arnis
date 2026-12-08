@@ -7,7 +7,9 @@
 use crate::block_definitions::*;
 use crate::clipping::is_invented_node_id;
 use crate::coordinate_system::cartesian::XZBBox;
-use crate::element_processing::connected_blocks::{four_connected_line, place_connected};
+use crate::element_processing::connected_blocks::{
+    four_connected_line, place_connected, try_place_connected,
+};
 use crate::element_processing::structure_kit::{
     axis_of, beam, concrete_for_colour, facing_name, mix, place, stair_backed, top_slab, with_prop,
     with_props, Frame,
@@ -1605,6 +1607,24 @@ fn place_on_rope(
     }
 }
 
+/// Carriers travel the rope, so the winter style's snow falls past them onto the ground: each
+/// cell one fills is marked for it.
+fn carrier_part(editor: &mut WorldEditor, block: BlockWithProperties, x: i32, y: i32, z: i32) {
+    if editor.try_set_block_with_properties_absolute(block, x, y, z, None, None) {
+        editor.mark_transparent_to_snow(x, y, z);
+    }
+}
+
+fn carrier_block(editor: &mut WorldEditor, block: Block, x: i32, y: i32, z: i32) {
+    carrier_part(editor, BlockWithProperties::simple(block), x, y, z);
+}
+
+fn carrier_connected(editor: &mut WorldEditor, block: Block, x: i32, y: i32, z: i32) {
+    if try_place_connected(editor, block, x, y, z) {
+        editor.mark_transparent_to_snow(x, y, z);
+    }
+}
+
 /// One carrier hanging from the rope cell `h`.
 fn draw_carrier(
     editor: &mut WorldEditor,
@@ -1620,16 +1640,16 @@ fn draw_carrier(
     match carrier {
         Carrier::Chair { half, bubble } => {
             for y in hy - 2..=hy {
-                editor.set_block_absolute(CHAIN_Y, hx, y, hz, None, None);
+                carrier_block(editor, CHAIN_Y, hx, y, hz);
             }
             let back = (-fwd.0, -fwd.1);
             for r in -half..=half {
                 // Tall padded backrest in the lift colour, seat in front of it.
                 let (x, z) = at(0, r);
-                editor.set_block_absolute(colour, x, hy - 3, z, None, None);
-                editor.set_block_absolute(colour, x, hy - 4, z, None, None);
+                carrier_block(editor, colour, x, hy - 3, z);
+                carrier_block(editor, colour, x, hy - 4, z);
                 let (sx, sz) = at(1, r);
-                place(
+                carrier_part(
                     editor,
                     stair_backed(POLISHED_DEEPSLATE_STAIRS, back),
                     sx,
@@ -1641,66 +1661,66 @@ fn draw_carrier(
                 let glass = bubble_glass(colour);
                 for r in -half..=half {
                     let (x, z) = at(1, r);
-                    editor.set_block_absolute(glass, x, hy - 2, z, None, None);
+                    carrier_block(editor, glass, x, hy - 2, z);
                     let (x, z) = at(2, r);
-                    editor.set_block_absolute(glass, x, hy - 3, z, None, None);
+                    carrier_block(editor, glass, x, hy - 3, z);
                 }
             } else {
                 // Armrests, safety bar and footrest.
                 for r in [-half, half] {
                     let (x, z) = at(1, r);
-                    place_connected(editor, IRON_BARS, x, hy - 3, z);
+                    carrier_connected(editor, IRON_BARS, x, hy - 3, z);
                 }
                 for r in -half..=half {
                     let (x, z) = at(2, r);
-                    place_connected(editor, IRON_BARS, x, hy - 3, z);
-                    place(editor, top_slab(POLISHED_BLACKSTONE_SLAB), x, hy - 5, z);
+                    carrier_connected(editor, IRON_BARS, x, hy - 3, z);
+                    carrier_part(editor, top_slab(POLISHED_BLACKSTONE_SLAB), x, hy - 5, z);
                 }
                 let (x, z) = at(2, 0);
-                editor.set_block_absolute(IRON_BARS, x, hy - 4, z, None, None);
+                carrier_block(editor, IRON_BARS, x, hy - 4, z);
             }
         }
         Carrier::Cabin { half_w, half_l } => {
-            editor.set_block_absolute(CHAIN_Y, hx, hy, hz, None, None);
-            editor.set_block_absolute(CHAIN_Y, hx, hy - 1, hz, None, None);
+            carrier_block(editor, CHAIN_Y, hx, hy, hz);
+            carrier_block(editor, CHAIN_Y, hx, hy - 1, hz);
             cabin_body(editor, colour, &at, hy - 2, half_w, half_l, 2);
         }
         Carrier::Tram { half_w, half_l } => {
             for f in -2..=2 {
                 let (x, z) = at(f, 0);
-                editor.set_block_absolute(POLISHED_DEEPSLATE, x, hy, z, None, None);
+                carrier_block(editor, POLISHED_DEEPSLATE, x, hy, z);
             }
             for f in [-1, 1] {
                 let (x, z) = at(f, 0);
                 for y in hy - 3..hy {
-                    editor.set_block_absolute(POLISHED_DEEPSLATE_WALL, x, y, z, None, None);
+                    carrier_block(editor, POLISHED_DEEPSLATE_WALL, x, y, z);
                 }
             }
             cabin_body(editor, colour, &at, hy - 4, half_w, half_l, 2);
         }
         Carrier::Bar { half } => {
             for y in hy - 3..=hy {
-                editor.set_block_absolute(CHAIN_Y, hx, y, hz, None, None);
+                carrier_block(editor, CHAIN_Y, hx, y, hz);
             }
             for r in -half..=half {
                 let (x, z) = at(0, r);
-                place_connected(editor, IRON_BARS, x, hy - 4, z);
+                carrier_connected(editor, IRON_BARS, x, hy - 4, z);
             }
         }
         Carrier::JBar => {
             for y in hy - 3..=hy {
-                editor.set_block_absolute(CHAIN_Y, hx, y, hz, None, None);
+                carrier_block(editor, CHAIN_Y, hx, y, hz);
             }
             for r in 0..=1 {
                 let (x, z) = at(0, r);
-                place_connected(editor, IRON_BARS, x, hy - 4, z);
+                carrier_connected(editor, IRON_BARS, x, hy - 4, z);
             }
         }
         Carrier::Platter => {
             for y in hy - 3..=hy {
-                editor.set_block_absolute(CHAIN_Y, hx, y, hz, None, None);
+                carrier_block(editor, CHAIN_Y, hx, y, hz);
             }
-            place(
+            carrier_part(
                 editor,
                 with_props(IRON_TRAPDOOR, &[("half", "top"), ("open", "false")]),
                 hx,
@@ -1709,9 +1729,9 @@ fn draw_carrier(
             );
         }
         Carrier::Bucket => {
-            editor.set_block_absolute(CHAIN_Y, hx, hy, hz, None, None);
-            editor.set_block_absolute(CHAIN_Y, hx, hy - 1, hz, None, None);
-            editor.set_block_absolute(CAULDRON, hx, hy - 2, hz, None, None);
+            carrier_block(editor, CHAIN_Y, hx, hy, hz);
+            carrier_block(editor, CHAIN_Y, hx, hy - 1, hz);
+            carrier_block(editor, CAULDRON, hx, hy - 2, hz);
         }
     }
 }
@@ -1734,17 +1754,21 @@ fn cabin_body(
             let rim = f.abs() == half_l || r.abs() == half_w;
             // Rounded corners top and bottom.
             if !corner {
-                editor.set_block_absolute(colour, x, roof, z, None, None);
-                editor.set_block_absolute(colour, x, floor, z, None, None);
+                carrier_block(editor, colour, x, roof, z);
+                carrier_block(editor, colour, x, floor, z);
             }
             if !rim {
+                // The cabin's air too, or the snow would settle on its floor.
+                for y in floor + 1..roof {
+                    editor.mark_transparent_to_snow(x, y, z);
+                }
                 continue;
             }
             // Window posts at the corners and every second cell of a long side.
             let post = corner || (f.abs() == half_l && r % 2 == 0 && half_w > 1 && r != 0);
             for y in floor + 1..roof {
                 let block = if post { colour } else { GRAY_STAINED_GLASS };
-                editor.set_block_absolute(block, x, y, z, None, None);
+                carrier_block(editor, block, x, y, z);
             }
         }
     }

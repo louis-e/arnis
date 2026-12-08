@@ -43,6 +43,7 @@ use crate::coordinate_system::geographic::LLBBox;
 use crate::ground::Ground;
 use crate::luanti_block_map::LuantiGame;
 use crate::progress::emit_gui_progress_update;
+use crate::world_editor::common::WorldColumnBitVec;
 use colored::Colorize;
 use fastnbt::{IntArray, Value};
 use fnv::{FnvHashMap, FnvHashSet};
@@ -357,6 +358,9 @@ pub struct WorldEditor<'a> {
     /// Uses the cheap coordinate hasher (not SipHash): `get_ground_level` sits on a hot
     /// path (called per-block during placement), and the merge thread extends it per tile.
     road_surface_overrides: CoordMap<i32>,
+    /// Cells the winter style's snow falls through: lift carriers, which travel the rope.
+    /// Only the owner's cells, as with the road overrides, so a tile's halo adds none.
+    transparent_to_snow: WorldColumnBitVec,
     /// Bridge pier columns and their material, extended to the bed by the water carve.
     support_columns: FnvHashMap<(i32, i32), Block>,
     /// Hedge columns, whose leaves the road cleanup must not take for stray bushes.
@@ -502,6 +506,7 @@ impl<'a> WorldEditor<'a> {
             water_field: None,
             format: WorldFormat::JavaAnvil,
             road_surface_overrides: CoordMap::default(),
+            transparent_to_snow: WorldColumnBitVec::default(),
             support_columns: FnvHashMap::default(),
             hedge_columns: FnvHashSet::default(),
             barrier_columns: FnvHashSet::default(),
@@ -601,6 +606,7 @@ impl<'a> WorldEditor<'a> {
             water_field: None,
             format,
             road_surface_overrides: CoordMap::default(),
+            transparent_to_snow: WorldColumnBitVec::default(),
             support_columns: FnvHashMap::default(),
             hedge_columns: FnvHashSet::default(),
             barrier_columns: FnvHashSet::default(),
@@ -700,6 +706,7 @@ impl<'a> WorldEditor<'a> {
             water_field: None,
             format: WorldFormat::LuantiWorld,
             road_surface_overrides: CoordMap::default(),
+            transparent_to_snow: WorldColumnBitVec::default(),
             support_columns: FnvHashMap::default(),
             hedge_columns: FnvHashSet::default(),
             barrier_columns: FnvHashSet::default(),
@@ -2572,6 +2579,29 @@ impl<'a> WorldEditor<'a> {
         }
     }
 
+    /// Lets the winter style's snow fall through the cell. A tile marks only the cells it
+    /// owns: its halo's blocks land only where the owner left air.
+    pub(crate) fn mark_transparent_to_snow(&mut self, x: i32, y: i32, z: i32) {
+        if self.owns(x, z) {
+            self.transparent_to_snow.set((x, y, z), true);
+        }
+    }
+
+    /// Take this editor's snow-transparent cells (tile editors hand theirs to the main editor).
+    pub(crate) fn take_transparent_to_snow(&mut self) -> WorldColumnBitVec {
+        std::mem::take(&mut self.transparent_to_snow)
+    }
+
+    /// Merge a tile's snow-transparent cells, which are all in the tile's own bounds.
+    pub(crate) fn merge_transparent_to_snow(&mut self, cells: WorldColumnBitVec) {
+        self.transparent_to_snow.merge(cells);
+    }
+
+    /// Drops one region's snow-transparent cells once it is styled and written.
+    pub(crate) fn release_transparent_to_snow(&mut self, rx: i32, rz: i32) {
+        self.transparent_to_snow.clear_region(rx, rz);
+    }
+
     /// Get the water-appropriate Y level at a world coordinate.
     /// On steep terrain, snaps to the local minimum to compensate for
     /// spatial misalignment between water data and the elevation DEM.
@@ -3412,33 +3442,54 @@ impl<'a> WorldEditor<'a> {
         override_whitelist: Option<&[Block]>,
         override_blacklist: Option<&[Block]>,
     ) {
+        self.try_set_block_with_properties_absolute(
+            block_with_props,
+            x,
+            absolute_y,
+            z,
+            override_whitelist,
+            override_blacklist,
+        );
+    }
+
+    /// [`Self::set_block_with_properties_absolute`], returning whether the block was written.
+    #[inline]
+    pub fn try_set_block_with_properties_absolute(
+        &mut self,
+        block_with_props: BlockWithProperties,
+        x: i32,
+        absolute_y: i32,
+        z: i32,
+        override_whitelist: Option<&[Block]>,
+        override_blacklist: Option<&[Block]>,
+    ) -> bool {
         // Check if coordinates are within bounds
         if !self.xzbbox.contains(&XZPoint::new(x, z)) {
-            return;
+            return false;
         }
         // Drop writes to regions already flushed to disk (stream-to-disk eviction).
         if self.is_region_flushed(x, z) {
-            return;
+            return false;
         }
         // A building's relief goes only into empty cells, and never into the street.
         if self.relief_guard
             && override_whitelist.is_some_and(|w| w.contains(&AIR))
             && self.in_street_clearance(x, absolute_y, z)
         {
-            return;
+            return false;
         }
         // A tile's halo repeats what the owning tile draws there, and the merge lets
         // it in wherever the owner left air: on its water, under its trunks. The owner
         // draws its own undergrowth, so the halo keeps none.
         if !self.owns(x, z) && crate::ground_decoration::is_undergrowth(block_with_props.block) {
-            return;
+            return false;
         }
 
         // None/None is the dominant pattern; skip the redundant get_block() read.
         if override_whitelist.is_none() && override_blacklist.is_none() {
-            self.world
+            return self
+                .world
                 .set_with_props_if_absent(x, absolute_y, z, block_with_props);
-            return;
         }
 
         // An empty cell is always written; an occupied one per the whitelist or blacklist.
@@ -3456,7 +3507,7 @@ impl<'a> WorldEditor<'a> {
             }
         };
         self.world
-            .set_block_with_properties_if(x, absolute_y, z, block_with_props, replace);
+            .set_block_with_properties_if(x, absolute_y, z, block_with_props, replace)
     }
 
     /// Fill a rectangular volume with a block using absolute Y coordinates.
