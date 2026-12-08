@@ -3660,6 +3660,8 @@ struct BuildingConfig {
     passage_height: i32,
     /// The kit of an old row house, see `row_houses`.
     row: Option<RowKit>,
+    /// Width in blocks of a row house's window bay, where its narrow front takes as many.
+    row_bay: Option<f64>,
     /// Track runs into it at ground level: one hall over the tracks, with no storeys
     /// and no passage walls inside.
     rail_hall: bool,
@@ -4135,7 +4137,31 @@ impl BuildingConfig {
 
     /// Bays of a straight wall run `len` columns long, upper floors and ground.
     fn run_layouts(&self, len: i32, axis_wall: bool) -> (BayLayout, BayLayout) {
-        let upper = BayLayout::plan(len, self.bays);
+        // Loggias and arches keep the rhythm of their kit.
+        let upper = match self.row_bay {
+            Some(bay) if self.kit.loggia.is_none() && !self.kit.segmental => {
+                row_front_bays(len, self.bays, bay)
+            }
+            _ => BayLayout::plan(len, self.bays),
+        };
+        // A run whose shutters would leave it one window takes more and hangs none.
+        let upper = match self.shutters {
+            Some(_) if upper.count <= 1 && self.bays.pier > 1 => {
+                let bare = BayLayout::plan(
+                    len,
+                    BayRhythm {
+                        pier: self.bays.pier - 1,
+                        ..self.bays
+                    },
+                );
+                if bare.count > upper.count {
+                    bare
+                } else {
+                    upper
+                }
+            }
+            _ => upper,
+        };
         // A front composed about its middle has a middle bay; its other walls keep theirs.
         let upper = if axis_wall { upper.odd() } else { upper };
         self.with_shopfront(upper)
@@ -5433,6 +5459,55 @@ fn punched_rhythm(archetype: WindowArchetype, shutters: bool, surrounds: bool) -
     }
     bays.pier += i32::from(surrounds);
     bays
+}
+
+/// A row house's window bay: narrow fronts carry about one column per this many metres.
+const ROW_BAY_M: f64 = 2.2;
+/// Street fronts of row houses the narrow bays apply to, in metres.
+const MIN_ROW_FRONT_M: f64 = 3.0;
+const MAX_ROW_FRONT_M: f64 = 11.0;
+
+/// Where row houses carry narrow windows, three to a six-metre front, not two French ones.
+fn narrow_sash_region(materials: MaterialRegion) -> bool {
+    use MaterialRegion as R;
+    matches!(
+        materials,
+        R::BrickNorth
+            | R::BritishIsles
+            | R::Central
+            | R::CentralEast
+            | R::Nordic
+            | R::NorthAmerica
+            | R::Canada
+    )
+}
+
+/// Bays of a row house's run, about one per `bay` blocks: two-wide on one-block piers, else one wide.
+fn row_front_bays(len: i32, rhythm: BayRhythm, bay: f64) -> BayLayout {
+    let plain = BayLayout::plan(len, rhythm);
+    let wanted = (f64::from(len - 1) / bay).round() as i32;
+    if plain.count == 0 || plain.count > 2 || plain.count >= wanted {
+        return plain;
+    }
+    let tight = BayLayout::plan(
+        len,
+        BayRhythm {
+            pier: 1,
+            corner: 1,
+            ..rhythm
+        },
+    );
+    if tight.count >= wanted.min(3) {
+        return tight;
+    }
+    BayLayout::plan(
+        len,
+        BayRhythm {
+            window: 1,
+            pier: 1,
+            corner: 1,
+        },
+    )
 }
 
 /// Mullion spacing of a glass curtain wall, about a metre and a half: a fin
@@ -9924,6 +9999,8 @@ fn facade_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Rc<[WallC
         Vec<(i32, i32)>,
         (
             BayRhythm,
+            Option<f64>,
+            bool,
             bool,
             Option<u64>,
             Option<composition::AxisKit>,
@@ -9936,6 +10013,8 @@ fn facade_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Rc<[WallC
     }
     let key = (
         config.bays,
+        config.row_bay,
+        config.shutters.is_some(),
         config.masonry_lobby(),
         config.eave_outline.as_ref().map(|_| config.element_id),
         config.axis,
@@ -12401,6 +12480,11 @@ fn shopfront_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Block 
     }
 }
 
+/// A one-wide window of a narrow row front, which takes the sill and lintel of a wider one.
+fn row_window(config: &BuildingConfig, slot: BaySlot) -> bool {
+    config.row_bay.is_some() && slot.is_window()
+}
+
 /// The trim between two storeys at a window: a light-stone lintel under the
 /// window above, or the spandrel panel of a ribbon or tower shaft.
 fn band_block(config: &BuildingConfig, slot: BaySlot) -> Block {
@@ -12414,7 +12498,9 @@ fn band_block(config: &BuildingConfig, slot: BaySlot) -> Block {
         config.wall_block
     } else if config.window_archetype.recessed_spandrels() {
         config.spandrel_block
-    } else if config.dressed && (slot.is_wide_window() || config.surrounds) {
+    } else if config.dressed
+        && (slot.is_wide_window() || config.surrounds || row_window(config, slot))
+    {
         config.trim_block
     } else if let Some(panel) = config.window_panel {
         panel
@@ -14288,7 +14374,8 @@ fn generate_window_frames(
 
         // The bands between storeys.
         for h in (config.ground_floor_top() + 1)..top_h {
-            if config.floor_row(h) != 0 || !sills || !proud || !slot.is_wide_window() || col.stair {
+            let sill_window = slot.is_wide_window() || row_window(config, slot);
+            if config.floor_row(h) != 0 || !sills || !proud || !sill_window || col.stair {
                 continue;
             }
             if glazed_at(h + 1, config, col) {
@@ -14316,7 +14403,7 @@ fn generate_window_frames(
         // Ground-floor windows sit on the plinth row.
         if sills
             && proud
-            && slot.is_wide_window()
+            && (slot.is_wide_window() || row_window(config, slot))
             && !col.stair
             && !door_column
             && !config.shopfront_column(col)
@@ -14335,7 +14422,8 @@ fn generate_window_frames(
         let stair_beside = [(-wc.normal.1, wc.normal.0), (wc.normal.1, -wc.normal.0)]
             .iter()
             .any(|&(tx, tz)| facade.is_stair(bx + tx, bz + tz));
-        if slot.is_window() || !proud || stair_beside {
+        // A run laid out on narrower piers than the building's has no room for them.
+        if slot.is_window() || !proud || stair_beside || wc.upper.pier < config.bays.pier {
             continue;
         }
         let shutter_block = make_open_trapdoor(shutter_base, facing);
@@ -16971,6 +17059,7 @@ pub fn generate_buildings(
             order: run_id.map_or((group_seed, 0), |r| (r.cluster, r.slot)),
         }
     };
+    let frontage_m = row_facts.frontage_m;
     // A business on a street of homes is a home business; on a through road a commercial block.
     let roof_ctx = RoofContext {
         row: row_houses::row_run(&row_facts),
@@ -17829,6 +17918,22 @@ pub fn generate_buildings(
             && (rail_hall_type(building_type)
                 || effective_building_height <= 2 * floor_cycle + GROUND_FLOOR_BONUS),
         row,
+        // A kit's bay windows need two-wide windows.
+        row_bay: (roof_ctx.attached
+            && row.is_none_or(|k| k.bays.is_none())
+            && narrow_sash_region(roof_ctx.materials)
+            && (MIN_ROW_FRONT_M..=MAX_ROW_FRONT_M).contains(&frontage_m)
+            && matches!(
+                category,
+                BuildingCategory::House | BuildingCategory::Residential | BuildingCategory::Default
+            )
+            && matches!(
+                window_archetype,
+                WindowArchetype::Portrait | WindowArchetype::Hooded
+            )
+            && !is_tall_building
+            && min_level_offset == 0)
+            .then_some(ROW_BAY_M * scale_factor),
         axis: None,
         kit: facade_kit::FacadeKit::default(),
     };
@@ -27853,6 +27958,41 @@ mod style_tests {
         // The side wall still turns a corner.
         assert!(columns.iter().any(|c| c.seg == 2 && c.run != front[0].run));
     }
+
+    #[test]
+    fn narrow_row_fronts_carry_a_window_about_every_two_metres() {
+        let bays = WindowArchetype::Portrait.rhythm();
+        let plan = |len| row_front_bays(len, bays, ROW_BAY_M);
+        for (len, count, window) in [
+            (6, 2, 1),
+            (7, 3, 1),
+            (9, 4, 1),
+            (10, 3, 2),
+            (13, 3, 2),
+            (4, 1, 2),
+        ] {
+            let layout = plan(len);
+            assert_eq!(
+                (layout.count, layout.window),
+                (count, window),
+                "{len} columns"
+            );
+        }
+    }
+
+    #[test]
+    fn a_front_too_narrow_for_shutters_keeps_its_windows() {
+        let config = BuildingConfig {
+            shutters: Some(DARK_OAK_TRAPDOOR),
+            bays: punched_rhythm(WindowArchetype::Portrait, true, false),
+            ..test_config(14, false, false)
+        };
+        let (narrow, _) = config.run_layouts(7, false);
+        assert_eq!((narrow.count, narrow.pier), (2, 1));
+        let (wide, _) = config.run_layouts(12, false);
+        assert_eq!(wide.pier, 2);
+    }
+
     // A cadastre surveys the walls, so its outlines keep them; one traced
     // from the air steps them in under the eave.
     #[test]
@@ -28159,6 +28299,7 @@ mod style_tests {
             passage_height: BUILDING_PASSAGE_HEIGHT,
             rail_hall: false,
             row: None,
+            row_bay: None,
             axis: None,
             kit: Default::default(),
         }
