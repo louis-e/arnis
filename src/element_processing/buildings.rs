@@ -7763,8 +7763,7 @@ pub struct NeighbourWall {
     pub storeys: f64,
 }
 
-/// Untagged building way id -> the walls of the mapped buildings it shares a wall with (two or
-/// more nodes), or of the untagged ones beside it that took theirs from mapped neighbours.
+/// Untagged building way id -> walls of the mapped (or row-decided) buildings it shares a wall with.
 pub type NeighbourHeights = FnvHashMap<u64, Vec<NeighbourWall>>;
 
 /// An empty `NeighbourHeights`, for contexts without one.
@@ -7869,8 +7868,7 @@ fn neighbour_walls_m(
 /// and building multipolygons it shares a wall with, churches, towers and
 /// structures left out. An untagged house in a dense core gets a village
 /// height from its type and footprint alone (Munich's old town came out
-/// 5.8 m low against laser heights). It takes the storeys and eave its row agrees on
-/// (`agree_with_row`). `scale` is in blocks per metre.
+/// 5.8 m low against laser heights). `scale` is in blocks per metre.
 pub fn tagged_neighbour_heights(
     elements: &[crate::osm_parser::ProcessedElement],
     scale: f64,
@@ -8002,8 +8000,7 @@ pub fn tagged_neighbour_heights(
     out
 }
 
-/// Least walls, in metres, of a neighbour a house of the row agrees with: a storey over the
-/// raised ground floor. Garages and sheds against a house are lower.
+/// Least walls, in metres, of a row neighbour: a storey over the raised ground floor.
 const MIN_ROW_WALLS_M: f64 = 5.0;
 
 /// Storeys of a mapped neighbour: its `building:levels`, else its walls in its kind's storeys.
@@ -8492,13 +8489,10 @@ pub fn plan_attached_steps(
     plan
 }
 
-/// Most storeys an untagged building takes from its row: more is what
-/// `calculate_building_height` calls tall.
+/// Most storeys an untagged building takes from its row: more is what is called tall.
 const MAX_RISEN_STOREYS: f64 = 7.0;
 
-/// Height and floor cycle of an untagged building of storeys, `own` blocks tall at `floor_cycle`,
-/// in a row: the storeys and eave its neighbours agree on, storeys sized to bring its eave to
-/// theirs. Neighbours over twice its height in four-metre storeys stand out of the row.
+/// Height and floor cycle an untagged house takes from its row: their storeys, sized to their eave.
 fn agree_with_row(
     own: i32,
     neighbours: &[NeighbourWall],
@@ -8824,8 +8818,7 @@ fn roof_storeys(tags: &HashMap<String, String>, roof_type: RoofType) -> f64 {
         .map_or(0.0, |l| l.min(4.0))
 }
 
-/// Rise in blocks a pitched roof needs for its `roof:levels` where its natural pitch has too
-/// little; None where `height`, `roof:height` or `roof:angle` already set the roof.
+/// Rise a pitched roof needs to hold its `roof:levels`; None where tags already set the roof.
 fn attic_rise(
     tags: &HashMap<String, String>,
     roof_type: RoofType,
@@ -11090,8 +11083,7 @@ fn glass_backing_cells(
 /// the building's other side.
 const SHOP_BACKDROP: Block = GRAY_CONCRETE;
 
-/// What a punched window of an empty shell shows two blocks in: a dark room, a shade lighter
-/// behind clear glass, where black would read as a hole.
+/// What a punched window of an empty shell shows two blocks in.
 fn window_lining(glass: Block) -> Block {
     if matches!(glass, GLASS | GLASS_PANE) {
         CYAN_TERRACOTTA
@@ -14634,8 +14626,7 @@ fn generate_window_frames(
         if config.surrounds && !wc.stepped {
             let head =
                 |c: ColumnFacade, h: i32| glazed_at(h - 1, config, c) && !glazed_at(h, config, c);
-            // A jamb only where the pier is wide enough to keep wall between two: a narrow
-            // pier stays wall and its windows keep their heads alone.
+            // A jamb only where the pier keeps wall between two jambs.
             let wide_pier = |s: i32| {
                 (1..=2).all(|d| {
                     let pos = wc.pos - s * d;
@@ -14706,8 +14697,7 @@ fn generate_window_frames(
             }
         }
 
-        // The bands between storeys: a proud sill only under the piano nobile of a storey of four
-        // rows or more, where it does not crowd the head of the window below.
+        // A proud sill only under a piano nobile of four rows or more, clear of the head below.
         for h in (config.ground_floor_top() + 1)..top_h {
             let sill_window = slot.is_wide_window() || row_window(config, slot);
             let nobile = config.floor_cycle >= 4 && config.nobile_storey(h);
@@ -15561,8 +15551,7 @@ fn generate_facade_cornices(
         && ((masonry && floors >= if europe { 2 } else { 3 })
             || config.ground == GroundFloor::Shopfront
             || config.row.is_some_and(|k| k.courses));
-    // Every flat top of two storeys or more is crowned: old brick and stone by a cornice, the
-    // rest by a flush band under the coping.
+    // A flat top of two storeys or more is crowned: masonry by a cornice, the rest by a band.
     let flat_top = !has_sloped_roof
         && floors >= 2
         && config.top_band.is_none()
@@ -20573,9 +20562,7 @@ fn tank_height_m(tags: &HashMap<String, String>) -> f64 {
 }
 
 /// Storeys of wall a building stands for its grounds: `tagged` as `wall_storeys` reads
-/// them, or the storeys its row gave it (`agree_with_row`), `blended` blocks at `floor_cycle`.
-/// A house raised to five storeys in a row of five is a tall building, and no house with a
-/// garden.
+/// them, or the storeys its row gave it, `blended` blocks at `floor_cycle`.
 fn raised_storeys(tagged: f64, blended: Option<i32>, floor_cycle: i32, scale_factor: f64) -> f64 {
     match blended {
         Some(height) => ((f64::from(height) / scale_factor - f64::from(GROUND_FLOOR_BONUS))
@@ -26228,8 +26215,7 @@ mod height_tests {
             .map(|walls| walls.iter().map(|n| n.walls_m).collect())
     }
 
-    // A house of the row beside one that took the mapped walls takes them too; a garage counts
-    // for neither, and storeys are the mapped count or the walls in storeys.
+    // A house beside one that took the mapped walls takes them too; a garage counts for neither.
     #[test]
     fn a_row_takes_its_mapped_walls_one_house_on() {
         let mapped = square_way(2, 0, &[("building", "house"), ("building:levels", "3")]);
@@ -26586,8 +26572,7 @@ mod height_tests {
         assert!(tagged_neighbour_heights(&[relation, infill], 1.0).is_empty());
     }
 
-    // An untagged house in a row takes the storeys and eave its neighbours agree on, up or down,
-    // its storeys sized to meet their eave; a tower beside the row does not count.
+    // An untagged house takes its row's storeys and eave, up or down; a tower does not count.
     #[test]
     fn an_untagged_house_takes_the_storeys_and_eave_of_its_row() {
         let wall = |walls_m, storeys| NeighbourWall { walls_m, storeys };
@@ -27143,8 +27128,7 @@ mod style_tests {
         ));
     }
 
-    /// A house its row raises to five storeys counts as tall, and no home with a garden;
-    /// raised to four it still is one, and one its row lowers counts the row's storeys.
+    // A house its row raises to five storeys counts as tall; one it lowers counts the row's storeys.
     #[test]
     fn storeys_raised_by_the_neighbours_count_for_the_grounds() {
         for scale in [1.0, 2.0] {
