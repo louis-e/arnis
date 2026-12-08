@@ -8731,6 +8731,59 @@ fn free_roof_rise_m(
     }
 }
 
+/// Storeys a pitched roof holds by its `roof:levels`, none where a mansard or a part models them.
+fn roof_storeys(tags: &HashMap<String, String>, roof_type: RoofType) -> f64 {
+    let pitched = matches!(
+        roof_type,
+        RoofType::Gabled
+            | RoofType::Hipped
+            | RoofType::HalfHipped
+            | RoofType::DutchGabled
+            | RoofType::Gambrel
+            | RoofType::Pyramidal
+    );
+    tags.get("roof:levels")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|l| pitched && l.is_finite() && *l >= 1.0 && !tags.contains_key("building:part"))
+        .map_or(0.0, |l| l.min(4.0))
+}
+
+/// Rise in blocks a pitched roof needs for its `roof:levels` where its natural pitch has too
+/// little; None where `height`, `roof:height` or `roof:angle` already set the roof.
+fn attic_rise(
+    tags: &HashMap<String, String>,
+    roof_type: RoofType,
+    walls: i32,
+    floor_cycle: i32,
+    footprint_cells: usize,
+    nodes: &[ProcessedNode],
+    scale_factor: f64,
+) -> Option<i32> {
+    let storeys = roof_storeys(tags, roof_type);
+    if storeys < 1.0
+        || ["height", "roof:height", "roof:angle"]
+            .iter()
+            .any(|k| tags.contains_key(*k))
+    {
+        return None;
+    }
+    let mut diameter: f64 = 1.0;
+    for (i, a) in nodes.iter().enumerate() {
+        for b in &nodes[i + 1..] {
+            diameter = diameter.max(f64::from(a.x - b.x).hypot(f64::from(a.z - b.z)));
+        }
+    }
+    let short_half = footprint_cells as f64 / diameter / 2.0;
+    let natural = short_half
+        .min(0.6 * f64::from(walls))
+        .min(f64::from(max_inferred_rise(false, scale_factor)));
+    let needs = f64::from(multiply_scale(
+        (storeys * f64::from(floor_cycle)).round() as i32 + 1,
+        scale_factor,
+    ));
+    (needs > natural).then_some(needs as i32)
+}
+
 /// How steeply the roof `mapped_height_roof_rise` allows for climbs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RisePitch {
@@ -18939,6 +18992,18 @@ pub fn generate_buildings(
             .iter()
             .map(|h| h.way.nodes.as_slice())
             .collect();
+        // A pitched roof that counts storeys rises enough to hold them.
+        let roof_rise_hint = roof_rise_hint.or_else(|| {
+            attic_rise(
+                &element.tags,
+                style.roof_type,
+                config.building_height,
+                config.floor_cycle,
+                cached_footprint_size,
+                &element.nodes,
+                scale_factor,
+            )
+        });
         generate_building_roof(
             editor,
             element,
@@ -19445,7 +19510,8 @@ fn generate_building_roof(
                 | RoofType::DutchGabled
                 | RoofType::Mansard
         )
-        && element_rng(config.style_seed ^ 0xD0E4_0000_5EED_0001).random_bool(dormer_chance);
+        && (roof_storeys(&element.tags, style.roof_type) >= 1.0
+            || element_rng(config.style_seed ^ 0xD0E4_0000_5EED_0001).random_bool(dormer_chance));
 
     // Churches carry visibly steeper gables than houses.
     let steep_gable = category == BuildingCategory::Religious;
@@ -30012,6 +30078,28 @@ mod style_tests {
             assert_eq!(style.roof_type, RoofType::Flat, "{btype}");
             assert!(style.generate_roof, "{btype} skips the roof pass");
         }
+    }
+
+    // A pitched roof holds the storeys it counts; height, roof:height and roof:angle stay in charge.
+    #[test]
+    fn a_pitched_roof_rises_for_its_roof_storeys() {
+        use crate::element_processing::building_test_support::{rect_way, tag_map};
+        let rise = |tags: &[(&str, &str)], roof: RoofType| {
+            let way = rect_way(1, 0, 0, 20, 10, tags);
+            attic_rise(&way.tags, roof, 8, 3, 200, &way.nodes, 1.0)
+        };
+        let house = |levels: &'static str| [("building", "house"), ("roof:levels", levels)];
+        assert_eq!(rise(&house("1"), RoofType::Gabled), None);
+        assert_eq!(rise(&house("2"), RoofType::Gabled), Some(7));
+        assert_eq!(rise(&house("2"), RoofType::Hipped), Some(7));
+        assert_eq!(rise(&house("2"), RoofType::Mansard), None);
+        assert_eq!(rise(&house("0"), RoofType::Gabled), None);
+        for key in ["height", "roof:height", "roof:angle"] {
+            let tags = [("building", "house"), ("roof:levels", "2"), (key, "9")];
+            assert_eq!(rise(&tags, RoofType::Gabled), None, "{key}");
+        }
+        assert_eq!(roof_storeys(&tag_map(&house("2")), RoofType::Gabled), 2.0);
+        assert_eq!(roof_storeys(&tag_map(&house("2")), RoofType::Flat), 0.0);
     }
 
     // Roofs the tags settle; `roof:levels=0` alone settles none.
