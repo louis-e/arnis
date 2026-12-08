@@ -14,6 +14,7 @@ use crate::element_processing::fortifications;
 use crate::element_processing::historic;
 use crate::element_processing::railways::RailThrough;
 use crate::element_processing::rooftops::{self, RoofDeck, RoofMembrane, RooftopBrief};
+use crate::element_processing::subprocessor::interior::uses::{Tenant, Use};
 use crate::element_processing::subprocessor::interior::{
     generate_building_interior, plan_interior, Entry, InteriorRequest, PlanInputs,
 };
@@ -693,6 +694,8 @@ pub(crate) struct RoofContext {
     pub enclosed: bool,
     /// An old row house whose run takes a kit, as known before its wall is chosen.
     pub row: Option<row_houses::RowRun>,
+    /// A shop, cafe, bank or office is mapped inside it.
+    pub business: bool,
 }
 
 impl Default for RoofContext {
@@ -705,16 +708,17 @@ impl Default for RoofContext {
             district: 0,
             enclosed: false,
             row: None,
+            business: false,
         }
     }
 }
 
 /// Roof of a building that counts storeys in its roof (`roof:levels`) but
 /// names no shape, used where the default rules would leave a flat lid,
-/// which has no room for them. A pre-war
-/// North American row house carries its attic storeys in a mansard, as does
-/// an ornate European building with two or more; otherwise a terraced row is
-/// gabled and a free-standing building hipped. None without the tag, for
+/// which has no room for them, and where it is a mansard. A pre-war
+/// North American row house carries its attic storeys in a mansard, as do
+/// an ornate European building with two or more and a French town block;
+/// otherwise a terraced row is gabled and a free-standing building hipped. None without the tag, for
 /// `roof:levels=0`, and for parts, whose volumes are modelled.
 fn roof_levels_roof(
     element: &ProcessedWay,
@@ -741,9 +745,23 @@ fn roof_levels_roof(
         era,
         ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar | ArchEra::Unknown
     );
+    let storeys = element
+        .tags
+        .get("building:levels")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(0.0);
     let roof = match ctx.region {
         BuildingRegion::NorthAmerica if ctx.attached && pre_war => RoofType::Mansard,
         BuildingRegion::Europe if era == ArchEra::HistoricOrnate && levels >= 2.0 => {
+            RoofType::Mansard
+        }
+        // A French town block keeps its roof storey in a mansard.
+        BuildingRegion::Europe
+            if ctx.materials == MaterialRegion::France
+                && ctx.attached
+                && pre_war
+                && storeys >= 4.0 =>
+        {
             RoofType::Mansard
         }
         _ if ctx.attached => RoofType::Gabled,
@@ -824,6 +842,10 @@ fn european_default_roof(
     }
     let commercial = CIVIC_AND_COMMERCIAL.contains(&building_type)
         && !matches!(building_type, "historic" | "palace" | "castle" | "townhall");
+    // House-sized and up to three storeys, where houses are pitched.
+    let house_sized = (40.0..=300.0).contains(&footprint_m2)
+        && f64::from(building_height) <= 12.0 * ctx.scale
+        && (ctx.materials.steep_roofs() || ctx.materials == MaterialRegion::Nordic);
     let share = match era {
         ArchEra::HistoricOrnate => 0.95,
         ArchEra::TraditionalPreWar => 0.88,
@@ -831,6 +853,9 @@ fn european_default_roof(
         ArchEra::PostWarPanel => 0.40,
         ArchEra::Contemporary if commercial => 0.05,
         ArchEra::Contemporary => 0.25,
+        // A free-standing office or shop of unknown age is mostly a post-war box.
+        ArchEra::Unknown if shop_or_office(building_type) && !ctx.attached => 0.25,
+        ArchEra::Unknown if urban_type && house_sized => 0.95,
         // Unknown era: attached old-town fabric is the common case.
         ArchEra::Unknown if ctx.attached => 0.80,
         ArchEra::Unknown if footprint_m2 > 1500.0 => 0.40,
@@ -917,6 +942,25 @@ fn regional_default_roof(
         RoofType::Hipped
     };
     Some((roof, true))
+}
+
+/// Offices, shops and commercial blocks, whose roofs are mostly flat decks.
+fn shop_or_office(building_type: &str) -> bool {
+    matches!(building_type, "office" | "commercial" | "retail")
+}
+
+/// `roof:levels=0`: the mapper counted no storey under the roof.
+fn no_roof_storeys(tags: &HashMap<String, String>) -> bool {
+    tags.get("roof:levels")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .is_some_and(|l| l == 0.0)
+}
+
+/// Whether a point mapped inside names a business: a shop, a cafe, a bank, an office.
+fn hosts_business(tenants: &[Tenant]) -> bool {
+    tenants
+        .iter()
+        .any(|t| t.use_.is_street_tenant() || t.use_ == Use::Office)
 }
 
 /// Detached house types: the only stock that keeps a pitched roof in a
@@ -3023,7 +3067,8 @@ impl BuildingStyle {
         {
             // Parts with an explicit top are modeled volumes, flat by default
             (RoofType::Flat, false)
-        } else if roof_ctx.enclosed {
+        } else if roof_ctx.enclosed || (shop_or_office(roof_kind) && no_roof_storeys(&element.tags))
+        {
             (RoofType::Flat, false)
         } else if let Some(choice) = european_default_roof(
             element,
@@ -3055,10 +3100,12 @@ impl BuildingStyle {
             // Above about four storeys, in a row, or beyond house size, North
             // American buildings are flat-roofed; detached houses keep a pitch.
             let scale_sq = roof_ctx.scale * roof_ctx.scale;
+            // A business inside makes it a commercial block, not a house.
             let american_flat = roof_ctx.region == BuildingRegion::NorthAmerica
                 && (roof_ctx.attached
                     || f64::from(building_height) >= 13.0 * roof_ctx.scale
-                    || (!is_house_type(roof_kind) && footprint_size as f64 > 300.0 * scale_sq));
+                    || (!is_house_type(roof_kind)
+                        && (roof_ctx.business || footprint_size as f64 > 300.0 * scale_sq)));
             if american_flat {
                 (RoofType::Flat, false)
             } else if roof_kind == "apartments" && big_block {
@@ -3113,15 +3160,17 @@ impl BuildingStyle {
         } else {
             (RoofType::Flat, false)
         };
-        // Storeys in the roof need a roof to hold them: a flat lid from the
-        // default rules gives way to a pitched one, and a pitched default
-        // stays as it was.
+        // Storeys in the roof need a roof to hold them: a flat default gives way, a pitched one only to a mansard.
         let defaulted = !element.tags.contains_key("roof:shape")
             && measured_roof.is_none()
             && (preset.roof_type.is_none() || kind_taken)
             && !roof_ctx.enclosed;
         let (roof_type, generate_roof) = match roof_levels_roof(element, era, roof_ctx) {
-            Some(choice) if defaulted && roof_type == RoofType::Flat => choice,
+            Some(choice)
+                if defaulted && (roof_type == RoofType::Flat || choice.0 == RoofType::Mansard) =>
+            {
+                choice
+            }
             _ => (roof_type, generate_roof),
         };
 
@@ -16416,6 +16465,7 @@ pub fn generate_buildings(
             materials: MaterialRegion::at(lat, lon),
             district: district_seed(centre_x, centre_z, scale_factor),
             row: None,
+            business: hosts_business(ctx.interior_uses.tenants(element.id)),
         }
     };
     // The street and run the building fronts, taken from the whole map.
@@ -29015,6 +29065,115 @@ mod style_tests {
             assert_eq!(style.roof_type, RoofType::Flat, "{btype}");
             assert!(style.generate_roof, "{btype} skips the roof pass");
         }
+    }
+
+    // Roofs the tags settle: a shop or office deck, a North American business block, a French mansard.
+    #[test]
+    fn roofs_follow_what_the_tags_say() {
+        use crate::element_processing::building_test_support::rect_way;
+        let roof = |tags: &[(&str, &str)], ctx: RoofContext, seed: u64| {
+            let btype = tags[0].1;
+            let way = rect_way(seed * 11, 20, 20, 44, 34, tags);
+            let (h, tall) = calculate_building_height(&way, btype, 0, 1.0, None, 3, 300, seed);
+            let category = BuildingCategory::from_element(&way, tall, h, seed, 1.0, ctx.region);
+            let preset = BuildingStylePreset::for_category(category);
+            let mut rng = element_rng(seed);
+            BuildingStyle::resolve(
+                &preset,
+                &way,
+                btype,
+                category,
+                ArchEra::Unknown,
+                Climate::Temperate,
+                DetailTier::Standard,
+                h,
+                true,
+                300,
+                seed,
+                ctx,
+                &mut rng,
+            )
+            .roof_type
+        };
+        let britain = RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::BritishIsles,
+            ..RoofContext::default()
+        };
+        let ohio = RoofContext {
+            region: BuildingRegion::NorthAmerica,
+            materials: MaterialRegion::NorthAmerica,
+            business: true,
+            ..RoofContext::default()
+        };
+        let paris = RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::France,
+            attached: true,
+            ..RoofContext::default()
+        };
+        let office = [
+            ("building", "office"),
+            ("building:levels", "2"),
+            ("roof:levels", "0"),
+        ];
+        let block = [
+            ("building", "apartments"),
+            ("building:levels", "6"),
+            ("roof:levels", "1"),
+        ];
+        for seed in 0..40u64 {
+            assert_eq!(roof(&office, britain, seed), RoofType::Flat, "{seed}");
+            assert_eq!(roof(&[("building", "yes")], ohio, seed), RoofType::Flat);
+            assert_eq!(roof(&block, paris, seed), RoofType::Mansard, "{seed}");
+        }
+        assert!(hosts_business(&[Tenant {
+            use_: Use::Office,
+            x: 0,
+            z: 0,
+            level: None,
+        }]));
+        assert!(!hosts_business(&[Tenant {
+            use_: Use::Home,
+            x: 0,
+            z: 0,
+            level: None,
+        }]));
+    }
+
+    // Free-standing offices of unknown age are mostly flat, house-sized buildings mostly pitched.
+    #[test]
+    fn european_defaults_follow_the_stock() {
+        use crate::element_processing::building_test_support::rect_way;
+        let ctx = |materials, attached| RoofContext {
+            region: BuildingRegion::Europe,
+            materials,
+            attached,
+            ..RoofContext::default()
+        };
+        let pitched = |btype: &str, height: i32, (w, d): (i32, i32), ctx: RoofContext| {
+            let cells = ((w + 1) * (d + 1)) as usize;
+            (0..200u64)
+                .filter(|&seed| {
+                    let way = rect_way(seed, 0, 0, w, d, &[("building", btype)]);
+                    european_default_roof(&way, btype, ArchEra::Unknown, height, cells, seed, ctx)
+                        .is_some_and(|(roof, _)| roof != RoofType::Flat)
+                })
+                .count()
+        };
+        let central = ctx(MaterialRegion::Central, false);
+        assert!(pitched("office", 10, (30, 20), central) < 80);
+        assert!(pitched("yes", 8, (12, 10), central) > 175);
+        assert!(pitched("yes", 8, (12, 10), ctx(MaterialRegion::France, true)) > 175);
+        // Not where flat roofs are the old habit too.
+        assert!(
+            pitched(
+                "yes",
+                8,
+                (12, 10),
+                ctx(MaterialRegion::Mediterranean, false)
+            ) < 160
+        );
     }
 
     #[test]

@@ -1536,7 +1536,7 @@ pub fn generate_world_with_options(
     let interior_uses = if args.interior {
         InteriorUseIndex::build(&elements, &clip_bbox)
     } else {
-        InteriorUseIndex::default()
+        InteriorUseIndex::tenants_only(&elements, &clip_bbox)
     };
 
     // Collect coordinates covered by tunnel=building_passage highways so that

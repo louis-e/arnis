@@ -256,6 +256,84 @@ fn area_rank(use_: Use) -> u8 {
 }
 
 impl InteriorUseIndex {
+    /// Only the tenants of the smallest ground building round each point, for worlds without interiors.
+    pub fn tenants_only(elements: &[ProcessedElement], xzbbox: &XZBBox) -> Self {
+        let mut tenants: Vec<Tenant> = Vec::new();
+        let mut points: FnvHashMap<(i32, i32), Vec<usize>> = FnvHashMap::default();
+        for element in elements {
+            if let ProcessedElement::Node(node) = element {
+                if let Some(use_) = use_from_tags(&node.tags) {
+                    let level = node.tags.get("level").and_then(|l| parse_level(l));
+                    points
+                        .entry((node.x.div_euclid(BUCKET), node.z.div_euclid(BUCKET)))
+                        .or_default()
+                        .push(tenants.len());
+                    tenants.push(Tenant {
+                        use_,
+                        x: node.x,
+                        z: node.z,
+                        level,
+                    });
+                }
+            }
+        }
+        let mut index = Self::default();
+        if tenants.is_empty() {
+            return index;
+        }
+        // Per point the smallest ground outline around it so far: (area, id).
+        let mut home: Vec<Option<(i64, u64)>> = vec![None; tenants.len()];
+        let mut add = |id: u64, nodes: &[ProcessedNode], tags: &HashMap<String, String>| {
+            let (Some(x0), Some(x1), Some(z0), Some(z1)) = (
+                nodes.iter().map(|n| n.x).min(),
+                nodes.iter().map(|n| n.x).max(),
+                nodes.iter().map(|n| n.z).min(),
+                nodes.iter().map(|n| n.z).max(),
+            ) else {
+                return;
+            };
+            let buckets = || {
+                (x0.div_euclid(BUCKET)..=x1.div_euclid(BUCKET)).flat_map(move |bx| {
+                    (z0.div_euclid(BUCKET)..=z1.div_euclid(BUCKET)).map(move |bz| (bx, bz))
+                })
+            };
+            if !buckets().any(|b| points.contains_key(&b)) {
+                return;
+            }
+            let Some(outline) = Outline::new(id, nodes, tags).filter(|o| o.ground) else {
+                return;
+            };
+            for b in buckets() {
+                for &i in points.get(&b).into_iter().flatten() {
+                    let t = &tenants[i];
+                    if outline.contains(t.x, t.z) && home[i].is_none_or(|h| (outline.area, id) < h)
+                    {
+                        home[i] = Some((outline.area, id));
+                    }
+                }
+            }
+        };
+        for element in elements {
+            match element {
+                ProcessedElement::Way(way) if is_building(&way.tags) => {
+                    add(way.id, &way.nodes, &way.tags);
+                }
+                ProcessedElement::Relation(rel) if is_building(&rel.tags) => {
+                    for (id, ring) in relation_outer_rings(rel, xzbbox) {
+                        add(id, &ring, &rel.tags);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (t, h) in tenants.into_iter().zip(home) {
+            if let Some((_, id)) = h {
+                index.tenants.entry(id).or_default().push(t);
+            }
+        }
+        index
+    }
+
     /// An index with nothing in it, for tests that build a context by hand.
     #[cfg(test)]
     pub fn empty() -> &'static Self {
@@ -471,6 +549,37 @@ mod tests {
         );
         assert_eq!(index.tenants(2).len(), 1);
         assert!(index.tenants(3).is_empty());
+    }
+
+    #[test]
+    fn without_interiors_a_building_still_knows_the_points_inside_it() {
+        let xz = XZBBox::rect_from_xz_lengths(200.0, 200.0).unwrap();
+        let raised = [("building:part", "yes"), ("min_height", "10")];
+        let elements = vec![
+            ProcessedElement::Way(rect_way(1, 10, 10, 30, 20, &[("building", "yes")])),
+            ProcessedElement::Way(rect_way(2, 40, 10, 60, 20, &[("building", "yes")])),
+            ProcessedElement::Way(rect_way(3, 40, 10, 60, 20, &raised)),
+            ProcessedElement::Way(rect_way(4, 24, 12, 28, 16, &[("building", "kiosk")])),
+            node(100, 15, 15, &[("shop", "bakery")]),
+            node(101, 50, 12, &[("amenity", "cafe")]),
+            node(102, 80, 80, &[("shop", "books")]),
+            node(103, 20, 18, &[("amenity", "bench")]),
+            node(104, 26, 14, &[("shop", "newsagent")]),
+        ];
+        let index = InteriorUseIndex::tenants_only(&elements, &xz);
+        let full = InteriorUseIndex::build(&elements, &xz);
+        // The ground buildings hold what the full index gives them; the kiosk its own shop.
+        for id in [1, 2, 4] {
+            assert_eq!(index.tenants(id), full.tenants(id), "{id}");
+        }
+        assert_eq!(index.tenants(1).len(), 1);
+        assert_eq!(index.tenants(1)[0].use_, Use::Shop(Goods::Bakery));
+        assert_eq!(index.tenants(4).len(), 1);
+        assert_eq!(index.tenants(2).len(), 1);
+        assert!(
+            index.tenants(3).is_empty(),
+            "a raised part has no street floor"
+        );
     }
 
     #[test]
