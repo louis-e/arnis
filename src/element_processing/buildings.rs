@@ -1030,6 +1030,12 @@ fn hosts_business(tenants: &[Tenant]) -> bool {
         .any(|t| t.use_.is_street_tenant() || t.use_ == Use::Office)
 }
 
+/// Whether a business inside counts: where streets are ranked, only on a through or main road.
+fn keeps_business(ranked_streets: bool, frontage: Option<row_houses::Frontage>) -> bool {
+    use row_houses::Frontage;
+    !ranked_streets || matches!(frontage, Some(Frontage::Through | Frontage::Main))
+}
+
 /// Detached house types: the only stock that keeps a pitched roof in a
 /// flat-roofed North American city.
 fn is_house_type(building_type: &str) -> bool {
@@ -17141,17 +17147,14 @@ pub fn generate_buildings(
         }
     };
     let frontage_m = row_facts.frontage_m;
-    // A business is a home business on a street of homes, a shop building on a through road or where streets go unranked.
+    // Where streets are ranked, a business on a street of homes is a home business.
+    let ranked_streets = {
+        let (lat, lon) = editor.geo_anchor();
+        row_houses::rows_possible(roof_ctx.region, lat, lon)
+    };
     let roof_ctx = RoofContext {
         row: row_houses::row_run(&row_facts),
-        business: roof_ctx.business
-            && (roof_ctx.materials.roof_habit().is_some()
-                || run_id.is_some_and(|r| {
-                    matches!(
-                        r.frontage,
-                        row_houses::Frontage::Through | row_houses::Frontage::Main
-                    )
-                })),
+        business: roof_ctx.business && keeps_business(ranked_streets, run_id.map(|r| r.frontage)),
         ..roof_ctx
     };
     let style = BuildingStyle::resolve(
@@ -25549,6 +25552,32 @@ mod height_tests {
         assert!(pitched(MaterialRegion::MiddleEast, false) > 0);
         assert_eq!(pitched(MaterialRegion::MiddleEast, true), 0);
         assert!(pitched(MaterialRegion::Japan, true) < pitched(MaterialRegion::Japan, false) / 2);
+    }
+
+    #[test]
+    fn a_business_counts_wherever_streets_are_unranked() {
+        use row_houses::Frontage;
+        let ranked = |lat, lon| row_houses::rows_possible(BuildingRegion::Europe, lat, lon);
+        // Oslo ranks no streets: a bakery in a small free-standing building is no house.
+        assert!(!ranked(59.913, 10.752));
+        assert!(keeps_business(false, None));
+        assert!(keeps_business(false, Some(Frontage::Homes)));
+        // London does: on a street of homes it is a home business.
+        assert!(ranked(51.513, -0.203));
+        assert!(!keeps_business(true, Some(Frontage::Homes)));
+        assert!(!keeps_business(true, None));
+        assert!(keeps_business(true, Some(Frontage::Main)));
+        let oslo = |business| RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::Nordic,
+            business,
+            ..RoofContext::default()
+        };
+        let typology = |ctx: RoofContext| {
+            wall_typology(BuildingCategory::Default, ArchEra::Unknown, 8, &ctx, true)
+        };
+        assert_eq!(typology(oslo(false)), Some(WallTypology::House));
+        assert_ne!(typology(oslo(true)), Some(WallTypology::House));
     }
 
     #[test]
