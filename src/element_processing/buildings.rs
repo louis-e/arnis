@@ -9905,6 +9905,8 @@ impl WallColumn {
 
 /// Headings closer than this cosine (about 14 degrees) continue one wall run.
 const RUN_HEADING_COS: f64 = 0.97;
+/// A segment a block off its neighbour's line takes its heading up to this cosine (30 degrees).
+const STRAY_HEADING_COS: f64 = 0.866;
 
 /// Every column of a ring, segment by segment, placed on its straight wall
 /// run. Consecutive segments that keep their heading form one run, so a node
@@ -10089,11 +10091,53 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
         _ => true,
     };
 
+    // A short segment within a block of a neighbour's line, as a node rounded to the grid
+    // leaves a straight front, takes that neighbour's heading, unless the wall bends on.
+    let closed = nodes.len() >= 3 && nodes[0].x == nodes[n_seg].x && nodes[0].z == nodes[n_seg].z;
+    let beside = |i: usize, back: bool| -> Option<usize> {
+        match (back, closed) {
+            (true, _) if i > 0 => Some(i - 1),
+            (true, true) => Some(n_seg - 1),
+            (false, _) if i + 1 < n_seg => Some(i + 1),
+            (false, true) => Some(0),
+            _ => None,
+        }
+    };
+    let off_line = |i: usize, j: usize, at: usize| -> bool {
+        let (Some(h), Some((ux, uz))) = (heading(i), heading(j)) else {
+            return false;
+        };
+        let (dx, dz) = (
+            f64::from(nodes[at].x - nodes[j].x),
+            f64::from(nodes[at].z - nodes[j].z),
+        );
+        h.0 * ux + h.1 * uz > STRAY_HEADING_COS && (dx * uz - dz * ux).abs() <= 1.0
+    };
+    let effective: Vec<Option<(f64, f64)>> = (0..n_seg)
+        .map(|i| {
+            let here = heading(i);
+            let (prev, next) = (beside(i, true), beside(i, false));
+            let bends_on = |k: Option<usize>| k.is_some_and(|k| parallel(here, heading(k)));
+            match (prev, next) {
+                (Some(p), _)
+                    if !parallel(here, heading(p)) && off_line(i, p, i + 1) && !bends_on(next) =>
+                {
+                    heading(p)
+                }
+                (_, Some(n))
+                    if !parallel(here, heading(n)) && off_line(i, n, i) && !bends_on(prev) =>
+                {
+                    heading(n)
+                }
+                _ => here,
+            }
+        })
+        .collect();
+
     // Runs as lists of consecutive segments.
     let mut runs: Vec<Vec<usize>> = Vec::new();
     let mut last: Option<(f64, f64)> = None;
-    for i in 0..n_seg {
-        let here = heading(i);
+    for (i, &here) in effective.iter().enumerate() {
         if runs.is_empty() || !parallel(last, here) {
             runs.push(Vec::new());
         }
@@ -10104,9 +10148,8 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
     }
     // A closed ring whose seam falls mid-wall continues its last run into
     // its first.
-    let closed = nodes.len() >= 3 && nodes[0].x == nodes[n_seg].x && nodes[0].z == nodes[n_seg].z;
     if closed && runs.len() > 1 {
-        let first_heading = (0..n_seg).find_map(heading);
+        let first_heading = effective.iter().find_map(|&h| h);
         if parallel(last, first_heading) {
             let mut tail = runs.pop().unwrap();
             tail.extend(runs[0].iter().copied());
@@ -10151,7 +10194,8 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
                 && segs.iter().all(|&seg| {
                     let (a, b) = (&nodes[seg], &nodes[seg + 1]);
                     (a.x, a.z) == (b.x, b.z)
-                        || (!segment_is_stepped(a.x, a.z, b.x, b.z)
+                        || ((!segment_is_stepped(a.x, a.z, b.x, b.z)
+                            || effective[seg] != heading(seg))
                             && config.kit.loggia.is_some_and(|l| {
                                 l.faces(compute_outward_normal(a.x, a.z, b.x, b.z, outward))
                             }))
@@ -10165,7 +10209,8 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
         let normal = compute_outward_normal(a.x, a.z, b.x, b.z, outward);
         let seg_axis_x = segment_axis_x(a.x, a.z, b.x, b.z);
         let start_axis_x = segment_start_axis_x(nodes, seg + 1, seg_axis_x);
-        let stepped = segment_is_stepped(a.x, a.z, b.x, b.z);
+        // A segment set straight by its rounded node is a one-block jog, not a stepped wall.
+        let stepped = segment_is_stepped(a.x, a.z, b.x, b.z) && effective[seg] == heading(seg);
         for (idx, &(x, z)) in points[seg].iter().enumerate() {
             let (run, pos) = placed[seg][idx];
             out.push(WallColumn {
@@ -27788,6 +27833,26 @@ mod style_tests {
         assert!(corner.corner());
     }
 
+    #[test]
+    fn a_front_node_rounded_a_block_off_its_line_keeps_one_run() {
+        let ring: Vec<ProcessedNode> = [(0, 0), (6, 0), (9, 1), (9, 12), (0, 12), (0, 0)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: i as u64,
+                tags: HashMap::new(),
+                x,
+                z,
+            })
+            .collect();
+        let columns = facade_columns(&ring, &test_config(14, false, false));
+        let front: Vec<&WallColumn> = columns.iter().filter(|c| c.seg <= 1).collect();
+        assert!(front
+            .iter()
+            .all(|c| c.run == front[0].run && c.upper.len == 10));
+        // The side wall still turns a corner.
+        assert!(columns.iter().any(|c| c.seg == 2 && c.run != front[0].run));
+    }
     // A cadastre surveys the walls, so its outlines keep them; one traced
     // from the air steps them in under the eave.
     #[test]
