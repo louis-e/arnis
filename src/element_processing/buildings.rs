@@ -11902,7 +11902,12 @@ fn tagged_roof_block(
     }
     if let Some(family) = material.and_then(|m| roof_material_family(m)) {
         return Some(match colour {
-            Some(rgb) => nearest_roof_shade(family, rgb).0,
+            // Grey and black tile is dark, never the red of its clay.
+            Some(rgb) => family
+                .contains(&TILE_BROWN)
+                .then(|| grey_roof(rgb, false))
+                .flatten()
+                .unwrap_or_else(|| nearest_roof_shade(family, rgb).0),
             None => chosen
                 .filter(|b| family.contains(b))
                 .unwrap_or_else(|| family[rng.random_range(0..family.len())]),
@@ -12018,17 +12023,8 @@ fn nearest_roof_shade(family: &[Block], rgb: (u8, u8, u8)) -> (Block, f32) {
 /// zinc, reds and browns among the clay tiles, green as copper. Only colours
 /// no roof family comes near (blue, purple) go to the general palette.
 fn roof_family_for_colour(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
-    let (l, a, b) = crate::colors::oklab_components(&rgb);
-    if a.hypot(b) < 0.035 {
-        return if l >= 0.55 {
-            ZINC
-        } else if l >= 0.38 {
-            SLATE
-        } else if l >= 0.25 {
-            SLATE_DARK
-        } else {
-            GLAZED_BLACK
-        };
+    if let Some(grey) = grey_roof(rgb, true) {
+        return grey;
     }
     // Reds, oranges and browns are clay tile however bright the tag: a vivid
     // orange #E96B39 is still a tile roof, not orange concrete.
@@ -12044,6 +12040,20 @@ fn roof_family_for_colour(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
         (block, d) if d <= 0.17 => block,
         _ => crate::block_palette::roof_block_for_color(rgb, rng),
     }
+}
+
+/// Roof for a grey `roof:colour`, by lightness, zinc only for sheet; None for a tinted colour.
+fn grey_roof(rgb: (u8, u8, u8), sheet: bool) -> Option<Block> {
+    let (l, a, b) = crate::colors::oklab_components(&rgb);
+    (a.hypot(b) < 0.035).then_some(if l >= 0.55 && sheet {
+        ZINC
+    } else if l >= 0.38 {
+        SLATE
+    } else if l >= 0.25 {
+        SLATE_DARK
+    } else {
+        GLAZED_BLACK
+    })
 }
 
 /// A roof in the wall's own tone merges with it into one lump. Brick tile over
@@ -31122,6 +31132,27 @@ mod style_tests {
             roof(&[("roof:colour", "black")], None, 1),
             Some(GLAZED_BLACK)
         );
+        // Grey and black clay or concrete tile is dark, never red; slate stays slate.
+        for (material, colour) in [
+            ("tile", "#6e6258"),
+            ("tile", "#707070"),
+            ("roof_tiles", "#1c1c1e"),
+            ("tile", "#3a352f"),
+            ("concrete_tiles", "#8c8c8c"),
+            ("slate", "#3b4a66"),
+        ] {
+            let b = roof(
+                &[("roof:material", material), ("roof:colour", colour)],
+                None,
+                1,
+            )
+            .unwrap();
+            assert!(
+                matches!(b, SLATE | SLATE_DARK | GLAZED_BLACK),
+                "{material} {colour}: {}",
+                b.name()
+            );
+        }
         assert_eq!(
             roof(&[("roof:colour", "green")], None, 1),
             Some(COPPER_ROOF)
