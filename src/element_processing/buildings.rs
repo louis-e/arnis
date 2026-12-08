@@ -7740,9 +7740,16 @@ fn may_rise_to_neighbours(building_type: &str, tags: &HashMap<String, String>) -
     )
 }
 
-/// Untagged building way id -> wall heights, in metres, of the tagged
-/// buildings it shares a wall with (two or more nodes).
-pub type NeighbourHeights = FnvHashMap<u64, Vec<f64>>;
+/// A building sharing a wall with an untagged one: its walls in metres and its storeys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NeighbourWall {
+    pub walls_m: f64,
+    pub storeys: f64,
+}
+
+/// Untagged building way id -> the walls of the mapped buildings it shares a wall with (two or
+/// more nodes), or of the untagged ones beside it that took theirs from mapped neighbours.
+pub type NeighbourHeights = FnvHashMap<u64, Vec<NeighbourWall>>;
 
 /// An empty `NeighbourHeights`, for contexts without one.
 #[cfg(test)]
@@ -7846,10 +7853,8 @@ fn neighbour_walls_m(
 /// and building multipolygons it shares a wall with, churches, towers and
 /// structures left out. An untagged house in a dense core gets a village
 /// height from its type and footprint alone (Munich's old town came out
-/// 5.8 m low against laser heights); halfway towards its neighbours cut the
-/// error in all five measured areas, while taking their height outright made
-/// Regensburg worse. It only rises towards them (`rise_to_neighbours`).
-/// `scale` is in blocks per metre.
+/// 5.8 m low against laser heights). It takes the storeys and eave its row agrees on
+/// (`agree_with_row`). `scale` is in blocks per metre.
 pub fn tagged_neighbour_heights(
     elements: &[crate::osm_parser::ProcessedElement],
     scale: f64,
@@ -7886,13 +7891,20 @@ pub fn tagged_neighbour_heights(
             _ => {}
         }
     }
-    let walls: Vec<Option<f64>> = tagged
+    // A garage, a shed or a wall lower than a storey is no house of the row.
+    let walls: Vec<Option<NeighbourWall>> = tagged
         .iter()
         .map(|&(nodes, tags)| {
-            if landmark_neighbour(tags) {
+            let kind = tags.get("building").map_or("yes", String::as_str);
+            if landmark_neighbour(tags) || is_accessory_building(kind) {
                 None
             } else {
                 neighbour_walls_m(nodes, tags, scale)
+                    .filter(|&m| m >= MIN_ROW_WALLS_M)
+                    .map(|walls_m| NeighbourWall {
+                        walls_m,
+                        storeys: neighbour_storeys(kind, tags, walls_m),
+                    })
             }
         })
         .collect();
@@ -7915,11 +7927,10 @@ pub fn tagged_neighbour_heights(
         })
         .collect();
     index.sort_unstable();
-    let mut out = NeighbourHeights::default();
-    let mut shared: Vec<u32> = Vec::new();
-    for w in untagged {
-        shared.clear();
-        for id in distinct_nodes(&w.nodes) {
+    // Neighbours sharing two nodes or more of a ring: a wall, not a corner.
+    let beside = |index: &[(u64, u32)], nodes: &[ProcessedNode]| -> Vec<u32> {
+        let mut shared: Vec<u32> = Vec::new();
+        for id in distinct_nodes(nodes) {
             let from = index.partition_point(|&(n, _)| n < id);
             shared.extend(
                 index[from..]
@@ -7928,21 +7939,80 @@ pub fn tagged_neighbour_heights(
                     .map(|&(_, j)| j),
             );
         }
-        if shared.len() < 2 {
-            continue;
-        }
         shared.sort_unstable();
-        // Tagged neighbours sharing two nodes or more: a wall, not a corner.
-        let heights: Vec<f64> = shared
+        shared
             .chunk_by(|a, b| a == b)
             .filter(|run| run.len() >= 2)
-            .filter_map(|run| walls[run[0] as usize])
+            .map(|run| run[0])
+            .collect()
+    };
+    let mut out = NeighbourHeights::default();
+    for w in &untagged {
+        let heights: Vec<NeighbourWall> = beside(&index, &w.nodes)
+            .into_iter()
+            .filter_map(|j| walls[j as usize])
             .collect();
         if !heights.is_empty() {
             out.insert(w.id, heights);
         }
     }
+    // A house of the row beside one that took its height from mapped neighbours takes the same.
+    let decided: Vec<(usize, NeighbourWall)> = untagged
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| out.get(&w.id).map(|h| (i, row_wall(h))))
+        .collect();
+    let mut index: Vec<(u64, u32)> = decided
+        .iter()
+        .enumerate()
+        .flat_map(|(d, &(i, _))| {
+            distinct_nodes(&untagged[i].nodes)
+                .into_iter()
+                .map(move |id| (id, d as u32))
+        })
+        .collect();
+    index.sort_unstable();
+    let mut next = NeighbourHeights::default();
+    for w in untagged.iter().filter(|w| !out.contains_key(&w.id)) {
+        let heights: Vec<NeighbourWall> = beside(&index, &w.nodes)
+            .into_iter()
+            .map(|d| decided[d as usize].1)
+            .collect();
+        if !heights.is_empty() {
+            next.insert(w.id, heights);
+        }
+    }
+    out.extend(next);
     out
+}
+
+/// Least walls, in metres, of a neighbour a house of the row agrees with: a storey over the
+/// raised ground floor. Garages and sheds against a house are lower.
+const MIN_ROW_WALLS_M: f64 = 5.0;
+
+/// Storeys of a mapped neighbour: its `building:levels`, else its walls in its kind's storeys.
+fn neighbour_storeys(kind: &str, tags: &HashMap<String, String>, walls_m: f64) -> f64 {
+    tags.get("building:levels")
+        .and_then(|l| l.trim().parse::<f64>().ok())
+        .filter(|l| l.is_finite() && *l >= 1.0)
+        .unwrap_or_else(|| {
+            let cycle = f64::from(floor_cycle_for(kind, tags, false));
+            (walls_m - f64::from(GROUND_FLOOR_BONUS)) / cycle
+        })
+        .round()
+        .max(1.0)
+}
+
+/// The walls and storeys a row agrees on: the medians, the lower of two middles.
+fn row_wall(neighbours: &[NeighbourWall]) -> NeighbourWall {
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[(v.len() - 1) / 2]
+    };
+    NeighbourWall {
+        walls_m: median(neighbours.iter().map(|n| n.walls_m).collect()),
+        storeys: median(neighbours.iter().map(|n| n.storeys).collect()),
+    }
 }
 
 /// The step decisions of buildings that share a wall, made together: way id
@@ -8406,54 +8476,40 @@ pub fn plan_attached_steps(
     plan
 }
 
-/// Most storeys an untagged building rises to beside its neighbours: more
-/// is what `calculate_building_height` calls tall.
+/// Most storeys an untagged building takes from its row: more is what
+/// `calculate_building_height` calls tall.
 const MAX_RISEN_STOREYS: f64 = 7.0;
 
-/// Most storeys an untagged building gains beside its neighbours.
-const MAX_STOREYS_RISEN: f64 = 2.0;
-
-/// The height an untagged building of storeys, `own` blocks tall at
-/// `floor_cycle`, takes beside tagged neighbours whose walls are
-/// `neighbours_m` tall: halfway up to their median, in whole storeys, two
-/// at most and never past seven, where that is taller than its own.
-/// Neighbours over twice its height in four-metre storeys stand out of its row and do not count.
-/// It never comes down to lower neighbours: met halfway, the garages and
-/// sheds Overture gives three or four metres took a storey off the village
-/// houses they stand against, and left the upper windows half under the eave.
-fn rise_to_neighbours(
+/// Height and floor cycle of an untagged building of storeys, `own` blocks tall at `floor_cycle`,
+/// in a row: the storeys and eave its neighbours agree on, storeys sized to bring its eave to
+/// theirs. Neighbours over twice its height in four-metre storeys stand out of the row.
+fn agree_with_row(
     own: i32,
-    neighbours_m: &[f64],
+    neighbours: &[NeighbourWall],
     floor_cycle: i32,
     scale_factor: f64,
-) -> Option<i32> {
-    let cycle = f64::from(floor_cycle);
+) -> Option<(i32, i32)> {
     let bonus = f64::from(GROUND_FLOOR_BONUS);
     let own_m = f64::from(own) / scale_factor;
-    let own_storeys = ((own_m - bonus) / cycle).round().max(1.0);
+    let own_storeys = ((own_m - bonus) / f64::from(floor_cycle)).round().max(1.0);
     let reach = 2.0 * (own_storeys * 4.0 + bonus);
-    let mut near: Vec<f64> = neighbours_m
+    let near: Vec<NeighbourWall> = neighbours
         .iter()
         .copied()
-        .filter(|&m| m <= reach)
+        .filter(|n| n.walls_m <= reach)
         .collect();
     if near.is_empty() {
         return None;
     }
-    near.sort_by(f64::total_cmp);
-    let n = near.len();
-    let median = if n % 2 == 1 {
-        near[n / 2]
-    } else {
-        (near[n / 2 - 1] + near[n / 2]) / 2.0
-    };
-    let halfway = (own_m + median) / 2.0;
-    let storeys = ((halfway - bonus) / cycle)
+    let row = row_wall(&near);
+    let storeys = row.storeys.clamp(1.0, MAX_RISEN_STOREYS);
+    // Homes' storeys are four metres at most, as `floor_cycle_for` has them.
+    let tallest = if floor_cycle <= 3 { 4.0 } else { 5.0 };
+    let cycle = ((row.walls_m - bonus) / storeys)
         .round()
-        .min(own_storeys + MAX_STOREYS_RISEN)
-        .min(MAX_RISEN_STOREYS);
+        .clamp(3.0, tallest);
     let height = ((storeys * cycle + bonus) * scale_factor) as i32;
-    (height > own).then_some(height)
+    (height != own || cycle as i32 != floor_cycle).then_some((height, cycle as i32))
 }
 
 /// Area of a closed ring of block coordinates, in square blocks.
@@ -16937,9 +16993,9 @@ pub fn generate_buildings(
         )
     };
 
-    // An untagged building of storeys rises towards taller tagged neighbours.
-    let blended_height = match ctx.neighbour_heights.get(&element.id) {
-        Some(neighbours_m)
+    // An untagged building of storeys in a row takes the storeys and eave its neighbours agree on.
+    let row_height = match ctx.neighbour_heights.get(&element.id) {
+        Some(neighbours)
             if relation_levels.is_none()
                 && min_level == 0
                 // Nor one lifted off the ground by its `min_height`.
@@ -16960,11 +17016,13 @@ pub fn generate_buildings(
                     InferredHeight::Levels(_)
                 ) =>
         {
-            rise_to_neighbours(building_height, neighbours_m, floor_cycle, scale_factor)
+            agree_with_row(building_height, neighbours, floor_cycle, scale_factor)
         }
         _ => None,
     };
+    let blended_height = row_height.map(|(h, _)| h);
     let building_height = blended_height.unwrap_or(building_height);
+    let floor_cycle = row_height.map_or(floor_cycle, |(_, c)| c);
     // Its storeys for the gardens, Tall or Dwelling: as tagged or inferred, or as many as
     // its neighbours raised it to.
     let storeys = raised_storeys(
@@ -20344,16 +20402,14 @@ fn tank_height_m(tags: &HashMap<String, String>) -> f64 {
 }
 
 /// Storeys of wall a building stands for its grounds: `tagged` as `wall_storeys` reads
-/// them, or the storeys `rise_to_neighbours` raised it to, `blended` blocks at `floor_cycle`,
-/// when that is more. A house raised to five storeys in a row of five is a tall building,
-/// and no house with a garden.
+/// them, or the storeys its row gave it (`agree_with_row`), `blended` blocks at `floor_cycle`.
+/// A house raised to five storeys in a row of five is a tall building, and no house with a
+/// garden.
 fn raised_storeys(tagged: f64, blended: Option<i32>, floor_cycle: i32, scale_factor: f64) -> f64 {
     match blended {
-        Some(height) => tagged.max(
-            ((f64::from(height) / scale_factor - f64::from(GROUND_FLOOR_BONUS))
-                / f64::from(floor_cycle.max(1)))
-            .round(),
-        ),
+        Some(height) => ((f64::from(height) / scale_factor - f64::from(GROUND_FLOOR_BONUS))
+            / f64::from(floor_cycle.max(1)))
+        .round(),
         None => tagged,
     }
 }
@@ -25975,8 +26031,47 @@ mod height_tests {
             way(4, &[10, 11, 12, 10], &[("building", "yes")]),
         ];
         let heights = tagged_neighbour_heights(&elements, 1.0);
-        assert_eq!(heights.get(&1).map(Vec::as_slice), Some(&[17.0][..]));
+        assert_eq!(walls_beside(&heights, 1), Some(vec![17.0]));
         assert_eq!(heights.len(), 1);
+    }
+
+    fn walls_beside(heights: &NeighbourHeights, id: u64) -> Option<Vec<f64>> {
+        heights
+            .get(&id)
+            .map(|walls| walls.iter().map(|n| n.walls_m).collect())
+    }
+
+    // A house of the row beside one that took the mapped walls takes them too; a garage counts
+    // for neither, and storeys are the mapped count or the walls in storeys.
+    #[test]
+    fn a_row_takes_its_mapped_walls_one_house_on() {
+        let mapped = square_way(2, 0, &[("building", "house"), ("building:levels", "3")]);
+        let next = square_way(1, 10, &[("building", "house")]);
+        let after = square_way(3, 20, &[("building", "house")]);
+        let far = square_way(4, 30, &[("building", "house")]);
+        let heights = tagged_neighbour_heights(&[mapped, next, after, far], 1.0);
+        let row = NeighbourWall {
+            walls_m: 11.0,
+            storeys: 3.0,
+        };
+        assert_eq!(heights.get(&1), Some(&vec![row]));
+        assert_eq!(heights.get(&3), Some(&vec![row]));
+        assert_eq!(heights.get(&4), None);
+        let garage = square_way(2, 0, &[("building", "garage"), ("height", "6")]);
+        let next = square_way(1, 10, &[("building", "house")]);
+        assert!(tagged_neighbour_heights(&[garage, next], 1.0).is_empty());
+        let tall = square_way(
+            2,
+            0,
+            &[
+                ("building", "yes"),
+                ("height", "14"),
+                ("roof:shape", "flat"),
+            ],
+        );
+        let next = square_way(1, 10, &[("building", "house")]);
+        let heights = tagged_neighbour_heights(&[tall, next], 1.0);
+        assert_eq!(heights[&1][0].storeys, 4.0);
     }
 
     /// Building ways `id` around the square from (`x`, 0) to (`x` + 10, 10),
@@ -26108,7 +26203,7 @@ mod height_tests {
         assert_eq!(walls.len(), 2);
         // A 10 m span: a pitch of 0.85 of its 3.5 m half-span comes off.
         assert!(
-            walls.iter().all(|&m| (10.5..11.5).contains(&m)),
+            walls.iter().all(|n| (10.5..11.5).contains(&n.walls_m)),
             "{walls:?}"
         );
         let flat = square_way(
@@ -26121,7 +26216,7 @@ mod height_tests {
             ],
         );
         let heights = tagged_neighbour_heights(&[flat, infill.clone()], 1.0);
-        assert_eq!(heights.get(&1).map(Vec::as_slice), Some(&[14.0][..]));
+        assert_eq!(walls_beside(&heights, 1), Some(vec![14.0]));
         let mapped_roof = square_way(
             2,
             0,
@@ -26132,7 +26227,7 @@ mod height_tests {
             ],
         );
         let heights = tagged_neighbour_heights(&[mapped_roof, infill.clone()], 1.0);
-        assert_eq!(heights.get(&1).map(Vec::as_slice), Some(&[11.0][..]));
+        assert_eq!(walls_beside(&heights, 1), Some(vec![11.0]));
         let raised = square_way(
             2,
             0,
@@ -26283,7 +26378,7 @@ mod height_tests {
         });
         let infill = square_way(1, 10, &[("building", "yes")]);
         let heights = tagged_neighbour_heights(&[relation, infill.clone()], 1.0);
-        assert_eq!(heights.get(&1).map(Vec::as_slice), Some(&[14.0][..]));
+        assert_eq!(walls_beside(&heights, 1), Some(vec![14.0]));
         // A piece of an outer ring split over several ways has no area to
         // take a roof's pitch off its `height` by, and is left out.
         let ProcessedElement::Way(mut piece) = square_way(9, 0, &[]) else {
@@ -26304,33 +26399,35 @@ mod height_tests {
         assert!(tagged_neighbour_heights(&[relation, infill], 1.0).is_empty());
     }
 
-    // Beside lower neighbours an untagged house keeps its storeys; beside
-    // taller ones it rises halfway to them, in whole storeys, two at most and
-    // never to a tall building.
+    // An untagged house in a row takes the storeys and eave its neighbours agree on, up or down,
+    // its storeys sized to meet their eave; a tower beside the row does not count.
     #[test]
-    fn untagged_buildings_only_rise_towards_their_neighbours() {
-        // Two guessed storeys against a garage of 4.3 m.
-        assert_eq!(rise_to_neighbours(10, &[4.3], 4, 1.0), None);
-        // Against five storeys of 17 m: halfway is 13.5, three storeys.
-        assert_eq!(rise_to_neighbours(10, &[17.0], 4, 1.0), Some(14));
-        // Halfway to a slightly taller neighbour is not a storey more.
-        assert_eq!(rise_to_neighbours(10, &[12.0], 4, 1.0), None);
-        assert_eq!(rise_to_neighbours(20, &[17.0], 4, 2.0), Some(28));
-        // A single neighbour over twice as tall stands out of the row.
-        assert_eq!(rise_to_neighbours(10, &[60.0], 4, 1.0), None);
-        assert_eq!(rise_to_neighbours(10, &[21.0], 4, 1.0), None);
-        // Its median counts, the tower beside the row left out.
-        assert_eq!(rise_to_neighbours(10, &[17.0, 60.0], 4, 1.0), Some(14));
-        // Two storeys more at most: halfway to 28 m from three storeys is five.
-        assert_eq!(rise_to_neighbours(14, &[28.0], 4, 1.0), Some(22));
-        assert_eq!(rise_to_neighbours(10, &[20.0], 3, 1.0), Some(14));
-        // A guessed two-storey house of three-metre storeys still rises beside five storeys.
-        assert_eq!(rise_to_neighbours(8, &[17.0], 3, 1.0), Some(14));
+    fn an_untagged_house_takes_the_storeys_and_eave_of_its_row() {
+        let wall = |walls_m, storeys| NeighbourWall { walls_m, storeys };
+        // Two mapped storeys of 8 m beside a guessed three of 11 m: two, at three metres.
+        assert_eq!(agree_with_row(11, &[wall(8.0, 2.0)], 3, 1.0), Some((8, 3)));
+        // Five storeys of 17 m beside a guessed two: five, three-metre storeys meeting 17 m.
+        assert_eq!(agree_with_row(8, &[wall(17.0, 5.0)], 3, 1.0), Some((17, 3)));
+        // Three tall storeys of 14 m: three of four metres, the eave met.
+        assert_eq!(agree_with_row(8, &[wall(14.0, 3.0)], 3, 1.0), Some((14, 4)));
+        // Already as its row: nothing to change.
+        assert_eq!(agree_with_row(8, &[wall(8.0, 2.0)], 3, 1.0), None);
+        // A tower over twice its height stands out of the row; the median of the rest counts.
+        assert_eq!(agree_with_row(8, &[wall(60.0, 18.0)], 3, 1.0), None);
+        let row = [wall(11.0, 3.0), wall(60.0, 18.0), wall(11.0, 3.0)];
+        assert_eq!(agree_with_row(8, &row, 3, 1.0), Some((11, 3)));
+        // Of two that differ, the lower; at twice the scale twice the blocks.
+        assert_eq!(
+            agree_with_row(8, &[wall(8.0, 2.0), wall(11.0, 3.0)], 3, 1.0),
+            None
+        );
+        assert_eq!(
+            agree_with_row(16, &[wall(11.0, 3.0)], 3, 2.0),
+            Some((22, 3))
+        );
         // Never past seven storeys, which would make it tall.
-        let risen = rise_to_neighbours(26, &[50.0], 4, 1.0).unwrap();
-        assert_eq!(risen, 30);
-        assert!((f64::from(risen) - 2.0) / 4.0 <= 7.0);
-        assert_eq!(rise_to_neighbours(30, &[56.0], 4, 1.0), None);
+        let (risen, cycle) = agree_with_row(26, &[wall(40.0, 9.0)], 4, 1.0).unwrap();
+        assert_eq!((risen - GROUND_FLOOR_BONUS) / cycle, 7);
     }
 
     // The laser writes a home's storeys as building:levels, so a two-storey
@@ -26859,8 +26956,8 @@ mod style_tests {
         ));
     }
 
-    /// A house its neighbours raise to five storeys counts as tall, and no home with a
-    /// garden; raised to four it still is one.
+    /// A house its row raises to five storeys counts as tall, and no home with a garden;
+    /// raised to four it still is one, and one its row lowers counts the row's storeys.
     #[test]
     fn storeys_raised_by_the_neighbours_count_for_the_grounds() {
         for scale in [1.0, 2.0] {
@@ -26868,8 +26965,7 @@ mod style_tests {
             assert!(raised_storeys(3.0, Some(height(5)), 4, scale) >= TALL_STOREYS);
             assert!(raised_storeys(3.0, Some(height(4)), 4, scale) < TALL_STOREYS);
             assert_eq!(raised_storeys(3.0, None, 4, scale), 3.0);
-            // A tagged height above the blend keeps its own count.
-            assert_eq!(raised_storeys(6.0, Some(height(4)), 4, scale), 6.0);
+            assert_eq!(raised_storeys(6.0, Some(height(4)), 4, scale), 4.0);
         }
     }
 
