@@ -421,9 +421,10 @@ mod slopes {
         let _guard = crate::mapillary::facades::TEST_GLOBALS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let editor = build(3, 0, false, &[]);
+        // Two blocks of fall, less than a storey of three.
+        let editor = build(2, 0, false, &[]);
         for x in 23..46 {
-            for y in 0..3 {
+            for y in 0..2 {
                 let n = name(&editor, x, y, SOUTH);
                 assert!(PLINTHS.iter().any(|p| n.ends_with(p)), "{x},{y}: {n}");
             }

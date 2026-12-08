@@ -6889,12 +6889,11 @@ fn housing_scale(building_type: &str) -> bool {
     TYPES.contains(&building_type) || building_type == "yes"
 }
 
-/// Block height of an upper floor: from mapped height and levels, else 3 for mapped housing, else 4.
+/// Block height of an upper floor: from mapped height and levels, else 3 for housing, else 4.
 fn floor_cycle_for(
     building_type: &str,
     tags: &HashMap<String, String>,
     housing_group: bool,
-    levels_known: bool,
 ) -> i32 {
     if tags.contains_key("building:part") {
         // One cycle for all parts of a building keeps stacked volumes flush
@@ -6911,10 +6910,14 @@ fn floor_cycle_for(
         .filter(|l| *l >= 2.0);
     if let (Some(height), Some(levels)) = (parse_building_height_tag(tags), levels) {
         let cycle = ((height - GROUND_FLOOR_BONUS as f64) / levels).floor() as i32;
+        // No home has five-metre storeys: its height holds a tall roof or uncounted storeys.
+        if cycle >= 5 && housing_scale(building_type) && building_type != "yes" {
+            return 3;
+        }
         return cycle.clamp(3, 5);
     }
-    // Mapped housing storeys are three metres; a guessed one is laid at four.
-    if housing_scale(building_type) && levels_known {
+    // Housing storeys are three metres, counted or guessed.
+    if housing_scale(building_type) {
         3
     } else {
         4
@@ -7786,7 +7789,7 @@ const MAX_STOREYS_RISEN: f64 = 2.0;
 /// `floor_cycle`, takes beside tagged neighbours whose walls are
 /// `neighbours_m` tall: halfway up to their median, in whole storeys, two
 /// at most and never past seven, where that is taller than its own.
-/// Neighbours over twice its height stand out of its row and do not count.
+/// Neighbours over twice its height in storeys of four metres stand out of its row and do not count.
 /// It never comes down to lower neighbours: met halfway, the garages and
 /// sheds Overture gives three or four metres took a storey off the village
 /// houses they stand against, and left the upper windows half under the eave.
@@ -7799,10 +7802,12 @@ fn rise_to_neighbours(
     let cycle = f64::from(floor_cycle);
     let bonus = f64::from(GROUND_FLOOR_BONUS);
     let own_m = f64::from(own) / scale_factor;
+    let own_storeys = ((own_m - bonus) / cycle).round().max(1.0);
+    let reach = 2.0 * (own_storeys * 4.0 + bonus);
     let mut near: Vec<f64> = neighbours_m
         .iter()
         .copied()
-        .filter(|&m| m <= 2.0 * own_m)
+        .filter(|&m| m <= reach)
         .collect();
     if near.is_empty() {
         return None;
@@ -7814,7 +7819,6 @@ fn rise_to_neighbours(
     } else {
         (near[n / 2 - 1] + near[n / 2]) / 2.0
     };
-    let own_storeys = ((own_m - bonus) / cycle).round().max(1.0);
     let halfway = (own_m + median) / 2.0;
     let storeys = ((halfway - bonus) / cycle)
         .round()
@@ -8000,7 +8004,7 @@ fn mapped_parts(tags: &HashMap<String, String>, hint: HeightHint) -> Option<(f64
         hint.levels
     }
     .filter(|l| l.is_finite() && *l >= 1.0)?;
-    let mut cycle = floor_cycle_for(building_type, tags, false, true);
+    let mut cycle = floor_cycle_for(building_type, tags, false);
     // More than seven storeys is what `calculate_building_height` calls tall.
     if takes_commercial_rhythm(levels > 7.0, building_type, cycle, tags) {
         cycle = 4;
@@ -8304,16 +8308,6 @@ fn calculate_building_height(
             group_seed,
         ) {
             InferredHeight::Levels(levels) => {
-                // A guessed count is of three-metre storeys. Laid in taller
-                // ones it keeps its height, not its count.
-                let levels = if housing_scale(building_type)
-                    && floor_cycle > 3
-                    && !element.tags.contains_key("building:part")
-                {
-                    (levels * 3.0 / f64::from(floor_cycle)).round().max(1.0)
-                } else {
-                    levels
-                };
                 // subtract min_level like the tagged branches, parts top out flush
                 let lev = (levels - min_level as f64).max(1.0);
                 let bonus = if min_level > 0 {
@@ -8417,7 +8411,6 @@ fn generate_roof_only_structure(
             .unwrap_or("roof"),
         &element.tags,
         housing_group,
-        element.tags.contains_key("building:levels"),
     );
 
     // Determine where the roof structure starts vertically.
@@ -15864,12 +15857,7 @@ pub fn generate_buildings(
     let housing_group = element.tags.contains_key("building:part")
         && crate::osm_parser::residential_group_from_seed(group_seed);
     let group_seed = crate::osm_parser::seed_without_residential_mark(group_seed);
-    let floor_cycle = floor_cycle_for(
-        building_type,
-        &element.tags,
-        housing_group,
-        element.tags.contains_key("building:levels"),
-    );
+    let floor_cycle = floor_cycle_for(building_type, &element.tags, housing_group);
 
     // Architectural era, consumed by palettes, frames, depth styles and
     // weathering. A part without a date of its own takes its building's;
@@ -24895,47 +24883,18 @@ mod height_tests {
     #[test]
     fn levels_only_parts_of_housing_take_housing_storeys() {
         let part = way_with_tags(&[("building:part", "yes"), ("building:levels", "10")]);
-        let cycle = floor_cycle_for(
-            "yes",
-            &part.tags,
-            true,
-            part.tags.contains_key("building:levels"),
-        );
+        let cycle = floor_cycle_for("yes", &part.tags, true);
         assert_eq!(cycle, 3);
         let (h, _) = calculate_building_height(&part, "yes", 0, 1.0, None, cycle, 400, 1);
         assert_eq!(h, 32);
-        assert_eq!(
-            floor_cycle_for(
-                "yes",
-                &part.tags,
-                false,
-                part.tags.contains_key("building:levels")
-            ),
-            4
-        );
-        assert_eq!(
-            floor_cycle_for(
-                "apartments",
-                &part.tags,
-                false,
-                part.tags.contains_key("building:levels")
-            ),
-            4
-        );
+        assert_eq!(floor_cycle_for("yes", &part.tags, false), 4);
+        assert_eq!(floor_cycle_for("apartments", &part.tags, false), 4);
         let measured = way_with_tags(&[
             ("building:part", "yes"),
             ("building:min_level", "10"),
             ("height", "38"),
         ]);
-        assert_eq!(
-            floor_cycle_for(
-                "yes",
-                &measured.tags,
-                true,
-                measured.tags.contains_key("building:levels")
-            ),
-            3
-        );
+        assert_eq!(floor_cycle_for("yes", &measured.tags, true), 3);
     }
 
     #[test]
@@ -25410,6 +25369,8 @@ mod height_tests {
         // Two storeys more at most: halfway to 28 m from three storeys is five.
         assert_eq!(rise_to_neighbours(14, &[28.0], 4, 1.0), Some(22));
         assert_eq!(rise_to_neighbours(10, &[20.0], 3, 1.0), Some(14));
+        // A guessed two-storey house of three-metre storeys still rises beside five storeys.
+        assert_eq!(rise_to_neighbours(8, &[17.0], 3, 1.0), Some(14));
         // Never past seven storeys, which would make it tall.
         let risen = rise_to_neighbours(26, &[50.0], 4, 1.0).unwrap();
         assert_eq!(risen, 30);
@@ -25423,11 +25384,50 @@ mod height_tests {
     fn a_measured_two_storey_home_shows_two_storeys() {
         for kind in ["house", "yes", "detached", "terrace", "apartments"] {
             let way = way_with_tags(&[("building", kind), ("building:levels", "2")]);
-            let cycle = floor_cycle_for(kind, &way.tags, false, true);
+            let cycle = floor_cycle_for(kind, &way.tags, false);
             let (h, _) = calculate_building_height(&way, kind, 0, 1.0, None, cycle, 100, 1);
             assert_eq!((h - GROUND_FLOOR_BONUS) / cycle, 2, "{kind}");
             assert_eq!(h, 8, "{kind}");
         }
+    }
+
+    #[test]
+    fn a_height_without_a_count_is_laid_in_storeys_of_its_type() {
+        // Storeys over the ground floor, the last one counted where it has its window rows.
+        let storeys = |kind: &str, height: &str| {
+            let way = way_with_tags(&[("building", kind), ("height", height)]);
+            let cycle = floor_cycle_for(kind, &way.tags, false);
+            let (h, _) = calculate_building_height(&way, kind, 0, 1.0, None, cycle, 100, 1);
+            1 + (h - cycle - 1) / cycle
+        };
+        assert_eq!(storeys("yes", "16.9"), 5);
+        assert_eq!(storeys("yes", "13.8"), 4);
+        assert_eq!(storeys("apartments", "17"), 5);
+        assert_eq!(storeys("house", "8"), 2);
+        // Offices and schools keep their taller storeys.
+        assert_eq!(storeys("office", "18"), 4);
+        assert_eq!(storeys("school", "10"), 2);
+    }
+
+    #[test]
+    fn a_home_taller_than_its_storeys_is_laid_in_housing_storeys() {
+        let cycle = |kind: &str, height: &str, levels: &str| {
+            let way = way_with_tags(&[
+                ("building", kind),
+                ("height", height),
+                ("building:levels", levels),
+            ]);
+            floor_cycle_for(kind, &way.tags, false)
+        };
+        // Two storeys under a ridge at 14 m, or a count that leaves storeys out.
+        assert_eq!(cycle("house", "14", "2"), 3);
+        assert_eq!(cycle("apartments", "30", "4"), 3);
+        // Consistent tags keep the storeys they give.
+        assert_eq!(cycle("apartments", "22", "5"), 4);
+        assert_eq!(cycle("apartments", "17", "5"), 3);
+        // An office may have storeys of five metres, and so may an untyped building.
+        assert_eq!(cycle("office", "30", "5"), 5);
+        assert_eq!(cycle("yes", "20", "3"), 5);
     }
 
     // height spans walls plus roof; roof:height comes off the wall span
@@ -25518,12 +25518,7 @@ mod height_tests {
                 .or_else(|| way.tags.get("building:part"))
                 .map(String::as_str)
                 .unwrap_or("yes");
-            let cycle = floor_cycle_for(
-                btype,
-                &way.tags,
-                false,
-                way.tags.contains_key("building:levels"),
-            );
+            let cycle = floor_cycle_for(btype, &way.tags, false);
             let (mut h, tall) = calculate_building_height(&way, btype, 0, 1.0, None, cycle, 100, 1);
             // The generator builds the walls again on the commercial rhythm.
             if takes_commercial_rhythm(tall, btype, cycle, &way.tags) {
@@ -33071,13 +33066,13 @@ mod facade_integration_tests {
     }
 
     #[test]
-    fn guessed_storeys_keep_the_guessed_height() {
-        // Two guessed housing storeys of three metres stand as two of four
-        // blocks, three as two, four as three: about the same height.
+    fn guessed_storeys_keep_the_guessed_count() {
         let way = rect_way(1, 0, 0, 10, 10, &[("building", "house")]);
+        let cycle = floor_cycle_for("house", &way.tags, false);
+        assert_eq!(cycle, 3);
         for seed in 0..40u64 {
-            let (h, _) = calculate_building_height(&way, "house", 0, 1.0, None, 4, 120, seed);
-            assert!(matches!(h, 6 | 10), "guessed house wall of {h}");
+            let (h, _) = calculate_building_height(&way, "house", 0, 1.0, None, cycle, 120, seed);
+            assert!(matches!(h, 5 | 8 | 11), "guessed house wall of {h}");
         }
     }
 
