@@ -3202,6 +3202,7 @@ pub fn generate_world_with_options(
     drop(rail_joins);
     editor.release_water_field();
     drop(big_water_field);
+    // The ruins break buildings open where these say they stand.
     let building_footprints = args.post_apocalyptic.then_some(building_footprints);
     drop(building_passages);
     drop(rail_passages);

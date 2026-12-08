@@ -620,7 +620,8 @@ pub struct FloodFillCache {
     timeout: Option<Duration>,
 }
 
-// The polygon fill covers only the interior. Buildings draw walls along these lines.
+/// Marks a closed ring's edges. The polygon fill covers only the interior; buildings draw
+/// their walls along these lines.
 fn mark_closed_outline(mask: &mut BuildingFootprintBitmap, ring: &[(i32, i32)]) {
     if ring.len() < 4 || ring.first() != ring.last() {
         return;
@@ -960,8 +961,9 @@ impl FloodFillCache {
     }
 
     /// Every building's footprint (`collect_building_footprints`) and, apart, those of the
-    /// buildings whose walls come down to the ground (`collect_wall_footprints`). The
-    /// optional ruins mask marks the rendered walls on polygon outlines.
+    /// buildings whose walls come down to the ground (`collect_wall_footprints`), each
+    /// building filled once for both. `ruins`, if given, gets the outlines the walls stand
+    /// on, which the fills leave out.
     pub fn collect_building_and_wall_footprints(
         &self,
         elements: &[ProcessedElement],
