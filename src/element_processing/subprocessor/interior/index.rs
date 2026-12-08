@@ -283,27 +283,26 @@ impl InteriorUseIndex {
         }
         // Per point the smallest ground outline around it so far: (area, id).
         let mut home: Vec<Option<(i64, u64)>> = vec![None; tenants.len()];
+        let buckets = |nodes: &mut dyn Iterator<Item = &ProcessedNode>| {
+            let (x0, x1, z0, z1) = nodes.fold(
+                (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
+                |(x0, x1, z0, z1), n| (x0.min(n.x), x1.max(n.x), z0.min(n.z), z1.max(n.z)),
+            );
+            (x0.div_euclid(BUCKET)..=x1.div_euclid(BUCKET)).flat_map(move |bx| {
+                (z0.div_euclid(BUCKET)..=z1.div_euclid(BUCKET)).map(move |bz| (bx, bz))
+            })
+        };
+        let near_points = |nodes: &mut dyn Iterator<Item = &ProcessedNode>| {
+            buckets(nodes).any(|b| points.contains_key(&b))
+        };
         let mut add = |id: u64, nodes: &[ProcessedNode], tags: &HashMap<String, String>| {
-            let (Some(x0), Some(x1), Some(z0), Some(z1)) = (
-                nodes.iter().map(|n| n.x).min(),
-                nodes.iter().map(|n| n.x).max(),
-                nodes.iter().map(|n| n.z).min(),
-                nodes.iter().map(|n| n.z).max(),
-            ) else {
-                return;
-            };
-            let buckets = || {
-                (x0.div_euclid(BUCKET)..=x1.div_euclid(BUCKET)).flat_map(move |bx| {
-                    (z0.div_euclid(BUCKET)..=z1.div_euclid(BUCKET)).map(move |bz| (bx, bz))
-                })
-            };
-            if !buckets().any(|b| points.contains_key(&b)) {
+            if !near_points(&mut nodes.iter()) {
                 return;
             }
             let Some(outline) = Outline::new(id, nodes, tags).filter(|o| o.ground) else {
                 return;
             };
-            for b in buckets() {
+            for b in buckets(&mut nodes.iter()) {
                 for &i in points.get(&b).into_iter().flatten() {
                     let t = &tenants[i];
                     if outline.contains(t.x, t.z) && home[i].is_none_or(|h| (outline.area, id) < h)
@@ -318,7 +317,17 @@ impl InteriorUseIndex {
                 ProcessedElement::Way(way) if is_building(&way.tags) => {
                     add(way.id, &way.nodes, &way.tags);
                 }
-                ProcessedElement::Relation(rel) if is_building(&rel.tags) => {
+                // Rings are assembled only where an outer member comes near a point.
+                ProcessedElement::Relation(rel)
+                    if is_building(&rel.tags)
+                        && near_points(
+                            &mut rel
+                                .members
+                                .iter()
+                                .filter(|m| m.role == ProcessedMemberRole::Outer)
+                                .flat_map(|m| m.way.nodes.iter()),
+                        ) =>
+                {
                     for (id, ring) in relation_outer_rings(rel, xzbbox) {
                         add(id, &ring, &rel.tags);
                     }
@@ -553,9 +562,24 @@ mod tests {
 
     #[test]
     fn without_interiors_a_building_still_knows_the_points_inside_it() {
+        use crate::osm_parser::{ProcessedMember, ProcessedRelation};
         let xz = XZBBox::rect_from_xz_lengths(200.0, 200.0).unwrap();
         let raised = [("building:part", "yes"), ("min_height", "10")];
+        let outer = |id, x0, z0, x1, z1| ProcessedMember {
+            role: ProcessedMemberRole::Outer,
+            way: std::sync::Arc::new(rect_way(id, x0, z0, x1, z1, &[])),
+        };
+        let relation = |id, member| {
+            ProcessedElement::Relation(ProcessedRelation {
+                id,
+                tags: tag_map(&[("building", "yes"), ("type", "multipolygon")]),
+                members: vec![member],
+            })
+        };
         let elements = vec![
+            relation(8, outer(80, 120, 120, 140, 140)),
+            relation(9, outer(90, 160, 20, 180, 40)),
+            node(105, 130, 130, &[("shop", "bakery")]),
             ProcessedElement::Way(rect_way(1, 10, 10, 30, 20, &[("building", "yes")])),
             ProcessedElement::Way(rect_way(2, 40, 10, 60, 20, &[("building", "yes")])),
             ProcessedElement::Way(rect_way(3, 40, 10, 60, 20, &raised)),
@@ -580,6 +604,15 @@ mod tests {
             index.tenants(3).is_empty(),
             "a raised part has no street floor"
         );
+        // A building relation round a point holds it too.
+        let rings: Vec<u64> = index
+            .tenants
+            .keys()
+            .copied()
+            .filter(|id| ![1, 2, 3, 4].contains(id))
+            .collect();
+        assert_eq!(rings.len(), 1);
+        assert_eq!(index.tenants(rings[0]), full.tenants(rings[0]));
     }
 
     #[test]
