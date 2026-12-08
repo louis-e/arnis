@@ -34,6 +34,9 @@ const CLIMB: i32 = 250;
 const GRAVITY: i32 = 80;
 /// Seconds the keys are shown after taking the wheel.
 const HINT_SECONDS: i32 = 5;
+/// A parked car is towed away after this many seconds with nobody within this many blocks.
+const TOW_AFTER: i32 = 120;
+const TOW_NEAR: i32 = 32;
 
 /// A car's speed is in ten-thousandths of a block a tick, its steering in hundredths of full
 /// lock and its turn in hundredths of a degree a tick.
@@ -161,7 +164,9 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
 
     out.push(f(
         "tick",
-        "# A rider who presses W or S takes the wheel of the car they sit in. Cars being driven\n\
+        "# Who sits in a car, which a driven car does not stop for, kept to the tick.\n\
+         execute as @a[tag=arnis.riding] run function arnis:cars/wheel/riding\n\
+         # A rider who presses W or S takes the wheel of the car they sit in. Cars being driven\n\
          # move every tick.\n\
          execute as @a[tag=arnis.riding,tag=!arnis.driving,predicate=arnis:wheel/forward] on vehicle if entity @s[type=block_display,tag=arnis.car.seat] run function arnis:cars/wheel/take\n\
          execute as @a[tag=arnis.riding,tag=!arnis.driving,predicate=arnis:wheel/backward] on vehicle if entity @s[type=block_display,tag=arnis.car.seat] run function arnis:cars/wheel/take\n\
@@ -172,6 +177,11 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          tag @a[tag=arnis.wheel_hint,tag=!arnis.riding] remove arnis.wheel_hint\n\
          scoreboard players add #wheel_t arnis 1\n\
          execute if score #wheel_t arnis matches 20.. run function arnis:cars/wheel/second\n",
+    ));
+    out.push(f(
+        "riding",
+        "tag @s remove arnis.riding\n\
+         execute on vehicle if entity @s[type=block_display,tag=arnis.car.seat] on passengers run tag @s add arnis.riding\n",
     ));
     out.push(f(
         "hint",
@@ -195,6 +205,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
              tag @s remove arnis.car.still\n\
              # A car from the traffic keeps its speed, which the traffic counts per two-tick step.\n\
              execute store result score @s arnis.wv run data get entity @s data.c 5\n\
+             scoreboard players operation @s arnis.wv < #w_top arnis.car\n\
              scoreboard players set @s arnis.ws 0\n\
              scoreboard players set @s arnis.wy 0\n\
              scoreboard players set @s arnis.wh 0\n\
@@ -234,7 +245,8 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          scoreboard players set #kj arnis.car 0\n\
          scoreboard players set #kh arnis.car 0\n\
          execute as @e[type=block_display,tag=arnis.car.seat,distance=..14] if score @s arnis.car = #id arnis.car on passengers run function arnis:cars/wheel/keys\n\
-         execute if score #rider arnis.car matches 0 run return run function arnis:cars/wheel/leave\n\
+         # Nobody at the wheel: the handbrake holds it, and it parks once it stands on the ground.\n\
+         execute if score #rider arnis.car matches 0 run scoreboard players set #kj arnis.car 1\n\
          scoreboard players operation #v arnis.car = @s arnis.wv\n\
          scoreboard players operation #s arnis.car = @s arnis.ws\n\
          function arnis:cars/wheel/pedals\n\
@@ -243,6 +255,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          function arnis:cars/wheel/go\n\
          scoreboard players operation @s arnis.wv = #v arnis.car\n\
          scoreboard players operation @s arnis.ws = #s arnis.car\n\
+         execute if score #rider arnis.car matches 0 if score #v arnis.car matches 0 if score #y arnis.car = #gt arnis.car at @s run return run function arnis:cars/wheel/leave\n\
          execute at @s run function arnis:cars/wheel/lights\n\
          execute unless score #dyaw arnis.car matches 0 run function arnis:cars/wheel/view\n\
          execute if score #kh arnis.car matches 1 if score @s arnis.wh matches 0 at @s run function arnis:cars/wheel/horn\n\
@@ -391,9 +404,9 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          # wall in one tick.\n\
          $execute rotated as @s rotated ~ 0 positioned ^ ^ ^$(d) run function arnis:cars/wheel/probe with storage arnis:wheel m\n\
          $execute if score #hit arnis.car matches 0 if score #av arnis.car >= #w_sweep arnis.car rotated as @s rotated ~ 0 positioned ^ ^ ^$(h) run function arnis:cars/wheel/ends with storage arnis:wheel m\n\
-         execute if score #hit arnis.car matches 1.. run return run function arnis:cars/wheel/crash\n\
+         execute if score #hit arnis.car matches 1.. run function arnis:cars/wheel/crash\n\
          execute as @e[type=!marker,tag=arnis.car.part,tag=!arnis.car.seat,distance=..1.1] if score @s arnis.car = #id arnis.car run tag @s add arnis.car.go\n\
-         $execute rotated as @s rotated ~ 0 run tp @s ^ ^ ^$(d)\n\
+         $execute if score #hit arnis.car matches 0 rotated as @s rotated ~ 0 run tp @s ^ ^ ^$(d)\n\
          function arnis:cars/wheel/height\n\
          function arnis:cars/wheel/carry\n",
     ));
@@ -401,16 +414,27 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
         "probe",
         "# The ground under the axles, and the end the car goes towards: a wall there, another car, a\n\
          # train or someone on foot stops it.\n\
-         $execute positioned ^ ^ ^$(a) run function arnis:cars/wheel/column\n\
-         scoreboard players operation #sf arnis.car = #g arnis.car\n\
-         $execute positioned ^ ^ ^-$(a) run function arnis:cars/wheel/column\n\
-         scoreboard players operation #sr arnis.car = #g arnis.car\n\
+         function arnis:cars/wheel/axles with storage arnis:wheel m\n\
          execute if score #v arnis.car matches 0.. if score #sf arnis.car matches 2147483647 run scoreboard players set #hit arnis.car 1\n\
          execute if score #v arnis.car matches ..-1 if score #sr arnis.car matches 2147483647 run scoreboard players set #hit arnis.car 1\n\
-         # An axle left over a wall it backs out of rests as the other does.\n\
+         function arnis:cars/wheel/rest\n\
+         function arnis:cars/wheel/ends with storage arnis:wheel m\n",
+    ));
+    out.push(f(
+        "axles",
+        "$execute positioned ^ ^ ^$(a) run function arnis:cars/wheel/column\n\
+         scoreboard players operation #sf arnis.car = #g arnis.car\n\
+         $execute positioned ^ ^ ^-$(a) run function arnis:cars/wheel/column\n\
+         scoreboard players operation #sr arnis.car = #g arnis.car\n",
+    ));
+    out.push(f(
+        "rest",
+        "# An axle over a wall it backs out of rests as the other does, and a car in a wall where\n\
+         # it stands stays at its height.\n\
          execute if score #sf arnis.car matches 2147483647 run scoreboard players operation #sf arnis.car = #sr arnis.car\n\
          execute if score #sr arnis.car matches 2147483647 run scoreboard players operation #sr arnis.car = #sf arnis.car\n\
-         function arnis:cars/wheel/ends with storage arnis:wheel m\n",
+         execute if score #sf arnis.car matches 2147483647 run scoreboard players operation #sf arnis.car = #y arnis.car\n\
+         execute if score #sr arnis.car matches 2147483647 run scoreboard players operation #sr arnis.car = #y arnis.car\n",
     ));
     out.push(f(
         "ends",
@@ -433,11 +457,15 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
     out.push(f(
         "ahead",
         format!(
-            "execute if entity @e[type=marker,tag=arnis.car,tag=!arnis.car.me,distance=..{reach}] run function arnis:cars/wheel/cars\n\
+            "scoreboard players set #cn arnis.car 0\n\
+             execute if entity @e[type=marker,tag=arnis.car,tag=!arnis.car.me,distance=..{reach}] run scoreboard players set #cn arnis.car 1\n\
+             execute if entity @e[type=item_display,tag=arnis.parked,distance=..{car}] run scoreboard players set #cn arnis.car 1\n\
+             execute if score #cn arnis.car matches 1 run function arnis:cars/wheel/cars\n\
              execute if entity @e[type=interaction,tag=arnis.tp,distance=..{train}] run scoreboard players set #hit arnis.car 1\n\
              execute if score #hit arnis.car matches 0 if entity @e[tag=arnis.walker,distance=..{person}] run scoreboard players set #hit arnis.car 2\n\
              execute if score #hit arnis.car matches 0 if entity @a[gamemode=!spectator,tag=!arnis.riding,distance=..{person}] run scoreboard players set #hit arnis.car 2\n",
             reach = d(reach(LONG_BODY)),
+            car = d(reach(BODY)),
             train = d(1.6),
             person = d(0.8),
         ),
@@ -445,11 +473,13 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
     out.push(f(
         "cars",
         format!(
-            "# Another car close by: whether this spot is inside its body, turned as it is. The car\n\
-             # is moved here for that a moment; it is put where it goes after.\n\
+            "# Another car close by, moving or parked: whether this spot is inside its body, turned\n\
+             # as it is. The car is moved here for that a moment; it is put where it goes after.\n\
              tp @s ~ ~ ~\n\
              execute as @e[type=marker,tag=arnis.car,tag=!arnis.car.long,tag=!arnis.car.me,distance=..{car}] at @s rotated as @s rotated ~ 0 run function arnis:cars/wheel/body\n\
-             execute as @e[type=marker,tag=arnis.car.long,tag=!arnis.car.me,distance=..{long}] at @s rotated as @s rotated ~ 0 run function arnis:cars/wheel/body_long\n",
+             execute as @e[type=marker,tag=arnis.car.long,tag=!arnis.car.me,distance=..{long}] at @s rotated as @s rotated ~ 0 run function arnis:cars/wheel/body_long\n\
+             # The cars parked in lots and along kerbs, which never move.\n\
+             execute as @e[type=item_display,tag=arnis.parked,distance=..{car}] at @s rotated as @s rotated ~ 0 run function arnis:cars/wheel/body\n",
             car = d(reach(BODY)),
             long = d(reach(LONG_BODY)),
         ),
@@ -482,12 +512,15 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
     ));
     out.push(f(
         "crash",
-        "# Stopped where it stood, as it was turned. Into a wall, a train or another car it knocks.\n\
+        "# Stopped where it stood, as it was turned, and still coming down if it was falling. Into\n\
+         # a wall, a train or another car it knocks.\n\
          tp @s ~ ~ ~\n\
          execute unless score #dyaw arnis.car matches 0 store result entity @s Rotation[0] float 0.01 run scoreboard players get #yaw_was arnis.car\n\
          scoreboard players set #dyaw arnis.car 0\n\
          execute if score #hit arnis.car matches 1 if score #av arnis.car >= #w_knock arnis.car run playsound minecraft:entity.zombie.attack_iron_door neutral @a ~ ~ ~ 0.8 0.8\n\
-         scoreboard players set #v arnis.car 0\n",
+         scoreboard players set #v arnis.car 0\n\
+         execute rotated as @s rotated ~ 0 run function arnis:cars/wheel/axles with storage arnis:wheel m\n\
+         function arnis:cars/wheel/rest\n",
     ));
     out.push(f(
         "height",
@@ -587,6 +620,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          tag @s add arnis.car.parked\n\
          tag @s add arnis.car.still\n\
          data modify entity @s data.c set value 0\n\
+         data modify entity @s data.q set value 0\n\
          data modify entity @s Rotation[1] set value 0.0f\n\
          scoreboard players reset @s arnis.wv\n\
          scoreboard players reset @s arnis.ws\n\
@@ -598,7 +632,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
          function arnis:cars/wheel/carry\n\
          scoreboard players set #b arnis.car 0\n\
          function arnis:cars/brake_switch\n\
-         execute as @a[tag=arnis.driving] if score @s arnis.car = #id arnis.car run function arnis:cars/wheel/out\n",
+         execute as @a[scores={arnis.car=1..}] if score @s arnis.car = #id arnis.car run function arnis:cars/wheel/out\n",
     ));
     out.push(f(
         "out",
@@ -610,12 +644,25 @@ fn functions(kinds: &[Body], size: f64, scale: f64) -> Vec<(String, String)> {
         "scoreboard players set #wheel_t arnis 0\n\
          # A parked car someone got into and out of again without driving has its seat cleared,\n\
          # so it can be got into again.\n\
-         execute as @e[type=marker,tag=arnis.car.parked,tag=arnis.car.ridden] at @s run function arnis:cars/wheel/vacant\n",
+         execute as @e[type=marker,tag=arnis.car.parked,tag=arnis.car.ridden] at @s run function arnis:cars/wheel/vacant\n\
+         execute as @e[type=marker,tag=arnis.car.parked] at @s run function arnis:cars/wheel/tow\n",
     ));
     out.push(f(
         "vacant",
         "scoreboard players operation #id arnis.car = @s arnis.car\n\
          function arnis:cars/seat_check\n",
+    ));
+    out.push(f(
+        "tow",
+        format!(
+            "# A car left standing where nobody has been near it for a while is towed away, so a\n\
+             # lane it stands in does not stay blocked.\n\
+             execute if entity @a[distance=..{TOW_NEAR}] run return run data modify entity @s data.q set value 0\n\
+             execute store result score #q arnis.car run data get entity @s data.q\n\
+             scoreboard players add #q arnis.car 1\n\
+             execute store result entity @s data.q int 1 run scoreboard players get #q arnis.car\n\
+             execute if score #q arnis.car matches {TOW_AFTER}.. run function arnis:cars/despawn\n"
+        ),
     ));
     out
 }
@@ -874,6 +921,13 @@ mod tests {
                 }
             }
         }
+        // A macro line uses a variable, and only a macro line does: the game refuses the
+        // whole function otherwise.
+        for (path, text) in files.iter().filter(|(p, _)| p.ends_with(".mcfunction")) {
+            for line in text.lines() {
+                assert_eq!(line.starts_with('$'), line.contains("$("), "{path}: {line}");
+            }
+        }
         for (path, text) in files.iter().filter(|(p, _)| p.ends_with(".json")) {
             let _: serde_json::Value =
                 serde_json::from_str(text).unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -886,6 +940,39 @@ mod tests {
         // Each kind gets its own size.
         assert!(file(&files, "kind").contains(
             "@s[tag=arnis.k_bus] run data modify storage arnis:wheel g set value {l:5.000d,w:1.250d,a:3.000d,b:6000,t:477}"
+        ));
+    }
+
+    #[test]
+    fn a_car_left_by_its_driver_settles_before_it_parks() {
+        let files = pack_files(&kinds(), 1.0, 1.0);
+        let drive = file(&files, "drive");
+        // Nobody at the wheel: braked, and parked only standing on the ground.
+        assert!(
+            drive.contains("#rider arnis.car matches 0 run scoreboard players set #kj arnis.car 1")
+        );
+        assert!(drive.contains("if score #v arnis.car matches 0 if score #y arnis.car = #gt arnis.car at @s run return run function arnis:cars/wheel/leave"));
+        // The one who got out is found by the car they drove, not a tag cleared each tick.
+        let leave = file(&files, "leave");
+        assert!(leave.contains("@a[scores={arnis.car=1..}] if score @s arnis.car = #id arnis.car run function arnis:cars/wheel/out"));
+        // A crash still lets a falling car come down.
+        let moves = file(&files, "move");
+        assert!(moves.contains("matches 1.. run function arnis:cars/wheel/crash\n"));
+        assert!(
+            moves.ends_with("function arnis:cars/wheel/height\nfunction arnis:cars/wheel/carry\n")
+        );
+        assert!(file(&files, "crash").contains("function arnis:cars/wheel/axles"));
+        // A car taken from a fast road starts no faster than a driven car can go.
+        assert!(file(&files, "start").contains("arnis.wv < #w_top arnis.car"));
+    }
+
+    #[test]
+    fn parked_cars_from_the_map_are_in_the_way_too() {
+        let files = pack_files(&kinds(), 1.0, 1.0);
+        assert!(file(&files, "ahead")
+            .contains("@e[type=item_display,tag=arnis.parked,distance=..2.90]"));
+        assert!(file(&files, "cars").contains(
+            "@e[type=item_display,tag=arnis.parked,distance=..2.90] at @s rotated as @s rotated ~ 0 run function arnis:cars/wheel/body"
         ));
     }
 
