@@ -5609,6 +5609,12 @@ impl BayLayout {
         } else {
             rhythm.corner.max(1)
         };
+        // A run of four or more too short for one such window takes the widest that fits.
+        let window = if len >= 4 && len - 2 * corner < window {
+            len - 2 * corner
+        } else {
+            window
+        };
         let mut count = if len - 2 * corner >= window {
             (len - 2 * corner + pier) / (window + pier)
         } else {
@@ -28060,21 +28066,26 @@ mod style_tests {
                     );
                     assert_eq!(slots[len as usize - 1], BaySlot::End);
                 }
-                // Windows are never narrower than the rhythm, at most one column wider.
+                // Windows are of the rhythm's width or one wider, or fill a run too short for one.
+                let widths = if len - 2 < rhythm.window {
+                    len - 2..=len - 2
+                } else {
+                    rhythm.window..=rhythm.window + 1
+                };
                 let mut run = 0;
                 for &g in glass.iter().chain([false].iter()) {
                     if g {
                         run += 1;
                     } else if run > 0 {
                         assert!(
-                            (rhythm.window..=rhythm.window + 1).contains(&run),
+                            widths.contains(&run),
                             "{rhythm:?} over {len} has a {run}-wide window"
                         );
                         run = 0;
                     }
                 }
                 // A run with room for a window keeps at least one.
-                if len >= rhythm.window + 2 * rhythm.corner {
+                if len >= 4 || len >= rhythm.window + 2 * rhythm.corner {
                     assert!(layout.count >= 1, "{rhythm:?} over {len} has no window");
                 }
             }
@@ -30071,6 +30082,11 @@ mod style_tests {
         assert_eq!(punched_rhythm(Portrait, false, true).pier, 2);
         assert_eq!(punched_rhythm(Portrait, true, true).pier, 3);
         assert_eq!(punched_rhythm(Wide, false, false).pier, 2);
+        // A run too short for its archetype's window takes the widest that fits, not none.
+        let ribbon = BayLayout::plan(4, WindowArchetype::Ribbon.rhythm());
+        assert_eq!((ribbon.count, ribbon.window, ribbon.lead), (1, 2, 1));
+        assert_eq!(BayLayout::plan(5, Wide.rhythm()).count, 1);
+        assert_eq!(BayLayout::plan(3, Wide.rhythm()).count, 0);
     }
 
     #[test]
