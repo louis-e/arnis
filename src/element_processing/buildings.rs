@@ -4080,18 +4080,8 @@ impl BuildingConfig {
             2
         } else {
             3
-        } + i32::from(self.four_row_housing());
+        };
         (self.start_y_offset + 1 + rows).min(self.ground_floor_top())
-    }
-
-    /// Whether this is housing the four-row variant built in storeys of four rows.
-    fn four_row_housing(&self) -> bool {
-        four_row_storeys()
-            && self.floor_cycle == 4
-            && matches!(
-                self.category,
-                BuildingCategory::House | BuildingCategory::Residential | BuildingCategory::Default
-            )
     }
 
     /// Glazed rows a punched window of an upper storey is capped at, if any.
@@ -4099,7 +4089,6 @@ impl BuildingConfig {
     /// three on the piano nobile, so a solid head row stays over each.
     fn window_row_cap(&self, h: i32) -> Option<i32> {
         let capped = self.region == BuildingRegion::Europe
-            && !self.four_row_housing()
             && !matches!(
                 self.window_archetype,
                 WindowArchetype::Ribbon
@@ -7518,34 +7507,6 @@ fn outline_extent(nodes: &[ProcessedNode]) -> (f64, f64) {
     };
     let (u, v) = (span(&|x, z| x * c + z * s), span(&|x, z| z * c - x * s));
     (u.max(v), u.min(v))
-}
-
-/// Whether older housing takes storeys of four rows (`ARNIS_FOUR_ROW_STOREYS=1`), read once.
-fn four_row_storeys() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("ARNIS_FOUR_ROW_STOREYS").is_ok_and(|v| v.trim() == "1"))
-}
-
-/// Housing of no mapped height that is old: dated or listed pre-war, or undated town fabric in Europe.
-fn four_row_housing(
-    element: &ProcessedWay,
-    building_type: &str,
-    era: ArchEra,
-    (lat, lon): (f64, f64),
-) -> bool {
-    let detached = matches!(
-        building_type,
-        "house" | "detached" | "bungalow" | "villa" | "cabin" | "farm" | "hut" | "static_caravan"
-    );
-    housing_scale(building_type)
-        && !matches!(building_type, "shed" | "hut" | "static_caravan")
-        && parse_building_height_tag(&element.tags).is_none()
-        && !element.tags.contains_key("building:part")
-        && match era {
-            ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar => true,
-            ArchEra::Unknown => !detached && BuildingRegion::at(lat, lon) == BuildingRegion::Europe,
-            _ => false,
-        }
 }
 
 /// Block height of an upper floor: from mapped height and levels, else 3 for housing, else 4.
@@ -17184,26 +17145,6 @@ pub fn generate_buildings(
         )
     };
 
-    // Older housing of no mapped height in storeys of four rows, a testing variant.
-    let (floor_cycle, building_height, is_tall_building) = if four_row_storeys()
-        && floor_cycle == 3
-        && four_row_housing(element, building_type, era, editor.geo_anchor())
-        && min_level_offset == 0
-    {
-        let (h, tall) = calculate_building_height(
-            element,
-            building_type,
-            min_level,
-            scale_factor,
-            relation_levels,
-            4,
-            cached_footprint_size,
-            group_seed,
-        );
-        (4, h, tall)
-    } else {
-        (floor_cycle, building_height, is_tall_building)
-    };
     // An untagged building of storeys in a row takes the storeys and eave its neighbours agree on.
     let row_height = match ctx.neighbour_heights.get(&element.id) {
         Some(neighbours)
@@ -30424,38 +30365,6 @@ mod style_tests {
             assert_eq!(style.roof_type, RoofType::Flat, "{btype}");
             assert!(style.generate_roof, "{btype} skips the roof pass");
         }
-    }
-
-    // The four-row variant takes old housing of no mapped height only.
-    #[test]
-    fn four_row_storeys_are_for_old_housing() {
-        use crate::element_processing::building_test_support::rect_way;
-        let old = |tags: &[(&str, &str)], era, at| {
-            let way = rect_way(1, 0, 0, 10, 12, tags);
-            four_row_housing(&way, tags[0].1, era, at)
-        };
-        let munich = (48.14, 11.58);
-        let flats = [("building", "apartments")];
-        assert!(old(&flats, ArchEra::TraditionalPreWar, munich));
-        assert!(old(&flats, ArchEra::Unknown, munich));
-        assert!(!old(&flats, ArchEra::Contemporary, munich));
-        assert!(!old(&[("building", "house")], ArchEra::Unknown, munich));
-        assert!(old(
-            &[("building", "house")],
-            ArchEra::HistoricOrnate,
-            munich
-        ));
-        assert!(!old(&flats, ArchEra::Unknown, (40.71, -74.0)));
-        assert!(!old(
-            &[("building", "apartments"), ("height", "15")],
-            ArchEra::Unknown,
-            munich
-        ));
-        assert!(!old(
-            &[("building", "office")],
-            ArchEra::TraditionalPreWar,
-            munich
-        ));
     }
 
     // A pitched roof holds the storeys it counts; height, roof:height and roof:angle stay in charge.
