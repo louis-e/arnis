@@ -1990,6 +1990,8 @@ function initSettings() {
       if (available) return;
       const row = discordToggle.closest('.settings-row');
       if (row) row.style.display = 'none';
+      // The tile it shared a row with takes the whole row.
+      document.getElementById('telemetry-toggle')?.closest('.settings-row')?.classList.add('is-wide');
     }).catch(() => {});
   }
 
