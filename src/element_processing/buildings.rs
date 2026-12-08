@@ -19778,6 +19778,7 @@ fn generate_building_roof(
         short_eave: region == BuildingRegion::Europe && town_block,
         blocked: eave_blocked,
         beside_others,
+        lined_attic: config.lined_windows(),
         party: party_edge,
         // A mansard keeps its eaves and dormers, as no slab roof can stand in for it.
         turned: outline_turned && style.roof_type != RoofType::Mansard,
@@ -21277,6 +21278,8 @@ struct RoofTrim {
     blocked: FnvHashSet<(i32, i32)>,
     /// Other buildings' cells beside the roof, which no gable window faces.
     beside_others: FnvHashSet<(i32, i32)>,
+    /// Gable windows look into an empty attic, lined as the walls' windows are.
+    lined_attic: bool,
     /// Cells just off the roof against a neighbour as tall as the walls: a party wall, where
     /// the roof keeps its height instead of falling to an eave.
     party: FnvHashSet<(i32, i32)>,
@@ -22317,7 +22320,7 @@ fn place_gable_windows(
                 .iter()
                 .find(|&&(dx, dz)| !own.contains(&(x + dx, z + dz)))
                 .map(|&(dx, dz)| (x - 2 * dx, z - 2 * dz))
-                .filter(|c| own.contains(c));
+                .filter(|c| config.trim.lined_attic && own.contains(c));
             for &r in rows {
                 editor.set_block_absolute(glass, x, r + abs, z, Some(&[wall]), None);
                 if let Some((lx, lz)) = inward {
