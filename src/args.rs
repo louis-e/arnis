@@ -294,7 +294,7 @@ pub struct Args {
 
     /// Keep the vanilla build height (Y -64 to 319) and compress taller terrain to fit. By
     /// default an area that needs more room gets a bundled pack that extends the build
-    /// height (Java 1.21.4+: Y -2032 to 2031, experimental; Bedrock 1.21.120+: up to Y 511).
+    /// height (Java 1.21.1+: Y -2032 to 2031, experimental; Bedrock 1.21.120+: up to Y 511).
     #[arg(long, default_value_t = false, conflicts_with = "disable_height_limit")]
     pub vanilla_height: bool,
 
@@ -455,17 +455,17 @@ pub struct Args {
     pub building_facades_dir: Option<PathBuf>,
 
     /// Moon and Mars: lower gravity for players and mobs, with fall damage scaled to
-    /// match. Runs from a data pack in the world. Java 1.21.4+.
+    /// match. Runs from a data pack in the world. Java 1.21.1+.
     #[arg(long, default_value_t = false)]
     pub body_gravity: bool,
 
     /// Signal heads whose lamps cycle red, amber and green, with pedestrian heads at
-    /// signalised crossings. Runs from a data pack in the world. Java 1.21.4+.
+    /// signalised crossings. Runs from a data pack in the world. Java 1.21.1+.
     #[arg(long, default_value_t = false)]
     pub traffic_lights: bool,
 
     /// An advancement tab for the area's landmarks, museums, parks, stations and more,
-    /// each unlocked by walking there. Java 1.21.4+.
+    /// each unlocked by walking there. Java 1.21.1+.
     #[arg(long, default_value_t = false)]
     pub discoveries: bool,
 
@@ -492,7 +492,7 @@ pub struct Args {
     /// pushed back from their stands, taxi out, take off, fly a circuit and land. On Java,
     /// level crossings close their booms for each train and the cars wait, right-click a
     /// car, train or aircraft to get in, or click one as a spectator to follow it, and
-    /// parked cars are the same models as the moving ones. Java 1.21.6+ or Bedrock
+    /// parked cars are the same models as the moving ones. Java 1.21.1+ or Bedrock
     /// 1.21.120+; Bedrock has no traffic lights or level crossings to stop at.
     #[arg(long, alias = "moving-cars", default_value_t = false)]
     pub moving_vehicles: bool,
