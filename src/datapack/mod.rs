@@ -1048,15 +1048,24 @@ fn pack_mcmeta(ex: Extras, legacy: Option<crate::java_version::JavaVersion>) -> 
     // Every overlay names `formats` too: 1.21.9+ requires it of all overlays as soon as one
     // reaches below format 82, which these do.
     let base = legacy.map_or(BASE_FORMAT, |v| v.data_pack_format());
-    let overlays: Vec<Value> = legacy
-        .map(|_| legacy::OVERLAY)
-        .iter()
-        .chain(OVERLAYS.iter())
-        .map(|&(min, dir)| {
+    // An older world's own overlays come first, the oldest first, each over a closed range
+    // or from its first format on, as (first, last, directory).
+    let mut ranges: Vec<(u32, u32, &str)> = Vec::new();
+    if legacy == Some(crate::java_version::JavaVersion::V1_20_1) {
+        ranges.push(legacy::COMPONENT_OVERLAY);
+    }
+    if legacy.is_some() {
+        ranges.push(legacy::ATTRIBUTE_OVERLAY);
+        ranges.push((legacy::OVERLAY.0, MAX_FORMAT, legacy::OVERLAY.1));
+    }
+    ranges.extend(OVERLAYS.iter().map(|&(min, dir)| (min, MAX_FORMAT, dir)));
+    let overlays: Vec<Value> = ranges
+        .into_iter()
+        .map(|(min, max, dir)| {
             json!({
-                "formats": { "min_inclusive": min, "max_inclusive": MAX_FORMAT },
+                "formats": { "min_inclusive": min, "max_inclusive": max },
                 "min_format": [min, 0],
-                "max_format": [MAX_FORMAT, MAX_FORMAT],
+                "max_format": [max, MAX_FORMAT],
                 "directory": dir,
             })
         })
@@ -1396,12 +1405,27 @@ mod tests {
         let meta: Value = serde_json::from_slice(&get(&legacy, "pack.mcmeta").unwrap()).unwrap();
         assert_eq!(meta["pack"]["pack_format"], 48);
         assert_eq!(meta["pack"]["supported_formats"]["min_inclusive"], 48);
-        assert_eq!(meta["overlays"]["entries"][0]["directory"], "ov61");
+        // 1.21.2 and 1.21.3 first, which take the new attribute ids and numbered models.
+        let entries = &meta["overlays"]["entries"];
+        assert_eq!(entries[0]["directory"], "ov57");
         assert_eq!(
-            meta["overlays"]["entries"][0]["formats"]["min_inclusive"],
-            61
+            entries[0]["formats"],
+            json!({ "min_inclusive": 57, "max_inclusive": 60 })
         );
-        assert_eq!(meta["overlays"]["entries"][1]["directory"], "ov71");
+        assert_eq!(entries[0]["max_format"][0], 60);
+        assert_eq!(entries[1]["directory"], "ov61");
+        assert_eq!(entries[1]["formats"]["min_inclusive"], 61);
+        assert_eq!(entries[2]["directory"], "ov71");
+        let renamed = |p: &str| {
+            get(&legacy, &format!("ov57/{p}")).map(|b| String::from_utf8_lossy(&b).into_owned())
+        };
+        let walker = renamed("data/arnis/function/walk/body.mcfunction").unwrap();
+        assert!(walker.contains("{id:\"minecraft:scale\""), "{walker}");
+        let body = renamed("data/arnis/function/cars/body/sedan.mcfunction");
+        assert!(
+            body.is_none(),
+            "a file with no attributes stays in the base layer"
+        );
 
         let mut moved = 0;
         for (path, bytes) in &current {
@@ -1468,8 +1492,16 @@ mod tests {
         };
         let meta: Value = serde_json::from_str(&text(&old, "pack.mcmeta").unwrap()).unwrap();
         assert_eq!(meta["pack"]["pack_format"], 15);
-        assert_eq!(meta["overlays"]["entries"][0]["directory"], "ov61");
-        // What 1.21 and later read is the 1.21.1 pack, and each base file has its twin.
+        let entries = &meta["overlays"]["entries"];
+        assert_eq!(entries[0]["directory"], "ov41");
+        assert_eq!(
+            entries[0]["formats"],
+            json!({ "min_inclusive": 41, "max_inclusive": 47 })
+        );
+        assert_eq!(entries[1]["directory"], "ov57");
+        assert_eq!(entries[2]["directory"], "ov61");
+        // What 1.21 and later read is the 1.21.1 pack, and each base file has its twin, and
+        // the 1.21.1 one again for 1.20.5 and 1.20.6 under the same old name.
         for (p, b) in &newer {
             if p == "pack.mcmeta" {
                 continue;
@@ -1477,11 +1509,12 @@ mod tests {
             assert!(old.contains(&(p.clone(), b.clone())), "{p}");
             if let Some(twin) = legacy::path_before_1_21(p) {
                 assert!(old.iter().any(|(q, _)| *q == twin), "{twin}");
+                assert!(old.contains(&(format!("ov41/{twin}"), b.clone())), "{twin}");
             }
         }
         let twins: Vec<&(String, Vec<u8>)> = old
             .iter()
-            .filter(|(p, _)| !newer.iter().any(|(q, _)| q == p))
+            .filter(|(p, _)| !newer.iter().any(|(q, _)| q == p) && !p.starts_with("ov41/"))
             .collect();
         assert!(twins
             .iter()
@@ -1524,13 +1557,15 @@ mod tests {
             }
         }
         // A trip with fixed arguments runs written out, under the same condition.
+        // A trip with fixed arguments calls a copy with them filled in, under its condition once.
         let trips = text(&old, "data/arnis/functions/menu/destinations.mcfunction").unwrap();
-        assert!(!trips.contains("menu/go"), "{trips}");
         assert!(
-            trips.contains("matches 1 in minecraft:overworld store success score #ok arnis run spreadplayers 1 2 0 1 under "),
+            trips.contains("matches 1 run function arnis:menu/go_1\n"),
             "{trips}"
         );
-        assert!(trips.contains("if score #ok arnis matches 0 in minecraft:overworld run spreadplayers 1 2 0 3 false @s"), "{trips}");
+        let go = text(&old, "data/arnis/functions/menu/go_1.mcfunction").unwrap();
+        assert!(go.contains("execute in minecraft:overworld store success score #ok arnis run spreadplayers 1 2 0 1 under "), "{go}");
+        assert!(go.contains("execute if score #ok arnis matches 0 in minecraft:overworld run spreadplayers 1 2 0 3 false @s"), "{go}");
         let catch_up = text(&old, "data/arnis/functions/traffic/catch_up.mcfunction").unwrap();
         assert!(catch_up.contains("matches 0 run function arnis:traffic/car/green"));
         assert_eq!(

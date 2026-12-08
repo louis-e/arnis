@@ -8,6 +8,14 @@ use std::collections::HashMap;
 /// The overlay that gives 1.21.4 and later the files the base layer has for 1.21.1.
 pub const OVERLAY: (u32, &str) = (61, "ov61");
 
+/// The overlay that gives 1.21.2 and 1.21.3 the files whose attributes the base layer names
+/// the 1.21.1 way, by the names they took then: the formats it is read from, both ends in.
+pub const ATTRIBUTE_OVERLAY: (u32, u32, &str) = (57, 60, "ov57");
+
+/// The overlay that gives 1.20.5 and 1.20.6, which read the folder names of 1.20.1 and the
+/// items of 1.21.1, the 1.21.1 files under those names.
+pub const COMPONENT_OVERLAY: (u32, u32, &str) = (41, 47, "ov41");
+
 /// Base files 1.21.1 runs in a version of their own, where a model comes in by a macro.
 pub const BASE: &[(&str, &[u8])] = static_files![
     "v48/data/arnis/function/cars/respawn_colour.mcfunction",
@@ -43,6 +51,7 @@ pub fn layer(
 ) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::with_capacity(files.len());
     let mut moved = Vec::new();
+    let mut renamed = Vec::new();
     for (path, bytes) in files {
         if path.starts_with("ov") || path == "pack.mcmeta" || !path.ends_with(".mcfunction") {
             out.push((path, bytes));
@@ -53,7 +62,14 @@ pub fn layer(
             .find(|(p, _)| p.strip_prefix("v48/") == Some(&path))
         {
             Some((_, own)) => String::from_utf8_lossy(own).into_owned(),
-            None => function(&String::from_utf8_lossy(&bytes), numbers),
+            None => {
+                let numbered = numbered(&String::from_utf8_lossy(&bytes), numbers);
+                let text = attributes(&numbered);
+                if text != numbered {
+                    renamed.push((format!("{}/{path}", ATTRIBUTE_OVERLAY.2), numbered));
+                }
+                text
+            }
         };
         if path == CAR_NETWORK {
             if let Some(line) = &legacy.car_numbers {
@@ -66,6 +82,7 @@ pub fn layer(
         out.push((path, text.into_bytes()));
     }
     out.extend(moved);
+    out.extend(renamed.into_iter().map(|(p, t)| (p, t.into_bytes())));
     if legacy.version == JavaVersion::V1_20_1 {
         let old = before_1_21(&out);
         out.extend(old);
@@ -101,10 +118,11 @@ pub(super) fn path_before_1_21(path: &str) -> Option<String> {
 }
 
 /// The base files again under the folder names 1.20.1 reads, as 1.20.1 runs them. 1.21 and
-/// later read only the new names, and 1.20.1 only the old, so each finds its own.
+/// later read only the new names, and 1.20.1 only the old, so each finds its own; 1.20.5 and
+/// 1.20.6 read the old names too, and get the 1.21.1 files under them from `COMPONENT_OVERLAY`.
 fn before_1_21(files: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
-    // Functions taking arguments, by id: 1.20.1 has none, so a call with fixed ones is
-    // written out where it stands.
+    // Functions taking arguments, by id: 1.20.1 has none, so each call with fixed ones gets a
+    // function of its own with them filled in.
     let macros: HashMap<String, String> = files
         .iter()
         .filter(|(p, _)| !p.starts_with("ov") && p.ends_with(".mcfunction"))
@@ -118,44 +136,59 @@ fn before_1_21(files: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
                 .then(|| (id, text.into_owned()))
         })
         .collect();
-    files
-        .iter()
-        .filter(|(p, _)| !p.starts_with("ov"))
-        .filter_map(|(path, bytes)| {
-            let old = path_before_1_21(path)?;
-            let bytes = if path.ends_with(".mcfunction") {
-                match BASE_1_20_1
-                    .iter()
-                    .find(|(p, _)| p.strip_prefix("v15/") == Some(path.as_str()))
-                {
-                    Some((_, own)) => own.to_vec(),
-                    None => function_1_20_1(&String::from_utf8_lossy(bytes), &macros).into_bytes(),
-                }
-            } else if old.contains("/advancements/") {
-                advancement_1_20_1(bytes)
-            } else {
-                bytes.clone()
-            };
-            Some((old, bytes))
-        })
-        .collect()
+    let mut filled = Filled::default();
+    let mut out = Vec::new();
+    for (path, bytes) in files.iter().filter(|(p, _)| !p.starts_with("ov")) {
+        let Some(old) = path_before_1_21(path) else {
+            continue;
+        };
+        out.push((format!("{}/{old}", COMPONENT_OVERLAY.2), bytes.clone()));
+        let bytes = if path.ends_with(".mcfunction") {
+            match BASE_1_20_1
+                .iter()
+                .find(|(p, _)| p.strip_prefix("v15/") == Some(path.as_str()))
+            {
+                Some((_, own)) => own.to_vec(),
+                None => function_1_20_1(&String::from_utf8_lossy(bytes), &macros, &mut filled)
+                    .into_bytes(),
+            }
+        } else if old.contains("/advancements/") {
+            advancement_1_20_1(bytes)
+        } else {
+            bytes.clone()
+        };
+        out.push((old, bytes));
+    }
+    for (id, text) in filled.functions {
+        let (namespace, name) = id.split_once(':').unwrap_or(("arnis", &id));
+        out.push((
+            format!("data/{namespace}/functions/{name}.mcfunction"),
+            text.into_bytes(),
+        ));
+    }
+    out
 }
 
-/// A function as 1.20.1 runs it, from the 1.21.1 one. One taking arguments is left empty, its
-/// calls written out in its place.
-fn function_1_20_1(text: &str, macros: &HashMap<String, String>) -> String {
+/// The functions written for calls with fixed arguments: each call's id by the call, and
+/// each function's text by its id.
+#[derive(Default)]
+struct Filled {
+    by_call: HashMap<String, String>,
+    functions: Vec<(String, String)>,
+}
+
+/// A function as 1.20.1 runs it, from the 1.21.1 one. One taking arguments is left empty; a
+/// call with fixed ones goes to a function of its own with them filled in.
+fn function_1_20_1(text: &str, macros: &HashMap<String, String>, filled: &mut Filled) -> String {
     if text.lines().any(|l| l.starts_with('$')) {
-        return "# Takes arguments, which 1.20.1 has not; its callers run it written out.\n"
+        return "# Takes arguments, which 1.20.1 has not; its callers each have their own copy.\n"
             .to_string();
     }
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
-        let line = line.replace(
-            "item.components.\"minecraft:custom_model_data\"",
-            "item.tag.CustomModelData",
-        );
-        match inline_call(&line, macros) {
-            Some(lines) => out.push_str(&lines),
+        let line = line_1_20_1(line);
+        match filled_call(&line, macros, filled) {
+            Some(call) => out.push_str(&call),
             None => out.push_str(&line),
         }
         out.push('\n');
@@ -163,12 +196,28 @@ fn function_1_20_1(text: &str, macros: &HashMap<String, String>) -> String {
     out
 }
 
-/// A call with fixed arguments, `[execute ... run ]function <id> {k:v,...}`, as the lines of
-/// the function it calls with them filled in, each under the call's conditions.
-fn inline_call(line: &str, macros: &HashMap<String, String>) -> Option<String> {
+/// One line as 1.20.1 runs it: a model number is in the item's tag.
+fn line_1_20_1(line: &str) -> String {
+    line.replace(
+        "item.components.\"minecraft:custom_model_data\"",
+        "item.tag.CustomModelData",
+    )
+}
+
+/// A call with fixed arguments, `[execute ... run ]function <id> {k:v,...}`, made a call to a
+/// copy of the function with them filled in, so its conditions hold once as before.
+fn filled_call(
+    line: &str,
+    macros: &HashMap<String, String>,
+    filled: &mut Filled,
+) -> Option<String> {
     let at = find_word(line, "function ")?;
     let (id, args) = line[at + "function ".len()..].split_once(' ')?;
     let body = macros.get(id)?;
+    let call = format!("{id} {}", args.trim());
+    if let Some(own) = filled.by_call.get(&call) {
+        return Some(format!("{}function {own}", &line[..at]));
+    }
     let args = args.trim().strip_prefix('{')?.strip_suffix('}')?;
     let values: HashMap<&str, &str> = args
         .split(',')
@@ -177,29 +226,22 @@ fn inline_call(line: &str, macros: &HashMap<String, String>) -> Option<String> {
             Some((k.trim(), v.trim().trim_matches('"')))
         })
         .collect::<Option<_>>()?;
-    let prefix = line[..at].trim_end();
-    let under = if prefix.is_empty() {
-        None
-    } else {
-        Some(prefix.strip_prefix("execute ")?.strip_suffix(" run")?)
-    };
-    let mut out = Vec::new();
+    let mut text = String::new();
     for l in body.lines() {
-        let l = l.trim();
-        if l.is_empty() || l.starts_with('#') {
-            continue;
-        }
         let mut l = l.strip_prefix('$').unwrap_or(l).to_string();
         for (k, v) in &values {
             l = l.replace(&format!("$({k})"), v);
         }
-        out.push(match (under, l.strip_prefix("execute ")) {
-            (None, _) => l,
-            (Some(u), Some(rest)) => format!("execute {u} {rest}"),
-            (Some(u), None) => format!("execute {u} run {l}"),
-        });
+        if l.contains("$(") {
+            return None;
+        }
+        text.push_str(&line_1_20_1(&l));
+        text.push('\n');
     }
-    Some(out.join("\n"))
+    let own = format!("{id}_{}", filled.functions.len() + 1);
+    filled.by_call.insert(call, own.clone());
+    filled.functions.push((own.clone(), text));
+    Some(format!("{}function {own}", &line[..at]))
 }
 
 /// An advancement as 1.20.1 reads it: its icon names the item as `item`.
@@ -221,11 +263,16 @@ fn advancement_1_20_1(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// A function as 1.21.1 runs it.
+#[cfg(test)]
 pub fn function(text: &str, numbers: &mut ModelNumbers) -> String {
+    attributes(&numbered(text, numbers))
+}
+
+/// A function with its models by number, as 1.21.1 to 1.21.3 draw them.
+fn numbered(text: &str, numbers: &mut ModelNumbers) -> String {
     let text = model_components(text, numbers);
     let text = model_values(&text, numbers);
-    let text = aircraft_models(&text, numbers);
-    attributes(&text)
+    aircraft_models(&text, numbers)
 }
 
 /// `"minecraft:item_model":"<id>"` in an item, as its number. A car's colour comes in by the
@@ -297,9 +344,7 @@ fn replace_quoted(
 /// Attribute ids, in an `attribute` command and in an entity's `attributes`, as 1.21.1
 /// knows them.
 fn attributes(text: &str) -> String {
-    let text = replace_quoted(text, "{id:\"minecraft:", |name| {
-        attribute_before_1_21_2(name).map(|old| format!("{{id:\"minecraft:{old}\""))
-    });
+    let text = in_attribute_lists(text);
     text.lines()
         .map(attribute_command)
         .collect::<Vec<_>>()
@@ -307,11 +352,43 @@ fn attributes(text: &str) -> String {
         + if text.ends_with('\n') { "\n" } else { "" }
 }
 
-/// One line with the id after each `attribute <target>` renamed.
+/// Each `{id:"minecraft:<attribute>"` inside an `attributes:[...]` list renamed, and no other
+/// id, as an effect named like an attribute.
+fn in_attribute_lists(text: &str) -> String {
+    const LIST: &str = "attributes:[";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(LIST) {
+        let open = at + LIST.len();
+        out.push_str(&rest[..open]);
+        let mut depth = 1;
+        let close = rest[open..]
+            .char_indices()
+            .find_map(|(i, c)| {
+                match c {
+                    '[' => depth += 1,
+                    ']' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(open + i)
+            })
+            .unwrap_or(rest.len());
+        out.push_str(&replace_quoted(
+            &rest[open..close],
+            "{id:\"minecraft:",
+            |name| attribute_before_1_21_2(name).map(|old| format!("{{id:\"minecraft:{old}\"")),
+        ));
+        rest = &rest[close..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One line with the id after each `attribute <target>` command renamed.
 fn attribute_command(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
-    while let Some(at) = find_word(rest, "attribute ") {
+    while let Some(at) = find_command(rest, "attribute ") {
         let after = at + "attribute ".len();
         out.push_str(&rest[..after]);
         rest = &rest[after..];
@@ -335,8 +412,16 @@ fn attribute_command(line: &str) -> String {
     out
 }
 
-/// Where `word` starts as a command: at the start of the line, after a macro's `$` or a
-/// space.
+/// Where `word` starts as a command: at the start of the line, after a macro's `$` or after
+/// an `execute`'s `run`.
+fn find_command(text: &str, word: &str) -> Option<usize> {
+    text.match_indices(word).map(|(i, _)| i).find(|&i| {
+        let before = &text[..i];
+        before.is_empty() || before == "$" || before.ends_with(" run ")
+    })
+}
+
+/// Where `word` starts as a word: at the start of the line, after a macro's `$` or a space.
 fn find_word(text: &str, word: &str) -> Option<usize> {
     text.match_indices(word)
         .map(|(i, _)| i)
@@ -404,6 +489,8 @@ mod tests {
                     $attribute @s follow_range base set $(r)\n\
                     $summon minecraft:villager $(x) $(y) $(z) {NoAI:1b,attributes:[{id:\"minecraft:scale\",base:$(size)}]}\n\
                     effect give @s minecraft:luck 10\n\
+                    summon potion ~ ~ ~ {Item:{id:\"minecraft:potion\",components:{\"minecraft:potion_contents\":{custom_effects:[{id:\"minecraft:luck\",duration:9}]}}}}\n\
+                    tellraw @a {\"text\":\"an attribute minecraft:scale here\"}\n\
                     give @s minecraft:armor_stand\n\
                     summon item {Item:{id:\"minecraft:stone\"}}";
         let out = attributes(text);
@@ -424,6 +511,11 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("effect give @s minecraft:luck 10"), "{out}");
+        assert!(
+            out.contains("custom_effects:[{id:\"minecraft:luck\",duration:9}]"),
+            "{out}"
+        );
+        assert!(out.contains("an attribute minecraft:scale here"), "{out}");
         assert!(out.contains("give @s minecraft:armor_stand\n"), "{out}");
         assert!(out.ends_with("{Item:{id:\"minecraft:stone\"}}"), "{out}");
         assert_eq!(attributes("a\n"), "a\n");
