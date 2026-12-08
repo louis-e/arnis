@@ -4071,7 +4071,12 @@ impl BuildingConfig {
 
     /// Top glazed row of a plain ground-floor window.
     fn ground_window_top(&self) -> i32 {
-        let rows = if self.category == BuildingCategory::House {
+        // Housing with no storey over its ground floor is as low as a house.
+        let one_storey = matches!(
+            self.category,
+            BuildingCategory::Residential | BuildingCategory::Default
+        ) && self.building_height < self.floor_cycle + GROUND_FLOOR_BONUS + 2;
+        let rows = if self.category == BuildingCategory::House || one_storey {
             2
         } else {
             3
@@ -30087,6 +30092,19 @@ mod style_tests {
         assert_eq!((ribbon.count, ribbon.window, ribbon.lead), (1, 2, 1));
         assert_eq!(BayLayout::plan(5, Wide.rhythm()).count, 1);
         assert_eq!(BayLayout::plan(3, Wide.rhythm()).count, 0);
+    }
+
+    #[test]
+    fn one_storey_housing_keeps_low_ground_windows() {
+        let config = |category, height| BuildingConfig {
+            category,
+            floor_cycle: 3,
+            ..test_config(height, false, false)
+        };
+        use BuildingCategory::{Commercial, Residential};
+        assert_eq!(config(Residential, 5).ground_window_top(), 3);
+        assert_eq!(config(Residential, 11).ground_window_top(), 4);
+        assert_eq!(config(Commercial, 5).ground_window_top(), 4);
     }
 
     #[test]
