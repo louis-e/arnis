@@ -1613,7 +1613,9 @@ fn create_chunk_nbt_with_lighting(
     for (key, value) in &chunk.other {
         if key == "block_entities" || key == "entities" {
             if let Value::List(list) = value {
-                root.insert(key.clone(), Value::List(dedup_compound_list(list)));
+                let mut list = Value::List(dedup_compound_list(list));
+                crate::java_version::number_item_models_for_target(&mut list);
+                root.insert(key.clone(), list);
                 continue;
             }
         }

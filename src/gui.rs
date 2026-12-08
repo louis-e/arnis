@@ -2854,6 +2854,7 @@ fn gui_start_generation(
     gamemode: String,
     world_time: i64,
     world_type: String,
+    mc_version: String,
     mob_spawning: String,
     map_item: bool,
     signage: String,
@@ -3264,6 +3265,12 @@ fn gui_start_generation(
                 gamemode: crate::args::GameMode::from_str_lossy(&gamemode),
                 world_time: world_time.clamp(0, 23999),
                 world_type: crate::args::WorldType::from_str_lossy(&world_type),
+                // A One World keeps the version it was made for.
+                mc_version: if world_format == WorldFormat::JavaAnvil && !one_world {
+                    crate::java_version::JavaVersion::from_str_lossy(&mc_version)
+                } else {
+                    crate::java_version::JavaVersion::default()
+                },
                 // The frontend sends off wherever the row is greyed, and `apply_body_defaults`
                 // and `apply_feature_needs` turn it off again off Earth and beside the
                 // Zombie Outbreak and Disasters. Luanti never reads it.
@@ -3337,6 +3344,10 @@ fn gui_start_generation(
             // above) has to apply the body rules on its own.
             crate::args::apply_body_defaults(&mut args);
             crate::args::apply_feature_needs(&mut args);
+            // The frontend sends no preset facades for 1.21.1; this keeps a stale setting out.
+            if !args.mc_version.item_models() {
+                args.building_facades = false;
+            }
             crate::y_bounds::apply(&mut args);
             if let Err(e) = crate::args::validate_ground_level(&args, "Ground Level") {
                 eprintln!("{e}");
@@ -3371,9 +3382,12 @@ fn gui_start_generation(
                 _session_lock = Some(session.lock);
                 if args.disable_height_limit && session.created {
                     let (min_y, max_y) = crate::world_utils::TALL_DATAPACK_FULL_RANGE;
-                    if let Err(e) =
-                        crate::world_utils::install_tall_datapack(&world_path, min_y, max_y)
-                    {
+                    if let Err(e) = crate::world_utils::install_tall_datapack(
+                        &world_path,
+                        min_y,
+                        max_y,
+                        crate::java_version::JavaVersion::default(),
+                    ) {
                         let error_msg = format!("Failed to install tall-world datapack: {e}");
                         eprintln!("{error_msg}");
                         emit_gui_error(&error_msg);

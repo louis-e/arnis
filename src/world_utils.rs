@@ -991,7 +991,12 @@ pub fn has_tall_datapack(world_path: &Path) -> bool {
 ///
 /// Every copy declares `min_y..=max_y`, which must be the bounds the world's chunks are
 /// written for: `TALL_DATAPACK_FULL_RANGE`, or the part of it an area needs.
-pub fn install_tall_datapack(world_path: &Path, min_y: i32, max_y: i32) -> Result<(), String> {
+pub fn install_tall_datapack(
+    world_path: &Path,
+    min_y: i32,
+    max_y: i32,
+    version: crate::java_version::JavaVersion,
+) -> Result<(), String> {
     const PACK_MCMETA: &[u8] = include_bytes!("../assets/minecraft/datapack_tall/pack.mcmeta");
     const OVERWORLD_JSON: &[u8] = include_bytes!(
         "../assets/minecraft/datapack_tall/data/minecraft/dimension_type/overworld.json"
@@ -1029,12 +1034,36 @@ pub fn install_tall_datapack(world_path: &Path, min_y: i32, max_y: i32) -> Resul
         .map_err(|e| format!("Failed to write overworld.json: {e}"))?;
     }
 
-    fs::write(dp_root.join("pack.mcmeta"), PACK_MCMETA)
-        .map_err(|e| format!("Failed to write pack.mcmeta: {e}"))?;
+    fs::write(
+        dp_root.join("pack.mcmeta"),
+        tall_mcmeta(PACK_MCMETA, version)?,
+    )
+    .map_err(|e| format!("Failed to write pack.mcmeta: {e}"))?;
 
     enable_datapack_in_level_dat(world_path, TALL_DATAPACK_NAME)?;
 
     Ok(())
+}
+
+/// The bundled pack.mcmeta, its base layer reaching down to `version`'s pack format.
+fn tall_mcmeta(
+    bundled: &[u8],
+    version: crate::java_version::JavaVersion,
+) -> Result<Vec<u8>, String> {
+    let format = version.data_pack_format();
+    if format == crate::java_version::JavaVersion::default().data_pack_format() {
+        return Ok(bundled.to_vec());
+    }
+    let mut meta: serde_json::Value = serde_json::from_slice(bundled)
+        .map_err(|e| format!("Failed to read the bundled pack.mcmeta: {e}"))?;
+    let pack = &mut meta["pack"];
+    pack["pack_format"] = format.into();
+    pack["supported_formats"]["min_inclusive"] = format.into();
+    pack["min_format"] = serde_json::json!([format, 0]);
+    let mut json = serde_json::to_vec_pretty(&meta)
+        .map_err(|e| format!("Failed to write pack.mcmeta: {e}"))?;
+    json.push(b'\n');
+    Ok(json)
 }
 
 /// The range an installed tall-world datapack declares, as `(min_y, max_y)`. A run into the
@@ -1565,6 +1594,20 @@ pub(crate) fn level_name(world: &Path) -> Option<String> {
     }
 }
 
+/// Marks a new world's `level.dat` as last played in `version`.
+pub fn stamp_java_version(
+    world: &Path,
+    version: crate::java_version::JavaVersion,
+) -> Result<(), String> {
+    let path = world.join("level.dat");
+    let mut root = read_gzip_nbt(&path)?;
+    let Value::Compound(ref mut map) = root else {
+        return Err("level.dat root is not a compound".to_string());
+    };
+    crate::java_version::stamp_level_dat(map, version);
+    write_gzip_nbt(&path, &root)
+}
+
 /// `Data.DataVersion` of a world's `level.dat`.
 pub(crate) fn level_data_version(world: &Path) -> Option<i32> {
     let Ok(Value::Compound(root)) = read_gzip_nbt(&world.join("level.dat")) else {
@@ -1817,6 +1860,7 @@ fn move_player(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::java_version::JavaVersion;
     use crate::world_editor::WorldFormat;
 
     #[test]
@@ -2666,15 +2710,56 @@ mod tests {
     fn install_pack_for_test(tmp: &std::path::Path) -> PathBuf {
         let world = PathBuf::from(create_new_world(tmp).unwrap());
         let (min_y, max_y) = TALL_DATAPACK_FULL_RANGE;
-        install_tall_datapack(&world, min_y, max_y).unwrap();
+        install_tall_datapack(&world, min_y, max_y, JavaVersion::default()).unwrap();
         world.join("datapacks").join(TALL_DATAPACK_NAME)
+    }
+
+    #[test]
+    fn a_1_21_1_world_gets_a_tall_pack_it_takes_as_its_own_format() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = PathBuf::from(create_new_world(tmp.path()).unwrap());
+        install_tall_datapack(&world, -128, 399, JavaVersion::V1_21_1).unwrap();
+        let meta = read_json(
+            &world
+                .join("datapacks")
+                .join(TALL_DATAPACK_NAME)
+                .join("pack.mcmeta"),
+        );
+        assert_eq!(meta["pack"]["pack_format"], 48);
+        assert_eq!(meta["pack"]["supported_formats"]["min_inclusive"], 48);
+        assert_eq!(meta["pack"]["min_format"], serde_json::json!([48, 0]));
+        let bundled: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../assets/minecraft/datapack_tall/pack.mcmeta"
+        ))
+        .unwrap();
+        assert_eq!(meta["overlays"], bundled["overlays"]);
+        assert_eq!(meta["pack"]["max_format"], bundled["pack"]["max_format"]);
+    }
+
+    #[test]
+    fn a_stamped_level_dat_names_1_21_1() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = PathBuf::from(create_new_world(tmp.path()).unwrap());
+        assert_eq!(level_data_version(&world), Some(4189));
+        stamp_java_version(&world, JavaVersion::V1_21_1).unwrap();
+        assert_eq!(level_data_version(&world), Some(3955));
+        let Value::Compound(root) = read_gzip_nbt(&world.join("level.dat")).unwrap() else {
+            panic!("no root");
+        };
+        let Some(Value::Compound(data)) = root.get("Data") else {
+            panic!("no Data");
+        };
+        let Some(Value::Compound(version)) = data.get("Version") else {
+            panic!("no Version");
+        };
+        assert_eq!(version.get("Name"), Some(&Value::String("1.21.1".into())));
     }
 
     #[test]
     fn every_copy_of_the_dimension_declares_the_range_it_is_given() {
         let tmp = tempfile::tempdir().unwrap();
         let world = PathBuf::from(create_new_world(tmp.path()).unwrap());
-        install_tall_datapack(&world, -128, 399).unwrap();
+        install_tall_datapack(&world, -128, 399, JavaVersion::default()).unwrap();
         let root = world.join("datapacks").join(TALL_DATAPACK_NAME);
         for overlay in ["", "overlay_attributes", "overlay_2601"] {
             let dim = read_json(
@@ -2705,14 +2790,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let world = PathBuf::from(create_new_world(tmp.path()).unwrap());
         assert_eq!(tall_datapack_range(&world), None);
-        install_tall_datapack(&world, -128, 399).unwrap();
+        install_tall_datapack(&world, -128, 399, JavaVersion::default()).unwrap();
         assert_eq!(tall_datapack_range(&world), Some((-128, 399)));
         let (min_y, max_y) = TALL_DATAPACK_FULL_RANGE;
-        install_tall_datapack(&world, min_y, max_y).unwrap();
+        install_tall_datapack(&world, min_y, max_y, JavaVersion::default()).unwrap();
         assert_eq!(tall_datapack_range(&world), Some(TALL_DATAPACK_FULL_RANGE));
         // A pack edited by hand past what the world can hold is not taken as its range.
         for (min_y, max_y) in [(0, 255), (-4096, 2031), (-128, 4095)] {
-            install_tall_datapack(&world, min_y, max_y).unwrap();
+            install_tall_datapack(&world, min_y, max_y, JavaVersion::default()).unwrap();
             assert_eq!(tall_datapack_range(&world), None, "{min_y}..{max_y}");
         }
         let dim = world

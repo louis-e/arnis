@@ -1,5 +1,6 @@
 use crate::coordinate_system::geographic::LLBBox;
 use crate::element_processing::road_detail::RoadDetail;
+use crate::java_version::JavaVersion;
 use clap::builder::FalseyValueParser;
 use clap::{ArgAction, Parser};
 use std::path::PathBuf;
@@ -352,6 +353,11 @@ pub struct Args {
     /// Java only: what the game generates around the area, empty void or a flat grass plain
     #[arg(long = "world-type", value_enum, default_value_t = WorldType::Void)]
     pub world_type: WorldType,
+
+    /// Java only: the oldest Minecraft version the world opens in. 1.21.1 swaps in blocks it
+    /// has for newer ones and leaves out the facade panels
+    #[arg(long = "mc-version", value_enum, value_name = "VERSION", default_value_t = JavaVersion::V1_21_4)]
+    pub mc_version: JavaVersion,
 
     /// Natural mob spawning, Java and Bedrock. `animals` puts the world on Peaceful, so only
     /// animals, fish and bats turn up; `all` puts it on Normal for monsters too, with mob
@@ -1637,6 +1643,14 @@ pub fn apply_feature_needs(args: &mut Args) {
     if args.zombie_outbreak || args.disasters {
         args.mob_spawning = MobSpawning::Off;
     }
+    // A token is often in the environment, so 1.21.1 builds the facades as blocks, as One World does.
+    if !args.mc_version.item_models()
+        && args.mapillary_facade_mode.places_displays()
+        && args.mapillary_facades_wanted()
+    {
+        println!("Note: Minecraft 1.21.1 has no facade photo panels; Mapillary facades are built as blocks.");
+        args.mapillary_facade_mode = FacadeMode::Blocks;
+    }
 }
 
 fn parse_props_min_scale(s: &str) -> Result<f64, String> {
@@ -1909,6 +1923,19 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
         return Err("--body-gravity only applies to --body moon or --body mars.".to_string());
     }
 
+    if args.mc_version != JavaVersion::default() {
+        if !args.java() {
+            return Err("--mc-version only applies to Java worlds.".to_string());
+        }
+        // Every area of a One World would have to agree on it.
+        if args.one_world {
+            return Err(format!(
+                "--mc-version {} is not available with --one-world yet.",
+                args.mc_version.name()
+            ));
+        }
+    }
+
     if args.map_preview && args.sandbox() {
         return Err("--map-preview is not supported for Luanti or Hytale worlds.".to_string());
     }
@@ -2023,6 +2050,13 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
     // The preset facades hang on the same item display entities, so they are
     // refused here for the same reason and in the same words. Said out loud
     // rather than dropped at the wall.
+    if args.building_facades && args.java() && !args.mc_version.item_models() {
+        return Err(format!(
+            "--building-facades needs Minecraft 1.21.4 or newer, not --mc-version {}. \
+             Leave it off and the buildings are generated with their usual block walls.",
+            args.mc_version.name()
+        ));
+    }
     if args.building_facades && !args.java() {
         return Err(
             "--building-facades needs a Java world (item display entities, 1.21.4+). \
@@ -2432,6 +2466,53 @@ mod tests {
         assert!(validate_args(&parse(&["--body", "moon", "--body-gravity"])).is_ok());
         let one_world = validate_args(&parse(&["--one-world", "--pause-menu"])).unwrap_err();
         assert!(one_world.contains("--pause-menu"), "{one_world}");
+    }
+
+    #[test]
+    fn an_older_minecraft_version_is_for_a_java_world_of_its_own_without_panels() {
+        let tmpdir = tempfile::tempdir().unwrap();
+        let tmp_path = tmpdir.path().to_str().unwrap();
+        let parse = |extra: &[&str]| {
+            let mut cmd = vec!["arnis", "--output-dir", tmp_path, "--bbox", "1,2,3,4"];
+            cmd.extend_from_slice(extra);
+            Args::parse_from(cmd.iter())
+        };
+        assert_eq!(parse(&[]).mc_version, JavaVersion::V1_21_4);
+        let old = ["--mc-version", "1.21.1"];
+        assert_eq!(parse(&old).mc_version, JavaVersion::V1_21_1);
+        assert!(validate_args(&parse(
+            &[&old[..], &["--moving-vehicles", "--disasters"]].concat()
+        ))
+        .is_ok());
+        let unknown = Args::try_parse_from([
+            "arnis",
+            "--output-dir",
+            tmp_path,
+            "--bbox",
+            "1,2,3,4",
+            "--mc-version",
+            "1.20.1",
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(unknown.contains("1.20.1"), "{unknown}");
+        for refused in [
+            &["--bedrock"][..],
+            &["--luanti"],
+            &["--one-world"],
+            &["--building-facades"],
+        ] {
+            let err = validate_args(&parse(&[&old[..], refused].concat())).unwrap_err();
+            assert!(err.contains("--mc-version"), "{refused:?}: {err}");
+        }
+        // Mapillary facades, from a token in the environment too, are built as blocks.
+        let mut mapillary = parse(&[&old[..], &["--mapillary-facades-dir", tmp_path]].concat());
+        apply_feature_needs(&mut mapillary);
+        assert_eq!(mapillary.mapillary_facade_mode, FacadeMode::Blocks);
+        assert!(validate_args(&mapillary).is_ok());
+        let mut photos = parse(&["--mapillary-facades-dir", tmp_path]);
+        apply_feature_needs(&mut photos);
+        assert_eq!(photos.mapillary_facade_mode, FacadeMode::Photos);
     }
 
     #[test]

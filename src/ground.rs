@@ -2199,12 +2199,13 @@ pub fn settle_build_height(
         crate::world_editor::min_y(),
         crate::world_editor::world_max_y(),
     );
-    crate::world_utils::install_tall_datapack(dir, min_y, max_y)
+    crate::world_utils::install_tall_datapack(dir, min_y, max_y, args.mc_version)
         .map_err(|e| format!("Failed to install tall-world datapack: {e}"))?;
     println!(
-        "Note: added the tall-world datapack for Y {min_y} to {max_y} (Minecraft 1.21.4+). The \
+        "Note: added the tall-world datapack for Y {min_y} to {max_y} (Minecraft {}+). The \
          first load asks about experimental features, and the world can't be uploaded to \
-         Realms.{instead}"
+         Realms.{instead}",
+        args.mc_version.name()
     );
     Ok(())
 }

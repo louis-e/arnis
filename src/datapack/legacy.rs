@@ -1,0 +1,331 @@
+//! The pack of a world written for 1.21.1: a base layer for 1.21.1 made from the one 1.21.4
+//! runs, which moves to an overlay. Displays name their model by number, attributes by old ids.
+
+use crate::java_version::{attribute_before_1_21_2, ModelNumbers};
+
+/// The overlay that gives 1.21.4 and later the files the base layer has for 1.21.1.
+pub const OVERLAY: (u32, &str) = (61, "ov61");
+
+/// Base files 1.21.1 runs in a version of their own, where a model comes in by a macro.
+pub const BASE: &[(&str, &[u8])] = static_files![
+    "v48/data/arnis/function/cars/respawn_colour.mcfunction",
+    "v48/data/arnis/function/cars/respawn_body.mcfunction",
+    "v48/data/arnis/function/trains/air_gear0.mcfunction",
+    "v48/data/arnis/function/trains/air_gear1.mcfunction",
+];
+
+const CAR_NETWORK: &str = "data/arnis/function/cars/network.mcfunction";
+
+/// What the 1.21.1 layer needs beyond the files.
+#[derive(Clone, Debug, Default)]
+pub struct Legacy {
+    pub numbers: ModelNumbers,
+    /// The storage line that gives each car colour its model number, with cars.
+    pub car_numbers: Option<String>,
+}
+
+/// `files` as 1.21.4 runs them, with the base layer made 1.21.1's and each base file that
+/// changes kept for 1.21.4 and later in `OVERLAY`. A model id new to `numbers` gets the next one.
+pub fn layer(
+    files: Vec<(String, Vec<u8>)>,
+    legacy: &Legacy,
+    numbers: &mut ModelNumbers,
+) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::with_capacity(files.len());
+    let mut moved = Vec::new();
+    for (path, bytes) in files {
+        if path.starts_with("ov") || path == "pack.mcmeta" || !path.ends_with(".mcfunction") {
+            out.push((path, bytes));
+            continue;
+        }
+        let mut text = match BASE
+            .iter()
+            .find(|(p, _)| p.strip_prefix("v48/") == Some(&path))
+        {
+            Some((_, own)) => String::from_utf8_lossy(own).into_owned(),
+            None => function(&String::from_utf8_lossy(&bytes), numbers),
+        };
+        if path == CAR_NETWORK {
+            if let Some(line) = &legacy.car_numbers {
+                text.push_str(line);
+            }
+        }
+        if text.as_bytes() != bytes.as_slice() {
+            moved.push((format!("{}/{path}", OVERLAY.1), bytes));
+        }
+        out.push((path, text.into_bytes()));
+    }
+    out.extend(moved);
+    out
+}
+
+/// A function as 1.21.1 runs it.
+pub fn function(text: &str, numbers: &mut ModelNumbers) -> String {
+    let text = model_components(text, numbers);
+    let text = model_values(&text, numbers);
+    let text = aircraft_models(&text, numbers);
+    attributes(&text)
+}
+
+/// `"minecraft:item_model":"<id>"` in an item, as its number. A car's colour comes in by the
+/// macro, and its number with it as `cmd`.
+fn model_components(text: &str, numbers: &mut ModelNumbers) -> String {
+    replace_quoted(text, "\"minecraft:item_model\":\"", |id| {
+        if id.ends_with("$(colour)") {
+            return Some("\"minecraft:custom_model_data\":$(cmd)".to_string());
+        }
+        (!id.contains("$("))
+            .then(|| format!("\"minecraft:custom_model_data\":{}", numbers.number(id)))
+    })
+}
+
+/// `data modify ... item.components."minecraft:item_model" set value "<id>"`, as its number.
+fn model_values(text: &str, numbers: &mut ModelNumbers) -> String {
+    replace_quoted(
+        text,
+        "item.components.\"minecraft:item_model\" set value \"",
+        |id| {
+            (!id.contains("$(")).then(|| {
+                format!(
+                    "item.components.\"minecraft:custom_model_data\" set value {}",
+                    numbers.number(id)
+                )
+            })
+        },
+    )
+}
+
+/// An aircraft's model in the train storage, `m:"<id>"`, as its number and its number
+/// with the wheels up.
+fn aircraft_models(text: &str, numbers: &mut ModelNumbers) -> String {
+    replace_quoted(text, ",m:\"", |id| {
+        (id.starts_with("arnis:") && !id.contains("$(")).then(|| {
+            let up = numbers.number(&format!("{id}_up"));
+            format!(",m:{},mu:{up}", numbers.number(id))
+        })
+    })
+}
+
+/// Replaces each `<prefix><value>"` for which `with` gives a replacement.
+fn replace_quoted(
+    text: &str,
+    prefix: &str,
+    mut with: impl FnMut(&str) -> Option<String>,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(prefix) {
+        let value_at = at + prefix.len();
+        let Some(len) = rest[value_at..].find('"') else {
+            break;
+        };
+        let value = &rest[value_at..value_at + len];
+        match with(value) {
+            Some(new) => {
+                out.push_str(&rest[..at]);
+                out.push_str(&new);
+            }
+            None => out.push_str(&rest[..value_at + len + 1]),
+        }
+        rest = &rest[value_at + len + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Attribute ids, in an `attribute` command and in an entity's `attributes`, as 1.21.1
+/// knows them.
+fn attributes(text: &str) -> String {
+    let text = replace_quoted(text, "{id:\"minecraft:", |name| {
+        attribute_before_1_21_2(name).map(|old| format!("{{id:\"minecraft:{old}\""))
+    });
+    text.lines()
+        .map(attribute_command)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + if text.ends_with('\n') { "\n" } else { "" }
+}
+
+/// One line with the id after each `attribute <target>` renamed.
+fn attribute_command(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = find_word(rest, "attribute ") {
+        let after = at + "attribute ".len();
+        out.push_str(&rest[..after]);
+        rest = &rest[after..];
+        let target = target_len(rest);
+        out.push_str(&rest[..target]);
+        rest = &rest[target..];
+        let Some(id_at) = rest.strip_prefix(' ').map(|_| 1) else {
+            continue;
+        };
+        let id_len = rest[id_at..].find(' ').unwrap_or(rest.len() - id_at);
+        let id = &rest[id_at..id_at + id_len];
+        let bare = id.strip_prefix("minecraft:").unwrap_or(id);
+        out.push(' ');
+        match attribute_before_1_21_2(bare) {
+            Some(old) => out.push_str(&format!("minecraft:{old}")),
+            None => out.push_str(id),
+        }
+        rest = &rest[id_at + id_len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Where `word` starts as a command: at the start of the line, after a macro's `$` or a
+/// space.
+fn find_word(text: &str, word: &str) -> Option<usize> {
+    text.match_indices(word)
+        .map(|(i, _)| i)
+        .find(|&i| i == 0 || matches!(text.as_bytes()[i - 1], b' ' | b'$'))
+}
+
+/// Length of an entity target at the start of `text`: a selector with its brackets, or a
+/// name.
+fn target_len(text: &str) -> usize {
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            ' ' if depth <= 0 => return i,
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_models_become_numbers() {
+        let mut numbers = ModelNumbers::new(["arnis:vehicle/a".to_string()]);
+        let a = numbers.get("arnis:vehicle/a").unwrap();
+        let text = "summon item_display ~ ~ ~ {item:{id:\"minecraft:stone\",count:1,components:{\"minecraft:item_model\":\"arnis:vehicle/a\"}}}\n\
+                    $summon item_display ~ ~ ~ {item:{components:{\"minecraft:item_model\":\"arnis:vehicle/car_sedan_$(colour)\"}}}\n\
+                    data modify entity @s item.components.\"minecraft:item_model\" set value \"arnis:vehicle/b\"\n\
+                    data modify storage arnis:trains c set value {r:1,c:2,b:\"k\",d:\"f\",m:\"arnis:vehicle/p\"}\n";
+        let out = function(text, &mut numbers);
+        assert!(!out.contains("item_model"), "{out}");
+        assert!(
+            out.contains(&format!("\"minecraft:custom_model_data\":{a}}}")),
+            "{out}"
+        );
+        assert!(
+            out.contains("\"minecraft:custom_model_data\":$(cmd)}"),
+            "{out}"
+        );
+        let b = numbers.get("arnis:vehicle/b").unwrap();
+        assert!(out.contains(&format!("\"minecraft:custom_model_data\" set value {b}\n")));
+        let (p, up) = (
+            numbers.get("arnis:vehicle/p").unwrap(),
+            numbers.get("arnis:vehicle/p_up").unwrap(),
+        );
+        assert!(out.contains(&format!(",m:{p},mu:{up}}}")), "{out}");
+        // A walker's skin model and a storage key named m that is no model stay.
+        let skins = "data modify storage arnis:walk skins set value [{t:\"a\",m:\"wide\"}]";
+        assert_eq!(function(skins, &mut numbers), skins);
+        assert_eq!(
+            function("data modify storage x y set value {s:1,m:3}", &mut numbers),
+            "data modify storage x y set value {s:1,m:3}"
+        );
+    }
+
+    #[test]
+    fn attributes_take_their_old_ids_and_nothing_else_does() {
+        let text = "tag @s add arnis.gravity\n\
+                    attribute @s minecraft:gravity modifier add arnis:body_gravity -0.8349 add_multiplied_base\n\
+                    execute as @e[type=zombie,tag=a,limit=1] run attribute @e[tag=b,limit=1] minecraft:scale base set 3\n\
+                    $attribute @s follow_range base set $(r)\n\
+                    $summon minecraft:villager $(x) $(y) $(z) {NoAI:1b,attributes:[{id:\"minecraft:scale\",base:$(size)}]}\n\
+                    effect give @s minecraft:luck 10\n\
+                    give @s minecraft:armor_stand\n\
+                    summon item {Item:{id:\"minecraft:stone\"}}";
+        let out = attributes(text);
+        assert!(
+            out.contains("attribute @s minecraft:generic.gravity modifier"),
+            "{out}"
+        );
+        assert!(
+            out.contains("attribute @e[tag=b,limit=1] minecraft:generic.scale base"),
+            "{out}"
+        );
+        assert!(
+            out.contains("$attribute @s minecraft:generic.follow_range base"),
+            "{out}"
+        );
+        assert!(
+            out.contains("{id:\"minecraft:generic.scale\",base:$(size)}"),
+            "{out}"
+        );
+        assert!(out.contains("effect give @s minecraft:luck 10"), "{out}");
+        assert!(out.contains("give @s minecraft:armor_stand\n"), "{out}");
+        assert!(out.ends_with("{Item:{id:\"minecraft:stone\"}}"), "{out}");
+        assert_eq!(attributes("a\n"), "a\n");
+    }
+
+    #[test]
+    fn a_changed_file_keeps_its_1_21_4_version_in_the_overlay() {
+        let files = vec![
+            ("pack.mcmeta".to_string(), b"{}".to_vec()),
+            (
+                "data/arnis/function/x.mcfunction".to_string(),
+                b"attribute @s minecraft:scale base set 2\n".to_vec(),
+            ),
+            (
+                "data/arnis/function/y.mcfunction".to_string(),
+                b"say hi\n".to_vec(),
+            ),
+            (
+                CAR_NETWORK.to_string(),
+                b"data modify storage arnis:cars colours set value {}\n".to_vec(),
+            ),
+            (
+                "data/arnis/function/cars/respawn_body.mcfunction".to_string(),
+                b"old\n".to_vec(),
+            ),
+            (
+                "ov80/data/arnis/function/x.mcfunction".to_string(),
+                b"rotate @s ~ ~\n".to_vec(),
+            ),
+        ];
+        let legacy = Legacy {
+            numbers: ModelNumbers::default(),
+            car_numbers: Some("data modify storage arnis:cars numbers set value {}\n".to_string()),
+        };
+        let out = layer(files, &legacy, &mut ModelNumbers::default());
+        let get = |p: &str| {
+            out.iter()
+                .find(|(f, _)| f == p)
+                .map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+        };
+        assert_eq!(
+            get("data/arnis/function/x.mcfunction").unwrap(),
+            "attribute @s minecraft:generic.scale base set 2\n"
+        );
+        assert_eq!(
+            get("ov61/data/arnis/function/x.mcfunction").unwrap(),
+            "attribute @s minecraft:scale base set 2\n"
+        );
+        assert!(get("ov61/data/arnis/function/y.mcfunction").is_none());
+        assert!(get(&format!("ov61/{CAR_NETWORK}")).is_some());
+        assert!(get(CAR_NETWORK)
+            .unwrap()
+            .ends_with("numbers set value {}\n"));
+        assert!(get("data/arnis/function/cars/respawn_body.mcfunction")
+            .unwrap()
+            .contains("cmd:$(cmd)"));
+        assert_eq!(
+            get("ov61/data/arnis/function/cars/respawn_body.mcfunction").unwrap(),
+            "old\n"
+        );
+        assert_eq!(
+            get("ov80/data/arnis/function/x.mcfunction").unwrap(),
+            "rotate @s ~ ~\n"
+        );
+    }
+}

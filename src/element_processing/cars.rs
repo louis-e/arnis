@@ -1172,6 +1172,25 @@ impl CarNetwork {
         ((ACCEL_MPS2 * 0.1 * 0.1 * self.scale * 1000.0).round() as i32).max(1)
     }
 
+    /// For 1.21.1, which draws a model by number: each respawn colour's number, in the order
+    /// of the `colours` storage.
+    pub fn model_numbers_storage(&self, number: &mut impl FnMut(&str) -> i32) -> String {
+        let lists: Vec<String> = KINDS
+            .iter()
+            .map(|&(kind, _)| {
+                let list: Vec<String> = respawn_colours(kind.colours())
+                    .iter()
+                    .map(|c| number(&vehicle_models::item_model(&kind.look(c))).to_string())
+                    .collect();
+                format!("{}:[{}]", kind.name(), list.join(","))
+            })
+            .collect();
+        format!(
+            "data modify storage arnis:cars numbers set value {{{}}}\n",
+            lists.join(",")
+        )
+    }
+
     /// The pack function that loads the lanes into storage, a batch of lanes per line, and
     /// the constants that depend on the world's scale.
     pub fn storage_function(&self) -> String {
