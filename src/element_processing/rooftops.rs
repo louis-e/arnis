@@ -616,7 +616,7 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
     let penthouse =
         tower && rng.random_bool(penthouse_share) && place_penthouse(editor, deck, brief);
 
-    // Stair and lift bulkheads from about four storeys, else a roof hatch.
+    // Stair and lift bulkheads from 15 m, where lifts begin (five storeys of flats), else a hatch.
     let mut bulkhead_top: Option<(i32, i32, i32)> = None;
     if !penthouse {
         let bulkhead_share = if na {
@@ -626,7 +626,7 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
         } else {
             0.8
         };
-        if brief.storeys() >= 4 && usable >= 24 && rng.random_bool(bulkhead_share) {
+        if brief.height >= brief.scaled(15) && usable >= 24 && rng.random_bool(bulkhead_share) {
             let pair = usable >= 500 && rng.random_bool(0.5);
             let big = usable >= 400;
             let (len, wide) = if big { (5, 4) } else { (4, 3) };

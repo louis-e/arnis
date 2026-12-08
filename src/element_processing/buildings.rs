@@ -4361,15 +4361,7 @@ fn pick_ground_floor(
     if !facade.has_any_street {
         return GroundFloor::Plain;
     }
-    let tags = &element.tags;
-    let tagged_shop = tags.get("shop").is_some_and(|v| v != "no")
-        || tags.get("amenity").is_some_and(|v| {
-            matches!(
-                v.as_str(),
-                "restaurant" | "cafe" | "bar" | "pub" | "fast_food" | "bank" | "pharmacy"
-            )
-        });
-    if tagged_shop {
+    if tagged_shop(&element.tags) {
         return GroundFloor::Shopfront;
     }
     // A North American house keeps its front door, and so do flats set back from the street.
@@ -4456,15 +4448,30 @@ fn shop_chance(
     }
 }
 
-/// Whether a shop, a cafe or a bank is mapped inside at street level.
-fn street_shop(tenants: &[Tenant]) -> bool {
-    tenants.iter().any(|t| {
-        t.level.is_none_or(|l| l == 0)
-            && matches!(
-                t.use_,
-                Use::Shop(_) | Use::Supermarket | Use::Food(_) | Use::Bank
+/// Where shops, cafes and banks are mapped inside at street level.
+fn street_shops(tenants: &[Tenant]) -> Vec<(i32, i32)> {
+    tenants
+        .iter()
+        .filter(|t| {
+            t.level.is_none_or(|l| l == 0)
+                && matches!(
+                    t.use_,
+                    Use::Shop(_) | Use::Supermarket | Use::Food(_) | Use::Bank
+                )
+        })
+        .map(|t| (t.x, t.z))
+        .collect()
+}
+
+/// The building itself is mapped as a shop, a cafe or a bank.
+fn tagged_shop(tags: &HashMap<String, String>) -> bool {
+    tags.get("shop").is_some_and(|v| v != "no")
+        || tags.get("amenity").is_some_and(|v| {
+            matches!(
+                v.as_str(),
+                "restaurant" | "cafe" | "bar" | "pub" | "fast_food" | "bank" | "pharmacy"
             )
-    })
+        })
 }
 
 /// Fascia band (and sign zone) of a plain low shop or hall: two rows, three on a tall hall.
@@ -17470,6 +17477,7 @@ pub fn generate_buildings(
     let window_reveal = window_reveal_for(category, dressed, roof_ctx, shutters, group_seed);
     let (hot_window_units, split_units) =
         air_conditioning_for(roof_ctx, climate, dressed, group_seed);
+    let shop_points = street_shops(ctx.interior_uses.tenants(element.id));
     let ground = if (has_windows || is_curtain_wall(category, has_windows, wall_block))
         && condition == BuildingCondition::Normal
         && min_level_offset == 0
@@ -17483,12 +17491,24 @@ pub fn generate_buildings(
             &facade,
             scale_factor,
             group_seed,
-            street_shop(ctx.interior_uses.tenants(element.id)),
+            !shop_points.is_empty(),
             run_id.map_or(row_houses::Frontage::Unknown, |r| r.frontage),
         )
     } else {
         GroundFloor::Plain
     };
+    // Shops mapped inside a block front the streets they lie against; a building mapped as a
+    // shop keeps its glass round every street.
+    if !shop_points.is_empty()
+        && ground == GroundFloor::Shopfront
+        && !tagged_shop(&element.tags)
+        && !matches!(
+            category,
+            BuildingCategory::Commercial | BuildingCategory::Hotel
+        )
+    {
+        facade.keep_shop_sides(element, &shop_points, (3.0 * scale_factor).round() as i32);
+    }
     // Surrounds and shutters dress the piers themselves.
     let pilasters = if surrounds || shutters.is_some() {
         None
@@ -29665,10 +29685,10 @@ mod style_tests {
             z: 0,
             level,
         };
-        assert!(street_shop(&[at(Use::Food(Eatery::Cafe), None)]));
-        assert!(street_shop(&[at(Use::Shop(Goods::Bakery), Some(0))]));
-        assert!(!street_shop(&[at(Use::Shop(Goods::Books), Some(2))]));
-        assert!(!street_shop(&[at(Use::Office, None)]));
+        assert!(!street_shops(&[at(Use::Food(Eatery::Cafe), None)]).is_empty());
+        assert!(!street_shops(&[at(Use::Shop(Goods::Bakery), Some(0))]).is_empty());
+        assert!(street_shops(&[at(Use::Shop(Goods::Books), Some(2))]).is_empty());
+        assert!(street_shops(&[at(Use::Office, None)]).is_empty());
         // A shop mapped inside fronts a block, not a house, a church or a hospital.
         let mapped = |category, home| {
             shop_chance(category, 2, na, false, false, home, Frontage::Homes, true)

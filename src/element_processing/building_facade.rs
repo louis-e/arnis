@@ -576,6 +576,61 @@ impl FacadePlan {
         self.front_columns.contains(&(x, z))
     }
 
+    /// Keeps the front glass to the street sides shop points lie against, else to the front's.
+    pub fn keep_shop_sides(&mut self, element: &ProcessedWay, points: &[(i32, i32)], reach: i32) {
+        let side_of = |(px, pz): (i32, i32)| {
+            let mut best: Option<(f64, (i32, i32))> = None;
+            for (i, seg) in self.segments.iter().enumerate() {
+                let (Some(seg), Some(a), Some(b)) =
+                    (seg, element.nodes.get(i), element.nodes.get(i + 1))
+                else {
+                    continue;
+                };
+                let (tx, tz) = (f64::from(b.x - a.x), f64::from(b.z - a.z));
+                let len = tx.hypot(tz);
+                if seg.class != FacadeClass::Street || len == 0.0 {
+                    continue;
+                }
+                let (dx, dz) = (f64::from(px - a.x), f64::from(pz - a.z));
+                // Distance in from the wall line, on whichever side the snapped normal faces out.
+                let out = f64::from(seg.normal.0) * tz - f64::from(seg.normal.1) * tx;
+                let inside = (tx * dz - tz * dx) / len * out.signum();
+                let along = (dx * tx + dz * tz) / len;
+                // A point in the eave strip of a stepped wall lies a block outside it.
+                if !(-1.0..=f64::from(reach)).contains(&inside) || !(0.0..=len).contains(&along) {
+                    continue;
+                }
+                if best.is_none_or(|(d, _)| inside < d) {
+                    best = Some((inside, seg.normal));
+                }
+            }
+            best.map(|(_, n)| n)
+        };
+        let front = self
+            .front_segment
+            .and_then(|i| self.segments[i].as_ref())
+            .map(|s| s.normal);
+        let normals: Vec<(i32, i32)> = points
+            .iter()
+            .filter_map(|&p| side_of(p).or(front))
+            .collect();
+        let wall: FnvHashSet<(i32, i32)> = self
+            .segments
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.as_ref()
+                    .is_some_and(|s| s.class == FacadeClass::Street && normals.contains(&s.normal))
+            })
+            .filter_map(|(i, _)| Some((element.nodes.get(i)?, element.nodes.get(i + 1)?)))
+            .flat_map(|(a, b)| bresenham_line(a.x, 0, a.z, b.x, 0, b.z))
+            .map(|(x, _, z)| (x, z))
+            .collect();
+        if self.front_columns.iter().any(|c| wall.contains(c)) {
+            self.front_columns.retain(|c| wall.contains(c));
+        }
+    }
+
     #[inline]
     pub fn is_door(&self, x: i32, z: i32) -> bool {
         !self.door_columns.is_empty() && self.door_columns.contains(&(x, z))
@@ -1437,6 +1492,26 @@ mod tests {
         }
         let plan = compute_facade_plan(&way, &fx.ctx(&opposite, &footprints), 1.0, &own);
         assert!(plan.corner.is_none());
+    }
+
+    #[test]
+    fn a_shop_inside_keeps_its_glass_on_the_street_it_lies_against() {
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let mut road = bitmap_with_rect(&xz, 0, 12, 59, 14);
+        for x in 12..=14 {
+            for z in 0..=59 {
+                road.set(x, z);
+            }
+        }
+        let footprints = CoordinateBitmap::new(&xz);
+        let fx = Fixtures::new();
+        let way = rect_way(9, 20, 20, 40, 32, &[("building", "yes")]);
+        let own = own_cells_rect(20, 20, 40, 32);
+        let mut plan = compute_facade_plan(&way, &fx.ctx(&road, &footprints), 1.0, &own);
+        assert!(plan.is_front(30, 20) && plan.is_front(20, 26));
+        // A point against the west wall: its glass goes there only.
+        plan.keep_shop_sides(&way, &[(21, 27)], 3);
+        assert!(plan.is_front(20, 26) && !plan.is_front(30, 20));
     }
 
     // Walls stepped a block in under an eave keep the streets and the corner
