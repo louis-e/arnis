@@ -7476,11 +7476,13 @@ fn floor_cycle_for(
         .filter(|l| *l >= 2.0);
     if let (Some(height), Some(levels)) = (parse_building_height_tag(tags), levels) {
         let cycle = ((height - GROUND_FLOOR_BONUS as f64) / levels).floor() as i32;
-        // No home has five-metre storeys: its height holds a tall roof or uncounted storeys.
-        if cycle >= 5 && housing_scale(building_type) && building_type != "yes" {
-            return 3;
-        }
-        return cycle.clamp(3, 5);
+        // Homes keep their counted storeys at four metres at most; offices and untyped ones may have five.
+        let tallest = if housing_scale(building_type) && building_type != "yes" {
+            4
+        } else {
+            5
+        };
+        return cycle.clamp(3, tallest);
     }
     // Housing storeys are three metres, counted or guessed.
     if housing_scale(building_type) {
@@ -7488,6 +7490,28 @@ fn floor_cycle_for(
     } else {
         4
     }
+}
+
+/// The whole storey count mapped beside a height on a building standing on the ground.
+fn counted_levels(tags: &HashMap<String, String>, min_level_offset: i32) -> Option<i32> {
+    if min_level_offset != 0
+        || tags.contains_key("building:part")
+        || parse_building_height_tag(tags).is_none()
+    {
+        return None;
+    }
+    tags.get("building:levels")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|l| *l >= 1.0 && l.fract() == 0.0)
+        .map(|l| l as i32)
+}
+
+/// Wall rows that show `levels` storeys of `cycle`, as far as the mapped walls reach.
+fn counted_walls(walls: i32, mapped: i32, levels: i32, cycle: i32, scale: f64) -> i32 {
+    let needs = levels * cycle + GROUND_FLOOR_BONUS;
+    walls
+        .max(multiply_scale(needs, scale).min(mapped))
+        .min(multiply_scale(needs + 1, scale))
 }
 
 /// Inferred storey count or explicit hall height for buildings without any
@@ -17291,7 +17315,7 @@ pub fn generate_buildings(
     // OSM `height` is the top of the roof. A pitched roof the generator adds
     // takes its rise off the walls, so the building ends up as tall as mapped
     // instead of a roof taller.
-    let roof_rise_hint = mapped_height_roof_rise(
+    let mut roof_rise_hint = mapped_height_roof_rise(
         element,
         &style,
         condition,
@@ -17308,8 +17332,28 @@ pub fn generate_buildings(
         },
         scale_factor,
     );
+    let mapped_walls = effective_building_height;
     if let Some(rise) = roof_rise_hint {
         effective_building_height = (effective_building_height - rise).max(3);
+    }
+    if let Some(levels) = counted_levels(&element.tags, min_level_offset).filter(|_| {
+        matches!(
+            condition,
+            BuildingCondition::Normal | BuildingCondition::Disused | BuildingCondition::Abandoned
+        )
+    }) {
+        let walls = counted_walls(
+            effective_building_height,
+            mapped_walls,
+            levels,
+            floor_cycle,
+            scale_factor,
+        );
+        // A roof that would have cost a counted storey stands on the walls instead.
+        if walls > effective_building_height {
+            roof_rise_hint = None;
+        }
+        effective_building_height = walls;
     }
 
     // Whether this building will get a sloped roof (drives the attic band).
@@ -26187,7 +26231,7 @@ mod height_tests {
     }
 
     #[test]
-    fn a_home_taller_than_its_storeys_is_laid_in_housing_storeys() {
+    fn a_mapped_storey_count_holds_whatever_the_height() {
         let cycle = |kind: &str, height: &str, levels: &str| {
             let way = way_with_tags(&[
                 ("building", kind),
@@ -26196,15 +26240,32 @@ mod height_tests {
             ]);
             floor_cycle_for(kind, &way.tags, false)
         };
-        // Two storeys under a ridge at 14 m, or a count that leaves storeys out.
-        assert_eq!(cycle("house", "14", "2"), 3);
-        assert_eq!(cycle("apartments", "30", "4"), 3);
-        // Consistent tags keep the storeys they give.
+        // Homes keep their count in storeys of four metres at most.
+        assert_eq!(cycle("house", "14", "2"), 4);
+        assert_eq!(cycle("apartments", "30", "4"), 4);
         assert_eq!(cycle("apartments", "22", "5"), 4);
         assert_eq!(cycle("apartments", "17", "5"), 3);
         // An office may have storeys of five metres, and so may an untyped building.
         assert_eq!(cycle("office", "30", "5"), 5);
         assert_eq!(cycle("yes", "20", "3"), 5);
+        // Storeys a wall of `h` rows shows: the ground floor, then each with a window row.
+        let shown = |h: i32, c: i32| 1 + (h - GROUND_FLOOR_BONUS - 2) / c;
+        // Thirty metres of four storeys: the walls stop over the fourth.
+        let walls = counted_walls(30, 30, 4, 4, 1.0);
+        assert_eq!((walls, shown(walls, 4)), (19, 4));
+        // A gabled house of two storeys at 14 m, its roof's three metres off the walls.
+        let walls = counted_walls(11, 14, 2, 4, 1.0);
+        assert_eq!((walls, shown(walls, 4)), (11, 2));
+        // Three storeys in 10 m: a roof's rise does not take the third.
+        let walls = counted_walls(9, 10, 3, 3, 1.0);
+        assert_eq!((walls, shown(walls, 3)), (10, 3));
+        let tags = |pairs: &[(&str, &str)]| way_with_tags(pairs).tags;
+        let both = tags(&[("height", "10"), ("building:levels", "3")]);
+        assert_eq!(counted_levels(&both, 0), Some(3));
+        assert_eq!(counted_levels(&both, 4), None);
+        assert_eq!(counted_levels(&tags(&[("building:levels", "3")]), 0), None);
+        let half = tags(&[("height", "10"), ("building:levels", "2.5")]);
+        assert_eq!(counted_levels(&half, 0), None);
     }
 
     // height spans walls plus roof; roof:height comes off the wall span
