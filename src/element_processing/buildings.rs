@@ -1016,13 +1016,6 @@ fn shop_or_office(building_type: &str) -> bool {
     matches!(building_type, "office" | "commercial" | "retail")
 }
 
-/// `roof:levels=0`: the mapper counted no storey under the roof.
-fn no_roof_storeys(tags: &HashMap<String, String>) -> bool {
-    tags.get("roof:levels")
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .is_some_and(|l| l == 0.0)
-}
-
 /// Whether a point mapped inside names a business: a shop, a cafe, a bank, an office.
 fn hosts_business(tenants: &[Tenant]) -> bool {
     tenants
@@ -3253,8 +3246,7 @@ impl BuildingStyle {
         {
             // Parts with an explicit top are modeled volumes, flat by default
             (RoofType::Flat, false)
-        } else if roof_ctx.enclosed || (shop_or_office(roof_kind) && no_roof_storeys(&element.tags))
-        {
+        } else if roof_ctx.enclosed {
             (RoofType::Flat, false)
         } else if let Some(choice) = european_default_roof(
             element,
@@ -29973,7 +29965,7 @@ mod style_tests {
         }
     }
 
-    // Roofs the tags settle: a shop or office deck, a North American business block, a French mansard.
+    // Roofs the tags settle: a North American business block, a French mansard; `roof:levels=0` alone none.
     #[test]
     fn roofs_follow_what_the_tags_say() {
         use crate::element_processing::building_test_support::rect_way;
@@ -30023,13 +30015,24 @@ mod style_tests {
             ("building:levels", "2"),
             ("roof:levels", "0"),
         ];
+        let shop = [("building", "retail"), ("roof:levels", "0")];
+        let czech = RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::CentralEast,
+            ..RoofContext::default()
+        };
         let block = [
             ("building", "apartments"),
             ("building:levels", "6"),
             ("roof:levels", "1"),
         ];
         for seed in 0..40u64 {
-            assert_eq!(roof(&office, britain, seed), RoofType::Flat, "{seed}");
+            assert_eq!(
+                roof(&office, britain, seed),
+                roof(&office[..2], britain, seed),
+                "{seed}"
+            );
+            assert_eq!(roof(&shop, czech, seed), roof(&shop[..1], czech, seed));
             assert_eq!(roof(&[("building", "yes")], ohio, seed), RoofType::Flat);
             assert_eq!(roof(&block, paris, seed), RoofType::Mansard, "{seed}");
         }
