@@ -492,11 +492,36 @@ pub enum Road {
     Major,
 }
 
+/// What the street a building fronts is, as far as shops at its foot go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Frontage {
+    /// No street within reach, or none read.
+    #[default]
+    Unknown,
+    /// A street of homes: `residential` or `living_street`.
+    Homes,
+    /// A through road below the main ones.
+    Through,
+    /// A main road or a pedestrian street.
+    Main,
+}
+
+fn frontage_of(tags: &HashMap<String, String>) -> Frontage {
+    match tags.get("highway").map(String::as_str) {
+        Some("residential" | "living_street") => Frontage::Homes,
+        Some(
+            "trunk" | "trunk_link" | "primary" | "primary_link" | "secondary" | "secondary_link"
+            | "pedestrian",
+        ) => Frontage::Main,
+        _ => Frontage::Through,
+    }
+}
+
 /// Street and run of every building fronting a street, read once from the whole map.
 #[derive(Default)]
 pub struct RowRuns {
-    /// Each building's run and its place along its cluster.
-    by_way: FnvHashMap<u64, (u32, u32)>,
+    /// Each building's run, its place along its cluster and the street it fronts.
+    by_way: FnvHashMap<u64, (u32, u32, Frontage)>,
     runs: Vec<RunInfo>,
 }
 
@@ -518,6 +543,7 @@ pub struct RunId {
     pub cluster: u64,
     pub slot: u32,
     pub road: Road,
+    pub frontage: Frontage,
 }
 
 /// Highways a house fronts, by class.
@@ -662,6 +688,7 @@ struct Fronting<'a> {
     bbox: [f64; 4],
     street: u64,
     road: Road,
+    frontage: Frontage,
     centre: Pt,
     /// The street's direction where the building fronts it.
     dir: Pt,
@@ -669,7 +696,7 @@ struct Fronting<'a> {
 
 impl RowRuns {
     pub fn get(&self, id: u64) -> Option<RunId> {
-        let &(run, slot) = self.by_way.get(&id)?;
+        let &(run, slot, frontage) = self.by_way.get(&id)?;
         let r = self.runs[run as usize];
         Some(RunId {
             street: r.street,
@@ -677,6 +704,7 @@ impl RowRuns {
             cluster: r.cluster,
             slot,
             road: r.road,
+            frontage,
         })
     }
 
@@ -817,6 +845,7 @@ impl RowRuns {
                     bbox,
                     street: mix(groups[street as usize].0, u64::from(side)),
                     road: street_class(&streets[street as usize].tags).unwrap_or(Road::Local),
+                    frontage: frontage_of(&streets[street as usize].tags),
                     centre,
                     dir: unit(a, b),
                 })
@@ -825,7 +854,8 @@ impl RowRuns {
         let mut out = Self::default();
         if one_world {
             for f in &fronting {
-                out.by_way.insert(f.id, (out.runs.len() as u32, 0));
+                out.by_way
+                    .insert(f.id, (out.runs.len() as u32, 0, f.frontage));
                 out.runs.push(RunInfo {
                     street: None,
                     run: mix(f.id, 0x501E),
@@ -906,8 +936,10 @@ impl RowRuns {
                         .unwrap_or(Road::Local),
                 });
                 for (i, &m) in chunk.iter().enumerate() {
-                    out.by_way
-                        .insert(fronting[m].id, (index, (k * size + i) as u32));
+                    out.by_way.insert(
+                        fronting[m].id,
+                        (index, (k * size + i) as u32, fronting[m].frontage),
+                    );
                 }
             }
         }

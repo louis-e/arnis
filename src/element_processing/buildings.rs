@@ -694,7 +694,7 @@ pub(crate) struct RoofContext {
     pub enclosed: bool,
     /// An old row house whose run takes a kit, as known before its wall is chosen.
     pub row: Option<row_houses::RowRun>,
-    /// A shop, cafe, bank or office is mapped inside it.
+    /// A shop, cafe, bank or office is mapped inside it and it fronts a through road.
     pub business: bool,
 }
 
@@ -4198,6 +4198,8 @@ fn pick_ground_floor(
     facade: &FacadePlan,
     scale: f64,
     group_seed: u64,
+    street_shop: bool,
+    frontage: row_houses::Frontage,
 ) -> GroundFloor {
     if matches!(
         category,
@@ -4225,8 +4227,59 @@ fn pick_ground_floor(
     if tagged_shop {
         return GroundFloor::Shopfront;
     }
-    let corner = facade.corner.is_some();
-    let chance = match category {
+    // A North American house keeps its front door, and so do flats set back from the street.
+    let american_home = region == BuildingRegion::NorthAmerica
+        && (matches!(
+            BuildingCategory::building_type(element),
+            "house" | "terrace" | "semidetached_house" | "detached" | "townhouse"
+        ) || (category == BuildingCategory::Residential
+            && facade
+                .front_segment
+                .and_then(|i| facade.segments[i].as_ref())
+                .and_then(|s| s.road_dist)
+                .is_some_and(|d| f64::from(d) > 4.0 * scale)));
+    let chance = shop_chance(
+        category,
+        floors,
+        region,
+        attached,
+        facade.corner.is_some(),
+        american_home,
+        frontage,
+        street_shop,
+    );
+    if chance > 0.0 && element_rng(group_seed ^ 0x5709_EF90_0000_0002).random_bool(chance) {
+        GroundFloor::Shopfront
+    } else {
+        GroundFloor::Plain
+    }
+}
+
+/// Odds of a shopfront from a building's kind, row and street, and a shop mapped inside it.
+#[allow(clippy::too_many_arguments)]
+fn shop_chance(
+    category: BuildingCategory,
+    floors: i32,
+    region: BuildingRegion,
+    attached: bool,
+    corner: bool,
+    american_home: bool,
+    frontage: row_houses::Frontage,
+    street_shop: bool,
+) -> f64 {
+    use row_houses::Frontage;
+    let fronts_shops = matches!(
+        category,
+        BuildingCategory::Residential
+            | BuildingCategory::Default
+            | BuildingCategory::Commercial
+            | BuildingCategory::Office
+            | BuildingCategory::Hotel
+    );
+    if street_shop && fronts_shops && !american_home {
+        return 1.0;
+    }
+    match category {
         BuildingCategory::Commercial | BuildingCategory::Hotel => {
             if corner {
                 0.85
@@ -4234,43 +4287,39 @@ fn pick_ground_floor(
                 0.65
             }
         }
-        BuildingCategory::Office => 0.40,
-        // A North American house keeps its front door, and so do flats set back from the street.
-        BuildingCategory::Residential | BuildingCategory::Default
-            if region == BuildingRegion::NorthAmerica
-                && (matches!(
-                    BuildingCategory::building_type(element),
-                    "house" | "terrace" | "semidetached_house" | "detached" | "townhouse"
-                ) || (category == BuildingCategory::Residential
-                    && facade
-                        .front_segment
-                        .and_then(|i| facade.segments[i].as_ref())
-                        .and_then(|s| s.road_dist)
-                        .is_some_and(|d| f64::from(d) > 4.0 * scale))) =>
-        {
-            0.0
-        }
+        // A free-standing office block opens onto its lobby, not a row of shops.
+        BuildingCategory::Office if attached => 0.40,
+        BuildingCategory::Residential | BuildingCategory::Default if american_home => 0.0,
         BuildingCategory::Residential | BuildingCategory::Default
             if floors >= 3 && (attached || corner) =>
         {
-            let base = match region {
+            let base: f64 = match region {
                 BuildingRegion::NorthAmerica => 0.60,
                 BuildingRegion::Europe => 0.45,
                 BuildingRegion::Other => 0.30,
             };
-            if corner {
-                base + 0.15
-            } else {
-                base
+            let base = if corner { base + 0.15 } else { base };
+            match frontage {
+                // A street of homes keeps its shops to the corners.
+                Frontage::Homes if !corner => 0.0,
+                // Main roads and shopping streets line their ground floors with shops.
+                Frontage::Main => base.max(0.75),
+                _ => base,
             }
         }
         _ => 0.0,
-    };
-    if chance > 0.0 && element_rng(group_seed ^ 0x5709_EF90_0000_0002).random_bool(chance) {
-        GroundFloor::Shopfront
-    } else {
-        GroundFloor::Plain
     }
+}
+
+/// Whether a shop, a cafe or a bank is mapped inside at street level.
+fn street_shop(tenants: &[Tenant]) -> bool {
+    tenants.iter().any(|t| {
+        t.level.is_none_or(|l| l == 0)
+            && matches!(
+                t.use_,
+                Use::Shop(_) | Use::Supermarket | Use::Food(_) | Use::Bank
+            )
+    })
 }
 
 /// Fascia band (and sign zone) of a plain low shop or hall: two rows, three on a tall hall.
@@ -16524,8 +16573,16 @@ pub fn generate_buildings(
             order: run_id.map_or((group_seed, 0), |r| (r.cluster, r.slot)),
         }
     };
+    // A business on a street of homes is a home business; on a through road a commercial block.
     let roof_ctx = RoofContext {
         row: row_houses::row_run(&row_facts),
+        business: roof_ctx.business
+            && run_id.is_some_and(|r| {
+                matches!(
+                    r.frontage,
+                    row_houses::Frontage::Through | row_houses::Frontage::Main
+                )
+            }),
         ..roof_ctx
     };
     let style = BuildingStyle::resolve(
@@ -17066,6 +17123,8 @@ pub fn generate_buildings(
             &facade,
             scale_factor,
             group_seed,
+            street_shop(ctx.interior_uses.tenants(element.id)),
+            run_id.map_or(row_houses::Frontage::Unknown, |r| r.frontage),
         )
     } else {
         GroundFloor::Plain
@@ -29201,6 +29260,54 @@ mod style_tests {
         assert_eq!(punched_rhythm(Portrait, false, true).pier, 2);
         assert_eq!(punched_rhythm(Portrait, true, true).pier, 3);
         assert_eq!(punched_rhythm(Wide, false, false).pier, 2);
+    }
+
+    #[test]
+    fn a_shopfront_needs_a_shop_mapped_or_a_street_that_keeps_them() {
+        use crate::element_processing::subprocessor::interior::uses::{Eatery, Goods};
+        use row_houses::Frontage;
+        use BuildingCategory::{Default, Office};
+        let na = BuildingRegion::NorthAmerica;
+        let row =
+            |frontage, corner| shop_chance(Default, 4, na, true, corner, false, frontage, false);
+        assert_eq!(row(Frontage::Homes, false), 0.0);
+        assert!(row(Frontage::Main, false) >= 0.75);
+        assert_eq!(row(Frontage::Through, false), 0.60);
+        // A corner shop on a street of homes keeps its odds.
+        assert_eq!(row(Frontage::Homes, true), 0.75);
+        let eu = BuildingRegion::Europe;
+        let office = |attached| {
+            shop_chance(
+                Office,
+                3,
+                eu,
+                attached,
+                true,
+                false,
+                Frontage::Unknown,
+                false,
+            )
+        };
+        assert_eq!(office(false), 0.0);
+        assert!(office(true) > 0.0);
+        let at = |use_, level| Tenant {
+            use_,
+            x: 0,
+            z: 0,
+            level,
+        };
+        assert!(street_shop(&[at(Use::Food(Eatery::Cafe), None)]));
+        assert!(street_shop(&[at(Use::Shop(Goods::Bakery), Some(0))]));
+        assert!(!street_shop(&[at(Use::Shop(Goods::Books), Some(2))]));
+        assert!(!street_shop(&[at(Use::Office, None)]));
+        // A shop mapped inside fronts a block, not a house, a church or a hospital.
+        let mapped = |category, home| {
+            shop_chance(category, 2, na, false, false, home, Frontage::Homes, true)
+        };
+        assert_eq!(mapped(Default, false), 1.0);
+        assert_eq!(mapped(Default, true), 0.0);
+        assert_eq!(mapped(BuildingCategory::House, false), 0.0);
+        assert_eq!(mapped(BuildingCategory::Religious, false), 0.0);
     }
 
     #[test]
