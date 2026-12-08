@@ -739,7 +739,7 @@ pub(crate) struct RoofContext {
     pub enclosed: bool,
     /// An old row house whose run takes a kit, as known before its wall is chosen.
     pub row: Option<row_houses::RowRun>,
-    /// A shop, cafe, bank or office is mapped inside it and it fronts a through road.
+    /// A shop, cafe, bank or office is inside it, on a through road where streets are ranked.
     pub business: bool,
 }
 
@@ -948,11 +948,12 @@ fn regional_default_roof(
     }
     let footprint_m2 = footprint_size as f64 / (ctx.scale * ctx.scale);
     let height_m = f64::from(building_height) / ctx.scale;
-    // A small, low, free-standing `building=yes` is mostly a house.
+    // A small, low, free-standing `building=yes` is mostly a house, unless a business is in it.
     let house = is_house_type(building_type)
         || building_type == "terrace"
         || (matches!(building_type, "yes" | "residential")
             && !ctx.attached
+            && !ctx.business
             && footprint_m2 <= 220.0
             && height_m <= 11.0);
     let modern = matches!(era, ArchEra::PostWarPanel | ArchEra::Contemporary);
@@ -987,6 +988,19 @@ fn regional_default_roof(
         RoofType::Hipped
     };
     Some((roof, true))
+}
+
+/// Widest street front of a house that turns its gable to the street, in metres.
+const GABLE_FRONT_MAX_M: f64 = 8.0;
+
+/// Whether a house in the gabled north and middle of Europe on a narrow deep plot faces its gable out.
+fn gable_to_street(materials: MaterialRegion, front_m: f64, footprint_m2: f64) -> bool {
+    matches!(
+        materials,
+        MaterialRegion::BrickNorth | MaterialRegion::Central | MaterialRegion::CentralEast
+    ) && front_m > 0.0
+        && front_m <= GABLE_FRONT_MAX_M
+        && footprint_m2 >= 1.5 * front_m * front_m
 }
 
 /// Offices, shops and commercial blocks, whose roofs are mostly flat decks.
@@ -17060,16 +17074,17 @@ pub fn generate_buildings(
         }
     };
     let frontage_m = row_facts.frontage_m;
-    // A business on a street of homes is a home business; on a through road a commercial block.
+    // A business is a home business on a street of homes, a shop building on a through road or where streets go unranked.
     let roof_ctx = RoofContext {
         row: row_houses::row_run(&row_facts),
         business: roof_ctx.business
-            && run_id.is_some_and(|r| {
-                matches!(
-                    r.frontage,
-                    row_houses::Frontage::Through | row_houses::Frontage::Main
-                )
-            }),
+            && (roof_ctx.materials.roof_habit().is_some()
+                || run_id.is_some_and(|r| {
+                    matches!(
+                        r.frontage,
+                        row_houses::Frontage::Through | row_houses::Frontage::Main
+                    )
+                })),
         ..roof_ctx
     };
     let style = BuildingStyle::resolve(
@@ -18605,13 +18620,32 @@ pub fn generate_buildings(
         // Terraced fabric prefers its ridge parallel to the fronting street.
         // Its front is the outline's: stepped walls choose none of their own.
         let front_plan = outline_facade.as_ref().unwrap_or(&facade);
+        // A narrow deep house turns its gable to the street its frontage was measured on.
+        let front_axis = front_plan
+            .front_segment
+            .and_then(|i| front_plan.segments[i].as_ref())
+            .map(|seg| seg.normal.0 == 0);
+        let gable_front = matches!(
+            category,
+            BuildingCategory::House
+                | BuildingCategory::Residential
+                | BuildingCategory::Default
+                | BuildingCategory::Commercial
+        ) && gable_to_street(
+            roof_ctx.materials,
+            frontage_m,
+            cached_footprint_size as f64 / (scale_factor * scale_factor),
+        );
         let preferred_ridge_along_x =
             if matches!(building_type, "terrace" | "semidetached_house") || roof_ctx.attached {
                 front_plan
                     .ridge_front
                     .or(front_plan.front_segment)
                     .and_then(|i| front_plan.segments[i].as_ref())
-                    .map(|seg| seg.normal.0 == 0)
+                    .map(|seg| {
+                        let along = seg.normal.0 == 0;
+                        along != (gable_front && front_axis == Some(along))
+                    })
             } else {
                 None
             }
@@ -25395,6 +25429,49 @@ mod height_tests {
             regional_roof("house", R::Korea, t, 100, 9, 5),
             regional_roof("house", R::Korea, t, 100, 9, 5)
         );
+    }
+
+    // A building with a shop or cafe in it is no house, however small.
+    #[test]
+    fn a_business_inside_takes_the_block_habit() {
+        let way = way_with_tags(&[("building", "yes")]);
+        let pitched = |materials: MaterialRegion, business| {
+            let ctx = RoofContext {
+                region: materials.building_region(),
+                materials,
+                business,
+                ..RoofContext::default()
+            };
+            (0..400u64)
+                .filter(|&seed| {
+                    regional_default_roof(
+                        &way,
+                        "yes",
+                        ArchEra::Unknown,
+                        Climate::Temperate,
+                        8,
+                        200,
+                        seed,
+                        ctx,
+                    )
+                    .unwrap()
+                    .1
+                })
+                .count()
+        };
+        assert!(pitched(MaterialRegion::MiddleEast, false) > 0);
+        assert_eq!(pitched(MaterialRegion::MiddleEast, true), 0);
+        assert!(pitched(MaterialRegion::Japan, true) < pitched(MaterialRegion::Japan, false) / 2);
+    }
+
+    #[test]
+    fn narrow_deep_houses_of_the_north_turn_their_gable_to_the_street() {
+        use MaterialRegion as R;
+        assert!(gable_to_street(R::BrickNorth, 5.4, 69.0));
+        assert!(gable_to_street(R::Central, 6.0, 90.0));
+        assert!(!gable_to_street(R::BrickNorth, 10.0, 160.0));
+        assert!(!gable_to_street(R::BrickNorth, 7.0, 60.0));
+        assert!(!gable_to_street(R::BritishIsles, 5.0, 75.0));
     }
 
     // Europe, North America and the unmapped rest keep their own rules, and
