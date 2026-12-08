@@ -772,11 +772,11 @@ impl Default for RoofContext {
 
 /// Roof of a building that counts storeys in its roof (`roof:levels`) but
 /// names no shape, used where the default rules would leave a flat lid,
-/// which has no room for them, and where it is a mansard. A pre-war
+/// which has no room for them, or where it is a mansard. A pre-war
 /// North American row house carries its attic storeys in a mansard, as do
 /// an ornate European building with two or more and a French town block;
-/// otherwise a terraced row is gabled and a free-standing building hipped. None without the tag, for
-/// `roof:levels=0`, and for parts, whose volumes are modelled.
+/// otherwise a terraced row is gabled and a free-standing building hipped.
+/// None without the tag, for `roof:levels=0`, and for parts, whose volumes are modelled.
 fn roof_levels_roof(
     element: &ProcessedWay,
     era: ArchEra,
@@ -1005,7 +1005,7 @@ fn regional_default_roof(
 /// Widest street front of a house that turns its gable to the street, in metres.
 const GABLE_FRONT_MAX_M: f64 = 8.0;
 
-/// Whether an old or tall house in the gabled north and middle of Europe on a narrow deep plot faces its gable out.
+/// Whether an old or tall house on a narrow deep plot in the gabled north faces its gable out.
 fn gable_to_street(
     materials: MaterialRegion,
     front_m: f64,
@@ -1275,8 +1275,7 @@ const NA_TRADITIONAL_WALLS: WallPool = &[
     (SMOOTH_STONE, 2),
 ];
 
-/// North American main-street business blocks: red brick first, buff brick, a stone or
-/// terracotta front here and there.
+/// North American main-street business blocks: red brick first, buff brick, some stone fronts.
 const MAIN_STREET_WALLS: WallPool = &[
     (BRICK, 50),
     (MUD_BRICKS, 8),
@@ -1468,8 +1467,7 @@ const NORDIC_TRADITIONAL_WALLS: WallPool = &[
     (MUD_BRICKS, 3),
 ];
 
-/// Norwegian, Swedish and Finnish houses: weatherboard painted white, grey, yellow and falu
-/// red, or stained brown; some brick.
+/// Nordic houses: weatherboard painted white, grey, yellow and falu red, or stained; some brick.
 const NORDIC_HOUSE_WALLS: WallPool = &[
     (WHITE_CONCRETE, 18),
     (CALCITE, 4),
@@ -1518,8 +1516,7 @@ const EU_MODERN_WALLS: WallPool = &[
     (YELLOW_TERRACOTTA, 2),
 ];
 
-/// Post-war and contemporary offices in Europe and North America: metal and stone panels,
-/// render, the odd brick block of the eighties.
+/// Post-war and contemporary offices in Europe and North America: metal and stone panels, render.
 const MODERN_OFFICE_WALLS: WallPool = &[
     (LIGHT_GRAY_CONCRETE, 16),
     (WHITE_CONCRETE, 12),
@@ -2117,8 +2114,7 @@ const CHILE_HOUSE_WALLS: WallPool = &[
     (CYAN_TERRACOTTA, 6),
 ];
 
-/// Chilean old streets: adobe fronts and corrugated iron painted red, ochre, blue-green, pink
-/// and green beside white.
+/// Chilean old streets: adobe and corrugated iron painted in strong colours beside white.
 const CHILE_TRADITIONAL_WALLS: WallPool = &[
     (RED_TERRACOTTA, 10),
     (YELLOW_TERRACOTTA, 10),
@@ -3333,7 +3329,7 @@ impl BuildingStyle {
         } else {
             (RoofType::Flat, false)
         };
-        // Storeys in the roof need a roof to hold them: a flat default gives way, a pitched one only to a mansard.
+        // Roof storeys need a roof: a flat default gives way, a pitched one only to a mansard.
         let defaulted = !element.tags.contains_key("roof:shape")
             && measured_roof.is_none()
             && (preset.roof_type.is_none() || kind_taken)
@@ -4624,8 +4620,7 @@ fn shutters_for(
     })
 }
 
-/// Regions whose houses hang wooden shutters; Nordic, British, Asian and Australasian houses
-/// have none.
+/// Regions whose houses hang wooden shutters.
 fn shuttered_houses(materials: MaterialRegion) -> bool {
     use MaterialRegion as R;
     matches!(
@@ -5510,7 +5505,7 @@ fn narrow_sash_region(materials: MaterialRegion) -> bool {
     )
 }
 
-/// Bays of a row house's run, about one per `bay` blocks: two-wide on one-block piers, else one wide.
+/// Bays of a row house's run, one per `bay` blocks: two-wide on one-block piers, else one wide.
 fn row_front_bays(len: i32, rhythm: BayRhythm, bay: f64) -> BayLayout {
     let plain = BayLayout::plan(len, rhythm);
     let wanted = (f64::from(len - 1) / bay).round() as i32;
@@ -6560,8 +6555,7 @@ fn main_street_pool(
         .then_some(MAIN_STREET_WALLS)
 }
 
-/// A modern office standing free in Europe or North America is clad in panels, not in the
-/// brick or render of the housing round it; in a street row it keeps the row's.
+/// A modern office standing free in Europe or North America is clad in panels.
 fn office_pool(
     category: BuildingCategory,
     typology: WallTypology,
@@ -6681,8 +6675,7 @@ fn wall_typology(
         ctx.materials,
         MaterialRegion::NorthAmerica | MaterialRegion::NorthAmericaSunbelt | MaterialRegion::Canada
     );
-    // Where houses have walls of their own, a small free-standing `building=yes` of a house's
-    // size without a business in it is a house too.
+    // Where houses have walls of their own, a small untyped one with no business inside is a house.
     let house_walls =
         ctx.materials.roof_habit().is_some() || american || ctx.materials == MaterialRegion::Nordic;
     let small_house = category == BuildingCategory::Default
@@ -6864,8 +6857,7 @@ fn pick_district_wall(
         let i = weighted_index(rest.iter().map(|&(_, w)| w), &mut district_rng);
         sub.push(rest.swap_remove(i));
     }
-    // A material that makes a third of the fabric, as brick does in Dutch or Ohio towns,
-    // stands in every street of it.
+    // A material making a third of the fabric stands in every district.
     let total: u32 = weighted.iter().map(|&(_, w)| w).sum();
     if let Some(&lead) = weighted.iter().max_by_key(|&&(_, w)| w) {
         if lead.1 * 10 >= total * 3 && !sub.iter().any(|&(b, _)| b == lead.0) {
@@ -7457,7 +7449,7 @@ fn floor_cycle_for(
         .filter(|l| *l >= 2.0);
     if let (Some(height), Some(levels)) = (parse_building_height_tag(tags), levels) {
         let cycle = ((height - GROUND_FLOOR_BONUS as f64) / levels).floor() as i32;
-        // Homes keep their counted storeys at four metres at most; offices and untyped ones may have five.
+        // Homes' storeys are four metres at most; offices and untyped ones may have five.
         let tallest = if housing_scale(building_type) && building_type != "yes" {
             4
         } else {
@@ -8360,7 +8352,7 @@ const MAX_STOREYS_RISEN: f64 = 2.0;
 /// `floor_cycle`, takes beside tagged neighbours whose walls are
 /// `neighbours_m` tall: halfway up to their median, in whole storeys, two
 /// at most and never past seven, where that is taller than its own.
-/// Neighbours over twice its height in storeys of four metres stand out of its row and do not count.
+/// Neighbours over twice its height in four-metre storeys stand out of its row and do not count.
 /// It never comes down to lower neighbours: met halfway, the garages and
 /// sheds Overture gives three or four metres took a storey off the village
 /// houses they stand against, and left the upper windows half under the eave.
@@ -10219,8 +10211,7 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
         _ => true,
     };
 
-    // A short segment within a block of a neighbour's line, as a node rounded to the grid
-    // leaves a straight front, takes that neighbour's heading, unless the wall bends on.
+    // A segment a block off its neighbour's line, from a node rounded off it, takes its heading.
     let closed = nodes.len() >= 3 && nodes[0].x == nodes[n_seg].x && nodes[0].z == nodes[n_seg].z;
     let beside = |i: usize, back: bool| -> Option<usize> {
         match (back, closed) {
@@ -11462,8 +11453,7 @@ const MEDITERRANEAN_ROOFS: RoofPool = &[
     (MUD_BRICKS, 5),
 ];
 
-/// Norway, Sweden and Finland: black and dark grey first, red tile and sheet second; Danish
-/// red tile is the brick north's.
+/// Norway, Sweden and Finland: black and dark grey first, red tile and sheet second.
 const NORDIC_ROOFS: RoofPool = &[
     (TILE_BRICK, 22),
     (TILE_RED, 8),
@@ -17698,8 +17688,7 @@ pub fn generate_buildings(
     } else {
         GroundFloor::Plain
     };
-    // Shops mapped inside a block front the streets they lie against; a building mapped as a
-    // shop keeps its glass round every street.
+    // Shops mapped inside keep their glass to the streets they lie against.
     if !shop_points.is_empty()
         && ground == GroundFloor::Shopfront
         && !tagged_shop(&element.tags)
@@ -29948,7 +29937,7 @@ mod style_tests {
         }
     }
 
-    // Roofs the tags settle: a North American business block, a French mansard; `roof:levels=0` alone none.
+    // Roofs the tags settle; `roof:levels=0` alone settles none.
     #[test]
     fn roofs_follow_what_the_tags_say() {
         use crate::element_processing::building_test_support::rect_way;
@@ -33501,6 +33490,10 @@ mod facade_integration_tests {
             // In the lowest row of a window: glass beside it there and in
             // the row above, which no trim stone in the wall has.
             .filter(|&(&(x, y, z), _)| {
+                // A unit is one block; a smooth stone pier runs on up.
+                if world.get(&(x, y + 1, z)) == Some(&SMOOTH_STONE) {
+                    return false;
+                }
                 let glass = |c: (i32, i32, i32)| world.get(&c).is_some_and(|&b| is_glass(b));
                 let beside = |y: i32| {
                     ROOF_SIDES
@@ -33554,12 +33547,7 @@ mod facade_integration_tests {
         assert!(hot > 0, "no window unit on two dozen Mumbai walk-ups");
 
         // Not in Europe, not on offices or modern blocks.
-        // Brick, so no smooth stone pier between two panes reads as a unit.
-        let office: &[(&str, &str)] = &[
-            ("building", "office"),
-            ("building:levels", "6"),
-            ("building:material", "brick"),
-        ];
+        let office: &[(&str, &str)] = &[("building", "office"), ("building:levels", "6")];
         let modern: &[(&str, &str)] = &[
             ("building", "apartments"),
             ("building:levels", "6"),

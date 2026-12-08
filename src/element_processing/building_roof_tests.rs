@@ -452,8 +452,7 @@ mod slopes {
             |e: &WorldEditor, x: i32| (0..6).any(|y| name(e, x, y, SOUTH).contains("glass"));
         let glazed: Vec<i32> = (22..=46).filter(|&x| below(&editor, x)).collect();
         assert!(glazed.len() >= 4, "{glazed:?}");
-        // Each basement window sits under a window of the ground floor, whose glass may stand a
-        // block back behind its frame.
+        // Each basement window sits under a ground-floor window, its glass maybe a block back.
         for &x in &glazed {
             assert!(
                 (7..12).any(|y| [SOUTH, SOUTH - 1]

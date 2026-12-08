@@ -256,7 +256,7 @@ fn area_rank(use_: Use) -> u8 {
 }
 
 impl InteriorUseIndex {
-    /// Only the tenants of the smallest ground building round each point, for worlds without interiors.
+    /// The tenants of the smallest ground building round each point, for worlds without interiors.
     pub fn tenants_only(elements: &[ProcessedElement], xzbbox: &XZBBox) -> Self {
         let mut tenants: Vec<Tenant> = Vec::new();
         let mut points: FnvHashMap<(i32, i32), Vec<usize>> = FnvHashMap::default();
