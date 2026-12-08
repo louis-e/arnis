@@ -7,6 +7,7 @@
 //! and the tall buildings, so it can tell whether the vanilla build height holds them.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Mutex;
 
@@ -62,8 +63,13 @@ pub struct StationHint {
 
 impl TerrainHints {
     /// The hints a run's terrain fit wants from its raw OSM data. Models and structures only
-    /// count where the mode builds them.
-    pub fn from_osm(data: &crate::osm_parser::OsmData, args: &crate::args::Args) -> Self {
+    /// count where the mode builds them, and the buildings only while `peaks`' terrain may
+    /// still read a surface model.
+    pub fn from_osm(
+        data: &crate::osm_parser::OsmData,
+        args: &crate::args::Args,
+        peaks: &PeakSource,
+    ) -> Self {
         // The graded ways only matter where the steep-slope detail can run, on Mapterhorn
         // terrain. Terrain-only builds no roads but keeps the waterways.
         let graded = (args.terrain() && !args.aws_only_elevation).then_some(!args.skip_objects());
@@ -103,7 +109,7 @@ impl TerrainHints {
                 Vec::new()
             },
             // Only Mapterhorn says where its source is a surface model.
-            buildings: if args.terrain() && !args.aws_only_elevation {
+            buildings: if args.terrain() && !args.aws_only_elevation && peaks.needs_buildings() {
                 buildings(data)
             } else {
                 Default::default()
@@ -514,7 +520,14 @@ pub(crate) fn extent_m(points: impl Iterator<Item = (f64, f64)>) -> (f64, f64) {
 /// Hints handed to the terrain thread, which runs alongside the OSM fetch.
 pub struct PeakSource {
     rx: Mutex<Option<Receiver<TerrainHints>>>,
+    /// What the terrain thread found its source to be, for the OSM side to skip collecting
+    /// buildings nothing will take out: `UNKNOWN`, `NO_SURFACE_MODEL` or `SURFACE_MODEL`.
+    surface_model: AtomicU8,
 }
+
+const UNKNOWN: u8 = 0;
+const NO_SURFACE_MODEL: u8 = 1;
+const SURFACE_MODEL: u8 = 2;
 
 impl PeakSource {
     /// The sender goes to whoever fetches OSM. Dropping it unsent means no hints.
@@ -524,6 +537,7 @@ impl PeakSource {
             tx,
             PeakSource {
                 rx: Mutex::new(Some(rx)),
+                surface_model: AtomicU8::new(UNKNOWN),
             },
         )
     }
@@ -531,7 +545,19 @@ impl PeakSource {
     pub fn none() -> PeakSource {
         PeakSource {
             rx: Mutex::new(None),
+            surface_model: AtomicU8::new(UNKNOWN),
         }
+    }
+
+    /// The terrain thread says whether its heights hold a surface model to take buildings out of.
+    pub(crate) fn note_surface_model(&self, any: bool) {
+        let state = if any { SURFACE_MODEL } else { NO_SURFACE_MODEL };
+        self.surface_model.store(state, Ordering::Relaxed);
+    }
+
+    /// Whether the buildings may still be needed: not once the terrain found no surface model.
+    pub fn needs_buildings(&self) -> bool {
+        self.surface_model.load(Ordering::Relaxed) != NO_SURFACE_MODEL
     }
 
     /// Waits for the OSM side, once.
@@ -644,7 +670,9 @@ fn buildings(data: &crate::osm_parser::OsmData) -> crate::elevation::surface_mod
         }
         match e.r#type.as_str() {
             "way" if e.nodes.is_some() => ways.push((i, height(tags))),
-            "relation" => {
+            // A multipolygon's rings. A `type=building` relation's parts are counted as the
+            // `building:part` ways they are, and its outline is the parts' outline.
+            "relation" if tags.get("type").map(String::as_str) == Some("multipolygon") => {
                 let rings = e.members.iter().filter(|m| m.r#type == "way");
                 members.extend(rings.map(|m| (m.r#ref, None)));
                 relations.push((i, height(tags)));
@@ -662,50 +690,66 @@ fn buildings(data: &crate::osm_parser::OsmData) -> crate::elevation::surface_mod
             }
         }
     }
-    // A relation's outer or inner ways; the inner rings are courtyards.
+    // A multipolygon's outer or inner ways; the inner rings are courtyards.
     let member_nodes = |i: usize, inner: bool| -> Vec<Vec<u64>> {
         elements[i]
             .members
             .iter()
-            .filter(|m| m.r#type == "way" && (m.role == "inner") == inner)
+            .filter(|m| {
+                m.r#type == "way"
+                    && if inner {
+                        m.role == "inner"
+                    } else {
+                        matches!(m.role.as_str(), "outer" | "")
+                    }
+            })
             .filter_map(|m| members.get(&m.r#ref).copied().flatten())
             .filter_map(|w| elements[w].nodes.clone())
             .collect()
     };
-    // Every node an outline needs, then their coordinates in one pass.
-    let mut coords: HashMap<u64, (f64, f64)> = HashMap::new();
-    let mut need = |nodes: &[u64]| {
-        coords.extend(nodes.iter().map(|&n| (n, (f64::NAN, f64::NAN))));
-    };
+    // Every node an outline needs, sorted, then their coordinates in one pass over the nodes:
+    // half the memory of a map, on a large city millions of nodes.
+    let mut ids: Vec<u64> = Vec::new();
     for &(i, _) in &ways {
-        need(elements[i].nodes.as_deref().unwrap_or_default());
+        ids.extend_from_slice(elements[i].nodes.as_deref().unwrap_or_default());
     }
     for w in members.values().flatten() {
-        need(elements[*w].nodes.as_deref().unwrap_or_default());
+        ids.extend_from_slice(elements[*w].nodes.as_deref().unwrap_or_default());
     }
+    ids.sort_unstable();
+    ids.dedup();
+    ids.shrink_to_fit();
+    let mut at = vec![(f64::NAN, f64::NAN); ids.len()];
     for e in elements.iter().filter(|e| e.r#type == "node") {
-        if let (Some(c), Some(lat), Some(lon)) = (coords.get_mut(&e.id), e.lat, e.lon) {
-            *c = (lat, lon);
+        if let (Ok(k), Some(lat), Some(lon)) = (ids.binary_search(&e.id), e.lat, e.lon) {
+            at[k] = (lat, lon);
         }
     }
-    coords.retain(|_, c| c.0.is_finite());
+    let coord = |n: &u64| {
+        ids.binary_search(n)
+            .ok()
+            .map(|k| at[k])
+            .filter(|c| c.0.is_finite())
+    };
     let mut buildings = Buildings::default();
     for (i, height_m) in ways {
         let nodes = elements[i].nodes.as_deref().unwrap_or_default();
-        buildings.push(
-            [nodes
-                .iter()
-                .filter_map(|n| coords.get(n).copied())
-                .collect()],
-            height_m,
-        );
+        buildings.push([nodes.iter().filter_map(coord).collect()], height_m);
     }
+    // Relations are few: their nodes in the map the ring stitching reads.
     for (i, height_m) in relations {
-        let outer = crate::osm_parser::stitch_rings(member_nodes(i, false), &coords);
+        let (outer, inner) = (member_nodes(i, false), member_nodes(i, true));
+        let coords: HashMap<u64, (f64, f64)> = outer
+            .iter()
+            .chain(&inner)
+            .flatten()
+            .filter_map(|n| Some((*n, coord(n)?)))
+            .collect();
+        let outer = crate::osm_parser::stitch_rings(outer, &coords);
         if outer.is_empty() {
             continue;
         }
-        let inner = crate::osm_parser::stitch_rings(member_nodes(i, true), &coords);
+        let inner = crate::osm_parser::stitch_rings(inner, &coords);
         buildings.push(outer.into_iter().chain(inner), height_m);
     }
     buildings
@@ -956,6 +1000,8 @@ const CONE_SLOPE: f64 = 1.0;
 /// Radius searched for the DEM's own summit, so a peak node a few metres off
 /// the DEM's highest cell is not lifted on top of it.
 const SEARCH_M: f64 = 15.0;
+/// Radius of the dome whose highest point a stretch lands on the tag.
+const GAIN_REACH_M: f64 = 2.0 * DOME_SEARCH_M;
 /// Radius searched for the top of the dome a stretch lifts. GLO-30 can put it a cell
 /// or so off the surveyed summit, where on a steep dome it stands well over the
 /// ground within `SEARCH_M`: Broad Peak's stands 9 m over it.
@@ -1171,26 +1217,35 @@ fn plan_lift(
         };
         SIGMA_M.max(GAUSS_MAX_GRADIENT * (ele - at_node) / max_gradient)
     };
-    let reach_m = if keeps_summit {
-        STRETCH_REACH_M
-    } else {
-        3.0 * sigma
+    // A lift that would cross a One World area's edge is left out, as the neighbour would
+    // not apply it. A wide bump that would falls back to the narrow one first.
+    let fits = |reach: isize| {
+        seam_pad.is_none_or(|pad| {
+            let m = pad + reach as usize;
+            cx >= m && cy >= m && cx + m < w && cy + m < h
+        })
     };
-    let reach = (reach_m / m_per_cell).ceil() as isize;
-    if let Some(pad) = seam_pad {
-        let m = pad + reach as usize;
-        if cx < m || cy < m || cx + m >= w || cy + m >= h {
-            return None;
-        }
+    let reach_of = |reach_m: f64| (reach_m / m_per_cell).ceil() as isize;
+    let (sigma, reach) = if keeps_summit {
+        (sigma, reach_of(STRETCH_REACH_M))
+    } else if fits(reach_of(3.0 * sigma)) {
+        (sigma, reach_of(3.0 * sigma))
+    } else {
+        (SIGMA_M, reach_of(3.0 * SIGMA_M))
+    };
+    if !fits(reach) {
+        return None;
     }
     let shape = if keeps_summit {
         let d_top = ((tx - gx).powi(2) + (ty - gy).powi(2)).sqrt() * m_per_cell;
         let base = dem_top - STRETCH_DEPTH * shortfall;
         // The gain that lands the DEM's top on the tag lifts ground nearer the node, where
         // the stretch is stronger, past it, and the cap cut that flat: a level disc a
-        // hundred metres across on Aconcagua. The highest any cell may get, so the top
-        // keeps its shape and only its highest point reaches the tag.
-        let gain = cells_within(cx, cy, reach, w, h)
+        // hundred metres across on Aconcagua. The highest any cell of the dome may get, so
+        // the top keeps its shape and only its highest point reaches the tag. A knob further
+        // off does not hold the summit down; the cap at the tag takes its top.
+        let dome = reach_of(GAIN_REACH_M).min(reach);
+        let gain = cells_within(cx, cy, dome, w, h)
             .filter_map(|(x, y)| {
                 let v = grid[y][x];
                 let d = ((x as f64 - gx).powi(2) + (y as f64 - gy).powi(2)).sqrt() * m_per_cell;
@@ -1518,7 +1573,7 @@ mod tests {
             let mut cmd = vec!["arnis", "--output-dir", ".", "--bbox", "1,2,3,4"];
             cmd.extend_from_slice(extra);
             let args = crate::args::Args::parse_from(cmd);
-            TerrainHints::from_osm(&data, &args).tall_structures
+            TerrainHints::from_osm(&data, &args, &PeakSource::none()).tall_structures
         };
         assert_eq!(hints(&[]).len(), 4);
         assert_eq!(hints(&["--mode", "geo-only"]).len(), 4);
@@ -1542,7 +1597,9 @@ mod tests {
             let mut cmd = vec!["arnis", "--bbox", "48.1740,11.5530,48.1743,11.5536"];
             cmd.extend_from_slice(extra);
             let args = crate::args::Args::parse_from(cmd);
-            TerrainHints::from_osm(&empty, &args).tall_models.len()
+            TerrainHints::from_osm(&empty, &args, &PeakSource::none())
+                .tall_models
+                .len()
         };
         assert!(models(&[]) > 0);
         assert!(models(&["--no-3d", "--props", "landmark"]) > 0);

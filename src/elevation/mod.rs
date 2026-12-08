@@ -526,6 +526,13 @@ pub fn fetch_elevation_data(
         source_pixels,
         sea_floor,
     } = raw;
+    // Buildings come out of a surface model only, and not in a One World area, where two
+    // areas would take out different amounts along their seam. The OSM side, often still
+    // fetching, then need not collect them.
+    let surface_model = source_pixels
+        .as_ref()
+        .filter(|s| s.any_surface_model() && seam.is_none_or(|s| s.pad == 0));
+    peaks.note_surface_model(surface_model.is_some());
     let (bbox_height_m, bbox_width_m) = geo_distance(bbox.min(), bbox.max());
     // A One World area smooths with the metres per cell of its frame, not of its own
     // bbox, so both sides of a seam use the same sigma.
@@ -552,10 +559,7 @@ pub fn fetch_elevation_data(
     // area: each area sees its own buildings and blocks out its own lattice, and the two
     // would lower the margin they share by different amounts.
     let mut hints = None;
-    if let (Some(source), None) = (
-        source_pixels.as_ref().filter(|s| s.any_surface_model()),
-        seam.filter(|s| s.pad > 0),
-    ) {
+    if let Some(source) = surface_model {
         let mut taken = peaks.take();
         let buildings = std::mem::take(&mut taken.buildings);
         surface_model::take_out_surface(
@@ -603,7 +607,9 @@ pub fn fetch_elevation_data(
     };
 
     if let Some(lc) = land_cover.as_deref_mut() {
-        if let Some(pixel_reach_m) = sea_floor {
+        // Not in a One World area: what is the sea there and where its floor strays inland
+        // is read off each area's own grid, and two areas would lift their margin apart.
+        if let Some(pixel_reach_m) = sea_floor.filter(|_| seam.is_none_or(|s| s.pad == 0)) {
             postprocess::lift_sea_floor(&mut height_grid, &lc.grid, m_per_cell, pixel_reach_m);
         }
         // The land-cover Gaussian is the slowest elevation step on big areas;

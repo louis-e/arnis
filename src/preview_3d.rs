@@ -87,7 +87,8 @@ pub fn build_preview_payload(bbox_text: &str, aws_only: bool) -> Result<Vec<u8>,
 
     let _mute = ProgressMute::new();
 
-    // The same source as a real run, so the preview shows the terrain it will get.
+    // The same source as a real run, so the preview shows the terrain it will get, but for
+    // the buildings and trees a run takes out of GLO-30: it reads neither OSM nor land cover.
     let source_mode = if aws_only {
         crate::elevation::SourceMode::AwsOnly
     } else {

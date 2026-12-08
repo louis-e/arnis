@@ -16,6 +16,10 @@
 //! filter cannot do the same: a building block or a wood 30 m wide and a hill 30 m wide look
 //! alike at 30 m, and a lower envelope wore down real hills by tens of metres.
 //!
+//! Water GLO-30 sees, 30 m wide and more, is a surface already and keeps its height, and the
+//! land along it comes down no lower than it. Smaller water, a pool among the roofs, is
+//! under a pixel that saw the roofs and comes out with them.
+//!
 //! Terrain models are of the bare earth already and keep their heights.
 
 use super::provider::SourcePixels;
@@ -81,6 +85,18 @@ const SPREAD_M: f64 = 15.0;
 /// heights would take hundreds.
 const BLOCK_M: f64 = 6.0;
 const MAX_BLOCKS: usize = 2048;
+/// Land near water stays over it: no lower than its level and this much, less this share of
+/// the distance from it. A bank stands over its water, and a city or a forest taken down past
+/// a lake's or a river's level would stand under it behind a wall of water: Singapore's banks
+/// went 3 m under its reservoirs. Gathered per block, so the land comes down to it gradually.
+/// Past the reach the floor is far under the water and holds nothing.
+const BANK_M: f64 = 0.5;
+const BANK_SLOPE: f64 = 0.1;
+const BANK_REACH_M: f64 = 200.0;
+/// Water at least this wide is a surface GLO-30 sees: Copernicus flattened its lakes and
+/// rivers from about that width. It keeps its height and holds its banks up. A swimming pool
+/// or a fountain lies within a pixel, which sees the roofs around it, and comes out with them.
+const RESOLVED_WATER_M: f64 = 30.0;
 
 /// Lowers `heights` (metres, rows north to south over `bbox`) where `source` says they come
 /// from a surface model, by the `buildings` and the trees standing there: the canopy map's
@@ -158,6 +174,7 @@ pub(crate) fn take_out_surface(
     let open = |x: usize, y: usize| {
         land_cover.is_none_or(|lc| !matches!(lc[y][x], LC_WATER | LC_TREE_COVER))
     };
+    let water = |x: usize, y: usize| land_cover.is_some_and(|lc| lc[y][x] == LC_WATER);
     // Per block: what stands on the ground, the mean height, and the share of open land.
     let block_rows: Vec<BlockRow> = (0..bh)
         .into_par_iter()
@@ -168,6 +185,7 @@ pub(crate) fn take_out_surface(
             let mut heights_sum = vec![0.0f64; bw];
             let mut finite = vec![0u32; bw];
             let mut opens = vec![0u32; bw];
+            let (mut water_sum, mut waters) = (vec![0.0f64; bw], vec![0u32; bw]);
             let mut xs: Vec<f64> = Vec::new();
             let (y0, y1) = (j * block, ((j + 1) * block).min(rows));
             for (y, height_row) in heights.iter().enumerate().take(y1).skip(y0) {
@@ -213,6 +231,10 @@ pub(crate) fn take_out_surface(
                     if v.is_finite() {
                         heights_sum[i] += v;
                         finite[i] += 1;
+                        if water(x, y) {
+                            water_sum[i] += v;
+                            waters[i] += 1;
+                        }
                     }
                     opens[i] += u32::from(open(x, y));
                 }
@@ -220,6 +242,18 @@ pub(crate) fn take_out_surface(
             let block_rows = (y1 - y0) as f64;
             let mut ground = vec![f64::NAN; bw];
             let mut open_share = vec![0.0f64; bw];
+            let water_level: Vec<f64> = water_sum
+                .iter()
+                .zip(&waters)
+                .map(|(&s, &n)| if n > 0 { s / f64::from(n) } else { f64::NAN })
+                .collect();
+            let water_share: Vec<f64> = waters
+                .iter()
+                .enumerate()
+                .map(|(i, &n)| {
+                    f64::from(n) / (block_rows * (((i + 1) * block).min(cols) - i * block) as f64)
+                })
+                .collect();
             for (i, (s, t)) in sums.iter_mut().zip(&mut tree_sums).enumerate() {
                 let cells = block_rows * (((i + 1) * block).min(cols) - i * block) as f64;
                 *s /= cells;
@@ -234,34 +268,51 @@ pub(crate) fn take_out_surface(
                 trees: tree_sums,
                 ground,
                 open_share,
+                water_level,
+                water_share,
             }
         })
         .collect();
     let (mut built, mut trees, mut ground, mut open_share) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut water_level, mut water_share) = (Vec::new(), Vec::new());
     for row in block_rows {
         built.push(row.buildings);
         trees.push(row.trees);
         ground.push(row.ground);
         open_share.push(row.open_share);
+        water_level.push(row.water_level);
+        water_share.push(row.water_share);
     }
     drop(crossing);
     drop(points);
     let block_m = block as f64 * m_per_cell;
-    let spread = |g: &[Vec<f64>]| super::postprocess::gaussian_blur_grid(g, SPREAD_M / block_m);
-    let (built, trees) = (spread(&built), spread(&trees));
+    let banks = banks(&water_level, &water_share, block_m);
+    drop(water_level);
+    drop(water_share);
+
+    // Each lattice spread as soon as it is complete, the unspread one let go at once: on the
+    // largest grid a lattice is 32 MB.
+    let spread = |g: Vec<Vec<f64>>| super::postprocess::gaussian_blur_grid(&g, SPREAD_M / block_m);
+    let (built, trees) = (spread(built), spread(trees));
     // The buildings no higher than the surface model shows them. The trees stay whole: a
     // forest in a valley stands under the fields around it, and a tree the model is older
     // than is a few metres at most.
-    let mut spread = capped_by_open_ground(built, &trees, &ground, &open_share, block_m);
-    drop(ground);
-    drop(open_share);
+    let mut spread = capped_by_open_ground(built, &trees, ground, open_share, block_m);
     for (row, tree_row) in spread.iter_mut().zip(&trees) {
         for (v, t) in row.iter_mut().zip(tree_row) {
             *v += t;
         }
     }
     drop(trees);
+    // Water the surface model sees keeps its height, also in the blocks along its edge.
+    let keeps_water = |x: usize, y: usize| {
+        let (j, i) = (y / block, x / block);
+        water(x, y)
+            && (j.saturating_sub(1)..=(j + 1).min(bh - 1)).any(|jj| {
+                (i.saturating_sub(1)..=(i + 1).min(bw - 1)).any(|ii| banks.resolved[jj][ii])
+            })
+    };
 
     // Read back bilinearly between block centres, where the source is the surface model.
     let at = |g: usize, n: usize| {
@@ -277,13 +328,21 @@ pub(crate) fn take_out_surface(
             let (mut n, mut sum) = (0usize, 0.0f64);
             for (x, v) in row.iter_mut().enumerate() {
                 let share = source.surface_share(x, y);
-                if share <= 0.0 || !v.is_finite() {
+                if share <= 0.0 || !v.is_finite() || keeps_water(x, y) {
                     continue;
                 }
                 let (i0, i1, tx) = at(x, bw);
                 let top = spread[j0][i0] * (1.0 - tx) + spread[j0][i1] * tx;
                 let bottom = spread[j1][i0] * (1.0 - tx) + spread[j1][i1] * tx;
-                let seen = (top * (1.0 - ty) + bottom * ty) * share;
+                let mut seen = (top * (1.0 - ty) + bottom * ty) * share;
+                // Never under the bank floor, read bilinearly too so it holds the land without
+                // a step; ground already under it keeps its height.
+                let f = &banks.floor;
+                let bank = (f[j0][i0] * (1.0 - tx) + f[j0][i1] * tx) * (1.0 - ty)
+                    + (f[j1][i0] * (1.0 - tx) + f[j1][i1] * tx) * ty;
+                if bank.is_finite() {
+                    seen = seen.min((*v - bank).max(0.0));
+                }
                 if seen > 0.01 {
                     *v -= seen;
                     n += 1;
@@ -303,12 +362,119 @@ pub(crate) fn take_out_surface(
 }
 
 /// One row of blocks: the buildings and the trees standing on the ground in each, its mean
-/// height and its share of open land.
+/// height, its share of open land, and the mean level and share of its water.
 struct BlockRow {
     buildings: Vec<f64>,
     trees: Vec<f64>,
     ground: Vec<f64>,
     open_share: Vec<f64>,
+    water_level: Vec<f64>,
+    water_share: Vec<f64>,
+}
+
+/// Per block, whether it is water the surface model sees, and the lowest the land there may
+/// come down to, `NaN` where no such water is within `BANK_REACH_M`.
+struct Banks {
+    resolved: Vec<Vec<bool>>,
+    floor: Vec<Vec<f64>>,
+}
+
+/// The water at least `RESOLVED_WATER_M` wide, each block of it at the level of the nearest
+/// block that wide inside it, so a river keeps its fall and its edge, where the pixels mix
+/// in the bank, does not count; and out from it, the floor of the land, by the level of its
+/// nearest such water.
+fn banks(level: &[Vec<f64>], share: &[Vec<f64>], block_m: f64) -> Banks {
+    use std::collections::VecDeque;
+    let bh = level.len();
+    let bw = level.first().map_or(0, Vec::len);
+    let water = |j: usize, i: usize| share[j][i] >= 0.5 && level[j][i].is_finite();
+    let neighbours = move |j: usize, i: usize| {
+        (j.saturating_sub(1)..=(j + 1).min(bh - 1))
+            .flat_map(move |jj| (i.saturating_sub(1)..=(i + 1).min(bw - 1)).map(move |ii| (jj, ii)))
+            .filter(move |&n| n != (j, i))
+    };
+    let mut resolved = vec![vec![false; bw]; bh];
+    let mut floor = vec![vec![f64::NAN; bw]; bh];
+    if !(0..bh).any(|j| (0..bw).any(|i| water(j, i))) {
+        return Banks { resolved, floor };
+    }
+    // Blocks of water this many blocks from any land are inside water wide enough.
+    let core = ((RESOLVED_WATER_M / 2.0 / block_m).ceil() as u16).max(1);
+    let mut depth = vec![vec![u16::MAX; bw]; bh];
+    let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
+    for (j, row) in depth.iter_mut().enumerate() {
+        for (i, d) in row.iter_mut().enumerate() {
+            if !water(j, i) {
+                *d = 0;
+                // Only the land along the water starts the search: the rest reaches no further.
+                if neighbours(j, i).any(|(jj, ii)| water(jj, ii)) {
+                    queue.push_back((j, i));
+                }
+            }
+        }
+    }
+    while let Some((j, i)) = queue.pop_front() {
+        let d = depth[j][i] + 1;
+        if d > core {
+            continue;
+        }
+        for (jj, ii) in neighbours(j, i) {
+            if depth[jj][ii] == u16::MAX {
+                depth[jj][ii] = d;
+                queue.push_back((jj, ii));
+            }
+        }
+    }
+    // Through the water from its wide parts, each block at their nearest one's level.
+    let mut source = vec![vec![f64::NAN; bw]; bh];
+    for j in 0..bh {
+        for i in 0..bw {
+            if water(j, i) && depth[j][i] >= core {
+                source[j][i] = level[j][i];
+                resolved[j][i] = true;
+                queue.push_back((j, i));
+            }
+        }
+    }
+    drop(depth);
+    while let Some((j, i)) = queue.pop_front() {
+        for (jj, ii) in neighbours(j, i) {
+            if water(jj, ii) && !resolved[jj][ii] {
+                resolved[jj][ii] = true;
+                source[jj][ii] = source[j][i];
+                queue.push_back((jj, ii));
+            }
+        }
+    }
+    // Out from it over everything else, the floor falling with the distance.
+    let reach = ((BANK_REACH_M / block_m).ceil() as u16).max(1);
+    let mut steps = vec![vec![u16::MAX; bw]; bh];
+    for j in 0..bh {
+        for i in 0..bw {
+            if resolved[j][i] {
+                steps[j][i] = 0;
+                floor[j][i] = source[j][i] + BANK_M;
+                queue.push_back((j, i));
+            }
+        }
+    }
+    while let Some((j, i)) = queue.pop_front() {
+        let s = steps[j][i] + 1;
+        if s > reach {
+            continue;
+        }
+        for (jj, ii) in neighbours(j, i) {
+            if steps[jj][ii] == u16::MAX {
+                steps[jj][ii] = s;
+                source[jj][ii] = source[j][i];
+                // The first blocks of land along the water hold the bank's full height.
+                let away = f64::from(s - 1) * block_m;
+                floor[jj][ii] = source[j][i] + BANK_M - BANK_SLOPE * away;
+                queue.push_back((jj, ii));
+            }
+        }
+    }
+    Banks { resolved, floor }
 }
 
 /// Spreads of the open ground the surface model's own excess is read against: the near one,
@@ -334,8 +500,8 @@ const EXCESS_SLACK_M: f64 = 1.0;
 fn capped_by_open_ground(
     mut seen: Vec<Vec<f64>>,
     trees: &[Vec<f64>],
-    ground: &[Vec<f64>],
-    open_share: &[Vec<f64>],
+    ground: Vec<Vec<f64>>,
+    open_share: Vec<Vec<f64>>,
     block_m: f64,
 ) -> Vec<Vec<f64>> {
     let bh = seen.len();
@@ -351,6 +517,7 @@ fn capped_by_open_ground(
                 .collect()
         })
         .collect();
+    drop(open_share);
     if !reference.iter().flatten().any(|&r| r) {
         return seen;
     }
@@ -359,7 +526,7 @@ fn capped_by_open_ground(
     let mut left = vec![vec![1.0f64; bw]; bh];
     for reach in REFERENCE_M {
         let (weight, excess) =
-            excess_over_open_ground(ground, &|j, i| reference[j][i], bw, bh, block_m, reach);
+            excess_over_open_ground(&ground, &|j, i| reference[j][i], bw, bh, block_m, reach);
         for j in 0..bh {
             for i in 0..bw {
                 let t = left[j][i]
@@ -512,6 +679,106 @@ mod tests {
         // And so does a source that does not say.
         let unknown = SourcePixels::new(vec![SourceRow::default(); 220]);
         assert_eq!(lowered(&block(20.0), &unknown, 12.0), before);
+    }
+
+    #[test]
+    fn a_pool_among_the_roofs_comes_out_with_them() {
+        use crate::land_cover::LC_GRASSLAND;
+        // A pool 10 m across in the middle of the block, at the roofs' height in GLO-30.
+        let mut lc = vec![vec![LC_GRASSLAND; 220]; 220];
+        for row in lc.iter_mut().take(100).skip(90) {
+            for c in row.iter_mut().take(130).skip(120) {
+                *c = LC_WATER;
+            }
+        }
+        let bbox = LLBBox::new(48.0, 9.0, 48.002, 9.003).unwrap();
+        let before = surface(12.0);
+        let mut after = before.clone();
+        let glo30 = source(220, 220, 30.0, true);
+        take_out_surface(
+            &mut after,
+            &bbox,
+            &block(20.0),
+            None,
+            Some(&lc),
+            &glo30,
+            1.0,
+        );
+        let (pool, roof) = (
+            before[95][125] - after[95][125],
+            before[95][115] - after[95][115],
+        );
+        assert!(pool > 5.0 && (pool - roof).abs() < 1.0, "{pool} {roof}");
+    }
+
+    #[test]
+    fn a_bank_comes_down_no_lower_than_its_water() {
+        use crate::land_cover::LC_GRASSLAND;
+        // A lake 80 m wide in the west at 100 m, land a metre over it, and a block on the
+        // bank standing 12 m in GLO-30.
+        let mut lc = vec![vec![LC_GRASSLAND; 220]; 220];
+        for row in lc.iter_mut() {
+            for c in row.iter_mut().take(80) {
+                *c = LC_WATER;
+            }
+        }
+        let mut before: Vec<Vec<f64>> = (0..220)
+            .map(|y| {
+                (0..220)
+                    .map(|x| {
+                        if x < 80 {
+                            100.0
+                        } else if (82..=112).contains(&x) && (80..=110).contains(&y) {
+                            113.0
+                        } else {
+                            101.0
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut b = Buildings::default();
+        let (lat, lon) = (
+            |y: f64| 48.002 - y / 219.0 * 0.002,
+            |x: f64| 9.0 + x / 219.0 * 0.003,
+        );
+        b.push(
+            [vec![
+                (lat(110.0), lon(82.0)),
+                (lat(110.0), lon(112.0)),
+                (lat(80.0), lon(112.0)),
+                (lat(80.0), lon(82.0)),
+            ]],
+            20.0,
+        );
+        let bbox = LLBBox::new(48.0, 9.0, 48.002, 9.003).unwrap();
+        let glo30 = source(220, 220, 30.0, true);
+        // The bank along the water, its first 4 m.
+        let lowest_bank = |after: &[Vec<f64>]| {
+            (60..130)
+                .flat_map(|y| (80..84).map(move |x| after[y][x]))
+                .fold(f64::MAX, f64::min)
+        };
+        let mut after = before.clone();
+        take_out_surface(&mut after, &bbox, &b, None, Some(&lc), &glo30, 1.0);
+        assert!(lowest_bank(&after) > 100.0, "{}", lowest_bank(&after));
+        assert!(
+            after[95][100] < before[95][100] - 5.0,
+            "the block still comes out inland"
+        );
+        assert!(
+            (0..220).all(|y| (0..80).all(|x| after[y][x] == 100.0)),
+            "the lake stays"
+        );
+        // Without the lake the bank goes lower.
+        for row in before.iter_mut() {
+            for v in row.iter_mut().take(80) {
+                *v = 101.0;
+            }
+        }
+        let dry = vec![vec![LC_GRASSLAND; 220]; 220];
+        take_out_surface(&mut before, &bbox, &b, None, Some(&dry), &glo30, 1.0);
+        assert!(lowest_bank(&before) < 99.0, "{}", lowest_bank(&before));
     }
 
     #[test]

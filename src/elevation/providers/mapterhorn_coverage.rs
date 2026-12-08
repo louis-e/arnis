@@ -21,7 +21,16 @@ const COVERAGE_MAX_ZOOM: u8 = 14;
 const MAX_COVERAGE_TILES: usize = 16;
 /// Cached coverage is fetched again after this age, as sources are added.
 const MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
-const MAX_RETRIES: u32 = 3;
+/// Tries per tile and how long one may take: the tiles are a few hundred bytes, so a host
+/// that takes longer is down, and the run goes on without the coverage instead of waiting.
+const MAX_RETRIES: u32 = 2;
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Threads the tiles download on, their own so a stalled host holds up no other work.
+const DOWNLOAD_THREADS: usize = 4;
+
+/// A coverage tile's polygons, each with whether it is GLO-30's.
+type TilePolygons = Vec<(bool, Vec<mvt::Ring>)>;
 
 /// Mapterhorn's source polygons over an area, in normalized web mercator (x east, y south,
 /// both 0..1 across the world), each as its rings.
@@ -33,6 +42,12 @@ pub(crate) struct Coverage {
 }
 
 impl Coverage {
+    /// Whether any source's polygon came in at all. None does over the open sea, or when the
+    /// layer misbehaves, and then nothing is known.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.surface.is_empty() && self.terrain.is_empty()
+    }
+
     /// For each of `ys` (normalized mercator, one per row), which of `xs` (ascending) GLO-30
     /// covers and no terrain model does. Where no polygon at all lies, as over the open sea,
     /// nothing is known and the answer is no.
@@ -125,15 +140,19 @@ pub(crate) fn fetch(bbox: &LLBBox, dir: &Path) -> Result<Coverage, String> {
             env!("CARGO_PKG_VERSION"),
             " (+https://github.com/louis-e/arnis)"
         ))
-        .connect_timeout(std::time::Duration::from_secs(20))
-        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(|e| e.to_string())?;
     let (z, tiles) = tiles(bbox);
     let n = 2f64.powi(i32::from(z));
-    let read: Vec<Vec<(bool, Vec<mvt::Ring>)>> = tiles
-        .par_iter()
-        .map(|&(x, y)| {
+    // One failed tile fails the coverage, so the rest are not waited for.
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let read_tile = |&(x, y): &(u32, u32)| -> Result<TilePolygons, String> {
+        if failed.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("another coverage tile failed".to_string());
+        }
+        let read = (|| {
             let url = COVERAGE_URL
                 .replace("{z}", &z.to_string())
                 .replace("{x}", &x.to_string())
@@ -168,8 +187,37 @@ pub(crate) fn fetch(bbox: &LLBBox, dir: &Path) -> Result<Coverage, String> {
                         .collect::<Vec<_>>()
                 })
                 .collect())
-        })
-        .collect::<Result<_, String>>()?;
+        })();
+        if read.is_err() {
+            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        read
+    };
+    let chunk = tiles.len().div_ceil(DOWNLOAD_THREADS).max(1);
+    let results: Vec<Result<TilePolygons, String>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = tiles
+            .chunks(chunk)
+            .map(|part| scope.spawn(|| part.iter().map(read_tile).collect::<Vec<_>>()))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| {
+                w.join()
+                    .unwrap_or_else(|_| vec![Err("a coverage download panicked".to_string())])
+            })
+            .collect()
+    });
+    // The tile that failed first says why, not one skipped after it.
+    if failed.into_inner() {
+        let errors = results.iter().filter_map(|r| r.as_ref().err());
+        let skipped = "another coverage tile failed";
+        let why = errors
+            .clone()
+            .find(|e| e.as_str() != skipped)
+            .or(errors.clone().next());
+        return Err(why.cloned().unwrap_or_default());
+    }
+    let read: Vec<TilePolygons> = results.into_iter().collect::<Result<_, _>>()?;
     let mut coverage = Coverage {
         surface: Vec::new(),
         terrain: Vec::new(),
@@ -211,7 +259,7 @@ fn cached_or_download(
     let mut last_error = String::new();
     for attempt in 0..MAX_RETRIES {
         if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(500 << (attempt - 1)));
+            std::thread::sleep(std::time::Duration::from_millis(250 << (attempt - 1)));
         }
         let _permit = crate::net::request_permit();
         let response = match client.get(url).send() {
@@ -222,9 +270,9 @@ fn cached_or_download(
             }
         };
         let status = response.status();
-        let bytes = if status.as_u16() == 404 {
-            Vec::new()
-        } else if status.is_success() {
+        // A tile with nothing in it comes as 204. A 404 is a fault of the host's, not cached,
+        // so a glitch cannot turn the coverage off for a month.
+        let bytes = if status.is_success() {
             match response.bytes() {
                 Ok(b) => b.to_vec(),
                 Err(e) => {

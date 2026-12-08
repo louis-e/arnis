@@ -74,8 +74,9 @@ impl ElevationProvider for Mapterhorn {
         std::fs::create_dir_all(&cache_dir)?;
 
         // The source coverage beside the tiles: a few small vector tiles. Not waited for when
-        // the tiles fail, so an outage reaches the fallback as soon as before, and only a few
-        // seconds past the tiles, so a server that stalls holds nothing up.
+        // the tiles fail, so an outage reaches the fallback as soon as before. Otherwise
+        // waited for to the end, so a run comes out the same whenever the coverage arrives;
+        // its short timeouts bound that.
         let (send, coverage) = std::sync::mpsc::channel();
         std::thread::spawn({
             let (bbox, dir) = (*bbox, cache_dir.clone());
@@ -104,9 +105,11 @@ impl ElevationProvider for Mapterhorn {
         let (height_grid, mut source_pixels) =
             sample_grid(bbox, zoom, &outcome, &cache_dir, grid_width, grid_height);
         match coverage
-            .recv_timeout(COVERAGE_WAIT)
-            .unwrap_or_else(|_| Err("it took too long".to_string()))
+            .recv()
+            .unwrap_or_else(|_| Err("its download stopped".to_string()))
         {
+            // Nothing at all came in, as over the open sea: nothing is known.
+            Ok(coverage) if coverage.is_empty() => {}
             Ok(coverage) => {
                 mark_surface_model(bbox, &coverage, &mut source_pixels, grid_width, grid_height)
             }
@@ -690,8 +693,6 @@ fn source_pixel_m(bbox: &LLBBox, z: u8, top_zoom: u8) -> f64 {
     }
 }
 
-/// How long the source coverage is waited for once the tiles are sampled.
-const COVERAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Ground spacing of the lattice the source coverage is read on, and the most points along
 /// its longer side.
 const COVERAGE_LATTICE_M: f64 = 8.0;

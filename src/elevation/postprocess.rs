@@ -198,15 +198,18 @@ pub fn repair_terrain_anomalies(heights: &mut [Vec<f64>], m_per_cell: f64) {
 /// models. GLO-30 is a surface model, with bridges and boats on its water.
 const MEASURED_GROUND_PX_M: f32 = 10.0;
 
-/// Least relief within two cells for a terrain model's water cell to be ground under the
-/// water mask. A terrain model's water is flat to a few centimetres; the foot of a cliff, a
-/// rock or a beach the mask reaches over is not. Where one body of water lies at two levels,
-/// as where a survey's river meets GLO-30's 2 m lower, the higher stays water.
-const GROUND_RELIEF_M: f64 = 0.05;
+/// How far a terrain model's water cell has to stand from the cells on both sides of it, one
+/// or two cells off along a row, a column or a diagonal, to be ground under the water mask.
+/// A terrain model's water is flat; the foot of a cliff, a rock or a beach the mask reaches
+/// over rises or falls through the cell. Both sides, so that a step between two flat levels
+/// of one water, at a survey's seam or a weir, does not count: each cell beside it has one
+/// side level with it. A third of the 4 % of real ground this misses against any relief
+/// within two cells, and none of it on a seam.
+const GROUND_RELIEF_M: f64 = 0.02;
 
-/// Water cells a fine terrain model measured on uneven ground: their water neighbours within
-/// two cells the same model measured differ by `GROUND_RELIEF_M` or more. GLO-30's water
-/// beside a survey's, at another level, does not count. One bit a cell, rows of words.
+/// Water cells a fine terrain model measured on uneven ground, by `GROUND_RELIEF_M` against
+/// cells the same model measured, water or land. GLO-30's water beside a survey's, at another
+/// level, does not count. One bit a cell, rows of words.
 fn uneven_measured_water(
     heights: &[Vec<f64>],
     lc_grid: &[Vec<u8>],
@@ -218,28 +221,55 @@ fn uneven_measured_water(
     if lc_grid.len() != h || lc_grid.iter().any(|r| r.len() != w) {
         return vec![vec![0; w.div_ceil(64)]; h];
     }
+    // Each row's finely measured cells, read off its runs.
+    let measured_row = |y: usize| -> Vec<bool> {
+        let mut row = vec![false; w];
+        let runs = source.row(y).runs();
+        for (k, &(start, px)) in runs.iter().enumerate() {
+            if px <= MEASURED_GROUND_PX_M {
+                let end = runs.get(k + 1).map_or(w, |&(s, _)| s as usize).min(w);
+                row[(start as usize).min(end)..end].fill(true);
+            }
+        }
+        row
+    };
     (0..h)
         .into_par_iter()
         .map(|y| {
             let mut bits = vec![0u64; w.div_ceil(64)];
+            if !lc_grid[y].contains(&LC_WATER)
+                || !source
+                    .row(y)
+                    .runs()
+                    .iter()
+                    .any(|&(_, px)| px <= MEASURED_GROUND_PX_M)
+            {
+                return bits;
+            }
             let (y0, y1) = (y.saturating_sub(REACH), (y + REACH).min(h - 1));
-            let measured = |x: usize, y: usize| source.at(x, y) <= MEASURED_GROUND_PX_M;
+            let measured: Vec<Vec<bool>> = (y0..=y1).map(measured_row).collect();
             for x in 0..w {
-                if lc_grid[y][x] != LC_WATER || !measured(x, y) {
+                if lc_grid[y][x] != LC_WATER || !measured[y - y0][x] {
                     continue;
                 }
-                let (x0, x1) = (x.saturating_sub(REACH), (x + REACH).min(w - 1));
-                let (mut lo, mut hi) = (f64::MAX, f64::MIN);
-                for yy in y0..=y1 {
-                    for xx in x0..=x1 {
-                        let v = heights[yy][xx];
-                        if lc_grid[yy][xx] == LC_WATER && v.is_finite() && measured(xx, yy) {
-                            lo = lo.min(v);
-                            hi = hi.max(v);
-                        }
-                    }
+                let v = heights[y][x];
+                if !v.is_finite() {
+                    continue;
                 }
-                if hi - lo >= GROUND_RELIEF_M {
+                // How far the cell `d` along (`dx`, `dy`) stands from this one, if measured.
+                let off = |d: usize, dx: isize, dy: isize| -> Option<f64> {
+                    let xx = x.checked_add_signed(dx * d as isize).filter(|&xx| xx < w)?;
+                    let yy = y.checked_add_signed(dy * d as isize).filter(|&yy| yy < h)?;
+                    let n = heights[yy][xx];
+                    (measured[yy - y0][xx] && n.is_finite()).then(|| (n - v).abs())
+                };
+                let uneven = (1..=REACH).any(|d| {
+                    [(1, 0), (0, 1), (1, 1), (1, -1)].iter().any(|&(dx, dy)| {
+                        off(d, dx, dy).is_some_and(|a| a >= GROUND_RELIEF_M)
+                            && off(d, -dx, -dy).is_some_and(|b| b >= GROUND_RELIEF_M)
+                    })
+                });
+                if uneven {
                     bits[x / 64] |= 1 << (x % 64);
                 }
             }
@@ -3914,6 +3944,51 @@ mod tests {
         assert!(!surface[150][230]);
         assert!((heights[150][100] - 10.0).abs() < 1e-9);
         assert!(surface[150][100]);
+    }
+
+    #[test]
+    fn a_step_between_two_levels_of_water_is_no_ground() {
+        use crate::elevation::provider::{SourcePixels, SourceRow};
+        // A survey's lake at 10 m in the west and 13 m in the east, as at a seam or a weir,
+        // straight in the north and slanting further south, its mask running up a slope at
+        // the bottom.
+        let n = 80usize;
+        let heights: Vec<Vec<f64>> = (0..n)
+            .map(|y| {
+                (0..n)
+                    .map(|x| {
+                        if y >= 60 {
+                            10.0 + (y - 60) as f64 * 0.5
+                        } else if (y < 30 && x >= 40) || (y >= 30 && x + y >= 70) {
+                            13.0
+                        } else {
+                            10.0
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let lc = vec![vec![LC_WATER; n]; n];
+        let source = SourcePixels::new(
+            (0..n)
+                .map(|_| {
+                    let mut r = SourceRow::default();
+                    r.push(0, 1.0);
+                    r
+                })
+                .collect(),
+        );
+        let uneven = uneven_measured_water(&heights, &lc, &source);
+        let at = |x: usize, y: usize| uneven[y][x / 64] >> (x % 64) & 1 == 1;
+        for y in 0..56 {
+            for x in 0..n {
+                assert!(!at(x, y), "the step at ({x},{y}) counts as ground");
+            }
+        }
+        assert!(
+            at(10, 70) && at(60, 70),
+            "the slope under the mask is ground"
+        );
     }
 
     #[test]

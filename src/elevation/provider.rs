@@ -166,6 +166,7 @@ impl SourcePixels {
     }
 
     /// Source pixel size behind cell (`gx`, `gz`), in metres; infinity where there was none.
+    #[cfg(test)]
     pub fn at(&self, gx: usize, gz: usize) -> f32 {
         let Some(row) = self.rows.get(gz) else {
             return f32::INFINITY;
