@@ -14626,19 +14626,11 @@ fn generate_window_frames(
         if config.surrounds && !wc.stepped {
             let head =
                 |c: ColumnFacade, h: i32| glazed_at(h - 1, config, c) && !glazed_at(h, config, c);
-            // A jamb only where the pier keeps wall between two jambs.
-            let wide_pier = |s: i32| {
-                (1..=2).all(|d| {
-                    let pos = wc.pos - s * d;
-                    (0..wc.upper.len).contains(&pos) && !wc.slot_at(-s * d).is_window()
-                })
-            };
             let neighbours: Vec<ColumnFacade> = if slot.is_window() {
                 vec![col]
             } else {
                 [-1, 1]
                     .into_iter()
-                    .filter(|&s| wide_pier(s))
                     .map(|s| wc.slot_at(s))
                     .filter(|s| s.is_window())
                     .map(|s| ColumnFacade { slot: s, ..col })
