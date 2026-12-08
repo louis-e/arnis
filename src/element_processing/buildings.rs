@@ -1001,14 +1001,21 @@ fn regional_default_roof(
 /// Widest street front of a house that turns its gable to the street, in metres.
 const GABLE_FRONT_MAX_M: f64 = 8.0;
 
-/// Whether a house in the gabled north and middle of Europe on a narrow deep plot faces its gable out.
-fn gable_to_street(materials: MaterialRegion, front_m: f64, footprint_m2: f64) -> bool {
+/// Whether an old or tall house in the gabled north and middle of Europe on a narrow deep plot faces its gable out.
+fn gable_to_street(
+    materials: MaterialRegion,
+    front_m: f64,
+    footprint_m2: f64,
+    storeys: f64,
+    era: ArchEra,
+) -> bool {
     matches!(
         materials,
         MaterialRegion::BrickNorth | MaterialRegion::Central | MaterialRegion::CentralEast
     ) && front_m > 0.0
         && front_m <= GABLE_FRONT_MAX_M
-        && footprint_m2 >= 1.5 * front_m * front_m
+        && footprint_m2 >= 2.0 * front_m * front_m
+        && (storeys >= 3.0 || matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar))
 }
 
 /// Offices, shops and commercial blocks, whose roofs are mostly flat decks.
@@ -18717,6 +18724,8 @@ pub fn generate_buildings(
             roof_ctx.materials,
             frontage_m,
             cached_footprint_size as f64 / (scale_factor * scale_factor),
+            storeys,
+            era,
         );
         let preferred_ridge_along_x =
             if matches!(building_type, "terrace" | "semidetached_house") || roof_ctx.attached {
@@ -25573,13 +25582,24 @@ mod height_tests {
     }
 
     #[test]
-    fn narrow_deep_houses_of_the_north_turn_their_gable_to_the_street() {
+    fn narrow_deep_old_or_tall_houses_turn_their_gable_to_the_street() {
+        use ArchEra::{TraditionalPreWar as Old, Unknown};
         use MaterialRegion as R;
-        assert!(gable_to_street(R::BrickNorth, 5.4, 69.0));
-        assert!(gable_to_street(R::Central, 6.0, 90.0));
-        assert!(!gable_to_street(R::BrickNorth, 10.0, 160.0));
-        assert!(!gable_to_street(R::BrickNorth, 7.0, 60.0));
-        assert!(!gable_to_street(R::BritishIsles, 5.0, 75.0));
+        assert!(gable_to_street(R::BrickNorth, 5.4, 76.0, 2.0, Old));
+        assert!(gable_to_street(R::Central, 6.0, 80.0, 3.0, Unknown));
+        // A post-war row of two-storey houses keeps its shared ridge.
+        assert!(!gable_to_street(R::BrickNorth, 5.4, 76.0, 2.0, Unknown));
+        assert!(!gable_to_street(
+            R::BrickNorth,
+            5.4,
+            76.0,
+            2.0,
+            ArchEra::PostWarPanel
+        ));
+        // Not on a plot less than twice as deep as wide, nor on a wide front.
+        assert!(!gable_to_street(R::BrickNorth, 6.0, 60.0, 3.0, Old));
+        assert!(!gable_to_street(R::BrickNorth, 10.0, 260.0, 3.0, Old));
+        assert!(!gable_to_street(R::BritishIsles, 5.0, 75.0, 3.0, Old));
     }
 
     // Europe, North America and the unmapped rest keep their own rules, and
