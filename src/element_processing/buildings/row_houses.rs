@@ -172,6 +172,36 @@ pub(super) const PAINTED_TERRACE_WALLS: WallPool = &[
     (CLAY, 3),
 ];
 
+/// The eastern rows of New York, Boston, Philadelphia, Baltimore and Washington: red brick and
+/// brownstone, some limestone and buff brick.
+pub(super) const EASTERN_ROW_WALLS: WallPool = &[
+    (BRICK, 45),
+    (BROWN_TERRACOTTA, 20),
+    (POLISHED_GRANITE, 6),
+    (SMOOTH_SANDSTONE, 6),
+    (MUD_BRICKS, 5),
+    (WHITE_TERRACOTTA, 3),
+];
+
+/// Chicago's rows: greystone fronts of pale limestone beside red and buff brick.
+pub(super) const GREYSTONE_ROW_WALLS: WallPool = &[
+    (MUSHROOM_STEM, 22),
+    (LIGHT_GRAY_CONCRETE_POWDER, 8),
+    (BRICK, 30),
+    (MUD_BRICKS, 8),
+    (SMOOTH_SANDSTONE, 6),
+    (BROWN_TERRACOTTA, 4),
+];
+
+/// The walls of an old masonry row of a row-house place, which its run's kit dresses.
+pub(super) fn row_wall_pool(ctx: &RoofContext) -> Option<WallPool> {
+    match ctx.row?.place.tradition {
+        Tradition::EasternRow => Some(EASTERN_ROW_WALLS),
+        Tradition::Greystone => Some(GREYSTONE_ROW_WALLS),
+        _ => None,
+    }
+}
+
 /// Whether a wall is one of the painted colours.
 #[cfg(test)]
 fn is_painted_wall(wall: Block) -> bool {

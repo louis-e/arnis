@@ -222,6 +222,8 @@ pub(crate) enum MaterialRegion {
     /// Argentina, Chile, Uruguay and the Brazilian south: European-style
     /// render, face brick, French clay tile.
     SouthernCone,
+    /// Chile west of the Andes: adobe, timber and corrugated iron painted in strong colours.
+    Chile,
     /// Australia and New Zealand: brick veneer and weatherboard under
     /// terracotta, concrete tile and corrugated steel.
     Australasia,
@@ -298,7 +300,7 @@ impl MaterialRegion {
             R::SubSaharanAfrica => habit(0.75, 0.25, 10.0, 0.65),
             // Concrete slab houses beside clay tile.
             R::LatinAmerica => habit(0.40, 0.10, 10.0, 0.35),
-            R::SouthernCone => habit(0.55, 0.12, 10.0, 0.4),
+            R::SouthernCone | R::Chile => habit(0.55, 0.12, 10.0, 0.4),
             // Pre-revolutionary blocks and many five-storey Soviet blocks
             // carry low hipped sheet roofs; towers are flat.
             R::EastEurope => habit(0.92, 0.55, 23.0, 0.6),
@@ -462,6 +464,18 @@ impl MaterialRegion {
         if british {
             return MaterialRegion::BritishIsles;
         }
+        // Denmark, Schleswig, Skåne and Bornholm build in brick, as the North German coast does.
+        let danish = (54.5..57.8).contains(&lat)
+            && (7.5..15.3).contains(&lon)
+            && (lat < 55.0
+                || (lon < 12.75 && (lat < 56.2 || lon < 11.0))
+                || ((55.3..56.45).contains(&lat) && lon < 14.6)
+                || (lat < 55.35 && lon >= 14.65));
+        // The Polish coast north of 54.5°N: Hel, Gdynia, Łeba.
+        let pomerania = (54.5..55.0).contains(&lat) && (15.3..19.6).contains(&lon);
+        if danish || pomerania {
+            return MaterialRegion::BrickNorth;
+        }
         if lat >= 62.0 || (lat >= 54.5 && lon >= 4.5 && (lon < 21.0 || lat > 59.5)) {
             return MaterialRegion::Nordic;
         }
@@ -473,7 +487,9 @@ impl MaterialRegion {
             && lon < if lat >= 52.0 { 7.05 } else { 6.05 };
         let north_coast = lat >= 53.0 && (7.0..24.0).contains(&lon);
         let westphalia = lat >= 51.7 && (6.0..9.0).contains(&lon);
-        if low_countries || north_coast || westphalia {
+        // The Lower Rhine and the Aachen-Düren bay west of Cologne.
+        let lower_rhine = (50.7..51.7).contains(&lat) && (6.0..6.7).contains(&lon);
+        if low_countries || north_coast || westphalia || lower_rhine {
             return MaterialRegion::BrickNorth;
         }
         // West of the Rhine and the Jura.
@@ -616,10 +632,12 @@ impl MaterialRegion {
             return R::SubSaharanAfrica;
         }
         if (-120.0..=-30.0).contains(&lon) && (-60.0..15.0).contains(&lat) {
-            return if lat < -30.0 {
-                R::SouthernCone
-            } else {
+            return if lat >= -30.0 {
                 R::LatinAmerica
+            } else if lon < Self::andes_border(lat) {
+                R::Chile
+            } else {
+                R::SouthernCone
             };
         }
         // Svalbard.
@@ -627,6 +645,33 @@ impl MaterialRegion {
             return R::Nordic;
         }
         R::Other
+    }
+
+    /// Longitude of the Chilean-Argentine border at `lat`, south of 30°S.
+    fn andes_border(lat: f64) -> f64 {
+        // The islands south of the Beagle Channel are Chilean; Tierra del Fuego is split at 68.6°W.
+        if lat < -54.87 {
+            return -60.0;
+        }
+        if lat < -52.2 {
+            return -68.6;
+        }
+        interpolate(
+            &[
+                (-52.2, -71.9),
+                (-50.0, -73.4),
+                (-48.0, -72.5),
+                (-46.0, -71.8),
+                (-44.0, -71.7),
+                (-41.0, -71.9),
+                (-39.0, -71.4),
+                (-37.0, -71.1),
+                (-35.0, -70.4),
+                (-33.0, -70.0),
+                (-30.0, -69.9),
+            ],
+            lat,
+        )
     }
 
     /// Latitude of the Mongolian-Chinese border at `lon`, traced through
@@ -1182,7 +1227,7 @@ type WallPool = &'static [(Block, u8)];
 /// North American row houses, tenements and shops before the war: red and
 /// buff brick, brownstone, cream stone.
 const NA_TRADITIONAL_WALLS: WallPool = &[
-    (BRICK, 30),
+    (BRICK, 40),
     (POLISHED_GRANITE, 6),
     (SMOOTH_SANDSTONE, 13),
     (SANDSTONE, 3),
@@ -1196,6 +1241,18 @@ const NA_TRADITIONAL_WALLS: WallPool = &[
     (WHITE_CONCRETE, 4),
     (LIGHT_GRAY_CONCRETE, 3),
     (SMOOTH_STONE, 2),
+];
+
+/// North American main-street business blocks: red brick first, buff brick, a stone or
+/// terracotta front here and there.
+const MAIN_STREET_WALLS: WallPool = &[
+    (BRICK, 50),
+    (MUD_BRICKS, 8),
+    (BROWN_TERRACOTTA, 6),
+    (POLISHED_GRANITE, 4),
+    (SMOOTH_SANDSTONE, 6),
+    (WHITE_TERRACOTTA, 4),
+    (MUSHROOM_STEM, 3),
 ];
 
 /// Early skyscrapers, art deco offices and civic buildings: limestone, buff
@@ -1332,18 +1389,18 @@ const BRITISH_TRADITIONAL_WALLS: WallPool = &[
     (LIGHT_GRAY_CONCRETE, 3),
 ];
 
-/// French towns: cream dressed limestone and pale render.
+/// French towns: cream dressed limestone and render in stone tones; cold white is rare.
 const FRANCE_TRADITIONAL_WALLS: WallPool = &[
-    (MUSHROOM_STEM, 18),
-    (SMOOTH_SANDSTONE, 12),
-    (CALCITE, 8),
-    (WHITE_CONCRETE, 12),
-    (WHITE_TERRACOTTA, 7),
-    (LIGHT_GRAY_CONCRETE, 4),
+    (MUSHROOM_STEM, 24),
+    (SMOOTH_SANDSTONE, 16),
+    (CALCITE, 5),
+    (WHITE_CONCRETE, 4),
+    (WHITE_TERRACOTTA, 8),
+    (LIGHT_GRAY_CONCRETE, 2),
     (LIGHT_GRAY_CONCRETE_POWDER, 3),
-    (SANDSTONE, 3),
+    (SANDSTONE, 4),
     (BRICK, 4),
-    (YELLOW_TERRACOTTA, 2),
+    (YELLOW_TERRACOTTA, 3),
 ];
 
 /// Southern Europe: render in white, peach, cream and ochre.
@@ -1379,6 +1436,23 @@ const NORDIC_TRADITIONAL_WALLS: WallPool = &[
     (MUD_BRICKS, 3),
 ];
 
+/// Norwegian, Swedish and Finnish houses: weatherboard painted white, grey, yellow and falu
+/// red, or stained brown; some brick.
+const NORDIC_HOUSE_WALLS: WallPool = &[
+    (WHITE_CONCRETE, 18),
+    (CALCITE, 4),
+    (LIGHT_GRAY_CONCRETE, 5),
+    (BIRCH_PLANKS, 10),
+    (YELLOW_TERRACOTTA, 6),
+    (RED_TERRACOTTA, 10),
+    (SPRUCE_PLANKS, 7),
+    (DARK_OAK_PLANKS, 3),
+    (OAK_PLANKS, 3),
+    (CYAN_TERRACOTTA, 3),
+    (BRICK, 4),
+    (MUD_BRICKS, 2),
+];
+
 /// European representative and civic buildings: sandstone, dressed stone,
 /// pale render.
 const EU_CIVIC_WALLS: WallPool = &[
@@ -1410,6 +1484,22 @@ const EU_MODERN_WALLS: WallPool = &[
     (BRICK, 4),
     (QUARTZ_BLOCK, 2),
     (YELLOW_TERRACOTTA, 2),
+];
+
+/// Post-war and contemporary offices in Europe and North America: metal and stone panels,
+/// render, the odd brick block of the eighties.
+const MODERN_OFFICE_WALLS: WallPool = &[
+    (LIGHT_GRAY_CONCRETE, 16),
+    (WHITE_CONCRETE, 12),
+    (GRAY_CONCRETE, 8),
+    (SMOOTH_STONE, 8),
+    (POLISHED_ANDESITE, 7),
+    (LIGHT_GRAY_CONCRETE_POWDER, 6),
+    (CYAN_TERRACOTTA, 5),
+    (QUARTZ_BLOCK, 4),
+    (SMOOTH_SANDSTONE, 4),
+    (MUSHROOM_STEM, 3),
+    (BRICK, 7),
 ];
 
 /// Post-war blocks where brick stayed the norm (Britain, the Low Countries,
@@ -1855,6 +1945,18 @@ const JAPAN_HOUSE_WALLS: WallPool = &[
     (SMOOTH_STONE, 4),
 ];
 
+/// Low Japanese houses in a row: old dark timber fronts, and the mortar and siding of the
+/// new houses packed between them.
+const JAPAN_TOWNHOUSE_WALLS: WallPool = &[
+    (DARK_OAK_PLANKS, 14),
+    (SPRUCE_PLANKS, 10),
+    (BROWN_TERRACOTTA, 6),
+    (MUSHROOM_STEM, 9),
+    (WHITE_CONCRETE, 7),
+    (LIGHT_GRAY_CONCRETE, 6),
+    (SMOOTH_SANDSTONE, 4),
+];
+
 /// Japanese mid-rises: white, beige, grey and brown tile cladding.
 const JAPAN_URBAN_WALLS: WallPool = &[
     (WHITE_CONCRETE, 16),
@@ -1967,6 +2069,41 @@ const SOUTHERN_CONE_TRADITIONAL_WALLS: WallPool = &[
     (SMOOTH_STONE, 4),
 ];
 
+/// Chilean houses: painted render and cladding, exposed brick, timber in the south.
+const CHILE_HOUSE_WALLS: WallPool = &[
+    (WHITE_CONCRETE, 14),
+    (BRICK, 12),
+    (YELLOW_TERRACOTTA, 7),
+    (WHITE_TERRACOTTA, 8),
+    (SMOOTH_SANDSTONE, 6),
+    (PINK_TERRACOTTA, 5),
+    (RED_TERRACOTTA, 6),
+    (TERRACOTTA, 5),
+    (MUSHROOM_STEM, 5),
+    (LIGHT_GRAY_CONCRETE, 5),
+    (OAK_PLANKS, 4),
+    (SPRUCE_PLANKS, 4),
+    (CYAN_TERRACOTTA, 6),
+];
+
+/// Chilean old streets: adobe fronts and corrugated iron painted red, ochre, blue-green, pink
+/// and green beside white.
+const CHILE_TRADITIONAL_WALLS: WallPool = &[
+    (RED_TERRACOTTA, 10),
+    (YELLOW_TERRACOTTA, 10),
+    (PINK_TERRACOTTA, 7),
+    (TERRACOTTA, 6),
+    (ORANGE_TERRACOTTA, 4),
+    (CYAN_TERRACOTTA, 9),
+    (LIME_TERRACOTTA, 4),
+    (WHITE_CONCRETE, 12),
+    (WHITE_TERRACOTTA, 8),
+    (SMOOTH_SANDSTONE, 5),
+    (MUSHROOM_STEM, 4),
+    (BRICK, 4),
+    (LIGHT_GRAY_CONCRETE, 3),
+];
+
 /// Australian and New Zealand houses: red, orange, cream and brown brick
 /// veneer, painted weatherboard, render.
 const AUSTRALASIA_HOUSE_WALLS: WallPool = &[
@@ -2030,7 +2167,15 @@ const AUSTRALASIA_MODERN_WALLS: WallPool = &[
 
 /// Every regional pool, for the export-coverage test.
 #[cfg(test)]
-const REGIONAL_WALL_POOLS: [WallPool; 54] = [
+const REGIONAL_WALL_POOLS: [WallPool; 62] = [
+    MAIN_STREET_WALLS,
+    row_houses::EASTERN_ROW_WALLS,
+    row_houses::GREYSTONE_ROW_WALLS,
+    MODERN_OFFICE_WALLS,
+    NORDIC_HOUSE_WALLS,
+    JAPAN_TOWNHOUSE_WALLS,
+    CHILE_HOUSE_WALLS,
+    CHILE_TRADITIONAL_WALLS,
     NA_TRADITIONAL_WALLS,
     NA_CIVIC_WALLS,
     NA_MODERN_WALLS,
@@ -4386,7 +4531,9 @@ fn shutters_for(
     group_seed: u64,
 ) -> Option<Block> {
     if category == BuildingCategory::House {
-        return frame.and_then(WindowFrameStyle::shutter_block);
+        return frame
+            .and_then(WindowFrameStyle::shutter_block)
+            .filter(|_| shuttered_houses(roof_ctx.materials));
     }
     let shuttered_fabric = matches!(
         roof_ctx.materials,
@@ -4414,6 +4561,28 @@ fn shutters_for(
             WARPED_TRAPDOOR,
         ][rng.random_range(0..4)]
     })
+}
+
+/// Regions whose houses hang wooden shutters; Nordic, British, Asian and Australasian houses
+/// have none.
+fn shuttered_houses(materials: MaterialRegion) -> bool {
+    use MaterialRegion as R;
+    matches!(
+        materials,
+        R::NorthAmerica
+            | R::NorthAmericaSunbelt
+            | R::Canada
+            | R::BrickNorth
+            | R::France
+            | R::Central
+            | R::CentralEast
+            | R::Mediterranean
+            | R::EastEurope
+            | R::LatinAmerica
+            | R::SouthernCone
+            | R::Chile
+            | R::SoutheastAsia
+    )
 }
 
 /// Slab over each window head of a plain front in the hot regions, in the trim stone.
@@ -4541,12 +4710,26 @@ fn window_reveal_for(
     if !dressed {
         return None;
     }
-    let dark = match roll {
-        0..=5 => DARK_OAK_TRAPDOOR,
-        6..=8 => SPRUCE_TRAPDOOR,
-        _ => BIRCH_TRAPDOOR,
+    // Sashes are painted white in Britain, the Low Countries, the north and North America.
+    let white_sashes = roof_ctx.region == BuildingRegion::NorthAmerica
+        || matches!(
+            roof_ctx.materials,
+            MaterialRegion::BritishIsles | MaterialRegion::BrickNorth | MaterialRegion::Nordic
+        );
+    let frame = if white_sashes {
+        match roll {
+            0..=6 => BIRCH_TRAPDOOR,
+            7..=8 => DARK_OAK_TRAPDOOR,
+            _ => SPRUCE_TRAPDOOR,
+        }
+    } else {
+        match roll {
+            0..=5 => DARK_OAK_TRAPDOOR,
+            6..=8 => SPRUCE_TRAPDOOR,
+            _ => BIRCH_TRAPDOOR,
+        }
     };
-    Some(dark)
+    Some(frame)
 }
 
 /// Head plate of set-back windows: the reveal's timber, else grey iron under pale trim. Hytale has no trapdoor.
@@ -4775,6 +4958,14 @@ fn trim_block_for_wall(wall: Block, seed: u64) -> Block {
         DARK_OAK_PLANKS => SPRUCE_PLANKS,
         _ => POLISHED_DIORITE,
     }
+}
+
+/// Painted trim: British stucco dressed in stucco, white boards on a Nordic timber house.
+fn painted_trim(wall: Block, ctx: &RoofContext, house: bool) -> Option<Block> {
+    let stucco = ctx.materials == MaterialRegion::BritishIsles && wall == WHITE_CONCRETE;
+    let boards =
+        ctx.materials == MaterialRegion::Nordic && house && !matches!(wall, BRICK | MUD_BRICKS);
+    (stucco || boards).then_some(SMOOTH_QUARTZ)
 }
 
 /// Slab cut of a trim block, for sills, ledges and cornice caps.
@@ -6199,9 +6390,26 @@ fn determine_wall_block(
         // A church is of the local stone, brick or render, as the town's halls are, where
         // those are of masonry rather than of concrete.
         BuildingCategory::Religious => masonry_civic(ctx.materials).then_some(WallTypology::Civic),
-        _ => wall_typology(category, era, building_height, ctx),
+        _ => wall_typology(
+            category,
+            era,
+            building_height,
+            ctx,
+            house_lot(element, ctx.scale),
+        ),
     };
-    if let Some(pool) = typology.and_then(|t| regional_wall_pool(ctx.materials, t)) {
+    let pool = typology.and_then(|t| {
+        townhouse_pool(category, t, building_height, ctx)
+            .or_else(|| {
+                matches!(t, WallTypology::House | WallTypology::Traditional)
+                    .then(|| row_houses::row_wall_pool(ctx))
+                    .flatten()
+            })
+            .or_else(|| main_street_pool(category, t, ctx))
+            .or_else(|| office_pool(category, t, ctx))
+            .or_else(|| regional_wall_pool(ctx.materials, t))
+    });
+    if let Some(pool) = pool {
         let wall = pick_district_wall(pool, category, climate, ctx.district, rng);
         // A church is not of planks where the town's halls may be.
         if !(category == BuildingCategory::Religious && is_timber(wall)) {
@@ -6209,6 +6417,60 @@ fn determine_wall_block(
         }
     }
     get_wall_block_for_category(category, era, climate, rng)
+}
+
+/// A low house in a Japanese row is as often an old wooden townhouse as a new one.
+fn townhouse_pool(
+    category: BuildingCategory,
+    typology: WallTypology,
+    building_height: i32,
+    ctx: &RoofContext,
+) -> Option<WallPool> {
+    (ctx.materials == MaterialRegion::Japan
+        && ctx.attached
+        && matches!(typology, WallTypology::House | WallTypology::Traditional)
+        && matches!(
+            category,
+            BuildingCategory::House | BuildingCategory::Residential | BuildingCategory::Default
+        )
+        && f64::from(building_height) <= 9.0 * ctx.scale)
+        .then_some(JAPAN_TOWNHOUSE_WALLS)
+}
+
+/// A business block on a North American main street, or a row of commercial ones, is brick.
+fn main_street_pool(
+    category: BuildingCategory,
+    typology: WallTypology,
+    ctx: &RoofContext,
+) -> Option<WallPool> {
+    (matches!(
+        ctx.materials,
+        MaterialRegion::NorthAmerica | MaterialRegion::Canada
+    ) && typology == WallTypology::Traditional
+        && (ctx.business || (category == BuildingCategory::Commercial && ctx.attached)))
+        .then_some(MAIN_STREET_WALLS)
+}
+
+/// A modern office standing free in Europe or North America is clad in panels, not in the
+/// brick or render of the housing round it; in a street row it keeps the row's.
+fn office_pool(
+    category: BuildingCategory,
+    typology: WallTypology,
+    ctx: &RoofContext,
+) -> Option<WallPool> {
+    (category == BuildingCategory::Office
+        && typology == WallTypology::Modern
+        && !ctx.attached
+        && ctx.materials.building_region() != BuildingRegion::Other)
+        .then_some(MODERN_OFFICE_WALLS)
+}
+
+/// A house's footprint, and not mapped as a shop, office or amenity itself.
+fn house_lot(element: &ProcessedWay, scale: f64) -> bool {
+    outline_area(&element.nodes) / (scale * scale) <= 300.0
+        && !["shop", "office", "amenity"]
+            .iter()
+            .any(|k| element.tags.contains_key(*k))
 }
 
 /// Regions whose civic buildings are of stone, brick or render rather than concrete.
@@ -6230,6 +6492,7 @@ fn masonry_civic(region: MaterialRegion) -> bool {
             | R::MiddleEast
             | R::LatinAmerica
             | R::SouthernCone
+            | R::Chile
             | R::Australasia
     )
 }
@@ -6299,6 +6562,7 @@ fn wall_typology(
     era: ArchEra,
     building_height: i32,
     ctx: &RoofContext,
+    house_lot: bool,
 ) -> Option<WallTypology> {
     let modern_era = matches!(era, ArchEra::PostWarPanel | ArchEra::Contemporary);
     let old_era = matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar);
@@ -6308,11 +6572,15 @@ fn wall_typology(
         ctx.materials,
         MaterialRegion::NorthAmerica | MaterialRegion::NorthAmericaSunbelt | MaterialRegion::Canada
     );
-    // Where untagged houses follow a regional habit, a small free-standing
-    // `building=yes` is a house too, and takes the house walls.
+    // Where houses have walls of their own, a small free-standing `building=yes` of a house's
+    // size without a business in it is a house too.
+    let house_walls =
+        ctx.materials.roof_habit().is_some() || american || ctx.materials == MaterialRegion::Nordic;
     let small_house = category == BuildingCategory::Default
-        && ctx.materials.roof_habit().is_some()
+        && house_walls
+        && house_lot
         && !ctx.attached
+        && !ctx.business
         && f64::from(building_height) <= 11.0 * ctx.scale;
     Some(match category {
         BuildingCategory::House if modern_era && !american => WallTypology::Modern,
@@ -6390,14 +6658,16 @@ fn regional_wall_pool(region: MaterialRegion, typology: WallTypology) -> Option<
         (R::Korea, T::Traditional) => KOREA_TRADITIONAL_WALLS,
         (R::Japan, T::House) => JAPAN_HOUSE_WALLS,
         (R::Japan, _) => JAPAN_URBAN_WALLS,
-        (R::LatinAmerica | R::SouthernCone, T::Modern) => LATAM_MODERN_WALLS,
+        (R::LatinAmerica | R::SouthernCone | R::Chile, T::Modern) => LATAM_MODERN_WALLS,
+        (R::Chile, T::House) => CHILE_HOUSE_WALLS,
+        (R::Chile, T::Traditional) => CHILE_TRADITIONAL_WALLS,
         (R::LatinAmerica, T::House) => LATAM_HOUSE_WALLS,
         (R::LatinAmerica, T::Traditional) => LATAM_TRADITIONAL_WALLS,
         (R::LatinAmerica, T::Civic) => LATAM_CIVIC_WALLS,
         (R::SouthernCone, T::House) => SOUTHERN_CONE_HOUSE_WALLS,
         (R::SouthernCone, T::Traditional) => SOUTHERN_CONE_TRADITIONAL_WALLS,
-        // Buenos Aires built its institutions in European stone.
-        (R::SouthernCone, T::Civic) => EU_CIVIC_WALLS,
+        // Buenos Aires and Santiago built their institutions in European stone.
+        (R::SouthernCone | R::Chile, T::Civic) => EU_CIVIC_WALLS,
         (R::Australasia, T::House) => AUSTRALASIA_HOUSE_WALLS,
         (R::Australasia, T::Traditional) => AUSTRALASIA_TRADITIONAL_WALLS,
         (R::Australasia, T::Civic) => AUSTRALASIA_CIVIC_WALLS,
@@ -6418,6 +6688,7 @@ fn regional_wall_pool(region: MaterialRegion, typology: WallTypology) -> Option<
         (R::BrickNorth, _) => BRICK_NORTH_TRADITIONAL_WALLS,
         (R::BritishIsles, _) => BRITISH_TRADITIONAL_WALLS,
         (R::France, _) => FRANCE_TRADITIONAL_WALLS,
+        (R::Nordic, T::House) => NORDIC_HOUSE_WALLS,
         (R::Nordic, _) => NORDIC_TRADITIONAL_WALLS,
         (R::Mediterranean, _) => MEDITERRANEAN_TRADITIONAL_WALLS,
     })
@@ -6483,6 +6754,15 @@ fn pick_district_wall(
     for _ in 0..keep {
         let i = weighted_index(rest.iter().map(|&(_, w)| w), &mut district_rng);
         sub.push(rest.swap_remove(i));
+    }
+    // A material that makes a third of the fabric, as brick does in Dutch or Ohio towns,
+    // stands in every street of it.
+    let total: u32 = weighted.iter().map(|&(_, w)| w).sum();
+    if let Some(&lead) = weighted.iter().max_by_key(|&&(_, w)| w) {
+        if lead.1 * 10 >= total * 3 && !sub.iter().any(|&(b, _)| b == lead.0) {
+            sub.pop();
+            sub.push(lead);
+        }
     }
 
     let source = if rng.random_bool(DISTRICT_STRAY_CHANCE) {
@@ -10951,12 +11231,13 @@ const MEDITERRANEAN_ROOFS: RoofPool = &[
     (MUD_BRICKS, 5),
 ];
 
-/// Scandinavia: black and dark grey, or red.
+/// Norway, Sweden and Finland: black and dark grey first, red tile and sheet second; Danish
+/// red tile is the brick north's.
 const NORDIC_ROOFS: RoofPool = &[
-    (TILE_BRICK, 30),
-    (TILE_RED, 10),
-    (GLAZED_BLACK, 25),
-    (SLATE_DARK, 25),
+    (TILE_BRICK, 22),
+    (TILE_RED, 8),
+    (GLAZED_BLACK, 30),
+    (SLATE_DARK, 30),
     (TILE_BROWN, 10),
 ];
 
@@ -11255,7 +11536,7 @@ fn pitched_roof_block(
             R::Korea => KOREA_ROOFS,
             R::Japan => JAPAN_ROOFS,
             R::LatinAmerica => LATAM_ROOFS,
-            R::SouthernCone => SOUTHERN_CONE_ROOFS,
+            R::SouthernCone | R::Chile => SOUTHERN_CONE_ROOFS,
             R::Australasia => AUSTRALASIA_ROOFS,
             R::Other => OTHER_ROOFS,
         }
@@ -17058,7 +17339,20 @@ pub fn generate_buildings(
         effective_building_height / floor_cycle,
     );
     let surrounds = surrounds && dressed;
+    let house_typology = category == BuildingCategory::House
+        || wall_typology(
+            category,
+            era,
+            building_height,
+            &roof_ctx,
+            house_lot(element, scale_factor),
+        ) == Some(WallTypology::House);
+    let regional_trim = style
+        .wall_from_defaults
+        .then(|| painted_trim(wall_block, &roof_ctx, house_typology))
+        .flatten();
     let main_trim = white_stone_trim(element, wall_block)
+        .or(regional_trim)
         .unwrap_or_else(|| trim_block_for_wall(wall_block, group_seed));
     let top_band = (!dressed
         && style.roof_type == RoofType::Flat
@@ -17166,7 +17460,13 @@ pub fn generate_buildings(
     // A painted row house is the dressed house main builds, in a colour of its row, unless
     // its wall was mapped or photographed.
     let paint = row.filter(|_| style.wall_from_defaults).and_then(|k| {
-        let typology = wall_typology(category, era, building_height, &roof_ctx);
+        let typology = wall_typology(
+            category,
+            era,
+            building_height,
+            &roof_ctx,
+            house_lot(element, scale_factor),
+        );
         row_houses::painted_wall(&roof_ctx, &k, category, typology, building_height)
     });
     let painted_kit = paint.is_some();
@@ -17180,7 +17480,9 @@ pub fn generate_buildings(
             if painted_kit {
                 SMOOTH_QUARTZ
             } else {
-                trim_block_for_wall(wall_block, street_seed.unwrap_or(group_seed))
+                regional_trim.unwrap_or_else(|| {
+                    trim_block_for_wall(wall_block, street_seed.unwrap_or(group_seed))
+                })
             }
         }
         _ => main_trim,
@@ -24906,6 +25208,7 @@ mod height_tests {
             R::Japan,
             R::LatinAmerica,
             R::SouthernCone,
+            R::Chile,
             R::Australasia,
         ];
         for region in regions {
@@ -29412,6 +29715,15 @@ mod style_tests {
             (52.373, 4.885, R::BrickNorth),
             (53.550, 10.000, R::BrickNorth),
             (59.330, 18.070, R::Nordic),
+            (59.913, 10.752, R::Nordic),
+            (55.676, 12.568, R::BrickNorth),
+            (57.048, 9.919, R::BrickNorth),
+            (55.605, 13.004, R::BrickNorth),
+            (57.709, 11.975, R::Nordic),
+            (50.776, 6.084, R::BrickNorth),
+            (51.194, 6.442, R::BrickNorth),
+            (51.227, 6.773, R::Central),
+            (54.518, 18.531, R::BrickNorth),
             (41.900, 12.500, R::Mediterranean),
             (45.464, 9.190, R::Mediterranean),
             (40.751, -73.985, R::NorthAmerica),
@@ -29449,7 +29761,13 @@ mod style_tests {
             (-23.551, -46.633, R::LatinAmerica),
             (-12.046, -77.043, R::LatinAmerica),
             (-34.603, -58.381, R::SouthernCone),
-            (-33.449, -70.669, R::SouthernCone),
+            (-33.449, -70.669, R::Chile),
+            (-33.047, -71.612, R::Chile),
+            (-53.163, -70.917, R::Chile),
+            (-32.889, -68.845, R::SouthernCone),
+            (-41.133, -71.310, R::SouthernCone),
+            (-54.935, -67.605, R::Chile),
+            (-54.801, -68.303, R::SouthernCone),
             (-34.901, -56.164, R::SouthernCone),
             (64.181, -51.694, R::Nordic),
             // Europe's edges.
@@ -29598,6 +29916,53 @@ mod style_tests {
     }
 
     #[test]
+    fn a_material_making_a_third_of_the_fabric_stands_in_every_district() {
+        for district in 0..40u64 {
+            let bricks = (0..200u64)
+                .filter(|&seed| {
+                    pick_district_wall(
+                        BRICK_NORTH_TRADITIONAL_WALLS,
+                        BuildingCategory::Residential,
+                        Climate::Temperate,
+                        district,
+                        &mut element_rng(seed),
+                    ) == BRICK
+                })
+                .count();
+            assert!(bricks >= 50, "district {district}: {bricks}/200 brick");
+        }
+    }
+
+    #[test]
+    fn nordic_houses_are_painted_boards_without_shutters() {
+        use crate::element_processing::building_test_support::rect_way;
+        let house = rect_way(9, 0, 0, 10, 8, &[("building", "house")]);
+        let ctx = RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::Nordic,
+            district: 7,
+            ..RoofContext::default()
+        };
+        for seed in 0..60u64 {
+            let wall = determine_wall_block(
+                &house,
+                BuildingCategory::House,
+                ArchEra::Unknown,
+                Climate::Temperate,
+                8,
+                &ctx,
+                &mut element_rng(seed),
+            );
+            assert!(NORDIC_HOUSE_WALLS.iter().any(|&(b, _)| b == wall));
+            let frame = Some(WindowFrameStyle::SpruceCottage);
+            assert_eq!(
+                shutters_for(BuildingCategory::House, false, ctx, 2, frame, seed),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn brick_walls_get_no_roof_laid_in_brick() {
         use MaterialRegion as R;
         for region in [R::BrickNorth, R::Central, R::NorthAmerica, R::BritishIsles] {
@@ -29720,7 +30085,8 @@ mod style_tests {
                 BuildingCategory::Default,
                 ArchEra::Unknown,
                 40,
-                &ctx(MaterialRegion::NorthAmerica)
+                &ctx(MaterialRegion::NorthAmerica),
+                false
             ),
             Some(WallTypology::Civic)
         );
@@ -29729,7 +30095,8 @@ mod style_tests {
                 BuildingCategory::Residential,
                 ArchEra::PostWarPanel,
                 12,
-                &ctx(MaterialRegion::Central)
+                &ctx(MaterialRegion::Central),
+                false
             ),
             Some(WallTypology::Modern)
         );
@@ -29739,7 +30106,8 @@ mod style_tests {
                 BuildingCategory::Industrial,
                 ArchEra::Unknown,
                 12,
-                &ctx(MaterialRegion::Central)
+                &ctx(MaterialRegion::Central),
+                false
             ),
             None
         );

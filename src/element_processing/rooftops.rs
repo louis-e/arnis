@@ -177,7 +177,7 @@ fn regional_membrane_shares(materials: MaterialRegion) -> Option<&'static [(usiz
         R::Japan => &[(LIGHT, 50), (GREY, 40), (WHITE, 10)],
         R::SubSaharanAfrica => &[(LIGHT, 30), (GREY, 30), (DUSTY, 25), (STAINED, 15)],
         R::LatinAmerica => &[(CLAY, 30), (WHITE, 25), (LIGHT, 27), (GREY, 18)],
-        R::SouthernCone => &[(CLAY, 20), (LIGHT, 35), (GREY, 30), (WHITE, 15)],
+        R::SouthernCone | R::Chile => &[(CLAY, 20), (LIGHT, 35), (GREY, 30), (WHITE, 15)],
         R::Australasia => &[(LIGHT, 35), (GREY, 35), (WHITE, 30)],
         _ => return None,
     })
@@ -1250,7 +1250,9 @@ fn home_water(brief: &RooftopBrief) -> Option<(HomeWater, f64)> {
     }
     match brief.materials {
         MaterialRegion::LatinAmerica => Some((HomeWater::Tank { blue_too: true }, 0.7)),
-        MaterialRegion::SouthernCone => Some((HomeWater::Tank { blue_too: false }, 0.4)),
+        MaterialRegion::SouthernCone | MaterialRegion::Chile => {
+            Some((HomeWater::Tank { blue_too: false }, 0.4))
+        }
         MaterialRegion::SouthAsia | MaterialRegion::SubSaharanAfrica => {
             Some((HomeWater::Tank { blue_too: false }, 0.6))
         }

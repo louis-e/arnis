@@ -218,7 +218,7 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
     let materials = inp.roof_ctx.materials;
     let chance = match materials {
         M::Japan | M::Korea | M::EastAsia if !old => 0.5,
-        M::Mediterranean | M::LatinAmerica | M::SouthernCone if postwar => 0.45,
+        M::Mediterranean | M::LatinAmerica | M::SouthernCone | M::Chile if postwar => 0.45,
         M::Central | M::CentralEast | M::EastEurope | M::CentralAsia if postwar => 0.45,
         _ => return None,
     };
