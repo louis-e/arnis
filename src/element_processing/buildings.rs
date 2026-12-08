@@ -17657,7 +17657,7 @@ pub fn generate_buildings(
             era,
             building_height,
             &roof_ctx,
-            house_lot(element, scale_factor),
+            house_lot(outline, scale_factor),
         ) == Some(WallTypology::House);
     let regional_trim = style
         .wall_from_defaults
@@ -17790,7 +17790,7 @@ pub fn generate_buildings(
             era,
             building_height,
             &roof_ctx,
-            house_lot(element, scale_factor),
+            house_lot(outline, scale_factor),
         );
         row_houses::painted_wall(&roof_ctx, &k, category, typology, building_height)
     });
