@@ -10066,9 +10066,7 @@ const STRAY_HEADING_COS: f64 = 0.866;
 /// the same ring in turn, so the last ring is kept per thread and handed out
 /// again rather than laid out once per pass.
 fn facade_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Rc<[WallColumn]> {
-    // Keyed on everything the layout reads: the ring, the bays, whether
-    // the shopfront takes the bays of the floors above, and the outline a
-    // stepped ring takes its windows from.
+    // Keyed on everything the layout reads.
     type Memo = Option<(
         Vec<(i32, i32)>,
         (
@@ -10079,6 +10077,7 @@ fn facade_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Rc<[WallC
             Option<u64>,
             Option<composition::AxisKit>,
             Option<facade_kit::Loggia>,
+            bool,
         ),
         Rc<[WallColumn]>,
     )>;
@@ -10093,6 +10092,7 @@ fn facade_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Rc<[WallC
         config.eave_outline.as_ref().map(|_| config.element_id),
         config.axis,
         config.kit.loggia,
+        config.kit.segmental,
     );
     LAST.with(|last| {
         let mut last = last.borrow_mut();
@@ -28188,6 +28188,37 @@ mod style_tests {
                 "{len} columns"
             );
         }
+    }
+
+    #[test]
+    fn the_column_memo_tells_arched_kits_apart() {
+        let walls: Vec<ProcessedNode> = [(0, 0), (7, 0), (7, 10), (0, 10), (0, 0)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: i as u64,
+                tags: HashMap::new(),
+                x,
+                z,
+            })
+            .collect();
+        let config = |segmental| BuildingConfig {
+            row_bay: Some(ROW_BAY_M),
+            kit: facade_kit::FacadeKit {
+                segmental,
+                ..Default::default()
+            },
+            ..test_config(14, false, false)
+        };
+        let front = |c: &BuildingConfig| {
+            facade_columns(&walls, c)
+                .iter()
+                .find(|w| w.seg == 0)
+                .map(|w| w.upper.count)
+        };
+        // Arched heads keep the rhythm of their kit, row houses take narrow windows.
+        let (row, arched) = (front(&config(false)), front(&config(true)));
+        assert_eq!((row, arched), (Some(3), Some(2)));
     }
 
     #[test]
