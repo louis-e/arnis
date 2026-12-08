@@ -2198,10 +2198,8 @@ const AUSTRALASIA_MODERN_WALLS: WallPool = &[
 
 /// Every regional pool, for the export-coverage test.
 #[cfg(test)]
-const REGIONAL_WALL_POOLS: [WallPool; 62] = [
+const REGIONAL_WALL_POOLS: [WallPool; 60] = [
     MAIN_STREET_WALLS,
-    row_houses::EASTERN_ROW_WALLS,
-    row_houses::GREYSTONE_ROW_WALLS,
     MODERN_OFFICE_WALLS,
     NORDIC_HOUSE_WALLS,
     JAPAN_TOWNHOUSE_WALLS,
@@ -6514,11 +6512,6 @@ fn determine_wall_block(
     };
     let pool = typology.and_then(|t| {
         townhouse_pool(category, era, t, building_height, ctx)
-            .or_else(|| {
-                matches!(t, WallTypology::House | WallTypology::Traditional)
-                    .then(|| row_houses::row_wall_pool(ctx))
-                    .flatten()
-            })
             .or_else(|| main_street_pool(category, t, ctx))
             .or_else(|| office_pool(category, t, ctx))
             .or_else(|| regional_wall_pool(ctx.materials, t))
