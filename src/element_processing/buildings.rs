@@ -5038,13 +5038,35 @@ fn trim_block_for_wall(wall: Block, seed: u64) -> Block {
         WHITE_TERRACOTTA => QUARTZ_BLOCK,
         SMOOTH_STONE | POLISHED_DIORITE | DIORITE => QUARTZ_BLOCK,
         OAK_PLANKS | OAK_LOG | SPRUCE_PLANKS | SPRUCE_LOG => DARK_OAK_PLANKS,
-        // Painted boards take white trim.
-        MANGROVE_PLANKS | CRIMSON_PLANKS | CHERRY_PLANKS | BIRCH_PLANKS | PALE_OAK_PLANKS => {
-            SMOOTH_QUARTZ
-        }
         DARK_OAK_PLANKS => SPRUCE_PLANKS,
         _ => POLISHED_DIORITE,
     }
+}
+
+/// White trim on a wall mapped as timber in a painted wood; these planks are render tones too.
+fn painted_boards_trim(tags: &HashMap<String, String>, wall: Block) -> Option<Block> {
+    let timber = WALL_MATERIAL_KEYS
+        .iter()
+        .find_map(|k| tags.get(*k))
+        .is_some_and(|m| timber_material(m));
+    let painted = matches!(
+        wall,
+        MANGROVE_PLANKS | CRIMSON_PLANKS | CHERRY_PLANKS | BIRCH_PLANKS | PALE_OAK_PLANKS
+    );
+    (timber && painted).then_some(SMOOTH_QUARTZ)
+}
+
+/// Whether a wall material tag names timber boards.
+fn timber_material(material: &str) -> bool {
+    let normalized: String = material
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    matches!(
+        normalized.as_str(),
+        "wood" | "timber" | "timberplanks" | "planks" | "boards" | "weatherboard" | "clapboard"
+    )
 }
 
 /// Painted trim: British stucco dressed in stucco, white boards on a Nordic timber house.
@@ -6357,10 +6379,7 @@ fn facade_tone_for_material(
         .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
         .flat_map(|c| c.to_lowercase())
         .collect();
-    if matches!(
-        normalized.as_str(),
-        "wood" | "timber" | "timberplanks" | "planks" | "boards" | "weatherboard" | "clapboard"
-    ) {
+    if timber_material(material) {
         return Some(timber_tone_for_colour(rgb));
     }
     let family = match normalized.as_str() {
@@ -17930,10 +17949,12 @@ pub fn generate_buildings(
             &roof_ctx,
             house_lot(outline, scale_factor),
         ) == Some(WallTypology::House);
-    let regional_trim = style
-        .wall_from_defaults
-        .then(|| painted_trim(wall_block, &roof_ctx, house_typology))
-        .flatten();
+    let regional_trim = painted_boards_trim(&element.tags, wall_block).or_else(|| {
+        style
+            .wall_from_defaults
+            .then(|| painted_trim(wall_block, &roof_ctx, house_typology))
+            .flatten()
+    });
     let main_trim = white_stone_trim(element, wall_block)
         .or(regional_trim)
         .unwrap_or_else(|| trim_block_for_wall(wall_block, group_seed));
@@ -31742,6 +31763,17 @@ mod style_tests {
             facade_tone_for_material("wood", &HashMap::new(), &mut element_rng(1)),
             None
         );
+        // White trim on painted boards only; the same planks as pink or ochre render keep theirs.
+        let timber = tag_map(&[("building:material", "wood")]);
+        assert_eq!(
+            painted_boards_trim(&timber, CHERRY_PLANKS),
+            Some(SMOOTH_QUARTZ)
+        );
+        assert_eq!(painted_boards_trim(&timber, OAK_PLANKS), None);
+        let render = tag_map(&[("building:material", "plaster")]);
+        assert_eq!(painted_boards_trim(&render, CHERRY_PLANKS), None);
+        assert_eq!(painted_boards_trim(&HashMap::new(), BIRCH_PLANKS), None);
+        assert_ne!(trim_block_for_wall(CHERRY_PLANKS, 1), SMOOTH_QUARTZ);
     }
 
     #[test]
