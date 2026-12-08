@@ -5018,6 +5018,10 @@ fn trim_block_for_wall(wall: Block, seed: u64) -> Block {
         WHITE_TERRACOTTA => QUARTZ_BLOCK,
         SMOOTH_STONE | POLISHED_DIORITE | DIORITE => QUARTZ_BLOCK,
         OAK_PLANKS | OAK_LOG | SPRUCE_PLANKS | SPRUCE_LOG => DARK_OAK_PLANKS,
+        // Painted boards take white trim.
+        MANGROVE_PLANKS | CRIMSON_PLANKS | CHERRY_PLANKS | BIRCH_PLANKS | PALE_OAK_PLANKS => {
+            SMOOTH_QUARTZ
+        }
         DARK_OAK_PLANKS => SPRUCE_PLANKS,
         _ => POLISHED_DIORITE,
     }
@@ -6315,7 +6319,7 @@ const FACADE_TONES: [(Block, (u8, u8, u8), u8); 32] = [
 /// Wall block for a brick, stone, render or concrete facade that also has a
 /// colour tag: that material's shade nearest the colour, or the colour itself
 /// where the material has no shade near it (painted brick). None without a
-/// colour, and for other materials (glass, metal, timber keep their own rules).
+/// colour, and for glass and metal, which keep their own rules; timber takes its wood by colour.
 fn facade_tone_for_material(
     material: &str,
     tags: &HashMap<String, String>,
@@ -6330,6 +6334,12 @@ fn facade_tone_for_material(
         .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
         .flat_map(|c| c.to_lowercase())
         .collect();
+    if matches!(
+        normalized.as_str(),
+        "wood" | "timber" | "timberplanks" | "planks" | "boards" | "weatherboard" | "clapboard"
+    ) {
+        return Some(timber_tone_for_colour(rgb));
+    }
     let family = match normalized.as_str() {
         "brick" | "bricks" | "redbrick" | "clinker" => BRICKWORK,
         "stone" | "naturalstone" | "limestone" | "sandstone" | "marble" | "granite" => STONEWORK,
@@ -6339,6 +6349,45 @@ fn facade_tone_for_material(
         _ => return None,
     };
     facade_tone_for_colour(rgb, family, rng).or_else(|| Some(wall_block_for_colour_tag(rgb, rng)))
+}
+
+/// Planks by mean texture colour: the wood a painted or stained timber wall is built of.
+const TIMBER_TONES: [(Block, (u8, u8, u8)); 8] = [
+    (OAK_PLANKS, (162, 130, 78)),
+    (SPRUCE_PLANKS, (114, 84, 48)),
+    (BIRCH_PLANKS, (192, 175, 121)),
+    (DARK_OAK_PLANKS, (66, 43, 20)),
+    (MANGROVE_PLANKS, (117, 54, 48)),
+    (CRIMSON_PLANKS, (101, 48, 70)),
+    (CHERRY_PLANKS, (226, 178, 172)),
+    (PALE_OAK_PLANKS, (227, 217, 216)),
+];
+
+/// Wood for a timber wall's mapped colour: pale or dark planks for greys, else the nearest of its hue.
+fn timber_tone_for_colour(rgb: (u8, u8, u8)) -> Block {
+    let target = crate::colors::oklab_components(&rgb);
+    if target.1.hypot(target.2) < 0.035 {
+        return if target.0 >= 0.5 {
+            PALE_OAK_PLANKS
+        } else {
+            DARK_OAK_PLANKS
+        };
+    }
+    let distance = |c: &(u8, u8, u8)| {
+        let lab = crate::colors::oklab_components(c);
+        let (dl, da, db) = (0.5 * (target.0 - lab.0), target.1 - lab.1, target.2 - lab.2);
+        dl * dl + da * da + db * db
+    };
+    let nearest = |hue: bool| {
+        TIMBER_TONES
+            .iter()
+            .filter(|(_, c)| !hue || keeps_hue(target, crate::colors::oklab_components(c)))
+            .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
+            .map(|&(b, _)| b)
+    };
+    nearest(true)
+        .or_else(|| nearest(false))
+        .unwrap_or(OAK_PLANKS)
 }
 
 /// Tone family of a tower with a colour but no material: a masonry or
@@ -6621,6 +6670,7 @@ fn is_timber(block: Block) -> bool {
             | CHERRY_PLANKS
             | MANGROVE_PLANKS
             | CRIMSON_PLANKS
+            | PALE_OAK_PLANKS
             | OAK_LOG
             | SPRUCE_LOG
             | BIRCH_LOG
@@ -29622,6 +29672,7 @@ mod style_tests {
             }
         }
         blocks.extend(RENDER_TONES.iter().map(|&(b, _)| b));
+        blocks.extend(TIMBER_TONES.iter().map(|&(b, _)| b));
         for &(b, _, _) in FACADE_TONES.iter() {
             blocks.extend([
                 b,
@@ -31262,6 +31313,32 @@ mod style_tests {
         );
         let beige = tag_map(&[("building:colour", "#bbab94")]);
         assert_eq!(facade_tone_for_material("glass", &beige, &mut rng), None);
+    }
+
+    #[test]
+    fn a_timber_wall_takes_the_wood_of_its_colour() {
+        use crate::element_processing::building_test_support::tag_map;
+        let wood = |colour: &str| {
+            let tags = tag_map(&[("building:colour", colour)]);
+            facade_tone_for_material("wood", &tags, &mut element_rng(1))
+        };
+        // Falu red, white and grey paint, black tar, yellow ochre, a natural brown.
+        for (colour, block) in [
+            ("#7a2c26", MANGROVE_PLANKS),
+            ("#9e3a2b", MANGROVE_PLANKS),
+            ("white", PALE_OAK_PLANKS),
+            ("#d9d9d3", PALE_OAK_PLANKS),
+            ("#8c9a96", PALE_OAK_PLANKS),
+            ("#333333", DARK_OAK_PLANKS),
+            ("#e0c060", BIRCH_PLANKS),
+            ("#8b5a2b", SPRUCE_PLANKS),
+        ] {
+            assert_eq!(wood(colour), Some(block), "{colour}");
+        }
+        assert_eq!(
+            facade_tone_for_material("wood", &HashMap::new(), &mut element_rng(1)),
+            None
+        );
     }
 
     #[test]
