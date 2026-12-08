@@ -19707,12 +19707,13 @@ fn generate_building_roof(
         config.era,
         ArchEra::Unknown | ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar
     );
-    // A roof whose face shows five rows or more over a town front always lights it.
+    // A roof whose face shows five rows or more over an older front always lights it.
     let (min_x, max_x, min_z, max_z) = roof_area.iter().fold(
         (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
         |(a, b, c, d), &(x, z)| (a.min(x), b.max(x), c.min(z), d.max(z)),
     );
     let big_roof = (max_x - min_x + 1).min(max_z - min_z + 1) >= 10
+        && pre_war
         && !config.low_pitch_roof
         && category != BuildingCategory::House
         && storeys >= 2;
