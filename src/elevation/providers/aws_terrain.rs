@@ -109,8 +109,8 @@ impl ElevationProvider for AwsTerrain {
         );
 
         let n = 2.0_f64.powi(zoom as i32);
-        let smooth = pixel_m(bbox, zoom, 256)
-            > SMOOTH_PIXEL_CELLS * grid_cell_m(bbox, grid_width, grid_height);
+        let pixel = pixel_m(bbox, zoom, 256);
+        let smooth = pixel > SMOOTH_PIXEL_CELLS * grid_cell_m(bbox, grid_width, grid_height);
 
         // Rows are independent; sample them in parallel
         let height_grid: Vec<Vec<f64>> = (0..grid_height)
@@ -166,6 +166,9 @@ impl ElevationProvider for AwsTerrain {
             // Terrarium mixes 3 m LiDAR and 30 m SRTM into one zoom, so the source behind a
             // pixel is unknown.
             source_pixels: None,
+            // Terrarium fills the sea with ETOPO and GEBCO depths. The smooth sampling reads
+            // two pixels around, the bilinear one.
+            sea_floor: Some(pixel * if smooth { 2.0 } else { 1.0 }),
         })
     }
 }

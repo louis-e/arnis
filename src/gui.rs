@@ -3701,8 +3701,8 @@ fn gui_start_generation(
                     // needed. Without OSM there is nothing to follow, so the sender goes now.
                     let peak_tx = match fetch_result.as_ref() {
                         Ok(raw) => {
-                            let _ =
-                                peak_tx.send(crate::elevation::TerrainHints::from_osm(raw, &args));
+                            let _ = peak_tx
+                                .send(crate::elevation::TerrainHints::from_osm(raw, &args, &peaks));
                             Some(peak_tx)
                         }
                         Err(_) => {

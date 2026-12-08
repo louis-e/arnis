@@ -559,10 +559,13 @@ impl Ground {
         let requested_bbox = *bbox;
         let bbox = &plan.bbox;
         let (world_w, world_h, grid_w, grid_h) = plan.dims;
-        // Canopy needs neither of the other two, so it downloads behind both.
+        // Canopy needs neither of the other two, so it downloads beside both. The elevation
+        // waits for it only where its source counts treetops as ground.
         std::thread::scope(|scope| {
-            let canopy_job = canopy_height
-                .then(|| scope.spawn(|| canopy::fetch_canopy_data(bbox, grid_w, grid_h)));
+            let mut canopy_job = canopy::CanopyJob::new(
+                canopy_height
+                    .then(|| scope.spawn(|| canopy::fetch_canopy_data(bbox, grid_w, grid_h))),
+            );
             let mut land_cover = if body.is_earth() {
                 let lc = land_cover::fetch_land_cover_data(bbox, grid_w, grid_h, plan.m_per_cell);
                 if lc.is_some() {
@@ -620,6 +623,7 @@ impl Ground {
                 (world_w, world_h, grid_w, grid_h),
                 frame.affine,
                 peaks,
+                &mut canopy_job,
                 (frame.pad_blocks > 0).then_some(crate::elevation::Seam {
                     pad: plan.pad,
                     origin: plan.origin,
@@ -636,7 +640,7 @@ impl Ground {
                     } else {
                         i32::MAX
                     };
-                    let mut canopy = canopy_job.and_then(|h| h.join().ok()).flatten();
+                    let mut canopy = canopy_job.into_data();
                     // Providers sample equal latitude steps.
                     if frame.mercator.is_some() {
                         let (top, bottom) = (bbox.max().lat(), bbox.min().lat());
@@ -699,7 +703,7 @@ impl Ground {
                     // Land cover we already fetched is discarded since it has no
                     // elevation grid to align against.
                     // Still has to be collected before the scope can close.
-                    drop(canopy_job.and_then(|h| h.join().ok()));
+                    drop(canopy_job.into_data());
                     Self {
                         elevation_enabled: false,
                         extended_ceiling: false,

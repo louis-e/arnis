@@ -127,6 +127,46 @@ impl CanopyData {
     }
 }
 
+/// The canopy map as it downloads beside the other sources, waited for where it is first
+/// needed: the terrain needs it before the trees only where its source counts treetops as
+/// ground.
+pub struct CanopyJob<'scope> {
+    job: Option<std::thread::ScopedJoinHandle<'scope, Option<CanopyData>>>,
+    data: Option<CanopyData>,
+}
+
+impl<'scope> CanopyJob<'scope> {
+    pub fn new(job: Option<std::thread::ScopedJoinHandle<'scope, Option<CanopyData>>>) -> Self {
+        Self { job, data: None }
+    }
+
+    /// No canopy map.
+    pub fn none() -> Self {
+        Self::new(None)
+    }
+
+    /// The map, once it has downloaded; `None` if there is none.
+    pub fn get(&mut self) -> Option<&CanopyData> {
+        if let Some(job) = self.job.take() {
+            self.data = if job.is_finished() {
+                job.join().ok().flatten()
+            } else {
+                crate::progress::while_waiting("Waiting for canopy heights...", || {
+                    job.join().ok().flatten()
+                })
+            };
+        }
+        self.data.as_ref()
+    }
+
+    pub fn into_data(mut self) -> Option<CanopyData> {
+        if let Some(job) = self.job.take() {
+            self.data = job.join().ok().flatten();
+        }
+        self.data
+    }
+}
+
 /// The flat rate procedural and micro trees keep: the fraction over a fixed crown, no overlap.
 pub fn flat_slot_probability(fraction: f64, spacing: i32, crown_columns: f64) -> f64 {
     let area = f64::from(spacing * spacing);

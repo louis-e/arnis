@@ -960,7 +960,9 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         bench.report("osm_fetch", t.elapsed());
         // The terrain thread waits on this before fitting its height range. Overture's
         // building heights follow once it is in, for the thread to wait on only if needed.
-        let _ = peak_tx.send(crate::elevation::TerrainHints::from_osm(&raw_data, &args));
+        let _ = peak_tx.send(crate::elevation::TerrainHints::from_osm(
+            &raw_data, &args, &peaks,
+        ));
 
         // A panicked worker already reported itself through the panic hook, so
         // degrade instead of taking the whole run down with it.
