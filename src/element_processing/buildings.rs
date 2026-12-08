@@ -5135,7 +5135,8 @@ impl WindowArchetype {
     /// Window and pier widths in columns.
     fn rhythm(self) -> BayRhythm {
         let (window, pier, corner) = match self {
-            Self::Portrait | Self::Hooded => (2, 2, 2),
+            // About three metres a bay, as street fronts are laid out.
+            Self::Portrait | Self::Hooded => (2, 1, 2),
             Self::Spaced => (1, 2, 2),
             Self::Wide => (3, 2, 2),
             Self::Ribbon => (4, 1, 1),
@@ -5173,6 +5174,16 @@ struct BayRhythm {
     pier: i32,
     /// Narrowest pier a wall run may end on, so no glass reaches a corner.
     corner: i32,
+}
+
+/// Bays of punched windows: shutters need a pier of their own, a surround a column more.
+fn punched_rhythm(archetype: WindowArchetype, shutters: bool, surrounds: bool) -> BayRhythm {
+    let mut bays = archetype.rhythm();
+    if shutters {
+        bays.pier = bays.pier.max(2);
+    }
+    bays.pier += i32::from(surrounds);
+    bays
 }
 
 /// Mullion spacing of a glass curtain wall, about a metre and a half: a fin
@@ -17199,9 +17210,7 @@ pub fn generate_buildings(
         bays: if is_curtain_wall(category, has_windows, wall_block) {
             curtain_rhythm(group_seed, era)
         } else {
-            let mut bays = window_archetype.rhythm();
-            bays.pier += i32::from(surrounds);
-            bays
+            punched_rhythm(window_archetype, shutters.is_some(), surrounds)
         },
         eave_outline: inset_way.is_some().then(|| outline.nodes.as_slice().into()),
         spandrel_block: if window_archetype == WindowArchetype::DecoPiers {
@@ -27421,6 +27430,8 @@ mod style_tests {
         // on a narrower pier between them, where alone it fits one.
         let outline = ring(&[(0, 0), (14, 0), (14, 8), (0, 8)]);
         let stepped = ring(&[(1, 1), (13, 1), (13, 7), (1, 7)]);
+        // The shuttered rhythm, whose piers are two wide.
+        config.bays = punched_rhythm(WindowArchetype::Portrait, true, false);
         config.eave_outline = None;
         let own = facade_columns(&stepped, &config);
         config.eave_outline = Some(outline.as_slice().into());
@@ -29174,6 +29185,22 @@ mod style_tests {
                 ctx(MaterialRegion::Mediterranean, false)
             ) < 160
         );
+    }
+
+    #[test]
+    fn street_fronts_take_a_window_about_every_three_metres() {
+        use WindowArchetype::{Portrait, Wide};
+        let plain = punched_rhythm(Portrait, false, false);
+        let count = |len| BayLayout::plan(len, plain).count;
+        assert_eq!(count(7), 2);
+        assert_eq!(count(12), 3);
+        assert_eq!(count(20), 5);
+        assert_eq!(count(58), 18);
+        // Shutters keep a pier of their own, surrounds take a column more.
+        assert_eq!(punched_rhythm(Portrait, true, false).pier, 2);
+        assert_eq!(punched_rhythm(Portrait, false, true).pier, 2);
+        assert_eq!(punched_rhythm(Portrait, true, true).pier, 3);
+        assert_eq!(punched_rhythm(Wide, false, false).pier, 2);
     }
 
     #[test]
