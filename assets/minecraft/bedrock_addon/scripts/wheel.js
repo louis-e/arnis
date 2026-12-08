@@ -48,9 +48,10 @@ function slow(v, d) {
 }
 
 export class Wheel {
-  constructor(dimension, cars, drive) {
+  constructor(dimension, cars, drive, glide) {
     this.dim = dimension;
     this.cars = cars;
+    this.glide = glide;
     this.rules = drive.rules;
     this.kinds = drive.kinds;
     this.kindNames = Object.keys(drive.kinds).sort((a, b) => b.length - a.length);
@@ -147,6 +148,8 @@ export class Wheel {
   /** The car leaves the traffic, at the speed it had, if nobody drives it yet. */
   take(car, player) {
     const stolen = !car.parked;
+    // The rest of the step it was gliding through would pull it back.
+    this.glide?.pending.delete(car.id);
     car.driven = true;
     car.parked = false;
     car.yieldTicks = 0;

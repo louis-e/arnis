@@ -163,7 +163,7 @@ export class Cars {
       car.drives = players.some((p) => distance(p.location, car) <= DRIVE_REACH);
       // The wheels turn by the speed last sent, saved with the car: one that no longer
       // drives, or comes back from a save, stands still.
-      if (!car.drives) this.wheels(car, 0);
+      if (!car.drives && !car.driven) this.wheels(car, 0);
       cars.set(id, car);
       this.index(car);
     }

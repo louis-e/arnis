@@ -295,6 +295,8 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
         "arnis.pq",
         "arnis.pg",
         "arnis.pm",
+        "arnis.fx",
+        "arnis.fz",
         "arnis.yt",
         "arnis.yo",
     ] {
@@ -318,6 +320,7 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
          scoreboard players set #w_plook arnis.car {look}\n\
          scoreboard players set #w_miss arnis.car {miss}\n\
          scoreboard players set #w_bust arnis.car {bust}\n\
+         scoreboard players set #w_bust_foot arnis.car {bust_foot}\n\
          scoreboard players set #p_units arnis.car {UNITS}\n\
          scoreboard players set #heat_max arnis.car {HEAT_MAX}\n\
          scoreboard players set #6 arnis.car 6\n\
@@ -333,6 +336,8 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
         look = sp(LOOK_PER_MPS).max(1),
         miss = sp(NEAR_MISS_MPS),
         bust = sp(BUST_MPS),
+        // A second's way at that speed, in tenths of a block, squared.
+        bust_foot = (BUST_MPS * scale * 10.0).powi(2).round() as i32,
     );
     out.push(f("load", load));
 
@@ -537,7 +542,8 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
     out.push(f(
         "stuck",
         format!(
-            "scoreboard players set @s arnis.ps 0\n\
+            "scoreboard players set #ps arnis.car 0\n\
+             scoreboard players set @s arnis.ps 0\n\
              scoreboard players set @s arnis.pb 0\n\
              scoreboard players set @s arnis.pr {BACK_OUT_TICKS}\n\
              scoreboard players add @s arnis.pn 1\n"
@@ -725,6 +731,13 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
     ));
     out.push(f(
         "pull_over",
+        "# Its own marker is not in its way.\n\
+         tag @s add arnis.car.me\n\
+         function arnis:cars/police/pull_side\n\
+         tag @s remove arnis.car.me\n",
+    ));
+    out.push(f(
+        "pull_side",
         format!(
             "# To the right if there is room there, else to the left; nowhere if neither has. It stays\n\
              # at its height, so only ground about level with the road will do.\n\
@@ -806,8 +819,20 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
     ));
     out.push(f(
         "passed",
-        "scoreboard players set #red arnis.car 0\n\
-         $execute if entity @s[x=$(x),y=$(y),z=$(z),distance=..6] run function arnis:cars/arrive with entity @s data\n",
+        "$execute if entity @s[x=$(x),y=$(y),z=$(z),distance=..6] run function arnis:cars/police/onto with entity @s data\n",
+    ));
+    out.push(f(
+        "onto",
+        "# The next point of its lane, or the next lane: as arriving does, but from where it\n\
+         # stands at the side, which it drives back from.\n\
+         data remove entity @s data.j\n\
+         tag @s remove arnis.car.cross\n\
+         execute store result score #i arnis.car run data get entity @s data.i\n\
+         scoreboard players add #i arnis.car 1\n\
+         $execute store result score #n arnis.car run data get storage arnis:cars seg[$(s)].p\n\
+         execute if score #i arnis.car >= #n arnis.car run return run function arnis:cars/turn with entity @s data\n\
+         execute store result entity @s data.i int 1 run scoreboard players get #i arnis.car\n\
+         function arnis:cars/target with entity @s data\n",
     ));
 
     // Once a second: every player's standing with the police, and every police car's.
@@ -835,6 +860,7 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
              execute if score @s arnis.wanted > #was arnis.car run function arnis:cars/police/more\n\
              execute if score @s arnis.wanted matches 0 if score #was arnis.car matches 1.. run function arnis:cars/police/away\n\
              execute if score @s arnis.wanted matches 0 run return 0\n\
+             function arnis:cars/police/foot\n\
              function arnis:cars/police/caught\n\
              execute if score @s arnis.wanted matches 1.. if dimension minecraft:overworld run function arnis:cars/police/reinforce\n\
              execute if score @s arnis.wanted matches 1.. unless entity @s[tag=arnis.driving] unless entity @s[tag=arnis.riding] run function arnis:cars/police/hud\n"
@@ -881,11 +907,33 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
              scoreboard players set #ms arnis.car 0\n\
              execute if entity @s[tag=arnis.driving] run function arnis:cars/police/my_speed\n\
              execute if score #ms arnis.car > #w_bust arnis.car run return run scoreboard players set @s arnis.bust 0\n\
+             execute unless entity @s[tag=arnis.driving] if score #foot arnis.car > #w_bust_foot arnis.car run return run scoreboard players set @s arnis.bust 0\n\
              scoreboard players add @s arnis.bust 1\n\
              execute if entity @e[type=marker,tag=arnis.police,distance=..{BUST_CLOSE}] run scoreboard players add @s arnis.bust 1\n\
              execute if score @s arnis.bust matches {BUST_POINTS}.. run return run function arnis:cars/police/busted\n\
              playsound minecraft:block.note_block.bass player @s ~ ~ ~ 0.9 0.6\n"
         ),
+    ));
+    out.push(f(
+        "foot",
+        "# How far the player went this second, squared, in tenths of a block: someone running\n\
+         # away on foot is not standing still.\n\
+         execute store result score #fx arnis.car run data get entity @s Pos[0] 10\n\
+         execute store result score #fz arnis.car run data get entity @s Pos[2] 10\n\
+         scoreboard players operation #dx arnis.car = #fx arnis.car\n\
+         scoreboard players operation #dx arnis.car -= @s arnis.fx\n\
+         scoreboard players operation #dz arnis.car = #fz arnis.car\n\
+         scoreboard players operation #dz arnis.car -= @s arnis.fz\n\
+         scoreboard players operation @s arnis.fx = #fx arnis.car\n\
+         scoreboard players operation @s arnis.fz = #fz arnis.car\n\
+         execute if score #dx arnis.car matches 3000.. run scoreboard players set #dx arnis.car 3000\n\
+         execute if score #dx arnis.car matches ..-3000 run scoreboard players set #dx arnis.car -3000\n\
+         execute if score #dz arnis.car matches 3000.. run scoreboard players set #dz arnis.car 3000\n\
+         execute if score #dz arnis.car matches ..-3000 run scoreboard players set #dz arnis.car -3000\n\
+         scoreboard players operation #dx arnis.car *= #dx arnis.car\n\
+         scoreboard players operation #dz arnis.car *= #dz arnis.car\n\
+         scoreboard players operation #dx arnis.car += #dz arnis.car\n\
+         scoreboard players operation #foot arnis.car = #dx arnis.car\n",
     ));
     out.push(f(
         "my_speed",
@@ -1332,6 +1380,8 @@ mod tests {
             "cars/claim",
             "cars/despawn",
             "cars/arrive",
+            "cars/turn",
+            "cars/target",
             "cars/seat_move",
             "cars/wheel/column",
         ];
@@ -1390,6 +1440,28 @@ mod tests {
             .last()
             .unwrap()
             .contains("distance=..30000000]"));
+    }
+
+    #[test]
+    fn traffic_pulls_over_past_its_own_marker_and_rejoins_with_its_parts() {
+        let files = files(Vec::new());
+        let file =
+            |name: &str| &files[&format!("data/arnis/function/cars/police/{name}.mcfunction")];
+        // The car is marked as itself while it looks for room beside it.
+        let pull = file("pull_over");
+        let (tag, look, untag) = (
+            pull.find("tag @s add arnis.car.me").unwrap(),
+            pull.find("pull_side").unwrap(),
+            pull.find("tag @s remove arnis.car.me").unwrap(),
+        );
+        assert!(tag < look && look < untag);
+        assert!(file("room").contains("tag=arnis.car,tag=!arnis.car.me,distance=..2.5"));
+        // Back into the traffic, the marker stays with its displays: no teleport onto the lane.
+        assert!(!file("passed").contains("cars/arrive") && !file("onto").contains("tp @s"));
+        // Someone running away on foot is not standing still.
+        let caught = file("caught");
+        assert!(caught.contains("#foot arnis.car > #w_bust_foot"));
+        assert!(file("load").contains("#w_bust_foot arnis.car 225"));
     }
 
     #[test]

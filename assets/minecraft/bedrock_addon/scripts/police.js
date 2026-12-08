@@ -353,6 +353,7 @@ export class Police {
 
   pullOver(car) {
     const [far, steps, ticks] = this.r.pull_over;
+    this.wheel.glide?.pending.delete(car.id);
     const level = (side) => {
       for (const d of [side / 2, side]) {
         const at = ahead(ahead(car, car.yaw, 0), car.yaw + 90, d);
@@ -439,7 +440,11 @@ export class Police {
     const [close, far, points] = this.r.bust;
     const d = Math.min(...units.map((u) => distance(u, p.location)), Infinity);
     const car = p.driving ? this.wheel.seatOf(p.entity) : undefined;
-    const moving = car ? Math.abs(car.dv ?? 0) > this.r.bust_speed : false;
+    // On foot, how far they went this second: someone running away is not standing still.
+    const last = st.at;
+    st.at = { x: p.location.x, z: p.location.z };
+    const ran = last ? Math.hypot(p.location.x - last.x, p.location.z - last.z) : 0;
+    const moving = car ? Math.abs(car.dv ?? 0) > this.r.bust_speed : ran > this.r.bust_speed * 20;
     if (d > far || moving) {
       st.bust = 0;
       return false;

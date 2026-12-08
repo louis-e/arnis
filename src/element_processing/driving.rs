@@ -234,8 +234,13 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
              data modify entity @s data.wg set from storage arnis:wheel g\n\
              # It moves every tick now, so its parts glide over one tick.\n\
              execute as @e[type=!interaction,tag=arnis.car.part,distance=..14] if score @s arnis.car = #id arnis.car run data merge entity @s {{teleport_duration:1}}\n",
-            stolen = chase("# A car taken from the traffic is stolen; one left parked is not.\n\
-                             execute unless entity @s[tag=arnis.car.parked] as @a[tag=arnis.thief] run function arnis:cars/police/stolen\n"),
+            stolen = chase("# A car taken from the traffic is stolen; one left parked is not. One pulling over\n\
+                             # for the police stops doing so.\n\
+                             execute unless entity @s[tag=arnis.car.parked] as @a[tag=arnis.thief] run function arnis:cars/police/stolen\n\
+                             tag @s remove arnis.car.yield\n\
+                             scoreboard players reset @s arnis.yt\n\
+                             scoreboard players reset @s arnis.yo\n\
+                             data remove entity @s data.ys\n"),
             hint = HINT_SECONDS * 20,
             default = geometry(&kinds[0], size),
         ),
@@ -1061,6 +1066,18 @@ mod tests {
         assert!(file(&files, "crash").contains("function arnis:cars/wheel/axles"));
         // A car taken from a fast road starts no faster than a driven car can go.
         assert!(file(&files, "start").contains("arnis.wv < #w_top arnis.car"));
+    }
+
+    #[test]
+    fn with_the_chase_a_car_taken_stops_pulling_over() {
+        let files: std::collections::HashMap<String, String> =
+            pack_files(&kinds(), 1.0, 1.0, true).into_iter().collect();
+        let start = &files["data/arnis/function/cars/wheel/start.mcfunction"];
+        assert!(start.contains("tag @s remove arnis.car.yield"));
+        let without: std::collections::HashMap<String, String> =
+            pack_files(&kinds(), 1.0, 1.0, false).into_iter().collect();
+        // Without it, nothing calls the chase's functions, which are not in the pack then.
+        assert!(!without.values().any(|t| t.contains("arnis:cars/police/")));
     }
 
     #[test]

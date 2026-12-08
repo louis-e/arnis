@@ -597,7 +597,6 @@ struct Car {
     pace: i32,
 }
 
-/// The drivable lanes of an area and the cars placed on them.
 /// What the police chase needs from the map: its police stations and town halls, and the
 /// spawn, where a caught player is brought.
 pub struct Chase {
@@ -608,6 +607,7 @@ pub struct Chase {
 /// How far from a refuge the road outside it may be, in blocks.
 const REFUGE_ROAD: f64 = 80.0;
 
+/// The drivable lanes of an area and the cars placed on them.
 pub struct CarNetwork {
     segments: Vec<Segment>,
     cars: Vec<Car>,

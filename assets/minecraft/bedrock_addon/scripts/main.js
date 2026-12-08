@@ -25,7 +25,7 @@ function start() {
   const cars = DATA.cars ? new Cars(dimension, DATA.cars, glide) : undefined;
   const trains = DATA.trains ? new Trains(dimension, DATA.trains, glide) : undefined;
   const drive = DATA.cars?.drive;
-  const wheel = cars && drive ? new Wheel(dimension, cars, drive) : undefined;
+  const wheel = cars && drive ? new Wheel(dimension, cars, drive, glide) : undefined;
   const police = wheel && drive.police ? new Police(dimension, cars, wheel, drive.police) : undefined;
   let tick = 0;
   system.runInterval(() => {
@@ -35,8 +35,9 @@ function start() {
     try {
       players = dimension.getPlayers().map((p) => {
         const spectator = p.getGameMode() === GameMode.Spectator;
-        const riding = !!p.getComponent("minecraft:riding");
-        // Someone in a car is not in the way of cars; the driving says who drives.
+        // Someone in one of the cars is not in the way of cars; on a horse or in a boat they
+        // are. The driving says who drives.
+        const riding = !!p.getComponent("minecraft:riding")?.entityRidingOn?.typeId?.startsWith("arnis:car_");
         return { entity: p, location: p.location, walks: !spectator && !riding, riding, spectator, driving: false };
       });
     } catch (e) {
