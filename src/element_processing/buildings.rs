@@ -5012,8 +5012,8 @@ fn trim_block_for_wall(wall: Block, seed: u64) -> Block {
         }
         SANDSTONE => SMOOTH_SANDSTONE,
         SMOOTH_SANDSTONE | END_STONE_BRICKS | YELLOW_TERRACOTTA => SANDSTONE,
-        // Grey stone on white render, the way Munich's stucco is trimmed.
-        QUARTZ_BLOCK | QUARTZ_BRICKS | SMOOTH_QUARTZ | WHITE_CONCRETE => STONE_BRICKS,
+        // Light grey stone on white render: grey brick dressings read as a brick wall.
+        QUARTZ_BLOCK | QUARTZ_BRICKS | SMOOTH_QUARTZ | WHITE_CONCRETE => POLISHED_DIORITE,
         // White surrounds on pink and ochre render.
         WHITE_TERRACOTTA => QUARTZ_BLOCK,
         SMOOTH_STONE | POLISHED_DIORITE | DIORITE => QUARTZ_BLOCK,
@@ -6142,9 +6142,12 @@ fn white_stone_trim(element: &ProcessedWay, wall: Block) -> Option<Block> {
 /// walls draw from the generic trims.
 fn accent_for_wall(wall: Block, rng: &mut impl Rng) -> Block {
     let options: &[Block] = match wall {
-        WHITE_CONCRETE | CALCITE | QUARTZ_BLOCK | MUSHROOM_STEM | LIGHT_GRAY_CONCRETE_POWDER => {
-            &[STONE_BRICKS, STONE_BRICKS, SMOOTH_STONE, QUARTZ_BLOCK]
-        }
+        WHITE_CONCRETE | CALCITE | QUARTZ_BLOCK | MUSHROOM_STEM | LIGHT_GRAY_CONCRETE_POWDER => &[
+            POLISHED_DIORITE,
+            POLISHED_DIORITE,
+            SMOOTH_STONE,
+            QUARTZ_BLOCK,
+        ],
         WHITE_TERRACOTTA | CHERRY_PLANKS | BIRCH_PLANKS | YELLOW_TERRACOTTA | RED_TERRACOTTA
         | TERRACOTTA | ORANGE_TERRACOTTA => {
             &[QUARTZ_BLOCK, QUARTZ_BLOCK, SMOOTH_QUARTZ, STONE_BRICKS]
