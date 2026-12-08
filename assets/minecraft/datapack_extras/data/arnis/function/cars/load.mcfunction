@@ -7,4 +7,5 @@ scoreboard players set #32 arnis 32
 scoreboard players set #45 arnis 45
 scoreboard players set #1000 arnis 1000
 function arnis:cars/network
+function arnis:cars/wheel/load
 execute store result score #segs arnis.car run data get storage arnis:cars seg

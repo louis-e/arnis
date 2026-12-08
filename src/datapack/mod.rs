@@ -1055,7 +1055,7 @@ fn pack_mcmeta(ex: Extras, legacy: Option<crate::java_version::JavaVersion>) -> 
         ranges.push(legacy::COMPONENT_OVERLAY);
     }
     if legacy.is_some() {
-        ranges.push(legacy::ATTRIBUTE_OVERLAY);
+        ranges.push(legacy::OVERLAY_1_21_2);
         ranges.push((legacy::OVERLAY.0, MAX_FORMAT, legacy::OVERLAY.1));
     }
     ranges.extend(OVERLAYS.iter().map(|&(min, dir)| (min, MAX_FORMAT, dir)));
@@ -1321,6 +1321,7 @@ mod tests {
                         "all",
                         "respawn_kind",
                         "seat_kind",
+                        "wheel/",
                     ]
                     .iter()
                     .any(|f| {

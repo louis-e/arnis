@@ -25,6 +25,7 @@ pub mod cemetery;
 pub(crate) mod connected_blocks;
 pub mod construction_site;
 pub mod doors;
+pub mod driving;
 pub mod emergency;
 pub mod field_texture;
 pub(crate) mod fortifications;

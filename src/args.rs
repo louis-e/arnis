@@ -493,7 +493,8 @@ pub struct Args {
     /// pushed back from their stands, taxi out, take off, fly a circuit and land. On Java,
     /// level crossings close their booms for each train and the cars wait, right-click a
     /// car, train or aircraft to get in, or click one as a spectator to follow it, and
-    /// parked cars are the same models as the moving ones. Java 1.21.1+ or Bedrock
+    /// parked cars are the same models as the moving ones. In a car, W or S takes the
+    /// wheel to drive it yourself, from Java 1.21.2. Java 1.21.1+ or Bedrock
     /// 1.21.120+; Bedrock has no traffic lights or level crossings to stop at.
     #[arg(long, alias = "moving-cars", default_value_t = false)]
     pub moving_vehicles: bool,

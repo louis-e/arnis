@@ -3650,6 +3650,7 @@ pub fn generate_world_with_options(
                     functions.extend(net.body_functions());
                     functions.push(net.kind_function());
                     functions.push(net.seat_function());
+                    functions.extend(net.driving_files());
                     functions.push((
                         "data/arnis/function/cars/network.mcfunction".to_string(),
                         net.storage_function(),

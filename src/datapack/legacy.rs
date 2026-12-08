@@ -8,9 +8,22 @@ use std::collections::HashMap;
 /// The overlay that gives 1.21.4 and later the files the base layer has for 1.21.1.
 pub const OVERLAY: (u32, &str) = (61, "ov61");
 
-/// The overlay that gives 1.21.2 and 1.21.3 the files whose attributes the base layer names
-/// the 1.21.1 way, by the names they took then: the formats it is read from, both ends in.
-pub const ATTRIBUTE_OVERLAY: (u32, u32, &str) = (57, 60, "ov57");
+/// The overlay 1.21.2 and 1.21.3 read, by the formats it is read from, both ends in. It holds
+/// the files whose attributes the base layer names the 1.21.1 way, by the names they took
+/// then, and driving.
+pub const OVERLAY_1_21_2: (u32, u32, &str) = (57, 60, "ov57");
+
+/// Files that need 1.21.2, the first version to report the keys a player holds: driving. They
+/// go to the overlays, and the base layer keeps the ones other files call, left empty.
+const NEEDS_1_21_2: &[&str] = &[
+    "data/arnis/function/cars/wheel/",
+    "data/arnis/predicate/wheel/",
+    "data/arnis/tags/block/car_",
+];
+const CALLED: &[&str] = &[
+    "data/arnis/function/cars/wheel/tick.mcfunction",
+    "data/arnis/function/cars/wheel/load.mcfunction",
+];
 
 /// The overlay that gives 1.20.5 and 1.20.6, which read the folder names of 1.20.1 and the
 /// items of 1.21.1, the 1.21.1 files under those names.
@@ -53,6 +66,19 @@ pub fn layer(
     let mut moved = Vec::new();
     let mut renamed = Vec::new();
     for (path, bytes) in files {
+        if NEEDS_1_21_2.iter().any(|p| path.starts_with(p)) {
+            if CALLED.contains(&path.as_str()) {
+                out.push((
+                    path.clone(),
+                    b"# Driving reads the keys a player holds, which 1.21.1 does not report.\n"
+                        .to_vec(),
+                ));
+            }
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            renamed.push((format!("{}/{path}", OVERLAY_1_21_2.2), text));
+            moved.push((format!("{}/{path}", OVERLAY.1), bytes));
+            continue;
+        }
         if path.starts_with("ov") || path == "pack.mcmeta" || !path.ends_with(".mcfunction") {
             out.push((path, bytes));
             continue;
@@ -66,7 +92,7 @@ pub fn layer(
                 let numbered = numbered(&String::from_utf8_lossy(&bytes), numbers);
                 let text = attributes(&numbered);
                 if text != numbered {
-                    renamed.push((format!("{}/{path}", ATTRIBUTE_OVERLAY.2), numbered));
+                    renamed.push((format!("{}/{path}", OVERLAY_1_21_2.2), numbered));
                 }
                 text
             }
@@ -519,6 +545,47 @@ mod tests {
         assert!(out.contains("give @s minecraft:armor_stand\n"), "{out}");
         assert!(out.ends_with("{Item:{id:\"minecraft:stone\"}}"), "{out}");
         assert_eq!(attributes("a\n"), "a\n");
+    }
+
+    #[test]
+    fn driving_waits_for_1_21_2_and_the_files_calling_it_still_load() {
+        let tick = "data/arnis/function/cars/wheel/tick.mcfunction";
+        let keys = "data/arnis/function/cars/wheel/keys.mcfunction";
+        let forward = "data/arnis/predicate/wheel/forward.json";
+        let pass = "data/arnis/tags/block/car_pass.json";
+        let files: Vec<(String, Vec<u8>)> = [
+            (tick, "function arnis:cars/wheel/drive\n"),
+            (
+                keys,
+                "execute if predicate arnis:wheel/forward run say go\n",
+            ),
+            (forward, "{}\n"),
+            (pass, "{\"values\":[]}\n"),
+            ("ov121/data/arnis/predicate/wheel/forward.json", "{}\n"),
+        ]
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
+        .collect();
+        let legacy = Legacy {
+            version: JavaVersion::V1_21_1,
+            numbers: ModelNumbers::default(),
+            car_numbers: None,
+        };
+        let out = layer(files.clone(), &legacy, &mut ModelNumbers::default());
+        let get = |p: &str| out.iter().find(|(f, _)| f == p).map(|(_, b)| b.clone());
+        // 1.21.1 runs an empty tick and has none of the rest.
+        let stub = String::from_utf8(get(tick).unwrap()).unwrap();
+        assert!(
+            stub.starts_with('#') && !stub.contains("function"),
+            "{stub}"
+        );
+        assert!(get(keys).is_none() && get(forward).is_none() && get(pass).is_none());
+        // 1.21.2 and later run it all as it was.
+        for (path, bytes) in files.iter().filter(|(p, _)| !p.starts_with("ov")) {
+            assert_eq!(get(&format!("ov57/{path}")).as_ref(), Some(bytes), "{path}");
+            assert_eq!(get(&format!("ov61/{path}")).as_ref(), Some(bytes), "{path}");
+        }
+        assert!(get("ov121/data/arnis/predicate/wheel/forward.json").is_some());
     }
 
     #[test]
