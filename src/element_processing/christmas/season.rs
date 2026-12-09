@@ -52,16 +52,11 @@ impl ChristmasMode {
     }
 }
 
-/// Today as (month, day) in UTC, or the day of `SOURCE_DATE_EPOCH` when that is set.
+/// Today as (month, day) in UTC, by the clock, never a build date such as SOURCE_DATE_EPOCH.
 pub fn today() -> (u32, u32) {
-    let secs = std::env::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64)
-        });
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
     month_day(secs)
 }
 
@@ -81,6 +76,37 @@ fn month_day(secs: i64) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_season_follows_the_clock_not_a_build_date() {
+        const CHILD: &str = "ARNIS_SEASON_TEST_CHILD";
+        let clock = || {
+            month_day(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs() as i64,
+            )
+        };
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(today(), clock());
+            return;
+        }
+        // Set only in a child, so no other test sees the variable change.
+        let name = "element_processing::christmas::season::tests::the_season_follows_the_clock_not_a_build_date";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(CHILD, "1")
+            .env("SOURCE_DATE_EPOCH", "315532800")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
 
     #[test]
     fn the_season_runs_from_late_november_to_epiphany() {

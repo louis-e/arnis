@@ -206,8 +206,11 @@ pub(super) fn draw_pyramid(ed: &mut WorldEditor, at: (i32, i32), big: bool, seed
                 }
             }
         }
-        c.lantern(1, 0, rise - 1, true);
-        c.lantern(-1, 0, rise - 1, true);
+        // Lanterns on chains from the tier above, which a top slab cannot carry alone.
+        for u in [1, -1] {
+            c.put(u, 0, rise - 1, CHAIN_Y);
+            c.lantern(u, 0, rise - 2, true);
+        }
     }
     // The vane: blades round the shaft's head, a lantern hub above.
     let vane = top + 1;

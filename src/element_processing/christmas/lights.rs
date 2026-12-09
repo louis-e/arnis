@@ -141,17 +141,39 @@ pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
     } else {
         [((0, 1), "south"), ((0, -1), "north")]
     };
+    // A lantern hangs from an upright link, which carries it as a sideways one cannot.
+    let mut hangs: Vec<usize> = Vec::new();
     let mut links = 0;
+    for (i, &(_, axis)) in cells.iter().enumerate() {
+        if axis != 1 {
+            links += 1;
+            if i == middle && len >= 6.0 || links % 3 == 2 && i.abs_diff(middle) > 2 {
+                hangs.push(i);
+            }
+        }
+    }
     for (i, &((x, cy, z), axis)) in cells.iter().enumerate() {
-        if i == middle && len >= 6.0 {
-            ed.set_block_with_properties_absolute(
-                with_props(LANTERN, &[("hanging", "true")]),
-                x,
-                cy - 1,
-                z,
-                None,
-                None,
-            );
+        let hang = hangs.contains(&i);
+        let chain = match axis {
+            _ if hang => CHAIN_Y,
+            1 => CHAIN_Y,
+            2 => CHAIN_Z,
+            _ => CHAIN_X,
+        };
+        ed.set_block_absolute(chain, x, cy, z, None, None);
+        if !hang {
+            continue;
+        }
+        ed.set_block_with_properties_absolute(
+            with_props(LANTERN, &[("hanging", "true")]),
+            x,
+            cy - 1,
+            z,
+            None,
+            None,
+        );
+        // The middle one is a star: rods out either way along the string, and one below.
+        if i == middle {
             let rod = |facing| with_props(END_ROD, &[("facing", facing)]);
             for ((dx, dz), facing) in along {
                 ed.set_block_with_properties_absolute(
@@ -165,25 +187,6 @@ pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
             }
             if cy - 2 >= ground + 4 {
                 ed.set_block_with_properties_absolute(rod("down"), x, cy - 2, z, None, None);
-            }
-        }
-        let chain = match axis {
-            1 => CHAIN_Y,
-            2 => CHAIN_Z,
-            _ => CHAIN_X,
-        };
-        ed.set_block_absolute(chain, x, cy, z, None, None);
-        if axis != 1 {
-            links += 1;
-            if links % 3 == 2 && i.abs_diff(middle) > 2 {
-                ed.set_block_with_properties_absolute(
-                    with_props(LANTERN, &[("hanging", "true")]),
-                    x,
-                    cy - 1,
-                    z,
-                    None,
-                    None,
-                );
             }
         }
     }
@@ -261,6 +264,8 @@ mod tests {
         assert!(hung.iter().any(|&(_, b)| b == LANTERN), "{hung:?}");
         let lowest = hung.iter().map(|&(y, _)| y).min().unwrap();
         assert!(lowest >= ground + 4, "{lowest} over ground {ground}");
+        // Each lantern hangs from an upright link, which holds it through a block update.
+        assert!(super::super::stalls::tests::all_hang_safely(&ed, (10, 0, 10, 16)) >= 2);
     }
 
     #[test]

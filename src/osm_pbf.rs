@@ -310,6 +310,11 @@ fn find_bake(dir: &Path, want: &E7Box) -> Option<(PathBuf, E7Box)> {
 
 /// Names one version of an extract: a re-download gets a new size or time, and its bakes.
 fn pbf_key(pbf: &Path) -> Result<String> {
+    pbf_key_with(pbf, &filter_fingerprint())
+}
+
+/// `pbf_key` for a filter with this fingerprint.
+fn pbf_key_with(pbf: &Path, filter: &str) -> Result<String> {
     let md = std::fs::metadata(pbf).map_err(|e| format!("{}: {e}", pbf.display()))?;
     let mtime = md
         .modified()
@@ -317,9 +322,18 @@ fn pbf_key(pbf: &Path) -> Result<String> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
     let name = pbf.file_name().map(|n| n.to_string_lossy().into_owned());
-    let digest = Sha256::digest(format!("{name:?}|{}|{mtime}", md.len()));
+    let digest = Sha256::digest(format!("{name:?}|{}|{mtime}|{filter}", md.len()));
     Ok(digest[..8].iter().map(|b| format!("{b:02x}")).collect())
 }
+
+/// What the bake filter keeps, in short: a change to it gives every extract new bakes.
+fn filter_fingerprint() -> String {
+    format!("{}|{}", ANY_VALUE.join(","), FILTER_RULES)
+}
+
+/// The filter's rules besides `ANY_VALUE`; changing `wanted` means changing this too.
+const FILTER_RULES: &str = "way:any|node:place,raceway,rail stop|relation:type=building|\
+    excl:salt_pond,coastline,bay,strait,ocean,sea,tidal,tidal_channel";
 
 // ── the extract ───────────────────────────────────────────────────────────────
 
@@ -1014,47 +1028,61 @@ pub(crate) fn node_wanted_without(
     tags: &std::collections::HashMap<String, String>,
     key: &str,
 ) -> bool {
-    wanted(Kind::Node, tags.len() > 1, |k| {
+    wanted_without(Kind::Node, tags, key)
+}
+
+/// Whether the download would bring in a relation with these tags were `key` not among them.
+pub(crate) fn relation_wanted_without(
+    tags: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> bool {
+    wanted_without(Kind::Relation, tags, key)
+}
+
+fn wanted_without(kind: Kind, tags: &std::collections::HashMap<String, String>, key: &str) -> bool {
+    wanted(kind, tags.keys().any(|k| k != key), |k| {
         (k != key)
             .then(|| tags.get(k).map(String::as_str))
             .flatten()
     })
 }
 
+/// Keys the query asks for whatever their value.
+const ANY_VALUE: &[&str] = &[
+    "building",
+    "building:part",
+    "highway",
+    "leisure",
+    "amenity",
+    "tourism",
+    "bridge",
+    "railway",
+    "roller_coaster",
+    "aerialway",
+    "attraction",
+    "barrier",
+    "entrance",
+    "door",
+    "power",
+    "historic",
+    "emergency",
+    "advertising",
+    "man_made",
+    "aeroway",
+    "3dmr",
+    "shop",
+    "office",
+    "xmas:feature",
+    "landuse",
+    "natural",
+    "water",
+    "waterway",
+];
+
 /// Whether the Overpass query (see `fetch_data_from_overpass`) asks for an element of `kind`
 /// with these tags: a candidate (a key it names, `place` and rail stops on nodes, `type=building`
 /// on relations, any tag at all on a way) that the exclusions do not take out again.
 fn wanted<'a>(kind: Kind, any_tag: bool, tag: impl Fn(&str) -> Option<&'a str>) -> bool {
-    const ANY_VALUE: &[&str] = &[
-        "building",
-        "building:part",
-        "highway",
-        "leisure",
-        "amenity",
-        "tourism",
-        "bridge",
-        "railway",
-        "roller_coaster",
-        "aerialway",
-        "attraction",
-        "barrier",
-        "entrance",
-        "door",
-        "power",
-        "historic",
-        "emergency",
-        "advertising",
-        "man_made",
-        "aeroway",
-        "3dmr",
-        "shop",
-        "office",
-        "xmas:feature",
-        "landuse",
-        "natural",
-        "water",
-        "waterway",
-    ];
     let excluded = tag("landuse") == Some("salt_pond")
         || matches!(tag("natural"), Some("coastline" | "bay" | "strait"))
         || matches!(tag("water"), Some("bay" | "ocean" | "sea"))
@@ -1465,6 +1493,17 @@ fn way_element(w: &osmpbf::Way, refs: Vec<i64>) -> OsmElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_changed_filter_gives_an_extract_new_bakes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pbf = dir.path().join("x.osm.pbf");
+        std::fs::write(&pbf, b"pbf").unwrap();
+        let now = pbf_key(&pbf).unwrap();
+        assert_eq!(now, pbf_key_with(&pbf, &filter_fingerprint()).unwrap());
+        assert_ne!(now, pbf_key_with(&pbf, "building,highway").unwrap());
+        assert!(filter_fingerprint().contains("xmas:feature"));
+    }
 
     #[test]
     fn fallback_only_for_geofabrik_online() {

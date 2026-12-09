@@ -81,20 +81,24 @@ pub(crate) struct Room {
 }
 
 impl Room {
+    /// A room over bounds; reversed bounds, as folding no cells leaves, make an empty one.
     pub fn new((min_x, min_z, max_x, max_z): (i32, i32, i32, i32)) -> Self {
-        let (w, h) = ((max_x - min_x + 1).max(0), (max_z - min_z + 1).max(0));
+        let span = |lo: i32, hi: i32| (i64::from(hi) - i64::from(lo) + 1).clamp(0, 1 << 20) as i32;
+        let (w, h) = (span(min_x, max_x), span(min_z, max_z));
         Self {
             min_x,
             min_z,
             w,
             h,
-            free: vec![false; (w * h) as usize],
+            free: vec![false; w as usize * h as usize],
         }
     }
 
     fn index(&self, x: i32, z: i32) -> Option<usize> {
-        let (dx, dz) = (x - self.min_x, z - self.min_z);
-        (dx >= 0 && dz >= 0 && dx < self.w && dz < self.h).then(|| (dz * self.w + dx) as usize)
+        let dx = i64::from(x) - i64::from(self.min_x);
+        let dz = i64::from(z) - i64::from(self.min_z);
+        (dx >= 0 && dz >= 0 && dx < i64::from(self.w) && dz < i64::from(self.h))
+            .then(|| (dz * i64::from(self.w) + dx) as usize)
     }
 
     pub fn set(&mut self, x: i32, z: i32, free: bool) {

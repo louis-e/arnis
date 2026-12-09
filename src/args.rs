@@ -137,7 +137,7 @@ pub struct Args {
     /// Christmas markets with their huts, trees, pyramids, candle arches, cribs and lights
     /// where OpenStreetMap maps them (xmas:feature), and a tree on the main square and lights
     /// over old-town streets where it maps none. auto: on from 20 November to 6 January, by
-    /// the date of the run (or of SOURCE_DATE_EPOCH), so give on or off for a repeatable world
+    /// the date of the run, so give on or off for a repeatable world
     #[arg(long, value_enum, default_value_t = ChristmasMode::Auto)]
     pub christmas: ChristmasMode,
 

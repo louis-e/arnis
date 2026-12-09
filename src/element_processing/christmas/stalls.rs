@@ -111,10 +111,13 @@ pub(super) fn draw_stall(ed: &mut WorldEditor, s: &Stall, tables: bool) {
             c.footing(u, v, m.wall);
         }
     }
-    // A plank floor inside, laid over the paving.
+    // A plank floor inside, laid over the paving, with no grass growing on it.
     for u in 1..last {
         for v in 1..back {
             c.force(u, v, 0, m.wall);
+            for y in 1..=3 {
+                c.weed(u, v, y);
+            }
         }
     }
     // Corner posts, side and back walls, the gable ends.
@@ -134,7 +137,7 @@ pub(super) fn draw_stall(ed: &mut WorldEditor, s: &Stall, tables: bool) {
         }
         c.put(u, 1, 4, m.wall);
     }
-    // The roof, flush at the back; an eave board out front with a fir garland on it.
+    // The roof, flush at the back; an eave beam out front with a fir garland on it.
     for u in 0..w {
         let r = m.roof[(u % 2) as usize];
         c.put(u, 0, 3, m.wall);
@@ -142,10 +145,10 @@ pub(super) fn draw_stall(ed: &mut WorldEditor, s: &Stall, tables: bool) {
         c.stairs(u, 0, 4, r.stairs, (0, 1));
         c.stairs(u, 2, 4, r.stairs, (0, -1));
         c.put(u, 1, 5, if u == 0 || u == last { m.wall } else { r.slab });
-        c.put_p(u, -1, 3, with_props(r.slab, &[("type", "top")]));
+        c.put(u, -1, 3, m.wall);
         c.put_p(u, -1, 4, leaves(SPRUCE_LEAVES));
     }
-    // Fairy lights under the eave, lanterns at its ends.
+    // Fairy lights under the eave beam, which carries them, lanterns at its ends.
     for u in 0..w {
         if u == 0 || u == last {
             c.lantern(u, -1, 2, true);
@@ -354,9 +357,9 @@ pub(super) fn draw_pavilion(ed: &mut WorldEditor, (cx, cz): (i32, i32), seed: u6
                     c.put(dx, dz, 2, EMPTY_FLOWER_POT);
                 }
             }
-            // Fir and glow berries hung under the eave.
+            // Fir and glow berries hung under the eave, berries only where it carries them.
             if d >= 3.5 {
-                if (dx + dz).rem_euclid(2) == 0 {
+                if ring == R && (dx + dz).rem_euclid(2) == 0 {
                     c.put_p(dx, dz, 3, glow_berries());
                 } else {
                     c.put_p(dx, dz, 3, leaves(SPRUCE_LEAVES));
@@ -387,10 +390,121 @@ pub(super) fn draw_pavilion(ed: &mut WorldEditor, (cx, cz): (i32, i32), seed: u6
     for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
         c.put(dx, dz, 1, BARREL);
     }
-    c.lantern(1, 1, 3, true);
-    c.lantern(-1, -1, 3, true);
+    c.lantern(1, 0, 2, false);
+    c.lantern(-1, 0, 2, false);
     // A lantern on a pole at the tip.
     let top = 4 + R;
     c.put(0, 0, top + 1, SPRUCE_FENCE);
     c.lantern(0, 0, top + 2, false);
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::coordinate_system::cartesian::XZBBox;
+    use fastnbt::Value;
+
+    fn prop(ed: &WorldEditor, x: i32, y: i32, z: i32, key: &str) -> Option<String> {
+        match ed.block_properties_absolute(x, y, z)? {
+            Value::Compound(map) => match map.get(key)? {
+                Value::String(v) => Some(v.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the block at a cell holds up what hangs under it, as Java and Bedrock judge:
+    /// a full face for vines, a centre for lanterns, which an upright chain gives.
+    pub(crate) fn carries(ed: &WorldEditor, x: i32, y: i32, z: i32, lantern: bool) -> bool {
+        let Some(b) = ed.get_block_absolute(x, y, z) else {
+            return false;
+        };
+        let name = b.try_name().unwrap_or_default();
+        if b == AIR || name.ends_with("_leaves") || b == CHAIN_X || b == CHAIN_Z {
+            return false;
+        }
+        if b == CHAIN_Y || name.ends_with("_fence") {
+            return lantern;
+        }
+        let top = prop(ed, x, y, z, "type").as_deref() == Some("top")
+            || prop(ed, x, y, z, "half").as_deref() == Some("top");
+        !top
+    }
+
+    /// Every hanging lantern and vine in a box is carried.
+    pub(crate) fn all_hang_safely(
+        ed: &WorldEditor,
+        (x0, z0, x1, z1): (i32, i32, i32, i32),
+    ) -> usize {
+        let mut hung = 0;
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                for y in -2..20 {
+                    let b = ed.get_block_absolute(x, y, z);
+                    let lantern = b == Some(LANTERN)
+                        && prop(ed, x, y, z, "hanging").as_deref() == Some("true");
+                    if lantern || b == Some(CAVE_VINES) {
+                        hung += 1;
+                        assert!(
+                            carries(ed, x, y + 1, z, lantern),
+                            "{b:?} at {x},{y},{z} hangs from {:?}",
+                            ed.get_block_absolute(x, y + 1, z)
+                        );
+                    }
+                }
+            }
+        }
+        hung
+    }
+
+    fn stall(kind: StallKind, x: i32) -> Stall {
+        Stall {
+            kind,
+            origin: (x, 10),
+            right: (1, 0),
+            back: (0, 1),
+            width: kind.width(),
+            seed: 7,
+        }
+    }
+
+    const KINDS: [StallKind; 5] = [
+        StallKind::MulledWine,
+        StallKind::Sweets,
+        StallKind::Crafts,
+        StallKind::Grill,
+        StallKind::Candles,
+    ];
+
+    #[test]
+    fn every_lantern_and_light_hangs_from_something_that_carries_it() {
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 80, 40).unwrap();
+        let mut ed = crate::element_processing::building_test_support::test_editor(&xzbbox);
+        for (i, kind) in KINDS.into_iter().enumerate() {
+            draw_stall(&mut ed, &stall(kind, 2 + i as i32 * 10), true);
+        }
+        draw_pavilion(&mut ed, (60, 28), 1);
+        assert!(all_hang_safely(&ed, (0, 0, 80, 40)) > 20);
+    }
+
+    #[test]
+    fn a_hut_on_a_meadow_keeps_no_flowers_in_its_walls() {
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 30, 30).unwrap();
+        let mut ed = crate::element_processing::building_test_support::test_editor(&xzbbox);
+        for x in 0..=30 {
+            for z in 0..=30 {
+                ed.set_block_absolute(RED_FLOWER, x, 1, z, None, None);
+            }
+        }
+        let s = stall(StallKind::Crafts, 5);
+        draw_stall(&mut ed, &s, false);
+        let at = |u: i32, v: i32, y: i32| {
+            let (x, z) = s.cell(u, v);
+            ed.get_block_absolute(x, y, z)
+        };
+        assert_eq!(at(0, 1, 1), Some(SPRUCE_PLANKS), "side wall");
+        assert_eq!(at(2, 0, 1), Some(SPRUCE_PLANKS), "counter");
+        assert_ne!(at(2, 1, 1), Some(RED_FLOWER), "inside");
+    }
 }

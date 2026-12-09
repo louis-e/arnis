@@ -2409,6 +2409,22 @@ fn job_settings(flags: &[String]) -> Vec<String> {
 /// was started without a command line, so it is rebuilt from the settings: the window's own
 /// fields, then `flags`. `--bbox`, the spawn and the per-process knobs are the coordinator's
 /// to set per piece.
+/// `argv` with `--christmas` as the window was set, so the job settles auto itself.
+fn with_season_choice(
+    argv: Vec<std::ffi::OsString>,
+    chosen: ChristmasMode,
+) -> Vec<std::ffi::OsString> {
+    argv.into_iter()
+        .map(|a| {
+            if a.to_string_lossy().starts_with("--christmas=") {
+                format!("--christmas={}", chosen.name()).into()
+            } else {
+                a
+            }
+        })
+        .collect()
+}
+
 fn piece_argv(args: &Args, world_path: &Path, flags: &[String]) -> Vec<std::ffi::OsString> {
     use clap::ValueEnum;
     fn name<T: ValueEnum>(v: &T) -> String {
@@ -3387,10 +3403,13 @@ fn gui_start_generation(
             if one_world {
                 // Asked for before `prepare` settles the world's values, as the user's own
                 // command line would ask.
+                // The window's own season: a resumed job keeps the one it started in.
+                let chosen =
+                    ChristmasMode::from_str_lossy(christmas.as_deref().unwrap_or_default());
                 let pieces_argv = args
                     .units
                     .coordinates()
-                    .then(|| piece_argv(&args, &world_path, &flags));
+                    .then(|| with_season_choice(piece_argv(&args, &world_path, &flags), chosen));
                 let session = match crate::one_world::prepare(&world_path, &bbox, &mut args) {
                     Ok(session) => session,
                     Err(e) => {
@@ -4500,6 +4519,11 @@ mod tests {
                 .unwrap();
         assert_eq!((back.scale, back.winter, back.seed), (2.0, true, Some(7)));
         assert_eq!(back.christmas, ChristmasMode::On);
+        let auto = with_season_choice(
+            piece_argv(&args, Path::new("saves/World"), &flags),
+            ChristmasMode::Auto,
+        );
+        assert!(auto.contains(&std::ffi::OsString::from("--christmas=auto")));
         assert_eq!(back.world_name.as_deref(), Some("World"));
         // The token goes to the pieces in their environment, never on a command line.
         args.mapillary_token = Some("MLY|secret".into());

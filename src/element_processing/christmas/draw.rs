@@ -49,16 +49,34 @@ impl<'e, 'w> Canvas<'e, 'w> {
         facing_name(self.dir(du, dv))
     }
 
+    /// Sets a block where the cell is empty or holds only grass or flowers.
     pub fn put(&mut self, u: i32, v: i32, y: i32, block: Block) {
-        let (x, z) = self.cell(u, v);
-        self.ed
-            .set_block_absolute(block, x, self.base + y, z, None, None);
+        self.put_p(u, v, y, BlockWithProperties::simple(block));
     }
 
     pub fn put_p(&mut self, u: i32, v: i32, y: i32, block: BlockWithProperties) {
         let (x, z) = self.cell(u, v);
+        let y = self.base + y;
+        let over: Option<&[Block]> = self
+            .ed
+            .get_block_absolute(x, y, z)
+            .is_some_and(crate::ground_decoration::is_undergrowth)
+            .then_some(&[]);
         self.ed
-            .set_block_with_properties_absolute(block, x, self.base + y, z, None, None);
+            .set_block_with_properties_absolute(block, x, y, z, None, over);
+    }
+
+    /// Clears grass and flowers from a cell meant to stay open.
+    pub fn weed(&mut self, u: i32, v: i32, y: i32) {
+        let (x, z) = self.cell(u, v);
+        let y = self.base + y;
+        if self
+            .ed
+            .get_block_absolute(x, y, z)
+            .is_some_and(crate::ground_decoration::is_undergrowth)
+        {
+            self.ed.clear_block_absolute(x, y, z);
+        }
     }
 
     /// Writes over whatever stands there, as a floor laid over paving.

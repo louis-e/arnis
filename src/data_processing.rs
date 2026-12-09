@@ -2328,7 +2328,21 @@ pub fn generate_world_with_options(
     bench.mark("precompute");
 
     // Laid out once over the whole map, so every tile draws its share of the same markets.
-    let christmas_plan = Arc::new(if christmas_on {
+    // Sharing a world, a run draws only what stands wholly in its own part of it.
+    let christmas_own = one_world.map(|run| {
+        let rect = (
+            own_rect.min_x(),
+            own_rect.min_z(),
+            own_rect.max_x(),
+            own_rect.max_z(),
+        );
+        if run.unit.is_some() {
+            christmas::Own::piece(rect)
+        } else {
+            christmas::Own::area(rect)
+        }
+    });
+    let christmas_plan = if christmas_on {
         christmas::ChristmasPlan::build(
             &elements,
             &editor,
@@ -2339,10 +2353,13 @@ pub fn generate_world_with_options(
                 roads: &road_mask,
             },
             args.scale,
+            christmas_own,
         )
     } else {
         christmas::ChristmasPlan::default()
-    });
+    };
+    christmas_plan.mark_replaced(&mut elements);
+    let christmas_plan = Arc::new(christmas_plan);
     if christmas_on {
         bench.mark("christmas_plan");
         if !christmas_plan.is_empty() {

@@ -37,6 +37,8 @@ enum Piece {
         at: (i32, i32),
         height: i32,
         seed: u64,
+        /// The mapped tree it stands in for.
+        replaces: Option<u64>,
     },
     Pyramid {
         at: (i32, i32),
@@ -89,11 +91,57 @@ impl Piece {
         }
     }
 
+    /// The columns the piece draws in, as tight as its drawing.
+    fn extent(&self) -> (i32, i32, i32, i32) {
+        let around = |(x, z): (i32, i32), r: i32| (x - r, z - r, x + r, z + r);
+        let hull = |cells: &[(i32, i32)]| {
+            cells.iter().fold(
+                (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
+                |(a, b, c, d), &(x, z)| (a.min(x), b.min(z), c.max(x), d.max(z)),
+            )
+        };
+        match self {
+            Piece::Stall { stall, tables } => {
+                let front = if *tables { -3 } else { -1 };
+                let back = super::layout::STALL_DEPTH - 1;
+                hull(&[
+                    stall.cell(0, front),
+                    stall.cell(stall.width - 1, front),
+                    stall.cell(0, back),
+                    stall.cell(stall.width - 1, back),
+                ])
+            }
+            Piece::Pavilion { at, .. } => around(*at, 4),
+            Piece::Tree { at, height, .. } => around(*at, tree_radius(*height) + 1),
+            Piece::Pyramid { at, big, .. } => around(*at, if *big { 7 } else { 5 }),
+            Piece::Arch {
+                at,
+                right,
+                back,
+                half,
+            } => hull(&[
+                local(*at, *right, *back, -half, 0),
+                local(*at, *right, *back, *half, 0),
+            ]),
+            Piece::Crib { at, right, back } => hull(&[
+                local(*at, *right, *back, -3, -1),
+                local(*at, *right, *back, 3, -1),
+                local(*at, *right, *back, -3, 3),
+                local(*at, *right, *back, 3, 3),
+            ]),
+            Piece::Rink { cells } => hull(cells),
+            Piece::Small { at, kind, .. } => around(*at, kind.reach()),
+            Piece::Lights(span) => span.bounds(),
+        }
+    }
+
     fn draw(&self, ed: &mut WorldEditor) {
         match *self {
             Piece::Stall { ref stall, tables } => stalls::draw_stall(ed, stall, tables),
             Piece::Pavilion { at, seed } => stalls::draw_pavilion(ed, at, seed),
-            Piece::Tree { at, height, seed } => decor::draw_tree(ed, at, height, seed),
+            Piece::Tree {
+                at, height, seed, ..
+            } => decor::draw_tree(ed, at, height, seed),
             Piece::Pyramid { at, big, seed } => decor::draw_pyramid(ed, at, big, seed),
             Piece::Arch {
                 at,
@@ -119,9 +167,77 @@ impl Piece {
 #[derive(Default)]
 pub struct ChristmasPlan {
     pieces: Vec<(Piece, (i32, i32, i32, i32))>,
+    /// Mapped trees a Christmas tree stands in for, which are not grown as well.
+    replaced: FnvHashSet<u64>,
+}
+
+/// The part of a shared world this run draws in, when neighbours draw the rest.
+#[derive(Clone, Copy, Debug)]
+pub struct Own {
+    rect: (i32, i32, i32, i32),
+    inset: i32,
+    /// The neighbours' rects meet this one exactly, as the pieces of one job do.
+    exact: bool,
+}
+
+impl Own {
+    /// A piece of a job: its neighbours tile the job with it, edge to edge.
+    pub fn piece(rect: (i32, i32, i32, i32)) -> Self {
+        Self {
+            rect,
+            inset: 2,
+            exact: true,
+        }
+    }
+
+    /// A One World area or a live tile: a neighbour may build its edge chunk again.
+    pub fn area(rect: (i32, i32, i32, i32)) -> Self {
+        Self {
+            rect,
+            inset: 16,
+            exact: false,
+        }
+    }
+
+    fn shrunk(&self, by: i32) -> (i32, i32, i32, i32) {
+        let (a, b, c, d) = self.rect;
+        (a + by, b + by, c - by, d - by)
+    }
+
+    /// Where pieces may stand: wholly inside, off the edge.
+    fn room(&self) -> (i32, i32, i32, i32) {
+        self.shrunk(self.inset)
+    }
+
+    /// Whether this run, and no neighbour, decides what stands at `p`.
+    fn claims(&self, p: (i32, i32)) -> bool {
+        let (a, b, c, d) = if self.exact { self.rect } else { self.room() };
+        p.0 >= a && p.0 <= c && p.1 >= b && p.1 <= d
+    }
+
+    /// Whether `p` is at least `margin` inside the rect.
+    fn deep(&self, p: (i32, i32), margin: i32) -> bool {
+        let (a, b, c, d) = self.shrunk(margin);
+        p.0 >= a && p.0 <= c && p.1 >= b && p.1 <= d
+    }
 }
 
 impl ChristmasPlan {
+    /// Marks the mapped trees a Christmas tree stands in for, so they are not grown as well.
+    pub fn mark_replaced(&self, elements: &mut [ProcessedElement]) {
+        if self.replaced.is_empty() {
+            return;
+        }
+        for e in elements {
+            if let ProcessedElement::Node(n) = e {
+                if self.replaced.contains(&n.id) {
+                    n.tags
+                        .insert(super::REPLACED_TAG.to_string(), "tree".to_string());
+                }
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.pieces.len()
     }
@@ -147,13 +263,15 @@ impl ChristmasPlan {
     }
 
     /// Works the plan out from the map and the ground the editor knows.
+    /// `own` is the part of a shared world this run draws in; a run of its own has none.
     pub fn build(
         elements: &[ProcessedElement],
         ed: &WorldEditor,
         masks: Masks,
         scale: f64,
+        own: Option<Own>,
     ) -> Self {
-        let mut site = Site::new(elements, ed, masks, scale);
+        let mut site = Site::new(elements, ed, masks, scale, own);
         let map = Mapped::collect(elements);
         let mut plan = Planner {
             site: &mut site,
@@ -164,7 +282,19 @@ impl ChristmasPlan {
         plan.lights(&map);
         plan.town_hall_trees(&map);
         plan.street_lights(&map);
-        let pieces = plan.pieces;
+        // Never half a piece: a seam would cut what reaches past this run's part.
+        let pieces: Vec<Piece> = plan
+            .pieces
+            .into_iter()
+            .filter(|p| site.holds(p.extent()))
+            .collect();
+        let replaced = pieces
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Tree { replaces, .. } => *replaces,
+                _ => None,
+            })
+            .collect();
         Self {
             pieces: pieces
                 .into_iter()
@@ -173,6 +303,7 @@ impl ChristmasPlan {
                     (p, b)
                 })
                 .collect(),
+            replaced,
         }
     }
 }
@@ -215,11 +346,6 @@ impl Area {
         cells.sort_unstable();
         cells.dedup();
         cells
-    }
-
-    fn size(&self) -> f64 {
-        self.bounds()
-            .map_or(f64::MAX, |(a, b, c, d)| (c - a + 1.0) * (d - b + 1.0))
     }
 
     fn middle(&self) -> Option<(f64, f64)> {
@@ -308,11 +434,33 @@ fn open_space(tags: &HashMap<String, String>) -> bool {
             || walked)
 }
 
+/// A square or pedestrian area, with its bounds worked out once.
+struct OpenSpace {
+    area: Area,
+    id: u64,
+    bounds: (f64, f64, f64, f64),
+}
+
+impl OpenSpace {
+    fn size(&self) -> f64 {
+        let (a, b, c, d) = self.bounds;
+        (c - a + 1.0) * (d - b + 1.0)
+    }
+
+    /// How far `p` lies outside the bounds, 0 inside.
+    fn gap(&self, p: (f64, f64)) -> f64 {
+        let (a, b, c, d) = self.bounds;
+        let dx = (a - p.0).max(p.0 - c).max(0.0);
+        let dz = (b - p.1).max(p.1 - d).max(0.0);
+        dx.hypot(dz)
+    }
+}
+
 /// What the map holds that the season reads.
 struct Mapped<'e> {
     /// Mapped features with their element.
     features: Vec<(Feature, &'e ProcessedElement)>,
-    open_spaces: Vec<(Area, u64)>,
+    open_spaces: Vec<OpenSpace>,
     town_halls: Vec<(i32, i32)>,
     pedestrian_streets: Vec<&'e [ProcessedNode]>,
 }
@@ -332,7 +480,13 @@ impl<'e> Mapped<'e> {
             }
             if open_space(tags) {
                 if let Some(area) = area_of(e) {
-                    m.open_spaces.push((area, e.id()));
+                    if let Some(bounds) = area.bounds() {
+                        m.open_spaces.push(OpenSpace {
+                            area,
+                            id: e.id(),
+                            bounds,
+                        });
+                    }
                 }
             }
             if tags.get("amenity").is_some_and(|v| v == "townhall") {
@@ -353,11 +507,20 @@ impl<'e> Mapped<'e> {
         m
     }
 
-    fn near(&self, f: Feature, (x, z): (i32, i32), r: i32) -> bool {
-        self.features.iter().any(|&(g, e)| {
-            g == f && spot(e).is_some_and(|(ex, ez)| (ex - x).pow(2) + (ez - z).pow(2) <= r * r)
-        })
+    fn near(&self, f: Feature, at: (i32, i32), r: i32) -> bool {
+        self.features
+            .iter()
+            .any(|&(g, e)| g == f && spot(e).is_some_and(|p| within(p, at, r)))
     }
+}
+
+/// Whether `a` and `b` are at most `r` apart, in i64 so far points do not overflow.
+fn within(a: (i32, i32), b: (i32, i32), r: i32) -> bool {
+    let (dx, dz) = (
+        i64::from(a.0) - i64::from(b.0),
+        i64::from(a.1) - i64::from(b.1),
+    );
+    dx * dx + dz * dz <= i64::from(r) * i64::from(r)
 }
 
 /// Circles as (x, z, radius), filed by the 16-block cell holding their middle.
@@ -472,8 +635,8 @@ fn is_green(tags: &HashMap<String, String>) -> bool {
 }
 
 /// An outline or line of something standing in a square.
-struct Obstacle {
-    points: Vec<(i32, i32)>,
+struct Obstacle<'a> {
+    nodes: &'a [ProcessedNode],
     closed: bool,
     green: bool,
     bounds: (i32, i32, i32, i32),
@@ -483,33 +646,35 @@ struct Obstacle {
 struct Site<'a, 'w> {
     ed: &'a WorldEditor<'w>,
     masks: Masks<'a>,
+    /// Where pieces may stand: the world, or this run's own part of it.
     bbox: (i32, i32, i32, i32),
+    own: Option<Own>,
     points: Points,
-    obstacles: Vec<Obstacle>,
+    obstacles: Vec<Obstacle<'a>>,
     taken: FnvHashSet<(i32, i32)>,
     scale: f64,
 }
 
 impl<'a, 'w> Site<'a, 'w> {
     fn new(
-        elements: &[ProcessedElement],
+        elements: &'a [ProcessedElement],
         ed: &'a WorldEditor<'w>,
         masks: Masks<'a>,
         scale: f64,
+        own: Option<Own>,
     ) -> Self {
         let obstacles = elements
             .iter()
             .filter_map(|e| match e {
                 ProcessedElement::Way(w)
-                    if blocks_as_area(&w.tags) && !hidden(&w.tags) && w.nodes.len() >= 2 =>
+                    if w.nodes.len() >= 2 && blocks_as_area(&w.tags) && !hidden(&w.tags) =>
                 {
-                    let pts: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
-                    let b = pts.iter().fold(
+                    let b = w.nodes.iter().fold(
                         (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
-                        |(a, b, c, d), &(x, z)| (a.min(x), b.min(z), c.max(x), d.max(z)),
+                        |(a, b, c, d), n| (a.min(n.x), b.min(n.z), c.max(n.x), d.max(n.z)),
                     );
                     Some(Obstacle {
-                        points: pts,
+                        nodes: &w.nodes,
                         closed: closed(&w.nodes) && !w.tags.contains_key("barrier"),
                         green: is_green(&w.tags),
                         bounds: b,
@@ -518,15 +683,37 @@ impl<'a, 'w> Site<'a, 'w> {
                 _ => None,
             })
             .collect();
+        let world = ed.bounds();
+        let bbox = match own.map(|o| o.room()) {
+            Some(r) => (
+                world.0.max(r.0),
+                world.1.max(r.1),
+                world.2.min(r.2),
+                world.3.min(r.3),
+            ),
+            None => world,
+        };
         Self {
             ed,
             masks,
-            bbox: ed.bounds(),
+            bbox,
+            own,
             points: Points::collect(elements, scale),
             obstacles,
             taken: FnvHashSet::default(),
             scale,
         }
+    }
+
+    /// Whether this run decides what stands at `p`, rather than a neighbour.
+    fn claims(&self, p: (i32, i32)) -> bool {
+        self.own.is_none_or(|o| o.claims(p))
+    }
+
+    /// Whether a rect lies wholly where pieces may stand.
+    fn holds(&self, r: (i32, i32, i32, i32)) -> bool {
+        let b = self.bbox;
+        r.0 >= b.0 && r.1 >= b.1 && r.2 <= b.2 && r.3 <= b.3
     }
 
     /// Open ground: in the world, no wall, car lane, track, water or standing thing on it.
@@ -575,15 +762,16 @@ impl<'a, 'w> Site<'a, 'w> {
                 continue;
             }
             let mut cells: Vec<(i32, i32)> = Vec::new();
-            for w in o.points.windows(2) {
+            for w in o.nodes.windows(2) {
                 for (x, _, z) in
-                    crate::bresenham::bresenham_line(w[0].0, 0, w[0].1, w[1].0, 0, w[1].1)
+                    crate::bresenham::bresenham_line(w[0].x, 0, w[0].z, w[1].x, 0, w[1].z)
                 {
                     cells.push((x, z));
                 }
             }
             if o.closed {
-                cells.extend(flood_fill_area(&o.points, None));
+                let ring: Vec<(i32, i32)> = o.nodes.iter().map(|n| (n.x, n.z)).collect();
+                cells.extend(flood_fill_area(&ring, None));
             }
             for (x, z) in cells {
                 for dz in -1..=1 {
@@ -677,16 +865,24 @@ impl Planner<'_, '_, '_> {
             let Some(at) = spot(e) else {
                 continue;
             };
-            // Indoors, in a church or a shop window: not drawn.
-            if self.site.masks.footprints.contains(at.0, at.1) {
+            // Indoors, in a church or a shop window: not drawn. A neighbour's to decide: not here.
+            if self.site.masks.footprints.contains(at.0, at.1) || !self.site.claims(at) {
                 continue;
             }
             match f {
                 Feature::Tree => {
+                    // A mapped tree it replaces grows on the far side of a seam unless it is
+                    // so far in that the neighbour builds none of it.
+                    let grown = matches!(e, ProcessedElement::Node(n)
+                        if n.tags.get("natural").is_some_and(|v| v == "tree"));
+                    let margin = crate::one_world::PIECE_HALO_BLOCKS;
+                    if grown && self.site.own.is_some_and(|o| !o.deep(at, margin)) {
+                        continue;
+                    }
                     let mut height = height_blocks(e.tags(), 15.0, s);
                     // A mapped tree stands where it is mapped, smaller if it must.
                     loop {
-                        let r = tree_radius(height);
+                        let r = tree_radius(height) + 1;
                         let fits =
                             |site: &Site, p: (i32, i32)| disc(p, r).all(|(x, z)| site.open(x, z));
                         if let Some(p) = self.settle(at, 2, fits) {
@@ -695,6 +891,7 @@ impl Planner<'_, '_, '_> {
                                 at: p,
                                 height,
                                 seed,
+                                replaces: grown.then_some(id),
                             });
                             break;
                         }
@@ -770,10 +967,11 @@ impl Planner<'_, '_, '_> {
                 }
                 // A lit house or garden mapped as a point: a cone of lights in its yard.
                 Feature::Lighting if matches!(e, ProcessedElement::Node(_)) => {
+                    let r = Small::Cone.reach();
                     let fits =
-                        |site: &Site, p: (i32, i32)| disc(p, 2).all(|(x, z)| site.clear(x, z));
+                        |site: &Site, p: (i32, i32)| disc(p, r).all(|(x, z)| site.clear(x, z));
                     if let Some(p) = self.settle(at, 2, fits) {
-                        self.site.take(disc(p, 3));
+                        self.site.take(disc(p, r + 1));
                         self.push(Piece::Small {
                             kind: Small::Cone,
                             at: p,
@@ -848,7 +1046,9 @@ impl Planner<'_, '_, '_> {
             if cells.len() < 40 {
                 continue;
             }
-            self.market(e.id(), &cells, along_x, map);
+            // Its tree and bar are this run's only where the market itself is.
+            let unique = self.site.claims(at);
+            self.market(e.id(), &cells, along_x, map, unique);
         }
     }
 
@@ -859,24 +1059,21 @@ impl Planner<'_, '_, '_> {
         let holder = map
             .open_spaces
             .iter()
-            .filter(|(area, _)| {
-                area.bounds().is_some_and(|b| {
-                    p.0 >= b.0 && p.0 <= b.2 + 1.0 && p.1 >= b.1 && p.1 <= b.3 + 1.0
-                }) && area.contains(p)
+            .filter(|o| {
+                let b = o.bounds;
+                p.0 >= b.0
+                    && p.0 <= b.2 + 1.0
+                    && p.1 >= b.1
+                    && p.1 <= b.3 + 1.0
+                    && o.area.contains(p)
             })
-            .min_by(|a, b| a.0.size().total_cmp(&b.0.size()));
-        if let Some((area, _)) = holder {
+            .min_by(|a, b| a.size().total_cmp(&b.size()));
+        if let Some(OpenSpace { area, .. }) = holder {
             // A square of a usual size holds the market whole; a vast one only round the point.
             let all = area.cells();
             let whole = (all.len() as f64) <= 25_000.0 * self.site.scale * self.site.scale;
             let reach = if whole { i32::MAX / 4 } else { reach };
-            let cells = all
-                .into_iter()
-                .filter(|&(x, z)| {
-                    i64::from(x - at.0).pow(2) + i64::from(z - at.1).pow(2)
-                        <= i64::from(reach).pow(2)
-                })
-                .collect();
+            let cells = all.into_iter().filter(|&c| within(c, at, reach)).collect();
             let along = Frame::of(&area.outer[0]).map(|f| f.along_axis().0 != 0);
             return (cells, along);
         }
@@ -909,7 +1106,14 @@ impl Planner<'_, '_, '_> {
     }
 
     /// One market over `cells`: its centrepiece, perhaps a round bar, then rows of huts.
-    fn market(&mut self, id: u64, cells: &[(i32, i32)], along_x: Option<bool>, map: &Mapped) {
+    fn market(
+        &mut self,
+        id: u64,
+        cells: &[(i32, i32)],
+        along_x: Option<bool>,
+        map: &Mapped,
+        unique: bool,
+    ) {
         let s = self.site.scale;
         let b = cells.iter().fold(
             (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
@@ -930,7 +1134,7 @@ impl Planner<'_, '_, '_> {
         let mapped_centre =
             map.near(Feature::Tree, (cx, cz), reach) || map.near(Feature::Pyramid, (cx, cz), reach);
         let mut middle = None;
-        if !mapped_centre && room.count() >= 300 {
+        if unique && !mapped_centre && room.count() >= 300 {
             let height = (((area as f64).sqrt() * 0.22).round() as i32).clamp(9, 18);
             let pyramid = seed.is_multiple_of(4) && room.count() >= 900;
             let need = if pyramid { 8 } else { tree_radius(height) + 2 };
@@ -950,13 +1154,14 @@ impl Planner<'_, '_, '_> {
                             at: p,
                             height,
                             seed,
+                            replaces: None,
                         }
                     });
                 }
             }
         }
         // A round mulled-wine bar on a big market.
-        if room.count() >= 1200 {
+        if unique && room.count() >= 1200 {
             let away = middle.map(|p| (p, 18));
             if let Some((p, clear)) = room.roomiest(centre, away) {
                 if clear >= 8 {
@@ -1008,7 +1213,9 @@ impl Planner<'_, '_, '_> {
                 }
                 let step = (8.0 * self.site.scale).max(4.0);
                 for span in spans_along(&w.nodes, self.site.masks.footprints, step, 16) {
-                    self.push(Piece::Lights(span));
+                    if self.site.holds(span.bounds()) {
+                        self.push(Piece::Lights(span));
+                    }
                 }
             }
         }
@@ -1020,34 +1227,44 @@ impl Planner<'_, '_, '_> {
         let reach = (90.0 * s) as i32;
         let mut used: FnvHashSet<u64> = FnvHashSet::default();
         for &hall in &map.town_halls {
+            if !self.site.claims(hall) {
+                continue;
+            }
+            let h = (hall.0 as f64, hall.1 as f64);
+            // The bounds first: a square's middle is costly and most squares are far away.
             let near_square = map
                 .open_spaces
                 .iter()
-                .filter(|(area, id)| !used.contains(id) && area.size() >= 250.0 * s * s)
-                .filter_map(|(area, id)| {
-                    let m = area.middle()?;
-                    let d = (m.0 - hall.0 as f64).hypot(m.1 - hall.1 as f64);
-                    (d <= reach as f64).then_some((area, *id, m, d))
+                .filter(|o| {
+                    !used.contains(&o.id) && o.size() >= 250.0 * s * s && o.gap(h) <= reach as f64
                 })
-                .min_by(|a, b| a.3.total_cmp(&b.3));
-            let Some((area, id, m, _)) = near_square else {
+                .filter_map(|o| {
+                    let m = o.area.middle()?;
+                    let d = (m.0 - h.0).hypot(m.1 - h.1);
+                    (d <= reach as f64).then_some((o, m, d))
+                })
+                .min_by(|a, b| a.2.total_cmp(&b.2));
+            let Some((square, m, _)) = near_square else {
                 continue;
             };
+            let id = square.id;
             used.insert(id);
             let mid = (m.0 as i32, m.1 as i32);
             let quiet = (150.0 * s) as i32;
             if map.near(Feature::Tree, mid, quiet)
                 || map.near(Feature::Market, mid, quiet)
                 || self.pieces.iter().any(|p| match p {
-                    Piece::Tree { at, .. } | Piece::Pyramid { at, .. } => {
-                        (at.0 - mid.0).pow(2) + (at.1 - mid.1).pow(2) <= quiet * quiet
-                    }
+                    Piece::Tree { at, .. } | Piece::Pyramid { at, .. } => within(*at, mid, quiet),
                     _ => false,
                 })
             {
                 continue;
             }
-            let cells = area.cells();
+            // A thin or hollow area can hold no cell at all.
+            let cells = square.area.cells();
+            if cells.is_empty() {
+                continue;
+            }
             let b = cells.iter().fold(
                 (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
                 |(a, b, c, d), &(x, z)| (a.min(x), b.min(z), c.max(x), d.max(z)),
@@ -1058,10 +1275,7 @@ impl Planner<'_, '_, '_> {
                 room.set(x, z, !blocked.contains(&(x, z)) && self.site.clear(x, z));
             }
             // Nearer the town hall than the middle, where the square opens up in front of it.
-            let toward = (
-                (m.0 * 2.0 + hall.0 as f64) / 3.0,
-                (m.1 * 2.0 + hall.1 as f64) / 3.0,
-            );
+            let toward = ((m.0 * 2.0 + h.0) / 3.0, (m.1 * 2.0 + h.1) / 3.0);
             let Some((p, clear)) = room.roomiest(toward, None) else {
                 continue;
             };
@@ -1074,6 +1288,7 @@ impl Planner<'_, '_, '_> {
                         at: p,
                         height,
                         seed,
+                        replaces: None,
                     });
                     break;
                 }
@@ -1105,8 +1320,10 @@ impl Planner<'_, '_, '_> {
                 if count >= 2000 {
                     return;
                 }
-                count += 1;
-                self.push(Piece::Lights(span));
+                if self.site.holds(span.bounds()) {
+                    count += 1;
+                    self.push(Piece::Lights(span));
+                }
             }
         }
     }
@@ -1116,6 +1333,7 @@ impl Planner<'_, '_, '_> {
 mod tests {
     use super::*;
     use crate::block_definitions::{CAVE_VINES, GLOWSTONE, LIGHT, SHROOMLIGHT};
+    use crate::osm_parser::{ProcessedMember, ProcessedRelation, ProcessedWay};
 
     fn tags(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs
@@ -1187,7 +1405,14 @@ mod tests {
             ProcessedElement::Way(rect_way(1, 10, 10, 100, 80, &[("place", "square")])),
             ProcessedElement::Way(rect_way(2, 20, 20, 27, 27, &[("building", "kiosk")])),
             ProcessedElement::Way(rect_way(3, 70, 20, 75, 25, &[("amenity", "fountain")])),
-            ProcessedElement::Way(rect_way(4, 105, 10, 125, 60, &[("building", "townhall")])),
+            ProcessedElement::Way(rect_way(
+                4,
+                105,
+                10,
+                125,
+                60,
+                &[("building", "townhall"), ("amenity", "townhall")],
+            )),
             node(10, 55, 45, &[("xmas:feature", "market")]),
             node(11, 60, 60, &[("amenity", "bench")]),
             node(12, 40, 70, &[("historic", "memorial")]),
@@ -1225,7 +1450,7 @@ mod tests {
             rail: &empty,
             roads: &empty,
         };
-        let plan = ChristmasPlan::build(&elements, &ed, masks, 1.0);
+        let plan = ChristmasPlan::build(&elements, &ed, masks, 1.0, None);
         let stalls: Vec<&Stall> = plan
             .pieces
             .iter()
@@ -1286,9 +1511,6 @@ mod tests {
         let (xzbbox, mut elements) = square_market();
         // No market this time; the town hall stands beside the square.
         elements.retain(|e| e.id() != 10);
-        if let ProcessedElement::Way(w) = &mut elements[3] {
-            w.tags.insert("amenity".to_string(), "townhall".to_string());
-        }
         let walls = footprints(&xzbbox, &elements);
         let empty = CoordinateBitmap::new(&xzbbox);
         let ed = crate::element_processing::building_test_support::test_editor(&xzbbox);
@@ -1298,7 +1520,7 @@ mod tests {
             rail: &empty,
             roads: &empty,
         };
-        let plan = ChristmasPlan::build(&elements, &ed, masks(&walls), 1.0);
+        let plan = ChristmasPlan::build(&elements, &ed, masks(&walls), 1.0, None);
         let trees: Vec<(i32, i32)> = plan
             .pieces
             .iter()
@@ -1323,7 +1545,7 @@ mod tests {
             x: 85,
             z: 70,
         }));
-        let plan = ChristmasPlan::build(&elements, &ed, masks(&walls), 1.0);
+        let plan = ChristmasPlan::build(&elements, &ed, masks(&walls), 1.0, None);
         let trees: Vec<(i32, i32)> = plan
             .pieces
             .iter()
@@ -1365,7 +1587,7 @@ mod tests {
             rail: &empty,
             roads: &empty,
         };
-        let plan = ChristmasPlan::build(&elements, &ed, masks, 1.0);
+        let plan = ChristmasPlan::build(&elements, &ed, masks, 1.0, None);
         let cribs: Vec<(i32, i32)> = plan
             .pieces
             .iter()
@@ -1376,6 +1598,193 @@ mod tests {
             .collect();
         assert_eq!(cribs.len(), 1, "{cribs:?}");
         assert!((cribs[0].1 - 45).abs() <= 3);
+    }
+
+    fn plan_over(
+        xzbbox: &crate::coordinate_system::cartesian::XZBBox,
+        elements: &[ProcessedElement],
+        own: Option<Own>,
+    ) -> ChristmasPlan {
+        let walls = footprints(xzbbox, elements);
+        let empty = CoordinateBitmap::new(xzbbox);
+        let ed = crate::element_processing::building_test_support::test_editor(xzbbox);
+        let masks = Masks {
+            footprints: &walls,
+            carriageway: &empty,
+            rail: &empty,
+            roads: &empty,
+        };
+        ChristmasPlan::build(elements, &ed, masks, 1.0, own)
+    }
+
+    #[test]
+    fn a_hollow_or_thin_square_by_a_town_hall_plans_no_tree_and_no_panic() {
+        use crate::element_processing::building_test_support::rect_way;
+        let xzbbox =
+            crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(0, 0, 120, 100).unwrap();
+        let ring = |id| rect_way(id, 10, 10, 90, 70, &[]).nodes;
+        let member = |id, role| ProcessedMember {
+            role,
+            way: std::sync::Arc::new(ProcessedWay {
+                id,
+                nodes: ring(id),
+                tags: HashMap::new(),
+            }),
+        };
+        let elements = vec![
+            // Its inner ring covers the outer: no cell is left.
+            ProcessedElement::Relation(ProcessedRelation {
+                id: 1,
+                tags: tags(&[("type", "multipolygon"), ("place", "square")]),
+                members: vec![
+                    member(2, ProcessedMemberRole::Outer),
+                    member(3, ProcessedMemberRole::Inner),
+                ],
+            }),
+            ProcessedElement::Way(rect_way(
+                4,
+                95,
+                10,
+                115,
+                60,
+                &[("building", "yes"), ("amenity", "townhall")],
+            )),
+        ];
+        let plan = plan_over(&xzbbox, &elements, None);
+        assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn a_mapped_tree_stays_unless_a_christmas_tree_takes_its_place() {
+        use crate::element_processing::building_test_support::rect_way;
+        let xzbbox =
+            crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(0, 0, 120, 100).unwrap();
+        let tree = |id, x, z| {
+            ProcessedElement::Node(ProcessedNode {
+                id,
+                tags: tags(&[("xmas:feature", "tree"), ("natural", "tree")]),
+                x,
+                z,
+            })
+        };
+        let mut elements = vec![
+            // In a yard too narrow for it between two houses, and out on open ground.
+            ProcessedElement::Way(rect_way(1, 10, 10, 32, 30, &[("building", "yes")])),
+            ProcessedElement::Way(rect_way(4, 34, 10, 60, 30, &[("building", "yes")])),
+            tree(2, 33, 20),
+            tree(3, 80, 70),
+        ];
+        let plan = plan_over(&xzbbox, &elements, None);
+        plan.mark_replaced(&mut elements);
+        assert!(!elements[2].tags().contains_key(super::super::REPLACED_TAG));
+        assert!(elements[3].tags().contains_key(super::super::REPLACED_TAG));
+    }
+
+    #[test]
+    fn far_apart_points_do_not_overflow() {
+        assert!(!within((-60_000, 0), (60_000, 0), 10));
+        assert!(within((40_000, 40_000), (40_003, 40_004), 5));
+        let e = ProcessedElement::Node(ProcessedNode {
+            id: 1,
+            tags: tags(&[("xmas:feature", "tree")]),
+            x: 60_000,
+            z: 0,
+        });
+        let map = Mapped::collect(std::slice::from_ref(&e));
+        assert!(!map.near(Feature::Tree, (-60_000, 0), 150));
+    }
+
+    #[test]
+    fn a_lit_house_cone_keeps_off_the_house() {
+        use crate::element_processing::building_test_support::rect_way;
+        let xzbbox =
+            crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(0, 0, 60, 60).unwrap();
+        let elements = vec![
+            ProcessedElement::Way(rect_way(1, 10, 10, 30, 30, &[("building", "house")])),
+            ProcessedElement::Node(ProcessedNode {
+                id: 2,
+                tags: tags(&[("xmas:feature", "lighting")]),
+                x: 33,
+                z: 20,
+            }),
+        ];
+        let walls = footprints(&xzbbox, &elements);
+        let plan = plan_over(&xzbbox, &elements, None);
+        for (p, _) in &plan.pieces {
+            let (a, b, c, d) = p.extent();
+            for x in a..=c {
+                for z in b..=d {
+                    let Piece::Small { at, .. } = p else { continue };
+                    if within((x, z), *at, Small::Cone.reach()) {
+                        assert!(!walls.contains(x, z), "{p:?} in the house at {x},{z}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_pieces_of_a_job_never_cut_a_hut_or_double_the_tree() {
+        let (_, mut elements) = square_market();
+        // A crib mapped right at the seam, and the market point on one side of it.
+        elements.push(ProcessedElement::Node(ProcessedNode {
+            id: 20,
+            tags: tags(&[("xmas:feature", "crib")]),
+            x: 60,
+            z: 90,
+        }));
+        let seam = 59;
+        let sides = [(0, seam), (seam + 1, 130)];
+        type Placed = (usize, Piece, (i32, i32, i32, i32));
+        let mut all: Vec<Placed> = Vec::new();
+        for (i, &(x0, x1)) in sides.iter().enumerate() {
+            // Each piece builds a halo past its own rect, as a job's pieces do.
+            let built = crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(
+                (x0 - 32).max(0),
+                0,
+                (x1 + 32).min(130),
+                100,
+            )
+            .unwrap();
+            let own = Own::piece((x0, 0, x1, 100));
+            let plan = plan_over(&built, &elements, Some(own));
+            for (p, _) in plan.pieces {
+                let e = p.extent();
+                assert!(
+                    e.0 >= x0 && e.2 <= x1,
+                    "{p:?} crosses the seam from piece {i}"
+                );
+                all.push((i, p, e));
+            }
+        }
+        let centre = |p: &Piece| matches!(p, Piece::Tree { .. } | Piece::Pyramid { big: true, .. });
+        let mapped = |p: &Piece| matches!(p, Piece::Crib { .. });
+        assert_eq!(
+            all.iter().filter(|(_, p, _)| centre(p)).count(),
+            1,
+            "one centre tree"
+        );
+        assert!(
+            all.iter().filter(|(_, p, _)| mapped(p)).count() <= 1,
+            "one crib"
+        );
+        assert!(
+            all.iter()
+                .filter(|(_, p, _)| matches!(p, Piece::Stall { .. }))
+                .count()
+                >= 10
+        );
+        // And nothing from one side stands in the other's.
+        for (i, _, a) in &all {
+            for (j, _, b) in &all {
+                if i != j {
+                    assert!(
+                        a.2 < b.0 || b.2 < a.0 || a.3 < b.1 || b.3 < a.1,
+                        "{a:?} {b:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
