@@ -334,6 +334,8 @@ pub struct WorldEditor<'a> {
     standing_trunks: Option<Arc<StandingTrunks>>,
     /// Where `man_made=crane` stands, shared via Arc with the tile editors.
     mapped_cranes: Option<Arc<Vec<(i32, i32)>>>,
+    /// What is mapped in playgrounds, shared via Arc with the tile editors.
+    playground_clutter: Option<Arc<crate::structures::playground::Clutter>>,
     /// Lift lines and terminals, kept free of trees.
     clear_corridors: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
     /// Mapped water the measured trees keep clear of (see `tree_keep_clear`).
@@ -497,6 +499,7 @@ impl<'a> WorldEditor<'a> {
             mapped_trunks: None,
             standing_trunks: None,
             mapped_cranes: None,
+            playground_clutter: None,
             clear_corridors: None,
             tree_keep_clear: None,
             rail_bed: None,
@@ -597,6 +600,7 @@ impl<'a> WorldEditor<'a> {
             mapped_trunks: None,
             standing_trunks: None,
             mapped_cranes: None,
+            playground_clutter: None,
             clear_corridors: None,
             tree_keep_clear: None,
             rail_bed: None,
@@ -697,6 +701,7 @@ impl<'a> WorldEditor<'a> {
             mapped_trunks: None,
             standing_trunks: None,
             mapped_cranes: None,
+            playground_clutter: None,
             clear_corridors: None,
             tree_keep_clear: None,
             rail_bed: None,
@@ -1035,6 +1040,16 @@ impl<'a> WorldEditor<'a> {
     /// Where mapped cranes stand, whatever order the elements render in.
     pub fn mapped_cranes(&self) -> &[(i32, i32)] {
         self.mapped_cranes.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// Sets what is mapped in playgrounds (shared across the main and tile editors).
+    pub fn set_playground_clutter(&mut self, clutter: Arc<crate::structures::playground::Clutter>) {
+        self.playground_clutter = Some(clutter);
+    }
+
+    /// What is mapped in playgrounds, where known.
+    pub fn playground_clutter(&self) -> Option<&crate::structures::playground::Clutter> {
+        self.playground_clutter.as_deref()
     }
 
     /// Sets the petrol station index (shared across the main and tile editors).

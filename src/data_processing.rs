@@ -1742,6 +1742,17 @@ pub fn generate_world_with_options(
     // Indexed up front, so a construction site skips its own crane whichever renders first.
     let mapped_cranes = Arc::new(man_made::mapped_crane_points(&elements));
     editor.set_mapped_cranes(Arc::clone(&mapped_cranes));
+    let playground_clutter = Arc::new(if editor.place_prop(crate::structures::Prop::Playground) {
+        crate::structures::playground::Clutter::collect(
+            &elements,
+            &flood_fill_cache,
+            args.timeout.as_ref(),
+            &own_rect,
+        )
+    } else {
+        Default::default()
+    });
+    editor.set_playground_clutter(Arc::clone(&playground_clutter));
     let clear_corridors = Arc::new(aerialways::clear_corridors(&elements, &xzbbox));
     editor.set_clear_corridors(Arc::clone(&clear_corridors));
     // The laser's trees stand where it saw them, crowns over a pool or a stream
@@ -2546,6 +2557,7 @@ pub fn generate_world_with_options(
                 tile_editor.set_standing_trunks(Arc::clone(trunks));
             }
             tile_editor.set_mapped_cranes(Arc::clone(&mapped_cranes));
+            tile_editor.set_playground_clutter(Arc::clone(&playground_clutter));
             tile_editor.set_clear_corridors(Arc::clone(&clear_corridors));
             if let Some(keep) = &tree_keep_clear {
                 tile_editor.set_tree_keep_clear(Arc::clone(keep));
