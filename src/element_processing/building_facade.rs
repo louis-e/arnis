@@ -320,6 +320,8 @@ pub struct ColumnFacade {
     pub stair: bool,
     /// On a wall run whose upper windows are loggias.
     pub loggia: bool,
+    /// In the window bay an entrance door takes: plain wall on the ground floor.
+    pub door_bay: bool,
 }
 
 impl ColumnFacade {
@@ -354,6 +356,7 @@ impl Default for ColumnFacade {
             shop: BaySlot::Lattice,
             stair: false,
             loggia: false,
+            door_bay: false,
         }
     }
 }
@@ -466,6 +469,8 @@ pub struct FacadePlan {
     pub ridge_front: Option<usize>,
     /// Stair columns of a block of flats and the door row they climb from.
     pub stair_columns: FnvHashSet<(i32, i32)>,
+    /// Columns of the window bays entrance doors stand in.
+    pub door_bay_columns: FnvHashSet<(i32, i32)>,
 }
 
 impl FacadePlan {
@@ -483,7 +488,13 @@ impl FacadePlan {
             has_any_street: false,
             ridge_front: None,
             stair_columns: FnvHashSet::default(),
+            door_bay_columns: FnvHashSet::default(),
         }
+    }
+
+    #[inline]
+    pub fn is_door_bay(&self, x: i32, z: i32) -> bool {
+        !self.door_bay_columns.is_empty() && self.door_bay_columns.contains(&(x, z))
     }
 
     #[inline]
@@ -1005,6 +1016,7 @@ pub fn compute_stepped_facade_plan(
         has_any_street,
         ridge_front,
         stair_columns: FnvHashSet::default(),
+        door_bay_columns: FnvHashSet::default(),
     }
 }
 

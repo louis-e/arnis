@@ -9969,6 +9969,111 @@ fn plan_mapped_entrances(
     plans
 }
 
+/// Makes each door's window bay a walled door bay, the door moved at most a block to its middle.
+fn plan_door_bays(
+    element: &ProcessedWay,
+    config: &BuildingConfig,
+    facade: &mut FacadePlan,
+    passages: &CoordinateBitmap,
+    plans: &mut [EntrancePlan],
+) {
+    if !config.punched_windows() || !config.is_ground_level {
+        return;
+    }
+    let columns = facade_columns(&element.nodes, config);
+    // A photographed wall stays a plain shell.
+    let blocked = |c: &WallColumn| {
+        passages.contains(c.x, c.z) || facade.is_party(c.x, c.z) || config.is_flat_column(c.x, c.z)
+    };
+    let leaves_of = |p: &EntrancePlan| -> Vec<(i32, i32)> {
+        (0..if p.double { 2 } else { 1 })
+            .map(|t| (p.x + p.tangent.0 * t, p.z + p.tangent.1 * t))
+            .collect()
+    };
+    let mut bays: Vec<(i32, i32)> = Vec::new();
+    for i in 0..plans.len() {
+        let plan = &plans[i];
+        let at = |x: i32, z: i32| {
+            columns
+                .iter()
+                .find(|c| (c.x, c.z) == (x, z) && c.normal == plan.normal)
+        };
+        let Some(first) = at(plan.x, plan.z) else {
+            continue;
+        };
+        let leaves: Vec<&WallColumn> = leaves_of(plan)
+            .into_iter()
+            .filter_map(|(x, z)| at(x, z))
+            .filter(|c| c.run == first.run)
+            .collect();
+        let col = first.facade(facade);
+        if leaves.len() != leaves_of(plan).len()
+            || col.stair
+            || config.shopfront_column(col)
+            || leaves.iter().any(|c| blocked(c))
+        {
+            continue;
+        }
+        let Some(bay) = leaves.iter().find_map(|c| match c.slot() {
+            BaySlot::Window { bay, .. } => Some(bay),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let in_bay: Vec<&WallColumn> = columns
+            .iter()
+            .filter(|c| {
+                c.run == first.run && matches!(c.slot(), BaySlot::Window { bay: b, .. } if b == bay)
+            })
+            .collect();
+        let (Some(b0), Some(b1)) = (
+            in_bay.iter().map(|c| c.pos).min(),
+            in_bay.iter().map(|c| c.pos).max(),
+        ) else {
+            continue;
+        };
+        // Centred, or as near as an odd gap allows, but never more than a block off.
+        let n = leaves.len() as i32;
+        let p0 = leaves.iter().map(|c| c.pos).min().unwrap_or(first.pos);
+        let (lo, hi) = (b0 + (b1 - b0 + 1 - n) / 2, b0 + (b1 - b0 + 2 - n) / 2);
+        let shift = if b1 - b0 + 1 < n {
+            0
+        } else {
+            p0.clamp(lo, hi) - p0
+        };
+        if shift != 0 && shift.abs() <= 1 {
+            let moved: Option<Vec<&WallColumn>> = leaves
+                .iter()
+                .map(|l| {
+                    columns
+                        .iter()
+                        .find(|c| c.run == l.run && c.pos == l.pos + shift && c.normal == l.normal)
+                })
+                .collect();
+            let others: Vec<(i32, i32)> = plans
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .flat_map(|(_, p)| leaves_of(p))
+                .collect();
+            let free = |c: &&WallColumn| {
+                !blocked(c)
+                    && (b0..=b1).contains(&c.pos)
+                    && others
+                        .iter()
+                        .all(|&(x, z)| (x - c.x).abs() + (z - c.z).abs() >= 2)
+            };
+            if let Some(moved) = moved.filter(|m| m.iter().all(free)) {
+                let to = moved[leaves.iter().position(|l| l.pos == first.pos).unwrap_or(0)];
+                plans[i].x = to.x;
+                plans[i].z = to.z;
+            }
+        }
+        bays.extend(in_bay.iter().filter(|c| !blocked(c)).map(|c| (c.x, c.z)));
+    }
+    facade.door_bay_columns.extend(bays);
+}
+
 /// The longest doorstep run outside a door: three steps, one block of descent
 /// each. A deeper drop gets no steps at all rather than a longer flight, which
 /// in front of every downhill door would read as a ramp.
@@ -10020,6 +10125,7 @@ fn render_entrance(
     editor: &mut WorldEditor,
     plan: &EntrancePlan,
     config: &BuildingConfig,
+    facade: &FacadePlan,
     args: &Args,
 ) {
     let (nx, nz) = plan.normal;
@@ -10111,24 +10217,98 @@ fn render_entrance(
         }
     }
 
-    // A door in a window bay stands under a solid head, and so does the bay's glass beside it.
-    if config.ground == GroundFloor::Plain && config.punched_windows() {
-        let abs = config.abs_terrain_offset;
-        let head = config.start_y_offset + 3;
-        let is_glass = |b: Option<Block>| {
-            b.is_some_and(|b| {
-                b == config.window_block || b == GLASS || config.window_pane == Some(b)
+    let abs = config.abs_terrain_offset;
+    let is_glass = |b: Option<Block>| {
+        b.is_some_and(|b| b == config.window_block || b == GLASS || config.window_pane == Some(b))
+    };
+    let leaves = if plan.double { 2 } else { 1 };
+    let cell = |t: i32| (plan.x + plan.tangent.0 * t, plan.z + plan.tangent.1 * t);
+    let door_bay = (0..leaves).any(|t| facade.is_door_bay(cell(t).0, cell(t).1));
+    let y0 = config.start_y_offset;
+    let fanlight = door_bay && config.ground_floor_top() - y0 >= 4;
+    let lintel = y0 + 3 + i32::from(fanlight);
+    if door_bay {
+        // Fanlight in a tall storey, trim lintel, jambs only where the windows are framed.
+        let plain = |editor: &WorldEditor, t: i32| {
+            let (x, z) = cell(t);
+            (y0 + 1..=lintel).all(|h| {
+                editor
+                    .get_block_absolute(x, h + abs, z)
+                    .is_some_and(|b| b != AIR && !is_glass(Some(b)) && !b.name().ends_with("_door"))
             })
         };
+        let straight = plan.tangent.0 == 0 || plan.tangent.1 == 0;
+        let jambs: Vec<i32> = if config.surrounds && straight {
+            [-1, leaves]
+                .into_iter()
+                .filter(|&t| plain(editor, t))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if fanlight {
+            let glass = config.window_pane.map_or(
+                BlockWithProperties::simple(config.window_block),
+                |pane| {
+                    let along = if nz != 0 { "true" } else { "false" };
+                    let across = if nz != 0 { "false" } else { "true" };
+                    cached_prop_block(
+                        pane,
+                        &[
+                            ("east", along),
+                            ("west", along),
+                            ("north", across),
+                            ("south", across),
+                        ],
+                    )
+                },
+            );
+            for t in 0..leaves {
+                let (x, z) = cell(t);
+                let h = y0 + 3 + abs;
+                editor.set_block_with_properties_absolute(glass.clone(), x, h, z, None, Some(&[]));
+                // An empty shell lines its glass two blocks in, as the windows are.
+                let open = |c: (i32, i32)| {
+                    editor
+                        .get_block_absolute(c.0, h, c.1)
+                        .is_none_or(|b| b == AIR)
+                };
+                let (inner, second) = ((x - nx, z - nz), (x - 2 * nx, z - 2 * nz));
+                if config.lined_windows() && open(inner) && open(second) {
+                    editor.set_block_absolute(
+                        window_lining(config.window_block),
+                        second.0,
+                        h,
+                        second.1,
+                        Some(&[AIR]),
+                        None,
+                    );
+                }
+            }
+        }
+        let from = jambs.iter().copied().min().unwrap_or(0).min(0);
+        let to = jambs.iter().copied().max().unwrap_or(0).max(leaves - 1);
+        for t in from..=to {
+            let (x, z) = cell(t);
+            editor.set_block_absolute(config.trim_block, x, lintel + abs, z, None, Some(&[]));
+        }
+        for &t in &jambs {
+            let (x, z) = cell(t);
+            for h in y0 + 1..lintel {
+                editor.set_block_absolute(config.trim_block, x, h + abs, z, None, Some(&[]));
+            }
+        }
+    } else if config.ground == GroundFloor::Plain && config.punched_windows() {
+        // A door in a window bay stands under a solid head, and so does the bay's glass beside it.
+        let head = config.start_y_offset + 3;
         // In the wall plane, or set back a block behind an open face.
         let glazed = |editor: &WorldEditor, t: i32| {
-            let (x, z) = (plan.x + plan.tangent.0 * t, plan.z + plan.tangent.1 * t);
+            let (x, z) = cell(t);
             let face = editor.get_block_absolute(x, head + abs, z);
             is_glass(face)
                 || (face.is_none_or(|b| b == AIR)
                     && is_glass(editor.get_block_absolute(x - nx, head + abs, z - nz)))
         };
-        let leaves = if plan.double { 2 } else { 1 };
         if (0..leaves).any(|t| glazed(editor, t)) {
             let mut span: Vec<i32> = (0..leaves).collect();
             for (step, from) in [(-1, 0), (1, leaves - 1)] {
@@ -10139,7 +10319,7 @@ fn render_entrance(
                 );
             }
             for t in span {
-                let (x, z) = (plan.x + plan.tangent.0 * t, plan.z + plan.tangent.1 * t);
+                let (x, z) = cell(t);
                 editor.set_block_absolute(config.trim_block, x, head + abs, z, None, Some(&[]));
                 if is_glass(editor.get_block_absolute(x - nx, head + abs, z - nz)) {
                     editor.set_block_absolute(AIR, x - nx, head + abs, z - nz, None, Some(&[]));
@@ -10148,7 +10328,7 @@ fn render_entrance(
         }
     }
 
-    // Canopy: closed top-half trapdoors one block out, spanning the doorway.
+    // Canopy: closed top-half trapdoors one block out before the head, spanning the doorway.
     if plan.canopy {
         let span: &[i32] = if plan.double {
             &[-1, 0, 1, 2]
@@ -10161,20 +10341,20 @@ fn render_entrance(
             editor.set_block_with_properties_absolute(
                 make_closed_trapdoor(plan.style.trapdoor_block(), facing, "top"),
                 cx,
-                config.start_y_offset + 3 + config.abs_terrain_offset,
+                lintel + abs,
                 cz,
                 Some(&[AIR]),
                 None,
             );
         }
     }
-    // Lantern: hung from a small bracket over the door, never standing on air.
+    // Lantern: hung from a small bracket before the head, never standing on air.
     if plan.lantern {
         let (lx, lz) = (plan.x + nx, plan.z + nz);
         editor.set_block_with_properties_absolute(
             make_closed_trapdoor(plan.style.trapdoor_block(), facing, "top"),
             lx,
-            config.start_y_offset + 4 + config.abs_terrain_offset,
+            lintel + 1 + abs,
             lz,
             Some(&[AIR]),
             None,
@@ -10182,7 +10362,7 @@ fn render_entrance(
         editor.set_block_with_properties_absolute(
             make_prop_block(LANTERN, &[("hanging", "true")]),
             lx,
-            config.start_y_offset + 3 + config.abs_terrain_offset,
+            lintel + abs,
             lz,
             Some(&[AIR]),
             None,
@@ -10254,6 +10434,7 @@ impl WallColumn {
             shop: self.shop_slot(),
             stair: facade.is_stair(self.x, self.z),
             loggia: self.loggia,
+            door_bay: facade.is_door_bay(self.x, self.z),
         }
     }
 }
@@ -12869,6 +13050,7 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
         let window_cut = h > config.start_y_offset + 1
             && !col.party_at(h, config.start_y_offset, config.floor_cycle)
             && config.punched_windows()
+            && !col.door_bay
             && config.slot_of(col).is_window();
         if h <= config.start_y_offset + config.base_course_rows() && !window_cut {
             return base;
@@ -12974,7 +13156,12 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
                 config.wall_block
             };
         }
-        let slot = config.slot_of(col);
+        // A door's bay is plain wall on the ground floor, like the piers beside it.
+        let slot = if col.door_bay && h <= config.ground_floor_top() {
+            BaySlot::Pier
+        } else {
+            config.slot_of(col)
+        };
         if let Some(lancets) = config.lancets {
             let glazed = slot.is_window()
                 && lancets.glazed(h - config.start_y_offset, config.building_height);
@@ -14616,8 +14803,9 @@ fn generate_window_frames(
         .window_frame
         .is_some_and(WindowFrameStyle::has_planters);
     let window_boxes = has_window_boxes(config, &element.tags);
+    let columns = facade_columns(&element.nodes, config);
 
-    for &wc in facade_columns(&element.nodes, config).iter() {
+    for &wc in columns.iter() {
         if front_blocked(&wc, config, building_passages, facade, part_probe) {
             continue;
         }
@@ -14759,8 +14947,13 @@ fn generate_window_frames(
             if !window.is_window() || wc.slot_at(-side).is_window() {
                 continue;
             }
+            let door_bay = !facade.door_bay_columns.is_empty()
+                && columns.iter().any(|c| {
+                    c.run == wc.run && c.pos == wc.pos + side && facade.is_door_bay(c.x, c.z)
+                });
             let beside = ColumnFacade {
                 slot: window,
+                door_bay,
                 ..col
             };
             // A shopfront keeps its display glass and awning clear.
@@ -18667,6 +18860,30 @@ pub fn generate_buildings(
         );
         entrance_plans.extend(extra);
     }
+    // A porch frames its door already.
+    if porch.is_none() {
+        let planned_at: Vec<(i32, i32)> = entrance_plans.iter().map(|p| (p.x, p.z)).collect();
+        plan_door_bays(
+            element,
+            &config,
+            &mut facade,
+            effective_passages,
+            &mut entrance_plans,
+        );
+        // A mapped door moved along its bay leaves no node door behind in the wall.
+        for (p, &(x, z)) in entrance_plans.iter().zip(&planned_at) {
+            let node = element.nodes.iter().any(|n| {
+                (n.x, n.z) == (x, z)
+                    && (n.tags.contains_key("door") || n.tags.contains_key("entrance"))
+            });
+            if (p.x, p.z) != (x, z) && node {
+                for (y, door) in [(1, DARK_OAK_DOOR_LOWER), (2, DARK_OAK_DOOR_UPPER)] {
+                    editor.set_block(AIR, x, y, z, Some(&[door]), None);
+                }
+                editor.step_door_in(x, z);
+            }
+        }
+    }
     for plan in &entrance_plans {
         let leaves = if plan.double { 2 } else { 1 };
         for t in 0..leaves {
@@ -18725,7 +18942,7 @@ pub fn generate_buildings(
 
     // Entrance doors overwrite the freshly built wall columns.
     for plan in &entrance_plans {
-        render_entrance(editor, plan, &config, args);
+        render_entrance(editor, plan, &config, &facade, args);
     }
     // A mapped entrance node sets a door of its own where it was mapped,
     // which the stepped wall no longer overwrites: the building's door
@@ -34456,26 +34673,68 @@ mod facade_integration_tests {
         );
     }
 
-    // A door in a window bay stands under a solid head, not under glass.
+    // A door in a window bay stands in plain wall under a solid head, at most a fanlight over it.
     #[test]
-    fn a_door_stands_under_a_solid_head() {
-        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "3")];
-        for id in 780..786u64 {
-            let world = dwelling_world(berlin(), id, flats);
-            let doors: Vec<(i32, i32, i32)> = world
-                .iter()
-                .filter(|&(&(_, _, z), b)| z == 20 && b.name().ends_with("_door"))
-                .map(|(&c, _)| c)
-                .collect();
-            let Some(&(x, y0, _)) = doors.iter().min_by_key(|c| c.1) else {
-                continue;
-            };
-            let head = world.get(&(x, y0 + 2, 20));
-            assert!(
-                head.is_some_and(|&b| b != AIR && !is_glass(b)),
-                "way {id}: {head:?} over the door at x {x}"
-            );
+    fn a_door_stands_in_a_walled_bay_under_a_solid_head() {
+        let fronts: [&[(&str, &str)]; 3] = [
+            &[("building", "apartments"), ("building:levels", "3")],
+            &[
+                ("building", "apartments"),
+                ("building:levels", "4"),
+                ("start_date", "1900"),
+            ],
+            &[("building", "house"), ("building:levels", "2")],
+        ];
+        let mut checked = 0;
+        for tags in fronts {
+            for id in 780..786u64 {
+                let world = dwelling_world(berlin(), id, tags);
+                let doors: Vec<(i32, i32, i32)> = world
+                    .iter()
+                    .filter(|&(&(_, _, z), b)| z == 20 && b.name().ends_with("_door"))
+                    .map(|(&c, _)| c)
+                    .collect();
+                let Some(y0) = doors.iter().map(|c| c.1).min() else {
+                    continue;
+                };
+                let door = |x: i32| doors.contains(&(x, y0, 20));
+                for x in (10..=45).filter(|&x| door(x)) {
+                    let glass = |x: i32, y: i32| {
+                        [20, 21]
+                            .iter()
+                            .any(|&z| world.get(&(x, y, z)).is_some_and(|&b| is_glass(b)))
+                    };
+                    for side in [x - 1, x + 1].into_iter().filter(|&s| !door(s)) {
+                        assert!(
+                            !(y0..=y0 + 3).any(|y| glass(side, y)),
+                            "way {id} {tags:?}: glass beside the door at x {x}"
+                        );
+                    }
+                    let solid = |y: i32| {
+                        world
+                            .get(&(x, y, 20))
+                            .is_some_and(|&b| b != AIR && !is_glass(b))
+                    };
+                    let fanlight = world.get(&(x, y0 + 2, 20)).is_some_and(|&b| is_glass(b));
+                    assert!(
+                        if fanlight {
+                            solid(y0 + 3)
+                        } else {
+                            solid(y0 + 2)
+                        },
+                        "way {id} {tags:?}: no head over the door at x {x}"
+                    );
+                    for y in [y0, y0 + 1] {
+                        assert!(
+                            world.get(&(x, y, 21)).is_none_or(|&b| b == AIR),
+                            "way {id} {tags:?}: the door at x {x} opens onto a wall"
+                        );
+                    }
+                    checked += 1;
+                }
+            }
         }
+        assert!(checked >= 6, "only {checked} doors on the street fronts");
     }
 
     /// A sill, hood, string course or cornice: a slab or a stair.
