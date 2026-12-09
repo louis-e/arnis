@@ -10982,6 +10982,8 @@ fn build_wall_ring(
     let columns = facade_columns(nodes, config);
     let ring_cells: FnvHashSet<(i32, i32)> = columns.iter().map(|c| (c.x, c.z)).collect();
     let footings = plan_footings(editor, &columns, config, args, building_passages);
+    let door_backs = door_back_cells(&columns, facade);
+    let head = config.start_y_offset + 2;
 
     for (wc, footing) in columns.iter().zip(&footings) {
         let (bx, bz) = (wc.x, wc.z);
@@ -11156,9 +11158,10 @@ fn build_wall_ring(
                     );
                 }
             }
-            if let Some((cx, cz)) =
-                lining.filter(|_| glazed && h > door_rows && !(shop && h <= config.lobby_top()))
-            {
+            let clear_of_doors = |c: &(i32, i32)| h > head || !door_backs.contains(c);
+            if let Some((cx, cz)) = lining.filter(|c| {
+                glazed && h > door_rows && !(shop && h <= config.lobby_top()) && clear_of_doors(c)
+            }) {
                 editor.set_block_absolute(
                     window_lining(block),
                     cx,
@@ -11170,9 +11173,9 @@ fn build_wall_ring(
             }
             // Only behind the shop or lobby glass: the floors above can glaze
             // with the same tint.
-            if let Some((cx, cz)) =
-                backdrop.filter(|_| h <= config.lobby_top() && block == config.display_glass())
-            {
+            if let Some((cx, cz)) = backdrop.filter(|c| {
+                h <= config.lobby_top() && block == config.display_glass() && clear_of_doors(c)
+            }) {
                 editor.set_block_absolute(
                     SHOP_BACKDROP,
                     cx,
@@ -11188,7 +11191,7 @@ fn build_wall_ring(
                 } else {
                     backing.0
                 };
-                if let Some((cx, cz)) = behind {
+                if let Some((cx, cz)) = behind.filter(clear_of_doors) {
                     editor.set_block_absolute(
                         config.glass_backing_at(block, h, col.wall_u),
                         cx,
@@ -11431,6 +11434,15 @@ fn build_footing(
         };
         editor.set_block_absolute(block, bx, y + abs, bz, None, None);
     }
+}
+
+/// The cell just inside each door of a ring, which nothing set behind glass may fill below the door head.
+fn door_back_cells(columns: &[WallColumn], facade: &FacadePlan) -> FnvHashSet<(i32, i32)> {
+    columns
+        .iter()
+        .filter(|c| c.normal != (0, 0) && facade.is_door(c.x, c.z))
+        .map(|c| (c.x - c.normal.0, c.z - c.normal.1))
+        .collect()
 }
 
 /// The backing cells of a wall column: behind glass in the wall plane, and
@@ -15771,6 +15783,7 @@ fn generate_window_life(
     }
     let columns = facade_columns(&element.nodes, config);
     let ring: FnvHashSet<(i32, i32)> = columns.iter().map(|c| (c.x, c.z)).collect();
+    let door_backs = door_back_cells(&columns, facade);
     let abs = config.abs_terrain_offset;
     let top_h = config.start_y_offset + config.building_height;
     let gft = config.ground_floor_top();
@@ -15851,7 +15864,8 @@ fn generate_window_life(
                 }
             }
 
-            if curtains && room_behind {
+            let doorway = h <= config.start_y_offset + 2 && door_backs.contains(&behind);
+            if curtains && room_behind && !doorway {
                 if let Some((colour, draw)) = window_curtain(config, wc, storey) {
                     if curtain_covers(draw, k, width, top_row) {
                         editor.set_block_absolute(
@@ -35258,6 +35272,44 @@ mod facade_integration_tests {
                 );
             }
         }
+    }
+
+    // A shallow shell lines its back windows two blocks in, right behind the street door.
+    #[test]
+    fn window_lining_leaves_doorways_open() {
+        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "4")];
+        let (mut doors, mut lined) = (0, 0);
+        for id in 760..772u64 {
+            let way = rect_way(id, 10, 20, 45, 23, flats);
+            let world = way_world(berlin(), &way, &[(10, 20, 45, 23)]);
+            lined += world
+                .iter()
+                .filter(|&(&(_, _, z), &b)| z == 21 && matches!(b, GRAY_CONCRETE | CYAN_TERRACOTTA))
+                .count();
+            let door = |x: i32, y: i32| {
+                world
+                    .get(&(x, y, 20))
+                    .is_some_and(|b| b.name().ends_with("_door"))
+            };
+            for (&(x, y, _), _) in world
+                .iter()
+                .filter(|&(&(x, y, z), _)| z == 20 && door(x, y) && !door(x, y - 1))
+            {
+                doors += 1;
+                for row in [y, y + 1] {
+                    let behind = world.get(&(x, row, 21)).copied().unwrap_or(AIR);
+                    assert!(
+                        behind == AIR,
+                        "way {id}: {} blocks the doorway at x {x}, row {row}",
+                        behind.name()
+                    );
+                }
+            }
+        }
+        assert!(
+            doors > 0 && lined > 0,
+            "{doors} doors, {lined} lining blocks"
+        );
     }
 
     #[test]
