@@ -3,6 +3,7 @@ use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::coordinate_system::geographic::{LLBBox, LLPoint, LLShapes};
 use crate::coordinate_system::transformation::CoordTransformer;
 use crate::data_processing::{self, GenerationOptions};
+use crate::element_processing::christmas::season::ChristmasMode;
 use crate::ground::{self, Ground};
 use crate::map_preview;
 use crate::map_transformation;
@@ -409,6 +410,9 @@ struct LiveStartOptions {
     ground_level: Option<i32>,
     generation_mode: String,
     winter_enabled: bool,
+    /// Auto, on or off; missing reads as auto.
+    #[serde(default)]
+    christmas: String,
     post_apocalyptic_enabled: bool,
     interior_enabled: bool,
     fillground_enabled: bool,
@@ -504,6 +508,7 @@ fn gui_live_start(options: LiveStartOptions) -> Result<(), String> {
     }
     args.mode = crate::args::GenerationMode::from_name(&options.generation_mode);
     args.winter = options.winter_enabled;
+    args.christmas = ChristmasMode::from_str_lossy(&options.christmas);
     args.post_apocalyptic = options.post_apocalyptic_enabled;
     args.interior = options.interior_enabled;
     args.fillground = options.fillground_enabled;
@@ -536,6 +541,7 @@ fn gui_live_start(options: LiveStartOptions) -> Result<(), String> {
     args.timeout = Some(std::time::Duration::from_secs(40));
     crate::args::apply_body_defaults(&mut args);
     crate::args::apply_feature_needs(&mut args);
+    crate::args::apply_season(&mut args);
     crate::args::validate_args(&args)?;
 
     let config = crate::live::Config {
@@ -2431,6 +2437,7 @@ fn piece_argv(args: &Args, world_path: &Path, flags: &[String]) -> Vec<std::ffi:
         format!("--mode={}", name(&args.mode)),
         format!("--post-apocalyptic={}", args.post_apocalyptic),
         format!("--winter={}", args.winter),
+        format!("--christmas={}", args.christmas.name()),
         format!("--interior={}", args.interior),
         format!("--fields={}", name(&args.fields)),
         format!("--max-tree-size={}", name(&args.max_tree_size)),
@@ -2824,6 +2831,8 @@ fn gui_start_generation(
     ground_level: i32,
     generation_mode: String,
     winter_enabled: bool,
+    // Auto, on or off; missing reads as auto.
+    christmas: Option<String>,
     post_apocalyptic_enabled: bool,
     interior_enabled: bool,
     fillground_enabled: bool,
@@ -3219,6 +3228,7 @@ fn gui_start_generation(
                 mode: crate::args::GenerationMode::from_name(&generation_mode),
                 post_apocalyptic: post_apocalyptic_enabled,
                 winter: winter_enabled,
+                christmas: ChristmasMode::from_str_lossy(christmas.as_deref().unwrap_or_default()),
                 legacy_terrain: false,
                 interior: interior_enabled,
                 fillground: fillground_enabled,
@@ -3360,6 +3370,7 @@ fn gui_start_generation(
             }
             crate::args::apply_body_defaults(&mut args);
             crate::args::apply_feature_needs(&mut args);
+            crate::args::apply_season(&mut args);
             // Nor preset facades before 1.21.4.
             if !args.mc_version.item_models() {
                 args.building_facades = false;
@@ -4480,6 +4491,7 @@ mod tests {
         let mut args = Args {
             scale: 2.0,
             winter: true,
+            christmas: ChristmasMode::On,
             ..extra
         };
         let argv = piece_argv(&args, Path::new("saves/World"), &flags);
@@ -4487,6 +4499,7 @@ mod tests {
             Args::try_parse_from(std::iter::once(std::ffi::OsString::from("arnis")).chain(argv))
                 .unwrap();
         assert_eq!((back.scale, back.winter, back.seed), (2.0, true, Some(7)));
+        assert_eq!(back.christmas, ChristmasMode::On);
         assert_eq!(back.world_name.as_deref(), Some("World"));
         // The token goes to the pieces in their environment, never on a command line.
         args.mapillary_token = Some("MLY|secret".into());

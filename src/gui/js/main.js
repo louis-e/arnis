@@ -700,7 +700,7 @@ const EARTH_ONLY_SETTINGS = [
   'tile-theme-select',
   'custom-tile-url'
 ];
-const EARTH_ONLY_SEGMENTED = ['max-tree-size-group', 'field-preset-group', 'signage-group'];
+const EARTH_ONLY_SEGMENTED = ['max-tree-size-group', 'field-preset-group', 'signage-group', 'christmas-group'];
 
 // A tile URL template Leaflet can actually fill in. Deliberately permissive
 // about the host - the entire point is to reach something we do not know about -
@@ -1546,7 +1546,7 @@ function initSettings() {
   refreshHeightDisplay();
 
   // Segmented controls whose click only moves the active segment
-  document.querySelectorAll('#gamemode-group, #world-type-group, #mob-spawning-group, #signage-group, .segmented-control[id^="meld-"]').forEach((group) => {
+  document.querySelectorAll('#gamemode-group, #world-type-group, #mob-spawning-group, #signage-group, #christmas-group, .segmented-control[id^="meld-"]').forEach((group) => {
     group.querySelectorAll(".segment").forEach((btn) => {
       btn.addEventListener("click", () => {
         group.querySelectorAll(".segment").forEach((b) => b.classList.remove("active"));
@@ -4813,6 +4813,7 @@ async function startLive() {
     groundLevel: world && world.exists ? null : settings.groundLevel,
     generationMode: settings.generationMode,
     winterEnabled: settings.winterEnabled,
+    christmas: settings.christmas,
     postApocalypticEnabled: settings.postApocalypticEnabled,
     interiorEnabled: settings.interiorEnabled,
     fillgroundEnabled: settings.fillgroundEnabled,
@@ -5054,6 +5055,7 @@ function readGenerationSettings(oneWorld) {
     groundLevel: groundLevel,
     generationMode: document.getElementById("generation-mode-select").value,
     winterEnabled: checked("winter-toggle"),
+    christmas: segment("christmas-group", "christmas", "auto"),
     postApocalypticEnabled: checked("post-apocalyptic-toggle"),
     interiorEnabled: checked("interior-toggle"),
     fillgroundEnabled: checked("fillground-toggle"),
