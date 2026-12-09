@@ -770,13 +770,7 @@ impl Default for RoofContext {
     }
 }
 
-/// Roof of a building that counts storeys in its roof (`roof:levels`) but
-/// names no shape, used where the default rules would leave a flat lid,
-/// which has no room for them, or where it is a mansard. A pre-war
-/// North American row house carries its attic storeys in a mansard, as do
-/// an ornate European building with two or more and a French town block;
-/// otherwise a terraced row is gabled and a free-standing building hipped.
-/// None without the tag, for `roof:levels=0`, and for parts, whose volumes are modelled.
+/// A pitched roof for storeys mapped in it (`roof:levels`, no shape): a flat lid has no room for them.
 fn roof_levels_roof(
     element: &ProcessedWay,
     era: ArchEra,
