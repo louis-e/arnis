@@ -828,7 +828,11 @@ fn canonical_repr(value: &Value) -> String {
 
 fn make_palette_item(block: Block, stored_props: Option<&Arc<Value>>) -> PaletteItem {
     PaletteItem {
-        name: format!("{}:{}", block.namespace(), block.name()),
+        name: format!(
+            "{}:{}",
+            block.namespace(),
+            crate::java_version::block_name(block.name())
+        ),
         properties: stored_props
             .map(|p| (**p).clone())
             .or_else(|| block.properties()),

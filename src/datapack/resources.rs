@@ -2,9 +2,9 @@
 //! dialog, drawn as one glyph of a bitmap font.
 
 use super::dialogs::BANNER_KEY;
-use crate::mapillary::displays::{
-    install_world_pack, is_arnis_pack, PACK_MARKER, RESOURCEPACK_FORMAT,
-};
+#[cfg(test)]
+use crate::mapillary::displays::RESOURCEPACK_FORMAT;
+use crate::mapillary::displays::{install_world_pack, is_arnis_pack, PACK_MARKER};
 use serde_json::json;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -26,14 +26,19 @@ const LANG_PATH: &str = "assets/arnis/lang/en_us.json";
 /// into a new one. A pack the user put there is left alone, and the menu shows no banner.
 #[cfg(test)]
 pub fn install_banner(world: &Path) -> Result<(), String> {
-    install(world, true, &[])
+    install(world, true, &[], RESOURCEPACK_FORMAT)
 }
 
 /// Adds the banner (if `banner`) and `files` to `<world>/resources.zip`, into the pack
 /// Arnis already wrote there or into a new one, replacing what it held under those names.
 /// A pack the user put there is left alone: without the banner the menu just looks plain,
-/// but files left out are an error.
-pub fn install(world: &Path, banner: bool, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+/// but files left out are an error. A new pack declares `pack_format` and up.
+pub fn install(
+    world: &Path,
+    banner: bool,
+    files: &[&(String, Vec<u8>)],
+    pack_format: u32,
+) -> Result<(), String> {
     let path = world.join("resources.zip");
     if path.exists() && !is_arnis_pack(&path) {
         if files.is_empty() {
@@ -42,7 +47,7 @@ pub fn install(world: &Path, banner: bool, files: &[(String, Vec<u8>)]) -> Resul
         return Err("the world already has a resources.zip of its own".into());
     }
     let staged = path.with_extension("zip.tmp");
-    let written = write_pack(&path, &staged, banner, files);
+    let written = write_pack(&path, &staged, banner, files, pack_format);
     if let Err(e) = written {
         let _ = std::fs::remove_file(&staged);
         return Err(e);
@@ -54,13 +59,16 @@ fn write_pack(
     existing: &Path,
     staged: &Path,
     banner: bool,
-    files: &[(String, Vec<u8>)],
+    files: &[&(String, Vec<u8>)],
+    pack_format: u32,
 ) -> Result<(), String> {
     let replaced: std::collections::HashSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
     let err = |e: zip::result::ZipError| e.to_string();
     let file = File::create(staged).map_err(|e| format!("create {}: {e}", staged.display()))?;
     let mut zip = ZipWriter::new(BufWriter::new(file));
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    // Every path the new pack holds, so pack.mcmeta declares the overlays it keeps too.
+    let mut paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
 
     if existing.exists() {
         // The facade pack can be hundreds of megabytes: its entries are copied compressed.
@@ -71,28 +79,21 @@ fn write_pack(
             if entry.name().is_ok_and(|n| {
                 (banner && [FONT_PATH, TEXTURE_PATH, LANG_PATH].contains(&n.as_ref()))
                     || replaced.contains(n.as_ref())
+                    || n == "pack.mcmeta"
             }) {
                 continue;
             }
+            paths.extend(entry.name().ok().map(|n| n.into_owned()));
             zip.raw_copy_file(entry).map_err(err)?;
         }
     } else {
-        let mcmeta = json!({
-            "pack": {
-                "pack_format": RESOURCEPACK_FORMAT,
-                "supported_formats": [RESOURCEPACK_FORMAT, 999],
-                "min_format": RESOURCEPACK_FORMAT,
-                "max_format": [999, 0],
-                "description": "Arnis",
-            }
-        });
-        zip.start_file("pack.mcmeta", deflated).map_err(err)?;
-        zip.write_all(mcmeta.to_string().as_bytes())
-            .map_err(|e| e.to_string())?;
         zip.start_file(PACK_MARKER, deflated).map_err(err)?;
         zip.write_all(b"arnis world pack\n")
             .map_err(|e| e.to_string())?;
     }
+    zip.start_file("pack.mcmeta", deflated).map_err(err)?;
+    zip.write_all(mcmeta(pack_format, &paths).to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
 
     let font = json!({
         "providers": [{
@@ -127,6 +128,44 @@ fn write_pack(
     }
     let mut out = zip.finish().map_err(err)?;
     out.flush().map_err(|e| e.to_string())
+}
+
+/// pack.mcmeta from `pack_format` up, with each `ov<format>/` folder in `paths` as an overlay.
+fn mcmeta(pack_format: u32, paths: &[String]) -> serde_json::Value {
+    let mut overlays: Vec<(u32, &str)> = paths
+        .iter()
+        .filter_map(|path| {
+            let dir = path.split('/').next()?;
+            Some((dir.strip_prefix("ov")?.parse().ok()?, dir))
+        })
+        .collect();
+    overlays.sort_unstable();
+    overlays.dedup();
+    let mut meta = json!({
+        "pack": {
+            "pack_format": pack_format,
+            "supported_formats": [pack_format, 999],
+            "min_format": pack_format,
+            "max_format": [999, 0],
+            "description": "Arnis",
+        }
+    });
+    if !overlays.is_empty() {
+        // Each names `formats` too, which 1.21.9+ asks of an overlay that reaches below 65.
+        let entries: Vec<serde_json::Value> = overlays
+            .iter()
+            .map(|&(min, dir)| {
+                json!({
+                    "formats": [min, 999],
+                    "min_format": min,
+                    "max_format": [999, 0],
+                    "directory": dir,
+                })
+            })
+            .collect();
+        meta["overlays"] = json!({ "entries": entries });
+    }
+    meta
 }
 
 #[cfg(test)]
@@ -171,6 +210,58 @@ mod tests {
     }
 
     #[test]
+    fn overlay_folders_are_declared_and_an_older_pack_mcmeta_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        install_banner(dir.path()).unwrap();
+        let files = [
+            (
+                "assets/arnis/models/item/vehicle/a.json".to_string(),
+                b"{}".to_vec(),
+            ),
+            (
+                "ov63/assets/arnis/models/item/vehicle/a.json".to_string(),
+                b"{}".to_vec(),
+            ),
+        ];
+        install(dir.path(), false, &files.iter().collect::<Vec<_>>(), 34).unwrap();
+        let pack = dir.path().join("resources.zip");
+        let names = names(&pack);
+        assert_eq!(names.iter().filter(|n| *n == "pack.mcmeta").count(), 1);
+        let mut zip = ZipArchive::new(File::open(&pack).unwrap()).unwrap();
+        let mut text = String::new();
+        zip.by_name("pack.mcmeta")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        let meta: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(meta["pack"]["pack_format"], 34);
+        assert_eq!(
+            meta["pack"]["supported_formats"],
+            serde_json::json!([34, 999])
+        );
+        let entry = &meta["overlays"]["entries"][0];
+        assert_eq!(entry["directory"], "ov63");
+        assert_eq!(entry["formats"], serde_json::json!([63, 999]));
+        assert_eq!(entry["min_format"], 63);
+        assert!(names.iter().any(|n| n == FONT_PATH), "the banner stays");
+        // A later run with no overlay files of its own still declares the ones it keeps.
+        install_banner(dir.path()).unwrap();
+        let mut zip = ZipArchive::new(File::open(&pack).unwrap()).unwrap();
+        let mut text = String::new();
+        zip.by_name("pack.mcmeta")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        let meta: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            meta["overlays"]["entries"][0]["directory"], "ov63",
+            "{text}"
+        );
+        // Without overlay folders there is no overlays section.
+        assert!(mcmeta(46, &[]).get("overlays").is_none());
+    }
+
+    #[test]
     fn a_pack_the_user_made_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let pack = dir.path().join("resources.zip");
@@ -182,11 +273,12 @@ mod tests {
         install_banner(dir.path()).unwrap();
         assert_eq!(names(&pack), vec!["pack.mcmeta".to_string()]);
         // Models it cannot carry are reported, not dropped without a word.
-        let models = vec![(
+        let models = [(
             "assets/arnis/items/vehicle/x.json".to_string(),
             b"{}".to_vec(),
         )];
-        assert!(install(dir.path(), false, &models).is_err());
+        let models: Vec<_> = models.iter().collect();
+        assert!(install(dir.path(), false, &models, RESOURCEPACK_FORMAT).is_err());
         assert_eq!(names(&pack), vec!["pack.mcmeta".to_string()]);
     }
 }

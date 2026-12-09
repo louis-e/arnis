@@ -1093,6 +1093,25 @@ pub fn generate_world_with_options(
     // first area of a One World.
     let one_world = args.one_world_run.as_ref();
     let extending = one_world.is_some_and(|run| run.extending);
+    // Set before anything is written: palettes, entities and packs follow it.
+    let java_version = match world_format {
+        WorldFormat::JavaAnvil => args.mc_version,
+        _ => crate::java_version::JavaVersion::default(),
+    };
+    crate::java_version::set_target(java_version);
+    crate::java_version::set_model_numbers(None);
+    if java_version != crate::java_version::JavaVersion::default() && !extending {
+        crate::world_utils::stamp_java_version(&output_path, java_version).map_err(|e| {
+            format!(
+                "Failed to mark the world for Minecraft {}: {e}",
+                java_version.name()
+            )
+        })?;
+        println!(
+            "Writing the world for Minecraft {} and newer.",
+            java_version.name()
+        );
+    }
     // A piece of a job builds `PIECE_HALO_BLOCKS` past its own chunks, so what is rooted
     // there reaches in as it does in a single run, and writes and previews only its own.
     let own_rect = match one_world.and_then(|run| run.unit.as_ref()) {
@@ -2174,8 +2193,15 @@ pub fn generate_world_with_options(
             extras.traffic_lights,
             crossings.as_deref(),
         );
-        looks.extend(parked_looks(parked_car_models));
         looks.extend(ship_plan.iter().flat_map(|plan| plan.possible_looks()));
+        let parked = parked_looks(parked_car_models);
+        // Numbered before any display is written, so a world gets the same numbers each run.
+        if !java_version.item_models() {
+            crate::java_version::set_model_numbers(Some(crate::java_version::ModelNumbers::new(
+                crate::vehicle_models::item_ids(&looks, &parked),
+            )));
+        }
+        looks.extend(parked);
         crate::mapillary::atlas::reserve(crate::vehicle_models::atlas_px(&looks));
     }
 
@@ -3590,6 +3616,27 @@ pub fn generate_world_with_options(
             _ => Vec::new(),
         };
         extras.crossings = !crossing_functions.is_empty();
+        // The boats are on the train network by now.
+        let vehicle_pack = crate::vehicle_models::java_pack(
+            &pack_looks(
+                car_network.as_deref(),
+                train_network.as_ref(),
+                extras.traffic_lights,
+                crossings.as_deref(),
+            ),
+            &parked_looks(parked_car_models),
+        );
+        let legacy = (!java_version.item_models()).then(|| {
+            let mut numbers = crate::java_version::model_numbers();
+            let car_numbers = car_network
+                .as_ref()
+                .map(|net| net.model_numbers_storage(&mut |id| numbers.number(id)));
+            crate::datapack::Legacy {
+                version: java_version,
+                numbers,
+                car_numbers,
+            }
+        });
         let ctx = crate::datapack::PackContext {
             extras,
             area: extras_area_name(&output_path, args, llbbox, settlement),
@@ -3638,16 +3685,8 @@ pub fn generate_world_with_options(
                 .unwrap_or_default(),
             crossing_functions,
             disasters,
-            // The boats are on the train network by now.
-            vehicle_pack: crate::vehicle_models::java_pack(
-                &pack_looks(
-                    car_network.as_deref(),
-                    train_network.as_ref(),
-                    extras.traffic_lights,
-                    crossings.as_deref(),
-                ),
-                &parked_looks(parked_car_models),
-            ),
+            vehicle_pack,
+            legacy,
         };
         match crate::datapack::install(&output_path, &ctx) {
             Ok(()) => println!("Installed the {} data pack.", crate::datapack::PACK_NAME),

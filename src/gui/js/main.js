@@ -732,8 +732,29 @@ function getFacadeMode() {
 function getEffectiveFacadeMode() {
   const mode = getFacadeMode();
   // One World builds Mapillary facades as blocks.
-  if (mode !== 'blocks' && (selectedWorldFormat !== 'java' || isOneWorldEnabled())) return 'blocks';
+  if (mode !== 'blocks' && !panelsAvailable()) return 'blocks';
   return mode;
+}
+
+// Facade panels are Java item displays drawn by item_model, which 1.21.4 brought.
+function panelsAvailable() {
+  return selectedWorldFormat === 'java' && !isOneWorldEnabled() && getMcVersion() === '1.21.4';
+}
+
+// The oldest version a new Java world opens in; a One World keeps the one it was made for.
+function mcVersionReason(format) {
+  return why([(format || selectedWorldFormat) === 'java', 'reason_java'], [!isOneWorldEnabled(), 'reason_not_one_world']);
+}
+
+function refreshMcVersionRow(format) {
+  const reason = mcVersionReason(format);
+  setSettingsRowAvailable('mc-version-select', !reason, reason);
+}
+
+function getMcVersion() {
+  const select = document.getElementById('mc-version-select');
+  if (!select || mcVersionReason()) return '1.21.4';
+  return ['1.21.1', '1.20.1'].includes(select.value) ? select.value : '1.21.4';
 }
 
 // One control decides where facades come from, so the two old switches are
@@ -754,7 +775,7 @@ function getEffectiveFacadeSource() {
   const source = getFacadeSource();
   if (selectedCelestialBody !== 'earth') return 'off';
   // The presets are off in One World too.
-  if (source === 'preset' && (selectedWorldFormat !== 'java' || isOneWorldEnabled())) return 'off';
+  if (source === 'preset' && !panelsAvailable()) return 'off';
   return source;
 }
 
@@ -788,7 +809,7 @@ function refreshFacadeSourceRows() {
     setRowReason(sourceRow, earth ? null : 'reason_earth');
   }
   group.querySelectorAll('.segment').forEach((btn) => {
-    btn.disabled = !earth || ((!java || isOneWorldEnabled()) && btn.dataset.facadeSource === 'preset');
+    btn.disabled = !earth || (!panelsAvailable() && btn.dataset.facadeSource === 'preset');
     btn.classList.toggle('active', btn.dataset.facadeSource === source);
   });
 
@@ -817,7 +838,8 @@ function refreshFacadeSourceRows() {
   grey('mapillary-token', mapillary, mapillary);
   grey('facade-mode-group', mapillary, mapillary && token, 'reason_token');
   // Panel resolution, so it means nothing where no panels are hung.
-  grey('facade-detail-group', source !== 'off', source !== 'off' && java, 'reason_java');
+  const detailWhy = why([java, 'reason_java'], [getMcVersion() === '1.21.4', 'reason_mc_version']);
+  grey('facade-detail-group', source !== 'off', source !== 'off' && !detailWhy, detailWhy);
   grey('precompute-facades-button', mapillary, mapillary && token, 'reason_token');
 }
 
@@ -828,13 +850,12 @@ function refreshFacadeRows() {
   const group = document.getElementById('facade-mode-group');
   if (!group) return;
 
-  const java = selectedWorldFormat === 'java';
   const effective = getEffectiveFacadeMode();
   // The source rows enable the whole group first; photo panels stay off where they cannot hang.
   refreshFacadeSourceRows();
   group.querySelectorAll('.segment').forEach((btn) => {
     const panels = btn.dataset.facadeMode !== 'blocks';
-    if (panels && (!java || isOneWorldEnabled())) btn.disabled = true;
+    if (panels && !panelsAvailable()) btn.disabled = true;
     btn.classList.toggle('active', btn.dataset.facadeMode === effective);
   });
   refreshPrecomputeButton();
@@ -1914,6 +1935,12 @@ function initSettings() {
   });
   refreshFacadeRows();
 
+  // Older versions have no facade panels and fewer extras, so those rows follow the version.
+  document.getElementById('mc-version-select')?.addEventListener('change', () => {
+    refreshFacadeRows();
+    refreshGameplayRows();
+  });
+
   function applyCustomTileUrl() {
     const raw = customTileInput.value.trim();
 
@@ -1966,6 +1993,8 @@ function initSettings() {
       if (available) return;
       const row = discordToggle.closest('.settings-row');
       if (row) row.style.display = 'none';
+      // The tile it shared a row with takes the whole row.
+      document.getElementById('telemetry-toggle')?.closest('.settings-row')?.classList.add('is-wide');
     }).catch(() => {});
   }
 
@@ -2293,20 +2322,22 @@ function refreshGameplayRows(format) {
   const mode = document.getElementById('generation-mode-select');
   const blueprint = !!mode && mode.value === 'blueprint';
   const packWhy = [[current === 'java', 'reason_java'], [!isOneWorldEnabled(), 'reason_not_one_world']];
+  // Built on what 1.20.2 brought to data packs; a Bedrock world has no Minecraft Version.
+  const newerWhy = [current !== 'java' || getMcVersion() !== '1.20.1', 'reason_mc_version_old'];
   const gate = (id, ...more) => {
     const reason = why(...packWhy, ...more);
     setSettingsRowAvailable(id, !reason, reason);
   };
   gate('pause-menu-toggle');
-  gate('zombie-outbreak-toggle');
-  gate('disasters-toggle');
+  gate('zombie-outbreak-toggle', newerWhy);
+  gate('disasters-toggle', newerWhy);
   gate('discoveries-toggle', [earth, 'reason_earth']);
   gate('traffic-lights-toggle', [earth, 'reason_earth'], [!blueprint, 'reason_blueprint']);
   const carsWhy = why([current === 'java' || current === 'bedrock', 'reason_java_bedrock'],
-    [vehicles, 'reason_not_one_world'], [earth, 'reason_earth']);
+    [vehicles, 'reason_not_one_world'], [earth, 'reason_earth'], newerWhy);
   setSettingsRowAvailable('moving-cars-toggle', !carsWhy, carsWhy);
-  gate('pedestrians-toggle', [earth, 'reason_earth']);
-  const gravityWhy = why([!earth, 'reason_moon_mars'], ...packWhy);
+  gate('pedestrians-toggle', [earth, 'reason_earth'], newerWhy);
+  const gravityWhy = why([!earth, 'reason_moon_mars'], ...packWhy, newerWhy);
   setSettingsRowAvailable('body-gravity-toggle', !gravityWhy, gravityWhy);
   // Last, as it reads whether the outbreak and the disasters are still available.
   refreshMobSpawningRow(current);
@@ -3868,6 +3899,8 @@ const ROW_REASONS = {
   reason_outbreak: ['Turn off Zombie Outbreak.', 'zombie-outbreak-toggle'],
   reason_disasters: ['Turn off Disasters.', 'disasters-toggle'],
   reason_scale_laser: ['Set World Scale to 0.75 or more.', 'scale-value-slider'],
+  reason_mc_version: ['Set Minecraft Version to 1.21.4 and newer.', 'mc-version-select'],
+  reason_mc_version_old: ['Set Minecraft Version to 1.21.1 or newer.', 'mc-version-select'],
 };
 
 // The key of the first check that fails, as [ok, key] pairs; null when all pass.
@@ -4124,6 +4157,7 @@ function pinControl(id, value) {
 // Settings the backend builds into Java worlds only.
 function refreshJavaOnlyRows(format) {
   const java = (format || selectedWorldFormat) === 'java';
+  refreshMcVersionRow(format);
   refreshLodRows(format);
   setSettingsRowAvailable('bake-lighting-toggle', java, 'reason_java');
   const signWhy = why([java, 'reason_java'], [selectedCelestialBody === 'earth', 'reason_earth']);
@@ -4911,6 +4945,7 @@ function initOneWorld() {
       refreshOneWorldState();
       refreshGameplayRows();
       refreshWorldTypeRow();
+      refreshMcVersionRow();
       refreshWorldRulesRows();
       refreshFacadeRows();
     });
@@ -5032,6 +5067,7 @@ function readGenerationSettings(oneWorld) {
     gamemode: segment("gamemode-group", "gamemode", "creative"),
     worldTime: worldTime,
     worldType: segment("world-type-group", "worldType", "void"),
+    mcVersion: getMcVersion(),
     mobSpawning: getMobSpawning(),
     mapItem: checked("map-item-toggle"),
     signage: segment("signage-group", "signage", "basic"),
