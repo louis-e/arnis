@@ -115,6 +115,7 @@ pub fn block_before_1_21_4(name: &str) -> Option<&'static str> {
         // The palest planks 1.21.1 has.
         "pale_oak_trapdoor" => Some("birch_trapdoor"),
         "pale_oak_fence" => Some("birch_fence"),
+        "pale_oak_planks" => Some("birch_planks"),
         _ => None,
     }
 }
@@ -660,7 +661,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(stand_ins, 2);
+        assert_eq!(stand_ins, 3);
     }
 
     fn fixture_1_20_1() -> serde_json::Value {
@@ -710,6 +711,7 @@ mod tests {
             stand_ins,
             [
                 "pale_oak_fence",
+                "pale_oak_planks",
                 "pale_oak_trapdoor",
                 "short_grass",
                 "waxed_exposed_chiseled_copper",
