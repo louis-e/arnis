@@ -11407,17 +11407,24 @@ fn build_footing(
     }
 }
 
+/// Depths a lining panel may stand at, the first two in.
+const LINING_DEPTHS: usize = 3;
+
+/// The panel cell by column and storey.
+type LiningMemo = FnvHashMap<(usize, i32), Option<(i32, i32)>>;
+
 /// Lining of an empty shell's punched windows: floor-to-ceiling panels two in, clear of others' glass and doors.
 struct LiningPlan<'a> {
     config: &'a BuildingConfig,
     columns: &'a [WallColumn],
     facades: Vec<ColumnFacade>,
-    cells: Vec<Option<(i32, i32)>>,
+    /// Per column the cells a panel may stand in, two in and deeper.
+    cells: Vec<[Option<(i32, i32)>; LINING_DEPTHS]>,
     doors: Vec<bool>,
     by_run: FnvHashMap<(usize, i32), usize>,
     inner_of: FnvHashMap<(i32, i32), Vec<usize>>,
     door_path: FnvHashSet<(i32, i32)>,
-    memo: RefCell<FnvHashMap<(usize, i32), bool>>,
+    memo: RefCell<LiningMemo>,
 }
 
 impl<'a> LiningPlan<'a> {
@@ -11452,31 +11459,43 @@ impl<'a> LiningPlan<'a> {
             .iter()
             .zip(&facades)
             .map(|(c, col)| {
-                let (f, (fp, siblings)) = (floor_cells?, site?);
+                let mut out = [None; LINING_DEPTHS];
+                let (Some(f), Some((fp, siblings))) = (floor_cells, site) else {
+                    return out;
+                };
                 if !lined
                     || c.normal == (0, 0)
                     || config.is_flat_column(c.x, c.z)
                     || building_passages.contains(c.x, c.z)
                     || col.party_throughout()
                 {
-                    return None;
+                    return out;
                 }
                 let open = |p: (i32, i32)| f.contains(&p) && !ring_cells.contains(&p);
-                let inner = (c.x - c.normal.0, c.z - c.normal.1);
-                let cell = (inner.0 - c.normal.0, inner.1 - c.normal.1);
-                // Another building or part close by may build its own wall through the cell after this one.
-                let own = (-1..=1).all(|dx| {
-                    (-1..=1).all(|dz| {
-                        let p = (cell.0 + dx, cell.1 + dz);
-                        !fp.contains(p.0, p.1) || f.contains(&p) || ring_cells.contains(&p)
-                    })
-                });
-                // A sibling part's wall stands a cell outside its own floor.
-                let own = own
-                    && (-2..=2).all(|dx| {
+                // Another building or part close by may build its own wall through the cell after
+                // this one; a sibling part's wall stands a cell outside its own floor.
+                let own = |cell: (i32, i32)| {
+                    (-1..=1).all(|dx| {
+                        (-1..=1).all(|dz| {
+                            let p = (cell.0 + dx, cell.1 + dz);
+                            !fp.contains(p.0, p.1) || f.contains(&p) || ring_cells.contains(&p)
+                        })
+                    }) && (-2..=2).all(|dx| {
                         (-2..=2).all(|dz| !siblings.contains(&(cell.0 + dx, cell.1 + dz)))
-                    });
-                (open(inner) && open(cell) && own).then_some(cell)
+                    })
+                };
+                if !open((c.x - c.normal.0, c.z - c.normal.1)) {
+                    return out;
+                }
+                for (k, slot) in out.iter_mut().enumerate() {
+                    let d = k as i32 + 2;
+                    let cell = (c.x - d * c.normal.0, c.z - d * c.normal.1);
+                    if !open(cell) || !own(cell) {
+                        break;
+                    }
+                    *slot = Some(cell);
+                }
+                out
             })
             .collect();
         let by_run = columns
@@ -11522,7 +11541,7 @@ impl<'a> LiningPlan<'a> {
         })
     }
 
-    fn panel(&self, i: usize, s: i32) -> bool {
+    fn panel(&self, i: usize, s: i32) -> Option<(i32, i32)> {
         if let Some(&v) = self.memo.borrow().get(&(i, s)) {
             return v;
         }
@@ -11531,23 +11550,12 @@ impl<'a> LiningPlan<'a> {
         v
     }
 
-    fn decide(&self, i: usize, s: i32) -> bool {
-        let Some(cell) = self.cells[i] else {
-            return false;
-        };
+    fn decide(&self, i: usize, s: i32) -> Option<(i32, i32)> {
         let c = self.config;
-        if (s == 0 && (self.doors[i] || self.door_path.contains(&cell)))
+        if (s == 0 && self.doors[i])
             || (c.shopfront_column(self.facades[i]) && *self.rows(s).start() <= c.lobby_top())
         {
-            return false;
-        }
-        // Another wall sets its glass or opens its door in this cell.
-        let taken = self.inner_of.get(&cell).is_some_and(|js| {
-            js.iter()
-                .any(|&j| j != i && (self.glazed_in(j, s) || (s == 0 && self.doors[j])))
-        });
-        if taken {
-            return false;
+            return None;
         }
         // Behind a window, or behind a pier with windows either side on the same run.
         let wc = &self.columns[i];
@@ -11558,21 +11566,35 @@ impl<'a> LiningPlan<'a> {
                     .is_some_and(|&j| self.glazed_in(j, s))
             })
         };
-        self.glazed_in(i, s) || (near(-1) && near(1))
+        if !(self.glazed_in(i, s) || (near(-1) && near(1))) {
+            return None;
+        }
+        // Where another wall sets its glass or opens its door in a cell, the panel stands deeper.
+        let taken = |cell: &(i32, i32)| {
+            (s == 0 && self.door_path.contains(cell))
+                || self.inner_of.get(cell).is_some_and(|js| {
+                    js.iter()
+                        .any(|&j| j != i && (self.glazed_in(j, s) || (s == 0 && self.doors[j])))
+                })
+        };
+        self.cells[i]
+            .iter()
+            .flatten()
+            .copied()
+            .find(|cell| !taken(cell))
     }
 
     /// The lining cell of column `i` and whether row `h` of it is lined.
     fn at(&self, i: usize, h: i32) -> Option<(i32, i32)> {
         let c = self.config;
-        let cell = self.cells[i]?;
-        let lined = if h > c.ground_floor_top() && c.floor_row(h) == 0 {
+        if h > c.ground_floor_top() && c.floor_row(h) == 0 {
             // A floor line between two lined storeys, where the shell has no slab.
             let s = storey_of(c, h);
-            self.panel(i, s) && self.panel(i, s - 1)
+            self.panel(i, s)
+                .filter(|&p| self.panel(i, s - 1) == Some(p))
         } else {
             self.panel(i, storey_of(c, h).max(0))
-        };
-        lined.then_some(cell)
+        }
     }
 }
 
@@ -35546,6 +35568,43 @@ mod facade_integration_tests {
             let bad = lining_in_glass_cells(&world, (10, 20, 16, 26));
             assert!(bad.is_empty(), "{kind} {id}: lining in glass cells {bad:?}");
         }
+    }
+
+    // Beside a corner the cell two in holds the side wall's glass: the panel stands deeper.
+    #[test]
+    fn windows_beside_a_corner_are_lined_too() {
+        let mut windows = 0;
+        for id in 780..800u64 {
+            let kind = if id % 2 == 0 { "house" } else { "apartments" };
+            let tags: &[(&str, &str)] = &[("building", kind), ("building:levels", "2")];
+            let world = way_world(
+                berlin(),
+                &rect_way(id, 10, 20, 18, 28, tags),
+                &[(10, 20, 18, 28)],
+            );
+            let at = |x: i32, y: i32, z: i32| world.get(&(x, y, z)).copied().unwrap_or(AIR);
+            // The upper storey of the front and back walls.
+            for (wall, step) in [(20, 1), (28, -1)] {
+                for x in 11..18 {
+                    for y in 5..9 {
+                        if !is_glass(at(x, y, wall + step)) {
+                            continue;
+                        }
+                        windows += 1;
+                        // Lining, or a curtain hung in its place.
+                        let closed = (2..=4).any(|d| {
+                            let b = at(x, y, wall + d * step);
+                            b != AIR && !is_glass(b)
+                        });
+                        assert!(
+                            closed,
+                            "{kind} {id}: daylight behind the window at ({x}, {y}, {wall})"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(windows > 0, "no windows");
     }
 
     // A lining panel stands on the floor of its storey, never hanging at window height.
