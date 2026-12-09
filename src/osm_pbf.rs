@@ -1011,7 +1011,7 @@ enum Kind {
 
 /// Whether the Overpass query (see `fetch_data_from_overpass`) asks for an element of `kind`
 /// with these tags: a candidate (a key it names, `place` and rail stops on nodes, `type=building`
-/// on relations, any tag at all on a way) that the exclusions do not take out again.
+/// and ski runs on relations, any tag at all on a way) that the exclusions do not take out again.
 fn wanted<'a>(kind: Kind, any_tag: bool, tag: impl Fn(&str) -> Option<&'a str>) -> bool {
     const ANY_VALUE: &[&str] = &[
         "building",
@@ -1079,7 +1079,11 @@ fn wanted<'a>(kind: Kind, any_tag: bool, tag: impl Fn(&str) -> Option<&'a str>) 
         || match kind {
             Kind::Way => any_tag,
             Kind::Node => rail_stop() || place() || tag("raceway").is_some(),
-            Kind::Relation => tag("type") == Some("building"),
+            Kind::Relation => {
+                tag("type") == Some("building")
+                    || tag("route") == Some("piste")
+                    || tag("piste:type").is_some()
+            }
         }
 }
 
@@ -1529,6 +1533,19 @@ mod tests {
             .unwrap();
         remove_stale_parts(&dest);
         assert!(!old.exists() && part.exists() && dest.exists());
+    }
+
+    #[test]
+    fn ski_run_relations_are_wanted_like_overpass_asks() {
+        let find = |tags: &'static [(&'static str, &'static str)]| {
+            move |k: &str| tags.iter().find(|t| t.0 == k).map(|t| t.1)
+        };
+        let route = &[("type", "route"), ("route", "piste")];
+        let area = &[("type", "multipolygon"), ("piste:type", "downhill")];
+        let bus = &[("type", "route"), ("route", "bus")];
+        assert!(wanted(Kind::Relation, true, find(route)));
+        assert!(wanted(Kind::Relation, true, find(area)));
+        assert!(!wanted(Kind::Relation, true, find(bus)));
     }
 
     #[test]

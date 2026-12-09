@@ -1329,6 +1329,11 @@ pub fn parse_osm_data(
             _ => None,
         };
 
+        // A ski run the area cuts keeps where along the whole way its piece starts.
+        let piste_line: Option<Vec<(i32, i32)>> = (tags.contains_key("piste:type")
+            && nodes.first().map(|n| n.id) != nodes.last().map(|n| n.id))
+        .then(|| nodes.iter().map(|n| (n.x, n.z)).collect());
+
         // Store unclipped way for relation assembly (clipping happens after ring merging)
         let (tags, mut clipped_nodes) = if relation_way_ids.contains(&element.id) {
             let way = Arc::new(ProcessedWay {
@@ -1355,6 +1360,12 @@ pub fn parse_osm_data(
             tags,
             nodes: clipped_nodes,
         };
+        if let Some(line) = piste_line {
+            let kept: Vec<(i32, i32)> = processed.nodes.iter().map(|n| (n.x, n.z)).collect();
+            processed
+                .tags
+                .extend(crate::element_processing::pistes::along_tag(&line, &kept));
+        }
         if let Some(whole) = whole {
             if field {
                 let frame = crate::element_processing::field_texture::frame_tag(&whole);

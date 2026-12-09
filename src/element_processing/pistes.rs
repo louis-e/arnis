@@ -7,7 +7,7 @@ use crate::decals::{DecalKey, PisteColour, PisteMark, PisteSymbol};
 use crate::floodfill_cache::CoordinateBitmap;
 use crate::ground_decoration::LOOSE_PLANTS;
 use crate::ground_generation::patch_noise;
-use crate::osm_parser::{ProcessedElement, ProcessedMemberRole};
+use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedWay};
 use crate::world_editor::WorldEditor;
 use std::collections::{BTreeMap, HashMap};
 
@@ -140,7 +140,10 @@ pub fn spec(tags: &HashMap<String, String>) -> Option<Spec> {
                 Grooming::Scooter
             } else if parts.contains(&"mogul") {
                 Grooming::Mogul
-            } else if parts.contains(&"backcountry") {
+            } else if parts
+                .iter()
+                .any(|p| matches!(*p, "backcountry" | "no" | "none" | "ungroomed" | "freeride"))
+            {
                 Grooming::Backcountry
             } else {
                 Grooming::Groomed
@@ -219,6 +222,11 @@ impl Spec {
     fn rough(&self) -> bool {
         self.kind == Kind::Downhill
             && matches!(self.grooming, Grooming::Mogul | Grooming::Backcountry)
+    }
+
+    /// Glades and ski routes are skied among the trees, so none are cleared for them.
+    fn keeps_trees(&self) -> bool {
+        self.grooming == Grooming::Backcountry || self.difficulty == Difficulty::Freeride
     }
 
     /// Room cleared of trunks past the run's edge, in metres.
@@ -332,11 +340,17 @@ impl Spec {
     }
 }
 
-/// The board and marker decals an element's piste tags ask for, for the signage pre-pass.
-pub fn decal_keys(element: &ProcessedElement, region: SignRegion) -> Vec<DecalKey> {
-    let Some(spec) = spec(element.tags()) else {
+/// The board and marker decals of a run that is built, for the signage pre-pass.
+pub fn decal_keys(element: &ProcessedElement, region: SignRegion, winter: bool) -> Vec<DecalKey> {
+    let ProcessedElement::Way(way) = element else {
         return Vec::new();
     };
+    let Some((spec, Shape::Line)) = shape(way, winter) else {
+        return Vec::new();
+    };
+    if spec.indoor {
+        return Vec::new();
+    }
     let conv = Convention::of(region);
     match spec.kind {
         Kind::Downhill | Kind::Nordic | Kind::Sled => spec
@@ -409,6 +423,8 @@ struct Line {
     pts: Vec<(f64, f64)>,
     /// The top was cut off at the edge of the area, so the run's real top is elsewhere.
     cut_top: bool,
+    /// Blocks along the whole way before this piece starts, so pieces space poles alike.
+    along: f64,
 }
 
 struct Area {
@@ -444,13 +460,88 @@ struct Board {
     key: Option<DecalKey>,
 }
 
+/// Cells by 64-block tile, so runs far apart keep no bits for the land between them.
+struct Cells {
+    x0: i32,
+    z0: i32,
+    cols: usize,
+    rows: usize,
+    tiles: Vec<Option<Box<[u64; 64]>>>,
+}
+
+impl Cells {
+    fn new(bounds: &XZBBox) -> Self {
+        let cols = ((bounds.max_x() - bounds.min_x()) as usize >> 6) + 1;
+        let rows = ((bounds.max_z() - bounds.min_z()) as usize >> 6) + 1;
+        Cells {
+            x0: bounds.min_x(),
+            z0: bounds.min_z(),
+            cols,
+            rows,
+            tiles: (0..cols * rows).map(|_| None).collect(),
+        }
+    }
+
+    #[inline]
+    fn slot(&self, x: i32, z: i32) -> Option<(usize, usize, u32)> {
+        let (dx, dz) = (x - self.x0, z - self.z0);
+        if dx < 0 || dz < 0 {
+            return None;
+        }
+        let (tx, tz) = (dx as usize >> 6, dz as usize >> 6);
+        (tx < self.cols && tz < self.rows).then_some((
+            tz * self.cols + tx,
+            dz as usize & 63,
+            (dx & 63) as u32,
+        ))
+    }
+
+    fn set(&mut self, x: i32, z: i32) {
+        if let Some((t, row, bit)) = self.slot(x, z) {
+            self.tiles[t].get_or_insert_with(|| Box::new([0; 64]))[row] |= 1 << bit;
+        }
+    }
+
+    fn clear(&mut self, x: i32, z: i32) {
+        if let Some((t, row, bit)) = self.slot(x, z) {
+            if let Some(tile) = self.tiles[t].as_mut() {
+                tile[row] &= !(1 << bit);
+            }
+        }
+    }
+
+    #[inline]
+    fn contains(&self, x: i32, z: i32) -> bool {
+        self.slot(x, z).is_some_and(|(t, row, bit)| {
+            self.tiles[t]
+                .as_ref()
+                .is_some_and(|tile| (tile[row] >> bit) & 1 == 1)
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.tiles
+            .iter()
+            .flatten()
+            .map(|t| t.iter().map(|w| w.count_ones() as usize).sum::<usize>())
+            .sum()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tiles
+            .iter()
+            .flatten()
+            .all(|t| t.iter().all(|&w| w == 0))
+    }
+}
+
 /// Every run of the area, planned once and shared with the tile editors.
 #[derive(Default)]
 pub struct PisteIndex {
-    surface: Option<CoordinateBitmap>,
-    groove: Option<CoordinateBitmap>,
-    rough: Option<CoordinateBitmap>,
-    aisle: Option<CoordinateBitmap>,
+    surface: Option<Cells>,
+    groove: Option<Cells>,
+    rough: Option<Cells>,
+    aisle: Option<Cells>,
     indoor: Vec<(i32, i32)>,
     poles: Vec<Pole>,
     boards: Vec<Board>,
@@ -465,8 +556,8 @@ fn for_band(
 ) {
     let (dx, dz) = (b.0 - a.0, b.1 - a.1);
     let len = dx.hypot(dz);
-    // Long segments go in pieces so no piece scans a large empty box.
-    let pieces = ((len / 16.0).ceil() as usize).max(1);
+    // Long segments go in pieces no shorter than the reach, so no piece scans a large empty box.
+    let pieces = ((len / reach.max(16.0)).ceil() as usize).max(1);
     let len2 = (dx * dx + dz * dz).max(1e-9);
     for k in 0..pieces {
         let t0 = k as f64 / pieces as f64;
@@ -589,19 +680,20 @@ impl PisteIndex {
         ) else {
             return PisteIndex::default();
         };
-        let mut surface = CoordinateBitmap::new(&bounds);
-        let mut aisle = CoordinateBitmap::new(&bounds);
-        let mut rough = CoordinateBitmap::new(&bounds);
-        let mut groove = CoordinateBitmap::new(&bounds);
-        let mut areas_mask = CoordinateBitmap::new(&bounds);
+        let mut surface = Cells::new(&bounds);
+        let mut aisle = Cells::new(&bounds);
+        let mut rough = Cells::new(&bounds);
+        let mut groove = Cells::new(&bounds);
+        let mut areas_mask = Cells::new(&bounds);
         let mut indoor: Vec<(i32, i32)> = Vec::new();
         let in_world = |x: i32, z: i32| {
             bounds.contains(&crate::coordinate_system::cartesian::XZPoint::new(x, z))
         };
-        let blocked = |x: i32, z: i32| {
+        // Winter snows only the road a run follows; other roads under a run stay roads.
+        let blocked = |spec: &Spec, x: i32, z: i32| {
             inputs.water.contains(x, z)
                 || inputs.footprints.contains(x, z)
-                || (!inputs.winter && inputs.carriageway.contains(x, z))
+                || (inputs.carriageway.contains(x, z) && !(inputs.winter && spec.car_road))
         };
         let wobble = |x: i32, z: i32| 0.92 + 0.16 * patch_noise(x, z, 24, SALT_WIDTH);
         let margin = |spec: &Spec, x: i32, z: i32| {
@@ -625,8 +717,10 @@ impl PisteIndex {
                     return;
                 }
                 areas_mask.set(x, z);
-                aisle.set(x, z);
-                if blocked(x, z) {
+                if !spec.keeps_trees() {
+                    aisle.set(x, z);
+                }
+                if blocked(spec, x, z) {
                     return;
                 }
                 surface.set(x, z);
@@ -645,7 +739,7 @@ impl PisteIndex {
                     }
                 }
             }
-            if spec.indoor {
+            if spec.indoor || spec.keeps_trees() {
                 continue;
             }
             let edge = spec.aisle_margin() * 1.4 * scale;
@@ -686,10 +780,10 @@ impl PisteIndex {
                     } else {
                         half * wobble(x, z)
                     };
-                    if d <= own + margin(spec, x, z) {
+                    if d <= own + margin(spec, x, z) && !spec.keeps_trees() {
                         aisle.set(x, z);
                     }
-                    if d > own || blocked(x, z) {
+                    if d > own || blocked(spec, x, z) {
                         return;
                     }
                     surface.set(x, z);
@@ -752,7 +846,7 @@ impl PisteIndex {
         };
         index.poles = plan_poles(&lines, &surface, conv, scale, inputs);
         index.boards = plan_boards(&lines, &surface, conv, scale, inputs);
-        let keep = |m: CoordinateBitmap| (!m.is_empty()).then_some(m);
+        let keep = |m: Cells| (!m.is_empty()).then_some(m);
         index.surface = keep(surface);
         index.groove = keep(groove);
         index.rough = keep(rough);
@@ -766,7 +860,7 @@ impl PisteIndex {
 
     /// One line for the run log: how much snow, how many poles and boards.
     pub fn summary(&self) -> Option<String> {
-        let snow = self.surface.as_ref().map_or(0, CoordinateBitmap::count) + self.indoor.len();
+        let snow = self.surface.as_ref().map_or(0, Cells::count) + self.indoor.len();
         (!self.is_empty()).then(|| {
             format!(
                 "  Ski runs: {snow} blocks of snow, {} poles, {} boards",
@@ -859,36 +953,84 @@ impl PisteIndex {
     }
 }
 
+/// Blocks along the whole way to where the area cuts a piste way's start.
+pub const ALONG_TAG: &str = "arnis:piste_along";
+
+/// The tag for a piste way the area cuts, from the whole way and the first point kept.
+pub fn along_tag(whole: &[(i32, i32)], kept: &[(i32, i32)]) -> Option<(String, String)> {
+    let (&first, &start) = (kept.first()?, whole.first()?);
+    if first == start && kept.last() == whole.last() {
+        return None;
+    }
+    let p = (f64::from(first.0), f64::from(first.1));
+    let (mut walked, mut best) = (0.0, (f64::MAX, 0.0));
+    for w in whole.windows(2) {
+        let (a, b) = (
+            (f64::from(w[0].0), f64::from(w[0].1)),
+            (f64::from(w[1].0), f64::from(w[1].1)),
+        );
+        let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+        let len = dx.hypot(dz);
+        let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dz) / (len * len).max(1e-9)).clamp(0.0, 1.0);
+        let d = (p.0 - a.0 - dx * t).hypot(p.1 - a.1 - dz * t);
+        if d < best.0 {
+            best = (d, walked + len * t);
+        }
+        walked += len;
+    }
+    Some((ALONG_TAG.to_string(), format!("{:.1}", best.1)))
+}
+
+enum Shape {
+    Line,
+    Area,
+}
+
+/// How a piste way is built, or `None` where it is not: off the ground, or a road before winter.
+fn shape(way: &ProcessedWay, winter: bool) -> Option<(Spec, Shape)> {
+    if way.nodes.len() < 2 {
+        return None;
+    }
+    let spec = spec(&way.tags)?;
+    if spec.off_ground || (spec.car_road && !winter) {
+        return None;
+    }
+    let (first, last) = (&way.nodes[0], &way.nodes[way.nodes.len() - 1]);
+    let closed = way.nodes.len() >= 4 && (first.x, first.z) == (last.x, last.z);
+    let area = closed
+        && (way.tags.get("area").is_some_and(|v| v == "yes") || spec.kind == Kind::Playground);
+    Some((spec, if area { Shape::Area } else { Shape::Line }))
+}
+
 /// Every run as lines and areas, downhill lines turned to run downhill.
 fn collect(elements: &[ProcessedElement], inputs: &Inputs) -> (Vec<Line>, Vec<Area>) {
     let mut lines = Vec::new();
     let mut areas = Vec::new();
     for element in elements {
         match element {
-            ProcessedElement::Way(way) if way.nodes.len() >= 2 => {
-                let Some(spec) = spec(&way.tags) else {
+            ProcessedElement::Way(way) => {
+                let Some((spec, shape)) = shape(way, inputs.winter) else {
                     continue;
                 };
-                if spec.off_ground || (spec.car_road && !inputs.winter) {
-                    continue;
-                }
-                let pts: Vec<(f64, f64)> =
+                let mut pts: Vec<(f64, f64)> =
                     way.nodes.iter().map(|n| (n.x as f64, n.z as f64)).collect();
-                let (first, last) = (&way.nodes[0], &way.nodes[way.nodes.len() - 1]);
-                let closed = way.nodes.len() >= 4 && (first.x, first.z) == (last.x, last.z);
-                let area = closed
-                    && (way.tags.get("area").is_some_and(|v| v == "yes")
-                        || spec.kind == Kind::Playground);
-                if area {
+                if let Shape::Area = shape {
                     areas.push(Area {
                         spec,
                         rings: vec![pts],
                     });
                     continue;
                 }
-                let mut pts = pts;
+                let (first, last) = (&way.nodes[0], &way.nodes[way.nodes.len() - 1]);
+                let along = way.tags.get(ALONG_TAG).and_then(|v| v.parse::<f64>().ok());
+                let cut = along.is_some()
+                    || way
+                        .nodes
+                        .iter()
+                        .any(|n| crate::clipping::is_invented_node_id(n.id));
+                // A cut way keeps its mapped direction, downhill by convention, so pieces agree.
                 let mut top = first;
-                if spec.kind == Kind::Downhill {
+                if spec.kind == Kind::Downhill && !cut {
                     let h = |p: (f64, f64)| (inputs.height)(p.0 as i32, p.1 as i32);
                     if h(pts[pts.len() - 1]) > h(pts[0]) + 2 {
                         pts.reverse();
@@ -896,12 +1038,18 @@ fn collect(elements: &[ProcessedElement], inputs: &Inputs) -> (Vec<Line>, Vec<Ar
                     }
                 }
                 let xz = inputs.xzbbox;
-                let cut_top = crate::clipping::is_invented_node_id(top.id)
+                let cut_top = along.is_some_and(|a| a > 0.0)
+                    || crate::clipping::is_invented_node_id(top.id)
                     || top.x <= xz.min_x()
                     || top.x >= xz.max_x()
                     || top.z <= xz.min_z()
                     || top.z >= xz.max_z();
-                lines.push(Line { spec, pts, cut_top });
+                lines.push(Line {
+                    spec,
+                    pts,
+                    cut_top,
+                    along: along.unwrap_or(0.0),
+                });
             }
             ProcessedElement::Relation(rel) => {
                 let Some(spec) = spec(&rel.tags) else {
@@ -941,9 +1089,10 @@ fn collect(elements: &[ProcessedElement], inputs: &Inputs) -> (Vec<Line>, Vec<Ar
     (lines, areas)
 }
 
-/// The last snow cell walking from p along `dir`, or `None` where no edge is in reach.
+/// The last snow cell walking from p along `dir`, or `None` short of an edge or at the world's.
 fn edge_cell(
-    surface: &CoordinateBitmap,
+    surface: &Cells,
+    world: &XZBBox,
     p: (f64, f64),
     dir: (f64, f64),
     reach: f64,
@@ -957,6 +1106,9 @@ fn edge_cell(
     let mut k = 0.5;
     while k <= reach {
         let c = round((p.0 + dir.0 * k, p.1 + dir.1 * k));
+        if !world.contains(&crate::coordinate_system::cartesian::XZPoint::new(c.0, c.1)) {
+            return None;
+        }
         if surface.contains(c.0, c.1) {
             last = c;
             outside = 0;
@@ -994,7 +1146,7 @@ fn stations(pts: &[(f64, f64)], spacing: f64, offset: f64) -> Vec<((f64, f64), (
 
 fn plan_poles(
     lines: &[Line],
-    surface: &CoordinateBitmap,
+    surface: &Cells,
     conv: Convention,
     scale: f64,
     inputs: &Inputs,
@@ -1019,9 +1171,12 @@ fn plan_poles(
             };
             let plate = spec.mark(conv);
             let marker_key = spec.marker_key(conv);
-            for (i, (p, t)) in stations(&line.pts, spacing, offset).into_iter().enumerate() {
+            // Stations keep the whole way's spacing, wherever this piece of it starts.
+            let phase = (offset - line.along).rem_euclid(spacing);
+            for (i, (p, t)) in stations(&line.pts, spacing, phase).into_iter().enumerate() {
+                let i = ((line.along + phase - offset) / spacing).round() as i64 + i as i64;
                 let side = if right { (-t.1, t.0) } else { (t.1, -t.0) };
-                let Some((x, z)) = edge_cell(surface, p, side, reach) else {
+                let Some((x, z)) = edge_cell(surface, inputs.xzbbox, p, side, reach) else {
                     continue;
                 };
                 if inputs.water.contains(x, z) {
@@ -1041,11 +1196,14 @@ fn plan_poles(
                     continue;
                 }
                 taken.entry(key).or_default().push((x, z));
-                let marker = (right && spec.kind == Kind::Downhill && i % 3 == 1).then(|| Marker {
-                    plate: concrete(mark_colour(plate)),
-                    facing: uphill_facing(t),
-                    key: marker_key.clone(),
-                });
+                let marker =
+                    (right && spec.kind == Kind::Downhill && i.rem_euclid(3) == 1).then(|| {
+                        Marker {
+                            plate: concrete(mark_colour(plate)),
+                            facing: uphill_facing(t),
+                            key: marker_key.clone(),
+                        }
+                    });
                 poles.push(Pole {
                     x,
                     z,
@@ -1066,7 +1224,7 @@ fn plan_poles(
 /// A board at the top of each named or numbered run, beside its right edge, facing uphill.
 fn plan_boards(
     lines: &[Line],
-    surface: &CoordinateBitmap,
+    surface: &Cells,
     conv: Convention,
     scale: f64,
     inputs: &Inputs,
@@ -1090,14 +1248,21 @@ fn plan_boards(
     }
     let mut boards = Vec::new();
     for parts in runs.values() {
-        let ends: Vec<(f64, f64)> = parts.iter().map(|l| l.pts[l.pts.len() - 1]).collect();
+        let height = |l: &&&Line| (inputs.height)(l.pts[0].0 as i32, l.pts[0].1 as i32);
+        // A start another part ends at is no top; a loop that only meets itself keeps its own.
         let top = parts
             .iter()
-            .filter(|l| {
+            .enumerate()
+            .filter(|&(i, l)| {
                 let s = l.pts[0];
-                !ends.iter().any(|e| (e.0 - s.0).hypot(e.1 - s.1) < 3.0)
+                !parts.iter().enumerate().any(|(j, o)| {
+                    let e = o.pts[o.pts.len() - 1];
+                    j != i && (e.0 - s.0).hypot(e.1 - s.1) < 3.0
+                })
             })
-            .max_by_key(|l| (inputs.height)(l.pts[0].0 as i32, l.pts[0].1 as i32));
+            .map(|(_, l)| l)
+            .max_by_key(height)
+            .or_else(|| parts.iter().max_by_key(height));
         let Some(line) = top.filter(|l| !l.cut_top) else {
             continue;
         };
@@ -1129,6 +1294,7 @@ fn plan_boards(
             .filter_map(|side| {
                 edge_cell(
                     surface,
+                    inputs.xzbbox,
                     (px, pz),
                     side,
                     (half * 1.5 + 6.0).max(70.0 * scale),
@@ -1348,12 +1514,22 @@ mod tests {
         }
 
         fn build(&self, elements: &[ProcessedElement], winter: bool) -> PisteIndex {
+            self.build_in(elements, &self.bbox, winter)
+        }
+
+        /// As one piece of a larger job would plan it: only its own box is its world.
+        fn build_in(
+            &self,
+            elements: &[ProcessedElement],
+            world: &XZBBox,
+            winter: bool,
+        ) -> PisteIndex {
             // Ground falls to the south, so a run mapped southwards runs downhill.
             let height = |_x: i32, z: i32| 400 - z;
             PisteIndex::build(
                 elements,
                 &Inputs {
-                    xzbbox: &self.bbox,
+                    xzbbox: world,
                     scale: 1.0,
                     region: SignRegion::Germanic,
                     winter,
@@ -1499,7 +1675,7 @@ mod tests {
         let w = World::new();
         let run = way(
             1,
-            &[(200, 20), (200, 380)],
+            &[(200, 60), (200, 380)],
             &[("piste:type", "downhill"), ("piste:difficulty", "easy")],
         );
         let index = w.build(&[run], false);
@@ -1516,18 +1692,105 @@ mod tests {
             .find(|&x| index.ground(x, 200).is_none())
             .unwrap();
         assert!(index.in_aisle(edge, 200) && !index.in_aisle(edge + 20, 200));
-        assert!(!index.in_aisle(200, 0) || index.ground(200, 0).is_none());
+        // The clearing ends with the run: snow at its top, forest well beyond it.
+        assert!(index.ground(200, 62).is_some() && index.in_aisle(200, 50));
+        assert!(!index.in_aisle(200, 30) && index.ground(200, 30).is_none());
+    }
+
+    /// The way as a piece sees it: clipped to the piece and its padding, as the parser does.
+    fn piece_of(element: &ProcessedElement, clip: &XZBBox) -> ProcessedElement {
+        let ProcessedElement::Way(w) = element else {
+            unreachable!()
+        };
+        let whole: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
+        let nodes = crate::clipping::clip_way_to_bbox(&w.nodes, clip);
+        let kept: Vec<(i32, i32)> = nodes.iter().map(|n| (n.x, n.z)).collect();
+        let mut tags = w.tags.clone();
+        tags.extend(along_tag(&whole, &kept));
+        ProcessedElement::Way(ProcessedWay {
+            id: w.id,
+            nodes,
+            tags,
+        })
     }
 
     #[test]
     fn aisles_hold_across_tile_seams() {
         let w = World::new();
         let run = way(1, &[(10, 10), (390, 390)], &[("piste:type", "downhill")]);
-        let index = w.build(&[run], false);
-        // The plan is global, so a cell reads the same from either side of a seam.
-        for (x, z) in [(127, 127), (128, 128), (255, 256), (256, 255)] {
-            assert!(index.in_aisle(x, z) && index.ground(x, z).is_some());
+        let whole = w.build(std::slice::from_ref(&run), false);
+        let rect = |x0, x1| XZBBox::rect_from_min_max(x0, 0, x1, 399).unwrap();
+        let (west, east) = (rect(0, 199), rect(200, 399));
+        let west_plan = w.build_in(&[piece_of(&run, &rect(-32, 231))], &west, false);
+        let east_plan = w.build_in(&[piece_of(&run, &rect(168, 431))], &east, false);
+        // Each piece plans its own side of the seam as the whole area would.
+        let mut snow = 0;
+        for z in 0..400 {
+            for x in 190..210 {
+                let piece = if x < 200 { &west_plan } else { &east_plan };
+                assert_eq!(piece.ground(x, z), whole.ground(x, z), "snow at {x},{z}");
+                assert_eq!(
+                    piece.in_aisle(x, z),
+                    whole.in_aisle(x, z),
+                    "aisle at {x},{z}"
+                );
+                snow += usize::from(whole.ground(x, z).is_some());
+            }
         }
+        assert!(snow > 300, "{snow}");
+    }
+
+    #[test]
+    fn poles_keep_off_the_border_and_their_spacing_across_pieces() {
+        let w = World::new();
+        // The run's band runs past the west border, which is no edge of the run.
+        let border = way(1, &[(5, 20), (5, 380)], &[("piste:type", "downhill")]);
+        let index = w.build(&[border], false);
+        assert!(index.poles.iter().any(|p| p.x > 10));
+        assert!(index.poles.iter().all(|p| p.x > 2), "a pole at the border");
+
+        let run = way(
+            2,
+            &[(200, 20), (200, 380)],
+            &[("piste:type", "downhill"), ("piste:ref", "7")],
+        );
+        let whole = w.build(std::slice::from_ref(&run), false);
+        let south = XZBBox::rect_from_min_max(0, 200, 399, 399).unwrap();
+        let clip = XZBBox::rect_from_min_max(-32, 168, 431, 431).unwrap();
+        let piece = w.build_in(&[piece_of(&run, &clip)], &south, false);
+        let poles = |index: &PisteIndex| {
+            let mut v: Vec<(i32, i32, bool)> = index
+                .poles
+                .iter()
+                .filter(|p| p.z >= 200)
+                .map(|p| (p.x, p.z, p.marker.is_some()))
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        assert!(poles(&whole).len() >= 8);
+        assert_eq!(poles(&piece), poles(&whole));
+    }
+
+    #[test]
+    fn a_loop_gets_its_board() {
+        let w = World::new();
+        let named = [
+            ("piste:type", "nordic"),
+            ("piste:name", "Rundloipe"),
+            ("piste:grooming", "classic"),
+        ];
+        let loop_way = way(
+            1,
+            &[(100, 100), (300, 100), (300, 300), (100, 300), (100, 100)],
+            &named,
+        );
+        let index = w.build(&[loop_way], false);
+        assert_eq!(index.boards.len(), 1);
+        // Two parts that close a loop between them get one board too.
+        let a = way(2, &[(100, 100), (300, 100), (300, 300)], &named);
+        let b = way(3, &[(300, 300), (100, 300), (100, 100)], &named);
+        assert_eq!(w.build(&[a, b], false).boards.len(), 1);
     }
 
     #[test]
@@ -1542,8 +1805,16 @@ mod tests {
         let summer = w.build(std::slice::from_ref(&run), false);
         assert!(summer.ground(200, 200).is_none());
         assert!(summer.ground(200, 190).is_some());
-        let winter = w.build(&[run], true);
-        assert!(winter.ground(200, 200).is_some());
+        // Winter snows only the road a run follows, not one it crosses.
+        let winter = w.build(std::slice::from_ref(&run), true);
+        assert!(winter.ground(200, 200).is_none());
+        let ski_road = way(
+            2,
+            &[(20, 200), (380, 200)],
+            &[("piste:type", "nordic"), ("highway", "unclassified")],
+        );
+        let both = w.build(&[run, ski_road], true);
+        assert!(both.ground(100, 200).is_some());
     }
 
     #[test]
@@ -1591,8 +1862,12 @@ mod tests {
         let line = way(2, &[(160, 50), (160, 350)], &[("piste:type", "downhill")]);
         let index = w.build(&[area, line], false);
         assert!(index.ground(240, 200).is_some());
-        // Inside the area the line adds no band past its edge.
-        assert!(index.ground(140, 200).is_none());
+        // Inside the area the line adds no band past its edge, though its own width would.
+        for x in 147..150 {
+            for z in 150..250 {
+                assert!(index.ground(x, z).is_none(), "snow at {x},{z}");
+            }
+        }
         // Outside it the line has its own width.
         assert!(index.ground(148, 60).is_some());
     }
@@ -1645,7 +1920,7 @@ mod tests {
     fn trees_and_bushes_stay_off_the_run_and_its_edge() {
         use crate::coordinate_system::geographic::LLBBox;
         use crate::element_processing::bush::{place_bush, BushKind};
-        use crate::element_processing::tree::Tree;
+        use crate::element_processing::tree::{Tree, TreeType};
         use std::sync::Arc;
         let w = World::new();
         let run = way(1, &[(200, 20), (200, 380)], &[("piste:type", "downhill")]);
@@ -1664,6 +1939,44 @@ mod tests {
         // Past the aisle the forest stands as before.
         Tree::create(&mut editor, (edge + 8, 0, 100), None, None);
         assert!(column(&editor, edge + 8, 100));
+        // A tree OSM maps stands even on the run.
+        Tree::create_of_type(
+            &mut editor,
+            (198, 0, 250),
+            TreeType::Oak,
+            None,
+            None,
+            true,
+            false,
+        );
+        assert!(column(&editor, 198, 250));
+    }
+
+    #[test]
+    fn glades_and_ski_routes_keep_their_trees() {
+        let w = World::new();
+        let glade = way(
+            1,
+            &[(100, 100), (300, 100), (300, 300), (100, 300), (100, 100)],
+            &[
+                ("piste:type", "downhill"),
+                ("area", "yes"),
+                ("piste:difficulty", "freeride"),
+            ],
+        );
+        let route = way(
+            2,
+            &[(50, 20), (50, 380)],
+            &[
+                ("piste:type", "downhill"),
+                ("piste:grooming", "backcountry"),
+            ],
+        );
+        let groomed = way(3, &[(350, 20), (350, 380)], &[("piste:type", "downhill")]);
+        let index = w.build(&[glade, route, groomed], false);
+        assert!(index.ground(200, 200).is_some() && !index.in_aisle(200, 200));
+        assert!(index.ground(50, 200).is_some() && !index.in_aisle(50, 200));
+        assert!(index.in_aisle(350, 200));
     }
 
     #[test]
@@ -1688,6 +2001,73 @@ mod tests {
         editor.set_block_absolute(WATER, 4, 10, 1, None, None);
         lay_snow(&mut editor, 4, 10, 1, Some(0.5), PisteGround::Groomed);
         assert_eq!(editor.get_block_absolute(4, 10, 1), Some(WATER));
+    }
+
+    #[test]
+    fn only_runs_that_are_built_ask_for_board_images() {
+        let named = |extra: &[(&'static str, &'static str)]| {
+            let mut t = vec![
+                ("piste:type", "downhill"),
+                ("piste:name", "Streif"),
+                ("piste:ref", "21"),
+            ];
+            t.extend_from_slice(extra);
+            way(1, &[(200, 20), (200, 380)], &t)
+        };
+        let keys = |e: &ProcessedElement, winter| decal_keys(e, SignRegion::Germanic, winter);
+        assert_eq!(keys(&named(&[]), false).len(), 2);
+        assert!(keys(&named(&[("bridge", "yes")]), true).is_empty());
+        assert!(keys(&named(&[("tunnel", "yes")]), true).is_empty());
+        let road = named(&[("highway", "secondary")]);
+        assert!(keys(&road, false).is_empty());
+        assert!(!keys(&road, true).is_empty());
+        let area = way(
+            2,
+            &[(10, 10), (50, 10), (50, 50), (10, 50), (10, 10)],
+            &[
+                ("piste:type", "downhill"),
+                ("area", "yes"),
+                ("name", "Fleck"),
+            ],
+        );
+        assert!(keys(&area, false).is_empty());
+        // Every image the plan places was asked for under the same region.
+        let w = World::new();
+        let run = named(&[]);
+        let index = w.build(std::slice::from_ref(&run), false);
+        let asked = keys(&run, false);
+        let placed = index.boards.iter().filter_map(|b| b.key.clone()).chain(
+            index
+                .poles
+                .iter()
+                .filter_map(|p| p.marker.as_ref()?.key.clone()),
+        );
+        let mut n = 0;
+        for key in placed {
+            assert!(asked.contains(&key), "{key:?}");
+            n += 1;
+        }
+        assert!(n >= 2);
+    }
+
+    #[test]
+    fn bands_scan_each_cell_a_few_times_and_far_runs_keep_no_land_between() {
+        let mut visits: HashMap<(i32, i32), u32> = HashMap::new();
+        for_band((0.0, 0.0), (1000.0, 0.0), 100.0, &mut |x, z, _, _| {
+            *visits.entry((x, z)).or_default() += 1;
+        });
+        let most = visits.values().copied().max().unwrap();
+        assert!(most <= 4, "a cell scanned {most} times");
+
+        let bounds = XZBBox::rect_from_min_max(0, 0, 99_999, 99_999).unwrap();
+        let mut cells = Cells::new(&bounds);
+        cells.set(3, 5);
+        cells.set(99_990, 99_998);
+        assert!(cells.contains(3, 5) && cells.contains(99_990, 99_998));
+        assert!(!cells.contains(4, 5) && !cells.contains(-1, 5) && !cells.contains(3, 100_000));
+        assert_eq!(cells.tiles.iter().flatten().count(), 2);
+        cells.clear(3, 5);
+        assert_eq!(cells.count(), 1);
     }
 
     #[test]

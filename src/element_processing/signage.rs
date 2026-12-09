@@ -930,9 +930,6 @@ fn keys_for_element(
             if way.nodes.len() > 2 {
                 keys.extend(power_sign(tags));
             }
-            keys.extend(crate::element_processing::pistes::decal_keys(
-                element, region,
-            ));
         }
         ProcessedElement::Relation(_) => {}
     }
@@ -1013,6 +1010,7 @@ pub fn build_context(
     args: &Args,
     llbbox: LLBBox,
     first_map_id: i32,
+    piste_region: SignRegion,
 ) -> Option<SignageContext> {
     let level = args.signage;
     if !level.enabled() {
@@ -1028,6 +1026,12 @@ pub fn build_context(
     let mut keys: BTreeSet<DecalKey> = BTreeSet::new();
     for element in elements {
         keys_for_element(element, level, region, &mut keys);
+        // Ski runs read the region the run index does, so their boards match its keys.
+        keys.extend(crate::element_processing::pistes::decal_keys(
+            element,
+            piste_region,
+            args.winter,
+        ));
     }
     drop_keys_over_budget(&mut keys);
     for post in intersections.values() {
@@ -2448,6 +2452,37 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn ski_run_boards_take_the_region_the_runs_are_planned_in() {
+        use crate::decals::{PisteMark, PisteSymbol};
+        use clap::Parser as _;
+        let node = |id: u64, z: i32| ProcessedNode {
+            id,
+            tags: HashMap::new(),
+            x: 10,
+            z,
+        };
+        let run = ProcessedElement::Way(ProcessedWay {
+            id: 1,
+            nodes: vec![node(1, 0), node(2, 100)],
+            tags: tags(&[
+                ("piste:type", "downhill"),
+                ("piste:difficulty", "easy"),
+                ("piste:name", "Streif"),
+            ]),
+        });
+        let args = Args::parse_from(["arnis", "--bbox", "47.41,12.34,47.44,12.39"]);
+        // A piece in the Alps of a job whose region is North America's.
+        let piece = LLBBox::new(47.41, 12.34, 47.44, 12.39).unwrap();
+        let ctx = build_context(&[run], &args, piece, 1, SignRegion::NorthAmerica).unwrap();
+        let board = DecalKey::PisteBoard {
+            mark: PisteMark::Symbol(PisteSymbol::GreenCircle),
+            number: String::new(),
+            name: "Streif".to_string(),
+        };
+        assert!(ctx.registry.contains(&board));
     }
 
     #[test]

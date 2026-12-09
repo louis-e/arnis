@@ -1367,9 +1367,17 @@ pub fn generate_world_with_options(
         } else {
             0
         };
+    // Road markings, ski runs and their board decals read the whole job's region.
+    let sign_region = {
+        let job = ground.anchor().unwrap_or(&llbbox);
+        crate::decals::region::SignRegion::detect(
+            (job.min().lat() + job.max().lat()) / 2.0,
+            (job.min().lng() + job.max().lng()) / 2.0,
+        )
+    };
     let mut signage_ctx: Option<Arc<signage::SignageContext>> = (world_format
         == WorldFormat::JavaAnvil)
-        .then(|| signage::build_context(&elements, args, llbbox, first_decal_id))
+        .then(|| signage::build_context(&elements, args, llbbox, first_decal_id, sign_region))
         .flatten()
         .map(Arc::new);
     if let (Some(t), Some(_)) = (signage_start, signage_ctx.as_ref()) {
@@ -1512,10 +1520,6 @@ pub fn generate_world_with_options(
     if one_world.is_some() {
         highway_connectivity.meet_at_edge_of(own_rect.clone());
     }
-    let sign_region = crate::decals::region::SignRegion::detect(
-        (anchor.min().lat() + anchor.max().lat()) / 2.0,
-        (anchor.min().lng() + anchor.max().lng()) / 2.0,
-    );
     let road_markings = road_markings::RoadMarkingIndex::build_with(
         &elements,
         args.scale,
@@ -1752,10 +1756,7 @@ pub fn generate_world_with_options(
             &pistes::Inputs {
                 xzbbox: &xzbbox,
                 scale: args.scale,
-                region: crate::decals::region::SignRegion::detect(
-                    (anchor.min().lat() + anchor.max().lat()) / 2.0,
-                    (anchor.min().lng() + anchor.max().lng()) / 2.0,
-                ),
+                region: sign_region,
                 winter: args.winter,
                 carriageway: &carriageway,
                 footprints: &building_footprints,
