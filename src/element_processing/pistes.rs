@@ -7,7 +7,7 @@ use crate::decals::{DecalKey, PisteColour, PisteMark, PisteSymbol};
 use crate::floodfill_cache::CoordinateBitmap;
 use crate::ground_decoration::LOOSE_PLANTS;
 use crate::ground_generation::patch_noise;
-use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedWay};
+use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedNode, ProcessedWay};
 use crate::world_editor::WorldEditor;
 use std::collections::{BTreeMap, HashMap};
 
@@ -411,6 +411,8 @@ pub struct Inputs<'a> {
     pub region: SignRegion,
     /// Winter grooms the car roads a run follows too; otherwise they stay roads.
     pub winter: bool,
+    /// A piece of a larger job, whose neighbours must read a cut way alike.
+    pub pieces: bool,
     pub carriageway: &'a CoordinateBitmap,
     pub footprints: &'a CoordinateBitmap,
     pub water: &'a CoordinateBitmap,
@@ -953,32 +955,82 @@ impl PisteIndex {
     }
 }
 
-/// Blocks along the whole way to where the area cuts a piste way's start.
+/// The whole length of a piste way the area cuts, then each kept node's place along it.
 pub const ALONG_TAG: &str = "arnis:piste_along";
 
-/// The tag for a piste way the area cuts, from the whole way and the first point kept.
-pub fn along_tag(whole: &[(i32, i32)], kept: &[(i32, i32)]) -> Option<(String, String)> {
-    let (&first, &start) = (kept.first()?, whole.first()?);
-    if first == start && kept.last() == whole.last() {
+/// Whether tags draw a run as a line, closed or not; `area=yes` and snow parks are areas.
+fn is_run_line(tags: &HashMap<String, String>, closed: bool) -> bool {
+    spec(tags).is_some_and(|s| {
+        !(closed && (tags.get("area").is_some_and(|v| v == "yes") || s.kind == Kind::Playground))
+    })
+}
+
+/// The nodes an area keeps of a run line, and the tag that places them on the whole way.
+pub type KeptLine = (Vec<ProcessedNode>, Option<(String, String)>);
+
+/// A run line clipped as a line, with the place tag when it reaches past the area's own box.
+pub fn keep_line(
+    tags: &HashMap<String, String>,
+    nodes: &[ProcessedNode],
+    clip: &XZBBox,
+    own: &XZBBox,
+) -> Option<KeptLine> {
+    let closed = nodes.len() >= 4 && nodes.first().map(|n| n.id) == nodes.last().map(|n| n.id);
+    if nodes.len() < 2 || !is_run_line(tags, closed) {
         return None;
     }
-    let p = (f64::from(first.0), f64::from(first.1));
-    let (mut walked, mut best) = (0.0, (f64::MAX, 0.0));
-    for w in whole.windows(2) {
-        let (a, b) = (
-            (f64::from(w[0].0), f64::from(w[0].1)),
-            (f64::from(w[1].0), f64::from(w[1].1)),
-        );
-        let (dx, dz) = (b.0 - a.0, b.1 - a.1);
-        let len = dx.hypot(dz);
-        let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dz) / (len * len).max(1e-9)).clamp(0.0, 1.0);
-        let d = (p.0 - a.0 - dx * t).hypot(p.1 - a.1 - dz * t);
-        if d < best.0 {
-            best = (d, walked + len * t);
-        }
-        walked += len;
+    let kept = crate::clipping::clip_line_to_bbox(nodes, clip);
+    let outside = nodes
+        .iter()
+        .any(|n| !own.contains(&crate::coordinate_system::cartesian::XZPoint::new(n.x, n.z)));
+    let along = (outside && !kept.is_empty()).then(|| along_tag(nodes, &kept));
+    Some((kept, along))
+}
+
+/// Each kept node's place along the whole way, found in order so a loop's ends stay apart.
+fn along_tag(whole: &[ProcessedNode], kept: &[ProcessedNode]) -> (String, String) {
+    let w: Vec<(f64, f64)> = whole.iter().map(|n| (n.x as f64, n.z as f64)).collect();
+    let mut at = vec![0.0];
+    for s in w.windows(2) {
+        at.push(at[at.len() - 1] + (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1));
     }
-    Some((ALONG_TAG.to_string(), format!("{:.1}", best.1)))
+    let mut from = 0;
+    let mut places = Vec::with_capacity(kept.len());
+    for n in kept {
+        let p = (n.x as f64, n.z as f64);
+        let mut best = (f64::MAX, from, 0.0);
+        for i in from..w.len().saturating_sub(1) {
+            let (a, b) = (w[i], w[i + 1]);
+            let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+            let len2 = (dx * dx + dz * dz).max(1e-9);
+            let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dz) / len2).clamp(0.0, 1.0);
+            let d = (p.0 - a.0 - dx * t).hypot(p.1 - a.1 - dz * t);
+            if d < best.0 {
+                best = (d, i, at[i] + len2.sqrt() * t);
+            }
+            // A clipped corner lies within rounding of the way.
+            if d <= 1.5 {
+                break;
+            }
+        }
+        from = best.1;
+        places.push(format!("{:.1}", best.2));
+    }
+    (
+        ALONG_TAG.to_string(),
+        format!("{:.1}|{}", at[at.len() - 1], places.join(",")),
+    )
+}
+
+/// The whole way's length and each node's place on it, from the tag.
+fn read_along(tags: &HashMap<String, String>, nodes: usize) -> Option<(f64, Vec<f64>)> {
+    let (total, places) = tags.get(ALONG_TAG)?.split_once('|')?;
+    let places: Vec<f64> = places
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    (places.len() == nodes).then_some((total.parse().ok()?, places))
 }
 
 enum Shape {
@@ -1002,6 +1054,60 @@ fn shape(way: &ProcessedWay, winter: bool) -> Option<(Spec, Shape)> {
     Some((spec, if area { Shape::Area } else { Shape::Line }))
 }
 
+/// One stretch of a run line, nodes `i0..=i1` of the way, turned to run downhill.
+fn run_line(
+    way: &ProcessedWay,
+    spec: &Spec,
+    pts: &[(f64, f64)],
+    (i0, i1): (usize, usize),
+    along: &Option<(f64, Vec<f64>)>,
+    inputs: &Inputs,
+) -> Line {
+    let (first, last) = (&way.nodes[i0], &way.nodes[i1]);
+    let invented = |n: &ProcessedNode| crate::clipping::is_invented_node_id(n.id);
+    let cut = along.is_some() || way.nodes[i0..=i1].iter().any(invented);
+    // An end is cut where the area, not the way, ends the stretch.
+    let (start_cut, end_cut) = match along {
+        Some((total, places)) => (places[i0] > 0.5, places[i1] < total - 0.5),
+        None => (invented(first), invented(last)),
+    };
+    let h = |p: (f64, f64)| (inputs.height)(p.0 as i32, p.1 as i32);
+    let rise = f64::from(h(pts[pts.len() - 1]) - h(pts[0]));
+    let length: f64 = pts
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+        .sum();
+    let climbs = spec.kind == Kind::Downhill && rise > 2.0;
+    // A whole way mapped uphill turns; a cut one only alone and clearly, as neighbours must agree.
+    let turn = climbs && (!cut || (!inputs.pieces && rise > (0.05 * length).max(8.0)));
+    let mut pts = pts.to_vec();
+    let mut top = (first, start_cut);
+    let mut from = along.as_ref().map_or(0.0, |(_, places)| places[i0]);
+    if turn {
+        pts.reverse();
+        top = (last, end_cut);
+        from = along
+            .as_ref()
+            .map_or(0.0, |(total, places)| total - places[i1]);
+    }
+    let xz = inputs.xzbbox;
+    let (node, top_cut) = top;
+    // A cut stretch that climbs as mapped and stays so has its top elsewhere.
+    let cut_top = top_cut
+        || (cut && climbs && !turn)
+        || invented(node)
+        || node.x <= xz.min_x()
+        || node.x >= xz.max_x()
+        || node.z <= xz.min_z()
+        || node.z >= xz.max_z();
+    Line {
+        spec: spec.clone(),
+        pts,
+        cut_top,
+        along: from,
+    }
+}
+
 /// Every run as lines and areas, downhill lines turned to run downhill.
 fn collect(elements: &[ProcessedElement], inputs: &Inputs) -> (Vec<Line>, Vec<Area>) {
     let mut lines = Vec::new();
@@ -1012,7 +1118,7 @@ fn collect(elements: &[ProcessedElement], inputs: &Inputs) -> (Vec<Line>, Vec<Ar
                 let Some((spec, shape)) = shape(way, inputs.winter) else {
                     continue;
                 };
-                let mut pts: Vec<(f64, f64)> =
+                let pts: Vec<(f64, f64)> =
                     way.nodes.iter().map(|n| (n.x as f64, n.z as f64)).collect();
                 if let Shape::Area = shape {
                     areas.push(Area {
@@ -1021,35 +1127,30 @@ fn collect(elements: &[ProcessedElement], inputs: &Inputs) -> (Vec<Line>, Vec<Ar
                     });
                     continue;
                 }
-                let (first, last) = (&way.nodes[0], &way.nodes[way.nodes.len() - 1]);
-                let along = way.tags.get(ALONG_TAG).and_then(|v| v.parse::<f64>().ok());
-                let cut = along.is_some()
-                    || way
-                        .nodes
-                        .iter()
-                        .any(|n| crate::clipping::is_invented_node_id(n.id));
-                // A cut way keeps its mapped direction, downhill by convention, so pieces agree.
-                let mut top = first;
-                if spec.kind == Kind::Downhill && !cut {
-                    let h = |p: (f64, f64)| (inputs.height)(p.0 as i32, p.1 as i32);
-                    if h(pts[pts.len() - 1]) > h(pts[0]) + 2 {
-                        pts.reverse();
-                        top = last;
+                let along = read_along(&way.tags, way.nodes.len());
+                // Where the way left the clip box and came back, each stretch is its own run.
+                let mut breaks = vec![0];
+                if let Some((_, places)) = &along {
+                    for k in 1..pts.len() {
+                        let step = (pts[k].0 - pts[k - 1].0).hypot(pts[k].1 - pts[k - 1].1);
+                        if places[k] - places[k - 1] > step * 1.05 + 2.0 {
+                            breaks.extend([k - 1, k]);
+                        }
                     }
                 }
-                let xz = inputs.xzbbox;
-                let cut_top = along.is_some_and(|a| a > 0.0)
-                    || crate::clipping::is_invented_node_id(top.id)
-                    || top.x <= xz.min_x()
-                    || top.x >= xz.max_x()
-                    || top.z <= xz.min_z()
-                    || top.z >= xz.max_z();
-                lines.push(Line {
-                    spec,
-                    pts,
-                    cut_top,
-                    along: along.unwrap_or(0.0),
-                });
+                breaks.push(pts.len() - 1);
+                for &[i0, i1] in breaks.as_chunks::<2>().0 {
+                    if i1 > i0 {
+                        lines.push(run_line(
+                            way,
+                            &spec,
+                            &pts[i0..=i1],
+                            (i0, i1),
+                            &along,
+                            inputs,
+                        ));
+                    }
+                }
             }
             ProcessedElement::Relation(rel) => {
                 let Some(spec) = spec(&rel.tags) else {
@@ -1501,6 +1602,8 @@ mod tests {
         bbox: XZBBox,
         empty: CoordinateBitmap,
         roads: CoordinateBitmap,
+        pieces: bool,
+        height: fn(i32, i32) -> i32,
     }
 
     impl World {
@@ -1510,6 +1613,9 @@ mod tests {
                 empty: CoordinateBitmap::new(&bbox),
                 roads: CoordinateBitmap::new(&bbox),
                 bbox,
+                pieces: false,
+                // Ground falls to the south, so a run mapped southwards runs downhill.
+                height: |_x, z| 400 - z,
             }
         }
 
@@ -1524,8 +1630,7 @@ mod tests {
             world: &XZBBox,
             winter: bool,
         ) -> PisteIndex {
-            // Ground falls to the south, so a run mapped southwards runs downhill.
-            let height = |_x: i32, z: i32| 400 - z;
+            let height = |x: i32, z: i32| (self.height)(x, z);
             PisteIndex::build(
                 elements,
                 &Inputs {
@@ -1533,6 +1638,7 @@ mod tests {
                     scale: 1.0,
                     region: SignRegion::Germanic,
                     winter,
+                    pieces: self.pieces,
                     carriageway: &self.roads,
                     footprints: &self.empty,
                     water: &self.empty,
@@ -1697,16 +1803,14 @@ mod tests {
         assert!(!index.in_aisle(200, 30) && index.ground(200, 30).is_none());
     }
 
-    /// The way as a piece sees it: clipped to the piece and its padding, as the parser does.
-    fn piece_of(element: &ProcessedElement, clip: &XZBBox) -> ProcessedElement {
+    /// The way as an area sees it: clipped to its padded box, as the parser does.
+    fn piece_of(element: &ProcessedElement, clip: &XZBBox, own: &XZBBox) -> ProcessedElement {
         let ProcessedElement::Way(w) = element else {
             unreachable!()
         };
-        let whole: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
-        let nodes = crate::clipping::clip_way_to_bbox(&w.nodes, clip);
-        let kept: Vec<(i32, i32)> = nodes.iter().map(|n| (n.x, n.z)).collect();
+        let (nodes, along) = keep_line(&w.tags, &w.nodes, clip, own).unwrap();
         let mut tags = w.tags.clone();
-        tags.extend(along_tag(&whole, &kept));
+        tags.extend(along);
         ProcessedElement::Way(ProcessedWay {
             id: w.id,
             nodes,
@@ -1716,13 +1820,14 @@ mod tests {
 
     #[test]
     fn aisles_hold_across_tile_seams() {
-        let w = World::new();
+        let mut w = World::new();
+        w.pieces = true;
         let run = way(1, &[(10, 10), (390, 390)], &[("piste:type", "downhill")]);
         let whole = w.build(std::slice::from_ref(&run), false);
         let rect = |x0, x1| XZBBox::rect_from_min_max(x0, 0, x1, 399).unwrap();
         let (west, east) = (rect(0, 199), rect(200, 399));
-        let west_plan = w.build_in(&[piece_of(&run, &rect(-32, 231))], &west, false);
-        let east_plan = w.build_in(&[piece_of(&run, &rect(168, 431))], &east, false);
+        let west_plan = w.build_in(&[piece_of(&run, &rect(-32, 231), &west)], &west, false);
+        let east_plan = w.build_in(&[piece_of(&run, &rect(168, 431), &east)], &east, false);
         // Each piece plans its own side of the seam as the whole area would.
         let mut snow = 0;
         for z in 0..400 {
@@ -1742,7 +1847,8 @@ mod tests {
 
     #[test]
     fn poles_keep_off_the_border_and_their_spacing_across_pieces() {
-        let w = World::new();
+        let mut w = World::new();
+        w.pieces = true;
         // The run's band runs past the west border, which is no edge of the run.
         let border = way(1, &[(5, 20), (5, 380)], &[("piste:type", "downhill")]);
         let index = w.build(&[border], false);
@@ -1757,7 +1863,7 @@ mod tests {
         let whole = w.build(std::slice::from_ref(&run), false);
         let south = XZBBox::rect_from_min_max(0, 200, 399, 399).unwrap();
         let clip = XZBBox::rect_from_min_max(-32, 168, 431, 431).unwrap();
-        let piece = w.build_in(&[piece_of(&run, &clip)], &south, false);
+        let piece = w.build_in(&[piece_of(&run, &clip, &south)], &south, false);
         let poles = |index: &PisteIndex| {
             let mut v: Vec<(i32, i32, bool)> = index
                 .poles
@@ -1770,6 +1876,118 @@ mod tests {
         };
         assert!(poles(&whole).len() >= 8);
         assert_eq!(poles(&piece), poles(&whole));
+    }
+
+    fn orange_tops(index: &PisteIndex) -> Vec<i32> {
+        index
+            .poles
+            .iter()
+            .filter(|p| p.upper == ORANGE_STAINED_GLASS_PANE)
+            .map(|p| p.x)
+            .collect()
+    }
+
+    #[test]
+    fn a_cut_run_mapped_uphill_is_read_alike_and_gets_no_board_at_its_foot() {
+        let named = [
+            ("piste:type", "downhill"),
+            ("piste:name", "Streif"),
+            ("piste:ref", "21"),
+        ];
+        // One area: the run, mapped from its foot, leaves it at the top and is turned.
+        let mut w = World::new();
+        let up = way(1, &[(200, 380), (200, -100)], &named);
+        let index = w.build(&[piece_of(&up, &w.bbox, &w.bbox)], false);
+        assert!(index.boards.is_empty());
+        let tops = orange_tops(&index);
+        assert!(tops.len() >= 4 && tops.iter().all(|&x| x < 200), "{tops:?}");
+        assert!(index
+            .poles
+            .iter()
+            .filter_map(|p| p.marker.as_ref())
+            .all(|m| m.facing == 2));
+
+        // A run mapped downhill whose top lies outside and whose foot rises a little stays as mapped.
+        let mut flat = World::new();
+        flat.height = |_x, z| 100 + z.max(0) / 100;
+        let down = way(3, &[(200, -100), (200, 395)], &named);
+        let index = flat.build(&[piece_of(&down, &flat.bbox, &flat.bbox)], false);
+        assert!(index.boards.is_empty(), "a board at the foot");
+        let tops = orange_tops(&index);
+        assert!(tops.len() >= 4 && tops.iter().all(|&x| x < 200), "{tops:?}");
+
+        // Two pieces of a job, one holding the whole way in its padding: both read it as mapped.
+        w.pieces = true;
+        let rect = |z0, z1| XZBBox::rect_from_min_max(0, z0, 399, z1).unwrap();
+        let (north, south) = (rect(0, 199), rect(200, 399));
+        let up = way(2, &[(200, 390), (200, 150)], &named);
+        let pad = |r: &XZBBox| {
+            XZBBox::rect_from_min_max(
+                r.min_x() - 64,
+                r.min_z() - 64,
+                r.max_x() + 64,
+                r.max_z() + 64,
+            )
+            .unwrap()
+        };
+        let plans: Vec<PisteIndex> = [north, south]
+            .iter()
+            .map(|own| w.build_in(&[piece_of(&up, &pad(own), own)], own, false))
+            .collect();
+        let tops: Vec<i32> = plans.iter().flat_map(orange_tops).collect();
+        assert!(tops.len() >= 4, "{tops:?}");
+        assert!(
+            tops.iter().all(|&x| x > 200) || tops.iter().all(|&x| x < 200),
+            "the orange edge switches sides at the seam: {tops:?}"
+        );
+        assert!(plans.iter().all(|p| p.boards.is_empty()));
+    }
+
+    #[test]
+    fn a_way_that_leaves_and_comes_back_keeps_its_spacing_and_lays_no_chord() {
+        let mut w = World::new();
+        w.pieces = true;
+        let run = way(
+            1,
+            &[(100, 100), (600, 100), (600, 600), (250, 600), (250, 300)],
+            &[("piste:type", "downhill"), ("piste:ref", "5")],
+        );
+        let big = XZBBox::rect_from_min_max(-400, -400, 800, 800).unwrap();
+        let whole = w.build_in(std::slice::from_ref(&run), &big, false);
+        let clip = XZBBox::rect_from_min_max(-32, -32, 431, 431).unwrap();
+        let piece = w.build_in(&[piece_of(&run, &clip, &w.bbox)], &w.bbox, false);
+        // The clip leaves at (431, 100) and comes back at (250, 431); nothing runs between.
+        assert!(whole.ground(250, 320).is_some());
+        assert!(piece.ground(340, 265).is_none() && !piece.in_aisle(340, 265));
+        let inner = |index: &PisteIndex| {
+            let mut v: Vec<(i32, i32, bool)> = index
+                .poles
+                .iter()
+                .filter(|p| (40..=360).contains(&p.x) && (40..=360).contains(&p.z))
+                .map(|p| (p.x, p.z, p.marker.is_some()))
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        assert!(inner(&whole).len() >= 10);
+        assert_eq!(inner(&piece), inner(&whole));
+    }
+
+    #[test]
+    fn a_loop_the_area_cuts_lays_no_snow_along_the_border() {
+        let w = World::new();
+        let ring = way(
+            1,
+            &[(100, 100), (500, 100), (500, 300), (100, 300), (100, 100)],
+            &[("piste:type", "nordic"), ("piste:name", "Rundloipe")],
+        );
+        let index = w.build(&[piece_of(&ring, &w.bbox, &w.bbox)], false);
+        assert!(index.ground(250, 100).is_some() && index.ground(250, 300).is_some());
+        for z in 120..280 {
+            for x in 390..400 {
+                assert!(index.ground(x, z).is_none(), "snow at {x},{z}");
+            }
+        }
     }
 
     #[test]
@@ -2106,6 +2324,7 @@ mod tests {
                 scale: 1.0,
                 region: SignRegion::Germanic,
                 winter: false,
+                pieces: false,
                 carriageway: &w.roads,
                 footprints: &hall,
                 water: &w.empty,

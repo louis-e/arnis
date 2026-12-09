@@ -1329,10 +1329,10 @@ pub fn parse_osm_data(
             _ => None,
         };
 
-        // A ski run the area cuts keeps where along the whole way its piece starts.
-        let piste_line: Option<Vec<(i32, i32)>> = (tags.contains_key("piste:type")
-            && nodes.first().map(|n| n.id) != nodes.last().map(|n| n.id))
-        .then(|| nodes.iter().map(|n| (n.x, n.z)).collect());
+        // A ski run's line is clipped as a line, and one the area cuts learns where it lies.
+        let (piste_kept, piste_along) =
+            crate::element_processing::pistes::keep_line(&tags, &nodes, &clip_bbox, &xzbbox)
+                .map_or((None, None), |(kept, along)| (Some(kept), along));
 
         // Store unclipped way for relation assembly (clipping happens after ring merging)
         let (tags, mut clipped_nodes) = if relation_way_ids.contains(&element.id) {
@@ -1342,9 +1342,13 @@ pub fn parse_osm_data(
                 nodes,
             });
             ways_map.insert(element.id, Arc::clone(&way));
-            (way.tags.clone(), clip_way_to_bbox(&way.nodes, &clip_bbox))
+            let kept = piste_kept.unwrap_or_else(|| clip_way_to_bbox(&way.nodes, &clip_bbox));
+            (way.tags.clone(), kept)
         } else {
-            (tags, clip_way_to_bbox_owned(nodes, &clip_bbox))
+            match piste_kept {
+                Some(kept) => (tags, kept),
+                None => (tags, clip_way_to_bbox_owned(nodes, &clip_bbox)),
+            }
         };
         if let Some(ends) = lift_ends {
             mark_cut_ends(&mut clipped_nodes, ends, element.id);
@@ -1360,12 +1364,7 @@ pub fn parse_osm_data(
             tags,
             nodes: clipped_nodes,
         };
-        if let Some(line) = piste_line {
-            let kept: Vec<(i32, i32)> = processed.nodes.iter().map(|n| (n.x, n.z)).collect();
-            processed
-                .tags
-                .extend(crate::element_processing::pistes::along_tag(&line, &kept));
-        }
+        processed.tags.extend(piste_along);
         if let Some(whole) = whole {
             if field {
                 let frame = crate::element_processing::field_texture::frame_tag(&whole);

@@ -302,12 +302,10 @@ fn landuse_area(
         if editor.is_lc_water(x, z) || !editor.owns(x, z) {
             continue;
         }
-        // Crops, hay and plants would stand on a run's snow.
-        if editor.piste_ground(x, z).is_some() {
-            continue;
-        }
         // A piece's halo cells take their draws but root no trees or bushes.
         let roots = plants_here(x, z);
+        // Crops, hay and beds stay off a run's snow; its trees are the tree pass's to judge.
+        let on_run = editor.piste_ground(x, z).is_some();
 
         // Add specific features for different landuse types
         match landuse_tag.as_str() {
@@ -370,12 +368,12 @@ fn landuse_area(
                     }
                 }
             }
-            "farmland" if field_layout.is_some() => {
+            "farmland" if field_layout.is_some() && !on_run => {
                 if let Some(p) = plot.filter(|_| !is_protected) {
                     plant_plot(editor, &p, actual_block, x, z);
                 }
             }
-            "farmland" if !editor.check_for_block(x, 0, z, Some(&[WATER])) => {
+            "farmland" if !on_run && !editor.check_for_block(x, 0, z, Some(&[WATER])) => {
                 if rng.random_range(0..76) == 0 {
                     let special_choice: i32 = rng.random_range(1..=10);
                     if special_choice <= 4 {
@@ -400,7 +398,7 @@ fn landuse_area(
                     _ => {}
                 }
             }
-            "flowerbed" if editor.check_for_block(x, 0, z, Some(&[DIRT])) => {
+            "flowerbed" if !on_run && editor.check_for_block(x, 0, z, Some(&[DIRT])) => {
                 crate::ground_decoration::place_bed_flower(editor, x, z);
             }
             "greenfield" if editor.check_for_block(x, 0, z, Some(&[GRASS_BLOCK])) => {
@@ -1111,6 +1109,7 @@ mod sealed_surface_tests {
                 scale: 1.0,
                 region: SignRegion::Germanic,
                 winter: false,
+                pieces: false,
                 carriageway: &empty,
                 footprints: &empty,
                 water: &empty,
@@ -1155,6 +1154,74 @@ mod sealed_surface_tests {
         }
         assert_eq!(on_run, 0, "crops or bales on the run");
         assert!(beside > 100, "the field is planted beside it ({beside})");
+    }
+
+    #[test]
+    fn a_glade_in_a_forest_keeps_its_trees() {
+        use crate::decals::region::SignRegion;
+        use crate::element_processing::pistes::{Inputs, PisteIndex};
+        use crate::floodfill_cache::CoordinateBitmap;
+        use crate::osm_parser::ProcessedElement;
+        let xzbbox = XZBBox::rect_from_xz_lengths(80.0, 80.0).unwrap();
+        let mut editor = test_editor(&xzbbox);
+        let glade = rect_way(
+            9,
+            20,
+            0,
+            60,
+            79,
+            &[
+                ("piste:type", "downhill"),
+                ("area", "yes"),
+                ("piste:difficulty", "freeride"),
+            ],
+        );
+        let empty = CoordinateBitmap::new(&xzbbox);
+        let height = |_x: i32, z: i32| 100 - z;
+        let pistes = PisteIndex::build(
+            &[ProcessedElement::Way(glade)],
+            &Inputs {
+                xzbbox: &xzbbox,
+                scale: 1.0,
+                region: SignRegion::Germanic,
+                winter: false,
+                pieces: false,
+                carriageway: &empty,
+                footprints: &empty,
+                water: &empty,
+                height: &height,
+            },
+        );
+        editor.set_pistes(Arc::new(pistes));
+        let outlines = BridgeOutlineIndex::build(&[]);
+        let structures =
+            BridgeStructureMap::build(&[], &editor, &HighwayConnectivityMap::new(), &outlines, 1.0);
+        let surface = BridgeSurfaceMap::build(&[], &structures, 1.0);
+        let args = Args::parse_from([
+            "arnis",
+            "--bbox",
+            "1,2,3,4",
+            "--mode",
+            "geo-only",
+            "--ground-level",
+            "0",
+        ]);
+        let forest = rect_way(1, 0, 0, 79, 79, &[("landuse", "forest")]);
+        generate_landuse(
+            &mut editor,
+            &forest,
+            &args,
+            &FloodFillCache::new(),
+            &BuildingFootprintBitmap::new_empty(),
+            &RoadMaskBitmap::new_empty(),
+            &surface,
+        );
+        let tall = |x: i32, z: i32| (3..12).any(|y| editor.block_exists_absolute(x, y, z));
+        let trees = (25..55)
+            .flat_map(|x| (5..75).map(move |z| (x, z)))
+            .filter(|&(x, z)| editor.piste_ground(x, z).is_some() && tall(x, z))
+            .count();
+        assert!(trees > 20, "the glade lost its trees ({trees} columns)");
     }
 
     #[test]

@@ -1758,6 +1758,7 @@ pub fn generate_world_with_options(
                 scale: args.scale,
                 region: sign_region,
                 winter: args.winter,
+                pieces: one_world.is_some(),
                 carriageway: &carriageway,
                 footprints: &building_footprints,
                 water: &water_areas,
