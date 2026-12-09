@@ -3999,6 +3999,7 @@ fn gui_start_generation(
                         &xzbbox,
                         args.overture && !args.skip_objects(),
                         args.scale,
+                        None,
                     );
 
                     osm_parser::sort_by_priority(&mut parsed_elements);

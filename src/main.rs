@@ -11,6 +11,7 @@ mod block_palette;
 mod bresenham;
 mod building_facades;
 mod building_sources;
+mod building_values;
 mod canopy;
 mod caves;
 mod celestial;
@@ -1111,6 +1112,13 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         outline
     });
 
+    let building_values = args.building_values.as_deref().and_then(|path| {
+        building_values::load(
+            path,
+            &projection::ProjectionSpec::from_args(&args),
+            &effective_bbox,
+        )
+    });
     // OSM's buildings with what the laser and Overture add, the same as the window.
     building_sources::merge(
         &mut parsed_elements,
@@ -1119,6 +1127,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         &xzbbox,
         args.overture && !skip_objects,
         args.scale,
+        building_values.as_ref(),
     );
 
     osm_parser::sort_by_priority(&mut parsed_elements);

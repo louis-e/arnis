@@ -2493,7 +2493,7 @@ impl BuildingCategory {
     }
 
     /// Category of a building type value.
-    fn from_building_type(building_type: &str) -> Self {
+    pub(crate) fn from_building_type(building_type: &str) -> Self {
         match building_type {
             // Single-family homes
             "house" | "detached" | "semidetached_house" | "terrace" | "bungalow" | "villa"
@@ -4508,7 +4508,7 @@ fn shop_chance(
 }
 
 /// Where shops, cafes and banks are mapped inside at street level.
-fn street_shops(tenants: &[Tenant]) -> Vec<(i32, i32)> {
+pub(crate) fn street_shops(tenants: &[Tenant]) -> Vec<(i32, i32)> {
     tenants
         .iter()
         .filter(|t| {
@@ -4523,7 +4523,7 @@ fn street_shops(tenants: &[Tenant]) -> Vec<(i32, i32)> {
 }
 
 /// The building itself is mapped as a shop, a cafe or a bank.
-fn tagged_shop(tags: &HashMap<String, String>) -> bool {
+pub(crate) fn tagged_shop(tags: &HashMap<String, String>) -> bool {
     tags.get("shop").is_some_and(|v| v != "no")
         || tags.get("amenity").is_some_and(|v| {
             matches!(
@@ -17161,7 +17161,7 @@ fn read_roof_shape(tags: &HashMap<String, String>) -> Option<&String> {
 /// Tag frequencies from OSM taginfo are used to decide which synonyms
 /// deserve a mapping: anything above ~0.1% is handled here so those
 /// buildings get a pitched roof instead of falling through to Flat.
-fn parse_roof_type(roof_shape: &str) -> RoofType {
+pub(crate) fn parse_roof_type(roof_shape: &str) -> RoofType {
     // A list ("gabled;hipped") is read by its first value.
     let shape = roof_shape
         .split(';')
@@ -25900,7 +25900,7 @@ pub(crate) fn relation_ring_id(relation_id: u64, ring_idx: usize) -> u64 {
 /// merged rings may extend beyond the requested area and are clipped here;
 /// clipping prevents oversized flood fills and unnecessary block placement.
 /// Rings whose ends are within one block are closed, the rest are dropped.
-fn assemble_relation_rings(
+pub(crate) fn assemble_relation_rings(
     mut rings: Vec<Vec<ProcessedNode>>,
     xzbbox: &crate::coordinate_system::cartesian::XZBBox,
 ) -> Vec<Vec<ProcessedNode>> {
