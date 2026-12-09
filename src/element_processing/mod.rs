@@ -47,6 +47,7 @@ pub mod parking_lots;
 pub mod pedestrians;
 pub mod plane_bodies;
 pub mod plantations;
+pub mod police;
 pub mod power;
 pub mod raceways;
 pub mod rail_track;

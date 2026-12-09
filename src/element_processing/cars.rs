@@ -560,6 +560,8 @@ struct Segment {
     turns_back: bool,
     /// A dead end too short to drive into, which no car starts on either.
     stub: bool,
+    /// The lane back the other way along the same road, where it has one.
+    reverse: Option<usize>,
     /// Cruising speed at the limit.
     speed: i32,
     density: f64,
@@ -596,6 +598,16 @@ struct Car {
     /// The driver's own pace, in thousandths of the lane speed.
     pace: i32,
 }
+
+/// What the police chase needs from the map: its police stations and town halls, and the
+/// spawn, where a caught player is brought.
+pub struct Chase {
+    pub on_map: Vec<(f64, f64, super::police::Refuge)>,
+    pub spawn: Option<(f64, f64)>,
+}
+
+/// How far from a refuge the road outside it may be, in blocks.
+const REFUGE_ROAD: f64 = 80.0;
 
 /// The drivable lanes of an area and the cars placed on them.
 pub struct CarNetwork {
@@ -1124,6 +1136,7 @@ impl CarNetwork {
                     crossing: meets.map(|b| b.crossing),
                     turns_back,
                     stub: false,
+                    reverse: lane.reverse,
                     speed,
                     // A road's lanes do not all fill up alike.
                     density: density(highway) * 2.0 / (lane.count as f64 + 1.0),
@@ -1733,19 +1746,72 @@ impl CarNetwork {
     }
 
     /// The functions, predicates and block tags that let a rider drive a car themselves.
-    pub fn driving_files(&self) -> Vec<(String, String)> {
-        let kinds: Vec<super::driving::Body> = KINDS
-            .iter()
-            .map(|&(kind, _)| {
-                let (length, width) = kind.size_m();
-                super::driving::Body {
-                    name: kind.name(),
-                    length,
-                    width,
+    pub fn driving_files(&self, chase: Option<&Chase>) -> Vec<(String, String)> {
+        let body = |kind: Kind| {
+            let (length, width) = kind.size_m();
+            super::driving::Body {
+                name: kind.name(),
+                length,
+                width,
+            }
+        };
+        let kinds: Vec<super::driving::Body> = KINDS.iter().map(|&(kind, _)| body(kind)).collect();
+        let mut out = super::driving::pack_files(&kinds, self.size, self.scale, chase.is_some());
+        if let Some(chase) = chase {
+            // The police car is an estate in livery, which drives by a smaller outline.
+            let police_body = super::driving::Body {
+                name: Kind::Estate.name(),
+                length: super::police::PROBE_LENGTH,
+                width: super::police::PROBE_WIDTH,
+            };
+            let setup = super::police::Setup {
+                size: self.size,
+                scale: self.scale,
+                geometry: super::driving::geometry(&police_body, self.size),
+                refuges: super::police::pick_refuges(&chase.on_map, chase.spawn, |x, z| {
+                    self.road_near(x, z, REFUGE_ROAD)
+                }),
+                roads: self.police_roads(),
+            };
+            out.extend(super::police::pack_files(&setup));
+        }
+        out
+    }
+
+    /// The lanes as the police find their way along them.
+    pub(crate) fn police_roads(&self) -> super::police::Roads {
+        let mut pre = vec![Vec::new(); self.segments.len()];
+        for (s, seg) in self.segments.iter().enumerate() {
+            for t in &seg.next {
+                if !pre[t.lane].contains(&s) {
+                    pre[t.lane].push(s);
                 }
-            })
-            .collect();
-        super::driving::pack_files(&kinds, self.size, self.scale)
+            }
+        }
+        super::police::Roads {
+            len: self
+                .segments
+                .iter()
+                .map(|seg| match (seg.arcs.first(), seg.arcs.last()) {
+                    (Some(a), Some(b)) => ((b - a).round() as i32).max(1),
+                    _ => 1,
+                })
+                .collect(),
+            pre,
+            rev: self.segments.iter().map(|seg| seg.reverse).collect(),
+        }
+    }
+
+    /// The lane point nearest (x, z) on a lane cars drive, within `within` blocks.
+    fn road_near(&self, x: f64, z: f64, within: f64) -> Option<[f64; 3]> {
+        self.segments
+            .iter()
+            .filter(|seg| seg.carries_cars())
+            .flat_map(|seg| seg.points.iter())
+            .map(|p| ((p.x - x).hypot(p.z - z), p))
+            .filter(|&(d, _)| d <= within)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, p)| [macro_coord(p.x), p.y, macro_coord(p.z)])
     }
 
     /// The function that says where a rider sits in the car of the box it runs as.
@@ -1874,17 +1940,102 @@ impl CarNetwork {
         })
     }
 
-    /// Every body a car can have on Bedrock.
-    pub fn bedrock_bodies(&self) -> Vec<Body> {
-        all_bodies()
+    /// Every body a car can have on Bedrock, each with a seat; with `police`, the police
+    /// car too, with its light bar.
+    pub fn bedrock_bodies(&self, police: bool) -> Vec<Body> {
+        let mut out: Vec<Body> = all_bodies()
             .into_iter()
-            .map(|(kind, colour)| Body {
-                name: body_name(kind, colour),
-                fleet: Fleet::Car,
-                look: kind.look(colour),
-                size: self.size,
+            .map(|(kind, colour)| {
+                let (ahead, eye) = kind.seat();
+                let (width, height) = kind.hitbox();
+                let cm = |v: f64| (v * 100.0).round() / 100.0;
+                Body {
+                    name: body_name(kind, colour),
+                    fleet: Fleet::Car,
+                    look: kind.look(colour),
+                    size: self.size,
+                    ride: Some(crate::bedrock_addon::Ride {
+                        ahead: cm(ahead * self.size),
+                        up: cm((eye * self.size - RIDER_EYE_OVER_SEAT).max(0.0)
+                            - crate::vehicle_models::LIFT),
+                        width: cm(f64::from(width) * self.size),
+                        height: cm(f64::from(height) * self.size),
+                    }),
+                    parts: Vec::new(),
+                }
             })
-            .collect()
+            .collect();
+        if police {
+            let looks = super::police::looks();
+            out.push(Body {
+                name: super::police::CAR_MODEL.to_string(),
+                fleet: Fleet::Car,
+                look: looks[0].clone(),
+                size: self.size,
+                ride: None,
+                // The bar flashes by the client's own clock, so the server sends nothing for it.
+                parts: crate::bedrock_addon::PART_KEYS
+                    .iter()
+                    .zip(&looks[1..])
+                    .zip([
+                        "!q.property('arnis:siren')",
+                        "q.property('arnis:siren') && math.mod(q.life_time, 0.6) < 0.3",
+                        "q.property('arnis:siren') && math.mod(q.life_time, 0.6) >= 0.3",
+                    ])
+                    .map(|((key, look), shown)| crate::bedrock_addon::Part {
+                        key,
+                        look: look.clone(),
+                        shown,
+                    })
+                    .collect(),
+            });
+        }
+        out
+    }
+
+    /// What the Bedrock script needs to let players drive the cars: the driving's numbers
+    /// and each kind's size; with `chase`, the police chase's.
+    pub fn bedrock_drive(&self, chase: Option<&Chase>) -> serde_json::Value {
+        let body = |kind: Kind| {
+            let (length, width) = kind.size_m();
+            super::driving::Body {
+                name: kind.name(),
+                length,
+                width,
+            }
+        };
+        let kinds: serde_json::Map<String, serde_json::Value> = KINDS
+            .iter()
+            .map(|&(kind, _)| {
+                (
+                    kind.name().to_string(),
+                    super::driving::bedrock_kind(&body(kind), self.size),
+                )
+            })
+            .collect();
+        let police = chase.map(|chase| {
+            let refuges = super::police::pick_refuges(&chase.on_map, chase.spawn, |x, z| {
+                self.road_near(x, z, REFUGE_ROAD)
+            });
+            super::police::bedrock_rules(
+                self.scale,
+                super::driving::bedrock_kind(
+                    &super::driving::Body {
+                        name: Kind::Estate.name(),
+                        length: super::police::PROBE_LENGTH,
+                        width: super::police::PROBE_WIDTH,
+                    },
+                    self.size,
+                ),
+                &refuges,
+                &self.police_roads(),
+            )
+        });
+        serde_json::json!({
+            "rules": super::driving::bedrock_rules(self.scale),
+            "kinds": kinds,
+            "police": police,
+        })
     }
 
     /// Places the cars whose lanes come from this way.
@@ -4095,6 +4246,7 @@ mod tests {
             crossing: None,
             turns_back: false,
             stub: false,
+            reverse: None,
             speed: 500,
             density: 0.0,
         };
@@ -4357,6 +4509,7 @@ mod tests {
                     crossing: None,
                     turns_back: false,
                     stub: false,
+                    reverse: None,
                     speed: i as i32,
                     density: 0.0,
                 })
@@ -5298,7 +5451,7 @@ mod tests {
     #[test]
     fn every_car_body_has_a_model_of_its_kind_s_size_with_brake_lights() {
         let net = CarNetwork::build(&crossroads(false), 2.0, false, false, &world(), flat, open);
-        let bodies = net.bedrock_bodies();
+        let bodies = net.bedrock_bodies(false);
         assert_eq!(bodies.len(), all_bodies().len());
         let names: FnvHashSet<&str> = bodies.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names.len(), bodies.len(), "names are unique");

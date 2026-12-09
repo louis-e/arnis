@@ -797,6 +797,8 @@ impl TrainNetwork {
                                     },
                                     look: train_bodies::look(coach, livery),
                                     size: self.size,
+                                    ride: None,
+                                    parts: Vec::new(),
                                 });
                                 bodies.len() - 1
                             });

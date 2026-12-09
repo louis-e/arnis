@@ -4,6 +4,9 @@
 import { Bits, ahead, distance, lowered, numbers, randInt, raised, turnBetween, warn, yawOf } from "./util.js";
 
 const FAMILY = "arnis_car";
+/** Police cars are looked for further out: they come from out of sight to chase someone. */
+const POLICE_FAMILY = "arnis_police";
+const POLICE_REACH = 230;
 const BRAKE = "arnis:brake";
 // Speed in half blocks a second, as far as the client turns the wheels by it: it changes
 // only when that does, so a car cruising sends nothing.
@@ -108,6 +111,8 @@ export class Cars {
     this.gather(players);
     for (const car of [...this.cars.values()]) {
       if (!car.drives || !this.cars.has(car.id)) continue;
+      // Someone drives it, it stands parked, or it pulls over for the police.
+      if (car.driven || car.parked || car.yieldTicks > 0) continue;
       try {
         this.drive(car, players);
       } catch (e) {
@@ -133,6 +138,13 @@ export class Cars {
       })) {
         found.set(e.id, e);
       }
+      for (const e of this.dim.getEntities({
+        families: [POLICE_FAMILY],
+        location: p.location,
+        maxDistance: POLICE_REACH,
+      })) {
+        found.set(e.id, e);
+      }
     }
     const cars = new Map();
     this.grid.clear();
@@ -151,14 +163,15 @@ export class Cars {
       car.drives = players.some((p) => distance(p.location, car) <= DRIVE_REACH);
       // The wheels turn by the speed last sent, saved with the car: one that no longer
       // drives, or comes back from a save, stands still.
-      if (!car.drives) this.wheels(car, 0);
+      if (!car.drives && !car.driven) this.wheels(car, 0);
       cars.set(id, car);
       this.index(car);
     }
     // A car that drove got out of sight between two looks, as when a player moves away
-    // fast: take it away, as it would have been on leaving reach.
+    // fast: take it away, as it would have been on leaving reach. So is a police car; a
+    // car someone parked stays where they left it.
     for (const [id, car] of this.cars) {
-      if (cars.has(id) || !car.live) continue;
+      if (cars.has(id) || car.parked || !(car.live || car.police)) continue;
       try {
         if (car.e.isValid) car.e.remove();
       } catch (e) {
@@ -179,9 +192,13 @@ export class Cars {
       return undefined;
     }
     const at = lowered(e.location);
+    const police = e.typeId === "arnis:car_police";
     const car = {
       e,
       id: e.id,
+      police,
+      driven: police || e.getDynamicProperty("arnis:driven") === true,
+      parked: !police && e.getDynamicProperty("arnis:parked") === true,
       s,
       i,
       p,
@@ -208,6 +225,13 @@ export class Cars {
     let list = this.grid.get(key);
     if (!list) this.grid.set(key, (list = []));
     list.push(car);
+  }
+
+  /** Into the cell it stands in now, after it moved. */
+  reindex(car) {
+    if (cellKey(car.x, car.z) === car.cell) return;
+    this.unindex(car);
+    this.index(car);
   }
 
   unindex(car) {
@@ -417,7 +441,7 @@ export class Cars {
   /** A car that has driven out of everyone's reach is gone, and a new one joins nearer. */
   leave() {
     for (const car of [...this.cars.values()]) {
-      if (car.live && !car.drives) this.despawn(car);
+      if (car.live && !car.drives && !car.driven && !car.parked) this.despawn(car);
     }
   }
 

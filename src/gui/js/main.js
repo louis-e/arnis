@@ -157,6 +157,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initCavesFillCoupling();
   initDisastersCoupling();
   initMobSpawningLockout();
+  initPoliceChaseGate();
   initAdvancedRows();
   refreshHeightLimitRow();
   refreshLidarRows();
@@ -2328,14 +2329,18 @@ function refreshGameplayRows(format) {
     const reason = why(...packWhy, ...more);
     setSettingsRowAvailable(id, !reason, reason);
   };
-  gate('pause-menu-toggle');
   gate('zombie-outbreak-toggle', newerWhy);
   gate('disasters-toggle', newerWhy);
-  gate('discoveries-toggle', [earth, 'reason_earth']);
+  // The discoveries and the pause menu's travel to them; off Earth only the credits remain.
+  gate('discoveries-toggle');
   gate('traffic-lights-toggle', [earth, 'reason_earth'], [!blueprint, 'reason_blueprint']);
   const carsWhy = why([current === 'java' || current === 'bedrock', 'reason_java_bedrock'],
     [vehicles, 'reason_not_one_world'], [earth, 'reason_earth'], newerWhy);
   setSettingsRowAvailable('moving-cars-toggle', !carsWhy, carsWhy);
+  // Its police cars are item models from 1.21.4, and chase you in the moving cars.
+  const policeWhy = carsWhy || why([current !== 'java' || getMcVersion() === '1.21.4', 'reason_mc_version'],
+    [gameplayToggle('moving-cars-toggle'), 'reason_moving_vehicles']);
+  setSettingsRowAvailable('police-chase-toggle', !policeWhy, policeWhy);
   gate('pedestrians-toggle', [earth, 'reason_earth'], newerWhy);
   const gravityWhy = why([!earth, 'reason_moon_mars'], ...packWhy, newerWhy);
   setSettingsRowAvailable('body-gravity-toggle', !gravityWhy, gravityWhy);
@@ -2368,6 +2373,11 @@ function getMobSpawning() {
   if (!mobSpawningAvailable()) return 'off';
   const btn = document.querySelector('#mob-spawning-group .segment.active');
   return btn ? btn.dataset.mobSpawning : 'off';
+}
+
+function initPoliceChaseGate() {
+  const cars = document.getElementById('moving-cars-toggle');
+  if (cars) cars.addEventListener('change', () => refreshGameplayRows());
 }
 
 function initMobSpawningLockout() {
@@ -3898,6 +3908,7 @@ const ROW_REASONS = {
   reason_token: ['Enter a Mapillary Token.', 'mapillary-token'],
   reason_outbreak: ['Turn off Zombie Outbreak.', 'zombie-outbreak-toggle'],
   reason_disasters: ['Turn off Disasters.', 'disasters-toggle'],
+  reason_moving_vehicles: ['Turn on Moving Vehicles.', 'moving-cars-toggle'],
   reason_scale_laser: ['Set World Scale to 0.75 or more.', 'scale-value-slider'],
   reason_mc_version: ['Set Minecraft Version to 1.21.4 and newer.', 'mc-version-select'],
   reason_mc_version_old: ['Set Minecraft Version to 1.21.1 or newer.', 'mc-version-select'],
@@ -5252,10 +5263,11 @@ async function startGeneration(confirmed = false, prewarm = false) {
         alignToStreets: alignToStreets,
         loweredStreets: !oneWorld && document.getElementById("lowered-streets-toggle").checked,
         celestialBodyName: selectedCelestialBody,
-        pauseMenu: gameplayToggle('pause-menu-toggle'),
+        pauseMenu: gameplayToggle('discoveries-toggle'),
         discoveries: gameplayToggle('discoveries-toggle'),
         trafficLights: gameplayToggle('traffic-lights-toggle'),
         movingVehicles: gameplayToggle('moving-cars-toggle'),
+        policeChase: gameplayToggle('police-chase-toggle'),
         pedestrians: gameplayToggle('pedestrians-toggle'),
         zombieOutbreak: gameplayToggle('zombie-outbreak-toggle'),
         disasters: gameplayToggle('disasters-toggle'),

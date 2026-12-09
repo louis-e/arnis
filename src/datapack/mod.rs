@@ -551,6 +551,8 @@ pub struct Extras {
     pub outbreak: bool,
     pub disasters: bool,
     pub cars: bool,
+    /// The police chase, with the cars.
+    pub police: bool,
     /// Set once the rail network turns out to have trains on it.
     pub trains: bool,
     /// Set once a level crossing turns out to have trains to close for.
@@ -572,6 +574,7 @@ impl Extras {
             outbreak: args.zombie_outbreak,
             disasters: args.disasters,
             cars: args.moving_vehicles,
+            police: args.moving_vehicles && args.police_chase,
             trains: false,
             crossings: false,
             pedestrians: args.pedestrians,
@@ -585,6 +588,7 @@ impl Extras {
             WorldFormat::JavaAnvil => self,
             WorldFormat::BedrockMcWorld => Self {
                 cars: self.cars,
+                police: self.police,
                 ..Self::default()
             },
             WorldFormat::LuantiWorld | WorldFormat::HytaleWorld => Self::default(),
@@ -1193,6 +1197,7 @@ mod tests {
             outbreak: true,
             disasters: true,
             cars: true,
+            police: true,
             trains: true,
             crossings: true,
             pedestrians: true,
