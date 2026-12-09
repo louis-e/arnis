@@ -469,8 +469,8 @@ pub struct FacadePlan {
     pub ridge_front: Option<usize>,
     /// Stair columns of a block of flats and the door row they climb from.
     pub stair_columns: FnvHashSet<(i32, i32)>,
-    /// Columns of the window bays entrance doors stand in.
-    pub door_bay_columns: FnvHashSet<(i32, i32)>,
+    /// Columns of the window bays entrance doors stand in, with their wall's normal.
+    pub door_bay_columns: FnvHashSet<((i32, i32), (i32, i32))>,
 }
 
 impl FacadePlan {
@@ -492,9 +492,10 @@ impl FacadePlan {
         }
     }
 
+    /// Keyed by the wall's normal too: a corner cell belongs to two walls.
     #[inline]
-    pub fn is_door_bay(&self, x: i32, z: i32) -> bool {
-        !self.door_bay_columns.is_empty() && self.door_bay_columns.contains(&(x, z))
+    pub fn is_door_bay(&self, x: i32, z: i32, normal: (i32, i32)) -> bool {
+        !self.door_bay_columns.is_empty() && self.door_bay_columns.contains(&((x, z), normal))
     }
 
     #[inline]

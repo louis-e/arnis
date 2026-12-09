@@ -9969,109 +9969,154 @@ fn plan_mapped_entrances(
     plans
 }
 
-/// Makes each door's window bay a walled door bay, the door moved at most a block to its middle.
+/// Walls each door's window bay; only the generator's own door, at `placed`, moves to the bay's middle.
 fn plan_door_bays(
     element: &ProcessedWay,
     config: &BuildingConfig,
     facade: &mut FacadePlan,
     passages: &CoordinateBitmap,
     plans: &mut [EntrancePlan],
+    placed: Option<usize>,
 ) {
     if !config.punched_windows() || !config.is_ground_level {
         return;
     }
     let columns = facade_columns(&element.nodes, config);
-    // A photographed wall stays a plain shell.
-    let blocked = |c: &WallColumn| {
-        passages.contains(c.x, c.z) || facade.is_party(c.x, c.z) || config.is_flat_column(c.x, c.z)
+    // Passages, party walls and photographed walls keep their own front.
+    let blocked = |(x, z): (i32, i32)| {
+        passages.contains(x, z) || facade.is_party(x, z) || config.is_flat_column(x, z)
     };
     let leaves_of = |p: &EntrancePlan| -> Vec<(i32, i32)> {
         (0..if p.double { 2 } else { 1 })
             .map(|t| (p.x + p.tangent.0 * t, p.z + p.tangent.1 * t))
             .collect()
     };
-    let mut bays: Vec<(i32, i32)> = Vec::new();
+    let mut bays: Vec<((i32, i32), (i32, i32))> = Vec::new();
     for i in 0..plans.len() {
         let plan = &plans[i];
-        let at = |x: i32, z: i32| {
+        let normal = plan.normal;
+        let cells = leaves_of(plan);
+        // The window a leaf stands in: on its own cell, else a block behind it where the wall steps back.
+        let window = |(x, z): (i32, i32)| {
+            let here = |c: &&WallColumn| (c.x, c.z) == (x, z);
+            let behind = |c: &&WallColumn| (c.x, c.z) == (x - normal.0, z - normal.1);
             columns
                 .iter()
-                .find(|c| (c.x, c.z) == (x, z) && c.normal == plan.normal)
+                .filter(|c| here(c) && c.normal == normal)
+                .chain(columns.iter().filter(|c| here(c) && c.normal != normal))
+                .chain(columns.iter().filter(|c| behind(c) && c.normal == normal))
+                .find_map(|c| match c.slot() {
+                    BaySlot::Window { bay, .. } => Some((c, bay)),
+                    _ => None,
+                })
         };
-        let Some(first) = at(plan.x, plan.z) else {
-            continue;
-        };
-        let leaves: Vec<&WallColumn> = leaves_of(plan)
-            .into_iter()
-            .filter_map(|(x, z)| at(x, z))
-            .filter(|c| c.run == first.run)
-            .collect();
-        let col = first.facade(facade);
-        if leaves.len() != leaves_of(plan).len()
-            || col.stair
-            || config.shopfront_column(col)
-            || leaves.iter().any(|c| blocked(c))
-        {
-            continue;
-        }
-        let Some(bay) = leaves.iter().find_map(|c| match c.slot() {
-            BaySlot::Window { bay, .. } => Some(bay),
-            _ => None,
-        }) else {
-            continue;
-        };
-        let in_bay: Vec<&WallColumn> = columns
-            .iter()
-            .filter(|c| {
-                c.run == first.run && matches!(c.slot(), BaySlot::Window { bay: b, .. } if b == bay)
-            })
-            .collect();
-        let (Some(b0), Some(b1)) = (
-            in_bay.iter().map(|c| c.pos).min(),
-            in_bay.iter().map(|c| c.pos).max(),
-        ) else {
-            continue;
-        };
-        // Centred, or as near as an odd gap allows, but never more than a block off.
-        let n = leaves.len() as i32;
-        let p0 = leaves.iter().map(|c| c.pos).min().unwrap_or(first.pos);
-        let (lo, hi) = (b0 + (b1 - b0 + 1 - n) / 2, b0 + (b1 - b0 + 2 - n) / 2);
-        let shift = if b1 - b0 + 1 < n {
-            0
-        } else {
-            p0.clamp(lo, hi) - p0
-        };
-        if shift != 0 && shift.abs() <= 1 {
-            let moved: Option<Vec<&WallColumn>> = leaves
-                .iter()
-                .map(|l| {
+        // A door on a pier walls the windows it touches instead, so no glass meets its frame.
+        let own = cells.iter().find_map(|&cell| window(cell));
+        let touching: Vec<(&WallColumn, i32)> = match own {
+            Some(found) => vec![found],
+            None => [-1, cells.len() as i32]
+                .into_iter()
+                .filter_map(|t| {
+                    let cell = (plan.x + plan.tangent.0 * t, plan.z + plan.tangent.1 * t);
                     columns
                         .iter()
-                        .find(|c| c.run == l.run && c.pos == l.pos + shift && c.normal == l.normal)
+                        .filter(|c| (c.x, c.z) == cell && c.normal == normal)
+                        .find_map(|c| match c.slot() {
+                            BaySlot::Window { bay, .. } => Some((c, bay)),
+                            _ => None,
+                        })
+                })
+                .collect(),
+        };
+        if cells.iter().any(|&c| blocked(c)) {
+            continue;
+        }
+        let others: Vec<(i32, i32)> = plans
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != i)
+            .flat_map(|(_, p)| leaves_of(p))
+            .collect();
+        let mut walled = false;
+        for (at, bay) in touching {
+            let col = at.facade(facade);
+            if col.stair || config.shopfront_column(col) {
+                continue;
+            }
+            let in_bay: Vec<&WallColumn> = columns
+                .iter()
+                .filter(|c| {
+                    c.run == at.run
+                        && matches!(c.slot(), BaySlot::Window { bay: b, .. } if b == bay)
                 })
                 .collect();
-            let others: Vec<(i32, i32)> = plans
+            // The leaves on the bay's own wall, and no other door in the bay.
+            let leaves: Vec<&WallColumn> = cells
                 .iter()
-                .enumerate()
-                .filter(|&(j, _)| j != i)
-                .flat_map(|(_, p)| leaves_of(p))
-                .collect();
-            let free = |c: &&WallColumn| {
-                !blocked(c)
-                    && (b0..=b1).contains(&c.pos)
-                    && others
+                .filter_map(|&cell| {
+                    columns
                         .iter()
-                        .all(|&(x, z)| (x - c.x).abs() + (z - c.z).abs() >= 2)
-            };
-            if let Some(moved) = moved.filter(|m| m.iter().all(free)) {
-                let to = moved[leaves.iter().position(|l| l.pos == first.pos).unwrap_or(0)];
-                plans[i].x = to.x;
-                plans[i].z = to.z;
+                        .find(|c| c.run == at.run && (c.x, c.z) == cell)
+                })
+                .collect();
+            let alone = !in_bay.iter().any(|c| others.contains(&(c.x, c.z)));
+            if own.is_some() && placed == Some(i) && alone && leaves.len() == cells.len() {
+                if let Some((x, z)) = centred(&columns, &in_bay, &leaves, &others, &blocked) {
+                    plans[i].x = x;
+                    plans[i].z = z;
+                }
             }
+            bays.extend(
+                in_bay
+                    .iter()
+                    .filter(|c| !blocked((c.x, c.z)))
+                    .map(|c| ((c.x, c.z), c.normal)),
+            );
+            walled = true;
         }
-        bays.extend(in_bay.iter().filter(|c| !blocked(c)).map(|c| (c.x, c.z)));
+        if walled {
+            bays.extend(leaves_of(&plans[i]).into_iter().map(|c| (c, normal)));
+        }
     }
     facade.door_bay_columns.extend(bays);
+}
+
+/// The first leaf's cell in the middle of its bay, or as near as an odd gap allows, if free and a block off.
+fn centred(
+    columns: &[WallColumn],
+    in_bay: &[&WallColumn],
+    leaves: &[&WallColumn],
+    others: &[(i32, i32)],
+    blocked: &dyn Fn((i32, i32)) -> bool,
+) -> Option<(i32, i32)> {
+    let b0 = in_bay.iter().map(|c| c.pos).min()?;
+    let b1 = in_bay.iter().map(|c| c.pos).max()?;
+    let n = leaves.len() as i32;
+    let p0 = leaves.iter().map(|c| c.pos).min()?;
+    if b1 - b0 + 1 < n {
+        return None;
+    }
+    let (lo, hi) = (b0 + (b1 - b0 + 1 - n) / 2, b0 + (b1 - b0 + 2 - n) / 2);
+    let shift = p0.clamp(lo, hi) - p0;
+    if shift == 0 || shift.abs() > 1 {
+        return None;
+    }
+    let moved: Vec<&WallColumn> = leaves
+        .iter()
+        .map(|l| {
+            columns
+                .iter()
+                .find(|c| c.run == l.run && c.pos == l.pos + shift && c.normal == l.normal)
+        })
+        .collect::<Option<_>>()?;
+    let free = |c: &&WallColumn| {
+        !blocked((c.x, c.z))
+            && (b0..=b1).contains(&c.pos)
+            && others
+                .iter()
+                .all(|&(x, z)| (x - c.x).abs() + (z - c.z).abs() >= 2)
+    };
+    moved.iter().all(free).then_some((moved[0].x, moved[0].z))
 }
 
 /// The longest doorstep run outside a door: three steps, one block of descent
@@ -10126,6 +10171,7 @@ fn render_entrance(
     plan: &EntrancePlan,
     config: &BuildingConfig,
     facade: &FacadePlan,
+    floor: &FnvHashSet<(i32, i32)>,
     args: &Args,
 ) {
     let (nx, nz) = plan.normal;
@@ -10223,7 +10269,7 @@ fn render_entrance(
     };
     let leaves = if plan.double { 2 } else { 1 };
     let cell = |t: i32| (plan.x + plan.tangent.0 * t, plan.z + plan.tangent.1 * t);
-    let door_bay = (0..leaves).any(|t| facade.is_door_bay(cell(t).0, cell(t).1));
+    let door_bay = (0..leaves).any(|t| facade.is_door_bay(cell(t).0, cell(t).1, plan.normal));
     let y0 = config.start_y_offset;
     let fanlight = door_bay && config.ground_floor_top() - y0 >= 4;
     let lintel = y0 + 3 + i32::from(fanlight);
@@ -10267,11 +10313,12 @@ fn render_entrance(
                 let (x, z) = cell(t);
                 let h = y0 + 3 + abs;
                 editor.set_block_with_properties_absolute(glass.clone(), x, h, z, None, Some(&[]));
-                // An empty shell lines its glass two blocks in, as the windows are.
+                // An empty shell lines its glass two blocks in, on its own open floor, as the windows are.
                 let open = |c: (i32, i32)| {
-                    editor
-                        .get_block_absolute(c.0, h, c.1)
-                        .is_none_or(|b| b == AIR)
+                    floor.contains(&c)
+                        && editor
+                            .get_block_absolute(c.0, h, c.1)
+                            .is_none_or(|b| b == AIR)
                 };
                 let (inner, second) = ((x - nx, z - nz), (x - 2 * nx, z - 2 * nz));
                 if config.lined_windows() && open(inner) && open(second) {
@@ -10434,7 +10481,7 @@ impl WallColumn {
             shop: self.shop_slot(),
             stair: facade.is_stair(self.x, self.z),
             loggia: self.loggia,
-            door_bay: facade.is_door_bay(self.x, self.z),
+            door_bay: facade.is_door_bay(self.x, self.z, self.normal),
         }
     }
 }
@@ -14804,6 +14851,12 @@ fn generate_window_frames(
         .is_some_and(WindowFrameStyle::has_planters);
     let window_boxes = has_window_boxes(config, &element.tags);
     let columns = facade_columns(&element.nodes, config);
+    // Each run's columns by position, to find a door bay beside a pier.
+    let along: FnvHashMap<(usize, i32), &WallColumn> = if facade.door_bay_columns.is_empty() {
+        FnvHashMap::default()
+    } else {
+        columns.iter().map(|c| ((c.run, c.pos), c)).collect()
+    };
 
     for &wc in columns.iter() {
         if front_blocked(&wc, config, building_passages, facade, part_probe) {
@@ -14947,10 +15000,9 @@ fn generate_window_frames(
             if !window.is_window() || wc.slot_at(-side).is_window() {
                 continue;
             }
-            let door_bay = !facade.door_bay_columns.is_empty()
-                && columns.iter().any(|c| {
-                    c.run == wc.run && c.pos == wc.pos + side && facade.is_door_bay(c.x, c.z)
-                });
+            let door_bay = along
+                .get(&(wc.run, wc.pos + side))
+                .is_some_and(|c| facade.is_door_bay(c.x, c.z, c.normal));
             let beside = ColumnFacade {
                 slot: window,
                 door_bay,
@@ -18803,6 +18855,8 @@ pub fn generate_buildings(
     // Entrances are planned before the decoration passes so their columns
     // stay clear of shutters, sills and pilasters.
     let mut entrance_plans = plan_mapped_entrances(element, &config, &facade, group_seed);
+    // The door the generator placed itself, the only one free to move.
+    let mut placed = None;
     // A slab of flats has a door per stair section, its stair lit half a storey up.
     let stairs = (config.punched_windows()
         && config.axis.is_none()
@@ -18839,6 +18893,7 @@ pub fn generate_buildings(
         if let Some(plan) =
             plan_synthetic_entrance(element, &config, &facade, effective_passages, group_seed)
         {
+            placed = Some(entrance_plans.len());
             entrance_plans.push(plan);
         }
     }
@@ -18862,27 +18917,14 @@ pub fn generate_buildings(
     }
     // A porch frames its door already.
     if porch.is_none() {
-        let planned_at: Vec<(i32, i32)> = entrance_plans.iter().map(|p| (p.x, p.z)).collect();
         plan_door_bays(
             element,
             &config,
             &mut facade,
             effective_passages,
             &mut entrance_plans,
+            placed,
         );
-        // A mapped door moved along its bay leaves no node door behind in the wall.
-        for (p, &(x, z)) in entrance_plans.iter().zip(&planned_at) {
-            let node = element.nodes.iter().any(|n| {
-                (n.x, n.z) == (x, z)
-                    && (n.tags.contains_key("door") || n.tags.contains_key("entrance"))
-            });
-            if (p.x, p.z) != (x, z) && node {
-                for (y, door) in [(1, DARK_OAK_DOOR_LOWER), (2, DARK_OAK_DOOR_UPPER)] {
-                    editor.set_block(AIR, x, y, z, Some(&[door]), None);
-                }
-                editor.step_door_in(x, z);
-            }
-        }
     }
     for plan in &entrance_plans {
         let leaves = if plan.double { 2 } else { 1 };
@@ -18942,7 +18984,7 @@ pub fn generate_buildings(
 
     // Entrance doors overwrite the freshly built wall columns.
     for plan in &entrance_plans {
-        render_entrance(editor, plan, &config, &facade, args);
+        render_entrance(editor, plan, &config, &facade, room_fill, args);
     }
     // A mapped entrance node sets a door of its own where it was mapped,
     // which the stepped wall no longer overwrites: the building's door
@@ -34212,14 +34254,31 @@ mod facade_integration_tests {
         id: u64,
         tags: &[(&str, &str)],
     ) -> HashMap<(i32, i32, i32), Block> {
-        use crate::element_processing::building_test_support::test_editor_at;
+        way_world(
+            llbbox,
+            &rect_way(id, 10, 20, 45, 36, tags),
+            &[(10, 20, 45, 36)],
+        )
+    }
+
+    /// Blocks around `way`, its footprint the rectangles `cells`, in the `dwelling_world` frame.
+    fn way_world(
+        llbbox: crate::coordinate_system::geographic::LLBBox,
+        way: &ProcessedWay,
+        cells: &[(i32, i32, i32, i32)],
+    ) -> HashMap<(i32, i32, i32), Block> {
+        use crate::element_processing::building_test_support::{bitmap_with, test_editor_at};
         let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
-        let (x0, z0, x1, z1) = (10, 20, 45, 36);
-        let road = bitmap_with_rect(&xz, 0, z0 - 5, 69, z0 - 2);
-        let footprints = bitmap_with_rect(&xz, x0, z0, x1, z1);
-        let way = rect_way(id, x0, z0, x1, z1, tags);
+        let road = bitmap_with_rect(&xz, 0, 15, 69, 18);
+        let own: Vec<(i32, i32)> = cells
+            .iter()
+            .flat_map(|&(x0, z0, x1, z1)| {
+                (x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| (x, z)))
+            })
+            .collect();
+        let footprints = bitmap_with(&xz, &own);
         let mut editor = test_editor_at(&xz, llbbox);
-        run_building(&mut editor, &way, &road, &footprints);
+        run_building(&mut editor, way, &road, &footprints);
         let mut out = HashMap::new();
         for x in 0..70 {
             for z in 0..60 {
@@ -34685,56 +34744,162 @@ mod facade_integration_tests {
             ],
             &[("building", "house"), ("building:levels", "2")],
         ];
-        let mut checked = 0;
+        let (mut checked, mut fanlights) = (0, 0);
         for tags in fronts {
             for id in 780..786u64 {
-                let world = dwelling_world(berlin(), id, tags);
-                let doors: Vec<(i32, i32, i32)> = world
-                    .iter()
-                    .filter(|&(&(_, _, z), b)| z == 20 && b.name().ends_with("_door"))
-                    .map(|(&c, _)| c)
-                    .collect();
-                let Some(y0) = doors.iter().map(|c| c.1).min() else {
-                    continue;
-                };
-                let door = |x: i32| doors.contains(&(x, y0, 20));
-                for x in (10..=45).filter(|&x| door(x)) {
-                    let glass = |x: i32, y: i32| {
-                        [20, 21]
-                            .iter()
-                            .any(|&z| world.get(&(x, y, z)).is_some_and(|&b| is_glass(b)))
-                    };
-                    for side in [x - 1, x + 1].into_iter().filter(|&s| !door(s)) {
-                        assert!(
-                            !(y0..=y0 + 3).any(|y| glass(side, y)),
-                            "way {id} {tags:?}: glass beside the door at x {x}"
-                        );
-                    }
-                    let solid = |y: i32| {
-                        world
-                            .get(&(x, y, 20))
-                            .is_some_and(|&b| b != AIR && !is_glass(b))
-                    };
-                    let fanlight = world.get(&(x, y0 + 2, 20)).is_some_and(|&b| is_glass(b));
-                    assert!(
-                        if fanlight {
-                            solid(y0 + 3)
-                        } else {
-                            solid(y0 + 2)
-                        },
-                        "way {id} {tags:?}: no head over the door at x {x}"
-                    );
-                    for y in [y0, y0 + 1] {
-                        assert!(
-                            world.get(&(x, y, 21)).is_none_or(|&b| b == AIR),
-                            "way {id} {tags:?}: the door at x {x} opens onto a wall"
-                        );
-                    }
-                    checked += 1;
-                }
+                let (n, f) = check_door_bays(
+                    &dwelling_world(berlin(), id, tags),
+                    true,
+                    &format!("way {id} {tags:?}"),
+                );
+                checked += n;
+                fanlights += f;
             }
         }
         assert!(checked >= 6, "only {checked} doors on the street fronts");
+        // Only a walled bay has a fanlight; a door left in the glass has a solid head.
+        assert!(
+            fanlights >= 3,
+            "only {fanlights} fanlights over {checked} doors"
+        );
+    }
+
+    /// Checks each door at z 20 for glass beside it, a head and (with `open`) a room behind; counts doors and fanlights.
+    fn check_door_bays(
+        world: &HashMap<(i32, i32, i32), Block>,
+        open: bool,
+        what: &str,
+    ) -> (usize, usize) {
+        let doors: Vec<(i32, i32)> = world
+            .iter()
+            .filter(|&(&(_, _, z), b)| z == 20 && b.name().ends_with("_door"))
+            .map(|(&(x, y, _), _)| (x, y))
+            .collect();
+        let Some(y0) = doors.iter().map(|d| d.1).min() else {
+            return (0, 0);
+        };
+        let door = |x: i32| doors.contains(&(x, y0));
+        let (mut checked, mut fanlights) = (0, 0);
+        for x in (0..70).filter(|&x| door(x)) {
+            let glass = |x: i32, y: i32| {
+                [20, 21]
+                    .iter()
+                    .any(|&z| world.get(&(x, y, z)).is_some_and(|&b| is_glass(b)))
+            };
+            let around = || {
+                (y0..=y0 + 3)
+                    .rev()
+                    .flat_map(|y| [20, 21].map(|z| (y, z)))
+                    .map(|(y, z)| {
+                        let row: Vec<String> = (x - 2..=x + 2)
+                            .map(|c| {
+                                world
+                                    .get(&(c, y, z))
+                                    .map_or("-".into(), |b| b.name().to_string())
+                            })
+                            .collect();
+                        format!("y {y} z {z}: {}", row.join(" "))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            for side in [x - 1, x + 1].into_iter().filter(|&s| !door(s)) {
+                assert!(
+                    !(y0..=y0 + 3).any(|y| glass(side, y)),
+                    "{what}: glass beside the door at x {x}\n{}",
+                    around()
+                );
+            }
+            let solid = |y: i32| {
+                world
+                    .get(&(x, y, 20))
+                    .is_some_and(|&b| b != AIR && !is_glass(b))
+            };
+            let fanlight = world.get(&(x, y0 + 2, 20)).is_some_and(|&b| is_glass(b));
+            assert!(
+                solid(y0 + 2 + i32::from(fanlight)),
+                "{what}: no head over the door at x {x}"
+            );
+            for y in [y0, y0 + 1].into_iter().filter(|_| open) {
+                assert!(
+                    world.get(&(x, y, 21)).is_none_or(|&b| b == AIR),
+                    "{what}: the door at x {x} opens onto a wall"
+                );
+            }
+            checked += 1;
+            fanlights += usize::from(fanlight);
+        }
+        (checked, fanlights)
+    }
+
+    /// The street front of `dwelling_world` with nodes along it at `front`, an entrance at `door`.
+    fn front_way(
+        id: u64,
+        front: &[(i32, i32)],
+        door: (i32, i32),
+        tags: &[(&str, &str)],
+    ) -> ProcessedWay {
+        let mut way = rect_way(id, 10, 20, 45, 36, tags);
+        let nodes = front.iter().map(|&(x, z)| ProcessedNode {
+            id: id * 100 + 50 + x as u64,
+            tags: if (x, z) == door {
+                HashMap::from([("entrance".to_string(), "main".to_string())])
+            } else {
+                HashMap::new()
+            },
+            x,
+            z,
+        });
+        way.nodes.splice(1..1, nodes);
+        way
+    }
+
+    // A wall stepping back a block at its entrance leaves no glass beside the door.
+    #[test]
+    fn a_door_at_a_jog_in_the_front_keeps_no_glass_beside_it() {
+        let old: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("start_date", "1900"),
+        ];
+        for step in [18, 24, 31] {
+            let mut way = front_way(
+                790 + step as u64,
+                &[(step, 20), (step, 21)],
+                (step, 20),
+                old,
+            );
+            // The rest of the front stands a block back, at z 21.
+            for n in way.nodes.iter_mut().filter(|n| n.x == 45 && n.z == 20) {
+                n.z = 21;
+            }
+            let world = way_world(berlin(), &way, &[(10, 21, 45, 36), (10, 20, step, 20)]);
+            let (n, _) = check_door_bays(&world, false, &format!("step at x {step}"));
+            assert!(n >= 1, "step at x {step}: no door on the front");
+        }
+    }
+
+    // A mapped entrance keeps its door where it was mapped; only the walls of its bay change.
+    #[test]
+    fn a_mapped_door_is_not_moved() {
+        let old: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("start_date", "1900"),
+        ];
+        for x in 13..=42 {
+            let way = front_way(800, &[(x, 20)], (x, 20), old);
+            let world = way_world(berlin(), &way, &[(10, 20, 45, 36)]);
+            let mut doors: Vec<i32> = world
+                .iter()
+                .filter(|&(&(_, _, z), b)| z == 20 && b.name().ends_with("_door"))
+                .map(|(&(dx, _, _), _)| dx)
+                .collect();
+            doors.sort_unstable();
+            doors.dedup();
+            assert_eq!(doors, [x], "the entrance mapped at x {x}");
+            check_door_bays(&world, true, &format!("entrance at x {x}"));
+        }
     }
 
     /// A sill, hood, string course or cornice: a slab or a stair.
