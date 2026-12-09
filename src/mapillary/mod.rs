@@ -511,7 +511,7 @@ fn write_debug_grids(report: &SampleReport, dir: &std::path::Path) -> Result<usi
 
 /// Everything the pipeline needs from `Args`, owned, so the job can outlive the
 /// borrow the caller had.
-fn pipeline_config(args: &Args, llbbox: LLBBox, area: f64) -> Option<pipeline::PipelineConfig> {
+fn pipeline_config(args: &Args, llbbox: LLBBox) -> Option<pipeline::PipelineConfig> {
     let token = args.mapillary_api_token()?;
     let bbox = types::BBox::new(
         llbbox.min().lat(),
@@ -525,6 +525,7 @@ fn pipeline_config(args: &Args, llbbox: LLBBox, area: f64) -> Option<pipeline::P
     let mut cfg = pipeline::PipelineConfig::new(fetch, types::Params::default());
     // The world build waits on this job, so a box whose cold run takes hours may
     // only be answered out of the cache. See `PRECOMPUTE_MAX_AREA_M2`.
+    let area = bbox_area_m2(llbbox);
     if area > PRECOMPUTE_MAX_AREA_M2 {
         cfg.cache_only = Some(too_large_for_a_cold_run(area));
     }
@@ -897,18 +898,12 @@ impl FacadeJob {
     /// builds from a finished export instead of fetching one, and the licence
     /// is on those pixels just the same. `facades::install` credits what that
     /// folder names, which is why clearing here is safe.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start(args: &Args, llbbox: LLBBox) -> Self {
-        Self::start_sized(args, llbbox, llbbox)
-    }
-
-    /// `start` for a world the size of `world`, whose data reaches over `llbbox`.
-    pub fn start_sized(args: &Args, llbbox: LLBBox, world: LLBBox) -> Self {
         credits::reset();
         if args.skip_objects() || args.mapillary_probe || !args.mapillary_pipeline_on() {
             return Self::default();
         }
-        let Some(mut cfg) = pipeline_config(args, llbbox, bbox_area_m2(world)) else {
+        let Some(mut cfg) = pipeline_config(args, llbbox) else {
             return Self::default();
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1212,13 +1207,13 @@ mod tests {
         // The Munich test box: 0.034 km2, well under the cap, cold path as ever.
         let munich = LLBBox::from_str("48.135635,11.578243,48.137225,11.580818").unwrap();
         assert!(bbox_area_m2(munich) < PRECOMPUTE_MAX_AREA_M2);
-        let cfg = pipeline_config(&args, munich, bbox_area_m2(munich)).expect("a token is set");
+        let cfg = pipeline_config(&args, munich).expect("a token is set");
         assert!(cfg.cache_only.is_none(), "a small box still fetches");
-        // A small world turned on the map reads a box twice its size, and still fetches.
+        // A small world turned on the map fetches a box past the cap, which decides.
         let turned = LLBBox::from_str("48.134835,11.577043,48.138025,11.582018").unwrap();
         assert!(bbox_area_m2(turned) > PRECOMPUTE_MAX_AREA_M2);
-        let cfg = pipeline_config(&args, turned, bbox_area_m2(munich)).expect("a token is set");
-        assert!(cfg.cache_only.is_none(), "the world's own size decides");
+        let cfg = pipeline_config(&args, turned).expect("a token is set");
+        assert!(cfg.cache_only.is_some(), "the box fetched sets the cost");
 
         // An ordinary Arnis selection, about 1 km2, is thirty times the cap.
         let big = LLBBox::from_str("48.130000,11.570000,48.139000,11.583400").unwrap();
@@ -1227,7 +1222,7 @@ mod tests {
             area > PRECOMPUTE_MAX_AREA_M2,
             "{area} m2 must be over the cap"
         );
-        let cfg = pipeline_config(&args, big, area).expect("a token is set");
+        let cfg = pipeline_config(&args, big).expect("a token is set");
         let why = cfg.cache_only.expect("a box this size may not fetch");
         // The first line is all the status line shows, so it has to fit one and
         // to carry the way out on its own; the numbers and the reason behind

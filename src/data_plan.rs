@@ -42,6 +42,21 @@ impl DataPlan {
     }
 }
 
+/// Whether a run of `bbox` reads everything from disk, what the plan leaves out too.
+pub fn on_disk(root: &Path, args: &Args, bbox: LLBBox) -> bool {
+    let mut read = plan(root, args, bbox);
+    // Terrain only reads the map too, for its water and nature.
+    if args.skip_objects() && !args.skip_osm() {
+        push_osm(&mut read, root, args, bbox);
+    }
+    let canopy = args.canopy_height && args.body.is_earth();
+    read.on_disk()
+        && (!canopy || {
+            let (_, _, gw, gh) = crate::elevation::compute_grid_dims(&bbox, args.scale);
+            crate::canopy::cached_in(root, &bbox, gw, gh)
+        })
+}
+
 // Bake sizes, as multiples of the .pbf they come from. Measured 2026-10 on
 // Geofabrik extracts (docs/11, work/p4-archive, the p6-bake measurements).
 
@@ -136,6 +151,56 @@ fn count(source: &'static str, files: Option<Vec<PathBuf>>, typical: u64) -> Ite
     }
 }
 
+/// The map's item: the extract, the file, the local archive's cells or the cached tiles.
+fn push_osm(out: &mut DataPlan, root: &Path, args: &Args, bbox: LLBBox) {
+    if let Some(src) = crate::osm_pbf::Source::from_args(args) {
+        let e = crate::osm_pbf::plan(root, &src, bbox);
+        out.items.push(Item {
+            source: "osm",
+            cached: usize::from(e.downloaded) + usize::from(e.baked),
+            cached_bytes: e.bytes.unwrap_or(0) + e.bake_bytes.unwrap_or(0),
+            total: 2,
+            // A bake is cut locally; only the extract downloads, and its
+            // size is known once on disk or once a download or HEAD saw it.
+            missing_bytes: if e.downloaded {
+                Some(0)
+            } else {
+                e.download_bytes
+            },
+        });
+        out.extract = Some(e);
+    } else if let Some(file) = &args.file {
+        let item = count("osm", Some(vec![PathBuf::from(file)]), 0);
+        out.items.push(Item {
+            missing_bytes: None,
+            ..item
+        });
+    } else if args.no_tile_archive {
+        out.items.push(count("osm", None, 0));
+    } else if let Some(dir) = crate::overture::pmtiles::local_path(&args.osm_tiles_url) {
+        // A local archive is read in place: a tile is there when an
+        // archive in the folder holds its cell, and nothing downloads.
+        let cov = crate::osm_tiles::local_coverage(&dir, &bbox);
+        out.items.push(Item {
+            source: "osm",
+            cached: cov.as_ref().map_or(0, |c| c.covered),
+            cached_bytes: cov.as_ref().map_or(0, |c| {
+                c.archives
+                    .iter()
+                    .filter(|a| a.covers)
+                    .filter_map(|a| a.bytes)
+                    .sum()
+            }),
+            total: cov.as_ref().map_or(0, |c| c.tiles),
+            missing_bytes: None,
+        });
+        out.local_archive = cov;
+    } else {
+        let files = crate::osm_tiles::cache_files(root, &args.osm_tiles_url, &bbox);
+        out.items.push(count("osm", files, TYPICAL_OSM_TILE));
+    }
+}
+
 /// The elevation tiles (or their 404 markers) a run reads, when it reads any.
 fn elevation_files(root: &Path, args: &Args, bbox: &LLBBox) -> Option<Vec<PathBuf>> {
     if !(args.terrain() && args.body.is_earth()) {
@@ -171,52 +236,7 @@ pub fn plan(root: &Path, args: &Args, bbox: LLBBox) -> DataPlan {
         ..DataPlan::default()
     };
     if !args.skip_objects() {
-        if let Some(src) = crate::osm_pbf::Source::from_args(args) {
-            let e = crate::osm_pbf::plan(root, &src, bbox);
-            out.items.push(Item {
-                source: "osm",
-                cached: usize::from(e.downloaded) + usize::from(e.baked),
-                cached_bytes: e.bytes.unwrap_or(0) + e.bake_bytes.unwrap_or(0),
-                total: 2,
-                // A bake is cut locally; only the extract downloads, and its
-                // size is known once on disk or once a download or HEAD saw it.
-                missing_bytes: if e.downloaded {
-                    Some(0)
-                } else {
-                    e.download_bytes
-                },
-            });
-            out.extract = Some(e);
-        } else if let Some(file) = &args.file {
-            let item = count("osm", Some(vec![PathBuf::from(file)]), 0);
-            out.items.push(Item {
-                missing_bytes: None,
-                ..item
-            });
-        } else if args.no_tile_archive {
-            out.items.push(count("osm", None, 0));
-        } else if let Some(dir) = crate::overture::pmtiles::local_path(&args.osm_tiles_url) {
-            // A local archive is read in place: a tile is there when an
-            // archive in the folder holds its cell, and nothing downloads.
-            let cov = crate::osm_tiles::local_coverage(&dir, &bbox);
-            out.items.push(Item {
-                source: "osm",
-                cached: cov.as_ref().map_or(0, |c| c.covered),
-                cached_bytes: cov.as_ref().map_or(0, |c| {
-                    c.archives
-                        .iter()
-                        .filter(|a| a.covers)
-                        .filter_map(|a| a.bytes)
-                        .sum()
-                }),
-                total: cov.as_ref().map_or(0, |c| c.tiles),
-                missing_bytes: None,
-            });
-            out.local_archive = cov;
-        } else {
-            let files = crate::osm_tiles::cache_files(root, &args.osm_tiles_url, &bbox);
-            out.items.push(count("osm", files, TYPICAL_OSM_TILE));
-        }
+        push_osm(&mut out, root, args, bbox);
     }
     if let Some(files) = elevation_files(root, args, &bbox) {
         out.items
@@ -295,21 +315,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let bbox = LLBBox::from_str(BBOX).unwrap();
-        let a = args(&["--mode=terrain-only", "--canopy-height=false"]);
-        assert!(!plan(root, &a, bbox).on_disk());
+        // Terrain only from a local file, so the map is on disk from the start.
+        let file = root.join("area.osm");
+        touch(&file, 10);
+        let file = format!("--file={}", file.display());
+        let a = args(&["--mode=terrain-only", "--canopy-height=false", &file]);
+        assert!(!on_disk(root, &a, bbox));
         for f in elevation_files(root, &a, &bbox).unwrap() {
             touch(&f, 10);
         }
-        assert!(
-            !plan(root, &a, bbox).on_disk(),
-            "land cover is still missing"
-        );
+        assert!(!on_disk(root, &a, bbox), "land cover is still missing");
         for f in crate::land_cover::cache_files(root, &bbox) {
             touch(&f, 10);
         }
-        assert!(plan(root, &a, bbox).on_disk());
-        // Without an archive index the map cannot be read offline.
-        assert!(!plan(root, &args(&["--mode=geo-terrain"]), bbox).on_disk());
+        assert!(on_disk(root, &a, bbox));
+        // Canopy heights are read too when they are on, and none of them is cached.
+        let canopy = args(&["--mode=terrain-only", "--canopy-height=true", &file]);
+        assert!(!on_disk(root, &canopy, bbox));
+        // Terrain only still reads the map, which without an archive index is not on disk.
+        let archive = args(&["--mode=terrain-only", "--canopy-height=false"]);
+        assert!(!on_disk(root, &archive, bbox));
     }
 
     #[test]

@@ -907,7 +907,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         }
         mapillary::FacadeJob::default()
     } else {
-        mapillary::FacadeJob::start_sized(&args, effective_bbox, selection)
+        mapillary::FacadeJob::start(&args, effective_bbox)
     };
     if facade_job.is_running() {
         println!(

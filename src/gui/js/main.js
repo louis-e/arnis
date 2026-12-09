@@ -18,7 +18,7 @@ import {
   initRunControls, initCellMenu, notePiece, clearPieces, dropStalePieces, resetPieces, showRunControls,
   initJobPlan, schedulePlan, planPieces, planPending, isPiecesJob, selectWithRing,
   setPlanMask, hasPlanMask, refreshStretch,
-  initDataPanel, initProjects, resumeJob, placeForRun, groundLevelFor, turnBlocks, turnChoice,
+  initDataPanel, refreshDataPlan, initProjects, resumeJob, placeForRun, groundLevelFor, turnBlocks, turnChoice,
 } from './meld-features.js';
 import { sizeRequest, formatSizeRange, ringsKm2 } from './world-size.js';
 
@@ -1697,11 +1697,10 @@ function initSettings() {
     prefetch: () => startGeneration(true, true),
     area: () => (selectedBBox && selectedBBox !== "0.000000 0.000000 0.000000 0.000000" ? selectedBBox : ""),
     plan: () => {
-      const mode = document.getElementById("generation-mode-select").value;
       return {
         worldScale: parseFloat(document.getElementById("scale-value-slider").value),
-        terrainEnabled: mode === "geo-terrain" || mode === "terrain-only",
-        skipOsmObjects: mode === "terrain-only",
+        // The mode as the run takes it, which Align's measured turn is kept under.
+        generationMode: document.getElementById("generation-mode-select").value,
         canopyHeightEnabled: document.getElementById("canopy-height-toggle").checked,
         lidarEnabled: liveLaser("lidar-toggle"),
         gardenDetailEnabled: liveLaser("garden-detail-toggle"),
@@ -4554,6 +4553,8 @@ async function runTurnPreview() {
     turnBusy = false;
   }
   if (turnRequest === request && corners) postToMap({ type: 'turnPreview', corners });
+  // A plan on show was made before the turn was known.
+  if (turnRequest === request && request.args.alignToStreets) refreshDataPlan();
   if (turnPending) {
     turnPending = false;
     runTurnPreview();

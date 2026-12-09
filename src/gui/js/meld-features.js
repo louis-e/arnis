@@ -1199,6 +1199,12 @@ const SOURCE_NAMES = { osm: 'Map data', elevation: 'Elevation', land_cover: 'Lan
 
 // `area()` is the selected bbox; `plan()` the settings a run's plan depends on; `baking(on)` hears
 // a Download & Bake start and end.
+// Plans the shown Download Plan again, as when Align's turn arrives after it was made.
+let planAgain = () => {};
+export function refreshDataPlan() {
+  planAgain();
+}
+
 export function initDataPanel({ invoke, area, plan, prefetch, baking = () => {} }) {
   const needArea = () => t('meld_select_area', 'Select an area on the map first.');
   const list = el('meld-prepare-list');
@@ -1255,8 +1261,10 @@ export function initDataPanel({ invoke, area, plan, prefetch, baking = () => {} 
   };
   // The path line is built from a stored path, so a language switch only redraws it.
   window.addEventListener('arnis-localized', showPath);
+  let shown = false;
   const check = async (ready = false) => {
     if (!area()) return say(out, needArea());
+    shown = true;
     try {
       const p = await invoke('gui_data_plan', { bboxText: area(), ...plan() });
       const rows = p.items.map((i) => {
@@ -1274,6 +1282,7 @@ export function initDataPanel({ invoke, area, plan, prefetch, baking = () => {} 
     }
   };
   el('meld-plan-show').addEventListener('click', () => check());
+  planAgain = () => { if (shown && !prefetching) check(); };
   el('meld-plan-open').addEventListener('click', () => cacheRoot && invoke('gui_show_in_folder', { path: cacheRoot }).catch(() => {}));
 
   // Download now: a run with --prewarm fills the caches and writes no world. The run's own

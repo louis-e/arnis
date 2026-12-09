@@ -50,6 +50,12 @@ assert.ok(body('refreshAlignStreets').includes('refreshTurnRows()'));
 // The data plan counts what the run reads: the turned area, not the selection.
 assert.ok(main.includes('rotationAngle: isOneWorldEnabled() || selectedShapes ? 0 : currentTurn().angle'));
 assert.ok(main.includes('alignToStreets: !isOneWorldEnabled() && !selectedShapes && currentTurn().align'));
+// The plan sends the run's mode, so Align's measured turn is found, and is made again when it arrives.
+assert.ok(main.includes('generationMode: document.getElementById("generation-mode-select").value,'));
+assert.ok(!/terrainEnabled|skipOsmObjects/.test(main), 'no mode rebuilt from switches');
+assert.ok(body('runTurnPreview').includes('request.args.alignToStreets) refreshDataPlan();'));
+const meld = fs.readFileSync(new URL('js/meld-features.js', gui), 'utf8');
+assert.ok(meld.includes("planAgain = () => { if (shown && !prefetching) check(); };"), 'only a plan already on show');
 // The run and the map's outline read the same choice.
 assert.ok(main.includes('var turn = currentTurn();'), 'the run sends what the rows show');
 assert.ok(body('turnRequestNow').includes('currentTurn()'), 'the outline follows the same choice');

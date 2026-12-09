@@ -2626,8 +2626,7 @@ fn archive_folder(folder: &str) -> Result<PathBuf, String> {
 fn gui_data_plan(
     bbox_text: String,
     world_scale: f64,
-    terrain_enabled: bool,
-    skip_osm_objects: bool,
+    generation_mode: String,
     canopy_height_enabled: bool,
     lidar_enabled: bool,
     garden_detail_enabled: bool,
@@ -2644,13 +2643,8 @@ fn gui_data_plan(
     let mut args = window_flag_args(&flags, false, "java", false)?;
     crate::args::validate_scale(world_scale)?;
     args.scale = world_scale;
-    args.mode = if skip_osm_objects {
-        crate::args::GenerationMode::TerrainOnly
-    } else if terrain_enabled {
-        crate::args::GenerationMode::GeoTerrain
-    } else {
-        crate::args::GenerationMode::GeoOnly
-    };
+    // As the turn preview and the run take it, so Align's measured turn is found.
+    args.mode = crate::args::GenerationMode::from_name(&generation_mode);
     args.canopy_height = canopy_height_enabled;
     args.lidar = lidar_enabled;
     args.garden_detail = garden_detail_enabled;
@@ -3754,8 +3748,7 @@ fn gui_start_generation(
             // now and is collected just before the buildings.
             // Offline, as in run_cli, there is no street-level imagery to fetch.
             if !crate::net::offline() && !args.prewarm {
-                generation_options.facades =
-                    crate::mapillary::FacadeJob::start_sized(&args, bbox, selection);
+                generation_options.facades = crate::mapillary::FacadeJob::start(&args, bbox);
             }
             let generation_options = generation_options;
 

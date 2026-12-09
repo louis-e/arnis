@@ -44,7 +44,7 @@ impl TurnedArea {
         }
         if args.offline || crate::net::offline() {
             let root = crate::elevation::cache::user_cache_dir().unwrap_or_default();
-            if !crate::data_plan::plan(&root, args, area.data_bbox).on_disk() {
+            if !crate::data_plan::on_disk(&root, args, area.data_bbox) {
                 return Err("the run is offline and the turned area is not all cached".to_string());
             }
         }
