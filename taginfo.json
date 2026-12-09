@@ -1216,6 +1216,51 @@
             "description": "Gives a chair lift's chairs a coloured glass bubble."
         },
         {
+            "key": "piste:type",
+            "value": "downhill",
+            "description": "Generates a groomed snow run, as a line or an area, cut through the forest, with edge poles in the run's colour and a board with its number and name at the top."
+        },
+        {
+            "key": "piste:type",
+            "value": "nordic",
+            "description": "Generates a groomed cross-country track with classic grooves and a skating lane by piste:grooming, and marker poles along one side."
+        },
+        {
+            "key": "piste:type",
+            "value": "sled",
+            "description": "Generates a narrow groomed sled run cut through the forest."
+        },
+        {
+            "key": "piste:type",
+            "value": "connection",
+            "description": "Generates a short groomed link between runs and lifts."
+        },
+        {
+            "key": "piste:type",
+            "value": "playground",
+            "description": "Generates a groomed snow area for a ski school or a snow park."
+        },
+        {
+            "key": "piste:difficulty",
+            "description": "Sets a run's default width and the colour of its poles and board, by the regional convention."
+        },
+        {
+            "key": "piste:grooming",
+            "description": "Lays classic grooves and a skating lane on cross-country tracks, moguls or loose snow on downhill runs, and leaves backcountry tracks unbuilt."
+        },
+        {
+            "key": "piste:width",
+            "description": "Sets the width of a run mapped as a line."
+        },
+        {
+            "key": "piste:name",
+            "description": "Printed on the board at the top of the run."
+        },
+        {
+            "key": "piste:ref",
+            "description": "Printed on the board at the top of the run."
+        },
+        {
             "key": "power",
             "description": "Generates power infrastructure: lines, pylons, poles and generators, skipping anything underground or in a tunnel."
         },
@@ -1795,12 +1840,12 @@
         {
             "key": "leisure",
             "value": "playground",
-            "description": "Generates playground areas with play equipment and safety surfaces."
+            "description": "Generates playground areas, with play equipment on sand pads where it fits clear of paths, furniture and the edge."
         },
         {
             "key": "leisure",
             "value": "recreation_ground",
-            "description": "Generates recreation areas with play equipment and appropriate surfaces."
+            "description": "Generates recreation areas with their surface; playgrounds in them are mapped on their own."
         },
         {
             "key": "leisure",
