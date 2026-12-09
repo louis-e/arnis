@@ -1049,7 +1049,11 @@ mod tests {
             &ctx,
             2,
         );
-        let inside = blocks_at(&editor, &way, 1);
+        // The window lining of an empty shell stands on its floor; it is no furniture.
+        let inside: Vec<Block> = blocks_at(&editor, &way, 1)
+            .into_iter()
+            .filter(|&b| !matches!(b, GRAY_CONCRETE | CYAN_TERRACOTTA))
+            .collect();
         assert!(
             inside.is_empty(),
             "an empty shell: {:?}",

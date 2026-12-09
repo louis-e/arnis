@@ -10308,7 +10308,6 @@ fn render_entrance(
     plan: &EntrancePlan,
     config: &BuildingConfig,
     facade: &FacadePlan,
-    floor: &FnvHashSet<(i32, i32)>,
     args: &Args,
 ) {
     let (nx, nz) = plan.normal;
@@ -10451,25 +10450,8 @@ fn render_entrance(
             for t in 0..leaves {
                 let (x, z) = cell(t);
                 let h = y0 + 3 + abs;
+                // No lining behind a fanlight: it would hang over the doorway.
                 editor.set_block_with_properties_absolute(glass.clone(), x, h, z, None, Some(&[]));
-                // An empty shell lines its glass two blocks in, on its own open floor, as the windows are.
-                let open = |c: (i32, i32)| {
-                    floor.contains(&c)
-                        && editor
-                            .get_block_absolute(c.0, h, c.1)
-                            .is_none_or(|b| b == AIR)
-                };
-                let (inner, second) = ((x - nx, z - nz), (x - 2 * nx, z - 2 * nz));
-                if config.lined_windows() && open(inner) && open(second) {
-                    editor.set_block_absolute(
-                        window_lining(config.window_block),
-                        second.0,
-                        h,
-                        second.1,
-                        Some(&[AIR]),
-                        None,
-                    );
-                }
             }
         }
         let from = jambs.iter().copied().min().unwrap_or(0).min(0);
@@ -10971,6 +10953,7 @@ fn build_wall_ring(
     building_passages: &CoordinateBitmap,
     facade: &FacadePlan,
     floor_cells: Option<&FnvHashSet<(i32, i32)>>,
+    lining_footprints: Option<&CoordinateBitmap>,
 ) -> (Vec<(i32, i32)>, i32, Vec<WallSegmentKind>) {
     // Count of generated wall coordinates; the caller only needs to know the ring is non-empty.
     let mut corner_count: i32 = 0;
@@ -10984,8 +10967,17 @@ fn build_wall_ring(
     let footings = plan_footings(editor, &columns, config, args, building_passages);
     let door_backs = door_back_cells(&columns, facade);
     let head = config.start_y_offset + 2;
+    let liner = LiningPlan::new(
+        config,
+        &columns,
+        facade,
+        building_passages,
+        floor_cells,
+        &ring_cells,
+        lining_footprints,
+    );
 
-    for (wc, footing) in columns.iter().zip(&footings) {
+    for (i, (wc, footing)) in columns.iter().zip(&footings).enumerate() {
         let (bx, bz) = (wc.x, wc.z);
         let kind = &mut segments[wc.seg];
         // Passages only apply to ground-level buildings; elevated
@@ -11070,25 +11062,6 @@ fn build_wall_ring(
             floor_cells,
             &ring_cells,
         );
-        // Two blocks in behind punched glass in an empty shell: a dark room, never daylight.
-        let lining = floor_cells
-            .filter(|_| {
-                config.lined_windows()
-                    && wc.normal != (0, 0)
-                    && !flat
-                    && !is_passage
-                    && !col.party_throughout()
-            })
-            .and_then(|f| {
-                let open = |c: (i32, i32)| f.contains(&c) && !ring_cells.contains(&c);
-                let second = (inner.0 - wc.normal.0, inner.1 - wc.normal.1);
-                (open(inner) && open(second)).then_some(second)
-            });
-        let door_rows = if facade.is_door(bx, bz) {
-            config.start_y_offset + 2
-        } else {
-            i32::MIN
-        };
         // Entrances and shop windows keep the room behind them open.
         let shop = config.shopfront_column(col);
         let backing_from = if shop {
@@ -11159,11 +11132,9 @@ fn build_wall_ring(
                 }
             }
             let clear_of_doors = |c: &(i32, i32)| h > head || !door_backs.contains(c);
-            if let Some((cx, cz)) = lining.filter(|c| {
-                glazed && h > door_rows && !(shop && h <= config.lobby_top()) && clear_of_doors(c)
-            }) {
+            if let Some((cx, cz)) = liner.at(i, h) {
                 editor.set_block_absolute(
-                    window_lining(block),
+                    window_lining(config.window_block),
                     cx,
                     h + config.abs_terrain_offset,
                     cz,
@@ -11434,6 +11405,178 @@ fn build_footing(
         };
         editor.set_block_absolute(block, bx, y + abs, bz, None, None);
     }
+}
+
+/// Lining of an empty shell's punched windows: floor-to-ceiling panels two in, clear of others' glass and doors.
+struct LiningPlan<'a> {
+    config: &'a BuildingConfig,
+    columns: &'a [WallColumn],
+    facades: Vec<ColumnFacade>,
+    cells: Vec<Option<(i32, i32)>>,
+    doors: Vec<bool>,
+    by_run: FnvHashMap<(usize, i32), usize>,
+    inner_of: FnvHashMap<(i32, i32), Vec<usize>>,
+    door_path: FnvHashSet<(i32, i32)>,
+    memo: RefCell<FnvHashMap<(usize, i32), bool>>,
+}
+
+impl<'a> LiningPlan<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        config: &'a BuildingConfig,
+        columns: &'a [WallColumn],
+        facade: &FacadePlan,
+        building_passages: &CoordinateBitmap,
+        floor_cells: Option<&FnvHashSet<(i32, i32)>>,
+        ring_cells: &FnvHashSet<(i32, i32)>,
+        footprints: Option<&CoordinateBitmap>,
+    ) -> Self {
+        let facades: Vec<ColumnFacade> = columns.iter().map(|c| c.facade(facade)).collect();
+        let doors: Vec<bool> = columns.iter().map(|c| facade.is_door(c.x, c.z)).collect();
+        let mut inner_of: FnvHashMap<(i32, i32), Vec<usize>> = FnvHashMap::default();
+        let mut door_path = FnvHashSet::default();
+        for (i, c) in columns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.normal != (0, 0))
+        {
+            let inner = (c.x - c.normal.0, c.z - c.normal.1);
+            inner_of.entry(inner).or_default().push(i);
+            if doors[i] {
+                door_path.insert(inner);
+                door_path.insert((inner.0 - c.normal.0, inner.1 - c.normal.1));
+            }
+        }
+        let lined = config.lined_windows() && floor_cells.is_some() && footprints.is_some();
+        let cells = columns
+            .iter()
+            .zip(&facades)
+            .map(|(c, col)| {
+                let (f, fp) = (floor_cells?, footprints?);
+                if !lined
+                    || c.normal == (0, 0)
+                    || config.is_flat_column(c.x, c.z)
+                    || building_passages.contains(c.x, c.z)
+                    || col.party_throughout()
+                {
+                    return None;
+                }
+                let open = |p: (i32, i32)| f.contains(&p) && !ring_cells.contains(&p);
+                let inner = (c.x - c.normal.0, c.z - c.normal.1);
+                let cell = (inner.0 - c.normal.0, inner.1 - c.normal.1);
+                // Another building or part close by may build its own wall through the cell after this one.
+                let own = (-1..=1).all(|dx| {
+                    (-1..=1).all(|dz| {
+                        let p = (cell.0 + dx, cell.1 + dz);
+                        !fp.contains(p.0, p.1) || f.contains(&p) || ring_cells.contains(&p)
+                    })
+                });
+                (open(inner) && open(cell) && own).then_some(cell)
+            })
+            .collect();
+        let by_run = columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| ((c.run, c.pos), i))
+            .collect();
+        Self {
+            config,
+            columns,
+            facades,
+            cells,
+            doors,
+            by_run,
+            inner_of,
+            door_path,
+            memo: RefCell::new(FnvHashMap::default()),
+        }
+    }
+
+    /// Rows of storey `s`, 0 the ground floor, between its floor and the floor above.
+    fn rows(&self, s: i32) -> std::ops::RangeInclusive<i32> {
+        let c = self.config;
+        let base = c.start_y_offset + c.grammar_anchor();
+        let lo = if s == 0 {
+            c.start_y_offset + 1
+        } else {
+            base + s * c.floor_cycle + 1
+        };
+        let hi = (base + (s + 1) * c.floor_cycle - 1).min(c.start_y_offset + c.building_height);
+        lo..=hi
+    }
+
+    /// Glass of column `j` in storey `s` that looks into the room: not a door's own rows, not a shop or lobby.
+    fn glazed_in(&self, j: usize, s: i32) -> bool {
+        let c = self.config;
+        let col = self.facades[j];
+        let shop = c.shopfront_column(col);
+        self.rows(s).any(|r| {
+            glazed_at(r, c, col)
+                && !(self.doors[j] && r <= c.start_y_offset + 2)
+                && !(shop && r <= c.lobby_top())
+        })
+    }
+
+    fn panel(&self, i: usize, s: i32) -> bool {
+        if let Some(&v) = self.memo.borrow().get(&(i, s)) {
+            return v;
+        }
+        let v = self.decide(i, s);
+        self.memo.borrow_mut().insert((i, s), v);
+        v
+    }
+
+    fn decide(&self, i: usize, s: i32) -> bool {
+        let Some(cell) = self.cells[i] else {
+            return false;
+        };
+        let c = self.config;
+        if (s == 0 && (self.doors[i] || self.door_path.contains(&cell)))
+            || (c.shopfront_column(self.facades[i]) && *self.rows(s).start() <= c.lobby_top())
+        {
+            return false;
+        }
+        // Another wall sets its glass or opens its door in this cell.
+        let taken = self.inner_of.get(&cell).is_some_and(|js| {
+            js.iter()
+                .any(|&j| j != i && (self.glazed_in(j, s) || (s == 0 && self.doors[j])))
+        });
+        if taken {
+            return false;
+        }
+        // Behind a window, or behind a pier with windows either side on the same run.
+        let wc = &self.columns[i];
+        let near = |dir: i32| {
+            (1..=3).any(|a| {
+                self.by_run
+                    .get(&(wc.run, wc.pos + dir * a))
+                    .is_some_and(|&j| self.glazed_in(j, s))
+            })
+        };
+        self.glazed_in(i, s) || (near(-1) && near(1))
+    }
+
+    /// The lining cell of column `i` and whether row `h` of it is lined.
+    fn at(&self, i: usize, h: i32) -> Option<(i32, i32)> {
+        let c = self.config;
+        let cell = self.cells[i]?;
+        let lined = if h > c.ground_floor_top() && c.floor_row(h) == 0 {
+            // A floor line between two lined storeys, where the shell has no slab.
+            let s = storey_of(c, h);
+            self.panel(i, s) && self.panel(i, s - 1)
+        } else {
+            self.panel(i, storey_of(c, h).max(0))
+        };
+        lined.then_some(cell)
+    }
+}
+
+/// Row of the top storey's floor slab; None without one, where a lining down to the ground could meet a door.
+fn top_storey_floor(config: &BuildingConfig) -> Option<i32> {
+    let first = config.start_y_offset + config.grammar_anchor() + config.floor_cycle;
+    let top = config.start_y_offset + config.building_height;
+    (config.building_height > config.floor_cycle && first < top)
+        .then(|| first + (top - 1 - first) / config.floor_cycle.max(1) * config.floor_cycle)
 }
 
 /// The cell just inside each door of a ring, which nothing set behind glass may fill below the door head.
@@ -19086,6 +19229,9 @@ pub fn generate_buildings(
         effective_passages,
         &facade,
         Some(room_fill),
+        group_other_cells
+            .is_empty()
+            .then_some(ctx.building_footprints),
     );
     let loggia_cells = facade_kit::generate_loggias(editor, element, &config, &facade, room_fill);
 
@@ -19102,6 +19248,7 @@ pub fn generate_buildings(
                     has_sloped_roof,
                     effective_passages,
                     &empty_facade,
+                    None,
                     None,
                 );
             }
@@ -19122,7 +19269,7 @@ pub fn generate_buildings(
 
     // Entrance doors overwrite the freshly built wall columns.
     for plan in &entrance_plans {
-        render_entrance(editor, plan, &config, &facade, room_fill, args);
+        render_entrance(editor, plan, &config, &facade, args);
     }
     // A mapped entrance node sets a door of its own where it was mapped,
     // which the stepped wall no longer overwrites: the building's door
@@ -20176,7 +20323,7 @@ fn generate_building_roof(
         short_eave: region == BuildingRegion::Europe && town_block,
         blocked: eave_blocked,
         beside_others,
-        lined_attic: config.lined_windows(),
+        lined_attic: top_storey_floor(config).filter(|_| config.lined_windows()),
         party: party_edge,
         // A mansard keeps its eaves and dormers, as no slab roof can stand in for it.
         turned: outline_turned && style.roof_type != RoofType::Mansard,
@@ -21676,8 +21823,8 @@ struct RoofTrim {
     blocked: FnvHashSet<(i32, i32)>,
     /// Other buildings' cells beside the roof, which no gable window faces.
     beside_others: FnvHashSet<(i32, i32)>,
-    /// Gable windows look into an empty attic, lined as the walls' windows are.
-    lined_attic: bool,
+    /// Gable windows look into an empty attic, lined as the walls' windows are, from this floor row up.
+    lined_attic: Option<i32>,
     /// Cells just off the roof against a neighbour as tall as the walls: a party wall, where
     /// the roof keeps its height instead of falling to an eave.
     party: FnvHashSet<(i32, i32)>,
@@ -22718,7 +22865,7 @@ fn place_gable_windows(
                 .iter()
                 .find(|&&(dx, dz)| !own.contains(&(x + dx, z + dz)))
                 .map(|&(dx, dz)| (x - 2 * dx, z - 2 * dz))
-                .filter(|c| config.trim.lined_attic && own.contains(c));
+                .filter(|c| config.trim.lined_attic.is_some() && own.contains(c));
             for &r in rows {
                 editor.set_block_absolute(glass, x, r + abs, z, Some(&[wall]), None);
                 if let Some((lx, lz)) = inward {
@@ -22728,6 +22875,19 @@ fn place_gable_windows(
                         r + abs,
                         lz,
                         Some(&[AIR]),
+                        None,
+                    );
+                }
+            }
+            // Down to the top storey's floor, so the lining never hangs in the open attic.
+            if let (Some((lx, lz)), Some(floor)) = (inward, config.trim.lined_attic) {
+                for y in floor + 1..r0 {
+                    editor.set_block_absolute(
+                        window_lining(glass),
+                        lx,
+                        y + abs,
+                        lz,
+                        Some(&[AIR, LIGHT]),
                         None,
                     );
                 }
@@ -32608,6 +32768,7 @@ mod style_tests {
             &passages,
             &facade,
             Some(&floor),
+            None,
         );
         generate_window_frames(&mut editor, &way, config, &passages, &facade, None);
         generate_window_life(
@@ -35251,7 +35412,18 @@ mod facade_integration_tests {
                 })
                 .collect();
             assert!(!glass.is_empty(), "way {id}: no windows");
+            // A doorway keeps the room behind its fanlight open.
+            let door_y = |x: i32| {
+                (0..8).find(|&y| {
+                    world
+                        .get(&(x, y, 20))
+                        .is_some_and(|b| b.name().ends_with("_door"))
+                })
+            };
             for (x, y) in glass {
+                if door_y(x).is_some_and(|d| y <= d + 4) {
+                    continue;
+                }
                 assert!(
                     world.get(&(x, y, 22)).is_some_and(|&b| b != AIR),
                     "way {id}: daylight behind the window at ({x}, {y})"
@@ -35296,6 +35468,134 @@ mod facade_integration_tests {
             doors > 0 && lined > 0,
             "{doors} doors, {lined} lining blocks"
         );
+    }
+
+    fn is_lining(b: Block) -> bool {
+        matches!(b, GRAY_CONCRETE | CYAN_TERRACOTTA)
+    }
+
+    /// Lining standing where a wall's set-back glass belongs: just inside a wall cell left open under its lintel.
+    fn lining_in_glass_cells(
+        world: &HashMap<(i32, i32, i32), Block>,
+        (x0, z0, x1, z1): (i32, i32, i32, i32),
+    ) -> Vec<(i32, i32, i32)> {
+        let ring = |x: i32, z: i32| {
+            ((x == x0 || x == x1) && (z0..=z1).contains(&z))
+                || ((z == z0 || z == z1) && (x0..=x1).contains(&x))
+        };
+        let open = |x: i32, y: i32, z: i32| world.get(&(x, y, z)).is_none_or(|&b| b == AIR);
+        // The ground floor slab may be of the lining's block.
+        let slab = world
+            .iter()
+            .filter(|&(&(x, _, z), &b)| x > x0 && x < x1 && z > z0 && z < z1 && b != AIR)
+            .map(|(&(_, y, _), _)| y)
+            .min()
+            .unwrap_or(0);
+        let mut out: Vec<_> = world
+            .iter()
+            .filter(|&(&(x, y, z), &b)| {
+                is_lining(b)
+                    && y > slab
+                    && x > x0
+                    && x < x1
+                    && z > z0
+                    && z < z1
+                    && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
+                        let (rx, rz) = (x + dx, z + dz);
+                        ring(rx, rz)
+                            && open(rx, y, rz)
+                            && (1..=3).any(|d| !open(rx, y + d, rz))
+                            && (1..=2).any(|d| !open(rx, y - d, rz))
+                    })
+            })
+            .map(|(&c, _)| c)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    // Four blocks deep: each wall's lining would sit where the other wall sets its glass.
+    #[test]
+    fn lining_leaves_the_far_walls_glass_in_a_narrow_building() {
+        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "4")];
+        for id in 770..776u64 {
+            let world = way_world(
+                berlin(),
+                &rect_way(id, 10, 20, 45, 23, flats),
+                &[(10, 20, 45, 23)],
+            );
+            let bad = lining_in_glass_cells(&world, (10, 20, 45, 23));
+            assert!(bad.is_empty(), "way {id}: lining in glass cells {bad:?}");
+        }
+    }
+
+    // Beside a corner the lining two blocks in is the side wall's glass cell.
+    #[test]
+    fn lining_leaves_the_side_walls_glass_at_a_corner() {
+        for id in 780..790u64 {
+            let kind = if id % 2 == 0 { "house" } else { "apartments" };
+            let tags: &[(&str, &str)] = &[("building", kind), ("building:levels", "2")];
+            let world = way_world(
+                berlin(),
+                &rect_way(id, 10, 20, 16, 26, tags),
+                &[(10, 20, 16, 26)],
+            );
+            let bad = lining_in_glass_cells(&world, (10, 20, 16, 26));
+            assert!(bad.is_empty(), "{kind} {id}: lining in glass cells {bad:?}");
+        }
+    }
+
+    // A lining panel stands on the floor of its storey, never hanging at window height.
+    #[test]
+    fn window_lining_stands_on_the_floor() {
+        let kinds: [&[(&str, &str)]; 3] = [
+            &[("building", "apartments"), ("building:levels", "4")],
+            &[("building", "house"), ("building:levels", "2")],
+            &[
+                ("building", "apartments"),
+                ("building:levels", "5"),
+                ("start_date", "1900"),
+            ],
+        ];
+        let mut lined = 0;
+        for id in 760..766u64 {
+            for tags in kinds {
+                let world = dwelling_world(berlin(), id, tags);
+                // Two blocks in from the ring (10, 20)-(45, 36), not three in from another wall,
+                // where a shop's backdrop stands.
+                let two_in = |x: i32, z: i32| {
+                    let mut d = [x - 10, 45 - x, z - 20, 36 - z];
+                    d.sort_unstable();
+                    d[0] == 2 && d[1] != 3
+                };
+                // Under cover: a flat roof's deck can be of the lining's block too.
+                let covered = |x: i32, y: i32, z: i32| {
+                    (1..=12).any(|d| world.get(&(x, y + d, z)).is_some_and(|&b| b != AIR))
+                };
+                for (&(x, y, z), &b) in &world {
+                    // A floor row, where slabs and glass backing may be of the lining's block.
+                    let slab = (11..45)
+                        .flat_map(|x| (21..36).map(move |z| (x, z)))
+                        .filter(|&(x, z)| world.get(&(x, y, z)).is_some_and(|&u| u != AIR))
+                        .count()
+                        > 34 * 15 / 2;
+                    if !is_lining(b) || !two_in(x, z) || !covered(x, y, z) || slab {
+                        continue;
+                    }
+                    lined += 1;
+                    let column: Vec<&str> = (0..y + 3)
+                        .map(|r| world.get(&(x, r, z)).map_or("-", |b| b.name()))
+                        .collect();
+                    assert!(
+                        world
+                            .get(&(x, y - 1, z))
+                            .is_some_and(|&u| u != AIR && u != LIGHT),
+                        "way {id} {tags:?}: lining at ({x}, {y}, {z}) hangs over {column:?}"
+                    );
+                }
+            }
+        }
+        assert!(lined > 0, "no lining");
     }
 
     #[test]
