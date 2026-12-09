@@ -93,6 +93,17 @@ pub fn rotate_world(
     xzbbox: &mut XZBBox,
     ground: &mut Ground,
 ) -> Result<(), String> {
+    rotate_world_onto(angle_degrees, elements, xzbbox, ground, None)
+}
+
+/// `rotate_world` with the area after the turn given: the ground is laid onto `onto` alone.
+pub fn rotate_world_onto(
+    angle_degrees: f64,
+    elements: &mut [ProcessedElement],
+    xzbbox: &mut XZBBox,
+    ground: &mut Ground,
+    onto: Option<XZBBoxRect>,
+) -> Result<(), String> {
     if angle_degrees.abs() < f64::EPSILON {
         return Ok(()); // No rotation needed
     }
@@ -178,16 +189,19 @@ pub fn rotate_world(
             })
             .collect(),
     );
-    let rect = XZBBox::Rect(XZBBoxRect::new(
-        XZPoint {
-            x: new_min_x,
-            z: new_min_z,
-        },
-        XZPoint {
-            x: new_max_x,
-            z: new_max_z,
-        },
-    )?);
+    let rect = XZBBox::Rect(match onto {
+        Some(rect) => rect,
+        None => XZBBoxRect::new(
+            XZPoint {
+                x: new_min_x,
+                z: new_min_z,
+            },
+            XZPoint {
+                x: new_max_x,
+                z: new_max_z,
+            },
+        )?,
+    });
     *xzbbox = match outline {
         Some(polygons) => rect.with_outline(polygons)?,
         None => rect,

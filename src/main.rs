@@ -755,6 +755,14 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         progress_json::done(started);
         return;
     }
+    // A plain selection is turned on the map with the world, so the world keeps straight edges.
+    let selection = effective_bbox;
+    map_transformation::align::settle_selection(&mut args, &selection, preloaded_osm.as_ref());
+    let turned_area = map_transformation::turned_area::TurnedArea::for_run(&args, &selection);
+    if let Some(turned) = &turned_area {
+        effective_bbox = turned.data_bbox;
+        args.bbox = Some(turned.data_bbox);
+    }
     let args = args;
 
     // Heads-up for very large areas: long, memory-heavy (about 6 GB here, the GUI's "very
@@ -763,7 +771,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         const MAX_RECOMMENDED_AREA_KM2: f64 = 200.0;
         // area_km2 assumes Earth's radius, so a Moon bbox reads 13x too large.
         let r = args.body.scale_ratio();
-        let area_km2 = effective_bbox.area_km2() * r * r;
+        let area_km2 = selection.area_km2() * r * r;
         // Blocks, and with them memory, grow with the square of the world scale.
         let at_scale_1 = area_km2 * args.scale * args.scale;
         // Earth only: the coarse fixed scale makes a large area the normal case.
@@ -809,7 +817,8 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
             .unwrap_or_else(world_utils::get_hytale_saves_directory),
         (None, world_editor::WorldFormat::JavaAnvil) => args.path.clone().unwrap_or_default(),
     };
-    if let Err(e) = world_utils::check_run_size(&args, &effective_bbox, world_format, &disk_dir) {
+    // The world has the selection's size, turned or not.
+    if let Err(e) = world_utils::check_run_size(&args, &selection, world_format, &disk_dir) {
         eprintln!("{} {}", "Error:".red().bold(), e.detail);
         exit_failed();
     }
@@ -1083,6 +1092,17 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         args.scale,
     );
 
+    // The turned selection is the area's outline, as a drawn shape is, and what lies wholly
+    // outside it is left out as the parser leaves out what lies outside a selection.
+    let turned_outline = turned_area.as_ref().map(|turned| {
+        let outline = turned.outline(xzbbox.clone()).unwrap_or_else(|e| {
+            eprintln!("{} {}", "Error:".red().bold(), e);
+            exit_failed();
+        });
+        map_transformation::turned_area::TurnedArea::keep_inside(&mut parsed_elements, &outline);
+        outline
+    });
+
     osm_parser::sort_by_priority(&mut parsed_elements);
     bench.mark("sort_priority");
 
@@ -1151,6 +1171,10 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
             exit_failed();
         });
 
+    if let Some(outline) = turned_outline {
+        xzbbox = outline;
+    }
+
     // Transform map (parsed_elements). Operations are defined in a json file
     map_transformation::transform_map(&mut parsed_elements, &mut xzbbox, &mut ground);
     bench.mark("transform_map");
@@ -1167,14 +1191,27 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
 
     // Apply rotation if specified
     if args.rotation.abs() > f64::EPSILON {
-        if let Err(e) = map_transformation::rotate::rotate_world(
+        // A turned selection comes out as the selection's own rectangle.
+        let onto = turned_area
+            .as_ref()
+            .map(|turned| turned.world_rect(&xzbbox))
+            .transpose()
+            .unwrap_or_else(|e| {
+                eprintln!("{} Rotation failed: {}", "Error:".red().bold(), e);
+                exit_failed();
+            });
+        if let Err(e) = map_transformation::rotate::rotate_world_onto(
             args.rotation,
             &mut parsed_elements,
             &mut xzbbox,
             &mut ground,
+            onto,
         ) {
             eprintln!("{} Rotation failed: {}", "Error:".red().bold(), e);
             exit_failed();
+        }
+        if turned_area.is_some() {
+            map_transformation::turned_area::clip_to_world(&mut parsed_elements, &xzbbox);
         }
     }
 
@@ -1207,7 +1244,14 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
                 &pre_rot_bbox,
             );
 
-            Some((sx, sz))
+            // A spot in a corner the turned selection leaves out is brought into the world.
+            Some(match turned_area {
+                Some(_) => map_transformation::turned_area::spawn_in(
+                    &xzbbox.bounding_rect(),
+                    Some((sx, sz)),
+                ),
+                None => (sx, sz),
+            })
         }
         _ => None,
     };
@@ -1230,13 +1274,14 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
             |u| (u.rect[0] + 1, u.rect[1] + 1),
         );
     let java_spawn = spawn_point.or_else(|| {
-        (world_format == world_editor::WorldFormat::JavaAnvil).then(|| {
-            map_transformation::rotate::rotate_xz_point(
+        (world_format == world_editor::WorldFormat::JavaAnvil).then(|| match turned_area {
+            Some(_) => map_transformation::turned_area::spawn_in(&xzbbox.bounding_rect(), None),
+            None => map_transformation::rotate::rotate_xz_point(
                 spawn_x,
                 spawn_z,
                 args.rotation,
                 &pre_rotation_bbox,
-            )
+            ),
         })
     });
     let spawn_y_for_java = java_spawn.map(|(sx, sz)| {

@@ -1205,12 +1205,6 @@ $(document).ready(function () {
 
     // Enable the preview button when data is available
     function enableWorldPreview(data) {
-        // Skip world preview when rotation is active — the preview image covers
-        // the expanded post-rotation MC bbox but the geo bounds are pre-rotation,
-        // so the image would be squeezed incorrectly onto the map.
-        if (Math.abs(window._rotationAngle || 0) >= 0.001) {
-            return;
-        }
         worldOverlayData = data;
         worldPreviewAvailable = true;
         var slider = document.getElementById('world-preview-opacity');
@@ -1461,6 +1455,15 @@ $(document).ready(function () {
         // Calculate Minecraft X and Z coordinates
         var mcX = Math.round(data.min_mc_x + relX * (data.max_mc_x - data.min_mc_x));
         var mcZ = Math.round(data.min_mc_z + relZ * (data.max_mc_z - data.min_mc_z));
+
+        // A turned world: those blocks turned about their centre, as the world was.
+        if (data.turn) {
+            var rad = -data.turn * Math.PI / 180, s = Math.sin(rad), c = Math.cos(rad);
+            var cx = (data.min_mc_x + data.max_mc_x) / 2, cz = (data.min_mc_z + data.max_mc_z) / 2;
+            var dx = mcX - cx, dz = mcZ - cz;
+            mcX = Math.round(dx * c + dz * s + cx);
+            mcZ = Math.round(-dx * s + dz * c + cz);
+        }
 
         // Default Y coordinate (ground level, typically around 64-70)
         var mcY = 100;
@@ -2072,10 +2075,14 @@ $(document).ready(function () {
             refreshShapesRect();
         }
 
-        // Handle rotation preview angle update (store it for preview-skip logic)
+        // The turned area the next run builds, or why it stays unturned.
+        if (event.data && event.data.type === 'turnPreview') {
+            showTurnPreview(event.data);
+        }
+
+        // A new rotation angle
         if (event.data && event.data.type === 'rotatePreview') {
             var angle = event.data.angle || 0;
-            window._rotationAngle = angle;
             // Clear the world preview since it won't align at a different angle
             if (worldOverlayEnabled && Math.abs(angle) >= 0.001) {
                 disableWorldPreview();
@@ -3473,9 +3480,6 @@ $(document).ready(function () {
         display();
     });
 
-    // Store rotation angle for preview-skip logic (no mask drawn)
-    window._rotationAngle = 0;
-
 });
 
 function notifyBboxUpdate() {
@@ -3505,6 +3509,31 @@ function refreshShapesRect() {
         interactive: false, fill: false, weight: 2,
         color: window.arnisPieceStyle.selection, dashArray: window.arnisPieceStyle.selectionDash
     }).addTo(map);
+}
+
+// Align to Streets or a typed angle builds the selection turned on the map: that area dashed,
+// with its angle; unturned, only the reason over the selection.
+var turnLayer = null;
+var turnLabel = null;
+function showTurnPreview(msg) {
+    if (turnLayer) map.removeLayer(turnLayer);
+    if (turnLabel) map.removeLayer(turnLabel);
+    turnLayer = turnLabel = null;
+    if (!msg.text) return;
+    var at;
+    if (msg.corners && msg.corners.length === 4) {
+        turnLayer = L.polygon(msg.corners, {
+            interactive: false, fill: false, weight: 2,
+            color: window.arnisPieceStyle.selection, dashArray: '4, 6'
+        }).addTo(map);
+        at = msg.corners.reduce(function (a, c) { return c[0] > a[0] ? c : a; });
+    } else if (msg.bounds) {
+        at = [msg.bounds[2], (msg.bounds[1] + msg.bounds[3]) / 2];
+    } else {
+        return;
+    }
+    turnLabel = L.tooltip({ permanent: true, direction: 'top', className: 'turn-label', interactive: false, offset: [0, -6] })
+        .setLatLng(at).setContent(msg.text).addTo(map);
 }
 
 // The outline the selection was made from, drawn on the map and sent to the window, which

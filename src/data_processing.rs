@@ -1245,6 +1245,7 @@ pub fn generate_world_with_options(
             .then(|| spec.mercator(&llbbox))
     };
     editor.set_projection_info(&args.projection.to_string(), args.scale);
+    editor.set_rotation(args.rotation);
     editor.set_mercator(mercator);
     if let Some(run) = one_world {
         editor.set_merge_into_existing(crate::world_utils::WorldLayout::of(&run.world_dir));
@@ -3512,6 +3513,7 @@ pub fn generate_world_with_options(
             max_mc_x: shown.max_x(),
             min_mc_z: shown.min_z(),
             max_mc_z: shown.max_z(),
+            turn: turn.as_ref().map_or(0.0, |(angle, _)| *angle),
         };
         let finalize = move || {
             // Skip if a newer generation already started.

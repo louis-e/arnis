@@ -225,6 +225,13 @@ pub(crate) struct WorldMetadata {
     pub projection: String,
     /// World scale in blocks per meter
     pub scale: f64,
+    /// Clockwise degrees the world is turned about its centre against the map; left out unturned.
+    #[serde(skip_serializing_if = "is_unturned")]
+    pub rotation: f64,
+}
+
+fn is_unturned(rotation: &f64) -> bool {
+    rotation.abs() < f64::EPSILON
 }
 
 /// What the coarse ground marks record, for the ground pass to read.
@@ -399,6 +406,8 @@ pub struct WorldEditor<'a> {
     projection: String,
     /// World scale in blocks per meter.
     scale: f64,
+    /// Clockwise degrees the world is turned against the map.
+    rotation: f64,
     bedrock_level_name: Option<String>,
     bedrock_spawn_point: Option<(i32, i32)>,
     bedrock_extend_height: bool,
@@ -524,6 +533,7 @@ impl<'a> WorldEditor<'a> {
             mercator: None,
             projection: "local".to_string(),
             scale: 1.0,
+            rotation: 0.0,
             bedrock_level_name: None,
             bedrock_spawn_point: None,
             bedrock_extend_height: false,
@@ -624,6 +634,7 @@ impl<'a> WorldEditor<'a> {
             mercator: None,
             projection: "local".to_string(),
             scale: 1.0,
+            rotation: 0.0,
             bedrock_level_name,
             bedrock_spawn_point,
             bedrock_extend_height,
@@ -724,6 +735,7 @@ impl<'a> WorldEditor<'a> {
             mercator: None,
             projection: "local".to_string(),
             scale: 1.0,
+            rotation: 0.0,
             bedrock_level_name: None,
             bedrock_spawn_point: None,
             bedrock_extend_height: false,
@@ -819,6 +831,10 @@ impl<'a> WorldEditor<'a> {
     pub fn set_projection_info(&mut self, projection: &str, scale: f64) {
         self.projection = projection.to_string();
         self.scale = scale;
+    }
+
+    pub fn set_rotation(&mut self, rotation: f64) {
+        self.rotation = rotation;
     }
 
     /// World scale in blocks per meter.
@@ -3910,6 +3926,7 @@ impl<'a> WorldEditor<'a> {
         .with_size_options(self.size_options)
         .with_mob_spawning(self.mob_spawning)
         .with_addon(self.bedrock_addon.take())
+        .with_rotation(self.rotation)
         .write_world(&self.world, self.xzbbox, &self.llbbox)
     }
 
@@ -3934,6 +3951,7 @@ impl<'a> WorldEditor<'a> {
 
             projection: self.projection.clone(),
             scale: self.scale,
+            rotation: self.rotation,
         };
 
         let contents = serde_json::to_string(&metadata)

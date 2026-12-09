@@ -6,6 +6,7 @@ use crate::data_processing::{self, GenerationOptions};
 use crate::ground::{self, Ground};
 use crate::map_preview;
 use crate::map_transformation;
+use crate::map_transformation::turned_area::TurnedArea;
 use crate::osm_parser;
 use crate::overture;
 use crate::progress::{self, emit_gui_progress_update};
@@ -257,6 +258,7 @@ pub fn run_gui() -> Result<(), String> {
             gui_get_preview_landcover,
             gui_get_preview_buildings,
             gui_get_preview_facades,
+            gui_turn_preview,
             gui_precompute_facades,
             gui_cancel_precompute,
             gui_one_world_info,
@@ -1275,6 +1277,77 @@ async fn gui_get_preview_buildings(bbox_text: String) -> Result<String, String> 
     .map_err(|e| format!("Preview buildings task failed: {e}"))?
 }
 
+/// What the map shows for a selection with Align to Streets or a typed angle.
+#[derive(serde::Serialize)]
+struct TurnPreview {
+    /// Clockwise degrees the world turns; 0 when it stays as it is.
+    angle: f64,
+    /// `turned`, or what keeps it unturned, as `align::Decision` names it.
+    reason: &'static str,
+    /// The turned area the run builds, as (lat, lng); empty when unturned.
+    corners: Vec<(f64, f64)>,
+}
+
+/// The turned area a run would build for the selection. Align to Streets votes on the
+/// selection's buildings from the tile archive, which the run then reads from the cache.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn gui_turn_preview(
+    bbox_text: String,
+    world_scale: f64,
+    generation_mode: String,
+    celestial_body_name: String,
+    rotation_angle: f64,
+    align_to_streets: bool,
+    offline: bool,
+    flags: Vec<String>,
+) -> Result<TurnPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use clap::Parser;
+        let bbox = LLBBox::from_str(&bbox_text)?;
+        let mut args =
+            Args::try_parse_from(std::iter::once("arnis").chain(flags.iter().map(String::as_str)))
+                .or_else(|_| Args::try_parse_from(["arnis"]))
+                .map_err(|e| e.to_string())?;
+        args.bbox = Some(bbox);
+        args.scale = world_scale;
+        args.mode = crate::args::GenerationMode::from_name(&generation_mode);
+        args.body = crate::celestial::CelestialBody::from_str_lossy(&celestial_body_name);
+        args.projection = crate::projection::ProjectionKind::Local;
+        args.align_to_streets = align_to_streets;
+        args.rotation = if align_to_streets {
+            0.0
+        } else {
+            rotation_angle.clamp(-90.0, 90.0)
+        };
+        let mut reason = "turned";
+        if align_to_streets {
+            // Offline, only what is cached; never Overpass, which caches nothing.
+            let readable = !(offline || crate::net::offline_mode())
+                || crate::osm_tiles::cached(&args.osm_tiles_url, &bbox);
+            let preview = crate::net::preview();
+            let decision = match (readable, preview) {
+                (true, Ok(_preview)) => {
+                    map_transformation::align::selection_decision(&args, &bbox, None, false)
+                }
+                _ => map_transformation::align::Decision::unreadable(),
+            };
+            args.rotation = decision.rotation;
+            reason = decision.reason;
+        }
+        let corners = TurnedArea::for_run(&args, &bbox)
+            .map(|turned| turned.corners.to_vec())
+            .unwrap_or_default();
+        Ok(TurnPreview {
+            angle: args.rotation,
+            reason,
+            corners,
+        })
+    })
+    .await
+    .map_err(|e| format!("Turn preview task failed: {e}"))?
+}
+
 #[tauri::command]
 fn gui_get_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
@@ -1469,6 +1542,7 @@ fn gui_get_world_map_data(world_path: String) -> Result<Option<WorldMapData>, St
                 max_mc_x: r.max_mc_x,
                 min_mc_z: r.min_mc_z,
                 max_mc_z: r.max_mc_z,
+                turn: r.turn,
             }));
         }
     }
@@ -1512,11 +1586,18 @@ fn gui_get_world_map_data(world_path: String) -> Result<Option<WorldMapData>, St
         .as_f64()
         .ok_or("Missing maxGeoLon in metadata")?;
 
-    // Extract Minecraft coordinate bounds
-    let min_mc_x = metadata["minMcX"].as_i64().unwrap_or(0) as i32;
-    let max_mc_x = metadata["maxMcX"].as_i64().unwrap_or(0) as i32;
-    let min_mc_z = metadata["minMcZ"].as_i64().unwrap_or(0) as i32;
-    let max_mc_z = metadata["maxMcZ"].as_i64().unwrap_or(0) as i32;
+    // Extract Minecraft coordinate bounds. A turned world's are not the map's, so none are given.
+    let turned = metadata["rotation"].as_f64().is_some_and(|r| r != 0.0);
+    let bound = |key: &str| {
+        (!turned)
+            .then(|| metadata[key].as_i64())
+            .flatten()
+            .unwrap_or(0) as i32
+    };
+    let min_mc_x = bound("minMcX");
+    let max_mc_x = bound("maxMcX");
+    let min_mc_z = bound("minMcZ");
+    let max_mc_z = bound("maxMcZ");
 
     Ok(Some(WorldMapData {
         image_base64: format!("data:image/png;base64,{}", base64_image),
@@ -1528,6 +1609,7 @@ fn gui_get_world_map_data(world_path: String) -> Result<Option<WorldMapData>, St
         max_mc_x,
         min_mc_z,
         max_mc_z,
+        turn: 0.0,
     }))
 }
 
@@ -1544,6 +1626,8 @@ struct WorldMapData {
     max_mc_x: i32,
     min_mc_z: i32,
     max_mc_z: i32,
+    /// Clockwise degrees the world turns these blocks about their centre.
+    turn: f64,
 }
 
 /// The image a world's thumbnail is made from: its map, else its newest area preview.
@@ -1961,6 +2045,7 @@ fn gui_get_one_world_overlays(world_path: String) -> Result<Option<OneWorldOverl
             max_mc_x: area.max_x,
             min_mc_z: area.min_z,
             max_mc_z: area.max_z,
+            turn: 0.0,
         });
     }
     Ok(Some(OneWorldOverlays {
@@ -3479,12 +3564,21 @@ fn gui_start_generation(
             // Same as run_cli: after a One World has applied the seed it keeps, before
             // anything rolls a die. Process-wide, so set every run.
             crate::deterministic_rng::set_world_seed(args.seed.unwrap_or(0));
+            // Same as run_cli: a plain selection is turned on the map with the world.
+            let selection = bbox;
+            let typed_rotation = args.rotation;
+            map_transformation::align::settle_selection(&mut args, &selection, None);
+            let turned_area = TurnedArea::for_run(&args, &selection);
+            if let Some(turned) = &turned_area {
+                bbox = turned.data_bbox;
+                args.bbox = Some(turned.data_bbox);
+            }
             let args = args;
 
             // Same as run_cli: checked with the run's final scale and options, and a One
             // World's own frame. A world this run made goes again with the cleanup guard.
             if let Err(e) =
-                crate::world_utils::check_run_size(&args, &bbox, world_format, &disk_dir)
+                crate::world_utils::check_run_size(&args, &selection, world_format, &disk_dir)
             {
                 eprintln!("{}", e.detail);
                 if e.area {
@@ -3492,7 +3586,7 @@ fn gui_start_generation(
                         LogLevel::Warning,
                         &format!(
                             "area_too_large: {:.0} km² at scale {:.2}",
-                            bbox.area_km2(),
+                            selection.area_km2(),
                             args.scale
                         ),
                     );
@@ -3556,9 +3650,15 @@ fn gui_start_generation(
                     let shaped = spec.shaped(&bbox, rect, args.shapes.as_ref()).ok()?;
                     Some((t, shaped))
                 }) {
-                let marker = spawn_marker(spawn_point, &bbox, args.shapes.as_ref());
+                let marker = spawn_marker(spawn_point, &selection, args.shapes.as_ref());
+                let world = turned_area
+                    .as_ref()
+                    .and_then(|turned| turned.world_rect(&pre_rot_bbox).ok());
                 match (marker, one_world_extending) {
                     (None, true) => None,
+                    (None, false) if world.is_some() => {
+                        world.map(|w| map_transformation::turned_area::spawn_in(&w, None))
+                    }
                     (marker, _) => {
                         let (sx, sz) = match marker {
                             Some(llpoint) => {
@@ -3567,18 +3667,36 @@ fn gui_start_generation(
                             }
                             None => pre_rot_bbox.default_spawn(),
                         };
-                        Some(map_transformation::rotate::rotate_xz_point(
+                        let turned = map_transformation::rotate::rotate_xz_point(
                             sx,
                             sz,
                             args.rotation,
                             &pre_rot_bbox,
-                        ))
+                        );
+                        // A marker in a corner the turned selection leaves out is brought in.
+                        Some(world.map_or(turned, |w| {
+                            map_transformation::turned_area::spawn_in(&w, Some(turned))
+                        }))
                     }
                 }
             } else {
                 None
             };
             generation_options.spawn_point = mc_spawn_point;
+            // The new world's spawn was placed before the turn was known.
+            if is_new_world
+                && world_format == WorldFormat::JavaAnvil
+                && !one_world
+                && (turned_area.is_some() || args.rotation != typed_rotation)
+            {
+                if let Some((sx, sz)) = mc_spawn_point {
+                    if let Err(e) =
+                        set_player_spawn_in_level_dat(&world_path.display().to_string(), sx, sz)
+                    {
+                        eprintln!("Warning: Failed to turn the spawn point: {e}");
+                    }
+                }
+            }
             // Y is corrected after generation.
             if one_world && !one_world_extending {
                 if let Some((sx, sz)) = mc_spawn_point {
@@ -3627,7 +3745,6 @@ fn gui_start_generation(
             // Ask Args, not the frontend mode: below OBJECT_SKIP_SCALE, or off Earth, no OSM
             // is loaded whatever mode was picked.
             if args.skip_osm() {
-                map_transformation::align::no_map(&args);
                 // Ground data (terrain) only
                 let mut ground = ground::generate_ground_data(
                     &args,
@@ -3653,16 +3770,25 @@ fn gui_start_generation(
                     .shaped(&bbox, xzbbox, args.shapes.as_ref())
                     .inspect_err(|e| emit_gui_error(e))?;
 
+                if let Some(turned) = &turned_area {
+                    xzbbox = turned.outline(xzbbox)?;
+                }
+
                 // The spawn point is rotated above, so skipping the world
                 // rotation here would drop the player outside the terrain.
                 map_transformation::transform_map(&mut parsed_elements, &mut xzbbox, &mut ground);
 
                 if rotation_angle.abs() > f64::EPSILON {
-                    map_transformation::rotate::rotate_world(
+                    let onto = turned_area
+                        .as_ref()
+                        .map(|turned| turned.world_rect(&xzbbox))
+                        .transpose()?;
+                    map_transformation::rotate::rotate_world_onto(
                         rotation_angle.clamp(-90.0, 90.0),
                         &mut parsed_elements,
                         &mut xzbbox,
                         &mut ground,
+                        onto,
                     )
                     .map_err(|e| format!("Rotation failed: {e}"))?;
                 }
@@ -3822,6 +3948,17 @@ fn gui_start_generation(
                         args.overture && !args.skip_objects(),
                         args.scale,
                     );
+                    // Same as run_cli: the turned selection is the outline.
+                    let turned_outline = match &turned_area {
+                        Some(turned) => {
+                            let outline = turned
+                                .outline(xzbbox.clone())
+                                .inspect_err(|e| emit_gui_error(e))?;
+                            TurnedArea::keep_inside(&mut parsed_elements, &outline);
+                            Some(outline)
+                        }
+                        None => None,
+                    };
 
                     osm_parser::sort_by_priority(&mut parsed_elements);
 
@@ -3866,6 +4003,9 @@ fn gui_start_generation(
                     xzbbox = crate::projection::ProjectionSpec::from_args(&args)
                         .shaped(&bbox, xzbbox, args.shapes.as_ref())
                         .inspect_err(|e| emit_gui_error(e))?;
+                    if let Some(outline) = turned_outline {
+                        xzbbox = outline;
+                    }
 
                     // Transform map (parsed_elements). Operations are defined in a json file
                     map_transformation::transform_map(
@@ -3874,10 +4014,11 @@ fn gui_start_generation(
                         &mut ground,
                     );
 
-                    // Same as run_cli: the street turn is measured on the parsed map.
+                    // Same as run_cli: drawn shapes are measured on the parsed map.
                     let mut args = args;
+                    let measured_before = args.rotation;
                     map_transformation::align::settle(&mut args, &parsed_elements, &xzbbox);
-                    let turned = args.align_to_streets && args.rotation.abs() > f64::EPSILON;
+                    let turned = args.rotation != measured_before;
                     let args = args;
                     let mut generation_options = generation_options.clone();
                     if turned {
@@ -3893,13 +4034,24 @@ fn gui_start_generation(
                     if args.rotation.abs() > f64::EPSILON {
                         generation_options.preview_turn =
                             Some((args.rotation.clamp(-90.0, 90.0), xzbbox.clone()));
-                        map_transformation::rotate::rotate_world(
+                        let onto = turned_area
+                            .as_ref()
+                            .map(|turned| turned.world_rect(&xzbbox))
+                            .transpose()?;
+                        map_transformation::rotate::rotate_world_onto(
                             args.rotation.clamp(-90.0, 90.0),
                             &mut parsed_elements,
                             &mut xzbbox,
                             &mut ground,
+                            onto,
                         )
                         .map_err(|e| format!("Rotation failed: {e}"))?;
+                        if turned_area.is_some() {
+                            map_transformation::turned_area::clip_to_world(
+                                &mut parsed_elements,
+                                &xzbbox,
+                            );
+                        }
                     }
 
                     if let Err(e) = data_processing::generate_world_with_options(

@@ -460,6 +460,7 @@ pub struct BedrockWriter {
     extend_build_height: bool,
     projection: String,
     scale: f64,
+    rotation: f64,
     game_mode: crate::args::GameMode,
     world_time: i64,
     start_with_map: bool,
@@ -499,6 +500,7 @@ impl BedrockWriter {
             extend_build_height,
             projection,
             scale,
+            rotation: 0.0,
             game_mode,
             world_time,
             start_with_map,
@@ -523,6 +525,12 @@ impl BedrockWriter {
     /// What spawns on its own, which also picks the difficulty.
     pub fn with_mob_spawning(mut self, mobs: crate::args::MobSpawning) -> Self {
         self.mob_spawning = mobs;
+        self
+    }
+
+    /// Clockwise degrees the world is turned against the map, for metadata.json.
+    pub fn with_rotation(mut self, rotation: f64) -> Self {
+        self.rotation = rotation;
         self
     }
 
@@ -1280,6 +1288,7 @@ impl BedrockWriter {
                 max_geo_lon: llbbox.max().lng(),
                 projection: self.projection.clone(),
                 scale: self.scale,
+                rotation: self.rotation,
             },
             format: "bedrock-mcworld",
             chunk_count,

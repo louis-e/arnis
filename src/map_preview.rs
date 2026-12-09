@@ -16,6 +16,8 @@ pub struct PreviewResult {
     pub max_mc_x: i32,
     pub min_mc_z: i32,
     pub max_mc_z: i32,
+    /// Clockwise degrees the world turns the blocks above about their centre.
+    pub turn: f64,
 }
 
 // (epoch, result); the epoch discards stale results from a previous run's finalize thread.

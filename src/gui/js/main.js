@@ -1722,6 +1722,8 @@ function initSettings() {
   // A reloaded map comes back on Earth; restore whatever was picked.
   const bodyMapFrame = getMapFrame();
   if (bodyMapFrame) bodyMapFrame.addEventListener('load', pushBodyToMap);
+  // A reloaded map has lost the turned area too.
+  if (bodyMapFrame) bodyMapFrame.addEventListener('load', () => { turnShown = ''; refreshTurnPreview(); });
 
   // Laser data: the master switch greys its features, the limit is a segmented control.
   document.getElementById("lidar-toggle")?.addEventListener("change", refreshLidarRows);
@@ -1785,6 +1787,7 @@ function initSettings() {
         angle: val
       }, '*');
     }
+    refreshTurnPreview();
   }
   rotationInput.addEventListener("input", () => {
     updateRotation(parseFloat(rotationInput.value));
@@ -1800,6 +1803,7 @@ function initSettings() {
     if (alignStreets.disabled) return;          // One World holds both rows
     if (alignStreets.checked && parseFloat(rotationInput.value) !== 0) updateRotation(0);
     rotationInput.disabled = alignStreets.checked;
+    refreshTurnPreview();
   }
   alignStreets.addEventListener("change", refreshAlignStreets);
   window.refreshAlignStreets = refreshAlignStreets;
@@ -3368,6 +3372,7 @@ function displayBboxInfoText(bboxText, shapes) {
     }
     window.arnisPreview3D?.onBboxCleared();
     refreshPrecomputeButton();
+    refreshTurnPreview();
     return;
   }
 
@@ -3397,6 +3402,7 @@ function displayBboxInfoText(bboxText, shapes) {
   // Hide any rendered mini 3D preview if the selection actually changed
   window.arnisPreview3D?.onBboxChanged(selectedBBox);
   refreshPrecomputeButton();
+  refreshTurnPreview();
 }
 
 let worldPath = "";
@@ -4215,6 +4221,7 @@ function applyOneWorldPins(info) {
   setSettingsRowAvailable('lowered-streets-toggle', false, 'reason_not_one_world');
   postToMap({ type: 'setRotationLocked', locked: true });
   syncShapesRect();
+  refreshTurnPreview();
 
   const exists = !!(info && info.exists);
   pinControl('scale-value-slider', exists && typeof info.scale === 'number' ? info.scale : null);
@@ -4246,6 +4253,7 @@ function releaseOneWorldPins() {
   restoreNaturalRows();
   postToMap({ type: 'setRotationLocked', locked: false });
   postToMap({ type: 'setShapesMode', mode: '' });
+  refreshTurnPreview();
 }
 
 // A One World takes rectangles only. With Advanced features it builds the rectangle around the
@@ -4451,6 +4459,99 @@ function postToMap(message) {
     mapFrame.contentWindow.postMessage(message, '*');
   }
 }
+
+// ---- Turned selection: what Align to Streets or a typed angle builds, shown on the map ----
+
+const TURN_TEXT = {
+  turned: ['turn_preview_turned', 'Turned {angle}°'],
+  measuring: ['turn_preview_measuring', 'Measuring the streets...'],
+  few: ['turn_preview_few', 'Not turned: too few buildings'],
+  on_grid: ['turn_preview_on_grid', 'Not turned: already on the grid'],
+  unclear: ['turn_preview_unclear', 'Not turned: no clear direction'],
+  no_data: ['turn_preview_no_data', 'Not turned: no map data'],
+};
+function turnText(reason, angle) {
+  const [key, fallback] = TURN_TEXT[reason] || ['turn_preview_not', 'Not turned'];
+  const text = (window.localization && window.localization[key]) || fallback;
+  return text.replace('{angle}', Math.abs(angle || 0) >= 0.05 ? (angle || 0).toFixed(1) : '0');
+}
+
+let turnRequest = null;   // the request the map should show
+let turnShown = '';       // its key, once shown or being measured
+let turnBusy = false;
+let turnPending = false;  // a request came due while another was out
+let turnTimer = null;
+
+// What the next run would turn, or null when it builds the selection as it is.
+function turnRequestNow() {
+  const align = document.getElementById('align-streets-toggle');
+  const alignOn = !!align && align.checked && !align.disabled;
+  const angle = parseFloat(document.getElementById('rotation-angle-input')?.value) || 0;
+  const b = (selectedBBox || '').trim().split(/[,\s]+/).map(Number);
+  const area = b.length === 4 && b.every(Number.isFinite) && b[0] !== b[2] && b[1] !== b[3];
+  if (!area || selectedShapes || isOneWorldEnabled() || (!alignOn && Math.abs(angle) < 0.001)) return null;
+  const mode = document.getElementById('generation-mode-select').value;
+  return {
+    bounds: [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])],
+    args: {
+      bboxText: selectedBBox,
+      worldScale: parseFloat(document.getElementById('scale-value-slider').value) || 1,
+      generationMode: mode,
+      celestialBodyName: selectedCelestialBody,
+      rotationAngle: alignOn ? 0 : angle,
+      alignToStreets: alignOn,
+      offline: offlineModeOn(),
+      flags: alignOn ? meldFlags({ oneWorld: false, java: true, caves: false, extendHeight: false, lods: false, plan: true, forKey: true }) : [],
+    },
+  };
+}
+
+// Debounced; one request at a time, the newest wins.
+function refreshTurnPreview() {
+  const request = turnRequestNow();
+  const key = request ? JSON.stringify(request.args) : '';
+  if (key === turnShown) return;
+  turnShown = key;
+  clearTimeout(turnTimer);
+  turnRequest = request;
+  if (!request) {
+    postToMap({ type: 'turnPreview' });
+    return;
+  }
+  if (request.args.alignToStreets) {
+    postToMap({ type: 'turnPreview', bounds: request.bounds, text: turnText('measuring') });
+  }
+  turnTimer = setTimeout(runTurnPreview, request.args.alignToStreets ? 600 : 100);
+}
+
+async function runTurnPreview() {
+  if (!turnRequest) return;
+  if (turnBusy) {
+    turnPending = true;
+    return;
+  }
+  const request = turnRequest;
+  turnBusy = true;
+  let shown;
+  try {
+    const r = await invoke('gui_turn_preview', request.args);
+    shown = r && r.corners && r.corners.length === 4
+      ? { corners: r.corners, text: turnText('turned', r.angle) }
+      : { bounds: request.bounds, text: turnText(r ? r.reason : 'no_data') };
+  } catch (error) {
+    console.warn('Turn preview failed:', error);
+    shown = { bounds: request.bounds, text: turnText('no_data') };
+  } finally {
+    turnBusy = false;
+  }
+  if (turnRequest === request) postToMap({ type: 'turnPreview', ...shown });
+  if (turnPending) {
+    turnPending = false;
+    runTurnPreview();
+  }
+}
+window.refreshTurnPreview = refreshTurnPreview;
+document.addEventListener('change', () => refreshTurnPreview());
 
 // ---- Live mode: the One World on a local Minecraft server, generated around the players ----
 

@@ -489,6 +489,20 @@ body,
   display: none;
 }
 
+/* The turned area Align to Streets or a typed angle builds */
+.leaflet-tooltip.turn-label {
+  background: rgba(28, 28, 28, 0.85);
+  border: 0;
+  color: #fecc44;
+  font-weight: 600;
+  padding: 2px 6px;
+  box-shadow: none;
+}
+
+.leaflet-tooltip-top.turn-label::before {
+  display: none;
+}
+
 /* Live mode: where each player is */
 .live-player-marker {
   position: relative;
