@@ -439,7 +439,6 @@ pub fn fetch_data_from_tiles_quietly_at(
 }
 
 /// Whether a read of `bbox` comes wholly from the cache or a local archive.
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn cached(base_url: &str, bbox: &LLBBox) -> bool {
     if pmtiles::local_path(base_url).is_some() {
         return true;

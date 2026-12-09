@@ -1760,6 +1760,20 @@ export function groundLevelFor({ advanced, typed, earth, oneWorld, terrain, worl
   return { level: advanced && !why ? typedGroundLevel(typed) : DEFAULT_GROUND_LEVEL, why };
 }
 
+// Why the typed angle and Align to Streets are greyed, as validate_args refuses them: a One World
+// keeps real coordinates and the per-position climate an unturned ground, and only Earth has streets.
+export function turnBlocks({ oneWorld, earth, perPositionClimate }) {
+  const rotation = oneWorld ? 'reason_not_one_world' : perPositionClimate ? 'reason_climate_origin' : null;
+  return { rotation, align: rotation || (earth ? null : 'reason_earth') };
+}
+
+// What a run turns by: Align to Streets measures it, else the typed angle; nothing a setting rules out.
+export function turnChoice({ blocks, alignChecked, typed }) {
+  const align = !blocks.align && !!alignChecked;
+  const angle = blocks.rotation || align ? 0 : Math.min(Math.max(parseFloat(typed) || 0, -90), 90);
+  return { align, angle };
+}
+
 // Lowest / Highest Y snap to whole sections and Ground Level into its range; greyed, Ground Level keeps the One World level it shows.
 function snapY(id, lo, hi, off, step = 16, keepGreyed = false) {
   const el = typeof document !== 'undefined' && document.getElementById && document.getElementById(id);

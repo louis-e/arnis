@@ -18,28 +18,76 @@ pub struct TurnedArea {
     /// What the run fetches and parses in place of the selection.
     pub data_bbox: LLBBox,
     /// The turned rectangle on the map as (lat, lng), from the corner that becomes the world's north-west.
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub corners: [(f64, f64); 4],
 }
 
 impl TurnedArea {
-    /// The turned area of a run: a plain selection with a turn, outside One World.
-    pub fn for_run(args: &Args, selection: &LLBBox) -> Option<Self> {
+    /// The turned area of a run: a plain selection with a turn, outside One World. Err says
+    /// why a turned run builds its selection turned as it is instead, edges and all.
+    pub fn for_run(args: &Args, selection: &LLBBox) -> Result<Option<Self>, String> {
         if args.rotation.abs() < f64::EPSILON
             || args.shapes.is_some()
             || args.one_world_run.is_some()
             || args.one_world
         {
-            return None;
+            return Ok(None);
+        }
+        if args.file.is_some() {
+            return Err("a local file holds only its own area".to_string());
         }
         let spec = ProjectionSpec::from_args(args);
-        match Self::new(selection, args.rotation.clamp(-90.0, 90.0), &spec) {
-            Ok(area) => Some(area),
-            Err(e) => {
-                eprintln!("Warning: the turned area could not be laid out ({e}); turning the selection itself.");
-                None
-            }
+        let area = Self::new(selection, args.rotation.clamp(-90.0, 90.0), &spec)?;
+        let from_archive = !args.skip_osm()
+            && !args.no_tile_archive
+            && args.osm_pbf.is_none()
+            && !args.osm_tiles_url.is_empty();
+        if from_archive {
+            crate::osm_tiles::check_size(&area.data_bbox, args.scale)
+                .map_err(|e| format!("the turned area is too large for the tile archive ({e})"))?;
         }
+        Ok(Some(area))
+    }
+
+    /// `for_run`, saying on the console why a turned run keeps its selection's own edges.
+    pub fn for_run_noted(args: &Args, selection: &LLBBox) -> Option<Self> {
+        Self::for_run(args, selection).unwrap_or_else(|e| {
+            println!("Note: the world is turned with its selection's own edges, as {e}.");
+            None
+        })
+    }
+
+    /// Thins the downloaded map to what reaches the turned rectangle, before the parse.
+    pub fn keep_near(&self, data: &mut crate::osm_parser::OsmData) {
+        // Lng scaled by the cosine of the latitude, so the rectangle keeps its right angles.
+        let lat0 = self.corners.iter().map(|c| c.0).sum::<f64>() / 4.0;
+        let k = lat0.to_radians().cos().max(1e-6);
+        let quad = self.corners.map(|(lat, lng)| (lng * k, lat));
+        // About 20 metres to spare, far more than the projections differ by.
+        let pad = 20.0 / 111_195.0;
+        let meets = |e: [f64; 4]| {
+            let (x0, y0, x1, y1) = (e[1] * k - pad, e[0] - pad, e[3] * k + pad, e[2] + pad);
+            let qx = quad.iter().map(|q| q.0);
+            let qy = quad.iter().map(|q| q.1);
+            if qx.clone().fold(f64::MIN, f64::max) < x0
+                || qx.fold(f64::MAX, f64::min) > x1
+                || qy.clone().fold(f64::MIN, f64::max) < y0
+                || qy.fold(f64::MAX, f64::min) > y1
+            {
+                return false;
+            }
+            // The rectangle's own two axes.
+            (0..2).all(|i| {
+                let (a, b) = (quad[i], quad[i + 1]);
+                let (nx, ny) = (b.1 - a.1, a.0 - b.0);
+                let project = |x: f64, y: f64| nx * x + ny * y;
+                let q = quad.map(|p| project(p.0, p.1));
+                let r = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|p| project(p.0, p.1));
+                let max = |v: [f64; 4]| v.into_iter().fold(f64::MIN, f64::max);
+                let min = |v: [f64; 4]| v.into_iter().fold(f64::MAX, f64::min);
+                max(q) >= min(r) && max(r) >= min(q)
+            })
+        };
+        data.retain_near(meets, |lat, lng| meets([lat, lng, lat, lng]));
     }
 
     /// `selection` turned by `angle` about its centre, its sides along the world's axes once the world is turned.
@@ -69,7 +117,8 @@ impl TurnedArea {
         let reach_z = hw * s.abs() + hh * c.abs() + MARGIN_BLOCKS;
         let (north, west) = transformer.untransform_point_f64(cx - reach_x, cz - reach_z);
         let (south, east) = transformer.untransform_point_f64(cx + reach_x, cz + reach_z);
-        let data_bbox = LLBBox::new(south, west, north, east)?;
+        let data_bbox = LLBBox::new(south, west, north, east)
+            .map_err(|_| "the turned area would reach past the edge of the map".to_string())?;
         Ok(Self {
             angle,
             size,
@@ -416,20 +465,180 @@ mod tests {
     }
 
     #[test]
+    fn a_spot_marked_on_the_map_lands_where_the_map_has_it_after_the_turn() {
+        for angle in [-28.9, 61.0] {
+            let area = TurnedArea::new(&selection(), angle, &spec()).unwrap();
+            let (transformer, frame) = spec().transformer(&area.data_bbox).unwrap();
+            let pre = area.outline(frame.clone()).unwrap();
+            let world = area.world_rect(&pre).unwrap();
+            // Between the centre and a corner of the turned rectangle, where a spawn marker sits.
+            let lat = area.corners.iter().map(|c| c.0).sum::<f64>() / 4.0;
+            let lng = area.corners.iter().map(|c| c.1).sum::<f64>() / 4.0;
+            let spot = LLPoint::new(
+                (lat + area.corners[1].0) / 2.0,
+                (lng + area.corners[1].1) / 2.0,
+            )
+            .unwrap();
+            let p = transformer.transform_point(spot);
+            // The spawn's way, as run_cli and the window turn a marker.
+            let spawn = spawn_in(&world, Some(rotate_xz_point(p.x, p.z, angle, &frame)));
+            // The map's way: a node there, turned with the world.
+            let mut elements = vec![ProcessedElement::Node(ProcessedNode {
+                id: 1,
+                tags: HashMap::new(),
+                x: p.x,
+                z: p.z,
+            })];
+            let mut xzbbox = pre.clone();
+            let mut ground = Ground::new_flat(-62);
+            rotate_world_onto(angle, &mut elements, &mut xzbbox, &mut ground, Some(world)).unwrap();
+            let ProcessedElement::Node(n) = &elements[0] else {
+                unreachable!()
+            };
+            assert!(
+                (n.x - spawn.0).abs() <= 1 && (n.z - spawn.1).abs() <= 1,
+                "{angle}: node ({}, {}) spawn {spawn:?}",
+                n.x,
+                n.z
+            );
+            assert!(xzbbox.contains(&XZPoint::new(spawn.0, spawn.1)));
+        }
+    }
+
+    #[test]
     fn an_unturned_run_has_no_turned_area() {
         use clap::Parser;
         let bbox = "40.7245,-73.9900,40.7281,-73.9829";
         let args = Args::parse_from(["arnis", "--output-dir", ".", "--bbox", bbox]);
-        assert_eq!(TurnedArea::for_run(&args, &selection()), None);
-        let args = Args::parse_from([
-            "arnis",
-            "--output-dir",
-            ".",
-            "--bbox",
-            bbox,
-            "--rotation",
-            "20",
+        assert_eq!(TurnedArea::for_run(&args, &selection()), Ok(None));
+        let turned = |extra: &[&str]| {
+            let mut cmd = vec![
+                "arnis",
+                "--output-dir",
+                ".",
+                "--bbox",
+                bbox,
+                "--rotation",
+                "20",
+            ];
+            cmd.extend_from_slice(extra);
+            TurnedArea::for_run(&Args::parse_from(cmd), &selection())
+        };
+        assert!(matches!(turned(&[]), Ok(Some(_))));
+        // A region download and a run without the archive fetch the turned area too.
+        assert!(matches!(turned(&["--osm-pbf", "geofabrik"]), Ok(Some(_))));
+        assert!(matches!(turned(&["--no-tile-archive"]), Ok(Some(_))));
+        // Smaller and larger scales keep the selection's size in blocks.
+        for scale in ["0.5", "2"] {
+            let area = turned(&["--scale", scale]).unwrap().unwrap();
+            let args = Args::parse_from([
+                "arnis",
+                "--output-dir",
+                ".",
+                "--bbox",
+                bbox,
+                "--scale",
+                scale,
+            ]);
+            let (_, frame) = ProjectionSpec::from_args(&args)
+                .transformer(&selection())
+                .unwrap();
+            assert_eq!(
+                area.size,
+                (
+                    frame.max_x() - frame.min_x() + 1,
+                    frame.max_z() - frame.min_z() + 1
+                )
+            );
+        }
+        // A local file holds only its own area, so it turns as it is.
+        assert!(turned(&["--file", "x.osm"]).is_err());
+    }
+
+    #[test]
+    fn a_turned_box_past_the_archive_limit_turns_the_selection_itself() {
+        use clap::Parser;
+        // About 35 by 35 km: the archive serves it at scale 4, but not its box turned 45 degrees.
+        let sel = LLBBox::new(48.0, 11.0, 48.315, 11.47).unwrap();
+        assert!(crate::osm_tiles::check_size(&sel, 4.0).is_ok());
+        let args = |angle: &str| {
+            Args::parse_from([
+                "arnis",
+                "--output-dir",
+                ".",
+                "--scale",
+                "4",
+                "--rotation",
+                angle,
+            ])
+        };
+        assert!(TurnedArea::for_run(&args("45"), &sel).is_err());
+        assert!(matches!(TurnedArea::for_run(&args("5"), &sel), Ok(Some(_))));
+        // Overpass has no such limit.
+        let mut overpass = args("45");
+        overpass.no_tile_archive = true;
+        assert!(matches!(TurnedArea::for_run(&overpass, &sel), Ok(Some(_))));
+    }
+
+    #[test]
+    fn a_turned_box_past_the_antimeridian_or_a_pole_turns_the_selection_itself() {
+        use clap::Parser;
+        let args = Args::parse_from(["arnis", "--output-dir", ".", "--rotation", "30"]);
+        for sel in [
+            LLBBox::new(10.0, 179.99, 10.01, 179.9999).unwrap(),
+            LLBBox::new(89.985, 10.0, 89.9999, 10.05).unwrap(),
+        ] {
+            assert!(TurnedArea::for_run(&args, &sel).is_err(), "{sel:?}");
+        }
+    }
+
+    #[test]
+    fn a_tiny_selection_is_not_turned_onto_its_own_area() {
+        let sel = LLBBox::new(48.0, 11.0, 48.000005, 11.000005).unwrap();
+        assert!(TurnedArea::new(&sel, 30.0, &spec()).is_err());
+    }
+
+    #[test]
+    fn the_downloaded_map_is_thinned_to_the_turned_rectangle() {
+        use crate::osm_parser::{OsmData, OsmElement};
+        let area = TurnedArea::new(&selection(), -28.9, &spec()).unwrap();
+        let d = area.data_bbox;
+        let node = |id: u64, lat: f64, lng: f64| OsmElement {
+            r#type: "node".to_string(),
+            id,
+            lat: Some(lat),
+            lon: Some(lng),
+            nodes: None,
+            tags: None,
+            members: Vec::new(),
+        };
+        let way = |id: u64, refs: Vec<u64>| OsmElement {
+            r#type: "way".to_string(),
+            id,
+            lat: None,
+            lon: None,
+            nodes: Some(refs),
+            tags: Some(HashMap::from([("building".to_string(), "yes".to_string())])),
+            members: Vec::new(),
+        };
+        let (lo, hi) = (d.min(), d.max());
+        let mid = ((lo.lat() + hi.lat()) / 2.0, (lo.lng() + hi.lng()) / 2.0);
+        // A corner of the data box lies outside the turned rectangle, the middle inside it.
+        let corner = (lo.lat() + 1e-5, lo.lng() + 1e-5);
+        let mut data = OsmData::from_elements(vec![
+            node(1, mid.0, mid.1),
+            node(2, corner.0, corner.1),
+            node(3, corner.0 + 1e-5, corner.1),
+            node(4, mid.0 + 1e-5, mid.1),
+            way(10, vec![2, 3]),
+            way(11, vec![1, 4]),
+            // Reaches from the corner into the rectangle, so it stays whole.
+            way(12, vec![2, 1]),
         ]);
-        assert!(TurnedArea::for_run(&args, &selection()).is_some());
+        data.retain_near(|_| true, |_, _| true);
+        assert_eq!(data.elements().len(), 7);
+        area.keep_near(&mut data);
+        let ids: Vec<u64> = data.elements().iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![1, 2, 4, 11, 12]);
     }
 }

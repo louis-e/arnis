@@ -1288,9 +1288,7 @@ async fn gui_get_preview_buildings(bbox_text: String) -> Result<String, String> 
 struct TurnPreview {
     /// Clockwise degrees the world turns; 0 when it stays as it is.
     angle: f64,
-    /// `turned`, or what keeps it unturned, as `align::Decision` names it.
-    reason: &'static str,
-    /// The turned area the run builds, as (lat, lng); empty when unturned.
+    /// The turned area the run builds, as (lat, lng); empty when there is none to show.
     corners: Vec<(f64, f64)>,
 }
 
@@ -1321,32 +1319,25 @@ async fn gui_turn_preview(
         args.body = crate::celestial::CelestialBody::from_str_lossy(&celestial_body_name);
         args.projection = crate::projection::ProjectionKind::Local;
         args.align_to_streets = align_to_streets;
+        args.offline = offline || crate::net::offline_mode();
         args.rotation = if align_to_streets {
             0.0
         } else {
             rotation_angle.clamp(-90.0, 90.0)
         };
-        let mut reason = "turned";
-        if align_to_streets {
-            // Offline, only what is cached; never Overpass, which caches nothing.
-            let readable = !(offline || crate::net::offline_mode())
-                || crate::osm_tiles::cached(&args.osm_tiles_url, &bbox);
-            let preview = crate::net::preview();
-            let decision = match (readable, preview) {
-                (true, Ok(_preview)) => {
-                    map_transformation::align::selection_decision(&args, &bbox, None, false)
-                }
-                _ => map_transformation::align::Decision::unreadable(),
-            };
-            args.rotation = decision.rotation;
-            reason = decision.reason;
+        // Where the run measures after the download instead, its turn is not known yet.
+        if align_to_streets && map_transformation::align::measures_before_fetch(&args) {
+            let _preview = crate::net::preview()?;
+            args.rotation = map_transformation::align::measure_selection(&args, &bbox)
+                .map_or(0.0, |decision| decision.rotation);
         }
         let corners = TurnedArea::for_run(&args, &bbox)
+            .ok()
+            .flatten()
             .map(|turned| turned.corners.to_vec())
             .unwrap_or_default();
         Ok(TurnPreview {
             angle: args.rotation,
-            reason,
             corners,
         })
     })
@@ -3597,8 +3588,8 @@ fn gui_start_generation(
             // Same as run_cli: a plain selection is turned on the map with the world.
             let selection = bbox;
             let typed_rotation = args.rotation;
-            map_transformation::align::settle_selection(&mut args, &selection, None);
-            let turned_area = TurnedArea::for_run(&args, &selection);
+            map_transformation::align::settle_selection(&mut args, &selection);
+            let turned_area = TurnedArea::for_run_noted(&args, &selection);
             if let Some(turned) = &turned_area {
                 bbox = turned.data_bbox;
                 args.bbox = Some(turned.data_bbox);
@@ -3680,7 +3671,11 @@ fn gui_start_generation(
                     let shaped = spec.shaped(&bbox, rect, args.shapes.as_ref()).ok()?;
                     Some((t, shaped))
                 }) {
-                let marker = spawn_marker(spawn_point, &selection, args.shapes.as_ref());
+                // A turned world reaches past the selection's sides, so a marker there counts.
+                let marked = turned_area
+                    .as_ref()
+                    .map_or(selection, |turned| turned.data_bbox);
+                let marker = spawn_marker(spawn_point, &marked, args.shapes.as_ref());
                 let world = turned_area
                     .as_ref()
                     .and_then(|turned| turned.world_rect(&pre_rot_bbox).ok());
@@ -3760,7 +3755,7 @@ fn gui_start_generation(
                 ground::settle_build_height(
                     args,
                     ground,
-                    &bbox,
+                    &selection,
                     world_format,
                     &disk_dir,
                     new_java_world,
@@ -3775,6 +3770,7 @@ fn gui_start_generation(
             // Ask Args, not the frontend mode: below OBJECT_SKIP_SCALE, or off Earth, no OSM
             // is loaded whatever mode was picked.
             if args.skip_osm() {
+                map_transformation::align::no_map(&args);
                 // Ground data (terrain) only
                 let mut ground = ground::generate_ground_data(
                     &args,
@@ -3872,7 +3868,7 @@ fn gui_start_generation(
                             ground::generate_ground_data(&args, bbox, &peaks)
                         })
                     });
-                    let fetch_result = retrieve_data::fetch_osm_data(
+                    let mut fetch_result = retrieve_data::fetch_osm_data(
                         bbox,
                         args.scale,
                         args.debug,
@@ -3882,6 +3878,9 @@ fn gui_start_generation(
                         !args.no_tile_archive,
                         crate::osm_pbf::Source::from_args(&args).as_ref(),
                     );
+                    if let (Some(turned), Ok(raw)) = (&turned_area, fetch_result.as_mut()) {
+                        turned.keep_near(raw);
+                    }
                     // The terrain thread waits on this before fitting its height range. Overture's
                     // building heights follow once it is in, for the thread to wait on only if
                     // needed. Without OSM there is nothing to follow, so the sender goes now.
@@ -3969,6 +3968,19 @@ fn gui_start_generation(
                         &crate::projection::ProjectionSpec::from_args(&args),
                     );
 
+                    // Same as run_cli: the turned selection is the outline.
+                    let mut overture_data = overture_data;
+                    let turned_outline = match &turned_area {
+                        Some(turned) => {
+                            let outline = turned
+                                .outline(xzbbox.clone())
+                                .inspect_err(|e| emit_gui_error(e))?;
+                            TurnedArea::keep_inside(&mut parsed_elements, &outline);
+                            TurnedArea::keep_inside(&mut overture_data.elements, &outline);
+                            Some(outline)
+                        }
+                        None => None,
+                    };
                     // The same merge as run_cli: measured heights, Overture, garden buildings.
                     crate::building_sources::merge(
                         &mut parsed_elements,
@@ -3978,17 +3990,6 @@ fn gui_start_generation(
                         args.overture && !args.skip_objects(),
                         args.scale,
                     );
-                    // Same as run_cli: the turned selection is the outline.
-                    let turned_outline = match &turned_area {
-                        Some(turned) => {
-                            let outline = turned
-                                .outline(xzbbox.clone())
-                                .inspect_err(|e| emit_gui_error(e))?;
-                            TurnedArea::keep_inside(&mut parsed_elements, &outline);
-                            Some(outline)
-                        }
-                        None => None,
-                    };
 
                     osm_parser::sort_by_priority(&mut parsed_elements);
 

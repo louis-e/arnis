@@ -18,7 +18,7 @@ import {
   initRunControls, initCellMenu, notePiece, clearPieces, dropStalePieces, resetPieces, showRunControls,
   initJobPlan, schedulePlan, planPieces, planPending, isPiecesJob, selectWithRing,
   setPlanMask, hasPlanMask, refreshStretch,
-  initDataPanel, initProjects, resumeJob, placeForRun, groundLevelFor,
+  initDataPanel, initProjects, resumeJob, placeForRun, groundLevelFor, turnBlocks, turnChoice,
 } from './meld-features.js';
 import { sizeRequest, formatSizeRange, ringsKm2 } from './world-size.js';
 
@@ -927,6 +927,7 @@ function setCelestialBody(body) {
   refreshFacadeRows();
   refreshLidarRows();
   refreshOneWorldState();
+  refreshTurnRows();
 
   // A default, not a lock. Slider units are clock minutes: 0 midnight, 720 noon.
   const timeSlider = document.getElementById('world-time-slider');
@@ -1800,10 +1801,9 @@ function initSettings() {
   // Align to Streets measures the turn from the buildings during generation; the angle waits at 0.
   const alignStreets = document.getElementById("align-streets-toggle");
   function refreshAlignStreets() {
-    if (alignStreets.disabled) return;          // One World holds both rows
+    if (alignStreets.disabled) return;          // greyed, it turns nothing
     if (alignStreets.checked && parseFloat(rotationInput.value) !== 0) updateRotation(0);
-    rotationInput.disabled = alignStreets.checked;
-    refreshTurnPreview();
+    refreshTurnRows();
   }
   alignStreets.addEventListener("change", refreshAlignStreets);
   window.refreshAlignStreets = refreshAlignStreets;
@@ -3918,6 +3918,7 @@ const ROW_REASONS = {
   reason_scale_laser: ['Set World Scale to 0.75 or more.', 'scale-value-slider'],
   reason_mc_version: ['Set Minecraft Version to 1.21.4 and newer.', 'mc-version-select'],
   reason_mc_version_old: ['Set Minecraft Version to 1.21.1 or newer.', 'mc-version-select'],
+  reason_climate_origin: ['Set Climate to Origin.', 'meld-climate-mode-group'],
 };
 
 // The key of the first check that fails, as [ok, key] pairs; null when all pass.
@@ -4088,6 +4089,7 @@ function refreshAdvancedRows() {
     'meld-tree-pack-dir-input', 'meld-overpass-input', 'meld-offline-toggle', 'meld-ram-budget-input', 'meld-threads-input']) row(id, true);
   for (const id of ['meld-road-detail-group', 'meld-props-group', 'meld-river-bed-group', 'meld-water-detail-group',
     'meld-climate-mode-group', 'meld-osm-source-group']) group(id, true);
+  refreshTurnRows();
   // Auto's page follows One World and Parallel cells, which these same changes move.
   refreshLayout();
 }
@@ -4216,12 +4218,10 @@ function applyOneWorldPins(info) {
   oneWorldPinned = true;
   const rotationInput = document.getElementById('rotation-angle-input');
   if (rotationInput && parseFloat(rotationInput.value) !== 0 && window.updateRotation) window.updateRotation(0);
-  setSettingsRowAvailable('rotation-angle-input', false, 'reason_not_one_world');
-  setSettingsRowAvailable('align-streets-toggle', false, 'reason_not_one_world');
+  refreshTurnRows();
   setSettingsRowAvailable('lowered-streets-toggle', false, 'reason_not_one_world');
   postToMap({ type: 'setRotationLocked', locked: true });
   syncShapesRect();
-  refreshTurnPreview();
 
   const exists = !!(info && info.exists);
   pinControl('scale-value-slider', exists && typeof info.scale === 'number' ? info.scale : null);
@@ -4246,14 +4246,12 @@ function releaseOneWorldPins() {
   pinControl('height-multiplier-slider', null);
   pinControl('disable-height-limit-toggle', null);
   pinGroundLevel(null);
-  setSettingsRowAvailable('rotation-angle-input', true);
-  setSettingsRowAvailable('align-streets-toggle', true);
   setSettingsRowAvailable('lowered-streets-toggle', true);
+  refreshTurnRows();
   if (window.refreshAlignStreets) window.refreshAlignStreets();
   restoreNaturalRows();
   postToMap({ type: 'setRotationLocked', locked: false });
   postToMap({ type: 'setShapesMode', mode: '' });
-  refreshTurnPreview();
 }
 
 // A One World takes rectangles only. With Advanced features it builds the rectangle around the
@@ -4462,31 +4460,43 @@ function postToMap(message) {
 
 // ---- Turned selection: what Align to Streets or a typed angle builds, shown on the map ----
 
-const TURN_TEXT = {
-  turned: ['turn_preview_turned', 'Turned {angle}°'],
-  measuring: ['turn_preview_measuring', 'Measuring the streets...'],
-  few: ['turn_preview_few', 'Not turned: too few buildings'],
-  on_grid: ['turn_preview_on_grid', 'Not turned: already on the grid'],
-  unclear: ['turn_preview_unclear', 'Not turned: no clear direction'],
-  no_data: ['turn_preview_no_data', 'Not turned: no map data'],
-};
-function turnText(reason, angle) {
-  const [key, fallback] = TURN_TEXT[reason] || ['turn_preview_not', 'Not turned'];
-  const text = (window.localization && window.localization[key]) || fallback;
-  return text.replace('{angle}', Math.abs(angle || 0) >= 0.05 ? (angle || 0).toFixed(1) : '0');
+function currentTurnBlocks() {
+  const climate = document.querySelector('#meld-climate-mode-group .segment.active')?.dataset.v;
+  return turnBlocks({
+    oneWorld: oneWorldPinned,
+    earth: selectedCelestialBody === 'earth',
+    perPositionClimate: meldOn() && climate === 'per-position',
+  });
+}
+
+// What the next run turns by, as the rows show it.
+function currentTurn() {
+  return turnChoice({
+    blocks: currentTurnBlocks(),
+    alignChecked: document.getElementById('align-streets-toggle')?.checked,
+    typed: document.getElementById('rotation-angle-input')?.value,
+  });
+}
+
+// Greys the typed angle and Align to Streets where a setting rules a turn out; the angle waits while Align measures it.
+function refreshTurnRows() {
+  const blocks = currentTurnBlocks();
+  setSettingsRowAvailable('align-streets-toggle', !blocks.align, blocks.align);
+  setSettingsRowAvailable('rotation-angle-input', !blocks.rotation, blocks.rotation);
+  const input = document.getElementById('rotation-angle-input');
+  if (input && currentTurn().align) input.disabled = true;
+  refreshTurnPreview();
 }
 
 let turnRequest = null;   // the request the map should show
-let turnShown = '';       // its key, once shown or being measured
+let turnShown = '';       // its key, once asked for
 let turnBusy = false;
 let turnPending = false;  // a request came due while another was out
 let turnTimer = null;
 
 // What the next run would turn, or null when it builds the selection as it is.
 function turnRequestNow() {
-  const align = document.getElementById('align-streets-toggle');
-  const alignOn = !!align && align.checked && !align.disabled;
-  const angle = parseFloat(document.getElementById('rotation-angle-input')?.value) || 0;
+  const { align: alignOn, angle } = currentTurn();
   const b = (selectedBBox || '').trim().split(/[,\s]+/).map(Number);
   const area = b.length === 4 && b.every(Number.isFinite) && b[0] !== b[2] && b[1] !== b[3];
   if (!area || selectedShapes || isOneWorldEnabled() || (!alignOn && Math.abs(angle) < 0.001)) return null;
@@ -4501,7 +4511,7 @@ function turnRequestNow() {
       rotationAngle: alignOn ? 0 : angle,
       alignToStreets: alignOn,
       offline: offlineModeOn(),
-      flags: alignOn ? meldFlags({ oneWorld: false, java: true, caves: false, extendHeight: false, lods: false, plan: true, forKey: true }) : [],
+      flags: meldFlags({ oneWorld: false, java: true, caves: false, extendHeight: false, lods: false, plan: true, forKey: true }),
     },
   };
 }
@@ -4514,14 +4524,9 @@ function refreshTurnPreview() {
   turnShown = key;
   clearTimeout(turnTimer);
   turnRequest = request;
-  if (!request) {
-    postToMap({ type: 'turnPreview' });
-    return;
-  }
-  if (request.args.alignToStreets) {
-    postToMap({ type: 'turnPreview', bounds: request.bounds, text: turnText('measuring') });
-  }
-  turnTimer = setTimeout(runTurnPreview, request.args.alignToStreets ? 600 : 100);
+  // The outline of an earlier selection or setting goes until the new one is known.
+  postToMap({ type: 'turnPreview' });
+  if (request) turnTimer = setTimeout(runTurnPreview, request.args.alignToStreets ? 600 : 100);
 }
 
 async function runTurnPreview() {
@@ -4532,19 +4537,16 @@ async function runTurnPreview() {
   }
   const request = turnRequest;
   turnBusy = true;
-  let shown;
+  let corners = null;
   try {
     const r = await invoke('gui_turn_preview', request.args);
-    shown = r && r.corners && r.corners.length === 4
-      ? { corners: r.corners, text: turnText('turned', r.angle) }
-      : { bounds: request.bounds, text: turnText(r ? r.reason : 'no_data') };
+    if (r && Array.isArray(r.corners) && r.corners.length === 4) corners = r.corners;
   } catch (error) {
     console.warn('Turn preview failed:', error);
-    shown = { bounds: request.bounds, text: turnText('no_data') };
   } finally {
     turnBusy = false;
   }
-  if (turnRequest === request) postToMap({ type: 'turnPreview', ...shown });
+  if (turnRequest === request && corners) postToMap({ type: 'turnPreview', corners });
   if (turnPending) {
     turnPending = false;
     runTurnPreview();
@@ -5335,8 +5337,9 @@ async function startGeneration(confirmed = false, prewarm = false) {
     const telemetryConsent = window.getTelemetryConsent ? window.getTelemetryConsent() : false;
 
     // Get rotation angle; with Align to Streets the backend measures it from the buildings
-    var alignToStreets = !oneWorld && document.getElementById("align-streets-toggle").checked;
-    var rotationAngle = (oneWorld || alignToStreets) ? 0 : (parseFloat(document.getElementById("rotation-angle-input").value) || 0);
+    var turn = currentTurn();
+    var alignToStreets = !oneWorld && turn.align;
+    var rotationAngle = oneWorld ? 0 : turn.angle;
 
     const flags = meldFlags({
       oneWorld: oneWorld,

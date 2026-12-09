@@ -4699,3 +4699,34 @@ mod road_override_merge_tests {
         assert_eq!(editor.get_ground_level(700, 5), 20);
     }
 }
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+
+    fn metadata(rotation: f64) -> String {
+        serde_json::to_string(&WorldMetadata {
+            min_mc_x: 0,
+            max_mc_x: 99,
+            min_mc_z: 0,
+            max_mc_z: 49,
+            min_geo_lat: 48.0,
+            max_geo_lat: 48.001,
+            min_geo_lon: 11.0,
+            max_geo_lon: 11.002,
+            projection: "local".to_string(),
+            scale: 1.0,
+            rotation,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn the_turn_is_recorded_only_for_a_turned_world() {
+        // An unturned world writes what it always wrote.
+        assert!(!metadata(0.0).contains("rotation"));
+        let turned: serde_json::Value = serde_json::from_str(&metadata(-28.9)).unwrap();
+        assert_eq!(turned["rotation"], serde_json::json!(-28.9));
+        assert_eq!(turned["maxMcX"], serde_json::json!(99));
+    }
+}

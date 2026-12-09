@@ -766,8 +766,8 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     }
     // A plain selection is turned on the map with the world, so the world keeps straight edges.
     let selection = effective_bbox;
-    map_transformation::align::settle_selection(&mut args, &selection, preloaded_osm.as_ref());
-    let turned_area = map_transformation::turned_area::TurnedArea::for_run(&args, &selection);
+    map_transformation::align::settle_selection(&mut args, &selection);
+    let turned_area = map_transformation::turned_area::TurnedArea::for_run_noted(&args, &selection);
     if let Some(turned) = &turned_area {
         effective_bbox = turned.data_bbox;
         args.bbox = Some(turned.data_bbox);
@@ -982,6 +982,10 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
             })
         };
         bench.report("osm_fetch", t.elapsed());
+        let mut raw_data = raw_data;
+        if let Some(turned) = &turned_area {
+            turned.keep_near(&mut raw_data);
+        }
         // The terrain thread waits on this before fitting its height range. Overture's
         // building heights follow once it is in, for the thread to wait on only if needed.
         let _ = peak_tx.send(crate::elevation::TerrainHints::from_osm(
@@ -1066,7 +1070,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         if let Err(e) = ground::settle_build_height(
             &mut args,
             &ground,
-            &effective_bbox,
+            &selection,
             world_format,
             &disk_dir,
             new_java_world,
@@ -1091,6 +1095,22 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         );
     bench.mark("parse_osm");
 
+    // The turned selection is the area's outline, as a drawn shape is, and what lies wholly
+    // outside it is left out as the parser leaves out what lies outside a selection.
+    let mut overture_data = overture_data;
+    let turned_outline = turned_area.as_ref().map(|turned| {
+        let outline = turned.outline(xzbbox.clone()).unwrap_or_else(|e| {
+            eprintln!("{} {}", "Error:".red().bold(), e);
+            exit_failed();
+        });
+        map_transformation::turned_area::TurnedArea::keep_inside(&mut parsed_elements, &outline);
+        map_transformation::turned_area::TurnedArea::keep_inside(
+            &mut overture_data.elements,
+            &outline,
+        );
+        outline
+    });
+
     // OSM's buildings with what the laser and Overture add, the same as the window.
     building_sources::merge(
         &mut parsed_elements,
@@ -1100,17 +1120,6 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         args.overture && !skip_objects,
         args.scale,
     );
-
-    // The turned selection is the area's outline, as a drawn shape is, and what lies wholly
-    // outside it is left out as the parser leaves out what lies outside a selection.
-    let turned_outline = turned_area.as_ref().map(|turned| {
-        let outline = turned.outline(xzbbox.clone()).unwrap_or_else(|e| {
-            eprintln!("{} {}", "Error:".red().bold(), e);
-            exit_failed();
-        });
-        map_transformation::turned_area::TurnedArea::keep_inside(&mut parsed_elements, &outline);
-        outline
-    });
 
     osm_parser::sort_by_priority(&mut parsed_elements);
     bench.mark("sort_priority");

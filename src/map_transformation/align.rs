@@ -222,24 +222,14 @@ pub struct Decision {
     pub rotation: f64,
     pub full: String,
     pub short: String,
-    /// What the window's map shows: turned, few, on_grid, unclear, no_map, no_data or climate.
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
-    pub reason: &'static str,
 }
 
 impl Decision {
-    /// Unturned for want of the map.
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
-    pub fn unreadable() -> Self {
-        Self::not_turned("the map could not be read", "no map data", "no_data")
-    }
-
-    fn not_turned(full: &str, short: &str, reason: &'static str) -> Self {
+    fn not_turned(full: &str, short: &str) -> Self {
         Decision {
             rotation: 0.0,
             full: format!("Align to streets: {full}, not turned"),
             short: format!("Not turned: {short}"),
-            reason,
         }
     }
 }
@@ -249,22 +239,16 @@ fn decide(args: &Args, measure: impl FnOnce() -> Option<Alignment>) -> Decision 
     let pct = |share: f64| (share * 100.0).round();
     // The per-position climate does not follow a turned ground (the CLI refuses the pair).
     if args.climate_mode == crate::climate_field::ClimateMode::PerPosition {
-        return Decision::not_turned(
-            "not with the per-position climate",
-            "per-position climate",
-            "climate",
-        );
+        return Decision::not_turned("not with the per-position climate", "per-position climate");
     }
     match measure() {
         None => Decision::not_turned(
             "too few buildings or streets to measure",
             "too few buildings",
-            "few",
         ),
         Some(a) if a.turn.abs() < MIN_TURN_DEG => Decision::not_turned(
             "the buildings' main direction already follows the block grid",
             "already on the grid",
-            "on_grid",
         ),
         Some(a) if a.rotation == 0.0 => Decision::not_turned(
             &format!(
@@ -274,7 +258,6 @@ fn decide(args: &Args, measure: impl FnOnce() -> Option<Alignment>) -> Decision 
                 pct(a.before)
             ),
             "no clear direction",
-            "unclear",
         ),
         Some(a) => {
             let what = match a.source {
@@ -290,7 +273,6 @@ fn decide(args: &Args, measure: impl FnOnce() -> Option<Alignment>) -> Decision 
                     pct(a.before)
                 ),
                 short: format!("Aligned to streets: {:.1}°", a.rotation),
-                reason: "turned",
             }
         }
     }
@@ -302,15 +284,100 @@ fn announce(args: &mut Args, decision: Decision) {
     emit_gui_progress_update(MESSAGE_ONLY, &decision.short);
 }
 
-/// A plain selection is measured before anything is fetched, so the run can fetch the turned area.
-fn measures_selection(args: &Args) -> bool {
-    args.shapes.is_none() && args.one_world_run.is_none() && !args.one_world
+/// Whether the turn is measured before the download, on the selection's buildings in the tile
+/// archive, so the run can fetch the turned selection. Drawn shapes, a local file and runs without
+/// the archive are measured after the parse instead, and turn with their own edges.
+pub fn measures_before_fetch(args: &Args) -> bool {
+    args.align_to_streets
+        && args.shapes.is_none()
+        && !args.one_world
+        && args.one_world_run.is_none()
+        && args.file.is_none()
+        && !args.skip_osm()
+        && !args.no_tile_archive
+        && !args.osm_tiles_url.is_empty()
 }
 
-/// With `--align-to-streets` on drawn shapes, sets `args.rotation` from the map in `area` and
-/// reports the choice.
+/// Past this width in metres the vote reads only the middle of the selection, a few archive tiles.
+const VOTE_SPAN_M: f64 = 2500.0;
+
+/// What the vote reads: the selection, or its middle where it is wider than `VOTE_SPAN_M`.
+pub fn vote_window(bbox: &LLBBox) -> LLBBox {
+    let (lo, hi) = (bbox.min(), bbox.max());
+    let (lat, lng) = ((lo.lat() + hi.lat()) / 2.0, (lo.lng() + hi.lng()) / 2.0);
+    let half_lat = (VOTE_SPAN_M / 2.0 / 111_195.0).min((hi.lat() - lo.lat()) / 2.0);
+    let per_lng = 111_195.0 * lat.to_radians().cos().max(1e-6);
+    let half_lng = (VOTE_SPAN_M / 2.0 / per_lng).min((hi.lng() - lo.lng()) / 2.0);
+    LLBBox::new(
+        lat - half_lat,
+        lng - half_lng,
+        lat + half_lat,
+        lng + half_lng,
+    )
+    .unwrap_or(*bbox)
+}
+
+/// The last selection measured and its decision, so a run after the map's preview reads nothing again.
+static LAST_MEASURED: std::sync::Mutex<Option<(String, Decision)>> = std::sync::Mutex::new(None);
+
+/// What the decision for `bbox` depends on.
+fn measure_key(args: &Args, bbox: &LLBBox) -> String {
+    format!(
+        "{bbox:?} {:?} {:?} {} {} {:?}",
+        crate::projection::ProjectionSpec::from_args(args),
+        args.mode,
+        args.buildings,
+        args.osm_tiles_url,
+        args.climate_mode
+    )
+}
+
+/// The selection's decision from the tile archive, read quietly; Err when it cannot be read
+/// without a download the run would not make anyway.
+pub fn measure_selection(args: &Args, bbox: &LLBBox) -> Result<Decision, String> {
+    let key = measure_key(args, bbox);
+    let last = LAST_MEASURED.lock().ok().and_then(|last| last.clone());
+    if let Some((_, decision)) = last.filter(|(k, _)| *k == key) {
+        return Ok(decision);
+    }
+    let window = vote_window(bbox);
+    let offline = args.offline || crate::net::offline();
+    if offline && !crate::osm_tiles::cached(&args.osm_tiles_url, &window) {
+        return Err("the tile archive is not in the cache".to_string());
+    }
+    let data = crate::osm_tiles::fetch_data_from_tiles_quietly_at(
+        window,
+        &args.osm_tiles_url,
+        args.scale,
+    )?;
+    let decision = decide(args, || selection_alignment(args, &window, &data));
+    if let Ok(mut last) = LAST_MEASURED.lock() {
+        *last = Some((key, decision.clone()));
+    }
+    Ok(decision)
+}
+
+/// With `--align-to-streets`, sets `args.rotation` from the selection's buildings before the
+/// download and reports the choice. Without the archive the parse decides, as before.
+pub fn settle_selection(args: &mut Args, bbox: &LLBBox) {
+    if !measures_before_fetch(args) {
+        return;
+    }
+    match measure_selection(args, bbox) {
+        Ok(decision) => {
+            args.turn_measured = true;
+            announce(args, decision);
+        }
+        Err(e) => println!(
+            "Align to streets: the tile archive could not be read ahead of the download ({e}); the downloaded map decides"
+        ),
+    }
+}
+
+/// With `--align-to-streets` and no turn measured before the download, sets `args.rotation`
+/// from the map in `area` and reports the choice.
 pub fn settle(args: &mut Args, elements: &[ProcessedElement], area: &XZBBox) {
-    if !args.align_to_streets || measures_selection(args) {
+    if !args.align_to_streets || args.turn_measured {
         return;
     }
     if args.skip_osm() {
@@ -320,81 +387,20 @@ pub fn settle(args: &mut Args, elements: &[ProcessedElement], area: &XZBBox) {
     announce(args, decision);
 }
 
-/// With `--align-to-streets` on a plain selection, sets `args.rotation` from the selection's own
-/// map before the run fetches anything, and reports the choice. `preloaded` is a `--file`'s data.
-pub fn settle_selection(args: &mut Args, bbox: &LLBBox, preloaded: Option<&OsmData>) {
-    if !args.align_to_streets || !measures_selection(args) {
-        return;
-    }
-    if args.skip_osm() {
-        return no_map(args);
-    }
-    let decision = selection_decision(args, bbox, preloaded, true);
-    announce(args, decision);
-}
-
-/// The decision for a plain selection from its own map; Overpass is asked only with `overpass`.
-pub fn selection_decision(
-    args: &Args,
-    bbox: &LLBBox,
-    preloaded: Option<&OsmData>,
-    overpass: bool,
-) -> Decision {
-    if args.skip_osm() {
-        return Decision::not_turned(
-            "no buildings or streets are loaded at this scale",
-            "no map at this scale",
-            "no_map",
-        );
-    }
-    let fetched;
-    let data = match preloaded {
-        Some(data) => data,
-        None => {
-            fetched = selection_data(args, bbox, overpass);
-            match &fetched {
-                Ok(data) => data,
-                Err(e) => {
-                    return Decision::not_turned(
-                        &format!("the map could not be read ({e})"),
-                        "no map data",
-                        "no_data",
-                    )
-                }
-            }
-        }
-    };
-    decide(args, || selection_alignment(args, bbox, data))
-}
-
-/// The selection's OSM data from the run's own source, without its progress lines.
-fn selection_data(args: &Args, bbox: &LLBBox, overpass: bool) -> Result<OsmData, String> {
-    if let Some(src) = crate::osm_pbf::Source::from_args(args) {
-        return crate::osm_pbf::fetch_data_from_pbf(&src, *bbox);
-    }
-    let mut failed = "no tile archive".to_string();
-    if !args.no_tile_archive && !args.osm_tiles_url.is_empty() {
-        match crate::osm_tiles::fetch_data_from_tiles_quietly_at(
-            *bbox,
-            &args.osm_tiles_url,
-            args.scale,
-        ) {
-            Ok(data) => return Ok(data),
-            Err(e) => failed = e,
-        }
-    }
-    if !overpass {
-        return Err(failed);
-    }
-    crate::retrieve_data::fetch_data_from_overpass(*bbox, args.debug, &args.downloader, None)
-        .map_err(|e| e.to_string())
-}
-
 /// The vote on the raw map: buildings and streets as the parser would place them in `bbox`.
 fn selection_alignment(args: &Args, bbox: &LLBBox, data: &OsmData) -> Option<Alignment> {
     let (transformer, area) = crate::projection::ProjectionSpec::from_args(args)
         .transformer(bbox)
         .ok()?;
+    street_alignment(&raw_elements(args, &transformer, data), &area)
+}
+
+/// The building and street ways of `data` in block space that the run's mode keeps.
+fn raw_elements(
+    args: &Args,
+    transformer: &crate::coordinate_system::transformation::CoordTransformer,
+    data: &OsmData,
+) -> Vec<ProcessedElement> {
     let mut nodes: HashMap<u64, (i32, i32)> = HashMap::new();
     let mut ways: HashMap<u64, &[u64]> = HashMap::new();
     for e in data.elements() {
@@ -411,7 +417,7 @@ fn selection_alignment(args: &Args, bbox: &LLBBox, data: &OsmData) -> Option<Ali
             _ => {}
         }
     }
-    let line = |id: u64, refs: &[u64]| ProcessedWay {
+    let line = |id: u64, refs: &[u64], tags: HashMap<String, String>| ProcessedWay {
         id,
         nodes: refs
             .iter()
@@ -423,20 +429,18 @@ fn selection_alignment(args: &Args, bbox: &LLBBox, data: &OsmData) -> Option<Ali
                 z,
             })
             .collect(),
-        tags: HashMap::new(),
+        tags,
     };
-    let elements: Vec<ProcessedElement> = data
-        .elements()
+    data.elements()
         .iter()
         .filter_map(|e| {
             let tags = e.tags.as_ref()?;
             let element = match e.r#type.as_str() {
-                "way" if is_building(tags) || is_road(tags) => {
-                    ProcessedElement::Way(ProcessedWay {
-                        tags: tags.clone(),
-                        ..line(e.id, e.nodes.as_deref().unwrap_or_default())
-                    })
-                }
+                "way" if is_building(tags) || is_road(tags) => ProcessedElement::Way(line(
+                    e.id,
+                    e.nodes.as_deref().unwrap_or_default(),
+                    tags.clone(),
+                )),
                 "relation" if is_building(tags) => {
                     ProcessedElement::Relation(crate::osm_parser::ProcessedRelation {
                         id: e.id,
@@ -449,7 +453,7 @@ fn selection_alignment(args: &Args, bbox: &LLBBox, data: &OsmData) -> Option<Ali
                                 let refs = ways.get(&m.r#ref)?;
                                 Some(ProcessedMember {
                                     role: ProcessedMemberRole::Outer,
-                                    way: Arc::new(line(m.r#ref, refs)),
+                                    way: Arc::new(line(m.r#ref, refs, HashMap::new())),
                                 })
                             })
                             .collect(),
@@ -460,8 +464,7 @@ fn selection_alignment(args: &Args, bbox: &LLBBox, data: &OsmData) -> Option<Ali
             crate::mode_filter::kept_for_mode(&element, args.mode, args.buildings)
                 .then_some(element)
         })
-        .collect();
-    street_alignment(&elements, &area)
+        .collect()
 }
 
 /// Where no map is loaded (off Earth, or below the object scale) there is nothing to align to.
@@ -636,24 +639,97 @@ mod tests {
         serde_json::from_value(json!({ "elements": elements })).unwrap()
     }
 
-    #[test]
-    fn a_selection_is_measured_on_its_raw_map() {
-        let args = aligned_args(&[]);
+    fn raw_decision(args: &Args, data: &OsmData) -> Decision {
         let bbox = args.bbox.unwrap();
-        let d = selection_decision(&args, &bbox, Some(&raw_town(30.0)), false);
-        assert!((d.rotation + 30.0).abs() < 1.0, "{d:?}");
-        assert_eq!(d.reason, "turned");
-        let d = selection_decision(&args, &bbox, Some(&raw_town(1.0)), false);
-        assert_eq!((d.rotation, d.reason), (0.0, "on_grid"));
-        // Terrain only builds no buildings, so they say nothing.
-        let args = aligned_args(&["--mode", "terrain-only"]);
-        let d = selection_decision(&args, &bbox, Some(&raw_town(30.0)), false);
-        assert_eq!((d.rotation, d.reason), (0.0, "few"));
+        decide(args, || selection_alignment(args, &bbox, data))
     }
 
     #[test]
-    fn a_plain_selection_is_not_measured_again_after_the_parse() {
+    fn a_selection_is_measured_on_its_raw_map() {
+        let args = aligned_args(&[]);
+        let d = raw_decision(&args, &raw_town(30.0));
+        assert!((d.rotation + 30.0).abs() < 1.0, "{d:?}");
+        let d = raw_decision(&args, &raw_town(1.0));
+        assert_eq!(
+            (d.rotation, d.short.as_str()),
+            (0.0, "Not turned: already on the grid")
+        );
+        // Terrain only builds no buildings, so they say nothing.
+        let args = aligned_args(&["--mode", "terrain-only"]);
+        let d = raw_decision(&args, &raw_town(30.0));
+        assert_eq!(
+            (d.rotation, d.short.as_str()),
+            (0.0, "Not turned: too few buildings")
+        );
+        // Nor does a map without them, water or fields only.
+        let args = aligned_args(&[]);
+        let d = raw_decision(&args, &OsmData::empty());
+        assert_eq!(d.rotation, 0.0);
+    }
+
+    #[test]
+    fn only_the_archive_is_read_ahead_of_the_download() {
+        assert!(measures_before_fetch(&aligned_args(&[])));
+        // A local file, a run without the archive and drawn shapes are measured after the parse.
+        assert!(!measures_before_fetch(&aligned_args(&["--file", "x.osm"])));
+        assert!(!measures_before_fetch(&aligned_args(&[
+            "--no-tile-archive"
+        ])));
+        let mut shaped = aligned_args(&[]);
+        shaped.shapes = Some(
+            crate::coordinate_system::geographic::LLShapes::new(vec![vec![vec![
+                (48.001, 11.001),
+                (48.004, 11.001),
+                (48.004, 11.004),
+            ]]])
+            .unwrap(),
+        );
+        assert!(!measures_before_fetch(&shaped));
+        // So is a scale that loads no map; a region download or Overpass still has the archive vote.
+        assert!(!measures_before_fetch(&aligned_args(&["--scale", "0.1"])));
+        assert!(measures_before_fetch(&aligned_args(&[
+            "--osm-pbf",
+            "geofabrik"
+        ])));
+    }
+
+    #[test]
+    fn an_unreadable_archive_leaves_the_turn_to_the_parse() {
+        // Offline with nothing cached, the vote reads nothing and the downloaded map decides.
+        let mut args = aligned_args(&[
+            "--offline",
+            "--osm-tiles-url",
+            "https://example.invalid/none",
+        ]);
+        let bbox = args.bbox.unwrap();
+        assert!(measure_selection(&args, &bbox).is_err());
+        settle_selection(&mut args, &bbox);
+        assert!(!args.turn_measured);
+        assert_eq!(args.rotation, 0.0);
+        let elements = block_row(30.0, 40, 18.0, 12.0, (500.0, 500.0));
+        settle(&mut args, &elements, &everywhere());
+        assert!((args.rotation + 30.0).abs() < 1.0, "{}", args.rotation);
+    }
+
+    #[test]
+    fn a_large_selection_is_measured_in_its_middle() {
+        let small = LLBBox::new(48.0, 11.0, 48.006, 11.009).unwrap();
+        assert_eq!(vote_window(&small), small);
+        let large = LLBBox::new(47.9, 10.8, 48.3, 11.4).unwrap();
+        let w = vote_window(&large);
+        let (dz, dx) = crate::coordinate_system::transformation::geo_distance(w.min(), w.max());
+        assert!(
+            (dz - VOTE_SPAN_M).abs() < 5.0 && (dx - VOTE_SPAN_M).abs() < 5.0,
+            "{dx} x {dz}"
+        );
+        assert!(((w.min().lat() + w.max().lat()) / 2.0 - 48.1).abs() < 1e-9);
+        assert!(((w.min().lng() + w.max().lng()) / 2.0 - 11.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_selection_measured_ahead_is_not_measured_again_after_the_parse() {
         let mut args = aligned_args(&[]);
+        args.turn_measured = true;
         let elements = block_row(30.0, 40, 18.0, 12.0, (500.0, 500.0));
         settle(&mut args, &elements, &everywhere());
         assert_eq!(args.rotation, 0.0);

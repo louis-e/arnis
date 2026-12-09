@@ -3511,29 +3511,16 @@ function refreshShapesRect() {
     }).addTo(map);
 }
 
-// Align to Streets or a typed angle builds the selection turned on the map: that area dashed,
-// with its angle; unturned, only the reason over the selection.
+// Align to Streets or a typed angle builds the selection turned on the map: that area, dashed.
 var turnLayer = null;
-var turnLabel = null;
 function showTurnPreview(msg) {
     if (turnLayer) map.removeLayer(turnLayer);
-    if (turnLabel) map.removeLayer(turnLabel);
-    turnLayer = turnLabel = null;
-    if (!msg.text) return;
-    var at;
-    if (msg.corners && msg.corners.length === 4) {
-        turnLayer = L.polygon(msg.corners, {
-            interactive: false, fill: false, weight: 2,
-            color: window.arnisPieceStyle.selection, dashArray: '4, 6'
-        }).addTo(map);
-        at = msg.corners.reduce(function (a, c) { return c[0] > a[0] ? c : a; });
-    } else if (msg.bounds) {
-        at = [msg.bounds[2], (msg.bounds[1] + msg.bounds[3]) / 2];
-    } else {
-        return;
-    }
-    turnLabel = L.tooltip({ permanent: true, direction: 'top', className: 'turn-label', interactive: false, offset: [0, -6] })
-        .setLatLng(at).setContent(msg.text).addTo(map);
+    turnLayer = null;
+    if (!msg.corners || msg.corners.length !== 4) return;
+    turnLayer = L.polygon(msg.corners, {
+        interactive: false, fill: false, weight: 2,
+        color: window.arnisPieceStyle.selection, dashArray: '4, 6'
+    }).addTo(map);
 }
 
 // The outline the selection was made from, drawn on the map and sent to the window, which
