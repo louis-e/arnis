@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Comută formatul de lume pe Java sau Bedrock.",
   "reason_mc_version": "Setează Versiunea Minecraft la 1.21.4 și mai noi.",
   "reason_mc_version_old": "Setează Versiunea Minecraft la 1.21.1 sau mai nouă.",
+  "reason_climate_origin": "Setează Climă pe Origine.",
   "reason_moving_vehicles": "Activează Vehicule în mișcare.",
   "reason_not_hytale": "Comută formatul de lume pe Java, Bedrock sau Luanti.",
   "reason_one_world": "Comută One World pe Activat.",

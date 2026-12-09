@@ -116,6 +116,17 @@ impl CoordTransformer {
         }
     }
 
+    /// The (lat, lng) at block coordinates, the inverse of `transform_point_f64`.
+    pub fn untransform_point_f64(&self, x: f64, z: f64) -> (f64, f64) {
+        match &self.mode {
+            ProjectionMode::Local => (
+                self.min_lat + (1.0 - z / self.scale_factor_z) * self.len_lat,
+                self.min_lng + x / self.scale_factor_x * self.len_lng,
+            ),
+            ProjectionMode::WebMercator(proj) => (proj.lat_for_z(z), proj.lon_for_x(x)),
+        }
+    }
+
     /// The shapes in block space, for `XZBBox::with_outline`.
     pub fn transform_shapes(
         &self,

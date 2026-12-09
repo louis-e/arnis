@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Állítsd át a világformátumot Javára vagy Bedrockra.",
   "reason_mc_version": "Állítsd a Minecraft-verziót 1.21.4 és újabbra.",
   "reason_mc_version_old": "Állítsd a Minecraft-verziót 1.21.1-re vagy újabbra.",
+  "reason_climate_origin": "Állítsd a Klímát Origóra.",
   "reason_moving_vehicles": "Kapcsold be: Mozgó járművek.",
   "reason_not_hytale": "Állítsd át a világformátumot Javára, Bedrockra vagy Luantira.",
   "reason_one_world": "Állítsd át a One World beállítást Be állásba.",

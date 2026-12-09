@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Perjunkite pasaulio formatą į Java arba Bedrock.",
   "reason_mc_version": "Nustatykite Minecraft versiją į 1.21.4 ir naujesnes.",
   "reason_mc_version_old": "Nustatykite Minecraft versiją į 1.21.1 ar naujesnę.",
+  "reason_climate_origin": "Klimatui nustatykite Pradžia.",
   "reason_moving_vehicles": "Įjunkite „Važiuojančios transporto priemonės“.",
   "reason_not_hytale": "Perjunkite pasaulio formatą į Java, Bedrock arba Luanti.",
   "reason_one_world": "Perjunkite One World į Įjungta.",

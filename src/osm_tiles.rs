@@ -429,6 +429,25 @@ pub fn fetch_data_from_tiles_quietly(bbox: LLBBox, base_url: &str) -> Result<Osm
     read_tiles(bbox, base_url, AREA_KM2_AT_SCALE_1).map(|(data, ..)| data)
 }
 
+/// [`fetch_data_from_tiles`] without progress output, held to the limit at `scale`.
+pub fn fetch_data_from_tiles_quietly_at(
+    bbox: LLBBox,
+    base_url: &str,
+    scale: f64,
+) -> Result<OsmData> {
+    read_tiles(bbox, base_url, max_area_km2(scale)).map(|(data, ..)| data)
+}
+
+/// Whether a read of `bbox` comes wholly from the cache or a local archive.
+pub fn cached(base_url: &str, bbox: &LLBBox) -> bool {
+    if pmtiles::local_path(base_url).is_some() {
+        return true;
+    }
+    crate::elevation::cache::user_cache_dir()
+        .and_then(|root| cache_files(&root, base_url, bbox))
+        .is_some_and(|files| !files.is_empty() && files.iter().all(|f| f.exists()))
+}
+
 /// `20261025` as `2026-10-25`; anything else as it is.
 fn display_date(built: &str) -> String {
     if built.len() == 8 && built.bytes().all(|b| b.is_ascii_digit()) {

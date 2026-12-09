@@ -1199,6 +1199,12 @@ const SOURCE_NAMES = { osm: 'Map data', elevation: 'Elevation', land_cover: 'Lan
 
 // `area()` is the selected bbox; `plan()` the settings a run's plan depends on; `baking(on)` hears
 // a Download & Bake start and end.
+// Plans the shown Download Plan again, as when Align's turn arrives after it was made.
+let planAgain = () => {};
+export function refreshDataPlan() {
+  planAgain();
+}
+
 export function initDataPanel({ invoke, area, plan, prefetch, baking = () => {} }) {
   const needArea = () => t('meld_select_area', 'Select an area on the map first.');
   const list = el('meld-prepare-list');
@@ -1255,8 +1261,10 @@ export function initDataPanel({ invoke, area, plan, prefetch, baking = () => {} 
   };
   // The path line is built from a stored path, so a language switch only redraws it.
   window.addEventListener('arnis-localized', showPath);
+  let shown = false;
   const check = async (ready = false) => {
     if (!area()) return say(out, needArea());
+    shown = true;
     try {
       const p = await invoke('gui_data_plan', { bboxText: area(), ...plan() });
       const rows = p.items.map((i) => {
@@ -1274,6 +1282,7 @@ export function initDataPanel({ invoke, area, plan, prefetch, baking = () => {} 
     }
   };
   el('meld-plan-show').addEventListener('click', () => check());
+  planAgain = () => { if (shown && !prefetching) check(); };
   el('meld-plan-open').addEventListener('click', () => cacheRoot && invoke('gui_show_in_folder', { path: cacheRoot }).catch(() => {}));
 
   // Download now: a run with --prewarm fills the caches and writes no world. The run's own
@@ -1758,6 +1767,20 @@ export function groundLevelFor({ advanced, typed, earth, oneWorld, terrain, worl
   if (oneWorld && world && world.exists && typeof world.ground_level === 'number') return { level: world.ground_level, why: 'reason_world_set' };
   const why = !earth ? 'reason_earth' : oneWorld && terrain ? 'reason_not_one_world' : null;
   return { level: advanced && !why ? typedGroundLevel(typed) : DEFAULT_GROUND_LEVEL, why };
+}
+
+// Why the typed angle and Align to Streets are greyed, as validate_args refuses them: a One World
+// keeps real coordinates and the per-position climate an unturned ground, and only Earth has streets.
+export function turnBlocks({ oneWorld, earth, perPositionClimate }) {
+  const rotation = oneWorld ? 'reason_not_one_world' : perPositionClimate ? 'reason_climate_origin' : null;
+  return { rotation, align: rotation || (earth ? null : 'reason_earth') };
+}
+
+// What a run turns by: Align to Streets measures it, else the typed angle; nothing a setting rules out.
+export function turnChoice({ blocks, alignChecked, typed }) {
+  const align = !blocks.align && !!alignChecked;
+  const angle = blocks.rotation || align ? 0 : Math.min(Math.max(parseFloat(typed) || 0, -90), 90);
+  return { align, angle };
 }
 
 // Lowest / Highest Y snap to whole sections and Ground Level into its range; greyed, Ground Level keeps the One World level it shows.

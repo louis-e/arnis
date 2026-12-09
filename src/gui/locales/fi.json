@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Vaihda maailmamuodoksi Java tai Bedrock.",
   "reason_mc_version": "Aseta Minecraft-versioksi 1.21.4 ja uudemmat.",
   "reason_mc_version_old": "Aseta Minecraft-versioksi 1.21.1 tai uudempi.",
+  "reason_climate_origin": "Aseta Ilmasto tilaan Origo.",
   "reason_moving_vehicles": "Ota Liikkuvat ajoneuvot käyttöön.",
   "reason_not_hytale": "Vaihda maailmamuodoksi Java, Bedrock tai Luanti.",
   "reason_one_world": "Vaihda One World -asetus tilaan Päällä.",

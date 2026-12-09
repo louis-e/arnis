@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Mude o formato de mundo para Java ou Bedrock.",
   "reason_mc_version": "Defina a Versão do Minecraft como 1.21.4 e mais recentes.",
   "reason_mc_version_old": "Defina a Versão do Minecraft como 1.21.1 ou mais recente.",
+  "reason_climate_origin": "Defina Clima como Origem.",
   "reason_moving_vehicles": "Ative Veículos em movimento.",
   "reason_not_hytale": "Mude o formato de mundo para Java, Bedrock ou Luanti.",
   "reason_one_world": "Mude o One World para Ligado.",

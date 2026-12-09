@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Pārslēdziet pasaules formātu uz Java vai Bedrock.",
   "reason_mc_version": "Iestatiet Minecraft versiju uz 1.21.4 un jaunākām.",
   "reason_mc_version_old": "Iestatiet Minecraft versiju uz 1.21.1 vai jaunāku.",
+  "reason_climate_origin": "Iestatiet Klimats uz Sākumpunkts.",
   "reason_moving_vehicles": "Ieslēdziet “Braucoši transportlīdzekļi”.",
   "reason_not_hytale": "Pārslēdziet pasaules formātu uz Java, Bedrock vai Luanti.",
   "reason_one_world": "Pārslēdziet One World uz Ieslēgts.",

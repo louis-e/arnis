@@ -511,6 +511,7 @@
   "reason_java_bedrock": "请将世界格式切换为 Java 或 Bedrock。",
   "reason_mc_version": "请将 Minecraft 版本设为 1.21.4 及更新版本。",
   "reason_mc_version_old": "请将 Minecraft 版本设为 1.21.1 或更新版本。",
+  "reason_climate_origin": "请将气候设为“原点”。",
   "reason_moving_vehicles": "请开启“行驶的交通工具”。",
   "reason_not_hytale": "请将世界格式切换为 Java、Bedrock 或 Luanti。",
   "reason_one_world": "请将 One World 切换为“开启”。",

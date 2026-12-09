@@ -1209,6 +1209,11 @@ mod tests {
         assert!(bbox_area_m2(munich) < PRECOMPUTE_MAX_AREA_M2);
         let cfg = pipeline_config(&args, munich).expect("a token is set");
         assert!(cfg.cache_only.is_none(), "a small box still fetches");
+        // A small world turned on the map fetches a box past the cap, which decides.
+        let turned = LLBBox::from_str("48.134835,11.577043,48.138025,11.582018").unwrap();
+        assert!(bbox_area_m2(turned) > PRECOMPUTE_MAX_AREA_M2);
+        let cfg = pipeline_config(&args, turned).expect("a token is set");
+        assert!(cfg.cache_only.is_some(), "the box fetched sets the cost");
 
         // An ordinary Arnis selection, about 1 km2, is thirty times the cap.
         let big = LLBBox::from_str("48.130000,11.570000,48.139000,11.583400").unwrap();

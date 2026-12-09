@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Switch the world format to Java or Bedrock.",
   "reason_mc_version": "Set Minecraft Version to 1.21.4 and newer.",
   "reason_mc_version_old": "Set Minecraft Version to 1.21.1 or newer.",
+  "reason_climate_origin": "Set Climate to Origin.",
   "reason_moving_vehicles": "Turn on Moving Vehicles.",
   "reason_not_hytale": "Switch the world format to Java, Bedrock or Luanti.",
   "reason_one_world": "Switch One World to On.",

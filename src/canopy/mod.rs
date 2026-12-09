@@ -480,52 +480,20 @@ fn fill_from_tile(
 ) -> Result<usize, String> {
     let key = quadkey_of(xt, yt);
     let url = format!("{BASE_URL}/{key}.tif");
-    let (min_x, max_y, res) = tile_geometry(xt, yt);
-
-    // Linear in lat/lon like the land cover, so each cell converts to Mercator.
-    let (x_lo, x_hi) = (merc_x(bbox.min().lng()), merc_x(bbox.max().lng()));
-    let x_step = if grid_width > 1 {
-        (x_hi - x_lo) / (grid_width - 1) as f64
-    } else {
-        0.0
-    };
-    let (gx0, cols) = axis_mapping(grid_width, x_lo, x_step, min_x, res);
-
-    let (lat_hi, lat_lo) = (bbox.max().lat(), bbox.min().lat());
-    let lat_step = if grid_height > 1 {
-        (lat_lo - lat_hi) / (grid_height - 1) as f64
-    } else {
-        0.0
-    };
-    let mut gz0 = None;
-    let mut rows: Vec<usize> = Vec::new();
-    for gz in 0..grid_height {
-        let p = (max_y - merc_y(lat_hi + lat_step * gz as f64)) / res;
-        if p < 0.0 || p >= TILE_PX as f64 {
-            if gz0.is_some() {
-                break;
-            }
-            continue;
-        }
-        gz0.get_or_insert(gz);
-        rows.push(p as usize);
-    }
-    let gz0 = gz0.unwrap_or(0);
-    if cols.is_empty() || rows.is_empty() {
+    let Some(TileWindow {
+        gx0,
+        cols,
+        gz0,
+        rows,
+        unique,
+        blocks,
+    }) = tile_window(xt, yt, bbox, grid_width, grid_height)
+    else {
         return Err("tile covers none of the area".into());
-    }
-
-    // Several output rows can land on one source row when the grid is coarser.
-    let mut unique: Vec<usize> = rows.clone();
-    unique.dedup();
+    };
 
     let index = cached_strip_index(client, &url, &key)?;
     let w = cols.len();
-    let blocks: Vec<usize> = {
-        let mut b: Vec<usize> = unique.iter().map(|r| r / ROW_BLOCK).collect();
-        b.dedup();
-        b
-    };
     let (mut first, mut out_i, mut bi) = (0usize, 0usize, 0usize);
     while bi < blocks.len() {
         // A cached block is read back; missing blocks that follow each other share one
@@ -579,6 +547,109 @@ fn fill_from_tile(
     Ok(out_i * w)
 }
 
+/// Where a tile meets the grid, in grid and source columns and rows, and the row blocks read.
+struct TileWindow {
+    gx0: usize,
+    cols: Vec<usize>,
+    gz0: usize,
+    rows: Vec<usize>,
+    unique: Vec<usize>,
+    blocks: Vec<usize>,
+}
+
+/// The part of tile `(xt, yt)` a grid over `bbox` samples, or `None` if it samples none.
+fn tile_window(
+    xt: i64,
+    yt: i64,
+    bbox: &LLBBox,
+    grid_width: usize,
+    grid_height: usize,
+) -> Option<TileWindow> {
+    let (min_x, max_y, res) = tile_geometry(xt, yt);
+
+    // Linear in lat/lon like the land cover, so each cell converts to Mercator.
+    let (x_lo, x_hi) = (merc_x(bbox.min().lng()), merc_x(bbox.max().lng()));
+    let x_step = if grid_width > 1 {
+        (x_hi - x_lo) / (grid_width - 1) as f64
+    } else {
+        0.0
+    };
+    let (gx0, cols) = axis_mapping(grid_width, x_lo, x_step, min_x, res);
+
+    let (lat_hi, lat_lo) = (bbox.max().lat(), bbox.min().lat());
+    let lat_step = if grid_height > 1 {
+        (lat_lo - lat_hi) / (grid_height - 1) as f64
+    } else {
+        0.0
+    };
+    let mut gz0 = None;
+    let mut rows: Vec<usize> = Vec::new();
+    for gz in 0..grid_height {
+        let p = (max_y - merc_y(lat_hi + lat_step * gz as f64)) / res;
+        if p < 0.0 || p >= TILE_PX as f64 {
+            if gz0.is_some() {
+                break;
+            }
+            continue;
+        }
+        gz0.get_or_insert(gz);
+        rows.push(p as usize);
+    }
+    let gz0 = gz0.unwrap_or(0);
+    if cols.is_empty() || rows.is_empty() {
+        return None;
+    }
+
+    // Several output rows can land on one source row when the grid is coarser.
+    let mut unique: Vec<usize> = rows.clone();
+    unique.dedup();
+    let mut blocks: Vec<usize> = unique.iter().map(|r| r / ROW_BLOCK).collect();
+    blocks.dedup();
+    Some(TileWindow {
+        gx0,
+        cols,
+        gz0,
+        rows,
+        unique,
+        blocks,
+    })
+}
+
+/// Whether a fetch of `bbox` onto that grid reads only what the cache under `root` holds.
+pub fn cached_in(root: &Path, bbox: &LLBBox, grid_width: usize, grid_height: usize) -> bool {
+    let dir = root.join(CACHE_DIR);
+    let (x0, y0) = tile_xy(bbox.max().lat(), bbox.min().lng());
+    let (x1, y1) = tile_xy(bbox.min().lat(), bbox.max().lng());
+    for yt in y0.min(y1)..=y0.max(y1) {
+        for xt in x0.min(x1)..=x0.max(x1) {
+            let Some(window) = tile_window(xt, yt, bbox, grid_width, grid_height) else {
+                continue;
+            };
+            let key = quadkey_of(xt, yt);
+            if crate::elevation::cache::missing_marker_holds(&dir.join(format!("{key}.missing"))) {
+                continue;
+            }
+            let index = std::fs::read(dir.join(format!("{key}.idx")))
+                .ok()
+                .and_then(|bytes| StripIndex::decode(&bytes));
+            let Some(index) = index else {
+                return false;
+            };
+            let held = |b: usize| {
+                let (r0, r1) = block_rows(b);
+                strip_span(&index, r0, r1).is_ok_and(|(lo, hi)| {
+                    std::fs::metadata(row_block_path_in(&dir, &key, b))
+                        .is_ok_and(|m| m.len() == hi - lo)
+                })
+            };
+            if !window.blocks.iter().all(|&b| held(b)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// First and last source row of row block `b`.
 fn block_rows(b: usize) -> (usize, usize) {
     let first = b * ROW_BLOCK;
@@ -596,10 +667,11 @@ fn strip_span(index: &StripIndex, r0: usize, r1: usize) -> Result<(u64, u64), St
 }
 
 fn row_block_path(key: &str, b: usize) -> PathBuf {
-    cache_dir()
-        .join("rows")
-        .join(key)
-        .join(format!("{b}.strips"))
+    row_block_path_in(&cache_dir(), key, b)
+}
+
+fn row_block_path_in(dir: &Path, key: &str, b: usize) -> PathBuf {
+    dir.join("rows").join(key).join(format!("{b}.strips"))
 }
 
 /// Cached strips of row block `b` and the file offset they start at, when the cache holds
@@ -788,6 +860,39 @@ pub fn fetch_canopy_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_cached_once_its_strip_table_and_row_blocks_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bbox = LLBBox::new(48.137, 11.575, 48.139, 11.578).unwrap();
+        let (gw, gh) = (40, 30);
+        assert!(!cached_in(root, &bbox, gw, gh));
+        let (xt, yt) = tile_xy(bbox.max().lat(), bbox.min().lng());
+        assert_eq!((xt, yt), tile_xy(bbox.min().lat(), bbox.max().lng()));
+        let key = quadkey_of(xt, yt);
+        let cache = root.join(CACHE_DIR);
+        let n = TILE_PX as usize;
+        let index = StripIndex {
+            offsets: (0..n as u64).map(|r| r * 10).collect(),
+            counts: vec![10; n],
+        };
+        write_whole(&cache.join(format!("{key}.idx")), &index.encode());
+        assert!(
+            !cached_in(root, &bbox, gw, gh),
+            "the rows are still missing"
+        );
+        let window = tile_window(xt, yt, &bbox, gw, gh).unwrap();
+        for &b in &window.blocks {
+            let (r0, r1) = block_rows(b);
+            let (lo, hi) = strip_span(&index, r0, r1).unwrap();
+            write_whole(
+                &row_block_path_in(&cache, &key, b),
+                &vec![0; (hi - lo) as usize],
+            );
+        }
+        assert!(cached_in(root, &bbox, gw, gh));
+    }
 
     fn quadkey(lat: f64, lon: f64) -> String {
         let (xt, yt) = tile_xy(lat, lon);

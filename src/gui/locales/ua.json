@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Перемкніть формат світу на Java або Bedrock.",
   "reason_mc_version": "Встановіть версію Minecraft 1.21.4 і новіші.",
   "reason_mc_version_old": "Встановіть версію Minecraft 1.21.1 або новішу.",
+  "reason_climate_origin": "Встановіть для «Клімату» значення «Початок».",
   "reason_moving_vehicles": "Увімкніть «Рухомий транспорт».",
   "reason_not_hytale": "Перемкніть формат світу на Java, Bedrock або Luanti.",
   "reason_one_world": "Перемкніть One World на «Увімк.».",

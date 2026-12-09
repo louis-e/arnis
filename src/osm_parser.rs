@@ -261,6 +261,85 @@ impl OsmData {
         &self.elements
     }
 
+    /// Keeps the ways and relations whose extent `meets` passes, every way of such a relation,
+    /// and the nodes they use or that lie `inside`. Extents are `[min_lat, min_lng, max_lat, max_lng]`.
+    pub fn retain_near(
+        &mut self,
+        meets: impl Fn([f64; 4]) -> bool,
+        inside: impl Fn(f64, f64) -> bool,
+    ) {
+        let coords: HashMap<u64, (f64, f64)> = self
+            .elements
+            .iter()
+            .filter(|e| e.r#type == "node")
+            .filter_map(|e| Some((e.id, (e.lat?, e.lon?))))
+            .collect();
+        let extent = |points: &mut dyn Iterator<Item = (f64, f64)>| {
+            points.fold(None, |acc: Option<[f64; 4]>, (lat, lng)| {
+                Some(match acc {
+                    None => [lat, lng, lat, lng],
+                    Some(e) => [e[0].min(lat), e[1].min(lng), e[2].max(lat), e[3].max(lng)],
+                })
+            })
+        };
+        let way_nodes: HashMap<u64, &[u64]> = self
+            .elements
+            .iter()
+            .filter(|e| e.r#type == "way")
+            .map(|e| (e.id, e.nodes.as_deref().unwrap_or_default()))
+            .collect();
+        let way_extent =
+            |refs: &[u64]| extent(&mut refs.iter().filter_map(|r| coords.get(r).copied()));
+        let mut kept_ways: HashSet<u64> = way_nodes
+            .iter()
+            .filter(|(_, refs)| way_extent(refs).is_some_and(&meets))
+            .map(|(&id, _)| id)
+            .collect();
+        let mut kept_relations: HashSet<u64> = HashSet::new();
+        for e in self.elements.iter().filter(|e| e.r#type == "relation") {
+            // A relation of relations is kept whole, as its parts are not looked into here.
+            let nested = e.members.iter().any(|m| m.r#type == "relation");
+            let points = e.members.iter().flat_map(|m| match m.r#type.as_str() {
+                "way" => way_nodes.get(&m.r#ref).copied().unwrap_or_default(),
+                "node" => std::slice::from_ref(&m.r#ref),
+                _ => &[],
+            });
+            if nested
+                || extent(&mut points.filter_map(|r| coords.get(r).copied())).is_some_and(&meets)
+            {
+                kept_relations.insert(e.id);
+            }
+        }
+        let mut kept_nodes: HashSet<u64> = HashSet::new();
+        for e in &self.elements {
+            if e.r#type == "relation" && kept_relations.contains(&e.id) {
+                for m in &e.members {
+                    match m.r#type.as_str() {
+                        "way" => {
+                            kept_ways.insert(m.r#ref);
+                        }
+                        "node" => {
+                            kept_nodes.insert(m.r#ref);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for id in &kept_ways {
+            kept_nodes.extend(way_nodes.get(id).copied().unwrap_or_default());
+        }
+        self.elements.retain(|e| match e.r#type.as_str() {
+            "node" => {
+                kept_nodes.contains(&e.id)
+                    || e.lat.zip(e.lon).is_some_and(|(lat, lng)| inside(lat, lng))
+            }
+            "way" => kept_ways.contains(&e.id),
+            "relation" => kept_relations.contains(&e.id),
+            _ => true,
+        });
+    }
+
     /// Object-free dataset, used by terrain-only runs that never query Overpass.
     pub fn empty() -> Self {
         OsmData {
@@ -1445,14 +1524,7 @@ pub fn parse_osm_data(
             || tags.contains_key("building")
             || tags.contains_key("building:part");
 
-        // Water relations require unclipped ways for ring merging in water_areas.rs
-        // Building multipolygon relations also need unclipped ways so that
-        // open outer-way segments can be merged into closed rings before clipping
-        let is_water_relation = is_water_element(tags);
-        let is_building_multipolygon = (tags.contains_key("building")
-            || tags.contains_key("building:part"))
-            && relation_type == Some("multipolygon");
-        let keep_unclipped = is_water_relation || is_building_multipolygon;
+        let keep_unclipped = keeps_members_whole(tags);
         let field = crate::element_processing::field_texture::is_field(tags);
 
         let roles = member_roles(
@@ -3417,6 +3489,14 @@ fn lower_outlines_under_parts(
         }
     }
     tops
+}
+
+/// Water and building multipolygon relations, joined into rings before they are clipped.
+pub fn keeps_members_whole(tags: &HashMap<String, String>) -> bool {
+    let is_building_multipolygon = (tags.contains_key("building")
+        || tags.contains_key("building:part"))
+        && tags.get("type").map(String::as_str) == Some("multipolygon");
+    is_water_element(tags) || is_building_multipolygon
 }
 
 /// Returns true if tags indicate a water element handled by water_areas.rs.

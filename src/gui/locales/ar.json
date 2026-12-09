@@ -511,6 +511,7 @@
   "reason_java_bedrock": "بدّل صيغة العالم إلى Java أو Bedrock.",
   "reason_mc_version": "اضبط إصدار Minecraft على 1.21.4 وأحدث.",
   "reason_mc_version_old": "اضبط إصدار Minecraft على 1.21.1 أو أحدث.",
+  "reason_climate_origin": "اضبط «المناخ» على «الأصل».",
   "reason_moving_vehicles": "فعّل مركبات متحركة.",
   "reason_not_hytale": "بدّل صيغة العالم إلى Java أو Bedrock أو Luanti.",
   "reason_one_world": "بدّل «One World» إلى «تشغيل».",

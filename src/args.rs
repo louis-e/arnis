@@ -111,6 +111,10 @@ pub struct Args {
     #[arg(skip)]
     pub tall_range: Option<(i32, i32)>,
 
+    /// Align to Streets measured the selection before the download.
+    #[arg(skip)]
+    pub turn_measured: bool,
+
     /// Ground level to use in the Minecraft world
     #[arg(long, default_value_t = DEFAULT_GROUND_LEVEL, allow_hyphen_values = true)]
     pub ground_level: i32,
@@ -291,7 +295,7 @@ pub struct Args {
     pub rotation: f64,
 
     /// Turn the world so most buildings line up with the block grid, measured from the map
-    /// (instead of --rotation; not with --one-world)
+    /// (instead of --rotation; Earth only, not with --one-world)
     #[arg(long, default_value_t = false)]
     pub align_to_streets: bool,
 
@@ -1881,6 +1885,12 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
         if args.climate_mode == crate::climate_field::ClimateMode::PerPosition {
             return Err(
                 "--climate-mode per-position does not support --align-to-streets.".to_string(),
+            );
+        }
+        if !args.body.is_earth() {
+            return Err(
+                "--align-to-streets lines the world up with buildings, which only Earth has."
+                    .to_string(),
             );
         }
     }
@@ -3600,6 +3610,39 @@ mod tests {
         // Without --live nothing changes.
         let off = Args::parse_from(["arnis", "--river-bed", "v1"]);
         assert!(refuse_live_extras(&off).is_ok());
+    }
+
+    #[test]
+    fn a_turn_is_refused_where_the_window_greys_it() {
+        let tmpdir = tempfile::tempdir().unwrap();
+        let tmp_path = tmpdir.path().to_str().unwrap();
+        let check = |extra: &[&str]| {
+            let mut cmd = vec![
+                "arnis",
+                "--output-dir",
+                tmp_path,
+                "--bbox",
+                "48.0,11.0,48.01,11.01",
+            ];
+            cmd.extend_from_slice(extra);
+            validate_args(&Args::parse_from(cmd.iter()))
+        };
+        // As turnBlocks in src/gui/js/meld-features.js.
+        for turn in [&["--align-to-streets"][..], &["--rotation", "20"][..]] {
+            assert!(check(turn).is_ok(), "{turn:?}");
+            assert!(
+                check(&[turn, &["--one-world"]].concat()).is_err(),
+                "{turn:?}"
+            );
+            let climate = [turn, &["--climate-mode", "per-position"]].concat();
+            assert!(check(&climate).is_err(), "{turn:?}");
+        }
+        let moon = ["--body", "moon"];
+        assert!(check(&[&["--align-to-streets"][..], &moon].concat())
+            .unwrap_err()
+            .contains("only Earth"));
+        assert!(check(&[&["--rotation", "20"][..], &moon].concat()).is_ok());
+        assert!(check(&["--align-to-streets", "--rotation", "20"]).is_err());
     }
 
     #[test]

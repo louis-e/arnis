@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Växla världsformatet till Java eller Bedrock.",
   "reason_mc_version": "Ställ in Minecraft-version på 1.21.4 och nyare.",
   "reason_mc_version_old": "Ställ in Minecraft-version på 1.21.1 eller nyare.",
+  "reason_climate_origin": "Ställ in Klimat på Ursprung.",
   "reason_moving_vehicles": "Slå på Rörliga fordon.",
   "reason_not_hytale": "Växla världsformatet till Java, Bedrock eller Luanti.",
   "reason_one_world": "Växla One World till På.",

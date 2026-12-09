@@ -6,7 +6,7 @@ use super::operator::Operator;
 pub use rotator::rotator_from_json;
 
 // interface for direct function call (used by CLI/GUI)
-pub use rotator::rotate_world;
+pub use rotator::rotate_world_onto;
 
 // interface for rotating a single point (used for spawn rotation)
 pub use rotator::rotate_xz_point;

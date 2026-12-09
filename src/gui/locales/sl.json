@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Preklopite obliko sveta na Java ali Bedrock.",
   "reason_mc_version": "Nastavite Različico Minecrafta na 1.21.4 in novejše.",
   "reason_mc_version_old": "Nastavite Različico Minecrafta na 1.21.1 ali novejšo.",
+  "reason_climate_origin": "Nastavite Podnebje na Izhodišče.",
   "reason_moving_vehicles": "Vklopite Vozeča vozila.",
   "reason_not_hytale": "Preklopite obliko sveta na Java, Bedrock ali Luanti.",
   "reason_one_world": "Preklopite One World na Vklop.",

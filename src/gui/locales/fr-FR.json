@@ -511,6 +511,7 @@
   "reason_java_bedrock": "Basculez le format de monde sur Java ou Bedrock.",
   "reason_mc_version": "Réglez la Version de Minecraft sur 1.21.4 et plus récentes.",
   "reason_mc_version_old": "Réglez la Version de Minecraft sur 1.21.1 ou plus récente.",
+  "reason_climate_origin": "Réglez Climat sur Origine.",
   "reason_moving_vehicles": "Activez Véhicules en mouvement.",
   "reason_not_hytale": "Basculez le format de monde sur Java, Bedrock ou Luanti.",
   "reason_one_world": "Basculez One World sur Activé.",

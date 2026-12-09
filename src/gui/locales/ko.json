@@ -511,6 +511,7 @@
   "reason_java_bedrock": "월드 형식을 Java나 Bedrock으로 전환하세요.",
   "reason_mc_version": "Minecraft 버전을 1.21.4 이상으로 설정하세요.",
   "reason_mc_version_old": "Minecraft 버전을 1.21.1 이상으로 설정하세요.",
+  "reason_climate_origin": "기후를 '원점'으로 설정하세요.",
   "reason_moving_vehicles": "'움직이는 탈것'을(를) 켜세요.",
   "reason_not_hytale": "월드 형식을 Java, Bedrock 또는 Luanti로 전환하세요.",
   "reason_one_world": "One World를 '켜기'로 전환하세요.",
