@@ -3,7 +3,7 @@
 // pulls over for them, and standing still beside one for a few seconds is getting caught.
 // The police drive with the same physics as players (wheel.js); this decides what they press.
 import { world } from "@minecraft/server";
-import { ahead, distance, randInt, raised, warn, yawOf } from "./util.js";
+import { ahead, distance, numbers, randInt, raised, warn, yawOf } from "./util.js";
 
 const SIREN = "arnis:siren";
 const SOUND = "arnis.police.siren";
@@ -13,6 +13,64 @@ const POLICE_CAR = "car_police";
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
+}
+
+/** A least-first queue of lanes by their way, for working out the way to a player. */
+class Heap {
+  constructor() {
+    this.cost = [];
+    this.lane = [];
+  }
+
+  get size() {
+    return this.cost.length;
+  }
+
+  push(c, s) {
+    const a = this.cost;
+    const b = this.lane;
+    let k = a.length;
+    a.push(c);
+    b.push(s);
+    while (k > 0) {
+      const up = (k - 1) >> 1;
+      if (a[up] <= c) break;
+      a[k] = a[up];
+      b[k] = b[up];
+      k = up;
+    }
+    a[k] = c;
+    b[k] = s;
+  }
+
+  pop() {
+    const a = this.cost;
+    const b = this.lane;
+    const top = [a[0], b[0]];
+    const c = a.pop();
+    const s = b.pop();
+    if (a.length > 0) {
+      let k = 0;
+      for (;;) {
+        let down = 2 * k + 1;
+        if (down >= a.length) break;
+        if (down + 1 < a.length && a[down + 1] < a[down]) down++;
+        if (a[down] >= c) break;
+        a[k] = a[down];
+        b[k] = b[down];
+        k = down;
+      }
+      a[k] = c;
+      b[k] = s;
+    }
+    return top;
+  }
+}
+
+/** Whether `at` lies behind the car, as it faces. */
+function behind(car, at) {
+  const h = ahead(car, car.yaw, 1);
+  return (at.x - car.x) * (h.x - car.x) + (at.z - car.z) * (h.z - car.z) < 0;
 }
 
 /** How far yaw `to` is from yaw `from`, -180 to 180 degrees. */
@@ -34,6 +92,9 @@ export class Police {
     this.wheelRate = rules.wheel_rate;
     // Each player's standing, by id: heat, seconds out of sight, being caught, grace.
     this.wanted = new Map();
+    // The way by road to each wanted player, by id: blocks from each lane's start.
+    this.ways = new Map();
+    this.roads = undefined;
     this.ticks = 0;
     wheel.police = this;
     world.afterEvents.entityDie.subscribe((event) => {
@@ -73,6 +134,210 @@ export class Police {
     st.lost = 0;
     st.bust = 0;
     player.setDynamicProperty("arnis:heat", 0);
+  }
+
+  // The way by road to a wanted player from every lane around them, worked out once every
+  // few seconds, and the lanes the police take by it.
+
+  /** The lanes as the police find their way: their lengths, the lanes into each and back. */
+  roadsOf() {
+    if (this.roads) return this.roads;
+    const w = this.r.way;
+    const flat = numbers(w.pre);
+    const pre = [];
+    for (let k = 0; k < flat.length; ) {
+      const n = flat[k++];
+      pre.push(flat.slice(k, k + n));
+      k += n;
+    }
+    this.roads = { len: numbers(w.len), rev: numbers(w.rev), pre };
+    return this.roads;
+  }
+
+  /** From the lane points by the player outwards, as far as the way reaches. */
+  workOutWay(p) {
+    const reach = this.r.way.reach;
+    const roads = this.roadsOf();
+    const cost = new Float64Array(roads.len.length).fill(Infinity);
+    const heap = new Heap();
+    const size = this.cars.rules.spot_cell;
+    const cx = Math.floor(p.location.x / size);
+    const cz = Math.floor(p.location.z / size);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const spots = this.cars.spotsIn(cx + dx, cz + dz);
+        for (let k = 0; k + 1 < spots.length; k += 2) {
+          const s = spots[k];
+          const i = spots[k + 1];
+          if (s >= cost.length) continue;
+          const lane = this.cars.lane(s);
+          if (i >= lane.n) continue;
+          // Along the lane to the point, then on to the player, counted twice as it is off it.
+          const off = Math.hypot(lane.x[i] - p.location.x, lane.z[i] - p.location.z);
+          const c = 2 * off + Math.hypot(lane.x[i] - lane.x[0], lane.z[i] - lane.z[0]);
+          if (c < reach && c < cost[s]) {
+            cost[s] = c;
+            heap.push(c, s);
+          }
+        }
+      }
+    }
+    while (heap.size > 0) {
+      const [c, s] = heap.pop();
+      if (c > cost[s]) continue;
+      for (const q of roads.pre[s] ?? []) {
+        const via = c + roads.len[q];
+        if (via < reach && via < cost[q]) {
+          cost[q] = via;
+          heap.push(via, q);
+        }
+      }
+    }
+    return cost;
+  }
+
+  /** Every few seconds, and at once when they have gone far from where it was from. */
+  keepWay(p) {
+    const w = this.r.way;
+    const way = this.ways.get(p.entity.id);
+    if (way) {
+      way.age++;
+      const moved = Math.hypot(p.location.x - way.x, p.location.z - way.z);
+      if (way.age < w.seconds && moved < w.moved) return;
+    }
+    this.ways.set(p.entity.id, { cost: this.workOutWay(p), x: p.location.x, z: p.location.z, age: 0 });
+  }
+
+  wayTo(target) {
+    return target ? this.ways.get(target.entity.id)?.cost : undefined;
+  }
+
+  /** Of the lanes lane `s` leads on to: the one with the shortest way to the player, else the
+   * one ending nearest them, or any on patrol. */
+  choose(s, target) {
+    const next = this.cars.lane(s).next;
+    if (next.length === 0) return undefined;
+    if (!target) return next[randInt(0, next.length - 1)];
+    const cost = this.wayTo(target);
+    let pick;
+    let best = Infinity;
+    if (cost) {
+      for (const n of next) {
+        if (cost[n[0]] < best) {
+          best = cost[n[0]];
+          pick = n;
+        }
+      }
+      if (pick) return pick;
+    }
+    for (const n of next) {
+      const lane = this.cars.lane(n[0]);
+      const d = Math.hypot(lane.x[lane.n - 1] - target.location.x, lane.z[lane.n - 1] - target.location.z);
+      if (d < best) {
+        best = d;
+        pick = n;
+      }
+    }
+    return pick;
+  }
+
+  /** The junction at the end of lane `s` and how sharp the turn there onto `pick` is: straight,
+   * a bend, a corner or sharper. */
+  junctionAt(u, s, pick) {
+    const lane = this.cars.lane(s);
+    const m = lane.n - 1;
+    u.pj = { x: lane.x[m], y: lane.y[m], z: lane.z[m] };
+    u.pa = 0;
+    const onto = this.cars.lane(pick[0]);
+    const a = pick[1];
+    if (m < 1 || a >= onto.n) return;
+    let from = { x: onto.x[a], z: onto.z[a] };
+    let to = { x: onto.x[a + 1], z: onto.z[a + 1] };
+    if (a + 1 >= onto.n) {
+      to = from;
+      from = u.pj;
+    }
+    const ux = lane.x[m] - lane.x[m - 1];
+    const uz = lane.z[m] - lane.z[m - 1];
+    const vx = to.x - from.x;
+    const vz = to.z - from.z;
+    const n = Math.hypot(ux, uz) * Math.hypot(vx, vz);
+    if (n < 1e-9) return;
+    const cos = (ux * vx + uz * vz) / n;
+    u.pa = cos > 0.94 ? 0 : cos > 0.7 ? 1 : cos > -0.17 ? 2 : 3;
+  }
+
+  /** Within the way it takes to slow from its speed for a corner: the lane on is chosen now. */
+  commitAhead(u, target) {
+    const lane = this.cars.lane(u.s);
+    const m = lane.n - 1;
+    const v = Math.max(0, u.dv ?? 0);
+    const c = this.speeds.corner;
+    const reach = Math.max(0, v * v - c * c) / (2 * this.r.brake) + this.r.look[0] + 4;
+    if (Math.hypot(lane.x[m] - u.x, lane.z[m] - u.z) > reach) return;
+    const pick = this.choose(u.s, target);
+    if (!pick) {
+      u.ns = -1;
+      return;
+    }
+    u.ns = pick[0];
+    u.ni = pick[1];
+    this.junctionAt(u, u.s, pick);
+  }
+
+  /** No faster than it could still brake from, over the way left, for the turn ahead. */
+  cornerCap(u, want) {
+    if (!u.pj || !(u.pa > 0)) return want;
+    const s = this.speeds;
+    const cap = [s.bend, s.corner, s.creep][Math.min(u.pa, 3) - 1];
+    const d = Math.max(0, Math.hypot(u.pj.x - u.x, u.pj.z - u.z) - 2);
+    const v = u.dv ?? 0;
+    return v * v - cap * cap > 2 * this.r.brake * d ? Math.min(want, cap) : want;
+  }
+
+  forgetJunction(u) {
+    u.ns = undefined;
+    u.ni = undefined;
+    u.pj = undefined;
+    u.pa = 0;
+  }
+
+  /** With the player out of reach behind it and the way back that much shorter, it turns round. */
+  turnCheck(u, players) {
+    if (u.s === undefined || u.s < 0 || u.astray || u.turnT > 0) return;
+    let target;
+    let best = this.r.give_up;
+    for (const p of players) {
+      if (p.spectator || this.stateOf(p.entity).stars <= 0) continue;
+      const d = distance(p.location, u);
+      if (d <= best) {
+        best = d;
+        target = p;
+      }
+    }
+    if (!target || best <= this.r.hunt || !behind(u, target.location)) return;
+    const cost = this.wayTo(target);
+    const r = this.roadsOf().rev[u.s];
+    if (!cost || r === undefined || r < 0) return;
+    const lane = this.cars.lane(u.s);
+    const m = lane.n - 1;
+    let on = Infinity;
+    for (const n of lane.next) on = Math.min(on, cost[n[0]]);
+    on += Math.hypot(lane.x[m] - u.x, lane.z[m] - u.z);
+    const back = this.cars.lane(r);
+    const turn = cost[r] - Math.hypot(back.x[0] - u.x, back.z[0] - u.z) + this.r.way.turn;
+    if (!(turn < on)) return;
+    // Onto the lane back from its first point past the car, which it swings round to.
+    let i = 0;
+    while (i < back.n) {
+      const at = { x: back.x[i], z: back.z[i] };
+      if (Math.hypot(at.x - u.x, at.z - u.z) > 4 && behind(u, at)) break;
+      i++;
+    }
+    this.forgetJunction(u);
+    u.s = r;
+    u.i = i;
+    u.turnT = this.r.way.turn_seconds;
   }
 
   // Offences, as the driving reports them.
@@ -174,27 +439,49 @@ export class Police {
     } else {
       this.siren(u, true);
       u.idle = 0;
-      if (u.backOut > 0) {
+      if ((u.times ?? 0) >= R.hold && best <= R.spawn[2]) {
+        // Stuck again and again by the player: it stands there, lights on, as a roadblock.
+        keys.hand = true;
+      } else if (u.backOut > 0) {
         u.backOut--;
         aim = -this.face(u, target.location) / 20;
         keys.b = true;
       } else {
+        if (u.roads > 0) u.roads--;
+        const seen = best <= R.hunt && this.sight(u, target.location);
         // Up against something with its foot down and getting nowhere: it backs out.
         u.stuck = u.hitGas && Math.abs(u.dv ?? 0) <= 0.03 ? (u.stuck ?? 0) + 1 : 0;
         // Waiting behind cars with no way round, as in a jam, counts too, if longer.
         u.waited = u.blocked ? (u.waited ?? 0) + 1 : 0;
+        if (this.waits(u, best, seen, players)) {
+          u.stuck = 0;
+          u.waited = 0;
+        }
         if (u.stuck >= R.stuck[0] || u.waited >= R.stuck[3]) {
+          // Stuck driving straight at the player, as at a wall between them: roads for a while.
+          if (seen) u.roads = R.roads_after_stuck;
           u.stuck = 0;
           u.waited = 0;
           u.backOut = R.stuck[1];
-          u.times = (u.times ?? 0) + 1;
+          if (!(u.turnT > 0)) u.times = (u.times ?? 0) + 1;
         }
-        if (best <= R.hunt && this.sight(u, target.location)) aim = this.hunt(u, target, best, keys);
+        if (seen && !(u.roads > 0)) aim = this.hunt(u, target, best, keys);
         else aim = this.route(u, target, keys, this.speeds.top);
       }
     }
     this.wheel.driveCar(u, keys, undefined, players, clamp(aim, -1, 1));
     u.hitGas = keys.f && u.hit > 0;
+  }
+
+  /** It waits rather than backs off where it has arrived, behind another police car, and where
+   * it sees the player and cars or people are in its way. */
+  waits(u, best, seen, players) {
+    if (best <= this.r.arrived) return true;
+    const front = ahead(u, u.yaw, 4);
+    if (this.cars.any(front, 2.5, u, (o) => o.police)) return true;
+    if (!seen) return false;
+    if (this.cars.any(front, 2.5, u)) return true;
+    return players.some((p) => !p.spectator && distance(p.location, front) <= 2.5);
   }
 
   /** How far it has to turn to face `at`, in degrees. */
@@ -229,6 +516,8 @@ export class Police {
     if (d <= 9) want = s.near;
     if (d <= 6) want = s.creep;
     if (d <= 4.5) want = 0;
+    // Up against something close by, it stops pushing.
+    if (u.hitGas && d <= this.r.arrived) want = 0;
     return this.pedals(u, off, want, keys, true);
   }
 
@@ -281,7 +570,19 @@ export class Police {
       keys.b = (u.dv ?? 0) > 0;
       return 0;
     }
-    const look = this.r.look[0] + Math.max(0, u.dv ?? 0) * this.r.look[1];
+    let look = this.r.look[0] + Math.max(0, u.dv ?? 0) * this.r.look[1];
+    // The lane at the junction ahead is chosen in time to slow for it; up to it the car looks
+    // no further than a little past it, so it does not cut the corner.
+    if (u.pj) {
+      const d = Math.hypot(u.pj.x - u.x, u.pj.z - u.z);
+      if (d <= 3 || behind(u, u.pj)) {
+        u.pj = undefined;
+        u.pa = 0;
+      } else {
+        look = Math.min(look, d + 4);
+      }
+    }
+    if (u.ns === undefined && !u.pj) this.commitAhead(u, target);
     for (let hops = 0; hops < 6; hops++) {
       const lane = this.cars.lane(u.s);
       if (u.i >= lane.n) {
@@ -299,28 +600,26 @@ export class Police {
       // Far from the lane, as after chasing someone off it: straight at them, or back to it.
       u.astray = distance(at, u) > 48;
       if (u.astray && target) return this.hunt(u, target, distance(target.location, u), keys);
-      return this.pedals(u, this.face(u, at), top, keys, false);
+      return this.pedals(u, this.face(u, at), this.cornerCap(u, top), keys, false);
     }
     return 0;
   }
 
-  /** At a lane's end: of the lanes it leads to, the one ending nearest the player, or any. */
+  /** At a lane's end: on to the lane chosen for it on the way, else one chosen now. */
   next(u, target) {
-    const next = this.cars.lane(u.s).next;
-    if (next.length === 0) return false;
-    let pick = next[randInt(0, next.length - 1)];
-    if (target) {
-      let best = Infinity;
-      for (const n of next) {
-        const lane = this.cars.lane(n[0]);
-        const end = { x: lane.x[lane.n - 1], y: lane.y[lane.n - 1], z: lane.z[lane.n - 1] };
-        const d = Math.hypot(end.x - target.location.x, end.z - target.location.z);
-        if (d < best) {
-          best = d;
-          pick = n;
-        }
-      }
+    if (u.ns !== undefined) {
+      const s = u.ns;
+      const i = u.ni;
+      u.ns = undefined;
+      u.ni = undefined;
+      if (s < 0) return false;
+      u.s = s;
+      u.i = i;
+      return true;
     }
+    const pick = this.choose(u.s, target);
+    if (!pick) return false;
+    this.junctionAt(u, u.s, pick);
     u.s = pick[0];
     u.i = pick[1];
     return true;
@@ -335,6 +634,7 @@ export class Police {
     const lane = this.cars.lane(spots[2 * k]);
     const i = spots[2 * k + 1];
     if (distance({ x: lane.x[i], y: lane.y[i], z: lane.z[i] }, u) > 40) return;
+    this.forgetJunction(u);
     u.s = spots[2 * k];
     u.i = i;
     u.astray = false;
@@ -352,44 +652,83 @@ export class Police {
   }
 
   pullOver(car) {
-    const [far, steps, ticks] = this.r.pull_over;
+    const P = this.r.pull_over;
     this.wheel.glide?.pending.delete(car.id);
-    const level = (side) => {
+    const front = ahead(car, car.yaw, P.ahead);
+    const room = (side) => {
       for (const d of [side / 2, side]) {
-        const at = ahead(ahead(car, car.yaw, 0), car.yaw + 90, d);
-        if (this.cars.any(at, 2.5, car)) return false;
-        const g = this.wheel.ground(at, car.y);
-        if (g === undefined || Math.abs(g - car.y) > 0.5) return false;
+        const at = ahead(front, car.yaw + 90, d);
+        if (this.cars.any(at, 2.5, car) || !this.level(at, car.y)) return false;
       }
       return true;
     };
     // To the right if there is room there, else to the left.
     let side;
-    if (level(far)) side = far;
-    else if (level(-far)) side = -far;
+    if (room(P.far)) side = 1;
+    else if (room(-P.far)) side = -1;
     else return;
-    car.yieldTicks = ticks;
-    car.yieldSteps = steps;
-    car.yieldSide = side / steps;
+    car.yieldTicks = P.ticks;
+    car.yieldSide = side;
+    car.yieldAngle = 0;
+    car.yieldLat = 0;
+    car.yieldStop = false;
   }
 
-  /** Each tick: slowing down and over to the side, then waiting, then back to its lane. */
+  /** Drivable ground about level with `y` at `at`. */
+  level(at, y) {
+    const g = this.wheel.ground(at, y);
+    return g !== undefined && Math.abs(g - y) <= 0.5;
+  }
+
+  /** Each tick: steering out to the side till half way over and back straight, never slower
+   * than a creep till straight again, so one that stood creeps aside; then braking, waiting,
+   * and back into the traffic. Anything in its way and it stops where it is. */
   yielding(car) {
+    const P = this.r.pull_over;
     car.yieldTicks--;
     if (car.yieldTicks <= 0) {
-      // A point it already drew level with is passed.
-      if (car.tx !== undefined && distance({ x: car.tx, y: car.ty, z: car.tz }, car) <= 6) this.cars.arrive(car);
+      this.rejoin(car);
       return;
     }
-    if (car.yieldSteps <= 0) return;
-    car.yieldSteps--;
-    car.c = Math.floor((car.c ?? 0) * 0.75);
-    const forward = ahead(car, car.yaw, car.c / 2000);
-    const to = ahead(forward, car.yaw + 90, car.yieldSide);
+    if (car.yieldStop) return;
+    const half = P.far / 2;
+    let c = (car.c ?? 0) - P.brake * 2000;
+    if (car.yieldLat < half || car.yieldAngle > 0) c = Math.max(c, P.min * 2000);
+    if (c <= 0) {
+      car.c = 0;
+      car.yieldStop = true;
+      return;
+    }
+    car.c = c;
+    const angle = clamp(car.yieldAngle + (car.yieldLat < half ? P.rate : -P.rate), 0, P.angle);
+    const turn = angle - car.yieldAngle;
+    car.yieldAngle = angle;
+    const f = c / 2000;
+    car.yieldLat += f * Math.sin(angle / DEG);
+    const probe = ahead(ahead(car, car.yaw, P.ahead), car.yaw + 90, 0.8 * car.yieldSide);
+    if (this.cars.any(probe, 2.5, car) || !this.level(probe, car.y)) {
+      car.c = 0;
+      car.yieldStop = true;
+      return;
+    }
+    car.yaw += turn * car.yieldSide;
+    const to = ahead(car, car.yaw, f);
     car.x = to.x;
     car.z = to.z;
     car.e.teleport(raised(car), { rotation: { x: 0, y: car.yaw } });
     this.cars.reindex(car);
+  }
+
+  /** Back into the traffic from where it stands; the points it drew level with or passed are
+   * behind it. */
+  rejoin(car) {
+    car.yieldTicks = 0;
+    car.yieldStop = false;
+    for (let k = 0; k < 8 && car.tx !== undefined; k++) {
+      const at = { x: car.tx, z: car.tz };
+      if (Math.hypot(at.x - car.x, at.z - car.z) > 6 && !behind(car, at)) break;
+      if (!this.cars.arrive(car)) break;
+    }
   }
 
   // Once a second: every player's standing with the police, and every police car's.
@@ -404,6 +743,7 @@ export class Police {
         st.stars = 0;
         st.lost = 0;
         st.bust = 0;
+        this.ways.delete(p.entity.id);
         continue;
       }
       const seen = units.some((u) => distance(u, p.location) <= R.seen);
@@ -415,12 +755,14 @@ export class Police {
       if (st.stars > was) this.sound(p.entity, "note.bell", 0.7);
       if (st.stars === 0 && was > 0) {
         st.bust = 0;
+        this.ways.delete(p.entity.id);
         this.wheel.say(p.entity, "§aYou lost the police");
         this.sound(p.entity, "note.chime", 1.2);
         continue;
       }
       if (st.stars === 0) continue;
       if (this.caught(p, st, units)) continue;
+      this.keepWay(p);
       this.reinforce(p, st, units, players);
       if (!p.driving && !p.riding) this.wheel.say(p.entity, this.starsText(p.entity));
     }
@@ -514,10 +856,15 @@ export class Police {
       const spot = { x: lane.x[i], y: lane.y[i], z: lane.z[i] };
       const d = distance(spot, p.location);
       if (d < spawnNear || d > spawnFar || !this.cars.loaded(spot)) continue;
-      // Only where the lane runs towards the player, so the car comes their way.
+      // Where the way by road to the player is known, a lane that leads there soon will do;
+      // else only one that runs towards them, so the car comes their way.
+      const cost = this.wayTo(p);
+      const soon =
+        cost !== undefined &&
+        cost[s] - Math.hypot(spot.x - lane.x[0], spot.z - lane.z[0]) <= R.way.spawn_road;
       const toward =
         (lane.x[i + 1] - spot.x) * (p.location.x - spot.x) + (lane.z[i + 1] - spot.z) * (p.location.z - spot.z);
-      if (toward <= 0) continue;
+      if (!soon && toward <= 0) continue;
       if (players.some((o) => distance(o.location, spot) <= hidden)) continue;
       if (this.cars.any(spot, 12)) continue;
       try {
@@ -542,13 +889,20 @@ export class Police {
   unit(u, players) {
     const R = this.r;
     let nearest = Infinity;
+    let target;
     for (const p of players) {
-      if (this.stateOf(p.entity).stars > 0) nearest = Math.min(nearest, distance(p.location, u));
+      if (this.stateOf(p.entity).stars <= 0) continue;
+      const d = distance(p.location, u);
+      if (d < nearest) {
+        nearest = d;
+        target = p;
+      }
     }
     const wanted = nearest <= R.give_up;
     u.idle = wanted ? 0 : (u.idle ?? 0) + 1;
-    // Getting no nearer the player for a while, as one sent round the houses: another comes
-    // from a road that leads there.
+    if (u.turnT > 0) u.turnT--;
+    // Getting no nearer the player for a while, as the crow flies or by road: another comes
+    // from a road that leads there. Turning round counts as neither.
     if (wanted) {
       if (u.best === undefined || nearest < u.best * 0.95 || nearest <= R.hunt) {
         u.best = nearest;
@@ -556,6 +910,16 @@ export class Police {
       } else {
         u.noProgress = (u.noProgress ?? 0) + 1;
       }
+      const cost = this.wayTo(target);
+      if (cost && u.s !== undefined && u.s >= 0 && cost[u.s] < Infinity) {
+        const lane = this.cars.lane(u.s);
+        const road = Math.max(0, cost[u.s] - Math.hypot(lane.x[0] - u.x, lane.z[0] - u.z));
+        if (u.bestRoad === undefined || road < u.bestRoad - 8) u.noProgress = 0;
+        u.bestRoad = Math.min(u.bestRoad ?? Infinity, road);
+      } else {
+        u.bestRoad = undefined;
+      }
+      if (u.turnT > 0) u.noProgress = 0;
     }
     const near = (d) => players.some((p) => distance(p.location, u) <= d);
     const [, far, hidden] = R.spawn;
@@ -569,5 +933,6 @@ export class Police {
       return;
     }
     if (u.astray) this.relane(u);
+    this.turnCheck(u, players);
   }
 }

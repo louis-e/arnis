@@ -560,6 +560,8 @@ struct Segment {
     turns_back: bool,
     /// A dead end too short to drive into, which no car starts on either.
     stub: bool,
+    /// The lane back the other way along the same road, where it has one.
+    reverse: Option<usize>,
     /// Cruising speed at the limit.
     speed: i32,
     density: f64,
@@ -1134,6 +1136,7 @@ impl CarNetwork {
                     crossing: meets.map(|b| b.crossing),
                     turns_back,
                     stub: false,
+                    reverse: lane.reverse,
                     speed,
                     // A road's lanes do not all fill up alike.
                     density: density(highway) * 2.0 / (lane.count as f64 + 1.0),
@@ -1768,10 +1771,35 @@ impl CarNetwork {
                 refuges: super::police::pick_refuges(&chase.on_map, chase.spawn, |x, z| {
                     self.road_near(x, z, REFUGE_ROAD)
                 }),
+                roads: self.police_roads(),
             };
             out.extend(super::police::pack_files(&setup));
         }
         out
+    }
+
+    /// The lanes as the police find their way along them.
+    pub(crate) fn police_roads(&self) -> super::police::Roads {
+        let mut pre = vec![Vec::new(); self.segments.len()];
+        for (s, seg) in self.segments.iter().enumerate() {
+            for t in &seg.next {
+                if !pre[t.lane].contains(&s) {
+                    pre[t.lane].push(s);
+                }
+            }
+        }
+        super::police::Roads {
+            len: self
+                .segments
+                .iter()
+                .map(|seg| match (seg.arcs.first(), seg.arcs.last()) {
+                    (Some(a), Some(b)) => ((b - a).round() as i32).max(1),
+                    _ => 1,
+                })
+                .collect(),
+            pre,
+            rev: self.segments.iter().map(|seg| seg.reverse).collect(),
+        }
     }
 
     /// The lane point nearest (x, z) on a lane cars drive, within `within` blocks.
@@ -2000,6 +2028,7 @@ impl CarNetwork {
                     self.size,
                 ),
                 &refuges,
+                &self.police_roads(),
             )
         });
         serde_json::json!({
@@ -4217,6 +4246,7 @@ mod tests {
             crossing: None,
             turns_back: false,
             stub: false,
+            reverse: None,
             speed: 500,
             density: 0.0,
         };
@@ -4479,6 +4509,7 @@ mod tests {
                     crossing: None,
                     turns_back: false,
                     stub: false,
+                    reverse: None,
                     speed: i as i32,
                     density: 0.0,
                 })

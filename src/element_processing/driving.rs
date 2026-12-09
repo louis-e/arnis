@@ -240,7 +240,8 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
                              tag @s remove arnis.car.yield\n\
                              scoreboard players reset @s arnis.yt\n\
                              scoreboard players reset @s arnis.yo\n\
-                             data remove entity @s data.ys\n"),
+                             scoreboard players reset @s arnis.ys\n\
+                             scoreboard players reset @s arnis.yl\n"),
             hint = HINT_SECONDS * 20,
             default = geometry(&kinds[0], size),
         ),

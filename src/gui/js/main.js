@@ -3908,6 +3908,7 @@ const ROW_REASONS = {
   reason_token: ['Enter a Mapillary Token.', 'mapillary-token'],
   reason_outbreak: ['Turn off Zombie Outbreak.', 'zombie-outbreak-toggle'],
   reason_disasters: ['Turn off Disasters.', 'disasters-toggle'],
+  reason_moving_vehicles: ['Turn on Moving Vehicles.', 'moving-cars-toggle'],
   reason_scale_laser: ['Set World Scale to 0.75 or more.', 'scale-value-slider'],
   reason_mc_version: ['Set Minecraft Version to 1.21.4 and newer.', 'mc-version-select'],
   reason_mc_version_old: ['Set Minecraft Version to 1.21.1 or newer.', 'mc-version-select'],
