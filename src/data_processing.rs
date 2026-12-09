@@ -1747,7 +1747,7 @@ pub fn generate_world_with_options(
             &elements,
             &flood_fill_cache,
             args.timeout.as_ref(),
-            &own_rect,
+            one_world.is_some().then_some(&own_rect),
         )
     } else {
         Default::default()

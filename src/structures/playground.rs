@@ -32,6 +32,8 @@ const MAX_MODELS: usize = 4;
 const TRIES: usize = 8;
 /// One chunk, which One World areas snapped outward to whole chunks can share with a neighbour.
 const SEAM: i32 = 16;
+/// Side of the bins playground rectangles are looked up by.
+const BIN: i32 = 64;
 
 /// A rectangle of columns, both corners inclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,11 +294,11 @@ pub fn scatter_playgrounds(
     let picks = {
         let editor = &*editor;
         let clutter = editor.playground_clutter();
-        // Past where this run writes a neighbour builds, from data this run lacks, so each keeps to its own share.
+        // A One World neighbour builds past this area's edge, and rebuilds a chunk it shares, from data this run lacks.
         let share: Vec<(i32, i32)>;
-        let cells = match clutter.and_then(|c| c.own) {
-            Some(own) if !cells.iter().all(|&(x, z)| own.has(x, z)) => {
-                let inner = own.grown(-SEAM);
+        let inner = clutter.and_then(|c| c.own).map(|own| own.grown(-SEAM));
+        let cells = match inner {
+            Some(inner) if !cells.iter().all(|&(x, z)| inner.has(x, z)) => {
                 share = cells
                     .iter()
                     .copied()
@@ -334,11 +336,41 @@ fn is_playground(tags: &std::collections::HashMap<String, String>) -> bool {
     tags.get("leisure").map(String::as_str) == Some("playground")
 }
 
+/// Keys of nodes Arnis builds something for, as `process_element` takes them.
+const BUILT_NODE_KEYS: &[&str] = &[
+    "amenity",
+    "advertising",
+    "aeroway",
+    "attraction",
+    "barrier",
+    "door",
+    "emergency",
+    "entrance",
+    "highway",
+    "historic",
+    "man_made",
+    "power",
+    "tourism",
+];
+
+/// Whether Arnis builds something at a node: furniture, trees and boulders, not play equipment.
+fn is_built_node(tags: &std::collections::HashMap<String, String>) -> bool {
+    !tags.contains_key("playground")
+        && (BUILT_NODE_KEYS.iter().any(|k| tags.contains_key(*k))
+            || matches!(
+                tags.get("natural").map(String::as_str),
+                Some("tree" | "stone" | "rock")
+            ))
+}
+
 /// Cells taken in playgrounds by mapped nodes, lines such as fences, and pitches; roads and buildings have masks of their own.
 #[derive(Default)]
 pub struct Clutter {
     cells: FnvHashSet<(i32, i32)>,
-    /// Where this run writes.
+    /// Each playground's rectangle, and the bins it falls in.
+    grounds: Vec<(u64, Rect)>,
+    bins: FnvHashMap<(i32, i32), Vec<usize>>,
+    /// Where a One World area writes.
     own: Option<Rect>,
 }
 
@@ -347,20 +379,47 @@ impl Clutter {
         !self.cells.is_empty() && self.cells.contains(&(x, z))
     }
 
-    /// `own` is where this run writes.
+    /// Whether (x, z) lies in a playground's rectangle.
+    pub fn covers(&self, x: i32, z: i32) -> bool {
+        self.bins
+            .get(&(x.div_euclid(BIN), z.div_euclid(BIN)))
+            .is_some_and(|b| b.iter().any(|&i| self.grounds[i].1.has(x, z)))
+    }
+
+    /// Playgrounds whose rectangle meets `r`.
+    fn near(&self, r: Rect) -> Vec<usize> {
+        let (bx0, bz0) = (r.x0.div_euclid(BIN), r.z0.div_euclid(BIN));
+        let (bx1, bz1) = (r.x1.div_euclid(BIN), r.z1.div_euclid(BIN));
+        let spanned = (bx1 - bx0 + 1) as usize * (bz1 - bz0 + 1) as usize;
+        let mut found: Vec<usize> = if spanned > self.grounds.len() {
+            (0..self.grounds.len()).collect()
+        } else {
+            (bz0..=bz1)
+                .flat_map(|bz| (bx0..=bx1).map(move |bx| (bx, bz)))
+                .filter_map(|b| self.bins.get(&b))
+                .flatten()
+                .copied()
+                .collect()
+        };
+        found.retain(|&i| self.grounds[i].1.overlaps(r));
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// `own` is where a One World area writes; a single run has no neighbour.
     pub fn collect(
         elements: &[ProcessedElement],
         fills: &FloodFillCache,
         timeout: Option<&Duration>,
-        own: &XZBBox,
+        own: Option<&XZBBox>,
     ) -> Self {
-        const BIN: i32 = 64;
-        let own = Rect {
+        let own = own.map(|own| Rect {
             x0: own.min_x(),
             z0: own.min_z(),
             x1: own.max_x(),
             z1: own.max_z(),
-        };
+        });
         let grounds: Vec<(u64, Rect)> = elements
             .iter()
             .filter_map(|e| match e {
@@ -375,13 +434,6 @@ impl Clutter {
                 _ => None,
             })
             .collect();
-        let mut clutter = Clutter {
-            cells: FnvHashSet::default(),
-            own: Some(own),
-        };
-        if grounds.is_empty() {
-            return clutter;
-        }
         let mut bins: FnvHashMap<(i32, i32), Vec<usize>> = FnvHashMap::default();
         for (i, (_, r)) in grounds.iter().enumerate() {
             for bz in r.z0.div_euclid(BIN)..=r.z1.div_euclid(BIN) {
@@ -390,54 +442,48 @@ impl Clutter {
                 }
             }
         }
-        // Playgrounds whose rectangle meets `r`.
-        let near = |r: Rect| -> Vec<usize> {
-            let (bx0, bz0) = (r.x0.div_euclid(BIN), r.z0.div_euclid(BIN));
-            let (bx1, bz1) = (r.x1.div_euclid(BIN), r.z1.div_euclid(BIN));
-            let spanned = (bx1 - bx0 + 1) as usize * (bz1 - bz0 + 1) as usize;
-            let mut found: Vec<usize> = if spanned > grounds.len() {
-                (0..grounds.len()).collect()
-            } else {
-                (bz0..=bz1)
-                    .flat_map(|bz| (bx0..=bx1).map(move |bx| (bx, bz)))
-                    .filter_map(|b| bins.get(&b))
-                    .flatten()
-                    .copied()
-                    .collect()
-            };
-            found.retain(|&i| grounds[i].1.overlaps(r));
-            found.sort_unstable();
-            found.dedup();
-            found
+        let mut clutter = Clutter {
+            cells: FnvHashSet::default(),
+            grounds,
+            bins,
+            own,
         };
+        if clutter.grounds.is_empty() {
+            return clutter;
+        }
         for element in elements {
             match element {
-                ProcessedElement::Node(n) if !n.tags.is_empty() => {
+                ProcessedElement::Node(n) if is_built_node(&n.tags) => {
                     let spot = Rect::at(n.x, n.z).grown(1);
-                    if !near(spot).is_empty() {
+                    if !clutter.near(spot).is_empty() {
                         clutter.cells.extend(spot.cells());
                     }
                 }
-                ProcessedElement::Way(w) => clutter.add_way(w, &grounds, &near, fills, timeout),
+                ProcessedElement::Way(w) => {
+                    let cells = clutter.way_cells(w, fills, timeout);
+                    clutter.cells.extend(cells);
+                }
                 _ => {}
             }
         }
         clutter
     }
 
-    fn add_way(
-        &mut self,
+    /// What a way takes in the playgrounds it meets.
+    fn way_cells(
+        &self,
         way: &ProcessedWay,
-        grounds: &[(u64, Rect)],
-        near: &impl Fn(Rect) -> Vec<usize>,
         fills: &FloodFillCache,
         timeout: Option<&Duration>,
-    ) {
+    ) -> Vec<(i32, i32)> {
         let tag = |k: &str| way.tags.get(k).map(String::as_str);
         let closed = way.nodes.len() >= 4
             && way.nodes.first().map(|n| (n.x, n.z)) == way.nodes.last().map(|n| (n.x, n.z));
-        // Pitches and plazas keep their own paving; lawns, woods and mapped equipment, which is not built, take the playground's.
-        let paved = !is_playground(&way.tags) && is_sealed_surface_way(way);
+        // Pitches, plazas and pools keep their own ground; lawns, woods and mapped equipment, which is not built, take the playground's.
+        let paved = !is_playground(&way.tags)
+            && (is_sealed_surface_way(way)
+                || tag("leisure") == Some("swimming_pool")
+                || tag("amenity") == Some("fountain"));
         let line =
             !paved && (!closed || tag("barrier").is_some() || tag("natural") == Some("tree_row"));
         // A way without tags is only part of a relation's outline; roads have a mask of their own.
@@ -449,7 +495,7 @@ impl Clutter {
             || tag("location") == Some("underground")
             || !(line || paved)
         {
-            return;
+            return Vec::new();
         }
         let Some(bounds) = way
             .nodes
@@ -457,16 +503,19 @@ impl Clutter {
             .map(|n| Rect::at(n.x, n.z))
             .reduce(Rect::union)
         else {
-            return;
+            return Vec::new();
         };
-        let near: Vec<Rect> = near(bounds)
+        let near: Vec<Rect> = self
+            .near(bounds)
             .into_iter()
-            .filter(|&i| grounds[i].0 != way.id)
-            .map(|i| grounds[i].1)
+            .filter(|&i| self.grounds[i].0 != way.id)
+            .map(|i| self.grounds[i].1)
             .collect();
-        if near.is_empty() {
-            return;
+        // An area mapped again over a playground leaves its edge to the margin.
+        if near.is_empty() || (paved && closed && near.contains(&bounds)) {
+            return Vec::new();
         }
+        let mut cells = Vec::new();
         for pair in way.nodes.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
             let segment = Rect::at(a.x, a.z).union(Rect::at(b.x, b.z));
@@ -475,15 +524,15 @@ impl Clutter {
             }
             for (x, _, z) in crate::bresenham::bresenham_line(a.x, 0, a.z, b.x, 0, b.z) {
                 if near.iter().any(|r| r.has(x, z)) {
-                    self.cells.insert((x, z));
+                    cells.push((x, z));
                 }
             }
         }
-        // Inside a playground, not around it or mapped again over it.
-        if paved && closed && near.iter().any(|&r| r.holds(bounds) && r != bounds) {
-            let fill = fills.get_or_compute(way, timeout);
-            self.cells.extend(fill.iter().copied());
+        // Inside a playground, not around it.
+        if paved && closed && near.iter().any(|r| r.holds(bounds)) {
+            cells.extend(fills.get_or_compute(way, timeout).iter().copied());
         }
+        cells
     }
 }
 
@@ -672,8 +721,8 @@ mod tests {
         vec![(x0, z0), (x1, z0), (x1, z1), (x0, z1), (x0, z0)]
     }
 
-    #[test]
-    fn clutter_holds_what_is_mapped_in_playgrounds() {
+    /// A playground with what is commonly mapped in and around it.
+    fn sample() -> (Vec<ProcessedElement>, Clutter) {
         let elements = vec![
             way(1, &square(0, 0, 40, 40), &[("leisure", "playground")]),
             way(2, &square(-50, -50, 90, 90), &[("leisure", "park")]),
@@ -694,10 +743,18 @@ mod tests {
                 &[("highway", "pedestrian"), ("area", "yes")],
             ),
             way(15, &square(26, 2, 30, 6), &[("highway", "footway")]),
+            ProcessedElement::Node(node(16, 30, 8, &[("playground", "swing")])),
+            ProcessedElement::Node(node(17, 34, 16, &[("leisure", "picnic_table")])),
+            way(18, &square(32, 8, 36, 12), &[("leisure", "swimming_pool")]),
         ];
         let fills = FloodFillCache::precompute(&elements, None);
-        let world = XZBBox::rect_from_min_max(-100, -100, 300, 300).unwrap();
-        let clutter = Clutter::collect(&elements, &fills, None, &world);
+        let clutter = Clutter::collect(&elements, &fills, None, None);
+        (elements, clutter)
+    }
+
+    #[test]
+    fn clutter_holds_what_is_mapped_in_playgrounds() {
+        let (elements, clutter) = sample();
         // The bench and the block around it, not the one far off.
         assert!(clutter.contains(10, 5) && clutter.contains(11, 6));
         assert!(!clutter.contains(200, 200));
@@ -711,8 +768,25 @@ mod tests {
         // Nor a relation's untagged member; a plaza is paving, a footway loop is in the road mask.
         assert!(!clutter.contains(25, 15));
         assert!(clutter.contains(22, 4) && !clutter.contains(28, 4) && !clutter.contains(26, 4));
-        let none = Clutter::collect(&elements[1..], &fills, None, &world);
+        let fills = FloodFillCache::precompute(&elements, None);
+        let none = Clutter::collect(&elements[1..], &fills, None, None);
         assert!(!none.contains(30, 30));
+    }
+
+    #[test]
+    fn play_equipment_and_other_unbuilt_nodes_take_no_room() {
+        let (_, clutter) = sample();
+        assert!(!clutter.contains(30, 8) && !clutter.contains(34, 16));
+    }
+
+    #[test]
+    fn a_paddling_pool_keeps_models_off() {
+        assert!(sample().1.contains(34, 11));
+    }
+
+    #[test]
+    fn a_pitch_mapped_over_the_playground_leaves_its_edge_to_the_margin() {
+        assert!(!sample().1.contains(0, 30));
     }
 
     fn editor_on(ground: Ground) -> WorldEditor<'static> {
@@ -737,13 +811,13 @@ mod tests {
     fn a_playground_past_where_this_run_writes_gets_models_on_its_own_side() {
         let mut editor = editor_on(Ground::new_flat(0));
         editor.set_playground_clutter(Arc::new(Clutter {
-            cells: FnvHashSet::default(),
             own: Some(Rect {
                 x0: -20,
                 z0: -20,
                 x1: 47,
                 z1: 83,
             }),
+            ..Default::default()
         }));
         let roads = CoordinateBitmap::new_empty();
         scatter_playgrounds(&mut editor, &rect_cells(0, 10, 63, 49), &roads, &roads);
@@ -762,6 +836,37 @@ mod tests {
     }
 
     #[test]
+    fn a_playground_near_where_this_run_writes_keeps_a_chunk_in() {
+        let mut editor = editor_on(Ground::new_flat(0));
+        editor.set_playground_clutter(Arc::new(Clutter {
+            own: Some(Rect {
+                x0: 0,
+                z0: 0,
+                x1: 63,
+                z1: 63,
+            }),
+            ..Default::default()
+        }));
+        let roads = CoordinateBitmap::new_empty();
+        scatter_playgrounds(&mut editor, &rect_cells(4, 10, 59, 49), &roads, &roads);
+        assert!(placed(&editor) > 0);
+        let inner = (SEAM..64 - SEAM).collect::<Vec<_>>();
+        for x in 0..64 {
+            for z in 0..64 {
+                if inner.contains(&x) && inner.contains(&z) {
+                    continue;
+                }
+                for y in 0..16 {
+                    assert!(
+                        !editor.block_exists_absolute(x, y, z),
+                        "block at {x} {y} {z}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn placed_blocks_stay_inside_the_area() {
         // Ground rising a block every eight to the east.
         let heights = (0..64)
@@ -769,6 +874,7 @@ mod tests {
             .collect();
         let mut editor = editor_on(Ground::new_elevation_test(heights, 64, 64));
         let area = rect_cells(10, 10, 49, 49);
+        let picks = plan(&area, &pads(), open, |x, z| terrain(&editor, x, z));
         let roads = CoordinateBitmap::new_empty();
         scatter_playgrounds(&mut editor, &area, &roads, &roads);
         let inside: FnvHashSet<(i32, i32)> = area.iter().copied().collect();
@@ -782,12 +888,24 @@ mod tests {
                         placed += 1;
                     }
                 }
-                // Sand reaches down to the ground, never over air.
-                if editor.get_block_absolute(x, g, z) == Some(SAND) {
-                    assert!(inside.contains(&(x, z)));
+            }
+        }
+        assert!(placed > 0 && !picks.is_empty());
+        // Sand from each column's ground up to the pad's top, on a slope too.
+        let mut stacked = false;
+        for p in &picks {
+            for (x, z) in p.pad.cells() {
+                let g = terrain(&editor, x, z);
+                stacked |= g < p.top;
+                for y in g..=p.top {
+                    assert_eq!(
+                        editor.get_block_absolute(x, y, z),
+                        Some(SAND),
+                        "{x} {y} {z}"
+                    );
                 }
             }
         }
-        assert!(placed > 0);
+        assert!(stacked, "no pad spans a step");
     }
 }
