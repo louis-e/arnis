@@ -131,34 +131,41 @@ pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
             }
         }
     }
-    // A lit star sits on the middle of the string, the rest carries lanterns.
-    let middle = cells.len() / 2;
-    let (across, facings) = if span.into_a.0 != 0 {
-        ((0, 1), ["south", "north"])
+    // A small star hangs from the middle of the string, lanterns from the rest of it.
+    let middle = (0..cells.len())
+        .filter(|&i| cells[i].1 != 1)
+        .min_by_key(|&i| i.abs_diff(cells.len() / 2))
+        .unwrap_or(0);
+    let along = if span.into_a.0 != 0 {
+        [((1, 0), "east"), ((-1, 0), "west")]
     } else {
-        ((1, 0), ["east", "west"])
+        [((0, 1), "south"), ((0, -1), "north")]
     };
     let mut links = 0;
     for (i, &((x, cy, z), axis)) in cells.iter().enumerate() {
         if i == middle && len >= 6.0 {
-            ed.set_block_absolute(GLOWSTONE, x, cy, z, None, None);
-            let arms = [
-                ((across.0, 0, across.1), facings[0]),
-                ((-across.0, 0, -across.1), facings[1]),
-                ((0, 1, 0), "up"),
-                ((0, -1, 0), "down"),
-            ];
-            for ((dx, dy, dz), facing) in arms {
+            ed.set_block_with_properties_absolute(
+                with_props(LANTERN, &[("hanging", "true")]),
+                x,
+                cy - 1,
+                z,
+                None,
+                None,
+            );
+            let rod = |facing| with_props(END_ROD, &[("facing", facing)]);
+            for ((dx, dz), facing) in along {
                 ed.set_block_with_properties_absolute(
-                    with_props(END_ROD, &[("facing", facing)]),
+                    rod(facing),
                     x + dx,
-                    cy + dy,
+                    cy - 1,
                     z + dz,
                     None,
                     None,
                 );
             }
-            continue;
+            if cy - 2 >= ground + 4 {
+                ed.set_block_with_properties_absolute(rod("down"), x, cy - 2, z, None, None);
+            }
         }
         let chain = match axis {
             1 => CHAIN_Y,
@@ -168,7 +175,7 @@ pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
         ed.set_block_absolute(chain, x, cy, z, None, None);
         if axis != 1 {
             links += 1;
-            if links % 3 == 2 && i.abs_diff(middle) > 1 {
+            if links % 3 == 2 && i.abs_diff(middle) > 2 {
                 ed.set_block_with_properties_absolute(
                     with_props(LANTERN, &[("hanging", "true")]),
                     x,
@@ -249,7 +256,8 @@ mod tests {
             .filter_map(|(y, z)| ed.get_block_absolute(10, y, z).map(|b| (y, b)))
             .filter(|&(_, b)| b != AIR)
             .collect();
-        assert!(hung.iter().any(|&(_, b)| b == GLOWSTONE), "{hung:?}");
+        assert!(hung.iter().any(|&(_, b)| b == END_ROD), "{hung:?}");
+        assert!(!hung.iter().any(|&(_, b)| b == GLOWSTONE), "{hung:?}");
         assert!(hung.iter().any(|&(_, b)| b == LANTERN), "{hung:?}");
         let lowest = hung.iter().map(|&(y, _)| y).min().unwrap();
         assert!(lowest >= ground + 4, "{lowest} over ground {ground}");

@@ -1115,7 +1115,7 @@ impl Planner<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block_definitions::GLOWSTONE;
+    use crate::block_definitions::{CAVE_VINES, GLOWSTONE, LIGHT, SHROOMLIGHT};
 
     fn tags(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs
@@ -1265,14 +1265,20 @@ mod tests {
                 }
             }
         }
-        // Drawn, the huts stand where they were planned, lit.
+        // Drawn, the huts stand where they were planned, with fairy lights and no lamp blocks.
         let mut world = crate::element_processing::building_test_support::test_editor(&xzbbox);
         plan.render(&mut world);
-        let lights = (0..=130)
-            .flat_map(|x| (0..=100).map(move |z| (x, z)))
-            .filter(|&(x, z)| world.get_block_absolute(x, 3, z) == Some(GLOWSTONE))
-            .count();
-        assert!(lights >= stalls.len(), "{lights} garland lights");
+        let count = |block| {
+            stalls
+                .iter()
+                .flat_map(|s| (0..s.width).flat_map(move |u| (-1..4).map(move |v| s.cell(u, v))))
+                .flat_map(|(x, z)| (1..=6).map(move |y| (x, y, z)))
+                .filter(|&(x, y, z)| world.get_block_absolute(x, y, z) == Some(block))
+                .count()
+        };
+        assert!(count(CAVE_VINES) >= stalls.len(), "fairy lights");
+        assert!(count(LIGHT) >= stalls.len(), "lit inside");
+        assert_eq!(count(GLOWSTONE) + count(SHROOMLIGHT), 0, "lamp blocks");
     }
 
     #[test]

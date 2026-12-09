@@ -257,11 +257,10 @@ pub(super) fn draw_arch(
     for u in [-half, half] {
         c.put(u, 0, 2, DARK_OAK_PLANKS);
     }
-    // Electric candles stand on the bow.
+    // Lit candles stand on the bow.
     for &(u, y) in &tops {
         if (u + half) % 2 == 0 {
-            c.put(u, 0, y + 1, WHITE_CONCRETE);
-            c.put_p(u, 0, y + 2, with_props(END_ROD, &[("facing", "up")]));
+            c.candles(u, 0, y + 1, CANDLE, 1);
         }
     }
     // A church with its tower in the middle, a miner either side, fir trees at the ends.
@@ -448,21 +447,24 @@ pub(super) fn draw_small(
             c.put_p(0, 0, 3, with_props(DARK_OAK_SLAB, &[("type", "bottom")]));
         }
         Small::Wreath => {
-            // A wreath of fir on a low stand, four red candles round it.
-            c.put(0, 0, 1, DARK_OAK_PLANKS);
+            // A fir wreath on a low round table, four red candles in it.
             for u in -2i32..=2 {
                 for v in -2i32..=2 {
                     let d = u * u + v * v;
-                    if (3..=6).contains(&d) {
-                        c.put_p(u, v, 2, leaves(SPRUCE_LEAVES));
+                    if d <= 5 {
+                        c.put(u, v, 1, SPRUCE_PLANKS);
+                    }
+                    if (4..=5).contains(&d) {
+                        let holder = u == 0 || v == 0;
+                        if holder {
+                            c.put(u, v, 2, GREEN_WOOL);
+                            c.candles(u, v, 3, RED_CANDLE, 1);
+                        } else {
+                            c.put_p(u, v, 2, leaves(SPRUCE_LEAVES));
+                        }
                     }
                 }
             }
-            for (u, v) in [(0, -2), (2, 0), (0, 2), (-2, 0)] {
-                c.put(u, v, 3, RED_WOOL);
-                c.candles(u, v, 4, CANDLE, 1);
-            }
-            c.put(0, 0, 2, RED_WOOL);
         }
         Small::Snowman => {
             for (u, v) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
