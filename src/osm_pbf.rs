@@ -1009,6 +1009,18 @@ enum Kind {
     Relation,
 }
 
+/// Whether the download would bring in a node with these tags were `key` not among them.
+pub(crate) fn node_wanted_without(
+    tags: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> bool {
+    wanted(Kind::Node, tags.len() > 1, |k| {
+        (k != key)
+            .then(|| tags.get(k).map(String::as_str))
+            .flatten()
+    })
+}
+
 /// Whether the Overpass query (see `fetch_data_from_overpass`) asks for an element of `kind`
 /// with these tags: a candidate (a key it names, `place` and rail stops on nodes, `type=building`
 /// on relations, any tag at all on a way) that the exclusions do not take out again.
@@ -1037,6 +1049,7 @@ fn wanted<'a>(kind: Kind, any_tag: bool, tag: impl Fn(&str) -> Option<&'a str>) 
         "3dmr",
         "shop",
         "office",
+        "xmas:feature",
         "landuse",
         "natural",
         "water",

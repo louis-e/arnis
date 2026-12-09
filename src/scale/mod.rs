@@ -679,7 +679,15 @@ pub fn run(args: &Args, world_dir: &Path) -> Result<(), String> {
     // The window clears them in its start command, where a click may already have set them.
     PAUSE.store(false, Ordering::Release);
     STOP.store(false, Ordering::Release);
-    run_with(args, world_dir, std::env::args_os().skip(1).collect(), &[])
+    let argv = settled_season(std::env::args_os().skip(1).collect(), args);
+    run_with(args, world_dir, argv, &[])
+}
+
+/// `argv` with `--christmas` as this run settled it, so pieces started later in the job agree.
+fn settled_season(argv: Vec<OsString>, args: &Args) -> Vec<OsString> {
+    let mut out = without_options(argv, &["--christmas"], &[]);
+    out.push(format!("--christmas={}", args.christmas.name()).into());
+    out
 }
 
 /// Waits while Pause holds the job; false once Stop ends it.
@@ -2368,6 +2376,20 @@ second
         // No room for another piece: an error, not ids past the end.
         crate::map_item::set_map_counter(&w, i32::MAX - MAP_IDS_PER_PIECE).unwrap();
         assert!(job.first_map_id(&w, 3).unwrap_err().contains("no map ids"));
+    }
+
+    #[test]
+    fn pieces_build_with_the_season_the_job_settled() {
+        let mut args = <Args as clap::Parser>::try_parse_from(["arnis"]).unwrap();
+        args.christmas = crate::element_processing::christmas::season::ChristmasMode::On;
+        let argv: Vec<OsString> = ["--christmas", "auto", "--winter"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(
+            settled_season(argv, &args),
+            [OsString::from("--winter"), OsString::from("--christmas=on")]
+        );
     }
 
     #[test]

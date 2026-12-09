@@ -691,7 +691,9 @@ fn process_element(
             }
             if node.tags.contains_key("door") || node.tags.contains_key("entrance") {
                 doors::generate_doors(editor, node);
-            } else if node.tags.get("natural").map(String::as_str) == Some("tree") {
+            } else if node.tags.get("natural").map(String::as_str) == Some("tree")
+                && !node.tags.contains_key(christmas::REPLACED_TAG)
+            {
                 natural::generate_natural(
                     editor,
                     element,
@@ -1089,6 +1091,9 @@ pub fn generate_world_with_options(
     let output_path = options.path.clone();
     let world_format = options.format;
     let generation_start = args.benchmark.then(std::time::Instant::now);
+    // Before anything reads the elements: out of season the Christmas-only nodes go.
+    let christmas_on = christmas::active(args);
+    christmas::prepare(&mut elements, christmas_on);
     // World-wide extras (map item, branding, world settings) belong to the
     // first area of a One World.
     let one_world = args.one_world_run.as_ref();
@@ -2322,6 +2327,32 @@ pub fn generate_world_with_options(
 
     bench.mark("precompute");
 
+    // Laid out once over the whole map, so every tile draws its share of the same markets.
+    let christmas_plan = Arc::new(if christmas_on {
+        christmas::ChristmasPlan::build(
+            &elements,
+            &editor,
+            christmas::Masks {
+                footprints: &building_footprints,
+                carriageway: &carriageway,
+                rail: &rail_mask,
+                roads: &road_mask,
+            },
+            args.scale,
+        )
+    } else {
+        christmas::ChristmasPlan::default()
+    });
+    if christmas_on {
+        bench.mark("christmas_plan");
+        if !christmas_plan.is_empty() {
+            println!(
+                "Christmas: {} huts, trees and decorations planned.",
+                christmas_plan.len()
+            );
+        }
+    }
+
     println!("{} Generating area...", "[5/7]".bold());
     emit_gui_progress_update(20.0, "Generating area...");
 
@@ -2659,6 +2690,7 @@ pub fn generate_world_with_options(
                 &mut tile_station_voids,
                 args.post_apocalyptic,
             );
+            christmas_plan.render(&mut tile_editor);
 
             // Per-tile ground + ore + ESA-water over strict bounds (parallel);
             // neighbour reads use the editor halo from intersection assignment.
@@ -3146,6 +3178,7 @@ pub fn generate_world_with_options(
         process_pb.inc(element_counter % pb_batch_size);
         process_pb.finish();
         stations.render(&mut editor, &mut station_voids, args.post_apocalyptic);
+        christmas_plan.render(&mut editor);
         bench.mark("elements_sequential");
     }
 

@@ -1,0 +1,1382 @@
+//! What goes where, worked out once from the whole map and drawn by every tile alike:
+//! mapped markets laid out, mapped pieces set down, mapped lights strung, and where OSM is
+//! silent a tree by the town hall and lights over pedestrian streets.
+
+use super::decor::{self, tree_radius, Small};
+use super::layout::{lay_out_stalls, Room, Rows, Stall, StallKind};
+use super::lights::{self, spans_along, Span};
+use super::{feature, stalls, Feature};
+use crate::element_processing::area_layout::{bounds, interior_point, mix, Frame};
+use crate::element_processing::merge_way_segments;
+use crate::floodfill::flood_fill_area;
+use crate::floodfill_cache::CoordinateBitmap;
+use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedNode};
+use crate::world_editor::WorldEditor;
+use fnv::{FnvHashMap, FnvHashSet};
+use std::collections::HashMap;
+
+/// The masks a placement keeps off.
+pub struct Masks<'a> {
+    pub footprints: &'a CoordinateBitmap,
+    pub carriageway: &'a CoordinateBitmap,
+    pub rail: &'a CoordinateBitmap,
+    pub roads: &'a CoordinateBitmap,
+}
+
+#[derive(Clone, Debug)]
+enum Piece {
+    Stall {
+        stall: Stall,
+        tables: bool,
+    },
+    Pavilion {
+        at: (i32, i32),
+        seed: u64,
+    },
+    Tree {
+        at: (i32, i32),
+        height: i32,
+        seed: u64,
+    },
+    Pyramid {
+        at: (i32, i32),
+        big: bool,
+        seed: u64,
+    },
+    Arch {
+        at: (i32, i32),
+        right: (i32, i32),
+        back: (i32, i32),
+        half: i32,
+    },
+    Crib {
+        at: (i32, i32),
+        right: (i32, i32),
+        back: (i32, i32),
+    },
+    Rink {
+        cells: Vec<(i32, i32)>,
+    },
+    Small {
+        kind: Small,
+        at: (i32, i32),
+        right: (i32, i32),
+        back: (i32, i32),
+        seed: u64,
+    },
+    Lights(Span),
+}
+
+impl Piece {
+    fn bounds(&self) -> (i32, i32, i32, i32) {
+        let around = |(x, z): (i32, i32), r: i32| (x - r, z - r, x + r, z + r);
+        match self {
+            Piece::Stall { stall, .. } => {
+                let (a, b, c, d) = stall.bounds();
+                (a - 3, b - 3, c + 3, d + 3)
+            }
+            Piece::Pavilion { at, .. } => around(*at, 5),
+            Piece::Tree { at, height, .. } => around(*at, tree_radius(*height) + 2),
+            Piece::Pyramid { at, .. } => around(*at, 8),
+            Piece::Arch { at, half, .. } => around(*at, half + 1),
+            Piece::Crib { at, .. } => around(*at, 6),
+            Piece::Rink { cells } => cells.iter().fold(
+                (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
+                |(a, b, c, d), &(x, z)| (a.min(x), b.min(z), c.max(x), d.max(z)),
+            ),
+            Piece::Small { at, kind, .. } => around(*at, kind.reach() + 1),
+            Piece::Lights(span) => span.bounds(),
+        }
+    }
+
+    fn draw(&self, ed: &mut WorldEditor) {
+        match *self {
+            Piece::Stall { ref stall, tables } => stalls::draw_stall(ed, stall, tables),
+            Piece::Pavilion { at, seed } => stalls::draw_pavilion(ed, at, seed),
+            Piece::Tree { at, height, seed } => decor::draw_tree(ed, at, height, seed),
+            Piece::Pyramid { at, big, seed } => decor::draw_pyramid(ed, at, big, seed),
+            Piece::Arch {
+                at,
+                right,
+                back,
+                half,
+            } => decor::draw_arch(ed, at, right, back, half),
+            Piece::Crib { at, right, back } => decor::draw_crib(ed, at, right, back),
+            Piece::Rink { ref cells } => decor::draw_rink(ed, cells),
+            Piece::Small {
+                kind,
+                at,
+                right,
+                back,
+                seed,
+            } => decor::draw_small(ed, kind, at, right, back, seed),
+            Piece::Lights(ref span) => lights::draw_span(ed, span),
+        }
+    }
+}
+
+/// Everything the season puts up in this world, with each piece's bounds.
+#[derive(Default)]
+pub struct ChristmasPlan {
+    pieces: Vec<(Piece, (i32, i32, i32, i32))>,
+}
+
+impl ChristmasPlan {
+    pub fn len(&self) -> usize {
+        self.pieces.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pieces.is_empty()
+    }
+
+    /// Draws the pieces that reach this editor's area, lights last so they hang on finished walls.
+    pub fn render(&self, ed: &mut WorldEditor) {
+        if self.pieces.is_empty() {
+            return;
+        }
+        let (x0, z0, x1, z1) = ed.bounds();
+        let reaches = |b: &(i32, i32, i32, i32)| b.0 <= x1 && b.2 >= x0 && b.1 <= z1 && b.3 >= z0;
+        for lights in [false, true] {
+            for (piece, b) in &self.pieces {
+                if matches!(piece, Piece::Lights(_)) == lights && reaches(b) {
+                    piece.draw(ed);
+                }
+            }
+        }
+    }
+
+    /// Works the plan out from the map and the ground the editor knows.
+    pub fn build(
+        elements: &[ProcessedElement],
+        ed: &WorldEditor,
+        masks: Masks,
+        scale: f64,
+    ) -> Self {
+        let mut site = Site::new(elements, ed, masks, scale);
+        let map = Mapped::collect(elements);
+        let mut plan = Planner {
+            site: &mut site,
+            pieces: Vec::new(),
+        };
+        plan.singles(&map);
+        plan.markets(&map);
+        plan.lights(&map);
+        plan.town_hall_trees(&map);
+        plan.street_lights(&map);
+        let pieces = plan.pieces;
+        Self {
+            pieces: pieces
+                .into_iter()
+                .map(|p| {
+                    let b = p.bounds();
+                    (p, b)
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A ring as cells, outer rings filled and inner ones cut out.
+#[derive(Clone)]
+struct Area {
+    outer: Vec<Vec<ProcessedNode>>,
+    inner: Vec<Vec<ProcessedNode>>,
+}
+
+impl Area {
+    fn bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        self.outer
+            .iter()
+            .filter_map(|r| bounds(r))
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+    }
+
+    fn contains(&self, p: (f64, f64)) -> bool {
+        let inside = |rings: &[Vec<ProcessedNode>]| {
+            let refs: Vec<&[ProcessedNode]> = rings.iter().map(Vec::as_slice).collect();
+            crate::element_processing::area_layout::point_in_rings(&refs, p)
+        };
+        inside(&self.outer) && !inside(&self.inner)
+    }
+
+    fn cells(&self) -> Vec<(i32, i32)> {
+        let fill = |ring: &[ProcessedNode]| {
+            let coords: Vec<(i32, i32)> = ring.iter().map(|n| (n.x, n.z)).collect();
+            flood_fill_area(&coords, None)
+        };
+        let holes: FnvHashSet<(i32, i32)> = self.inner.iter().flat_map(|r| fill(r)).collect();
+        let mut cells: Vec<(i32, i32)> = self
+            .outer
+            .iter()
+            .flat_map(|r| fill(r))
+            .filter(|c| !holes.contains(c))
+            .collect();
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
+    fn size(&self) -> f64 {
+        self.bounds()
+            .map_or(f64::MAX, |(a, b, c, d)| (c - a + 1.0) * (d - b + 1.0))
+    }
+
+    fn middle(&self) -> Option<(f64, f64)> {
+        self.outer.first().and_then(|r| interior_point(r))
+    }
+}
+
+fn closed(nodes: &[ProcessedNode]) -> bool {
+    nodes.len() >= 4
+        && nodes
+            .first()
+            .zip(nodes.last())
+            .is_some_and(|(a, b)| a.id == b.id || (a.x, a.z) == (b.x, b.z))
+}
+
+fn area_of(element: &ProcessedElement) -> Option<Area> {
+    match element {
+        ProcessedElement::Way(w) if closed(&w.nodes) => Some(Area {
+            outer: vec![w.nodes.clone()],
+            inner: Vec::new(),
+        }),
+        ProcessedElement::Relation(r) => {
+            let rings = |role: ProcessedMemberRole| {
+                let mut rings: Vec<Vec<ProcessedNode>> = r
+                    .members
+                    .iter()
+                    .filter(|m| m.role == role)
+                    .map(|m| m.way.nodes.clone())
+                    .collect();
+                merge_way_segments(&mut rings);
+                rings.retain(|r| closed(r));
+                rings
+            };
+            let outer = rings(ProcessedMemberRole::Outer);
+            (!outer.is_empty()).then(|| Area {
+                outer,
+                inner: rings(ProcessedMemberRole::Inner),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Where an element stands: a node's cell, or the middle of a way or area.
+fn spot(element: &ProcessedElement) -> Option<(i32, i32)> {
+    match element {
+        ProcessedElement::Node(n) => Some((n.x, n.z)),
+        ProcessedElement::Way(w) => {
+            let p = if closed(&w.nodes) {
+                interior_point(&w.nodes)
+            } else {
+                w.nodes
+                    .get(w.nodes.len() / 2)
+                    .map(|n| (n.x as f64, n.z as f64))
+            }?;
+            Some((p.0.round() as i32, p.1.round() as i32))
+        }
+        ProcessedElement::Relation(_) => {
+            let p = area_of(element)?.middle()?;
+            Some((p.0.round() as i32, p.1.round() as i32))
+        }
+    }
+}
+
+/// Mapped below ground or indoors.
+fn hidden(tags: &HashMap<String, String>) -> bool {
+    tags.contains_key("tunnel")
+        || tags.get("layer").is_some_and(|l| l.trim().starts_with('-'))
+        || tags.get("level").is_some_and(|l| l.trim().starts_with('-'))
+        || tags.get("indoor").is_some_and(|v| v == "yes")
+}
+
+/// An open public space a market may stand on: a square, a pedestrian area, a market place.
+fn open_space(tags: &HashMap<String, String>) -> bool {
+    let is = |k: &str, v: &str| tags.get(k).is_some_and(|x| x == v);
+    // Below ground, indoors or under a roof is no place for a market.
+    let hidden = hidden(tags) || is("covered", "yes");
+    // A closed pedestrian way is a loop unless it says it is an area.
+    let walked = (is("highway", "pedestrian") || is("highway", "footway"))
+        && (is("area", "yes") || is("type", "multipolygon"));
+    !tags.contains_key("building")
+        && !hidden
+        && (is("place", "square")
+            || is("amenity", "marketplace")
+            || is("area:highway", "pedestrian")
+            || walked)
+}
+
+/// What the map holds that the season reads.
+struct Mapped<'e> {
+    /// Mapped features with their element.
+    features: Vec<(Feature, &'e ProcessedElement)>,
+    open_spaces: Vec<(Area, u64)>,
+    town_halls: Vec<(i32, i32)>,
+    pedestrian_streets: Vec<&'e [ProcessedNode]>,
+}
+
+impl<'e> Mapped<'e> {
+    fn collect(elements: &'e [ProcessedElement]) -> Self {
+        let mut m = Mapped {
+            features: Vec::new(),
+            open_spaces: Vec::new(),
+            town_halls: Vec::new(),
+            pedestrian_streets: Vec::new(),
+        };
+        for e in elements {
+            let tags = e.tags();
+            if let Some(f) = feature(tags) {
+                m.features.push((f, e));
+            }
+            if open_space(tags) {
+                if let Some(area) = area_of(e) {
+                    m.open_spaces.push((area, e.id()));
+                }
+            }
+            if tags.get("amenity").is_some_and(|v| v == "townhall") {
+                if let Some(p) = spot(e) {
+                    m.town_halls.push(p);
+                }
+            }
+            if let ProcessedElement::Way(w) = e {
+                if tags.get("highway").is_some_and(|v| v == "pedestrian")
+                    && !tags.get("area").is_some_and(|v| v == "yes")
+                    && !closed(&w.nodes)
+                    && feature(tags).is_none()
+                {
+                    m.pedestrian_streets.push(&w.nodes);
+                }
+            }
+        }
+        m
+    }
+
+    fn near(&self, f: Feature, (x, z): (i32, i32), r: i32) -> bool {
+        self.features.iter().any(|&(g, e)| {
+            g == f && spot(e).is_some_and(|(ex, ez)| (ex - x).pow(2) + (ez - z).pow(2) <= r * r)
+        })
+    }
+}
+
+/// Circles as (x, z, radius), filed by the 16-block cell holding their middle.
+type Circles = FnvHashMap<(i32, i32), Vec<(i32, i32, i32)>>;
+
+/// Things standing on open ground, as circles: benches, lamps, statues, fountains, trees.
+struct Points {
+    cells: Circles,
+}
+
+const POINT_CELL: i32 = 16;
+
+impl Points {
+    fn collect(elements: &[ProcessedElement], scale: f64) -> Self {
+        let mut cells = Circles::default();
+        for e in elements {
+            let ProcessedElement::Node(n) = e else {
+                continue;
+            };
+            let Some(r) = point_reach(&n.tags, scale) else {
+                continue;
+            };
+            let key = (n.x.div_euclid(POINT_CELL), n.z.div_euclid(POINT_CELL));
+            cells.entry(key).or_default().push((n.x, n.z, r));
+        }
+        Self { cells }
+    }
+
+    fn blocks(&self, x: i32, z: i32) -> bool {
+        let (kx, kz) = (x.div_euclid(POINT_CELL), z.div_euclid(POINT_CELL));
+        (kx - 1..=kx + 1).any(|cx| {
+            (kz - 1..=kz + 1).any(|cz| {
+                self.cells.get(&(cx, cz)).is_some_and(|list| {
+                    list.iter()
+                        .any(|&(px, pz, r)| (px - x).pow(2) + (pz - z).pow(2) <= r * r)
+                })
+            })
+        })
+    }
+}
+
+/// How far a mapped point keeps a hut away, or None for nothing that stands.
+fn point_reach(tags: &HashMap<String, String>, scale: f64) -> Option<i32> {
+    if feature(tags).is_some() {
+        return None;
+    }
+    let get = |k: &str| tags.get(k).map(String::as_str);
+    let s = |m: f64| ((m * scale).round() as i32).max(1);
+    if let Some(r) = crate::structures::fountain::node_spread(tags, scale) {
+        return Some(r + 1);
+    }
+    if get("natural") == Some("tree") {
+        return Some(s(3.0));
+    }
+    if get("historic").is_some() || get("tourism") == Some("artwork") {
+        return Some(s(3.0));
+    }
+    if matches!(
+        get("man_made"),
+        Some("obelisk" | "column" | "cross" | "maypole")
+    ) {
+        return Some(s(2.5));
+    }
+    if matches!(get("leisure"), Some("playground" | "picnic_table")) {
+        return Some(s(3.0));
+    }
+    let stands = [
+        "amenity",
+        "highway",
+        "man_made",
+        "emergency",
+        "advertising",
+        "barrier",
+    ]
+    .iter()
+    .any(|k| tags.contains_key(*k))
+        || matches!(get("power"), Some("pole" | "tower"))
+        || matches!(get("railway"), Some("tram_stop" | "signal"))
+        || get("public_transport").is_some()
+        || get("tourism") == Some("information");
+    let marketplace = get("amenity") == Some("marketplace");
+    (stands && !marketplace).then_some(1)
+}
+
+/// Mapped areas inside a square that are not paving: basins, beds, playgrounds, fences.
+fn blocks_as_area(tags: &HashMap<String, String>) -> bool {
+    let get = |k: &str| tags.get(k).map(String::as_str);
+    get("amenity") == Some("fountain")
+        || matches!(
+            get("natural"),
+            Some("water" | "tree_row" | "scrub" | "wood")
+        )
+        || tags.contains_key("water")
+        || matches!(
+            get("landuse"),
+            Some("grass" | "flowerbed" | "plant_nursery" | "meadow")
+        )
+        || matches!(get("leisure"), Some("playground" | "garden" | "fountain"))
+        || get("barrier").is_some_and(|b| b != "kerb")
+        || tags.contains_key("historic")
+        || get("tourism") == Some("artwork")
+        || tags.contains_key("man_made")
+        || get("highway") == Some("steps")
+}
+
+/// Planted ground, which a market may be held on.
+fn is_green(tags: &HashMap<String, String>) -> bool {
+    let get = |k: &str| tags.get(k).map(String::as_str);
+    matches!(get("landuse"), Some("grass" | "meadow"))
+        || matches!(get("leisure"), Some("garden"))
+        || matches!(get("natural"), Some("scrub" | "wood"))
+}
+
+/// An outline or line of something standing in a square.
+struct Obstacle {
+    points: Vec<(i32, i32)>,
+    closed: bool,
+    green: bool,
+    bounds: (i32, i32, i32, i32),
+}
+
+/// What the map says about open ground, for every placement to ask.
+struct Site<'a, 'w> {
+    ed: &'a WorldEditor<'w>,
+    masks: Masks<'a>,
+    bbox: (i32, i32, i32, i32),
+    points: Points,
+    obstacles: Vec<Obstacle>,
+    taken: FnvHashSet<(i32, i32)>,
+    scale: f64,
+}
+
+impl<'a, 'w> Site<'a, 'w> {
+    fn new(
+        elements: &[ProcessedElement],
+        ed: &'a WorldEditor<'w>,
+        masks: Masks<'a>,
+        scale: f64,
+    ) -> Self {
+        let obstacles = elements
+            .iter()
+            .filter_map(|e| match e {
+                ProcessedElement::Way(w)
+                    if blocks_as_area(&w.tags) && !hidden(&w.tags) && w.nodes.len() >= 2 =>
+                {
+                    let pts: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
+                    let b = pts.iter().fold(
+                        (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
+                        |(a, b, c, d), &(x, z)| (a.min(x), b.min(z), c.max(x), d.max(z)),
+                    );
+                    Some(Obstacle {
+                        points: pts,
+                        closed: closed(&w.nodes) && !w.tags.contains_key("barrier"),
+                        green: is_green(&w.tags),
+                        bounds: b,
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        Self {
+            ed,
+            masks,
+            bbox: ed.bounds(),
+            points: Points::collect(elements, scale),
+            obstacles,
+            taken: FnvHashSet::default(),
+            scale,
+        }
+    }
+
+    /// Open ground: in the world, no wall, car lane, track, water or standing thing on it.
+    fn open(&self, x: i32, z: i32) -> bool {
+        let (x0, z0, x1, z1) = self.bbox;
+        x >= x0
+            && x <= x1
+            && z >= z0
+            && z <= z1
+            && !self.masks.footprints.contains(x, z)
+            && !self.masks.carriageway.contains(x, z)
+            && !self.masks.rail.contains(x, z)
+            && !self.taken.contains(&(x, z))
+            && !self.points.blocks(x, z)
+            && !self.ed.water_at(x, z)
+    }
+
+    /// Open, and clear of the crowns and trunks of trees. Paving grows no canopy trees.
+    fn clear(&self, x: i32, z: i32) -> bool {
+        self.open(x, z)
+            && !self.ed.under_mapped_crown(x, z)
+            && (self.ed.surface_is_sealed(x, z) || !self.ed.trunk_near(x, z))
+    }
+
+    /// The cells mapped obstacles cover inside `b`, padded by one; big greens are ground.
+    fn obstacle_cells(&self, b: (i32, i32, i32, i32)) -> FnvHashSet<(i32, i32)> {
+        let mut out = FnvHashSet::default();
+        let size = |r: &(i32, i32, i32, i32)| i64::from(r.2 - r.0 + 1) * i64::from(r.3 - r.1 + 1);
+        let middle = ((b.0 + b.2) / 2, (b.1 + b.3) / 2);
+        for o in &self.obstacles {
+            let ob = &o.bounds;
+            if ob.0 > b.2 || ob.2 < b.0 || ob.1 > b.3 || ob.3 < b.1 {
+                continue;
+            }
+            // An area as big as the market is a district it lies in, a castle or a park.
+            if o.closed && size(ob) > size(&b) {
+                continue;
+            }
+            if o.green
+                && (size(ob) * 2 > size(&b)
+                    || (ob.0 <= middle.0
+                        && ob.2 >= middle.0
+                        && ob.1 <= middle.1
+                        && ob.3 >= middle.1))
+            {
+                continue;
+            }
+            let mut cells: Vec<(i32, i32)> = Vec::new();
+            for w in o.points.windows(2) {
+                for (x, _, z) in
+                    crate::bresenham::bresenham_line(w[0].0, 0, w[0].1, w[1].0, 0, w[1].1)
+                {
+                    cells.push((x, z));
+                }
+            }
+            if o.closed {
+                cells.extend(flood_fill_area(&o.points, None));
+            }
+            for (x, z) in cells {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        out.insert((x + dx, z + dz));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn take(&mut self, cells: impl Iterator<Item = (i32, i32)>) {
+        self.taken.extend(cells);
+    }
+
+    /// The local frame that faces the most open ground from `at`: its back to the rest.
+    fn facing(&self, at: (i32, i32)) -> ((i32, i32), (i32, i32)) {
+        let run = |d: (i32, i32)| {
+            (1..=14)
+                .take_while(|&k| self.open(at.0 + d.0 * k, at.1 + d.1 * k))
+                .count()
+        };
+        let front = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+            .into_iter()
+            .max_by_key(|&d| run(d))
+            .unwrap_or((0, 1));
+        let back = (-front.0, -front.1);
+        ((-back.1, back.0), back)
+    }
+}
+
+fn disc(c: (i32, i32), r: i32) -> impl Iterator<Item = (i32, i32)> {
+    (-r..=r).flat_map(move |dz| {
+        (-r..=r)
+            .filter(move |dx| dx * dx + dz * dz <= r * r + r)
+            .map(move |dx| (c.0 + dx, c.1 + dz))
+    })
+}
+
+fn local(at: (i32, i32), right: (i32, i32), back: (i32, i32), u: i32, v: i32) -> (i32, i32) {
+    (
+        at.0 + u * right.0 + v * back.0,
+        at.1 + u * right.1 + v * back.1,
+    )
+}
+
+/// The height a mapped `height` gives, in blocks, or `default` metres.
+fn height_blocks(tags: &HashMap<String, String>, default: f64, scale: f64) -> i32 {
+    let metres = tags
+        .get("height")
+        .and_then(|h| h.trim().trim_end_matches('m').trim().parse::<f64>().ok())
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .unwrap_or(default);
+    (metres * scale).round().clamp(6.0, 40.0) as i32
+}
+
+struct Planner<'s, 'a, 'w> {
+    site: &'s mut Site<'a, 'w>,
+    pieces: Vec<Piece>,
+}
+
+impl Planner<'_, '_, '_> {
+    fn push(&mut self, piece: Piece) {
+        self.pieces.push(piece);
+    }
+
+    /// The first spot within `slack` of `at` where `fits` holds, nearest first.
+    fn settle(
+        &self,
+        at: (i32, i32),
+        slack: i32,
+        fits: impl Fn(&Site, (i32, i32)) -> bool,
+    ) -> Option<(i32, i32)> {
+        let mut offsets: Vec<(i32, i32)> = (-slack..=slack)
+            .flat_map(|dz| (-slack..=slack).map(move |dx| (dx, dz)))
+            .collect();
+        offsets.sort_by_key(|&(dx, dz)| (dx * dx + dz * dz, dz, dx));
+        offsets
+            .into_iter()
+            .map(|(dx, dz)| (at.0 + dx, at.1 + dz))
+            .find(|&p| fits(self.site, p))
+    }
+
+    /// Mapped trees, pyramids, arches, cribs, rinks and the long tail, where they are mapped.
+    fn singles(&mut self, map: &Mapped) {
+        let s = self.site.scale;
+        for &(f, e) in &map.features {
+            let id = e.id();
+            let seed = crate::deterministic_rng::seeded(mix(id ^ 0x584D_4153));
+            let Some(at) = spot(e) else {
+                continue;
+            };
+            // Indoors, in a church or a shop window: not drawn.
+            if self.site.masks.footprints.contains(at.0, at.1) {
+                continue;
+            }
+            match f {
+                Feature::Tree => {
+                    let mut height = height_blocks(e.tags(), 15.0, s);
+                    // A mapped tree stands where it is mapped, smaller if it must.
+                    loop {
+                        let r = tree_radius(height);
+                        let fits =
+                            |site: &Site, p: (i32, i32)| disc(p, r).all(|(x, z)| site.open(x, z));
+                        if let Some(p) = self.settle(at, 2, fits) {
+                            self.site.take(disc(p, r));
+                            self.push(Piece::Tree {
+                                at: p,
+                                height,
+                                seed,
+                            });
+                            break;
+                        }
+                        if height <= 6 {
+                            break;
+                        }
+                        height = (height * 3 / 4).max(6);
+                    }
+                }
+                Feature::Pyramid => {
+                    let big = height_blocks(e.tags(), 5.0, s) >= 8;
+                    for (big, r) in [(big, if big { 6 } else { 4 }), (false, 4)] {
+                        let fits = |site: &Site, p: (i32, i32)| {
+                            disc(p, r + 1).all(|(x, z)| site.clear(x, z))
+                        };
+                        if let Some(p) = self.settle(at, 3, fits) {
+                            self.site.take(disc(p, r + 1));
+                            self.push(Piece::Pyramid { at: p, big, seed });
+                            break;
+                        }
+                    }
+                }
+                Feature::Arch => {
+                    let (right, back) = self.site.facing(at);
+                    for half in [6, 4] {
+                        let cells = |p: (i32, i32)| {
+                            (-half..=half).flat_map(move |u| {
+                                (-1..=1).map(move |v| local(p, right, back, u, v))
+                            })
+                        };
+                        let fits =
+                            |site: &Site, p: (i32, i32)| cells(p).all(|(x, z)| site.clear(x, z));
+                        if let Some(p) = self.settle(at, 2, fits) {
+                            self.site.take(cells(p));
+                            self.push(Piece::Arch {
+                                at: p,
+                                right,
+                                back,
+                                half,
+                            });
+                            break;
+                        }
+                    }
+                }
+                Feature::Crib => {
+                    let (right, back) = self.site.facing(at);
+                    let cells = |p: (i32, i32)| {
+                        (-3..=3)
+                            .flat_map(move |u| (-2..=3).map(move |v| local(p, right, back, u, v)))
+                    };
+                    let fits = |site: &Site, p: (i32, i32)| cells(p).all(|(x, z)| site.clear(x, z));
+                    if let Some(p) = self.settle(at, 3, fits) {
+                        self.site.take(cells(p));
+                        self.push(Piece::Crib { at: p, right, back });
+                    }
+                }
+                Feature::Rink => self.rink(e, at),
+                Feature::Piece(kind) => {
+                    let r = kind.reach();
+                    let fits =
+                        |site: &Site, p: (i32, i32)| disc(p, r).all(|(x, z)| site.clear(x, z));
+                    if let Some(p) = self.settle(at, 2, fits) {
+                        let (right, back) = self.site.facing(p);
+                        self.site.take(disc(p, r + 1));
+                        self.push(Piece::Small {
+                            kind,
+                            at: p,
+                            right,
+                            back,
+                            seed,
+                        });
+                    }
+                }
+                // A lit house or garden mapped as a point: a cone of lights in its yard.
+                Feature::Lighting if matches!(e, ProcessedElement::Node(_)) => {
+                    let fits =
+                        |site: &Site, p: (i32, i32)| disc(p, 2).all(|(x, z)| site.clear(x, z));
+                    if let Some(p) = self.settle(at, 2, fits) {
+                        self.site.take(disc(p, 3));
+                        self.push(Piece::Small {
+                            kind: Small::Cone,
+                            at: p,
+                            right: (1, 0),
+                            back: (0, 1),
+                            seed,
+                        });
+                    }
+                }
+                Feature::Lighting | Feature::Market => {}
+            }
+        }
+    }
+
+    /// A rink fills its mapped outline, or a modest one goes round a mapped point.
+    fn rink(&mut self, e: &ProcessedElement, at: (i32, i32)) {
+        if e.tags().get("leisure").is_some_and(|v| v == "ice_rink") {
+            return;
+        }
+        let s = self.site.scale;
+        let wanted: Vec<Vec<(i32, i32)>> = if let Some(area) = area_of(e) {
+            vec![area.cells()]
+        } else {
+            let (l, w) = (((18.0 * s) as i32).max(8), ((11.0 * s) as i32).max(6));
+            [
+                (l, w),
+                (w, l),
+                (l * 2 / 3, w * 2 / 3),
+                (w * 2 / 3, l * 2 / 3),
+            ]
+            .iter()
+            .map(|&(l, w)| {
+                let (x0, z0) = (at.0 - l / 2, at.1 - w / 2);
+                (x0..=x0 + l)
+                    .flat_map(|x| (z0..=z0 + w).map(move |z| (x, z)))
+                    .collect()
+            })
+            .collect()
+        };
+        for cells in wanted {
+            if cells.len() >= 24 && cells.iter().all(|&(x, z)| self.site.open(x, z)) {
+                self.site.take(cells.iter().copied());
+                self.push(Piece::Rink { cells });
+                return;
+            }
+        }
+    }
+
+    /// Lays out every mapped market.
+    fn markets(&mut self, map: &Mapped) {
+        let s = self.site.scale;
+        if s < 0.5 {
+            return;
+        }
+        for &(f, e) in &map.features {
+            if f != Feature::Market || e.tags().contains_key("building") {
+                continue;
+            }
+            let Some(at) = spot(e) else {
+                continue;
+            };
+            if self.site.masks.footprints.contains(at.0, at.1) {
+                continue;
+            }
+            let (cells, along_x) = match area_of(e) {
+                Some(area) => {
+                    let along = Frame::of(&area.outer[0]).map(|f| f.along_axis().0 != 0);
+                    (area.cells(), along)
+                }
+                None => self.ground_around(map, at),
+            };
+            if cells.len() < 40 {
+                continue;
+            }
+            self.market(e.id(), &cells, along_x, map);
+        }
+    }
+
+    /// The ground of a market mapped as a point: the square holding it, or paving around it.
+    fn ground_around(&self, map: &Mapped, at: (i32, i32)) -> (Vec<(i32, i32)>, Option<bool>) {
+        let reach = (60.0 * self.site.scale).round() as i32;
+        let p = (at.0 as f64 + 0.5, at.1 as f64 + 0.5);
+        let holder = map
+            .open_spaces
+            .iter()
+            .filter(|(area, _)| {
+                area.bounds().is_some_and(|b| {
+                    p.0 >= b.0 && p.0 <= b.2 + 1.0 && p.1 >= b.1 && p.1 <= b.3 + 1.0
+                }) && area.contains(p)
+            })
+            .min_by(|a, b| a.0.size().total_cmp(&b.0.size()));
+        if let Some((area, _)) = holder {
+            // A square of a usual size holds the market whole; a vast one only round the point.
+            let all = area.cells();
+            let whole = (all.len() as f64) <= 25_000.0 * self.site.scale * self.site.scale;
+            let reach = if whole { i32::MAX / 4 } else { reach };
+            let cells = all
+                .into_iter()
+                .filter(|&(x, z)| {
+                    i64::from(x - at.0).pow(2) + i64::from(z - at.1).pow(2)
+                        <= i64::from(reach).pow(2)
+                })
+                .collect();
+            let along = Frame::of(&area.outer[0]).map(|f| f.along_axis().0 != 0);
+            return (cells, along);
+        }
+        // Spread over paving from the point, as far as the reach, never through walls.
+        let reach = (28.0 * self.site.scale).round() as i32;
+        let paved = |x: i32, z: i32| {
+            self.site.ed.surface_is_sealed(x, z) || self.site.masks.roads.contains(x, z)
+        };
+        let any_ground = !paved(at.0, at.1);
+        let mut seen: FnvHashSet<(i32, i32)> = FnvHashSet::default();
+        let mut queue = std::collections::VecDeque::from([at]);
+        seen.insert(at);
+        while let Some((x, z)) = queue.pop_front() {
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, nz) = (x + dx, z + dz);
+                let r2 = (nx - at.0).pow(2) + (nz - at.1).pow(2);
+                let limit = if any_ground { reach * 2 / 3 } else { reach };
+                if r2 > limit * limit || seen.contains(&(nx, nz)) {
+                    continue;
+                }
+                if self.site.open(nx, nz) && (any_ground || paved(nx, nz)) {
+                    seen.insert((nx, nz));
+                    queue.push_back((nx, nz));
+                }
+            }
+        }
+        let mut cells: Vec<(i32, i32)> = seen.into_iter().collect();
+        cells.sort_unstable();
+        (cells, None)
+    }
+
+    /// One market over `cells`: its centrepiece, perhaps a round bar, then rows of huts.
+    fn market(&mut self, id: u64, cells: &[(i32, i32)], along_x: Option<bool>, map: &Mapped) {
+        let s = self.site.scale;
+        let b = cells.iter().fold(
+            (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
+            |(a, b, c, d), &(x, z)| (a.min(x), b.min(z), c.max(x), d.max(z)),
+        );
+        let blocked = self.site.obstacle_cells(b);
+        let mut room = Room::new(b);
+        for &(x, z) in cells {
+            room.set(x, z, !blocked.contains(&(x, z)) && self.site.clear(x, z));
+        }
+        room.erode();
+        let seed = crate::deterministic_rng::seeded(mix(id ^ 0x4D41_524B));
+        let centre = room.centroid();
+        let area = cells.len();
+        // A mapped tree or pyramid in the market is its centrepiece; else one is put up.
+        let (cx, cz) = (centre.0 as i32, centre.1 as i32);
+        let reach = ((area as f64).sqrt() * 0.6) as i32;
+        let mapped_centre =
+            map.near(Feature::Tree, (cx, cz), reach) || map.near(Feature::Pyramid, (cx, cz), reach);
+        let mut middle = None;
+        if !mapped_centre && room.count() >= 300 {
+            let height = (((area as f64).sqrt() * 0.22).round() as i32).clamp(9, 18);
+            let pyramid = seed.is_multiple_of(4) && room.count() >= 900;
+            let need = if pyramid { 8 } else { tree_radius(height) + 2 };
+            if let Some((p, clear)) = room.roomiest(centre, None) {
+                if clear > need {
+                    room.take_disc(p, need + 1);
+                    middle = Some(p);
+                    self.site.take(disc(p, need));
+                    self.push(if pyramid {
+                        Piece::Pyramid {
+                            at: p,
+                            big: true,
+                            seed,
+                        }
+                    } else {
+                        Piece::Tree {
+                            at: p,
+                            height,
+                            seed,
+                        }
+                    });
+                }
+            }
+        }
+        // A round mulled-wine bar on a big market.
+        if room.count() >= 1200 {
+            let away = middle.map(|p| (p, 18));
+            if let Some((p, clear)) = room.roomiest(centre, away) {
+                if clear >= 8 {
+                    room.take_disc(p, 7);
+                    self.site.take(disc(p, 5));
+                    self.push(Piece::Pavilion {
+                        at: p,
+                        seed: seed >> 3,
+                    });
+                }
+            }
+        }
+        let rows = Rows {
+            along_x: along_x.unwrap_or_else(|| room.runs_along_x()),
+            aisle: ((5.0 * s).round() as i32).max(3),
+            run: 4 + (seed % 3) as i32,
+            seed,
+        };
+        let stalls = lay_out_stalls(&mut room, rows);
+        for stall in stalls.into_iter().take(500) {
+            let mut tables = false;
+            if stall.kind == StallKind::MulledWine {
+                let spots = [stall.cell(1, -3), stall.cell(stall.width - 2, -3)];
+                if spots.iter().all(|&(x, z)| room.free(x, z)) {
+                    tables = true;
+                    for (x, z) in spots {
+                        room.set(x, z, false);
+                    }
+                }
+            }
+            self.site.take(
+                (0..stall.width)
+                    .flat_map(|u| (-1..super::layout::STALL_DEPTH).map(move |v| (u, v)))
+                    .map(|(u, v)| stall.cell(u, v)),
+            );
+            self.push(Piece::Stall { stall, tables });
+        }
+    }
+
+    /// Mapped strings of lights: across the street a way follows, from house front to front.
+    fn lights(&mut self, map: &Mapped) {
+        for &(f, e) in &map.features {
+            if f != Feature::Lighting {
+                continue;
+            }
+            if let ProcessedElement::Way(w) = e {
+                if closed(&w.nodes) && !w.tags.contains_key("highway") {
+                    continue;
+                }
+                let step = (8.0 * self.site.scale).max(4.0);
+                for span in spans_along(&w.nodes, self.site.masks.footprints, step, 16) {
+                    self.push(Piece::Lights(span));
+                }
+            }
+        }
+    }
+
+    /// Where no tree is mapped near a town hall, one on the square in front of it.
+    fn town_hall_trees(&mut self, map: &Mapped) {
+        let s = self.site.scale;
+        let reach = (90.0 * s) as i32;
+        let mut used: FnvHashSet<u64> = FnvHashSet::default();
+        for &hall in &map.town_halls {
+            let near_square = map
+                .open_spaces
+                .iter()
+                .filter(|(area, id)| !used.contains(id) && area.size() >= 250.0 * s * s)
+                .filter_map(|(area, id)| {
+                    let m = area.middle()?;
+                    let d = (m.0 - hall.0 as f64).hypot(m.1 - hall.1 as f64);
+                    (d <= reach as f64).then_some((area, *id, m, d))
+                })
+                .min_by(|a, b| a.3.total_cmp(&b.3));
+            let Some((area, id, m, _)) = near_square else {
+                continue;
+            };
+            used.insert(id);
+            let mid = (m.0 as i32, m.1 as i32);
+            let quiet = (150.0 * s) as i32;
+            if map.near(Feature::Tree, mid, quiet)
+                || map.near(Feature::Market, mid, quiet)
+                || self.pieces.iter().any(|p| match p {
+                    Piece::Tree { at, .. } | Piece::Pyramid { at, .. } => {
+                        (at.0 - mid.0).pow(2) + (at.1 - mid.1).pow(2) <= quiet * quiet
+                    }
+                    _ => false,
+                })
+            {
+                continue;
+            }
+            let cells = area.cells();
+            let b = cells.iter().fold(
+                (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
+                |(a, b, c, d), &(x, z)| (a.min(x), b.min(z), c.max(x), d.max(z)),
+            );
+            let blocked = self.site.obstacle_cells(b);
+            let mut room = Room::new(b);
+            for &(x, z) in &cells {
+                room.set(x, z, !blocked.contains(&(x, z)) && self.site.clear(x, z));
+            }
+            // Nearer the town hall than the middle, where the square opens up in front of it.
+            let toward = (
+                (m.0 * 2.0 + hall.0 as f64) / 3.0,
+                (m.1 * 2.0 + hall.1 as f64) / 3.0,
+            );
+            let Some((p, clear)) = room.roomiest(toward, None) else {
+                continue;
+            };
+            for height in [(14.0 * s) as i32, (10.0 * s) as i32, 7] {
+                let height = height.max(6);
+                if clear > tree_radius(height) + 1 {
+                    self.site.take(disc(p, tree_radius(height) + 1));
+                    let seed = crate::deterministic_rng::seeded(mix(id ^ 0x5452_4545));
+                    self.push(Piece::Tree {
+                        at: p,
+                        height,
+                        seed,
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Lights over pedestrian streets lined with houses, where none are mapped nearby.
+    fn street_lights(&mut self, map: &Mapped) {
+        let s = self.site.scale;
+        if s < 0.5 {
+            return;
+        }
+        let quiet = (120.0 * s) as i32;
+        let mut count = 0;
+        for nodes in &map.pedestrian_streets {
+            let Some(mid) = nodes.get(nodes.len() / 2).map(|n| (n.x, n.z)) else {
+                continue;
+            };
+            if map.near(Feature::Lighting, mid, quiet) {
+                continue;
+            }
+            for span in spans_along(
+                nodes,
+                self.site.masks.footprints,
+                9.0 * s,
+                (12.0 * s) as i32,
+            ) {
+                if count >= 2000 {
+                    return;
+                }
+                count += 1;
+                self.push(Piece::Lights(span));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block_definitions::GLOWSTONE;
+
+    fn tags(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn standing_things_keep_huts_away_and_paving_does_not() {
+        assert_eq!(point_reach(&tags(&[("amenity", "bench")]), 1.0), Some(1));
+        assert_eq!(
+            point_reach(&tags(&[("highway", "street_lamp")]), 1.0),
+            Some(1)
+        );
+        assert_eq!(point_reach(&tags(&[("natural", "tree")]), 1.0), Some(3));
+        assert_eq!(
+            point_reach(&tags(&[("historic", "memorial")]), 1.0),
+            Some(3)
+        );
+        assert!(point_reach(&tags(&[("amenity", "fountain")]), 1.0).unwrap() >= 2);
+        assert_eq!(point_reach(&tags(&[("amenity", "marketplace")]), 1.0), None);
+        assert_eq!(point_reach(&tags(&[("name", "Altmarkt")]), 1.0), None);
+        assert_eq!(point_reach(&tags(&[("xmas:feature", "tree")]), 1.0), None);
+    }
+
+    #[test]
+    fn squares_and_pedestrian_areas_are_open_space() {
+        assert!(open_space(&tags(&[("place", "square")])));
+        assert!(open_space(&tags(&[
+            ("highway", "pedestrian"),
+            ("area", "yes")
+        ])));
+        assert!(open_space(&tags(&[("amenity", "marketplace")])));
+        assert!(!open_space(&tags(&[
+            ("amenity", "marketplace"),
+            ("building", "yes")
+        ])));
+        assert!(!open_space(&tags(&[("highway", "footway")])));
+        assert!(!open_space(&tags(&[("highway", "pedestrian")])));
+        assert!(!open_space(&tags(&[
+            ("highway", "pedestrian"),
+            ("area", "yes"),
+            ("tunnel", "yes"),
+            ("layer", "-1")
+        ])));
+        assert!(open_space(&tags(&[
+            ("highway", "pedestrian"),
+            ("type", "multipolygon")
+        ])));
+    }
+
+    fn square_market() -> (
+        crate::coordinate_system::cartesian::XZBBox,
+        Vec<ProcessedElement>,
+    ) {
+        use crate::element_processing::building_test_support::rect_way;
+        let xzbbox =
+            crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(0, 0, 130, 100).unwrap();
+        let node = |id: u64, x: i32, z: i32, pairs: &[(&str, &str)]| {
+            ProcessedElement::Node(ProcessedNode {
+                id,
+                tags: tags(pairs),
+                x,
+                z,
+            })
+        };
+        let elements = vec![
+            ProcessedElement::Way(rect_way(1, 10, 10, 100, 80, &[("place", "square")])),
+            ProcessedElement::Way(rect_way(2, 20, 20, 27, 27, &[("building", "kiosk")])),
+            ProcessedElement::Way(rect_way(3, 70, 20, 75, 25, &[("amenity", "fountain")])),
+            ProcessedElement::Way(rect_way(4, 105, 10, 125, 60, &[("building", "townhall")])),
+            node(10, 55, 45, &[("xmas:feature", "market")]),
+            node(11, 60, 60, &[("amenity", "bench")]),
+            node(12, 40, 70, &[("historic", "memorial")]),
+        ];
+        (xzbbox, elements)
+    }
+
+    fn footprints(
+        xzbbox: &crate::coordinate_system::cartesian::XZBBox,
+        elements: &[ProcessedElement],
+    ) -> CoordinateBitmap {
+        let mut bits = CoordinateBitmap::new(xzbbox);
+        for e in elements {
+            if let ProcessedElement::Way(w) = e {
+                if w.tags.contains_key("building") {
+                    let ring: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
+                    for (x, z) in flood_fill_area(&ring, None) {
+                        bits.set(x, z);
+                    }
+                }
+            }
+        }
+        bits
+    }
+
+    #[test]
+    fn a_market_on_a_square_keeps_off_buildings_fountains_and_benches() {
+        let (xzbbox, elements) = square_market();
+        let walls = footprints(&xzbbox, &elements);
+        let empty = CoordinateBitmap::new(&xzbbox);
+        let ed = crate::element_processing::building_test_support::test_editor(&xzbbox);
+        let masks = Masks {
+            footprints: &walls,
+            carriageway: &empty,
+            rail: &empty,
+            roads: &empty,
+        };
+        let plan = ChristmasPlan::build(&elements, &ed, masks, 1.0);
+        let stalls: Vec<&Stall> = plan
+            .pieces
+            .iter()
+            .filter_map(|(p, _)| match p {
+                Piece::Stall { stall, .. } => Some(stall),
+                _ => None,
+            })
+            .collect();
+        assert!(stalls.len() >= 15, "{} huts", stalls.len());
+        let trees = plan
+            .pieces
+            .iter()
+            .filter(|(p, _)| matches!(p, Piece::Tree { .. } | Piece::Pyramid { .. }))
+            .count();
+        assert_eq!(
+            trees, 1,
+            "one centrepiece, and no town hall tree beside the market"
+        );
+        for s in &stalls {
+            for u in 0..s.width {
+                for v in -1..super::super::layout::STALL_DEPTH {
+                    let (x, z) = s.cell(u, v);
+                    assert!(
+                        (11..100).contains(&x) && (11..80).contains(&z),
+                        "{s:?} off the square"
+                    );
+                    assert!(!walls.contains(x, z), "{s:?} in a building");
+                    assert!(
+                        !((69..=76).contains(&x) && (19..=26).contains(&z)),
+                        "{s:?} in the fountain"
+                    );
+                    assert!((x - 60).pow(2) + (z - 60).pow(2) > 1, "{s:?} on the bench");
+                    assert!(
+                        (x - 40).pow(2) + (z - 70).pow(2) > 9,
+                        "{s:?} on the memorial"
+                    );
+                }
+            }
+        }
+        // Drawn, the huts stand where they were planned, lit.
+        let mut world = crate::element_processing::building_test_support::test_editor(&xzbbox);
+        plan.render(&mut world);
+        let lights = (0..=130)
+            .flat_map(|x| (0..=100).map(move |z| (x, z)))
+            .filter(|&(x, z)| world.get_block_absolute(x, 3, z) == Some(GLOWSTONE))
+            .count();
+        assert!(lights >= stalls.len(), "{lights} garland lights");
+    }
+
+    #[test]
+    fn a_town_hall_square_gets_a_tree_when_none_is_mapped() {
+        let (xzbbox, mut elements) = square_market();
+        // No market this time; the town hall stands beside the square.
+        elements.retain(|e| e.id() != 10);
+        if let ProcessedElement::Way(w) = &mut elements[3] {
+            w.tags.insert("amenity".to_string(), "townhall".to_string());
+        }
+        let walls = footprints(&xzbbox, &elements);
+        let empty = CoordinateBitmap::new(&xzbbox);
+        let ed = crate::element_processing::building_test_support::test_editor(&xzbbox);
+        let masks = |w| Masks {
+            footprints: w,
+            carriageway: &empty,
+            rail: &empty,
+            roads: &empty,
+        };
+        let plan = ChristmasPlan::build(&elements, &ed, masks(&walls), 1.0);
+        let trees: Vec<(i32, i32)> = plan
+            .pieces
+            .iter()
+            .filter_map(|(p, _)| match p {
+                Piece::Tree { at, .. } => Some(*at),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(trees.len(), 1, "{trees:?}");
+        let (x, z) = trees[0];
+        assert!((11..100).contains(&x) && (11..80).contains(&z));
+        // A mapped tree nearby leaves the square as it is.
+        elements.push(ProcessedElement::Node(ProcessedNode {
+            id: 99,
+            tags: tags(&[("xmas:feature", "tree")]),
+            x: 300,
+            z: 300,
+        }));
+        elements.push(ProcessedElement::Node(ProcessedNode {
+            id: 98,
+            tags: tags(&[("xmas:feature", "tree"), ("natural", "tree")]),
+            x: 85,
+            z: 70,
+        }));
+        let plan = ChristmasPlan::build(&elements, &ed, masks(&walls), 1.0);
+        let trees: Vec<(i32, i32)> = plan
+            .pieces
+            .iter()
+            .filter_map(|(p, _)| match p {
+                Piece::Tree { at, .. } => Some(*at),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(trees.len(), 1, "only the mapped one: {trees:?}");
+        assert!((trees[0].0 - 85).abs() <= 2 && (trees[0].1 - 70).abs() <= 2);
+    }
+
+    #[test]
+    fn a_crib_in_a_church_is_left_indoors() {
+        use crate::element_processing::building_test_support::rect_way;
+        let xzbbox =
+            crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(0, 0, 60, 60).unwrap();
+        let elements = vec![
+            ProcessedElement::Way(rect_way(1, 10, 10, 40, 30, &[("building", "church")])),
+            ProcessedElement::Node(ProcessedNode {
+                id: 2,
+                tags: tags(&[("xmas:feature", "crib")]),
+                x: 20,
+                z: 20,
+            }),
+            ProcessedElement::Node(ProcessedNode {
+                id: 3,
+                tags: tags(&[("xmas:feature", "crib")]),
+                x: 25,
+                z: 45,
+            }),
+        ];
+        let walls = footprints(&xzbbox, &elements);
+        let empty = CoordinateBitmap::new(&xzbbox);
+        let ed = crate::element_processing::building_test_support::test_editor(&xzbbox);
+        let masks = Masks {
+            footprints: &walls,
+            carriageway: &empty,
+            rail: &empty,
+            roads: &empty,
+        };
+        let plan = ChristmasPlan::build(&elements, &ed, masks, 1.0);
+        let cribs: Vec<(i32, i32)> = plan
+            .pieces
+            .iter()
+            .filter_map(|(p, _)| match p {
+                Piece::Crib { at, .. } => Some(*at),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cribs.len(), 1, "{cribs:?}");
+        assert!((cribs[0].1 - 45).abs() <= 3);
+    }
+
+    #[test]
+    fn mapped_heights_become_blocks() {
+        assert_eq!(height_blocks(&tags(&[("height", "20 m")]), 15.0, 1.0), 20);
+        assert_eq!(height_blocks(&tags(&[]), 15.0, 1.0), 15);
+        assert_eq!(height_blocks(&tags(&[("height", "3")]), 15.0, 1.0), 6);
+        assert_eq!(height_blocks(&tags(&[("height", "90")]), 15.0, 1.0), 40);
+    }
+}
