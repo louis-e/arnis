@@ -8015,7 +8015,11 @@ pub fn tagged_neighbour_heights(
     let decided: Vec<(usize, NeighbourWall)> = untagged
         .iter()
         .enumerate()
-        .filter_map(|(i, w)| out.get(&w.id).map(|h| (i, row_wall(h))))
+        .filter_map(|(i, w)| {
+            out.get(&w.id)
+                .and_then(|h| takes_row(w, h, scale))
+                .map(|r| (i, r))
+        })
         .collect();
     let mut index: Vec<(u64, u32)> = decided
         .iter()
@@ -8538,13 +8542,31 @@ pub fn plan_attached_steps(
 /// Most storeys an untagged building takes from its row: more is what is called tall.
 const MAX_RISEN_STOREYS: f64 = 7.0;
 
-/// Height and floor cycle an untagged house takes from its row: their storeys, sized to their eave.
-fn agree_with_row(
+/// Storeys an untagged building of `cells` would be inferred at, where it is big enough and of
+/// storeys to rise towards its row.
+fn rising_storeys(
+    building_type: &str,
+    tags: &HashMap<String, String>,
+    cells: usize,
+    scale_factor: f64,
+    group_seed: u64,
+) -> Option<f64> {
+    if (cells as f64) < MIN_RISING_M2 * scale_factor * scale_factor {
+        return None;
+    }
+    match infer_building_height(building_type, tags, cells, scale_factor, group_seed) {
+        InferredHeight::Levels(levels) => Some(levels),
+        InferredHeight::HallBlocks(_) => None,
+    }
+}
+
+/// The row an untagged building of `own` rows rises to: the neighbours within its reach.
+fn near_row(
     own: i32,
     neighbours: &[NeighbourWall],
     floor_cycle: i32,
     scale_factor: f64,
-) -> Option<(i32, i32)> {
+) -> Option<NeighbourWall> {
     let bonus = f64::from(GROUND_FLOOR_BONUS);
     let own_m = f64::from(own) / scale_factor;
     let own_storeys = ((own_m - bonus) / f64::from(floor_cycle)).round().max(1.0);
@@ -8554,10 +8576,32 @@ fn agree_with_row(
         .copied()
         .filter(|n| n.walls_m <= reach)
         .collect();
-    if near.is_empty() {
-        return None;
-    }
-    let row = row_wall(&near);
+    (!near.is_empty()).then(|| row_wall(&near))
+}
+
+/// The row an untagged building way rises to, as `generate_buildings` decides it.
+fn takes_row(
+    way: &ProcessedWay,
+    neighbours: &[NeighbourWall],
+    scale: f64,
+) -> Option<NeighbourWall> {
+    let kind = way.tags.get("building").map_or("yes", String::as_str);
+    let cells = ring_area_blocks(&way.nodes) as usize;
+    let levels = rising_storeys(kind, &way.tags, cells, scale, way.id)?;
+    let cycle = floor_cycle_for(kind, &way.tags, false);
+    let own = (((levels * f64::from(cycle) + f64::from(GROUND_FLOOR_BONUS)) * scale) as i32).max(3);
+    near_row(own, neighbours, cycle, scale)
+}
+
+/// Height and floor cycle an untagged house takes from its row: their storeys, sized to their eave.
+fn agree_with_row(
+    own: i32,
+    neighbours: &[NeighbourWall],
+    floor_cycle: i32,
+    scale_factor: f64,
+) -> Option<(i32, i32)> {
+    let bonus = f64::from(GROUND_FLOOR_BONUS);
+    let row = near_row(own, neighbours, floor_cycle, scale_factor)?;
     let storeys = row.storeys.clamp(1.0, MAX_RISEN_STOREYS);
     // Homes' storeys are four metres at most, as `floor_cycle_for` has them.
     let tallest = if floor_cycle <= 3 { 4.0 } else { 5.0 };
@@ -17500,17 +17544,14 @@ pub fn generate_buildings(
                 // Garages, kiosks, bungalows, conservatories and small boxes
                 // beside a house stay low.
                 && may_rise_to_neighbours(building_type, &element.tags)
-                && cached_footprint_size as f64 >= MIN_RISING_M2 * scale_factor * scale_factor
-                && matches!(
-                    infer_building_height(
-                        building_type,
-                        &element.tags,
-                        cached_footprint_size,
-                        scale_factor,
-                        group_seed,
-                    ),
-                    InferredHeight::Levels(_)
-                ) =>
+                && rising_storeys(
+                    building_type,
+                    &element.tags,
+                    cached_footprint_size,
+                    scale_factor,
+                    group_seed,
+                )
+                .is_some() =>
         {
             agree_with_row(building_height, neighbours, floor_cycle, scale_factor)
         }
@@ -26627,6 +26668,16 @@ mod height_tests {
     /// Building ways `id` around the square from (`x`, 0) to (`x` + 10, 10),
     /// whose nodes are numbered by corner so squares side by side share a wall.
     fn square_way(id: u64, x: i32, tags: &[(&str, &str)]) -> crate::osm_parser::ProcessedElement {
+        strip_way(id, x, x + 10, tags)
+    }
+
+    /// A `square_way` from (`x0`, 0) to (`x1`, 10).
+    fn strip_way(
+        id: u64,
+        x0: i32,
+        x1: i32,
+        tags: &[(&str, &str)],
+    ) -> crate::osm_parser::ProcessedElement {
         use crate::osm_parser::{ProcessedElement, ProcessedNode};
         let corner = |cx: i32, z: i32| ProcessedNode {
             id: (cx as u64) * 100 + z as u64,
@@ -26637,13 +26688,24 @@ mod height_tests {
         let mut w = way_with_tags(tags);
         w.id = id;
         w.nodes = vec![
-            corner(x, 0),
-            corner(x + 10, 0),
-            corner(x + 10, 10),
-            corner(x, 10),
-            corner(x, 0),
+            corner(x0, 0),
+            corner(x1, 0),
+            corner(x1, 10),
+            corner(x0, 10),
+            corner(x0, 0),
         ];
         ProcessedElement::Way(w)
+    }
+
+    // An annex too small to rise stays low and passes no height on to the house beyond it.
+    #[test]
+    fn only_a_building_that_rises_passes_its_row_on() {
+        let mapped = square_way(1, 0, &[("building", "yes"), ("building:levels", "5")]);
+        let annex = strip_way(2, 10, 13, &[("building", "yes")]);
+        let house = strip_way(3, 13, 23, &[("building", "yes")]);
+        let heights = tagged_neighbour_heights(&[mapped, annex, house], 1.0);
+        assert!(heights.contains_key(&2));
+        assert_eq!(heights.get(&3), None);
     }
 
     // A church, a tower or a structure stands out of the row, and an annex
