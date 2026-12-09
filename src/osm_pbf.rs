@@ -338,7 +338,7 @@ fn pbf_key_with(pbf: &Path, filter: &str) -> Result<String> {
 fn filter_fingerprint() -> String {
     format!(
         "{ANY_VALUE:?}|{EXCLUDED:?}|{NODE_PLACES:?}|{RAIL_STOPS:?}|{RAIL_MODES:?}|{NODE_KEYS:?}|\
-         {RELATION_TYPES:?}"
+         {RELATION_TYPES:?}|{RELATION_ROUTES:?}|{RELATION_KEYS:?}"
     )
 }
 
@@ -1141,10 +1141,14 @@ const RAIL_MODES: &[&str] = &["train", "tram", "subway", "light_rail"];
 const NODE_KEYS: &[&str] = &["raceway"];
 /// The `type` a relation is wanted for.
 const RELATION_TYPES: &[&str] = &["building"];
+/// The `route` a relation is wanted for.
+const RELATION_ROUTES: &[&str] = &["piste"];
+/// Keys a relation is wanted for whatever their value, besides `ANY_VALUE`.
+const RELATION_KEYS: &[&str] = &["piste:type"];
 
 /// Whether the Overpass query (see `fetch_data_from_overpass`) asks for an element of `kind`
 /// with these tags: a candidate (a key it names, `place` and rail stops on nodes, `type=building`
-/// on relations, any tag at all on a way) that the exclusions do not take out again.
+/// and ski runs on relations, any tag at all on a way) that the exclusions do not take out again.
 fn wanted<'a>(kind: Kind, any_tag: bool, tag: impl Fn(&str) -> Option<&'a str>) -> bool {
     let is = |k: &str, values: &[&str]| tag(k).is_some_and(|v| values.contains(&v));
     if EXCLUDED.iter().any(|&(k, values)| is(k, values)) {
@@ -1160,7 +1164,11 @@ fn wanted<'a>(kind: Kind, any_tag: bool, tag: impl Fn(&str) -> Option<&'a str>) 
                     || is("place", NODE_PLACES)
                     || NODE_KEYS.iter().any(|k| tag(k).is_some())
             }
-            Kind::Relation => is("type", RELATION_TYPES),
+            Kind::Relation => {
+                is("type", RELATION_TYPES)
+                    || is("route", RELATION_ROUTES)
+                    || RELATION_KEYS.iter().any(|k| tag(k).is_some())
+            }
         }
 }
 
@@ -1550,6 +1558,8 @@ mod tests {
             RAIL_MODES,
             NODE_KEYS,
             RELATION_TYPES,
+            RELATION_ROUTES,
+            RELATION_KEYS,
         ] {
             assert!(list.iter().all(|v| filter_fingerprint().contains(v)));
         }
@@ -1653,6 +1663,19 @@ mod tests {
             .unwrap();
         remove_stale_parts(&dest);
         assert!(!old.exists() && part.exists() && dest.exists());
+    }
+
+    #[test]
+    fn ski_run_relations_are_wanted_like_overpass_asks() {
+        let find = |tags: &'static [(&'static str, &'static str)]| {
+            move |k: &str| tags.iter().find(|t| t.0 == k).map(|t| t.1)
+        };
+        let route = &[("type", "route"), ("route", "piste")];
+        let area = &[("type", "multipolygon"), ("piste:type", "downhill")];
+        let bus = &[("type", "route"), ("route", "bus")];
+        assert!(wanted(Kind::Relation, true, find(route)));
+        assert!(wanted(Kind::Relation, true, find(area)));
+        assert!(!wanted(Kind::Relation, true, find(bus)));
     }
 
     #[test]

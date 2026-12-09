@@ -632,9 +632,14 @@ impl Block {
             533 => "waxed_exposed_copper_grate",
             534 => "waxed_weathered_cut_copper_slab",
             535 => "crimson_door",
-            536 => "candle",
-            537 => "red_candle",
-            538 => "campfire",
+            536 => "orange_stained_glass_pane",
+            537 => "yellow_stained_glass_pane",
+            538 => "red_stained_glass_pane",
+            539 => "black_stained_glass_pane",
+            540 => "green_stained_glass_pane",
+            541 => "candle",
+            542 => "red_candle",
+            543 => "campfire",
             _ => return None,
         })
         // Block ids are u16 handles; keep the name and property tables in sync
@@ -1623,9 +1628,14 @@ pub const WAXED_EXPOSED_COPPER_DOOR: Block = Block::new(532);
 pub const WAXED_EXPOSED_COPPER_GRATE: Block = Block::new(533);
 pub const WAXED_WEATHERED_CUT_COPPER_SLAB: Block = Block::new(534);
 pub const CRIMSON_DOOR: Block = Block::new(535);
-pub const CANDLE: Block = Block::new(536);
-pub const RED_CANDLE: Block = Block::new(537);
-pub const CAMPFIRE: Block = Block::new(538);
+pub const ORANGE_STAINED_GLASS_PANE: Block = Block::new(536);
+pub const YELLOW_STAINED_GLASS_PANE: Block = Block::new(537);
+pub const RED_STAINED_GLASS_PANE: Block = Block::new(538);
+pub const BLACK_STAINED_GLASS_PANE: Block = Block::new(539);
+pub const GREEN_STAINED_GLASS_PANE: Block = Block::new(540);
+pub const CANDLE: Block = Block::new(541);
+pub const RED_CANDLE: Block = Block::new(542);
+pub const CAMPFIRE: Block = Block::new(543);
 pub const ORANGE_CONCRETE: Block = Block::new(145);
 pub const REDSTONE_LAMP: Block = Block::new(218);
 // Reuses the retired open-trapdoor slot.

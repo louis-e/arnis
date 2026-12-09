@@ -500,7 +500,7 @@ const SEALED_AMENITY: &[&str] = &[
 ];
 
 /// Whether a way paints a sealed surface over its whole footprint.
-fn is_sealed_surface_way(way: &ProcessedWay) -> bool {
+pub(crate) fn is_sealed_surface_way(way: &ProcessedWay) -> bool {
     if let Some(v) = way.tags.get("leisure") {
         if SEALED_LEISURE.contains(&v.as_str()) {
             return true;

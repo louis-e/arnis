@@ -458,6 +458,8 @@ pub fn fetch_data_from_overpass(
         nwr["building"];
         nwr["building:part"];
         relation["type"="building"];
+        relation["route"="piste"];
+        relation["piste:type"];
         nwr["highway"];
         nwr["landuse"];
         nwr["natural"];

@@ -648,6 +648,7 @@ impl Tree {
         };
         !(editor.is_lc_water(x, z)
             || editor.in_clear_corridor(x, z)
+            || (!allow_on_paved && editor.in_piste_aisle(x, z))
             || building_footprints.is_some_and(|f| f.contains(x, z))
             || editor.check_for_block(x, 0, z, Some(ground))
             || bridge_surface.is_some_and(|b| b.contains(x, z))
@@ -808,8 +809,8 @@ impl Tree {
             return;
         }
 
-        // Lift lines run through cleared lanes.
-        if editor.in_clear_corridor(x, z) {
+        // Lift lines run through cleared lanes, and ski runs clear all but the trees OSM maps.
+        if editor.in_clear_corridor(x, z) || (!allow_on_paved && editor.in_piste_aisle(x, z)) {
             return;
         }
 
