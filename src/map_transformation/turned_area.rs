@@ -37,13 +37,16 @@ impl TurnedArea {
         }
         let spec = ProjectionSpec::from_args(args);
         let area = Self::new(selection, args.rotation.clamp(-90.0, 90.0), &spec)?;
-        let from_archive = !args.skip_osm()
-            && !args.no_tile_archive
-            && args.osm_pbf.is_none()
-            && !args.osm_tiles_url.is_empty();
-        if from_archive {
+        // The archive's limit, which Overpass turns away too, only after a long wait.
+        if !args.skip_osm() && args.osm_pbf.is_none() {
             crate::osm_tiles::check_size(&area.data_bbox, args.scale)
-                .map_err(|e| format!("the turned area is too large for the tile archive ({e})"))?;
+                .map_err(|e| format!("the turned area is too large to download ({e})"))?;
+        }
+        if args.offline || crate::net::offline() {
+            let root = crate::elevation::cache::user_cache_dir().unwrap_or_default();
+            if !crate::data_plan::plan(&root, args, area.data_bbox).on_disk() {
+                return Err("the run is offline and the turned area is not all cached".to_string());
+            }
         }
         Ok(Some(area))
     }
@@ -188,17 +191,36 @@ impl TurnedArea {
 
 /// Cuts what the turn carried past the world's edge, as the parser cuts at a selection's edge.
 pub fn clip_to_world(elements: &mut Vec<ProcessedElement>, world: &XZBBox) {
-    use crate::clipping::clip_way_to_bbox;
+    use crate::clipping::{clip_way_to_bbox, mark_cut_ends};
+    use crate::element_processing::pistes;
     let inside =
         |nodes: &[crate::osm_parser::ProcessedNode]| nodes.iter().all(|n| world.contains(&n.xz()));
     elements.retain_mut(|e| match e {
         ProcessedElement::Node(n) => world.contains(&n.xz()),
         ProcessedElement::Way(w) => {
             if !inside(&w.nodes) {
-                w.nodes = clip_way_to_bbox(&w.nodes, world);
+                // A lift the edge cuts must not end in a station at the cut.
+                let lift_ends = match (w.nodes.first(), w.nodes.last()) {
+                    (Some(a), Some(b)) if a.id != b.id && w.tags.contains_key("aerialway") => {
+                        Some([(a.x, a.z), (b.x, b.z)])
+                    }
+                    _ => None,
+                };
+                match pistes::recut_line(&w.tags, &w.nodes, world) {
+                    Some((kept, along)) => {
+                        w.nodes = kept;
+                        w.tags.extend(along);
+                    }
+                    None => w.nodes = clip_way_to_bbox(&w.nodes, world),
+                }
+                if let Some(ends) = lift_ends {
+                    mark_cut_ends(&mut w.nodes, ends, w.id);
+                }
             }
             !w.nodes.is_empty()
         }
+        // Rings are joined from whole members first, and clipped to the world after.
+        ProcessedElement::Relation(r) if crate::osm_parser::keeps_members_whole(&r.tags) => true,
         ProcessedElement::Relation(r) => {
             r.members.retain_mut(|m| {
                 if !inside(&m.way.nodes) {
@@ -450,6 +472,140 @@ mod tests {
         }
     }
 
+    fn line(id: u64, tags: &[(&str, &str)], points: &[(u64, i32, i32)]) -> ProcessedWay {
+        ProcessedWay {
+            id,
+            nodes: points
+                .iter()
+                .map(|&(id, x, z)| ProcessedNode {
+                    id,
+                    tags: HashMap::new(),
+                    x,
+                    z,
+                })
+                .collect(),
+            tags: tags
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    /// A lake whose outer ring is split over two ways, as the parser hands it on.
+    fn lake(ring: [(i32, i32); 4]) -> ProcessedElement {
+        use crate::osm_parser::{ProcessedMember, ProcessedMemberRole, ProcessedRelation};
+        let [a, b, c, d] = ring;
+        let half = |id, pts: &[(u64, (i32, i32))]| ProcessedMember {
+            role: ProcessedMemberRole::Outer,
+            way: std::sync::Arc::new(line(
+                id,
+                &[],
+                &pts.iter().map(|&(n, (x, z))| (n, x, z)).collect::<Vec<_>>(),
+            )),
+        };
+        ProcessedElement::Relation(ProcessedRelation {
+            id: 9,
+            tags: [("type", "multipolygon"), ("natural", "water")]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            members: vec![
+                half(1, &[(1, a), (2, b), (3, c)]),
+                half(2, &[(3, c), (4, d), (1, a)]),
+            ],
+        })
+    }
+
+    fn covers(ring: &[ProcessedNode], (x, z): (f64, f64)) -> bool {
+        let mut inside = false;
+        // The ring may close by id alone, so the last node joins the first.
+        for (i, p) in ring.iter().enumerate() {
+            let q = &ring[(i + 1) % ring.len()];
+            let (a, b) = ((p.x as f64, p.z as f64), (q.x as f64, q.z as f64));
+            if (a.1 > z) != (b.1 > z) && x < a.0 + (z - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+
+    #[test]
+    fn water_split_over_ways_keeps_its_rings_at_the_turned_edge() {
+        use crate::element_processing::water_areas::relation_rings;
+        let world = XZBBox::rect_from_min_max(0, 0, 100, 100).unwrap();
+        // Reaching past the edge, and enclosing the whole world.
+        for (ring, wet, dry) in [
+            (
+                [(50, 50), (150, 50), (150, 150), (50, 150)],
+                (75.0, 75.0),
+                Some((25.0, 25.0)),
+            ),
+            (
+                [(-50, -50), (150, -50), (150, 150), (-50, 150)],
+                (50.5, 50.5),
+                None,
+            ),
+        ] {
+            let mut elements = vec![lake(ring)];
+            clip_to_world(&mut elements, &world);
+            let ProcessedElement::Relation(rel) = &elements[0] else {
+                panic!("the lake is gone: {ring:?}")
+            };
+            let (outers, _) = relation_rings(rel, &world).expect("a closed ring");
+            assert!(outers.iter().any(|r| covers(r, wet)), "{ring:?}");
+            assert!(outers.iter().any(|r| covers(r, (2.5, 2.5))) == dry.is_none());
+            if let Some(dry) = dry {
+                assert!(!outers.iter().any(|r| covers(r, dry)), "{ring:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lift_cut_at_the_turned_edge_has_no_station_at_the_cut() {
+        use crate::clipping::is_invented_node_id;
+        let world = XZBBox::rect_from_min_max(0, 0, 100, 100).unwrap();
+        let lift = line(
+            5,
+            &[("aerialway", "chair_lift")],
+            &[(1, 50, 50), (2, 150, 50)],
+        );
+        let mut elements = vec![ProcessedElement::Way(lift)];
+        clip_to_world(&mut elements, &world);
+        let ProcessedElement::Way(w) = &elements[0] else {
+            unreachable!()
+        };
+        assert_eq!(w.nodes.first().map(|n| n.id), Some(1));
+        assert!(is_invented_node_id(w.nodes.last().unwrap().id));
+    }
+
+    #[test]
+    fn a_run_cut_again_at_the_turned_edge_keeps_its_place_on_the_whole_way() {
+        use crate::element_processing::pistes::{keep_line, ALONG_TAG};
+        // A run 300 blocks long, cut once by the data's frame and again by the world.
+        let tags = [("piste:type", "downhill")];
+        let whole = line(6, &tags, &[(1, 0, 50), (2, 150, 50), (3, 300, 50)]);
+        let frame = XZBBox::rect_from_min_max(-10, 0, 200, 100).unwrap();
+        let (kept, along) = keep_line(&whole.tags, &whole.nodes, &frame, &frame).unwrap();
+        let mut cut = ProcessedWay {
+            nodes: kept,
+            ..whole.clone()
+        };
+        cut.tags.extend(along);
+        let world = XZBBox::rect_from_min_max(20, 0, 100, 100).unwrap();
+        let mut elements = vec![ProcessedElement::Way(cut)];
+        clip_to_world(&mut elements, &world);
+        let ProcessedElement::Way(w) = &elements[0] else {
+            unreachable!()
+        };
+        let (total, places) = w.tags[ALONG_TAG].split_once('|').unwrap();
+        assert_eq!(total, "300.0");
+        let places: Vec<f64> = places.split(',').map(|p| p.parse().unwrap()).collect();
+        assert_eq!(places.len(), w.nodes.len());
+        for (n, p) in w.nodes.iter().zip(&places) {
+            assert!((f64::from(n.x) - p).abs() <= 1.0, "{} at {p}", n.x);
+        }
+    }
+
     #[test]
     fn the_spawn_stays_in_the_world() {
         let (area, pre, world, _) = turned_world(-28.9);
@@ -574,10 +730,13 @@ mod tests {
         };
         assert!(TurnedArea::for_run(&args("45"), &sel).is_err());
         assert!(matches!(TurnedArea::for_run(&args("5"), &sel), Ok(Some(_))));
-        // Overpass has no such limit.
+        // Overpass turns it away as well; a region download has no such limit.
         let mut overpass = args("45");
         overpass.no_tile_archive = true;
-        assert!(matches!(TurnedArea::for_run(&overpass, &sel), Ok(Some(_))));
+        assert!(TurnedArea::for_run(&overpass, &sel).is_err());
+        let mut region = args("45");
+        region.osm_pbf = Some("geofabrik".to_string());
+        assert!(matches!(TurnedArea::for_run(&region, &sel), Ok(Some(_))));
     }
 
     #[test]
@@ -590,6 +749,23 @@ mod tests {
         ] {
             assert!(TurnedArea::for_run(&args, &sel).is_err(), "{sel:?}");
         }
+    }
+
+    #[test]
+    fn offline_a_turned_box_not_all_cached_turns_the_selection_itself() {
+        use clap::Parser;
+        // Far out at sea, where nothing is cached.
+        let sel = LLBBox::new(-54.31, -36.52, -54.30, -36.50).unwrap();
+        let args = Args::parse_from([
+            "arnis",
+            "--output-dir",
+            ".",
+            "--rotation",
+            "20",
+            "--offline",
+        ]);
+        let e = TurnedArea::for_run(&args, &sel).unwrap_err();
+        assert!(e.contains("offline"), "{e}");
     }
 
     #[test]

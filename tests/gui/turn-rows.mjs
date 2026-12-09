@@ -43,6 +43,13 @@ for (const fn of ['refreshAdvancedRows', 'setCelestialBody', 'applyOneWorldPins'
 assert.ok(body('refreshTurnRows').includes("setSettingsRowAvailable('align-streets-toggle', !blocks.align, blocks.align)"));
 assert.ok(body('refreshTurnRows').includes("setSettingsRowAvailable('rotation-angle-input', !blocks.rotation, blocks.rotation)"));
 assert.ok(body('currentTurnBlocks').includes("meldOn() && climate === 'per-position'"), 'the climate counts only with Advanced features on, as it is sent');
+// Align back in force (say on the way back from the Moon) clears an angle typed meanwhile, as ticking it does.
+const rows = body('refreshTurnRows');
+assert.ok(rows.indexOf('window.updateRotation(0)') > rows.indexOf('if (input && currentTurn().align)'), 'a stale typed angle is cleared');
+assert.ok(body('refreshAlignStreets').includes('refreshTurnRows()'));
+// The data plan counts what the run reads: the turned area, not the selection.
+assert.ok(main.includes('rotationAngle: isOneWorldEnabled() || selectedShapes ? 0 : currentTurn().angle'));
+assert.ok(main.includes('alignToStreets: !isOneWorldEnabled() && !selectedShapes && currentTurn().align'));
 // The run and the map's outline read the same choice.
 assert.ok(main.includes('var turn = currentTurn();'), 'the run sends what the rows show');
 assert.ok(body('turnRequestNow').includes('currentTurn()'), 'the outline follows the same choice');

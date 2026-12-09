@@ -1711,6 +1711,9 @@ function initSettings() {
         lidarMaxMb: lidarLimitMb(),
         overtureEnabled: document.getElementById("overture-toggle").checked,
         awsOnlyElevation: document.getElementById("aws-only-elevation-toggle").checked,
+        // A turned run reads the turned area; drawn shapes and One World turn their own.
+        rotationAngle: isOneWorldEnabled() || selectedShapes ? 0 : currentTurn().angle,
+        alignToStreets: !isOneWorldEnabled() && !selectedShapes && currentTurn().align,
         // A plan's flags: the next run's pending retry and skipped cells stay.
         flags: meldFlags({ oneWorld: false, java: true, caves: false, extendHeight: false, lods: false, plan: true }),
       };
@@ -4484,7 +4487,11 @@ function refreshTurnRows() {
   setSettingsRowAvailable('align-streets-toggle', !blocks.align, blocks.align);
   setSettingsRowAvailable('rotation-angle-input', !blocks.rotation, blocks.rotation);
   const input = document.getElementById('rotation-angle-input');
-  if (input && currentTurn().align) input.disabled = true;
+  if (input && currentTurn().align) {
+    // Align measures the angle, so a typed one goes as it does when Align is ticked.
+    if (parseFloat(input.value) !== 0 && window.updateRotation) window.updateRotation(0);
+    input.disabled = true;
+  }
   refreshTurnPreview();
 }
 

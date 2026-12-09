@@ -987,8 +987,50 @@ pub fn keep_line(
     Some((kept, along))
 }
 
+/// A run line cut again at a later edge, its places still on the whole way.
+pub fn recut_line(
+    tags: &HashMap<String, String>,
+    nodes: &[ProcessedNode],
+    clip: &XZBBox,
+) -> Option<KeptLine> {
+    let Some((total, places)) = read_along(tags, nodes.len()) else {
+        return keep_line(tags, nodes, clip, clip);
+    };
+    let kept = crate::clipping::clip_line_to_bbox(nodes, clip);
+    if kept.is_empty() {
+        return Some((kept, None));
+    }
+    let (at, on) = places_on(nodes, &kept);
+    let whole = on.into_iter().map(|(i, p)| {
+        let j = (i + 1).min(places.len() - 1);
+        let len = at[j] - at[i];
+        let t = if len > 0.0 {
+            ((p - at[i]) / len).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        places[i] + (places[j] - places[i]) * t
+    });
+    let tag = along_value(total, whole);
+    Some((kept, Some(tag)))
+}
+
 /// Each kept node's place along the whole way, found in order so a loop's ends stay apart.
 fn along_tag(whole: &[ProcessedNode], kept: &[ProcessedNode]) -> (String, String) {
+    let (at, on) = places_on(whole, kept);
+    along_value(at[at.len() - 1], on.into_iter().map(|(_, p)| p))
+}
+
+fn along_value(total: f64, places: impl Iterator<Item = f64>) -> (String, String) {
+    let places: Vec<String> = places.map(|p| format!("{p:.1}")).collect();
+    (
+        ALONG_TAG.to_string(),
+        format!("{total:.1}|{}", places.join(",")),
+    )
+}
+
+/// The way's length at each node, and each kept node's segment of it and place along it.
+fn places_on(whole: &[ProcessedNode], kept: &[ProcessedNode]) -> (Vec<f64>, Vec<(usize, f64)>) {
     let w: Vec<(f64, f64)> = whole.iter().map(|n| (n.x as f64, n.z as f64)).collect();
     let mut at = vec![0.0];
     for s in w.windows(2) {
@@ -1014,12 +1056,9 @@ fn along_tag(whole: &[ProcessedNode], kept: &[ProcessedNode]) -> (String, String
             }
         }
         from = best.1;
-        places.push(format!("{:.1}", best.2));
+        places.push((best.1, best.2));
     }
-    (
-        ALONG_TAG.to_string(),
-        format!("{:.1}|{}", at[at.len() - 1], places.join(",")),
-    )
+    (at, places)
 }
 
 /// The whole way's length and each node's place on it, from the tag.

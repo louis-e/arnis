@@ -317,8 +317,11 @@ pub fn vote_window(bbox: &LLBBox) -> LLBBox {
     .unwrap_or(*bbox)
 }
 
-/// The last selection measured and its decision, so a run after the map's preview reads nothing again.
-static LAST_MEASURED: std::sync::Mutex<Option<(String, Decision)>> = std::sync::Mutex::new(None);
+/// The last selection measured; no decision leaves the turn to the downloaded map.
+type Measured = (String, Option<Decision>);
+static LAST_MEASURED: std::sync::Mutex<Option<Measured>> = std::sync::Mutex::new(None);
+
+const FEW: &str = "too few buildings in the tile archive";
 
 /// What the decision for `bbox` depends on.
 fn measure_key(args: &Args, bbox: &LLBBox) -> String {
@@ -332,13 +335,26 @@ fn measure_key(args: &Args, bbox: &LLBBox) -> String {
     )
 }
 
+/// The decision for `bbox` the last measurement made, without reading anything.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub fn measured(args: &Args, bbox: &LLBBox) -> Option<Decision> {
+    let key = measure_key(args, bbox);
+    let last = LAST_MEASURED.lock().ok()?.clone()?;
+    (last.0 == key).then_some(last.1).flatten()
+}
+
+/// The decision ahead of the download; too few buildings leave it to the downloaded map.
+fn ahead(args: &Args, alignment: Option<Alignment>) -> Option<Decision> {
+    alignment.map(|a| decide(args, || Some(a)))
+}
+
 /// The selection's decision from the tile archive, read quietly; Err when it cannot be read
-/// without a download the run would not make anyway.
+/// without a download the run would not make anyway, or says too little.
 pub fn measure_selection(args: &Args, bbox: &LLBBox) -> Result<Decision, String> {
     let key = measure_key(args, bbox);
     let last = LAST_MEASURED.lock().ok().and_then(|last| last.clone());
-    if let Some((_, decision)) = last.filter(|(k, _)| *k == key) {
-        return Ok(decision);
+    if let Some((_, known)) = last.filter(|(k, _)| *k == key) {
+        return known.ok_or_else(|| FEW.to_string());
     }
     let window = vote_window(bbox);
     let offline = args.offline || crate::net::offline();
@@ -350,11 +366,11 @@ pub fn measure_selection(args: &Args, bbox: &LLBBox) -> Result<Decision, String>
         &args.osm_tiles_url,
         args.scale,
     )?;
-    let decision = decide(args, || selection_alignment(args, &window, &data));
+    let decision = ahead(args, selection_alignment(args, &window, &data));
     if let Ok(mut last) = LAST_MEASURED.lock() {
         *last = Some((key, decision.clone()));
     }
-    Ok(decision)
+    decision.ok_or_else(|| FEW.to_string())
 }
 
 /// With `--align-to-streets`, sets `args.rotation` from the selection's buildings before the
@@ -369,7 +385,7 @@ pub fn settle_selection(args: &mut Args, bbox: &LLBBox) {
             announce(args, decision);
         }
         Err(e) => println!(
-            "Align to streets: the tile archive could not be read ahead of the download ({e}); the downloaded map decides"
+            "Align to streets: not measured ahead of the download ({e}); the downloaded map decides"
         ),
     }
 }
@@ -706,6 +722,20 @@ mod tests {
         settle_selection(&mut args, &bbox);
         assert!(!args.turn_measured);
         assert_eq!(args.rotation, 0.0);
+        let elements = block_row(30.0, 40, 18.0, 12.0, (500.0, 500.0));
+        settle(&mut args, &elements, &everywhere());
+        assert!((args.rotation + 30.0).abs() < 1.0, "{}", args.rotation);
+    }
+
+    #[test]
+    fn too_few_buildings_ahead_leave_the_turn_to_the_downloaded_map() {
+        let args = aligned_args(&[]);
+        assert_eq!(ahead(&args, None), None);
+        let bbox = args.bbox.unwrap();
+        let a = selection_alignment(&args, &bbox, &raw_town(30.0));
+        assert!((ahead(&args, a).unwrap().rotation + 30.0).abs() < 1.0);
+        // So an empty archive map is measured again once the download is parsed.
+        let mut args = args;
         let elements = block_row(30.0, 40, 18.0, 12.0, (500.0, 500.0));
         settle(&mut args, &elements, &everywhere());
         assert!((args.rotation + 30.0).abs() < 1.0, "{}", args.rotation);

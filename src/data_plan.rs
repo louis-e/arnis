@@ -32,6 +32,16 @@ pub struct DataPlan {
     pub free_bytes: Option<u64>,
 }
 
+impl DataPlan {
+    /// Whether a run reads it all from disk; a region download needs only its extract.
+    pub fn on_disk(&self) -> bool {
+        self.items.iter().all(|i| match (&self.extract, i.source) {
+            (Some(e), "osm") => e.downloaded,
+            _ => i.total > 0 && i.cached >= i.total,
+        })
+    }
+}
+
 // Bake sizes, as multiples of the .pbf they come from. Measured 2026-10 on
 // Geofabrik extracts (docs/11, work/p4-archive, the p6-bake measurements).
 
@@ -278,6 +288,28 @@ mod tests {
     fn touch(path: &Path, bytes: usize) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, vec![0u8; bytes]).unwrap();
+    }
+
+    #[test]
+    fn a_plan_is_on_disk_once_every_file_is_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bbox = LLBBox::from_str(BBOX).unwrap();
+        let a = args(&["--mode=terrain-only", "--canopy-height=false"]);
+        assert!(!plan(root, &a, bbox).on_disk());
+        for f in elevation_files(root, &a, &bbox).unwrap() {
+            touch(&f, 10);
+        }
+        assert!(
+            !plan(root, &a, bbox).on_disk(),
+            "land cover is still missing"
+        );
+        for f in crate::land_cover::cache_files(root, &bbox) {
+            touch(&f, 10);
+        }
+        assert!(plan(root, &a, bbox).on_disk());
+        // Without an archive index the map cannot be read offline.
+        assert!(!plan(root, &args(&["--mode=geo-terrain"]), bbox).on_disk());
     }
 
     #[test]

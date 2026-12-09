@@ -2637,6 +2637,8 @@ fn gui_data_plan(
     lidar_max_mb: u32,
     overture_enabled: bool,
     aws_only_elevation: bool,
+    rotation_angle: f64,
+    align_to_streets: bool,
     flags: Vec<String>,
 ) -> Result<crate::data_plan::DataPlan, String> {
     let mut args = window_flag_args(&flags, false, "java", false)?;
@@ -2659,7 +2661,21 @@ fn gui_data_plan(
     args.overture = overture_enabled;
     args.aws_only_elevation = aws_only_elevation;
     let bbox = LLBBox::from_str(&bbox_text)?;
-    Ok(crate::data_plan::plan(&cache_root(), &args, bbox))
+    // A turned run reads the turned area; Align's turn is the one its preview measured.
+    args.bbox = Some(bbox);
+    args.align_to_streets = align_to_streets;
+    args.rotation = if !align_to_streets {
+        rotation_angle.clamp(-90.0, 90.0)
+    } else if map_transformation::align::measures_before_fetch(&args) {
+        map_transformation::align::measured(&args, &bbox).map_or(0.0, |d| d.rotation)
+    } else {
+        0.0
+    };
+    let fetched = TurnedArea::for_run(&args, &bbox)
+        .ok()
+        .flatten()
+        .map_or(bbox, |turned| turned.data_bbox);
+    Ok(crate::data_plan::plan(&cache_root(), &args, fetched))
 }
 
 /// arnis-tiles' own index cache and scratch.
@@ -3738,7 +3754,8 @@ fn gui_start_generation(
             // now and is collected just before the buildings.
             // Offline, as in run_cli, there is no street-level imagery to fetch.
             if !crate::net::offline() && !args.prewarm {
-                generation_options.facades = crate::mapillary::FacadeJob::start(&args, bbox);
+                generation_options.facades =
+                    crate::mapillary::FacadeJob::start_sized(&args, bbox, selection);
             }
             let generation_options = generation_options;
 

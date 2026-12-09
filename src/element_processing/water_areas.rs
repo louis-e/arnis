@@ -78,7 +78,7 @@ pub fn generate_water_areas_from_relation(
 
 /// Outer and inner rings of a water relation, or None if it is not water or unusable.
 #[allow(clippy::type_complexity)]
-fn relation_rings(
+pub(crate) fn relation_rings(
     element: &ProcessedRelation,
     xzbbox: &XZBBox,
 ) -> Option<(Vec<Vec<ProcessedNode>>, Vec<Vec<ProcessedNode>>)> {

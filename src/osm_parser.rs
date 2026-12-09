@@ -1524,14 +1524,7 @@ pub fn parse_osm_data(
             || tags.contains_key("building")
             || tags.contains_key("building:part");
 
-        // Water relations require unclipped ways for ring merging in water_areas.rs
-        // Building multipolygon relations also need unclipped ways so that
-        // open outer-way segments can be merged into closed rings before clipping
-        let is_water_relation = is_water_element(tags);
-        let is_building_multipolygon = (tags.contains_key("building")
-            || tags.contains_key("building:part"))
-            && relation_type == Some("multipolygon");
-        let keep_unclipped = is_water_relation || is_building_multipolygon;
+        let keep_unclipped = keeps_members_whole(tags);
         let field = crate::element_processing::field_texture::is_field(tags);
 
         let roles = member_roles(
@@ -3496,6 +3489,14 @@ fn lower_outlines_under_parts(
         }
     }
     tops
+}
+
+/// Water and building multipolygon relations, joined into rings before they are clipped.
+pub fn keeps_members_whole(tags: &HashMap<String, String>) -> bool {
+    let is_building_multipolygon = (tags.contains_key("building")
+        || tags.contains_key("building:part"))
+        && tags.get("type").map(String::as_str) == Some("multipolygon");
+    is_water_element(tags) || is_building_multipolygon
 }
 
 /// Returns true if tags indicate a water element handled by water_areas.rs.
