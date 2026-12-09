@@ -928,6 +928,9 @@ fn to_mineclonia_node(block: Block, props: Option<&Value>) -> LuantiNode {
         538 => return conv_flat(props, "mcl_panes:pane_red_flat"),
         539 => return conv_flat(props, "mcl_panes:pane_black_flat"),
         540 => return conv_flat(props, "mcl_panes:pane_green_flat"),
+        // No candles in Mineclonia: the small lantern, and embers for a campfire.
+        541 | 542 => "mcl_lanterns:lantern_floor",
+        543 => "mcl_nether:magma",
         _ => "mcl_core:stone",
     };
     LuantiNode {

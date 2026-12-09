@@ -486,6 +486,7 @@ pub fn fetch_data_from_overpass(
         nwr["3dmr"];
         nwr["shop"];
         nwr["office"];
+        nwr["xmas:feature"];
         node["raceway"];
         node["place"~"^(city|town|borough|suburb|village|quarter|neighbourhood|hamlet)$"];
         way[~"."~"."];

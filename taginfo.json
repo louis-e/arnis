@@ -2390,6 +2390,81 @@
         {
             "key": "wikidata",
             "description": "Replaces known landmarks with bundled or Wikimedia Commons 3D models matched by Wikidata ID, and adds facade detail to buildings."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "market",
+            "description": "While the Christmas season is on (--christmas), lays out rows of wooden market huts (mulled wine, sweets, crafts, grill, candles) with garlands and lights over the area, or over the square or pedestrian area holding a point, around a tree, a pyramid or a round mulled-wine bar."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "tree",
+            "description": "While the Christmas season is on (--christmas), generates a decorated Christmas tree with lights, baubles, a star and gifts, as tall as height says or about 15 m."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "pyramid",
+            "description": "While the Christmas season is on (--christmas), generates an Erzgebirge Christmas pyramid with figures, candles and a vane; from 8 m height a large one with a bar under it."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "schwibbogen",
+            "description": "While the Christmas season is on (--christmas), generates a candle arch with a village in silhouette under it."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "crib",
+            "description": "While the Christmas season is on (--christmas), generates a nativity scene in an open stable, unless it is mapped inside a building."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "ice_rink",
+            "description": "While the Christmas season is on (--christmas), generates a seasonal skating rink with boards and lanterns."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "lighting",
+            "description": "While the Christmas season is on (--christmas), hangs strings of lights across the street a way follows, from house front to house front; on a point outside a building, a cone of lights."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "cone",
+            "description": "While the Christmas season is on (--christmas), generates a cone of lights."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "santas-letterbox",
+            "description": "While the Christmas season is on (--christmas), generates a red letterbox."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "advent_wreath",
+            "description": "While the Christmas season is on (--christmas), generates an advent wreath with four candles."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "snowman",
+            "description": "While the Christmas season is on (--christmas), generates a snowman."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "star",
+            "description": "While the Christmas season is on (--christmas), generates a lit star on a pole."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "christmas_ball",
+            "description": "While the Christmas season is on (--christmas), generates a giant bauble."
+        },
+        {
+            "key": "xmas:feature",
+            "value": "giant_gift_box",
+            "description": "While the Christmas season is on (--christmas), generates a giant gift box."
+        },
+        {
+            "key": "xmas:feature:shop",
+            "value": "christmas_tree",
+            "description": "While the Christmas season is on (--christmas), generates a fenced Christmas tree sale with cut trees."
         }
     ]
 }

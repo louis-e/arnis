@@ -43,6 +43,7 @@ pub fn tile_flags(a: &Args, manifest: &crate::one_world::Manifest) -> Vec<String
         format!("--ground-level={}", manifest.ground_level),
         format!("--mode={}", value_name(&mode)),
         flag("winter", a.winter),
+        format!("--christmas={}", a.christmas.name()),
         flag("post-apocalyptic", a.post_apocalyptic),
         flag("interior", a.interior),
         flag("canopy-height", a.canopy_height),
@@ -485,6 +486,7 @@ mod tests {
             "--signage=full",
             "--mode=terrain-only",
             "--no-3d",
+            "--christmas=on",
         ]);
         let manifest: crate::one_world::Manifest = serde_json::from_value(serde_json::json!({
             "version": 3, "created_with": "test", "created_at": 0, "origin_lat": 52.5,
@@ -504,6 +506,7 @@ mod tests {
         assert_eq!(back.scale, 1.5);
         assert_eq!(back.signage, crate::args::SignageLevel::Full);
         assert_eq!(back.mode, crate::args::GenerationMode::TerrainOnly);
+        assert!(back.christmas.is_on());
 
         // A flat world keeps flat tiles, whatever the settings say now.
         let mut flat = manifest;

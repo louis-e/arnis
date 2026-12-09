@@ -185,6 +185,7 @@ const SEARCH_WORDS = {
   'measured-roofs-toggle': 'lidar laser roof shape gabled hipped ridge',
   'lidar-limit-group': 'download size megabytes data',
   'winter-toggle': 'snow ice christmas',
+  'christmas-group': 'xmas market advent tree lights holiday season festive',
   'voxy-lod-toggle': 'render distance far view',
   'dh-lod-toggle': 'render distance far view',
   'disable-height-limit-toggle': 'tall mountains y limit',

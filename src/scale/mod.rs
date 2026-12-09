@@ -7,6 +7,7 @@
 
 use crate::args::{Args, UnitSize};
 use crate::coordinate_system::cartesian::XZBBox;
+use crate::element_processing::christmas::season::ChristmasMode;
 use crate::one_world::{self, Manifest, PieceRef, RunContext, UnitLease};
 use crate::progress_json;
 use crate::work_units::{self, WorkUnit};
@@ -408,14 +409,7 @@ impl Job {
                         u.region_key()
                     ));
                 }
-                let started: Vec<String> = kept.as_ref().map_or_else(Vec::new, |v| {
-                    v["argv"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|o| o.as_str().map(str::to_owned))
-                        .collect()
-                });
+                let started: Vec<String> = kept.as_ref().map_or_else(Vec::new, saved_argv);
                 let changed = changed_options(&started, options);
                 if let Some(notice) = settings_changed_notice(&changed) {
                     eprintln!(
@@ -668,6 +662,24 @@ pub fn skipped_cells(world_dir: &Path, name: &str, args: &Args) -> BTreeSet<usiz
         .map_or_else(BTreeSet::new, |v| skip_set(&v["skip"]))
 }
 
+/// The options a job kept in its `job.json`.
+fn saved_argv(job: &Value) -> Vec<String> {
+    job["argv"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The options the job in `dir` was started with; none for a new one.
+fn started_options(dir: &Path) -> Option<Vec<String>> {
+    std::fs::read_to_string(dir.join("job.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .map(|v| saved_argv(&v))
+}
+
 fn write(path: &Path, value: &Value) -> Result<(), String> {
     crate::world_utils::replace_file_atomically(path, value.to_string().as_bytes())
         .map_err(|e| format!("Failed to write {}: {e}", path.display()))
@@ -680,6 +692,46 @@ pub fn run(args: &Args, world_dir: &Path) -> Result<(), String> {
     PAUSE.store(false, Ordering::Release);
     STOP.store(false, Ordering::Release);
     run_with(args, world_dir, std::env::args_os().skip(1).collect(), &[])
+}
+
+/// `argv` with `--christmas` settled: as given, else as the job started (off if older), else today.
+fn settled_season(
+    argv: Vec<OsString>,
+    today: ChristmasMode,
+    started: Option<&[String]>,
+) -> Vec<OsString> {
+    let given = season_given(&argv);
+    let saved = started.map(|opts| {
+        opts.iter()
+            .find_map(|o| o.strip_prefix("--christmas="))
+            .map(ChristmasMode::from_str_lossy)
+            .filter(|m| *m != ChristmasMode::Auto)
+            .unwrap_or(ChristmasMode::Off)
+    });
+    let settled = match given {
+        Some(m) if m != ChristmasMode::Auto => m,
+        _ => saved.unwrap_or(today),
+    };
+    let mut out = without_options(argv, &["--christmas"], &[]);
+    out.push(format!("--christmas={}", settled.name()).into());
+    out
+}
+
+/// The `--christmas` the command line gives, if any.
+fn season_given(argv: &[OsString]) -> Option<ChristmasMode> {
+    let args: Vec<String> = argv
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    args.iter().enumerate().rev().find_map(|(i, a)| {
+        if let Some(v) = a.strip_prefix("--christmas=") {
+            Some(ChristmasMode::from_str_lossy(v))
+        } else {
+            (a == "--christmas")
+                .then(|| args.get(i + 1).map(|v| ChristmasMode::from_str_lossy(v)))
+                .flatten()
+        }
+    })
 }
 
 /// Waits while Pause holds the job; false once Stop ends it.
@@ -751,6 +803,9 @@ pub fn run_with(
         .join(one_world::JOBS_DIR)
         .join(&plan.name)
         .exists();
+    // A resumed job keeps the season it started in, unless on or off is asked for.
+    let started = started_options(&world_dir.join(one_world::JOBS_DIR).join(&plan.name));
+    let argv = settled_season(argv, args.christmas, started.as_deref());
     // A prewarm writes no world: no ids reserved, no job state.
     let mut job = Job::open(
         world_dir,
@@ -1595,12 +1650,16 @@ fn settings_changed_notice(changed: &[String]) -> Option<String> {
 }
 
 /// The names of the options `a` and `b` disagree on, other than pinned ones and the spawn.
+/// An option only one side knows of, as `--christmas` to jobs started before it, is no change.
 fn changed_options(a: &[String], b: &[String]) -> Vec<String> {
+    let name = |o: &String| o.split('=').next().unwrap_or_default().to_string();
+    let knows = |x: &[String], n: &str| x.iter().any(|o| name(o) == n);
     let only = |x: &[String], y: &[String]| -> Vec<String> {
         x.iter()
             .filter(|o| !y.contains(o))
-            .map(|o| o.split('=').next().unwrap_or_default().to_string())
-            .filter(|name| !PINNED.contains(&name.as_str()) && !SPAWN.contains(&name.as_str()))
+            .map(name)
+            .filter(|n| !PINNED.contains(&n.as_str()) && !SPAWN.contains(&n.as_str()))
+            .filter(|n| n != "--christmas" || knows(y, n))
             .collect()
     };
     let mut names = [only(a, b), only(b, a)].concat();
@@ -2368,6 +2427,45 @@ second
         // No room for another piece: an error, not ids past the end.
         crate::map_item::set_map_counter(&w, i32::MAX - MAP_IDS_PER_PIECE).unwrap();
         assert!(job.first_map_id(&w, 3).unwrap_err().contains("no map ids"));
+    }
+
+    #[test]
+    fn pieces_build_with_the_season_the_job_settled() {
+        let os = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
+        let (on, off) = (ChristmasMode::On, ChristmasMode::Off);
+        // A new job: auto, given or not, is today's.
+        assert_eq!(
+            settled_season(os(&["--christmas", "auto", "--winter"]), on, None),
+            os(&["--winter", "--christmas=on"])
+        );
+        // Resumed after the season, it keeps the one it started in.
+        let started = ["--christmas=on".to_string()];
+        assert_eq!(
+            settled_season(os(&["--winter"]), off, Some(&started)),
+            os(&["--winter", "--christmas=on"])
+        );
+        assert_eq!(
+            settled_season(os(&["--christmas=auto"]), off, Some(&started)),
+            os(&["--christmas=on"])
+        );
+        // Unless on or off is asked for.
+        assert_eq!(
+            settled_season(os(&["--christmas", "off"]), on, Some(&started)),
+            os(&["--christmas=off"])
+        );
+        // A job from before the switch stays without it, whenever it is resumed.
+        let old = ["--winter=true".to_string()];
+        assert_eq!(
+            settled_season(os(&["--winter"]), on, Some(&old)),
+            os(&["--winter", "--christmas=off"])
+        );
+        // And the resume is no change.
+        let new = ["--christmas=off".to_string(), "--winter=true".to_string()];
+        assert!(changed_options(&old, &new).is_empty());
+        assert_eq!(
+            changed_options(&started, &["--christmas=off".to_string()]),
+            ["--christmas"]
+        );
     }
 
     #[test]
