@@ -7883,10 +7883,11 @@ fn neighbour_walls_m(
         return Some(walls);
     };
     if read_roof_shape(tags).is_some_and(|s| parse_roof_type(s) == RoofType::Flat) {
-        return Some(height);
+        return Some(counted_walls_m(tags, height, height));
     }
     if let Some(rise) = metres("roof:height").filter(|m| *m > 0.0) {
-        return Some((height - rise).max(height.min(3.0)));
+        let eave = (height - rise).max(height.min(3.0));
+        return Some(counted_walls_m(tags, eave, eave));
     }
     // A low pitch over the shorter half-span, as the generator draws it. A
     // piece of a multipolygon's outer ring has no area to tell it by.
@@ -7901,7 +7902,7 @@ fn neighbour_walls_m(
     }
     let short_half_m = ring_area_blocks(nodes) / diameter / 2.0 / scale;
     let rise = (short_half_m * 0.85).min(9.0).min(height * 0.375);
-    Some(height - rise)
+    Some(counted_walls_m(tags, height - rise, height))
 }
 
 /// For every untagged building way, the wall heights of the tagged buildings
@@ -8178,7 +8179,12 @@ impl PartyTops {
             let walls = mapped_parts(tags, HeightHint::default())
                 .map(|(w, _)| w)
                 .unwrap_or_else(guess);
-            let metres = parse_building_height_tag(tags).unwrap_or(walls + 3.0);
+            let metres = match parse_building_height_tag(tags) {
+                // Storeys that set the walls put the roof on them, maybe over the height.
+                Some(h) if counted_parts(tags).is_some() => h.max(walls + 3.0),
+                Some(h) => h,
+                None => walls + 3.0,
+            };
             let top = if open { 0.0 } else { metres * scale };
             let walls = if open { 0.0 } else { walls * scale };
             let bbox = ring.iter().fold(
@@ -8695,19 +8701,109 @@ enum RoofAbove {
     Free(Option<RoofType>),
 }
 
-/// The walls (or the full mapped `height`) of a building or part and the roof above them.
-fn mapped_parts(tags: &HashMap<String, String>, hint: HeightHint) -> Option<(f64, RoofAbove)> {
-    let own = tags.contains_key("height") || tags.contains_key("building:levels");
-    let shape = tags.get("roof:shape").map(|s| parse_roof_type(s));
-    let roof_height = tags
-        .get("roof:height")
-        .and_then(|v| v.trim_end_matches('m').trim().parse::<f64>().ok())
-        .filter(|m| m.is_finite() && *m > 0.0);
+/// A building's type, mapped roof shape and roof:height.
+fn roof_tags(tags: &HashMap<String, String>) -> (&str, Option<RoofType>, Option<f64>) {
     let building_type = tags
         .get("building")
         .or_else(|| tags.get("building:part"))
         .map(String::as_str)
         .unwrap_or("yes");
+    let shape = tags.get("roof:shape").map(|s| parse_roof_type(s));
+    let roof_height = tags
+        .get("roof:height")
+        .and_then(|v| v.trim_end_matches('m').trim().parse::<f64>().ok())
+        .filter(|m| m.is_finite() && *m > 0.0);
+    (building_type, shape, roof_height)
+}
+
+/// The roof of a building of a mapped `height`: inside it (None) or built on top.
+fn height_roof(
+    tags: &HashMap<String, String>,
+    building_type: &str,
+    shape: Option<RoofType>,
+    roof_height: Option<f64>,
+) -> RoofAbove {
+    // A mapped shape with a roof:height comes off the walls, and so does an inferred
+    // pitch; anything else is built on top of the full height. Of the inferred roofs
+    // only a big hall's mono-pitch is.
+    let hall = matches!(building_type, "industrial" | "warehouse" | "hangar");
+    match (shape, roof_height) {
+        (Some(RoofType::Flat), _) | (Some(_), Some(_)) => RoofAbove::None,
+        (None, Some(rise)) => RoofAbove::Mapped(rise),
+        (Some(roof), None)
+            if ROOFS_UNDER_HEIGHT.contains(&roof) && !tags.contains_key("roof:angle") =>
+        {
+            RoofAbove::None
+        }
+        (None, None) if !hall && !tags.contains_key("roof:angle") => RoofAbove::None,
+        (roof, None) => RoofAbove::Free(roof),
+    }
+}
+
+/// Storeys leave the roof out, so whatever the generator puts there stands on top.
+fn roof_on_walls(shape: Option<RoofType>, roof_height: Option<f64>) -> RoofAbove {
+    match (shape, roof_height) {
+        (Some(RoofType::Flat), _) => RoofAbove::None,
+        (_, Some(rise)) => RoofAbove::Mapped(rise),
+        (roof, None) => RoofAbove::Free(roof),
+    }
+}
+
+/// `counted_walls` in metres from a building's tags, `under` of its `mapped` walls left below a
+/// roof inside them; `under` itself where no whole storey count holds.
+fn counted_walls_m(tags: &HashMap<String, String>, under: f64, mapped: f64) -> f64 {
+    let kind = tags.get("building").map_or("yes", String::as_str);
+    let standing = matches!(
+        BuildingCondition::from_tags(tags),
+        BuildingCondition::Normal | BuildingCondition::Disused | BuildingCondition::Abandoned
+    );
+    let Some(levels) = counted_levels(tags, 0).filter(|_| standing && !lifted_off_the_ground(tags))
+    else {
+        return under;
+    };
+    let mut cycle = floor_cycle_for(kind, tags, false);
+    let tall = levels > 7 || parse_building_height_tag(tags).is_some_and(|h| h > 28.0);
+    if takes_commercial_rhythm(tall, kind, cycle, tags) {
+        cycle = 4;
+    }
+    let walls = counted_walls(kind, tags, levels, cycle, under as i32, mapped as i32, 1.0);
+    if walls == under as i32 {
+        under
+    } else {
+        f64::from(walls)
+    }
+}
+
+/// Walls in metres and the roof on them where a whole storey count changes what a mapped
+/// `height` is built to; None where it changes nothing.
+fn counted_parts(tags: &HashMap<String, String>) -> Option<(f64, RoofAbove)> {
+    let height = parse_building_height_tag(tags)?;
+    let (building_type, shape, roof_height) = roof_tags(tags);
+    let (mapped, rise) = match (shape, roof_height) {
+        (Some(RoofType::Flat), _) => (height, 0.0),
+        (Some(_), Some(rise)) => (height - rise, 0.0),
+        // A pitch inside the height: the most `mapped_height_roof_rise` takes off it.
+        _ if matches!(
+            height_roof(tags, building_type, shape, roof_height),
+            RoofAbove::None
+        ) =>
+        {
+            let steep = is_religious_type(building_type);
+            let share = if steep { 0.47 } else { 0.375 };
+            let rise = f64::from(max_inferred_rise(steep, 1.0)).min(height * share);
+            (height, rise.round())
+        }
+        _ => (height, 0.0),
+    };
+    let under = (mapped - rise).max(3.0);
+    let walls = counted_walls_m(tags, under, mapped);
+    (walls != under).then(|| (walls, roof_on_walls(shape, roof_height)))
+}
+
+/// The walls (or the full mapped `height`) of a building or part and the roof above them.
+fn mapped_parts(tags: &HashMap<String, String>, hint: HeightHint) -> Option<(f64, RoofAbove)> {
+    let own = tags.contains_key("height") || tags.contains_key("building:levels");
+    let (building_type, shape, roof_height) = roof_tags(tags);
     let height = if own {
         parse_building_height_tag(tags)
     } else {
@@ -8715,22 +8811,10 @@ fn mapped_parts(tags: &HashMap<String, String>, hint: HeightHint) -> Option<(f64
             .filter(|h| h.is_finite() && *h <= MAX_PLAUSIBLE_HEIGHT_M)
     };
     if let Some(height) = height {
-        // A mapped shape with a roof:height comes off the walls, and so does an inferred
-        // pitch; anything else is built on top of the full height. Of the inferred roofs
-        // only a big hall's mono-pitch is.
-        let hall = matches!(building_type, "industrial" | "warehouse" | "hangar");
-        let above = match (shape, roof_height) {
-            (Some(RoofType::Flat), _) | (Some(_), Some(_)) => RoofAbove::None,
-            (None, Some(rise)) => RoofAbove::Mapped(rise),
-            (Some(roof), None)
-                if ROOFS_UNDER_HEIGHT.contains(&roof) && !tags.contains_key("roof:angle") =>
-            {
-                RoofAbove::None
-            }
-            (None, None) if !hall && !tags.contains_key("roof:angle") => RoofAbove::None,
-            (roof, None) => RoofAbove::Free(roof),
-        };
-        return Some((height, above));
+        if let Some(parts) = counted_parts(tags).filter(|_| own) {
+            return Some(parts);
+        }
+        return Some((height, height_roof(tags, building_type, shape, roof_height)));
     }
     let levels = if own {
         tags.get("building:levels")?.trim().parse::<f64>().ok()
@@ -8751,13 +8835,7 @@ fn mapped_parts(tags: &HashMap<String, String>, hint: HeightHint) -> Option<(f64
     if walls > MAX_PLAUSIBLE_HEIGHT_M {
         return None;
     }
-    // Storeys leave the roof out, so whatever the generator puts there stands on top.
-    let above = match (shape, roof_height) {
-        (Some(RoofType::Flat), _) => RoofAbove::None,
-        (_, Some(rise)) => RoofAbove::Mapped(rise),
-        (roof, None) => RoofAbove::Free(roof),
-    };
-    Some((walls, above))
+    Some((walls, roof_on_walls(shape, roof_height)))
 }
 
 /// Top of a building or part in metres above the highest ground under it, for a footprint
@@ -26689,6 +26767,19 @@ mod height_tests {
         );
         let heights = tagged_neighbour_heights(&[flat, infill.clone()], 1.0);
         assert_eq!(walls_beside(&heights, 1), Some(vec![14.0]));
+        // A home's four storeys hold under a height too tall for them.
+        let counted = square_way(
+            2,
+            0,
+            &[
+                ("building", "apartments"),
+                ("height", "30"),
+                ("building:levels", "4"),
+                ("roof:shape", "flat"),
+            ],
+        );
+        let heights = tagged_neighbour_heights(&[counted, infill.clone()], 1.0);
+        assert_eq!(walls_beside(&heights, 1), Some(vec![19.0]));
         let mapped_roof = square_way(
             2,
             0,
@@ -27069,6 +27160,18 @@ mod height_tests {
             &[("building", "yes"), ("height", "541")][..],
             &[("building", "yes"), ("building:levels", "100")][..],
             &[("building", "yes"), ("building:levels", "7")][..],
+            &[
+                ("building", "apartments"),
+                ("height", "30"),
+                ("building:levels", "4"),
+                ("roof:shape", "flat"),
+            ][..],
+            &[
+                ("building", "office"),
+                ("height", "150"),
+                ("building:levels", "30"),
+                ("roof:shape", "flat"),
+            ][..],
         ] {
             let way = way_with_tags(tags);
             let btype = way
@@ -27077,11 +27180,16 @@ mod height_tests {
                 .or_else(|| way.tags.get("building:part"))
                 .map(String::as_str)
                 .unwrap_or("yes");
-            let cycle = floor_cycle_for(btype, &way.tags, false);
+            let mut cycle = floor_cycle_for(btype, &way.tags, false);
             let (mut h, tall) = calculate_building_height(&way, btype, 0, 1.0, None, cycle, 100, 1);
             // The generator builds the walls again on the commercial rhythm.
             if takes_commercial_rhythm(tall, btype, cycle, &way.tags) {
+                cycle = 4;
                 h = calculate_building_height(&way, btype, 0, 1.0, None, 4, 100, 1).0;
+            }
+            // Then its mapped storeys count, on flat roofs with no rise off the walls.
+            if let Some(levels) = counted_levels(&way.tags, 0) {
+                h = counted_walls(btype, &way.tags, levels, cycle, h, h, 1.0);
             }
             assert_eq!(top(tags).map(|m| m as i32), Some(h), "{tags:?}");
         }
@@ -27126,6 +27234,13 @@ mod height_tests {
             Some(300.0)
         );
         assert_eq!(with(&[("roof:shape", "pyramidal")]), Some(300.0));
+        // Three storeys fill 10 m: the roof stands on the full walls, over the mapped height.
+        let filled = top(&[
+            ("building", "house"),
+            ("height", "10"),
+            ("building:levels", "3"),
+        ]);
+        assert_eq!(filled, Some(10.0 + steepest.min(9.0)));
         assert_eq!(with(&[("roof:height", "20")]), Some(320.0));
         assert_eq!(with(&[("roof:shape", "dome")]), Some(308.0));
         assert_eq!(with(&[("roof:shape", "onion")]), Some(318.0));
@@ -33078,6 +33193,49 @@ mod facade_integration_tests {
             "a detached building is not indexed"
         );
         assert_eq!(tops.top_at(25, 5, 0), None);
+    }
+
+    // The walls and tops of buildings whose mapped storeys change their mapped height.
+    #[test]
+    fn party_tops_count_the_storeys_mapped_with_a_height() {
+        use crate::osm_parser::ProcessedElement;
+        let xz = XZBBox::rect_from_xz_lengths(40.0, 20.0).unwrap();
+        let flats = rect_way(
+            1,
+            0,
+            0,
+            9,
+            9,
+            &[
+                ("building", "apartments"),
+                ("height", "30"),
+                ("building:levels", "4"),
+                ("roof:shape", "flat"),
+            ],
+        );
+        let house = rect_way(
+            2,
+            10,
+            0,
+            19,
+            9,
+            &[
+                ("building", "house"),
+                ("height", "10"),
+                ("building:levels", "3"),
+            ],
+        );
+        let tops = PartyTops::build(
+            &[ProcessedElement::Way(flats), ProcessedElement::Way(house)],
+            &bitmap_with_rect(&xz, 0, 0, 19, 9),
+            &Default::default(),
+            1.0,
+            0.5,
+        );
+        assert_eq!(tops.walls_at(5, 5, 2), Some(19));
+        // Full walls of three storeys carry the house's roof over its 10 m.
+        assert_eq!(tops.walls_at(15, 5, 1), Some(10));
+        assert!(tops.top_at(15, 5, 1).is_some_and(|t| t > 10));
     }
 
     #[test]
