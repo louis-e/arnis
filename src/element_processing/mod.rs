@@ -22,6 +22,7 @@ pub mod bush;
 pub mod camp_sites;
 pub mod cars;
 pub mod cemetery;
+pub mod christmas;
 pub(crate) mod connected_blocks;
 pub mod construction_site;
 pub mod doors;

@@ -35,6 +35,7 @@
     <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></symbol>
     <symbol id="i-trees" viewBox="0 0 24 24"><path d="M10 10v.2A3 3 0 0 1 8.9 16H5a3 3 0 0 1-1-5.8V10a3 3 0 0 1 6 0Z"/><path d="M7 16v6"/><path d="M13 19v3"/><path d="M12 19h8.3a1 1 0 0 0 .7-1.7L18 14h.3a1 1 0 0 0 .7-1.7L16 9h.2a1 1 0 0 0 .8-1.7L13 3l-1.4 1.5"/></symbol>
     <symbol id="i-tree" viewBox="0 0 24 24"><path d="M8 19a4 4 0 0 1-2.24-7.32A3.5 3.5 0 0 1 9 6.03V6a3 3 0 1 1 6 0v.04a3.5 3.5 0 0 1 3.24 5.65A4 4 0 0 1 16 19Z"/><path d="M12 19v3"/></symbol>
+    <symbol id="i-tree-pine" viewBox="0 0 24 24"><path d="m17 14 3 3.3a1 1 0 0 1-.7 1.7H4.7a1 1 0 0 1-.7-1.7L7 14h-.3a1 1 0 0 1-.7-1.7L9 9h-.2A1 1 0 0 1 8 7.3L12 3l4 4.3a1 1 0 0 1-.8 1.7H15l3 3.3a1 1 0 0 1-.7 1.7H17Z"/><path d="M12 22v-3"/></symbol>
     <symbol id="i-wheat" viewBox="0 0 24 24"><path d="M2 22 16 8"/><path d="M3.47 12.53 5 11l1.53 1.53a3.5 3.5 0 0 1 0 4.94L5 19l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z"/><path d="M7.47 8.53 9 7l1.53 1.53a3.5 3.5 0 0 1 0 4.94L9 15l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z"/><path d="M11.47 4.53 13 3l1.53 1.53a3.5 3.5 0 0 1 0 4.94L13 11l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z"/><path d="M20 2h2v2a4 4 0 0 1-4 4h-2V6a4 4 0 0 1 4-4Z"/><path d="M11.47 17.47 13 19l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L5 19l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z"/><path d="M15.47 13.47 17 15l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L9 15l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z"/><path d="M19.47 9.47 21 11l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L13 11l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z"/></symbol>
     <symbol id="i-mountain" viewBox="0 0 24 24"><path d="m8 3 4 8 5-5 5 15H2L8 3z"/><path d="M4.14 15.08c2.62-1.57 5.24-1.43 7.86.42 2.74 1.94 5.49 2 8.23.19"/></symbol>
     <symbol id="i-cave" viewBox="0 0 24 24"><path d="m8 3 4 8 5-5 5 15H2L8 3z"/><path d="M9 21v-2.5a3 3 0 0 1 6 0V21"/></symbol>
@@ -443,7 +444,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-tag"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="mc_version">Minecraft Version</span><span class="tooltip-icon" data-tooltip-key="mc_version_tip" data-tooltip="1.21.1 is for modpacks and mod loaders that stay on it. Such a world also opens in every later version. A few newer blocks become their closest 1.21.1 match, lamps on vehicles do not glow, and the facade panels are left out. The Zombie Outbreak and Disasters need 1.21.6 or newer to play. Java only, not for One World. 1.20.1 is for Forge modpacks: there the traffic lights, discoveries and the pause menu's credits run, but not the moving vehicles or the other gameplay extras.">?</span>
+                        <span data-localize="mc_version">Minecraft Version</span><span class="tooltip-icon" data-tooltip-key="mc_version_tip" data-tooltip="1.21.1 is for modpacks and mod loaders that stay on it. Such a world also opens in every later version. A few newer blocks become their closest 1.21.1 match, lamps on vehicles do not glow, and the facade panels are left out. The Zombie Outbreak and Disasters need 1.21.6 or newer to play. Java only, not for One World. 1.20.1 is for Forge modpacks: there the traffic lights, discoveries and the pause menu's credits run, but not the moving vehicles or the other gameplay extras.">?</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="mc-version" data-new-when="#mc-version-select option:checked:not([value=&quot;1.21.4&quot;])">
                       </span>
                       <span class="setting-desc" data-localize="mc_version_desc">The oldest Minecraft Java version the world opens in.</span>
                     </span>
@@ -521,7 +522,7 @@
                         <!-- data-default marks the shipped default; the active class is moved by JS -->
                         <button type="button" class="segment active" data-default data-one-world="off" data-localize="one_world_off">Off</button>
                         <button type="button" class="segment" data-one-world="on" data-localize="one_world_on">On</button>
-                        <button type="button" class="segment" data-one-world="live"><span data-localize="one_world_live">Live</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="live" data-new-when="#one-world-group .segment.active[data-one-world=&quot;live&quot;]"></button>
+                        <button type="button" class="segment" data-one-world="live"><span data-localize="one_world_live">Live</span></button>
                       </div>
                     </div>
                   </div>
@@ -675,7 +676,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-kerb"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="lowered_streets">Lowered Streets</span><span class="tooltip-icon" data-tooltip-key="lowered_streets_tip" data-tooltip="In built-up areas, streets with sidewalks sit one block below the sidewalk, edged by a stone curb. Driveways, parking lots, bridges and country roads stay level.">?</span>
+                        <span data-localize="lowered_streets">Lowered Streets</span><span class="tooltip-icon" data-tooltip-key="lowered_streets_tip" data-tooltip="In built-up areas, streets with sidewalks sit one block below the sidewalk, edged by a stone curb. Driveways, parking lots, bridges and country roads stay level.">?</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="lowered-streets" data-new-when="#lowered-streets-toggle:checked">
                       </span>
                       <span class="setting-desc" data-localize="lowered_streets_desc">City streets sit a block below the sidewalk, edged by a curb.</span>
                     </span>
@@ -731,6 +732,25 @@
                   </label>
                   <div class="settings-control">
                     <input type="checkbox" class="switch" id="post-apocalyptic-toggle" name="post-apocalyptic-toggle">
+                  </div>
+                </div>
+
+                <div class="settings-row setting-tile is-wide">
+                  <label class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-tree-pine"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading">
+                        <span data-localize="christmas">Christmas</span><span class="tooltip-icon" data-tooltip-key="christmas_tip" data-tooltip="Christmas markets with wooden huts, a decorated tree, pyramids, candle arches, cribs and string lights where OpenStreetMap maps them, plus a tree on the main square and lights over old-town streets where it maps none. Auto puts them up from 20 November to 6 January; On and Off decide for any date. Snow on the huts comes with Winter.">?</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="christmas" data-new-when="#christmas-group .segment.active:not([data-christmas=&quot;auto&quot;])"><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="christmas" data-new-when="#christmas-group .segment.active:not([data-default])">
+                      </span>
+                      <span class="setting-desc" data-localize="christmas_desc">Markets, trees and lights while the season is on.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <div class="segmented-control" id="christmas-group">
+                      <button type="button" class="segment active" data-default data-christmas="auto" data-localize="christmas_auto">Auto</button>
+                      <button type="button" class="segment" data-christmas="on" data-localize="christmas_on">On</button>
+                      <button type="button" class="segment" data-christmas="off" data-localize="christmas_off">Off</button>
+                    </div>
                   </div>
                 </div>
 
@@ -1029,7 +1049,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-car"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="moving_vehicles">Moving Vehicles</span><span class="tooltip-icon" data-tooltip-key="moving_vehicles_tip" data-tooltip="Trains stop at stations, aircraft take off and land, and on Java cars stop at red lights and level crossings. Right-click a car to get in, and press W to drive it yourself (Java 1.21.2+). Vehicles move within your simulation distance. Java 1.21.1+ or Bedrock 1.21.120+.">?</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="moving_vehicles" data-new-when="#moving-cars-toggle:checked">
+                        <span data-localize="moving_vehicles">Moving Vehicles</span><span class="tooltip-icon" data-tooltip-key="moving_vehicles_tip" data-tooltip="Trains stop at stations, aircraft take off and land, and on Java cars stop at red lights and level crossings. Right-click a car to get in, and press W to drive it yourself (Java 1.21.2+). Vehicles move within your simulation distance. Java 1.21.1+ or Bedrock 1.21.120+.">?</span>
                       </span>
                       <span class="setting-desc" data-localize="moving_vehicles_desc">Cars, trains, ships and aircraft that run your streets, tracks, water and airports.</span>
                     </span>
@@ -1043,7 +1063,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-traffic-light"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="traffic_lights">Working Traffic Lights</span><span class="tooltip-icon" data-tooltip-key="traffic_lights_tip" data-tooltip="Traffic lights cycle through red, amber and green, with pedestrian and bike lights at crossings. Crossing roads take turns. Java 1.21.1+.">?</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="traffic_lights" data-new-when="#traffic-lights-toggle:checked">
+                        <span data-localize="traffic_lights">Working Traffic Lights</span><span class="tooltip-icon" data-tooltip-key="traffic_lights_tip" data-tooltip="Traffic lights cycle through red, amber and green, with pedestrian and bike lights at crossings. Crossing roads take turns. Java 1.21.1+.">?</span>
                       </span>
                       <span class="setting-desc" data-localize="traffic_lights_desc">Traffic lights that actually switch.</span>
                     </span>
@@ -1071,7 +1091,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-footprints"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="pedestrians">Pedestrians</span><span class="tooltip-icon" data-tooltip-key="pedestrians_tip" data-tooltip="People walk the mapped footways, sidewalks, squares and pedestrian streets, busier by day and near shops and sights. They wait at kerbs and, with Working Traffic Lights, for the green man, and cars stop for them. Only people near a player walk. Java 1.21.9+ shows them in the game's own skins; older versions use villagers.">?</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="pedestrians" data-new-when="#pedestrians-toggle:checked">
+                        <span data-localize="pedestrians">Pedestrians</span><span class="tooltip-icon" data-tooltip-key="pedestrians_tip" data-tooltip="People walk the mapped footways, sidewalks, squares and pedestrian streets, busier by day and near shops and sights. They wait at kerbs and, with Working Traffic Lights, for the green man, and cars stop for them. Only people near a player walk. Java 1.21.9+ shows them in the game's own skins; older versions use villagers.">?</span>
                       </span>
                       <span class="setting-desc" data-localize="pedestrians_desc">People who walk your sidewalks and pedestrian streets.</span>
                     </span>
@@ -1201,7 +1221,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-compass"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="align_streets">Align to Streets</span><span class="tooltip-icon" data-tooltip-key="align_streets_tip" data-tooltip="Measures which way most buildings face when the world is generated and turns it so they line up with the block grid. An area without one leading direction stays as it is.">?</span>
+                        <span data-localize="align_streets">Align to Streets</span><span class="tooltip-icon" data-tooltip-key="align_streets_tip" data-tooltip="Measures which way most buildings face when the world is generated and turns it so they line up with the block grid. An area without one leading direction stays as it is.">?</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="align-streets" data-new-when="#align-streets-toggle:checked">
                       </span>
                       <span class="setting-desc" data-localize="align_streets_desc">Turns the world so most buildings line up with the block grid.</span>
                     </span>
@@ -1266,7 +1286,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-flask"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="advanced_meld_features">Advanced features</span><span class="tooltip-icon" data-tooltip-key="advanced_meld_features_tip" data-tooltip="Shows the Projects, Large Worlds, Data Sources and Fine Tuning sections. Turning it off hides them and uses none of their settings. Experimental.">?</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="advanced" data-new-when="#advanced-meld-features-toggle:checked">
+                        <span data-localize="advanced_meld_features">Advanced features</span><span class="tooltip-icon" data-tooltip-key="advanced_meld_features_tip" data-tooltip="Shows the Projects, Large Worlds, Data Sources and Fine Tuning sections. Turning it off hides them and uses none of their settings. Experimental.">?</span>
                       </span>
                       <span class="setting-desc" data-localize="advanced_meld_features_desc">Extra settings for large worlds and finer control.</span>
                       <span class="setting-desc"><span data-localize="advanced_meld_credit_pre">Ported from the </span><strong>Meld</strong><span data-localize="advanced_meld_credit_post"> project.</span></span>
@@ -1373,7 +1393,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-flask"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="enable_hytale">Hytale</span><span class="tooltip-icon" data-tooltip-key="enable_hytale_tip" data-tooltip="Adds Hytale to the world formats beside Java and Bedrock. Worlds are saved to the Hytale Save Path under Application. No One World, extended build height or Advanced features.">?</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="hytale" data-new-when="#enable-hytale-toggle:checked">
+                        <span data-localize="enable_hytale">Hytale</span><span class="tooltip-icon" data-tooltip-key="enable_hytale_tip" data-tooltip="Adds Hytale to the world formats beside Java and Bedrock. Worlds are saved to the Hytale Save Path under Application. No One World, extended build height or Advanced features.">?</span>
                       </span>
                       <span class="setting-desc" data-localize="enable_hytale_desc">Adds Hytale as an output format. Experimental.</span>
                     </span>
@@ -1390,7 +1410,7 @@
                       <svg class="icon setting-icon" aria-hidden="true"><use href="#i-scan"></use></svg>
                       <span class="setting-text">
                         <span class="setting-heading">
-                          <span data-localize="lidar">Laser Data</span><span class="tooltip-icon" data-tooltip-key="lidar_tip" data-tooltip="Reads open laser scans and aerial photos for detail OpenStreetMap lacks, where a region publishes them. Not used for One World or areas over 16 km². Covers Bavaria, North Rhine-Westphalia, France, the Netherlands, Luxembourg, Estonia, Latvia, Switzerland, much of the US and parts of Canada. Experimental.">?</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="lidar" data-new-when="#lidar-toggle:checked">
+                          <span data-localize="lidar">Laser Data</span><span class="tooltip-icon" data-tooltip-key="lidar_tip" data-tooltip="Reads open laser scans and aerial photos for detail OpenStreetMap lacks, where a region publishes them. Not used for One World or areas over 16 km². Covers Bavaria, North Rhine-Westphalia, France, the Netherlands, Luxembourg, Estonia, Latvia, Switzerland, much of the US and parts of Canada. Experimental.">?</span>
                         </span>
                         <span class="setting-desc" data-localize="lidar_desc">Measured detail where a region publishes its scans. Experimental.</span>
                       </span>

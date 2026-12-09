@@ -30,10 +30,11 @@ jobs:
         id: start_time
         run: echo "start_time=$(date +%s)" >> $GITHUB_OUTPUT
 
+      # Christmas pinned off, so the numbers do not change with the month.
       - name: Run benchmark command with memory tracking
         id: benchmark
         run: |
-          /usr/bin/time -v ./target/release/arnis --path="./world" --mode=geo-terrain --benchmark --bbox="48.114370 11.531525 48.159963 11.614609" 2> benchmark_log.txt
+          /usr/bin/time -v ./target/release/arnis --path="./world" --mode=geo-terrain --christmas=off --benchmark --bbox="48.114370 11.531525 48.159963 11.614609" 2> benchmark_log.txt
           grep "Maximum resident set size" benchmark_log.txt | awk '{print $6}' > peak_mem_kb.txt
           peak_kb=$(cat peak_mem_kb.txt)
           peak_mb=$((peak_kb / 1024))

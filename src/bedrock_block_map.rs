@@ -472,6 +472,14 @@ fn convert(name: &str, p: &Props) -> BedrockBlock {
             with(vec![("vine_direction_bits", Int(bits))])
         }
         "lantern" | "soul_lantern" => with(vec![("hanging", Bool(p.flag("hanging", false)))]),
+        n if n == "candle" || n.ends_with("_candle") => with(vec![
+            ("candles", Int((p.int("candles", 1) - 1).clamp(0, 3))),
+            ("lit", Bool(p.flag("lit", false))),
+        ]),
+        "campfire" | "soul_campfire" => with(vec![
+            ("extinguished", Bool(!p.flag("lit", true))),
+            ("minecraft:cardinal_direction", s(facing)),
+        ]),
         "water" | "lava" => {
             let level = p.int("level", 0);
             let id = if level == 0 {

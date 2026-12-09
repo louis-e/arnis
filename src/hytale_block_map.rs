@@ -679,7 +679,8 @@ fn special(name: &str, props: Option<&Value>) -> Option<HytaleCell> {
         "sea_lantern" | "end_rod" => HytaleCell::of("Build_Lightsource_White"),
         "redstone_lamp" => HytaleCell::of("Build_Lightsource_Yellow"),
         "shroomlight" => HytaleCell::of("Build_Lightsource_Orange"),
-        "fire" => HytaleCell::of("Deco_Fire"),
+        "fire" | "campfire" => HytaleCell::of("Deco_Fire"),
+        "candle" | "red_candle" => HytaleCell::of("Deco_Lantern"),
         "cobweb" => HytaleCell::of("Deco_SpiderWeb"),
 
         // Wood.

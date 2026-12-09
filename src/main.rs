@@ -97,6 +97,7 @@ mod y_bounds;
 use args::Args;
 use clap::Parser;
 use colored::*;
+use element_processing::christmas::season::ChristmasMode;
 use std::path::PathBuf;
 use std::{env, fs, io::Write};
 
@@ -366,6 +367,14 @@ fn run_cli() {
     }
     args::apply_body_defaults(&mut args);
     args::apply_feature_needs(&mut args);
+    let auto_christmas = args.christmas == ChristmasMode::Auto;
+    args::apply_season(&mut args);
+    if auto_christmas && args.christmas.is_on() && !planning {
+        println!(
+            "Note: it is the Christmas season, so markets and decorations go up \
+             (--christmas off leaves them out)."
+        );
+    }
     y_bounds::apply(&mut args);
     let one_world = args.one_world;
     scale::budget::single_below_break_even(&mut args, one_world);
