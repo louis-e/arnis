@@ -11766,126 +11766,105 @@ fn generate_loading_doors(
     taken
 }
 
-/// Generates special doors for garages (double door) and sheds (single door)
+/// Generates special doors for garages (double door) and sheds (single door), in the wall plane and facing out.
 fn generate_special_doors(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
     config: &BuildingConfig,
+    facade: &FacadePlan,
     wall_outline: &[(i32, i32)],
     building_passages: &CoordinateBitmap,
 ) {
-    if wall_outline.is_empty() {
-        return;
-    }
-
-    // Find the front-facing wall segment (longest or first significant segment)
-    // We'll use the first wall segment from the element nodes
     let nodes = &element.nodes;
-    if nodes.len() < 2 {
+    if wall_outline.is_empty() || nodes.len() < 2 {
         return;
     }
 
     let mut rng = element_rng(element.id);
     let door_y = config.start_y_offset + config.abs_terrain_offset + 1;
+    let columns = facade_columns(nodes, config);
+    let normal_at: FnvHashMap<(i32, i32), (i32, i32)> = columns
+        .iter()
+        .filter(|c| c.normal != (0, 0))
+        .map(|c| ((c.x, c.z), c.normal))
+        .collect();
+    // Not in a passage, on a party wall or on a photographed wall, which carries its own door.
+    let free = |x: i32, z: i32| {
+        !building_passages.contains(x, z) && !config.is_photo_column(x, z) && !facade.is_party(x, z)
+    };
+    // The same straight wall either side along it, so never at a corner or off a slanted line.
+    let in_wall = |x: i32, z: i32, n: (i32, i32)| {
+        let along = (n.1.abs(), n.0.abs());
+        free(x, z)
+            && [(0, 0), along, (-along.0, -along.1)]
+                .iter()
+                .all(|&(dx, dz)| normal_at.get(&(x + dx, z + dz)) == Some(&n))
+    };
+    let place =
+        |editor: &mut WorldEditor, base: Block, (x, z): (i32, i32), n: (i32, i32), hinge: &str| {
+            let facing = facing_for_normal(n.0, n.1);
+            for (dy, half) in [(0, "lower"), (1, "upper")] {
+                editor.set_block_with_properties_absolute(
+                    cached_prop_block(
+                        base,
+                        &[("half", half), ("facing", facing), ("hinge", hinge)],
+                    ),
+                    x,
+                    door_y + dy,
+                    z,
+                    None,
+                    Some(&[]),
+                );
+            }
+        };
 
     if config.has_garage_door {
-        // Place double spruce door on front face
-        // Find a suitable wall segment (first one with enough length)
-        for i in 0..nodes.len().saturating_sub(1) {
-            let (x1, z1) = (nodes[i].x, nodes[i].z);
-            let (x2, z2) = (nodes[i + 1].x, nodes[i + 1].z);
-
-            let dx = (x2 - x1).abs();
-            let dz = (z2 - z1).abs();
-            let segment_len = dx.max(dz);
-
-            // Need at least 2 blocks for double door
-            if segment_len >= 2 {
-                // Place doors in the middle of this segment
-                let mid_x = (x1 + x2) / 2;
-                let mid_z = (z1 + z2) / 2;
-
-                // Determine door offset based on wall orientation
-                let (door1_x, door1_z, door2_x, door2_z) = if dx > dz {
-                    // Wall runs along X axis
-                    (mid_x, mid_z, mid_x + 1, mid_z)
-                } else {
-                    // Wall runs along Z axis
-                    (mid_x, mid_z, mid_x, mid_z + 1)
-                };
-
-                // Skip placing doors inside a building passage, and on a
-                // photographed wall, which carries the door the photograph
-                // shows and not a procedural one.
-                if building_passages.contains(door1_x, door1_z)
-                    || building_passages.contains(door2_x, door2_z)
-                    || config.is_photo_column(door1_x, door1_z)
-                    || config.is_photo_column(door2_x, door2_z)
-                {
-                    continue;
-                }
-
-                // Place the double door (lower and upper parts)
-                // Use empty blacklist to overwrite existing wall blocks
-                editor.set_block_absolute(
+        // The street wall first, then the ring in order; the pair as near the middle of its wall as fits.
+        for seg in facade.front_segment.into_iter().chain(0..nodes.len() - 1) {
+            let run: Vec<&WallColumn> = columns
+                .iter()
+                .filter(|c| c.seg == seg && c.normal != (0, 0))
+                .collect();
+            let Some(n) = run.first().map(|c| c.normal) else {
+                continue;
+            };
+            let (dx, dz) = (
+                nodes[seg + 1].x - nodes[seg].x,
+                nodes[seg + 1].z - nodes[seg].z,
+            );
+            let step = if n.0 == 0 {
+                (dx.signum(), 0)
+            } else {
+                (0, dz.signum())
+            };
+            if step == (0, 0) {
+                continue;
+            }
+            let mid = run.len() as isize / 2;
+            let pick = (0..=mid)
+                .flat_map(|d| [mid + d, mid - d])
+                .filter_map(|i| run.get(usize::try_from(i).ok()?))
+                .find(|c| in_wall(c.x, c.z, n) && in_wall(c.x + step.0, c.z + step.1, n));
+            if let Some(c) = pick {
+                place(editor, SPRUCE_DOOR_LOWER, (c.x, c.z), n, "left");
+                place(
+                    editor,
                     SPRUCE_DOOR_LOWER,
-                    door1_x,
-                    door_y,
-                    door1_z,
-                    None,
-                    Some(&[]),
+                    (c.x + step.0, c.z + step.1),
+                    n,
+                    "right",
                 );
-                editor.set_block_absolute(
-                    SPRUCE_DOOR_UPPER,
-                    door1_x,
-                    door_y + 1,
-                    door1_z,
-                    None,
-                    Some(&[]),
-                );
-                editor.set_block_absolute(
-                    SPRUCE_DOOR_LOWER,
-                    door2_x,
-                    door_y,
-                    door2_z,
-                    None,
-                    Some(&[]),
-                );
-                editor.set_block_absolute(
-                    SPRUCE_DOOR_UPPER,
-                    door2_x,
-                    door_y + 1,
-                    door2_z,
-                    None,
-                    Some(&[]),
-                );
-
-                break; // Only place one set of garage doors
+                break;
             }
         }
     } else if config.has_single_door {
-        // Place a single oak door somewhere on the wall
-        // Pick a random position from the wall outline
-        if !wall_outline.is_empty() {
-            let door_idx = rng.random_range(0..wall_outline.len());
-            let (door_x, door_z) = wall_outline[door_idx];
-
-            // Skip placing a door inside a building passage or on a
-            // photographed wall, which carries its own door.
-            if !building_passages.contains(door_x, door_z)
-                && !config.is_photo_column(door_x, door_z)
-            {
-                // Place single oak door (empty blacklist to overwrite wall blocks)
-                editor.set_block_absolute(OAK_DOOR, door_x, door_y, door_z, None, Some(&[]));
-                editor.set_block_absolute(
-                    OAK_DOOR_UPPER,
-                    door_x,
-                    door_y + 1,
-                    door_z,
-                    None,
-                    Some(&[]),
-                );
-            }
+        let spots: Vec<&WallColumn> = columns
+            .iter()
+            .filter(|c| c.normal != (0, 0) && in_wall(c.x, c.z, c.normal))
+            .collect();
+        if !spots.is_empty() {
+            let c = spots[rng.random_range(0..spots.len())];
+            place(editor, OAK_DOOR, (c.x, c.z), c.normal, "left");
         }
     }
 }
@@ -19131,7 +19110,14 @@ pub fn generate_buildings(
 
     // Generate special doors (garage doors, shed doors)
     if config.has_garage_door || config.has_single_door {
-        generate_special_doors(editor, element, &config, &wall_outline, effective_passages);
+        generate_special_doors(
+            editor,
+            element,
+            &config,
+            &facade,
+            &wall_outline,
+            effective_passages,
+        );
     }
 
     // Entrance doors overwrite the freshly built wall columns.
@@ -35310,6 +35296,55 @@ mod facade_integration_tests {
             doors > 0 && lined > 0,
             "{doors} doors, {lined} lining blocks"
         );
+    }
+
+    #[test]
+    fn garage_and_shed_doors_stand_in_their_wall_facing_out() {
+        use crate::element_processing::building_test_support::{bitmap_with, test_editor_at};
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 69, 18);
+        let own: Vec<(i32, i32)> = (10..=16)
+            .flat_map(|x| (20..=26).map(move |z| (x, z)))
+            .collect();
+        let footprints = bitmap_with(&xz, &own);
+        for id in 900..906u64 {
+            let kind = if id % 2 == 0 { "garage" } else { "shed" };
+            let mut editor = test_editor_at(&xz, berlin());
+            let way = rect_way(id, 10, 20, 16, 26, &[("building", kind)]);
+            run_building(&mut editor, &way, &road, &footprints);
+            let mut leaves = 0;
+            let cells =
+                (8..=18).flat_map(|x| (-2..8).flat_map(move |y| (18..=28).map(move |z| (x, y, z))));
+            for (x, y, z) in cells {
+                if !editor
+                    .get_block_absolute(x, y, z)
+                    .is_some_and(|b| b.name().ends_with("_door"))
+                {
+                    continue;
+                }
+                leaves += 1;
+                let facing = match editor.block_properties_absolute(x, y, z) {
+                    Some(fastnbt::Value::Compound(m)) => match m.get("facing") {
+                        Some(fastnbt::Value::String(s)) => s.clone(),
+                        _ => String::new(),
+                    },
+                    _ => String::new(),
+                };
+                let want = match (x, z) {
+                    (_, 20) => "north",
+                    (_, 26) => "south",
+                    (10, _) => "west",
+                    (16, _) => "east",
+                    _ => panic!("{kind} {id}: door off the wall at ({x}, {z})"),
+                };
+                assert!(
+                    ![(10, 20), (16, 20), (10, 26), (16, 26)].contains(&(x, z)),
+                    "{kind} {id}: door in a corner"
+                );
+                assert_eq!(facing, want, "{kind} {id}: door at ({x}, {y}, {z})");
+            }
+            assert!(leaves >= 2, "{kind} {id}: no door");
+        }
     }
 
     #[test]
