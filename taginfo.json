@@ -1840,12 +1840,12 @@
         {
             "key": "leisure",
             "value": "playground",
-            "description": "Generates playground areas with play equipment and safety surfaces."
+            "description": "Generates playground areas, with play equipment on sand pads where it fits clear of paths, furniture and the edge."
         },
         {
             "key": "leisure",
             "value": "recreation_ground",
-            "description": "Generates recreation areas with play equipment and appropriate surfaces."
+            "description": "Generates recreation areas with their surface; playgrounds in them are mapped on their own."
         },
         {
             "key": "leisure",

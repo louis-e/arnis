@@ -304,6 +304,12 @@ fn landuse_area(
         }
         // A piece's halo cells take their draws but root no trees or bushes.
         let roots = plants_here(x, z);
+        // A playground's ground takes no plants, so where its sand pads go moves none elsewhere.
+        if editor.surface_is_sealed(x, z)
+            && editor.playground_clutter().is_some_and(|c| c.covers(x, z))
+        {
+            continue;
+        }
         // Crops, hay and beds stay off a run's snow; its trees are the tree pass's to judge.
         let on_run = editor.piste_ground(x, z).is_some();
 
@@ -1275,6 +1281,73 @@ mod sealed_surface_tests {
             editor.check_for_block(20, 0, 20, Some(&[GRASS_BLOCK])),
             "the forest still paints the ground beside it"
         );
+    }
+
+    /// A grass playground in a lawn, bare or with a sand pad on part of it: what grows
+    /// around it must not change with the pad.
+    #[test]
+    fn a_pad_on_paved_ground_moves_no_plant_around_it() {
+        let args = Args::parse_from([
+            "arnis",
+            "--bbox",
+            "1,2,3,4",
+            "--mode",
+            "geo-only",
+            "--ground-level",
+            "0",
+        ]);
+        let plants = |pad: bool| {
+            let xzbbox = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+            let mut editor = test_editor(&xzbbox);
+            let mut mask = SealedSurfaceBitmap::new(&xzbbox);
+            for x in 10..20 {
+                for z in 10..20 {
+                    mask.set(x, z);
+                    let ground = if pad && x < 15 { SAND } else { GRASS_BLOCK };
+                    editor.set_block(ground, x, 0, z, None, None);
+                }
+            }
+            editor.set_sealed_surface(Arc::new(mask));
+            let playground = [crate::osm_parser::ProcessedElement::Way(rect_way(
+                9,
+                9,
+                9,
+                20,
+                20,
+                &[("leisure", "playground")],
+            ))];
+            let fills = FloodFillCache::precompute(&playground, None);
+            editor.set_playground_clutter(Arc::new(
+                crate::structures::playground::Clutter::collect(&playground, &fills, None, None),
+            ));
+            let outlines = BridgeOutlineIndex::build(&[]);
+            let structures = BridgeStructureMap::build(
+                &[],
+                &editor,
+                &HighwayConnectivityMap::new(),
+                &outlines,
+                1.0,
+            );
+            let surface = BridgeSurfaceMap::build(&[], &structures, 1.0);
+            for landuse in ["grass", "meadow", "greenfield"] {
+                let way = rect_way(1, 5, 5, 54, 54, &[("landuse", landuse)]);
+                generate_landuse(
+                    &mut editor,
+                    &way,
+                    &args,
+                    &FloodFillCache::new(),
+                    &BuildingFootprintBitmap::new_empty(),
+                    &RoadMaskBitmap::new_empty(),
+                    &surface,
+                );
+            }
+            (5..55)
+                .flat_map(|x| (5..55).map(move |z| (x, z)))
+                .filter(|&(x, z)| !((10..20).contains(&x) && (10..20).contains(&z)))
+                .map(|(x, z)| editor.get_block_absolute(x, editor.get_absolute_y(x, 1, z), z))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(plants(false), plants(true));
     }
 
     #[test]
