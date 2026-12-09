@@ -458,6 +458,8 @@ pub fn fetch_data_from_overpass(
         nwr["building"];
         nwr["building:part"];
         relation["type"="building"];
+        relation["route"="piste"];
+        relation["piste:type"];
         nwr["highway"];
         nwr["landuse"];
         nwr["natural"];
@@ -484,6 +486,7 @@ pub fn fetch_data_from_overpass(
         nwr["3dmr"];
         nwr["shop"];
         nwr["office"];
+        nwr["xmas:feature"];
         node["raceway"];
         node["place"~"^(city|town|borough|suburb|village|quarter|neighbourhood|hamlet)$"];
         way[~"."~"."];

@@ -249,6 +249,17 @@ pub fn clip_way_to_bbox_owned(nodes: Vec<ProcessedNode>, xzbbox: &XZBBox) -> Vec
     clip_way_to_bbox(&nodes, xzbbox)
 }
 
+/// Clips a way as a line even where it closes, so a loop cut by the box gains no edge along it.
+pub fn clip_line_to_bbox(nodes: &[ProcessedNode], xzbbox: &XZBBox) -> Vec<ProcessedNode> {
+    if nodes
+        .iter()
+        .all(|node| xzbbox.contains(&XZPoint::new(node.x, node.z)))
+    {
+        return nodes.to_vec();
+    }
+    clip_polyline_to_bbox(nodes, xzbbox)
+}
+
 pub fn clip_way_to_bbox(nodes: &[ProcessedNode], xzbbox: &XZBBox) -> Vec<ProcessedNode> {
     if nodes.is_empty() {
         return Vec::new();

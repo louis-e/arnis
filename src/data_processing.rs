@@ -691,7 +691,9 @@ fn process_element(
             }
             if node.tags.contains_key("door") || node.tags.contains_key("entrance") {
                 doors::generate_doors(editor, node);
-            } else if node.tags.get("natural").map(String::as_str) == Some("tree") {
+            } else if node.tags.get("natural").map(String::as_str) == Some("tree")
+                && !node.tags.contains_key(christmas::REPLACED_TAG)
+            {
                 natural::generate_natural(
                     editor,
                     element,
@@ -1089,6 +1091,9 @@ pub fn generate_world_with_options(
     let output_path = options.path.clone();
     let world_format = options.format;
     let generation_start = args.benchmark.then(std::time::Instant::now);
+    // Before anything reads the elements: out of season the Christmas-only nodes go.
+    let christmas_on = christmas::active(args);
+    christmas::prepare(&mut elements, christmas_on);
     // World-wide extras (map item, branding, world settings) belong to the
     // first area of a One World.
     let one_world = args.one_world_run.as_ref();
@@ -1367,9 +1372,17 @@ pub fn generate_world_with_options(
         } else {
             0
         };
+    // Road markings, ski runs and their board decals read the whole job's region.
+    let sign_region = {
+        let job = ground.anchor().unwrap_or(&llbbox);
+        crate::decals::region::SignRegion::detect(
+            (job.min().lat() + job.max().lat()) / 2.0,
+            (job.min().lng() + job.max().lng()) / 2.0,
+        )
+    };
     let mut signage_ctx: Option<Arc<signage::SignageContext>> = (world_format
         == WorldFormat::JavaAnvil)
-        .then(|| signage::build_context(&elements, args, llbbox, first_decal_id))
+        .then(|| signage::build_context(&elements, args, llbbox, first_decal_id, sign_region))
         .flatten()
         .map(Arc::new);
     if let (Some(t), Some(_)) = (signage_start, signage_ctx.as_ref()) {
@@ -1512,10 +1525,6 @@ pub fn generate_world_with_options(
     if one_world.is_some() {
         highway_connectivity.meet_at_edge_of(own_rect.clone());
     }
-    let sign_region = crate::decals::region::SignRegion::detect(
-        (anchor.min().lat() + anchor.max().lat()) / 2.0,
-        (anchor.min().lng() + anchor.max().lng()) / 2.0,
-    );
     let road_markings = road_markings::RoadMarkingIndex::build_with(
         &elements,
         args.scale,
@@ -1742,8 +1751,41 @@ pub fn generate_world_with_options(
     // Indexed up front, so a construction site skips its own crane whichever renders first.
     let mapped_cranes = Arc::new(man_made::mapped_crane_points(&elements));
     editor.set_mapped_cranes(Arc::clone(&mapped_cranes));
+    let playground_clutter = Arc::new(if editor.place_prop(crate::structures::Prop::Playground) {
+        crate::structures::playground::Clutter::collect(
+            &elements,
+            &flood_fill_cache,
+            args.timeout.as_ref(),
+            one_world.is_some().then_some(&own_rect),
+        )
+    } else {
+        Default::default()
+    });
+    editor.set_playground_clutter(Arc::clone(&playground_clutter));
     let clear_corridors = Arc::new(aerialways::clear_corridors(&elements, &xzbbox));
     editor.set_clear_corridors(Arc::clone(&clear_corridors));
+    // Ski runs, planned whole so their snow, aisles and poles agree across the tiles.
+    let piste_index = {
+        let height = |x: i32, z: i32| editor.get_ground_level(x, z);
+        Arc::new(pistes::PisteIndex::build(
+            &elements,
+            &pistes::Inputs {
+                xzbbox: &xzbbox,
+                scale: args.scale,
+                region: sign_region,
+                winter: args.winter,
+                pieces: one_world.is_some(),
+                carriageway: &carriageway,
+                footprints: &building_footprints,
+                water: &water_areas,
+                height: &height,
+            },
+        ))
+    };
+    if let Some(line) = piste_index.summary() {
+        println!("{line}");
+    }
+    editor.set_pistes(Arc::clone(&piste_index));
     // The laser's trees stand where it saw them, crowns over a pool or a stream
     // included, which would hide what OSM maps there. With measured trees, trees
     // keep a block clear of mapped water (see `tree::Tree::build`); a run without
@@ -2322,6 +2364,50 @@ pub fn generate_world_with_options(
 
     bench.mark("precompute");
 
+    // Laid out once over the whole map, so every tile draws its share of the same markets.
+    // Sharing a world, a run draws only what stands wholly in its own part of it.
+    let christmas_own = one_world.map(|run| {
+        let rect = (
+            own_rect.min_x(),
+            own_rect.min_z(),
+            own_rect.max_x(),
+            own_rect.max_z(),
+        );
+        // A job's pieces and live tiles meet edge to edge; separate areas may overlap.
+        if run.unit.is_some() || args.live.tile {
+            christmas::Own::piece(rect)
+        } else {
+            christmas::Own::area(rect)
+        }
+    });
+    let christmas_plan = if christmas_on {
+        christmas::ChristmasPlan::build(
+            &elements,
+            &editor,
+            christmas::Masks {
+                footprints: &building_footprints,
+                carriageway: &carriageway,
+                rail: &rail_mask,
+                roads: &road_mask,
+            },
+            args.scale,
+            christmas_own,
+        )
+    } else {
+        christmas::ChristmasPlan::default()
+    };
+    christmas_plan.mark_replaced(&mut elements);
+    let christmas_plan = Arc::new(christmas_plan);
+    if christmas_on {
+        bench.mark("christmas_plan");
+        if !christmas_plan.is_empty() {
+            println!(
+                "Christmas: {} huts, trees and decorations planned.",
+                christmas_plan.len()
+            );
+        }
+    }
+
     println!("{} Generating area...", "[5/7]".bold());
     emit_gui_progress_update(20.0, "Generating area...");
 
@@ -2546,7 +2632,9 @@ pub fn generate_world_with_options(
                 tile_editor.set_standing_trunks(Arc::clone(trunks));
             }
             tile_editor.set_mapped_cranes(Arc::clone(&mapped_cranes));
+            tile_editor.set_playground_clutter(Arc::clone(&playground_clutter));
             tile_editor.set_clear_corridors(Arc::clone(&clear_corridors));
+            tile_editor.set_pistes(Arc::clone(&piste_index));
             if let Some(keep) = &tree_keep_clear {
                 tile_editor.set_tree_keep_clear(Arc::clone(keep));
             }
@@ -2659,6 +2747,8 @@ pub fn generate_world_with_options(
                 &mut tile_station_voids,
                 args.post_apocalyptic,
             );
+            piste_index.place(&mut tile_editor);
+            christmas_plan.render(&mut tile_editor);
 
             // Per-tile ground + ore + ESA-water over strict bounds (parallel);
             // neighbour reads use the editor halo from intersection assignment.
@@ -3146,6 +3236,8 @@ pub fn generate_world_with_options(
         process_pb.inc(element_counter % pb_batch_size);
         process_pb.finish();
         stations.render(&mut editor, &mut station_voids, args.post_apocalyptic);
+        piste_index.place(&mut editor);
+        christmas_plan.render(&mut editor);
         bench.mark("elements_sequential");
     }
 

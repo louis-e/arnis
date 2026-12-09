@@ -1,4 +1,5 @@
 use crate::coordinate_system::geographic::LLBBox;
+use crate::element_processing::christmas::season::ChristmasMode;
 use crate::element_processing::road_detail::RoadDetail;
 use crate::java_version::JavaVersion;
 use clap::builder::FalseyValueParser;
@@ -132,6 +133,13 @@ pub struct Args {
     /// Deep winter: snow on the ground, roofs and trees, frozen rivers and lakes, snowy biomes
     #[arg(long, default_value_t = false, action = ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub winter: bool,
+
+    /// Christmas markets with their huts, trees, pyramids, candle arches, cribs and lights
+    /// where OpenStreetMap maps them (xmas:feature), and a tree on the main square and lights
+    /// over old-town streets where it maps none. auto: on from 20 November to 6 January, by
+    /// the date of the run, so give on or off for a repeatable world
+    #[arg(long, value_enum, default_value_t = ChristmasMode::Auto)]
+    pub christmas: ChristmasMode,
 
     /// Deprecated: terrain is on by default, use --mode geo-only for flat ground.
     /// Accepted as a no-op so existing scripts keep working.
@@ -1666,6 +1674,13 @@ pub fn apply_feature_needs(args: &mut Args) {
     }
 }
 
+/// Settles `--christmas auto` by today's date, once, for every piece and tile of the run.
+pub fn apply_season(args: &mut Args) {
+    args.christmas = args
+        .christmas
+        .resolved(crate::element_processing::christmas::season::today());
+}
+
 fn parse_props_min_scale(s: &str) -> Result<f64, String> {
     match s.trim().parse::<f64>() {
         Ok(v) if v.is_finite() && v >= 0.0 => Ok(v),
@@ -1684,8 +1699,9 @@ pub fn apply_body_defaults(args: &mut Args) {
     if args.body.is_earth() {
         return;
     }
-    // Snow and ruins dress Earth weather and Earth towns.
+    // Snow, ruins and markets dress Earth weather and Earth towns.
     args.winter = false;
+    args.christmas = ChristmasMode::Off;
     args.post_apocalyptic = false;
     // The superflat template is a grass plain with villages.
     args.world_type = WorldType::Void;

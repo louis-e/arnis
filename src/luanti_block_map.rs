@@ -923,7 +923,15 @@ fn to_mineclonia_node(block: Block, props: Option<&Value>) -> LuantiNode {
         534 => "mcl_stairs:slab_copper_weathered_cut",
         // No crimson door in mcl_doors: the dark oak one.
         535 => return conv_door(props, block.id(), "dark_oak"),
-        536 => "mcl_trees:wood_pale_oak",
+        536 => return conv_flat(props, "mcl_panes:pane_orange_flat"),
+        537 => return conv_flat(props, "mcl_panes:pane_yellow_flat"),
+        538 => return conv_flat(props, "mcl_panes:pane_red_flat"),
+        539 => return conv_flat(props, "mcl_panes:pane_black_flat"),
+        540 => return conv_flat(props, "mcl_panes:pane_green_flat"),
+        // No candles in Mineclonia: the small lantern, and embers for a campfire.
+        541 | 542 => "mcl_lanterns:lantern_floor",
+        543 => "mcl_nether:magma",
+        544 => "mcl_trees:wood_pale_oak",
         _ => "mcl_core:stone",
     };
     LuantiNode {

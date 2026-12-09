@@ -215,7 +215,9 @@ pub fn plan(root: &Path, src: &Source, selection: LLBBox) -> ExtractPlan {
 /// The bake of `want`, read from disk when an earlier one covers it, and the box it holds.
 fn bake(src: &Source, want: E7Box) -> Result<(OsmData, E7Box)> {
     let pbf = locate(src, &want)?;
-    let dir = cache_root()?.join("bakes").join(pbf_key(&pbf)?);
+    let key = pbf_key(&pbf)?;
+    let root = cache_root()?.join("bakes");
+    let dir = root.join(&key);
     if let Some((hit, of)) = find_bake(&dir, &want) {
         println!("Reading the bake {}", hit.display());
         return Ok((read_bake(&hit)?, of));
@@ -240,7 +242,13 @@ fn bake(src: &Source, want: E7Box) -> Result<(OsmData, E7Box)> {
     serde_json::to_writer(&mut enc, &data).map_err(|e| e.to_string())?;
     let bytes = enc.finish().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let extract = std::fs::canonicalize(&pbf)
+        .unwrap_or_else(|_| pbf.clone())
+        .to_string_lossy()
+        .into_owned();
+    crate::world_utils::replace_file_atomically(&dir.join(BAKE_SOURCE), extract.as_bytes())?;
     crate::world_utils::replace_file_atomically(&dir.join(want.file_name()), &bytes)?;
+    prune_bakes(&root, &key, &extract, Duration::from_secs(600));
     report_bake(
         &label,
         Stage::Finalize,
@@ -310,6 +318,11 @@ fn find_bake(dir: &Path, want: &E7Box) -> Option<(PathBuf, E7Box)> {
 
 /// Names one version of an extract: a re-download gets a new size or time, and its bakes.
 fn pbf_key(pbf: &Path) -> Result<String> {
+    pbf_key_with(pbf, &filter_fingerprint())
+}
+
+/// `pbf_key` for a filter with this fingerprint.
+fn pbf_key_with(pbf: &Path, filter: &str) -> Result<String> {
     let md = std::fs::metadata(pbf).map_err(|e| format!("{}: {e}", pbf.display()))?;
     let mtime = md
         .modified()
@@ -317,8 +330,41 @@ fn pbf_key(pbf: &Path) -> Result<String> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
     let name = pbf.file_name().map(|n| n.to_string_lossy().into_owned());
-    let digest = Sha256::digest(format!("{name:?}|{}|{mtime}", md.len()));
+    let digest = Sha256::digest(format!("{name:?}|{}|{mtime}|{filter}", md.len()));
     Ok(digest[..8].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The lists `wanted` reads: a change to one gives every extract new bakes.
+fn filter_fingerprint() -> String {
+    format!(
+        "{ANY_VALUE:?}|{EXCLUDED:?}|{NODE_PLACES:?}|{RAIL_STOPS:?}|{RAIL_MODES:?}|{NODE_KEYS:?}|\
+         {RELATION_TYPES:?}|{RELATION_ROUTES:?}|{RELATION_KEYS:?}"
+    )
+}
+
+/// The file in a bake folder naming the extract its bakes were cut from.
+const BAKE_SOURCE: &str = "source";
+
+/// Removes older bakes of `extract`, and unnamed ones from before bakes named their extract.
+fn prune_bakes(root: &Path, keep: &str, extract: &str, unnamed_age: Duration) {
+    let Ok(dirs) = std::fs::read_dir(root) else {
+        return;
+    };
+    for dir in dirs.filter_map(|d| d.ok()).map(|d| d.path()) {
+        if !dir.is_dir() || dir.file_name().is_some_and(|n| n == keep) {
+            continue;
+        }
+        let stale = match std::fs::read_to_string(dir.join(BAKE_SOURCE)) {
+            Ok(source) => source == extract,
+            // Unless another run is writing it right now.
+            Err(_) => std::fs::metadata(&dir)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= unnamed_age)),
+        };
+        if stale {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 // ── the extract ───────────────────────────────────────────────────────────────
@@ -1009,77 +1055,120 @@ enum Kind {
     Relation,
 }
 
+/// Whether the download would bring in a node with these tags were `key` not among them.
+pub(crate) fn node_wanted_without(
+    tags: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> bool {
+    wanted_without(Kind::Node, tags, key)
+}
+
+/// Whether the download would bring in a relation with these tags were `key` not among them.
+pub(crate) fn relation_wanted_without(
+    tags: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> bool {
+    wanted_without(Kind::Relation, tags, key)
+}
+
+fn wanted_without(kind: Kind, tags: &std::collections::HashMap<String, String>, key: &str) -> bool {
+    wanted(kind, tags.keys().any(|k| k != key), |k| {
+        (k != key)
+            .then(|| tags.get(k).map(String::as_str))
+            .flatten()
+    })
+}
+
+/// Keys the query asks for whatever their value.
+const ANY_VALUE: &[&str] = &[
+    "building",
+    "building:part",
+    "highway",
+    "leisure",
+    "amenity",
+    "tourism",
+    "bridge",
+    "railway",
+    "roller_coaster",
+    "aerialway",
+    "attraction",
+    "barrier",
+    "entrance",
+    "door",
+    "power",
+    "historic",
+    "emergency",
+    "advertising",
+    "man_made",
+    "aeroway",
+    "3dmr",
+    "shop",
+    "office",
+    "xmas:feature",
+    "landuse",
+    "natural",
+    "water",
+    "waterway",
+];
+
+/// Values that take an element out again, whatever else it has.
+const EXCLUDED: &[(&str, &[&str])] = &[
+    ("landuse", &["salt_pond"]),
+    ("natural", &["coastline", "bay", "strait"]),
+    ("water", &["bay", "ocean", "sea"]),
+    ("tidal", &["yes"]),
+    ("waterway", &["tidal_channel"]),
+    (
+        "place",
+        &["ocean", "sea", "bay", "strait", "sound", "fjord"],
+    ),
+];
+/// Settlement places a node is wanted for.
+const NODE_PLACES: &[&str] = &[
+    "city",
+    "town",
+    "borough",
+    "suburb",
+    "village",
+    "quarter",
+    "neighbourhood",
+    "hamlet",
+];
+/// A rail stop node: one of these `public_transport` values with one of the modes set to yes.
+const RAIL_STOPS: &[&str] = &["stop_position", "station"];
+const RAIL_MODES: &[&str] = &["train", "tram", "subway", "light_rail"];
+/// Keys a node is wanted for whatever their value, besides `ANY_VALUE`.
+const NODE_KEYS: &[&str] = &["raceway"];
+/// The `type` a relation is wanted for.
+const RELATION_TYPES: &[&str] = &["building"];
+/// The `route` a relation is wanted for.
+const RELATION_ROUTES: &[&str] = &["piste"];
+/// Keys a relation is wanted for whatever their value, besides `ANY_VALUE`.
+const RELATION_KEYS: &[&str] = &["piste:type"];
+
 /// Whether the Overpass query (see `fetch_data_from_overpass`) asks for an element of `kind`
 /// with these tags: a candidate (a key it names, `place` and rail stops on nodes, `type=building`
-/// on relations, any tag at all on a way) that the exclusions do not take out again.
+/// and ski runs on relations, any tag at all on a way) that the exclusions do not take out again.
 fn wanted<'a>(kind: Kind, any_tag: bool, tag: impl Fn(&str) -> Option<&'a str>) -> bool {
-    const ANY_VALUE: &[&str] = &[
-        "building",
-        "building:part",
-        "highway",
-        "leisure",
-        "amenity",
-        "tourism",
-        "bridge",
-        "railway",
-        "roller_coaster",
-        "aerialway",
-        "attraction",
-        "barrier",
-        "entrance",
-        "door",
-        "power",
-        "historic",
-        "emergency",
-        "advertising",
-        "man_made",
-        "aeroway",
-        "3dmr",
-        "shop",
-        "office",
-        "landuse",
-        "natural",
-        "water",
-        "waterway",
-    ];
-    let excluded = tag("landuse") == Some("salt_pond")
-        || matches!(tag("natural"), Some("coastline" | "bay" | "strait"))
-        || matches!(tag("water"), Some("bay" | "ocean" | "sea"))
-        || tag("tidal") == Some("yes")
-        || tag("waterway") == Some("tidal_channel")
-        || matches!(
-            tag("place"),
-            Some("ocean" | "sea" | "bay" | "strait" | "sound" | "fjord")
-        );
-    if excluded {
+    let is = |k: &str, values: &[&str]| tag(k).is_some_and(|v| values.contains(&v));
+    if EXCLUDED.iter().any(|&(k, values)| is(k, values)) {
         return false;
     }
-    let rail_stop = || {
-        matches!(tag("public_transport"), Some("stop_position" | "station"))
-            && ["train", "tram", "subway", "light_rail"]
-                .iter()
-                .any(|k| tag(k) == Some("yes"))
-    };
-    let place = || {
-        matches!(
-            tag("place"),
-            Some(
-                "city"
-                    | "town"
-                    | "borough"
-                    | "suburb"
-                    | "village"
-                    | "quarter"
-                    | "neighbourhood"
-                    | "hamlet"
-            )
-        )
-    };
+    let rail_stop =
+        || is("public_transport", RAIL_STOPS) && RAIL_MODES.iter().any(|k| tag(k) == Some("yes"));
     ANY_VALUE.iter().any(|k| tag(k).is_some())
         || match kind {
             Kind::Way => any_tag,
-            Kind::Node => rail_stop() || place() || tag("raceway").is_some(),
-            Kind::Relation => tag("type") == Some("building"),
+            Kind::Node => {
+                rail_stop()
+                    || is("place", NODE_PLACES)
+                    || NODE_KEYS.iter().any(|k| tag(k).is_some())
+            }
+            Kind::Relation => {
+                is("type", RELATION_TYPES)
+                    || is("route", RELATION_ROUTES)
+                    || RELATION_KEYS.iter().any(|k| tag(k).is_some())
+            }
         }
 }
 
@@ -1454,6 +1543,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_changed_filter_gives_an_extract_new_bakes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pbf = dir.path().join("x.osm.pbf");
+        std::fs::write(&pbf, b"pbf").unwrap();
+        let now = pbf_key(&pbf).unwrap();
+        assert_eq!(now, pbf_key_with(&pbf, &filter_fingerprint()).unwrap());
+        assert_ne!(now, pbf_key_with(&pbf, "building,highway").unwrap());
+        assert!(filter_fingerprint().contains("xmas:feature"));
+        // Every list the filter reads is in the key.
+        for list in [
+            NODE_PLACES,
+            RAIL_STOPS,
+            RAIL_MODES,
+            NODE_KEYS,
+            RELATION_TYPES,
+            RELATION_ROUTES,
+            RELATION_KEYS,
+        ] {
+            assert!(list.iter().all(|v| filter_fingerprint().contains(v)));
+        }
+        assert!(filter_fingerprint().contains("salt_pond"));
+    }
+
+    #[test]
+    fn a_new_bake_clears_the_old_ones_of_its_extract() {
+        let root = tempfile::tempdir().unwrap();
+        let bake = |key: &str, source: Option<&str>| {
+            let dir = root.path().join(key);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("a.bake"), b"x").unwrap();
+            if let Some(s) = source {
+                std::fs::write(dir.join(BAKE_SOURCE), s).unwrap();
+            }
+        };
+        bake("new", Some("/x/berlin.osm.pbf"));
+        bake("old", Some("/x/berlin.osm.pbf"));
+        bake("before", None);
+        bake("other", Some("/x/bremen.osm.pbf"));
+        prune_bakes(root.path(), "new", "/x/berlin.osm.pbf", Duration::ZERO);
+        let left = |k: &str| root.path().join(k).exists();
+        assert!(left("new") && left("other"));
+        assert!(!left("old") && !left("before"));
+    }
+
+    #[test]
     fn fallback_only_for_geofabrik_online() {
         let src = |spec: &str| Source {
             spec: spec.into(),
@@ -1529,6 +1663,19 @@ mod tests {
             .unwrap();
         remove_stale_parts(&dest);
         assert!(!old.exists() && part.exists() && dest.exists());
+    }
+
+    #[test]
+    fn ski_run_relations_are_wanted_like_overpass_asks() {
+        let find = |tags: &'static [(&'static str, &'static str)]| {
+            move |k: &str| tags.iter().find(|t| t.0 == k).map(|t| t.1)
+        };
+        let route = &[("type", "route"), ("route", "piste")];
+        let area = &[("type", "multipolygon"), ("piste:type", "downhill")];
+        let bus = &[("type", "route"), ("route", "bus")];
+        assert!(wanted(Kind::Relation, true, find(route)));
+        assert!(wanted(Kind::Relation, true, find(area)));
+        assert!(!wanted(Kind::Relation, true, find(bus)));
     }
 
     #[test]

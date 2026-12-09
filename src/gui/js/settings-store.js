@@ -41,6 +41,7 @@ const SETTINGS = [
   { id: 'measured-roofs-toggle', kind: 'checkbox', store: OWN },
   { id: 'lidar-limit-group', kind: 'segmented', store: OWN, valueAttr: 'data-lidar-limit' },
   { id: 'post-apocalyptic-toggle', kind: 'checkbox', store: OWN },
+  { id: 'christmas-group', kind: 'segmented', store: OWN, valueAttr: 'data-christmas' },
 
   // World
   { id: 'gamemode-group', kind: 'segmented', store: OWN, valueAttr: 'data-gamemode' },
