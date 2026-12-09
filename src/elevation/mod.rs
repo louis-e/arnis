@@ -5,6 +5,7 @@ pub mod postprocess;
 pub mod provider;
 pub mod providers;
 pub mod selector;
+pub(crate) mod surface_model;
 
 use crate::{
     coordinate_system::{geographic::LLBBox, transformation::geo_distance},
@@ -499,6 +500,7 @@ pub fn fetch_elevation_data(
     dims: (usize, usize, usize, usize),
     affine: AffinePolicy,
     peaks: &PeakSource,
+    canopy: &mut crate::canopy::CanopyJob<'_>,
     seam: Option<Seam>,
 ) -> Result<ElevationData, Box<dyn std::error::Error>> {
     let mut bench = crate::bench::Bench::new(benchmark);
@@ -522,7 +524,15 @@ pub fn fetch_elevation_data(
     let RawElevationGrid {
         heights_meters: mut height_grid,
         source_pixels,
+        sea_floor,
     } = raw;
+    // Buildings come out of a surface model only, and not in a One World area, where two
+    // areas would take out different amounts along their seam. The OSM side, often still
+    // fetching, then need not collect them.
+    let surface_model = source_pixels
+        .as_ref()
+        .filter(|s| s.any_surface_model() && seam.is_none_or(|s| s.pad == 0));
+    peaks.note_surface_model(surface_model.is_some());
     let (bbox_height_m, bbox_width_m) = geo_distance(bbox.min(), bbox.max());
     // A One World area smooths with the metres per cell of its frame, not of its own
     // bbox, so both sides of a seam use the same sigma.
@@ -544,6 +554,26 @@ pub fn fetch_elevation_data(
     // Safety net: fill any remaining NaN from tile gaps or partial provider coverage
     fill_nan_values(&mut height_grid);
     bench.mark("elev_fill_nan");
+    // Buildings and trees out of GLO-30, before the repairs, so the built-up blur smooths what
+    // is left. Only there does it wait here for OSM and the canopy map. Not in a One World
+    // area: each area sees its own buildings and blocks out its own lattice, and the two
+    // would lower the margin they share by different amounts.
+    let mut hints = None;
+    if let Some(source) = surface_model {
+        let mut taken = peaks.take();
+        let buildings = std::mem::take(&mut taken.buildings);
+        surface_model::take_out_surface(
+            &mut height_grid,
+            bbox,
+            &buildings,
+            canopy.get(),
+            land_cover.as_deref().map(|lc| lc.grid.as_slice()),
+            source,
+            m_per_cell,
+        );
+        hints = Some(taken);
+    }
+    bench.mark("elev_surface_model");
 
     // Land-cover-aware repair: built-up Gaussian smoothing targets urban
     // LiDAR/DSM classification errors, coastal pull-down flattens the
@@ -577,6 +607,11 @@ pub fn fetch_elevation_data(
     };
 
     if let Some(lc) = land_cover.as_deref_mut() {
+        // Not in a One World area: what is the sea there and where its floor strays inland
+        // is read off each area's own grid, and two areas would lift their margin apart.
+        if let Some(pixel_reach_m) = sea_floor.filter(|_| seam.is_none_or(|s| s.pad == 0)) {
+            postprocess::lift_sea_floor(&mut height_grid, &lc.grid, m_per_cell, pixel_reach_m);
+        }
         // The land-cover Gaussian is the slowest elevation step on big areas;
         // animate the bar across 14->16% as it runs instead of freezing.
         apply_land_cover_repair(
@@ -585,14 +620,25 @@ pub fn fetch_elevation_data(
             built_up_sigma_cells,
             coastal_pull_cells,
             m_per_cell,
+            source_pixels.as_ref(),
             &|f| emit_gui_progress_update(14.0 + f * 2.0, "Processing elevation..."),
         );
     }
     bench.mark("elev_landcover_repair");
-    let mut hints = peaks.take();
+    let mut hints = hints.unwrap_or_else(|| peaks.take());
+    drop(std::mem::take(&mut hints.buildings));
     let graded = std::mem::take(&mut hints.graded);
-    // After the repairs, which would smooth it away, and before the peaks, which set their
-    // summits over it. Only where the source was coarse.
+    // After the repairs, which would smooth a restored needle back down, and before the
+    // fit, so the summit counts towards the height range. Before the steep detail too,
+    // which roughens a lifted summit's flanks like the faces around it.
+    peaks::raise_peaks(
+        &mut height_grid,
+        bbox,
+        &hints.peaks,
+        m_per_cell,
+        seam.map(|s| s.pad),
+    );
+    // After the repairs, which would smooth it away. Only where the source was coarse.
     if let Some(source) = source_pixels {
         let changed = detail::add_steep_detail(
             &mut height_grid,
@@ -608,19 +654,20 @@ pub fn fetch_elevation_data(
                 "Steep detail: roughened {:.1}% of the terrain, steep ground with only coarse elevation data",
                 changed as f64 * 100.0 / (grid_width * grid_height) as f64
             );
+            // The detail roughens a lifted summit too and may leave its top a few metres
+            // off its tag; what is left is lifted the same way. A summit within
+            // `MIN_DEFICIT_M` of its tag is left alone.
+            peaks::raise_peaks(
+                &mut height_grid,
+                bbox,
+                &hints.peaks,
+                m_per_cell,
+                seam.map(|s| s.pad),
+            );
         }
     }
     drop(graded);
     bench.mark("elev_steep_detail");
-    // After the repairs, which would smooth a restored needle back down, and
-    // before the fit, so the summit counts towards the height range.
-    peaks::raise_peaks(
-        &mut height_grid,
-        bbox,
-        &hints.peaks,
-        m_per_cell,
-        seam.map(|s| s.pad),
-    );
     // A tunnel under the water has to get under its carved bed, and the floor the carve
     // was given may leave no room for one.
     let mut crossings = land_cover.as_deref().map_or_else(Vec::new, |lc| {

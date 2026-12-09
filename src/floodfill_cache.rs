@@ -620,6 +620,21 @@ pub struct FloodFillCache {
     timeout: Option<Duration>,
 }
 
+/// Marks a closed ring's edges. The polygon fill covers only the interior; buildings draw
+/// their walls along these lines.
+fn mark_closed_outline(mask: &mut BuildingFootprintBitmap, ring: &[(i32, i32)]) {
+    if ring.len() < 4 || ring.first() != ring.last() {
+        return;
+    }
+    for edge in ring.windows(2) {
+        let (x0, z0) = edge[0];
+        let (x1, z1) = edge[1];
+        for (x, _, z) in bresenham_line(x0, 0, z0, x1, 0, z1) {
+            mask.set(x, z);
+        }
+    }
+}
+
 /// Fills a ring, sharing one allocation for every empty result.
 fn fill_ring(ring: &[(i32, i32)], timeout: Option<&Duration>) -> FloodFillResult {
     let filled = flood_fill_area(ring, timeout);
@@ -929,7 +944,8 @@ impl FloodFillCache {
         elements: &[ProcessedElement],
         xzbbox: &XZBBox,
     ) -> BuildingFootprintBitmap {
-        self.collect_footprints(elements, xzbbox, |_| true, None).0
+        self.collect_footprints(elements, xzbbox, |_| true, None, None)
+            .0
     }
 
     /// The footprints of the buildings whose walls come down to the ground: not a roof on
@@ -940,20 +956,22 @@ impl FloodFillCache {
         elements: &[ProcessedElement],
         xzbbox: &XZBBox,
     ) -> BuildingFootprintBitmap {
-        self.collect_footprints(elements, xzbbox, walls_to_ground, None)
+        self.collect_footprints(elements, xzbbox, walls_to_ground, None, None)
             .0
     }
 
     /// Every building's footprint (`collect_building_footprints`) and, apart, those of the
     /// buildings whose walls come down to the ground (`collect_wall_footprints`), each
-    /// building filled once for both.
+    /// building filled once for both. `ruins`, if given, gets the outlines the walls stand
+    /// on, which the fills leave out.
     pub fn collect_building_and_wall_footprints(
         &self,
         elements: &[ProcessedElement],
         xzbbox: &XZBBox,
+        ruins: Option<&mut BuildingFootprintBitmap>,
     ) -> (BuildingFootprintBitmap, BuildingFootprintBitmap) {
         let (all, walls) =
-            self.collect_footprints(elements, xzbbox, |_| true, Some(walls_to_ground));
+            self.collect_footprints(elements, xzbbox, |_| true, Some(walls_to_ground), ruins);
         (
             all,
             walls.unwrap_or_else(BuildingFootprintBitmap::new_empty),
@@ -968,6 +986,7 @@ impl FloodFillCache {
         xzbbox: &XZBBox,
         keep: impl Fn(&std::collections::HashMap<String, String>) -> bool,
         also: Option<TagFilter>,
+        mut ruins: Option<&mut BuildingFootprintBitmap>,
     ) -> (BuildingFootprintBitmap, Option<BuildingFootprintBitmap>) {
         let mut footprints = BuildingFootprintBitmap::new(xzbbox);
         let mut second = also.map(|_| BuildingFootprintBitmap::new(xzbbox));
@@ -999,6 +1018,14 @@ impl FloodFillCache {
                             for (x, z) in flood_fill_area(&courtyards[i], None) {
                                 courtyard.set(x, z);
                             }
+                        }
+                    }
+                    if let Some(mask) = ruins.as_deref_mut() {
+                        for &i in &cutting {
+                            mark_closed_outline(mask, &courtyards[i]);
+                        }
+                        for &o in &members {
+                            mark_closed_outline(mask, &outers[o]);
                         }
                     }
                     for &o in &members {
@@ -1054,6 +1081,13 @@ impl FloodFillCache {
                     rayon::join(|| mark(&mut footprints, |b| b.1), || mark(second, |b| b.2));
                 }
                 None => mark(&mut footprints, |b| b.1),
+            }
+            if let Some(mask) = ruins.as_deref_mut() {
+                for &(id, _, _) in batch {
+                    if let Some(way) = self.way_cache.get(&id) {
+                        mark_closed_outline(mask, &way.ring);
+                    }
+                }
             }
         }
 
@@ -2150,6 +2184,52 @@ mod tests {
         let mut way = tagged_way(id, &[(x0, z0), (x1, z0), (x1, z1), (x0, z1), (x0, z0)], &[]);
         way.tags.clear();
         way
+    }
+
+    #[test]
+    fn ruins_include_mapped_walls_on_building_and_courtyard_outlines() {
+        let bbox = XZBBox::rect_from_min_max(0, 0, 80, 80).unwrap();
+        let standalone = tagged_way(
+            1,
+            &[(65, 5), (75, 5), (75, 15), (65, 5)],
+            &[("building", "yes")],
+        );
+        let outer = ring(2, 5, 5, 55, 55);
+        let courtyard = ring(3, 15, 15, 40, 40);
+        let relation = crate::osm_parser::ProcessedRelation {
+            id: 4,
+            tags: [("building".to_string(), "yes".to_string())].into(),
+            members: [
+                (ProcessedMemberRole::Outer, outer),
+                (ProcessedMemberRole::Inner, courtyard),
+            ]
+            .into_iter()
+            .map(|(role, way)| crate::osm_parser::ProcessedMember {
+                role,
+                way: Arc::new(way),
+            })
+            .collect(),
+        };
+        let elements = vec![
+            ProcessedElement::Way(standalone),
+            ProcessedElement::Relation(relation),
+        ];
+        let cache = FloodFillCache::precompute(&elements, None);
+        let mut ruins = BuildingFootprintBitmap::new(&bbox);
+        let (buildings, walls) =
+            cache.collect_building_and_wall_footprints(&elements, &bbox, Some(&mut ruins));
+
+        for (x, z) in [(70, 10), (5, 20)] {
+            assert!(ruins.contains(x, z), "missing wall at ({x}, {z})");
+            assert!(!buildings.contains(x, z) && !walls.contains(x, z));
+        }
+        for (x, z) in [(72, 7), (8, 20), (15, 20)] {
+            assert!(buildings.contains(x, z) && walls.contains(x, z));
+        }
+        assert!(ruins.contains(15, 20));
+        for (x, z) in [(20, 20), (4, 20), (74, 16)] {
+            assert!(!ruins.contains(x, z));
+        }
     }
 
     #[test]

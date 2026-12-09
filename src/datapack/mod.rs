@@ -1,11 +1,12 @@
 //! Optional gameplay extras, shipped as one Java data pack inside the world.
 //!
-//! The base layer targets 1.21.4, the oldest version an Arnis world opens in. Later versions
-//! renamed or added what some features need, so overlays carry those files per pack format:
-//! 71 (1.21.5) the advancement background id, 80 (1.21.6) dialogs and the outbreak, 88
-//! (1.21.9) mannequins, 101 (26.1) the world clock, 107 (26.2) namespaced entity predicates
-//! and 121 (26.3) typed conditions. A tag that names a function which failed to load is dropped whole, so every
-//! function an overlay replaces also exists, as a stub if need be, in the base layer.
+//! The base layer targets 1.21.4, or 1.21.1 for a world written for it (see `legacy`). Later
+//! versions renamed or added what some features need, so overlays carry those files per pack
+//! format: 71 (1.21.5) the advancement background id, 80 (1.21.6) dialogs and the outbreak, 88
+//! (1.21.9) mannequins, 101 (26.1) the world clock, 107 (26.2) namespaced entity predicates and
+//! 121 (26.3) typed conditions. A tag that names a function which failed to load is dropped
+//! whole, so every function an overlay replaces also exists, as a stub if need be, in the base
+//! layer.
 
 mod dialogs;
 pub mod disasters;
@@ -42,6 +43,9 @@ macro_rules! static_files {
         &[$(($path, include_bytes!(concat!("../../assets/minecraft/datapack_extras/", $path)) as &[u8])),*]
     };
 }
+
+mod legacy;
+pub use legacy::Legacy;
 
 const CORE: &[(&str, &[u8])] = static_files![
     "data/arnis/function/load.mcfunction",
@@ -547,6 +551,8 @@ pub struct Extras {
     pub outbreak: bool,
     pub disasters: bool,
     pub cars: bool,
+    /// The police chase, with the cars.
+    pub police: bool,
     /// Set once the rail network turns out to have trains on it.
     pub trains: bool,
     /// Set once a level crossing turns out to have trains to close for.
@@ -568,6 +574,7 @@ impl Extras {
             outbreak: args.zombie_outbreak,
             disasters: args.disasters,
             cars: args.moving_vehicles,
+            police: args.moving_vehicles && args.police_chase,
             trains: false,
             crossings: false,
             pedestrians: args.pedestrians,
@@ -581,6 +588,7 @@ impl Extras {
             WorldFormat::JavaAnvil => self,
             WorldFormat::BedrockMcWorld => Self {
                 cars: self.cars,
+                police: self.police,
                 ..Self::default()
             },
             WorldFormat::LuantiWorld | WorldFormat::HytaleWorld => Self::default(),
@@ -668,6 +676,8 @@ pub struct PackContext {
     pub disasters: Option<disasters::Plan>,
     /// The resource pack files the moving vehicles are drawn with, as (path, bytes).
     pub vehicle_pack: Vec<(String, Vec<u8>)>,
+    /// Set for a world written for 1.21.1.
+    pub legacy: Option<Legacy>,
 }
 
 impl PackContext {
@@ -716,7 +726,8 @@ pub(crate) fn macro_coord(v: f64) -> f64 {
 
 pub fn install(world: &Path, ctx: &PackContext) -> Result<(), String> {
     let root = world.join("datapacks").join(PACK_NAME);
-    for (path, bytes) in files(ctx) {
+    let mut numbers = ctx.legacy.as_ref().map(|l| l.numbers.clone());
+    for (path, bytes) in numbered_files(ctx, numbers.as_mut()) {
         let dest = root.join(&path);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("Failed to create {parent:?}: {e}"))?;
@@ -726,7 +737,20 @@ pub fn install(world: &Path, ctx: &PackContext) -> Result<(), String> {
     crate::world_utils::enable_datapack_in_level_dat(world, PACK_NAME)?;
     if ctx.extras.pause_menu || !ctx.vehicle_pack.is_empty() {
         // Only the logo and the vehicles need it, so a failure costs those and nothing else.
-        if let Err(e) = resources::install(world, ctx.extras.pause_menu, &ctx.vehicle_pack) {
+        // Numbered once the functions have taken theirs, so every number a display can carry
+        // that the pack defines a model for gets drawn.
+        let (format, numbered) = match numbers.as_mut() {
+            Some(n) => (
+                ctx.legacy
+                    .as_ref()
+                    .map_or(crate::java_version::JavaVersion::V1_21_1, |l| l.version)
+                    .resource_pack_format(),
+                crate::vehicle_models::numbered_models(&ctx.vehicle_pack, n),
+            ),
+            None => (crate::mapillary::displays::RESOURCEPACK_FORMAT, Vec::new()),
+        };
+        let pack: Vec<&(String, Vec<u8>)> = ctx.vehicle_pack.iter().chain(&numbered).collect();
+        if let Err(e) = resources::install(world, ctx.extras.pause_menu, &pack, format) {
             let what = match (ctx.extras.pause_menu, ctx.vehicle_pack.is_empty()) {
                 (true, false) => "the pause menu logo and the vehicle models",
                 (true, true) => "the pause menu logo",
@@ -750,7 +774,26 @@ fn pretty(value: &Value) -> Vec<u8> {
 }
 
 /// Every file of the pack, as (path in the pack, contents).
+#[cfg(test)]
 fn files(ctx: &PackContext) -> Vec<(String, Vec<u8>)> {
+    let mut numbers = ctx.legacy.as_ref().map(|l| l.numbers.clone());
+    numbered_files(ctx, numbers.as_mut())
+}
+
+/// Every file of the pack; a 1.21.1 pack numbers its models in `numbers`.
+fn numbered_files(
+    ctx: &PackContext,
+    numbers: Option<&mut crate::java_version::ModelNumbers>,
+) -> Vec<(String, Vec<u8>)> {
+    let files = current_files(ctx);
+    match (&ctx.legacy, numbers) {
+        (Some(l), Some(n)) => legacy::layer(files, l, n),
+        _ => files,
+    }
+}
+
+/// The files as 1.21.4 and later run them.
+fn current_files(ctx: &PackContext) -> Vec<(String, Vec<u8>)> {
     let ex = ctx.extras;
     // Planned from the world as it was written; without that, only what needs no map of it.
     let unplanned;
@@ -795,7 +838,10 @@ fn files(ctx: &PackContext) -> Vec<(String, Vec<u8>)> {
         add_static(WALK);
     }
 
-    out.push(("pack.mcmeta".to_string(), pretty(&pack_mcmeta(ex))));
+    out.push((
+        "pack.mcmeta".to_string(),
+        pretty(&pack_mcmeta(ex, ctx.legacy.as_ref().map(|l| l.version))),
+    ));
     out.push((
         "pack.png".to_string(),
         include_bytes!("../../assets/minecraft/icon.png").to_vec(),
@@ -985,7 +1031,7 @@ fn files(ctx: &PackContext) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-fn pack_mcmeta(ex: Extras) -> Value {
+fn pack_mcmeta(ex: Extras, legacy: Option<crate::java_version::JavaVersion>) -> Value {
     let mut features = Vec::new();
     for (on, name) in [
         (ex.gravity, "gravity"),
@@ -1005,13 +1051,25 @@ fn pack_mcmeta(ex: Extras) -> Value {
     }
     // Every overlay names `formats` too: 1.21.9+ requires it of all overlays as soon as one
     // reaches below format 82, which these do.
-    let overlays: Vec<Value> = OVERLAYS
-        .iter()
-        .map(|&(min, dir)| {
+    let base = legacy.map_or(BASE_FORMAT, |v| v.data_pack_format());
+    // An older world's own overlays come first, the oldest first, each over a closed range
+    // or from its first format on, as (first, last, directory).
+    let mut ranges: Vec<(u32, u32, &str)> = Vec::new();
+    if legacy == Some(crate::java_version::JavaVersion::V1_20_1) {
+        ranges.push(legacy::COMPONENT_OVERLAY);
+    }
+    if legacy.is_some() {
+        ranges.push(legacy::OVERLAY_1_21_2);
+        ranges.push((legacy::OVERLAY.0, MAX_FORMAT, legacy::OVERLAY.1));
+    }
+    ranges.extend(OVERLAYS.iter().map(|&(min, dir)| (min, MAX_FORMAT, dir)));
+    let overlays: Vec<Value> = ranges
+        .into_iter()
+        .map(|(min, max, dir)| {
             json!({
-                "formats": { "min_inclusive": min, "max_inclusive": MAX_FORMAT },
+                "formats": { "min_inclusive": min, "max_inclusive": max },
                 "min_format": [min, 0],
-                "max_format": [MAX_FORMAT, MAX_FORMAT],
+                "max_format": [max, MAX_FORMAT],
                 "directory": dir,
             })
         })
@@ -1019,9 +1077,9 @@ fn pack_mcmeta(ex: Extras) -> Value {
     json!({
         "pack": {
             "description": format!("Arnis extras: {}", features.join(", ")),
-            "pack_format": BASE_FORMAT,
-            "supported_formats": { "min_inclusive": BASE_FORMAT, "max_inclusive": MAX_FORMAT },
-            "min_format": [BASE_FORMAT, 0],
+            "pack_format": base,
+            "supported_formats": { "min_inclusive": base, "max_inclusive": MAX_FORMAT },
+            "min_format": [base, 0],
             "max_format": [MAX_FORMAT, MAX_FORMAT],
         },
         "overlays": { "entries": overlays },
@@ -1126,6 +1184,7 @@ mod tests {
                 .disasters
                 .then(|| disasters::Plan::for_tests(CelestialBody::Moon)),
             vehicle_pack: Vec::new(),
+            legacy: None,
         }
     }
 
@@ -1138,6 +1197,7 @@ mod tests {
             outbreak: true,
             disasters: true,
             cars: true,
+            police: true,
             trains: true,
             crossings: true,
             pedestrians: true,
@@ -1179,7 +1239,18 @@ mod tests {
     fn every_bundled_file_is_shipped_by_some_feature() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/minecraft/datapack_extras");
         let listed: std::collections::HashSet<&str> = [
-            CORE, GRAVITY, TRAFFIC, MENU, OUTBREAK, DISASTERS, CARS, TRAINS, CROSSINGS, WALK,
+            CORE,
+            GRAVITY,
+            TRAFFIC,
+            MENU,
+            OUTBREAK,
+            DISASTERS,
+            CARS,
+            TRAINS,
+            CROSSINGS,
+            WALK,
+            legacy::BASE,
+            legacy::BASE_1_20_1,
         ]
         .iter()
         .flat_map(|set| set.iter().map(|(p, _)| *p))
@@ -1255,6 +1326,7 @@ mod tests {
                         "all",
                         "respawn_kind",
                         "seat_kind",
+                        "wheel/",
                     ]
                     .iter()
                     .any(|f| {
@@ -1320,6 +1392,204 @@ mod tests {
                 let text = String::from_utf8(bytes).unwrap();
                 assert!(text.contains(r#""Kreuzberg \"Süd\"""#), "{text}");
             }
+        }
+    }
+
+    #[test]
+    fn a_1_21_1_pack_runs_its_own_base_layer_and_later_versions_theirs() {
+        let mut c = ctx(all());
+        let current = files(&c);
+        c.legacy = Some(Legacy {
+            version: crate::java_version::JavaVersion::V1_21_1,
+            numbers: crate::java_version::ModelNumbers::default(),
+            car_numbers: Some("data modify storage arnis:cars numbers set value {}\n".into()),
+        });
+        let legacy = files(&c);
+        let get = |set: &[(String, Vec<u8>)], p: &str| {
+            set.iter().find(|(f, _)| f == p).map(|(_, b)| b.clone())
+        };
+        let meta: Value = serde_json::from_slice(&get(&legacy, "pack.mcmeta").unwrap()).unwrap();
+        assert_eq!(meta["pack"]["pack_format"], 48);
+        assert_eq!(meta["pack"]["supported_formats"]["min_inclusive"], 48);
+        // 1.21.2 and 1.21.3 first, which take the new attribute ids and numbered models.
+        let entries = &meta["overlays"]["entries"];
+        assert_eq!(entries[0]["directory"], "ov57");
+        assert_eq!(
+            entries[0]["formats"],
+            json!({ "min_inclusive": 57, "max_inclusive": 60 })
+        );
+        assert_eq!(entries[0]["max_format"][0], 60);
+        assert_eq!(entries[1]["directory"], "ov61");
+        assert_eq!(entries[1]["formats"]["min_inclusive"], 61);
+        assert_eq!(entries[2]["directory"], "ov71");
+        let renamed = |p: &str| {
+            get(&legacy, &format!("ov57/{p}")).map(|b| String::from_utf8_lossy(&b).into_owned())
+        };
+        let walker = renamed("data/arnis/function/walk/body.mcfunction").unwrap();
+        assert!(walker.contains("{id:\"minecraft:scale\""), "{walker}");
+        let body = renamed("data/arnis/function/cars/body/sedan.mcfunction");
+        assert!(
+            body.is_none(),
+            "a file with no attributes stays in the base layer"
+        );
+
+        let mut moved = 0;
+        for (path, bytes) in &current {
+            if path == "pack.mcmeta" {
+                continue;
+            }
+            if path.starts_with("ov") {
+                assert_eq!(get(&legacy, path).as_ref(), Some(bytes), "{path}");
+                continue;
+            }
+            // 1.21.4 and later see what they saw before, from the overlay where it moved.
+            let seen = get(&legacy, &format!("ov61/{path}")).or_else(|| get(&legacy, path));
+            assert_eq!(seen.as_ref(), Some(bytes), "{path}");
+            moved += usize::from(get(&legacy, &format!("ov61/{path}")).is_some());
+        }
+        assert!(moved >= 10, "{moved}");
+        for (path, bytes) in &legacy {
+            if path.starts_with("ov") || path == "pack.mcmeta" {
+                continue;
+            }
+            assert!(
+                get(&current, path).is_some(),
+                "{path} is new in the 1.21.1 layer"
+            );
+            if !path.ends_with(".mcfunction") {
+                continue;
+            }
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains("minecraft:item_model"), "{path}: {text}");
+            assert_eq!(
+                legacy::function(&text, &mut Default::default()),
+                text,
+                "{path} keeps something 1.21.1 does not know"
+            );
+        }
+        let gravity = get(&legacy, "data/arnis/function/gravity/apply.mcfunction").unwrap();
+        assert!(String::from_utf8_lossy(&gravity).contains("minecraft:generic.gravity modifier"));
+        let body = get(&legacy, "data/arnis/function/walk/body.mcfunction").unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("{id:\"minecraft:generic.scale\""));
+    }
+
+    #[test]
+    fn a_1_20_1_pack_holds_a_copy_under_the_folder_names_1_20_1_reads() {
+        use crate::java_version::JavaVersion;
+        let extras = Extras {
+            traffic_lights: true,
+            discoveries: true,
+            pause_menu: true,
+            ..Extras::default()
+        };
+        let mut c = ctx(extras);
+        c.legacy = Some(Legacy {
+            version: JavaVersion::V1_21_1,
+            numbers: crate::java_version::ModelNumbers::default(),
+            car_numbers: None,
+        });
+        let newer = files(&c);
+        c.legacy.as_mut().unwrap().version = JavaVersion::V1_20_1;
+        let old = files(&c);
+        let text = |set: &[(String, Vec<u8>)], p: &str| {
+            set.iter()
+                .find(|(f, _)| f == p)
+                .map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+        };
+        let meta: Value = serde_json::from_str(&text(&old, "pack.mcmeta").unwrap()).unwrap();
+        assert_eq!(meta["pack"]["pack_format"], 15);
+        let entries = &meta["overlays"]["entries"];
+        assert_eq!(entries[0]["directory"], "ov41");
+        assert_eq!(
+            entries[0]["formats"],
+            json!({ "min_inclusive": 41, "max_inclusive": 47 })
+        );
+        assert_eq!(entries[1]["directory"], "ov57");
+        assert_eq!(entries[2]["directory"], "ov61");
+        // What 1.21 and later read is the 1.21.1 pack, and each base file has its twin, and
+        // the 1.21.1 one again for 1.20.5 and 1.20.6 under the same old name.
+        for (p, b) in &newer {
+            if p == "pack.mcmeta" {
+                continue;
+            }
+            assert!(old.contains(&(p.clone(), b.clone())), "{p}");
+            if let Some(twin) = legacy::path_before_1_21(p) {
+                assert!(old.iter().any(|(q, _)| *q == twin), "{twin}");
+                assert!(old.contains(&(format!("ov41/{twin}"), b.clone())), "{twin}");
+            }
+        }
+        let twins: Vec<&(String, Vec<u8>)> = old
+            .iter()
+            .filter(|(p, _)| !newer.iter().any(|(q, _)| q == p) && !p.starts_with("ov41/"))
+            .collect();
+        assert!(twins
+            .iter()
+            .any(|(p, _)| p == "data/minecraft/tags/functions/tick.json"));
+        for (p, b) in &twins {
+            assert!(
+                ["/functions/", "/advancements/", "/tags/functions/"]
+                    .iter()
+                    .any(|d| p.contains(d)),
+                "{p}"
+            );
+            let t = String::from_utf8_lossy(b);
+            if p.ends_with(".mcfunction") {
+                // Nothing 1.20.1 cannot parse.
+                for line in t.lines() {
+                    assert!(!line.starts_with('$'), "{p}: {line}");
+                    // A call with arguments left as it was.
+                    let call = line.find("function ").map(|i| &line[i + 9..]);
+                    assert!(!call.is_some_and(|c| c.contains(" {")), "{p}: {line}");
+                    for later in [
+                        "return run",
+                        " random ",
+                        " with storage",
+                        " with entity",
+                        "components",
+                        "item_model",
+                    ] {
+                        assert!(!line.contains(later), "{p}: {line}");
+                    }
+                }
+            }
+            if p.contains("/advancements/") {
+                let a: Value = serde_json::from_str(&t).unwrap();
+                if let Some(icon) = a.pointer("/display/icon") {
+                    assert!(
+                        icon.get("item").is_some() && icon.get("id").is_none(),
+                        "{p}"
+                    );
+                }
+            }
+        }
+        // A trip with fixed arguments runs written out, under the same condition.
+        // A trip with fixed arguments calls a copy with them filled in, under its condition once.
+        let trips = text(&old, "data/arnis/functions/menu/destinations.mcfunction").unwrap();
+        assert!(
+            trips.contains("matches 1 run function arnis:menu/go_1\n"),
+            "{trips}"
+        );
+        let go = text(&old, "data/arnis/functions/menu/go_1.mcfunction").unwrap();
+        assert!(go.contains("execute in minecraft:overworld store success score #ok arnis run spreadplayers 1 2 0 1 under "), "{go}");
+        assert!(go.contains("execute if score #ok arnis matches 0 in minecraft:overworld run spreadplayers 1 2 0 3 false @s"), "{go}");
+        let catch_up = text(&old, "data/arnis/functions/traffic/catch_up.mcfunction").unwrap();
+        assert!(catch_up.contains("matches 0 run function arnis:traffic/car/green"));
+        assert_eq!(
+            text(&old, "data/arnis/functions/util/ground_step.mcfunction").unwrap(),
+            String::from_utf8_lossy(legacy::BASE_1_20_1[1].1)
+        );
+    }
+
+    #[test]
+    fn each_1_21_1_function_replaces_one_the_pack_ships() {
+        let shipped = files(&ctx(all()));
+        for (path, _) in legacy::BASE {
+            let base = path.strip_prefix("v48/").unwrap();
+            assert!(shipped.iter().any(|(p, _)| p == base), "{path}");
+        }
+        for (path, _) in legacy::BASE_1_20_1 {
+            let base = path.strip_prefix("v15/").unwrap();
+            assert!(shipped.iter().any(|(p, _)| p == base), "{path}");
         }
     }
 

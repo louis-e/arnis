@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use fastnbt::Value;
 
-use super::common::{world_max_y, ChunkToModify, SectionToModify};
+use super::common::{min_y, world_max_y, ChunkToModify, SectionToModify, WorldColumnBitVec};
 use super::WorldEditor;
 use crate::block_definitions::{
     intern_props, Block, BlockWithProperties, AIR, ANDESITE, BIRCH_LEAVES, BLACK_CONCRETE, BRICK,
@@ -19,7 +19,7 @@ use crate::block_definitions::{
     MOSS_BLOCK, MOSS_CARPET, MUD, NETHERRACK, NETHER_BRICK, OAK_LEAVES, OAK_LOG, OAK_PLANKS,
     PODZOL, POLISHED_ANDESITE, POLISHED_BLACKSTONE_BRICKS, QUARTZ_BLOCK, RED_TERRACOTTA, SANDSTONE,
     SMOOTH_QUARTZ, SMOOTH_QUARTZ_SLAB, SMOOTH_QUARTZ_STAIRS, SMOOTH_SANDSTONE, SMOOTH_STONE,
-    SNOWY_GRASS_BLOCK, SNOWY_PODZOL, SNOW_LAYERS, SPRUCE_PLANKS, STONE, STONE_BRICKS,
+    SNOWY_GRASS_BLOCK, SNOWY_PODZOL, SNOW_BLOCK, SNOW_LAYERS, SPRUCE_PLANKS, STONE, STONE_BRICKS,
     STONE_BRICK_SLAB, STONE_BRICK_STAIRS, STONE_BRICK_WALL, TALL_GRASS_BOTTOM, TALL_GRASS_TOP,
     TERRACOTTA, TINTED_GLASS, TUFF, VINES, WHITE_CONCRETE, WHITE_TERRACOTTA,
 };
@@ -79,6 +79,8 @@ pub(crate) struct WorldStyle<'a> {
     pub ruins: bool,
     /// Building footprints, which the ruins break open and pile rubble around.
     pub footprints: Option<&'a CoordinateBitmap>,
+    /// Mapped wall columns on the outlines omitted from the filled interiors.
+    pub ruin_outlines: Option<&'a CoordinateBitmap>,
     /// A ground marking snow leaves bare: the blueprint's building outline.
     pub bare: Option<Block>,
 }
@@ -312,6 +314,7 @@ struct Terrain<'a> {
     overrides: &'a super::CoordMap<i32>,
     sealed: Option<&'a SealedSurfaceBitmap>,
     sunk: Option<&'a crate::floodfill_cache::CoordinateBitmap>,
+    transparent_to_snow: &'a WorldColumnBitVec,
 }
 
 impl Terrain<'_> {
@@ -360,14 +363,19 @@ impl WorldEditor<'_> {
             overrides: &self.road_surface_overrides,
             sealed: self.sealed_surface.as_deref(),
             sunk: self.sunk_streets.as_deref(),
+            transparent_to_snow: &self.transparent_to_snow,
         };
         let Some(region) = self.world.regions.get_mut(&(rx, rz)) else {
             return;
         };
-        let tops = style
-            .footprints
-            .filter(|_| style.ruins)
-            .map(|f| RegionTops::build((rx << 9, rz << 9), region.chunks.iter(), f));
+        let tops = style.footprints.filter(|_| style.ruins).map(|f| {
+            RegionTops::build(
+                (rx << 9, rz << 9),
+                region.chunks.iter(),
+                f,
+                style.ruin_outlines,
+            )
+        });
         for ((cx, cz), chunk) in region.chunks.iter_mut() {
             let base = (((rx << 5) + cx) << 4, ((rz << 5) + cz) << 4);
             let columns: Vec<(Column, i32)> = (0..16u8)
@@ -389,7 +397,7 @@ impl WorldEditor<'_> {
                     let plan = plans
                         .as_ref()
                         .and_then(|p| p[usize::from(col.lz)][usize::from(col.lx)]);
-                    if let Some(plan) = plan.filter(|_| in_building(&col)) {
+                    if let Some(plan) = plan {
                         ruin_building(chunk, col, ground_y, plan, &mut fires);
                     } else {
                         ruin_open_ground(chunk, col, ground_y, &terrain, style, &mut fires);
@@ -398,7 +406,9 @@ impl WorldEditor<'_> {
                 // Once every wall of the chunk has come down as far as it will.
                 if let (Some(footprints), Some(plans)) = (style.footprints, &plans) {
                     for &(col, ground_y) in &columns {
-                        if !in_building(&col) {
+                        if !in_building(&col)
+                            && plans[usize::from(col.lz)][usize::from(col.lx)].is_none()
+                        {
                             drop_overhangs(chunk, col, ground_y, plans);
                             hang_vines(chunk, col, ground_y, footprints);
                         }
@@ -602,6 +612,7 @@ impl RegionTops {
         min: (i32, i32),
         chunks: impl Iterator<Item = ((i32, i32), &'c ChunkToModify)>,
         footprints: &CoordinateBitmap,
+        outlines: Option<&CoordinateBitmap>,
     ) -> Self {
         let mut tops = vec![NO_TOP; 512 * 512];
         for ((cx, cz), chunk) in chunks {
@@ -612,7 +623,8 @@ impl RegionTops {
                         min.0 + cx * 16 + i32::from(lx),
                         min.1 + cz * 16 + i32::from(lz),
                     );
-                    if !footprints.contains(x, z) {
+                    if !footprints.contains(x, z) && !outlines.is_some_and(|map| map.contains(x, z))
+                    {
                         continue;
                     }
                     if let Some((y, _)) = (Column { lx, lz, x, z }).top_in(chunk, &sections) {
@@ -692,14 +704,26 @@ fn plan_ruins(
         }
         corner
     };
-    for &(col, _) in columns {
+    for &(col, ground_y) in columns {
         let (x, z) = (col.x, col.z);
-        if !footprints.contains(x, z) {
-            continue;
-        }
         let Some(top) = tops.get(x, z) else {
             continue;
         };
+        if !footprints.contains(x, z) {
+            // An exterior wall inherits the decay of the building just inside it.
+            // Keep the interior plan based on the fill, whose edges also mark the eaves.
+            if top > ground_y + 1 {
+                if let Some((1, wx, wz)) = nearest_footprint(footprints, x, z) {
+                    plans[usize::from(col.lz)][usize::from(col.lx)] = Some(RuinPlan {
+                        decay: decay_of(corner_of(wx, wz), wx, wz),
+                        wall: true,
+                        eave: top,
+                        top,
+                    });
+                }
+            }
+            continue;
+        }
         let wall = is_wall(x, z);
         // The lowest wall top in sight along the axes, inside this building.
         let mut eave = top;
@@ -1351,7 +1375,9 @@ fn rubble(h: u64) -> Block {
     }
 }
 
-/// Lays snow over the column's top, buries its small plants, and freezes open water.
+/// Lays snow over the column's top, buries its small plants, and freezes open water. Snow
+/// falls on through the cells marked transparent to it, the lift carriers, and settles again
+/// on whatever lies under them.
 fn snow_over(
     chunk: &mut ChunkToModify,
     col: Column,
@@ -1359,9 +1385,49 @@ fn snow_over(
     terrain: &Terrain,
     bare: Option<Block>,
 ) {
-    let Some((top, block)) = col.top(chunk) else {
+    let Some((mut y, block)) = col.top(chunk) else {
         return;
     };
+    snow_on(chunk, col, ground_y, terrain, bare, y, block, true);
+    let Some(see_through) = terrain.transparent_to_snow.get_column((col.x, col.z)) else {
+        return;
+    };
+    while see_through.get(y) {
+        // Down through the marked cells, then through the air under them.
+        while see_through.get(y) {
+            y -= 1;
+        }
+        let mut open = false;
+        let block = loop {
+            if y < min_y() {
+                return;
+            }
+            match col.get(chunk, y) {
+                Some(b) if kind(b) != Kind::Air => break b,
+                _ => {
+                    open = true;
+                    y -= 1;
+                }
+            }
+        };
+        snow_on(chunk, col, ground_y, terrain, bare, y, block, open);
+    }
+}
+
+/// Snows on `block` at `top`, the highest the snow reaches in the column. `open` says whether
+/// the cell above is empty, as it is at the top; else a marked cell fills it, and there is
+/// no room for a layer of snow.
+#[allow(clippy::too_many_arguments)]
+fn snow_on(
+    chunk: &mut ChunkToModify,
+    col: Column,
+    ground_y: i32,
+    terrain: &Terrain,
+    bare: Option<Block>,
+    top: i32,
+    block: Block,
+    open: bool,
+) {
     let on_ground = top <= ground_y + 1;
     match kind(block) {
         Kind::Water => {
@@ -1371,7 +1437,7 @@ fn snow_over(
         }
         Kind::Plant => {
             col.set(chunk, top, snow_layer(col, on_ground, false));
-            snowy_ground(chunk, col, top - 1);
+            snowy_ground(chunk, col, top - 1, true);
         }
         Kind::TallPlant => {
             let lower = col.get(chunk, top - 1);
@@ -1382,7 +1448,7 @@ fn snow_over(
                 top
             };
             col.set(chunk, at, snow_layer(col, on_ground, false));
-            snowy_ground(chunk, col, at - 1);
+            snowy_ground(chunk, col, at - 1, true);
         }
         Kind::Leaves | Kind::Solid | Kind::Shaped if top < world_max_y() => {
             if on_ground && bare == Some(block) {
@@ -1405,8 +1471,10 @@ fn snow_over(
                 return;
             }
             let thin = road || kind(block) == Kind::Leaves;
-            col.set(chunk, top + 1, snow_layer(col, on_ground, thin));
-            snowy_ground(chunk, col, top);
+            if open {
+                col.set(chunk, top + 1, snow_layer(col, on_ground, thin));
+            }
+            snowy_ground(chunk, col, top, open);
         }
         _ => {}
     }
@@ -1450,9 +1518,10 @@ fn snow_layer(col: Column, on_ground: bool, thin: bool) -> Block {
 
 /// Grass and podzol under snow turn to their snowy variants, which the game only does on
 /// a block update. Farmland, paths and mud sit lower than a full block, which snow needs,
-/// so they turn to dirt.
-fn snowy_ground(chunk: &mut ChunkToModify, col: Column, y: i32) {
+/// so they turn to dirt. Without room for a layer over it, `y` turns to snow itself.
+fn snowy_ground(chunk: &mut ChunkToModify, col: Column, y: i32, layered: bool) {
     let snowy = match col.get(chunk, y) {
+        Some(GRASS_BLOCK | PODZOL | FARMLAND | DIRT_PATH | MUD) if !layered => SNOW_BLOCK,
         Some(GRASS_BLOCK) => SNOWY_GRASS_BLOCK,
         Some(PODZOL) => SNOWY_PODZOL,
         Some(FARMLAND | DIRT_PATH | MUD) => DIRT,
@@ -1515,20 +1584,25 @@ mod tests {
         chunk
     }
 
-    fn terrain_without_ground(overrides: &crate::world_editor::CoordMap<i32>) -> Terrain<'_> {
+    fn terrain_without_ground<'a>(
+        overrides: &'a crate::world_editor::CoordMap<i32>,
+        transparent_to_snow: &'a WorldColumnBitVec,
+    ) -> Terrain<'a> {
         Terrain {
             ground: None,
             origin: (0, 0),
             overrides,
             sealed: None,
             sunk: None,
+            transparent_to_snow,
         }
     }
 
     #[test]
     fn snow_buries_grass_and_greys_nothing_it_cannot_sit_on() {
         let overrides = Default::default();
-        let terrain = terrain_without_ground(&overrides);
+        let transparent_to_snow = WorldColumnBitVec::default();
+        let terrain = terrain_without_ground(&overrides, &transparent_to_snow);
         let col = Column {
             lx: 3,
             lz: 4,
@@ -1636,7 +1710,7 @@ mod tests {
     }
 
     fn tops_of(chunk: &ChunkToModify, footprints: &CoordinateBitmap) -> RegionTops {
-        RegionTops::build((0, 0), std::iter::once(((0, 0), chunk)), footprints)
+        RegionTops::build((0, 0), std::iter::once(((0, 0), chunk)), footprints, None)
     }
 
     #[test]
@@ -1696,6 +1770,38 @@ mod tests {
                 assert_eq!(plan.eave, 20);
             }
         }
+    }
+
+    #[test]
+    fn ruins_weather_the_mapped_wall_without_changing_the_roof_plan() {
+        let (mut chunk, columns, footprints) = square_building(10, 20);
+        chunk.set_block(6, 25, 6, STONE_BRICKS);
+        chunk.set_block(1, 0, 7, GRASS_BLOCK);
+        chunk.set_block(1, 4, 6, GLASS);
+        let mut outlines = CoordinateBitmap::new(
+            &crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(-64, -64, 64, 64)
+                .unwrap(),
+        );
+        outlines.set(1, 6);
+        outlines.set(1, 7);
+        let original = plan_ruins(&columns, &footprints, &tops_of(&chunk, &footprints));
+        let tops = RegionTops::build(
+            (0, 0),
+            std::iter::once(((0, 0), &chunk)),
+            &footprints,
+            Some(&outlines),
+        );
+        let styled = plan_ruins(&columns, &footprints, &tops);
+        let wall = styled[6][1].expect("the mapped wall stands on the polygon edge");
+        assert!(original[6][1].is_none() && wall.wall);
+        assert!(styled[7][1].is_none(), "bare ground keeps its own plan");
+        let inside = styled[6][6].unwrap();
+        let was = original[6][6].unwrap();
+        assert_eq!(
+            (inside.eave, inside.top, inside.wall),
+            (was.eave, was.top, was.wall)
+        );
+        assert_eq!(inside.decay, was.decay);
     }
 
     #[test]
@@ -1879,7 +1985,8 @@ mod tests {
     #[test]
     fn snow_rests_only_on_full_slabs_and_upper_stairs() {
         let overrides = Default::default();
-        let terrain = terrain_without_ground(&overrides);
+        let transparent_to_snow = Default::default();
+        let terrain = terrain_without_ground(&overrides, &transparent_to_snow);
         let col = Column {
             lx: 3,
             lz: 4,
@@ -1934,7 +2041,8 @@ mod tests {
     #[test]
     fn snow_on_a_field_turns_its_farmland_to_dirt() {
         let overrides = Default::default();
-        let terrain = terrain_without_ground(&overrides);
+        let transparent_to_snow = Default::default();
+        let terrain = terrain_without_ground(&overrides, &transparent_to_snow);
         let col = Column {
             lx: 3,
             lz: 4,
@@ -1948,10 +2056,62 @@ mod tests {
     }
 
     #[test]
+    fn snow_falls_through_a_lift_cabin_onto_the_ground() {
+        let overrides = Default::default();
+        let col = Column {
+            lx: 3,
+            lz: 4,
+            x: 3,
+            z: 4,
+        };
+        // A cabin: floor at 10, its air at 11 and 12, roof at 13.
+        let cabin = [(0, GRASS_BLOCK), (10, STONE), (13, STONE)];
+        let mut marked = WorldColumnBitVec::default();
+        for y in 10..=13 {
+            marked.set((col.x, y, col.z), true);
+        }
+
+        let terrain = terrain_without_ground(&overrides, &marked);
+        let mut chunk = chunk_with(&cabin);
+        snow_over(&mut chunk, col, 0, &terrain, None);
+        assert!(col.get(&chunk, 14).is_some_and(|b| kind(b) == Kind::Snowy));
+        assert_eq!(col.get(&chunk, 11), None, "no snow inside the cabin");
+        assert_eq!(col.get(&chunk, 0), Some(SNOWY_GRASS_BLOCK));
+        assert!(col.get(&chunk, 1).is_some_and(|b| kind(b) == Kind::Snowy));
+
+        // Unmarked, the roof shelters the ground as any roof does.
+        let unmarked = WorldColumnBitVec::default();
+        let terrain = terrain_without_ground(&overrides, &unmarked);
+        let mut chunk = chunk_with(&cabin);
+        snow_over(&mut chunk, col, 0, &terrain, None);
+        assert_eq!(col.get(&chunk, 0), Some(GRASS_BLOCK));
+        assert_eq!(col.get(&chunk, 1), None);
+    }
+
+    #[test]
+    fn ground_right_under_a_carrier_turns_to_snow() {
+        let overrides = Default::default();
+        let col = Column {
+            lx: 3,
+            lz: 4,
+            x: 3,
+            z: 4,
+        };
+        let mut marked = WorldColumnBitVec::default();
+        marked.set((col.x, 1, col.z), true);
+        let terrain = terrain_without_ground(&overrides, &marked);
+        let mut chunk = chunk_with(&[(0, GRASS_BLOCK), (1, STONE)]);
+        snow_over(&mut chunk, col, 0, &terrain, None);
+        assert_eq!(col.get(&chunk, 1), Some(STONE));
+        assert_eq!(col.get(&chunk, 0), Some(SNOW_BLOCK));
+    }
+
+    #[test]
     fn snow_leaves_a_blueprint_outline_bare() {
         use crate::block_definitions::LIGHT_BLUE_CONCRETE;
         let overrides = Default::default();
-        let terrain = terrain_without_ground(&overrides);
+        let transparent_to_snow = WorldColumnBitVec::default();
+        let terrain = terrain_without_ground(&overrides, &transparent_to_snow);
         let col = Column {
             lx: 3,
             lz: 4,

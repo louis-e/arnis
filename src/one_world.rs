@@ -1037,7 +1037,12 @@ pub fn create_empty(
         crate::world_utils::write_world_skeleton(world_dir, &name, false)?;
         Manifest::new(args, origin_lat, origin_lon).save(world_dir)?;
         let (min_y, max_y) = crate::world_utils::TALL_DATAPACK_FULL_RANGE;
-        crate::world_utils::install_tall_datapack(world_dir, min_y, max_y)?;
+        crate::world_utils::install_tall_datapack(
+            world_dir,
+            min_y,
+            max_y,
+            crate::java_version::JavaVersion::default(),
+        )?;
         crate::world_utils::apply_java_world_settings(
             world_dir,
             args.gamemode,

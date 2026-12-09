@@ -41,6 +41,7 @@ mod ground_decoration;
 mod ground_generation;
 mod ground_scatter;
 mod hytale_block_map;
+mod java_version;
 mod land_cover;
 mod landmarks;
 mod live;
@@ -714,7 +715,12 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
             });
             if args.disable_height_limit && session.created {
                 let (min_y, max_y) = world_utils::TALL_DATAPACK_FULL_RANGE;
-                if let Err(e) = world_utils::install_tall_datapack(&world_dir, min_y, max_y) {
+                if let Err(e) = world_utils::install_tall_datapack(
+                    &world_dir,
+                    min_y,
+                    max_y,
+                    java_version::JavaVersion::default(),
+                ) {
                     eprintln!(
                         "{} Failed to install tall-world datapack: {}",
                         "Error:".red().bold(),
@@ -960,7 +966,9 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         bench.report("osm_fetch", t.elapsed());
         // The terrain thread waits on this before fitting its height range. Overture's
         // building heights follow once it is in, for the thread to wait on only if needed.
-        let _ = peak_tx.send(crate::elevation::TerrainHints::from_osm(&raw_data, &args));
+        let _ = peak_tx.send(crate::elevation::TerrainHints::from_osm(
+            &raw_data, &args, &peaks,
+        ));
 
         // A panicked worker already reported itself through the panic hook, so
         // degrade instead of taking the whole run down with it.

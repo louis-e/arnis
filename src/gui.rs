@@ -2472,6 +2472,7 @@ fn piece_argv(args: &Args, world_path: &Path, flags: &[String]) -> Vec<std::ffi:
         ("--zombie-outbreak", args.zombie_outbreak),
         ("--disasters", args.disasters),
         ("--moving-vehicles", args.moving_vehicles),
+        ("--police-chase", args.police_chase),
         ("--pedestrians", args.pedestrians),
     ];
     values.extend(switches.iter().filter(|f| f.1).map(|f| f.0.to_string()));
@@ -2854,6 +2855,7 @@ fn gui_start_generation(
     gamemode: String,
     world_time: i64,
     world_type: String,
+    mc_version: String,
     mob_spawning: String,
     map_item: bool,
     signage: String,
@@ -2869,6 +2871,7 @@ fn gui_start_generation(
     zombie_outbreak: bool,
     disasters: bool,
     moving_vehicles: bool,
+    police_chase: bool,
     pedestrians: bool,
     body_gravity: bool,
     one_world: bool,
@@ -3264,6 +3267,12 @@ fn gui_start_generation(
                 gamemode: crate::args::GameMode::from_str_lossy(&gamemode),
                 world_time: world_time.clamp(0, 23999),
                 world_type: crate::args::WorldType::from_str_lossy(&world_type),
+                // A One World keeps the version it was made for.
+                mc_version: if world_format == WorldFormat::JavaAnvil && !one_world {
+                    crate::java_version::JavaVersion::from_str_lossy(&mc_version)
+                } else {
+                    crate::java_version::JavaVersion::default()
+                },
                 // The frontend sends off wherever the row is greyed, and `apply_body_defaults`
                 // and `apply_feature_needs` turn it off again off Earth and beside the
                 // Zombie Outbreak and Disasters. Luanti never reads it.
@@ -3312,6 +3321,7 @@ fn gui_start_generation(
                 zombie_outbreak,
                 disasters,
                 moving_vehicles,
+                police_chase: police_chase && moving_vehicles,
                 pedestrians,
                 live: Default::default(),
                 progress: None,
@@ -3335,8 +3345,25 @@ fn gui_start_generation(
             }
             // Same helper the CLI uses. Anything read before this point (the world prep
             // above) has to apply the body rules on its own.
+            // The frontend sends none of the extras 1.20.1 cannot run; this keeps a stale
+            // setting out, before anything follows from it.
+            // Nor a chase without the police cars' item models.
+            if !args.mc_version.item_models() {
+                args.police_chase = false;
+            }
+            if !args.mc_version.macros() {
+                args.moving_vehicles = false;
+                args.pedestrians = false;
+                args.body_gravity = false;
+                args.zombie_outbreak = false;
+                args.disasters = false;
+            }
             crate::args::apply_body_defaults(&mut args);
             crate::args::apply_feature_needs(&mut args);
+            // Nor preset facades before 1.21.4.
+            if !args.mc_version.item_models() {
+                args.building_facades = false;
+            }
             crate::y_bounds::apply(&mut args);
             if let Err(e) = crate::args::validate_ground_level(&args, "Ground Level") {
                 eprintln!("{e}");
@@ -3371,9 +3398,12 @@ fn gui_start_generation(
                 _session_lock = Some(session.lock);
                 if args.disable_height_limit && session.created {
                     let (min_y, max_y) = crate::world_utils::TALL_DATAPACK_FULL_RANGE;
-                    if let Err(e) =
-                        crate::world_utils::install_tall_datapack(&world_path, min_y, max_y)
-                    {
+                    if let Err(e) = crate::world_utils::install_tall_datapack(
+                        &world_path,
+                        min_y,
+                        max_y,
+                        crate::java_version::JavaVersion::default(),
+                    ) {
                         let error_msg = format!("Failed to install tall-world datapack: {e}");
                         eprintln!("{error_msg}");
                         emit_gui_error(&error_msg);
@@ -3701,8 +3731,8 @@ fn gui_start_generation(
                     // needed. Without OSM there is nothing to follow, so the sender goes now.
                     let peak_tx = match fetch_result.as_ref() {
                         Ok(raw) => {
-                            let _ =
-                                peak_tx.send(crate::elevation::TerrainHints::from_osm(raw, &args));
+                            let _ = peak_tx
+                                .send(crate::elevation::TerrainHints::from_osm(raw, &args, &peaks));
                             Some(peak_tx)
                         }
                         Err(_) => {

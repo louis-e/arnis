@@ -73,6 +73,15 @@ impl ElevationProvider for Mapterhorn {
         let cache_dir = get_cache_dir(self.name());
         std::fs::create_dir_all(&cache_dir)?;
 
+        // The source coverage beside the tiles: a few small vector tiles. Not waited for when
+        // the tiles fail, so an outage reaches the fallback as soon as before. Otherwise
+        // waited for to the end, so a run comes out the same whenever the coverage arrives;
+        // its short timeouts bound that.
+        let (send, coverage) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let (bbox, dir) = (*bbox, cache_dir.clone());
+            move || send.send(super::mapterhorn_coverage::fetch(&bbox, &dir))
+        });
         let outcome = fetch_tile_pyramid(bbox, zoom, &cache_dir)?;
 
         if outcome.available.is_empty() && outcome.failed_downloads > 0 {
@@ -93,12 +102,29 @@ impl ElevationProvider for Mapterhorn {
             grid_height
         );
 
-        let (height_grid, source_pixels) =
+        let (height_grid, mut source_pixels) =
             sample_grid(bbox, zoom, &outcome, &cache_dir, grid_width, grid_height);
+        match coverage
+            .recv()
+            .unwrap_or_else(|_| Err("its download stopped".to_string()))
+        {
+            // Nothing at all came in, as over the open sea: nothing is known.
+            Ok(coverage) if coverage.is_empty() => {}
+            Ok(coverage) => {
+                mark_surface_model(bbox, &coverage, &mut source_pixels, grid_width, grid_height)
+            }
+            Err(e) => {
+                eprintln!(
+                    "Warning: Mapterhorn's source coverage is unavailable ({e}); its GLO-30 terrain keeps its buildings and trees"
+                );
+                crate::net::note_uncached("elevation coverage (Mapterhorn)");
+            }
+        }
 
         Ok(RawElevationGrid {
             heights_meters: height_grid,
             source_pixels: Some(source_pixels),
+            sea_floor: None,
         })
     }
 }
@@ -665,6 +691,49 @@ fn source_pixel_m(bbox: &LLBBox, z: u8, top_zoom: u8) -> f64 {
     } else {
         px
     }
+}
+
+/// Ground spacing of the lattice the source coverage is read on, and the most points along
+/// its longer side.
+const COVERAGE_LATTICE_M: f64 = 8.0;
+const COVERAGE_LATTICE_MAX: usize = 2048;
+
+/// Marks where the grid read GLO-30, by Mapterhorn's source coverage: where it covers and
+/// no terrain model does. Those cells count at GLO-30's pixel, also where a finer level
+/// had it resampled in along a terrain model's border.
+fn mark_surface_model(
+    bbox: &LLBBox,
+    coverage: &super::mapterhorn_coverage::Coverage,
+    source: &mut SourcePixels,
+    grid_width: usize,
+    grid_height: usize,
+) {
+    if grid_width < 2 || grid_height < 2 || source.height() != grid_height {
+        return;
+    }
+    let cell_m = grid_cell_m(bbox, grid_width, grid_height);
+    let step = ((COVERAGE_LATTICE_M / cell_m).round() as usize)
+        .clamp(1, 8)
+        .max(grid_width.max(grid_height).div_ceil(COVERAGE_LATTICE_MAX));
+    let (cols, rows) = SourcePixels::lattice_dims(grid_width, grid_height, step);
+    let xs: Vec<f64> = (0..cols)
+        .map(|i| {
+            let gx = (i * step).min(grid_width - 1);
+            let lng = bbox.min().lng()
+                + gx as f64 / (grid_width - 1) as f64 * (bbox.max().lng() - bbox.min().lng());
+            (lng + 180.0) / 360.0
+        })
+        .collect();
+    let ys: Vec<f64> = (0..rows)
+        .map(|j| norm_y_for_lat(row_lat(bbox, (j * step).min(grid_height - 1), grid_height)))
+        .collect();
+    let surface: Vec<bool> = coverage.surface_only(&xs, &ys).concat();
+    let share = surface.iter().filter(|&&s| s).count() as f64 / surface.len().max(1) as f64;
+    println!(
+        "Mapterhorn coverage: GLO-30 under {:.0}% of the area, terrain models under the rest",
+        share * 100.0
+    );
+    source.mark_surface_model(grid_width, step, surface, GLO30_M as f32);
 }
 
 /// Sample the grid in row chunks, decoding only the tiles each chunk needs,

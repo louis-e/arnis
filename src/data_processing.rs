@@ -948,11 +948,16 @@ fn process_element(
 }
 
 /// The run's world styles, with the building footprints the ruins need.
-fn world_style<'a>(args: &Args, footprints: Option<&'a CoordinateBitmap>) -> WorldStyle<'a> {
+fn world_style<'a>(
+    args: &Args,
+    footprints: Option<&'a CoordinateBitmap>,
+    ruin_outlines: Option<&'a CoordinateBitmap>,
+) -> WorldStyle<'a> {
     WorldStyle {
         winter: args.winter,
         ruins: args.post_apocalyptic,
         footprints,
+        ruin_outlines,
         bare: (args.mode == GenerationMode::Blueprint).then_some(blueprint::OUTLINE),
     }
 }
@@ -1088,6 +1093,25 @@ pub fn generate_world_with_options(
     // first area of a One World.
     let one_world = args.one_world_run.as_ref();
     let extending = one_world.is_some_and(|run| run.extending);
+    // Set before anything is written: palettes, entities and packs follow it.
+    let java_version = match world_format {
+        WorldFormat::JavaAnvil => args.mc_version,
+        _ => crate::java_version::JavaVersion::default(),
+    };
+    crate::java_version::set_target(java_version);
+    crate::java_version::set_model_numbers(None);
+    if java_version != crate::java_version::JavaVersion::default() && !extending {
+        crate::world_utils::stamp_java_version(&output_path, java_version).map_err(|e| {
+            format!(
+                "Failed to mark the world for Minecraft {}: {e}",
+                java_version.name()
+            )
+        })?;
+        println!(
+            "Writing the world for Minecraft {} and newer.",
+            java_version.name()
+        );
+    }
     // A piece of a job builds `PIECE_HALO_BLOCKS` past its own chunks, so what is rooted
     // there reaches in as it does in a single run, and writes and previews only its own.
     let own_rect = match one_world.and_then(|run| run.unit.as_ref()) {
@@ -1529,8 +1553,11 @@ pub fn generate_world_with_options(
     // Uses a memory-efficient bitmap (~1 bit per coordinate) instead of a HashSet (~24 bytes per coordinate)
     // The walls that come down to the ground among them come in the same pass, each
     // building filled once for both.
-    let (building_footprints, wall_footprints) =
-        flood_fill_cache.collect_building_and_wall_footprints(&elements, &clip_bbox);
+    let mut ruin_outlines = args
+        .post_apocalyptic
+        .then(|| CoordinateBitmap::new(&clip_bbox));
+    let (building_footprints, wall_footprints) = flood_fill_cache
+        .collect_building_and_wall_footprints(&elements, &clip_bbox, ruin_outlines.as_mut());
 
     // Tenants and surrounding areas per building, for interiors furnished by use.
     let interior_uses = if args.interior {
@@ -2165,13 +2192,26 @@ pub fn generate_world_with_options(
             train_network.as_ref(),
             extras.traffic_lights,
             crossings.as_deref(),
+            extras.police,
         );
-        looks.extend(parked_looks(parked_car_models));
         looks.extend(ship_plan.iter().flat_map(|plan| plan.possible_looks()));
+        let parked = parked_looks(parked_car_models);
+        // Numbered before any display is written, so a world gets the same numbers each run.
+        if !java_version.item_models() {
+            crate::java_version::set_model_numbers(Some(crate::java_version::ModelNumbers::new(
+                crate::vehicle_models::item_ids(&looks, &parked),
+            )));
+        }
+        looks.extend(parked);
         crate::mapillary::atlas::reserve(crate::vehicle_models::atlas_px(&looks));
     }
 
     // The elements are gone by the time the pack is written.
+    let police_refuges = if extras.police {
+        crate::element_processing::police::refuges_on_map(&elements)
+    } else {
+        Vec::new()
+    };
     let extras_places = extras.wants_places().then(|| {
         let (mut places, settlement) = crate::datapack::discoveries::collect(&elements, &xzbbox);
         let rel = |x: i32, z: i32| {
@@ -2380,7 +2420,7 @@ pub fn generate_world_with_options(
         let road_regions: HashSet<(i32, i32)> =
             model_regions.iter().copied().chain(spawn_region).collect();
         // The styles read every region's roads, which then go when it is written.
-        let keep_roads = world_style(args, None).is_active();
+        let keep_roads = world_style(args, None, None).is_active();
 
         if eviction_active {
             let (flush_threads, flush_queue) = crate::world_editor::flush_pool_params(
@@ -2713,6 +2753,7 @@ pub fn generate_world_with_options(
             }
 
             let tile_road_overrides = tile_editor.take_road_surface_overrides();
+            let tile_transparent_to_snow = tile_editor.take_transparent_to_snow();
 
             // Emit on whole-percent steps only; the monotonic clamp
             // reconciles these with the merge-side emits.
@@ -2729,6 +2770,7 @@ pub fn generate_world_with_options(
                 tile_tunnel_cells,
                 tile_road_overrides,
                 tile_station_voids,
+                tile_transparent_to_snow,
             )
         };
 
@@ -2789,6 +2831,7 @@ pub fn generate_world_with_options(
                         tile_tunnel_cells,
                         tile_road_overrides,
                         tile_station_voids,
+                        tile_transparent_to_snow,
                     )) = pending.remove(&next_merge)
                     {
                         let merge_start = std::time::Instant::now();
@@ -2813,6 +2856,7 @@ pub fn generate_world_with_options(
                             ),
                             (eviction_active && !keep_roads).then_some(&road_regions),
                         );
+                        editor.merge_transparent_to_snow(tile_transparent_to_snow);
 
                         if eviction_active {
                             // This tile contributes to its own region and its 8 neighbours.
@@ -2860,11 +2904,16 @@ pub fn generate_world_with_options(
                                     editor.style_region(
                                         d.0,
                                         d.1,
-                                        &world_style(args, Some(&building_footprints)),
+                                        &world_style(
+                                            args,
+                                            Some(&building_footprints),
+                                            ruin_outlines.as_ref(),
+                                        ),
                                     );
                                     if keep_roads && !model_regions.contains(&d) {
                                         editor.release_road_surface_overrides(d.0, d.1);
                                     }
+                                    editor.release_transparent_to_snow(d.0, d.1);
                                     if hash_check {
                                         hash_acc = hash_acc
                                             .wrapping_add(editor.region_content_hash(d.0, d.1));
@@ -3156,7 +3205,7 @@ pub fn generate_world_with_options(
     // road mask itself when nothing else was sealed, so releasing it here is what
     // actually frees the bitmap.
     // The styles still read the roads off it, at the end.
-    let styled = world_style(args, None).is_active();
+    let styled = world_style(args, None, None).is_active();
     if !styled {
         editor.release_sealed_surface();
     }
@@ -3250,7 +3299,7 @@ pub fn generate_world_with_options(
     // Every region still in memory is styled here, streaming or not: the ones already
     // flushed were styled on the way out.
     if styled {
-        let style = world_style(args, building_footprints.as_ref());
+        let style = world_style(args, building_footprints.as_ref(), ruin_outlines.as_ref());
         for (rx, rz) in editor.resident_region_keys() {
             editor.style_region(rx, rz, &style);
         }
@@ -3258,6 +3307,7 @@ pub fn generate_world_with_options(
         bench.mark("world_style");
     }
     drop(building_footprints);
+    drop(ruin_outlines);
 
     if eviction_active {
         // Flush deferred (rail-tunnel-touched) regions now the global carve has run on them.
@@ -3345,10 +3395,22 @@ pub fn generate_world_with_options(
         );
         // Every editor is done laying rails, so the record can be read in place.
         let laid = rail_heights.as_ref().and_then(|h| h.lock().ok());
+        let chase = extras
+            .police
+            .then(|| crate::element_processing::cars::Chase {
+                on_map: police_refuges.clone(),
+                spawn: Some(
+                    options
+                        .spawn_point
+                        .unwrap_or_else(|| xzbbox.default_spawn()),
+                )
+                .map(|(x, z)| (f64::from(x), f64::from(z))),
+            });
         match crate::bedrock_addon::vehicles(
             car_network.as_deref(),
             train_network.as_ref(),
             |way, x, z| laid.as_ref().and_then(|m| m.get(&(way, x, z)).copied()),
+            chase.as_ref(),
         ) {
             Some(addon) => {
                 editor.set_bedrock_addon(addon);
@@ -3572,6 +3634,44 @@ pub fn generate_world_with_options(
             _ => Vec::new(),
         };
         extras.crossings = !crossing_functions.is_empty();
+        // The boats are on the train network by now.
+        let mut vehicle_pack = crate::vehicle_models::java_pack(
+            &pack_looks(
+                car_network.as_deref(),
+                train_network.as_ref(),
+                extras.traffic_lights,
+                crossings.as_deref(),
+                extras.police,
+            ),
+            &parked_looks(parked_car_models),
+        );
+        if extras.police {
+            vehicle_pack.extend(crate::element_processing::police::sound_files());
+        }
+        // Where a caught player is brought when the map has no police station or town hall.
+        let chase = extras
+            .police
+            .then(|| crate::element_processing::cars::Chase {
+                on_map: police_refuges,
+                spawn: Some(
+                    options
+                        .spawn_point
+                        .or_else(|| crate::map_item::read_spawn_xz(&output_path))
+                        .unwrap_or_else(|| xzbbox.default_spawn()),
+                )
+                .map(|(x, z)| (f64::from(x), f64::from(z))),
+            });
+        let legacy = (!java_version.item_models()).then(|| {
+            let mut numbers = crate::java_version::model_numbers();
+            let car_numbers = car_network
+                .as_ref()
+                .map(|net| net.model_numbers_storage(&mut |id| numbers.number(id)));
+            crate::datapack::Legacy {
+                version: java_version,
+                numbers,
+                car_numbers,
+            }
+        });
         let ctx = crate::datapack::PackContext {
             extras,
             area: extras_area_name(&output_path, args, llbbox, settlement),
@@ -3603,6 +3703,7 @@ pub fn generate_world_with_options(
                     functions.extend(net.body_functions());
                     functions.push(net.kind_function());
                     functions.push(net.seat_function());
+                    functions.extend(net.driving_files(chase.as_ref()));
                     functions.push((
                         "data/arnis/function/cars/network.mcfunction".to_string(),
                         net.storage_function(),
@@ -3620,16 +3721,8 @@ pub fn generate_world_with_options(
                 .unwrap_or_default(),
             crossing_functions,
             disasters,
-            // The boats are on the train network by now.
-            vehicle_pack: crate::vehicle_models::java_pack(
-                &pack_looks(
-                    car_network.as_deref(),
-                    train_network.as_ref(),
-                    extras.traffic_lights,
-                    crossings.as_deref(),
-                ),
-                &parked_looks(parked_car_models),
-            ),
+            vehicle_pack,
+            legacy,
         };
         match crate::datapack::install(&output_path, &ctx) {
             Ok(()) => println!("Installed the {} data pack.", crate::datapack::PACK_NAME),
@@ -3703,7 +3796,11 @@ fn pack_looks(
     trains: Option<&crate::element_processing::trains::TrainNetwork>,
     signals: bool,
     crossings: Option<&crate::element_processing::level_crossings::CrossingPlan>,
+    police: bool,
 ) -> Vec<crate::vehicle_models::Look> {
+    let police = police
+        .then(crate::element_processing::police::looks)
+        .unwrap_or_default();
     cars.iter()
         .flat_map(|net| net.java_looks())
         .chain(trains.iter().flat_map(|net| net.java_looks()))
@@ -3714,6 +3811,7 @@ fn pack_looks(
                 .flatten(),
         )
         .chain(crossings.iter().flat_map(|plan| plan.looks()))
+        .chain(police)
         .collect()
 }
 
