@@ -1,0 +1,25 @@
+{
+  "name": "arnis",
+  "description": "Agent skills marketplace for Arnis",
+  "owner": {
+    "name": "louis-e",
+    "url": "https://github.com/louis-e"
+  },
+  "plugins": [
+    {
+      "name": "arnis",
+      "source": "./plugins/arnis",
+      "description": "Generate real-world Minecraft, Bedrock, Luanti, and Hytale worlds with the Arnis CLI, and contribute to the Rust codebase.",
+      "category": "development",
+      "keywords": [
+        "arnis",
+        "minecraft",
+        "openstreetmap",
+        "world-generation",
+        "cli",
+        "rust",
+        "agent-skills"
+      ]
+    }
+  ]
+}
