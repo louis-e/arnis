@@ -11444,6 +11444,8 @@ struct LiningPlan<'a> {
     inner_of: FnvHashMap<(i32, i32), Vec<usize>>,
     door_path: FnvHashSet<(i32, i32)>,
     memo: RefCell<LiningMemo>,
+    /// Per column and storey: any glass, and glass that looks into the room.
+    glass: RefCell<FnvHashMap<(usize, i32), (bool, bool)>>,
 }
 
 impl<'a> LiningPlan<'a> {
@@ -11532,6 +11534,7 @@ impl<'a> LiningPlan<'a> {
             inner_of,
             door_path,
             memo: RefCell::new(FnvHashMap::default()),
+            glass: RefCell::new(FnvHashMap::default()),
         }
     }
 
@@ -11548,16 +11551,25 @@ impl<'a> LiningPlan<'a> {
         lo..=hi
     }
 
-    /// Glass of column `j` in storey `s` that looks into the room: not a door's own rows, not a shop or lobby.
-    fn glazed_in(&self, j: usize, s: i32) -> bool {
+    fn glass_of(&self, j: usize, s: i32) -> (bool, bool) {
+        if let Some(&v) = self.glass.borrow().get(&(j, s)) {
+            return v;
+        }
         let c = self.config;
         let col = self.facades[j];
         let shop = c.shopfront_column(col);
-        self.rows(s).any(|r| {
-            glazed_at(r, c, col)
-                && !(self.doors[j] && r <= c.start_y_offset + 2)
-                && !(shop && r <= c.lobby_top())
-        })
+        let mut v = (false, false);
+        for r in self.rows(s).filter(|&r| glazed_at(r, c, col)) {
+            v.0 = true;
+            v.1 |= !(self.doors[j] && r <= c.start_y_offset + 2) && !(shop && r <= c.lobby_top());
+        }
+        self.glass.borrow_mut().insert((j, s), v);
+        v
+    }
+
+    /// Glass of column `j` in storey `s` that looks into the room: not a door's own rows, not a shop or lobby.
+    fn glazed_in(&self, j: usize, s: i32) -> bool {
+        self.glass_of(j, s).1
     }
 
     fn panel(&self, i: usize, s: i32) -> Option<(i32, i32)> {
@@ -11592,11 +11604,8 @@ impl<'a> LiningPlan<'a> {
         let taken = |cell: &(i32, i32)| {
             (s == 0 && self.door_path.contains(cell))
                 || self.inner_of.get(cell).is_some_and(|js| {
-                    js.iter().any(|&j| {
-                        j != i
-                            && ((s == 0 && self.doors[j])
-                                || self.rows(s).any(|r| glazed_at(r, c, self.facades[j])))
-                    })
+                    js.iter()
+                        .any(|&j| j != i && ((s == 0 && self.doors[j]) || self.glass_of(j, s).0))
                 })
         };
         self.cells[i]
