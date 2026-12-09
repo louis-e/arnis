@@ -62,6 +62,12 @@ pub fn render(key: &DecalKey, preview: Option<&PreviewRaster>) -> Canvas {
         // The front is the whole face of the cabinet, so no frame round it.
         DecalKey::Machine(name) => blit_art(&mut canvas, machines::asset(name), "machine"),
         DecalKey::LocalMap { x, z } => local_map(&mut canvas, *x, *z, preview),
+        DecalKey::PisteBoard { mark, number, name } => {
+            templates::piste_board(&mut canvas, *mark, number, name)
+        }
+        DecalKey::PisteMarker { colour, number } => {
+            templates::piste_marker(&mut canvas, *colour, number)
+        }
     }
     canvas
 }

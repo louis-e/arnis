@@ -551,6 +551,8 @@ pub fn generate_ground_region(
                                 None,
                             ));
                     let mut did_underfill = false;
+                    // A ski run lays groomed snow whatever the ground would be.
+                    let piste = editor.piste_ground(x, z);
 
                     // Mapped stone under snow or on bare ground snows and screes like the ground.
                     let has_existing_stone =
@@ -565,7 +567,7 @@ pub fn generate_ground_region(
                     // Determine surface and under-block material for this column.
                     // steep_override means we always compute & place the right blocks,
                     // even if OSM already placed something here.
-                    if steep_override || !has_existing_stone {
+                    if steep_override || piste.is_some() || !has_existing_stone {
                         // Handle ESA water with variable depth as a special case.
                         // Use bilinear interpolation of the water grid to produce
                         // organic shorelines instead of rectangular grid-cell edges.
@@ -696,7 +698,9 @@ pub fn generate_ground_region(
                             if glacier {
                                 snow_depth = terrain_surface::glacier_depth(snow_depth);
                             }
-                            let snow = if planetary_body.is_some()
+                            let snow = if piste.is_some() {
+                                terrain_surface::Snow::Block
+                            } else if planetary_body.is_some()
                                 || snow_depth < terrain_surface::SNOW_MIN_DEPTH
                             {
                                 terrain_surface::Snow::None
@@ -925,7 +929,7 @@ pub fn generate_ground_region(
                             // claimed: no surface placed, nothing sealed, no footprint;
                             // and only in towns, gardens, parks and woods, where its
                             // lawn and paving are what the laser tells apart.
-                            let survey_owned = if has_survey {
+                            let survey_owned = if has_survey && piste.is_none() {
                                 ground.survey_cell(coord).filter(|_| {
                                     (!has_land_cover
                                         || crate::survey::place::claims_cover(cover_here))
@@ -986,7 +990,20 @@ pub fn generate_ground_region(
                                 && (steep_override
                                     || !editor.block_exists_absolute(x, ground_y, z));
 
-                            if steep_override {
+                            // Snow faces where the run steps down, not rock.
+                            let under_block = if piste.is_some() {
+                                SNOW_BLOCK
+                            } else {
+                                under_block
+                            };
+                            if let Some(kind) = piste {
+                                cropland_plot = None;
+                                let rise = terrain_enabled
+                                    .then(|| ground.level_exact(coord) - f64::from(ground_y) + 0.5);
+                                crate::element_processing::pistes::lay_snow(
+                                    editor, x, ground_y, z, rise, kind,
+                                );
+                            } else if steep_override {
                                 // Force-replace existing OSM blocks on steep terrain
                                 // Use blacklist to avoid replacing water/bedrock and
                                 // common hard surfaces (roads/buildings). WHITE_CONCRETE
@@ -1048,7 +1065,10 @@ pub fn generate_ground_region(
                             let surface_is_water = top == Some(WATER);
 
                             // Streets a block below their sidewalks, edged by a stair curb.
-                            let shift = if surface_is_water || building_footprints.contains(x, z) {
+                            let shift = if surface_is_water
+                                || building_footprints.contains(x, z)
+                                || piste.is_some()
+                            {
                                 0
                             } else {
                                 // A mapped sidewalk by a sunk street is one whatever the land
@@ -1102,6 +1122,7 @@ pub fn generate_ground_region(
                             // surfaces only get a dusting.
                             // A curb stair or a ramp's half slab holds no snow layer in the game.
                             if snow != terrain_surface::Snow::None
+                                && piste.is_none()
                                 && !surface_is_water
                                 && !blend_is_water
                                 && !top.is_some_and(|b| {
