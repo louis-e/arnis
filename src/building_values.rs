@@ -37,7 +37,7 @@ use crate::element_processing::subprocessor::interior::uses::{parse_level, use_f
 use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedNode};
 use crate::projection::ProjectionSpec;
 use colored::Colorize;
-use fnv::FnvHashMap;
+use fnv::{FnvHashMap, FnvHashSet};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -220,6 +220,17 @@ impl BuildingValues {
         );
     }
 
+    fn wanted(&self) -> Wanted {
+        Wanted {
+            ids: self
+                .records
+                .iter()
+                .filter_map(|(r, _)| r.osm.as_deref().and_then(osm_key))
+                .collect(),
+            cells: self.records.iter().map(|(_, xz)| Grid::cell(*xz)).collect(),
+        }
+    }
+
     /// A record goes to the building its OSM id names, if the anchor lies inside it and the
     /// areas agree within a factor of two; else to the smallest building around the anchor
     /// whose area agrees. Each building takes one record, id matches first, then file order.
@@ -233,7 +244,7 @@ impl BuildingValues {
         if self.records.is_empty() {
             return applied;
         }
-        let outlines = outlines(elements, xzbbox, scale);
+        let outlines = outlines(elements, xzbbox, scale, &self.wanted());
         let grid = Grid::new(&outlines);
         let mut by_id: FnvHashMap<(Kind, u64), Vec<usize>> = FnvHashMap::default();
         for (i, o) in outlines.iter().enumerate() {
@@ -331,33 +342,28 @@ struct Outline {
     area_m2: f64,
 }
 
+/// Nodes sit at the corner of their block; the anchor is not rounded.
+fn point(n: &ProcessedNode) -> (f64, f64) {
+    (f64::from(n.x) + 0.5, f64::from(n.z) + 0.5)
+}
+
+fn ring_points(nodes: &[ProcessedNode]) -> Vec<(f64, f64)> {
+    nodes.iter().map(point).collect()
+}
+
 impl Outline {
     fn new(
         index: usize,
         key: (Kind, u64),
-        rings: Vec<Vec<ProcessedNode>>,
-        holes: Vec<Vec<ProcessedNode>>,
+        rings: Vec<Vec<(f64, f64)>>,
+        holes: Vec<Vec<(f64, f64)>>,
         scale: f64,
     ) -> Option<Self> {
-        // Nodes sit at the corner of their block; the anchor is not rounded.
-        let points = |ring: Vec<ProcessedNode>| -> Vec<(f64, f64)> {
-            ring.iter()
-                .map(|n| (f64::from(n.x) + 0.5, f64::from(n.z) + 0.5))
-                .collect()
-        };
-        let rings: Vec<_> = rings
-            .into_iter()
-            .filter(|r| r.len() >= 4)
-            .map(points)
-            .collect();
+        let rings: Vec<_> = rings.into_iter().filter(|r| r.len() >= 4).collect();
         if rings.is_empty() {
             return None;
         }
-        let holes: Vec<_> = holes
-            .into_iter()
-            .filter(|r| r.len() >= 4)
-            .map(points)
-            .collect();
+        let holes: Vec<_> = holes.into_iter().filter(|r| r.len() >= 4).collect();
         let (mut min, mut max) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
         for &(x, z) in rings.iter().flatten() {
             min = (min.0.min(x), min.1.min(z));
@@ -412,28 +418,72 @@ fn is_outline(tags: &HashMap<String, String>) -> bool {
     tags.get("building").is_some_and(|v| v != "no") && !tags.contains_key("building:part")
 }
 
-fn outlines(elements: &[ProcessedElement], xzbbox: &XZBBox, scale: f64) -> Vec<Outline> {
+/// What a record can reach: the buildings it names and the grid cells of the anchors.
+struct Wanted {
+    ids: FnvHashSet<(Kind, u64)>,
+    cells: FnvHashSet<(i64, i64)>,
+}
+
+impl Wanted {
+    fn reaches<'a>(
+        &self,
+        key: (Kind, u64),
+        nodes: impl Iterator<Item = &'a ProcessedNode>,
+    ) -> bool {
+        if self.ids.contains(&key) {
+            return true;
+        }
+        let (mut min, mut max) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+        for (x, z) in nodes.map(point) {
+            min = (min.0.min(x), min.1.min(z));
+            max = (max.0.max(x), max.1.max(z));
+        }
+        if min.0 > max.0 {
+            return false;
+        }
+        let (a, b) = (Grid::cell(min), Grid::cell(max));
+        (a.0..=b.0).any(|bx| (a.1..=b.1).any(|bz| self.cells.contains(&(bx, bz))))
+    }
+}
+
+/// The whole buildings a record can reach; the rest of a large world is never copied.
+fn outlines(
+    elements: &[ProcessedElement],
+    xzbbox: &XZBBox,
+    scale: f64,
+    wanted: &Wanted,
+) -> Vec<Outline> {
     let mut out = Vec::new();
     for (index, element) in elements.iter().enumerate() {
         match element {
             ProcessedElement::Way(way) if is_outline(&way.tags) => {
+                let key = (Kind::Way, way.id);
                 let closed = way.nodes.len() >= 4
                     && way.nodes.first().map(|n| (n.x, n.z))
                         == way.nodes.last().map(|n| (n.x, n.z));
-                if closed {
+                if closed && wanted.reaches(key, way.nodes.iter()) {
                     out.extend(Outline::new(
                         index,
-                        (Kind::Way, way.id),
-                        vec![way.nodes.clone()],
+                        key,
+                        vec![ring_points(&way.nodes)],
                         Vec::new(),
                         scale,
                     ));
                 }
             }
             ProcessedElement::Relation(rel) if is_outline(&rel.tags) => {
+                let key = (Kind::Relation, rel.id);
+                let outer = rel
+                    .members
+                    .iter()
+                    .filter(|m| m.role == ProcessedMemberRole::Outer)
+                    .flat_map(|m| m.way.nodes.iter());
+                if !wanted.reaches(key, outer) {
+                    continue;
+                }
                 let rings: Vec<_> = relation_outer_rings(rel, xzbbox)
                     .into_iter()
-                    .map(|(_, ring)| ring)
+                    .map(|(_, ring)| ring_points(&ring))
                     .collect();
                 if rings.is_empty() {
                     continue;
@@ -445,14 +495,11 @@ fn outlines(elements: &[ProcessedElement], xzbbox: &XZBBox, scale: f64) -> Vec<O
                         .map(|m| m.way.nodes.clone())
                         .collect(),
                     xzbbox,
-                );
-                out.extend(Outline::new(
-                    index,
-                    (Kind::Relation, rel.id),
-                    rings,
-                    holes,
-                    scale,
-                ));
+                )
+                .iter()
+                .map(|ring| ring_points(ring))
+                .collect();
+                out.extend(Outline::new(index, key, rings, holes, scale));
             }
             _ => {}
         }
@@ -503,6 +550,10 @@ fn mapped_street_shops(
         let ProcessedElement::Node(node) = element else {
             continue;
         };
+        let xz = point(node);
+        if grid.near(xz).next().is_none() {
+            continue;
+        }
         let Some(use_) = use_from_tags(&node.tags) else {
             continue;
         };
@@ -515,7 +566,6 @@ fn mapped_street_shops(
         if street_shops(&[tenant]).is_empty() {
             continue;
         }
-        let xz = (f64::from(node.x) + 0.5, f64::from(node.z) + 0.5);
         for o in grid.near(xz) {
             if outlines[o].contains(xz) {
                 found[o] = true;
@@ -1054,6 +1104,21 @@ mod tests {
         ];
         values(&[(r#"{"shop": false}"#, (5.0, 5.0))]).apply_quietly(&mut elements, &world(), 1.0);
         assert_eq!(get(elements[0].tags(), "shop"), Some("no"));
+    }
+
+    #[test]
+    fn only_buildings_a_record_can_reach_are_read() {
+        let elements = vec![
+            ProcessedElement::Way(rect_way(1, 0, 0, 9, 9, &[("building", "yes")])),
+            ProcessedElement::Way(rect_way(2, 100, 100, 109, 109, &[("building", "yes")])),
+            ProcessedElement::Way(rect_way(3, 150, 150, 159, 159, &[("building", "yes")])),
+        ];
+        let v = values(&[(r#"{"osm": "way/3"}"#, (5.0, 5.0))]);
+        let read: Vec<u64> = outlines(&elements, &world(), 1.0, &v.wanted())
+            .iter()
+            .map(|o| o.key.1)
+            .collect();
+        assert_eq!(read, vec![1, 3]);
     }
 
     #[test]
