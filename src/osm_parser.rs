@@ -145,6 +145,40 @@ fn filter_tags(mut tags: HashMap<String, String>) -> HashMap<String, String> {
     tags
 }
 
+/// The piste tags each member way of a `route=piste` relation takes where it has none.
+fn piste_route_tags(relations: &[OsmElement]) -> HashMap<u64, Vec<(String, String)>> {
+    let mut out: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+    for rel in relations {
+        let Some(tags) = &rel.tags else { continue };
+        if tags.get("type").map(String::as_str) != Some("route")
+            || tags.get("route").map(String::as_str) != Some("piste")
+        {
+            continue;
+        }
+        let mut route: Vec<(String, String)> = [
+            "piste:type",
+            "piste:difficulty",
+            "piste:grooming",
+            "piste:width",
+        ]
+        .iter()
+        .filter_map(|&k| tags.get(k).map(|v| (k.to_string(), v.clone())))
+        .collect();
+        for (key, fallback) in [("piste:name", "name"), ("piste:ref", "ref")] {
+            if let Some(v) = tags.get(key).or_else(|| tags.get(fallback)) {
+                route.push((key.to_string(), v.clone()));
+            }
+        }
+        if !route.iter().any(|(k, _)| k == "piste:type") {
+            continue;
+        }
+        for m in rel.members.iter().filter(|m| m.r#type == "way") {
+            out.entry(m.r#ref).or_insert_with(|| route.clone());
+        }
+    }
+    out
+}
+
 /// Natural values naming a region, like a peninsula, rather than what covers the ground.
 fn is_landform(natural: &str) -> bool {
     matches!(
@@ -1156,6 +1190,7 @@ pub fn parse_osm_data(
     // Both are added once the source tags are filtered, which drops every arnis: key.
     let inheritance =
         PartInheritance::new(&data.ways, &data.relations, &part_groups, &relation_parts);
+    let piste_routes = piste_route_tags(&data.relations);
     let parts_tops = lower_outlines_under_parts(
         &mut data.ways,
         &data.nodes,
@@ -1249,6 +1284,11 @@ pub fn parse_osm_data(
         // Clip the way to bbox to reduce node count dramatically
         let mut tags = filter_tags(element.tags.unwrap_or_default());
         inheritance.apply_to_way(element.id, &mut tags);
+        if let Some(route) = piste_routes.get(&element.id) {
+            for (k, v) in route {
+                tags.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
         mark_grounds_area(&mut tags, || (vec![nodes.clone()], Vec::new()));
         if let Some(top) = parts_tops.get(&element.id) {
             tags.insert(PARTS_TOP_TAG.to_string(), top.clone());
@@ -3398,6 +3438,7 @@ fn is_water_element(tags: &HashMap<String, String>) -> bool {
 /// decks and mounds.
 fn is_filled_area_relation(tags: &HashMap<String, String>) -> bool {
     tags.contains_key("natural")
+        || tags.contains_key("piste:type")
         || tags.contains_key("landuse")
         || tags.contains_key("leisure")
         || crate::element_processing::parking_lots::is_surface_lot(tags)
@@ -6208,6 +6249,50 @@ mod lifecycle_tests {
         assert!(!road.contains_key("ref:bygningsnr"));
         let road = filter_tags(tags(&[("highway", "residential"), ("source", "Bing")]));
         assert!(!road.contains_key("source"));
+    }
+
+    #[test]
+    fn route_piste_members_take_the_route_tags_they_lack() {
+        let member = |id| OsmMember {
+            r#type: "way".into(),
+            r#ref: id,
+            r#role: String::new(),
+        };
+        let route = OsmElement {
+            r#type: "relation".into(),
+            id: 9,
+            lat: None,
+            lon: None,
+            nodes: None,
+            tags: Some(tags(&[
+                ("type", "route"),
+                ("route", "piste"),
+                ("piste:type", "nordic"),
+                ("piste:grooming", "classic+skating"),
+                ("name", "Wildmoosloipe"),
+                ("ref", "W1"),
+            ])),
+            members: vec![member(1), member(2)],
+        };
+        let routes = piste_route_tags(&[route]);
+        let of = |id| routes[&id].iter().cloned().collect::<HashMap<_, _>>();
+        assert_eq!(of(1)["piste:type"], "nordic");
+        assert_eq!(of(2)["piste:name"], "Wildmoosloipe");
+        assert_eq!(of(2)["piste:ref"], "W1");
+        assert!(!routes.contains_key(&3));
+        let bus = OsmElement {
+            tags: Some(tags(&[("type", "route"), ("route", "bus")])),
+            ..OsmElement {
+                r#type: "relation".into(),
+                id: 10,
+                lat: None,
+                lon: None,
+                nodes: None,
+                tags: None,
+                members: vec![member(4)],
+            }
+        };
+        assert!(piste_route_tags(&[bus]).is_empty());
     }
 
     #[test]

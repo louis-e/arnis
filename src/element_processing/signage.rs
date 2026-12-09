@@ -98,7 +98,7 @@ impl SignageContext {
     }
 
     /// Records one placed sign of `kind` at an absolute position.
-    fn note(&self, kind: &'static str, x: i32, y: i32, z: i32) {
+    pub(crate) fn note(&self, kind: &'static str, x: i32, y: i32, z: i32) {
         if let Ok(mut r) = self.report.lock() {
             let (count, samples) = r.entry(kind).or_default();
             *count += 1;
@@ -930,6 +930,9 @@ fn keys_for_element(
             if way.nodes.len() > 2 {
                 keys.extend(power_sign(tags));
             }
+            keys.extend(crate::element_processing::pistes::decal_keys(
+                element, region,
+            ));
         }
         ProcessedElement::Relation(_) => {}
     }

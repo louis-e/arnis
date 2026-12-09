@@ -1744,6 +1744,30 @@ pub fn generate_world_with_options(
     editor.set_mapped_cranes(Arc::clone(&mapped_cranes));
     let clear_corridors = Arc::new(aerialways::clear_corridors(&elements, &xzbbox));
     editor.set_clear_corridors(Arc::clone(&clear_corridors));
+    // Ski runs, planned whole so their snow, aisles and poles agree across the tiles.
+    let piste_index = {
+        let height = |x: i32, z: i32| editor.get_ground_level(x, z);
+        Arc::new(pistes::PisteIndex::build(
+            &elements,
+            &pistes::Inputs {
+                xzbbox: &xzbbox,
+                scale: args.scale,
+                region: crate::decals::region::SignRegion::detect(
+                    (anchor.min().lat() + anchor.max().lat()) / 2.0,
+                    (anchor.min().lng() + anchor.max().lng()) / 2.0,
+                ),
+                winter: args.winter,
+                carriageway: &carriageway,
+                footprints: &building_footprints,
+                water: &water_areas,
+                height: &height,
+            },
+        ))
+    };
+    if let Some(line) = piste_index.summary() {
+        println!("{line}");
+    }
+    editor.set_pistes(Arc::clone(&piste_index));
     // The laser's trees stand where it saw them, crowns over a pool or a stream
     // included, which would hide what OSM maps there. With measured trees, trees
     // keep a block clear of mapped water (see `tree::Tree::build`); a run without
@@ -2547,6 +2571,7 @@ pub fn generate_world_with_options(
             }
             tile_editor.set_mapped_cranes(Arc::clone(&mapped_cranes));
             tile_editor.set_clear_corridors(Arc::clone(&clear_corridors));
+            tile_editor.set_pistes(Arc::clone(&piste_index));
             if let Some(keep) = &tree_keep_clear {
                 tile_editor.set_tree_keep_clear(Arc::clone(keep));
             }
@@ -2659,6 +2684,7 @@ pub fn generate_world_with_options(
                 &mut tile_station_voids,
                 args.post_apocalyptic,
             );
+            piste_index.place(&mut tile_editor);
 
             // Per-tile ground + ore + ESA-water over strict bounds (parallel);
             // neighbour reads use the editor halo from intersection assignment.
@@ -3146,6 +3172,7 @@ pub fn generate_world_with_options(
         process_pb.inc(element_counter % pb_batch_size);
         process_pb.finish();
         stations.render(&mut editor, &mut station_voids, args.post_apocalyptic);
+        piste_index.place(&mut editor);
         bench.mark("elements_sequential");
     }
 

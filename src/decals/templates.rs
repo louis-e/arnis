@@ -4,7 +4,9 @@
 use super::draw::{colors::*, darker, Canvas, TILE};
 use super::font::{fit_text, Font, FontSize, TextLayout};
 use super::region::BladeStyle;
-use super::registry::{ShieldStyle, SpeedStyle, TextStyle, TrafficSign};
+use super::registry::{
+    PisteColour, PisteMark, PisteSymbol, ShieldStyle, SpeedStyle, TextStyle, TrafficSign,
+};
 
 /// Deterministic small hash for picking a scheme from a string.
 fn str_hash(s: &str) -> u32 {
@@ -577,6 +579,101 @@ pub fn route_shield(canvas: &mut Canvas, style: ShieldStyle, text: &str) {
     }
 }
 
+/// Board at the top of a ski run, two tiles wide: rating and number, then the name.
+pub fn piste_board(canvas: &mut Canvas, mark: PisteMark, number: &str, name: &str) {
+    let (w, h) = (canvas.w as i32, canvas.h as i32);
+    let (plate, fg, border) = match mark {
+        PisteMark::Plate(colour) => {
+            let plate = piste_colour(colour);
+            let fg = if matches!(colour, PisteColour::Yellow | PisteColour::Orange) {
+                NEAR_BLACK
+            } else {
+                WHITE
+            };
+            (plate, fg, WHITE)
+        }
+        PisteMark::Symbol(_) => (WHITE, NEAR_BLACK, NEAR_BLACK),
+    };
+    canvas.rounded_rect(4, 4, w - 8, h - 8, 10, plate);
+    canvas.stroke_rounded_rect(4, 4, w - 8, h - 8, 10, 4, border);
+    // The rating sits in the left square, the name takes the rest.
+    let badge = !number.is_empty() || matches!(mark, PisteMark::Symbol(_));
+    let text_x0 = if badge { h } else { 14 };
+    if let PisteMark::Symbol(symbol) = mark {
+        piste_symbol(canvas, symbol, h / 2, h / 2);
+        if !number.is_empty() {
+            let ink = if matches!(symbol, PisteSymbol::OrangeOval) {
+                NEAR_BLACK
+            } else {
+                WHITE
+            };
+            if let Some(l) = fit_text(number, 40, 30, FontSize::S28, false) {
+                l.draw_centered(canvas, h / 2, h / 2, ink);
+            }
+        }
+    } else if !number.is_empty() {
+        if let Some(l) = fit_text(number, h - 28, h - 28, FontSize::S64, false) {
+            l.draw_centered(canvas, h / 2, h / 2, fg);
+        }
+        canvas.fill_rect(h - 2, 18, 4, h - 36, fg);
+    }
+    if !name.is_empty() {
+        let (x0, x1) = (text_x0 + 8, w - 16);
+        if let Some(l) = fit_or_abbreviate(name, x1 - x0, h - 28, FontSize::S44, true) {
+            l.draw_centered(canvas, (x0 + x1) / 2, h / 2, fg);
+        }
+    }
+}
+
+/// Round marker along a ski run: its number on a disc in the run's colour.
+pub fn piste_marker(canvas: &mut Canvas, colour: PisteColour, number: &str) {
+    let c = TILE as i32 / 2;
+    let fg = if matches!(colour, PisteColour::Yellow | PisteColour::Orange) {
+        NEAR_BLACK
+    } else {
+        WHITE
+    };
+    canvas.disc(c, c, 60, WHITE);
+    canvas.disc(c, c, 54, piste_colour(colour));
+    if let Some(l) = fit_text(number, 84, 70, FontSize::S64, false) {
+        l.draw_centered(canvas, c, c, fg);
+    }
+}
+
+/// Map colour of a ski run's rating.
+fn piste_colour(colour: PisteColour) -> u8 {
+    match colour {
+        PisteColour::Green => SIGN_GREEN,
+        PisteColour::Blue => BLUE,
+        PisteColour::Red => BRIGHT_RED,
+        PisteColour::Black => NEAR_BLACK,
+        PisteColour::Orange => ORANGE,
+        PisteColour::Yellow => YELLOW,
+    }
+}
+
+/// A North American trail rating symbol centred on (cx, cy).
+fn piste_symbol(canvas: &mut Canvas, symbol: PisteSymbol, cx: i32, cy: i32) {
+    let r = 36;
+    let diamond = |canvas: &mut Canvas, x: i32, r: i32| {
+        let (x, y, r) = (x as f32, cy as f32, r as f32);
+        canvas.polygon(
+            &[(x, y - r), (x + r, y), (x, y + r), (x - r, y)],
+            NEAR_BLACK,
+        );
+    };
+    match symbol {
+        PisteSymbol::GreenCircle => canvas.disc(cx, cy, r, SIGN_GREEN),
+        PisteSymbol::BlueSquare => canvas.fill_rect(cx - 30, cy - 30, 60, 60, BLUE),
+        PisteSymbol::BlackDiamond => diamond(canvas, cx, r + 4),
+        PisteSymbol::DoubleBlackDiamond => {
+            diamond(canvas, cx - 18, 24);
+            diamond(canvas, cx + 18, 24);
+        }
+        PisteSymbol::OrangeOval => canvas.rounded_rect(cx - 40, cy - 26, 80, 52, 26, ORANGE),
+    }
+}
+
 /// Fills a tile with a solid pictogram-style plate for asset-less fallbacks (unused icons).
 #[allow(dead_code)]
 pub fn blank_plate(canvas: &mut Canvas, color: u8) {
@@ -602,6 +699,39 @@ mod tests {
             .flat_map(|y| (0..c.w as i32).map(move |x| (x, y)))
             .filter(|&(x, y)| c.get(x, y) != TRANSPARENT)
             .count()
+    }
+
+    #[test]
+    fn piste_boards_show_the_rating_then_the_name() {
+        let board = |mark, number: &str, name: &str| {
+            let mut c = Canvas::new(2, 1);
+            piste_board(&mut c, mark, number, name);
+            c
+        };
+        let blue = board(PisteMark::Plate(PisteColour::Blue), "21", "Streif");
+        assert_eq!(blue.get(64, 10), BLUE);
+        // The number is printed in white on the left square, the name on the rest.
+        let white = |c: &Canvas, x0: i32, x1: i32| {
+            (x0..x1)
+                .flat_map(|x| (20..108).map(move |y| (x, y)))
+                .filter(|&(x, y)| c.get(x, y) == WHITE)
+                .count()
+        };
+        assert!(white(&blue, 20, 108) > 100 && white(&blue, 140, 240) > 100);
+        let symbol = board(
+            PisteMark::Symbol(PisteSymbol::BlueSquare),
+            "",
+            "Lower Ripsaw",
+        );
+        assert_eq!(symbol.get(64, 64), BLUE);
+        assert_eq!(symbol.get(200, 10), WHITE);
+        assert!(
+            inked(&board(
+                PisteMark::Plate(PisteColour::Yellow),
+                "",
+                "Skiroute"
+            )) > 0
+        );
     }
 
     #[test]

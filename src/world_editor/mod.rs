@@ -336,6 +336,8 @@ pub struct WorldEditor<'a> {
     mapped_cranes: Option<Arc<Vec<(i32, i32)>>>,
     /// Lift lines and terminals, kept free of trees.
     clear_corridors: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
+    /// Ski runs, shared with the tile editors.
+    pistes: Option<Arc<crate::element_processing::pistes::PisteIndex>>,
     /// Mapped water the measured trees keep clear of (see `tree_keep_clear`).
     tree_keep_clear: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
     /// The bed of track laid at grade, ballast on either side of the rails.
@@ -498,6 +500,7 @@ impl<'a> WorldEditor<'a> {
             standing_trunks: None,
             mapped_cranes: None,
             clear_corridors: None,
+            pistes: None,
             tree_keep_clear: None,
             rail_bed: None,
             stations: None,
@@ -598,6 +601,7 @@ impl<'a> WorldEditor<'a> {
             standing_trunks: None,
             mapped_cranes: None,
             clear_corridors: None,
+            pistes: None,
             tree_keep_clear: None,
             rail_bed: None,
             stations: None,
@@ -698,6 +702,7 @@ impl<'a> WorldEditor<'a> {
             standing_trunks: None,
             mapped_cranes: None,
             clear_corridors: None,
+            pistes: None,
             tree_keep_clear: None,
             rail_bed: None,
             stations: None,
@@ -1136,15 +1141,31 @@ impl<'a> WorldEditor<'a> {
         self.tree_keep_clear.as_deref()
     }
 
-    /// True where a lift line or terminal, a track or a platform keeps trees off.
+    /// True where a lift line or terminal, a ski run, a track or a platform keeps trees off.
     pub fn in_clear_corridor(&self, x: i32, z: i32) -> bool {
         self.clear_corridors
             .as_ref()
             .is_some_and(|m| !m.is_empty() && m.contains(x, z))
+            || self.pistes.as_ref().is_some_and(|p| p.in_aisle(x, z))
             || self
                 .stations
                 .as_ref()
                 .is_some_and(|s| s.keeps_trees_off(x, z))
+    }
+
+    /// Sets the ski runs (shared across the main and tile editors).
+    pub fn set_pistes(&mut self, pistes: Arc<crate::element_processing::pistes::PisteIndex>) {
+        self.pistes = (!pistes.is_empty()).then_some(pistes);
+    }
+
+    /// The snow a ski run lays at (x, z), if one runs there.
+    #[inline]
+    pub fn piste_ground(
+        &self,
+        x: i32,
+        z: i32,
+    ) -> Option<crate::element_processing::pistes::PisteGround> {
+        self.pistes.as_ref()?.ground(x, z)
     }
 
     /// Sets the stations (shared across the main and tile editors).
