@@ -10953,7 +10953,7 @@ fn build_wall_ring(
     building_passages: &CoordinateBitmap,
     facade: &FacadePlan,
     floor_cells: Option<&FnvHashSet<(i32, i32)>>,
-    lining_footprints: Option<&CoordinateBitmap>,
+    lining_site: Option<(&CoordinateBitmap, &CellSet)>,
 ) -> (Vec<(i32, i32)>, i32, Vec<WallSegmentKind>) {
     // Count of generated wall coordinates; the caller only needs to know the ring is non-empty.
     let mut corner_count: i32 = 0;
@@ -10974,7 +10974,7 @@ fn build_wall_ring(
         building_passages,
         floor_cells,
         &ring_cells,
-        lining_footprints,
+        lining_site,
     );
 
     for (i, (wc, footing)) in columns.iter().zip(&footings).enumerate() {
@@ -11429,7 +11429,7 @@ impl<'a> LiningPlan<'a> {
         building_passages: &CoordinateBitmap,
         floor_cells: Option<&FnvHashSet<(i32, i32)>>,
         ring_cells: &FnvHashSet<(i32, i32)>,
-        footprints: Option<&CoordinateBitmap>,
+        site: Option<(&CoordinateBitmap, &CellSet)>,
     ) -> Self {
         let facades: Vec<ColumnFacade> = columns.iter().map(|c| c.facade(facade)).collect();
         let doors: Vec<bool> = columns.iter().map(|c| facade.is_door(c.x, c.z)).collect();
@@ -11447,12 +11447,12 @@ impl<'a> LiningPlan<'a> {
                 door_path.insert((inner.0 - c.normal.0, inner.1 - c.normal.1));
             }
         }
-        let lined = config.lined_windows() && floor_cells.is_some() && footprints.is_some();
+        let lined = config.lined_windows() && floor_cells.is_some() && site.is_some();
         let cells = columns
             .iter()
             .zip(&facades)
             .map(|(c, col)| {
-                let (f, fp) = (floor_cells?, footprints?);
+                let (f, (fp, siblings)) = (floor_cells?, site?);
                 if !lined
                     || c.normal == (0, 0)
                     || config.is_flat_column(c.x, c.z)
@@ -11471,6 +11471,11 @@ impl<'a> LiningPlan<'a> {
                         !fp.contains(p.0, p.1) || f.contains(&p) || ring_cells.contains(&p)
                     })
                 });
+                // A sibling part's wall stands a cell outside its own floor.
+                let own = own
+                    && (-2..=2).all(|dx| {
+                        (-2..=2).all(|dz| !siblings.contains(&(cell.0 + dx, cell.1 + dz)))
+                    });
                 (open(inner) && open(cell) && own).then_some(cell)
             })
             .collect();
@@ -19229,9 +19234,7 @@ pub fn generate_buildings(
         effective_passages,
         &facade,
         Some(room_fill),
-        group_other_cells
-            .is_empty()
-            .then_some(ctx.building_footprints),
+        Some((ctx.building_footprints, &group_other_cells)),
     );
     let loggia_cells = facade_kit::generate_loggias(editor, element, &config, &facade, room_fill);
 
@@ -35596,6 +35599,63 @@ mod facade_integration_tests {
             }
         }
         assert!(lined > 0, "no lining");
+    }
+
+    // A part standing inside another's outline: the outer one lines its windows, clear of the inner one's walls.
+    #[test]
+    fn a_part_lines_its_windows_clear_of_the_part_inside_it() {
+        use crate::element_processing::building_test_support::{bitmap_with, test_editor_at};
+        use crate::osm_parser::ProcessedElement;
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 69, 18);
+        let tags: &[(&str, &str)] = &[("building:part", "yes"), ("building:levels", "4")];
+        let outer = rect_way(790, 10, 20, 48, 36, tags);
+        let inner = rect_way(791, 30, 20, 48, 36, tags);
+        let own: Vec<(i32, i32)> = (10..=48)
+            .flat_map(|x| (20..=36).map(move |z| (x, z)))
+            .collect();
+        let footprints = bitmap_with(&xz, &own);
+        let cache = FloodFillCache::precompute(
+            &[
+                ProcessedElement::Way(outer.clone()),
+                ProcessedElement::Way(inner),
+            ],
+            None,
+        );
+        let passages = CoordinateBitmap::new_empty();
+        let groups: FnvHashMap<u64, Vec<u64>> =
+            [(crate::osm_parser::group_key(790), vec![790, 791])]
+                .into_iter()
+                .collect();
+        let ctx = BuildingContext {
+            flood_fill_cache: &cache,
+            building_passages: &passages,
+            rail_passages: crate::element_processing::railways::RailPassages::none(),
+            road_mask: &road,
+            building_footprints: &footprints,
+            group_members: &groups,
+            relation_part_groups: &Default::default(),
+            neighbour_heights: crate::element_processing::buildings::no_neighbour_heights(),
+            party_tops: crate::element_processing::buildings::no_party_tops(),
+            inset_plan: crate::element_processing::buildings::no_inset_plan(),
+            row_runs: crate::element_processing::buildings::no_row_runs(),
+            interior_uses:
+                crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            streets: None,
+            eras: None,
+        };
+        let mut editor = test_editor_at(&xz, berlin());
+        generate_buildings(&mut editor, &outer, &flat_args(), None, None, &ctx, 790);
+        // Window rows of the ground floor, above its slab.
+        let lined: Vec<(i32, i32)> = (11..48)
+            .flat_map(|x| (21..36).map(move |z| (x, z)))
+            .filter(|&(x, z)| {
+                (2..=3).any(|y| editor.get_block_absolute(x, y, z).is_some_and(is_lining))
+            })
+            .collect();
+        assert!(lined.iter().any(|&(x, _)| x < 27), "no lining: {lined:?}");
+        let near: Vec<_> = lined.iter().filter(|&&(x, _)| x >= 29).collect();
+        assert!(near.is_empty(), "lining at the inner part: {near:?}");
     }
 
     #[test]
