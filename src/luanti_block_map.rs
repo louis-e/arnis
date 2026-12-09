@@ -931,6 +931,7 @@ fn to_mineclonia_node(block: Block, props: Option<&Value>) -> LuantiNode {
         // No candles in Mineclonia: the small lantern, and embers for a campfire.
         541 | 542 => "mcl_lanterns:lantern_floor",
         543 => "mcl_nether:magma",
+        544 => "mcl_trees:wood_pale_oak",
         _ => "mcl_core:stone",
     };
     LuantiNode {

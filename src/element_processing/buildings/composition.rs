@@ -459,14 +459,14 @@ mod tests {
 
     #[test]
     fn an_axis_front_has_an_odd_count_of_bays_about_its_middle() {
-        let even = BayLayout::plan(26, WindowArchetype::Portrait.rhythm());
+        let even = BayLayout::plan(27, WindowArchetype::Portrait.rhythm());
         assert_eq!(even.count % 2, 0);
         let odd = even.odd();
         assert_eq!(odd.count, even.count - 1);
         // The same pier at both ends.
-        let first = (0..26).find(|&p| odd.slot(p).is_window()).unwrap();
-        let last = (0..26).rev().find(|&p| odd.slot(p).is_window()).unwrap();
-        assert_eq!(first, 25 - last);
+        let first = (0..27).find(|&p| odd.slot(p).is_window()).unwrap();
+        let last = (0..27).rev().find(|&p| odd.slot(p).is_window()).unwrap();
+        assert_eq!(first, 26 - last);
     }
 
     #[test]

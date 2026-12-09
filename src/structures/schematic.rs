@@ -360,6 +360,7 @@ fn map_structure_block(name: &str) -> Option<BlockWithProperties> {
         "crimson_slab" => CRIMSON_SLAB,
         "crimson_stairs" => CRIMSON_STAIRS,
         "cherry_planks" => CHERRY_PLANKS,
+        "pale_oak_planks" => PALE_OAK_PLANKS,
         "cherry_slab" => CHERRY_SLAB,
         "cherry_stairs" => CHERRY_STAIRS,
         "dark_prismarine" => DARK_PRISMARINE,

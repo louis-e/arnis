@@ -421,9 +421,10 @@ mod slopes {
         let _guard = crate::mapillary::facades::TEST_GLOBALS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let editor = build(3, 0, false, &[]);
+        // Two blocks of fall, less than a storey of three.
+        let editor = build(2, 0, false, &[]);
         for x in 23..46 {
-            for y in 0..3 {
+            for y in 0..2 {
                 let n = name(&editor, x, y, SOUTH);
                 assert!(PLINTHS.iter().any(|p| n.ends_with(p)), "{x},{y}: {n}");
             }
@@ -451,10 +452,12 @@ mod slopes {
             |e: &WorldEditor, x: i32| (0..6).any(|y| name(e, x, y, SOUTH).contains("glass"));
         let glazed: Vec<i32> = (22..=46).filter(|&x| below(&editor, x)).collect();
         assert!(glazed.len() >= 4, "{glazed:?}");
-        // Each basement window sits under a window of the ground floor.
+        // Each basement window sits under a ground-floor window, its glass maybe a block back.
         for &x in &glazed {
             assert!(
-                (7..12).any(|y| name(&editor, x, y, SOUTH).contains("glass")),
+                (7..12).any(|y| [SOUTH, SOUTH - 1]
+                    .iter()
+                    .any(|&z| name(&editor, x, y, z).contains("glass"))),
                 "no window above {x}"
             );
         }

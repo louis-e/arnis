@@ -177,7 +177,7 @@ fn regional_membrane_shares(materials: MaterialRegion) -> Option<&'static [(usiz
         R::Japan => &[(LIGHT, 50), (GREY, 40), (WHITE, 10)],
         R::SubSaharanAfrica => &[(LIGHT, 30), (GREY, 30), (DUSTY, 25), (STAINED, 15)],
         R::LatinAmerica => &[(CLAY, 30), (WHITE, 25), (LIGHT, 27), (GREY, 18)],
-        R::SouthernCone => &[(CLAY, 20), (LIGHT, 35), (GREY, 30), (WHITE, 15)],
+        R::SouthernCone | R::Chile => &[(CLAY, 20), (LIGHT, 35), (GREY, 30), (WHITE, 15)],
         R::Australasia => &[(LIGHT, 35), (GREY, 35), (WHITE, 30)],
         _ => return None,
     })
@@ -616,7 +616,7 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
     let penthouse =
         tower && rng.random_bool(penthouse_share) && place_penthouse(editor, deck, brief);
 
-    // Stair and lift bulkheads from about four storeys, else a roof hatch.
+    // Stair and lift bulkheads from 15 m, where lifts begin (five storeys of flats), else a hatch.
     let mut bulkhead_top: Option<(i32, i32, i32)> = None;
     if !penthouse {
         let bulkhead_share = if na {
@@ -626,7 +626,7 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
         } else {
             0.8
         };
-        if brief.storeys() >= 4 && usable >= 24 && rng.random_bool(bulkhead_share) {
+        if brief.height >= brief.scaled(15) && usable >= 24 && rng.random_bool(bulkhead_share) {
             let pair = usable >= 500 && rng.random_bool(0.5);
             let big = usable >= 400;
             let (len, wide) = if big { (5, 4) } else { (4, 3) };
@@ -1250,7 +1250,9 @@ fn home_water(brief: &RooftopBrief) -> Option<(HomeWater, f64)> {
     }
     match brief.materials {
         MaterialRegion::LatinAmerica => Some((HomeWater::Tank { blue_too: true }, 0.7)),
-        MaterialRegion::SouthernCone => Some((HomeWater::Tank { blue_too: false }, 0.4)),
+        MaterialRegion::SouthernCone | MaterialRegion::Chile => {
+            Some((HomeWater::Tank { blue_too: false }, 0.4))
+        }
         MaterialRegion::SouthAsia | MaterialRegion::SubSaharanAfrica => {
             Some((HomeWater::Tank { blue_too: false }, 0.6))
         }
