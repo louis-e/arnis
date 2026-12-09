@@ -247,6 +247,26 @@ fn closed(nodes: &[ProcessedNode]) -> bool {
     nodes.len() >= 4 && nodes.first().map(|n| (n.x, n.z)) == nodes.last().map(|n| (n.x, n.z))
 }
 
+/// The tenant a POI node or closed shop way gives, a way's with the bbox a building round it must exceed.
+fn element_tenant(element: &ProcessedElement) -> Option<(Tenant, Option<i64>)> {
+    match element {
+        ProcessedElement::Node(node) => {
+            let use_ = use_from_tags(&node.tags)?;
+            let level = node.tags.get("level").and_then(|l| parse_level(l));
+            let (x, z) = (node.x, node.z);
+            Some((Tenant { use_, x, z, level }, None))
+        }
+        ProcessedElement::Way(way) if !is_building(&way.tags) && closed(&way.nodes) => {
+            let use_ = use_from_tags(&way.tags)?;
+            let outline = Outline::new(way.id, &way.nodes, &way.tags)?;
+            let level = way.tags.get("level").and_then(|l| parse_level(l));
+            let (x, z) = outline.center();
+            Some((Tenant { use_, x, z, level }, Some(outline.bbox_area())))
+        }
+        _ => None,
+    }
+}
+
 /// Campuses outrank land use; smaller areas outrank larger ones.
 fn area_rank(use_: Use) -> u8 {
     match use_ {
@@ -259,23 +279,15 @@ impl InteriorUseIndex {
     /// The tenants of the smallest ground building round each point, for worlds without interiors.
     pub fn tenants_only(elements: &[ProcessedElement], xzbbox: &XZBBox) -> Self {
         let mut tenants: Vec<Tenant> = Vec::new();
+        let mut inside_of: Vec<Option<i64>> = Vec::new();
         let mut points: FnvHashMap<(i32, i32), Vec<usize>> = FnvHashMap::default();
-        for element in elements {
-            if let ProcessedElement::Node(node) = element {
-                if let Some(use_) = use_from_tags(&node.tags) {
-                    let level = node.tags.get("level").and_then(|l| parse_level(l));
-                    points
-                        .entry((node.x.div_euclid(BUCKET), node.z.div_euclid(BUCKET)))
-                        .or_default()
-                        .push(tenants.len());
-                    tenants.push(Tenant {
-                        use_,
-                        x: node.x,
-                        z: node.z,
-                        level,
-                    });
-                }
-            }
+        for (tenant, bbox) in elements.iter().filter_map(element_tenant) {
+            points
+                .entry((tenant.x.div_euclid(BUCKET), tenant.z.div_euclid(BUCKET)))
+                .or_default()
+                .push(tenants.len());
+            tenants.push(tenant);
+            inside_of.push(bbox);
         }
         let mut index = Self::default();
         if tenants.is_empty() {
@@ -283,6 +295,7 @@ impl InteriorUseIndex {
         }
         // Per point the smallest ground outline around it so far: (area, id).
         let mut home: Vec<Option<(i64, u64)>> = vec![None; tenants.len()];
+        let mut fits: Vec<bool> = inside_of.iter().map(Option::is_none).collect();
         let buckets = |nodes: &mut dyn Iterator<Item = &ProcessedNode>| {
             let (x0, x1, z0, z1) = nodes.fold(
                 (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
@@ -299,14 +312,19 @@ impl InteriorUseIndex {
             if !near_points(&mut nodes.iter()) {
                 return;
             }
-            let Some(outline) = Outline::new(id, nodes, tags).filter(|o| o.ground) else {
+            let Some(outline) = Outline::new(id, nodes, tags) else {
                 return;
             };
             for b in buckets(&mut nodes.iter()) {
                 for &i in points.get(&b).into_iter().flatten() {
                     let t = &tenants[i];
-                    if outline.contains(t.x, t.z) && home[i].is_none_or(|h| (outline.area, id) < h)
-                    {
+                    if !outline.contains(t.x, t.z) {
+                        continue;
+                    }
+                    if inside_of[i].is_some_and(|a| outline.bbox_area() > a) {
+                        fits[i] = true;
+                    }
+                    if outline.ground && home[i].is_none_or(|h| (outline.area, id) < h) {
                         home[i] = Some((outline.area, id));
                     }
                 }
@@ -335,8 +353,8 @@ impl InteriorUseIndex {
                 _ => {}
             }
         }
-        for (t, h) in tenants.into_iter().zip(home) {
-            if let Some((_, id)) = h {
+        for ((t, h), fits) in tenants.into_iter().zip(home).zip(fits) {
+            if let Some((_, id)) = h.filter(|_| fits) {
                 index.tenants.entry(id).or_default().push(t);
             }
         }
@@ -409,8 +427,8 @@ impl InteriorUseIndex {
         }
         // A POI belongs to the smallest ground building around it, as that one furnishes
         // the floor there, and to any raised part above it that its level may reach.
-        let add_tenant = |index: &mut Self, use_: Use, x: i32, z: i32, level: Option<i32>| {
-            let around: Vec<&Outline> = grid.containing(x, z).collect();
+        let add_tenant = |index: &mut Self, tenant: Tenant| {
+            let around: Vec<&Outline> = grid.containing(tenant.x, tenant.z).collect();
             let ground = around
                 .iter()
                 .filter(|o| o.ground)
@@ -418,11 +436,7 @@ impl InteriorUseIndex {
                 .map(|o| o.id);
             for o in around {
                 if !o.ground || Some(o.id) == ground {
-                    index
-                        .tenants
-                        .entry(o.id)
-                        .or_default()
-                        .push(Tenant { use_, x, z, level });
+                    index.tenants.entry(o.id).or_default().push(tenant);
                 }
             }
         };
@@ -459,30 +473,22 @@ impl InteriorUseIndex {
         };
 
         for element in elements {
-            match element {
-                ProcessedElement::Node(node) => {
-                    if let Some(use_) = use_from_tags(&node.tags) {
-                        let level = node.tags.get("level").and_then(|l| parse_level(l));
-                        add_tenant(&mut index, use_, node.x, node.z, level);
-                    }
+            if let Some((tenant, bbox)) = element_tenant(element) {
+                // A small shop area mapped inside a mall is a tenant, a campus is an area.
+                if bbox.is_none_or(|a| {
+                    grid.containing(tenant.x, tenant.z)
+                        .any(|b| b.bbox_area() > a)
+                }) {
+                    add_tenant(&mut index, tenant);
+                    continue;
                 }
+            }
+            match element {
                 ProcessedElement::Way(way) if !is_building(&way.tags) && closed(&way.nodes) => {
-                    let Some(outline) = Outline::new(way.id, &way.nodes, &way.tags) else {
+                    let Some(use_) = use_from_area(&way.tags) else {
                         continue;
                     };
-                    // A small shop area mapped inside a mall is a tenant, a campus is an area.
-                    if let Some(use_) = use_from_tags(&way.tags) {
-                        let (cx, cz) = outline.center();
-                        let fits_inside = grid
-                            .containing(cx, cz)
-                            .any(|b| b.bbox_area() > outline.bbox_area());
-                        if fits_inside {
-                            let level = way.tags.get("level").and_then(|l| parse_level(l));
-                            add_tenant(&mut index, use_, cx, cz, level);
-                            continue;
-                        }
-                    }
-                    if let Some(use_) = use_from_area(&way.tags) {
+                    if let Some(outline) = Outline::new(way.id, &way.nodes, &way.tags) {
                         add_area(std::slice::from_ref(&outline), &[], use_);
                     }
                 }

@@ -31123,6 +31123,29 @@ mod style_tests {
         );
     }
 
+    // A shop mapped as a small area inside a building fronts it with interiors or without.
+    #[test]
+    fn a_shop_area_inside_a_building_fronts_it_in_both_modes() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_test_support::rect_way;
+        use crate::element_processing::subprocessor::interior::InteriorUseIndex;
+        use crate::osm_parser::ProcessedElement;
+        let xz = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let elements = vec![
+            ProcessedElement::Way(rect_way(1, 10, 10, 40, 30, &[("building", "yes")])),
+            ProcessedElement::Way(rect_way(2, 12, 12, 18, 18, &[("shop", "bakery")])),
+        ];
+        let full = InteriorUseIndex::build(&elements, &xz);
+        let bare = InteriorUseIndex::tenants_only(&elements, &xz);
+        assert!(hosts_business(full.tenants(1)));
+        assert_eq!(bare.tenants(1), full.tenants(1));
+        assert_eq!(
+            hosts_business(bare.tenants(1)),
+            hosts_business(full.tenants(1))
+        );
+        assert_eq!(street_shops(bare.tenants(1)), street_shops(full.tenants(1)));
+    }
+
     #[test]
     fn detail_tier_height_score_does_not_overflow() {
         let way = ProcessedWay {
