@@ -1732,6 +1732,22 @@ impl CarNetwork {
         )
     }
 
+    /// The functions, predicates and block tags that let a rider drive a car themselves.
+    pub fn driving_files(&self) -> Vec<(String, String)> {
+        let kinds: Vec<super::driving::Body> = KINDS
+            .iter()
+            .map(|&(kind, _)| {
+                let (length, width) = kind.size_m();
+                super::driving::Body {
+                    name: kind.name(),
+                    length,
+                    width,
+                }
+            })
+            .collect();
+        super::driving::pack_files(&kinds, self.size, self.scale)
+    }
+
     /// The function that says where a rider sits in the car of the box it runs as.
     pub fn seat_function(&self) -> (String, String) {
         let mut text = String::new();
