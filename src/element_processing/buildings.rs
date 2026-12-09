@@ -8580,8 +8580,7 @@ fn takes_row(
     scale: f64,
 ) -> Option<NeighbourWall> {
     let kind = way.tags.get("building").map_or("yes", String::as_str);
-    let cells = ring_area_blocks(&way.nodes) as usize;
-    let levels = rising_storeys(kind, &way.tags, cells, scale, way.id)?;
+    let levels = rising_storeys(kind, &way.tags, ring_inner_cells(&way.nodes), scale, way.id)?;
     let cycle = floor_cycle_for(kind, &way.tags, false);
     let own = (((levels * f64::from(cycle) + f64::from(GROUND_FLOOR_BONUS)) * scale) as i32).max(3);
     near_row(own, neighbours, cycle, scale)
@@ -8607,6 +8606,26 @@ fn agree_with_row(
 }
 
 /// Area of a closed ring of block coordinates, in square blocks.
+/// Cells inside a ring, its outline left out, as the flood fill counts a footprint.
+fn ring_inner_cells(nodes: &[ProcessedNode]) -> usize {
+    let gcd = |mut a: i64, mut b: i64| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let on_outline: i64 = nodes
+        .windows(2)
+        .map(|w| {
+            gcd(
+                i64::from((w[1].x - w[0].x).abs()),
+                i64::from((w[1].z - w[0].z).abs()),
+            )
+        })
+        .sum();
+    (ring_area_blocks(nodes) - on_outline as f64 / 2.0 + 1.0).max(0.0) as usize
+}
+
 fn ring_area_blocks(nodes: &[ProcessedNode]) -> f64 {
     let twice: i64 = nodes
         .windows(2)
@@ -11573,8 +11592,11 @@ impl<'a> LiningPlan<'a> {
         let taken = |cell: &(i32, i32)| {
             (s == 0 && self.door_path.contains(cell))
                 || self.inner_of.get(cell).is_some_and(|js| {
-                    js.iter()
-                        .any(|&j| j != i && (self.glazed_in(j, s) || (s == 0 && self.doors[j])))
+                    js.iter().any(|&j| {
+                        j != i
+                            && ((s == 0 && self.doors[j])
+                                || self.rows(s).any(|r| glazed_at(r, c, self.facades[j])))
+                    })
                 })
         };
         self.cells[i]
@@ -11587,6 +11609,7 @@ impl<'a> LiningPlan<'a> {
     /// The lining cell of column `i` and whether row `h` of it is lined.
     fn at(&self, i: usize, h: i32) -> Option<(i32, i32)> {
         let c = self.config;
+        self.cells[i][0]?;
         if h > c.ground_floor_top() && c.floor_row(h) == 0 {
             // A floor line between two lined storeys, where the shell has no slab.
             let s = storey_of(c, h);
@@ -26884,8 +26907,13 @@ mod height_tests {
         let mapped = square_way(1, 0, &[("building", "yes"), ("building:levels", "5")]);
         let annex = strip_way(2, 10, 13, &[("building", "yes")]);
         let house = strip_way(3, 13, 23, &[("building", "yes")]);
-        let heights = tagged_neighbour_heights(&[mapped, annex, house], 1.0);
+        let heights = tagged_neighbour_heights(&[mapped.clone(), annex, house], 1.0);
         assert!(heights.contains_key(&2));
+        assert_eq!(heights.get(&3), None);
+        // 50 m² by its outline, 36 cells inside it: too small as the builder counts.
+        let annex = strip_way(2, 10, 15, &[("building", "yes")]);
+        let house = strip_way(3, 15, 25, &[("building", "yes")]);
+        let heights = tagged_neighbour_heights(&[mapped, annex, house], 1.0);
         assert_eq!(heights.get(&3), None);
     }
 
@@ -35567,6 +35595,21 @@ mod facade_integration_tests {
             );
             let bad = lining_in_glass_cells(&world, (10, 20, 16, 26));
             assert!(bad.is_empty(), "{kind} {id}: lining in glass cells {bad:?}");
+        }
+    }
+
+    // A side wall's panel beside the corner would stand in the shop window's glass cell.
+    #[test]
+    fn lining_leaves_a_shop_windows_glass_at_a_corner() {
+        let shop: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("shop", "bakery"),
+        ];
+        for id in 760..780u64 {
+            let world = dwelling_world(berlin(), id, shop);
+            let bad = lining_in_glass_cells(&world, (10, 20, 45, 36));
+            assert!(bad.is_empty(), "way {id}: lining in glass cells {bad:?}");
         }
     }
 
