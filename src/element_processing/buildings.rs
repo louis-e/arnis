@@ -7549,13 +7549,7 @@ fn floor_cycle_for(
         .filter(|l| *l >= 2.0);
     if let (Some(height), Some(levels)) = (parse_building_height_tag(tags), levels) {
         let cycle = ((height - GROUND_FLOOR_BONUS as f64) / levels).floor() as i32;
-        // Homes' storeys are four metres at most; offices and untyped ones may have five.
-        let tallest = if housing_scale(building_type) && building_type != "yes" {
-            4
-        } else {
-            5
-        };
-        return cycle.clamp(3, tallest);
+        return cycle.clamp(3, tallest_storey(building_type));
     }
     // Housing storeys are three metres, counted or guessed.
     if housing_scale(building_type) {
@@ -7579,12 +7573,39 @@ fn counted_levels(tags: &HashMap<String, String>, min_level_offset: i32) -> Opti
         .map(|l| l as i32)
 }
 
-/// Wall rows that show `levels` storeys of `cycle`, as far as the mapped walls reach.
-fn counted_walls(walls: i32, mapped: i32, levels: i32, cycle: i32, scale: f64) -> i32 {
+/// A home's storeys are four metres at most; offices and untyped ones may have five.
+fn tallest_storey(building_type: &str) -> i32 {
+    if housing_scale(building_type) && building_type != "yes" {
+        4
+    } else {
+        5
+    }
+}
+
+/// Wall rows once a whole mapped storey count holds: at least its storeys, as far as the mapped
+/// walls reach, and on a home mapped taller than such storeys can be, no more.
+fn counted_walls(
+    building_type: &str,
+    tags: &HashMap<String, String>,
+    levels: i32,
+    cycle: i32,
+    walls: i32,
+    mapped: i32,
+    scale: f64,
+) -> i32 {
     let needs = levels * cycle + GROUND_FLOOR_BONUS;
-    walls
-        .max(multiply_scale(needs, scale).min(mapped))
-        .min(multiply_scale(needs + 1, scale))
+    let walls = walls.max(multiply_scale(needs, scale).min(mapped));
+    let tallest = tallest_storey(building_type);
+    let too_tall = levels >= 2
+        && tallest == 4
+        && parse_building_height_tag(tags).is_some_and(|h| {
+            (h - f64::from(GROUND_FLOOR_BONUS)) / f64::from(levels) > f64::from(tallest)
+        });
+    if too_tall {
+        walls.min(multiply_scale(needs + 1, scale))
+    } else {
+        walls
+    }
 }
 
 /// Inferred storey count or explicit hall height for buildings without any
@@ -17881,10 +17902,12 @@ pub fn generate_buildings(
         )
     }) {
         let walls = counted_walls(
-            effective_building_height,
-            mapped_walls,
+            building_type,
+            &element.tags,
             levels,
             floor_cycle,
+            effective_building_height,
+            mapped_walls,
             scale_factor,
         );
         // A roof that would have cost a counted storey stands on the walls instead.
@@ -26910,7 +26933,26 @@ mod height_tests {
     }
 
     #[test]
-    fn a_mapped_storey_count_holds_whatever_the_height() {
+    fn a_mapped_height_stands_unless_a_home_is_too_tall_for_its_storeys() {
+        // Walls of `kind` mapped `height` m in `levels` storeys, `under` of it left below a roof.
+        let walls_under = |kind: &str, under: i32, height: i32, levels: i32| {
+            let way = way_with_tags(&[
+                ("building", kind),
+                ("height", &height.to_string()),
+                ("building:levels", &levels.to_string()),
+            ]);
+            let cycle = floor_cycle_for(kind, &way.tags, false);
+            counted_walls(kind, &way.tags, levels, cycle, under, height, 1.0)
+        };
+        let built =
+            |kind: &str, height: i32, levels: i32| walls_under(kind, height, height, levels);
+        assert_eq!(built("church", 30, 1), 30);
+        assert_eq!(built("warehouse", 14, 1), 14);
+        assert_eq!(built("office", 150, 30), 150);
+        assert_eq!(built("yes", 30, 4), 30);
+        assert_eq!(built("house", 7, 1), 7);
+        // Storeys that fit at a home's tallest keep the height.
+        assert_eq!(built("apartments", 22, 5), 22);
         let cycle = |kind: &str, height: &str, levels: &str| {
             let way = way_with_tags(&[
                 ("building", kind),
@@ -26929,14 +26971,14 @@ mod height_tests {
         assert_eq!(cycle("yes", "20", "3"), 5);
         // Storeys a wall of `h` rows shows: the ground floor, then each with a window row.
         let shown = |h: i32, c: i32| 1 + (h - GROUND_FLOOR_BONUS - 2) / c;
-        // Thirty metres of four storeys: the walls stop over the fourth.
-        let walls = counted_walls(30, 30, 4, 4, 1.0);
+        // Thirty metres of four storeys, 7.5 m storeys no home has: the walls stop over the fourth.
+        let walls = built("apartments", 30, 4);
         assert_eq!((walls, shown(walls, 4)), (19, 4));
         // A gabled house of two storeys at 14 m, its roof's three metres off the walls.
-        let walls = counted_walls(11, 14, 2, 4, 1.0);
+        let walls = walls_under("house", 11, 14, 2);
         assert_eq!((walls, shown(walls, 4)), (11, 2));
         // Three storeys in 10 m: a roof's rise does not take the third.
-        let walls = counted_walls(9, 10, 3, 3, 1.0);
+        let walls = walls_under("house", 9, 10, 3);
         assert_eq!((walls, shown(walls, 3)), (10, 3));
         let tags = |pairs: &[(&str, &str)]| way_with_tags(pairs).tags;
         let both = tags(&[("height", "10"), ("building:levels", "3")]);
