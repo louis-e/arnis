@@ -10414,7 +10414,9 @@ fn render_entrance(
     let cell = |t: i32| (plan.x + plan.tangent.0 * t, plan.z + plan.tangent.1 * t);
     let door_bay = (0..leaves).any(|t| facade.is_door_bay(cell(t).0, cell(t).1, plan.normal));
     let y0 = config.start_y_offset;
-    let fanlight = door_bay && config.ground_floor_top() - y0 >= 4;
+    // The top wall row; the eave and its overhang start above it.
+    let wall_top = y0 + config.building_height;
+    let fanlight = door_bay && config.ground_floor_top().min(wall_top) - y0 >= 4;
     let lintel = y0 + 3 + i32::from(fanlight);
     if door_bay {
         // Fanlight in a tall storey, trim lintel, jambs only where the windows are framed.
@@ -10478,7 +10480,7 @@ fn render_entrance(
         }
         let from = jambs.iter().copied().min().unwrap_or(0).min(0);
         let to = jambs.iter().copied().max().unwrap_or(0).max(leaves - 1);
-        for t in from..=to {
+        for t in (from..=to).filter(|_| lintel <= wall_top) {
             let (x, z) = cell(t);
             editor.set_block_absolute(config.trim_block, x, lintel + abs, z, None, Some(&[]));
         }
@@ -10539,7 +10541,7 @@ fn render_entrance(
         }
     }
     // Lantern: hung from a small bracket before the head, never standing on air.
-    if plan.lantern {
+    if plan.lantern && lintel < wall_top {
         let (lx, lz) = (plan.x + nx, plan.z + nz);
         editor.set_block_with_properties_absolute(
             make_closed_trapdoor(plan.style.trapdoor_block(), facing, "top"),
@@ -34992,6 +34994,46 @@ mod facade_integration_tests {
                 .any(|&(x, y)| world.get(&(x, y, 23)) == Some(&SHOP_BACKDROP)),
             "a dark room stands behind the display glass"
         );
+    }
+
+    // On walls of three rows a door's head and lantern stay under the eave: no fanlight.
+    #[test]
+    fn a_door_in_low_walls_keeps_its_head_under_the_eave() {
+        let bungalow: &[(&str, &str)] = &[
+            ("building", "house"),
+            ("height", "5"),
+            ("roof:shape", "gabled"),
+        ];
+        let mut doors = 0;
+        for id in 780..792u64 {
+            let world = dwelling_world(berlin(), id, bungalow);
+            let all: Vec<(i32, i32, i32)> = world
+                .iter()
+                .filter(|&(_, b)| b.name().ends_with("_door"))
+                .map(|(&c, _)| c)
+                .collect();
+            let Some(y0) = all.iter().map(|d| d.1).min() else {
+                continue;
+            };
+            for &(x, _, z) in all.iter().filter(|d| d.1 == y0) {
+                doors += 1;
+                let top = world.get(&(x, y0 + 2, z));
+                assert!(
+                    !top.is_some_and(|&b| is_glass(b)),
+                    "way {id}: a fanlight in the top wall row over the door at {x} {z}"
+                );
+                for (lx, lz) in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+                    for y in y0..y0 + 6 {
+                        assert_ne!(
+                            world.get(&(lx, y, lz)),
+                            Some(&LANTERN),
+                            "way {id}: a lantern in the eave by the door at {x} {z}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(doors >= 3, "only {doors} doors on the fronts");
     }
 
     // A door in a window bay stands in plain wall under a solid head, at most a fanlight over it.
