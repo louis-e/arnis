@@ -161,7 +161,8 @@ pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
             _ => CHAIN_X,
         };
         ed.set_block_absolute(chain, x, cy, z, None, None);
-        if !hang {
+        // Where a crown or a sign took the link, nothing hangs.
+        if !hang || ed.get_block_absolute(x, cy, z) != Some(CHAIN_Y) {
             continue;
         }
         ed.set_block_with_properties_absolute(
@@ -266,6 +267,44 @@ mod tests {
         assert!(lowest >= ground + 4, "{lowest} over ground {ground}");
         // Each lantern hangs from an upright link, which holds it through a block update.
         assert!(super::super::stalls::tests::all_hang_safely(&ed, (10, 0, 10, 16)) >= 2);
+    }
+
+    #[test]
+    fn a_crown_in_the_string_carries_no_lantern() {
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 30, 30).unwrap();
+        let street = || {
+            let mut ed = crate::element_processing::building_test_support::test_editor(&xzbbox);
+            for y in 1..=12 {
+                for x in 0..=30 {
+                    ed.set_block_absolute(STONE_BRICKS, x, y, 0, None, None);
+                    ed.set_block_absolute(STONE_BRICKS, x, y, 16, None, None);
+                }
+            }
+            ed
+        };
+        let span = Span {
+            a: (10, 1),
+            b: (10, 15),
+            into_a: (0, -1),
+            into_b: (0, 1),
+        };
+        let mut bare = street();
+        draw_span(&mut bare, &span);
+        let links: Vec<(i32, i32)> = (1..16)
+            .flat_map(|z| (1..14).map(move |y| (y, z)))
+            .filter(|&(y, z)| bare.get_block_absolute(10, y - 1, z) == Some(LANTERN))
+            .collect();
+        assert!(links.len() >= 2, "{links:?}");
+        // Leaves take the links the lanterns hung from.
+        let mut ed = street();
+        for &(y, z) in &links {
+            ed.set_block_absolute(OAK_LEAVES, 10, y, z, None, None);
+        }
+        draw_span(&mut ed, &span);
+        assert_eq!(
+            super::super::stalls::tests::all_hang_safely(&ed, (10, 0, 10, 16)),
+            0
+        );
     }
 
     #[test]

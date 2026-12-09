@@ -2336,7 +2336,8 @@ pub fn generate_world_with_options(
             own_rect.max_x(),
             own_rect.max_z(),
         );
-        if run.unit.is_some() {
+        // A job's pieces and live tiles meet edge to edge; separate areas may overlap.
+        if run.unit.is_some() || args.live.tile {
             christmas::Own::piece(rect)
         } else {
             christmas::Own::area(rect)

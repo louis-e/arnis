@@ -181,7 +181,7 @@ pub struct Own {
 }
 
 impl Own {
-    /// A piece of a job: its neighbours tile the job with it, edge to edge.
+    /// A piece of a job or a live tile: its neighbours tile the world with it, edge to edge.
     pub fn piece(rect: (i32, i32, i32, i32)) -> Self {
         Self {
             rect,
@@ -190,7 +190,7 @@ impl Own {
         }
     }
 
-    /// A One World area or a live tile: a neighbour may build its edge chunk again.
+    /// A separate One World area: a neighbour may build its edge chunk again.
     pub fn area(rect: (i32, i32, i32, i32)) -> Self {
         Self {
             rect,
@@ -408,6 +408,23 @@ fn spot(element: &ProcessedElement) -> Option<(i32, i32)> {
             Some((p.0.round() as i32, p.1.round() as i32))
         }
     }
+}
+
+/// The roomiest cell of a market's whole ground, walls and stands aside.
+fn heart(cells: &[(i32, i32)]) -> Option<(i32, i32)> {
+    let b = cells.iter().fold(
+        (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
+        |(a, b, c, d), &(x, z)| (a.min(x), b.min(z), c.max(x), d.max(z)),
+    );
+    let mut room = Room::new(b);
+    for &(x, z) in cells {
+        room.set(x, z, true);
+    }
+    room.roomiest(room.centroid(), None).map(|(p, _)| p)
+}
+
+fn inside((x0, z0, x1, z1): (i32, i32, i32, i32), (x, z): (i32, i32)) -> bool {
+    x >= x0 && x <= x1 && z >= z0 && z <= z1
 }
 
 /// Mapped below ground or indoors.
@@ -648,6 +665,8 @@ struct Site<'a, 'w> {
     masks: Masks<'a>,
     /// Where pieces may stand: the world, or this run's own part of it.
     bbox: (i32, i32, i32, i32),
+    /// All this run sees, its own part or not.
+    world: (i32, i32, i32, i32),
     own: Option<Own>,
     points: Points,
     obstacles: Vec<Obstacle<'a>>,
@@ -697,6 +716,7 @@ impl<'a, 'w> Site<'a, 'w> {
             ed,
             masks,
             bbox,
+            world,
             own,
             points: Points::collect(elements, scale),
             obstacles,
@@ -716,13 +736,14 @@ impl<'a, 'w> Site<'a, 'w> {
         r.0 >= b.0 && r.1 >= b.1 && r.2 <= b.2 && r.3 <= b.3
     }
 
-    /// Open ground: in the world, no wall, car lane, track, water or standing thing on it.
+    /// Open ground where pieces may stand.
     fn open(&self, x: i32, z: i32) -> bool {
-        let (x0, z0, x1, z1) = self.bbox;
-        x >= x0
-            && x <= x1
-            && z >= z0
-            && z <= z1
+        inside(self.bbox, (x, z)) && self.ground(x, z)
+    }
+
+    /// Open ground anywhere this run sees: no wall, car lane, track, water or standing thing.
+    fn ground(&self, x: i32, z: i32) -> bool {
+        inside(self.world, (x, z))
             && !self.masks.footprints.contains(x, z)
             && !self.masks.carriageway.contains(x, z)
             && !self.masks.rail.contains(x, z)
@@ -839,13 +860,24 @@ impl Planner<'_, '_, '_> {
         self.pieces.push(piece);
     }
 
-    /// The first spot within `slack` of `at` where `fits` holds, nearest first.
+    /// The first spot within `slack` of `at` where a piece `half` wide each way fits.
     fn settle(
         &self,
         at: (i32, i32),
         slack: i32,
+        half: i32,
         fits: impl Fn(&Site, (i32, i32)) -> bool,
     ) -> Option<(i32, i32)> {
+        // A point by the edge of where pieces may stand moves in far enough to fit.
+        let b = self.site.bbox;
+        let at = if inside(self.site.world, at) && b.2 - b.0 > 2 * half && b.3 - b.1 > 2 * half {
+            (
+                at.0.clamp(b.0 + half, b.2 - half),
+                at.1.clamp(b.1 + half, b.3 - half),
+            )
+        } else {
+            at
+        };
         let mut offsets: Vec<(i32, i32)> = (-slack..=slack)
             .flat_map(|dz| (-slack..=slack).map(move |dx| (dx, dz)))
             .collect();
@@ -885,7 +917,7 @@ impl Planner<'_, '_, '_> {
                         let r = tree_radius(height) + 1;
                         let fits =
                             |site: &Site, p: (i32, i32)| disc(p, r).all(|(x, z)| site.open(x, z));
-                        if let Some(p) = self.settle(at, 2, fits) {
+                        if let Some(p) = self.settle(at, 2, r, fits) {
                             self.site.take(disc(p, r));
                             self.push(Piece::Tree {
                                 at: p,
@@ -907,7 +939,7 @@ impl Planner<'_, '_, '_> {
                         let fits = |site: &Site, p: (i32, i32)| {
                             disc(p, r + 1).all(|(x, z)| site.clear(x, z))
                         };
-                        if let Some(p) = self.settle(at, 3, fits) {
+                        if let Some(p) = self.settle(at, 3, r + 1, fits) {
                             self.site.take(disc(p, r + 1));
                             self.push(Piece::Pyramid { at: p, big, seed });
                             break;
@@ -924,7 +956,7 @@ impl Planner<'_, '_, '_> {
                         };
                         let fits =
                             |site: &Site, p: (i32, i32)| cells(p).all(|(x, z)| site.clear(x, z));
-                        if let Some(p) = self.settle(at, 2, fits) {
+                        if let Some(p) = self.settle(at, 2, half, fits) {
                             self.site.take(cells(p));
                             self.push(Piece::Arch {
                                 at: p,
@@ -943,7 +975,7 @@ impl Planner<'_, '_, '_> {
                             .flat_map(move |u| (-2..=3).map(move |v| local(p, right, back, u, v)))
                     };
                     let fits = |site: &Site, p: (i32, i32)| cells(p).all(|(x, z)| site.clear(x, z));
-                    if let Some(p) = self.settle(at, 3, fits) {
+                    if let Some(p) = self.settle(at, 3, 3, fits) {
                         self.site.take(cells(p));
                         self.push(Piece::Crib { at: p, right, back });
                     }
@@ -953,7 +985,7 @@ impl Planner<'_, '_, '_> {
                     let r = kind.reach();
                     let fits =
                         |site: &Site, p: (i32, i32)| disc(p, r).all(|(x, z)| site.clear(x, z));
-                    if let Some(p) = self.settle(at, 2, fits) {
+                    if let Some(p) = self.settle(at, 2, r, fits) {
                         let (right, back) = self.site.facing(p);
                         self.site.take(disc(p, r + 1));
                         self.push(Piece::Small {
@@ -970,7 +1002,7 @@ impl Planner<'_, '_, '_> {
                     let r = Small::Cone.reach();
                     let fits =
                         |site: &Site, p: (i32, i32)| disc(p, r).all(|(x, z)| site.clear(x, z));
-                    if let Some(p) = self.settle(at, 2, fits) {
+                    if let Some(p) = self.settle(at, 2, r, fits) {
                         self.site.take(disc(p, r + 1));
                         self.push(Piece::Small {
                             kind: Small::Cone,
@@ -1036,24 +1068,27 @@ impl Planner<'_, '_, '_> {
             if self.site.masks.footprints.contains(at.0, at.1) {
                 continue;
             }
-            let (cells, along_x) = match area_of(e) {
+            let (cells, along_x, mapped) = match area_of(e) {
                 Some(area) => {
                     let along = Frame::of(&area.outer[0]).map(|f| f.along_axis().0 != 0);
-                    (area.cells(), along)
+                    (area.cells(), along, true)
                 }
                 None => self.ground_around(map, at),
             };
             if cells.len() < 40 {
                 continue;
             }
-            // Its tree and bar are this run's only where the market itself is.
-            let unique = self.site.claims(at);
+            // Its tree and bar are the run's where mapped ground is roomiest, else where the point is.
+            let heart = (mapped && self.site.own.is_some())
+                .then(|| heart(&cells))
+                .flatten();
+            let unique = self.site.claims(heart.unwrap_or(at));
             self.market(e.id(), &cells, along_x, map, unique);
         }
     }
 
-    /// The ground of a market mapped as a point: the square holding it, or paving around it.
-    fn ground_around(&self, map: &Mapped, at: (i32, i32)) -> (Vec<(i32, i32)>, Option<bool>) {
+    /// The ground of a market point: the square holding it (mapped), or paving around it.
+    fn ground_around(&self, map: &Mapped, at: (i32, i32)) -> (Vec<(i32, i32)>, Option<bool>, bool) {
         let reach = (60.0 * self.site.scale).round() as i32;
         let p = (at.0 as f64 + 0.5, at.1 as f64 + 0.5);
         let holder = map
@@ -1075,14 +1110,15 @@ impl Planner<'_, '_, '_> {
             let reach = if whole { i32::MAX / 4 } else { reach };
             let cells = all.into_iter().filter(|&c| within(c, at, reach)).collect();
             let along = Frame::of(&area.outer[0]).map(|f| f.along_axis().0 != 0);
-            return (cells, along);
+            return (cells, along, true);
         }
-        // Spread over paving from the point, as far as the reach, never through walls.
+        // Spread over paving all this run sees, as far as the reach, never through walls.
         let reach = (28.0 * self.site.scale).round() as i32;
         let paved = |x: i32, z: i32| {
             self.site.ed.surface_is_sealed(x, z) || self.site.masks.roads.contains(x, z)
         };
-        let any_ground = !paved(at.0, at.1);
+        // A point off this run's ground may be on paving it cannot see: paving only.
+        let any_ground = inside(self.site.world, at) && !paved(at.0, at.1);
         let mut seen: FnvHashSet<(i32, i32)> = FnvHashSet::default();
         let mut queue = std::collections::VecDeque::from([at]);
         seen.insert(at);
@@ -1094,7 +1130,7 @@ impl Planner<'_, '_, '_> {
                 if r2 > limit * limit || seen.contains(&(nx, nz)) {
                     continue;
                 }
-                if self.site.open(nx, nz) && (any_ground || paved(nx, nz)) {
+                if self.site.ground(nx, nz) && (any_ground || paved(nx, nz)) {
                     seen.insert((nx, nz));
                     queue.push_back((nx, nz));
                 }
@@ -1102,7 +1138,7 @@ impl Planner<'_, '_, '_> {
         }
         let mut cells: Vec<(i32, i32)> = seen.into_iter().collect();
         cells.sort_unstable();
-        (cells, None)
+        (cells, None, false)
     }
 
     /// One market over `cells`: its centrepiece, perhaps a round bar, then rows of huts.
@@ -1605,16 +1641,94 @@ mod tests {
         elements: &[ProcessedElement],
         own: Option<Own>,
     ) -> ChristmasPlan {
+        plan_paved(xzbbox, elements, own, None)
+    }
+
+    fn plan_paved(
+        xzbbox: &crate::coordinate_system::cartesian::XZBBox,
+        elements: &[ProcessedElement],
+        own: Option<Own>,
+        paved: Option<(i32, i32, i32, i32)>,
+    ) -> ChristmasPlan {
         let walls = footprints(xzbbox, elements);
         let empty = CoordinateBitmap::new(xzbbox);
+        let mut roads = CoordinateBitmap::new(xzbbox);
+        if let Some((x0, z0, x1, z1)) = paved {
+            for x in x0..=x1 {
+                for z in z0..=z1 {
+                    roads.set(x, z);
+                }
+            }
+        }
         let ed = crate::element_processing::building_test_support::test_editor(xzbbox);
         let masks = Masks {
             footprints: &walls,
             carriageway: &empty,
             rail: &empty,
-            roads: &empty,
+            roads: &roads,
         };
         ChristmasPlan::build(elements, &ed, masks, 1.0, own)
+    }
+
+    type Placed = (usize, Piece, (i32, i32, i32, i32));
+    /// A run: the rect it builds, and what it owns.
+    type Run = ((i32, i32, i32, i32), Own);
+
+    /// Plans each run over what it builds, as One World does; each keeps to its own room.
+    fn plan_runs(
+        elements: &[ProcessedElement],
+        runs: &[Run],
+        paved: Option<(i32, i32, i32, i32)>,
+    ) -> Vec<Placed> {
+        let mut all: Vec<Placed> = Vec::new();
+        for (i, &((x0, z0, x1, z1), own)) in runs.iter().enumerate() {
+            let built =
+                crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(x0, z0, x1, z1)
+                    .unwrap();
+            let plan = plan_paved(&built, elements, Some(own), paved);
+            let room = own.room();
+            for (p, _) in plan.pieces {
+                let e = p.extent();
+                assert!(
+                    e.0 >= room.0 && e.1 >= room.1 && e.2 <= room.2 && e.3 <= room.3,
+                    "{p:?} leaves the room of run {i}"
+                );
+                all.push((i, p, e));
+            }
+        }
+        // Nothing from one run stands in another's.
+        for (i, _, a) in &all {
+            for (j, _, b) in &all {
+                if i != j {
+                    assert!(
+                        a.2 < b.0 || b.2 < a.0 || a.3 < b.1 || b.3 < a.1,
+                        "{a:?} {b:?}"
+                    );
+                }
+            }
+        }
+        all
+    }
+
+    fn count(all: &[Placed], what: impl Fn(&Piece) -> bool) -> usize {
+        all.iter().filter(|(_, p, _)| what(p)).count()
+    }
+
+    fn centre(p: &Piece) -> bool {
+        matches!(p, Piece::Tree { .. } | Piece::Pyramid { big: true, .. })
+    }
+
+    fn stall(p: &Piece) -> bool {
+        matches!(p, Piece::Stall { .. })
+    }
+
+    /// Two pieces of a job split at `seam`, each building a halo past its own rect.
+    fn job_pieces(seam: i32) -> [Run; 2] {
+        let piece = |x0: i32, x1: i32| {
+            let built = ((x0 - 32).max(0), 0, (x1 + 32).min(130), 100);
+            (built, Own::piece((x0, 0, x1, 100)))
+        };
+        [piece(0, seam), piece(seam + 1, 130)]
     }
 
     #[test]
@@ -1733,57 +1847,69 @@ mod tests {
             x: 60,
             z: 90,
         }));
-        let seam = 59;
-        let sides = [(0, seam), (seam + 1, 130)];
-        type Placed = (usize, Piece, (i32, i32, i32, i32));
-        let mut all: Vec<Placed> = Vec::new();
-        for (i, &(x0, x1)) in sides.iter().enumerate() {
-            // Each piece builds a halo past its own rect, as a job's pieces do.
-            let built = crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(
-                (x0 - 32).max(0),
-                0,
-                (x1 + 32).min(130),
-                100,
-            )
-            .unwrap();
-            let own = Own::piece((x0, 0, x1, 100));
-            let plan = plan_over(&built, &elements, Some(own));
-            for (p, _) in plan.pieces {
-                let e = p.extent();
-                assert!(
-                    e.0 >= x0 && e.2 <= x1,
-                    "{p:?} crosses the seam from piece {i}"
-                );
-                all.push((i, p, e));
-            }
-        }
-        let centre = |p: &Piece| matches!(p, Piece::Tree { .. } | Piece::Pyramid { big: true, .. });
-        let mapped = |p: &Piece| matches!(p, Piece::Crib { .. });
+        let all = plan_runs(&elements, &job_pieces(59), None);
+        assert_eq!(count(&all, centre), 1, "one centre tree");
         assert_eq!(
-            all.iter().filter(|(_, p, _)| centre(p)).count(),
+            count(&all, |p| matches!(p, Piece::Crib { .. })),
             1,
-            "one centre tree"
-        );
-        assert!(
-            all.iter().filter(|(_, p, _)| mapped(p)).count() <= 1,
             "one crib"
         );
-        assert!(
-            all.iter()
-                .filter(|(_, p, _)| matches!(p, Piece::Stall { .. }))
-                .count()
-                >= 10
-        );
-        // And nothing from one side stands in the other's.
-        for (i, _, a) in &all {
-            for (j, _, b) in &all {
-                if i != j {
-                    assert!(
-                        a.2 < b.0 || b.2 < a.0 || a.3 < b.1 || b.3 < a.1,
-                        "{a:?} {b:?}"
-                    );
-                }
-            }
+        assert!(count(&all, stall) >= 10);
+    }
+
+    #[test]
+    fn the_tree_goes_to_the_piece_with_room_for_it() {
+        let (_, mut elements) = square_market();
+        // The point is in a strip too narrow for the tree; the rest of the square is not.
+        elements.retain(|e| e.id() != 10);
+        elements.push(ProcessedElement::Node(ProcessedNode {
+            id: 10,
+            tags: tags(&[("xmas:feature", "market")]),
+            x: 92,
+            z: 45,
+        }));
+        let all = plan_runs(&elements, &job_pieces(85), None);
+        assert_eq!(count(&all, centre), 1, "one centre tree");
+    }
+
+    #[test]
+    fn a_market_point_at_a_live_tile_seam_lays_out_on_both_sides() {
+        // Live tiles build no halo, and the point stands on the seam.
+        let elements = vec![ProcessedElement::Node(ProcessedNode {
+            id: 10,
+            tags: tags(&[("xmas:feature", "market")]),
+            x: 60,
+            z: 50,
+        })];
+        let tiles = [
+            ((0, 0, 59, 100), Own::piece((0, 0, 59, 100))),
+            ((60, 0, 130, 100), Own::piece((60, 0, 130, 100))),
+        ];
+        let all = plan_runs(&elements, &tiles, Some((20, 20, 110, 80)));
+        assert_eq!(count(&all, centre), 1, "one centre tree");
+        for side in 0..2 {
+            assert!(
+                all.iter().any(|(i, p, _)| *i == side && stall(p)),
+                "no huts on side {side}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_areas_keep_off_their_edges_and_share_one_tree() {
+        let (_, elements) = square_market();
+        // Separate One World areas, the second building the first's edge chunk again.
+        let areas = [
+            ((0, 0, 79, 100), Own::area((0, 0, 79, 100))),
+            ((64, 0, 130, 100), Own::area((64, 0, 130, 100))),
+        ];
+        let all = plan_runs(&elements, &areas, None);
+        assert_eq!(count(&all, centre), 1, "one centre tree");
+        for side in 0..2 {
+            assert!(
+                all.iter().any(|(i, p, _)| *i == side && stall(p)),
+                "no huts on side {side}"
+            );
         }
     }
 

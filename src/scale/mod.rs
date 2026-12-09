@@ -673,11 +673,11 @@ fn saved_argv(job: &Value) -> Vec<String> {
 }
 
 /// The options the job in `dir` was started with; none for a new one.
-fn started_options(dir: &Path) -> Vec<String> {
+fn started_options(dir: &Path) -> Option<Vec<String>> {
     std::fs::read_to_string(dir.join("job.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .map_or_else(Vec::new, |v| saved_argv(&v))
+        .map(|v| saved_argv(&v))
 }
 
 fn write(path: &Path, value: &Value) -> Result<(), String> {
@@ -694,15 +694,20 @@ pub fn run(args: &Args, world_dir: &Path) -> Result<(), String> {
     run_with(args, world_dir, std::env::args_os().skip(1).collect(), &[])
 }
 
-/// `argv` with `--christmas` settled, so every piece of the job agrees: on or off as given,
-/// else as the job was started with, else as `today` says.
-fn settled_season(argv: Vec<OsString>, today: ChristmasMode, started: &[String]) -> Vec<OsString> {
+/// `argv` with `--christmas` settled: as given, else as the job started (off if older), else today.
+fn settled_season(
+    argv: Vec<OsString>,
+    today: ChristmasMode,
+    started: Option<&[String]>,
+) -> Vec<OsString> {
     let given = season_given(&argv);
-    let saved = started
-        .iter()
-        .find_map(|o| o.strip_prefix("--christmas="))
-        .map(ChristmasMode::from_str_lossy)
-        .filter(|m| *m != ChristmasMode::Auto);
+    let saved = started.map(|opts| {
+        opts.iter()
+            .find_map(|o| o.strip_prefix("--christmas="))
+            .map(ChristmasMode::from_str_lossy)
+            .filter(|m| *m != ChristmasMode::Auto)
+            .unwrap_or(ChristmasMode::Off)
+    });
     let settled = match given {
         Some(m) if m != ChristmasMode::Auto => m,
         _ => saved.unwrap_or(today),
@@ -800,7 +805,7 @@ pub fn run_with(
         .exists();
     // A resumed job keeps the season it started in, unless on or off is asked for.
     let started = started_options(&world_dir.join(one_world::JOBS_DIR).join(&plan.name));
-    let argv = settled_season(argv, args.christmas, &started);
+    let argv = settled_season(argv, args.christmas, started.as_deref());
     // A prewarm writes no world: no ids reserved, no job state.
     let mut job = Job::open(
         world_dir,
@@ -2427,31 +2432,35 @@ second
     #[test]
     fn pieces_build_with_the_season_the_job_settled() {
         let os = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
-        let on = ChristmasMode::On;
+        let (on, off) = (ChristmasMode::On, ChristmasMode::Off);
         // A new job: auto, given or not, is today's.
         assert_eq!(
-            settled_season(os(&["--christmas", "auto", "--winter"]), on, &[]),
+            settled_season(os(&["--christmas", "auto", "--winter"]), on, None),
             os(&["--winter", "--christmas=on"])
         );
         // Resumed after the season, it keeps the one it started in.
         let started = ["--christmas=on".to_string()];
-        let off = ChristmasMode::Off;
         assert_eq!(
-            settled_season(os(&["--winter"]), off, &started),
+            settled_season(os(&["--winter"]), off, Some(&started)),
             os(&["--winter", "--christmas=on"])
         );
         assert_eq!(
-            settled_season(os(&["--christmas=auto"]), off, &started),
+            settled_season(os(&["--christmas=auto"]), off, Some(&started)),
             os(&["--christmas=on"])
         );
         // Unless on or off is asked for.
         assert_eq!(
-            settled_season(os(&["--christmas", "off"]), on, &started),
+            settled_season(os(&["--christmas", "off"]), on, Some(&started)),
             os(&["--christmas=off"])
         );
-        // A job started before the switch says nothing of it, and the resume is no change.
+        // A job from before the switch stays without it, whenever it is resumed.
         let old = ["--winter=true".to_string()];
-        let new = ["--christmas=on".to_string(), "--winter=true".to_string()];
+        assert_eq!(
+            settled_season(os(&["--winter"]), on, Some(&old)),
+            os(&["--winter", "--christmas=off"])
+        );
+        // And the resume is no change.
+        let new = ["--christmas=off".to_string(), "--winter=true".to_string()];
         assert!(changed_options(&old, &new).is_empty());
         assert_eq!(
             changed_options(&started, &["--christmas=off".to_string()]),
