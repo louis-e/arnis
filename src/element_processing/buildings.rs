@@ -4420,7 +4420,9 @@ fn pick_ground_floor(
         return GroundFloor::Shopfront;
     }
     // Mapped without a shop, it has none.
-    if element.tags.get("shop").is_some_and(|v| v.trim() == "no") {
+    if element.tags.get("shop").is_some_and(|v| v.trim() == "no")
+        || element.tags.contains_key(crate::building_values::NO_SHOP)
+    {
         return GroundFloor::Plain;
     }
     // A North American house keeps its front door, and so do flats set back from the street.
@@ -6201,7 +6203,7 @@ fn accent_for_wall(wall: Block, rng: &mut impl Rng) -> Block {
 }
 
 /// Keys a wall material is mapped under; the first one set wins.
-const WALL_MATERIAL_KEYS: [&str; 4] = [
+pub(crate) const WALL_MATERIAL_KEYS: [&str; 4] = [
     "building:material",
     "building:facade:material",
     "facade:material",
@@ -31307,6 +31309,12 @@ mod style_tests {
         assert!((0..40).any(|s| ground(&[("building", "yes")], s) == GroundFloor::Shopfront));
         let no_shop = [("building", "yes"), ("shop", "no")];
         assert!((0..40).all(|s| ground(&no_shop, s) == GroundFloor::Plain));
+        // So does a record that saw none.
+        let seen_none = [
+            ("building", "yes"),
+            (crate::building_values::NO_SHOP, "yes"),
+        ];
+        assert!((0..40).all(|s| ground(&seen_none, s) == GroundFloor::Plain));
     }
 
     #[test]

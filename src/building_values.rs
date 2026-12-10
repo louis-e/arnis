@@ -32,7 +32,7 @@ use crate::coordinate_system::transformation::CoordTransformer;
 use crate::deterministic_rng::element_rng;
 use crate::element_processing::buildings::{
     assemble_relation_rings, parse_roof_type, relation_outer_rings, street_shops, tagged_shop,
-    BuildingCategory, RoofType,
+    BuildingCategory, RoofType, WALL_MATERIAL_KEYS,
 };
 use crate::element_processing::subprocessor::interior::uses::{parse_level, use_from_tags, Tenant};
 use crate::osm_parser::{
@@ -48,13 +48,11 @@ use std::path::Path;
 pub const VERSION: u32 = 1;
 /// Lists the keys a record wrote; nothing reads it.
 pub const MARKER: &str = "arnis:values";
+/// Set where a record saw no shop; only the ground floor reads it.
+pub const NO_SHOP: &str = "arnis:no_shop";
 const BUCKET: f64 = 32.0;
-const WALL_MATERIAL_KEYS: [&str; 4] = [
-    "building:material",
-    "building:facade:material",
-    "facade:material",
-    "building:cladding",
-];
+/// Bucket cells past which an outline is kept beside the grid, not in it.
+const WIDE_CELLS: i64 = 4096;
 const YEAR_KEYS: [&str; 3] = ["start_date", "construction_date", "year_of_construction"];
 
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]
@@ -114,7 +112,7 @@ struct InMap {
 }
 
 /// Which of a record's values a pass writes: those parts inherit go into the map before it is
-/// parsed, storeys and the roof's form after the laser and Overture.
+/// parsed, storeys, the roof's form and the shop after the laser and Overture.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Stage {
     Map,
@@ -126,7 +124,12 @@ impl Stage {
     fn takes(self, key: &str) -> bool {
         let measured = matches!(
             key,
-            "building:levels" | "roof:shape" | "roof:orientation" | "roof:levels"
+            "building:levels"
+                | "roof:shape"
+                | "roof:orientation"
+                | "roof:levels"
+                | "shop"
+                | NO_SHOP
         );
         match self {
             Stage::Map => !measured,
@@ -332,29 +335,38 @@ impl BuildingValues {
         let mut taken = vec![false; outlines.len()];
         let open = vec![true; self.records.len()];
         let matched = self.match_records(&outlines, &mut taken, &open);
-        let street_shop = if self.wants_shop_check(&matched) {
-            let grid = Grid::new(&outlines);
-            let nodes = elements
-                .iter()
-                .filter(|e| e.r#type == "node")
-                .filter_map(|e| {
-                    let p = LLPoint::new(e.lat?, e.lon?).ok()?;
-                    let xz = transformer.transform_point(p);
-                    Some((e.tags.as_ref()?, xz.x, xz.z))
-                });
-            mapped_street_shops(nodes, &outlines, &grid)
-        } else {
-            vec![false; outlines.len()]
-        };
+        // The map query lists a way again as a relation's member: every copy takes the tags.
+        let mut copies: FnvHashMap<(Kind, u64), Vec<usize>> = matched
+            .iter()
+            .flatten()
+            .map(|&(o, _)| (outlines[o].key, Vec::new()))
+            .collect();
+        for (i, e) in elements.iter().enumerate() {
+            let kind = match e.r#type.as_str() {
+                "way" => Kind::Way,
+                "relation" => Kind::Relation,
+                _ => continue,
+            };
+            if let Some(at) = copies.get_mut(&(kind, e.id)) {
+                at.push(i);
+            }
+        }
         self.in_map = matched
             .iter()
             .enumerate()
             .map(|(r, m)| {
                 let (o, by_id) = (*m)?;
-                let tags = elements[outlines[o].index]
-                    .tags
-                    .get_or_insert_with(HashMap::new);
-                let keys = write(&self.records[r].0, tags, street_shop[o], Stage::Map);
+                let first = outlines[o].index;
+                let tags = elements[first].tags.get_or_insert_with(HashMap::new);
+                let keys = write(&self.records[r].0, tags, false, Stage::Map);
+                let wrote: Vec<(&str, String)> =
+                    keys.iter().map(|k| (*k, tags[*k].clone())).collect();
+                for &i in copies[&outlines[o].key].iter().filter(|&&i| i != first) {
+                    let tags = elements[i].tags.get_or_insert_with(HashMap::new);
+                    for (k, v) in &wrote {
+                        tags.insert(k.to_string(), v.clone());
+                    }
+                }
                 Some(InMap {
                     key: outlines[o].key,
                     by_id,
@@ -387,6 +399,10 @@ impl BuildingValues {
         // Matched in the map: the rest of its values go to the same building.
         let mut matched: Vec<Option<(usize, bool)>> = vec![None; self.records.len()];
         let mut open = vec![true; self.records.len()];
+        let mut at: FnvHashMap<(Kind, u64), usize> = FnvHashMap::default();
+        for (o, outline) in outlines.iter().enumerate() {
+            at.entry(outline.key).or_insert(o);
+        }
         for (r, in_map) in self.in_map.iter().enumerate() {
             let Some(in_map) = in_map else { continue };
             open[r] = false;
@@ -396,15 +412,9 @@ impl BuildingValues {
                 applied.by_position += 1;
             }
             applied.written += in_map.keys.len();
-            let same = outlines.iter().position(|o| o.key == in_map.key);
-            if let Some(o) = same.filter(|&o| !taken[o]) {
+            if let Some(o) = at.get(&in_map.key).copied().filter(|&o| !taken[o]) {
                 taken[o] = true;
                 matched[r] = Some((o, in_map.by_id));
-            }
-        }
-        for (o, outline) in outlines.iter().enumerate() {
-            if self.in_map.iter().flatten().any(|m| m.key == outline.key) {
-                taken[o] = true;
             }
         }
         for (r, m) in self
@@ -590,8 +600,20 @@ impl Wanted {
             return false;
         }
         let (a, b) = (Grid::cell(min), Grid::cell(max));
+        // A stray node far off spans more cells than there are anchors.
+        if span(a, b) > self.cells.len() as i64 {
+            return self
+                .cells
+                .iter()
+                .any(|c| (a.0..=b.0).contains(&c.0) && (a.1..=b.1).contains(&c.1));
+        }
         (a.0..=b.0).any(|bx| (a.1..=b.1).any(|bz| self.cells.contains(&(bx, bz))))
     }
+}
+
+/// Bucket cells in the box from `a` to `b`.
+fn span(a: (i64, i64), b: (i64, i64)) -> i64 {
+    (b.0 - a.0 + 1).saturating_mul(b.1 - a.1 + 1)
 }
 
 /// The same outlines from the map before it is parsed, its nodes projected as the parser
@@ -659,10 +681,15 @@ fn raw_outlines(
             .collect()
     };
     let mut out = Vec::new();
+    // A copy listed again is the same building, as the parser reads it.
+    let mut seen: FnvHashSet<(Kind, u64)> = FnvHashSet::default();
     for (index, e) in elements.iter().enumerate() {
         let refs = e.nodes.as_deref().unwrap_or_default();
         if e.r#type == "way" && outline(e) {
             let key = (Kind::Way, e.id);
+            if !seen.insert(key) {
+                continue;
+            }
             let nodes = ring(refs);
             let closed = refs.len() >= 4 && refs.first() == refs.last();
             if closed && wanted.reaches(key, nodes.iter()) {
@@ -676,6 +703,9 @@ fn raw_outlines(
             }
         } else if drawn_relation(e) {
             let key = (Kind::Relation, e.id);
+            if !seen.insert(key) {
+                continue;
+            }
             let members = |inner: bool| -> Vec<Vec<ProcessedNode>> {
                 e.members
                     .iter()
@@ -766,6 +796,7 @@ fn outlines(
 /// Outlines bucketed by block area, so an anchor tests only its neighbours.
 struct Grid {
     buckets: FnvHashMap<(i64, i64), Vec<usize>>,
+    wide: Vec<usize>,
 }
 
 impl Grid {
@@ -775,15 +806,20 @@ impl Grid {
 
     fn new(outlines: &[Outline]) -> Self {
         let mut buckets: FnvHashMap<(i64, i64), Vec<usize>> = FnvHashMap::default();
+        let mut wide = Vec::new();
         for (i, o) in outlines.iter().enumerate() {
             let (a, b) = (Self::cell(o.min), Self::cell(o.max));
+            if span(a, b) > WIDE_CELLS {
+                wide.push(i);
+                continue;
+            }
             for bx in a.0..=b.0 {
                 for bz in a.1..=b.1 {
                     buckets.entry((bx, bz)).or_default().push(i);
                 }
             }
         }
-        Self { buckets }
+        Self { buckets, wide }
     }
 
     fn near(&self, xz: (f64, f64)) -> impl Iterator<Item = usize> + '_ {
@@ -791,6 +827,7 @@ impl Grid {
             .get(&Self::cell(xz))
             .into_iter()
             .flatten()
+            .chain(&self.wide)
             .copied()
     }
 }
@@ -944,7 +981,8 @@ fn write(
 
     let wall = record.wall.clone().unwrap_or_default();
     if let Some(word) = wall.cls.as_deref().map(material_word) {
-        if WALL_MATERIAL_KEYS.iter().all(|k| open(k)) && knows_wall_material(&word) {
+        let keys = WALL_MATERIAL_KEYS.iter().chain(&["building:cladding"]);
+        if keys.into_iter().all(|k| open(k)) && knows_wall_material(&word) {
             new.push(("building:material", word));
         }
     }
@@ -966,17 +1004,24 @@ fn write(
     }
 
     match record.shop {
-        Some(true) if open("shop") && !tagged_shop(tags) => new.push(("shop", "yes".into())),
+        // A mapped use keeps its rooms and its ground floor.
+        Some(true) if open("shop") && use_from_tags(tags).is_none() => {
+            new.push(("shop", "yes".into()))
+        }
+        // Not as `shop=no`: signs, walkers and rooms read any shop value as a shop.
         Some(false) if open("shop") && !tagged_shop(tags) && !street_shop => {
-            new.push(("shop", "no".into()))
+            new.push((NO_SHOP, "yes".into()))
         }
         _ => {}
     }
 
+    // The generator reads a year of four digits.
+    let four = |y: &i32| (1000..=9999).contains(y);
     let year = record
         .year
+        .filter(four)
         .map(|y| y.to_string())
-        .or_else(|| record.decade.map(|d| format!("{d}s")));
+        .or_else(|| record.decade.filter(four).map(|d| format!("{d}s")));
     if let Some(year) = year {
         if YEAR_KEYS.iter().all(|k| open(k)) {
             new.push(("start_date", year));
@@ -1136,9 +1181,10 @@ mod tests {
             get(&written(&[("building", "yes")], yes), "shop"),
             Some("yes")
         );
+        let none = written(&[("building", "yes")], no);
         assert_eq!(
-            get(&written(&[("building", "yes")], no), "shop"),
-            Some("no")
+            (get(&none, "shop"), get(&none, NO_SHOP)),
+            (None, Some("yes"))
         );
         // The map's shop wins either way.
         let mapped_no = [("building", "yes"), ("shop", "no")];
@@ -1148,11 +1194,15 @@ mod tests {
         let cafe = [("building", "yes"), ("amenity", "cafe")];
         assert_eq!(get(&written(&cafe, no), "shop"), None);
         assert_eq!(get(&written(&cafe, yes), "shop"), None);
+        assert_eq!(get(&written(&cafe, no), NO_SHOP), None);
+        // A mapped use keeps its rooms.
+        let office = [("building", "yes"), ("office", "government")];
+        assert_eq!(get(&written(&office, yes), "shop"), None);
         let mut tags = tag_map(&[("building", "yes")]);
         write(&record(no), &mut tags, true, Stage::All);
         assert_eq!(
-            get(&tags, "shop"),
-            None,
+            (get(&tags, "shop"), get(&tags, NO_SHOP)),
+            (None, None),
             "a shop node inside keeps its shopfront"
         );
     }
@@ -1202,6 +1252,68 @@ mod tests {
         let mapped = [("building", "yes"), ("construction_date", "1765")];
         let tags = written(&mapped, r#"{"decade": 1800}"#);
         assert_eq!(get(&tags, "start_date"), None);
+    }
+
+    #[test]
+    fn years_the_generator_cannot_read_are_not_written() {
+        let plain = [("building", "yes")];
+        for rec in [
+            r#"{"year": 850}"#,
+            r#"{"year": -50}"#,
+            r#"{"year": 12345}"#,
+            r#"{"decade": 950}"#,
+        ] {
+            assert_eq!(get(&written(&plain, rec), "start_date"), None, "{rec}");
+        }
+        let tags = written(&plain, r#"{"year": 12, "decade": 1890}"#);
+        assert_eq!(get(&tags, "start_date"), Some("1890s"));
+    }
+
+    #[test]
+    fn a_wall_mapped_under_any_of_the_generators_keys_stays() {
+        let rec = r#"{"wall": {"cls": "concrete"}}"#;
+        for key in WALL_MATERIAL_KEYS.iter().chain(&["building:cladding"]) {
+            let tags = written(&[("building", "yes"), (key, "brick")], rec);
+            let written = get(&tags, "building:material").filter(|_| *key != "building:material");
+            assert_eq!(written, None, "{key}");
+        }
+    }
+
+    #[test]
+    fn the_smallest_building_around_the_anchor_takes_the_record() {
+        // A shed mapped inside a hall's outline, then two outlines of one size.
+        let yes = [("building", "yes")];
+        let mut elements = vec![
+            ProcessedElement::Way(rect_way(1, 0, 0, 40, 40, &yes)),
+            ProcessedElement::Way(rect_way(2, 10, 10, 19, 19, &yes)),
+            ProcessedElement::Way(rect_way(3, 60, 0, 69, 9, &yes)),
+            ProcessedElement::Way(rect_way(4, 60, 0, 69, 9, &yes)),
+        ];
+        let v = values(&[
+            (r#"{"levels": 2}"#, (15.0, 15.0)),
+            (r#"{"levels": 3}"#, (64.0, 4.0)),
+        ]);
+        v.apply_quietly(&mut elements, &world(), 1.0);
+        let levels = |i: usize| get(elements[i].tags(), "building:levels");
+        assert_eq!(
+            [levels(0), levels(1), levels(2), levels(3)],
+            [None, Some("2"), Some("3"), None]
+        );
+    }
+
+    #[test]
+    fn a_corner_far_off_does_not_span_the_grid() {
+        let far = 2_000_000_000;
+        let mut elements = vec![ProcessedElement::Way(rect_way(
+            1,
+            0,
+            0,
+            far,
+            far,
+            &[("building", "yes")],
+        ))];
+        let v = values(&[(r#"{"levels": 2}"#, (5.0, 5.0))]);
+        assert_eq!(v.apply_quietly(&mut elements, &world(), 1.0).by_position, 1);
     }
 
     #[test]
@@ -1307,6 +1419,78 @@ mod tests {
             get(&outline, MARKER),
             Some("building,building:material,building:colour,building:levels")
         );
+    }
+
+    #[test]
+    fn a_way_listed_twice_is_one_building_and_a_relation_with_parts_gives_way_to_its_outline() {
+        let node = |id: u64, lat: f64, lon: f64| OsmElement {
+            r#type: "node".into(),
+            id,
+            lat: Some(lat),
+            lon: Some(lon),
+            nodes: None,
+            tags: None,
+            members: Vec::new(),
+        };
+        let way = |id: u64, tags: &[(&str, &str)]| OsmElement {
+            r#type: "way".into(),
+            id,
+            lat: None,
+            lon: None,
+            nodes: Some(vec![1, 2, 3, 4, 1]),
+            tags: Some(tag_map(tags)),
+            members: Vec::new(),
+        };
+        let member = |id: u64, role: &str| crate::osm_parser::OsmMember {
+            r#type: "way".into(),
+            r#ref: id,
+            role: role.into(),
+        };
+        let (a, c) = (0.0040, 0.0042);
+        let mut relation = way(20, &[("type", "building"), ("building", "yes")]);
+        relation.r#type = "relation".into();
+        relation.nodes = None;
+        relation.members = vec![member(10, "outline"), member(11, "part")];
+        // The map query prints the outline once as wanted and again as the relation's member.
+        let mut data = OsmData::from_elements(vec![
+            node(1, a, a),
+            node(2, a, c),
+            node(3, c, c),
+            node(4, c, a),
+            way(10, &[("building", "yes")]),
+            relation,
+            way(10, &[("building", "yes")]),
+            way(11, &[("building:part", "yes")]),
+        ]);
+        let spec = ProjectionSpec::local(1.0);
+        let bbox = LLBBox::new(0.0, 0.0, 0.01, 0.01).unwrap();
+        let (transformer, xzbbox) = spec.transformer(&bbox).unwrap();
+        let records = vec![
+            record(r#"{"osm": "relation/20", "anchor": [0.0041, 0.0041], "building": "house"}"#),
+            record(r#"{"anchor": [0.0041, 0.0041], "wall": {"cls": "brick"}, "year": 1890}"#),
+        ];
+        let mut v = BuildingValues::place(records, |lat, lon| {
+            LLPoint::new(lat, lon)
+                .ok()
+                .map(|p| transformer.transform_point_f64(p))
+        });
+        v.projection = Some((transformer, xzbbox, 1.0));
+        v.apply_to_map(&mut data);
+        let first = v.in_map[0].as_ref().expect("the first record matches");
+        assert_eq!((first.key, first.by_id), ((Kind::Way, 10), false));
+        assert!(v.in_map[1].is_none(), "one record per building");
+        let copies: Vec<_> = data
+            .elements()
+            .iter()
+            .filter(|e| e.r#type == "way" && e.id == 10)
+            .map(|e| e.tags.clone().unwrap())
+            .collect();
+        assert_eq!(copies.len(), 2);
+        for tags in &copies {
+            assert_eq!(get(tags, "building"), Some("house"));
+            assert_eq!(get(tags, "building:material"), None);
+            assert_eq!(get(tags, "start_date"), None);
+        }
     }
 
     #[test]
@@ -1442,8 +1626,9 @@ mod tests {
             (r#"{"shop": false}"#, (25.0, 5.0)),
         ]);
         v.apply_quietly(&mut elements, &world(), 1.0);
-        assert_eq!(get(elements[0].tags(), "shop"), None);
-        assert_eq!(get(elements[1].tags(), "shop"), Some("no"));
+        assert_eq!(get(elements[0].tags(), NO_SHOP), None);
+        assert_eq!(get(elements[1].tags(), NO_SHOP), Some("yes"));
+        assert_eq!(get(elements[1].tags(), "shop"), None);
         // Upstairs it is not a shopfront.
         cafe.tags.insert("level".into(), "2".into());
         let mut elements = vec![
@@ -1451,7 +1636,7 @@ mod tests {
             ProcessedElement::Node(cafe),
         ];
         values(&[(r#"{"shop": false}"#, (5.0, 5.0))]).apply_quietly(&mut elements, &world(), 1.0);
-        assert_eq!(get(elements[0].tags(), "shop"), Some("no"));
+        assert_eq!(get(elements[0].tags(), NO_SHOP), Some("yes"));
     }
 
     #[test]
