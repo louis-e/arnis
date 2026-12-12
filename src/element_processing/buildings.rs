@@ -5083,10 +5083,11 @@ fn painted_boards_trim(tags: &HashMap<String, String>, wall: Block) -> Option<Bl
         .iter()
         .find_map(|k| tags.get(*k))
         .is_some_and(|m| timber_material(m));
+    // Boards in a paint no plank has are painted too.
     let painted = matches!(
         wall,
         MANGROVE_PLANKS | CRIMSON_PLANKS | CHERRY_PLANKS | BIRCH_PLANKS | PALE_OAK_PLANKS
-    );
+    ) || !wall.name().ends_with("_planks");
     (timber && painted).then_some(SMOOTH_QUARTZ)
 }
 
@@ -6414,7 +6415,7 @@ fn facade_tone_for_material(
         .flat_map(|c| c.to_lowercase())
         .collect();
     if timber_material(material) {
-        return Some(timber_tone_for_colour(rgb));
+        return Some(timber_tone_for_colour(rgb, rng));
     }
     let family = match normalized.as_str() {
         "brick" | "bricks" | "redbrick" | "clinker" => BRICKWORK,
@@ -6439,8 +6440,9 @@ const TIMBER_TONES: [(Block, (u8, u8, u8)); 8] = [
     (PALE_OAK_PLANKS, (227, 217, 216)),
 ];
 
-/// Wood for a timber wall's mapped colour: pale or dark planks for greys, else the nearest of its hue.
-fn timber_tone_for_colour(rgb: (u8, u8, u8)) -> Block {
+/// Wood for a timber wall's mapped colour: pale or dark planks for greys, else the plank of its
+/// hue. No plank is blue or green: there the paint stands for the boards.
+fn timber_tone_for_colour(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
     let target = crate::colors::oklab_components(&rgb);
     if target.1.hypot(target.2) < 0.035 {
         return if target.0 >= 0.5 {
@@ -6454,16 +6456,11 @@ fn timber_tone_for_colour(rgb: (u8, u8, u8)) -> Block {
         let (dl, da, db) = (0.5 * (target.0 - lab.0), target.1 - lab.1, target.2 - lab.2);
         dl * dl + da * da + db * db
     };
-    let nearest = |hue: bool| {
-        TIMBER_TONES
-            .iter()
-            .filter(|(_, c)| !hue || keeps_hue(target, crate::colors::oklab_components(c)))
-            .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
-            .map(|&(b, _)| b)
-    };
-    nearest(true)
-        .or_else(|| nearest(false))
-        .unwrap_or(OAK_PLANKS)
+    TIMBER_TONES
+        .iter()
+        .filter(|(_, c)| keeps_hue(target, crate::colors::oklab_components(c)))
+        .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
+        .map_or_else(|| wall_block_for_colour_tag(rgb, rng), |&(b, _)| b)
 }
 
 /// Tone family of a tower with a colour but no material: a masonry or
@@ -32613,12 +32610,22 @@ mod style_tests {
         ] {
             assert_eq!(wood(colour), Some(block), "{colour}");
         }
+        // No plank is blue, green or teal: the paint itself, with the boards' white trim.
+        let timber = tag_map(&[("building:material", "wood")]);
+        for colour in ["#6a8caf", "#3f5a45", "#3f7f7a", "#2f3e55"] {
+            let block = wood(colour).unwrap();
+            assert!(
+                !block.name().ends_with("_planks"),
+                "{colour}: {}",
+                block.name()
+            );
+            assert_eq!(painted_boards_trim(&timber, block), Some(SMOOTH_QUARTZ));
+        }
         assert_eq!(
             facade_tone_for_material("wood", &HashMap::new(), &mut element_rng(1)),
             None
         );
         // White trim on painted boards only; the same planks as pink or ochre render keep theirs.
-        let timber = tag_map(&[("building:material", "wood")]);
         assert_eq!(
             painted_boards_trim(&timber, CHERRY_PLANKS),
             Some(SMOOTH_QUARTZ)
