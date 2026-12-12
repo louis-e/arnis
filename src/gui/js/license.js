@@ -16,6 +16,10 @@ export const licenseText = `
 <p>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors</p>
 </div>
 <div class="credit">
+<h4>Geofabrik</h4>
+<p>The Region Download and Local Archive sources read the OpenStreetMap extracts of <a href="https://download.geofabrik.de/" target="_blank" rel="noopener noreferrer">Geofabrik GmbH</a>, with thanks. Map data &copy; OpenStreetMap contributors, <a href="https://opendatacommons.org/licenses/odbl/" target="_blank" rel="noopener noreferrer">ODbL</a>.</p>
+</div>
+<div class="credit">
 <h4>Esri</h4>
 <p>Tiles © Esri — Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community</p>
 </div>
@@ -89,6 +93,10 @@ export const licenseText = `
 <div class="credit">
 <h4>North Rhine-Westphalian Laser Scans and Aerial Photos</h4>
 <p>In North Rhine-Westphalia they read the <a href="https://www.opengeodata.nrw.de/produkte/geobasis/hm/3dm_l_las/" target="_blank" rel="noopener noreferrer">3D-Messdaten</a> laser point clouds and the DOP aerial photos of Geobasis NRW, &copy; Land NRW, under the <a href="https://www.govdata.de/dl-de/zero-2-0" target="_blank" rel="noopener noreferrer">Datenlizenz Deutschland &ndash; Zero &ndash; 2.0</a>.</p>
+</div>
+<div class="credit">
+<h4>Brandenburg Laser Scans and Aerial Photos</h4>
+<p>In Brandenburg they read the <a href="https://geobasis-bb.de/lgb/de/geodaten/3d-produkte/laserscandaten/" target="_blank" rel="noopener noreferrer">laser scan data</a> and DOP aerial photos of the Landesvermessung und Geobasisinformation Brandenburg, &copy; GeoBasis-DE/LGB, <a href="https://www.govdata.de/dl-de/by-2-0" target="_blank" rel="noopener noreferrer">dl-de/by-2-0</a> (Daten ge&auml;ndert).</p>
 </div>
 <div class="credit">
 <h4>Estonian Laser Scans and Aerial Photos</h4>
