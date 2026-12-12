@@ -10475,7 +10475,8 @@ fn render_entrance(
         }
         let from = jambs.iter().copied().min().unwrap_or(0).min(0);
         let to = jambs.iter().copied().max().unwrap_or(0).max(leaves - 1);
-        for t in (from..=to).filter(|_| lintel <= wall_top) {
+        // A plain front has no stone at its windows, so none over its door.
+        for t in (from..=to).filter(|_| config.dressed && lintel <= wall_top) {
             let (x, z) = cell(t);
             editor.set_block_absolute(config.trim_block, x, lintel + abs, z, None, Some(&[]));
         }
@@ -18552,8 +18553,8 @@ pub fn generate_buildings(
         )
     })
     .flatten();
-    // A banded top is the front's one accent.
-    let modern_accent = if top_band.is_some() {
+    // A banded top is the front's one accent, and a house has none.
+    let modern_accent = if top_band.is_some() || house_typology {
         None
     } else {
         modern_accent_for(
@@ -35245,7 +35246,7 @@ mod facade_integration_tests {
             ("roof:shape", "gabled"),
         ];
         let mut doors = 0;
-        for id in 780..792u64 {
+        for id in 780..840u64 {
             let world = dwelling_world(berlin(), id, bungalow);
             let all: Vec<(i32, i32, i32)> = world
                 .iter()
@@ -35306,6 +35307,95 @@ mod facade_integration_tests {
             fanlights >= 3,
             "only {fanlights} fanlights over {checked} doors"
         );
+    }
+
+    // A small untyped building on a house's lot takes a house's walls, not an office's panels and bands.
+    #[test]
+    fn a_small_untyped_house_has_no_concrete_accent() {
+        let leksand =
+            crate::coordinate_system::geographic::LLBBox::new(60.72, 15.02, 60.73, 15.03).unwrap();
+        let tags = [("building", "yes"), ("building:levels", "2")];
+        let mut between = 0;
+        for id in 780..800u64 {
+            let world = way_world(
+                leksand,
+                &rect_way(id, 10, 20, 24, 32, &tags),
+                &[(10, 20, 24, 32)],
+            );
+            let at = |x: i32, y: i32| world.get(&(x, y, 20)).copied();
+            let glass = |x: i32, y: i32| at(x, y).is_some_and(is_glass);
+            let mut count: HashMap<Block, usize> = HashMap::new();
+            for (&(_, _, z), &b) in &world {
+                if z == 20 && !is_glass(b) {
+                    *count.entry(b).or_default() += 1;
+                }
+            }
+            let wall = count
+                .into_iter()
+                .max_by_key(|&(b, n)| (n, b.id()))
+                .unwrap()
+                .0;
+            for x in 11..24 {
+                for y in 1..12 {
+                    let over = glass(x, y + 1);
+                    let under = glass(x, y - 1) || glass(x, y - 2);
+                    if !glass(x, y) && over && under {
+                        assert_eq!(
+                            at(x, y),
+                            Some(wall),
+                            "way {id}: an accent between the storeys at x {x} y {y}"
+                        );
+                        between += 1;
+                    }
+                }
+            }
+        }
+        assert!(between >= 20, "only {between} cells between windows");
+    }
+
+    // A panel-era front has no stone at its windows, and its door's head is the wall beside it.
+    #[test]
+    fn a_plain_fronts_door_has_no_stone_head() {
+        let tags = [
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("start_date", "1975"),
+        ];
+        let mut checked = 0;
+        for id in 780..840u64 {
+            let world = dwelling_world(berlin(), id, &tags);
+            let door = |x: i32, y: i32| {
+                world
+                    .get(&(x, y, 20))
+                    .is_some_and(|b| b.name().ends_with("_door"))
+            };
+            let Some(y0) = (0..70)
+                .flat_map(|x| (0..12).map(move |y| (x, y)))
+                .filter(|&(x, y)| door(x, y))
+                .map(|(_, y)| y)
+                .min()
+            else {
+                continue;
+            };
+            for x in (0..70).filter(|&x| door(x, y0) && !door(x - 1, y0) && !door(x + 1, y0)) {
+                let head = (y0 + 2..y0 + 5)
+                    .find(|&y| world.get(&(x, y, 20)).is_some_and(|&b| !is_glass(b)))
+                    .expect("a head over the door");
+                let at = |x: i32| world.get(&(x, head, 20)).copied();
+                if [x - 1, x + 1].iter().any(|&s| at(s).is_none_or(is_glass)) {
+                    continue;
+                }
+                assert!(
+                    at(x) == at(x - 1) || at(x) == at(x + 1),
+                    "way {id}: a lone {:?} over the door at x {x} between {:?} and {:?}",
+                    at(x),
+                    at(x - 1),
+                    at(x + 1)
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 3, "only {checked} doors checked");
     }
 
     /// Checks each door at z 20 for glass beside it, a head and (with `open`) a room behind; counts doors and fanlights.
