@@ -14,6 +14,7 @@ pub mod naturalize;
 pub mod osm_land_override;
 pub mod osm_water_override;
 mod shoreline;
+pub mod unmapped_water;
 
 #[cfg(feature = "gui")]
 use crate::telemetry::{send_log, LogLevel};
@@ -176,6 +177,15 @@ impl InlandWater {
         }
         let i = z * self.width + x;
         self.bits[i / 64] |= 1 << (i % 64);
+    }
+
+    #[inline]
+    pub fn clear(&mut self, x: usize, z: usize) {
+        if x >= self.width || z >= self.height || self.bits.is_empty() {
+            return;
+        }
+        let i = z * self.width + x;
+        self.bits[i / 64] &= !(1 << (i % 64));
     }
 
     #[inline]

@@ -210,7 +210,7 @@ pub fn apply_osm_land_override(
 }
 
 /// The band in grid cells. Sized in real metres so it holds at any scale and latitude.
-fn band_cells(cells_per_meter: f64) -> i32 {
+pub(super) fn band_cells(cells_per_meter: f64) -> i32 {
     if !cells_per_meter.is_finite() || cells_per_meter <= 0.0 {
         return MIN_BAND_CELLS;
     }
@@ -220,7 +220,7 @@ fn band_cells(cells_per_meter: f64) -> i32 {
 
 /// Cells within `band` 4-connected steps of a seed, expanding only through `pass` cells.
 /// Seeds are excluded from the result.
-fn dilate(
+pub(super) fn dilate(
     n: usize,
     width: usize,
     height: usize,
@@ -282,23 +282,23 @@ fn dilate(
     out
 }
 
-struct GridMap {
-    min_x: i32,
-    min_z: i32,
-    sx: f64,
-    sz: f64,
-    width: usize,
-    height: usize,
+pub(super) struct GridMap {
+    pub(super) min_x: i32,
+    pub(super) min_z: i32,
+    pub(super) sx: f64,
+    pub(super) sz: f64,
+    pub(super) width: usize,
+    pub(super) height: usize,
     /// Grid cell at the map's own (0, 0), for a window into the grid.
-    ox: f64,
-    oz: f64,
+    pub(super) ox: f64,
+    pub(super) oz: f64,
 }
 
 impl GridMap {
-    fn gx(&self, x: i32) -> f64 {
+    pub(super) fn gx(&self, x: i32) -> f64 {
         (x - self.min_x) as f64 * self.sx - self.ox
     }
-    fn gz(&self, z: i32) -> f64 {
+    pub(super) fn gz(&self, z: i32) -> f64 {
         (z - self.min_z) as f64 * self.sz - self.oz
     }
 }
@@ -375,7 +375,7 @@ fn pool_changes(
 
 /// Even-odd scanline fill of rings given in world coordinates into a grid bitset.
 /// Spans are inclusive, matching the fill in `osm_water_override`.
-fn fill_rings(bits: &mut [u64], rings: &[Vec<ProcessedNode>], map: &GridMap) {
+pub(super) fn fill_rings(bits: &mut [u64], rings: &[Vec<ProcessedNode>], map: &GridMap) {
     let (gw, gh) = (map.width, map.height);
     let mut rows: HashMap<usize, Vec<f64>> = HashMap::new();
     for ring in rings {
@@ -419,7 +419,7 @@ fn fill_rings(bits: &mut [u64], rings: &[Vec<ProcessedNode>], map: &GridMap) {
 }
 
 /// Stamp the cells a channel `width` blocks wide draws (`channel_cells`) into a grid bitset.
-fn stamp_channel(
+pub(super) fn stamp_channel(
     bits: &mut [u64],
     nodes: &[ProcessedNode],
     width: i32,
@@ -444,7 +444,7 @@ fn stamp_channel(
 }
 
 /// Stamp a polyline of the given half width (in world blocks) into a grid bitset.
-fn stamp_line(
+pub(super) fn stamp_line(
     bits: &mut [u64],
     nodes: &[ProcessedNode],
     half_width: i32,
@@ -476,7 +476,7 @@ fn stamp_line(
     }
 }
 
-fn relation_rings(rel: &ProcessedRelation, xzbbox: &XZBBox) -> Vec<Vec<ProcessedNode>> {
+pub(super) fn relation_rings(rel: &ProcessedRelation, xzbbox: &XZBBox) -> Vec<Vec<ProcessedNode>> {
     let mut outer: Vec<Vec<ProcessedNode>> = Vec::new();
     let mut inner: Vec<Vec<ProcessedNode>> = Vec::new();
     for member in &rel.members {
@@ -499,7 +499,7 @@ fn relation_rings(rel: &ProcessedRelation, xzbbox: &XZBBox) -> Vec<Vec<Processed
         .collect()
 }
 
-fn is_ring_closed(nodes: &[ProcessedNode]) -> bool {
+pub(super) fn is_ring_closed(nodes: &[ProcessedNode]) -> bool {
     if nodes.len() < 3 {
         return false;
     }
@@ -512,7 +512,7 @@ fn has_explicit_water_tag(tags: &HashMap<String, String>) -> bool {
         .is_some_and(|v| !matches!(v.as_str(), "no" | "0" | "false"))
 }
 
-fn is_water_area_way(way: &ProcessedWay) -> bool {
+pub(super) fn is_water_area_way(way: &ProcessedWay) -> bool {
     let tags = &way.tags;
     matches!(tags.get("natural").map(String::as_str), Some("water"))
         || has_explicit_water_tag(tags)
@@ -523,7 +523,7 @@ fn is_water_area_way(way: &ProcessedWay) -> bool {
         )
 }
 
-fn is_water_area_relation(rel: &ProcessedRelation) -> bool {
+pub(super) fn is_water_area_relation(rel: &ProcessedRelation) -> bool {
     matches!(
         rel.tags.get("natural").map(String::as_str),
         Some("water" | "bay")
@@ -534,7 +534,7 @@ fn is_water_area_relation(rel: &ProcessedRelation) -> bool {
         )
 }
 
-fn is_building(tags: &HashMap<String, String>) -> bool {
+pub(super) fn is_building(tags: &HashMap<String, String>) -> bool {
     // The laser's sheds give no land: where one stands on water it is a boat.
     if tags.get("source").map(String::as_str) == Some("garden_detail") {
         return false;
@@ -566,7 +566,7 @@ pub(crate) fn over_water_half_width(way: &ProcessedWay, scale: f64) -> Option<i3
 }
 
 /// Half width of a road or rail line that only stands on land, or None for anything else.
-fn land_line_half_width(way: &ProcessedWay, scale: f64) -> Option<i32> {
+pub(super) fn land_line_half_width(way: &ProcessedWay, scale: f64) -> Option<i32> {
     let tags = &way.tags;
     if tags
         .get("tunnel")
@@ -595,12 +595,12 @@ fn land_line_half_width(way: &ProcessedWay, scale: f64) -> Option<i32> {
 }
 
 #[inline(always)]
-fn get_bit(mask: &[u64], idx: usize) -> bool {
+pub(super) fn get_bit(mask: &[u64], idx: usize) -> bool {
     (mask[idx >> 6] >> (idx & 63)) & 1 != 0
 }
 
 #[inline(always)]
-fn set_bit(mask: &mut [u64], idx: usize) {
+pub(super) fn set_bit(mask: &mut [u64], idx: usize) {
     mask[idx >> 6] |= 1u64 << (idx & 63);
 }
 

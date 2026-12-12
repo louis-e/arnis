@@ -4015,6 +4015,12 @@ fn gui_start_generation(
                         args.scale,
                         args.water.water_detail.channel_width_cap(args.scale),
                     );
+                    ground.drop_unmapped_water(
+                        &parsed_elements,
+                        &xzbbox,
+                        args.scale,
+                        args.water.water_detail.channel_width_cap(args.scale),
+                    );
                     overture::drop_footprints_in_water(
                         &mut parsed_elements,
                         &ground,

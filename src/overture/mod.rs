@@ -115,6 +115,11 @@ const RELEASE_FALLBACK_SLOTS: usize = 2;
 /// Setting bit 63 guarantees no collision.
 const OVERTURE_ID_HIGH_BIT: u64 = 0x8000_0000_0000_0000;
 
+/// Whether an element came from Overture rather than OSM.
+pub(crate) fn is_overture_id(id: u64) -> bool {
+    id & OVERTURE_ID_HIGH_BIT != 0
+}
+
 /// Overture footprints known to be false positives of the ML building
 /// extraction: temporary structures caught by one imagery pass that OSM
 /// never mapped, so the dedupe against OSM cannot catch them. Keyed on the

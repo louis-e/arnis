@@ -1064,6 +1064,42 @@ impl Ground {
         }
     }
 
+    /// Return ESA water no OSM water accounts for to land where OSM maps streets and buildings.
+    pub fn drop_unmapped_water(
+        &mut self,
+        elements: &[ProcessedElement],
+        xzbbox: &XZBBox,
+        scale: f64,
+        channel_width_cap: Option<i32>,
+    ) {
+        let (world_width, world_height) = self.world_dims();
+        let Ground {
+            land_cover,
+            elevation_data,
+            roads_at_grade,
+            ..
+        } = self;
+        let Some(lc) = land_cover.as_mut() else {
+            return;
+        };
+        let channels = crate::element_processing::waterways::ChannelShape {
+            scale,
+            width_cap: channel_width_cap,
+            roads_at_grade: roads_at_grade.as_ref(),
+        };
+        let heights = elevation_data.as_mut().map(|d| d.heights.as_mut_slice());
+        crate::land_cover::unmapped_water::drop_unmapped_water(
+            lc,
+            heights,
+            world_width,
+            world_height,
+            elements,
+            xzbbox,
+            scale,
+            channels,
+        );
+    }
+
     /// Trim ESA water back to land where OSM shows roads, buildings or its own shoreline.
     pub fn apply_osm_land_override(
         &mut self,
