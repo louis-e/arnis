@@ -23492,35 +23492,26 @@ fn place_roof_eaves(
     for (cell, &sides) in &inner {
         let stair = side_stair(sides);
         if config.trim.soffit && mode == PitchMode::Stairs {
-            editor.set_block_with_properties_absolute(
+            set_eave(
+                editor,
                 top_stair(stair.clone()),
                 cell.0,
                 y_inner - 1,
                 cell.1,
-                None,
-                None,
             );
         }
-        editor.set_block_with_properties_absolute(
-            ring_block(stair, true),
-            cell.0,
-            y_inner,
-            cell.1,
-            None,
-            None,
-        );
+        set_eave(editor, ring_block(stair, true), cell.0, y_inner, cell.1);
     }
     for (cell, &q) in &corner_inner {
         if inner.contains_key(cell) {
             continue;
         }
-        editor.set_block_with_properties_absolute(
+        set_eave(
+            editor,
             ring_block(corner_stair(q), true),
             cell.0,
             y_inner,
             cell.1,
-            None,
-            None,
         );
     }
     // The outer ring skips cells already claimed by the inner or corner ring.
@@ -23528,26 +23519,24 @@ fn place_roof_eaves(
         if inner.contains_key(cell) || corner_inner.contains_key(cell) {
             continue;
         }
-        editor.set_block_with_properties_absolute(
+        set_eave(
+            editor,
             ring_block(side_stair(sides), false),
             cell.0,
             y_outer,
             cell.1,
-            None,
-            None,
         );
     }
     for (cell, &q) in &corner_outer {
         if inner.contains_key(cell) || outer.contains_key(cell) || corner_inner.contains_key(cell) {
             continue;
         }
-        editor.set_block_with_properties_absolute(
+        set_eave(
+            editor,
             ring_block(corner_stair(q), false),
             cell.0,
             y_outer,
             cell.1,
-            None,
-            None,
         );
     }
     for (cell, &sides) in &arms {
@@ -23558,13 +23547,12 @@ fn place_roof_eaves(
         {
             continue;
         }
-        editor.set_block_with_properties_absolute(
+        set_eave(
+            editor,
             ring_block(side_stair(sides), false),
             cell.0,
             y_outer,
             cell.1,
-            None,
-            None,
         );
     }
 }
@@ -26238,12 +26226,80 @@ fn generate_roof(
             generate_onion_roof(editor, roof_area, &config);
         }
     }
+    if roof_has_eaves(roof_type) {
+        drop_loose_eaves(editor, roof_area, &config);
+    }
     // Rows of plants under whatever roof a greenhouse carries.
     if super::greenhouses::is_greenhouse(&element.tags) {
         let floor_y = start_y_offset + abs_terrain_offset;
         super::greenhouses::plant_rows(editor, roof_area, ridge.along_x, floor_y, element.id);
     }
     surface
+}
+
+/// An eave block, written over a crown that reached the eave line before the house.
+fn set_eave(editor: &mut WorldEditor, block: BlockWithProperties, x: i32, y: i32, z: i32) {
+    let leaf = editor
+        .get_block_absolute(x, y, z)
+        .filter(|b| b.name().ends_with("_leaves"));
+    editor.set_block_with_properties_absolute(
+        block,
+        x,
+        y,
+        z,
+        leaf.as_ref().map(std::slice::from_ref),
+        None,
+    );
+}
+
+/// A leaf, log or wood block: part of a tree, not of anything built.
+pub(crate) fn is_grown(block: Block) -> bool {
+    let name = block.name();
+    name.ends_with("_leaves") || name.ends_with("_log") || name.ends_with("_wood")
+}
+
+/// Eave slabs and stairs touching nothing built on any face, as at a corner where the
+/// outline jogs a block, are taken off again.
+fn drop_loose_eaves(editor: &mut WorldEditor, roof_area: &[(i32, i32)], config: &RoofConfig) {
+    let mut ring: FnvHashSet<(i32, i32)> = FnvHashSet::default();
+    for &(x, z) in roof_area {
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                ring.insert((x + dx, z + dz));
+            }
+        }
+    }
+    let base = config.base_height + config.abs_terrain_offset;
+    let holds = |b: Option<Block>| b.is_some_and(|b| b != AIR && !is_grown(b));
+    let faces = [
+        (1, 0, 0),
+        (-1, 0, 0),
+        (0, 1, 0),
+        (0, -1, 0),
+        (0, 0, 1),
+        (0, 0, -1),
+    ];
+    let mut loose = Vec::new();
+    for &(x, z) in &ring {
+        for y in base - 2..=base + 1 {
+            let Some(b) = editor.get_block_absolute(x, y, z) else {
+                continue;
+            };
+            let name = b.name();
+            if !(name.ends_with("_slab") || name.ends_with("_stairs")) {
+                continue;
+            }
+            if faces
+                .iter()
+                .all(|&(a, c, e)| !holds(editor.get_block_absolute(x + a, y + c, z + e)))
+            {
+                loose.push((x, y, z));
+            }
+        }
+    }
+    for (x, y, z) in loose {
+        editor.set_block_absolute(AIR, x, y, z, None, Some(&[]));
+    }
 }
 
 /// Synthetic way id a relation's `ring_idx`-th outer ring is built under.
@@ -33645,6 +33701,105 @@ mod facade_integration_tests {
     };
     use clap::Parser as _;
     use fnv::FnvHashMap;
+
+    // A house with jogs in its walls keeps no eave slab or stair touching nothing, and a crown
+    // planted beside it before it was built leaves its eave whole.
+    #[test]
+    fn a_jogged_house_keeps_its_eave_whole_and_attached() {
+        use crate::element_processing::building_test_support::test_editor_at;
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 59, 18);
+        let footprints = CoordinateBitmap::new(&xz);
+        let la = crate::coordinate_system::geographic::LLBBox::new(33.85, -118.13, 33.86, -118.12)
+            .unwrap();
+        let faces = [
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ];
+        let eave_part = |b: Block| b.name().ends_with("_slab") || b.name().ends_with("_stairs");
+        let crown =
+            (24..=32).flat_map(|x| (33..=37).flat_map(move |z| (-2..40).map(move |y| (x, y, z))));
+        let (mut loose, mut broken) = (0, 0);
+        for (id, shape) in [
+            (1u64, "hipped"),
+            (2, "gabled"),
+            (3, "hipped"),
+            (4, "gabled"),
+        ] {
+            // A house outline with one-block jogs, as mapped in a Los Angeles suburb.
+            let pts = [
+                (21, 26),
+                (20, 26),
+                (20, 22),
+                (33, 22),
+                (33, 29),
+                (36, 29),
+                (36, 30),
+                (38, 30),
+                (38, 34),
+                (21, 34),
+                (21, 26),
+            ];
+            let way = ProcessedWay {
+                id,
+                nodes: pts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(x, z))| ProcessedNode {
+                        id: id * 100 + i as u64,
+                        tags: HashMap::new(),
+                        x,
+                        z,
+                    })
+                    .collect(),
+                tags: [
+                    ("building", "house"),
+                    ("roof:shape", shape),
+                    ("height", "6"),
+                ]
+                .iter()
+                .map(|&(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            };
+            let mut bare = test_editor_at(&xz, la);
+            run_building(&mut bare, &way, &road, &footprints);
+            let mut editor = test_editor_at(&xz, la);
+            for (x, y, z) in crown
+                .clone()
+                .filter(|&(_, y, z)| z >= 34 && (1..12).contains(&y))
+            {
+                editor.set_block_absolute(OAK_LEAVES, x, y, z, None, None);
+            }
+            run_building(&mut editor, &way, &road, &footprints);
+            broken += crown
+                .clone()
+                .filter(|&(x, y, z)| bare.get_block_absolute(x, y, z).is_some_and(eave_part))
+                .filter(|&(x, y, z)| {
+                    editor.get_block_absolute(x, y, z) != bare.get_block_absolute(x, y, z)
+                })
+                .count();
+            let holds = |x, y, z| {
+                bare.get_block_absolute(x, y, z)
+                    .is_some_and(|b| b != AIR && !is_grown(b))
+            };
+            for x in 14..44 {
+                for z in 16..44 {
+                    for y in -2..40 {
+                        if bare.get_block_absolute(x, y, z).is_some_and(eave_part)
+                            && !faces.iter().any(|&(a, c, e)| holds(x + a, y + c, z + e))
+                        {
+                            loose += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!((loose, broken), (0, 0));
+    }
 
     // A Los Angeles house door has a slab step before it and plain wall over it; a Berlin
     // one keeps its bare threshold and its fanlight.
