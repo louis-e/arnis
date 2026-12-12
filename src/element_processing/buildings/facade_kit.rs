@@ -936,6 +936,84 @@ mod tests {
         assert!(porches > 0, "no porch on any of the deep houses");
     }
 
+    // A porch rail joins its posts and stops short of the door's gap.
+    #[test]
+    fn a_porch_rail_joins_its_posts() {
+        let house: &[(&str, &str)] = &[
+            ("building", "house"),
+            ("building:levels", "2"),
+            ("roof:shape", "gabled"),
+            ("start_date", "1910"),
+        ];
+        let chicago = LLBBox::new(41.88, -87.80, 41.89, -87.79).unwrap();
+        let side = |v: &Option<fastnbt::Value>, k: &str| {
+            matches!(v, Some(fastnbt::Value::Compound(m))
+                if m.get(k).is_some_and(|x| format!("{x:?}").contains("true")))
+        };
+        let (mut fences, mut bad) = (0, Vec::new());
+        for (id, (x0, z0, x1, z1)) in (1600..1640u64)
+            .map(|id| (id, (30, 25, 37, 38)))
+            .chain((1640..1680u64).map(|id| (id, (30, 25, 39, 40))))
+        {
+            let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+            let road = bitmap_with_rect(&xz, 0, z0 - 14, 69, z0 - 11);
+            let footprints = bitmap_with_rect(&xz, x0, z0, x1, z1);
+            let way = rect_way(id, x0, z0, x1, z1, house);
+            let mut editor = test_editor_at(&xz, chicago);
+            let cache = FloodFillCache::new();
+            let passages = CoordinateBitmap::new_empty();
+            let groups: FnvHashMap<u64, Vec<u64>> = FnvHashMap::default();
+            let ctx = BuildingContext {
+                flood_fill_cache: &cache,
+                building_passages: &passages,
+                rail_passages: crate::element_processing::railways::RailPassages::none(),
+                road_mask: &road,
+                building_footprints: &footprints,
+                group_members: &groups,
+                relation_part_groups: &Default::default(),
+                neighbour_heights: no_neighbour_heights(),
+                party_tops: no_party_tops(),
+                inset_plan: no_inset_plan(),
+                interior_uses:
+                    crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+                row_runs: crate::element_processing::buildings::no_row_runs(),
+                streets: None,
+                eras: None,
+            };
+            let mut args = args();
+            args.interior = false;
+            generate_buildings(&mut editor, &way, &args, None, None, &ctx, way.id);
+            let fence = |x, y, z| editor.get_block_absolute(x, y, z) == Some(BIRCH_FENCE);
+            for x in x0 - 3..=x1 + 3 {
+                for z in z0 - 3..=z1 + 3 {
+                    for y in 1..8 {
+                        if !fence(x, y, z) {
+                            continue;
+                        }
+                        fences += 1;
+                        let props = editor.block_properties_absolute(x, y, z);
+                        for (k, dx, dz) in [
+                            ("north", 0, -1),
+                            ("south", 0, 1),
+                            ("east", 1, 0),
+                            ("west", -1, 0),
+                        ] {
+                            let there = editor.get_block_absolute(x + dx, y, z + dz);
+                            let joined = side(&props, k);
+                            if (fence(x + dx, y, z + dz) && !joined)
+                                || (joined && there.is_none_or(|b| b == AIR))
+                            {
+                                bad.push((id, x, y, z, k));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(fences > 0);
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
     #[test]
     fn interiors_leave_loggias_alone() {
         let tower: &[(&str, &str)] = &[

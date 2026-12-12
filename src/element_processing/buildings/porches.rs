@@ -500,6 +500,28 @@ pub(super) fn generate(
         } else {
             eave.iter().flatten().copied().min().unwrap_or(roof_y)
         };
+        // The rail joins a neighbour along the row that carries rail or post, never the gap.
+        let railed = |j: usize| porch.kind != PorchKind::Engawa && !gap[j];
+        let joins = |i: usize| {
+            let (mut n, mut s, mut e, mut w) = (false, false, false, false);
+            for j in [i.wrapping_sub(1), i + 1] {
+                let Some(&(x, z)) = line.get(j) else {
+                    continue;
+                };
+                if !railed(j) {
+                    continue;
+                }
+                let (c, d) = line[i];
+                match (x - c, z - d) {
+                    (0, -1) => n = true,
+                    (0, 1) => s = true,
+                    (1, 0) => e = true,
+                    (-1, 0) => w = true,
+                    _ => {}
+                }
+            }
+            (n, s, e, w)
+        };
         for (i, &c) in line.iter().enumerate() {
             let post = posts.contains(&i);
             if post {
@@ -511,9 +533,14 @@ pub(super) fn generate(
                     hit.unwrap_or(level) - 1
                 };
                 for y in s + 1..=to {
+                    let (n, so, e, w) = if y == s + 1 && railed(i) {
+                        joins(i)
+                    } else {
+                        (false, false, false, false)
+                    };
                     editor.set_block_with_properties_absolute(
                         crate::element_processing::connected_blocks::connected_fence(
-                            fence, false, false, false, false,
+                            fence, n, so, e, w,
                         ),
                         c.0,
                         y + abs,
@@ -522,15 +549,11 @@ pub(super) fn generate(
                         force,
                     );
                 }
-            } else if porch.kind != PorchKind::Engawa && !gap[i] {
-                let along = (-nz, nx);
+            } else if railed(i) {
+                let (n, so, e, w) = joins(i);
                 editor.set_block_with_properties_absolute(
                     crate::element_processing::connected_blocks::connected_fence(
-                        fence,
-                        along.1 != 0,
-                        along.1 != 0,
-                        along.0 != 0,
-                        along.0 != 0,
+                        fence, n, so, e, w,
                     ),
                     c.0,
                     s + 1 + abs,
