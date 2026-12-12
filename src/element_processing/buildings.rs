@@ -821,6 +821,42 @@ fn roof_levels_roof(
     Some((roof, true))
 }
 
+/// A pitched roof for a covering that only lies on a slope (`roof:material` of tile, slate,
+/// thatch or shingles, no shape).
+fn covering_roof(element: &ProcessedWay, ctx: RoofContext) -> Option<(RoofType, bool)> {
+    let material = element.tags.get("roof:material")?;
+    let word: String = material
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    let sloped = roof_material_family(material).is_some_and(|f| !f.contains(&COPPER_ROOF))
+        || matches!(
+            word.as_str(),
+            "thatch"
+                | "straw"
+                | "reed"
+                | "reeds"
+                | "shingle"
+                | "shingles"
+                | "woodshingle"
+                | "woodshingles"
+                | "asphaltshingle"
+                | "asphaltshingles"
+        );
+    let measured = element.tags.contains_key("height")
+        && (element.tags.contains_key("roof:height") || element.tags.contains_key("roof:angle"));
+    if !sloped || measured || element.tags.contains_key("building:part") {
+        return None;
+    }
+    let roof = if ctx.attached {
+        RoofType::Gabled
+    } else {
+        RoofType::Hipped
+    };
+    Some((roof, true))
+}
+
 /// Roof of an untagged European building that is not a detached house: old-town
 /// fabric up to about seven storeys is pitched, whatever it houses, while
 /// postwar and contemporary blocks mostly are not. None leaves the decision to
@@ -3328,7 +3364,9 @@ impl BuildingStyle {
             && measured_roof.is_none()
             && (preset.roof_type.is_none() || kind_taken)
             && !roof_ctx.enclosed;
-        let (roof_type, generate_roof) = match roof_levels_roof(element, era, roof_ctx) {
+        let implied =
+            roof_levels_roof(element, era, roof_ctx).or_else(|| covering_roof(element, roof_ctx));
+        let (roof_type, generate_roof) = match implied {
             Some(choice)
                 if defaulted && (roof_type == RoofType::Flat || choice.0 == RoofType::Mansard) =>
             {
@@ -5045,10 +5083,16 @@ fn painted_boards_trim(tags: &HashMap<String, String>, wall: Block) -> Option<Bl
         .iter()
         .find_map(|k| tags.get(*k))
         .is_some_and(|m| timber_material(m));
+    // Boards in a paint no plank has are painted too.
+    let paint = tags
+        .get("building:colour")
+        .or_else(|| tags.get("colour"))
+        .and_then(|c| color_text_to_rgb_tuple(c))
+        .is_some_and(|rgb| plank_for_colour(rgb).is_none());
     let painted = matches!(
         wall,
         MANGROVE_PLANKS | CRIMSON_PLANKS | CHERRY_PLANKS | BIRCH_PLANKS | PALE_OAK_PLANKS
-    );
+    ) || (paint && !wall.name().ends_with("_planks"));
     (timber && painted).then_some(SMOOTH_QUARTZ)
 }
 
@@ -6376,7 +6420,7 @@ fn facade_tone_for_material(
         .flat_map(|c| c.to_lowercase())
         .collect();
     if timber_material(material) {
-        return Some(timber_tone_for_colour(rgb));
+        return Some(timber_tone_for_colour(rgb, rng));
     }
     let family = match normalized.as_str() {
         "brick" | "bricks" | "redbrick" | "clinker" => BRICKWORK,
@@ -6401,31 +6445,32 @@ const TIMBER_TONES: [(Block, (u8, u8, u8)); 8] = [
     (PALE_OAK_PLANKS, (227, 217, 216)),
 ];
 
-/// Wood for a timber wall's mapped colour: pale or dark planks for greys, else the nearest of its hue.
-fn timber_tone_for_colour(rgb: (u8, u8, u8)) -> Block {
+/// Wood for a timber wall's mapped colour. No plank is blue or green: there the paint stands
+/// for the boards.
+fn timber_tone_for_colour(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
+    plank_for_colour(rgb).unwrap_or_else(|| wall_block_for_colour_tag(rgb, rng))
+}
+
+/// The plank of a colour: pale or dark planks for greys, else the nearest of its hue, if any.
+fn plank_for_colour(rgb: (u8, u8, u8)) -> Option<Block> {
     let target = crate::colors::oklab_components(&rgb);
     if target.1.hypot(target.2) < 0.035 {
-        return if target.0 >= 0.5 {
+        return Some(if target.0 >= 0.5 {
             PALE_OAK_PLANKS
         } else {
             DARK_OAK_PLANKS
-        };
+        });
     }
     let distance = |c: &(u8, u8, u8)| {
         let lab = crate::colors::oklab_components(c);
         let (dl, da, db) = (0.5 * (target.0 - lab.0), target.1 - lab.1, target.2 - lab.2);
         dl * dl + da * da + db * db
     };
-    let nearest = |hue: bool| {
-        TIMBER_TONES
-            .iter()
-            .filter(|(_, c)| !hue || keeps_hue(target, crate::colors::oklab_components(c)))
-            .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
-            .map(|&(b, _)| b)
-    };
-    nearest(true)
-        .or_else(|| nearest(false))
-        .unwrap_or(OAK_PLANKS)
+    TIMBER_TONES
+        .iter()
+        .filter(|(_, c)| keeps_hue(target, crate::colors::oklab_components(c)))
+        .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
+        .map(|&(b, _)| b)
 }
 
 /// Tone family of a tower with a colour but no material: a masonry or
@@ -10999,6 +11044,7 @@ fn build_wall_ring(
         lining_site,
     );
 
+    let mut panes: Vec<(i32, i32, i32, bool)> = Vec::new();
     for (i, (wc, footing)) in columns.iter().zip(&footings).enumerate() {
         let (bx, bz) = (wc.x, wc.z);
         let kind = &mut segments[wc.seg];
@@ -11121,16 +11167,17 @@ fn build_wall_ring(
                     || (block == config.accent_block && !col.corner && config.floor_row(h) == 0));
             let face = curtain_cell.then(|| config.curtain_face(h, col)).flatten();
             // Panes stand in the wall plane, joined to the piers either side.
-            let pane = pane_along
-                .as_ref()
-                .filter(|_| block == config.window_block && !wc.stepped && h > door_top);
+            // A column of a doubled outline node has no wall direction to join along.
+            let pane = pane_along.as_ref().filter(|_| {
+                block == config.window_block && !wc.stepped && wc.normal != (0, 0) && h > door_top
+            });
             let set_back = pane.is_none()
                 && h > door_top
                 && ((recess && config.set_back(h, col, block, glazed))
                     || (curtain_cell && (face.is_some() || !in_fill || config.floor_row(h) != 0)));
             let (x, z) = if set_back { inner } else { (bx, bz) };
             if let Some(pane) = pane {
-                editor.set_block_with_properties_absolute(
+                let placed = editor.try_set_block_with_properties_absolute(
                     pane.clone(),
                     x,
                     h + config.abs_terrain_offset,
@@ -11138,6 +11185,9 @@ fn build_wall_ring(
                     None,
                     None,
                 );
+                if placed {
+                    panes.push((x, h + config.abs_terrain_offset, z, wc.normal.1 != 0));
+                }
             } else {
                 editor.set_block_absolute(block, x, h + config.abs_terrain_offset, z, None, None);
             }
@@ -11236,6 +11286,17 @@ fn build_wall_ring(
 
         current_building.push((bx, bz));
         corner_count += 1;
+    }
+
+    // A pane joins the wall either side of it. Where the wall jogs away its arm
+    // would reach into air, so that one stands as a glass block.
+    for &(x, y, z, along_x) in &panes {
+        let (dx, dz) = if along_x { (1, 0) } else { (0, 1) };
+        let open = |x: i32, z: i32| editor.get_block_absolute(x, y, z).is_none_or(|b| b == AIR);
+        if open(x + dx, z + dz) || open(x - dx, z - dz) {
+            let pane = config.window_pane.as_slice();
+            editor.set_block_absolute(config.window_block, x, y, z, Some(pane), None);
+        }
     }
 
     // Photo panels are recorded once the wall exists, since how tall it was
@@ -12672,6 +12733,22 @@ fn tagged_roof_block(
         .get("roof:colour")
         .and_then(|c| color_text_to_rgb_tuple(c));
     if !pitched {
+        // Grey tile is not the red of its clay on a flat roof either.
+        let clay = material
+            .and_then(|m| roof_material_family(m))
+            .is_some_and(|f| f.contains(&TILE_BROWN));
+        if let Some((rgb, dark)) = colour
+            .filter(|_| clay)
+            .and_then(|rgb| Some((rgb, grey_roof(rgb, false)?)))
+        {
+            // A pale grey is the colour it is mapped in, not slate.
+            let pale = crate::colors::oklab_components(&rgb).0 >= 0.55;
+            return Some(if pale {
+                crate::block_palette::roof_block_for_color(rgb, rng)
+            } else {
+                dark
+            });
+        }
         return material
             .and_then(|m| get_roof_block_for_material(m, rng))
             .or_else(|| colour.map(|rgb| crate::block_palette::roof_block_for_color(rgb, rng)));
@@ -20380,7 +20457,9 @@ fn generate_building_roof(
         // A deep town block's capped top is a membrane; a house's stays tile.
         sheet_top: town_block,
         steep_cap: region == BuildingRegion::Europe,
-        short_eave: region == BuildingRegion::Europe && town_block,
+        // Off the grid a mansard's second eave ring would stand two blocks off every step of its walls.
+        short_eave: (region == BuildingRegion::Europe && town_block)
+            || (outline_turned && style.roof_type == RoofType::Mansard),
         blocked: eave_blocked,
         beside_others,
         lined_attic: top_storey_floor(config).filter(|_| config.lined_windows()),
@@ -26352,6 +26431,82 @@ mod height_tests {
             assert_eq!(
                 roof_levels_roof(&way, ArchEra::Unknown, ctx(BuildingRegion::Europe, true)),
                 None
+            );
+        }
+    }
+
+    // Tile, slate and thatch only lie on a slope.
+    #[test]
+    fn a_sloped_covering_without_a_shape_gives_a_pitched_roof() {
+        let ctx = |attached| RoofContext {
+            attached,
+            ..RoofContext::default()
+        };
+        for material in [
+            "tile",
+            "roof_tiles",
+            "slate",
+            "thatch",
+            "wood_shingles",
+            "concrete_tiles",
+        ] {
+            let way = way_with_tags(&[("building", "yes"), ("roof:material", material)]);
+            assert_eq!(
+                covering_roof(&way, ctx(true)),
+                Some((RoofType::Gabled, true)),
+                "{material}"
+            );
+            assert_eq!(
+                covering_roof(&way, ctx(false)),
+                Some((RoofType::Hipped, true)),
+                "{material}"
+            );
+        }
+        for tags in [
+            &[("building", "yes"), ("roof:material", "concrete")][..],
+            &[("building", "yes"), ("roof:material", "metal")][..],
+            &[("building", "yes"), ("roof:material", "copper")][..],
+            &[("building", "yes"), ("roof:material", "tar_paper")][..],
+            &[("building", "yes"), ("roof:colour", "red")][..],
+            &[("building:part", "yes"), ("roof:material", "tile")][..],
+            &[
+                ("building", "yes"),
+                ("roof:material", "tile"),
+                ("height", "15"),
+                ("roof:height", "4"),
+            ][..],
+        ] {
+            assert_eq!(
+                covering_roof(&way_with_tags(tags), ctx(true)),
+                None,
+                "{tags:?}"
+            );
+        }
+        // On a roof mapped flat, grey tile is still not red.
+        let tags: HashMap<String, String> = [("roof:material", "tile"), ("roof:colour", "#4a4a4a")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let white: HashMap<String, String> = [("roof:material", "tile"), ("roof:colour", "white")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        for seed in 0..20u64 {
+            // A pale grey stays pale.
+            let b = tagged_roof_block(&white, false, None, &mut element_rng(seed)).unwrap();
+            assert!(
+                !matches!(
+                    b,
+                    SLATE | SLATE_DARK | GLAZED_BLACK | RED_TERRACOTTA | BRICK | TERRACOTTA
+                ),
+                "{}",
+                b.name()
+            );
+            let b = tagged_roof_block(&tags, false, None, &mut element_rng(seed)).unwrap();
+            assert!(
+                matches!(b, SLATE | SLATE_DARK | GLAZED_BLACK),
+                "{}",
+                b.name()
             );
         }
     }
@@ -32491,17 +32646,36 @@ mod style_tests {
         ] {
             assert_eq!(wood(colour), Some(block), "{colour}");
         }
+        // No plank is blue, green or teal: the paint itself, with the boards' white trim.
+        let timber = tag_map(&[("building:material", "wood")]);
+        for colour in ["#6a8caf", "#3f5a45", "#3f7f7a", "#2f3e55"] {
+            let block = wood(colour).unwrap();
+            assert!(
+                !block.name().ends_with("_planks"),
+                "{colour}: {}",
+                block.name()
+            );
+            let painted = tag_map(&[("building:material", "wood"), ("building:colour", colour)]);
+            assert_eq!(painted_boards_trim(&painted, block), Some(SMOOTH_QUARTZ));
+        }
         assert_eq!(
             facade_tone_for_material("wood", &HashMap::new(), &mut element_rng(1)),
             None
         );
         // White trim on painted boards only; the same planks as pink or ochre render keep theirs.
-        let timber = tag_map(&[("building:material", "wood")]);
         assert_eq!(
             painted_boards_trim(&timber, CHERRY_PLANKS),
             Some(SMOOTH_QUARTZ)
         );
         assert_eq!(painted_boards_trim(&timber, OAK_PLANKS), None);
+        // A log wall, or any other the colour rule did not paint, keeps its own trim.
+        assert_eq!(painted_boards_trim(&timber, OAK_LOG), None);
+        assert_eq!(painted_boards_trim(&timber, BRICK), None);
+        let grey = tag_map(&[
+            ("building:material", "wood"),
+            ("building:colour", "#8c9a96"),
+        ]);
+        assert_eq!(painted_boards_trim(&grey, BRICK), None);
         let render = tag_map(&[("building:material", "plaster")]);
         assert_eq!(painted_boards_trim(&render, CHERRY_PLANKS), None);
         assert_eq!(painted_boards_trim(&HashMap::new(), BIRCH_PLANKS), None);
@@ -34762,6 +34936,95 @@ mod facade_integration_tests {
 
     /// Blocks around a rectangular `x0..=x1` by `z0..=z1` building after a
     /// full run, with a street along its north side.
+    // A wall a few degrees off the grid jogs a block now and then; no pane's arm may point into air there.
+    #[test]
+    fn a_pane_beside_a_jog_in_the_wall_has_no_arm_into_air() {
+        use crate::element_processing::building_test_support::{bitmap_with, test_editor_at};
+        let tags = [
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("start_date", "1975"),
+        ];
+        let corners = [(10, 20), (46, 24), (44, 40), (8, 36), (10, 20)];
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 12, 69, 15);
+        let own: Vec<(i32, i32)> = (8..=46)
+            .flat_map(|x| (20..=40).map(move |z| (x, z)))
+            .collect();
+        let footprints = bitmap_with(&xz, &own);
+        let sides = [
+            ("north", 0, -1),
+            ("south", 0, 1),
+            ("east", 1, 0),
+            ("west", -1, 0),
+        ];
+        let (mut panes, mut glass_at_jog) = (0, 0);
+        for id in 780..840u64 {
+            let way = ProcessedWay {
+                id,
+                nodes: corners
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(x, z))| ProcessedNode {
+                        id: id * 100 + i as u64,
+                        tags: HashMap::new(),
+                        x,
+                        z,
+                    })
+                    .collect(),
+                tags: tags.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
+            };
+            let mut editor = test_editor_at(&xz, berlin());
+            run_building(&mut editor, &way, &road, &footprints);
+            let mut own_panes = 0;
+            for x in 0..70 {
+                for z in 0..60 {
+                    for y in -2..40 {
+                        let Some(b) = editor.get_block_absolute(x, y, z) else {
+                            continue;
+                        };
+                        if !b.name().ends_with("_pane") {
+                            continue;
+                        }
+                        own_panes += 1;
+                        let Some(fastnbt::Value::Compound(props)) =
+                            editor.block_properties_absolute(x, y, z)
+                        else {
+                            panic!("way {id}: a pane without sides at {x} {y} {z}");
+                        };
+                        for (side, dx, dz) in sides {
+                            if props.get(side) == Some(&fastnbt::Value::String("true".into())) {
+                                let to = editor.get_block_absolute(x + dx, y, z + dz);
+                                assert!(
+                                    to.is_some_and(|t| t != AIR),
+                                    "way {id}: the pane at {x} {y} {z} reaches {side} into {to:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            panes += own_panes;
+            if own_panes > 0 {
+                // A glass block of the front with nothing beside it along the wall.
+                let at = |x: i32, y: i32, z: i32| editor.get_block_absolute(x, y, z);
+                glass_at_jog += (11..46)
+                    .flat_map(|x| (19..=25).map(move |z| (x, z)))
+                    .filter(|&(x, z)| {
+                        (4..40).any(|y| {
+                            at(x, y, z).is_some_and(|b| b.name().ends_with("glass"))
+                                && [x - 1, x + 1]
+                                    .iter()
+                                    .any(|&s| at(s, y, z).is_none_or(|b| b == AIR))
+                        })
+                    })
+                    .count();
+            }
+        }
+        assert!(panes >= 100, "only {panes} panes placed");
+        assert!(glass_at_jog > 0, "no window stands beside a jog");
+    }
+
     fn dwelling_world(
         llbbox: crate::coordinate_system::geographic::LLBBox,
         id: u64,
@@ -35519,6 +35782,73 @@ mod facade_integration_tests {
             let (n, _) = check_door_bays(&world, false, &format!("step at x {step}"));
             assert!(n >= 1, "step at x {step}: no door on the front");
         }
+    }
+
+    // A mansard keeps its eaves on an outline turned off the grid, but one ring of them: the second
+    // stood two blocks off every step of the walls, over the neighbour's front.
+    #[test]
+    fn a_turned_mansard_hangs_one_ring_of_eaves() {
+        use crate::element_processing::building_test_support::{bitmap_with, test_editor_at};
+        let corners = [(20, 20), (29, 23), (25, 36), (17, 34), (16, 34), (20, 20)];
+        let tags = [
+            ("building", "terrace"),
+            ("building:levels", "2"),
+            ("roof:shape", "mansard"),
+            ("roof:levels", "1"),
+            ("building:material", "brick"),
+            ("roof:material", "slate"),
+            ("start_date", "1900s"),
+        ];
+        let way = ProcessedWay {
+            id: 112568655,
+            nodes: corners
+                .iter()
+                .enumerate()
+                .map(|(i, &(x, z))| ProcessedNode {
+                    id: 100 + i as u64,
+                    tags: HashMap::new(),
+                    x,
+                    z,
+                })
+                .collect(),
+            tags: tags.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
+        };
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 12, 69, 15);
+        let own: Vec<(i32, i32)> = (16..=29)
+            .flat_map(|x| (20..=36).map(move |z| (x, z)))
+            .collect();
+        let footprints = bitmap_with(&xz, &own);
+        let mut editor = test_editor_at(&xz, berlin());
+        run_building(&mut editor, &way, &road, &footprints);
+        let solid =
+            |x: i32, y: i32, z: i32| editor.get_block_absolute(x, y, z).is_some_and(|b| b != AIR);
+        let walls: Vec<(i32, i32)> = (5..40)
+            .flat_map(|x| (10..46).map(move |z| (x, z)))
+            .filter(|&(x, z)| solid(x, 5, z))
+            .collect();
+        assert!(walls.len() > 40, "no walls");
+        let mut roof = 0;
+        for y in 8..16 {
+            for x in 2..45 {
+                for z in 8..50 {
+                    if !solid(x, y, z) {
+                        continue;
+                    }
+                    roof += 1;
+                    let off = walls
+                        .iter()
+                        .map(|&(wx, wz)| (wx - x).abs().max((wz - z).abs()))
+                        .min()
+                        .unwrap();
+                    assert!(
+                        off <= 1,
+                        "a roof block {off} cells off the walls at {x} {y} {z}"
+                    );
+                }
+            }
+        }
+        assert!(roof > 100, "only {roof} roof blocks");
     }
 
     // A mapped entrance keeps its door where it was mapped; only the walls of its bay change.
