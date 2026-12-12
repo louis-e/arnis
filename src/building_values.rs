@@ -25,6 +25,10 @@
 //! `orientation` the ridge along or across the outline's longer side. Unknown
 //! fields are ignored, a newer version is skipped, and a file that does not
 //! read is warned about once: generation goes on without it.
+//!
+//! The facade details sit on the outline, as `arnis:no_shop` does: a building
+//! drawn by its parts takes none of them.
+//! Balconies `all` give way to a fire escape or a porch the generator builds.
 
 use crate::block_definitions::{get_roof_block_for_material, get_wall_block_for_material};
 use crate::colors::color_text_to_rgb_tuple;
