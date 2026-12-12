@@ -402,6 +402,8 @@ pub(super) struct KitFacts<'a> {
     pub shop: bool,
     /// Shutters or pilasters dress its piers already, so its windows take no hood.
     pub dressed_piers: bool,
+    /// A label saw its windows bare.
+    pub bare_windows: bool,
 }
 
 /// The kit of an old row house or Main Street block; the run's rolls, filtered by its facts.
@@ -464,7 +466,7 @@ pub(super) fn row_kit(f: &KitFacts) -> Option<RowKit> {
         tradition,
         bays,
         false_front,
-        heads: rolls.ornament < heads_below && !f.dressed_piers,
+        heads: rolls.ornament < heads_below && !f.dressed_piers && !f.bare_windows,
         courses: (heads_below..courses_below).contains(&rolls.ornament),
         garden: tradition.is_some() && rolls.garden < 0.65,
         painted: false,
@@ -1765,6 +1767,7 @@ mod tests {
             corner: false,
             shop: false,
             dressed_piers: false,
+            bare_windows: false,
         }
     }
 
@@ -1960,6 +1963,24 @@ mod tests {
             });
             assert!(kit.is_none_or(|k| !k.heads));
         }
+    }
+
+    #[test]
+    fn bare_windows_take_no_heads() {
+        let boston = place_at(42.343, -71.073);
+        let mut headed = 0;
+        for seed in 0..200 {
+            let own = with(facts(boston, BuildingRegion::NorthAmerica), |r| {
+                r.rolls = RunRolls::draw(seed)
+            });
+            headed += usize::from(row_kit(&own).is_some_and(|k| k.heads));
+            let bare = row_kit(&KitFacts {
+                bare_windows: true,
+                ..own
+            });
+            assert!(bare.is_none_or(|k| !k.heads), "seed {seed}");
+        }
+        assert!(headed > 0, "no heads on 200 Boston runs");
     }
 
     #[test]
