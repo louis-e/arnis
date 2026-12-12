@@ -5084,10 +5084,15 @@ fn painted_boards_trim(tags: &HashMap<String, String>, wall: Block) -> Option<Bl
         .find_map(|k| tags.get(*k))
         .is_some_and(|m| timber_material(m));
     // Boards in a paint no plank has are painted too.
+    let paint = tags
+        .get("building:colour")
+        .or_else(|| tags.get("colour"))
+        .and_then(|c| color_text_to_rgb_tuple(c))
+        .is_some_and(|rgb| plank_for_colour(rgb).is_none());
     let painted = matches!(
         wall,
         MANGROVE_PLANKS | CRIMSON_PLANKS | CHERRY_PLANKS | BIRCH_PLANKS | PALE_OAK_PLANKS
-    ) || !wall.name().ends_with("_planks");
+    ) || (paint && !wall.name().ends_with("_planks"));
     (timber && painted).then_some(SMOOTH_QUARTZ)
 }
 
@@ -6440,16 +6445,21 @@ const TIMBER_TONES: [(Block, (u8, u8, u8)); 8] = [
     (PALE_OAK_PLANKS, (227, 217, 216)),
 ];
 
-/// Wood for a timber wall's mapped colour: pale or dark planks for greys, else the plank of its
-/// hue. No plank is blue or green: there the paint stands for the boards.
+/// Wood for a timber wall's mapped colour. No plank is blue or green: there the paint stands
+/// for the boards.
 fn timber_tone_for_colour(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
+    plank_for_colour(rgb).unwrap_or_else(|| wall_block_for_colour_tag(rgb, rng))
+}
+
+/// The plank of a colour: pale or dark planks for greys, else the nearest of its hue, if any.
+fn plank_for_colour(rgb: (u8, u8, u8)) -> Option<Block> {
     let target = crate::colors::oklab_components(&rgb);
     if target.1.hypot(target.2) < 0.035 {
-        return if target.0 >= 0.5 {
+        return Some(if target.0 >= 0.5 {
             PALE_OAK_PLANKS
         } else {
             DARK_OAK_PLANKS
-        };
+        });
     }
     let distance = |c: &(u8, u8, u8)| {
         let lab = crate::colors::oklab_components(c);
@@ -6460,7 +6470,7 @@ fn timber_tone_for_colour(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
         .iter()
         .filter(|(_, c)| keeps_hue(target, crate::colors::oklab_components(c)))
         .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
-        .map_or_else(|| wall_block_for_colour_tag(rgb, rng), |&(b, _)| b)
+        .map(|&(b, _)| b)
 }
 
 /// Tone family of a tower with a colour but no material: a masonry or
@@ -11157,16 +11167,17 @@ fn build_wall_ring(
                     || (block == config.accent_block && !col.corner && config.floor_row(h) == 0));
             let face = curtain_cell.then(|| config.curtain_face(h, col)).flatten();
             // Panes stand in the wall plane, joined to the piers either side.
-            let pane = pane_along
-                .as_ref()
-                .filter(|_| block == config.window_block && !wc.stepped && h > door_top);
+            // A column of a doubled outline node has no wall direction to join along.
+            let pane = pane_along.as_ref().filter(|_| {
+                block == config.window_block && !wc.stepped && wc.normal != (0, 0) && h > door_top
+            });
             let set_back = pane.is_none()
                 && h > door_top
                 && ((recess && config.set_back(h, col, block, glazed))
                     || (curtain_cell && (face.is_some() || !in_fill || config.floor_row(h) != 0)));
             let (x, z) = if set_back { inner } else { (bx, bz) };
             if let Some(pane) = pane {
-                editor.set_block_with_properties_absolute(
+                let placed = editor.try_set_block_with_properties_absolute(
                     pane.clone(),
                     x,
                     h + config.abs_terrain_offset,
@@ -11174,7 +11185,9 @@ fn build_wall_ring(
                     None,
                     None,
                 );
-                panes.push((x, h + config.abs_terrain_offset, z, wc.normal.1 != 0));
+                if placed {
+                    panes.push((x, h + config.abs_terrain_offset, z, wc.normal.1 != 0));
+                }
             } else {
                 editor.set_block_absolute(block, x, h + config.abs_terrain_offset, z, None, None);
             }
@@ -11281,7 +11294,8 @@ fn build_wall_ring(
         let (dx, dz) = if along_x { (1, 0) } else { (0, 1) };
         let open = |x: i32, z: i32| editor.get_block_absolute(x, y, z).is_none_or(|b| b == AIR);
         if open(x + dx, z + dz) || open(x - dx, z - dz) {
-            editor.set_block_absolute(config.window_block, x, y, z, None, Some(&[]));
+            let pane = config.window_pane.as_slice();
+            editor.set_block_absolute(config.window_block, x, y, z, Some(pane), None);
         }
     }
 
@@ -12723,11 +12737,17 @@ fn tagged_roof_block(
         let clay = material
             .and_then(|m| roof_material_family(m))
             .is_some_and(|f| f.contains(&TILE_BROWN));
-        if let Some(grey) = colour
+        if let Some((rgb, dark)) = colour
             .filter(|_| clay)
-            .and_then(|rgb| grey_roof(rgb, false))
+            .and_then(|rgb| Some((rgb, grey_roof(rgb, false)?)))
         {
-            return Some(grey);
+            // A pale grey is the colour it is mapped in, not slate.
+            let pale = crate::colors::oklab_components(&rgb).0 >= 0.55;
+            return Some(if pale {
+                crate::block_palette::roof_block_for_color(rgb, rng)
+            } else {
+                dark
+            });
         }
         return material
             .and_then(|m| get_roof_block_for_material(m, rng))
@@ -26465,7 +26485,21 @@ mod height_tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
+        let white: HashMap<String, String> = [("roof:material", "tile"), ("roof:colour", "white")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         for seed in 0..20u64 {
+            // A pale grey stays pale.
+            let b = tagged_roof_block(&white, false, None, &mut element_rng(seed)).unwrap();
+            assert!(
+                !matches!(
+                    b,
+                    SLATE | SLATE_DARK | GLAZED_BLACK | RED_TERRACOTTA | BRICK | TERRACOTTA
+                ),
+                "{}",
+                b.name()
+            );
             let b = tagged_roof_block(&tags, false, None, &mut element_rng(seed)).unwrap();
             assert!(
                 matches!(b, SLATE | SLATE_DARK | GLAZED_BLACK),
@@ -32619,7 +32653,8 @@ mod style_tests {
                 "{colour}: {}",
                 block.name()
             );
-            assert_eq!(painted_boards_trim(&timber, block), Some(SMOOTH_QUARTZ));
+            let painted = tag_map(&[("building:material", "wood"), ("building:colour", colour)]);
+            assert_eq!(painted_boards_trim(&painted, block), Some(SMOOTH_QUARTZ));
         }
         assert_eq!(
             facade_tone_for_material("wood", &HashMap::new(), &mut element_rng(1)),
@@ -32631,6 +32666,14 @@ mod style_tests {
             Some(SMOOTH_QUARTZ)
         );
         assert_eq!(painted_boards_trim(&timber, OAK_PLANKS), None);
+        // A log wall, or any other the colour rule did not paint, keeps its own trim.
+        assert_eq!(painted_boards_trim(&timber, OAK_LOG), None);
+        assert_eq!(painted_boards_trim(&timber, BRICK), None);
+        let grey = tag_map(&[
+            ("building:material", "wood"),
+            ("building:colour", "#8c9a96"),
+        ]);
+        assert_eq!(painted_boards_trim(&grey, BRICK), None);
         let render = tag_map(&[("building:material", "plaster")]);
         assert_eq!(painted_boards_trim(&render, CHERRY_PLANKS), None);
         assert_eq!(painted_boards_trim(&HashMap::new(), BIRCH_PLANKS), None);
@@ -34961,13 +35004,16 @@ mod facade_integration_tests {
             }
             panes += own_panes;
             if own_panes > 0 {
-                glass_at_jog += (0..70)
-                    .flat_map(|x| (0..60).map(move |z| (x, z)))
+                // A glass block of the front with nothing beside it along the wall.
+                let at = |x: i32, y: i32, z: i32| editor.get_block_absolute(x, y, z);
+                glass_at_jog += (11..46)
+                    .flat_map(|x| (19..=25).map(move |z| (x, z)))
                     .filter(|&(x, z)| {
                         (4..40).any(|y| {
-                            editor
-                                .get_block_absolute(x, y, z)
-                                .is_some_and(|b| b.name().ends_with("glass"))
+                            at(x, y, z).is_some_and(|b| b.name().ends_with("glass"))
+                                && [x - 1, x + 1]
+                                    .iter()
+                                    .any(|&s| at(s, y, z).is_none_or(|b| b == AIR))
                         })
                     })
                     .count();
