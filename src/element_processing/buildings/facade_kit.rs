@@ -196,6 +196,7 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
         || config.condition != BuildingCondition::Normal
         || config.fire_escape
         || hung_balconies(config)
+        || config.balcony_band == BalconyBand::Bare
         || inp.element.tags.contains_key("building:part")
         || !matches!(
             config.window_archetype,
