@@ -16,6 +16,10 @@ export const licenseText = `
 <p>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors</p>
 </div>
 <div class="credit">
+<h4>Geofabrik</h4>
+<p>The Region Download and Local Archive sources read the OpenStreetMap extracts of <a href="https://download.geofabrik.de/" target="_blank" rel="noopener noreferrer">Geofabrik GmbH</a>, with thanks. Map data &copy; OpenStreetMap contributors, <a href="https://opendatacommons.org/licenses/odbl/" target="_blank" rel="noopener noreferrer">ODbL</a>.</p>
+</div>
+<div class="credit">
 <h4>Esri</h4>
 <p>Tiles © Esri — Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community</p>
 </div>
