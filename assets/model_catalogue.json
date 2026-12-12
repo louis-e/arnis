@@ -2,7 +2,7 @@
  "version": 1,
  "source": "https://immersivemap.dev/models/ (archive tiles.immersivemap.dev/models.pmtiles)",
  "archive_stamp": "20261212T120403450000Z",
- "generated_at": "2026-12-12T17:59:57Z",
+ "generated_at": "2026-12-12T19:04:34Z",
  "license_policy": "CC0 or CC BY 4.0 only",
  "models": [
   {
@@ -651,7 +651,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/16985/10848/landmarks/st-josef/model.glb",
    "level": "high",
    "updated": "2026-11-29T21:03:38.171Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "fb3e3bfb2310d89f963d7bfc207848c58706a5bf024e2dd5b859e2c79f787c81"
   },
   {
    "id": "19142-9527-angleter",
@@ -775,7 +776,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19142/9527/landmarks/angleter/model.glb",
    "level": "high",
    "updated": "2026-12-01T09:53:02.461Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "c5f16d273f93e13524845c6bbd7422de4e6c1a93032a093fc1285fea52fd630e"
   },
   {
    "id": "19142-9527-dom-lobanova-rostovskogo",
@@ -991,7 +993,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19142/9527/landmarks/dom-lobanova-rostovskogo/model.glb",
    "level": "high",
    "updated": "2026-12-01T09:53:03.368Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "3d6df264000d08e9ad52ba25c83a73224103b200869c14bef54464aa1078b8dd"
   },
   {
    "id": "19142-9527-kolonna-slavy",
@@ -1047,7 +1050,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19142/9527/landmarks/kolonna-slavy/model.glb",
    "level": "high",
    "updated": "2026-12-01T09:53:04.429Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "de887b8de336d46f632a3b30f4c87b983b986a17f76f1332b3cd31b8d0e2623f"
   },
   {
    "id": "19142-9527-senatskaa-plosad-3",
@@ -1203,7 +1207,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19142/9527/landmarks/senatskaa-plosad-3/model.glb",
    "level": "high",
    "updated": "2026-12-01T09:53:05.912Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "3942806238067e84c79a400fde921af6aa37bbae19c542143886e3d52ce7fb0f"
   },
   {
    "id": "19805-10242-dom-g-a-tarasova",
@@ -1299,7 +1304,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19805/10242/landmarks/dom-g-a-tarasova/levels/medium.glb",
    "level": "medium",
    "updated": "2026-12-05T16:11:59.702Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "41dc7c0cb7616cf3ade72d7daaa8b37f2d174a8fdd89d343ee3c47a50a534e64"
   },
   {
    "id": "19805-10243-dom-muzej-m-u-lermontova",
@@ -1371,7 +1377,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19805/10243/landmarks/dom-muzej-m-u-lermontova/model.glb",
    "level": "high",
    "updated": "2026-11-27T11:20:43.599Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "95a3fb2bd5dc32d51ce9ad58b840e5ce2dbdd3073307c6673d5991daec48c69b"
   },
   {
    "id": "19806-10243-dom-ogareva",
@@ -1483,7 +1490,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19806/10243/landmarks/dom-ogareva/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:52:59.009Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "436db0a2eb2dbfe2d45d9a10e58023f168189fb45ce67c96dc26ccb0884b9e6b"
   },
   {
    "id": "19806-10243-dom-polarnikov",
@@ -1595,7 +1603,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19806/10243/landmarks/dom-polarnikov/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:52:59.115Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "bdfe4d8ac6cce4f1742aca33f71a5fe601a2b348087de6d4a825b3bde89ddc88"
   },
   {
    "id": "19806-10243-gelikon-opera",
@@ -1759,7 +1768,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19806/10243/landmarks/gelikon-opera/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:52:59.331Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "28b084997f04fb2f6de168e95d72332a57e9c39acdd77432306da55d4808ab2d"
   },
   {
    "id": "19806-10243-k-a-timirazevu",
@@ -1788,7 +1798,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19806/10243/landmarks/k-a-timirazevu/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:53:00.302Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "2857ab79f11b9b36da295ea9c0d0e9a543eb0584a4cc072aaccad105f4ec50c0"
   },
   {
    "id": "19806-10243-landmark-4",
@@ -1840,7 +1851,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19806/10243/landmarks/landmark-4/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:53:00.734Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "f3a2ab90776d38641137ec0db5085e01fcb540ea00402f6417b49be6f55f8ead"
   },
   {
    "id": "19806-10243-muzej-n-v-gogola",
@@ -1932,7 +1944,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19806/10243/landmarks/muzej-n-v-gogola/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:53:00.952Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "8813a4eee0c524862b32b7186cfc9388d0cd75794bb8983193dbd2923a8db0cb"
   },
   {
    "id": "19806-10243-palaty-araslanova",
@@ -2004,7 +2017,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19806/10243/landmarks/palaty-araslanova/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:53:01.495Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "7f6e84529956c2c0b615cc9e4a051db950a8d6cd6cf18bb6b7f32acb8cdc7b69"
   },
   {
    "id": "19806-10243-posolstvo-estonii",
@@ -2164,7 +2178,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19806/10243/landmarks/posolstvo-estonii/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:53:01.725Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "f12bb0068b6a092b0f4d34159098282ccea8bec1a499795c8a318e548453cb95"
   },
   {
    "id": "19806-10243-ulica-arbat-21",
@@ -2296,7 +2311,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19806/10243/landmarks/ulica-arbat-21/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:53:02.244Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "085c866d1fdeffcc5c960924df3aa4750410ec9ef26cfa9f028e14c8a08ff4e7"
   },
   {
    "id": "19807-10240-moskovskij-eparhialnyj-dom",
@@ -2400,7 +2416,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10240/landmarks/moskovskij-eparhialnyj-dom/levels/medium.glb",
    "level": "medium",
    "updated": "2026-12-08T12:25:50.928Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "2ae09b282259b32a1d1c5e2d8ead19dc08bf2c1a9d1ecaba8c19f6fa72ede7ff"
   },
   {
    "id": "19807-10241-a-t-tvardovskomu",
@@ -2429,7 +2446,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/a-t-tvardovskomu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:42.338Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "ad7c64bea351e90ff23afa7097696c395cca47fb1e701c43a3466786a3b62f46"
   },
   {
    "id": "19807-10241-casovna-usypalnica-naryskinyh",
@@ -2481,7 +2499,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/casovna-usypalnica-naryskinyh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:41.866Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "e0cf2c9129a26540a6b5b5e1b02bf4ecfffddd2b4af5a77750a5ca4301f1fa9f"
   },
   {
    "id": "19807-10241-federalnoe-agentstvo-po-pecati-i-massovym-kommunikaciam",
@@ -2537,7 +2556,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/federalnoe-agentstvo-po-pecati-i-massovym-kommunikaciam/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:40.758Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "cfe375d68719c46974fe05f9a94df887aaa1ab13c7002d5e54f3b1dd2487b752"
   },
   {
    "id": "19807-10241-glavnyj-dom-gorodskoj-usadby-p-a-alancikovoj",
@@ -2613,7 +2633,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/glavnyj-dom-gorodskoj-usadby-p-a-alancikovoj/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:41.133Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "7d85e8c766744ba99ee873d997d44ddf9cf28dc24e91153b2f7defd67258cf1e"
   },
   {
    "id": "19807-10241-gosudarstvennyj-teatr-nacij",
@@ -2745,7 +2766,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/gosudarstvennyj-teatr-nacij/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:41.240Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "ed6faecf710278e107ba2d2fdfa9d7304d1c95a0fe85335c4a26338f0371628c"
   },
   {
    "id": "19807-10241-hram-rozdestva-presvatoj-bogorodicy",
@@ -2857,7 +2879,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/hram-rozdestva-presvatoj-bogorodicy/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:41.264Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "e91fa6eebd3268e2a94de8bb07c5c1051b0d64e2beb703c0f8181c760ad47b4d"
   },
   {
    "id": "19807-10241-hram-uspenia-presvatoj-bogorodicy-v-putinkah",
@@ -2997,7 +3020,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/hram-uspenia-presvatoj-bogorodicy-v-putinkah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:42.187Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "b696a55418d5f3b3fe67c90e4807f5e7faf954814af17c9314d0780514092776"
   },
   {
    "id": "19807-10241-lenkom",
@@ -3193,7 +3217,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/lenkom/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:42.452Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "9a7c10035eac815991e943910151736e12b5f703f487f9420264d0dab7ed7110"
   },
   {
    "id": "19807-10241-moskovskij-muzej-sovremennogo-iskusstva",
@@ -3273,7 +3298,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/moskovskij-muzej-sovremennogo-iskusstva/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:42.553Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "f5841d669a96bc1cca6fe745e30c8891c6088c3dc7bd4227b24123798bc37d07"
   },
   {
    "id": "19807-10241-moskovskij-teatr-muzikla",
@@ -3341,7 +3367,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/moskovskij-teatr-muzikla/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:42.708Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "c0ba2ba6d3dfea03e99b9aad844690e6bc001e06e553d37883fa326cbe8117e9"
   },
   {
    "id": "19807-10241-muzykalnyj-teatr-im-stanislavskogo-i-nemirovica-dancenko",
@@ -3433,7 +3460,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/muzykalnyj-teatr-im-stanislavskogo-i-nemirovica-dancenko/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.129Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "5d3db835a3770653430c261c6f0bc5686b61cc63d26451b20001c5b2380accd8"
   },
   {
    "id": "19807-10241-nii-obsej-reanimatologii-im-v-a-negovskogo",
@@ -3513,7 +3541,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/nii-obsej-reanimatologii-im-v-a-negovskogo/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.330Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "1f0cfdd1cc908388fff854f64a405c874b6b52ac5eb3d4589516d35ed11b5e25"
   },
   {
    "id": "19807-10241-petrovskij-bulvar-171",
@@ -3689,7 +3718,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/petrovskij-bulvar-171/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.253Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "651e3fa669e86e14de34cd01c09715507919d7a9b5b9b69550309281a2ec12ee"
   },
   {
    "id": "19807-10241-tverskaa-ulica-14",
@@ -3833,7 +3863,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/tverskaa-ulica-14/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:44.189Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "de358f4e498fe11d016fd4ea38b44616d33475ded50654f138096b80f4f49aea"
   },
   {
    "id": "19807-10241-usadba-gagarinyh",
@@ -4121,7 +4152,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10241/landmarks/usadba-gagarinyh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:44.039Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "4e62beca2606c6ffce7f68d566159efa5e45ec04491d8cc4df97f39a3ab42a82"
   },
   {
    "id": "19807-10242-centralnyj-telegraf",
@@ -4233,7 +4265,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/centralnyj-telegraf/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:41.583Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "1f1c38b513a5e88a92c0fb2ab131a80caa6796d835bb3ddabad54ec4f5faead3"
   },
   {
    "id": "19807-10242-glinisevskij-pereulok-57",
@@ -4413,7 +4446,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/glinisevskij-pereulok-57/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:41.369Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "91dcc59b9226b3c769ce8dd17d53055c64c671186cd34646291a950601d636a8"
   },
   {
    "id": "19807-10242-glinisevskij-pereulok-6",
@@ -4537,7 +4571,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/glinisevskij-pereulok-6/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:41.322Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "0b1061c0a24b78a2fb9679b7c8d834778143ff62669189598b51f9d9f19fac30"
   },
   {
    "id": "19807-10242-hram-vo-ima-svatyh-bessrebrenikov-kosmy-i-damiana-v-subine",
@@ -4681,7 +4716,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/hram-vo-ima-svatyh-bessrebrenikov-kosmy-i-damiana-v-subine/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:42.508Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "d114004bf61d2f9927bc06750453b7d566ac50855670643e6ac4683e07182b95"
   },
   {
    "id": "19807-10242-k-s-stanislavskomu-i-v-i-nemirovicu-dancenko",
@@ -4710,7 +4746,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/k-s-stanislavskomu-i-v-i-nemirovicu-dancenko/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.009Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "11121372696e5bf370146c4de09aaaa54a15e5726719a29fb3ef83b15f725183"
   },
   {
    "id": "19807-10242-moskovskij-gosudarstvennyj-akademiceskij-teatr-operetty",
@@ -4818,7 +4855,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/moskovskij-gosudarstvennyj-akademiceskij-teatr-operetty/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.458Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "e9185ec52529a727ed87bdbd992104a8b4bc211702e82751aef1b3b127bd8a4b"
   },
   {
    "id": "19807-10242-moskovskij-hudozestvennyj-teatr-im-a-p-cehova",
@@ -4994,7 +5032,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/moskovskij-hudozestvennyj-teatr-im-a-p-cehova/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.285Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "3ffd873e83237efe4d3784a86564ed54fff931cb60c2a364c306c9b504f4946a"
   },
   {
    "id": "19807-10242-palaty-troekurovyh",
@@ -5062,7 +5101,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/palaty-troekurovyh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.647Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "80fa012140ca67ff6833abf6d67d4be45bcba4aba10afcf0a10617cb94f92225"
   },
   {
    "id": "19807-10242-savvinskoe-arhierejskoe-podvore",
@@ -5126,7 +5166,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/savvinskoe-arhierejskoe-podvore/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:44.848Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "1655ed801c811dc1fb0867fe1f379e56eed7b073dd4a6a9793e7404e9879b56a"
   },
   {
    "id": "19807-10242-tverskaa-ulica-12-s1",
@@ -5222,7 +5263,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/tverskaa-ulica-12-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:44.264Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "e356f6b6129538ffab36deb688460dab8305a6b1820eb1c26e2df83adb3c8dd7"
   },
   {
    "id": "19807-10242-tverskaa-ulica-15",
@@ -5566,7 +5608,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/tverskaa-ulica-15/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:44.253Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "953b6807c01a1bca8341d8c07f69b9e2ba0220c4aaff1ff9f17ac219bc5a2abf"
   },
   {
    "id": "19807-10242-tverskaa-ulica-4",
@@ -5782,7 +5825,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/tverskaa-ulica-4/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:44.554Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "7530ad4a5ec2139408411304bdd5d5affa62dea27d140ea52e091e36076de0e1"
   },
   {
    "id": "19807-10242-tverskaa-ulica-9",
@@ -5958,7 +6002,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/tverskaa-ulica-9/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:45.090Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "000cd864447b66170a013699d3cc7a203f2bdaea7f34236731f739004353a628"
   },
   {
    "id": "19807-10242-uriu-dolgorukomu",
@@ -5987,7 +6032,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10242/landmarks/uriu-dolgorukomu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:45.315Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "837340da320f28d2d6a8f0c8baff8cf10d80cd1caa2aab0ae8921a6227144af7"
   },
   {
    "id": "19807-10243-a-i-gercenu",
@@ -6016,7 +6062,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/a-i-gercenu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:40.904Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "dc23f2c1e7795b0470540ac7cf92befd08cbd0b0945ef530d1e896af0da8bf27"
   },
   {
    "id": "19807-10243-fakultet-psihologii-mgu-laboratornyj-korpus",
@@ -6092,7 +6139,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/fakultet-psihologii-mgu-laboratornyj-korpus/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:41.853Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "a5ee10beb305e9847e601474e13f0575b310fc0db99e3cefd641ba567ef70f85"
   },
   {
    "id": "19807-10243-fakultet-zurnalistiki-mgu",
@@ -6228,7 +6276,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/fakultet-zurnalistiki-mgu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:42.046Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "3b4594f8e188c77cd4cb2b351498dd651fd662739c2c5aefc469c3c569aabc04"
   },
   {
    "id": "19807-10243-gazetnyj-pereulok-4",
@@ -6316,7 +6365,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/gazetnyj-pereulok-4/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:42.298Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "49fd38205aa01cb78b14a87f79cc6ed62737d79aeb2687c2326c5ef8a76a12c5"
   },
   {
    "id": "19807-10243-gosudarstvennyj-geologiceskij-muzej-im-v-i-vernadskogo",
@@ -6436,7 +6486,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/gosudarstvennyj-geologiceskij-muzej-im-v-i-vernadskogo/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:42.697Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "a930395cb3ba4e5ddc2d07dff53a68865587f533ecbec35d32146e1a5a708ee7"
   },
   {
    "id": "19807-10243-gosudarstvennyj-muzej-arhitektury-im-a-v-suseva",
@@ -6540,7 +6591,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/gosudarstvennyj-muzej-arhitektury-im-a-v-suseva/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.293Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "1cf41e9a44bae1f345550c132f33104173b5b302d4406b0a5fd5bdd130b569b6"
   },
   {
    "id": "19807-10243-hram-mucenicy-tatiany-pri-mgu",
@@ -6624,7 +6676,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/hram-mucenicy-tatiany-pri-mgu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.094Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "541912aa0d60ace0551ebb9d5abc8cb98b46c6349e912ea81fb2e61e2982c7d7"
   },
   {
    "id": "19807-10243-kutafa-basna",
@@ -6934,7 +6987,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/kutafa-basna/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.417Z",
-   "kind": "tower"
+   "kind": "tower",
+   "sha256": "38cc8d5e056735ade6423bcf7e49afb5be78861f1479abe0d60350a4f73df884"
   },
   {
    "id": "19807-10243-m-v-lomonosovu",
@@ -6963,7 +7017,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/m-v-lomonosovu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.552Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "8ec41a4b830d7e68137187f699fcf6b9c2e1e3e0a1ab69207597a1bc433a4e7b"
   },
   {
    "id": "19807-10243-mohovaa-ulica-13-s1",
@@ -7087,7 +7142,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/mohovaa-ulica-13-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.599Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "b84c6e43085cb47429942d27f86003f28eb43bbbd960e8b735665355c3c3fcd4"
   },
   {
    "id": "19807-10243-nacional",
@@ -7235,7 +7291,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/nacional/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.735Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "7b774f75bf7466c66592bb0f7646a87d27cb303c00ebba95cd8ebde62e065d5c"
   },
   {
    "id": "19807-10243-patriarhu-germogenu",
@@ -7264,7 +7321,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/patriarhu-germogenu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.300Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "143cac693e1dc77c19357a29d81887bbcddbfdd8db840058f2b36a1c3732843b"
   },
   {
    "id": "19807-10243-romanov-pereulok-26-s2",
@@ -7568,7 +7626,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/romanov-pereulok-26-s2/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.821Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "ec2822c4632b2fbfebfdc27b2c62f528549d7f55bf6d59967ee412c25b38a03e"
   },
   {
    "id": "19807-10243-the-carlton-moscow",
@@ -7712,7 +7771,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/the-carlton-moscow/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:44.224Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "a643641167045eb74288e183f5074a34f07fe0e86e7b3d61c2de8cc0ddbf13c5"
   },
   {
    "id": "19807-10243-tverskaa-ulica-56",
@@ -7820,7 +7880,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/tverskaa-ulica-56/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:44.786Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "0312b73ecd27d4e5a2499305c1fab17ce8df16ae3c3dfb1636d8de98d8384da3"
   },
   {
    "id": "19807-10243-v-pamat-300-letia-carstvovania-doma-romanovyh",
@@ -7888,7 +7949,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/v-pamat-300-letia-carstvovania-doma-romanovyh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:44.525Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "f5b8d9227a4c55aa40f261b8b646dcd3e6bca36c48e1cfdf0816ae70e07e1e8a"
   },
   {
    "id": "19807-10243-zoologiceskij-muzej-mgu",
@@ -8048,7 +8110,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10243/landmarks/zoologiceskij-muzej-mgu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:44.808Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "dcb9a7654ca24c0dbb1772b83949639e93a240a9851ce446464c000917eef00f"
   },
   {
    "id": "19807-10244-aleksandru-i",
@@ -8077,7 +8140,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10244/landmarks/aleksandru-i/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:41.694Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "e78c86bef7fbb7f49f43a1e3fd4265eb88714e9ca165b956e1dbcc96368617cc"
   },
   {
    "id": "19807-10244-hram-svatitela-nikolaa-v-starom-vagankove",
@@ -8225,7 +8289,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10244/landmarks/hram-svatitela-nikolaa-v-starom-vagankove/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:41.672Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "5e146cf7bf12b8f08a90098933020470abff8bbe1f3c9f28a9cf77e357e77d9b"
   },
   {
    "id": "19807-10244-komendantskaa-basna",
@@ -8361,7 +8426,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10244/landmarks/komendantskaa-basna/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:40.896Z",
-   "kind": "tower"
+   "kind": "tower",
+   "sha256": "78bdc62ce2cc97b89072468a4af8f632b9534d3ef8de0d7df8fd0d9c3db86ec0"
   },
   {
    "id": "19807-10244-vladimiru-velikomu",
@@ -8390,7 +8456,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10244/landmarks/vladimiru-velikomu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:43.052Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "0131d43b7f5ded6a5eb13a7f62b8b966d6fb7fd8c7124df87c0c936fd338b06f"
   },
   {
    "id": "19807-10245-cerkov-svatitela-nikolaa-cudotvorca-na-bersenevke-v-verhnih-sadovnikah",
@@ -8514,7 +8581,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10245/landmarks/cerkov-svatitela-nikolaa-cudotvorca-na-bersenevke-v-verhnih-sadovnikah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:46.805Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "597a89e89e44af3aa066c87b98e0b15d1d2a1cb280160e2d8b8f8f065b384e18"
   },
   {
    "id": "19807-10246-cerkov-nikolaa-cudotvorca",
@@ -8610,7 +8678,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10246/landmarks/cerkov-nikolaa-cudotvorca/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:49.028Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "67d615180cd7c7371397be862a21abb4c737838a1dcd7cfabad58a77f45f6845"
   },
   {
    "id": "19807-10246-f-e-dzerzinskomu",
@@ -8639,7 +8708,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10246/landmarks/f-e-dzerzinskomu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:49.342Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "9403c951090a664bf26664eccd9a6d0873c42a1050664ca9aabc992488697f17"
   },
   {
    "id": "19807-10246-sssr-oplot-mira",
@@ -8668,7 +8738,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10246/landmarks/sssr-oplot-mira/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:50.803Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "d99aa93665d9c2c8862e1b0dbe35c06f5e18f0022575306d0f328290812645ac"
   },
   {
    "id": "19807-10246-v-oznamenovanie-300-letia-rossijskogo-flota",
@@ -8736,7 +8807,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19807/10246/landmarks/v-oznamenovanie-300-letia-rossijskogo-flota/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:51.006Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "487eab07a8a0fce7b7352e13d76c1302b53da7721a7fb7a8c9bfceb2ec1730bf"
   },
   {
    "id": "19808-10241-krapivenskij-pereulok-4",
@@ -8904,7 +8976,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10241/landmarks/krapivenskij-pereulok-4/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:49.424Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "d054f53bd3741d1cf3978c12a5ad0b8e52e34715b6bd0e9dd613320942fbee95"
   },
   {
    "id": "19808-10241-neglinnaa-ulica-18-s1",
@@ -8988,7 +9061,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10241/landmarks/neglinnaa-ulica-18-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:48.497Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "180914acd5594c6b4f80fb22cc6719c9677bb523f88261fa030113d7df4b74ef"
   },
   {
    "id": "19808-10241-neglinnaa-ulica-29-s1",
@@ -9108,7 +9182,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10241/landmarks/neglinnaa-ulica-29-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:48.362Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "e0a6a8ce91e327a9b9a7b6db070c2bc7769b772cc6c9e7d02bc15d3f05781e25"
   },
   {
    "id": "19808-10241-soldatam-pravoporadka-pogibsim-pri-ispolnenii-sluzebnogo-dolga",
@@ -9137,7 +9212,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10241/landmarks/soldatam-pravoporadka-pogibsim-pri-ispolnenii-sluzebnogo-dolga/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:48.549Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "706affd056c9ec87b43ceef532c0d233b5053d541f5acd5a9d752a2fea8537cd"
   },
   {
    "id": "19808-10241-teatr-na-cvetnom",
@@ -9217,7 +9293,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10241/landmarks/teatr-na-cvetnom/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:48.315Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "eff270b39ae5093d5610d084f70798d76c1cc2db1a72cc79144e90f740b1ac53"
   },
   {
    "id": "19808-10241-ulica-rozdestvenka-208-s8",
@@ -9269,7 +9346,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10241/landmarks/ulica-rozdestvenka-208-s8/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:48.919Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "eec555228ed0561169f3a95128fe41703020a85a4708c04d5a59d7262259f7c8"
   },
   {
    "id": "19808-10242-ararat-park-hyatt-moscow",
@@ -9357,7 +9435,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/ararat-park-hyatt-moscow/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:50.353Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "0394a2151831ba100af35cc70adf06f484409f7d7dc64802d7e419a4f6e26d28"
   },
   {
    "id": "19808-10242-biznes-centr-cabinet-lounge",
@@ -9469,7 +9548,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/biznes-centr-cabinet-lounge/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:51.707Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "2427dfd93cb237ecedc442936e00313dad2ce8a860df904fef74bea5209ee5af"
   },
   {
    "id": "19808-10242-bolsoj-teatr-novaa-scena",
@@ -9577,7 +9657,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/bolsoj-teatr-novaa-scena/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:50.197Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "9e7c6c5ffab7200803dc010d78f3a89777d75c4f867edefe0d482119fef7f3d8"
   },
   {
    "id": "19808-10242-cum",
@@ -9693,7 +9774,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/cum/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:50.445Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "2b6a6372ff948e9c379d7797c9cdd20a50828022945e33aa69598758f5811645"
   },
   {
    "id": "19808-10242-detskij-mir",
@@ -10053,7 +10135,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/detskij-mir/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:50.432Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "bad51f8990575f255f91193d9b24dae23c6bc25903fbd305d3697cd4bba7aa0c"
   },
   {
    "id": "19808-10242-landmark-14",
@@ -10137,7 +10220,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/landmark-14/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:50.928Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "77a2cc44d017086b54c0d767b35302a38a38c2fa7e4b2ea3e6b776641de42c8f"
   },
   {
    "id": "19808-10242-landmark-4",
@@ -10305,7 +10389,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/landmark-4/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:53:00.734Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "234800843c240ef61e4350a10f1eba37ad6a1e84de9fb11d893969ec11be2aa9"
   },
   {
    "id": "19808-10242-malyj-teatr",
@@ -10405,7 +10490,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/malyj-teatr/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:52.181Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "9cceb476936305d891fac0680c856ef69168fb6c5126faa1859ab5a29cf24bc9"
   },
   {
    "id": "19808-10242-mcs-rossii",
@@ -10485,7 +10571,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/mcs-rossii/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:52.432Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "c698f5296b39eb1119f8f22ba59804977a6d20da3fea3490595b6838889c674d"
   },
   {
    "id": "19808-10242-metropol",
@@ -10569,7 +10656,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/metropol/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:52.746Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "aebae8b4f3f8b5dd2625c89d3a4e3a49a846c62fecd8e6870d3b8a6bdf560f12"
   },
   {
    "id": "19808-10242-ptica-basna",
@@ -10757,7 +10845,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10242/landmarks/ptica-basna/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:53.122Z",
-   "kind": "tower"
+   "kind": "tower",
+   "sha256": "43eb589586b36246dd5d913eaddbda6ea5d060c942651cd44316f3ccd2f810f7"
   },
   {
    "id": "19808-10243-centralnaa-izbiratelnaa-komissia-rossijskoj-federacii",
@@ -10845,7 +10934,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/centralnaa-izbiratelnaa-komissia-rossijskoj-federacii/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:50.972Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "304d9703e9467e2d5da59eb49fa8ec6629a7a4ca2a057e6eacafb10baec2fe87"
   },
   {
    "id": "19808-10243-cerkov-kosmy-i-damiana-v-staryh-paneh",
@@ -10921,7 +11011,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/cerkov-kosmy-i-damiana-v-staryh-paneh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:51.312Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "48bebabc3a13ea97205f5d74b25ace225947fe51283ac137b0ebceb0dbab77ba"
   },
   {
    "id": "19808-10243-istoriko-arhivnyj-institut-rggu",
@@ -11089,7 +11180,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/istoriko-arhivnyj-institut-rggu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:51.824Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "87e7e2c84e4cb4fada4efe9df01880a0529a502154286d33cf2d3d102cfff98f"
   },
   {
    "id": "19808-10243-landmark-10",
@@ -11149,7 +11241,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/landmark-10/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:52.663Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "513d1d2f582111974fae235d54d3671c999506215478f46594571d7f91142fa0"
   },
   {
    "id": "19808-10243-landmark-4",
@@ -11277,7 +11370,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/landmark-4/model.glb",
    "level": "high",
    "updated": "2026-11-27T09:53:00.734Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "e849ffde6e4c9b5d457755a66a0df4d44f36dd43c1c506571b7310b03d27bf13"
   },
   {
    "id": "19808-10243-landmark-5",
@@ -11373,7 +11467,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/landmark-5/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:52.991Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "4af4612f79da0bd6584ac3b34cf054cdcf1aa3bc623eb7be40e636832a1c0d3e"
   },
   {
    "id": "19808-10243-landmark-7",
@@ -11445,7 +11540,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/landmark-7/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:52.990Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "7286cd94264fd689fae43f7520ec5f67917e14e84e09abdeb37468a657a51f76"
   },
   {
    "id": "19808-10243-landmark-8",
@@ -11553,7 +11649,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/landmark-8/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:52.991Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "f4100ae310391e80e849b77031d1761e237a92ad087a4b8dba320cf5b616a518"
   },
   {
    "id": "19808-10243-senatskaa-basna",
@@ -11681,7 +11778,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/senatskaa-basna/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:53.841Z",
-   "kind": "tower"
+   "kind": "tower",
+   "sha256": "39527be2bfebf6f19ee8e58063fba1dd2ab843366b54430c9dc7887b2ae341cf"
   },
   {
    "id": "19808-10243-sobor-spasa-nerukotvornogo-obraza-v-zaikonospasskom-monastyre",
@@ -11825,7 +11923,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/sobor-spasa-nerukotvornogo-obraza-v-zaikonospasskom-monastyre/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:53.792Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "11d04beddc9473251aab64a53da4e66febb150756a55b62377e8bd82bacf44e7"
   },
   {
    "id": "19808-10243-torgovo-promyslennaa-palata-rf",
@@ -11921,7 +12020,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10243/landmarks/torgovo-promyslennaa-palata-rf/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:54.128Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "f71c0253df0fa403cc8acb53b15c80e6dd278d46518869bdba4057d32138bf49"
   },
   {
    "id": "19808-10244-balcug-kempinski",
@@ -12081,7 +12181,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10244/landmarks/balcug-kempinski/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:51.496Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "a9e00187adf9656a203030bb878d47f877c3f19333a82ed94247861b2addf403"
   },
   {
    "id": "19808-10244-balcug-plaza",
@@ -12185,7 +12286,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10244/landmarks/balcug-plaza/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:51.545Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "516cf2a5d21f639903d9a50bf32aebcd8eef6b0e97ababaa5012d406cab134ee"
   },
   {
    "id": "19808-10244-hram-sofii-premudrosti-boziej-v-srednih-sadovnikah",
@@ -12281,7 +12383,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10244/landmarks/hram-sofii-premudrosti-boziej-v-srednih-sadovnikah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:51.850Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "7e9d6c7508d81b9db8cc95219cc99a4a5307cecd1270e97d0a0cefc45aa40fc3"
   },
   {
    "id": "19808-10245-cerkov-mihaila-i-fedora-cernigovskih",
@@ -12389,7 +12492,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/cerkov-mihaila-i-fedora-cernigovskih/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:56.191Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "874b3b6c75a8c3d38b0649eb6f8aac3fc277b3ea77ed1b0c8fea699b74e6f8d4"
   },
   {
    "id": "19808-10245-filial-gosudarstvennogo-muzea-ln-tolstogo",
@@ -12473,7 +12577,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/filial-gosudarstvennogo-muzea-ln-tolstogo/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:56.247Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "7131ab9d27fa0941169d9a2169c886a1824fe5b01913d61e5dcce11c1b350a6f"
   },
   {
    "id": "19808-10245-hram-nikolaa-cudotvorca-v-tolmacah",
@@ -12557,7 +12662,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/hram-nikolaa-cudotvorca-v-tolmacah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:58.180Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "efe78e2b4ad3d7c14b903d93d1232a67bb053cac7dc441084fe882c8268d4053"
   },
   {
    "id": "19808-10245-hram-prepodobnogo-iova-pocaevskogo",
@@ -12617,7 +12723,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/hram-prepodobnogo-iova-pocaevskogo/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:57.950Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "9c616e242fffa106b665bbb7e0f1e0c2ef68d11769c19435fede8a47620dec2f"
   },
   {
    "id": "19808-10245-hram-svasennomucenika-klimenta-papy-rimskogo",
@@ -12741,7 +12848,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/hram-svasennomucenika-klimenta-papy-rimskogo/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:56.141Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "9ba167e088f44821a3377c6becebf8dcbf962cd38ef923fdaf653e90c350d2f2"
   },
   {
    "id": "19808-10245-hram-voskresenia-hristova-v-kadasah",
@@ -12981,7 +13089,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/hram-voskresenia-hristova-v-kadasah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:56.447Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "18a2a2e36e027065d105e55c100e03e1018376f9cf671d54cb03a51d2884e679"
   },
   {
    "id": "19808-10245-i-e-repinu",
@@ -13010,7 +13119,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/i-e-repinu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:56.045Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "f09175b2fbb315801792094edcd9c8070a514de7bc078a3230a8e89395aa10ff"
   },
   {
    "id": "19808-10245-lavrusinskij-pereulok-17-s2",
@@ -13146,7 +13256,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/lavrusinskij-pereulok-17-s2/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:56.742Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "233a2e41c007f89aaadd64147b05c7e6889ecaef33aa341148d05a45b672d136"
   },
   {
    "id": "19808-10245-patnickaa-ulica-61",
@@ -13310,7 +13421,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/patnickaa-ulica-61/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:58.678Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "0fa52c2af9fbb6e715c337750f44873776609c8711786d74e4c19d1247b9ad84"
   },
   {
    "id": "19808-10245-rosatom",
@@ -13506,7 +13618,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/rosatom/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:58.642Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "558a79bddd0ce006df9297fe8a2dab785433c03ced859872d6c98a50e4d0fc5b"
   },
   {
    "id": "19808-10245-tretakovskaa-galerea",
@@ -13602,7 +13715,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/tretakovskaa-galerea/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:59.046Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "47a52cbbe2f2538be73f1932a0277a9ff14672b19e7cd976e81de1aefa69fc74"
   },
   {
    "id": "19808-10245-tretakovskaa-galerea-na-kadasevskoj-nabereznoj",
@@ -13802,7 +13916,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/tretakovskaa-galerea-na-kadasevskoj-nabereznoj/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:59.468Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "40108e415d34c86b15760bb0f5c6c205fc53b34e15b930c10e1416cdcadde0f7"
   },
   {
    "id": "19808-10245-ulica-bolsaa-ordynka-139-s1",
@@ -13918,7 +14033,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10245/landmarks/ulica-bolsaa-ordynka-139-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:59.007Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "aea50b8a4680904cbb98a2e3c9246d26791174ebccd264c09a860d8e5a959b5c"
   },
   {
    "id": "19808-10246-1-j-hvostov-pereulok-5",
@@ -14062,7 +14178,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10246/landmarks/1-j-hvostov-pereulok-5/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:58.866Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "d20b31a1da90150ba449fafc67b376cd96572178f994d2d52b8db0ff3f0ef6b6"
   },
   {
    "id": "19808-10246-cerkov-grigoria-neokesarijskogo-v-derbicah",
@@ -14198,7 +14315,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10246/landmarks/cerkov-grigoria-neokesarijskogo-v-derbicah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:56.993Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "4834a98559b65c12bd87272af466a0af56ee9c9c135e20eafc865d907a99733f"
   },
   {
    "id": "19808-10246-cerkov-nikolaa-cudotvorca-v-pyzah",
@@ -14538,7 +14656,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10246/landmarks/cerkov-nikolaa-cudotvorca-v-pyzah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:58.168Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "00c105c35bda0a155ce133ac09b8207412fea8026fbd92265ed4143eea7ff0a4"
   },
   {
    "id": "19808-10246-domovyj-hram-iverskoj-ikony-boziej-materi-na-polanke",
@@ -14626,7 +14745,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10246/landmarks/domovyj-hram-iverskoj-ikony-boziej-materi-na-polanke/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:57.904Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "60878e656fd95e406648927317f2028ab73c156621106423ea286d2d19015e40"
   },
   {
    "id": "19808-10246-hram-iverskoj-ikony-bozej-materi-na-vspole",
@@ -14854,7 +14974,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10246/landmarks/hram-iverskoj-ikony-bozej-materi-na-vspole/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:00.212Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "cca5044872cef6b6326ff28830f54235bb64baa7c20d5dd1e99e302bf297e2b0"
   },
   {
    "id": "19808-10246-hram-pokrova-presvatoj-bogorodicy-marfo-mariinskoj-obiteli-miloserdia",
@@ -15002,7 +15123,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10246/landmarks/hram-pokrova-presvatoj-bogorodicy-marfo-mariinskoj-obiteli-miloserdia/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:57.548Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "ab14a2ba0b7122e37a8e2518dd3ef0bf3b7ca6c5ce87aba89c27e19442f4414a"
   },
   {
    "id": "19808-10246-hram-uspenia-bogorodicy-v-kazacej-slobodke",
@@ -15122,7 +15244,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19808/10246/landmarks/hram-uspenia-bogorodicy-v-kazacej-slobodke/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:57.289Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "3a1e183d272e1993f9f91ff002bdd93683d257abf7bcc311f20b06261dcc401b"
   },
   {
    "id": "19809-10241-cerkov-nikolaa-cudotvorca-v-derbeneve",
@@ -15226,7 +15349,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10241/landmarks/cerkov-nikolaa-cudotvorca-v-derbeneve/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:58.181Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "3d14182fee6da55295c1165955f68ea74bf0f8822265a7d0eb8995681369fa02"
   },
   {
    "id": "19809-10241-hram-novomucenikov-i-ispovednikov-rossijskih-na-lubanke",
@@ -15330,7 +15454,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10241/landmarks/hram-novomucenikov-i-ispovednikov-rossijskih-na-lubanke/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:58.476Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "509386abda9c13667af2bd0f01f6198f9d4c2dc51d8e12fec7fdc9dc9a2ff680"
   },
   {
    "id": "19809-10241-milutinskij-pereulok-202-s1",
@@ -15454,7 +15579,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10241/landmarks/milutinskij-pereulok-202-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:59.214Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "f56b57f8d0c77531fcbdea94fdacae7dbbec8962d5f41334df08b25c9fc84f27"
   },
   {
    "id": "19809-10241-muzej-russkogo-lubka-i-naivnogo-iskusstva",
@@ -15514,7 +15640,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10241/landmarks/muzej-russkogo-lubka-i-naivnogo-iskusstva/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:59.356Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "515d496f76cdd9a72629f2ad18a47b98059e6aac1bea5269901b39475b82d9af"
   },
   {
    "id": "19809-10241-n-k-krupskoj",
@@ -15543,7 +15670,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10241/landmarks/n-k-krupskoj/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:59.609Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "958551b1a33116cf90a59d59fb944457b9616b8bd8d1c014ac9355574ac04c28"
   },
   {
    "id": "19809-10241-sretenskij-bulvar-61-s1",
@@ -15771,7 +15899,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10241/landmarks/sretenskij-bulvar-61-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:01.050Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "cf40568c6643d37405b545a5449b7970c30a2772cb32faf01649a3e2505ee919"
   },
   {
    "id": "19809-10241-ulica-malaa-lubanka-16411",
@@ -15863,7 +15992,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10241/landmarks/ulica-malaa-lubanka-16411/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:01.156Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "ab5f6419ef42f84311faeaabc42b4e8495ba7cfa5e52fbcf203064355dd34348"
   },
   {
    "id": "19809-10242-furkasovskij-pereulok-6",
@@ -15959,7 +16089,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10242/landmarks/furkasovskij-pereulok-6/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:58.477Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "a665c2431e1d1b65b5c8332cdfcd2f30c4fe9f297eea8c3808cc9782a4c1fb5a"
   },
   {
    "id": "19809-10242-masnickaa-ulica-247-s1",
@@ -16255,7 +16386,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10242/landmarks/masnickaa-ulica-247-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:59.735Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "4100829c84628a3ee59005ab967a4d11879e88f5b292024c914634a6c9d7331b"
   },
   {
    "id": "19809-10242-masnickaa-ulica-247-s2",
@@ -16395,7 +16527,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10242/landmarks/masnickaa-ulica-247-s2/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:00.056Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "0873a9ba6a08016009ddf3b957b59f8e912e304b63bf96f457eb1e77e248493e"
   },
   {
    "id": "19809-10242-masnickaa-ulica-3",
@@ -16471,7 +16604,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10242/landmarks/masnickaa-ulica-3/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:59.920Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "d66c1ef6d2754aa048b62c99e1d18c77da18ce67c69843115841544ec295d443"
   },
   {
    "id": "19809-10242-masnickaa-ulica-82",
@@ -16727,7 +16861,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10242/landmarks/masnickaa-ulica-82/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:00.516Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "b5c5c9bda3611de3ee62d8b7882b8eadf743d314b144ab23cd808a385d95c673"
   },
   {
    "id": "19809-10242-moskovskij-poctamt",
@@ -16935,7 +17070,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10242/landmarks/moskovskij-poctamt/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:00.680Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "cf4675f7aded8bcdf69b97e4c93570a38eaafe977765a72d9f035d2186446fc6"
   },
   {
    "id": "19809-10242-ulica-bolsaa-lubanka-121",
@@ -17163,7 +17299,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10242/landmarks/ulica-bolsaa-lubanka-121/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:01.120Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "09b12e7eaedeab04dc9460c09b294e85172ba87e08d570a7c53ccc48d050515e"
   },
   {
    "id": "19809-10242-varsonofevskij-pereulok-11",
@@ -17279,7 +17416,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10242/landmarks/varsonofevskij-pereulok-11/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:01.279Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "9200c98ff85cb525ca35211672f08c4f352d9b354a566e959f294217812e8fe1"
   },
   {
    "id": "19809-10243-cerkov-georgia-pobedonosca-na-pskovskoj-gorke",
@@ -18227,7 +18365,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/cerkov-georgia-pobedonosca-na-pskovskoj-gorke/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:04.625Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "a23977a13dbe1f3060d159d54df822b543ce058457337ddbd9857fa78742fe53"
   },
   {
    "id": "19809-10243-cerkov-kosmy-i-damiana-na-marosejke",
@@ -18423,7 +18562,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/cerkov-kosmy-i-damiana-na-marosejke/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:03.428Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "2e3c85020154fce70b6f16b74a947e4b36bb587137e6a1e4931e5e515c1f525b"
   },
   {
    "id": "19809-10243-geroam-plevny",
@@ -18452,7 +18592,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/geroam-plevny/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:04.517Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "541b3a951f76414be6ceddccb44ee78a4ef11d960a588cdc382fcd47970bf469"
   },
   {
    "id": "19809-10243-kirillu-i-mefodiu",
@@ -18481,7 +18622,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/kirillu-i-mefodiu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:03.688Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "81f56739adddd8bd8565bc326f32ca1f43cf0c922d74f3a14786b9a827c4ebce"
   },
   {
    "id": "19809-10243-lubanskij-proezd-17",
@@ -18677,7 +18819,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/lubanskij-proezd-17/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:04.010Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "ea48db00001728f33426b375efa04365cdd928248ceccde3559946d93a0b5704"
   },
   {
    "id": "19809-10243-palaty-boar-romanovyh",
@@ -18901,7 +19044,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/palaty-boar-romanovyh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:04.956Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "18d21d9fcc233fc7356683de1fc37c2d898e27f1e6918ca326dcc3ccbcf8e334"
   },
   {
    "id": "19809-10243-rossijskij-federalnyj-centr-sudebnoj-ekspertizy",
@@ -19041,7 +19185,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/rossijskij-federalnyj-centr-sudebnoj-ekspertizy/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:05.060Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "fda3faae1bdd99e016a927d04b6488ee88e3e9ef26fdb5136c3be8bb58475416"
   },
   {
    "id": "19809-10243-rossijskij-souz-molodezi",
@@ -19165,7 +19310,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/rossijskij-souz-molodezi/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:05.183Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "87c55af0020afc2a501bd756ca17e4fb79f0f13d6a0f961b1cb10d0ec4ccff6e"
   },
   {
    "id": "19809-10243-sobor-ikony-boziej-materi-znamenie",
@@ -19621,7 +19767,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/sobor-ikony-boziej-materi-znamenie/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:05.395Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "616485c90c14444afcbfb8645a7159e00836d4881cd1627c7f3c4fb3bbbbfd50"
   },
   {
    "id": "19809-10243-ulica-marosejka-12",
@@ -19849,7 +19996,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/ulica-marosejka-12/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:05.705Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "f885f1cbf2076ab8d41d81d6b64afe76a941f68ad186e61248d92f6e9653254e"
   },
   {
    "id": "19809-10243-ulica-marosejka-12-s2",
@@ -19941,7 +20089,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/ulica-marosejka-12-s2/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:05.496Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "bad7e2b0223490386152df6f2db582a6288e1f2321039d40f7a73fc409fdc863"
   },
   {
    "id": "19809-10243-ulica-marosejka-215-s1",
@@ -20357,7 +20506,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/ulica-marosejka-215-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:05.765Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "ea24c7b4965b13d0e1df94668b4b55e3bb69f6fae6eb69265332b197d474dbe3"
   },
   {
    "id": "19809-10243-ulica-solanka-12-s1",
@@ -20613,7 +20763,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10243/landmarks/ulica-solanka-12-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:05.723Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "d37f8de0c51b6b29cedc8e928aebf4392de7a093d64f35476b589d51ec9260a3"
   },
   {
    "id": "19809-10244-cerkov-nikolaa-cudotvorca-v-zaaickom",
@@ -20757,7 +20908,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10244/landmarks/cerkov-nikolaa-cudotvorca-v-zaaickom/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:04.867Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "f095c85304f3a4702b0841014ef5b5b33f600b47911beb1e73144fedaa1e2e65"
   },
   {
    "id": "19809-10245-hram-mihaila-arhangela",
@@ -20833,7 +20985,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10245/landmarks/hram-mihaila-arhangela/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:05.511Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "0aeb6e61839d4325de02ddc3a093424e032216793e06e59ef6eef6bb8500a1d6"
   },
   {
    "id": "19809-10245-palaty-v-ovcinnikah",
@@ -20885,7 +21038,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10245/landmarks/palaty-v-ovcinnikah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:06.531Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "57ca82676028589a9795ade4203810665e260aeffc98f7ea0fdb624c18090456"
   },
   {
    "id": "19809-10246-bolsaa-tatarskaa-ulica-28-s1",
@@ -20961,7 +21115,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10246/landmarks/bolsaa-tatarskaa-ulica-28-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:07.846Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "71f78f4749b069bf469b97e29b2dcae117f6aa148ee8ec54a7a97c99214c992e"
   },
   {
    "id": "19809-10246-hram-spasa-preobrazenia",
@@ -21053,7 +21208,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10246/landmarks/hram-spasa-preobrazenia/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:08.244Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "f6a7a9532a61e715c0b1a3a0b971c46640e155aae00cb0cc3fda06a3ab643f85"
   },
   {
    "id": "19809-10246-hram-svatitela-nikolaa-v-kuzneckoj-slobode",
@@ -21205,7 +21361,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10246/landmarks/hram-svatitela-nikolaa-v-kuzneckoj-slobode/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:07.713Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "4ad0514fae2b725ecab3f2700c556755883d497b2c3e7787b22f5beb10636a19"
   },
   {
    "id": "19809-10246-hram-troicy-zivonacalnoj-v-visnakah",
@@ -21413,7 +21570,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10246/landmarks/hram-troicy-zivonacalnoj-v-visnakah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:08.396Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "225449c9573e64bbd7c9029505797eb55f37b621b9f4c39a3fa7b774d18c4353"
   },
   {
    "id": "19809-10246-istoriceskaa-mecet",
@@ -21489,7 +21647,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19809/10246/landmarks/istoriceskaa-mecet/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:08.399Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "c7558df1353bf1df2b41dd818762a63d9549cba24a786eeb66088f02659a579b"
   },
   {
    "id": "19810-10241-a-s-griboedovu",
@@ -21518,7 +21677,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10241/landmarks/a-s-griboedovu/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:11.455Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "992f75485740db5e2e119e9bfd2f970152516350b0f3b02a02abaaeeb5b13312"
   },
   {
    "id": "19810-10241-analiticeskij-centr-pri-pravitelstve-rossijskoj-federacii",
@@ -21606,7 +21766,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10241/landmarks/analiticeskij-centr-pri-pravitelstve-rossijskoj-federacii/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:10.444Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "2f0a7a5c6700ba856278c523626edc0b190b1d8dec8ec15d372ee47e2b3a6e27"
   },
   {
    "id": "19810-10241-dvorec-tvorcestva-detej-i-molodezi-na-stopani",
@@ -21818,7 +21979,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10241/landmarks/dvorec-tvorcestva-detej-i-molodezi-na-stopani/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:10.179Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "3850b2ae8f5bb262db0b0280256b2d30a0d6711f3f871c57a2b3790177d1ba4c"
   },
   {
    "id": "19810-10241-dvorec-usupovyh",
@@ -21934,7 +22096,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10241/landmarks/dvorec-usupovyh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:10.213Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "e91288eee39ef6da32d95b2af7712b8646cfe117043ce8f0720b0f8d88aef549"
   },
   {
    "id": "19810-10241-gusatnikov-pereulok-7",
@@ -22002,7 +22165,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10241/landmarks/gusatnikov-pereulok-7/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:10.527Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "48ea5bf814ae542d05e841e8b36b3cb8cc7e19c6da1bee956bef8d8084b89a35"
   },
   {
    "id": "19810-10241-lenin-gimnazist",
@@ -22031,7 +22195,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10241/landmarks/lenin-gimnazist/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:11.410Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "4d6db08bad5d536fab9db45f7d0515f9bec551b53fbc22b0dcaf379ca75a9bd2"
   },
   {
    "id": "19810-10241-masnickaa-ulica-47",
@@ -22143,7 +22308,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10241/landmarks/masnickaa-ulica-47/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:12.824Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "49ff8b46633a97805f28d006c86a5c9e46971b6b66d78923612a3dac0f4c88f8"
   },
   {
    "id": "19810-10242-cistoprudnyj-bulvar-12a-s1",
@@ -22251,7 +22417,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10242/landmarks/cistoprudnyj-bulvar-12a-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:11.004Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "320bef3dfabadf0733eb8d537b383f02cf638f6b18325e7b523afebe27688671"
   },
   {
    "id": "19810-10242-dom-apraksinyh-trubeckih",
@@ -22543,7 +22710,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10242/landmarks/dom-apraksinyh-trubeckih/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:11.304Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "0f97c2870f8236f5d39f2bfa8a91b8637dc3c54558df8811e55921ddc6df3f69"
   },
   {
    "id": "19810-10242-glavnyj-dom-usadby-golovinyh",
@@ -22659,7 +22827,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10242/landmarks/glavnyj-dom-usadby-golovinyh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:10.919Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "b90d949e095d18a2572ec1705177d1853b81573b435f96f269d4dc4f66cbfa0b"
   },
   {
    "id": "19810-10242-hram-voskresenia-slovusego-v-barasah",
@@ -22807,7 +22976,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10242/landmarks/hram-voskresenia-slovusego-v-barasah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:12.454Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "e79ebabbd4f4686ecf60f183fe922fade45904ce55a608080e0d183aec1f0930"
   },
   {
    "id": "19810-10242-palaty-sverckovyh",
@@ -22875,7 +23045,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10242/landmarks/palaty-sverckovyh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:12.442Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "b4d2e4c5f9651d695c24e76b32ee17bdeeeeef3bec95f472c16a12f1a7eac70e"
   },
   {
    "id": "19810-10242-ulica-pokrovka-17-s1",
@@ -22963,7 +23134,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10242/landmarks/ulica-pokrovka-17-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:13.357Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "9b38be820a9215f039da96c4b39dff8c5ab8b774671e28b03a6cd3fcdb1c31b6"
   },
   {
    "id": "19810-10242-ulica-pokrovka-19",
@@ -23307,7 +23479,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10242/landmarks/ulica-pokrovka-19/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:13.311Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "cc7988a9bc631a9e209408578fc632558ad2217ad1f906281d25851d02622130"
   },
   {
    "id": "19810-10242-ulica-pokrovka-79-11-k1",
@@ -23551,7 +23724,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10242/landmarks/ulica-pokrovka-79-11-k1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:13.564Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "26a76b1d9f3fff137502efee786ee68380bdd2bbbaf88e2455546e76b20e8500"
   },
   {
    "id": "19810-10243-casovna-nikolaa-cudotvorca",
@@ -23603,7 +23777,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10243/landmarks/casovna-nikolaa-cudotvorca/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:12.945Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "62c85f5539495c26c53387050f5e4b8613ca74756151c950916ed0dbedc20f15"
   },
   {
    "id": "19810-10243-cerkov-nikolaa-cudotvorca",
@@ -23715,7 +23890,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10243/landmarks/cerkov-nikolaa-cudotvorca/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:49.028Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "d8c78fef79079eefc39766387d85f903006450e8f29c4e18b678aeac3021335d"
   },
   {
    "id": "19810-10243-cerkov-rozdestva-bogomateri",
@@ -23811,7 +23987,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10243/landmarks/cerkov-rozdestva-bogomateri/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:12.181Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "cf3b389886f332d03ba65e79875d6eab97d5df058a0de93d58ea2910fc1e7762"
   },
   {
    "id": "19810-10243-cerkov-vmc-elisavety",
@@ -23919,7 +24096,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10243/landmarks/cerkov-vmc-elisavety/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:13.228Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "0258a5947990bfba2d2e77862bab95c39c6c8510fee99b923d9458cd9f8f376e"
   },
   {
    "id": "19810-10243-dom-s-atlantami",
@@ -23995,7 +24173,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10243/landmarks/dom-s-atlantami/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:13.111Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "2f2aacb75f2b4cdb580def135ab2e8d785056c6f17feb70e873ed0ebc6c51503"
   },
   {
    "id": "19810-10243-hitrovskij-pereulok-31-s1",
@@ -24063,7 +24242,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10243/landmarks/hitrovskij-pereulok-31-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:12.335Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "a0d3b8adc18c08120cec18b56df9eb589faaabf8272f02e7755f9fd57942982b"
   },
   {
    "id": "19810-10243-hram-treh-svatitelej-na-kuliskah",
@@ -24271,7 +24451,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10243/landmarks/hram-treh-svatitelej-na-kuliskah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:12.798Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "93af4a796e885f6adceef24857decf1d4e3870cf6abe6404539655eda2bed5bd"
   },
   {
    "id": "19810-10243-hram-vladimira-ravnoapostolnogo",
@@ -24439,7 +24620,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10243/landmarks/hram-vladimira-ravnoapostolnogo/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:13.293Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "b1b615e34fc88db3135eb7444c71ba2cfd36dda8d388891a8d16af6efddf2e2c"
   },
   {
    "id": "19810-10243-kafedralnyj-sobor-svatyh-petra-i-pavla",
@@ -24607,7 +24789,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10243/landmarks/kafedralnyj-sobor-svatyh-petra-i-pavla/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:13.344Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "00533b872ba7a959df96bc5244f8bebaf7e646f8f69db611f565d6dd329e52f9"
   },
   {
    "id": "19810-10244-auzskaa-ulica-13",
@@ -24703,7 +24886,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10244/landmarks/auzskaa-ulica-13/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:17.172Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "66918e265c525409a5abe46f9cb94f173921c46e2216e2e7e37863a3bdfcd5b7"
   },
   {
    "id": "19810-10244-casovna-sv-pantelejmona",
@@ -24779,7 +24963,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10244/landmarks/casovna-sv-pantelejmona/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:17.099Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "f60ed25f26b4df75f02d933c0b6d85dff989157d6b96eeb9514d359b1a6631c5"
   },
   {
    "id": "19810-10244-goncarnaa-ulica-1",
@@ -24855,59 +25040,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10244/landmarks/goncarnaa-ulica-1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:16.885Z",
-   "kind": "worship"
-  },
-  {
-   "id": "19810-10244-goncarnaa-ulica-4",
-   "title": "Goncharnaya ulitsa, 4",
-   "lat": 55.74606724,
-   "lon": 37.64453584,
-   "replaced": [
-    [
-     "way",
-     151077493
-    ]
-   ],
-   "bounds": [
-    -9.5,
-    -5.3,
-    0.0,
-    13.5,
-    7.5,
-    6.2
-   ],
-   "outline": [
-    [
-     [
-      -8.0,
-      -4.4
-     ],
-     [
-      -8.6,
-      5.3
-     ],
-     [
-      12.1,
-      6.6
-     ],
-     [
-      12.7,
-      -3.2
-     ],
-     [
-      -8.0,
-      -4.4
-     ]
-    ]
-   ],
-   "license": "CC0",
-   "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-   "credit": "ImmersiveMap",
-   "page": "https://immersivemap.dev/models/19810/10244/goncarnaa-ulica-4/",
-   "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10244/landmarks/goncarnaa-ulica-4/model.glb",
-   "level": "high",
-   "updated": "2026-11-26T09:16:17.494Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "cd6fac5d383375e8d7ae97085eb9a729e0b632f16cf78462ef325052c26eb801"
   },
   {
    "id": "19810-10244-hram-simeona-stolpnika-za-auzoj",
@@ -24991,7 +25125,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10244/landmarks/hram-simeona-stolpnika-za-auzoj/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:15.773Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "a83fa3d9521dd721f218ce59a88336fbed059c17f4a79499332bcbe544763bee"
   },
   {
    "id": "19810-10244-hram-v-cest-vseh-afonskih-svatyh",
@@ -25059,7 +25194,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10244/landmarks/hram-v-cest-vseh-afonskih-svatyh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:16.973Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "2dadd69caae754e4029dcf19c2e06d825b71c1ad29113d4dc9659c3580ed1a5b"
   },
   {
    "id": "19810-10244-vserossijskaa-gosudarstvennaa-biblioteka-inostrannoj-literatury-imeni-m-i-rudomino",
@@ -25183,7 +25319,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10244/landmarks/vserossijskaa-gosudarstvennaa-biblioteka-inostrannoj-literatury-imeni-m-i-rudomino/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:17.724Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "6502c2d9d455da9d0a13c06e7d1d52b1a64788478bcebf7e9cc1ae16ec3488b7"
   },
   {
    "id": "19810-10245-hram-svatitela-nikolaa-v-kotelnikah",
@@ -25263,7 +25400,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10245/landmarks/hram-svatitela-nikolaa-v-kotelnikah/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:16.784Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "6f398a8ee1e9201658c1660713d6eb9c5ec2ec9537d0386730ae5e61c47474b0"
   },
   {
    "id": "19810-10245-institut-filosofii-ran",
@@ -25363,7 +25501,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19810/10245/landmarks/institut-filosofii-ran/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:16.206Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "08658b53002fd06dfd23accf7ab07cf47d25eb8d0036c12ca8ec1ec169c65224"
   },
   {
    "id": "19811-10241-dom-kooperativa-obrabstroj",
@@ -25499,7 +25638,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10241/landmarks/dom-kooperativa-obrabstroj/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:18.247Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "a759476d5c65ed444a42ef7f15af9a6d9dc65689be4cd5c6bed4cf111035e5c8"
   },
   {
    "id": "19811-10241-hram-petra-i-pavla",
@@ -25647,7 +25787,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10241/landmarks/hram-petra-i-pavla/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:19.196Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "df86e129d5011682e749aa40e22730cc0717aae9a6377d153d87641a92ed24e8"
   },
   {
    "id": "19811-10241-novaa-basmannaa-ulica-10-s1",
@@ -26083,7 +26224,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10241/landmarks/novaa-basmannaa-ulica-10-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:19.771Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "a92107edb8d68f9f652b21550f8ff574f1fcb58d79c6e0286201cc12c71969d3"
   },
   {
    "id": "19811-10242-bolsoj-kazennyj-pereulok-9",
@@ -26187,7 +26329,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10242/landmarks/bolsoj-kazennyj-pereulok-9/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:19.398Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "dfb31d35fbe39bad7f0b202c54e85930e967e36cddce7fc5bba0cd69354b87ca"
   },
   {
    "id": "19811-10242-hram-svatogo-apostola-iakova-zevedeeva-v-kazennoj-slobode",
@@ -26315,7 +26458,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10242/landmarks/hram-svatogo-apostola-iakova-zevedeeva-v-kazennoj-slobode/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:19.712Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "67bee5c55d1f19cb85b01627cb58926a1b6a6d5b23e70a44088a346855d6e8db"
   },
   {
    "id": "19811-10242-lalin-pereulok-3-s1",
@@ -26411,75 +26555,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10242/landmarks/lalin-pereulok-3-s1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:18.983Z",
-   "kind": "building"
-  },
-  {
-   "id": "19811-10243-casovna-kazanskoj-ikony-boziej-materi-na-voroncovom-pole",
-   "title": "Chasovnya Kazanskoy ikony Bozhiey Materi na Vorontsovom pole",
-   "lat": 55.75445636,
-   "lon": 37.6551143,
-   "replaced": [
-    [
-     "way",
-     676475869
-    ],
-    [
-     "way",
-     676475870
-    ],
-    [
-     "way",
-     676475871
-    ],
-    [
-     "relation",
-     8775884
-    ]
-   ],
-   "bounds": [
-    -3.5,
-    -3.3,
-    0.0,
-    3.7,
-    3.2,
-    9.4
-   ],
-   "outline": [
-    [
-     [
-      -3.2,
-      1.2
-     ],
-     [
-      -0.7,
-      2.0
-     ],
-     [
-      1.8,
-      2.9
-     ],
-     [
-      3.4,
-      -1.4
-     ],
-     [
-      -1.6,
-      -3.1
-     ],
-     [
-      -3.2,
-      1.2
-     ]
-    ]
-   ],
-   "license": "CC0",
-   "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-   "credit": "ImmersiveMap",
-   "page": "https://immersivemap.dev/models/19811/10243/casovna-kazanskoj-ikony-boziej-materi-na-voroncovom-pole/",
-   "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10243/landmarks/casovna-kazanskoj-ikony-boziej-materi-na-voroncovom-pole/model.glb",
-   "level": "high",
-   "updated": "2026-11-26T09:16:22.816Z",
-   "kind": "worship"
+   "kind": "building",
+   "sha256": "9211b9643ccf59232d46a90babee1825d56928bf27437d610ab6d2b74fa6207e"
   },
   {
    "id": "19811-10243-hram-ilii-proroka",
@@ -26559,7 +26636,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10243/landmarks/hram-ilii-proroka/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:21.470Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "3c2d58f7cb9b858427468bbe3a246103084d47780dca1967d6fbd29b88077977"
   },
   {
    "id": "19811-10243-hram-svatogo-proroka-bozia-ilii",
@@ -26695,7 +26773,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10243/landmarks/hram-svatogo-proroka-bozia-ilii/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:21.777Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "cbae155609f7cab5580a013a5ca45071448212d2a7d74b858b06dcd98825f7e4"
   },
   {
    "id": "19811-10243-kurskij-vokzal",
@@ -26875,7 +26954,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10243/landmarks/kurskij-vokzal/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:21.299Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "1c99183d43e54d3b11dc1660025177b50eeccb86992270c1627acc7a5b8c207e"
   },
   {
    "id": "19811-10245-cerkov-nikolaa-cudotvorca",
@@ -27095,7 +27175,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10245/landmarks/cerkov-nikolaa-cudotvorca/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:15:49.028Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "4297acbc004da4eb0054394c8eac87a1e5f6953e9810eeacdda8fde9fb226882"
   },
   {
    "id": "19811-10245-gorodskaa-usadba-polezaevyh-i-zubovyh",
@@ -27171,7 +27252,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10245/landmarks/gorodskaa-usadba-polezaevyh-i-zubovyh/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:25.256Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "7de4a6f1cdf2282765985e52e4de3bac147db6b09865b1a6dc1087bdd1fd9087"
   },
   {
    "id": "19811-10245-hram-svatitela-martina-ispovednika-papy-rimskogo",
@@ -27399,7 +27481,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10245/landmarks/hram-svatitela-martina-ispovednika-papy-rimskogo/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:24.395Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "d0d9512e20dbcb5d87d4852c2e3988b60eff388b37fa4970eb02115342edd171"
   },
   {
    "id": "19811-10245-hram-uspenia-presvatoj-bogorodicy",
@@ -27483,7 +27566,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/19811/10245/landmarks/hram-uspenia-presvatoj-bogorodicy/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:24.628Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "4c7966b853a1dbc707d80bd17d24e30ba0c8aeb28120bf2a26b2c328f591f280"
   },
   {
    "id": "26107-16946-gedung-i-sekretariat-negara",
@@ -27543,7 +27627,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16946/landmarks/gedung-i-sekretariat-negara/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:34.298Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "b8ac715e2c2f1b605099b72a67c69e6c6d8cec66df3de6eedb0b083ae4559892"
   },
   {
    "id": "26107-16946-gedung-ii-sekretariat-negara",
@@ -27599,7 +27684,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16946/landmarks/gedung-ii-sekretariat-negara/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:34.116Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "3e053b54b72d5f57071be78438084d1be1b1f16af0f04ed0dbf6d4bb58594a65"
   },
   {
    "id": "26107-16946-gedung-utama-sekretariat-negara",
@@ -27683,7 +27769,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16946/landmarks/gedung-utama-sekretariat-negara/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:34.422Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "054b4a2902e9f0f1bb7006f63d0d017cf1984f4cff0308a16eff494307916a09"
   },
   {
    "id": "26107-16946-istana-negara",
@@ -27815,7 +27902,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16946/landmarks/istana-negara/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:34.375Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "b4779d2b8fb9de87fb90c6bbd5a15be816d8c5135b8d0083da4bc654e83047e0"
   },
   {
    "id": "26107-16946-landmark-1",
@@ -27883,7 +27971,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16946/landmarks/landmark-1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:34.835Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "85fd10196c918eea45aa020bab41a5b86bb553bd14be705138c628791f08dab4"
   },
   {
    "id": "26107-16946-sekretariat-kabinet-republik-indonesia",
@@ -28007,7 +28096,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16946/landmarks/sekretariat-kabinet-republik-indonesia/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:35.036Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "d486485c17656e1a0be73016c92efce47a272635095160282bed63f0cd221630"
   },
   {
    "id": "26107-16947-jalan-medan-merdeka-selatan-1",
@@ -28067,7 +28157,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16947/landmarks/jalan-medan-merdeka-selatan-1/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:34.816Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "1733232f6d74c322dc167f119ec00024d308578255f096481244a7fe894be5f7"
   },
   {
    "id": "26107-16947-masjid-al-ihsan",
@@ -28119,7 +28210,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16947/landmarks/masjid-al-ihsan/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:36.686Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "1af9f2754e509f58edbb03bb638edf53c22b63a751a9c2aa618c243ee665681a"
   },
   {
    "id": "26107-16947-masjid-baitul-ilmi",
@@ -28179,7 +28271,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16947/landmarks/masjid-baitul-ilmi/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:36.082Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "52a3db08a40adf153487f9e8fb16f4367aaae0ebddec56bfae24c70821ee86f1"
   },
   {
    "id": "26107-16947-masjid-nurul-taqwa",
@@ -28303,7 +28396,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16947/landmarks/masjid-nurul-taqwa/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:37.107Z",
-   "kind": "worship"
+   "kind": "worship",
+   "sha256": "66382cb9159f47d77f146189558a48bd01c938dcb9f41c50a0c36aab974150af"
   },
   {
    "id": "26107-16947-museum-nasional-indonesia",
@@ -28427,7 +28521,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16947/landmarks/museum-nasional-indonesia/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:37.294Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "55bc019b63db7fb3b28a3ed8ca6da9c3ecc8811b6bb831656182ff624317079a"
   },
   {
    "id": "26107-16947-perpustakaan-nasional-republik-indonesia",
@@ -28499,7 +28594,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/26107/16947/landmarks/perpustakaan-nasional-republik-indonesia/model.glb",
    "level": "high",
    "updated": "2026-11-26T09:16:37.012Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "6a7c4b80ae8e43759a5e758796d5ac42ec9742bca8f9d68fe73d7b899540249f"
   },
   {
    "id": "9090-13953-hotel-victor",
@@ -28567,7 +28663,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/9090/13953/landmarks/hotel-victor/model.glb",
    "level": "high",
    "updated": "2026-11-28T15:25:42.274Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "af20ecd57936542f5b04a8b02397cd6965996961bb5f4df6a4b4f03d7adfa212"
   },
   {
    "id": "9090-13953-old-city-hall",
@@ -28619,7 +28716,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/9090/13953/landmarks/old-city-hall/model.glb",
    "level": "high",
    "updated": "2026-11-28T15:25:43.176Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "c563b4d1217974a08af31633f6f7bffd283d4318498f328bc98ebe6d1931255b"
   },
   {
    "id": "9647-12321-100-old-slip-new-york-city-police-museum",
@@ -28679,7 +28777,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/9647/12321/landmarks/100-old-slip-new-york-city-police-museum/levels/medium.glb",
    "level": "medium",
    "updated": "2026-12-04T12:49:51.849Z",
-   "kind": "monument"
+   "kind": "monument",
+   "sha256": "380bed70533fb53bdc9f8b77e85ce57ba2f7dcd6de5ad15bd8c0efcb2694233c"
   },
   {
    "id": "9647-12321-battery-maritime-building",
@@ -28879,7 +28978,8 @@
    "glb": "https://immersivemap.dev/api/library/files/tiles/15/9647/12321/landmarks/battery-maritime-building/levels/medium.glb",
    "level": "medium",
    "updated": "2026-12-04T12:50:30.499Z",
-   "kind": "building"
+   "kind": "building",
+   "sha256": "80e3f290c6f33f7f54d049157d7a62ac9d854afb090483523ff56fd1968f2899"
   }
  ]
 }

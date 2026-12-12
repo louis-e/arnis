@@ -10,7 +10,7 @@ pub use pipeline::Models3dPipeline;
 
 use crate::block_definitions::Block;
 use crate::elevation::cache::{clear_cache_dir, CacheClearStats};
-use crate::osm_parser::ProcessedNode;
+use crate::osm_parser::{ProcessedElement, ProcessedNode};
 use crate::world_editor::WorldEditor;
 use std::collections::HashMap;
 use std::io::Read;
@@ -64,6 +64,39 @@ pub(crate) fn whole_footprint(tags: &HashMap<String, String>) -> Option<((i32, i
         return None;
     };
     Some(((x, z), [x0, z0, x1, z1]))
+}
+
+/// Where an element stands for the models: its whole footprint's anchor when the parser left
+/// one, else the mean of its nodes.
+pub(crate) fn element_anchor(element: &ProcessedElement) -> Option<(i32, i32)> {
+    if let Some((anchor, _)) = whole_footprint(element.tags()) {
+        return Some(anchor);
+    }
+    match element {
+        ProcessedElement::Node(n) => Some((n.x, n.z)),
+        ProcessedElement::Way(w) => centroid(w.nodes.iter().map(|n| (n.x, n.z))),
+        ProcessedElement::Relation(r) => centroid(
+            r.members
+                .iter()
+                .flat_map(|m| m.way.nodes.iter().map(|n| (n.x, n.z))),
+        ),
+    }
+}
+
+fn centroid<I: Iterator<Item = (i32, i32)>>(coords: I) -> Option<(i32, i32)> {
+    let mut sx: i64 = 0;
+    let mut sz: i64 = 0;
+    let mut count: i64 = 0;
+    for (x, z) in coords {
+        sx += x as i64;
+        sz += z as i64;
+        count += 1;
+    }
+    if count == 0 {
+        None
+    } else {
+        Some(((sx / count) as i32, (sz / count) as i32))
+    }
 }
 
 /// Why a model download gave nothing.
@@ -338,6 +371,12 @@ pub fn clear_model_caches() -> CacheClearStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centroid_of_square() {
+        let pts = [(0, 0), (10, 0), (10, 10), (0, 10)].into_iter();
+        assert_eq!(centroid(pts), Some((5, 5)));
+    }
 
     #[test]
     fn a_model_the_server_lacks_is_not_asked_for_again() {

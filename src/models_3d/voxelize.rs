@@ -647,7 +647,7 @@ pub fn voxelize_glb_paint(
     Ok(out)
 }
 
-/// A glTF material as authored: its name and base colour factor scaled to bytes.
+/// A glTF material as authored: its name and base colour factor scaled to bytes as stored.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlbMaterial {
     pub name: Option<String>,
@@ -675,6 +675,7 @@ pub fn voxelize_glb_materials(
         .materials()
         .map(|m| {
             let f = m.pbr_metallic_roughness().base_color_factor();
+            // Read as sRGB, not linear: catalogue files store sRGB bytes over 255 (lm_black 53,53,60).
             let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
             GlbMaterial {
                 name: m.name().map(str::to_string),

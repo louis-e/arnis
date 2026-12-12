@@ -35,6 +35,8 @@ pub struct Entry {
     pub credit: String,
     pub page: String,
     pub glb: String,
+    /// Of the file the index was baked from; any other is not used.
+    pub sha256: String,
     #[serde(default)]
     pub kind: Kind,
 }
@@ -108,6 +110,11 @@ mod tests {
                 e.id
             );
             assert!(!e.replaced.is_empty(), "{}", e.id);
+            assert!(
+                e.sha256.len() == 64 && e.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{}",
+                e.id
+            );
         }
     }
 
@@ -117,10 +124,10 @@ mod tests {
             r#"{"archive_stamp": "s", "models": [
             {"id": "a", "title": "A", "lat": 1.0, "lon": 2.0, "replaced": [["way", 7], ["relation", 7]],
              "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c",
-             "page": "p", "glb": "g"},
+             "page": "p", "glb": "g", "sha256": "h"},
             {"id": "b", "title": "B", "lat": 1.0, "lon": 2.0, "replaced": [["way", 7]],
              "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c",
-             "page": "p", "glb": "g"}]}"#,
+             "page": "p", "glb": "g", "sha256": "h"}]}"#,
         )
         .unwrap();
         assert_eq!(idx.models_for("way", 7), &[0, 1]);

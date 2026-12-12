@@ -67,17 +67,46 @@ impl Models3dPipeline {
 
     /// Places `indices` (into `placement_regions`, ascending).
     pub fn place(&self, editor: &mut WorldEditor, args: &Args, indices: &[usize]) {
-        let dmr = self.three_dmr.placement_count();
-        let wd = dmr + self.wikidata.placement_count();
-        let range = |lo: usize, hi: usize| -> Vec<usize> {
-            indices
-                .iter()
-                .filter(|&&i| (lo..hi).contains(&i))
-                .map(|&i| i - lo)
-                .collect()
-        };
-        three_dmr::place_three_dmr_models(editor, args, &self.three_dmr, &range(0, dmr));
-        wikidata::place_wikidata_models(editor, args, &self.wikidata, &range(dmr, wd));
-        catalogue::place_catalogue_models(editor, &self.catalogue, &range(wd, usize::MAX));
+        let [dmr, wd, cat] = split_indices(
+            indices,
+            [
+                self.three_dmr.placement_count(),
+                self.wikidata.placement_count(),
+            ],
+        );
+        three_dmr::place_three_dmr_models(editor, args, &self.three_dmr, &dmr);
+        wikidata::place_wikidata_models(editor, args, &self.wikidata, &wd);
+        catalogue::place_catalogue_models(editor, &self.catalogue, &cat);
+    }
+}
+
+/// `indices` into the placements of all sources in turn, given how many 3DMR and Wikidata
+/// placed, as each source's own indices.
+fn split_indices(indices: &[usize], counts: [usize; 2]) -> [Vec<usize>; 3] {
+    let dmr = counts[0];
+    let wd = dmr + counts[1];
+    let range = |lo: usize, hi: usize| -> Vec<usize> {
+        indices
+            .iter()
+            .filter(|&&i| (lo..hi).contains(&i))
+            .map(|&i| i - lo)
+            .collect()
+    };
+    [range(0, dmr), range(dmr, wd), range(wd, usize::MAX)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalogue_placements_follow_those_of_3dmr_and_wikidata() {
+        // Two 3DMR placements, one Wikidata, then the catalogue's.
+        let [dmr, wd, cat] = split_indices(&[0, 2, 3, 4], [2, 1]);
+        assert_eq!((dmr, wd, cat), (vec![0], vec![0], vec![0, 1]));
+        let [dmr, wd, cat] = split_indices(&[1, 3], [2, 0]);
+        assert_eq!((dmr, wd, cat), (vec![1], vec![], vec![1]));
+        let [dmr, wd, cat] = split_indices(&[0, 1], [0, 0]);
+        assert_eq!((dmr, wd, cat), (vec![], vec![], vec![0, 1]));
     }
 }

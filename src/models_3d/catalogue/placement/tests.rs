@@ -96,13 +96,14 @@ fn entry(outline: Vec<Vec<[f64; 2]>>) -> Entry {
         lat: 0.0,
         lon: 0.0,
         replaced: vec![("way".into(), 1)],
-        bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        bounds: [-100.0, -100.0, 0.0, 100.0, 100.0, 100.0],
         outline,
         license: "CC0".into(),
         license_url: "u".into(),
         credit: "c".into(),
         page: "p".into(),
         glb: "g".into(),
+        sha256: "h".into(),
         kind: Kind::Monument,
     }
 }
@@ -234,11 +235,11 @@ fn test_index() -> Index {
     Index::parse(
         r#"{"archive_stamp": "s", "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1], ["way", 2], ["way", 9]],
-         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g"},
+         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g", "sha256": "h"},
         {"id": "b", "title": "B", "lat": 0, "lon": 0, "replaced": [["way", 3]],
-         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g"},
+         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g", "sha256": "h"},
         {"id": "c", "title": "C", "lat": 0, "lon": 0, "replaced": [["way", 3], ["way", 4]],
-         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g"}
+         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g", "sha256": "h"}
         ]}"#,
     )
     .unwrap()
@@ -296,7 +297,7 @@ fn a_model_that_fails_leaves_its_buildings_to_the_generator() {
         &[way(1)],
         &HashSet::new(),
         ANYWHERE,
-        |_, _| Err("lost".into()),
+        |_, _| Err(Some("lost".into())),
         |_| Some(at(0, 0, 0.0)),
     );
     assert_eq!(r.placement_count(), 0);
@@ -341,7 +342,7 @@ fn a_model_whose_anchor_is_outside_but_whose_body_reaches_in_is_placed() {
         r#"{"archive_stamp": "s", "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [-5, -5, 0, 60, 5, 10], "license": "CC0", "license_url": "u", "credit": "c",
-         "page": "p", "glb": "g"}]}"#,
+         "page": "p", "glb": "g", "sha256": "h"}]}"#,
     )
     .unwrap();
     // The anchor stands west of the area; the model's east end reaches into it.
@@ -364,7 +365,7 @@ fn a_model_whose_anchor_is_inside_but_whose_body_and_buildings_are_not_is_left_o
         r#"{"archive_stamp": "s", "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [20, -5, 0, 60, 5, 10], "outline": [[[20, -5], [60, -5], [60, 5], [20, 5]]],
-         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g"}]}"#,
+         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g", "sha256": "h"}]}"#,
     )
     .unwrap();
     // The anchor is in the area, the model and its building stand east of it; the parser kept
@@ -391,7 +392,7 @@ fn a_piece_its_building_reaches_places_the_model_too() {
         r#"{"archive_stamp": "s", "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [-10, -5, 0, 10, 5, 10], "outline": [[[-10, -5], [14, -5], [14, 5], [-10, 5]]],
-         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g"}]}"#,
+         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g", "sha256": "h"}]}"#,
     )
     .unwrap();
     // The building runs 4 m past the model into the next piece, which must not draw that strip.
@@ -406,16 +407,37 @@ fn a_piece_its_building_reaches_places_the_model_too() {
     assert_eq!(r.suppressed_ids, HashSet::from([("way", 1)]));
 }
 
-#[test]
-fn both_pieces_of_a_one_world_put_the_model_in_the_same_blocks() {
+fn one_world(bbox: [f64; 4], origin_lat: f64, origin_lon: f64) -> crate::args::Args {
     use clap::Parser;
+    let mut args = crate::args::Args::parse_from([
+        "arnis".to_string(),
+        format!("--bbox={},{},{},{}", bbox[0], bbox[1], bbox[2], bbox[3]),
+    ]);
+    args.one_world_run = Some(crate::one_world::RunContext {
+        world_dir: std::path::PathBuf::from("unused"),
+        origin_lat,
+        origin_lon,
+        extending: false,
+        elevation: None,
+        replaced_chunks: 0,
+        area_id: 0,
+        piece: None,
+        unit: None,
+    });
+    args
+}
+
+#[test]
+fn in_a_one_world_far_from_its_origin_the_model_fills_its_outline_in_every_piece() {
     let (lat, lon) = (51.8343, 6.6133);
+    // The world's origin lies 15 degrees of latitude south, where a metre is fewer blocks.
+    let (origin_lat, origin_lon) = (lat - 15.0, 6.0);
     let idx = Index::parse(&format!(
         r#"{{"archive_stamp": "s", "models": [
         {{"id": "a", "title": "A", "lat": {lat}, "lon": {lon}, "replaced": [["way", 1]],
          "bounds": [-15, -6, 0, 15, 6, 8], "outline": [[[-15, -6], [15, -6], [15, 6], [-15, 6]]],
          "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g",
-         "kind": "monument"}}]}}"#
+         "sha256": "h", "kind": "monument"}}]}}"#
     ))
     .unwrap();
     let model = glb(&[(
@@ -424,41 +446,296 @@ fn both_pieces_of_a_one_world_put_the_model_in_the_same_blocks() {
         [-15.0, 0.0, -6.0],
         [15.0, 8.0, 6.0],
     )]);
-    // Two pieces meeting at the anchor's meridian.
-    let piece = |w: f64, e: f64| {
-        let mut args = crate::args::Args::parse_from([
-            "arnis".to_string(),
-            format!("--bbox={},{w},{},{e}", lat - 0.001, lat + 0.001),
-        ]);
-        args.one_world_run = Some(crate::one_world::RunContext {
-            world_dir: std::path::PathBuf::from("unused"),
-            origin_lat: 51.0,
-            origin_lon: 6.0,
-            extending: false,
-            elevation: None,
-            replaced_chunks: 0,
-            area_id: 0,
-            piece: None,
-            unit: None,
-        });
-        let ll = args.bbox.unwrap();
-        let r = prescan_with(
-            &idx,
-            &[way(1)],
-            &HashSet::new(),
-            area_of(ll, &args),
-            |e, t| build(&model, t, e),
-            |e| transform_for(e, ll, &args),
-        );
-        assert_eq!(r.placement_count(), 1, "piece {w}..{e}");
-        assert_eq!(r.suppressed_ids, HashSet::from([("way", 1)]));
-        let mut v: Vec<[i32; 3]> = r.placements[0].voxels.iter().map(|(p, _)| *p).collect();
-        v.sort_unstable();
-        v
-    };
-    assert_eq!(piece(lon - 0.003, lon), piece(lon, lon + 0.003));
+    // Two pieces of different size meeting near the anchor.
+    let pieces = [
+        [lat - 0.0010, lon - 0.0030, lat + 0.0015, lon - 0.0001],
+        [lat - 0.0020, lon - 0.0001, lat + 0.0005, lon + 0.0020],
+    ];
+    let placed: Vec<Vec<[i32; 3]>> = pieces
+        .iter()
+        .map(|&b| {
+            let args = one_world(b, origin_lat, origin_lon);
+            let ll = args.bbox.unwrap();
+            let r = prescan_with(
+                &idx,
+                &[way(1)],
+                &HashSet::new(),
+                area_of(ll, &args),
+                |e, t| build(&model, t, e).map_err(Some),
+                |e| transform_for(e, ll, &args),
+            );
+            assert_eq!(r.placement_count(), 1, "piece {b:?}");
+            let mut v: Vec<[i32; 3]> = r.placements[0].voxels.iter().map(|(p, _)| *p).collect();
+            v.sort_unstable();
+            v
+        })
+        .collect();
+    assert_eq!(
+        placed[0], placed[1],
+        "both pieces put it in the same blocks"
+    );
+    // Where the world's own projection puts the outline's edges.
+    let proj =
+        crate::projection::web_mercator::WebMercatorProjection::new(origin_lat, origin_lon, 1.0);
+    let (dlon, dlat) = (15.0 / (111_320.0 * lat.to_radians().cos()), 6.0 / 111_320.0);
+    let (w, e) = (proj.x_for_lon(lon - dlon), proj.x_for_lon(lon + dlon));
+    let (n, s) = (proj.z_for_lat(lat + dlat), proj.z_for_lat(lat - dlat));
+    let xs = placed[0].iter().map(|p| f64::from(p[0]));
+    let zs = placed[0].iter().map(|p| f64::from(p[2]));
+    let (x0, x1) = (
+        xs.clone().fold(f64::MAX, f64::min),
+        xs.fold(f64::MIN, f64::max) + 1.0,
+    );
+    let (z0, z1) = (
+        zs.clone().fold(f64::MAX, f64::min),
+        zs.fold(f64::MIN, f64::max) + 1.0,
+    );
+    assert!(
+        (x1 - x0 - (e - w)).abs() <= 2.0,
+        "width {} for {}",
+        x1 - x0,
+        e - w
+    );
+    assert!(
+        (z1 - z0 - (s - n)).abs() <= 2.0,
+        "depth {} for {}",
+        z1 - z0,
+        s - n
+    );
+    assert!(
+        (x0 - w).abs() <= 1.5 && (z0 - n).abs() <= 1.5,
+        "at {x0},{z0} for {w},{n}"
+    );
+    // Up it keeps the world's scale, as the buildings around it do.
+    let top = placed[0].iter().map(|p| p[1]).max().unwrap();
+    assert!((7..=8).contains(&top), "8 m tall, top layer {top}");
 }
 
+fn shaped_way(id: u64, tags: &[(&str, &str)], at: [i32; 2], side: i32) -> ProcessedElement {
+    let node = |n: u64, x: i32, z: i32| crate::osm_parser::ProcessedNode {
+        id: n,
+        tags: HashMap::new(),
+        x,
+        z,
+    };
+    let [x, z] = at;
+    ProcessedElement::Way(ProcessedWay {
+        id,
+        nodes: vec![
+            node(id * 10, x, z),
+            node(id * 10 + 1, x + side, z),
+            node(id * 10 + 2, x + side, z + side),
+            node(id * 10 + 3, x, z + side),
+        ],
+        tags: tags
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    })
+}
+
+#[test]
+fn building_parts_and_unlisted_outlines_under_the_model_are_hidden_too() {
+    // A 40 m square outline with a 10 m courtyard in its middle.
+    let idx = Index::parse(
+        r#"{"archive_stamp": "s", "models": [
+        {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
+         "bounds": [0, -40, 0, 40, 0, 20],
+         "outline": [[[0, 0], [40, 0], [40, -40], [0, -40]], [[15, -15], [25, -15], [25, -25], [15, -25]]],
+         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g",
+         "sha256": "h"}]}"#,
+    )
+    .unwrap();
+    let part = [("building:part", "yes")];
+    let building = [("building", "yes")];
+    let elements = [
+        shaped_way(1, &building, [0, 0], 40),
+        // The nave and the tower, mapped as parts.
+        shaped_way(10, &part, [2, 2], 10),
+        shaped_way(11, &part, [28, 28], 8),
+        // An outline the index does not list.
+        shaped_way(12, &building, [2, 28], 8),
+        // Claimed by another source, in the courtyard, outside, not a building.
+        shaped_way(13, &building, [28, 2], 8),
+        shaped_way(14, &part, [17, 17], 4),
+        shaped_way(15, &building, [50, 50], 8),
+        shaped_way(16, &[("amenity", "bench")], [5, 30], 2),
+    ];
+    let claimed = HashSet::from([("way", 13)]);
+    let r = prescan_with(
+        &idx,
+        &elements,
+        &claimed,
+        ANYWHERE,
+        |_, _| Ok(cube()),
+        |_| Some(at(0, 0, 0.0)),
+    );
+    let mut hidden: Vec<u64> = r.suppressed_ids.iter().map(|k| k.1).collect();
+    hidden.sort_unstable();
+    assert_eq!(hidden, vec![1, 10, 11, 12]);
+}
+
+#[test]
+fn offline_a_model_not_in_the_cache_leaves_its_buildings_and_records_no_miss() {
+    use clap::Parser;
+    let _floor = crate::world_editor::FLOOR_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let entry = &INDEX.models[0];
+    let (kind, id) = (entry.replaced[0].0.clone(), entry.replaced[0].1);
+    let element = match kind.as_str() {
+        "way" => way(id),
+        _ => ProcessedElement::Relation(crate::osm_parser::ProcessedRelation {
+            id,
+            tags: HashMap::from([("building".to_string(), "yes".to_string())]),
+            members: vec![],
+        }),
+    };
+    let args = crate::args::Args::parse_from([
+        "arnis".to_string(),
+        format!(
+            "--bbox={},{},{},{}",
+            entry.lat - 0.002,
+            entry.lon - 0.003,
+            entry.lat + 0.002,
+            entry.lon + 0.003
+        ),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    crate::net::set_offline(true);
+    let before = crate::net::offline_misses();
+    let r = prescan_cached(
+        tmp.path(),
+        &[element],
+        &HashSet::new(),
+        args.bbox.unwrap(),
+        &args,
+    );
+    let after = crate::net::offline_misses();
+    crate::net::set_offline(false);
+    assert_eq!(r.placement_count(), 0);
+    assert!(r.suppressed_ids.is_empty(), "the generator builds them");
+    assert_eq!(before, after, "the offline run is not stopped for it");
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_model_larger_than_its_indexed_bounds_or_the_world_allows_is_not_voxelised() {
+    let model = glb(&[(
+        "lm_stone",
+        [0.6, 0.6, 0.6],
+        [0.0, 0.0, -10.0],
+        [10.0, 30.0, 0.0],
+    )]);
+    let fitted = Entry {
+        bounds: [0.0, 0.0, 0.0, 10.0, 10.0, 30.0],
+        ..entry(vec![])
+    };
+    assert!(build(&model, at(0, 0, 0.0), &fitted).is_ok());
+    let short = Entry {
+        bounds: [0.0, 0.0, 0.0, 10.0, 10.0, 20.0],
+        ..fitted.clone()
+    };
+    let why = build(&model, at(0, 0, 0.0), &short).unwrap_err();
+    assert!(why.contains("past its indexed bounds"), "{why}");
+    let huge = glb(&[(
+        "lm_stone",
+        [0.6, 0.6, 0.6],
+        [0.0, 0.0, -1200.0],
+        [1200.0, 10.0, 0.0],
+    )]);
+    let wide = Entry {
+        bounds: [0.0, 0.0, 0.0, 1200.0, 1200.0, 10.0],
+        ..fitted
+    };
+    let why = build(&huge, at(0, 0, 0.0), &wide).unwrap_err();
+    assert!(why.contains("too big"), "{why}");
+}
+
+#[test]
+fn the_colour_factor_is_read_as_the_srgb_it_stores() {
+    // As stored in the catalogue's files; read as linear it would come out mid grey.
+    let model = glb(&[(
+        "lm_black",
+        [0.2078, 0.2078, 0.2353],
+        [0.0, 0.0, -4.0],
+        [4.0, 4.0, 0.0],
+    )]);
+    let (_, materials) = voxelize_glb_materials(&model, at(0, 0, 0.0)).unwrap();
+    assert_eq!(materials[0].factor, (53, 53, 60));
+}
+
+fn sloped_editor(bbox: &crate::coordinate_system::cartesian::XZBBox) -> WorldEditor<'_> {
+    use crate::ground::test_support::ground_with_land_cover_and_heights;
+    use crate::land_cover::LandCoverData;
+    let side = 41;
+    let lc = LandCoverData {
+        grid: vec![vec![0u8; side]; side],
+        water_distance: vec![vec![0u8; side]; side],
+        water_blend_cache: once_cell::sync::OnceCell::new(),
+        beach_tiles: once_cell::sync::OnceCell::new(),
+        inland_water: Default::default(),
+        width: side,
+        height: side,
+        cells_per_meter: 1.0,
+    };
+    // Rising one block every two eastward.
+    let heights = vec![(0..side).map(|x| 10.0 + (x / 2) as f32).collect(); side];
+    let ground = ground_with_land_cover_and_heights(lc, heights, side, side);
+    let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+    let mut editor = WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), bbox, llbbox);
+    editor.set_ground(std::sync::Arc::new(ground));
+    editor
+}
+
+#[test]
+fn a_model_on_a_slope_stands_at_its_middle_ground_on_a_foundation() {
+    let bbox =
+        crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(0, 0, 40, 40).unwrap();
+    let mut editor = sloped_editor(&bbox);
+    let mut voxels = Vec::new();
+    for x in 10..20 {
+        for z in 10..16 {
+            for y in 0..5 {
+                voxels.push(([x, y, z], BRICK));
+            }
+        }
+    }
+    let prescan = PrescanResult {
+        suppressed_ids: HashSet::new(),
+        placements: vec![Placement {
+            model: 0,
+            footprint: [10, 10, 19, 15],
+            voxels,
+        }],
+    };
+    let ground: Vec<i32> = (10..20).map(|x| editor.get_ground_level(x, 12)).collect();
+    let mut sorted = ground.clone();
+    sorted.sort_unstable();
+    let base = sorted[sorted.len() / 2];
+    assert!(
+        ground[0] < base && ground[9] > base,
+        "the test needs a slope: {ground:?}"
+    );
+    place_with(&mut editor, &test_index(), &prescan, &[0]);
+    for (i, x) in (10..20).enumerate() {
+        for z in 10..16 {
+            let filled = |y: i32| editor.get_block_absolute(x, y, z) == Some(BRICK);
+            // The model's own five layers from the base.
+            assert!((base..base + 5).all(filled), "column {x},{z}");
+            assert!(!filled(base + 5), "column {x},{z} top");
+            // Downhill, a foundation from just above the ground to the base.
+            assert!(
+                (ground[i] + 1..base).all(filled),
+                "column {x},{z} foundation"
+            );
+            assert!(
+                !filled(ground[i].min(base - 1)),
+                "column {x},{z} below the ground"
+            );
+        }
+    }
+}
 /// Degrees north and east of a point by metres, at the scale the projection uses.
 fn offset(lat: f64, lon: f64, east: f64, north: f64) -> (f64, f64) {
     (
@@ -506,7 +783,13 @@ fn in_a_turned_and_scaled_world_the_model_lands_on_its_outline() {
             project(0.0, 8.0),
         ];
         let (ax, az) = crate::landmarks::world_anchor(lat0, lon0, ll, &args).unwrap();
-        let v = build(&model, world_transform(&args, ax, az), &entry(vec![])).unwrap();
+        let across = map_scale_at(lat0, lon0, ll, &args).unwrap();
+        let v = build(
+            &model,
+            world_transform(&args, ax, az, across),
+            &entry(vec![]),
+        )
+        .unwrap();
         let tolerance = 1.5 + scale;
         for ([x, _, z], _) in &v {
             let p = [f64::from(*x) + 0.5, f64::from(*z) + 0.5];
@@ -571,12 +854,16 @@ fn bake_measures() {
         .map(|item| {
             let entry: Entry = serde_json::from_value(item["entry"].clone()).unwrap();
             let glb = std::fs::read(item["glb"].as_str().unwrap()).unwrap();
+            let over = overreach(&glb, &entry).ok();
+            if let Err(e) = fits(&glb, &entry, Scale::ONE) {
+                return serde_json::json!({"id": entry.id, "over": over, "gate": e});
+            }
             match convert(&glb, at(0, 0, 0.0), &entry) {
                 Ok((v, m, outline)) => {
                     let positions: Vec<[i32; 3]> = v.iter().map(|(p, _)| *p).collect();
                     serde_json::json!({"id": entry.id, "blocks": v.len(), "wall_cells": m.wall_cells,
-                        "lit_wall_cells": m.lit_wall_cells, "unmapped": m.unmapped,
-                        "gate": super::gate::check(&positions, &outline, &m).err()})
+                        "lit_wall_cells": m.lit_wall_cells, "unmapped": m.unmapped, "over": over,
+                        "gate": super::gate::check(&positions, &outline, &m, Scale::ONE).err()})
                 }
                 Err(e) => serde_json::json!({"id": entry.id, "gate": e}),
             }

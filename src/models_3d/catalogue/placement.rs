@@ -1,26 +1,34 @@
 //! Catalogue prescan (match by element, fetch, voxelise, gate, claim) and placement.
 
-use super::client::fetch_glb;
-use super::gate::{self, Measures};
+use super::client::{cache_root, fetch_glb_in, Miss};
+use super::gate::{self, Measures, Scale};
 use super::index::{Entry, Index, Kind, INDEX};
 use super::materials::{material, Material};
 use crate::args::Args;
 use crate::block_definitions::{Block, STONE_BRICKS};
 use crate::block_palette::closest_block;
-use crate::coordinate_system::geographic::LLBBox;
-use crate::models_3d::voxelize::{voxelize_glb_materials, WorldTransform};
+use crate::coordinate_system::geographic::{LLBBox, LLPoint};
+use crate::coordinate_system::transformation::geo_distance;
+use crate::models_3d::voxelize::{glb_model_bbox, voxelize_glb_materials, WorldTransform};
 use crate::models_3d::FetchError;
 use crate::osm_parser::ProcessedElement;
 use crate::world_editor::WorldEditor;
 use colored::Colorize;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 /// Recessed panes compete with the reveal round them; this keeps a window a window.
 const GLASS_WEIGHT: f32 = 1.5;
 
+/// How far a model may reach past the bounds the index was baked with, in metres.
+const BOUNDS_MARGIN_M: f32 = 3.0;
+/// Most blocks a model may span along any axis.
+const MAX_GRID_BLOCKS: f32 = 1024.0;
+
 type ElementKey = (&'static str, u64);
-type Built = Result<Vec<([i32; 3], Block)>, String>;
+/// A model's voxels, or why it is not placed (`None` when there is nothing to say).
+type Built = Result<Vec<([i32; 3], Block)>, Option<String>>;
 
 struct Placement {
     model: usize,
@@ -85,14 +93,16 @@ fn candidates(
         .collect()
 }
 
-/// GLB origin at the anchor, +X east and -Z north as authored; only the world's own turn and
-/// scale apply, never an OSM `direction`.
-fn world_transform(args: &Args, anchor_x: i32, anchor_z: i32) -> WorldTransform {
-    WorldTransform::new(
+/// GLB origin at the anchor, +X east and -Z north as authored, never turned by an OSM
+/// `direction`. Across it takes the blocks per metre the map gets at the anchor, which in a One
+/// World change with latitude away from the origin; up, the world's scale, as the buildings around.
+fn world_transform(args: &Args, anchor_x: i32, anchor_z: i32, across: f64) -> WorldTransform {
+    let across = across as f32;
+    WorldTransform::with_world_scale_xyz(
         0.0,
         1.0,
         [0.0; 3],
-        args.scale,
+        [across, args.scale as f32, across],
         args.rotation,
         anchor_x as f32,
         0.0,
@@ -100,11 +110,60 @@ fn world_transform(args: &Args, anchor_x: i32, anchor_z: i32) -> WorldTransform 
     )
 }
 
+/// Blocks per metre across and up under `transform`.
+fn scale_of(transform: &WorldTransform) -> Scale {
+    let o = transform.apply([0.0; 3]);
+    let east = transform.apply([1.0, 0.0, 0.0]);
+    let up = transform.apply([0.0, 1.0, 0.0]);
+    Scale {
+        across: (east[0] - o[0]).hypot(east[2] - o[2]),
+        up: up[1] - o[1],
+    }
+}
+
+/// How far the GLB's own geometry reaches past the bounds the index lists, in metres.
+fn overreach(glb: &[u8], entry: &Entry) -> Result<f32, String> {
+    let (min, max) = glb_model_bbox(glb)?;
+    let b = entry.bounds.map(|v| v as f32);
+    let (lo, hi) = ([b[0], b[2], -b[4]], [b[3], b[5], -b[1]]);
+    Ok((0..3)
+        .map(|i| (lo[i] - min[i]).max(max[i] - hi[i]))
+        .fold(0.0, f32::max))
+}
+
+/// Refuses a model that is not the one the index describes or too big to build, before it is
+/// voxelised.
+fn fits(glb: &[u8], entry: &Entry, scale: Scale) -> Result<(), String> {
+    let over = overreach(glb, entry)?;
+    if over > BOUNDS_MARGIN_M {
+        return Err(format!("it reaches {over:.0} m past its indexed bounds"));
+    }
+    let b = entry.bounds.map(|v| v as f32);
+    let span = [
+        (b[3] - b[0]) * scale.across,
+        b[5] * scale.up,
+        (b[4] - b[1]) * scale.across,
+    ];
+    if span
+        .iter()
+        .any(|&s| s + 2.0 * BOUNDS_MARGIN_M * scale.across > MAX_GRID_BLOCKS)
+    {
+        return Err("it is too big for the world".into());
+    }
+    Ok(())
+}
+
 /// Voxels and blocks of one model, or why it is not placed.
-fn build(glb: &[u8], transform: WorldTransform, entry: &Entry) -> Built {
+fn build(
+    glb: &[u8],
+    transform: WorldTransform,
+    entry: &Entry,
+) -> Result<Vec<([i32; 3], Block)>, String> {
+    let scale = scale_of(&transform);
+    fits(glb, entry, scale)?;
     let (voxels, measures, outline) = convert(glb, transform, entry)?;
     let positions: Vec<[i32; 3]> = voxels.iter().map(|(p, _)| *p).collect();
-    gate::check(&positions, &outline, &measures)?;
+    gate::check(&positions, &outline, &measures, scale)?;
     Ok(voxels)
 }
 
@@ -173,8 +232,18 @@ fn convert(glb: &[u8], transform: WorldTransform, entry: &Entry) -> Result<Conve
         glass.push(is_glass);
         out.push((pos, block));
     }
-    (measures.wall_cells, measures.lit_wall_cells) = wall_openings(&out, &glass, OPENING_REACH);
-    let outline: Vec<Vec<[f64; 2]>> = entry
+    let scale = scale_of(&transform);
+    let reach = (
+        scale.across_blocks(OPENING_REACH.0),
+        scale.up_blocks(OPENING_REACH.1),
+    );
+    (measures.wall_cells, measures.lit_wall_cells) = wall_openings(&out, &glass, reach);
+    Ok((out, measures, world_outline(entry, &transform)))
+}
+
+/// The rings of the buildings the model replaces, in world blocks.
+fn world_outline(entry: &Entry, transform: &WorldTransform) -> Vec<Vec<[f64; 2]>> {
+    entry
         .outline
         .iter()
         .map(|ring| {
@@ -185,12 +254,11 @@ fn convert(glb: &[u8], transform: WorldTransform, entry: &Entry) -> Result<Conve
                 })
                 .collect()
         })
-        .collect();
-    Ok((out, measures, outline))
+        .collect()
 }
 
-/// How far along and up a wall a pane lights it: a bay and a storey either side.
-const OPENING_REACH: (i32, i32) = (4, 2);
+/// How far along and up a wall a pane lights it at scale 1: a bay and a storey either side.
+const OPENING_REACH: (f32, f32) = (4.0, 2.0);
 
 /// Wall cells (open air beside them, below their column's top) and those within `reach` of glass.
 fn wall_openings(out: &[([i32; 3], Block)], glass: &[bool], reach: (i32, i32)) -> (usize, usize) {
@@ -232,22 +300,42 @@ pub fn prescan(
     llbbox: LLBBox,
     args: &Args,
 ) -> PrescanResult {
+    prescan_cached(&cache_root(), elements, already_suppressed, llbbox, args)
+}
+
+fn prescan_cached(
+    dir: &Path,
+    elements: &[ProcessedElement],
+    already_suppressed: &HashSet<ElementKey>,
+    llbbox: LLBBox,
+    args: &Args,
+) -> PrescanResult {
     prescan_with(
         &INDEX,
         elements,
         already_suppressed,
         area_of(llbbox, args),
         |e, transform| {
-            let glb = fetch_glb(e, &INDEX.stamp).map_err(|err| {
-                if matches!(err, FetchError::Failed(_)) {
-                    crate::net::note_uncached("3D models (ImmersiveMap)");
-                }
-                err.to_string()
-            })?;
-            build(&glb, transform, e)
+            let glb = fetch_glb_in(dir, e, &INDEX.stamp).map_err(said)?;
+            build(&glb, transform, e).map_err(Some)
         },
         |e| transform_for(e, llbbox, args),
     )
+}
+
+/// What a run says about a model it could not get: nothing offline, where the buildings are
+/// simply built as mapped.
+fn said(miss: Miss) -> Option<String> {
+    match miss {
+        Miss::Offline => None,
+        Miss::Changed => Some("it changed upstream since the index was made".into()),
+        Miss::Fetch(e) => {
+            if matches!(e, FetchError::Failed(_)) {
+                crate::net::note_uncached("3D models (ImmersiveMap)");
+            }
+            Some(e.to_string())
+        }
+    }
 }
 
 /// The area in world blocks: min x, min z, max x, max z.
@@ -277,8 +365,28 @@ fn area_of(llbbox: LLBBox, args: &Args) -> [f64; 4] {
 /// The model's place from its own coordinates, so every area and every One World piece puts it
 /// in the same spot whatever part of its buildings they keep.
 fn transform_for(entry: &Entry, llbbox: LLBBox, args: &Args) -> Option<WorldTransform> {
-    crate::landmarks::world_anchor(entry.lat, entry.lon, llbbox, args)
-        .map(|(x, z)| world_transform(args, x, z))
+    let (x, z) = crate::landmarks::world_anchor(entry.lat, entry.lon, llbbox, args)?;
+    let across = map_scale_at(entry.lat, entry.lon, llbbox, args)?;
+    Some(world_transform(args, x, z, across))
+}
+
+/// Blocks per metre the map's outlines get at a point, from the projection itself.
+fn map_scale_at(lat: f64, lon: f64, llbbox: LLBBox, args: &Args) -> Option<f64> {
+    const STEP: f64 = 0.001;
+    let (t, _) = crate::projection::ProjectionSpec::from_args(args)
+        .transformer(&llbbox)
+        .ok()?;
+    let here = LLPoint::new(lat, lon).ok()?;
+    let (east, north) = (
+        LLPoint::new(lat, lon + STEP).ok()?,
+        LLPoint::new(lat + STEP, lon).ok()?,
+    );
+    let (x0, z0) = t.transform_point_f64(here);
+    let (x1, _) = t.transform_point_f64(east);
+    let (_, z1) = t.transform_point_f64(north);
+    let (_, east_m) = geo_distance(here, east);
+    let (north_m, _) = geo_distance(here, north);
+    Some(((x1 - x0).abs() / east_m + (z1 - z0).abs() / north_m) / 2.0)
 }
 
 /// Whether the model or one of the buildings it replaces reaches into `area` (min x, min z,
@@ -316,17 +424,19 @@ fn prescan_with(
     if found.is_empty() {
         return PrescanResult::default();
     }
-    let built: Vec<(usize, Vec<ElementKey>, Built)> = found
+    let built: Vec<(usize, Vec<ElementKey>, WorldTransform, Built)> = found
         .into_par_iter()
-        .map(|(m, keys, t)| (m, keys, make(&index.models[m], t)))
+        .map(|(m, keys, t)| (m, keys, t, make(&index.models[m], t)))
         .collect();
     let mut result = PrescanResult::default();
-    for (m, keys, made) in built {
+    for (m, keys, t, made) in built {
         let entry = &index.models[m];
         let voxels = match made {
             Ok(v) => v,
             Err(why) => {
-                println!("    Left out catalogue model \"{}\": {why}", entry.title);
+                if let Some(why) = why {
+                    println!("    Left out catalogue model \"{}\": {why}", entry.title);
+                }
                 continue;
             }
         };
@@ -335,6 +445,11 @@ fn prescan_with(
             (x0, z0, x1, z1) = (x0.min(*x), z0.min(*z), x1.max(*x), z1.max(*z));
         }
         result.suppressed_ids.extend(keys);
+        let rings = world_outline(entry, &t);
+        let rect = [x0, z0, x1, z1].map(f64::from);
+        result
+            .suppressed_ids
+            .extend(beneath(elements, already_suppressed, &rings, rect));
         result.placements.push(Placement {
             model: m,
             footprint: [x0, z0, x1, z1],
@@ -344,6 +459,35 @@ fn prescan_with(
     result
 }
 
+/// Unclaimed buildings and building parts whose anchor lies in the model's outline (its voxel
+/// footprint when it has none), as 3DMR and Wikidata models hide them: parts and relation
+/// outlines the index does not list would show through the model otherwise.
+fn beneath(
+    elements: &[ProcessedElement],
+    claimed: &HashSet<ElementKey>,
+    rings: &[Vec<[f64; 2]>],
+    rect: [f64; 4],
+) -> Vec<ElementKey> {
+    let rings: Vec<&Vec<[f64; 2]>> = rings.iter().filter(|r| r.len() >= 3).collect();
+    let inside = |x: f64, z: f64| {
+        if rings.is_empty() {
+            return x >= rect[0] && x <= rect[2] && z >= rect[1] && z <= rect[3];
+        }
+        // Even-odd, so a courtyard's inner ring stays outside.
+        rings.iter().filter(|r| gate::contains(r, [x, z])).count() % 2 == 1
+    };
+    elements
+        .iter()
+        .filter(|e| !claimed.contains(&(e.kind(), e.id())))
+        .filter(|e| crate::models_3d::may_be_hidden(e.tags()))
+        .filter(|e| {
+            crate::models_3d::element_anchor(e)
+                .is_some_and(|(x, z)| inside(f64::from(x) + 0.5, f64::from(z) + 0.5))
+        })
+        .map(|e| (e.kind(), e.id()))
+        .collect()
+}
+
 /// Places `indices` (into the prescan's placements, ascending) on the ground the way the
 /// Wikidata models stand.
 pub fn place_catalogue_models(
@@ -351,6 +495,10 @@ pub fn place_catalogue_models(
     prescan: &PrescanResult,
     indices: &[usize],
 ) {
+    place_with(editor, &INDEX, prescan, indices);
+}
+
+fn place_with(editor: &mut WorldEditor, index: &Index, prescan: &PrescanResult, indices: &[usize]) {
     if indices.is_empty() {
         return;
     }
@@ -362,7 +510,7 @@ pub fn place_catalogue_models(
     );
     let mut total = 0usize;
     for p in indices.iter().map(|&i| &prescan.placements[i]) {
-        let entry = &INDEX.models[p.model];
+        let entry = &index.models[p.model];
         let [x0, z0, x1, z1] = p.footprint;
         let ground_y = crate::models_3d::lowest_ground_in_bbox(editor, x0, z0, x1, z1);
         let mut voxels = p.voxels.clone();

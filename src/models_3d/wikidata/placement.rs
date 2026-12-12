@@ -109,7 +109,7 @@ pub fn prescan(
         let qid = qid_raw.trim();
         let Some(entry) = lookup(qid) else { continue };
 
-        let Some((anchor_x, anchor_z)) = anchor_xz(element) else {
+        let Some((anchor_x, anchor_z)) = crate::models_3d::element_anchor(element) else {
             continue;
         };
 
@@ -219,7 +219,7 @@ pub fn prescan(
             if !crate::models_3d::may_be_hidden(tags) {
                 continue;
             }
-            let Some((cx, cz)) = anchor_xz(element) else {
+            let Some((cx, cz)) = crate::models_3d::element_anchor(element) else {
                 continue;
             };
             if footprints.iter().any(|b| b.contains(cx, cz)) {
@@ -904,37 +904,6 @@ fn apply_fit(v: [f32; 3], fit: &ModelFit) -> [f32; 3] {
         *slot = v[src] * sign * fit.scale[axis];
     }
     out
-}
-
-fn anchor_xz(element: &ProcessedElement) -> Option<(i32, i32)> {
-    if let Some((anchor, _)) = crate::models_3d::whole_footprint(element.tags()) {
-        return Some(anchor);
-    }
-    match element {
-        ProcessedElement::Node(n) => Some((n.x, n.z)),
-        ProcessedElement::Way(w) => centroid(w.nodes.iter().map(|n| (n.x, n.z))),
-        ProcessedElement::Relation(r) => centroid(
-            r.members
-                .iter()
-                .flat_map(|m| m.way.nodes.iter().map(|n| (n.x, n.z))),
-        ),
-    }
-}
-
-fn centroid<I: Iterator<Item = (i32, i32)>>(coords: I) -> Option<(i32, i32)> {
-    let mut sx: i64 = 0;
-    let mut sz: i64 = 0;
-    let mut count: i64 = 0;
-    for (x, z) in coords {
-        sx += x as i64;
-        sz += z as i64;
-        count += 1;
-    }
-    if count == 0 {
-        None
-    } else {
-        Some(((sx / count) as i32, (sz / count) as i32))
-    }
 }
 
 fn osm_bbox(element: &ProcessedElement) -> Option<Bbox> {
