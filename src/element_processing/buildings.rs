@@ -757,6 +757,8 @@ pub(crate) struct RoofContext {
     pub adobe: bool,
     /// Stands on residential land.
     pub residential_land: bool,
+    /// In Kyoto, whose landscape rules keep roofs dark grey kawara.
+    pub dark_roofs: bool,
 }
 
 impl Default for RoofContext {
@@ -772,6 +774,7 @@ impl Default for RoofContext {
             business: false,
             adobe: false,
             residential_land: false,
+            dark_roofs: false,
         }
     }
 }
@@ -1992,22 +1995,23 @@ const KOREA_TRADITIONAL_WALLS: WallPool = &[
     (GRAY_CONCRETE, 4),
 ];
 
-/// Japanese houses: siding and mortar in white, beige and grey, dark brown
-/// boards, old timber.
+/// Japanese houses: siding and mortar mostly white and cream as mapped, some grey, brown boards.
 const JAPAN_HOUSE_WALLS: WallPool = &[
-    (WHITE_CONCRETE, 14),
-    (MUSHROOM_STEM, 14),
-    (SMOOTH_SANDSTONE, 10),
-    (CALCITE, 8),
-    (LIGHT_GRAY_CONCRETE, 10),
-    (LIGHT_GRAY_CONCRETE_POWDER, 8),
+    (WHITE_CONCRETE, 12),
+    (QUARTZ_BLOCK, 12),
+    (MUSHROOM_STEM, 10),
+    (SMOOTH_SANDSTONE, 16),
+    (CALCITE, 6),
+    (LIGHT_GRAY_CONCRETE, 5),
+    (LIGHT_GRAY_CONCRETE_POWDER, 3),
     (WHITE_TERRACOTTA, 8),
-    (BIRCH_PLANKS, 5),
-    (BROWN_TERRACOTTA, 6),
-    (SPRUCE_PLANKS, 4),
-    (DARK_OAK_PLANKS, 3),
+    (BIRCH_PLANKS, 7),
+    (TERRACOTTA, 4),
+    (BROWN_TERRACOTTA, 4),
+    (SPRUCE_PLANKS, 3),
+    (DARK_OAK_PLANKS, 2),
     (CYAN_TERRACOTTA, 3),
-    (SMOOTH_STONE, 4),
+    (SMOOTH_STONE, 3),
 ];
 
 /// Old low Japanese houses in a row: dark timber fronts beside mortar and plaster.
@@ -12619,8 +12623,23 @@ const KOREA_ROOFS: RoofPool = &[
     (ZINC, 10),
 ];
 
-/// Japanese houses: dark grey and black kawara, galvalume sheet, brown
-/// cement shingle, the odd green sheet roof.
+/// Japanese houses, by mapped roof colour: silver and dark grey, a quarter brown and red.
+const JAPAN_HOUSE_ROOFS: RoofPool = &[
+    (ZINC, 36),
+    (SLATE, 22),
+    (SLATE_DARK, 10),
+    (GLAZED_BLACK, 3),
+    (TILE_BRICK, 8),
+    (TILE_ORANGE, 6),
+    (TILE_DARK, 4),
+    (TILE_RED, 3),
+    (TILE_BROWN, 3),
+    (METAL_RED, 1),
+    (METAL_GREEN, 2),
+];
+
+/// Other Japanese pitched roofs: dark grey and black kawara, galvalume sheet,
+/// brown cement shingle, the odd green sheet roof.
 const JAPAN_ROOFS: RoofPool = &[
     (SLATE_DARK, 38),
     (SLATE, 34),
@@ -12676,7 +12695,7 @@ const INDUSTRIAL_ROOFS: RoofPool = &[(ZINC, 45), (SLATE, 30), (SLATE_DARK, 25)];
 
 /// Every roof pool, for the export-coverage and stair tests.
 #[cfg(test)]
-const ROOF_POOLS: [RoofPool; 27] = [
+const ROOF_POOLS: [RoofPool; 28] = [
     CENTRAL_ROOFS,
     CENTRAL_EAST_ROOFS,
     BRICK_NORTH_ROOFS,
@@ -12700,6 +12719,7 @@ const ROOF_POOLS: [RoofPool; 27] = [
     SOUTHEAST_ASIA_ROOFS,
     EAST_ASIA_ROOFS,
     KOREA_ROOFS,
+    JAPAN_HOUSE_ROOFS,
     JAPAN_ROOFS,
     LATAM_ROOFS,
     SOUTHERN_CONE_ROOFS,
@@ -12773,6 +12793,14 @@ fn pitched_roof_block(
             R::SoutheastAsia => SOUTHEAST_ASIA_ROOFS,
             R::EastAsia => EAST_ASIA_ROOFS,
             R::Korea => KOREA_ROOFS,
+            // Old houses and Kyoto keep dark kawara.
+            R::Japan
+                if house
+                    && !ctx.dark_roofs
+                    && !matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar) =>
+            {
+                JAPAN_HOUSE_ROOFS
+            }
             R::Japan => JAPAN_ROOFS,
             R::LatinAmerica => LATAM_ROOFS,
             R::SouthernCone | R::Chile => SOUTHERN_CONE_ROOFS,
@@ -18263,6 +18291,7 @@ pub fn generate_buildings(
                     .iter()
                     .any(|&(x, z)| land.residential.contains(x, z))
             }),
+            dark_roofs: (34.88..35.12).contains(&lat) && (135.65..135.85).contains(&lon),
         }
     };
     if era == ArchEra::Unknown && !element.tags.contains_key("building:part") {
@@ -27128,7 +27157,7 @@ mod height_tests {
     fn regional_pitched_roofs_draw_from_the_region() {
         use MaterialRegion as R;
         for (materials, pool) in [
-            (R::Japan, JAPAN_ROOFS),
+            (R::Japan, JAPAN_HOUSE_ROOFS),
             (R::EastEurope, EAST_ROOFS),
             (R::Australasia, AUSTRALASIA_ROOFS),
             (R::SubSaharanAfrica, AFRICA_ROOFS),
@@ -28192,6 +28221,68 @@ mod style_tests {
         c.region = BuildingRegion::Europe;
         c.materials = MaterialRegion::Central;
         assert!(fanlight_fits(&c));
+    }
+
+    // Japanese house roofs are silver and dark grey, a quarter brown and red, as mapped; a
+    // temple keeps the old pool, and house walls are mostly light.
+    #[test]
+    fn japanese_houses_take_their_mapped_roof_and_wall_colours() {
+        let roofs = |category| -> Vec<Block> {
+            (0..600u64)
+                .map(|seed| {
+                    let ctx = RoofContext {
+                        materials: MaterialRegion::Japan,
+                        district: seed * 7919,
+                        ..RoofContext::default()
+                    };
+                    let era = ArchEra::Unknown;
+                    pitched_roof_block(category, era, RoofType::Gabled, WHITE_CONCRETE, ctx, seed)
+                })
+                .collect()
+        };
+        let warm = |b: Block| {
+            matches!(
+                b,
+                TILE_BRICK | TILE_ORANGE | TILE_DARK | TILE_RED | METAL_RED
+            )
+        };
+        let share = |v: &[Block], f: &dyn Fn(Block) -> bool| {
+            v.iter().filter(|&&b| f(b)).count() as f64 / v.len() as f64
+        };
+        let houses = roofs(BuildingCategory::House);
+        assert!(share(&houses, &|b| b == ZINC) > 0.2);
+        let w = share(&houses, &warm);
+        assert!((0.08..0.45).contains(&w), "{w}");
+        assert_eq!(share(&roofs(BuildingCategory::Religious), &warm), 0.0);
+        let kyoto = (0..200u64)
+            .map(|seed| {
+                let ctx = RoofContext {
+                    materials: MaterialRegion::Japan,
+                    district: seed * 7919,
+                    dark_roofs: true,
+                    ..RoofContext::default()
+                };
+                let (cat, era) = (BuildingCategory::House, ArchEra::Unknown);
+                pitched_roof_block(cat, era, RoofType::Gabled, WHITE_CONCRETE, ctx, seed)
+            })
+            .filter(|&b| warm(b))
+            .count();
+        assert_eq!(kyoto, 0);
+        let grey = [
+            LIGHT_GRAY_CONCRETE,
+            LIGHT_GRAY_CONCRETE_POWDER,
+            SMOOTH_STONE,
+            CYAN_TERRACOTTA,
+        ];
+        let weight = |f: &dyn Fn(Block) -> bool| -> u32 {
+            JAPAN_HOUSE_WALLS
+                .iter()
+                .filter(|&&(b, _)| f(b))
+                .map(|&(_, w)| u32::from(w))
+                .sum()
+        };
+        let (greys, total) = (weight(&|b| grey.contains(&b)), weight(&|_| true));
+        assert!(greys * 100 <= total * 16, "{greys} of {total}");
     }
 
     #[test]
