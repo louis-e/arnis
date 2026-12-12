@@ -757,6 +757,9 @@ pub(crate) struct RoofContext {
     pub adobe: bool,
     /// Stands on residential land.
     pub residential_land: bool,
+    /// Stands on commercial, school or hospital grounds, or carries a shop, amenity,
+    /// office, craft or tourism tag of its own.
+    pub not_a_home: bool,
     /// In Kyoto, whose landscape rules keep roofs dark grey kawara.
     pub dark_roofs: bool,
 }
@@ -774,6 +777,7 @@ impl Default for RoofContext {
             business: false,
             adobe: false,
             residential_land: false,
+            not_a_home: false,
             dark_roofs: false,
         }
     }
@@ -7538,8 +7542,12 @@ fn sunbelt_house(kind: &str, height: i32, footprint: usize, ctx: RoofContext) ->
 }
 
 /// An untyped building the size of a home on residential land: not a shed, garage or shop.
+/// Japan seldom maps its residential land, and an untyped small building there is nearly
+/// always a house, unless the map gives it other land or a use of its own.
 fn untyped_home(footprint_m2: f64, ctx: RoofContext) -> bool {
-    ctx.residential_land && (40.0..=220.0).contains(&footprint_m2)
+    let home_land = ctx.residential_land
+        || (ctx.materials == MaterialRegion::Japan && !ctx.not_a_home && !ctx.business);
+    home_land && (40.0..=220.0).contains(&footprint_m2)
 }
 
 fn climate_gable_probability(climate: Climate) -> f64 {
@@ -18556,6 +18564,14 @@ pub fn generate_buildings(
                     .iter()
                     .any(|&(x, z)| land.residential.contains(x, z))
             }),
+            not_a_home: ["shop", "amenity", "office", "craft", "tourism"]
+                .iter()
+                .any(|k| element.tags.contains_key(*k))
+                || editor.garden_land().is_some_and(|land| {
+                    cached_floor_area
+                        .iter()
+                        .any(|&(x, z)| land.grounds.contains(x, z))
+                }),
             dark_roofs: (34.88..35.12).contains(&lat) && (135.65..135.85).contains(&lon),
         }
     };
@@ -28573,6 +28589,23 @@ mod style_tests {
         assert!(porch_entrance(C::Default, 6.0, 120.0, homes, false, 0.0));
         assert!(!porch_entrance(C::Default, 3.0, 30.0, homes, false, 0.0));
         assert!(!porch_entrance(C::Default, 6.0, 120.0, na, false, 0.0));
+        // In Japan without mapped land too, unless on other grounds or in business.
+        let unmapped = RoofContext {
+            residential_land: false,
+            ..jp
+        };
+        let grounds = RoofContext {
+            not_a_home: true,
+            ..unmapped
+        };
+        let shop = RoofContext {
+            business: true,
+            ..unmapped
+        };
+        assert!(porch_entrance(C::Default, 7.0, 90.0, unmapped, false, 0.0));
+        assert!(!porch_entrance(C::Default, 7.0, 90.0, grounds, false, 0.0));
+        assert!(!porch_entrance(C::Default, 7.0, 90.0, shop, false, 0.0));
+        assert!(!porch_entrance(C::Default, 3.0, 30.0, unmapped, false, 0.0));
         assert!(porch_entrance(C::House, 6.0, 150.0, na, false, 0.0));
         assert!(porch_entrance(C::Default, 7.0, 90.0, jp, false, 0.0));
         assert!(porch_entrance(C::Residential, 12.0, 400.0, na, false, 0.0));
@@ -28688,9 +28721,20 @@ mod style_tests {
         // An untyped corner shop off residential land keeps its parapet, as does a shed.
         let shops = RoofContext {
             residential_land: false,
+            not_a_home: true,
             ..jp
         };
         assert!(!flat(C::Default, E::Unknown, 6.0, 120.0, shops, false));
+        let unmapped = RoofContext {
+            residential_land: false,
+            ..jp
+        };
+        assert!(flat(C::Default, E::Unknown, 6.0, 120.0, unmapped, false));
+        let off_land = RoofContext {
+            residential_land: false,
+            ..na
+        };
+        assert!(!flat(C::Default, E::Unknown, 6.0, 120.0, off_land, false));
         assert!(!flat(C::Default, E::Unknown, 3.0, 25.0, jp, false));
         assert!(flat(C::House, E::Unknown, 5.0, 150.0, na, false));
         assert!(flat(C::Default, E::Unknown, 6.0, 120.0, jp, false));
@@ -34363,6 +34407,57 @@ mod facade_integration_tests {
         assert!(lone
             .iter()
             .all(|&(x, y, z)| editor.get_block_absolute(x, y, z) == Some(OAK_SLAB)));
+    }
+
+    // A Japanese untyped house steps up at its door without mapped residential land; the
+    // same building with a shop of its own does not.
+    #[test]
+    fn an_untyped_japanese_house_steps_up_without_mapped_land() {
+        use crate::coordinate_system::geographic::LLBBox;
+        use crate::element_processing::building_test_support::test_editor_at;
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 59, 18);
+        let footprints = CoordinateBitmap::new(&xz);
+        let tokyo = LLBBox::new(35.80, 139.46, 35.81, 139.47).unwrap();
+        let steps = |tags: &[(&str, &str)]| {
+            let (mut doors, mut stepped) = (0, 0);
+            for id in 1..25u64 {
+                let mut editor = test_editor_at(&xz, tokyo);
+                for x in 10..45 {
+                    for z in 10..45 {
+                        editor.set_block_absolute(GRASS_BLOCK, x, 0, z, None, None);
+                    }
+                }
+                run_building(
+                    &mut editor,
+                    &rect_way(id, 20, 22, 32, 34, tags),
+                    &road,
+                    &footprints,
+                );
+                let is = |x, y, z, kind: &str| {
+                    editor
+                        .get_block_absolute(x, y, z)
+                        .is_some_and(|b| b.name().ends_with(kind))
+                };
+                for x in 20..=32 {
+                    for z in 22..=23 {
+                        if is(x, 1, z, "_door") {
+                            doors += 1;
+                            stepped += is(x, 1, z - 1, "_slab") as usize;
+                        }
+                    }
+                }
+            }
+            (doors, stepped)
+        };
+        let (doors, stepped) = steps(&[("building", "yes"), ("height", "7")]);
+        assert!(doors >= 12 && stepped * 2 >= doors, "{stepped} of {doors}");
+        let (_, shop) = steps(&[
+            ("building", "yes"),
+            ("height", "7"),
+            ("shop", "convenience"),
+        ]);
+        assert_eq!(shop, 0);
     }
 
     // A flat-roofed house in Los Angeles ends at the wall in a cap of its own colour.
