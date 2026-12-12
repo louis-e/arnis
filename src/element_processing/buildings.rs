@@ -3715,8 +3715,12 @@ struct BuildingConfig {
     shell_glass: ShellGlass,
     /// Building tradition of the area, for habits like shutters.
     region: BuildingRegion,
+    /// Regional wall and roof materials.
+    materials: MaterialRegion,
     /// A flat roof ends in a cap of the wall's own colour, without parapet or accent line.
     plain_roof_edge: bool,
+    /// The front door has a step and may have a hood, as houses and low flats have here.
+    door_step: bool,
     /// Per-building window dressing style, derived from hand-built reference frames.
     window_frame: Option<WindowFrameStyle>,
     /// The wall columns a facade photograph covers, built as a plain shell
@@ -9756,6 +9760,8 @@ struct EntrancePlan {
     style: DoorStyle,
     canopy: bool,
     lantern: bool,
+    /// A slab step before the door.
+    stoop: bool,
 }
 
 fn door_style_for(category: BuildingCategory, wall_block: Block, group_seed: u64) -> DoorStyle {
@@ -10004,6 +10010,13 @@ fn entrance_on_segment(
             ))
         && config.ground != GroundFloor::Shopfront
         && dress_rng.random_bool(0.60);
+    let stoop = config.door_step && axis_door.is_none() && config.ground == GroundFloor::Plain;
+    // A hood needs two rows of wall over the door before the eave.
+    let canopy = canopy
+        || (stoop
+            && config.building_height >= 5
+            && element_rng(group_seed ^ 0xD00E_57E9_0000_0014)
+                .random_bool(porch_hood_share(config)));
     let lantern = !canopy
         && matches!(
             config.category,
@@ -10020,6 +10033,7 @@ fn entrance_on_segment(
         style,
         canopy,
         lantern,
+        stoop,
     })
 }
 
@@ -10124,6 +10138,7 @@ fn plan_unit_entrances(
                 style,
                 canopy: false,
                 lantern: false,
+                stoop: false,
             });
         }
     }
@@ -10220,6 +10235,7 @@ fn plan_mapped_entrances(
             style,
             canopy: false,
             lantern: false,
+            stoop: false,
         });
     }
     plans
@@ -10518,6 +10534,48 @@ fn render_entrance(
         }
     }
 
+    // A slab step across the doorway on level ground; a drop gets the stairs above instead.
+    if plan.stoop && config.is_ground_level {
+        let y = config.start_y_offset + 1 + config.abs_terrain_offset;
+        let step = config
+            .base_course_block
+            .map_or(SMOOTH_STONE_SLAB, get_slab_block_for_material);
+        let span: &[i32] = if plan.double {
+            &[-1, 0, 1, 2]
+        } else {
+            &[-1, 0, 1]
+        };
+        let cells: Vec<(i32, i32)> = span
+            .iter()
+            .map(|t| {
+                (
+                    plan.x + nx + plan.tangent.0 * t,
+                    plan.z + nz + plan.tangent.1 * t,
+                )
+            })
+            .collect();
+        let level = cells.iter().all(|&(x, z)| {
+            !editor.on_sunk_street(x, z)
+                && (!args.terrain()
+                    || editor
+                        .terrain_level(x, z)
+                        .is_none_or(|g| g == config.start_y_offset))
+                && editor.get_block_absolute(x, y, z).is_none_or(|b| b == AIR)
+        });
+        if level {
+            for (x, z) in cells {
+                editor.set_block_with_properties_absolute(
+                    rooftops::bottom_slab(step),
+                    x,
+                    y,
+                    z,
+                    Some(&[AIR]),
+                    None,
+                );
+            }
+        }
+    }
+
     let abs = config.abs_terrain_offset;
     let is_glass = |b: Option<Block>| {
         b.is_some_and(|b| b == config.window_block || b == GLASS || config.window_pane == Some(b))
@@ -10528,7 +10586,8 @@ fn render_entrance(
     let y0 = config.start_y_offset;
     // The top wall row; the eave and its overhang start above it.
     let wall_top = y0 + config.building_height;
-    let fanlight = door_bay && config.ground_floor_top().min(wall_top) - y0 >= 4;
+    let fanlight =
+        door_bay && config.ground_floor_top().min(wall_top) - y0 >= 4 && fanlight_fits(config);
     let lintel = y0 + 3 + i32::from(fanlight);
     if door_bay {
         // Fanlight in a tall storey, trim lintel, jambs only where the windows are framed.
@@ -10626,6 +10685,14 @@ fn render_entrance(
         for t in span {
             let cx = plan.x + nx + plan.tangent.0 * t;
             let cz = plan.z + nz + plan.tangent.1 * t;
+            // A house hood hangs only where wall stands behind it.
+            if plan.stoop
+                && editor
+                    .get_block_absolute(cx - nx, lintel + abs, cz - nz)
+                    .is_none_or(|b| b == AIR)
+            {
+                continue;
+            }
             editor.set_block_with_properties_absolute(
                 make_closed_trapdoor(plan.style.trapdoor_block(), facing, "top"),
                 cx,
@@ -13033,6 +13100,53 @@ fn plain_flat_edge(
         _ => false,
     };
     roof_type == RoofType::Flat && region && fits && !ctx.attached && !row
+}
+
+/// A house or low block of flats in North America or Japan, whose front door
+/// stands a step up from the path, often under a small hood.
+fn porch_entrance(
+    category: BuildingCategory,
+    height_m: f64,
+    footprint_m2: f64,
+    ctx: RoofContext,
+    row: bool,
+) -> bool {
+    let region =
+        ctx.region == BuildingRegion::NorthAmerica || ctx.materials == MaterialRegion::Japan;
+    let fits = match category {
+        BuildingCategory::House => true,
+        BuildingCategory::Residential => height_m <= 20.0,
+        BuildingCategory::Default => !ctx.business && footprint_m2 <= 220.0 && height_m <= 11.0,
+        _ => false,
+    };
+    region && fits && !ctx.attached && !row
+}
+
+/// Share of porch doors under a hood: nearly every Japanese house door, about
+/// half of the North American ones (the rest stand under a porch or eave).
+fn porch_hood_share(config: &BuildingConfig) -> f64 {
+    match (config.materials, config.category) {
+        (MaterialRegion::Japan, BuildingCategory::Residential) => 0.5,
+        (MaterialRegion::Japan, _) => 0.85,
+        (_, BuildingCategory::Residential) => 0.4,
+        _ => 0.5,
+    }
+}
+
+/// Glass over a door belongs to the tall doorways of old and dressed fronts; a
+/// modern door in North America, Japan or Southeast Asia stands under plain wall.
+fn fanlight_fits(config: &BuildingConfig) -> bool {
+    let modern_door_region = config.region == BuildingRegion::NorthAmerica
+        || matches!(
+            config.materials,
+            MaterialRegion::Japan | MaterialRegion::SoutheastAsia
+        );
+    !modern_door_region
+        || config.dressed
+        || matches!(
+            config.era,
+            ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar
+        )
 }
 
 /// The slab of a wall's own colour, where there is one.
@@ -19090,7 +19204,18 @@ pub fn generate_buildings(
         recess_windows: has_windows && !args.interior,
         shell_glass: shell_glass_for(element, category, building_type, wall_block, args.interior),
         region: roof_ctx.region,
+        materials: roof_ctx.materials,
         plain_roof_edge: plain_edge,
+        door_step: porch
+            .as_ref()
+            .is_none_or(|p| p.kind == porches::PorchKind::Engawa)
+            && porch_entrance(
+                category,
+                f64::from(effective_building_height) / scale_factor,
+                cached_footprint_size as f64 / (scale_factor * scale_factor),
+                roof_ctx,
+                row.is_some(),
+            ),
         window_frame,
         facade_shell: photo_shell_columns(element),
         // Filled in below, once the podium massing has settled the wall height
@@ -28028,6 +28153,47 @@ mod style_tests {
 
     // Only free-standing small homes and modern small shops of North America and Japan
     // lose their roof ring; Europe, rows, party walls, pre-war shops and pitched roofs keep theirs.
+    // A step at house and low flat doors of North America and Japan; glass over a door
+    // there only on old or dressed fronts, and everywhere else as before.
+    #[test]
+    fn door_steps_and_fanlights_follow_region_and_age() {
+        use BuildingCategory as C;
+        let na = RoofContext {
+            region: BuildingRegion::NorthAmerica,
+            materials: MaterialRegion::NorthAmerica,
+            ..RoofContext::default()
+        };
+        let jp = RoofContext {
+            materials: MaterialRegion::Japan,
+            ..RoofContext::default()
+        };
+        let eu = RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::Central,
+            ..RoofContext::default()
+        };
+        assert!(porch_entrance(C::House, 6.0, 150.0, na, false));
+        assert!(porch_entrance(C::Default, 7.0, 90.0, jp, false));
+        assert!(porch_entrance(C::Residential, 12.0, 400.0, na, false));
+        assert!(!porch_entrance(C::House, 6.0, 150.0, eu, false));
+        assert!(!porch_entrance(C::House, 6.0, 150.0, na, true));
+        assert!(!porch_entrance(C::Residential, 30.0, 900.0, jp, false));
+        assert!(!porch_entrance(C::Commercial, 6.0, 150.0, na, false));
+        let mut c = test_config(12, false, false);
+        c.era = ArchEra::Contemporary;
+        c.dressed = false;
+        assert!(!fanlight_fits(&c));
+        c.era = ArchEra::TraditionalPreWar;
+        assert!(fanlight_fits(&c));
+        c.era = ArchEra::Contemporary;
+        c.dressed = true;
+        assert!(fanlight_fits(&c));
+        c.dressed = false;
+        c.region = BuildingRegion::Europe;
+        c.materials = MaterialRegion::Central;
+        assert!(fanlight_fits(&c));
+    }
+
     #[test]
     fn plain_roof_edges_stay_with_small_homes_and_shops() {
         use ArchEra as E;
@@ -30030,7 +30196,9 @@ mod style_tests {
             recess_windows: true,
             shell_glass: ShellGlass::Plain,
             region: BuildingRegion::NorthAmerica,
+            materials: MaterialRegion::NorthAmerica,
             plain_roof_edge: false,
+            door_step: false,
             window_frame: None,
             facade_shell: Arc::default(),
             preset_shell: Arc::default(),
@@ -33386,6 +33554,72 @@ mod facade_integration_tests {
     };
     use clap::Parser as _;
     use fnv::FnvHashMap;
+
+    // A Los Angeles house door has a slab step before it and plain wall over it; a Berlin
+    // one keeps its bare threshold and its fanlight.
+    #[test]
+    fn a_house_door_steps_up_from_the_path() {
+        use crate::coordinate_system::geographic::LLBBox;
+        use crate::element_processing::building_test_support::test_editor_at;
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 59, 18);
+        let footprints = CoordinateBitmap::new(&xz);
+        let tags: &[(&str, &str)] = &[
+            ("building", "house"),
+            ("height", "8"),
+            ("roof:shape", "gabled"),
+            ("start_date", "1990"),
+        ];
+        // Per street door on the front wall: a slab before it, glass over it.
+        let doors = |ll: LLBBox| {
+            let mut out = Vec::new();
+            for id in 1..13u64 {
+                let mut editor = test_editor_at(&xz, ll);
+                for x in 10..45 {
+                    for z in 10..45 {
+                        editor.set_block_absolute(GRASS_BLOCK, x, 0, z, None, None);
+                    }
+                }
+                run_building(
+                    &mut editor,
+                    &rect_way(id, 20, 22, 32, 34, tags),
+                    &road,
+                    &footprints,
+                );
+                let door = |x, y, z| {
+                    editor
+                        .get_block_absolute(x, y, z)
+                        .is_some_and(|b| b.name().ends_with("_door"))
+                };
+                // The wall may stand a block in under the eave.
+                for z in 22..=23 {
+                    for x in 20..=32 {
+                        for y in -64..40 {
+                            if door(x, y, z) && !door(x, y - 1, z) {
+                                let slab = editor
+                                    .get_block_absolute(x, y, z - 1)
+                                    .is_some_and(|b| b.name().ends_with("_slab"));
+                                let glass = editor
+                                    .get_block_absolute(x, y + 2, z)
+                                    .is_some_and(|b| b.name().contains("glass"));
+                                out.push((slab, glass));
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let la = doors(LLBBox::new(33.85, -118.13, 33.86, -118.12).unwrap());
+        assert!(la.len() >= 6, "{la:?}");
+        assert!(la.iter().all(|&(slab, glass)| slab && !glass), "{la:?}");
+        let berlin = doors(LLBBox::new(52.53, 13.41, 52.54, 13.42).unwrap());
+        assert!(
+            !berlin.is_empty() && berlin.iter().all(|&(slab, _)| !slab),
+            "{berlin:?}"
+        );
+        assert!(berlin.iter().any(|&(_, glass)| glass), "{berlin:?}");
+    }
 
     // A flat-roofed house in Los Angeles ends at the wall in a cap of its own colour.
     #[test]
