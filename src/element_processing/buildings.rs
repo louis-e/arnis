@@ -20457,7 +20457,9 @@ fn generate_building_roof(
         // A deep town block's capped top is a membrane; a house's stays tile.
         sheet_top: town_block,
         steep_cap: region == BuildingRegion::Europe,
-        short_eave: region == BuildingRegion::Europe && town_block,
+        // Off the grid a mansard's second eave ring would stand two blocks off every step of its walls.
+        short_eave: (region == BuildingRegion::Europe && town_block)
+            || (outline_turned && style.roof_type == RoofType::Mansard),
         blocked: eave_blocked,
         beside_others,
         lined_attic: top_storey_floor(config).filter(|_| config.lined_windows()),
@@ -35780,6 +35782,73 @@ mod facade_integration_tests {
             let (n, _) = check_door_bays(&world, false, &format!("step at x {step}"));
             assert!(n >= 1, "step at x {step}: no door on the front");
         }
+    }
+
+    // A mansard keeps its eaves on an outline turned off the grid, but one ring of them: the second
+    // stood two blocks off every step of the walls, over the neighbour's front.
+    #[test]
+    fn a_turned_mansard_hangs_one_ring_of_eaves() {
+        use crate::element_processing::building_test_support::{bitmap_with, test_editor_at};
+        let corners = [(20, 20), (29, 23), (25, 36), (17, 34), (16, 34), (20, 20)];
+        let tags = [
+            ("building", "terrace"),
+            ("building:levels", "2"),
+            ("roof:shape", "mansard"),
+            ("roof:levels", "1"),
+            ("building:material", "brick"),
+            ("roof:material", "slate"),
+            ("start_date", "1900s"),
+        ];
+        let way = ProcessedWay {
+            id: 112568655,
+            nodes: corners
+                .iter()
+                .enumerate()
+                .map(|(i, &(x, z))| ProcessedNode {
+                    id: 100 + i as u64,
+                    tags: HashMap::new(),
+                    x,
+                    z,
+                })
+                .collect(),
+            tags: tags.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
+        };
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 12, 69, 15);
+        let own: Vec<(i32, i32)> = (16..=29)
+            .flat_map(|x| (20..=36).map(move |z| (x, z)))
+            .collect();
+        let footprints = bitmap_with(&xz, &own);
+        let mut editor = test_editor_at(&xz, berlin());
+        run_building(&mut editor, &way, &road, &footprints);
+        let solid =
+            |x: i32, y: i32, z: i32| editor.get_block_absolute(x, y, z).is_some_and(|b| b != AIR);
+        let walls: Vec<(i32, i32)> = (5..40)
+            .flat_map(|x| (10..46).map(move |z| (x, z)))
+            .filter(|&(x, z)| solid(x, 5, z))
+            .collect();
+        assert!(walls.len() > 40, "no walls");
+        let mut roof = 0;
+        for y in 8..16 {
+            for x in 2..45 {
+                for z in 8..50 {
+                    if !solid(x, y, z) {
+                        continue;
+                    }
+                    roof += 1;
+                    let off = walls
+                        .iter()
+                        .map(|&(wx, wz)| (wx - x).abs().max((wz - z).abs()))
+                        .min()
+                        .unwrap();
+                    assert!(
+                        off <= 1,
+                        "a roof block {off} cells off the walls at {x} {y} {z}"
+                    );
+                }
+            }
+        }
+        assert!(roof > 100, "only {roof} roof blocks");
     }
 
     // A mapped entrance keeps its door where it was mapped; only the walls of its bay change.
