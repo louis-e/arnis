@@ -550,14 +550,15 @@ pub fn place_schematic_tree(
                 continue;
             }
         }
-        if !is_log(block)
-            && editor
-                .get_block_absolute(wx, base_y + vy, wz)
-                .is_some_and(crate::element_processing::tree::is_trim)
-        {
-            continue;
+        if is_log(block) {
+            editor.set_block_absolute(block, wx, base_y + vy, wz, None, Some(blacklist));
+        } else {
+            // A leaf never takes the place of an eave, sill or hood.
+            editor.try_set_block_absolute_if(block, wx, base_y + vy, wz, |b| {
+                !blacklist.iter().any(|k| k.id() == b.id())
+                    && !crate::element_processing::tree::is_trim(b)
+            });
         }
-        editor.set_block_absolute(block, wx, base_y + vy, wz, None, Some(blacklist));
         if is_log(block) {
             let wy = base_y + vy;
             // Undergrowth already standing right under the wood would read as

@@ -3594,6 +3594,31 @@ impl<'a> WorldEditor<'a> {
             .set_block_with_properties_if(x, absolute_y, z, block_with_props, replace)
     }
 
+    /// Writes `block` into an empty cell, or over one whose block `replace` accepts, with
+    /// one read of the cell; whether it was written.
+    #[inline]
+    pub fn try_set_block_absolute_if(
+        &mut self,
+        block: Block,
+        x: i32,
+        absolute_y: i32,
+        z: i32,
+        replace: impl Fn(Block) -> bool,
+    ) -> bool {
+        if !self.xzbbox.contains(&XZPoint::new(x, z)) || self.is_region_flushed(x, z) {
+            return false;
+        }
+        if !self.owns(x, z) && crate::ground_decoration::is_undergrowth(block) {
+            return false;
+        }
+        let with_props = BlockWithProperties {
+            block,
+            properties: None,
+        };
+        self.world
+            .set_block_with_properties_if(x, absolute_y, z, with_props, replace)
+    }
+
     /// Fill a rectangular volume with a block using absolute Y coordinates.
     #[inline]
     #[allow(clippy::too_many_arguments)]
