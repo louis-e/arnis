@@ -1511,9 +1511,9 @@ mod tests {
     fn window_surround_and_balconies_wait_for_the_parsed_building() {
         let rec = record(r#"{"window_surround": "frames", "balconies": "some"}"#);
         let mut tags = tag_map(&[("building", "yes")]);
-        assert!(write(&rec, &mut tags, false, Stage::Map).is_empty());
+        assert!(write(&rec, &mut tags, Around::default(), Stage::Map).is_empty());
         assert_eq!(
-            write(&rec, &mut tags, false, Stage::Measured),
+            write(&rec, &mut tags, Around::default(), Stage::Measured),
             vec![WINDOW_SURROUND, BALCONIES]
         );
         let mut elements = vec![ProcessedElement::Way(rect_way(
