@@ -753,6 +753,10 @@ pub(crate) struct RoofContext {
     pub row: Option<row_houses::RowRun>,
     /// A shop, cafe, bank or office is inside it, on a through road where streets are ranked.
     pub business: bool,
+    /// In New Mexico, pueblo and territorial building country.
+    pub adobe: bool,
+    /// Stands on residential land.
+    pub residential_land: bool,
 }
 
 impl Default for RoofContext {
@@ -766,6 +770,8 @@ impl Default for RoofContext {
             enclosed: false,
             row: None,
             business: false,
+            adobe: false,
+            residential_land: false,
         }
     }
 }
@@ -3305,6 +3311,7 @@ impl BuildingStyle {
                     || f64::from(building_height) >= 13.0 * roof_ctx.scale
                     || (!is_house_type(roof_kind)
                         && (roof_ctx.business || footprint_size as f64 > 300.0 * scale_sq)));
+            let sunbelt = sunbelt_house(roof_kind, building_height, footprint_size, roof_ctx);
             if american_flat {
                 (RoofType::Flat, false)
             } else if roof_kind == "apartments" && big_block {
@@ -3336,9 +3343,21 @@ impl BuildingStyle {
                 // Mid-size pre-war fabric occasionally carries a mansard.
                 (RoofType::Mansard, true)
             } else if footprint_size <= MAX_FOOTPRINT_FOR_GABLED
-                && roof_rng.random_bool(climate_gable_probability(climate))
+                && roof_rng.random_bool(if sunbelt {
+                    SUNBELT_HOUSE_PITCHED
+                } else {
+                    climate_gable_probability(climate)
+                })
             {
-                (RoofType::Gabled, true)
+                // Same draw as the climate's share, so a house pitched by it stays pitched.
+                let hipped = sunbelt
+                    && element_rng(style_seed ^ 0x5B17_0F00_D1E5_0001)
+                        .random_bool(SUNBELT_HOUSE_HIPPED);
+                if hipped {
+                    (RoofType::Hipped, true)
+                } else {
+                    (RoofType::Gabled, true)
+                }
             } else {
                 (RoofType::Flat, false)
             }
@@ -7314,6 +7333,38 @@ fn pick_weighted_wall(
 
 /// Probability that an auto-gabled candidate actually gets the pitched roof;
 /// flat roofs dominate arid construction, pitched roofs the snowy north.
+/// New Mexico, where mapped house roofs are flat (Santa Fe) or too few to set a share.
+fn adobe_country(lat: f64, lon: f64) -> bool {
+    let south = if lon < -108.21 {
+        31.33
+    } else if lon < -106.53 {
+        31.78
+    } else {
+        32.0
+    };
+    (south..37.0).contains(&lat) && (-109.05..-103.0).contains(&lon)
+}
+
+/// Mapped Sunbelt house roofs outside New Mexico: 0.93 pitched, 0.44 to 0.6 of those hipped.
+const SUNBELT_HOUSE_PITCHED: f64 = 0.93;
+const SUNBELT_HOUSE_HIPPED: f64 = 0.5;
+
+/// A low detached house of the Sunbelt outside New Mexico, not a shop or a row; an untyped
+/// one is small and stands on residential land.
+fn sunbelt_house(kind: &str, height: i32, footprint: usize, ctx: RoofContext) -> bool {
+    let footprint_m2 = footprint as f64 / (ctx.scale * ctx.scale);
+    let house = matches!(kind, "house" | "detached" | "bungalow" | "villa")
+        || (kind == "residential" && footprint_m2 <= 220.0)
+        || (kind == "yes" && footprint_m2 <= 220.0 && ctx.residential_land);
+    ctx.materials == MaterialRegion::NorthAmericaSunbelt
+        && !ctx.adobe
+        && !ctx.attached
+        && !ctx.business
+        && ctx.row.is_none()
+        && house
+        && f64::from(height) / ctx.scale <= 11.0
+}
+
 fn climate_gable_probability(climate: Climate) -> f64 {
     match climate {
         Climate::HotDesert | Climate::HotSteppe => 0.35,
@@ -18036,6 +18087,12 @@ pub fn generate_buildings(
             district: district_seed(centre_x, centre_z, scale_factor),
             row: None,
             business: hosts_business(ctx.interior_uses.tenants(element.id)),
+            adobe: adobe_country(lat, lon),
+            residential_land: editor.garden_land().is_some_and(|land| {
+                cached_floor_area
+                    .iter()
+                    .any(|&(x, z)| land.residential.contains(x, z))
+            }),
         }
     };
     if era == ArchEra::Unknown && !element.tags.contains_key("building:part") {
@@ -18332,11 +18389,7 @@ pub fn generate_buildings(
         && !outline_traces_walls(&element.tags)
         // A photographed facade is fitted to the mapped wall line.
         && !crate::mapillary::facades::has_building(element.id);
-    let residential_land = editor.garden_land().is_some_and(|land| {
-        cached_floor_area
-            .iter()
-            .any(|&(x, z)| land.residential.contains(x, z))
-    });
+    let residential_land = roof_ctx.residential_land;
     // A detached house with a porch steps that side in two blocks.
     let porch = (may_inset && ctx.inset_plan.get(&element.id).is_none())
         .then(|| {
@@ -26632,6 +26685,72 @@ mod height_tests {
             regional_roof("house", R::Korea, t, 100, 9, 5),
             regional_roof("house", R::Korea, t, 100, 9, 5)
         );
+    }
+
+    // Sunbelt houses are mostly pitched, half hipped; adobe country, the rest of North
+    // America, a mapped shape and a party wall keep their rule.
+    #[test]
+    fn sunbelt_houses_take_low_hips_and_gables() {
+        use crate::element_processing::building_test_support::rect_way;
+        let roof = |tags: &[(&str, &str)], materials, adobe, attached, seed: u64| {
+            let way = rect_way(7, 0, 0, 12, 14, tags);
+            let ctx = RoofContext {
+                region: BuildingRegion::NorthAmerica,
+                materials,
+                adobe,
+                attached,
+                ..RoofContext::default()
+            };
+            BuildingStyle::resolve(
+                &BuildingStylePreset::for_category(BuildingCategory::House),
+                &way,
+                "house",
+                BuildingCategory::House,
+                ArchEra::Unknown,
+                Climate::HotSteppe,
+                DetailTier::Standard,
+                5,
+                false,
+                168,
+                seed,
+                ctx,
+                &mut element_rng(seed),
+            )
+            .roof_type
+        };
+        let house = [("building", "house")];
+        let count = |materials, adobe, want: &[RoofType]| {
+            (0..300u64)
+                .filter(|&s| want.contains(&roof(&house, materials, adobe, false, s)))
+                .count()
+        };
+        let pitched = [RoofType::Hipped, RoofType::Gabled];
+        let sunbelt = MaterialRegion::NorthAmericaSunbelt;
+        assert!(count(sunbelt, false, &pitched) >= 260);
+        let hipped = count(sunbelt, false, &[RoofType::Hipped]);
+        assert!((100..=180).contains(&hipped), "{hipped}");
+        assert_eq!(count(sunbelt, true, &[RoofType::Hipped]), 0);
+        assert!(count(sunbelt, true, &pitched) < 160);
+        assert_eq!(
+            count(MaterialRegion::NorthAmerica, false, &[RoofType::Hipped]),
+            0
+        );
+        let flat = [("building", "house"), ("roof:shape", "flat")];
+        assert!((0..50u64).all(|s| roof(&flat, sunbelt, false, false, s) == RoofType::Flat));
+        assert!((0..50u64).all(|s| roof(&house, sunbelt, false, true, s) == RoofType::Flat));
+        let ctx = RoofContext {
+            materials: sunbelt,
+            ..RoofContext::default()
+        };
+        assert!(!sunbelt_house("house", 12, 168, ctx) && !sunbelt_house("yes", 5, 160, ctx));
+        let homes = RoofContext {
+            residential_land: true,
+            ..ctx
+        };
+        assert!(sunbelt_house("yes", 5, 160, homes) && !sunbelt_house("yes", 5, 400, homes));
+        assert!(adobe_country(35.68, -105.94) && adobe_country(32.31, -106.78));
+        assert!(!adobe_country(31.76, -106.49) && !adobe_country(32.22, -110.97));
+        assert!(!adobe_country(34.05, -118.24) && !adobe_country(25.76, -80.19));
     }
 
     // A building with a shop or cafe in it is no house, however small.
