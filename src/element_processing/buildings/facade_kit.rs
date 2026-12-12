@@ -530,6 +530,7 @@ pub(super) fn striped_awning(
 /// Segmental arched heads on a share of pre-1914 European masonry fronts.
 fn pick_segmental(config: &BuildingConfig, inp: &KitInputs) -> bool {
     if inp.roof_ctx.region != BuildingRegion::Europe
+        || config.plain_windows
         || !config.dressed
         || config.coursed
         || config.condition != BuildingCondition::Normal

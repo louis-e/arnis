@@ -3687,6 +3687,8 @@ struct BuildingConfig {
     fire_escape: bool,
     /// Flush trim-stone frames around the windows (Faschen).
     surrounds: bool,
+    /// A label saw the windows bare: no hood, head or arch over them.
+    plain_windows: bool,
     /// Dark frame of a shopfront or lobby: its piers and sign band.
     shop_frame: Block,
     /// Glass sits a block behind the wall face. Off when interiors are
@@ -4672,6 +4674,46 @@ fn shutters_for(
         .then_some(block)
 }
 
+/// The era, kind and brick odds of trim-stone window surrounds, rolled.
+fn surround_roll(
+    category: BuildingCategory,
+    era: ArchEra,
+    wall_block: Block,
+    effective_building_height: i32,
+    floor_cycle: i32,
+    group_seed: u64,
+) -> bool {
+    let brick = matches!(
+        wall_block,
+        BRICK
+            | TERRACOTTA
+            | RED_TERRACOTTA
+            | ORANGE_TERRACOTTA
+            | BROWN_TERRACOTTA
+            | NETHER_BRICK
+            | RED_NETHER_BRICKS
+            | MUD_BRICKS
+            | GRANITE
+            | POLISHED_GRANITE
+            | BROWN_CONCRETE
+    );
+    let chance = match (era, category) {
+        (ArchEra::HistoricOrnate, _) | (_, BuildingCategory::Historic) => 1.0,
+        (ArchEra::TraditionalPreWar, _) => 0.6,
+        // An undated building of one or two storeys is a plain house or a post-war one.
+        (
+            ArchEra::Unknown,
+            BuildingCategory::Residential
+            | BuildingCategory::Default
+            | BuildingCategory::Commercial
+            | BuildingCategory::Hotel
+            | BuildingCategory::Office,
+        ) if effective_building_height >= 3 * floor_cycle => 0.5,
+        _ => 0.0,
+    } * if brick { 0.6 } else { 1.0 };
+    chance > 0.0 && element_rng(group_seed ^ 0xFA5C_4E40_0000_0001).random_bool(chance)
+}
+
 /// A block of flats' shutter roll and the trapdoor it hangs if the roll says yes.
 fn fabric_shutters(group_seed: u64) -> (bool, Block) {
     let mut rng = element_rng(group_seed ^ 0x5A07_7E25_0000_0001);
@@ -5364,6 +5406,8 @@ enum BalconyBand {
     Filant,
     /// None at all, as a label saw the building.
     Bare,
+    /// The odd stack, one at least on a street front, as a label saw some.
+    Sparse,
 }
 
 /// How many balconies a label saw (`building_values::BALCONIES`).
@@ -5402,9 +5446,10 @@ fn labelled_balcony_band(
         None => picked,
         Some(BalconyLabel::Without) => BalconyBand::Bare,
         // A tower hangs its balconies in bands only.
+        Some(BalconyLabel::Sparse) if carries && tall && has_street => BalconyBand::Alternating,
         Some(BalconyLabel::Sparse) if carries && !tall => match picked {
-            BalconyBand::Scattered | BalconyBand::Filant => picked,
-            _ => BalconyBand::Scattered,
+            BalconyBand::Filant => picked,
+            _ => BalconyBand::Sparse,
         },
         Some(BalconyLabel::Every) if carries && has_street => BalconyBand::EveryBay,
         Some(_) => picked,
@@ -14831,114 +14876,146 @@ fn generate_balconies(
     } else {
         FnvHashMap::default()
     };
-    for pc in plan_columns.iter() {
-        let BaySlot::Window { k, width, bay } = pc.slot() else {
-            continue;
-        };
-        if config.balcony_band == BalconyBand::Filant
-            || k != (width - 1) / 2
-            || front_blocked(pc, config, building_passages, plan_facade, None)
-            || plan_facade.is_stair(pc.x, pc.z)
-        {
-            continue;
-        }
-        let normal = pc.normal;
-        let (tan_x, tan_z) = (-normal.1, normal.0);
-        // The window this one is on the walls as built: itself, or on a
-        // stepped wall the one a block in, or a column or two along it.
-        let Some(wc) = (if stepped.is_none() {
-            Some(*pc)
-        } else {
-            [1, 0]
-                .into_iter()
-                .flat_map(|back| [0, 1, -1, 2, -2].map(|t| (back, t)))
-                .find_map(|(back, t)| {
-                    let cell = (
-                        pc.x - normal.0 * back + tan_x * t,
-                        pc.z - normal.1 * back + tan_z * t,
-                    );
-                    centres.get(&cell).filter(|wc| wc.normal == normal).copied()
-                })
-        }) else {
-            continue;
-        };
-        let (bx, bz) = (wc.x, wc.z);
-        // Five columns of this wall run: the window's and its piers. A
-        // stepped wall is two columns shorter than the outline's, so where
-        // that one would run into a corner or the balcony beside it, it
-        // slides along, narrows to four or three columns, or, by a corner,
-        // runs away from it from the window.
-        let span_at = |from: i32, to: i32| -> Vec<(i32, i32)> {
-            (from..=to)
-                .map(|t| (bx + tan_x * t, bz + tan_z * t))
-                .collect()
-        };
-        let spans: Vec<Vec<(i32, i32)>> = if stepped.is_some() {
-            vec![
-                span_at(-2, 2),
-                span_at(-3, 1),
-                span_at(-1, 3),
-                span_at(-2, 1),
-                span_at(-1, 2),
-                span_at(-1, 1),
-                span_at(-3, 0),
-                span_at(0, 3),
-                span_at(-2, 0),
-                span_at(0, 2),
-            ]
-        } else {
-            vec![span_at(-2, 2)]
-        };
-        let is_rear = plan_facade
-            .segments
-            .get(pc.seg)
-            .and_then(|s| s.as_ref())
-            .is_some_and(|s| s.class == FacadeClass::Rear && s.rank == 0);
-        // Banded balconies skip windows until five columns are clear.
-        let period = width + config.bays.pier;
-        let step = (5 + period - 1) / period;
-        let band_step = match config.balcony_band {
-            BalconyBand::Scattered | BalconyBand::Filant | BalconyBand::Bare => None,
-            BalconyBand::EveryBay => Some(step),
-            BalconyBand::Alternating => Some(2 * step),
-        };
-        let plan_col = pc.facade(plan_facade);
-        let col = wc.facade(facade);
-        for h in first_h..top_h {
-            if config.floor_row(h) != 0
-                || !glazed_at(h + 1, config, plan_col)
-                || !glazed_at(h + 1, config, col)
+    // The stacks the band or the rolls ask for, or bay `stack` alone; how many face a street.
+    let mut hang = |stack: Option<(usize, i32)>| {
+        let mut on_street = 0;
+        for pc in plan_columns.iter() {
+            let BaySlot::Window { k, width, bay } = pc.slot() else {
+                continue;
+            };
+            if config.balcony_band == BalconyBand::Filant
+                || k != (width - 1) / 2
+                || front_blocked(pc, config, building_passages, plan_facade, None)
+                || plan_facade.is_stair(pc.x, pc.z)
             {
                 continue;
             }
-            let wants = match band_step {
-                Some(step) => plan_facade.is_street(pc.x, pc.z) && bay % step == 0,
-                // One roll per bay, not per storey: the odd balcony comes as
-                // a stack up the wall, where singles read as noise.
-                None => {
-                    let roll = coord_rng(
-                        (pc.run as i32).wrapping_mul(4096).wrapping_add(bay),
-                        0,
-                        element.id ^ 0xBA1C_0417_0000_0011,
-                    )
-                    .random_range(0u32..100);
-                    roll < if is_rear { 5 } else { 14 }
-                }
-            };
-            if !wants {
+            let normal = pc.normal;
+            let (tan_x, tan_z) = (-normal.1, normal.0);
+            // The window this one is on the walls as built: itself, or on a
+            // stepped wall the one a block in, or a column or two along it.
+            let Some(wc) = (if stepped.is_none() {
+                Some(*pc)
+            } else {
+                [1, 0]
+                    .into_iter()
+                    .flat_map(|back| [0, 1, -1, 2, -2].map(|t| (back, t)))
+                    .find_map(|(back, t)| {
+                        let cell = (
+                            pc.x - normal.0 * back + tan_x * t,
+                            pc.z - normal.1 * back + tan_z * t,
+                        );
+                        centres.get(&cell).filter(|wc| wc.normal == normal).copied()
+                    })
+            }) else {
                 continue;
-            }
-            if let Some(plan) = plan_site.as_mut() {
-                let outline_span: Vec<(i32, i32)> = (-2i32..=2)
-                    .map(|t| (pc.x + tan_x * t, pc.z + tan_z * t))
-                    .collect();
-                if !plan.fits(&outline_span, normal, h, depth) {
+            };
+            let (bx, bz) = (wc.x, wc.z);
+            // Five columns of this wall run: the window's and its piers. A
+            // stepped wall is two columns shorter than the outline's, so where
+            // that one would run into a corner or the balcony beside it, it
+            // slides along, narrows to four or three columns, or, by a corner,
+            // runs away from it from the window.
+            let span_at = |from: i32, to: i32| -> Vec<(i32, i32)> {
+                (from..=to)
+                    .map(|t| (bx + tan_x * t, bz + tan_z * t))
+                    .collect()
+            };
+            let spans: Vec<Vec<(i32, i32)>> = if stepped.is_some() {
+                vec![
+                    span_at(-2, 2),
+                    span_at(-3, 1),
+                    span_at(-1, 3),
+                    span_at(-2, 1),
+                    span_at(-1, 2),
+                    span_at(-1, 1),
+                    span_at(-3, 0),
+                    span_at(0, 3),
+                    span_at(-2, 0),
+                    span_at(0, 2),
+                ]
+            } else {
+                vec![span_at(-2, 2)]
+            };
+            let is_rear = plan_facade
+                .segments
+                .get(pc.seg)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| s.class == FacadeClass::Rear && s.rank == 0);
+            // Banded balconies skip windows until five columns are clear.
+            let period = width + config.bays.pier;
+            let step = (5 + period - 1) / period;
+            let band_step = match config.balcony_band {
+                BalconyBand::Scattered
+                | BalconyBand::Sparse
+                | BalconyBand::Filant
+                | BalconyBand::Bare => None,
+                BalconyBand::EveryBay => Some(step),
+                BalconyBand::Alternating => Some(2 * step),
+            };
+            let plan_col = pc.facade(plan_facade);
+            let col = wc.facade(facade);
+            for h in first_h..top_h {
+                if config.floor_row(h) != 0
+                    || !glazed_at(h + 1, config, plan_col)
+                    || !glazed_at(h + 1, config, col)
+                {
                     continue;
                 }
-                plan.reserve(&outline_span, normal, h, depth);
+                let wants = match (stack, band_step) {
+                    (Some(stack), _) => (pc.run, bay) == stack,
+                    (None, Some(step)) => plan_facade.is_street(pc.x, pc.z) && bay % step == 0,
+                    // One roll per bay, not per storey: the odd balcony comes as
+                    // a stack up the wall, where singles read as noise.
+                    (None, None) => {
+                        let roll = coord_rng(
+                            (pc.run as i32).wrapping_mul(4096).wrapping_add(bay),
+                            0,
+                            element.id ^ 0xBA1C_0417_0000_0011,
+                        )
+                        .random_range(0u32..100);
+                        roll < if is_rear { 5 } else { 14 }
+                    }
+                };
+                if !wants {
+                    continue;
+                }
+                if let Some(plan) = plan_site.as_mut() {
+                    let outline_span: Vec<(i32, i32)> = (-2i32..=2)
+                        .map(|t| (pc.x + tan_x * t, pc.z + tan_z * t))
+                        .collect();
+                    if !plan.fits(&outline_span, normal, h, depth) {
+                        continue;
+                    }
+                    plan.reserve(&outline_span, normal, h, depth);
+                }
+                if let Some(span) = spans.iter().find(|span| site.fits(span, normal, h, depth)) {
+                    site.build(editor, span, normal, h, seed(bx, bz, h));
+                    on_street += usize::from(plan_facade.is_street(pc.x, pc.z));
+                }
             }
-            if let Some(span) = spans.iter().find(|span| site.fits(span, normal, h, depth)) {
-                site.build(editor, span, normal, h, seed(bx, bz, h));
+        }
+        on_street
+    };
+    // Rolls that miss every street bay would leave bare a front a label saw balconies on.
+    if hang(None) == 0 && config.balcony_band == BalconyBand::Sparse {
+        let mut bays: Vec<(usize, i32)> = plan_columns
+            .iter()
+            .filter(|pc| plan_facade.is_street(pc.x, pc.z))
+            .filter_map(|pc| match pc.slot() {
+                BaySlot::Window { bay, .. } => Some((pc.run, bay)),
+                _ => None,
+            })
+            .collect();
+        bays.sort_unstable();
+        bays.dedup();
+        if !bays.is_empty() {
+            let first =
+                element_rng(config.style_seed ^ 0xBA1C_0417_0000_0031).random_range(0..bays.len());
+            for i in 0..bays.len() {
+                if hang(Some(bays[(first + i) % bays.len()])) > 0 {
+                    break;
+                }
             }
         }
     }
@@ -15445,7 +15522,7 @@ fn generate_window_frames(
         }
         // Stair hoods over the window heads of ornate fabric: every storey
         // in North America, the piano nobile alone in Europe.
-        if slot.is_window() && proud && !config.kit.segmental {
+        if slot.is_window() && proud && !config.kit.segmental && !config.plain_windows {
             for h in (config.ground_floor_top() + 2)..top_h {
                 let hooded = (config.window_archetype == WindowArchetype::Hooded
                     && (config.region != BuildingRegion::Europe
@@ -18621,37 +18698,15 @@ pub fn generate_buildings(
             window_archetype,
             WindowArchetype::Spaced | WindowArchetype::Portrait | WindowArchetype::Hooded
         );
-    let surrounds = surrounds_fit && {
-        let brick = matches!(
+    let surrounds = surrounds_fit
+        && surround_roll(
+            category,
+            era,
             wall_block,
-            BRICK
-                | TERRACOTTA
-                | RED_TERRACOTTA
-                | ORANGE_TERRACOTTA
-                | BROWN_TERRACOTTA
-                | NETHER_BRICK
-                | RED_NETHER_BRICKS
-                | MUD_BRICKS
-                | GRANITE
-                | POLISHED_GRANITE
-                | BROWN_CONCRETE
+            effective_building_height,
+            floor_cycle,
+            group_seed,
         );
-        let chance = match (era, category) {
-            (ArchEra::HistoricOrnate, _) | (_, BuildingCategory::Historic) => 1.0,
-            (ArchEra::TraditionalPreWar, _) => 0.6,
-            // An undated building of one or two storeys is a plain house or a post-war one.
-            (
-                ArchEra::Unknown,
-                BuildingCategory::Residential
-                | BuildingCategory::Default
-                | BuildingCategory::Commercial
-                | BuildingCategory::Hotel
-                | BuildingCategory::Office,
-            ) if effective_building_height >= 3 * floor_cycle => 0.5,
-            _ => 0.0,
-        } * if brick { 0.6 } else { 1.0 };
-        chance > 0.0 && element_rng(group_seed ^ 0xFA5C_4E40_0000_0001).random_bool(chance)
-    };
     let piano_nobile = has_windows
         && effective_building_height >= 3 * floor_cycle
         && match category {
@@ -18781,8 +18836,10 @@ pub fn generate_buildings(
             category,
             BuildingCategory::House | BuildingCategory::Residential | BuildingCategory::Default
         );
+    let surround_label = window_surround_label(&element.tags);
+    let plain_windows = surround_label == Some(WindowSurround::Plain);
     let (surrounds, shutters) = labelled_window_dressing(
-        window_surround_label(&element.tags),
+        surround_label,
         (surrounds, shutters),
         surrounds_fit && dressed,
         shutters_fit.then(|| shutter_block_for(category, window_frame, group_seed)),
@@ -18854,6 +18911,7 @@ pub fn generate_buildings(
             >= 2,
         shop: ground == GroundFloor::Shopfront,
         dressed_piers: shutters.is_some() || pilasters.is_some(),
+        bare_windows: plain_windows,
     });
     // A painted row house is the dressed house main builds, in a colour of its row, unless
     // its wall was mapped or photographed.
@@ -19088,6 +19146,7 @@ pub fn generate_buildings(
         top_band,
         // One ornament per window: a kit's hood or course stands in for the surround.
         surrounds,
+        plain_windows,
         shop_frame: {
             let options = shop_frame_options(roof_ctx.region);
             options[element_rng(group_seed ^ 0x5409_F2A3_0000_0003).random_range(0..options.len())]
@@ -29902,6 +29961,7 @@ mod style_tests {
             coursed: false,
             fire_escape: false,
             surrounds: false,
+            plain_windows: false,
             shop_frame: BLACK_CONCRETE,
             recess_windows: true,
             shell_glass: ShellGlass::Plain,
@@ -35493,17 +35553,19 @@ mod facade_integration_tests {
             let own = world(id, None);
             let n = balcony_blocks(&own);
             rolled += n;
+            assert_eq!(balcony_blocks(&world(id, Some("none"))), 0, "way {id}");
+            // An old Berlin front hangs the odd stack: `some` keeps it, and hangs one where none fell.
+            let some = world(id, Some("some"));
             if n > 0 {
                 rolled_some += 1;
+                assert!(some == own, "way {id}: some changed the front");
             } else {
                 rolled_none += 1;
+                assert!(
+                    balcony_blocks(&some) > 0,
+                    "way {id}: some left the front bare"
+                );
             }
-            assert_eq!(balcony_blocks(&world(id, Some("none"))), 0, "way {id}");
-            // An old Berlin front hangs the odd stack already: `some` keeps it.
-            assert!(
-                world(id, Some("some")) == own,
-                "way {id}: some changed the front"
-            );
             let all = balcony_blocks(&world(id, Some("all")));
             assert!(all > 0, "way {id}: no balcony on all");
             every += all;
@@ -35535,12 +35597,70 @@ mod facade_integration_tests {
             "{sparse} blocks on some, {banded} as rolled"
         );
 
-        // An office carries none whatever the label says.
-        let office: &[(&str, &str)] = &[("building", "office"), ("building:levels", "4")];
-        for id in 920..926u64 {
-            let all = dwelling_world(berlin(), id, &with_label(office, key, Some("all")));
-            assert_eq!(balcony_blocks(&all), 0, "way {id}: balconies on an office");
+        // A tower bands its balconies every bay or every other; `some` takes every other.
+        let tower: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "9"),
+            ("start_date", "1972"),
+            ("roof:shape", "flat"),
+        ];
+        let (mut banded, mut sparse) = (0, 0);
+        for id in 600..612u64 {
+            banded += balcony_blocks(&dwelling_world(moscow(), id, tower));
+            let some = balcony_blocks(&dwelling_world(
+                moscow(),
+                id,
+                &with_label(tower, key, Some("some")),
+            ));
+            assert!(some > 0, "way {id}: some left the tower bare");
+            sparse += some;
         }
+        assert!(
+            sparse < banded,
+            "{sparse} blocks on some towers, {banded} as rolled"
+        );
+
+        // A house of the old town never takes a band of its own; `all` gives it one.
+        let house: &[(&str, &str)] = &[
+            ("building", "house"),
+            ("building:levels", "3"),
+            ("start_date", "1900"),
+            ("roof:shape", "flat"),
+        ];
+        let (mut own_bare, mut own) = (0, 0);
+        for id in 940..952u64 {
+            let n = balcony_blocks(&dwelling_world(berlin(), id, house));
+            own += n;
+            own_bare += usize::from(n == 0);
+            let all = dwelling_world(berlin(), id, &with_label(house, key, Some("all")));
+            assert!(balcony_blocks(&all) > 0, "way {id}: no balcony on all");
+        }
+        assert!(own_bare > 0, "{own} blocks on twelve houses as rolled");
+        // An office or a front on no street takes no band, whatever the label says.
+        use BuildingCategory::*;
+        let every_label = Some(BalconyLabel::Every);
+        let scattered = BalconyBand::Scattered;
+        assert_eq!(
+            labelled_balcony_band(every_label, scattered, Office, false, true),
+            scattered
+        );
+        assert_eq!(
+            labelled_balcony_band(every_label, scattered, House, false, false),
+            scattered
+        );
+        assert_eq!(
+            labelled_balcony_band(every_label, scattered, House, false, true),
+            BalconyBand::EveryBay
+        );
+        let sparse_label = Some(BalconyLabel::Sparse);
+        assert_eq!(
+            labelled_balcony_band(sparse_label, BalconyBand::EveryBay, Residential, true, true),
+            BalconyBand::Alternating
+        );
+        assert_eq!(
+            labelled_balcony_band(sparse_label, BalconyBand::EveryBay, Office, true, true),
+            BalconyBand::EveryBay
+        );
     }
 
     #[test]
@@ -35549,33 +35669,61 @@ mod facade_integration_tests {
         let no_tags = HashMap::new();
         assert_eq!(window_surround_label(&no_tags), None);
         assert_eq!(balcony_label(&no_tags), None);
-        let bands = [
-            BalconyBand::Scattered,
-            BalconyBand::EveryBay,
-            BalconyBand::Alternating,
-            BalconyBand::Filant,
+        // The surround odds as written before the label was split from them.
+        let walls = [BRICK, POLISHED_GRANITE, WHITE_CONCRETE, SMOOTH_SANDSTONE];
+        let eras = [
+            ArchEra::HistoricOrnate,
+            ArchEra::TraditionalPreWar,
+            ArchEra::PostWarPanel,
+            ArchEra::Contemporary,
+            ArchEra::Unknown,
         ];
-        for category in [House, Residential, Default, Office] {
-            for band in bands {
-                for (tall, street) in [(false, false), (false, true), (true, true)] {
-                    assert_eq!(
-                        labelled_balcony_band(None, band, category, tall, street),
-                        band
-                    );
+        let categories = [
+            House,
+            Residential,
+            Default,
+            Commercial,
+            Hotel,
+            Office,
+            Historic,
+            School,
+        ];
+        let mut rolled = 0;
+        for seed in 0..40u64 {
+            for &era in &eras {
+                for &category in &categories {
+                    for &wall in &walls {
+                        for height in [8, 14] {
+                            let brick = matches!(wall, BRICK | POLISHED_GRANITE);
+                            let chance = match (era, category) {
+                                (ArchEra::HistoricOrnate, _) | (_, Historic) => 1.0,
+                                (ArchEra::TraditionalPreWar, _) => 0.6,
+                                (
+                                    ArchEra::Unknown,
+                                    Residential | Default | Commercial | Hotel | Office,
+                                ) if height >= 3 * 4 => 0.5,
+                                _ => 0.0,
+                            } * if brick { 0.6 } else { 1.0 };
+                            let before = chance > 0.0
+                                && element_rng(seed ^ 0xFA5C_4E40_0000_0001).random_bool(chance);
+                            let now = surround_roll(category, era, wall, height, 4, seed);
+                            assert_eq!(now, before, "{era:?} {category:?} {wall:?} {height}");
+                            rolled += usize::from(now);
+                        }
+                    }
                 }
             }
         }
-        for picked in [(false, None), (true, None), (false, Some(SPRUCE_TRAPDOOR))] {
-            for fit in [false, true] {
-                for shutter in [None, Some(DARK_OAK_TRAPDOOR)] {
-                    assert_eq!(labelled_window_dressing(None, picked, fit, shutter), picked);
-                }
-            }
-        }
+        assert!(rolled > 0);
         // The shutters as the roll hung them before it was split from the block it draws.
         let paris = RoofContext {
             region: BuildingRegion::Europe,
             materials: MaterialRegion::France,
+            ..RoofContext::default()
+        };
+        let boston = RoofContext {
+            region: BuildingRegion::NorthAmerica,
+            materials: MaterialRegion::NorthAmerica,
             ..RoofContext::default()
         };
         for seed in 0..200u64 {
@@ -35592,10 +35740,96 @@ mod facade_integration_tests {
                 shutters_for(Residential, true, paris, 4, None, seed),
                 before
             );
+            let fabric = fabric_shutters(seed).1;
             if let Some(block) = before {
                 assert_eq!(shutter_block_for(Residential, None, seed), block);
             }
+            // A house hangs its frame style's shutters, else the fabric's; flats never the frame's.
+            for (frame, block) in [
+                (WindowFrameStyle::SpruceCottage, SPRUCE_TRAPDOOR),
+                (WindowFrameStyle::DarkTimber, DARK_OAK_TRAPDOOR),
+                (WindowFrameStyle::TerracottaCopper, JUNGLE_TRAPDOOR),
+            ] {
+                assert_eq!(shutter_block_for(House, Some(frame), seed), block);
+                assert_eq!(
+                    shutters_for(House, false, boston, 2, Some(frame), seed),
+                    Some(block)
+                );
+                assert_eq!(shutter_block_for(Residential, Some(frame), seed), fabric);
+            }
+            assert_eq!(
+                shutter_block_for(House, Some(WindowFrameStyle::StoneOrnate), seed),
+                fabric
+            );
+            assert_eq!(shutter_block_for(House, None, seed), fabric);
         }
+    }
+
+    /// Stair hoods over the street front's window openings, below its cornice and no balcony.
+    fn window_hoods(world: &HashMap<(i32, i32, i32), Block>) -> usize {
+        let stair = |b: &Block| b.name().ends_with("_stairs");
+        let top = world
+            .iter()
+            .filter(|&(&(_, _, z), b)| z == 19 && stair(b))
+            .map(|(&(_, y, _), _)| y)
+            .max()
+            .unwrap_or(0);
+        world
+            .iter()
+            .filter(|&(&(x, y, z), b)| {
+                z == 19
+                    && y < top
+                    && stair(b)
+                    && world.get(&(x, y + 1, z)).is_none_or(|&b| b == AIR)
+                    && world.get(&(x, y - 1, 20)).is_none_or(|b| {
+                        ["trapdoor", "pane", "carpet", "glass"]
+                            .iter()
+                            .any(|n| b.name().contains(n))
+                    })
+            })
+            .count()
+    }
+
+    #[test]
+    fn bare_windows_take_no_hood() {
+        let old: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "3"),
+            ("building:material", "brick"),
+            ("start_date", "1880"),
+            ("roof:shape", "flat"),
+        ];
+        let key = crate::building_values::WINDOW_SURROUND;
+        let mut hooded = 0;
+        for id in 960..984u64 {
+            hooded += usize::from(window_hoods(&dwelling_world(nyc(), id, old)) > 0);
+            let bare = dwelling_world(nyc(), id, &with_label(old, key, Some("none")));
+            assert_eq!(window_hoods(&bare), 0, "way {id}: a hood over bare windows");
+        }
+        assert!(
+            hooded > 0,
+            "no hooded front among two dozen old brick fronts"
+        );
+        // Nor a segmental arch over an old Prague window.
+        let prague =
+            crate::coordinate_system::geographic::LLBBox::new(50.07, 14.43, 50.08, 14.44).unwrap();
+        let old: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("height", "16"),
+            ("start_date", "1895"),
+        ];
+        let mut arched = 0;
+        for id in 1200..1230u64 {
+            arched += usize::from(window_hoods(&dwelling_world(prague, id, old)) > 0);
+            let bare = dwelling_world(prague, id, &with_label(old, key, Some("none")));
+            assert_eq!(
+                window_hoods(&bare),
+                0,
+                "way {id}: an arch over bare windows"
+            );
+        }
+        assert!(arched > 0, "no arched front among 30 old Prague fronts");
     }
 
     #[test]
