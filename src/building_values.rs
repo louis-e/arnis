@@ -34,7 +34,10 @@ use crate::element_processing::buildings::{
     assemble_relation_rings, parse_roof_type, relation_outer_rings, street_shops, tagged_shop,
     BuildingCategory, RoofType, WALL_MATERIAL_KEYS,
 };
-use crate::element_processing::subprocessor::interior::uses::{parse_level, use_from_tags, Tenant};
+use crate::element_processing::subprocessor::interior::index::element_tenant;
+use crate::element_processing::subprocessor::interior::uses::{
+    use_from_building_type, use_from_tags, Tenant, Use,
+};
 use crate::osm_parser::{
     OsmData, OsmElement, ProcessedElement, ProcessedMemberRole, ProcessedNode,
 };
@@ -335,6 +338,7 @@ impl BuildingValues {
         let mut taken = vec![false; outlines.len()];
         let open = vec![true; self.records.len()];
         let matched = self.match_records(&outlines, &mut taken, &open);
+        let walled = walled_parts(elements, &transformer);
         // The map query lists a way again as a relation's member: every copy takes the tags.
         let mut copies: FnvHashMap<(Kind, u64), Vec<usize>> = matched
             .iter()
@@ -358,7 +362,11 @@ impl BuildingValues {
                 let (o, by_id) = (*m)?;
                 let first = outlines[o].index;
                 let tags = elements[first].tags.get_or_insert_with(HashMap::new);
-                let keys = write(&self.records[r].0, tags, false, Stage::Map);
+                let around = Around {
+                    part_walls: walled.iter().any(|p| outlines[o].contains(*p)),
+                    ..Around::default()
+                };
+                let keys = write(&self.records[r].0, tags, around, Stage::Map);
                 let wrote: Vec<(&str, String)> =
                     keys.iter().map(|k| (*k, tags[*k].clone())).collect();
                 for &i in copies[&outlines[o].key].iter().filter(|&&i| i != first) {
@@ -436,11 +444,7 @@ impl BuildingValues {
 
         let street_shop = if self.wants_shop_check(&matched) {
             let grid = Grid::new(&outlines);
-            let nodes = elements.iter().filter_map(|e| match e {
-                ProcessedElement::Node(n) => Some((&n.tags, n.x, n.z)),
-                _ => None,
-            });
-            mapped_street_shops(nodes, &outlines, &grid)
+            mapped_street_shops(elements.iter().filter_map(element_tenant), &outlines, &grid)
         } else {
             vec![false; outlines.len()]
         };
@@ -457,7 +461,11 @@ impl BuildingValues {
             } else {
                 Stage::All
             };
-            let keys = write(&self.records[r].0, tags, street_shop[o], stage);
+            let around = Around {
+                street_shop: street_shop[o],
+                ..Around::default()
+            };
+            let keys = write(&self.records[r].0, tags, around, stage);
             applied.written += keys.len();
             let all: Vec<&str> = in_map
                 .into_iter()
@@ -833,36 +841,75 @@ impl Grid {
 }
 
 /// Outlines with a shop, cafe or bank mapped inside at street level.
-fn mapped_street_shops<'a>(
-    nodes: impl Iterator<Item = (&'a HashMap<String, String>, i32, i32)>,
+/// The outlines with a shop mapped inside at street level: a node, or an area smaller than the building.
+fn mapped_street_shops(
+    tenants: impl Iterator<Item = (Tenant, Option<i64>)>,
     outlines: &[Outline],
     grid: &Grid,
 ) -> Vec<bool> {
     let mut found = vec![false; outlines.len()];
-    for (tags, x, z) in nodes {
-        let xz = (f64::from(x) + 0.5, f64::from(z) + 0.5);
-        if grid.near(xz).next().is_none() {
-            continue;
-        }
-        let Some(use_) = use_from_tags(tags) else {
-            continue;
-        };
-        let tenant = Tenant {
-            use_,
-            x,
-            z,
-            level: tags.get("level").and_then(|l| parse_level(l)),
-        };
+    for (tenant, area) in tenants {
+        let xz = (f64::from(tenant.x) + 0.5, f64::from(tenant.z) + 0.5);
         if street_shops(&[tenant]).is_empty() {
             continue;
         }
         for o in grid.near(xz) {
-            if outlines[o].contains(xz) {
+            let out = &outlines[o];
+            let larger =
+                area.is_none_or(|a| (out.max.0 - out.min.0) * (out.max.1 - out.min.1) > a as f64);
+            if larger && out.contains(xz) {
                 found[o] = true;
             }
         }
     }
     found
+}
+
+/// Middles of the parts that map their wall as `building:walls`, which the parser hands a
+/// building's material down past.
+fn walled_parts(elements: &[OsmElement], transformer: &CoordTransformer) -> Vec<(f64, f64)> {
+    let walled = |e: &&OsmElement| {
+        e.r#type == "way"
+            && e.tags.as_ref().is_some_and(|t| {
+                t.contains_key("building:walls")
+                    && t.get("building:part").is_some_and(|v| v != "no")
+            })
+    };
+    let ids: FnvHashSet<u64> = elements
+        .iter()
+        .filter(walled)
+        .flat_map(|e| e.nodes.iter().flatten().copied())
+        .collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let nodes: FnvHashMap<u64, (f64, f64)> = elements
+        .iter()
+        .filter(|e| e.r#type == "node" && ids.contains(&e.id))
+        .filter_map(|e| {
+            let p = transformer.transform_point(LLPoint::new(e.lat?, e.lon?).ok()?);
+            Some((e.id, (f64::from(p.x), f64::from(p.z))))
+        })
+        .collect();
+    elements
+        .iter()
+        .filter(walled)
+        .filter_map(|e| {
+            let at: Vec<(f64, f64)> = e
+                .nodes
+                .iter()
+                .flatten()
+                .filter_map(|id| nodes.get(id).copied())
+                .collect();
+            let n = at.len() as f64;
+            (!at.is_empty()).then(|| {
+                (
+                    at.iter().map(|p| p.0).sum::<f64>() / n,
+                    at.iter().map(|p| p.1).sum::<f64>() / n,
+                )
+            })
+        })
+        .collect()
 }
 
 /// The OSM spelling of a material class of the detail format; other words pass as they are.
@@ -916,12 +963,20 @@ fn knows_building_type(kind: &str) -> bool {
     BuildingCategory::from_building_type(kind) != BuildingCategory::Default
 }
 
+/// What the map says about a building outside its own tags.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    /// A shop is mapped inside at street level.
+    street_shop: bool,
+    /// A part maps a wall of its own that the building's material would cover.
+    part_walls: bool,
+}
+
 /// Writes what the map leaves open, of the values `stage` takes; returns the keys written.
-/// `street_shop`: a shop is mapped inside at street level.
 fn write(
     record: &Record,
     tags: &mut HashMap<String, String>,
-    street_shop: bool,
+    around: Around,
     stage: Stage,
 ) -> Vec<&'static str> {
     let street = record.source.as_deref() == Some("street");
@@ -981,13 +1036,15 @@ fn write(
 
     let wall = record.wall.clone().unwrap_or_default();
     if let Some(word) = wall.cls.as_deref().map(material_word) {
-        let keys = WALL_MATERIAL_KEYS.iter().chain(&["building:cladding"]);
-        if keys.into_iter().all(|k| open(k)) && knows_wall_material(&word) {
+        let keys = WALL_MATERIAL_KEYS
+            .iter()
+            .chain(&["building:cladding", "material"]);
+        if !around.part_walls && keys.into_iter().all(|k| open(k)) && knows_wall_material(&word) {
             new.push(("building:material", word));
         }
     }
     if let Some(colour) = wall.rgb.as_deref().map(str::trim) {
-        if open("building:colour") && open("colour") && knows_colour(colour) {
+        if !around.part_walls && open("building:colour") && open("colour") && knows_colour(colour) {
             new.push(("building:colour", colour.to_string()));
         }
     }
@@ -1003,13 +1060,21 @@ fn write(
         }
     }
 
+    let typed = tags
+        .get("building")
+        .and_then(|b| use_from_building_type(b.trim().to_ascii_lowercase().as_str(), tags));
+    let shop_type = matches!(typed, Some(Use::Shop(_) | Use::Supermarket));
     match record.shop {
-        // A mapped use keeps its rooms and its ground floor.
-        Some(true) if open("shop") && use_from_tags(tags).is_none() => {
+        // A mapped use keeps its rooms and its ground floor, and so does a type that lets none.
+        Some(true)
+            if open("shop")
+                && use_from_tags(tags).is_none()
+                && typed.is_none_or(Use::hosts_tenants) =>
+        {
             new.push(("shop", "yes".into()))
         }
         // Not as `shop=no`: signs, walkers and rooms read any shop value as a shop.
-        Some(false) if open("shop") && !tagged_shop(tags) && !street_shop => {
+        Some(false) if open("shop") && !tagged_shop(tags) && !shop_type && !around.street_shop => {
             new.push((NO_SHOP, "yes".into()))
         }
         _ => {}
@@ -1050,7 +1115,7 @@ mod tests {
     /// Writes `json` onto a building mapped with `mapped`, and returns what it then carries.
     fn written(mapped: &[(&str, &str)], json: &str) -> HashMap<String, String> {
         let mut tags = tag_map(mapped);
-        write(&record(json), &mut tags, false, Stage::All);
+        write(&record(json), &mut tags, Around::default(), Stage::All);
         tags
     }
 
@@ -1199,12 +1264,49 @@ mod tests {
         let office = [("building", "yes"), ("office", "government")];
         assert_eq!(get(&written(&office, yes), "shop"), None);
         let mut tags = tag_map(&[("building", "yes")]);
-        write(&record(no), &mut tags, true, Stage::All);
+        let inside = Around {
+            street_shop: true,
+            ..Around::default()
+        };
+        write(&record(no), &mut tags, inside, Stage::All);
         assert_eq!(
             (get(&tags, "shop"), get(&tags, NO_SHOP)),
             (None, None),
             "a shop node inside keeps its shopfront"
         );
+    }
+
+    #[test]
+    fn the_building_type_keeps_its_use_and_its_shopfront() {
+        let yes = r#"{"shop": true}"#;
+        let no = r#"{"shop": false}"#;
+        for kind in [
+            "school",
+            "hospital",
+            "museum",
+            "church",
+            "train_station",
+            "warehouse",
+        ] {
+            assert_eq!(
+                get(&written(&[("building", kind)], yes), "shop"),
+                None,
+                "{kind}"
+            );
+        }
+        for kind in ["apartments", "office", "hotel", "roof"] {
+            let tags = written(&[("building", kind)], yes);
+            assert_eq!(get(&tags, "shop"), Some("yes"), "{kind}");
+        }
+        for kind in ["retail", "supermarket", "kiosk", "Shop"] {
+            assert_eq!(
+                get(&written(&[("building", kind)], no), NO_SHOP),
+                None,
+                "{kind}"
+            );
+        }
+        let flats = written(&[("building", "apartments")], no);
+        assert_eq!(get(&flats, NO_SHOP), Some("yes"));
     }
 
     #[test]
@@ -1272,7 +1374,10 @@ mod tests {
     #[test]
     fn a_wall_mapped_under_any_of_the_generators_keys_stays() {
         let rec = r#"{"wall": {"cls": "concrete"}}"#;
-        for key in WALL_MATERIAL_KEYS.iter().chain(&["building:cladding"]) {
+        for key in WALL_MATERIAL_KEYS
+            .iter()
+            .chain(&["building:cladding", "material"])
+        {
             let tags = written(&[("building", "yes"), (key, "brick")], rec);
             let written = get(&tags, "building:material").filter(|_| *key != "building:material");
             assert_eq!(written, None, "{key}");
@@ -1419,6 +1524,82 @@ mod tests {
             get(&outline, MARKER),
             Some("building,building:material,building:colour,building:levels")
         );
+    }
+
+    #[test]
+    fn a_part_with_a_wall_of_its_own_keeps_it() {
+        let node = |id: u64, lat: f64, lon: f64| OsmElement {
+            r#type: "node".into(),
+            id,
+            lat: Some(lat),
+            lon: Some(lon),
+            nodes: None,
+            tags: None,
+            members: Vec::new(),
+        };
+        let way = |id: u64, refs: &[u64], tags: &[(&str, &str)]| OsmElement {
+            r#type: "way".into(),
+            id,
+            lat: None,
+            lon: None,
+            nodes: Some(refs.to_vec()),
+            tags: Some(tag_map(tags)),
+            members: Vec::new(),
+        };
+        let (a, b, c, d) = (0.0040, 0.0041, 0.0042, 0.0050);
+        let mut data = OsmData::from_elements(vec![
+            node(1, a, a),
+            node(2, a, b),
+            node(3, a, c),
+            node(4, c, c),
+            node(5, c, b),
+            node(6, c, a),
+            node(7, d, a),
+            node(8, d, c),
+            way(10, &[1, 3, 4, 6, 1], &[("building", "yes")]),
+            way(11, &[1, 2, 5, 6, 1], &[("building:part", "yes")]),
+            way(
+                12,
+                &[2, 3, 4, 5, 2],
+                &[("building:part", "yes"), ("building:walls", "brick")],
+            ),
+            way(20, &[6, 4, 8, 7, 6], &[("building", "yes")]),
+        ]);
+        let spec = ProjectionSpec::local(1.0);
+        let bbox = LLBBox::new(0.0, 0.0, 0.01, 0.01).unwrap();
+        let (transformer, xzbbox) = spec.transformer(&bbox).unwrap();
+        let wall = r##""wall": {"cls": "concrete", "rgb": "#f0e0d0"}"##;
+        let recs = vec![
+            record(&format!(
+                r#"{{"osm": "way/10", "anchor": [0.00405, 0.00405], {wall}}}"#
+            )),
+            record(&format!(
+                r#"{{"osm": "way/20", "anchor": [0.0046, 0.0041], {wall}}}"#
+            )),
+        ];
+        let mut v = BuildingValues::place(recs, |lat, lon| {
+            LLPoint::new(lat, lon)
+                .ok()
+                .map(|p| transformer.transform_point_f64(p))
+        });
+        v.projection = Some((transformer, xzbbox, 1.0));
+        v.apply_to_map(&mut data);
+        let (parsed, ..) = crate::osm_parser::parse_osm_data(data, bbox, false, &spec);
+        let tags = |id| {
+            parsed
+                .iter()
+                .find(|e| matches!(e, ProcessedElement::Way(w) if w.id == id))
+                .map(|e| e.tags().clone())
+                .unwrap()
+        };
+        for id in [10, 11, 12] {
+            let t = tags(id);
+            assert_eq!(get(&t, "building:material"), None, "way {id}");
+            assert_eq!(get(&t, "building:colour"), None, "way {id}");
+        }
+        assert_eq!(get(&tags(12), "building:walls"), Some("brick"));
+        // The building beside it has no such part.
+        assert_eq!(get(&tags(20), "building:material"), Some("concrete"));
     }
 
     #[test]
@@ -1637,6 +1818,25 @@ mod tests {
         ];
         values(&[(r#"{"shop": false}"#, (5.0, 5.0))]).apply_quietly(&mut elements, &world(), 1.0);
         assert_eq!(get(elements[0].tags(), NO_SHOP), Some("yes"));
+    }
+
+    #[test]
+    fn a_shop_mapped_as_an_area_inside_keeps_shop_no_off() {
+        let bakery = [("shop", "bakery")];
+        let mut elements = vec![
+            ProcessedElement::Way(rect_way(1, 0, 0, 9, 9, &[("building", "yes")])),
+            ProcessedElement::Way(rect_way(2, 20, 0, 29, 9, &[("building", "yes")])),
+            ProcessedElement::Way(rect_way(3, 2, 2, 5, 5, &bakery)),
+            // As large as its building, it is the building mapped twice, not a unit inside.
+            ProcessedElement::Way(rect_way(4, 20, 0, 29, 9, &bakery)),
+        ];
+        let v = values(&[
+            (r#"{"shop": false}"#, (5.0, 5.0)),
+            (r#"{"shop": false}"#, (25.0, 5.0)),
+        ]);
+        v.apply_quietly(&mut elements, &world(), 1.0);
+        assert_eq!(get(elements[0].tags(), NO_SHOP), None);
+        assert_eq!(get(elements[1].tags(), NO_SHOP), Some("yes"));
     }
 
     #[test]

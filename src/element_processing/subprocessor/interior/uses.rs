@@ -99,7 +99,7 @@ impl Use {
     }
 
     /// Buildings whose ground floor is commonly let to shops and cafes.
-    fn hosts_tenants(self) -> bool {
+    pub(crate) fn hosts_tenants(self) -> bool {
         matches!(
             self,
             Use::Home | Use::Office | Use::Hotel | Use::Shop(_) | Use::Supermarket

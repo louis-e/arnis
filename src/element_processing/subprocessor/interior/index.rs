@@ -248,7 +248,7 @@ fn closed(nodes: &[ProcessedNode]) -> bool {
 }
 
 /// The tenant a POI node or closed shop way gives, a way's with the bbox a building round it must exceed.
-fn element_tenant(element: &ProcessedElement) -> Option<(Tenant, Option<i64>)> {
+pub(crate) fn element_tenant(element: &ProcessedElement) -> Option<(Tenant, Option<i64>)> {
     match element {
         ProcessedElement::Node(node) => {
             let use_ = use_from_tags(&node.tags)?;
