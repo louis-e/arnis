@@ -204,6 +204,7 @@ pub static SOURCES: &[&Source] = &[
     &super::netherlands::NETHERLANDS,
     &super::switzerland::SWITZERLAND,
     &super::nrw::NRW,
+    &super::brandenburg::BRANDENBURG,
     &super::estonia::ESTONIA,
     &super::luxembourg::LUXEMBOURG,
     &super::usa::USA,
@@ -310,6 +311,8 @@ mod tests {
         assert_eq!(which(46.01, 8.96), Some("switzerland")); // Lugano
         assert_eq!(which(51.96, 7.63), Some("nrw")); // Münster
         assert_eq!(which(50.78, 6.08), Some("nrw")); // Aachen
+        assert_eq!(which(52.40, 13.06), Some("brandenburg")); // Potsdam
+        assert_eq!(which(51.76, 14.33), Some("brandenburg")); // Cottbus
         assert_eq!(which(59.44, 24.75), Some("estonia")); // Tallinn
         assert_eq!(which(58.38, 26.72), Some("estonia")); // Tartu
         assert_eq!(which(49.61, 6.13), Some("luxembourg")); // Luxembourg City
@@ -319,6 +322,7 @@ mod tests {
         assert_eq!(which(51.34, 12.37), None); // Leipzig
         assert_eq!(which(48.78, 9.18), None); // Stuttgart
         assert_eq!(which(48.21, 16.37), None); // Vienna
+        assert_eq!(which(52.52, 13.40), None); // Berlin
         assert_eq!(which(50.11, 8.68), None); // Frankfurt
         assert_eq!(which(50.85, 4.35), None); // Brussels
         assert_eq!(which(51.51, -0.13), None); // London

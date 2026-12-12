@@ -91,6 +91,10 @@ export const licenseText = `
 <p>In North Rhine-Westphalia they read the <a href="https://www.opengeodata.nrw.de/produkte/geobasis/hm/3dm_l_las/" target="_blank" rel="noopener noreferrer">3D-Messdaten</a> laser point clouds and the DOP aerial photos of Geobasis NRW, &copy; Land NRW, under the <a href="https://www.govdata.de/dl-de/zero-2-0" target="_blank" rel="noopener noreferrer">Datenlizenz Deutschland &ndash; Zero &ndash; 2.0</a>.</p>
 </div>
 <div class="credit">
+<h4>Brandenburg Laser Scans and Aerial Photos</h4>
+<p>In Brandenburg they read the <a href="https://geobasis-bb.de/lgb/de/geodaten/3d-produkte/laserscandaten/" target="_blank" rel="noopener noreferrer">laser scan data</a> and DOP aerial photos of the Landesvermessung und Geobasisinformation Brandenburg, &copy; GeoBasis-DE/LGB, <a href="https://www.govdata.de/dl-de/by-2-0" target="_blank" rel="noopener noreferrer">dl-de/by-2-0</a> (Daten ge&auml;ndert).</p>
+</div>
+<div class="credit">
 <h4>Estonian Laser Scans and Aerial Photos</h4>
 <p>In Estonia they read the laser scans and orthophotos of the <a href="https://geoportaal.maaruum.ee/" target="_blank" rel="noopener noreferrer">Estonian Land and Spatial Development Board</a> (Maa- ja Ruumiamet), under its open data licence.</p>
 </div>
