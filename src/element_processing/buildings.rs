@@ -3715,6 +3715,8 @@ struct BuildingConfig {
     shell_glass: ShellGlass,
     /// Building tradition of the area, for habits like shutters.
     region: BuildingRegion,
+    /// A flat roof ends in a cap of the wall's own colour, without parapet or accent line.
+    plain_roof_edge: bool,
     /// Per-building window dressing style, derived from hand-built reference frames.
     window_frame: Option<WindowFrameStyle>,
     /// The wall columns a facade photograph covers, built as a plain shell
@@ -13005,6 +13007,59 @@ fn roof_distinct_from_wall(roof: Block, wall: Block, region: MaterialRegion) -> 
     }
 }
 
+/// A free-standing house or small shop in North America or Japan: its flat roof stops at the
+/// wall in a cap of the wall's own colour, without a raised ring in another block.
+fn plain_flat_edge(
+    category: BuildingCategory,
+    era: ArchEra,
+    roof_type: RoofType,
+    height_m: f64,
+    footprint_m2: f64,
+    ctx: RoofContext,
+    row: bool,
+) -> bool {
+    let region =
+        ctx.region == BuildingRegion::NorthAmerica || ctx.materials == MaterialRegion::Japan;
+    let small = footprint_m2 <= 220.0 && height_m <= 11.0;
+    let fits = match category {
+        BuildingCategory::House => true,
+        BuildingCategory::Residential | BuildingCategory::Default => small,
+        // Pre-war shop blocks keep their parapets.
+        BuildingCategory::Commercial => {
+            footprint_m2 <= 600.0
+                && height_m <= 9.0
+                && !matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
+        }
+        _ => false,
+    };
+    roof_type == RoofType::Flat && region && fits && !ctx.attached && !row
+}
+
+/// The slab of a wall's own colour, where there is one.
+fn own_colour_slab(wall: Block) -> Option<Block> {
+    Some(match wall {
+        WHITE_CONCRETE | CALCITE | QUARTZ_BLOCK | QUARTZ_BRICKS | SMOOTH_QUARTZ | MUSHROOM_STEM => {
+            SMOOTH_QUARTZ_SLAB
+        }
+        SANDSTONE | SMOOTH_SANDSTONE | CUT_SANDSTONE => SMOOTH_SANDSTONE_SLAB,
+        BRICK => BRICK_SLAB,
+        MUD_BRICKS => MUD_BRICK_SLAB,
+        STONE_BRICKS => STONE_BRICK_SLAB,
+        SMOOTH_STONE | LIGHT_GRAY_CONCRETE => SMOOTH_STONE_SLAB,
+        ANDESITE => ANDESITE_SLAB,
+        POLISHED_ANDESITE => POLISHED_ANDESITE_SLAB,
+        DIORITE | POLISHED_DIORITE => POLISHED_DIORITE_SLAB,
+        GRANITE | POLISHED_GRANITE => POLISHED_GRANITE_SLAB,
+        END_STONE_BRICKS => END_STONE_BRICK_SLAB,
+        COBBLESTONE => COBBLESTONE_SLAB,
+        POLISHED_BLACKSTONE | POLISHED_BLACKSTONE_BRICKS => POLISHED_BLACKSTONE_SLAB,
+        OAK_PLANKS => OAK_SLAB,
+        SPRUCE_PLANKS => SPRUCE_SLAB,
+        DARK_OAK_PLANKS => DARK_OAK_SLAB,
+        _ => return None,
+    })
+}
+
 /// Categories whose roof aesthetic (pitched / domed / glass) doesn't fit a parapet.
 #[inline]
 fn flat_parapet_excluded(category: BuildingCategory) -> bool {
@@ -16277,7 +16332,8 @@ fn generate_facade_cornices(
         && floors >= 2
         && config.top_band.is_none()
         && config.zoning.is_none()
-        && !config.use_accent_roof_line;
+        && !config.use_accent_roof_line
+        && !config.plain_roof_edge;
     let modern = matches!(config.era, ArchEra::PostWarPanel | ArchEra::Contemporary);
     let cornice = masonry || (flat_top && !modern && is_masonry_wall(config.own_wall()));
     let band = flat_top
@@ -18830,6 +18886,15 @@ pub fn generate_buildings(
         && (matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
             || (era == ArchEra::Unknown && roof_ctx.attached));
     // Create config struct for cleaner function calls
+    let plain_edge = plain_flat_edge(
+        category,
+        era,
+        style.roof_type,
+        f64::from(effective_building_height) / scale_factor,
+        cached_footprint_size as f64 / (scale_factor * scale_factor),
+        roof_ctx,
+        row.is_some(),
+    );
     let config = BuildingConfig {
         is_ground_level: min_level_offset == 0,
         basement_storeys: element
@@ -18872,7 +18937,7 @@ pub fn generate_buildings(
         },
         roof_block: style.roof_block,
         use_horizontal_windows: style.use_horizontal_windows,
-        use_accent_roof_line: style.use_accent_roof_line,
+        use_accent_roof_line: style.use_accent_roof_line && !plain_edge,
         use_accent_lines: style.use_accent_lines && !masonry_tower,
         is_abandoned_building,
         has_windows,
@@ -18885,15 +18950,16 @@ pub fn generate_buildings(
         attic_style,
         piano_nobile,
         wall_depth_style: style.wall_depth_style,
-        has_parapet: style.has_parapet
-            || flat_parapet_for(
-                group_seed,
-                style.roof_type,
-                effective_building_height,
-                category,
-                condition,
-                roof_ctx.region,
-            ),
+        has_parapet: !plain_edge
+            && (style.has_parapet
+                || flat_parapet_for(
+                    group_seed,
+                    style.roof_type,
+                    effective_building_height,
+                    category,
+                    condition,
+                    roof_ctx.region,
+                )),
         condition,
         element_id: element.id,
         style_seed: group_seed,
@@ -19024,6 +19090,7 @@ pub fn generate_buildings(
         recess_windows: has_windows && !args.interior,
         shell_glass: shell_glass_for(element, category, building_type, wall_block, args.interior),
         region: roof_ctx.region,
+        plain_roof_edge: plain_edge,
         window_frame,
         facade_shell: photo_shell_columns(element),
         // Filled in below, once the podium massing has settled the wall height
@@ -20253,10 +20320,19 @@ fn generate_flat_roof_edge_variation(
             config.category,
             BuildingCategory::Shed | BuildingCategory::Greenhouse
         )
-        || !element_rng(config.style_seed ^ 0xED6E_C0B1_0000_0001).random_bool(0.6)
     {
         return;
     }
+    let coping = if config.plain_roof_edge {
+        match own_colour_slab(config.wall_block) {
+            Some(slab) => slab,
+            None => return,
+        }
+    } else if element_rng(config.style_seed ^ 0xED6E_C0B1_0000_0001).random_bool(0.6) {
+        coping
+    } else {
+        return;
+    };
     let dist = roof_edge_distances(cells);
     let curb_y = config.start_y_offset + config.building_height + config.abs_terrain_offset + 2;
     let curb = rooftops::bottom_slab(coping);
@@ -27950,6 +28026,59 @@ mod height_tests {
 mod style_tests {
     use super::*;
 
+    // Only free-standing small homes and modern small shops of North America and Japan
+    // lose their roof ring; Europe, rows, party walls, pre-war shops and pitched roofs keep theirs.
+    #[test]
+    fn plain_roof_edges_stay_with_small_homes_and_shops() {
+        use ArchEra as E;
+        use BuildingCategory as C;
+        let na = RoofContext {
+            region: BuildingRegion::NorthAmerica,
+            materials: MaterialRegion::NorthAmericaSunbelt,
+            ..RoofContext::default()
+        };
+        let jp = RoofContext {
+            materials: MaterialRegion::Japan,
+            ..RoofContext::default()
+        };
+        let eu = RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::Central,
+            ..RoofContext::default()
+        };
+        let flat = |c, e, h, a, ctx, row| plain_flat_edge(c, e, RoofType::Flat, h, a, ctx, row);
+        assert!(flat(C::House, E::Unknown, 5.0, 150.0, na, false));
+        assert!(flat(C::Default, E::Unknown, 6.0, 120.0, jp, false));
+        assert!(flat(C::Commercial, E::Contemporary, 6.0, 400.0, na, false));
+        assert!(!flat(
+            C::Commercial,
+            E::TraditionalPreWar,
+            6.0,
+            400.0,
+            na,
+            false
+        ));
+        assert!(!flat(C::House, E::Unknown, 5.0, 150.0, eu, false));
+        assert!(!flat(C::House, E::Unknown, 5.0, 150.0, na, true));
+        assert!(!flat(C::Residential, E::Unknown, 20.0, 600.0, na, false));
+        let attached = RoofContext {
+            attached: true,
+            ..na
+        };
+        assert!(!flat(C::House, E::Unknown, 5.0, 150.0, attached, false));
+        assert!(!plain_flat_edge(
+            C::House,
+            E::Unknown,
+            RoofType::Hipped,
+            5.0,
+            150.0,
+            na,
+            false
+        ));
+        assert_eq!(own_colour_slab(WHITE_CONCRETE), Some(SMOOTH_QUARTZ_SLAB));
+        assert_eq!(own_colour_slab(GLASS), None);
+    }
+
     #[test]
     fn only_low_small_homes_have_garden_grounds() {
         use BuildingCategory::*;
@@ -29901,6 +30030,7 @@ mod style_tests {
             recess_windows: true,
             shell_glass: ShellGlass::Plain,
             region: BuildingRegion::NorthAmerica,
+            plain_roof_edge: false,
             window_frame: None,
             facade_shell: Arc::default(),
             preset_shell: Arc::default(),
@@ -33256,6 +33386,48 @@ mod facade_integration_tests {
     };
     use clap::Parser as _;
     use fnv::FnvHashMap;
+
+    // A flat-roofed house in Los Angeles ends at the wall in a cap of its own colour.
+    #[test]
+    fn a_flat_house_roof_ends_in_its_own_colour() {
+        use crate::element_processing::building_test_support::test_editor_at;
+        let la = crate::coordinate_system::geographic::LLBBox::new(33.85, -118.13, 33.86, -118.12)
+            .unwrap();
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 59, 18);
+        let footprints = CoordinateBitmap::new(&xz);
+        let tags: &[(&str, &str)] = &[
+            ("building", "house"),
+            ("roof:shape", "flat"),
+            ("height", "5"),
+        ];
+        let mut capped = 0;
+        for id in 1..25u64 {
+            let mut editor = test_editor_at(&xz, la);
+            run_building(
+                &mut editor,
+                &rect_way(id, 20, 22, 32, 34, tags),
+                &road,
+                &footprints,
+            );
+            // The back wall, away from any porch on the street side.
+            for x in 21..32 {
+                let y = editor.highest_block_between(x, 34, -64, 100).unwrap();
+                let cap = editor.get_block_absolute(x, y, 34).unwrap();
+                let below = editor.get_block_absolute(x, y - 1, 34).unwrap();
+                match own_colour_slab(below) {
+                    Some(slab) if slab == cap => capped += 1,
+                    _ => assert!(
+                        own_colour_slab(cap).is_none() && !cap.name().ends_with("_slab"),
+                        "way {id} x {x}: {} over {}",
+                        cap.name(),
+                        below.name()
+                    ),
+                }
+            }
+        }
+        assert!(capped > 100, "{capped}");
+    }
 
     #[test]
     fn some_plain_fronts_glaze_in_panes() {
