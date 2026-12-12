@@ -10014,10 +10014,12 @@ fn entrance_on_segment(
             ))
         && config.ground != GroundFloor::Shopfront
         && dress_rng.random_bool(0.60);
-    let stoop = config.door_step && axis_door.is_none() && config.ground == GroundFloor::Plain;
+    let porch_door = config.door_step && axis_door.is_none() && config.ground == GroundFloor::Plain;
+    let stoop = porch_door
+        && element_rng(group_seed ^ 0xD00E_57E9_0000_0015).random_bool(door_step_share(config));
     // A hood needs two rows of wall over the door before the eave.
     let canopy = canopy
-        || (stoop
+        || (porch_door
             && config.building_height >= 5
             && element_rng(group_seed ^ 0xD00E_57E9_0000_0014)
                 .random_bool(porch_hood_share(config)));
@@ -10448,6 +10450,7 @@ fn render_entrance(
     config: &BuildingConfig,
     facade: &FacadePlan,
     args: &Args,
+    paved: &dyn Fn(i32, i32) -> bool,
 ) {
     let (nx, nz) = plan.normal;
     let facing = facing_for_normal(nx, nz);
@@ -10538,44 +10541,43 @@ fn render_entrance(
         }
     }
 
-    // A slab step across the doorway on level ground; a drop gets the stairs above instead.
+    // A slab step on level ground across the doorway, its wings where they find room; a
+    // drop keeps the stairs above, and the pavement stays clear.
     if plan.stoop && config.is_ground_level {
         let y = config.start_y_offset + 1 + config.abs_terrain_offset;
         let step = config
             .base_course_block
             .map_or(SMOOTH_STONE_SLAB, get_slab_block_for_material);
-        let span: &[i32] = if plan.double {
-            &[-1, 0, 1, 2]
-        } else {
-            &[-1, 0, 1]
-        };
-        let cells: Vec<(i32, i32)> = span
-            .iter()
-            .map(|t| {
-                (
-                    plan.x + nx + plan.tangent.0 * t,
-                    plan.z + nz + plan.tangent.1 * t,
-                )
-            })
-            .collect();
-        let level = cells.iter().all(|&(x, z)| {
+        let leaves = if plan.double { 2 } else { 1 };
+        let fits = |editor: &WorldEditor, t: i32| {
+            let (x, z) = (
+                plan.x + nx + plan.tangent.0 * t,
+                plan.z + nz + plan.tangent.1 * t,
+            );
             !editor.on_sunk_street(x, z)
+                && !paved(x, z)
                 && (!args.terrain()
                     || editor
                         .terrain_level(x, z)
                         .is_none_or(|g| g == config.start_y_offset))
                 && editor.get_block_absolute(x, y, z).is_none_or(|b| b == AIR)
-        });
-        if level {
-            for (x, z) in cells {
-                editor.set_block_with_properties_absolute(
-                    rooftops::bottom_slab(step),
-                    x,
-                    y,
-                    z,
-                    Some(&[AIR]),
-                    None,
-                );
+        };
+        if (0..leaves).all(|t| fits(editor, t)) {
+            for t in -1..=leaves {
+                if (0..leaves).contains(&t) || fits(editor, t) {
+                    let (x, z) = (
+                        plan.x + nx + plan.tangent.0 * t,
+                        plan.z + nz + plan.tangent.1 * t,
+                    );
+                    editor.set_block_with_properties_absolute(
+                        rooftops::bottom_slab(step),
+                        x,
+                        y,
+                        z,
+                        Some(&[AIR]),
+                        None,
+                    );
+                }
             }
         }
     }
@@ -10690,7 +10692,7 @@ fn render_entrance(
             let cx = plan.x + nx + plan.tangent.0 * t;
             let cz = plan.z + nz + plan.tangent.1 * t;
             // A house hood hangs only where wall stands behind it.
-            if plan.stoop
+            if config.door_step
                 && editor
                     .get_block_absolute(cx - nx, lintel + abs, cz - nz)
                     .is_none_or(|b| b == AIR)
@@ -13138,6 +13140,7 @@ fn porch_entrance(
     footprint_m2: f64,
     ctx: RoofContext,
     row: bool,
+    party_share: f64,
 ) -> bool {
     let region =
         ctx.region == BuildingRegion::NorthAmerica || ctx.materials == MaterialRegion::Japan;
@@ -13147,7 +13150,30 @@ fn porch_entrance(
         BuildingCategory::Default => !ctx.business && footprint_m2 <= 220.0 && height_m <= 11.0,
         _ => false,
     };
-    region && fits && !ctx.attached && !row
+    // A Japanese house whose outline touches a shed or the next house still stands on its
+    // raised floor; only a row of town houses walled on both sides opens at street level.
+    let joined = if ctx.materials == MaterialRegion::Japan {
+        party_share >= 0.4
+    } else {
+        ctx.attached
+    };
+    region && fits && !joined && !row
+}
+
+/// Share of the outline's length walled against a neighbour.
+fn party_share(facade: &FacadePlan) -> f64 {
+    let (mut party, mut total) = (0, 0);
+    for seg in facade.segments.iter().flatten() {
+        total += seg.len;
+        if seg.class == FacadeClass::Party {
+            party += seg.len;
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        party as f64 / total as f64
+    }
 }
 
 /// Share of porch doors under a hood: nearly every Japanese house door, about
@@ -13158,6 +13184,21 @@ fn porch_hood_share(config: &BuildingConfig) -> f64 {
         (MaterialRegion::Japan, _) => 0.85,
         (_, BuildingCategory::Residential) => 0.4,
         _ => 0.5,
+    }
+}
+
+/// Share of porch doors a step up from the path. Japanese wooden houses stand their floor
+/// at least 45 cm over the ground, so the entrance steps up; slab-on-grade Sunbelt houses
+/// mostly enter at grade, while houses on crawl spaces and basements elsewhere step up.
+fn door_step_share(config: &BuildingConfig) -> f64 {
+    let flats = config.category == BuildingCategory::Residential;
+    match config.materials {
+        MaterialRegion::Japan if flats => 0.6,
+        MaterialRegion::Japan => 0.85,
+        MaterialRegion::NorthAmericaSunbelt if flats => 0.3,
+        MaterialRegion::NorthAmericaSunbelt => 0.25,
+        _ if flats => 0.5,
+        _ => 0.8,
     }
 }
 
@@ -19244,6 +19285,7 @@ pub fn generate_buildings(
                 cached_footprint_size as f64 / (scale_factor * scale_factor),
                 roof_ctx,
                 row.is_some(),
+                party_share(&facade),
             ),
         window_frame,
         facade_shell: photo_shell_columns(element),
@@ -19680,7 +19722,9 @@ pub fn generate_buildings(
 
     // Entrance doors overwrite the freshly built wall columns.
     for plan in &entrance_plans {
-        render_entrance(editor, plan, &config, &facade, args);
+        render_entrance(editor, plan, &config, &facade, args, &|x, z| {
+            ctx.road_mask.contains(x, z)
+        });
     }
     // A mapped entrance node sets a door of its own where it was mapped,
     // which the stepped wall no longer overwrites: the building's door
@@ -28257,14 +28301,22 @@ mod style_tests {
             materials: MaterialRegion::Central,
             ..RoofContext::default()
         };
-        assert!(porch_entrance(C::House, 6.0, 150.0, na, false));
-        assert!(porch_entrance(C::Default, 7.0, 90.0, jp, false));
-        assert!(porch_entrance(C::Residential, 12.0, 400.0, na, false));
-        assert!(!porch_entrance(C::House, 6.0, 150.0, eu, false));
-        assert!(!porch_entrance(C::House, 6.0, 150.0, na, true));
-        assert!(!porch_entrance(C::Residential, 30.0, 900.0, jp, false));
-        assert!(!porch_entrance(C::Commercial, 6.0, 150.0, na, false));
+        assert!(porch_entrance(C::House, 6.0, 150.0, na, false, 0.0));
+        assert!(porch_entrance(C::Default, 7.0, 90.0, jp, false, 0.0));
+        assert!(porch_entrance(C::Residential, 12.0, 400.0, na, false, 0.0));
+        assert!(!porch_entrance(C::House, 6.0, 150.0, eu, false, 0.0));
+        assert!(!porch_entrance(C::House, 6.0, 150.0, na, true, 0.0));
+        assert!(!porch_entrance(C::Residential, 30.0, 900.0, jp, false, 0.0));
+        assert!(!porch_entrance(C::Commercial, 6.0, 150.0, na, false, 0.0));
+        // A Japanese house touching its shed keeps its step; a town house in a row has none.
+        assert!(porch_entrance(C::Default, 7.0, 90.0, jp, false, 0.2));
+        assert!(!porch_entrance(C::Default, 7.0, 90.0, jp, false, 0.6));
         let mut c = test_config(12, false, false);
+        c.category = C::House;
+        c.materials = MaterialRegion::Japan;
+        let japan = door_step_share(&c);
+        c.materials = MaterialRegion::NorthAmericaSunbelt;
+        assert!(japan > 0.7 && door_step_share(&c) < 0.35);
         c.era = ArchEra::Contemporary;
         c.dressed = false;
         assert!(!fanlight_fits(&c));
@@ -33801,8 +33853,8 @@ mod facade_integration_tests {
         assert_eq!((loose, broken), (0, 0));
     }
 
-    // A Los Angeles house door has a slab step before it and plain wall over it; a Berlin
-    // one keeps its bare threshold and its fanlight.
+    // A Chicago house door mostly stands a slab step up, a slab-on-grade Los Angeles one
+    // seldom; both stand under plain wall. A Berlin door keeps its bare threshold and fanlight.
     #[test]
     fn a_house_door_steps_up_from_the_path() {
         use crate::coordinate_system::geographic::LLBBox;
@@ -33819,7 +33871,7 @@ mod facade_integration_tests {
         // Per street door on the front wall: a slab before it, glass over it.
         let doors = |ll: LLBBox| {
             let mut out = Vec::new();
-            for id in 1..13u64 {
+            for id in 1..25u64 {
                 let mut editor = test_editor_at(&xz, ll);
                 for x in 10..45 {
                     for z in 10..45 {
@@ -33856,9 +33908,15 @@ mod facade_integration_tests {
             }
             out
         };
+        let share = |v: &[(bool, bool)]| v.iter().filter(|d| d.0).count() as f64 / v.len() as f64;
+        let chicago = doors(LLBBox::new(41.88, -87.70, 41.89, -87.69).unwrap());
         let la = doors(LLBBox::new(33.85, -118.13, 33.86, -118.12).unwrap());
-        assert!(la.len() >= 6, "{la:?}");
-        assert!(la.iter().all(|&(slab, glass)| slab && !glass), "{la:?}");
+        assert!(chicago.len() >= 12 && la.len() >= 12, "{chicago:?} {la:?}");
+        assert!(
+            share(&chicago) >= 0.6 && share(&la) <= 0.45,
+            "{chicago:?} {la:?}"
+        );
+        assert!(chicago.iter().chain(&la).all(|&(_, glass)| !glass));
         let berlin = doors(LLBBox::new(52.53, 13.41, 52.54, 13.42).unwrap());
         assert!(
             !berlin.is_empty() && berlin.iter().all(|&(slab, _)| !slab),
