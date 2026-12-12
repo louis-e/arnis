@@ -10455,6 +10455,18 @@ fn render_entrance(
     let (nx, nz) = plan.normal;
     let facing = facing_for_normal(nx, nz);
     let base = plan.style.base_block();
+    // The doorway and two cells out, a cell wider each side, stay clear of tree trunks.
+    if config.is_ground_level {
+        let leaves = if plan.double { 2 } else { 1 };
+        for t in -1..=leaves {
+            for d in 1..=2 {
+                editor.keep_door_way(
+                    plan.x + nx * d + plan.tangent.0 * t,
+                    plan.z + nz * d + plan.tangent.1 * t,
+                );
+            }
+        }
+    }
     let door_positions: Vec<((i32, i32), &str)> = if plan.double {
         vec![
             ((plan.x, plan.z), "left"),
@@ -19738,6 +19750,7 @@ pub fn generate_buildings(
                 editor.set_block(AIR, node.x, y, node.z, Some(&[door]), None);
             }
             editor.step_door_in(node.x, node.z);
+            editor.keep_door_way_around(node.x, node.z);
         }
     }
     for (x, z) in generate_loading_doors(editor, element, &config, effective_passages, &facade) {
@@ -33923,6 +33936,61 @@ mod facade_integration_tests {
             "{berlin:?}"
         );
         assert!(berlin.iter().any(|&(_, glass)| glass), "{berlin:?}");
+    }
+
+    // A tree planted after a house keeps its trunk off the doorway and the path before it;
+    // a tree mapped there stands where the map puts it.
+    #[test]
+    fn no_tree_trunk_stands_before_a_house_door() {
+        use crate::coordinate_system::geographic::LLBBox;
+        use crate::element_processing::building_test_support::test_editor_at;
+        use crate::element_processing::tree::Tree;
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 59, 18);
+        let footprints = CoordinateBitmap::new(&xz);
+        let la = LLBBox::new(33.85, -118.13, 33.86, -118.12).unwrap();
+        let tags: &[(&str, &str)] = &[("building", "house"), ("height", "8")];
+        let (mut doors, mut trunks, mut mapped) = (0, 0, 0);
+        for id in 1..7u64 {
+            let mut editor = test_editor_at(&xz, la);
+            for x in 10..45 {
+                for z in 10..45 {
+                    editor.set_block_absolute(GRASS_BLOCK, x, 0, z, None, None);
+                }
+            }
+            run_building(
+                &mut editor,
+                &rect_way(id, 20, 22, 32, 34, tags),
+                &road,
+                &footprints,
+            );
+            let found: Vec<(i32, i32)> = (20..=32)
+                .flat_map(|x| (22..=23).map(move |z| (x, z)))
+                .filter(|&(x, z)| {
+                    editor
+                        .get_block_absolute(x, 1, z)
+                        .is_some_and(|b| b.name().ends_with("_door"))
+                })
+                .collect();
+            let wood = |e: &WorldEditor, x, z| {
+                (1..4).any(|y| {
+                    e.get_block_absolute(x, y, z)
+                        .is_some_and(|b| b.name().ends_with("_log"))
+                })
+            };
+            for &(x, z) in &found {
+                doors += 1;
+                for d in 1..=2 {
+                    Tree::create(&mut editor, (x, 1, z - d), None, None);
+                    trunks += wood(&editor, x, z - d) as usize;
+                }
+                let tree = crate::trees::mapped::MappedTree::from_tags(&HashMap::new(), 1);
+                Tree::create_mapped(&mut editor, (x, 1, z - 2), &tree, None, None);
+                mapped += wood(&editor, x, z - 2) as usize;
+            }
+        }
+        assert!(doors > 0);
+        assert_eq!((trunks, mapped), (0, doors));
     }
 
     // A flat-roofed house in Los Angeles ends at the wall in a cap of its own colour.

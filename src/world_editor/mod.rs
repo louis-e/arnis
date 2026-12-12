@@ -466,6 +466,8 @@ pub struct WorldEditor<'a> {
     frame_cells: FnvHashSet<(i32, i32, i32)>,
     /// Trunk slots a schematic tree already stands in.
     tree_slots: FnvHashSet<(i32, i32)>,
+    /// Cells before a door, which a tree planted after the building keeps its trunk off.
+    door_ways: FnvHashSet<(i32, i32)>,
     /// Door nodes on an outline whose walls stepped in under the eave: the
     /// building set their door on the stepped wall, so none stands in the strip.
     stepped_doors: FnvHashSet<(i32, i32)>,
@@ -569,6 +571,7 @@ impl<'a> WorldEditor<'a> {
             strict_bounds: None,
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
+            door_ways: FnvHashSet::default(),
             stepped_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
@@ -672,6 +675,7 @@ impl<'a> WorldEditor<'a> {
             strict_bounds: None,
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
+            door_ways: FnvHashSet::default(),
             stepped_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
@@ -775,6 +779,7 @@ impl<'a> WorldEditor<'a> {
             strict_bounds: None,
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
+            door_ways: FnvHashSet::default(),
             stepped_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
@@ -1638,6 +1643,28 @@ impl<'a> WorldEditor<'a> {
     /// Claims the trunk slot (x, z); false when a tree already stands in it.
     pub fn claim_tree_slot(&mut self, x: i32, z: i32) -> bool {
         self.tree_slots.insert((x, z))
+    }
+
+    /// Keeps the cell (x, z) before a door clear of tree trunks.
+    pub fn keep_door_way(&mut self, x: i32, z: i32) {
+        self.door_ways.insert((x, z));
+    }
+
+    /// Whether (x, z) lies before a door.
+    pub fn in_door_way(&self, x: i32, z: i32) -> bool {
+        self.door_ways.contains(&(x, z))
+    }
+
+    /// Keeps the cells within two of a door node clear, its outside unknown.
+    pub fn keep_door_way_around(&mut self, x: i32, z: i32) {
+        for d in 1..=2 {
+            for (a, b) in [(d, 0), (-d, 0), (0, d), (0, -d)] {
+                self.keep_door_way(x + a, z + b);
+            }
+        }
+        for (a, b) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            self.keep_door_way(x + a, z + b);
+        }
     }
 
     /// Marks the door node at (x, z) as moved onto a stepped wall.

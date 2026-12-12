@@ -683,7 +683,7 @@ impl Tree {
             || building_footprints.is_some_and(|f| f.contains(x, z))
             || editor.check_for_block(x, 0, z, Some(ground))
             || bridge_surface.is_some_and(|b| b.contains(x, z))
-            || (!allow_on_paved && editor.surface_is_sealed(x, z)))
+            || (!allow_on_paved && (editor.surface_is_sealed(x, z) || editor.in_door_way(x, z))))
     }
 
     /// The species mix for a scattered tree, keyed on the column.
@@ -851,6 +851,10 @@ impl Tree {
         if !allow_on_paved && editor.surface_is_sealed(x, z) {
             return;
         }
+        // Nor does a trunk stand before a door; a tree mapped there stays.
+        if !allow_on_paved && editor.in_door_way(x, z) {
+            return;
+        }
 
         // water always blocked; paved blocked unless allow_on_paved
         let forbidden_ground: &[Block] = if allow_on_paved {
@@ -938,7 +942,7 @@ impl Tree {
                 if allow_on_paved {
                     editor.on_carriageway(wx, wz)
                 } else {
-                    editor.surface_is_sealed(wx, wz)
+                    editor.surface_is_sealed(wx, wz) || editor.in_door_way(wx, wz)
                 }
             };
             let fits_at = |ax: i32, az: i32, idx: usize, rot: u8| {
