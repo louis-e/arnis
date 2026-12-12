@@ -613,6 +613,13 @@ pub struct Args {
     #[arg(long = "climate-map", value_name = "PREFIX")]
     pub climate_map: Option<PathBuf>,
 
+    /// Experimental. A JSON file of building values: a few rough facts per real
+    /// building (type, storeys, wall, roof, shop, age), matched by OSM id or by a
+    /// point inside it and written only where the map leaves them open. A file
+    /// that does not read is skipped with a warning.
+    #[arg(long, value_name = "FILE")]
+    pub building_values: Option<PathBuf>,
+
     /// Lowest Y of the extended-height world, a multiple of 16 from -2032 to -64. Turns on the
     /// extended build height; the default is the pack's -2032.
     #[arg(
@@ -1081,6 +1088,7 @@ pub fn refuse_live_extras(args: &Args) -> Result<(), String> {
         (w.water_detail != Default::default(), "--water-detail"),
         (args.climate_mode != Default::default(), "--climate-mode"),
         (args.climate_map.is_some(), "--climate-map"),
+        (args.building_values.is_some(), "--building-values"),
         (args.min_y.is_some(), "--min-y"),
         (args.max_y.is_some(), "--max-y"),
         (

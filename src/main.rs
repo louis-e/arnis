@@ -11,6 +11,7 @@ mod block_palette;
 mod bresenham;
 mod building_facades;
 mod building_sources;
+mod building_values;
 mod canopy;
 mod caves;
 mod celestial;
@@ -1085,6 +1086,18 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     }
     let args = args;
 
+    let mut building_values = args.building_values.as_deref().and_then(|path| {
+        building_values::load(
+            path,
+            &projection::ProjectionSpec::from_args(&args),
+            &effective_bbox,
+        )
+    });
+    let mut raw_data = raw_data;
+    if let Some(values) = building_values.as_mut() {
+        values.apply_to_map(&mut raw_data);
+    }
+
     // Parse raw data
     let (mut parsed_elements, mut xzbbox, outline_suppression, part_groups, relation_parts) =
         osm_parser::parse_osm_data(
@@ -1119,6 +1132,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         &xzbbox,
         args.overture && !skip_objects,
         args.scale,
+        building_values.as_ref(),
     );
 
     osm_parser::sort_by_priority(&mut parsed_elements);

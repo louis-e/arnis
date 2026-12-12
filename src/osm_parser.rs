@@ -257,6 +257,10 @@ impl OsmData {
         }
     }
 
+    pub(crate) fn elements_mut(&mut self) -> &mut [OsmElement] {
+        &mut self.elements
+    }
+
     pub fn elements(&self) -> &[OsmElement] {
         &self.elements
     }
