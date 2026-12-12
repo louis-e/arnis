@@ -3950,6 +3950,7 @@ fn gui_start_generation(
                         &elements,
                         &args,
                         &Default::default(),
+                        bbox,
                     )
                     .prewarm();
                 }

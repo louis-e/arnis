@@ -61,7 +61,7 @@ pub(crate) fn cache_root() -> PathBuf {
 
 /// Shared because model fetches fan out across the global Rayon pool, and every
 /// `Client` carries its own tokio runtime and I/O driver.
-fn client() -> Result<&'static Client, String> {
+pub(crate) fn client() -> Result<&'static Client, String> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {

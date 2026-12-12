@@ -1032,7 +1032,13 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
                 args.debug,
                 &projection::ProjectionSpec::from_args(&args),
             );
-            models_3d::Models3dPipeline::prescan(&elements, &args, &Default::default()).prewarm();
+            models_3d::Models3dPipeline::prescan(
+                &elements,
+                &args,
+                &Default::default(),
+                effective_bbox,
+            )
+            .prewarm();
         }
         let uncached = net::uncached();
         if !uncached.is_empty() {

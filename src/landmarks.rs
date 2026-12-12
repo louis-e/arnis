@@ -1440,7 +1440,7 @@ fn entrances(element: &ProcessedElement, mut found: impl FnMut(u64)) {
 }
 
 /// Project an anchor into world XZ the way the parser projects node coords.
-fn world_anchor(lat: f64, lon: f64, llbbox: LLBBox, args: &Args) -> Option<(i32, i32)> {
+pub(crate) fn world_anchor(lat: f64, lon: f64, llbbox: LLBBox, args: &Args) -> Option<(i32, i32)> {
     let llpoint = LLPoint::new(lat, lon).ok()?;
     let (transformer, pre_rotation_bbox) = crate::projection::ProjectionSpec::from_args(args)
         .transformer(&llbbox)

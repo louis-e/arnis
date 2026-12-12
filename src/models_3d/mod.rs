@@ -1,5 +1,6 @@
-//! 3D model substitution pipelines (3DMR glTF, Wikidata P4896 STL).
+//! 3D model substitution pipelines (3DMR glTF, Wikidata P4896 STL, ImmersiveMap catalogue).
 
+pub(crate) mod catalogue;
 pub(crate) mod pipeline;
 pub(crate) mod three_dmr;
 pub(crate) mod voxelize;
@@ -176,6 +177,59 @@ pub(crate) fn lowest_ground_in_bbox(
     }
 }
 
+/// Columns whose lowest voxel is this close to the model's base carry it.
+const LOAD_BEARING_BAND: i32 = 2;
+/// Deepest foundation built where the terrain falls away under a model.
+const MAX_FOUNDATION_DEPTH: i32 = 64;
+
+/// Lowest voxel of each column, with its block.
+fn column_bottoms(voxels: &[([i32; 3], Block)]) -> HashMap<(i32, i32), (i32, Block)> {
+    let mut bottoms: HashMap<(i32, i32), (i32, Block)> = HashMap::new();
+    for &([x, y, z], block) in voxels {
+        let e = bottoms.entry((x, z)).or_insert((y, block));
+        if y < e.0 {
+            *e = (y, block);
+        }
+    }
+    bottoms
+}
+
+/// Median terrain under the model's base layer, so a slope neither buries the
+/// base nor leaves it standing on its lowest corner.
+pub(crate) fn footprint_ground(
+    editor: &WorldEditor,
+    voxels: &[([i32; 3], Block)],
+    min_y: i32,
+) -> Option<i32> {
+    let mut levels: Vec<i32> = column_bottoms(voxels)
+        .into_iter()
+        .filter(|(_, (y, _))| *y <= min_y + LOAD_BEARING_BAND)
+        .map(|((x, z), _)| editor.get_ground_level(x, z))
+        .collect();
+    if levels.is_empty() {
+        return None;
+    }
+    levels.sort_unstable();
+    Some(levels[levels.len() / 2])
+}
+
+/// Fill from each load-bearing column down to the terrain, in the column's own block.
+pub(crate) fn foundation_under(
+    editor: &WorldEditor,
+    voxels: &[([i32; 3], Block)],
+    base_y: i32,
+) -> Vec<([i32; 3], Block)> {
+    let mut out = Vec::new();
+    for ((x, z), (y, block)) in column_bottoms(voxels) {
+        if y > base_y + LOAD_BEARING_BAND {
+            continue;
+        }
+        let floor = (y - MAX_FOUNDATION_DEPTH).max(editor.get_ground_level(x, z) + 1);
+        out.extend((floor..y).map(|fy| ([x, fy, z], block)));
+    }
+    out
+}
+
 /// Tallest tree the footprint sweep looks for above the ground.
 const TREE_SWEEP_HEIGHT: i32 = 64;
 
@@ -268,6 +322,7 @@ pub fn model_cache_roots() -> Vec<std::path::PathBuf> {
     vec![
         three_dmr::client::cache_root(),
         wikidata::client::cache_root(),
+        catalogue::cache_root(),
         retired_archetype_cache_root(),
     ]
 }
@@ -276,6 +331,7 @@ pub fn model_cache_roots() -> Vec<std::path::PathBuf> {
 pub fn clear_model_caches() -> CacheClearStats {
     clear_cache_dir(&three_dmr::client::cache_root())
         .combined(clear_cache_dir(&wikidata::client::cache_root()))
+        .combined(clear_cache_dir(&catalogue::cache_root()))
         .combined(clear_cache_dir(&retired_archetype_cache_root()))
 }
 

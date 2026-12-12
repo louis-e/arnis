@@ -89,7 +89,7 @@ impl WorldTransform {
     }
 
     #[inline]
-    fn apply(&self, p: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn apply(&self, p: [f32; 3]) -> [f32; 3] {
         let sx = p[0] * self.intrinsic_scale;
         let sy = p[1] * self.intrinsic_scale;
         let sz = p[2] * self.intrinsic_scale;
@@ -447,10 +447,22 @@ pub fn voxelize_glb(
         .collect())
 }
 
+/// Coverage each material leaves in a voxel, by glTF material index.
+type MaterialVotes = HashMap<[i32; 3], Vec<(u32, f32)>>;
+
 /// Every voxel any triangle touches, with its shading samples.
 fn accumulate_glb(
     glb_bytes: &[u8],
     transform: WorldTransform,
+) -> Result<HashMap<[i32; 3], VoxelAccum>, String> {
+    accumulate_glb_votes(glb_bytes, transform, None)
+}
+
+/// `accumulate_glb`, also tallying in `votes` how much of each voxel every material covers.
+fn accumulate_glb_votes(
+    glb_bytes: &[u8],
+    transform: WorldTransform,
+    votes: Option<&RefCell<MaterialVotes>>,
 ) -> Result<HashMap<[i32; 3], VoxelAccum>, String> {
     let (document, buffers, images) =
         gltf::import_slice(glb_bytes).map_err(|e| format!("glTF parse: {e}"))?;
@@ -480,6 +492,7 @@ fn accumulate_glb(
                 }
 
                 let mat = primitive.material();
+                let mat_index = mat.index().map_or(u32::MAX, |i| i as u32);
                 let pbr = mat.pbr_metallic_roughness();
                 let factor = pbr.base_color_factor();
                 let tex_info = pbr.base_color_texture();
@@ -577,6 +590,14 @@ fn accumulate_glb(
                             ),
                         }
                         .of_triangle();
+                        if let Some(votes) = votes {
+                            let mut votes = votes.borrow_mut();
+                            let cell_votes = votes.entry(cell).or_default();
+                            match cell_votes.iter_mut().find(|(m, _)| *m == mat_index) {
+                                Some(v) => v.1 += s.coverage,
+                                None => cell_votes.push((mat_index, s.coverage)),
+                            }
+                        }
                         accum
                             .borrow_mut()
                             .entry(cell)
@@ -624,6 +645,44 @@ pub fn voxelize_glb_paint(
         out.push((pos, paint));
     }
     Ok(out)
+}
+
+/// A glTF material as authored: its name and base colour factor scaled to bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlbMaterial {
+    pub name: Option<String>,
+    pub factor: (u8, u8, u8),
+}
+
+/// The voxels `voxelize_glb_paint` keeps, each with the coverage every material leaves in it
+/// (indices into the returned materials; `u32::MAX` for a primitive without one).
+#[allow(clippy::type_complexity)]
+pub fn voxelize_glb_materials(
+    glb_bytes: &[u8],
+    transform: WorldTransform,
+) -> Result<(Vec<([i32; 3], Vec<(u32, f32)>)>, Vec<GlbMaterial>), String> {
+    let votes = RefCell::new(MaterialVotes::new());
+    let accum = accumulate_glb_votes(glb_bytes, transform, Some(&votes))?;
+    let mut votes = votes.into_inner();
+    let mut kept: Vec<[i32; 3]> = kept_voxels(&accum).into_iter().collect();
+    kept.sort_unstable();
+    let voxels = kept
+        .into_iter()
+        .map(|p| (p, votes.remove(&p).unwrap_or_default()))
+        .collect();
+    let gltf = gltf::Gltf::from_slice(glb_bytes).map_err(|e| format!("glTF parse: {e}"))?;
+    let materials = gltf
+        .materials()
+        .map(|m| {
+            let f = m.pbr_metallic_roughness().base_color_factor();
+            let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+            GlbMaterial {
+                name: m.name().map(str::to_string),
+                factor: (byte(f[0]), byte(f[1]), byte(f[2])),
+            }
+        })
+        .collect();
+    Ok((voxels, materials))
 }
 
 /// Base-level texels per world block across a triangle.
