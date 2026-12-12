@@ -103,6 +103,7 @@ fn entry(outline: Vec<Vec<[f64; 2]>>) -> Entry {
         credit: "c".into(),
         page: "p".into(),
         glb: "g".into(),
+        kind: Kind::Monument,
     }
 }
 
@@ -160,6 +161,42 @@ fn named_materials_become_their_blocks_and_glass_stays_glass() {
         .iter()
         .filter(|(p, _)| p[1] == 6 && p[0] < 6)
         .all(|(_, b)| *b == BRICK));
+}
+
+#[test]
+fn an_ordinary_building_needs_its_windows() {
+    let blind = glb(&[(
+        "lm_stone",
+        [0.6, 0.6, 0.6],
+        [0.5, 0.5, -11.5],
+        [12.5, 9.5, 0.5],
+    )]);
+    let building = Entry {
+        kind: Kind::Building,
+        ..entry(vec![])
+    };
+    let why = build(&blind, at(0, 0, 0.0), &building).unwrap_err();
+    assert!(why.contains("blind"), "{why}");
+    assert!(
+        build(&blind, at(0, 0, 0.0), &entry(vec![])).is_ok(),
+        "a monument may be solid"
+    );
+    // Panes set into the south wall.
+    let windowed = glb(&[
+        (
+            "lm_stone",
+            [0.6, 0.6, 0.6],
+            [0.5, 0.5, -11.5],
+            [12.5, 9.5, 0.5],
+        ),
+        (
+            "lm_stone.glass",
+            [0.75, 0.8, 0.87],
+            [2.5, 2.5, 0.3],
+            [10.5, 7.5, 0.7],
+        ),
+    ]);
+    assert!(build(&windowed, at(0, 0, 0.0), &building).is_ok());
 }
 
 #[test]
@@ -296,4 +333,256 @@ fn a_model_standing_outside_the_area_is_not_fetched() {
     );
     assert_eq!(r.placement_count(), 0);
     assert!(r.suppressed_ids.is_empty());
+}
+
+#[test]
+fn a_model_whose_anchor_is_outside_but_whose_body_reaches_in_is_placed() {
+    let idx = Index::parse(
+        r#"{"archive_stamp": "s", "models": [
+        {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
+         "bounds": [-5, -5, 0, 60, 5, 10], "license": "CC0", "license_url": "u", "credit": "c",
+         "page": "p", "glb": "g"}]}"#,
+    )
+    .unwrap();
+    // The anchor stands west of the area; the model's east end reaches into it.
+    let area = [40.0, -20.0, 140.0, 20.0];
+    let r = prescan_with(
+        &idx,
+        &[way(1)],
+        &HashSet::new(),
+        area,
+        |_, _| Ok(cube()),
+        |_| Some(at(0, 0, 0.0)),
+    );
+    assert_eq!(r.placement_count(), 1);
+    assert_eq!(r.suppressed_ids, HashSet::from([("way", 1)]));
+}
+
+#[test]
+fn a_model_whose_anchor_is_inside_but_whose_body_and_buildings_are_not_is_left_out() {
+    let idx = Index::parse(
+        r#"{"archive_stamp": "s", "models": [
+        {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
+         "bounds": [20, -5, 0, 60, 5, 10], "outline": [[[20, -5], [60, -5], [60, 5], [20, 5]]],
+         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g"}]}"#,
+    )
+    .unwrap();
+    // The anchor is in the area, the model and its building stand east of it; the parser kept
+    // the building for the clip margin.
+    let area = [-40.0, -20.0, 10.0, 20.0];
+    let r = prescan_with(
+        &idx,
+        &[way(1)],
+        &HashSet::new(),
+        area,
+        |_, _| panic!("fetched"),
+        |_| Some(at(0, 0, 0.0)),
+    );
+    assert_eq!(r.placement_count(), 0);
+    assert!(
+        r.suppressed_ids.is_empty(),
+        "the building is left to the generator"
+    );
+}
+
+#[test]
+fn a_piece_its_building_reaches_places_the_model_too() {
+    let idx = Index::parse(
+        r#"{"archive_stamp": "s", "models": [
+        {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
+         "bounds": [-10, -5, 0, 10, 5, 10], "outline": [[[-10, -5], [14, -5], [14, 5], [-10, 5]]],
+         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g"}]}"#,
+    )
+    .unwrap();
+    // The building runs 4 m past the model into the next piece, which must not draw that strip.
+    let r = prescan_with(
+        &idx,
+        &[way(1)],
+        &HashSet::new(),
+        [12.0, -20.0, 40.0, 20.0],
+        |_, _| Ok(cube()),
+        |_| Some(at(0, 0, 0.0)),
+    );
+    assert_eq!(r.suppressed_ids, HashSet::from([("way", 1)]));
+}
+
+#[test]
+fn both_pieces_of_a_one_world_put_the_model_in_the_same_blocks() {
+    use clap::Parser;
+    let (lat, lon) = (51.8343, 6.6133);
+    let idx = Index::parse(&format!(
+        r#"{{"archive_stamp": "s", "models": [
+        {{"id": "a", "title": "A", "lat": {lat}, "lon": {lon}, "replaced": [["way", 1]],
+         "bounds": [-15, -6, 0, 15, 6, 8], "outline": [[[-15, -6], [15, -6], [15, 6], [-15, 6]]],
+         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g",
+         "kind": "monument"}}]}}"#
+    ))
+    .unwrap();
+    let model = glb(&[(
+        "lm_brick",
+        [0.58, 0.29, 0.23],
+        [-15.0, 0.0, -6.0],
+        [15.0, 8.0, 6.0],
+    )]);
+    // Two pieces meeting at the anchor's meridian.
+    let piece = |w: f64, e: f64| {
+        let mut args = crate::args::Args::parse_from([
+            "arnis".to_string(),
+            format!("--bbox={},{w},{},{e}", lat - 0.001, lat + 0.001),
+        ]);
+        args.one_world_run = Some(crate::one_world::RunContext {
+            world_dir: std::path::PathBuf::from("unused"),
+            origin_lat: 51.0,
+            origin_lon: 6.0,
+            extending: false,
+            elevation: None,
+            replaced_chunks: 0,
+            area_id: 0,
+            piece: None,
+            unit: None,
+        });
+        let ll = args.bbox.unwrap();
+        let r = prescan_with(
+            &idx,
+            &[way(1)],
+            &HashSet::new(),
+            area_of(ll, &args),
+            |e, t| build(&model, t, e),
+            |e| transform_for(e, ll, &args),
+        );
+        assert_eq!(r.placement_count(), 1, "piece {w}..{e}");
+        assert_eq!(r.suppressed_ids, HashSet::from([("way", 1)]));
+        let mut v: Vec<[i32; 3]> = r.placements[0].voxels.iter().map(|(p, _)| *p).collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(piece(lon - 0.003, lon), piece(lon, lon + 0.003));
+}
+
+/// Degrees north and east of a point by metres, at the scale the projection uses.
+fn offset(lat: f64, lon: f64, east: f64, north: f64) -> (f64, f64) {
+    (
+        lat + north / 111_320.0,
+        lon + east / (111_320.0 * lat.to_radians().cos()),
+    )
+}
+
+#[test]
+fn in_a_turned_and_scaled_world_the_model_lands_on_its_outline() {
+    use clap::Parser;
+    let (lat0, lon0) = (51.8343, 6.6133);
+    // A 24 m by 8 m hall along east-west from the anchor, a gold block at its north-east corner.
+    let model = glb(&[
+        (
+            "lm_brick",
+            [0.58, 0.29, 0.23],
+            [0.0, 0.0, -8.0],
+            [24.0, 6.0, 0.0],
+        ),
+        (
+            "lm_gold",
+            [0.77, 0.6, 0.23],
+            [22.0, 6.0, -8.0],
+            [24.0, 8.0, -6.0],
+        ),
+    ]);
+    for (rotation, scale) in [(37.0, 2.0), (-71.0, 1.0), (0.0, 2.0)] {
+        let args = crate::args::Args::parse_from([
+            "arnis".to_string(),
+            "--bbox=51.8335,6.6119,51.8352,6.6147".to_string(),
+            format!("--rotation={rotation}"),
+            format!("--scale={scale}"),
+        ]);
+        let ll = args.bbox.unwrap();
+        let project = |east: f64, north: f64| {
+            let (lat, lon) = offset(lat0, lon0, east, north);
+            let (x, z) = crate::landmarks::world_anchor(lat, lon, ll, &args).unwrap();
+            [f64::from(x), f64::from(z)]
+        };
+        let outline = [
+            project(0.0, 0.0),
+            project(24.0, 0.0),
+            project(24.0, 8.0),
+            project(0.0, 8.0),
+        ];
+        let (ax, az) = crate::landmarks::world_anchor(lat0, lon0, ll, &args).unwrap();
+        let v = build(&model, world_transform(&args, ax, az), &entry(vec![])).unwrap();
+        let tolerance = 1.5 + scale;
+        for ([x, _, z], _) in &v {
+            let p = [f64::from(*x) + 0.5, f64::from(*z) + 0.5];
+            assert!(
+                super::gate::contains(&outline, p)
+                    || super::gate::edge_distance(&outline, p) <= tolerance,
+                "{rotation} deg x{scale}: block at {x},{z} is off the outline {outline:?}"
+            );
+        }
+        // The long side runs along the outline's long side.
+        let long = [outline[1][0] - outline[0][0], outline[1][1] - outline[0][1]];
+        let reach = |dir: [f64; 2]| {
+            let n = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
+            let proj: Vec<f64> = v
+                .iter()
+                .map(|([x, _, z], _)| (f64::from(*x) * dir[0] + f64::from(*z) * dir[1]) / n)
+                .collect();
+            proj.iter().cloned().fold(f64::MIN, f64::max)
+                - proj.iter().cloned().fold(f64::MAX, f64::min)
+        };
+        let along = reach(long);
+        let across = reach([-long[1], long[0]]);
+        assert!(
+            (along - 24.0 * scale).abs() <= 2.0 * scale + 1.0,
+            "{rotation}: along {along}"
+        );
+        assert!(
+            (across - 8.0 * scale).abs() <= 2.0 * scale + 1.0,
+            "{rotation}: across {across}"
+        );
+        // The marked corner sits at the outline's north-east corner.
+        let gold: Vec<[f64; 2]> = v
+            .iter()
+            .filter(|(_, b)| *b == crate::block_definitions::GOLD_BLOCK)
+            .map(|([x, _, z], _)| [f64::from(*x) + 0.5, f64::from(*z) + 0.5])
+            .collect();
+        assert!(!gold.is_empty());
+        let ne = outline[2];
+        let near = gold
+            .iter()
+            .map(|g| ((g[0] - ne[0]).powi(2) + (g[1] - ne[1]).powi(2)).sqrt())
+            .fold(f64::MAX, f64::min);
+        assert!(
+            near <= 2.5 * scale + 1.0,
+            "{rotation} deg x{scale}: gold {near} from the corner"
+        );
+    }
+}
+
+/// Run by the catalogue bake: `ARNIS_CATALOGUE_MEASURE=<list.json>` names GLBs and their index
+/// entries; the gate's measures of each are written beside it.
+#[test]
+#[ignore]
+fn bake_measures() {
+    let Some(list) = std::env::var_os("ARNIS_CATALOGUE_MEASURE") else {
+        return;
+    };
+    let items: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    let out: Vec<serde_json::Value> = items
+        .par_iter()
+        .map(|item| {
+            let entry: Entry = serde_json::from_value(item["entry"].clone()).unwrap();
+            let glb = std::fs::read(item["glb"].as_str().unwrap()).unwrap();
+            match convert(&glb, at(0, 0, 0.0), &entry) {
+                Ok((v, m, outline)) => {
+                    let positions: Vec<[i32; 3]> = v.iter().map(|(p, _)| *p).collect();
+                    serde_json::json!({"id": entry.id, "blocks": v.len(), "wall_cells": m.wall_cells,
+                        "lit_wall_cells": m.lit_wall_cells, "unmapped": m.unmapped,
+                        "gate": super::gate::check(&positions, &outline, &m).err()})
+                }
+                Err(e) => serde_json::json!({"id": entry.id, "gate": e}),
+            }
+        })
+        .collect();
+    let mut path = std::path::PathBuf::from(list);
+    path.set_extension("out.json");
+    std::fs::write(path, serde_json::to_vec_pretty(&out).unwrap()).unwrap();
 }

@@ -70,6 +70,7 @@ mod tests {
             credit: "c".into(),
             page: "https://example.invalid/p".into(),
             glb: "https://example.invalid/m.glb".into(),
+            kind: Default::default(),
         }
     }
 

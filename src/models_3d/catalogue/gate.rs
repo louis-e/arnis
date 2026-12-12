@@ -7,6 +7,8 @@ const MAX_SPECKS: f32 = 0.01;
 const SPECK_BLOCKS: usize = 8;
 const MAX_OUTSIDE: f32 = 0.15;
 const MAX_UNMAPPED: f32 = 0.2;
+/// Least share of an ordinary building's wall cells that must lie near a window.
+const MIN_OPENINGS: f32 = 0.5;
 /// How far past the mapped outline a column still counts as inside it: eaves and the grid.
 const OUTLINE_TOLERANCE: f64 = 2.0;
 /// Layers above the lowest that count as standing on the ground.
@@ -20,6 +22,17 @@ pub struct Measures {
     /// Whether the model has glass and whether any of it became a block.
     pub glass_in_model: bool,
     pub glass_blocks: usize,
+    /// Cells with open air beside them below each column's top, and those near a pane.
+    pub wall_cells: usize,
+    pub lit_wall_cells: usize,
+    /// An ordinary building, which reads as blind without its windows.
+    pub needs_openings: bool,
+}
+
+impl Measures {
+    pub fn opening_share(&self) -> f32 {
+        self.lit_wall_cells as f32 / self.wall_cells.max(1) as f32
+    }
 }
 
 /// Why a model is not placed, if it is not.
@@ -42,6 +55,12 @@ pub fn check(voxels: &[[i32; 3]], outline: &[Vec<[f64; 2]>], m: &Measures) -> Re
     }
     if m.glass_in_model && m.glass_blocks == 0 {
         return Err("its glass is lost".into());
+    }
+    if m.needs_openings && m.opening_share() < MIN_OPENINGS {
+        return Err(format!(
+            "its walls are blind ({:.0}% near a window)",
+            m.opening_share() * 100.0
+        ));
     }
     Ok(())
 }
@@ -102,7 +121,7 @@ fn outside_share(voxels: &[[i32; 3]], outline: &[Vec<[f64; 2]>]) -> Option<f32> 
     Some(outside as f32 / columns.len().max(1) as f32)
 }
 
-fn contains(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
+pub(super) fn contains(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
     let mut inside = false;
     let mut j = ring.len() - 1;
     for i in 0..ring.len() {
@@ -117,7 +136,7 @@ fn contains(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
     inside
 }
 
-fn edge_distance(ring: &[[f64; 2]], p: [f64; 2]) -> f64 {
+pub(super) fn edge_distance(ring: &[[f64; 2]], p: [f64; 2]) -> f64 {
     ring.windows(2)
         .chain(std::iter::once(&[ring[ring.len() - 1], ring[0]][..]))
         .map(|e| {
@@ -202,5 +221,27 @@ mod tests {
             ..ok(v.len())
         };
         assert!(check(&v, &[], &kept).is_ok());
+    }
+
+    #[test]
+    fn an_ordinary_building_with_blind_walls_fails_and_a_monument_does_not() {
+        let v = cube(0, 0, 0, 10);
+        let blind = Measures {
+            wall_cells: 400,
+            lit_wall_cells: 40,
+            needs_openings: true,
+            ..ok(v.len())
+        };
+        assert!(check(&v, &[], &blind).unwrap_err().contains("blind"));
+        let windows = Measures {
+            lit_wall_cells: 300,
+            ..blind
+        };
+        assert!(check(&v, &[], &windows).is_ok());
+        let monument = Measures {
+            needs_openings: false,
+            ..blind
+        };
+        assert!(check(&v, &[], &monument).is_ok());
     }
 }

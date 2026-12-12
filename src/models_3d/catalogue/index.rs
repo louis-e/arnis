@@ -6,6 +6,17 @@ use std::collections::HashMap;
 
 const RAW: &str = include_str!("../../../assets/model_catalogue.json");
 
+/// What a model stands for; only an ordinary building must keep its windows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Building,
+    Monument,
+    Worship,
+    Tower,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Entry {
     pub id: String,
@@ -24,6 +35,8 @@ pub struct Entry {
     pub credit: String,
     pub page: String,
     pub glb: String,
+    #[serde(default)]
+    pub kind: Kind,
 }
 
 #[derive(Deserialize)]

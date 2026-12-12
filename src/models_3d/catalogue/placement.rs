@@ -2,7 +2,7 @@
 
 use super::client::fetch_glb;
 use super::gate::{self, Measures};
-use super::index::{Entry, Index, INDEX};
+use super::index::{Entry, Index, Kind, INDEX};
 use super::materials::{material, Material};
 use crate::args::Args;
 use crate::block_definitions::{Block, STONE_BRICKS};
@@ -14,7 +14,7 @@ use crate::osm_parser::ProcessedElement;
 use crate::world_editor::WorldEditor;
 use colored::Colorize;
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Recessed panes compete with the reveal round them; this keeps a window a window.
 const GLASS_WEIGHT: f32 = 1.5;
@@ -101,11 +101,17 @@ fn world_transform(args: &Args, anchor_x: i32, anchor_z: i32) -> WorldTransform 
 }
 
 /// Voxels and blocks of one model, or why it is not placed.
-fn build(
-    glb: &[u8],
-    transform: WorldTransform,
-    entry: &Entry,
-) -> Result<Vec<([i32; 3], Block)>, String> {
+fn build(glb: &[u8], transform: WorldTransform, entry: &Entry) -> Built {
+    let (voxels, measures, outline) = convert(glb, transform, entry)?;
+    let positions: Vec<[i32; 3]> = voxels.iter().map(|(p, _)| *p).collect();
+    gate::check(&positions, &outline, &measures)?;
+    Ok(voxels)
+}
+
+type Converted = (Vec<([i32; 3], Block)>, Measures, Vec<Vec<[f64; 2]>>);
+
+/// The model's voxels and blocks, what the gate measures of them, and its outline in the world.
+fn convert(glb: &[u8], transform: WorldTransform, entry: &Entry) -> Result<Converted, String> {
     let (voxels, materials) = voxelize_glb_materials(glb, transform)?;
     if voxels.is_empty() {
         return Err("no voxels".into());
@@ -131,6 +137,7 @@ fn build(
             .iter()
             .zip(&totals)
             .any(|(k, &t)| matches!(k, Material::Glass(_)) && t > 0.0),
+        needs_openings: entry.kind == Kind::Building,
         ..Default::default()
     };
     let weight = |i: usize, w: f32| match kinds[i] {
@@ -138,6 +145,7 @@ fn build(
         _ => w,
     };
     let mut out = Vec::with_capacity(voxels.len());
+    let mut glass = Vec::with_capacity(voxels.len());
     for (pos, votes) in voxels {
         let pick = votes
             .iter()
@@ -160,11 +168,12 @@ fn build(
                 STONE_BRICKS
             }
         };
-        if pick.is_some_and(|i| matches!(kinds[i], Material::Glass(_))) {
-            measures.glass_blocks += 1;
-        }
+        let is_glass = pick.is_some_and(|i| matches!(kinds[i], Material::Glass(_)));
+        measures.glass_blocks += usize::from(is_glass);
+        glass.push(is_glass);
         out.push((pos, block));
     }
+    (measures.wall_cells, measures.lit_wall_cells) = wall_openings(&out, &glass, OPENING_REACH);
     let outline: Vec<Vec<[f64; 2]>> = entry
         .outline
         .iter()
@@ -177,9 +186,42 @@ fn build(
                 .collect()
         })
         .collect();
-    let positions: Vec<[i32; 3]> = out.iter().map(|(p, _)| *p).collect();
-    gate::check(&positions, &outline, &measures)?;
-    Ok(out)
+    Ok((out, measures, outline))
+}
+
+/// How far along and up a wall a pane lights it: a bay and a storey either side.
+const OPENING_REACH: (i32, i32) = (4, 2);
+
+/// Wall cells (open air beside them, below their column's top) and those within `reach` of glass.
+fn wall_openings(out: &[([i32; 3], Block)], glass: &[bool], reach: (i32, i32)) -> (usize, usize) {
+    let filled: HashSet<[i32; 3]> = out.iter().map(|(p, _)| *p).collect();
+    let panes: HashSet<[i32; 3]> = out
+        .iter()
+        .zip(glass)
+        .filter(|(_, &g)| g)
+        .map(|((p, _), _)| *p)
+        .collect();
+    let mut tops: HashMap<(i32, i32), i32> = HashMap::new();
+    for ([x, y, z], _) in out {
+        let t = tops.entry((*x, *z)).or_insert(*y);
+        *t = (*t).max(*y);
+    }
+    let (r, ry) = reach;
+    let (mut walls, mut lit) = (0, 0);
+    for (p, _) in out {
+        let open = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .any(|(dx, dz)| !filled.contains(&[p[0] + dx, p[1], p[2] + dz]));
+        if !open || tops[&(p[0], p[2])] <= p[1] {
+            continue;
+        }
+        walls += 1;
+        let near = (-ry..=ry).any(|dy| {
+            (-r..=r).any(|dx| (-r..=r).any(|dz| panes.contains(&[p[0] + dx, p[1] + dy, p[2] + dz])))
+        });
+        lit += usize::from(near);
+    }
+    (walls, lit)
 }
 
 /// Finds the indexed models whose elements are in the area, fetches and voxelises them, and
@@ -190,6 +232,26 @@ pub fn prescan(
     llbbox: LLBBox,
     args: &Args,
 ) -> PrescanResult {
+    prescan_with(
+        &INDEX,
+        elements,
+        already_suppressed,
+        area_of(llbbox, args),
+        |e, transform| {
+            let glb = fetch_glb(e, &INDEX.stamp).map_err(|err| {
+                if matches!(err, FetchError::Failed(_)) {
+                    crate::net::note_uncached("3D models (ImmersiveMap)");
+                }
+                err.to_string()
+            })?;
+            build(&glb, transform, e)
+        },
+        |e| transform_for(e, llbbox, args),
+    )
+}
+
+/// The area in world blocks: min x, min z, max x, max z.
+fn area_of(llbbox: LLBBox, args: &Args) -> [f64; 4] {
     let (lo, hi) = (llbbox.min(), llbbox.max());
     let corners = [
         (lo.lat(), lo.lng()),
@@ -209,33 +271,25 @@ pub fn prescan(
             ];
         }
     }
-    prescan_with(
-        &INDEX,
-        elements,
-        already_suppressed,
-        area,
-        |e, transform| {
-            let glb = fetch_glb(e, &INDEX.stamp).map_err(|err| {
-                if matches!(err, FetchError::Failed(_)) {
-                    crate::net::note_uncached("3D models (ImmersiveMap)");
-                }
-                err.to_string()
-            })?;
-            build(&glb, transform, e)
-        },
-        |e| {
-            crate::landmarks::world_anchor(e.lat, e.lon, llbbox, args)
-                .map(|(x, z)| world_transform(args, x, z))
-        },
-    )
+    area
 }
 
-/// Whether the model's bounds reach into `area` (min x, min z, max x, max z): a relation the
-/// parser keeps can list a building far outside it.
+/// The model's place from its own coordinates, so every area and every One World piece puts it
+/// in the same spot whatever part of its buildings they keep.
+fn transform_for(entry: &Entry, llbbox: LLBBox, args: &Args) -> Option<WorldTransform> {
+    crate::landmarks::world_anchor(entry.lat, entry.lon, llbbox, args)
+        .map(|(x, z)| world_transform(args, x, z))
+}
+
+/// Whether the model or one of the buildings it replaces reaches into `area` (min x, min z,
+/// max x, max z). A piece its buildings reach places it too, so none of them is drawn there; a
+/// relation the parser keeps can list a building far outside.
 fn reaches(entry: &Entry, transform: &WorldTransform, area: [f64; 4]) -> bool {
     let b = entry.bounds;
+    let corners = [(b[0], b[1]), (b[3], b[1]), (b[0], b[4]), (b[3], b[4])];
+    let rings = entry.outline.iter().flatten().map(|&[e, n]| (e, n));
     let (mut x0, mut z0, mut x1, mut z1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for (e, n) in [(b[0], b[1]), (b[3], b[1]), (b[0], b[4]), (b[3], b[4])] {
+    for (e, n) in corners.into_iter().chain(rings) {
         let p = transform.apply([e as f32, 0.0, -n as f32]);
         let (x, z) = (f64::from(p[0]), f64::from(p[2]));
         (x0, z0, x1, z1) = (x0.min(x), z0.min(z), x1.max(x), z1.max(z));
