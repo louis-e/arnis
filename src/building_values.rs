@@ -14,7 +14,9 @@
 //!   "roof": {"shape": "gabled", "orientation": "along",
 //!            "material": {"cls": "roof_tiles", "rgb": "#8b3a2a"}},
 //!   "shop": true,
-//!   "year": 1897                      or "decade": 1890
+//!   "year": 1897,                     or "decade": 1890
+//!   "window_surround": "frames",      none, frames or shutters
+//!   "balconies": "some"               none, some or all
 //! }]}
 //! ```
 //!
@@ -53,6 +55,10 @@ pub const VERSION: u32 = 1;
 pub const MARKER: &str = "arnis:values";
 /// Set where a record saw no shop; only the ground floor reads it.
 pub const NO_SHOP: &str = "arnis:no_shop";
+/// What a record saw dressing the windows: `none`, `frames` or `shutters`.
+pub const WINDOW_SURROUND: &str = "arnis:window_surround";
+/// How many balconies a record saw: `none`, `some` or `all`.
+pub const BALCONIES: &str = "arnis:balconies";
 const BUCKET: f64 = 32.0;
 /// Bucket cells past which an outline is kept beside the grid, not in it.
 const WIDE_CELLS: i64 = 4096;
@@ -88,6 +94,8 @@ pub struct Record {
     pub shop: Option<bool>,
     pub year: Option<i32>,
     pub decade: Option<i32>,
+    pub window_surround: Option<String>,
+    pub balconies: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,7 +123,7 @@ struct InMap {
 }
 
 /// Which of a record's values a pass writes: those parts inherit go into the map before it is
-/// parsed, storeys, the roof's form and the shop after the laser and Overture.
+/// parsed, storeys, the roof's form, the shop and the facade details after the laser and Overture.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Stage {
     Map,
@@ -133,6 +141,8 @@ impl Stage {
                 | "roof:levels"
                 | "shop"
                 | NO_SHOP
+                | WINDOW_SURROUND
+                | BALCONIES
         );
         match self {
             Stage::Map => !measured,
@@ -1093,6 +1103,21 @@ fn write(
         }
     }
 
+    let details = [
+        (
+            WINDOW_SURROUND,
+            &record.window_surround,
+            ["none", "frames", "shutters"],
+        ),
+        (BALCONIES, &record.balconies, ["none", "some", "all"]),
+    ];
+    for (key, word, words) in details {
+        let word = word.as_deref().map(|w| w.trim().to_ascii_lowercase());
+        if let Some(word) = word.filter(|w| words.contains(&w.as_str()) && open(key)) {
+            new.push((key, word));
+        }
+    }
+
     new.retain(|(k, _)| stage.takes(k));
     let keys = new.iter().map(|(k, _)| *k).collect();
     for (k, v) in new {
@@ -1451,6 +1476,65 @@ mod tests {
     }
 
     #[test]
+    fn window_surround_and_balconies_take_known_words_where_open() {
+        let rec = r#"{"window_surround": " Shutters ", "balconies": "all"}"#;
+        let tags = written(&[("building", "yes")], rec);
+        assert_eq!(get(&tags, WINDOW_SURROUND), Some("shutters"));
+        assert_eq!(get(&tags, BALCONIES), Some("all"));
+        for (surround, balconies) in [("none", "none"), ("frames", "some")] {
+            let rec = format!(r#"{{"window_surround": "{surround}", "balconies": "{balconies}"}}"#);
+            let tags = written(&[("building", "yes")], &rec);
+            assert_eq!(get(&tags, WINDOW_SURROUND), Some(surround));
+            assert_eq!(get(&tags, BALCONIES), Some(balconies));
+        }
+        let unknown = r#"{"window_surround": "blinds", "balconies": "many"}"#;
+        let tags = written(&[("building", "yes")], unknown);
+        assert_eq!(
+            (get(&tags, WINDOW_SURROUND), get(&tags, BALCONIES)),
+            (None, None)
+        );
+        let mapped = [
+            ("building", "yes"),
+            (WINDOW_SURROUND, "frames"),
+            (BALCONIES, "none"),
+        ];
+        let tags = written(&mapped, rec);
+        assert_eq!(get(&tags, WINDOW_SURROUND), Some("frames"));
+        assert_eq!(get(&tags, BALCONIES), Some("none"));
+    }
+
+    #[test]
+    fn window_surround_and_balconies_wait_for_the_parsed_building() {
+        let rec = record(r#"{"window_surround": "frames", "balconies": "some"}"#);
+        let mut tags = tag_map(&[("building", "yes")]);
+        assert!(write(&rec, &mut tags, false, Stage::Map).is_empty());
+        assert_eq!(
+            write(&rec, &mut tags, false, Stage::Measured),
+            vec![WINDOW_SURROUND, BALCONIES]
+        );
+        let mut elements = vec![ProcessedElement::Way(rect_way(
+            1,
+            0,
+            0,
+            9,
+            9,
+            &[("building", "yes")],
+        ))];
+        let v = values(&[(
+            r#"{"levels": 2, "window_surround": "none", "balconies": "all"}"#,
+            (4.0, 4.0),
+        )]);
+        assert_eq!(v.apply_quietly(&mut elements, &world(), 1.0).written, 3);
+        let tags = elements[0].tags();
+        assert_eq!(
+            get(tags, MARKER),
+            Some("building:levels,arnis:window_surround,arnis:balconies")
+        );
+        assert_eq!(get(tags, WINDOW_SURROUND), Some("none"));
+        assert_eq!(get(tags, BALCONIES), Some("all"));
+    }
+
+    #[test]
     fn parts_take_the_values_of_their_building_as_mapped_tags() {
         let node = |id: u64, lat: f64, lon: f64| OsmElement {
             r#type: "node".into(),
@@ -1491,7 +1575,7 @@ mod tests {
         let (transformer, xzbbox) = spec.transformer(&bbox).unwrap();
         let rec = record(
             r##"{"osm": "way/10", "anchor": [0.00405, 0.00405], "building": "retail",
-                 "levels": 2, "wall": {"cls": "plaster", "rgb": "#f0e0d0"}}"##,
+                 "levels": 2, "wall": {"cls": "plaster", "rgb": "#f0e0d0"}, "balconies": "all"}"##,
         );
         let mut v = BuildingValues::place(vec![rec], |lat, lon| {
             LLPoint::new(lat, lon)
@@ -1510,19 +1594,22 @@ mod tests {
         };
         let plain = tags(&parsed, 11);
         assert_eq!(get(&plain, "building:part"), Some("retail"));
+        assert_eq!(get(&plain, BALCONIES), None);
         assert_eq!(get(&plain, "building:material"), Some("plaster"));
         assert_eq!(get(&plain, "building:colour"), Some("#f0e0d0"));
         let red = tags(&parsed, 12);
         assert_eq!(get(&red, "building:colour"), Some("red"));
-        // Storeys wait for the laser and Overture, after parsing.
+        // Storeys and facade details wait for the laser and Overture, after parsing.
         assert_eq!(get(&tags(&parsed, 10), "building:levels"), None);
+        assert_eq!(get(&tags(&parsed, 10), BALCONIES), None);
         let applied = v.apply_quietly(&mut parsed, &xzbbox, 1.0);
-        assert_eq!((applied.by_id, applied.written), (1, 4));
+        assert_eq!((applied.by_id, applied.written), (1, 5));
         let outline = tags(&parsed, 10);
         assert_eq!(get(&outline, "building:levels"), Some("2"));
+        assert_eq!(get(&outline, BALCONIES), Some("all"));
         assert_eq!(
             get(&outline, MARKER),
-            Some("building,building:material,building:colour,building:levels")
+            Some("building,building:material,building:colour,building:levels,arnis:balconies")
         );
     }
 
