@@ -12,8 +12,8 @@ use crate::land_cover::osm_land_override::{
     is_water_area_way, land_line_half_width, over_water_half_width, relation_rings, set_bit,
     stamp_channel, stamp_line, GridMap,
 };
-use crate::land_cover::{compute_water_distance, LandCoverData, LC_BUILT_UP, LC_WATER};
-use crate::osm_parser::{ProcessedElement, ProcessedWay};
+use crate::land_cover::{water_distance_after_drop, LandCoverData, LC_BUILT_UP, LC_WATER};
+use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 
 /// Share of a region under OSM roads and buildings from which it is land.
 const MIN_LAND_SHARE: f64 = 0.3;
@@ -31,6 +31,9 @@ const MAX_RELAX_ROUNDS: usize = 2_000;
 
 /// Largest change in a round, in blocks, at which the refilled ground has settled.
 const RELAX_TOLERANCE: f32 = 0.01;
+
+/// Side of the tiles that tell which OSM elements lie near a patch, in cells.
+const TILE: usize = 64;
 
 /// Turns water ESA alone sees back to land where OSM maps land over it, and returns the cells.
 /// `terrain`, the heights on the land cover's grid and their blocks per metre, gets back the
@@ -50,11 +53,9 @@ pub fn drop_unmapped_water(
     if width < 2 || height < 2 || world_width < 2 || world_height < 2 {
         return 0;
     }
-    let n = width * height;
-    let words = n.div_ceil(64);
-    let grid = &land_cover.grid;
-    let is_water = |i: usize| grid[i / width][i % width] == LC_WATER;
-    if !(0..n).any(is_water) {
+    let words = (width * height).div_ceil(64);
+    let water = water_bits(&land_cover.grid, width, height);
+    if water.iter().all(|&w| w == 0) {
         return 0;
     }
     let map = GridMap {
@@ -67,61 +68,48 @@ pub fn drop_unmapped_water(
         ox: 0.0,
         oz: 0.0,
     };
-
-    let (areas, lines) = mapped_water(elements, &map, xzbbox, channels);
     let band = band_cells(land_cover.cells_per_meter);
-    let near_area = dilate(n, width, height, band, |i| get_bit(&areas, i), is_water);
-    let near_line = dilate(n, width, height, band, |i| get_bit(&lines, i), is_water);
-    let by_area = |i: usize| get_bit(&areas, i) || get_bit(&near_area, i);
-    let by_line = |i: usize| get_bit(&lines, i) || get_bit(&near_line, i);
-    let unmapped = |i: usize| is_water(i) && !by_area(i) && !by_line(i);
-    // The channel's own cells count before the water override has drawn them in.
-    let by_line_only = |i: usize| (is_water(i) || get_bit(&lines, i)) && !by_area(i) && by_line(i);
-    if !(0..n).any(unmapped) {
+    let (unmapped, channel) = unmapped_water(&water, elements, &map, xzbbox, channels, band);
+    let cell_m2 = land_cover.cells_per_meter * land_cover.cells_per_meter;
+    let too_big = |cells: usize| cells as f64 / cell_m2 > MAX_REGION_M2;
+    let mut seen = vec![0u64; words];
+    let patches = candidate_patches(&unmapped, &channel, &mut seen, (width, height), too_big);
+    drop(channel);
+    if patches.is_empty() {
         return 0;
     }
-    let land = mapped_land(elements, &map, xzbbox, scale);
-    let cell_m2 = land_cover.cells_per_meter * land_cover.cells_per_meter;
+    let near = PatchTiles::new(&patches, width, height);
+    let land = mapped_land(elements, &map, xzbbox, scale, &near);
 
-    let mut seen = vec![0u64; words];
     let mut drop_cells: Vec<u32> = Vec::new();
-    let mut dropped_regions = 0usize;
-    for start in 0..n {
-        if get_bit(&seen, start) || !unmapped(start) {
-            continue;
-        }
-        let part = flood(
-            start,
+    let mut boxes: Vec<Bounds> = Vec::new();
+    let mut cells: Vec<u32> = Vec::new();
+    for patch in &patches {
+        cells.clear();
+        let on_land = gather(
+            patch.start,
             &mut seen,
-            (width, height),
+            &unmapped,
             &land,
-            unmapped,
-            by_line_only,
+            (width, height),
+            &mut cells,
         );
-        // Water at the edge of the area may go on past it, and a centreline only guesses how
-        // wide its channel is, so the water past it may be the channel's own.
-        if part.on_edge || part.by_channel {
-            continue;
-        }
-        let area_m2 = part.cells.len() as f64 / cell_m2;
+        let area_m2 = cells.len() as f64 / cell_m2;
         let share = if area_m2 > LARGE_REGION_M2 {
             LARGE_LAND_SHARE
         } else {
             MIN_LAND_SHARE
         };
-        if area_m2 <= MAX_REGION_M2 && part.on_land as f64 >= share * part.cells.len() as f64 {
-            dropped_regions += 1;
-            drop_cells.extend_from_slice(&part.cells);
+        if on_land as f64 >= share * cells.len() as f64 {
+            boxes.push(patch.bounds);
+            drop_cells.extend_from_slice(&cells);
         }
     }
+    drop((unmapped, seen, land, cells));
     if drop_cells.is_empty() {
         return 0;
     }
 
-    let mut was_water = vec![0u64; words];
-    for i in (0..n).filter(|&i| is_water(i)) {
-        set_bit(&mut was_water, i);
-    }
     let mut dropped = vec![0u64; words];
     for &i in &drop_cells {
         set_bit(&mut dropped, i as usize);
@@ -137,69 +125,283 @@ pub fn drop_unmapped_water(
         let reach = (crate::elevation::COASTAL_PULL_M * land_cover.cells_per_meter).round();
         let reach = reach.clamp(0.0, u16::MAX as f64 - 1.0) as usize;
         let cliff = (crate::elevation::MAX_PULL_DROP_M * blocks_per_meter) as f32;
-        refill_ground(
-            heights,
-            &land_cover.grid,
-            &dropped,
-            &was_water,
-            (width, height),
+        let pulled = Pull {
+            dropped: &dropped,
+            was_water: &water,
             reach,
             cliff,
-        );
+        };
+        refill_ground(heights, &land_cover.grid, &pulled, (width, height), &boxes);
     }
-    land_cover.water_distance = compute_water_distance(&land_cover.grid, width, height);
+    water_distance_after_drop(
+        &land_cover.grid,
+        &mut land_cover.water_distance,
+        width,
+        &drop_cells,
+    );
     land_cover.invalidate_water_blend_grid();
     eprintln!(
         "Unmapped water: returned {} region(s) ({} cells) under OSM roads and buildings to land",
-        dropped_regions,
+        boxes.len(),
         drop_cells.len()
     );
     drop_cells.len()
 }
 
-/// A patch of unmapped water: its cells, how many OSM covers with land, and whether it reaches
-/// the edge of the area or water only a waterway's centreline accounts for.
-struct Flood {
-    cells: Vec<u32>,
-    on_land: usize,
-    on_edge: bool,
-    by_channel: bool,
+/// The cells of a grid, inclusive on both ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bounds {
+    x0: usize,
+    z0: usize,
+    x1: usize,
+    z1: usize,
 }
 
-fn flood(
+impl Bounds {
+    fn grow(self, by: usize, width: usize, height: usize) -> Bounds {
+        Bounds {
+            x0: self.x0.saturating_sub(by),
+            z0: self.z0.saturating_sub(by),
+            x1: (self.x1 + by).min(width - 1),
+            z1: (self.z1 + by).min(height - 1),
+        }
+    }
+}
+
+/// A patch of unmapped water that may go back to land: its first cell and its bounds.
+struct Patch {
     start: usize,
+    bounds: Bounds,
+}
+
+fn water_bits(grid: &[Vec<u8>], width: usize, height: usize) -> Vec<u64> {
+    let mut bits = vec![0u64; (width * height).div_ceil(64)];
+    for (z, row) in grid.iter().take(height).enumerate() {
+        for (x, _) in row
+            .iter()
+            .take(width)
+            .enumerate()
+            .filter(|c| *c.1 == LC_WATER)
+        {
+            set_bit(&mut bits, z * width + x);
+        }
+    }
+    bits
+}
+
+/// Water no OSM water accounts for, and the water only a waterway's centreline accounts for.
+fn unmapped_water(
+    water: &[u64],
+    elements: &[ProcessedElement],
+    map: &GridMap,
+    xzbbox: &XZBBox,
+    channels: ChannelShape,
+    band: i32,
+) -> (Vec<u64>, Vec<u64>) {
+    let (mut areas, mut lines) = mapped_water(elements, map, xzbbox, channels);
+    let (width, height) = (map.width, map.height);
+    let n = width * height;
+    let is_water = |i: usize| get_bit(water, i);
+    let near_area = dilate(n, width, height, band, |i| get_bit(&areas, i), is_water);
+    let near_line = dilate(n, width, height, band, |i| get_bit(&lines, i), is_water);
+    for w in 0..water.len() {
+        let by_area = areas[w] | near_area[w];
+        let by_line = lines[w] | near_line[w];
+        // The channel's own cells count before the water override has drawn them in.
+        lines[w] = (water[w] | lines[w]) & !by_area & by_line;
+        areas[w] = water[w] & !by_area & !by_line;
+    }
+    (areas, lines)
+}
+
+/// Every patch of unmapped water that may go back to land. Water at the edge of the area may
+/// go on past it, and a centreline only guesses how wide its channel is, so water touching
+/// either stays, as does a patch too big for a shadow. Each patch is filled a row at a time
+/// and keeps no cells, so the open sea costs little; every unmapped cell ends up `seen`.
+fn candidate_patches(
+    unmapped: &[u64],
+    channel: &[u64],
     seen: &mut [u64],
     (width, height): (usize, usize),
-    land: &[u64],
-    unmapped: impl Fn(usize) -> bool,
-    by_line_only: impl Fn(usize) -> bool,
-) -> Flood {
-    let mut out = Flood {
-        cells: Vec::new(),
-        on_land: 0,
-        on_edge: false,
-        by_channel: false,
-    };
-    let mut queue = VecDeque::from([start as u32]);
-    set_bit(seen, start);
-    while let Some(i) = queue.pop_front() {
-        let i = i as usize;
-        let (x, z) = (i % width, i / width);
-        out.cells.push(i as u32);
-        out.on_land += usize::from(get_bit(land, i));
-        out.on_edge |= x == 0 || z == 0 || x + 1 == width || z + 1 == height;
-        for j in neighbours(i, width, height) {
-            if unmapped(j) {
-                if !get_bit(seen, j) {
-                    set_bit(seen, j);
-                    queue.push_back(j as u32);
-                }
-            } else if by_line_only(j) {
-                out.by_channel = true;
+    too_big: impl Fn(usize) -> bool,
+) -> Vec<Patch> {
+    let open = |seen: &[u64], i: usize| get_bit(unmapped, i) && !get_bit(seen, i);
+    let any_channel = |from: usize, to: usize| (from..=to).any(|i| get_bit(channel, i));
+    let mut out = Vec::new();
+    let mut stack: Vec<u32> = Vec::new();
+    let mut w = 0;
+    while w < unmapped.len() {
+        let free = unmapped[w] & !seen[w];
+        if free == 0 {
+            w += 1;
+            continue;
+        }
+        let start = (w << 6) + free.trailing_zeros() as usize;
+        let (x, z) = (start % width, start / width);
+        let mut bounds = Bounds {
+            x0: x,
+            z0: z,
+            x1: x,
+            z1: z,
+        };
+        let (mut cells, mut keep) = (0usize, true);
+        stack.push(start as u32);
+        while let Some(s) = stack.pop() {
+            let s = s as usize;
+            if get_bit(seen, s) {
+                continue;
             }
+            let (z, row) = (s / width, s / width * width);
+            let (mut xl, mut xr) = (s - row, s - row);
+            while xl > 0 && open(seen, row + xl - 1) {
+                xl -= 1;
+            }
+            while xr + 1 < width && open(seen, row + xr + 1) {
+                xr += 1;
+            }
+            for x in xl..=xr {
+                set_bit(seen, row + x);
+            }
+            cells += xr - xl + 1;
+            if keep {
+                // The edge first, so the reads past the span stay inside the grid.
+                let edge = xl == 0 || xr + 1 == width || z == 0 || z + 1 == height;
+                keep = !edge
+                    && !get_bit(channel, row + xl - 1)
+                    && !get_bit(channel, row + xr + 1)
+                    && !any_channel(row - width + xl, row - width + xr)
+                    && !any_channel(row + width + xl, row + width + xr)
+                    && !too_big(cells);
+                bounds.x0 = bounds.x0.min(xl);
+                bounds.x1 = bounds.x1.max(xr);
+                bounds.z0 = bounds.z0.min(z);
+                bounds.z1 = bounds.z1.max(z);
+            }
+            for nz in [z.wrapping_sub(1), z + 1] {
+                if nz >= height {
+                    continue;
+                }
+                let next = nz * width;
+                let mut x = xl;
+                while x <= xr {
+                    if open(seen, next + x) {
+                        stack.push((next + x) as u32);
+                        while x <= xr && open(seen, next + x) {
+                            x += 1;
+                        }
+                    } else {
+                        x += 1;
+                    }
+                }
+            }
+        }
+        if keep {
+            out.push(Patch { start, bounds });
         }
     }
     out
+}
+
+/// Walks a patch breadth first from its first cell, clearing `seen` behind it, and returns
+/// how many of its cells OSM covers with land.
+fn gather(
+    start: usize,
+    seen: &mut [u64],
+    unmapped: &[u64],
+    land: &[u64],
+    (width, height): (usize, usize),
+    cells: &mut Vec<u32>,
+) -> usize {
+    let mut on_land = 0;
+    let mut queue = VecDeque::from([start as u32]);
+    clear_bit(seen, start);
+    while let Some(i) = queue.pop_front() {
+        let i = i as usize;
+        cells.push(i as u32);
+        on_land += usize::from(get_bit(land, i));
+        for j in neighbours(i, width, height) {
+            if get_bit(unmapped, j) && get_bit(seen, j) {
+                clear_bit(seen, j);
+                queue.push_back(j as u32);
+            }
+        }
+    }
+    on_land
+}
+
+/// Which tiles of the grid hold a patch, as a summed-area table, so the OSM elements far
+/// from every patch are skipped.
+struct PatchTiles {
+    cols: usize,
+    rows: usize,
+    sums: Vec<u32>,
+}
+
+impl PatchTiles {
+    fn new(patches: &[Patch], width: usize, height: usize) -> Self {
+        let (cols, rows) = (width.div_ceil(TILE), height.div_ceil(TILE));
+        let mut sums = vec![0u32; (cols + 1) * (rows + 1)];
+        for b in patches.iter().map(|p| p.bounds) {
+            for tz in b.z0 / TILE..=b.z1 / TILE {
+                for tx in b.x0 / TILE..=b.x1 / TILE {
+                    sums[(tz + 1) * (cols + 1) + tx + 1] = 1;
+                }
+            }
+        }
+        for tz in 1..=rows {
+            for tx in 1..=cols {
+                let i = tz * (cols + 1) + tx;
+                sums[i] += sums[i - 1] + sums[i - cols - 1] - sums[i - cols - 2];
+            }
+        }
+        PatchTiles { cols, rows, sums }
+    }
+
+    /// Whether anything drawn from these nodes, `half` blocks either side, can reach a patch.
+    fn near<'a>(
+        &self,
+        map: &GridMap,
+        nodes: impl IntoIterator<Item = &'a ProcessedNode>,
+        half: i32,
+    ) -> bool {
+        let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for node in nodes {
+            x0 = x0.min(node.x);
+            z0 = z0.min(node.z);
+            x1 = x1.max(node.x);
+            z1 = z1.max(node.z);
+        }
+        if x0 > x1 {
+            return false;
+        }
+        let half = half.max(0);
+        // A cell more on every side for the rounding of the stamps.
+        let lo_x = map.gx(x0.saturating_sub(half)).floor() - 1.0;
+        let lo_z = map.gz(z0.saturating_sub(half)).floor() - 1.0;
+        let hi_x = map.gx(x1.saturating_add(half)).ceil() + 1.0;
+        let hi_z = map.gz(z1.saturating_add(half)).ceil() + 1.0;
+        let (cols, rows) = (self.cols as f64, self.rows as f64);
+        let tile = TILE as f64;
+        let (tx0, tz0) = (
+            (lo_x / tile).floor().max(0.0),
+            (lo_z / tile).floor().max(0.0),
+        );
+        let (tx1, tz1) = (
+            (hi_x / tile).floor().min(cols - 1.0),
+            (hi_z / tile).floor().min(rows - 1.0),
+        );
+        if tx0 > tx1 || tz0 > tz1 {
+            return false;
+        }
+        let (tx0, tz0, tx1, tz1) = (
+            tx0 as usize,
+            tz0 as usize,
+            tx1 as usize + 1,
+            tz1 as usize + 1,
+        );
+        let at = |tx: usize, tz: usize| self.sums[tz * (self.cols + 1) + tx];
+        at(tx1, tz1) + at(tx0, tz0) > at(tx0, tz1) + at(tx1, tz0)
+    }
 }
 
 /// Cells OSM maps as water: water areas, marinas and fountains, then the channels of waterways.
@@ -247,12 +449,14 @@ fn mapped_water(
 }
 
 /// Cells under OSM's own roads, rails, buildings, squares and car parks, but not on a bridge
-/// or a pier. Overture's footprints are left out: some are boats.
+/// or a pier. Overture's footprints are left out: some are boats. Only cells near a patch
+/// are filled in.
 fn mapped_land(
     elements: &[ProcessedElement],
     map: &GridMap,
     xzbbox: &XZBBox,
     scale: f64,
+    near: &PatchTiles,
 ) -> Vec<u64> {
     let words = (map.width * map.height).div_ceil(64);
     let mut land = vec![0u64; words];
@@ -267,17 +471,21 @@ fn mapped_land(
                     continue;
                 }
                 if let Some(half) = over_water_half_width(way, scale) {
-                    stamp_line(&mut over_water, &way.nodes, half, map, xzbbox);
-                    fill_closed(&mut over_water, way, map, xzbbox);
+                    if near.near(map, &way.nodes, half) {
+                        stamp_line(&mut over_water, &way.nodes, half, map, xzbbox);
+                        fill_closed(&mut over_water, way, map, xzbbox);
+                    }
                 } else if let Some(half) = land_line_half_width(way, scale) {
-                    stamp_line(&mut land, &way.nodes, half, map, xzbbox);
-                } else if is_land_area(&way.tags) {
+                    if near.near(map, &way.nodes, half) {
+                        stamp_line(&mut land, &way.nodes, half, map, xzbbox);
+                    }
+                } else if is_land_area(&way.tags) && near.near(map, &way.nodes, 0) {
                     fill_closed(&mut land, way, map, xzbbox);
                 }
             }
             ProcessedElement::Relation(rel) if is_land_area(&rel.tags) => {
                 let rings = relation_rings(rel, xzbbox);
-                if !rings.is_empty() {
+                if near.near(map, rings.iter().flatten(), 0) {
                     fill_rings(&mut land, &rings, map);
                 }
             }
@@ -400,60 +608,41 @@ fn take_nearest_land_class(
     }
 }
 
+/// What the coastal pull did: it ran from the water cells, bending land within `reach` cells
+/// toward the nearest unless it stood more than `cliff` blocks above it.
+struct Pull<'a> {
+    dropped: &'a [u64],
+    was_water: &'a [u64],
+    reach: usize,
+    cliff: f32,
+}
+
+/// A neighbour of a refilled cell: another refilled cell, by its place in the walk, or ground
+/// that stays.
+#[derive(Clone, Copy)]
+enum Side {
+    Refilled(u32),
+    Fixed(f32),
+}
+
 /// Refills the ground the leveling flattened under dropped water, and the land the coastal pull
 /// bent toward it, as a smooth surface spanned by the land around.
 fn refill_ground(
     heights: &mut [Vec<f32>],
     grid: &[Vec<u8>],
-    dropped: &[u64],
-    was_water: &[u64],
+    pull: &Pull,
     (width, height): (usize, usize),
-    reach: usize,
-    cliff: f32,
+    boxes: &[Bounds],
 ) {
     if heights.len() < height || heights.iter().take(height).any(|r| r.len() < width) {
         return;
     }
-    let n = width * height;
-    let words = n.div_ceil(64);
+    let words = (width * height).div_ceil(64);
     let height_at = |heights: &[Vec<f32>], i: usize| heights[i / width][i % width];
-    let mut unknown = dropped.to_vec();
-    if reach > 0 {
-        // The pull's own walk: each cell takes the level of the nearest water, and land whose
-        // nearest water was dropped was pulled toward it unless it stood a cliff above.
-        let mut dist = vec![u16::MAX; n];
-        let mut level = vec![0f32; n];
-        let mut by_dropped = vec![0u64; words];
-        let mut queue: VecDeque<u32> = VecDeque::new();
-        for i in (0..n).filter(|&i| get_bit(was_water, i)) {
-            dist[i] = 0;
-            level[i] = height_at(heights, i);
-            if get_bit(dropped, i) {
-                set_bit(&mut by_dropped, i);
-            }
-            queue.push_back(i as u32);
-        }
-        while let Some(i) = queue.pop_front() {
-            let i = i as usize;
-            if dist[i] as usize >= reach {
-                continue;
-            }
-            for j in neighbours(i, width, height) {
-                if dist[j] == u16::MAX {
-                    dist[j] = dist[i] + 1;
-                    level[j] = level[i];
-                    if get_bit(&by_dropped, i) {
-                        set_bit(&mut by_dropped, j);
-                    }
-                    queue.push_back(j as u32);
-                }
-            }
-        }
-        for i in 0..n {
-            let pulled = height_at(heights, i) - level[i] <= cliff;
-            if dist[i] > 0 && get_bit(&by_dropped, i) && pulled {
-                set_bit(&mut unknown, i);
-            }
+    let mut unknown = pull.dropped.to_vec();
+    if pull.reach > 0 {
+        for &b in boxes {
+            mark_pulled_land(&mut unknown, heights, pull, (width, height), b);
         }
     }
     let known = |heights: &[Vec<f32>], i: usize| {
@@ -462,7 +651,7 @@ fn refill_ground(
             && height_at(heights, i).is_finite()
     };
     // Near the edge of the area the old ground stays, as a neighbouring area still has it.
-    let taper = reach.max(1) as f32;
+    let taper = pull.reach.max(1) as f32;
     let edge_weight = |i: usize| {
         let (x, z) = (i % width, i / width);
         let from_edge = x.min(z).min(width - 1 - x).min(height - 1 - z);
@@ -475,10 +664,16 @@ fn refill_ground(
     let mut order: Vec<u32> = Vec::new();
     let mut before: Vec<f32> = Vec::new();
     let mut queue: VecDeque<(u32, usize)> = VecDeque::new();
-    for start in 0..n {
-        if !get_bit(&unknown, start) || get_bit(&seen, start) {
+    let mut sides: Vec<Side> = Vec::new();
+    let mut starts: Vec<u32> = Vec::new();
+    let mut w = 0;
+    while w < words {
+        let free = unknown[w] & !seen[w];
+        if free == 0 {
+            w += 1;
             continue;
         }
+        let start = (w << 6) + free.trailing_zeros() as usize;
         patch.clear();
         set_bit(&mut seen, start);
         patch.push(start as u32);
@@ -524,28 +719,54 @@ fn refill_ground(
                 }
             }
         }
+        // Each cell's neighbours once, in the walk's order: another refilled cell or fixed ground.
+        let slot: HashMap<u32, u32> = order
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| (i, k as u32))
+            .collect();
+        sides.clear();
+        starts.clear();
+        for &i in &order {
+            starts.push(sides.len() as u32);
+            for j in neighbours(i as usize, width, height) {
+                if get_bit(&filled, j) {
+                    sides.push(Side::Refilled(slot[&(j as u32)]));
+                } else if known(heights, j) {
+                    sides.push(Side::Fixed(height_at(heights, j)));
+                }
+            }
+        }
+        starts.push(sides.len() as u32);
+        let mut surface: Vec<f32> = order
+            .iter()
+            .map(|&i| height_at(heights, i as usize))
+            .collect();
         // Over-relaxed Gauss-Seidel, the factor that settles a patch this deep fastest.
         let omega = 2.0 / (1.0 + (std::f32::consts::PI / (2 * depth + 2) as f32).sin());
         let omega = omega.clamp(1.0, 1.95);
         for _ in 0..MAX_RELAX_ROUNDS {
             let mut largest = 0f32;
-            for &i in &order {
-                let i = i as usize;
+            for k in 0..surface.len() {
                 let (mut sum, mut count) = (0f32, 0f32);
-                for j in neighbours(i, width, height) {
-                    if get_bit(&filled, j) || known(heights, j) {
-                        sum += height_at(heights, j);
-                        count += 1.0;
-                    }
+                for side in &sides[starts[k] as usize..starts[k + 1] as usize] {
+                    sum += match *side {
+                        Side::Refilled(j) => surface[j as usize],
+                        Side::Fixed(h) => h,
+                    };
+                    count += 1.0;
                 }
-                let here = height_at(heights, i);
+                let here = surface[k];
                 let step = omega * (sum / count - here);
-                heights[i / width][i % width] = here + step;
+                surface[k] = here + step;
                 largest = largest.max(step.abs());
             }
             if largest < RELAX_TOLERANCE {
                 break;
             }
+        }
+        for (&i, &h) in order.iter().zip(&surface) {
+            heights[i as usize / width][i as usize % width] = h;
         }
         for (&i, &old) in order.iter().zip(&before) {
             let i = i as usize;
@@ -559,6 +780,61 @@ fn refill_ground(
     }
 }
 
+/// Marks the land the pull bent toward a dropped patch: the pull's own walk, each cell taking
+/// the level of the nearest water. Land within `reach` of the patch saw no water past twice
+/// `reach` from it, so a window that far around the patch gives the answer the whole grid did.
+fn mark_pulled_land(
+    unknown: &mut [u64],
+    heights: &[Vec<f32>],
+    pull: &Pull,
+    (width, height): (usize, usize),
+    patch: Bounds,
+) {
+    let window = patch.grow(2 * pull.reach + 2, width, height);
+    let (ww, wh) = (window.x1 - window.x0 + 1, window.z1 - window.z0 + 1);
+    let local = |x: usize, z: usize| (z - window.z0) * ww + (x - window.x0);
+    let mut dist = vec![u16::MAX; ww * wh];
+    let mut level = vec![0f32; ww * wh];
+    let mut by_dropped = vec![false; ww * wh];
+    let mut queue: VecDeque<u32> = VecDeque::new();
+    let rows = |b: Bounds| heights.iter().enumerate().take(b.z1 + 1).skip(b.z0);
+    for (z, row) in rows(window) {
+        for (x, &h) in row.iter().enumerate().take(window.x1 + 1).skip(window.x0) {
+            let i = z * width + x;
+            if get_bit(pull.was_water, i) {
+                let k = local(x, z);
+                dist[k] = 0;
+                level[k] = h;
+                by_dropped[k] = get_bit(pull.dropped, i);
+                queue.push_back(k as u32);
+            }
+        }
+    }
+    while let Some(k) = queue.pop_front() {
+        let k = k as usize;
+        if dist[k] as usize >= pull.reach {
+            continue;
+        }
+        for j in neighbours(k, ww, wh) {
+            if dist[j] == u16::MAX {
+                dist[j] = dist[k] + 1;
+                level[j] = level[k];
+                by_dropped[j] = by_dropped[k];
+                queue.push_back(j as u32);
+            }
+        }
+    }
+    let inner = patch.grow(pull.reach, width, height);
+    for (z, row) in rows(inner) {
+        for (x, &h) in row.iter().enumerate().take(inner.x1 + 1).skip(inner.x0) {
+            let k = local(x, z);
+            if dist[k] > 0 && by_dropped[k] && h - level[k] <= pull.cliff {
+                set_bit(unknown, z * width + x);
+            }
+        }
+    }
+}
+
 #[inline(always)]
 fn clear_bit(mask: &mut [u64], idx: usize) {
     mask[idx >> 6] &= !(1u64 << (idx & 63));
@@ -567,6 +843,7 @@ fn clear_bit(mask: &mut [u64], idx: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::land_cover::compute_water_distance;
     use crate::land_cover::LC_GRASSLAND;
     use crate::osm_parser::ProcessedNode;
     use once_cell::sync::OnceCell;
@@ -1014,5 +1291,167 @@ mod tests {
         assert_eq!(run(&mut lc, Some(&mut heights), &elements), 100);
         assert_eq!(heights[10][52], 2.0, "the sea's own pull stays");
         assert!((heights[30][30] - 10.0).abs() < 0.05);
+    }
+
+    fn xorshift(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    fn bits_of(n: usize, f: impl Fn(usize) -> bool) -> Vec<u64> {
+        let mut bits = vec![0u64; n.div_ceil(64)];
+        for i in (0..n).filter(|&i| f(i)) {
+            set_bit(&mut bits, i);
+        }
+        bits
+    }
+
+    #[test]
+    fn only_patches_clear_of_the_edge_and_of_channels_are_candidates() {
+        let (w, h) = (40, 30);
+        let unmapped = bits_of(w * h, |i| {
+            let (x, z) = (i % w, i / w);
+            // The sea at the edge, a pool beside a channel, a pool on its own, a basin too big.
+            x < 5
+                || (10..14).contains(&x) && (5..9).contains(&z)
+                || (20..23).contains(&x) && (5..8).contains(&z)
+                || (10..30).contains(&x) && (15..25).contains(&z)
+        });
+        let channel = bits_of(w * h, |i| i == 7 * w + 14);
+        let mut seen = vec![0u64; unmapped.len()];
+        let too_big = |cells: usize| cells > 100;
+        let patches = candidate_patches(&unmapped, &channel, &mut seen, (w, h), too_big);
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].start, 5 * w + 20);
+        let b = patches[0].bounds;
+        assert_eq!((b.x0, b.z0, b.x1, b.z1), (20, 5, 22, 7));
+        assert_eq!(seen, unmapped, "every unmapped cell is visited");
+    }
+
+    #[test]
+    fn elements_far_from_every_patch_are_skipped() {
+        let map = GridMap {
+            min_x: 0,
+            min_z: 0,
+            sx: 1.0,
+            sz: 1.0,
+            width: 1000,
+            height: 1000,
+            ox: 0.0,
+            oz: 0.0,
+        };
+        let b = Bounds {
+            x0: 500,
+            z0: 500,
+            x1: 510,
+            z1: 510,
+        };
+        let tiles = PatchTiles::new(
+            &[Patch {
+                start: 0,
+                bounds: b,
+            }],
+            1000,
+            1000,
+        );
+        let line = |x: i32| [node(1, x, 0), node(2, x, 999)];
+        assert!(tiles.near(&map, &line(505), 0));
+        assert!(!tiles.near(&map, &line(100), 0));
+        // A wide road whose centre runs a tile away still reaches the patch.
+        let beside = (500 / TILE * TILE) as i32 - 10;
+        assert!(!tiles.near(&map, &line(beside), 0));
+        assert!(tiles.near(&map, &line(beside), 12));
+        assert!(!tiles.near(&map, &[], 0));
+    }
+
+    /// The pull's walk over the whole grid, as the refill first ran it.
+    fn pulled_everywhere(heights: &[Vec<f32>], pull: &Pull, (w, h): (usize, usize)) -> Vec<u64> {
+        let n = w * h;
+        let mut dist = vec![u16::MAX; n];
+        let mut level = vec![0f32; n];
+        let mut by_dropped = vec![false; n];
+        let mut queue = VecDeque::new();
+        for i in (0..n).filter(|&i| get_bit(pull.was_water, i)) {
+            dist[i] = 0;
+            level[i] = heights[i / w][i % w];
+            by_dropped[i] = get_bit(pull.dropped, i);
+            queue.push_back(i);
+        }
+        while let Some(i) = queue.pop_front() {
+            if dist[i] as usize >= pull.reach {
+                continue;
+            }
+            for j in neighbours(i, w, h) {
+                if dist[j] == u16::MAX {
+                    dist[j] = dist[i] + 1;
+                    level[j] = level[i];
+                    by_dropped[j] = by_dropped[i];
+                    queue.push_back(j);
+                }
+            }
+        }
+        bits_of(n, |i| {
+            dist[i] > 0 && by_dropped[i] && heights[i / w][i % w] - level[i] <= pull.cliff
+        })
+    }
+
+    #[test]
+    fn the_pull_worked_out_around_each_patch_matches_the_whole_grid() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..200 {
+            let (w, h) = (
+                40 + xorshift(&mut state) as usize % 90,
+                40 + xorshift(&mut state) as usize % 90,
+            );
+            let reach = 1 + xorshift(&mut state) as usize % 12;
+            let mut water = vec![false; w * h];
+            let mut dropped = vec![false; w * h];
+            let mut boxes = Vec::new();
+            for k in 0..1 + xorshift(&mut state) % 10 {
+                let (x0, z0) = (
+                    xorshift(&mut state) as usize % w,
+                    xorshift(&mut state) as usize % h,
+                );
+                let (x1, z1) = (
+                    (x0 + 1 + xorshift(&mut state) as usize % 15).min(w - 1),
+                    (z0 + 1 + xorshift(&mut state) as usize % 15).min(h - 1),
+                );
+                for z in z0..=z1 {
+                    for x in x0..=x1 {
+                        water[z * w + x] = true;
+                        dropped[z * w + x] = k % 2 == 0;
+                    }
+                }
+                if k % 2 == 0 {
+                    boxes.push(Bounds { x0, z0, x1, z1 });
+                }
+            }
+            // Later water keeps the cells it overlaps.
+            for (i, d) in dropped.iter_mut().enumerate() {
+                *d &= water[i];
+            }
+            let heights: Vec<Vec<f32>> = (0..h)
+                .map(|_| (0..w).map(|_| (xorshift(&mut state) % 40) as f32).collect())
+                .collect();
+            let was_water = bits_of(w * h, |i| water[i]);
+            let dropped = bits_of(w * h, |i| dropped[i]);
+            let pull = Pull {
+                dropped: &dropped,
+                was_water: &was_water,
+                reach,
+                cliff: 15.0,
+            };
+            let mut windowed = dropped.clone();
+            let mut whole = pulled_everywhere(&heights, &pull, (w, h));
+            for b in &boxes {
+                mark_pulled_land(&mut windowed, &heights, &pull, (w, h), *b);
+            }
+            for (a, d) in whole.iter_mut().zip(&dropped) {
+                *a |= d;
+            }
+            assert_eq!(windowed, whole);
+        }
     }
 }
