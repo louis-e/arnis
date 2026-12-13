@@ -429,8 +429,8 @@ pub(super) fn generate_loggias(
         let back = |d: i32| (wc.x - nx * d, wc.z - nz * d);
         let here = l.bay(wc.slot());
         if l.band {
-            // Glass in the cell behind; where this column stands a step out from its
-            // neighbour the parapet turns the step there, behind an end pier too.
+            // The cell behind: glass behind a window, wall behind a pier; where this column
+            // stands a step out from its neighbour the parapet turns the step there.
             let behind = (wc.x - nx, wc.z - nz);
             let lower = |d: i32| {
                 band_out
@@ -450,12 +450,15 @@ pub(super) fn generate_loggias(
                 if r == 0 {
                     continue;
                 }
+                // Behind a pier the wall stands on, so no room is seen through pier to pier.
                 let block = if step && r <= Loggia::parapet_rows(config.floor_cycle) {
                     match l.parapet {
                         Parapet::Solid(b) | Parapet::Rail(b) => b,
                     }
-                } else {
+                } else if wc.slot().is_window() {
                     glass
+                } else {
+                    config.wall_block
                 };
                 editor.set_block_absolute(block, behind.0, h + abs, behind.1, None, Some(&[]));
             }
