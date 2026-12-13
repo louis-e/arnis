@@ -10,8 +10,8 @@ use crate::coordinate_system::cartesian::XZBBox;
 use crate::land_cover::osm_land_override::{
     band_cells, dilate, fill_rings, get_bit, is_ring_closed, relation_rings, set_bit, GridMap,
 };
-use crate::land_cover::unmapped_water::{refill_ground, Bounds, Pull};
-use crate::land_cover::{LandCoverData, LC_WATER};
+use crate::land_cover::unmapped_water::{refill_ground, take_nearest_land_class, Bounds, Pull};
+use crate::land_cover::{water_distance_after_drop, LandCoverData, LC_WATER};
 use crate::osm_parser::ProcessedElement;
 
 /// Past this size the water is a lake with a fountain in it.
@@ -24,7 +24,9 @@ const RIM_M: f64 = 6.0;
 const RING_M: f64 = 6.0;
 
 /// Sets the ESA water inside the pools landmarks build, and the land the pull bent toward it, at
-/// the ground around them, and returns the cells of water it set.
+/// the ground around them, and returns the cells of water it set. `built` tells whether this run
+/// places a landmark that builds an OSM element, by its kind and id.
+#[allow(clippy::too_many_arguments)]
 pub fn level_walled_basins(
     land_cover: &mut LandCoverData,
     (heights, blocks_per_meter): (&mut [Vec<f32>], f64),
@@ -32,9 +34,13 @@ pub fn level_walled_basins(
     world_height: usize,
     elements: &[ProcessedElement],
     xzbbox: &XZBBox,
+    built: &dyn Fn(&str, u64) -> bool,
 ) -> usize {
     let (width, height) = (land_cover.width, land_cover.height);
     if width < 2 || height < 2 || world_width < 2 || world_height < 2 {
+        return 0;
+    }
+    if heights.len() < height || heights.iter().take(height).any(|r| r.len() < width) {
         return 0;
     }
     let n = width * height;
@@ -48,7 +54,7 @@ pub fn level_walled_basins(
         ox: 0.0,
         oz: 0.0,
     };
-    let Some(inside) = basin_outlines(elements, &map, xzbbox) else {
+    let Some(inside) = basin_outlines(elements, &map, xzbbox, built) else {
         return 0;
     };
     let grid = &land_cover.grid;
@@ -128,6 +134,30 @@ pub fn level_walled_basins(
             (width, height),
             reaches,
             cliff,
+        );
+    }
+    // ESA's blur past the outline is plaza: the landmark builds the pool, not the water around it.
+    let stray: Vec<u32> = parts
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|&i| !get_bit(&inside, i as usize))
+        .collect();
+    if !stray.is_empty() {
+        let mut gone = vec![0u64; words];
+        for &i in &stray {
+            set_bit(&mut gone, i as usize);
+        }
+        take_nearest_land_class(&mut land_cover.grid, &stray, &gone, width, height);
+        for &i in &stray {
+            let (x, z) = (i as usize % width, i as usize / width);
+            land_cover.inland_water.clear(x, z);
+        }
+        water_distance_after_drop(
+            &land_cover.grid,
+            &mut land_cover.water_distance,
+            width,
+            &stray,
         );
     }
     land_cover.invalidate_water_blend_grid();
@@ -247,12 +277,12 @@ fn level_rim(
     }
 }
 
-/// Water a bundled landmark builds in place of OSM's.
-fn is_walled_basin(elem: &ProcessedElement) -> bool {
+/// Water a bundled landmark builds in place of OSM's in this run.
+fn is_walled_basin(elem: &ProcessedElement, built: &dyn Fn(&str, u64) -> bool) -> bool {
     let tags = elem.tags();
     let water = tags.get("amenity").map(String::as_str) == Some("fountain")
         || tags.get("natural").map(String::as_str) == Some("water");
-    water && crate::landmarks::replaces(elem.kind(), elem.id())
+    water && built(elem.kind(), elem.id())
 }
 
 /// The cells inside the pools landmarks build, or None without any.
@@ -260,16 +290,21 @@ fn basin_outlines(
     elements: &[ProcessedElement],
     map: &GridMap,
     xzbbox: &XZBBox,
+    built: &dyn Fn(&str, u64) -> bool,
 ) -> Option<Vec<u64>> {
     let mut inside: Option<Vec<u64>> = None;
     for elem in elements {
         let rings = match elem {
-            ProcessedElement::Way(way) if is_walled_basin(elem) => is_ring_closed(&way.nodes)
-                .then(|| clip_water_ring_to_bbox(&way.nodes, xzbbox))
-                .flatten()
-                .map(|ring| vec![ring])
-                .unwrap_or_default(),
-            ProcessedElement::Relation(rel) if is_walled_basin(elem) => relation_rings(rel, xzbbox),
+            ProcessedElement::Way(way) if is_walled_basin(elem, built) => {
+                is_ring_closed(&way.nodes)
+                    .then(|| clip_water_ring_to_bbox(&way.nodes, xzbbox))
+                    .flatten()
+                    .map(|ring| vec![ring])
+                    .unwrap_or_default()
+            }
+            ProcessedElement::Relation(rel) if is_walled_basin(elem, built) => {
+                relation_rings(rel, xzbbox)
+            }
             _ => continue,
         };
         if !rings.is_empty() {
@@ -382,7 +417,9 @@ mod tests {
         elements: &[ProcessedElement],
     ) -> usize {
         let bbox = XZBBox::rect_from_min_max(0, 0, 59, 59).unwrap();
-        level_walled_basins(lc, (heights, 1.0), 60, 60, elements, &bbox)
+        level_walled_basins(lc, (heights, 1.0), 60, 60, elements, &bbox, &|_, id| {
+            id == POOL
+        })
     }
 
     #[test]
@@ -438,6 +475,38 @@ mod tests {
         lc.grid[30][35..40].fill(LC_WATER);
         let fountain = square(POOL, 24, 24, 35, 35, &[("amenity", "fountain")]);
         assert_eq!(run(&mut lc, &mut heights, &[fountain]), 105);
+        // The stray water is plaza now; the pool stays water.
+        assert_eq!(lc.grid[30][38], LC_BUILT_UP);
+        assert_eq!(lc.water_distance[30][38], 0);
+        assert_eq!(lc.grid[30][30], LC_WATER);
+        assert!((heights[30][38] - 10.0).abs() < 0.3);
+    }
+
+    #[test]
+    fn a_pool_no_landmark_is_placed_for_keeps_its_banks() {
+        let (mut lc, mut heights) = pit();
+        let before = heights.clone();
+        let fountain = square(POOL, 24, 24, 35, 35, &[("amenity", "fountain")]);
+        let bbox = XZBBox::rect_from_min_max(0, 0, 59, 59).unwrap();
+        let none = level_walled_basins(
+            &mut lc,
+            (&mut heights, 1.0),
+            60,
+            60,
+            &[fountain],
+            &bbox,
+            &|_, _| false,
+        );
+        assert_eq!(none, 0);
+        assert_eq!(heights, before);
+    }
+
+    #[test]
+    fn a_short_elevation_grid_is_left_alone() {
+        let (mut lc, mut heights) = pit();
+        heights.pop();
+        let fountain = square(POOL, 24, 24, 35, 35, &[("amenity", "fountain")]);
+        assert_eq!(run(&mut lc, &mut heights, &[fountain]), 0);
     }
 
     #[test]

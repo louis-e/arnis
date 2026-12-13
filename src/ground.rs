@@ -1103,7 +1103,12 @@ impl Ground {
     }
 
     /// Set ESA water in mapped fountains and reflecting pools at the ground around them.
-    pub fn level_walled_basins(&mut self, elements: &[ProcessedElement], xzbbox: &XZBBox) {
+    pub fn level_walled_basins(
+        &mut self,
+        elements: &[ProcessedElement],
+        xzbbox: &XZBBox,
+        args: &crate::args::Args,
+    ) {
         let (world_width, world_height) = self.world_dims();
         let Ground {
             land_cover,
@@ -1120,6 +1125,7 @@ impl Ground {
             world_height,
             elements,
             xzbbox,
+            &|kind, id| crate::landmarks::builds(args, kind, id),
         );
     }
 

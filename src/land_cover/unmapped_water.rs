@@ -583,7 +583,7 @@ fn neighbours(i: usize, width: usize, height: usize) -> impl Iterator<Item = usi
 }
 
 /// Each dropped cell takes the class of the nearest land, spread in from the region's rim.
-fn take_nearest_land_class(
+pub(super) fn take_nearest_land_class(
     grid: &mut [Vec<u8>],
     drop_cells: &[u32],
     dropped: &[u64],
