@@ -520,20 +520,24 @@ impl MaterialRegion {
         if (lat <= -10.5 && (112.0..=155.0).contains(&lon)) || (lat <= -33.5 && lon >= 165.0) {
             return R::Australasia;
         }
-        // Japan, without Korea's south-east coast and the Russian shore of
-        // the Sea of Japan; the Ryukyu islands.
+        // Japan, without the Korean and Russian shores of the Sea of Japan and
+        // the islands off them; the Goto and the Ryukyu islands.
         let japan = ((30.0..=45.6).contains(&lat)
             && (129.0..=146.0).contains(&lon)
             && !(lon < 129.6 && lat >= 34.8)
-            && !(lat > 42.3 && lon < 139.0))
+            && !(lon < 131.0 && lat > 35.5)
+            && !(lon < 139.0 && lat > 41.6))
+            || ((31.9..33.6).contains(&lat) && (128.3..129.0).contains(&lon))
             || ((24.0..30.0).contains(&lat) && (122.9..=131.5).contains(&lon));
         if japan {
             return R::Japan;
         }
-        // Korea, south of the Yalu and the Tumen.
-        if (124.5..=130.7).contains(&lon)
+        // Korea, south of the Yalu and the Tumen, with Ulleungdo.
+        let ulleungdo = (37.3..37.7).contains(&lat) && (130.7..131.0).contains(&lon);
+        if ((124.5..=130.7).contains(&lon)
             && lat >= 33.0
-            && lat < (39.9 + (lon - 124.3) * 0.75).min(42.3)
+            && lat < (39.9 + (lon - 124.3) * 0.75).min(42.3))
+            || ulleungdo
         {
             return R::Korea;
         }
@@ -33640,6 +33644,44 @@ mod style_tests {
             (35.680, 139.690, R::Japan),
         ] {
             assert_eq!(MaterialRegion::at(lat, lon), want, "{lat},{lon}");
+        }
+    }
+
+    // Japan ends at its own islands: the Korean and Russian shores opposite fall to their regions.
+    #[test]
+    fn japan_keeps_to_its_islands() {
+        use MaterialRegion as R;
+        for (name, lat, lon) in [
+            ("Tokyo", 35.68, 139.76),
+            ("Sapporo", 43.06, 141.35),
+            ("Wakkanai", 45.42, 141.67),
+            ("Nemuro", 43.33, 145.58),
+            ("Okushiri", 42.15, 139.47),
+            ("Niigata", 37.90, 139.02),
+            ("Kanazawa", 36.56, 136.65),
+            ("Oki", 36.20, 133.33),
+            ("Hagi", 34.41, 131.40),
+            ("Fukuoka", 33.59, 130.40),
+            ("Nagasaki", 32.75, 129.87),
+            ("Tsushima", 34.20, 129.29),
+            ("Goto", 32.70, 128.84),
+            ("Naha", 26.21, 127.68),
+            ("Yonaguni", 24.47, 123.00),
+        ] {
+            assert_eq!(MaterialRegion::at(lat, lon), R::Japan, "{name}");
+        }
+        for (name, lat, lon, want) in [
+            ("Chongjin", 41.79, 129.78, R::Korea),
+            ("Rason", 42.25, 130.30, R::Korea),
+            ("Kimchaek", 40.67, 129.20, R::Korea),
+            ("Ulleungdo", 37.50, 130.87, R::Korea),
+            ("Busan", 35.18, 129.08, R::Korea),
+            ("Geoje", 34.75, 128.60, R::Korea),
+            ("Seoul", 37.57, 126.98, R::Korea),
+            ("Vladivostok", 43.12, 131.89, R::EastEurope),
+            ("Nakhodka", 42.82, 132.87, R::EastEurope),
+        ] {
+            assert_eq!(MaterialRegion::at(lat, lon), want, "{name}");
         }
     }
 
