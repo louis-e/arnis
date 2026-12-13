@@ -12229,12 +12229,20 @@ impl<'a> LiningPlan<'a> {
                 if !open((c.x - c.normal.0, c.z - c.normal.1)) {
                     return out;
                 }
-                for (k, slot) in out.iter_mut().enumerate() {
-                    let d = k as i32 + 2;
+                // A recessed band's glass stands a cell in, its panel a cell deeper; in a room
+                // too shallow for that, straight behind the glass.
+                let band = recessed_band_bay(config, c, *col);
+                let at = |d: i32| {
                     let cell = (c.x - d * c.normal.0, c.z - d * c.normal.1);
-                    if !open(cell) || !own(cell) {
-                        break;
-                    }
+                    (open(cell) && own(cell)).then_some(cell)
+                };
+                let first = if band { 3 } else { 2 };
+                let mut cells: Vec<(i32, i32)> =
+                    (first..2 + LINING_DEPTHS as i32).map_while(at).collect();
+                if band {
+                    cells.extend(at(2));
+                }
+                for (slot, cell) in out.iter_mut().zip(cells) {
                     *slot = Some(cell);
                 }
                 out
@@ -12283,6 +12291,14 @@ impl<'a> LiningPlan<'a> {
         for r in self.rows(s).filter(|&r| glazed_at(r, c, col)) {
             v.0 = true;
             v.1 |= !(self.doors[j] && r <= c.start_y_offset + 2) && !(shop && r <= c.lobby_top());
+        }
+        // The glass of a recessed band stands behind the wall, not in it.
+        let wc = &self.columns[j];
+        if *self.rows(s).start() > c.ground_floor_top()
+            && wc.slot().is_window()
+            && recessed_band_bay(c, wc, col)
+        {
+            v = (true, true);
         }
         self.glass.borrow_mut().insert((j, s), v);
         v
@@ -12349,6 +12365,15 @@ impl<'a> LiningPlan<'a> {
             self.panel(i, storey_of(c, h).max(0))
         }
     }
+}
+
+/// Whether the column is a bay of a recessed band, opened above its parapet with the glass a cell in.
+fn recessed_band_bay(config: &BuildingConfig, wc: &WallColumn, col: ColumnFacade) -> bool {
+    col.loggia
+        && config
+            .kit
+            .loggia
+            .is_some_and(|l| l.band() && l.bay(wc.slot()))
 }
 
 /// Row of the top storey's floor slab; None without one, where a lining down to the ground could meet a door.
@@ -38363,6 +38388,18 @@ mod facade_integration_tests {
                     "way {id}: {open} open at row {y}"
                 );
             }
+            // The rooms behind the band are lined as those behind the windows were.
+            let lined = |w: &HashMap<(i32, i32, i32), Block>| {
+                w.iter()
+                    .filter(|&(&(_, y, _), &b)| y == 7 && is_lining(b))
+                    .count()
+            };
+            assert!(
+                lined(&world) * 5 >= lined(&plain) * 4,
+                "way {id}: {} lining blocks of {}",
+                lined(&world),
+                lined(&plain)
+            );
             // Nothing new stands in a column outside the walls: the band is cut in, not hung out.
             let hung = world
                 .keys()

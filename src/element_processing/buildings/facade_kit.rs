@@ -43,7 +43,7 @@ impl Loggia {
         self.band
     }
 
-    fn bay(&self, slot: BaySlot) -> bool {
+    pub(super) fn bay(&self, slot: BaySlot) -> bool {
         match slot {
             BaySlot::Window { bay, .. } => self.band || bay % self.every == 0,
             BaySlot::Pier => self.band,
