@@ -3991,6 +3991,14 @@ fn gui_start_generation(
                         }
                         None => None,
                     };
+                    // Same as run_cli: before the merge judges buildings against the water.
+                    let mut ground = ground;
+                    ground.drop_unmapped_water(
+                        &parsed_elements,
+                        &xzbbox,
+                        args.scale,
+                        args.water.water_detail.channel_width_cap(args.scale),
+                    );
                     // The same merge as run_cli: measured heights, Overture, garden buildings.
                     crate::building_sources::merge(
                         &mut parsed_elements,
@@ -4003,8 +4011,6 @@ fn gui_start_generation(
                     );
 
                     osm_parser::sort_by_priority(&mut parsed_elements);
-
-                    let mut ground = ground;
 
                     // Where line waterways are piped under roads; the masks skip it too.
                     ground.pipe_channels_under_roads(&parsed_elements, &xzbbox, &args);
@@ -4279,6 +4285,7 @@ mod locale_tests {
         ("sv", include_str!("gui/locales/sv.json")),
         ("ua", include_str!("gui/locales/ua.json")),
         ("vi", include_str!("gui/locales/vi.json")),
+        ("tr", include_str!("gui/locales/tr.json")),
         ("zh-CN", include_str!("gui/locales/zh-CN.json")),
     ];
 
