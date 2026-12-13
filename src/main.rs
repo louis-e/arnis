@@ -1124,6 +1124,14 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         outline
     });
 
+    // Before the merge judges the laser's sheds and Overture's footprints against the water.
+    ground.drop_unmapped_water(
+        &parsed_elements,
+        &xzbbox,
+        args.scale,
+        args.water.water_detail.channel_width_cap(args.scale),
+    );
+
     // OSM's buildings with what the laser and Overture add, the same as the window.
     building_sources::merge(
         &mut parsed_elements,
@@ -1142,12 +1150,6 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     ground.pipe_channels_under_roads(&parsed_elements, &xzbbox, &args);
     // OSM water override first, then bridge repair handles remaining bridge-shadow cells.
     ground.apply_osm_water_override(
-        &parsed_elements,
-        &xzbbox,
-        args.scale,
-        args.water.water_detail.channel_width_cap(args.scale),
-    );
-    ground.drop_unmapped_water(
         &parsed_elements,
         &xzbbox,
         args.scale,

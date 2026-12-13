@@ -1087,10 +1087,12 @@ impl Ground {
             width_cap: channel_width_cap,
             roads_at_grade: roads_at_grade.as_ref(),
         };
-        let heights = elevation_data.as_mut().map(|d| d.heights.as_mut_slice());
+        let terrain = elevation_data
+            .as_mut()
+            .map(|d| (d.heights.as_mut_slice(), d.blocks_per_meter));
         crate::land_cover::unmapped_water::drop_unmapped_water(
             lc,
-            heights,
+            terrain,
             world_width,
             world_height,
             elements,

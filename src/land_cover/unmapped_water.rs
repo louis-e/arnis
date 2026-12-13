@@ -18,15 +18,27 @@ use crate::osm_parser::{ProcessedElement, ProcessedWay};
 /// Share of a region under OSM roads and buildings from which it is land.
 const MIN_LAND_SHARE: f64 = 0.3;
 
+/// A region past this size needs half of it under land: a basin cut off from the sea can be
+/// this big, a tower's shadow seldom is.
+const LARGE_REGION_M2: f64 = 5_000.0;
+const LARGE_LAND_SHARE: f64 = 0.5;
+
+/// No tower's shadow is this big.
+const MAX_REGION_M2: f64 = 50_000.0;
+
 /// Rounds of relaxation the refilled ground gets at most.
-const MAX_RELAX_ROUNDS: usize = 400;
+const MAX_RELAX_ROUNDS: usize = 2_000;
+
+/// Largest change in a round, in blocks, at which the refilled ground has settled.
+const RELAX_TOLERANCE: f32 = 0.01;
 
 /// Turns water ESA alone sees back to land where OSM maps land over it, and returns the cells.
-/// `heights`, on the land cover's grid, gets back the ground the leveling took from them.
+/// `terrain`, the heights on the land cover's grid and their blocks per metre, gets back the
+/// ground the leveling took. Run it while the land cover holds only the water the leveling left.
 #[allow(clippy::too_many_arguments)]
 pub fn drop_unmapped_water(
     land_cover: &mut LandCoverData,
-    heights: Option<&mut [Vec<f32>]>,
+    terrain: Option<(&mut [Vec<f32>], f64)>,
     world_width: usize,
     world_height: usize,
     elements: &[ProcessedElement],
@@ -63,11 +75,13 @@ pub fn drop_unmapped_water(
     let by_area = |i: usize| get_bit(&areas, i) || get_bit(&near_area, i);
     let by_line = |i: usize| get_bit(&lines, i) || get_bit(&near_line, i);
     let unmapped = |i: usize| is_water(i) && !by_area(i) && !by_line(i);
-    let by_line_only = |i: usize| is_water(i) && !by_area(i) && by_line(i);
+    // The channel's own cells count before the water override has drawn them in.
+    let by_line_only = |i: usize| (is_water(i) || get_bit(&lines, i)) && !by_area(i) && by_line(i);
     if !(0..n).any(unmapped) {
         return 0;
     }
     let land = mapped_land(elements, &map, xzbbox, scale);
+    let cell_m2 = land_cover.cells_per_meter * land_cover.cells_per_meter;
 
     let mut seen = vec![0u64; words];
     let mut drop_cells: Vec<u32> = Vec::new();
@@ -89,7 +103,13 @@ pub fn drop_unmapped_water(
         if part.on_edge || part.by_channel {
             continue;
         }
-        if part.on_land as f64 >= MIN_LAND_SHARE * part.cells.len() as f64 {
+        let area_m2 = part.cells.len() as f64 / cell_m2;
+        let share = if area_m2 > LARGE_REGION_M2 {
+            LARGE_LAND_SHARE
+        } else {
+            MIN_LAND_SHARE
+        };
+        if area_m2 <= MAX_REGION_M2 && part.on_land as f64 >= share * part.cells.len() as f64 {
             dropped_regions += 1;
             drop_cells.extend_from_slice(&part.cells);
         }
@@ -113,9 +133,10 @@ pub fn drop_unmapped_water(
             .inland_water
             .clear(i as usize % width, i as usize / width);
     }
-    if let Some(heights) = heights {
+    if let Some((heights, blocks_per_meter)) = terrain {
         let reach = (crate::elevation::COASTAL_PULL_M * land_cover.cells_per_meter).round();
         let reach = reach.clamp(0.0, u16::MAX as f64 - 1.0) as usize;
+        let cliff = (crate::elevation::MAX_PULL_DROP_M * blocks_per_meter) as f32;
         refill_ground(
             heights,
             &land_cover.grid,
@@ -123,6 +144,7 @@ pub fn drop_unmapped_water(
             &was_water,
             (width, height),
             reach,
+            cliff,
         );
     }
     land_cover.water_distance = compute_water_distance(&land_cover.grid, width, height);
@@ -276,6 +298,8 @@ fn is_water_point(tags: &HashMap<String, String>) -> bool {
 fn is_extra_water_area(tags: &HashMap<String, String>) -> bool {
     tags.get("leisure").map(String::as_str) == Some("marina")
         || tags.get("amenity").map(String::as_str) == Some("fountain")
+        || tags.get("natural").map(String::as_str) == Some("bay")
+        || tags.get("landuse").map(String::as_str) == Some("basin")
 }
 
 fn is_land_area(tags: &HashMap<String, String>) -> bool {
@@ -285,11 +309,24 @@ fn is_land_area(tags: &HashMap<String, String>) -> bool {
     {
         return false;
     }
-    if is_building(tags) {
-        return !matches!(
-            tags.get("building").map(String::as_str),
-            Some("houseboat" | "boathouse" | "bridge")
-        );
+    if let Some(kind) = tags.get("building").filter(|_| is_building(tags)) {
+        // A roof, a part or a raised floor can stand over water.
+        let above_ground = |key: &str| {
+            tags.get(key)
+                .and_then(|v| v.trim().trim_end_matches('m').trim().parse::<f64>().ok())
+                .is_some_and(|v| v > 0.0)
+        };
+        let raised = ["min_level", "building:min_level", "min_height"]
+            .into_iter()
+            .any(above_ground);
+        return !raised
+            && !matches!(
+                kind.as_str(),
+                "roof" | "canopy" | "carport" | "houseboat" | "boathouse" | "bridge"
+            );
+    }
+    if tags.contains_key("building:part") {
+        return false;
     }
     let road = tags.contains_key("area:highway")
         || (tags.contains_key("highway") && tags.get("area").map(String::as_str) == Some("yes"));
@@ -308,11 +345,12 @@ fn fill_closed(bits: &mut [u64], way: &ProcessedWay, map: &GridMap, xzbbox: &XZB
 
 fn neighbours(i: usize, width: usize, height: usize) -> impl Iterator<Item = usize> {
     let (x, z) = (i % width, i / width);
+    // The coastal pull's order, so the refill gives a tie between two waters as it did.
     [
-        (x > 0).then(|| i - 1),
         (x + 1 < width).then(|| i + 1),
-        (z > 0).then(|| i - width),
+        (x > 0).then(|| i - 1),
         (z + 1 < height).then(|| i + width),
+        (z > 0).then(|| i - width),
     ]
     .into_iter()
     .flatten()
@@ -371,20 +409,25 @@ fn refill_ground(
     was_water: &[u64],
     (width, height): (usize, usize),
     reach: usize,
+    cliff: f32,
 ) {
     if heights.len() < height || heights.iter().take(height).any(|r| r.len() < width) {
         return;
     }
     let n = width * height;
     let words = n.div_ceil(64);
+    let height_at = |heights: &[Vec<f32>], i: usize| heights[i / width][i % width];
     let mut unknown = dropped.to_vec();
     if reach > 0 {
-        // Land whose nearest water within the pull's reach was dropped was pulled toward it.
+        // The pull's own walk: each cell takes the level of the nearest water, and land whose
+        // nearest water was dropped was pulled toward it unless it stood a cliff above.
         let mut dist = vec![u16::MAX; n];
+        let mut level = vec![0f32; n];
         let mut by_dropped = vec![0u64; words];
         let mut queue: VecDeque<u32> = VecDeque::new();
         for i in (0..n).filter(|&i| get_bit(was_water, i)) {
             dist[i] = 0;
+            level[i] = height_at(heights, i);
             if get_bit(dropped, i) {
                 set_bit(&mut by_dropped, i);
             }
@@ -398,26 +441,39 @@ fn refill_ground(
             for j in neighbours(i, width, height) {
                 if dist[j] == u16::MAX {
                     dist[j] = dist[i] + 1;
+                    level[j] = level[i];
                     if get_bit(&by_dropped, i) {
                         set_bit(&mut by_dropped, j);
-                        set_bit(&mut unknown, j);
                     }
                     queue.push_back(j as u32);
                 }
             }
         }
+        for i in 0..n {
+            let pulled = height_at(heights, i) - level[i] <= cliff;
+            if dist[i] > 0 && get_bit(&by_dropped, i) && pulled {
+                set_bit(&mut unknown, i);
+            }
+        }
     }
-    let height_at = |heights: &[Vec<f32>], i: usize| heights[i / width][i % width];
     let known = |heights: &[Vec<f32>], i: usize| {
         !get_bit(&unknown, i)
             && grid[i / width][i % width] != LC_WATER
             && height_at(heights, i).is_finite()
+    };
+    // Near the edge of the area the old ground stays, as a neighbouring area still has it.
+    let taper = reach.max(1) as f32;
+    let edge_weight = |i: usize| {
+        let (x, z) = (i % width, i / width);
+        let from_edge = x.min(z).min(width - 1 - x).min(height - 1 - z);
+        (from_edge as f32 / taper).min(1.0)
     };
 
     let mut seen = vec![0u64; words];
     let mut filled = vec![0u64; words];
     let mut patch: Vec<u32> = Vec::new();
     let mut order: Vec<u32> = Vec::new();
+    let mut before: Vec<f32> = Vec::new();
     let mut queue: VecDeque<(u32, usize)> = VecDeque::new();
     for start in 0..n {
         if !get_bit(&unknown, start) || get_bit(&seen, start) {
@@ -447,9 +503,10 @@ fn refill_ground(
                 count += 1.0;
             }
             if count > 0.0 {
+                order.push(i as u32);
+                before.push(height_at(heights, i));
                 heights[i / width][i % width] = sum / count;
                 set_bit(&mut filled, i);
-                order.push(i as u32);
                 queue.push_back((i as u32, 1));
             }
         }
@@ -460,13 +517,18 @@ fn refill_ground(
             for j in neighbours(i, width, height) {
                 if get_bit(&unknown, j) && !get_bit(&filled, j) {
                     set_bit(&mut filled, j);
-                    heights[j / width][j % width] = height_at(heights, i);
                     order.push(j as u32);
+                    before.push(height_at(heights, j));
+                    heights[j / width][j % width] = height_at(heights, i);
                     queue.push_back((j as u32, d + 1));
                 }
             }
         }
-        for _ in 0..(2 * depth + 2).min(MAX_RELAX_ROUNDS) {
+        // Over-relaxed Gauss-Seidel, the factor that settles a patch this deep fastest.
+        let omega = 2.0 / (1.0 + (std::f32::consts::PI / (2 * depth + 2) as f32).sin());
+        let omega = omega.clamp(1.0, 1.95);
+        for _ in 0..MAX_RELAX_ROUNDS {
+            let mut largest = 0f32;
             for &i in &order {
                 let i = i as usize;
                 let (mut sum, mut count) = (0f32, 0f32);
@@ -476,11 +538,24 @@ fn refill_ground(
                         count += 1.0;
                     }
                 }
-                // Over-relaxed Gauss-Seidel, which settles in far fewer rounds than averaging.
                 let here = height_at(heights, i);
-                heights[i / width][i % width] = here + 1.8 * (sum / count - here);
+                let step = omega * (sum / count - here);
+                heights[i / width][i % width] = here + step;
+                largest = largest.max(step.abs());
+            }
+            if largest < RELAX_TOLERANCE {
+                break;
             }
         }
+        for (&i, &old) in order.iter().zip(&before) {
+            let i = i as usize;
+            let w = edge_weight(i);
+            if w < 1.0 {
+                let new = height_at(heights, i);
+                heights[i / width][i % width] = old + w * (new - old);
+            }
+        }
+        before.clear();
     }
 }
 
@@ -574,7 +649,7 @@ mod tests {
         let bbox = XZBBox::rect_from_min_max(0, 0, 59, 59).unwrap();
         drop_unmapped_water(
             lc,
-            heights,
+            heights.map(|h| (h, 1.0)),
             60,
             60,
             elements,
@@ -613,6 +688,53 @@ mod tests {
         let building = rect(1, 20, 20, 40, 40, &[("building", "yes")]);
         assert_eq!(run(&mut lc, None, &[building]), 100);
         assert!(!lc.inland_water.get(30, 30));
+    }
+
+    #[test]
+    fn a_large_region_needs_half_of_it_under_land() {
+        // Two metres a cell: a 40 by 40 cell blob is 6400 square metres.
+        let blob = |_: ()| {
+            grid_from(0.5, |x, z| {
+                if (10..50).contains(&x) && (10..50).contains(&z) {
+                    LC_WATER
+                } else {
+                    LC_BUILT_UP
+                }
+            })
+        };
+        let mut lc = blob(());
+        let quays = rect(1, 5, 10, 55, 26, &[("building", "yes")]);
+        assert_eq!(run(&mut lc, None, &[quays]), 0, "two fifths is not enough");
+        let mut lc = blob(());
+        let block = rect(1, 5, 10, 55, 34, &[("building", "yes")]);
+        assert_eq!(run(&mut lc, None, &[block]), 1600);
+    }
+
+    #[test]
+    fn roofs_and_parts_over_water_prove_no_land() {
+        for tags in [
+            &[("building", "roof")][..],
+            &[("building:part", "yes")][..],
+            &[("building", "yes"), ("min_level", "2")][..],
+            &[("building", "yes"), ("min_height", "6")][..],
+        ] {
+            let mut lc = blob();
+            assert_eq!(
+                run(&mut lc, None, &[rect(1, 20, 20, 40, 40, tags)]),
+                0,
+                "{tags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bay_drawn_as_a_way_accounts_for_its_water() {
+        let mut lc = blob();
+        let elements = vec![
+            rect(1, 25, 25, 34, 34, &[("natural", "bay")]),
+            rect(2, 20, 20, 40, 40, &[("building", "yes")]),
+        ];
+        assert_eq!(run(&mut lc, None, &elements), 0);
     }
 
     #[test]
@@ -824,6 +946,53 @@ mod tests {
                 assert!((h - 10.0).abs() < 0.05, "({x}, {z}) at {h}");
             }
         }
+    }
+
+    #[test]
+    fn a_cliff_the_pull_left_alone_keeps_its_ground() {
+        let in_blob = |x: usize, z: usize| (25..35).contains(&x) && (25..35).contains(&z);
+        let mut lc = grid_from(
+            0.2,
+            |x, z| if in_blob(x, z) { LC_WATER } else { LC_BUILT_UP },
+        );
+        let mut heights: Vec<Vec<f32>> = (0..60)
+            .map(|z| {
+                (0..60)
+                    .map(|x| if in_blob(x, z) { 4.0 } else { 10.0 })
+                    .collect()
+            })
+            .collect();
+        // Two cells off the blob, a crag 26 blocks above its water: past the pull's cliff.
+        heights[30][37] = 30.0;
+        let building = rect(1, 20, 20, 40, 40, &[("building", "yes")]);
+        assert_eq!(run(&mut lc, Some(&mut heights), &[building]), 100);
+        assert_eq!(heights[30][37], 30.0);
+    }
+
+    #[test]
+    fn the_refill_fades_out_toward_the_edge_of_the_area() {
+        // A blob two cells in from the west edge, with land pulled toward it on the edge itself.
+        let in_blob = |x: usize, z: usize| (2..12).contains(&x) && (25..35).contains(&z);
+        let mut lc = grid_from(
+            0.2,
+            |x, z| if in_blob(x, z) { LC_WATER } else { LC_BUILT_UP },
+        );
+        let mut heights: Vec<Vec<f32>> = (0..60)
+            .map(|z| {
+                (0..60)
+                    .map(|x| match (in_blob(x, z), x, z) {
+                        (true, _, _) => 4.0,
+                        (false, 0..=1, 25..=34) => 6.0,
+                        _ => 10.0,
+                    })
+                    .collect()
+            })
+            .collect();
+        let building = rect(1, -5, 20, 20, 40, &[("building", "yes")]);
+        assert_eq!(run(&mut lc, Some(&mut heights), &[building]), 100);
+        assert_eq!(heights[30][0], 6.0, "the edge keeps what a neighbour sees");
+        assert!(heights[30][1] > 6.0 && heights[30][1] < 10.0);
+        assert!((heights[30][8] - 10.0).abs() < 0.05);
     }
 
     #[test]

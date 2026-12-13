@@ -25,6 +25,9 @@ pub use selector::SourceMode;
 /// How far land is pulled down toward the water beside it.
 pub(crate) const COASTAL_PULL_M: f64 = 25.0;
 
+/// Land more than this far above the water beside it is a cliff, and is not pulled.
+pub(crate) const MAX_PULL_DROP_M: f64 = 15.0;
+
 /// Holds processed elevation data and metadata
 #[derive(Clone)]
 pub struct ElevationData {
