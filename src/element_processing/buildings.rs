@@ -3718,6 +3718,8 @@ struct BuildingConfig {
     surrounds: bool,
     /// A label saw the windows bare: no hood, head or arch over them.
     plain_windows: bool,
+    /// What a label saw end the front at the top.
+    front_top: Option<FrontTop>,
     /// Dark frame of a shopfront or lobby: its piers and sign band.
     shop_frame: Block,
     /// Glass sits a block behind the wall face. Off when interiors are
@@ -4806,6 +4808,135 @@ fn labelled_window_dressing(
         Some(WindowSurround::Plain) => (false, None),
         Some(WindowSurround::Frames) => (frames_fit, None),
         Some(WindowSurround::Shutters) => (picked.0, shutter.or(picked.1)),
+    }
+}
+
+/// The word a label left under `key`.
+fn label_word<'a>(tags: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+    tags.get(key).map(String::as_str)
+}
+
+/// Whether a label saw the ground storey set off (`building_values::GROUND_FLOOR`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GroundStorey {
+    Same,
+    SetOff,
+}
+
+fn ground_storey_label(tags: &HashMap<String, String>) -> Option<GroundStorey> {
+    match label_word(tags, crate::building_values::GROUND_FLOOR) {
+        Some("same") => Some(GroundStorey::Same),
+        Some("different") => Some(GroundStorey::SetOff),
+        _ => None,
+    }
+}
+
+/// Banded courses as a label saw the ground storey, where the building can carry them.
+fn labelled_rustication(label: Option<GroundStorey>, rolled: bool, carries: bool) -> bool {
+    match label {
+        None => rolled,
+        Some(GroundStorey::Same) => false,
+        Some(GroundStorey::SetOff) => rolled || carries,
+    }
+}
+
+/// The plinth under a ground storey a label saw set off: `base` where the wall takes one.
+fn labelled_base_course(
+    label: Option<GroundStorey>,
+    rolled: Option<Block>,
+    base: Option<Block>,
+) -> Option<Block> {
+    match label {
+        Some(GroundStorey::SetOff) => base,
+        _ => rolled,
+    }
+}
+
+/// The shape of the windows a label saw (`building_values::WINDOW_SHAPE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowShape {
+    Tall,
+    Wide,
+}
+
+fn window_shape_label(tags: &HashMap<String, String>) -> Option<WindowShape> {
+    match label_word(tags, crate::building_values::WINDOW_SHAPE) {
+        Some("tall") => Some(WindowShape::Tall),
+        Some("wide") => Some(WindowShape::Wide),
+        _ => None,
+    }
+}
+
+/// Whether a label saw bay windows on the front (`building_values::BAY_WINDOWS`).
+fn bay_label(tags: &HashMap<String, String>) -> Option<bool> {
+    match label_word(tags, crate::building_values::BAY_WINDOWS) {
+        Some("none") => Some(false),
+        Some("one" | "several") => Some(true),
+        _ => None,
+    }
+}
+
+/// What a label saw end the front at the top (`building_values::FRONT_TOP`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrontTop {
+    Eave,
+    Cornice,
+    Parapet,
+    Gable,
+}
+
+fn front_top_label(tags: &HashMap<String, String>) -> Option<FrontTop> {
+    match label_word(tags, crate::building_values::FRONT_TOP) {
+        Some("eave") => Some(FrontTop::Eave),
+        Some("cornice") => Some(FrontTop::Cornice),
+        Some("parapet") => Some(FrontTop::Parapet),
+        Some("gable") => Some(FrontTop::Gable),
+        _ => None,
+    }
+}
+
+/// The crown cornice as a label saw the top of the front: one where the top can carry it,
+/// none under an eave.
+fn labelled_crown(
+    label: Option<FrontTop>,
+    cornice: bool,
+    sloped: bool,
+    crowned_flat: bool,
+) -> bool {
+    match label {
+        Some(FrontTop::Cornice) => cornice || sloped || crowned_flat,
+        Some(FrontTop::Eave) => cornice && !sloped,
+        _ => cornice,
+    }
+}
+
+/// Whether a roof ends in gables a label can turn to the street.
+fn gable_ended(roof: RoofType) -> bool {
+    matches!(
+        roof,
+        RoofType::Gabled | RoofType::Gambrel | RoofType::HalfHipped | RoofType::DutchGabled
+    )
+}
+
+/// A wall of planks or logs.
+fn is_timber_wall(wall: Block) -> bool {
+    wall.name().ends_with("_planks") || wall.name().ends_with("_log")
+}
+
+/// The entrance a label saw (`building_values::ENTRANCE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EntranceLabel {
+    Level,
+    Steps,
+    Porch,
+}
+
+fn entrance_label(tags: &HashMap<String, String>) -> Option<EntranceLabel> {
+    match label_word(tags, crate::building_values::ENTRANCE) {
+        Some("level") => Some(EntranceLabel::Level),
+        Some("steps") => Some(EntranceLabel::Steps),
+        Some("porch") => Some(EntranceLabel::Porch),
+        _ => None,
     }
 }
 
@@ -6117,7 +6248,22 @@ fn is_prewar_masonry_tower(
 }
 
 /// Weighted per-category archetype choice, seeded on the shared group seed.
+#[cfg(test)]
 fn pick_window_archetype(
+    category: BuildingCategory,
+    era: ArchEra,
+    region: BuildingRegion,
+    wall_block: Block,
+    cues: PeriodCues,
+    group_seed: u64,
+) -> WindowArchetype {
+    labelled_window_archetype(None, category, era, region, wall_block, cues, group_seed)
+}
+
+/// The same choice, turned to the shape a label saw where the building's kind has such
+/// windows: tall to the portrait ones, wide to the wide ones outside the masonry eras.
+fn labelled_window_archetype(
+    label: Option<WindowShape>,
     category: BuildingCategory,
     era: ArchEra,
     region: BuildingRegion,
@@ -6246,8 +6392,16 @@ fn pick_window_archetype(
         _ => picked,
     };
     // A window one block wide reads as a slit; every front takes the pair.
-    match picked {
+    let picked = match picked {
         Spaced => Portrait,
+        _ => picked,
+    };
+    let has = |a: WindowArchetype| table.iter().any(|&(t, _)| t == a);
+    let masonry_era =
+        matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar) || undated_masonry;
+    match (label, picked) {
+        (Some(WindowShape::Tall), Wide | Ribbon) if has(Portrait) => Portrait,
+        (Some(WindowShape::Wide), Portrait | Hooded) if has(Wide) && !masonry_era => Wide,
         _ => picked,
     }
 }
@@ -13458,6 +13612,20 @@ fn flat_parapet_excluded(category: BuildingCategory) -> bool {
     )
 }
 
+/// Whether a flat roof of this kind may end in a parapet at all.
+fn flat_parapet_fits(
+    roof_type: RoofType,
+    category: BuildingCategory,
+    condition: BuildingCondition,
+) -> bool {
+    roof_type == RoofType::Flat
+        && !flat_parapet_excluded(category)
+        && !matches!(
+            condition,
+            BuildingCondition::Construction | BuildingCondition::Ruined
+        )
+}
+
 /// Parapet on a flat roof the preset leaves open. Most flat roofs end in a
 /// low wall, nearly all of them in North America; houses, garages and sheds
 /// stop at a plain edge, and so do more single-storey buildings.
@@ -13469,13 +13637,7 @@ fn flat_parapet_for(
     condition: BuildingCondition,
     region: BuildingRegion,
 ) -> bool {
-    if roof_type != RoofType::Flat
-        || flat_parapet_excluded(category)
-        || matches!(
-            condition,
-            BuildingCondition::Construction | BuildingCondition::Ruined
-        )
-    {
+    if !flat_parapet_fits(roof_type, category, condition) {
         return false;
     }
     let share = match region {
@@ -16752,7 +16914,12 @@ fn generate_facade_cornices(
         && !config.use_accent_roof_line
         && !config.plain_roof_edge;
     let modern = matches!(config.era, ArchEra::PostWarPanel | ArchEra::Contemporary);
-    let cornice = masonry || (flat_top && !modern && is_masonry_wall(config.own_wall()));
+    let cornice = labelled_crown(
+        config.front_top,
+        masonry || (flat_top && !modern && is_masonry_wall(config.own_wall())),
+        has_sloped_roof,
+        flat_top,
+    );
     let band = flat_top
         .then(|| crown_band_for(config.wall_block))
         .flatten()
@@ -18888,6 +19055,7 @@ pub fn generate_buildings(
                 residential_land,
                 roof_type: style.roof_type,
                 own_roof: effective_building_height - GROUND_FLOOR_BONUS >= 2 * floor_cycle,
+                entrance: entrance_label(&element.tags),
             })
         })
         .flatten();
@@ -19005,7 +19173,8 @@ pub fn generate_buildings(
         && roof_ctx.attached
         && cached_footprint_size as f64 <= 800.0 * scale_factor * scale_factor
         && effective_building_height <= 8 * floor_cycle + GROUND_FLOOR_BONUS;
-    let window_archetype = pick_window_archetype(
+    let window_archetype = labelled_window_archetype(
+        window_shape_label(&element.tags),
         category,
         era,
         roof_ctx.region,
@@ -19204,6 +19373,8 @@ pub fn generate_buildings(
     let window_reveal = window_reveal_for(category, dressed, roof_ctx, shutters, group_seed);
     let (hot_window_units, split_units) =
         air_conditioning_for(roof_ctx, climate, dressed, group_seed);
+    let front_top = front_top_label(&element.tags);
+    let parapet_seen = front_top == Some(FrontTop::Parapet);
     let shop_points = street_shops(ctx.interior_uses.tenants(element.id));
     let ground = if (has_windows || is_curtain_wall(category, has_windows, wall_block))
         && condition == BuildingCondition::Normal
@@ -19269,6 +19440,8 @@ pub fn generate_buildings(
         shop: ground == GroundFloor::Shopfront,
         dressed_piers: shutters.is_some() || pilasters.is_some(),
         bare_windows: plain_windows,
+        bay_seen: bay_label(&element.tags),
+        parapet_seen,
     });
     // A painted row house is the dressed house main builds, in a colour of its row, unless
     // its wall was mapped or photographed.
@@ -19307,24 +19480,29 @@ pub fn generate_buildings(
     );
 
     // An old town front of three storeys or more over a plain ground floor stands on a base storey.
-    let base_storey = dressed
+    let town_front = dressed
         && !house_typology
         && ground == GroundFloor::Plain
         && storeys >= 3.0
         && min_level_offset == 0
-        && condition == BuildingCondition::Normal
+        && condition == BuildingCondition::Normal;
+    let base_storey = town_front
         && (matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
             || (era == ArchEra::Unknown && roof_ctx.attached));
+    let ground_seen = ground_storey_label(&element.tags);
     // Create config struct for cleaner function calls
-    let plain_edge = plain_flat_edge(
-        category,
-        era,
-        style.roof_type,
-        f64::from(effective_building_height) / scale_factor,
-        cached_footprint_size as f64 / (scale_factor * scale_factor),
-        roof_ctx,
-        row.is_some(),
-    );
+    // A parapet a label saw rings a flat roof of a kind that takes one.
+    let parapet_seen = parapet_seen && flat_parapet_fits(style.roof_type, category, condition);
+    let plain_edge = !parapet_seen
+        && plain_flat_edge(
+            category,
+            era,
+            style.roof_type,
+            f64::from(effective_building_height) / scale_factor,
+            cached_footprint_size as f64 / (scale_factor * scale_factor),
+            roof_ctx,
+            row.is_some(),
+        );
     let config = BuildingConfig {
         is_ground_level: min_level_offset == 0,
         basement_storeys: element
@@ -19389,7 +19567,8 @@ pub fn generate_buildings(
                     category,
                     condition,
                     roof_ctx.region,
-                )),
+                )
+                || parapet_seen),
         condition,
         element_id: element.id,
         style_seed: group_seed,
@@ -19417,8 +19596,8 @@ pub fn generate_buildings(
         balcony_band,
         balcony_kit,
         french_windows,
-        rustication: base_storey
-            || (matches!(
+        rustication: {
+            let banded_kind = matches!(
                 category,
                 BuildingCategory::House
                     | BuildingCategory::Residential
@@ -19427,14 +19606,20 @@ pub fn generate_buildings(
                     | BuildingCategory::Historic
             ) && min_level_offset == 0
                 && condition == BuildingCondition::Normal
-                && detail >= DetailTier::Standard
-                && match era {
-                    ArchEra::HistoricOrnate => true,
-                    ArchEra::TraditionalPreWar => {
-                        element_rng(group_seed ^ 0x0BA5_E5A0_0000_000A).random_bool(0.70)
-                    }
-                    _ => false,
-                }),
+                && detail >= DetailTier::Standard;
+            let rolled = base_storey
+                || (banded_kind
+                    && match era {
+                        ArchEra::HistoricOrnate => true,
+                        ArchEra::TraditionalPreWar => {
+                            element_rng(group_seed ^ 0x0BA5_E5A0_0000_000A).random_bool(0.70)
+                        }
+                        _ => false,
+                    });
+            // Stone courses band masonry and render, not boards.
+            let boards = painted_kit || is_timber_wall(wall_block);
+            labelled_rustication(ground_seen, rolled, (banded_kind || town_front) && !boards)
+        },
         base_course_block: {
             let eligible = min_level_offset == 0
                 && has_windows
@@ -19450,11 +19635,12 @@ pub fn generate_buildings(
             // Every pre-war European house stands on a plinth.
             let old_europe = roof_ctx.region == BuildingRegion::Europe
                 && !matches!(era, ArchEra::PostWarPanel | ArchEra::Contemporary);
-            (eligible
-                && base != wall_block
+            let fits = eligible && base != wall_block;
+            let rolled = (fits
                 && (old_europe
                     || element_rng(group_seed ^ 0xBA5E_C0A2_5E11_0001).random_bool(0.70)))
-            .then_some(base)
+            .then_some(base);
+            labelled_base_course(ground_seen, rolled, fits.then_some(base))
         },
         ground,
         trim_block,
@@ -19514,6 +19700,7 @@ pub fn generate_buildings(
         // One ornament per window: a kit's hood or course stands in for the surround.
         surrounds,
         plain_windows,
+        front_top,
         shop_frame: {
             let options = shop_frame_options(roof_ctx.region);
             options[element_rng(group_seed ^ 0x5409_F2A3_0000_0003).random_range(0..options.len())]
@@ -19890,6 +20077,23 @@ pub fn generate_buildings(
             &entrance_plans,
         );
         entrance_plans.extend(extra);
+    }
+    // The step before the door as a label saw the entrance; a porch has its own.
+    match entrance_label(&element.tags) {
+        Some(EntranceLabel::Level) => entrance_plans.iter_mut().for_each(|p| p.stoop = false),
+        Some(EntranceLabel::Steps | EntranceLabel::Porch)
+            if porch.is_none()
+                && facade.stair_columns.is_empty()
+                && config.axis.is_none()
+                && config.is_ground_level
+                && config.ground == GroundFloor::Plain
+                && config.condition == BuildingCondition::Normal =>
+        {
+            if let Some(plan) = entrance_plans.get_mut(placed.unwrap_or(0)) {
+                plan.stoop = true;
+            }
+        }
+        _ => {}
     }
     // A porch frames its door already.
     if porch.is_none() {
@@ -20270,36 +20474,48 @@ pub fn generate_buildings(
             .front_segment
             .and_then(|i| front_plan.segments[i].as_ref())
             .map(|seg| seg.normal.0 == 0);
-        let gable_front = matches!(
+        let gable_kind = matches!(
             category,
             BuildingCategory::House
                 | BuildingCategory::Residential
                 | BuildingCategory::Default
                 | BuildingCategory::Commercial
-        ) && gable_to_street(
-            roof_ctx.materials,
-            frontage_m,
-            cached_footprint_size as f64 / (scale_factor * scale_factor),
-            storeys,
-            era,
         );
-        let preferred_ridge_along_x =
-            if matches!(building_type, "terrace" | "semidetached_house") || roof_ctx.attached {
-                front_plan
-                    .ridge_front
-                    .or(front_plan.front_segment)
-                    .and_then(|i| front_plan.segments[i].as_ref())
-                    .map(|seg| {
-                        let along = seg.normal.0 == 0;
-                        along != (gable_front && front_axis == Some(along))
-                    })
-            } else {
-                None
-            }
-            // Else the ridge runs along the outline's longer side: a half
-            // that kept its width but stepped its front and back must not
-            // turn its ridge across its twin's.
-            .or_else(|| inset_way.is_some().then(|| longer_along_u(&outline.nodes)));
+        let gable_front = gable_kind
+            && gable_to_street(
+                roof_ctx.materials,
+                frontage_m,
+                cached_footprint_size as f64 / (scale_factor * scale_factor),
+                storeys,
+                era,
+            );
+        // A gable a label saw on the front turns the ridge across it, on a building that
+        // stands free: beside a party wall the turned roof would run into the neighbour's.
+        let gable_seen = gable_kind
+            && config.front_top == Some(FrontTop::Gable)
+            && gable_ended(style.roof_type)
+            && !roof_ctx.attached
+            && party_share(front_plan) == 0.0
+            // A porch stands under the eave it was planned for.
+            && porch.is_none();
+        let preferred_ridge_along_x = if let Some(along) = front_axis.filter(|_| gable_seen) {
+            Some(!along)
+        } else if matches!(building_type, "terrace" | "semidetached_house") || roof_ctx.attached {
+            front_plan
+                .ridge_front
+                .or(front_plan.front_segment)
+                .and_then(|i| front_plan.segments[i].as_ref())
+                .map(|seg| {
+                    let along = seg.normal.0 == 0;
+                    along != (gable_front && front_axis == Some(along))
+                })
+        } else {
+            None
+        }
+        // Else the ridge runs along the outline's longer side: a half
+        // that kept its width but stepped its front and back must not
+        // turn its ridge across its twin's.
+        .or_else(|| inset_way.is_some().then(|| longer_along_u(&outline.nodes)));
         let covered_by_sibling_part = roof_ctx.enclosed
             || (is_part
                 && cached_floor_area
@@ -30736,6 +30952,7 @@ mod style_tests {
             fire_escape: false,
             surrounds: false,
             plain_windows: false,
+            front_top: None,
             shop_frame: BLACK_CONCRETE,
             recess_windows: true,
             shell_glass: ShellGlass::Plain,
@@ -37026,6 +37243,522 @@ mod facade_integration_tests {
             );
         }
         assert!(arched > 0, "no arched front among 30 old Prague fronts");
+    }
+
+    #[test]
+    fn without_the_front_facts_the_rolls_stand_as_they_were() {
+        let no_tags = HashMap::new();
+        assert_eq!(ground_storey_label(&no_tags), None);
+        assert_eq!(window_shape_label(&no_tags), None);
+        assert_eq!(bay_label(&no_tags), None);
+        assert_eq!(front_top_label(&no_tags), None);
+        assert_eq!(entrance_label(&no_tags), None);
+        // Words no label writes are not read either.
+        let odd = crate::element_processing::building_test_support::tag_map(&[
+            (crate::building_values::GROUND_FLOOR, "shop"),
+            (crate::building_values::WINDOW_SHAPE, "square"),
+            (crate::building_values::BAY_WINDOWS, "two"),
+            (crate::building_values::FRONT_TOP, "dormer"),
+            (crate::building_values::ENTRANCE, "ramp"),
+        ]);
+        assert_eq!(ground_storey_label(&odd), None);
+        assert_eq!(window_shape_label(&odd), None);
+        assert_eq!(bay_label(&odd), None);
+        assert_eq!(front_top_label(&odd), None);
+        assert_eq!(entrance_label(&odd), None);
+        for rolled in [false, true] {
+            for fits in [false, true] {
+                assert_eq!(labelled_rustication(None, rolled, fits), rolled);
+                for flat in [false, true] {
+                    assert_eq!(labelled_crown(None, rolled, fits, flat), rolled);
+                    let parapet = Some(FrontTop::Parapet);
+                    assert_eq!(labelled_crown(parapet, rolled, fits, flat), rolled);
+                }
+            }
+        }
+        for rolled in [None, Some(STONE_BRICKS)] {
+            for base in [None, Some(COBBLESTONE)] {
+                assert_eq!(labelled_base_course(None, rolled, base), rolled);
+                let same = Some(GroundStorey::Same);
+                assert_eq!(labelled_base_course(same, rolled, base), rolled);
+            }
+        }
+    }
+
+    /// Stone courses in the street front's ground storey, over its plinth rows.
+    fn banded_courses(world: &HashMap<(i32, i32, i32), Block>) -> usize {
+        world
+            .iter()
+            .filter(|&(&(x, y, z), &b)| {
+                z == 20 && (10..=45).contains(&x) && (3..=4).contains(&y) && b == STONE_BRICKS
+            })
+            .count()
+    }
+
+    /// Plinth stone in the lowest row of the street front.
+    fn plinth_stones(world: &HashMap<(i32, i32, i32), Block>) -> usize {
+        world
+            .iter()
+            .filter(|&(&(x, y, z), &b)| {
+                z == 20
+                    && (10..=45).contains(&x)
+                    && y == 1
+                    && matches!(b, STONE_BRICKS | COBBLESTONE)
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_ground_floor_label_bands_the_ground_storey_or_leaves_it_plain() {
+        let key = crate::building_values::GROUND_FLOOR;
+        let no_shop = crate::building_values::NO_SHOP;
+        let flats = |material: &'static str, year: &'static str| {
+            [
+                ("building", "apartments"),
+                ("building:levels", "4"),
+                ("building:material", material),
+                ("start_date", year),
+                (no_shop, "yes"),
+            ]
+        };
+        let (old, new, boards) = (
+            flats("brick", "1900"),
+            flats("brick", "1995"),
+            flats("wood", "1995"),
+        );
+        for id in 940..952u64 {
+            let world = |tags: &[(&str, &str)], word| {
+                dwelling_world(berlin(), id, &with_label(tags, key, word))
+            };
+            let rolled = world(&old, None);
+            assert!(banded_courses(&rolled) > 0, "way {id}: no base storey");
+            assert!(plinth_stones(&rolled) > 0, "way {id}: no plinth");
+            let same = world(&old, Some("same"));
+            assert_eq!(banded_courses(&same), 0, "way {id}: bands on same");
+            // A storey of one piece keeps its low plinth.
+            assert_eq!(plinth_stones(&same), plinth_stones(&rolled), "way {id}");
+            let plain = world(&new, None);
+            assert_eq!(banded_courses(&plain), 0, "way {id}: a new front banded");
+            let set_off = world(&new, Some("different"));
+            assert!(
+                banded_courses(&set_off) > 0,
+                "way {id}: no bands on different"
+            );
+            assert!(
+                plinth_stones(&set_off) > 0,
+                "way {id}: no plinth on different"
+            );
+            // Boards stand on the plinth and take no stone course.
+            let timber = world(&boards, Some("different"));
+            assert_eq!(banded_courses(&timber), 0, "way {id}: bands on boards");
+            assert!(
+                plinth_stones(&timber) > 0,
+                "way {id}: boards without a plinth"
+            );
+            assert!(
+                world(&old, Some("shop")) == rolled,
+                "way {id}: an unknown word read"
+            );
+        }
+    }
+
+    /// Widths of the windows along the upper rows of the street front.
+    fn window_widths(world: &HashMap<(i32, i32, i32), Block>) -> Vec<usize> {
+        let glass = |x: i32, y: i32| {
+            [20, 21]
+                .iter()
+                .any(|&z| world.get(&(x, y, z)).is_some_and(|&b| is_glass(b)))
+        };
+        let mut out = Vec::new();
+        for y in 6..=13 {
+            let mut run = 0;
+            for x in 10..=46 {
+                if glass(x, y) {
+                    run += 1;
+                } else if run > 0 {
+                    out.push(run);
+                    run = 0;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_window_shape_label_turns_the_windows_tall_or_wide() {
+        use BuildingCategory::*;
+        use WindowArchetype::{Hooded, Portrait, Ribbon, Wide};
+        let cues = PeriodCues::default();
+        let eras = [
+            ArchEra::HistoricOrnate,
+            ArchEra::TraditionalPreWar,
+            ArchEra::Unknown,
+            ArchEra::PostWarPanel,
+            ArchEra::Contemporary,
+        ];
+        let regions = [
+            BuildingRegion::Europe,
+            BuildingRegion::NorthAmerica,
+            BuildingRegion::Other,
+        ];
+        let kinds = [
+            House,
+            Residential,
+            Default,
+            Commercial,
+            Office,
+            Hotel,
+            School,
+            Industrial,
+            Historic,
+            TallBuilding,
+            Religious,
+        ];
+        let (mut narrowed, mut widened) = (0, 0);
+        for category in kinds {
+            // A tower's shaft and a church's lancets are not a label's to turn.
+            let fixed = matches!(category, TallBuilding | Religious);
+            for era in eras {
+                let masonry = matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar);
+                for region in regions {
+                    for seed in 0..40u64 {
+                        let pick = |label| {
+                            labelled_window_archetype(
+                                label,
+                                category,
+                                era,
+                                region,
+                                WHITE_CONCRETE,
+                                cues,
+                                seed,
+                            )
+                        };
+                        let own = pick(None);
+                        assert_eq!(
+                            own,
+                            pick_window_archetype(
+                                category,
+                                era,
+                                region,
+                                WHITE_CONCRETE,
+                                cues,
+                                seed
+                            )
+                        );
+                        let tall = pick(Some(WindowShape::Tall));
+                        if tall != own {
+                            narrowed += 1;
+                            assert!(tall == Portrait && matches!(own, Wide | Ribbon) && !fixed);
+                        } else {
+                            assert!(
+                                fixed || !matches!(own, Wide | Ribbon),
+                                "{category:?} {era:?}"
+                            );
+                        }
+                        let wide = pick(Some(WindowShape::Wide));
+                        if wide != own {
+                            widened += 1;
+                            assert!(wide == Wide && matches!(own, Portrait | Hooded));
+                            assert!(!fixed && category != Historic && !masonry);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            narrowed > 0 && widened > 0,
+            "{narrowed} tall, {widened} wide"
+        );
+
+        let key = crate::building_values::WINDOW_SHAPE;
+        let flats = |year: &'static str| {
+            [
+                ("building", "apartments"),
+                ("building:levels", "4"),
+                ("start_date", year),
+                (crate::building_values::BALCONIES, "none"),
+            ]
+        };
+        let (new, old) = (flats("1995"), flats("1900"));
+        for id in 960..972u64 {
+            let widths =
+                |word| window_widths(&dwelling_world(mumbai(), id, &with_label(&new, key, word)));
+            let wide = widths(Some("wide"));
+            assert!(
+                !wide.is_empty() && wide.iter().all(|&w| w >= 3),
+                "way {id}: {wide:?} on wide"
+            );
+            let tall = widths(Some("tall"));
+            assert!(
+                tall.contains(&2) && tall.iter().all(|&w| w <= 3),
+                "way {id}: {tall:?} on tall"
+            );
+            // An old masonry front keeps its windows, and an unknown word is not read.
+            let own = dwelling_world(berlin(), id, &old);
+            for word in ["wide", "arched", "square"] {
+                assert!(
+                    dwelling_world(berlin(), id, &with_label(&old, key, Some(word))) == own,
+                    "way {id}: {word} changed an old front"
+                );
+            }
+        }
+    }
+
+    /// Cells whose block `a` has and `b` has not, and the other way round.
+    fn world_changes(
+        a: &HashMap<(i32, i32, i32), Block>,
+        b: &HashMap<(i32, i32, i32), Block>,
+    ) -> (Vec<Block>, Vec<Block>) {
+        let only = |a: &HashMap<(i32, i32, i32), Block>, b: &HashMap<(i32, i32, i32), Block>| {
+            a.iter()
+                .filter(|&(c, &block)| block != AIR && b.get(c) != Some(&block))
+                .map(|(_, &block)| block)
+                .collect::<Vec<_>>()
+        };
+        (only(a, b), only(b, a))
+    }
+
+    fn cornice_cut(block: &Block) -> bool {
+        block.name().ends_with("_stairs") || block.name().ends_with("_slab")
+    }
+
+    #[test]
+    fn a_front_top_label_crowns_the_front_or_bares_its_eave() {
+        let key = crate::building_values::FRONT_TOP;
+        let flats = |year: &'static str, roof: &'static str| {
+            [
+                ("building", "apartments"),
+                ("building:levels", "3"),
+                ("building:material", "brick"),
+                ("start_date", year),
+                ("roof:shape", roof),
+                (crate::building_values::WINDOW_SURROUND, "none"),
+                (crate::building_values::BALCONIES, "none"),
+                // A ribbon front takes no cornice.
+                (crate::building_values::WINDOW_SHAPE, "tall"),
+            ]
+        };
+        let (old, old_flat, new) = (
+            flats("1900", "gabled"),
+            flats("1900", "flat"),
+            flats("1995", "gabled"),
+        );
+        for id in 980..992u64 {
+            let world = |tags: &[(&str, &str)], word| {
+                dwelling_world(paris(), id, &with_label(tags, key, word))
+            };
+            // An old front's cornice goes where a label saw the bare eave.
+            let (gone, came) = world_changes(&world(&old, None), &world(&old, Some("eave")));
+            assert!(!gone.is_empty(), "way {id}: no cornice to take off");
+            assert!(gone.iter().all(cornice_cut), "way {id}: eave took {gone:?}");
+            assert!(came.is_empty(), "way {id}: eave added {came:?}");
+            // A flat top has no eave to bare.
+            assert!(
+                world(&old_flat, Some("eave")) == world(&old_flat, None),
+                "way {id}: eave changed a flat top"
+            );
+            // A plain new front takes the cornice a label saw.
+            let (gone, came) = world_changes(&world(&new, None), &world(&new, Some("cornice")));
+            assert!(!came.is_empty(), "way {id}: no cornice on cornice");
+            assert!(
+                came.iter().all(cornice_cut),
+                "way {id}: cornice added {came:?}"
+            );
+            assert!(gone.is_empty(), "way {id}: cornice took {gone:?}");
+            assert!(
+                world(&old, Some("cornice")) == world(&old, None),
+                "way {id}: a corniced front changed"
+            );
+        }
+    }
+
+    /// The highest block of a column.
+    fn column_top(world: &HashMap<(i32, i32, i32), Block>, x: i32, z: i32) -> i32 {
+        (0..60)
+            .rev()
+            .find(|&y| world.get(&(x, y, z)).is_some_and(|&b| b != AIR))
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_gable_label_turns_a_free_house_to_the_street() {
+        let key = crate::building_values::FRONT_TOP;
+        let house = |roof: &'static str| {
+            [
+                ("building", "house"),
+                ("building:levels", "2"),
+                ("roof:shape", roof),
+            ]
+        };
+        let own = [(14, 20, 29, 30)];
+        let beside = [(14, 20, 29, 30), (30, 20, 45, 30)];
+        // How far the roof rises from a side wall to the middle, on most lines along the street.
+        let rise = |world: &HashMap<(i32, i32, i32), Block>| {
+            let mut rises: Vec<i32> = (22..=28)
+                .map(|z| column_top(world, 21, z) - column_top(world, 15, z))
+                .collect();
+            rises.sort_unstable();
+            rises[3]
+        };
+        for id in 1000..1008u64 {
+            let world = |tags: &[(&str, &str)], word, cells: &[(i32, i32, i32, i32)]| {
+                let way = rect_way(id, 14, 20, 29, 30, &with_label(tags, key, word));
+                way_world(berlin(), &way, cells)
+            };
+            let gabled = house("gabled");
+            assert_eq!(
+                rise(&world(&gabled, None, &own)),
+                0,
+                "way {id}: no eave on the street"
+            );
+            let turned = world(&gabled, Some("gable"), &own);
+            assert!(rise(&turned) >= 2, "way {id}: the gable did not turn");
+            // A mapped ridge, another roof and a party wall keep the roof as it was.
+            let mapped = [gabled.as_slice(), &[("roof:orientation", "along")]].concat();
+            assert!(
+                world(&mapped, Some("gable"), &own) == world(&mapped, None, &own),
+                "way {id}: turned against a mapped ridge"
+            );
+            for roof in ["hipped", "flat"] {
+                let other = house(roof);
+                assert!(
+                    world(&other, Some("gable"), &own) == world(&other, None, &own),
+                    "way {id}: a {roof} roof changed"
+                );
+            }
+            assert!(
+                world(&gabled, Some("gable"), &beside) == world(&gabled, None, &beside),
+                "way {id}: turned beside a party wall"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parapet_label_rings_a_flat_roof_and_changes_no_roof() {
+        let key = crate::building_values::FRONT_TOP;
+        let flats = |roof: Option<&'static str>| {
+            let mut tags = vec![("building", "apartments"), ("building:levels", "2")];
+            tags.extend(roof.map(|r| ("roof:shape", r)));
+            tags
+        };
+        let own = [(14, 20, 29, 30)];
+        let mut plain = 0;
+        for id in 1020..1032u64 {
+            let world = |ll, tags: &[(&str, &str)], word| {
+                let way = rect_way(id, 14, 20, 29, 30, &with_label(tags, key, word));
+                way_world(ll, &way, &own)
+            };
+            // A small free block of flats in New York stops at a plain edge.
+            let flat = flats(Some("flat"));
+            let rolled = world(nyc(), &flat, None);
+            let ringed = world(nyc(), &flat, Some("parapet"));
+            let rim = |w: &HashMap<(i32, i32, i32), Block>| column_top(w, 14, 25);
+            assert!(rim(&ringed) >= rim(&rolled), "way {id}: the edge sank");
+            plain += usize::from(ringed != rolled);
+            // A pitched roof stays as it is, and no roof changes its shape inside its edge.
+            for roof in [Some("gabled"), None] {
+                let tags = flats(roof);
+                for ll in [nyc(), berlin()] {
+                    let own_roof = world(ll, &tags, None);
+                    let seen = world(ll, &tags, Some("parapet"));
+                    if roof.is_some() {
+                        assert!(seen == own_roof, "way {id}: a gabled roof changed");
+                    }
+                    for x in 17..=26 {
+                        for z in 23..=27 {
+                            assert_eq!(
+                                column_top(&seen, x, z),
+                                column_top(&own_roof, x, z),
+                                "way {id}: the roof changed at {x} {z}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(plain > 0, "no plain edge among 12 to ring");
+    }
+
+    #[test]
+    fn an_entrance_label_sets_the_step_and_the_porch() {
+        use crate::coordinate_system::geographic::LLBBox;
+        use crate::element_processing::building_test_support::test_editor_at;
+        let key = crate::building_values::ENTRANCE;
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 59, 18);
+        let footprints = CoordinateBitmap::new(&xz);
+        // Per street door of the front: the row of the wall it stands in, and whether a slab
+        // lies before it.
+        let doors = |ll: LLBBox, id: u64, tags: &[(&str, &str)], word: Option<&str>| {
+            let mut editor = test_editor_at(&xz, ll);
+            for x in 10..45 {
+                for z in 10..45 {
+                    editor.set_block_absolute(GRASS_BLOCK, x, 0, z, None, None);
+                }
+            }
+            let way = rect_way(id, 20, 22, 32, 34, &with_label(tags, key, word));
+            run_building(&mut editor, &way, &road, &footprints);
+            let door = |x, y, z| {
+                editor
+                    .get_block_absolute(x, y, z)
+                    .is_some_and(|b| b.name().ends_with("_door"))
+            };
+            let mut out = Vec::new();
+            for z in 22..=25 {
+                for x in 20..=32 {
+                    for y in -4..40 {
+                        if door(x, y, z) && !door(x, y - 1, z) {
+                            let slab = editor
+                                .get_block_absolute(x, y, z - 1)
+                                .is_some_and(|b| b.name().ends_with("_slab"));
+                            out.push((z, slab));
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let flats: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("height", "8"),
+            ("roof:shape", "gabled"),
+            ("start_date", "1990"),
+        ];
+        let (mut stepped, mut level) = (0, 0);
+        for id in 1..25u64 {
+            let rolled = doors(nyc(), id, flats, None);
+            stepped += rolled.iter().filter(|d| d.1).count();
+            level += rolled.iter().filter(|d| !d.1).count();
+            let flat = doors(nyc(), id, flats, Some("level"));
+            assert!(flat.iter().all(|d| !d.1), "way {id}: a step on level");
+            let up = doors(nyc(), id, flats, Some("steps"));
+            assert!(
+                !up.is_empty() && up.iter().all(|d| d.1),
+                "way {id}: no step on steps"
+            );
+            // Flats have no porch: the label asks for the step.
+            assert_eq!(doors(nyc(), id, flats, Some("porch")), up, "way {id}");
+            assert_eq!(doors(nyc(), id, flats, Some("ramp")), rolled, "way {id}");
+        }
+        assert!(stepped > 0 && level > 0, "{stepped} stepped, {level} level");
+
+        // An old house's door stands two blocks in behind its porch.
+        let house: &[(&str, &str)] = &[
+            ("building", "house"),
+            ("height", "8"),
+            ("roof:shape", "hipped"),
+            ("start_date", "1900"),
+        ];
+        let porch = |id: u64, word| doors(nyc(), id, house, word).iter().any(|d| d.0 >= 24);
+        let (mut rolled, mut seen) = (0, 0);
+        for id in 1..25u64 {
+            rolled += usize::from(porch(id, None));
+            seen += usize::from(porch(id, Some("porch")));
+            assert!(!porch(id, Some("level")), "way {id}: a porch on level");
+            assert_eq!(porch(id, Some("steps")), porch(id, None), "way {id}");
+        }
+        assert!((1..24).contains(&rolled), "{rolled} of 24 porches rolled");
+        assert_eq!(seen, 24, "{seen} of 24 porches on porch");
     }
 
     #[test]
