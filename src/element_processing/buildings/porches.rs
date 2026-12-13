@@ -41,10 +41,8 @@ pub(super) struct PorchInputs<'a> {
     pub(super) entrance: Option<EntranceLabel>,
 }
 
-/// The wall of the main mapped entrance, as the door code places it: a
-/// ground-level entrance that is no service or garage door, `main` first,
-/// on the longer of the two walls at its node.
-fn main_entrance_wall(nodes: &[ProcessedNode]) -> Option<usize> {
+/// The node of the main mapped entrance: at ground level, no service or garage door, `main` first.
+pub(super) fn main_entrance_node(nodes: &[ProcessedNode]) -> Option<usize> {
     let n = nodes.len().checked_sub(1)?;
     let rank = |k: usize| -> Option<u8> {
         let tags = &nodes[k].tags;
@@ -69,7 +67,12 @@ fn main_entrance_wall(nodes: &[ProcessedNode]) -> Option<usize> {
             _ => 2,
         })
     };
-    let k = (0..n).filter_map(|k| rank(k).map(|r| (r, k))).min()?.1;
+    Some((0..n).filter_map(|k| rank(k).map(|r| (r, k))).min()?.1)
+}
+
+/// The wall of the main mapped entrance, as the door code places it: the longer wall at its node.
+fn main_entrance_wall(nodes: &[ProcessedNode]) -> Option<usize> {
+    let k = main_entrance_node(nodes)?;
     let len = |j: usize| {
         (nodes[j].x - nodes[j + 1].x)
             .abs()
