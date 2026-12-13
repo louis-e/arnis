@@ -8956,6 +8956,51 @@ mod tests {
         assert!(!editor.keeps_its_ground(trunk.0 + 1, trunk.1, |x, z| (x, z) == trunk));
     }
 
+    // A canopy trunk the cells before a door keep off keeps no pit to stand empty; a mapped
+    // tree there keeps its own.
+    #[test]
+    fn no_pit_waits_for_a_tree_before_a_door() {
+        use crate::canopy::CanopyData;
+        use crate::land_cover::{LandCoverData, LC_BUILT_UP};
+        let built_up = LandCoverData {
+            grid: vec![vec![LC_BUILT_UP]],
+            water_distance: vec![vec![0]],
+            water_blend_cache: once_cell::sync::OnceCell::new(),
+            beach_tiles: once_cell::sync::OnceCell::new(),
+            inland_water: Default::default(),
+            width: 1,
+            height: 1,
+            cells_per_meter: 1.0,
+        };
+        let xzbbox = XZBBox::rect_from_xz_lengths(64.0, 64.0).unwrap();
+        let open = |_: i32, _: i32| false;
+        let mut editor = test_editor(&xzbbox);
+        let canopy = CanopyData::from_grid(vec![20; 64 * 64], 64, 64);
+        editor.set_ground(std::sync::Arc::new(
+            crate::ground::Ground::new_flat_canopy_test(canopy, 64, 64)
+                .with_land_cover_test(built_up),
+        ));
+        let slot = crate::trees::schematic::trunk_slot_s(30, 30, editor.tree_slot_spacing());
+        assert!(editor.keeps_a_pit(slot.0 + 1, slot.1, open));
+        editor.keep_door_way(slot.0, slot.1);
+        assert!(!editor.keeps_a_pit(slot.0 + 1, slot.1, open));
+        editor.index_standing_trunks();
+        assert!(!editor.keeps_a_pit(slot.0 + 1, slot.1, open));
+        let trunk = (slot.0 + 3, slot.1);
+        let mapped = vec![ProcessedElement::Node(ProcessedNode {
+            id: 9,
+            tags: [("natural".to_string(), "tree".to_string())].into(),
+            x: trunk.0,
+            z: trunk.1,
+        })];
+        editor.set_mapped_trunks(std::sync::Arc::new(
+            crate::trees::mapped::MappedTrunks::collect(&mapped, 1.0),
+        ));
+        editor.keep_door_way(trunk.0, trunk.1);
+        editor.index_standing_trunks();
+        assert!(editor.keeps_a_pit(trunk.0 + 1, trunk.1, open));
+    }
+
     /// The trunks found once for the area keep the ground the slots worked out cell by cell
     /// keep, mapped ones among them.
     #[test]

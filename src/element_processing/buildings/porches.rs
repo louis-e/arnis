@@ -434,6 +434,29 @@ pub(super) fn generate(
     // The ground-storey ceiling, or for a single storey the top of the wall.
     let roof_y = (config.ground_floor_top() + 1).min(s + config.building_height);
     let top_scan = s + config.building_height + 3;
+    // Every cell of the porch that carries rail or post, so rows meeting at a bend or a
+    // corner join each other.
+    let mut rail_cells: FnvHashSet<(i32, i32)> = FnvHashSet::default();
+    for (line, (nx, nz)) in rows.iter().filter(|(line, _)| line.len() >= 3) {
+        let n = line.len();
+        let door = |c: (i32, i32)| facade.is_door(c.0 - nx, c.1 - nz);
+        for i in 0..n {
+            if porch.kind != PorchKind::Engawa
+                && !(i.saturating_sub(1)..=(i + 1).min(n - 1)).any(|j| door(line[j]))
+            {
+                rail_cells.insert(line[i]);
+            }
+        }
+    }
+    let joined = |(x, z): (i32, i32)| {
+        let has = |c: (i32, i32)| rail_cells.contains(&c);
+        (
+            has((x, z - 1)),
+            has((x, z + 1)),
+            has((x + 1, z)),
+            has((x - 1, z)),
+        )
+    };
     for (line, normal) in &rows {
         let (nx, nz) = *normal;
         let inner = |c: (i32, i32)| (c.0 - nx, c.1 - nz);
@@ -471,12 +494,12 @@ pub(super) fn generate(
         let gap: Vec<bool> = (0..n)
             .map(|i| (i.saturating_sub(1)..=(i + 1).min(n - 1)).any(|j| door(line[j])))
             .collect();
-        // A post in the door's gap moves to the nearest cell beside it.
+        // A post in the door's gap moves to the nearest cell beside it not next to another.
         let mut posts: Vec<usize> = Vec::new();
         for i in 0..=spans {
             let at = (i * (n - 1) + spans / 2) / spans;
             let free = (0..n)
-                .filter(|&k| !gap[k] && !posts.contains(&k))
+                .filter(|&k| !gap[k] && posts.iter().all(|p| p.abs_diff(k) > 1))
                 .min_by_key(|&k| k.abs_diff(at));
             if let Some(k) = free {
                 posts.push(k);
@@ -500,6 +523,7 @@ pub(super) fn generate(
         } else {
             eave.iter().flatten().copied().min().unwrap_or(roof_y)
         };
+        let railed = |j: usize| !gap[j] && rail_cells.contains(&line[j]);
         for (i, &c) in line.iter().enumerate() {
             let post = posts.contains(&i);
             if post {
@@ -511,9 +535,14 @@ pub(super) fn generate(
                     hit.unwrap_or(level) - 1
                 };
                 for y in s + 1..=to {
+                    let (n, so, e, w) = if y == s + 1 && railed(i) {
+                        joined(c)
+                    } else {
+                        (false, false, false, false)
+                    };
                     editor.set_block_with_properties_absolute(
                         crate::element_processing::connected_blocks::connected_fence(
-                            fence, false, false, false, false,
+                            fence, n, so, e, w,
                         ),
                         c.0,
                         y + abs,
@@ -522,15 +551,11 @@ pub(super) fn generate(
                         force,
                     );
                 }
-            } else if porch.kind != PorchKind::Engawa && !gap[i] {
-                let along = (-nz, nx);
+            } else if railed(i) {
+                let (n, so, e, w) = joined(c);
                 editor.set_block_with_properties_absolute(
                     crate::element_processing::connected_blocks::connected_fence(
-                        fence,
-                        along.1 != 0,
-                        along.1 != 0,
-                        along.0 != 0,
-                        along.0 != 0,
+                        fence, n, so, e, w,
                     ),
                     c.0,
                     s + 1 + abs,
