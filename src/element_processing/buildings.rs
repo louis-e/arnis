@@ -5544,12 +5544,36 @@ fn pick_balcony_band(
             BalconyBand::Scattered
         };
     }
-    if roll < 30 {
+    let (scattered, every_bay) =
+        stacked_balcony_odds(category, era, materials, building_height / floor_cycle)
+            .unwrap_or((30, 30));
+    if roll < scattered {
         BalconyBand::Scattered
-    } else if roll < 60 {
+    } else if roll < scattered + every_bay {
         BalconyBand::EveryBay
     } else {
         BalconyBand::Alternating
+    }
+}
+
+/// Percent of post-war flats of 3 to 12 storeys with the odd balcony and with one on every bay.
+fn stacked_balcony_odds(
+    category: BuildingCategory,
+    era: ArchEra,
+    materials: MaterialRegion,
+    storeys: i32,
+) -> Option<(u32, u32)> {
+    if category != BuildingCategory::Residential
+        || !(3..=12).contains(&storeys)
+        || matches!(era, ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar)
+    {
+        return None;
+    }
+    match materials {
+        MaterialRegion::Japan => Some((5, 50)),
+        MaterialRegion::Mediterranean => Some((10, 55)),
+        MaterialRegion::NorthAmericaSunbelt => Some((15, 35)),
+        _ => None,
     }
 }
 
@@ -28566,6 +28590,55 @@ mod height_tests {
 #[cfg(test)]
 mod style_tests {
     use super::*;
+
+    // Only post-war flats of Japan, the Sunbelt and the Mediterranean take the regional odds.
+    #[test]
+    fn warm_and_japanese_flats_stack_their_balconies() {
+        use crate::osm_parser::ArchEra;
+        use BuildingRegion as G;
+        use MaterialRegion as M;
+        let stacked = |category, era, region, materials, storeys: i32| {
+            (0..400u64)
+                .filter(|&seed| {
+                    pick_balcony_band(
+                        category,
+                        era,
+                        region,
+                        materials,
+                        storeys * 4,
+                        4,
+                        false,
+                        true,
+                        seed,
+                    ) != BalconyBand::Scattered
+                })
+                .count()
+        };
+        let flats = BuildingCategory::Residential;
+        let (modern, panel) = (ArchEra::Contemporary, ArchEra::PostWarPanel);
+        assert!(stacked(flats, modern, G::Other, M::Japan, 5) > 360);
+        assert!(stacked(flats, panel, G::Europe, M::Mediterranean, 6) > 340);
+        assert!(stacked(flats, modern, G::NorthAmerica, M::NorthAmericaSunbelt, 4) > 320);
+        assert!((240..320).contains(&stacked(flats, modern, G::Other, M::Korea, 7)));
+        assert!((240..320).contains(&stacked(flats, panel, G::Europe, M::Central, 5)));
+        assert!((240..320).contains(&stacked(flats, modern, G::Other, M::SoutheastAsia, 5)));
+        assert!((240..320).contains(&stacked(flats, modern, G::Other, M::Japan, 13)));
+        // A pre-war walk-up keeps the old odds wherever it stands.
+        let old = ArchEra::TraditionalPreWar;
+        assert!((240..320).contains(&stacked(
+            flats,
+            old,
+            G::NorthAmerica,
+            M::NorthAmericaSunbelt,
+            4
+        )));
+        assert!((240..320).contains(&stacked(flats, old, G::Other, M::Japan, 4)));
+        assert!(stacked(flats, ArchEra::Unknown, G::Other, M::Japan, 4) > 360);
+        assert_eq!(
+            stacked(BuildingCategory::Commercial, modern, G::Other, M::Japan, 5),
+            0
+        );
+    }
 
     // Only free-standing small homes and modern small shops of North America and Japan
     // lose their roof ring; Europe, rows, party walls, pre-war shops and pitched roofs keep theirs.
