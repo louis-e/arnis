@@ -22,6 +22,12 @@ use provider::{ElevationProvider, RawElevationGrid};
 use selector::select_provider;
 pub use selector::SourceMode;
 
+/// How far land is pulled down toward the water beside it.
+pub(crate) const COASTAL_PULL_M: f64 = 25.0;
+
+/// Land more than this far above the water beside it is a cliff, and is not pulled.
+pub(crate) const MAX_PULL_DROP_M: f64 = 15.0;
+
 /// Holds processed elevation data and metadata
 #[derive(Clone)]
 pub struct ElevationData {
@@ -596,7 +602,6 @@ pub fn fetch_elevation_data(
     // Vienna Donaukanal) becomes a slope-tier-free ramp instead of a
     // cliff with stepped stone walls.
     const BUILT_UP_SIGMA_M: f64 = 30.0;
-    const COASTAL_PULL_M: f64 = 25.0;
     let (built_up_sigma_cells, coastal_pull_cells) = if m_per_cell > 0.0 {
         (
             BUILT_UP_SIGMA_M / m_per_cell,

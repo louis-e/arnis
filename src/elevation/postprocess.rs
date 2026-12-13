@@ -2306,9 +2306,7 @@ fn pull_coastal_land_toward_water(
     }
     let h = heights.len();
     let w = heights[0].len();
-
-    // Cells above this threshold are treated as real cliffs and not pulled.
-    const MAX_PULL_DROP_M: f64 = 15.0;
+    use super::MAX_PULL_DROP_M;
 
     // Multi-source BFS: seed with confirmed water-surface cells (not just
     // LC_WATER, so a canyon-wall cell misclassified as water doesn't
