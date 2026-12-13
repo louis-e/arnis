@@ -3679,6 +3679,8 @@ struct BuildingConfig {
     balcony_flats: bool,
     /// Band, kit and French railings the building has where the ones above hang nothing.
     balconies_before: Option<(BalconyBand, BalconyKit, bool)>,
+    /// Snapped normal of the wall whose upper storeys are a recessed band of balconies.
+    recessed_band: Option<(i32, i32)>,
     /// What the balconies are built of.
     balcony_kit: BalconyKit,
     /// The upper windows without a balcony get a French railing in their opening.
@@ -5685,13 +5687,23 @@ fn turns_to_the_sun(
             })
 }
 
-/// Wall columns of the long side toward the sun; none where it has no room for balconies.
+/// What a slab's long side toward the sun carries.
+#[derive(Debug, Clone, PartialEq)]
+enum SunnyFront {
+    /// Room and a gentle enough wall for balconies hung out: its columns.
+    Hung(FnvHashSet<(i32, i32)>),
+    /// Too steep for a run: the snapped normal of the wall a band is recessed in.
+    Steep((i32, i32)),
+    None,
+}
+
+/// The long side toward the sun, east where the long sides face east and west.
 fn sunny_long_front(
     nodes: &[ProcessedNode],
     facade: &FacadePlan,
     side: SunSide,
     footprints: &CoordinateBitmap,
-) -> FnvHashSet<(i32, i32)> {
+) -> SunnyFront {
     let (_, _, axis) = long_axis(nodes);
     let across = (-axis.1, axis.0);
     let dot = |a: (f64, f64), b: (f64, f64)| a.0 * b.0 + a.1 * b.1;
@@ -5705,9 +5717,10 @@ fn sunny_long_front(
     } else {
         vec![toward(side.sun)]
     };
-    for front in fronts {
+    for (first, front) in fronts.into_iter().enumerate() {
         let mut columns = FnvHashSet::default();
-        let mut roomy = 0;
+        let (mut roomy, mut steep) = (0, 0);
+        let mut longest: Option<(i32, (i32, i32))> = None;
         for (i, seg) in facade.segments.iter().enumerate() {
             let (Some(seg), Some(a), Some(b)) = (seg, nodes.get(i), nodes.get(i + 1)) else {
                 continue;
@@ -5725,23 +5738,32 @@ fn sunny_long_front(
             if dot(normal, front) < 0.9 {
                 continue;
             }
+            if longest.is_none_or(|(l, _)| seg.len > l) {
+                longest = Some((seg.len, seg.normal));
+            }
+            let too_steep = too_steep_for_a_run(a.x, a.z, b.x, b.z);
             let (nx, nz) = seg.normal;
             for (x, _, z) in bresenham_line(a.x, 0, a.z, b.x, 0, b.z) {
                 if facade.is_party(x, z) || !columns.insert((x, z)) {
                     continue;
                 }
+                steep += usize::from(too_steep);
                 roomy += usize::from((1..=RUN_BALCONY_CLEARANCE).all(|d| {
                     let (ox, oz) = (x + nx * d, z + nz * d);
                     footprints.in_bounds(ox, oz) && !footprints.contains(ox, oz)
                 }));
             }
         }
+        // A front mostly too steep takes no run whatever room it has.
+        if first == 0 && columns.len() >= MIN_RUN_COLUMNS && steep * 5 >= columns.len() * 3 {
+            return longest.map_or(SunnyFront::None, |(_, normal)| SunnyFront::Steep(normal));
+        }
         // A stub before a wall mostly hemmed in, or cut off by the area's edge, is no front.
-        if roomy >= 8 && roomy * 5 >= columns.len() * 3 {
-            return columns;
+        if roomy >= MIN_RUN_COLUMNS && roomy * 5 >= columns.len() * 3 {
+            return SunnyFront::Hung(columns);
         }
     }
-    FnvHashSet::default()
+    SunnyFront::None
 }
 
 /// Whether an untyped building hangs balconies as a block of flats.
@@ -5859,6 +5881,14 @@ const RUN_BALCONY_DEPTH: i32 = 2;
 const RUN_BALCONY_CLEARANCE: i32 = 5;
 /// The shortest stretch that makes a run of balconies.
 const MIN_RUN_COLUMNS: usize = 8;
+/// The steepest wall, as rise over length, a run of balconies still steps along.
+const RUN_MAX_SLOPE: (i32, i32) = (3, 8);
+
+/// Whether a wall steps off the grid too steeply for a run of balconies.
+fn too_steep_for_a_run(x1: i32, z1: i32, x2: i32, z2: i32) -> bool {
+    let (dx, dz) = ((x2 - x1).abs(), (z2 - z1).abs());
+    dx.min(dz) * RUN_MAX_SLOPE.1 > dx.max(dz) * RUN_MAX_SLOPE.0
+}
 
 impl BalconyKit {
     /// Cells the balcony reaches out from the wall, its railing included.
@@ -11586,11 +11616,12 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
                 && segs.iter().all(|&seg| {
                     let (a, b) = (&nodes[seg], &nodes[seg + 1]);
                     (a.x, a.z) == (b.x, b.z)
-                        || ((!segment_is_stepped(a.x, a.z, b.x, b.z)
-                            || effective[seg] != heading(seg))
-                            && config.kit.loggia.is_some_and(|l| {
-                                l.faces(compute_outward_normal(a.x, a.z, b.x, b.z, outward))
-                            }))
+                        || config.kit.loggia.is_some_and(|l| {
+                            (l.band()
+                                || !segment_is_stepped(a.x, a.z, b.x, b.z)
+                                || effective[seg] != heading(seg))
+                                && l.faces(compute_outward_normal(a.x, a.z, b.x, b.z, outward))
+                        })
                 })
         })
         .collect();
@@ -15324,8 +15355,7 @@ impl BalconySite<'_> {
         let (x, z) = (wc.x, wc.z);
         let (nx, nz) = wc.normal;
         let (tx, tz) = (-nz, nx);
-        !wc.stepped
-            && self.wall.get(&(x, z)) == Some(&Some((wc.run, wc.normal)))
+        self.wall.get(&(x, z)) == Some(&Some((wc.run, wc.normal)))
             && !self.facade.is_party(x, z)
             && !self.facade.is_bay(x, z)
             && !self.facade.is_stair(x, z)
@@ -15686,9 +15716,13 @@ fn hang_balconies(
         taken: FnvHashSet::default(),
     };
     if config.balcony_band == BalconyBand::Run {
+        let gentle = |wc: &WallColumn| {
+            let (a, b) = (&element.nodes[wc.seg], &element.nodes[wc.seg + 1]);
+            !too_steep_for_a_run(a.x, a.z, b.x, b.z)
+        };
         let front: Vec<WallColumn> = columns
             .iter()
-            .filter(|wc| balcony_front(facade, wc.x, wc.z))
+            .filter(|wc| balcony_front(facade, wc.x, wc.z) && !wc.loggia && gentle(wc))
             .copied()
             .collect();
         return site.hang_runs(editor, &front, first_h, top_h);
@@ -15804,6 +15838,7 @@ fn hang_balconies(
             };
             if config.balcony_band == BalconyBand::Filant
                 || k != (width - 1) / 2
+                || pc.loggia
                 || front_blocked(pc, config, building_passages, plan_facade, None)
                 || plan_facade.is_stair(pc.x, pc.z)
             {
@@ -19697,6 +19732,7 @@ pub fn generate_buildings(
     } else {
         era
     };
+    let mut steep_sunny_front = None;
     if (flats || tall_slab)
         && slab
         && min_level_offset == 0
@@ -19710,10 +19746,21 @@ pub fn generate_buildings(
         )
     {
         if let Some(side) = sun_side(lat, args.rotation) {
-            facade.sun_columns =
-                sunny_long_front(&element.nodes, &facade, side, ctx.building_footprints);
+            match sunny_long_front(&element.nodes, &facade, side, ctx.building_footprints) {
+                SunnyFront::Hung(columns) => facade.sun_columns = columns,
+                SunnyFront::Steep(normal) => steep_sunny_front = Some(normal),
+                SunnyFront::None => {}
+            }
         }
     }
+    // A Japanese slab whose sunny side is too steep for a run sets its balconies into the wall.
+    let recessed_band = steep_sunny_front.filter(|_| {
+        roof_ctx.materials == MaterialRegion::Japan
+            && storeys_up >= 3
+            && balcony_label(&element.tags) != Some(BalconyLabel::Without)
+            && element_rng(group_seed ^ 0xBA1C_0417_0000_0041).random_range(0u32..100)
+                < JAPANESE_RUN_PERCENT
+    });
     // A tall slab with no room on its sunny side stays the tower it was.
     let balcony_category = if untyped || (tall_slab && !facade.sun_columns.is_empty()) {
         BuildingCategory::Residential
@@ -20096,6 +20143,7 @@ pub fn generate_buildings(
         balcony_band,
         balcony_flats: balcony_category != category,
         balconies_before,
+        recessed_band,
         balcony_kit,
         french_windows,
         rustication: base_storey
@@ -29397,7 +29445,10 @@ mod style_tests {
                     })
                 })
                 .collect();
-            sunny_long_front(&way.nodes, &plan, side, footprints)
+            match sunny_long_front(&way.nodes, &plan, side, footprints) {
+                SunnyFront::Hung(columns) => columns,
+                _ => FnvHashSet::default(),
+            }
         };
         let slab = rect_way(1, 10, 20, 50, 30, &[("building", "apartments")]);
         let own = bitmap_with_rect(&xz, 10, 20, 50, 30);
@@ -31766,6 +31817,7 @@ mod style_tests {
             balcony_band: BalconyBand::Scattered,
             balcony_flats: false,
             balconies_before: None,
+            recessed_band: None,
             balcony_kit: BalconyKit::Panels(OAK_TRAPDOOR),
             french_windows: false,
             rustication: false,
@@ -38130,9 +38182,24 @@ mod facade_integration_tests {
         assert!(both >= 20, "{both} storeys with a run on both walls");
     }
 
-    // At 45 degrees no run hangs: the slab is built as with no balconies at all.
+    /// Cells of a recessed band's parapet at row `y`: slabs standing over a solid wall row.
+    fn band_parapet(world: &HashMap<(i32, i32, i32), Block>, y: i32) -> Vec<(i32, i32)> {
+        world
+            .iter()
+            .filter(|&(&(x, wy, z), b)| {
+                wy == y
+                    && matches!(b.name(), "smooth_stone_slab" | "smooth_quartz_slab")
+                    && world.contains_key(&(x, y - 1, z))
+            })
+            .map(|(&(x, _, z), _)| (x, z))
+            .collect()
+    }
+
+    // At 25 degrees the sunny wall takes a recessed band on every upper storey: a parapet
+    // joined edge to edge across the steps, the wall open over it, glass behind, nothing hung.
     #[test]
-    fn a_japanese_slab_at_45_degrees_stays_as_it_was() {
+    fn a_steep_japanese_slab_sets_its_balconies_into_the_wall() {
+        use crate::element_processing::connected_blocks::whole_block;
         let flats: &[(&str, &str)] = &[
             ("building", "apartments"),
             ("building:levels", "4"),
@@ -38144,38 +38211,95 @@ mod facade_integration_tests {
             ("roof:shape", "flat"),
             (crate::building_values::BALCONIES, "none"),
         ];
-        let rect = [(0.0, 0.0), (30.0, 0.0), (30.0, 9.0), (0.0, 9.0)];
+        let rect = [(0.0, 0.0), (36.0, 0.0), (36.0, 10.0), (0.0, 10.0)];
+        let mut banded = 0;
         for id in 920..940u64 {
-            let with = built_world(tokyo(), &tilted_way(id, 45.0, &rect, flats));
-            let without = built_world(tokyo(), &tilted_way(id, 45.0, &rect, bare));
-            assert!(
-                with == without,
-                "way {id}: a balcony on a wall at 45 degrees"
-            );
+            let world = built_world(tokyo(), &tilted_way(id, 25.0, &rect, flats));
+            let plain = built_world(tokyo(), &tilted_way(id, 25.0, &rect, bare));
+            if band_parapet(&world, 6).len() < 20 {
+                assert!(
+                    world == plain,
+                    "way {id}: neither band nor the slab as it was"
+                );
+                continue;
+            }
+            banded += 1;
+            for y in [6, 9, 12] {
+                let parapet: FnvHashSet<(i32, i32)> = band_parapet(&world, y).into_iter().collect();
+                assert!(parapet.len() >= 20, "way {id}: no band at row {y}");
+                for &(x, z) in &parapet {
+                    let held = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                        .iter()
+                        .filter(|&&(dx, dz)| {
+                            parapet.contains(&(x + dx, z + dz))
+                                || world
+                                    .get(&(x + dx, y, z + dz))
+                                    .is_some_and(|&b| whole_block(b))
+                        })
+                        .count();
+                    assert!(held >= 2, "way {id}: a loose parapet slab at {x}, {y}, {z}");
+                    // Over the parapet the wall is open or, in a step, glazed.
+                    assert!(
+                        world.get(&(x, y + 1, z)).is_none_or(|&b| is_glass(b)),
+                        "way {id}: the band is shut at {x}, {y}, {z}"
+                    );
+                }
+            }
+            // Nothing new stands in a column outside the walls: the band is cut in, not hung out.
+            let hung = world
+                .keys()
+                .filter(|&&(x, y, z)| {
+                    y > 4
+                        && !plain.contains_key(&(x, y, z))
+                        && !(0..=2).any(|g| plain.contains_key(&(x, g, z)))
+                })
+                .count();
+            assert_eq!(hung, 0, "way {id}: {hung} cells hung out");
+        }
+        assert!(banded >= 14, "{banded} of 20 steep slabs take the band");
+    }
+
+    // The same steep slab in Munich is built as with no balconies at all.
+    #[test]
+    fn a_steep_slab_outside_japan_stays_as_it_was() {
+        use crate::coordinate_system::geographic::LLBBox;
+        let flats: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("start_date", "1972"),
+            ("roof:shape", "flat"),
+        ];
+        let bare: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("start_date", "1972"),
+            ("roof:shape", "flat"),
+            (crate::building_values::BALCONIES, "none"),
+        ];
+        let munich = LLBBox::new(48.13, 11.57, 48.14, 11.58).unwrap();
+        let rect = [(0.0, 0.0), (36.0, 0.0), (36.0, 10.0), (0.0, 10.0)];
+        for id in 920..940u64 {
+            let with = built_world(munich, &tilted_way(id, 25.0, &rect, flats));
+            let without = built_world(munich, &tilted_way(id, 25.0, &rect, bare));
+            assert!(with == without, "way {id}: a steep slab changed in Munich");
         }
     }
 
-    // A run its steep sunny wall cannot carry gives way to the street front's old band.
+    // A run whose sunny wall is hemmed in to stubs gives way to the street front's old band.
     #[test]
     fn a_run_that_hangs_nothing_falls_through_to_the_street_band() {
+        use crate::element_processing::building_test_support::rect_way;
         let flats: &[(&str, &str)] = &[
             ("building", "apartments"),
             ("building:levels", "5"),
             ("roof:shape", "flat"),
         ];
-        // North wall on the grid along the street, south wall stepping one in four.
-        let quad = [(-10.0, 0.0), (30.0, 0.0), (30.0, 6.0), (-10.0, 16.0)];
-        let cells: Vec<(i32, i32, i32, i32)> =
-            (10..=50).map(|x| (x, 20, x, 36 - (x - 10) / 4)).collect();
+        // Two sheds four cells south leave free stretches of seven columns: room, but no run.
+        let cells = [(10, 20, 45, 36), (17, 40, 23, 44), (31, 40, 37, 44)];
         let mut hung = 0;
         for id in 900..930u64 {
-            let world = way_world(tokyo(), &tilted_way(id, 0.0, &quad, flats), &cells);
+            let world = way_world(tokyo(), &rect_way(id, 10, 20, 45, 36, flats), &cells);
             hung += usize::from(balcony_blocks(&world) > 0);
-            assert_eq!(
-                run_storeys(&world, 37, 12),
-                0,
-                "way {id}: a run on the steep wall"
-            );
         }
         assert!(hung >= 15, "{hung} of 30 hang a band on the street wall");
     }
