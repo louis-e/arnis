@@ -15376,13 +15376,8 @@ impl BalconySite<'_> {
             return 0;
         }
         if let Some(editor) = editor {
-            // One rail for the whole building: a panel turns a jog of one cell, bars any jog.
-            let out = |c: &WallColumn| c.x * c.normal.0 + c.z * c.normal.1;
-            let deep_jog = plans
-                .iter()
-                .any(|(cols, _)| cols.windows(2).any(|w| (out(&w[0]) - out(&w[1])).abs() > 1));
             for (cols, h) in &plans {
-                self.build_run(editor, cols, *h, deep_jog);
+                self.build_run(editor, cols, *h);
             }
         }
         plans.len()
@@ -15439,8 +15434,7 @@ impl BalconySite<'_> {
         (b - a >= 3).then(|| &cols[a..=b])
     }
 
-    /// Depth of the floor before column `i` of a run: a cell more where the wall jogs out
-    /// beside it, so the rail never meets corner to corner.
+    /// Depth of a run's floor before column `i`: a cell more beside a jog out, so the rail never meets corner to corner.
     fn run_depth(cols: &[WallColumn], i: usize) -> i32 {
         let (nx, nz) = cols[0].normal;
         let out = |c: &WallColumn| c.x * nx + c.z * nz;
@@ -15484,15 +15478,13 @@ impl BalconySite<'_> {
         (floor, rail, anchors)
     }
 
-    /// One run balcony before `cols` at floor row `h`: a slab railed along its edge and ends
-    /// with bars, panes, a low parapet slab or standing panels; a jog too deep for panels
-    /// (`deep_jog`) gives those bars.
-    fn build_run(&mut self, editor: &mut WorldEditor, cols: &[WallColumn], h: i32, deep_jog: bool) {
+    /// One run balcony before `cols` at floor row `h`: a slab railed with bars, panes, a low slab or standing panels.
+    fn build_run(&mut self, editor: &mut WorldEditor, cols: &[WallColumn], h: i32) {
         let config = self.config;
         let y = h + config.abs_terrain_offset;
         let kit = config.balcony_kit;
         let (floor, rail, anchors) = Self::run_cells(cols);
-        let panels = matches!(kit, BalconyKit::Panels(_)) && !deep_jog;
+        let panels = matches!(kit, BalconyKit::Panels(_));
         let last = cols.len() - 1;
         let (nx, nz) = cols[0].normal;
         let ends: FnvHashSet<(i32, i32)> = [0, last]
@@ -15530,7 +15522,7 @@ impl BalconySite<'_> {
                     editor.set_block_absolute(low, x, y + 1, z, Some(&[AIR]), None);
                 }
             }
-            BalconyKit::Panels(_) if panels => {
+            BalconyKit::Panels(_) => {
                 let out = |c: &WallColumn| c.x * nx + c.z * nz;
                 let reach = |i: usize| out(&cols[i]) + Self::run_depth(cols, i);
                 // Cell and facing of each panel: it stands on the side of its cell opposite its facing.
@@ -19905,6 +19897,13 @@ pub fn generate_buildings(
         balcony_band,
         group_seed,
     );
+    // Hytale has no trapdoor for a run's panels.
+    let balcony_kit = match balcony_kit {
+        BalconyKit::Panels(_) if args.hytale && balcony_band == BalconyBand::Run => {
+            BalconyKit::Wrought
+        }
+        kit => kit,
+    };
     // What the building hung before any of the above: kept for where that hangs nothing.
     let balconies_before = {
         let band = labelled_balcony_band(
@@ -38084,8 +38083,53 @@ mod facade_integration_tests {
         assert!(rails > 300, "{rails} rail cells on twelve jogging slabs");
     }
 
-    // A panel rail turns each jog of a wall five degrees off the grid: every open side of the
-    // floor has a panel of its own.
+    /// The side of its cell each standing iron panel of the built `way` stands on, opposite its facing.
+    fn panel_sides(
+        llbbox: crate::coordinate_system::geographic::LLBBox,
+        way: &ProcessedWay,
+    ) -> HashMap<(i32, i32, i32), (i32, i32)> {
+        use crate::element_processing::building_test_support::test_editor_at;
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let road = CoordinateBitmap::new_empty();
+        let cells: Vec<(i32, i32)> = way.nodes.iter().map(|n| (n.x, n.z)).collect();
+        let footprints = crate::element_processing::building_test_support::bitmap_with(&xz, &cells);
+        let mut editor = test_editor_at(&xz, llbbox);
+        run_building(&mut editor, way, &road, &footprints);
+        let mut out = HashMap::new();
+        for x in 0..70 {
+            for z in 0..60 {
+                for y in -2..60 {
+                    if editor.get_block_absolute(x, y, z) != Some(IRON_TRAPDOOR) {
+                        continue;
+                    }
+                    let Some(fastnbt::Value::Compound(props)) =
+                        editor.block_properties_absolute(x, y, z)
+                    else {
+                        panic!("a panel without a state at {x}, {y}, {z}");
+                    };
+                    let text = |key: &str| match props.get(key) {
+                        Some(fastnbt::Value::String(v)) => v.clone(),
+                        _ => String::new(),
+                    };
+                    // A hatch lying flat on the roof is no rail.
+                    if text("open") != "true" {
+                        continue;
+                    }
+                    let side = match text("facing").as_str() {
+                        "north" => (0, 1),
+                        "south" => (0, -1),
+                        "east" => (-1, 0),
+                        "west" => (1, 0),
+                        other => panic!("a panel facing {other:?} at {x}, {y}, {z}"),
+                    };
+                    out.insert((x, y, z), side);
+                }
+            }
+        }
+        out
+    }
+
+    // A panel rail turns each jog of a wall five degrees off the grid: a panel stands on every open side of the floor.
     #[test]
     fn a_panel_run_closes_every_jog() {
         let flats: &[(&str, &str)] = &[
@@ -38094,12 +38138,10 @@ mod facade_integration_tests {
             ("roof:shape", "flat"),
         ];
         let rect = [(0.0, 0.0), (36.0, 0.0), (36.0, 10.0), (0.0, 10.0)];
-        let mut panelled = 0;
+        let (mut panelled, mut jogs) = (0, 0);
         for id in 900..960u64 {
-            let world = built_world(tokyo(), &tilted_way(id, 5.0, &rect, flats));
-            let named = |x: i32, y: i32, z: i32, name: &str| {
-                world.get(&(x, y, z)).is_some_and(|b| b.name() == name)
-            };
+            let way = tilted_way(id, 5.0, &rect, flats);
+            let world = built_world(tokyo(), &way);
             let panels = world
                 .iter()
                 .filter(|&(&(_, y, _), b)| y == 6 && b.name() == "iron_trapdoor")
@@ -38108,33 +38150,41 @@ mod facade_integration_tests {
                 continue;
             }
             panelled += 1;
+            let sides = panel_sides(tokyo(), &way);
             let outside = |x: i32, z: i32| !(1..=2).any(|g| world.contains_key(&(x, g, z)));
             for y in [5, 8, 11] {
-                let floor = |x: i32, z: i32| outside(x, z) && named(x, y, z, "smooth_stone_slab");
-                let panel = |x: i32, z: i32| named(x, y + 1, z, "iron_trapdoor");
+                let floor = |x: i32, z: i32| {
+                    outside(x, z)
+                        && world
+                            .get(&(x, y, z))
+                            .is_some_and(|b| b.name() == "smooth_stone_slab")
+                };
+                let side = |x: i32, z: i32| sides.get(&(x, y + 1, z)).copied();
                 for &(x, _, z) in world.keys().filter(|&&(x, wy, z)| wy == y && floor(x, z)) {
-                    // Sides open to the air: no floor beside, nothing but a panel over it.
-                    let open: Vec<(i32, i32)> = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                        .into_iter()
-                        .map(|(dx, dz)| (x + dx, z + dz))
-                        .filter(|&(ox, oz)| {
-                            !world.contains_key(&(ox, y, oz))
-                                && (panel(ox, oz) || !world.contains_key(&(ox, y + 1, oz)))
-                        })
-                        .collect();
-                    // A cell holds one panel, so each open side needs its own.
-                    let closed = usize::from(panel(x, z))
-                        + open.iter().filter(|&&(ox, oz)| panel(ox, oz)).count();
-                    assert!(
-                        closed >= open.len(),
-                        "way {id}: the floor at {x}, {y}, {z} has {closed} panels for {open:?}"
-                    );
+                    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let (ox, oz) = (x + dx, z + dz);
+                        // Open to the air: no floor beside, nothing but a panel over it.
+                        if world.contains_key(&(ox, y, oz))
+                            || (side(ox, oz).is_none() && world.contains_key(&(ox, y + 1, oz)))
+                        {
+                            continue;
+                        }
+                        // The panel stands on this cell's edge or on the facing edge of the cell beside.
+                        let own = side(x, z) == Some((dx, dz));
+                        let beside = side(ox, oz) == Some((-dx, -dz));
+                        assert!(
+                            own || beside,
+                            "way {id}: the floor at {x}, {y}, {z} is open toward {ox}, {oz}"
+                        );
+                        jogs += usize::from(beside && !floor(ox, oz) && side(x, z).is_some());
+                    }
                 }
             }
         }
+        // Six of them close the two ends of the three storeys; the rest turn jogs.
         assert!(
-            panelled >= 5,
-            "{panelled} panelled runs on sixty jogging slabs"
+            panelled >= 5 && jogs > 6 * panelled,
+            "{panelled} panelled runs, {jogs} panels closing an end or a jog"
         );
     }
 
