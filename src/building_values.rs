@@ -16,7 +16,12 @@
 //!   "shop": true,
 //!   "year": 1897,                     or "decade": 1890
 //!   "window_surround": "frames",      none, frames or shutters
-//!   "balconies": "some"               none, some or all
+//!   "balconies": "some",              none, some or all
+//!   "ground_floor": "different",      same as the storeys above, or different
+//!   "window_shape": "tall",           tall or wide
+//!   "bay_windows": "one",             none, one or several
+//!   "front_top": "cornice",           eave, cornice, parapet or gable
+//!   "entrance": "steps"               level, steps or porch
 //! }]}
 //! ```
 //!
@@ -29,6 +34,9 @@
 //! The facade details sit on the outline, as `arnis:no_shop` does: a building
 //! drawn by its parts takes none of them.
 //! Balconies `all` give way to a fire escape or a porch the generator builds.
+//! Each of them chooses among what the generator builds for a building of that kind and
+//! changes nothing where it builds none. A mapped roof keeps its ridge and its pitch
+//! against `front_top`.
 
 use crate::block_definitions::{get_roof_block_for_material, get_wall_block_for_material};
 use crate::colors::color_text_to_rgb_tuple;
@@ -63,6 +71,26 @@ pub const NO_SHOP: &str = "arnis:no_shop";
 pub const WINDOW_SURROUND: &str = "arnis:window_surround";
 /// How many balconies a record saw: `none`, `some` or `all`.
 pub const BALCONIES: &str = "arnis:balconies";
+/// Whether a record saw the ground storey set off from those above: `same` or `different`.
+pub const GROUND_FLOOR: &str = "arnis:ground_floor";
+/// The shape of the windows a record saw: `tall` or `wide`.
+pub const WINDOW_SHAPE: &str = "arnis:window_shape";
+/// Bay windows a record saw on the front: `none`, `one` or `several`.
+pub const BAY_WINDOWS: &str = "arnis:bay_windows";
+/// What a record saw end the front at the top: `eave`, `cornice`, `parapet` or `gable`.
+pub const FRONT_TOP: &str = "arnis:front_top";
+/// The entrance a record saw: `level`, `steps` or `porch`.
+pub const ENTRANCE: &str = "arnis:entrance";
+/// The facade details, with the words each takes.
+const DETAILS: [(&str, &[&str]); 7] = [
+    (WINDOW_SURROUND, &["none", "frames", "shutters"]),
+    (BALCONIES, &["none", "some", "all"]),
+    (GROUND_FLOOR, &["same", "different"]),
+    (WINDOW_SHAPE, &["tall", "wide"]),
+    (BAY_WINDOWS, &["none", "one", "several"]),
+    (FRONT_TOP, &["eave", "cornice", "parapet", "gable"]),
+    (ENTRANCE, &["level", "steps", "porch"]),
+];
 const BUCKET: f64 = 32.0;
 /// Bucket cells past which an outline is kept beside the grid, not in it.
 const WIDE_CELLS: i64 = 4096;
@@ -100,6 +128,11 @@ pub struct Record {
     pub decade: Option<i32>,
     pub window_surround: Option<String>,
     pub balconies: Option<String>,
+    pub ground_floor: Option<String>,
+    pub window_shape: Option<String>,
+    pub bay_windows: Option<String>,
+    pub front_top: Option<String>,
+    pub entrance: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -145,9 +178,7 @@ impl Stage {
                 | "roof:levels"
                 | "shop"
                 | NO_SHOP
-                | WINDOW_SURROUND
-                | BALCONIES
-        );
+        ) || DETAILS.iter().any(|(detail, _)| *detail == key);
         match self {
             Stage::Map => !measured,
             Stage::Measured => measured,
@@ -977,6 +1008,43 @@ fn knows_building_type(kind: &str) -> bool {
     BuildingCategory::from_building_type(kind) != BuildingCategory::Default
 }
 
+/// Whether the roof as mapped, measured or just written leaves room for what `front_top` saw:
+/// a gable needs a ridge free to turn, a parapet no pitched roof.
+fn roof_leaves_open(
+    front_top: &str,
+    tags: &HashMap<String, String>,
+    new: &[(&'static str, String)],
+) -> bool {
+    let value = |key: &str| {
+        tags.get(key)
+            .or_else(|| new.iter().find(|(k, _)| *k == key).map(|(_, v)| v))
+    };
+    let shape = value("roof:shape")
+        .or_else(|| value(crate::survey::roofs::SHAPE_HINT))
+        .map(|s| parse_roof_type(s));
+    match front_top {
+        "gable" => {
+            let ridge = ["roof:orientation", "roof:direction"]
+                .into_iter()
+                .chain([crate::survey::roofs::DIRECTION_HINT]);
+            ridge.into_iter().all(|k| value(k).is_none())
+                && shape.is_none_or(|s| {
+                    matches!(
+                        s,
+                        RoofType::Gabled
+                            | RoofType::Gambrel
+                            | RoofType::HalfHipped
+                            | RoofType::DutchGabled
+                    )
+                })
+        }
+        "parapet" => {
+            value("building:parapet").is_none() && shape.is_none_or(|s| s == RoofType::Flat)
+        }
+        _ => true,
+    }
+}
+
 /// What the map says about a building outside its own tags.
 #[derive(Clone, Copy, Default)]
 struct Around {
@@ -1107,17 +1175,21 @@ fn write(
         }
     }
 
-    let details = [
-        (
-            WINDOW_SURROUND,
-            &record.window_surround,
-            ["none", "frames", "shutters"],
-        ),
-        (BALCONIES, &record.balconies, ["none", "some", "all"]),
+    let seen = [
+        &record.window_surround,
+        &record.balconies,
+        &record.ground_floor,
+        &record.window_shape,
+        &record.bay_windows,
+        &record.front_top,
+        &record.entrance,
     ];
-    for (key, word, words) in details {
+    for ((key, words), word) in DETAILS.into_iter().zip(seen) {
         let word = word.as_deref().map(|w| w.trim().to_ascii_lowercase());
-        if let Some(word) = word.filter(|w| words.contains(&w.as_str()) && open(key)) {
+        let Some(word) = word.filter(|w| words.contains(&w.as_str()) && open(key)) else {
+            continue;
+        };
+        if key != FRONT_TOP || roof_leaves_open(&word, tags, &new) {
             new.push((key, word));
         }
     }
@@ -1538,6 +1610,109 @@ mod tests {
         assert_eq!(get(tags, BALCONIES), Some("all"));
     }
 
+    const FRONT_FACTS: [(&str, &str, &[&str]); 5] = [
+        (GROUND_FLOOR, "ground_floor", &["same", "different"]),
+        (WINDOW_SHAPE, "window_shape", &["tall", "wide"]),
+        (BAY_WINDOWS, "bay_windows", &["none", "one", "several"]),
+        (
+            FRONT_TOP,
+            "front_top",
+            &["eave", "cornice", "parapet", "gable"],
+        ),
+        (ENTRANCE, "entrance", &["level", "steps", "porch"]),
+    ];
+
+    #[test]
+    fn the_front_facts_take_known_words_where_open() {
+        for (key, field, words) in FRONT_FACTS {
+            for word in words {
+                let rec = format!(r#"{{"{field}": " {} "}}"#, word.to_uppercase());
+                let tags = written(&[("building", "yes")], &rec);
+                assert_eq!(get(&tags, key), Some(*word), "{field}");
+                // A value already there stays.
+                let tags = written(&[("building", "yes"), (key, "kept")], &rec);
+                assert_eq!(get(&tags, key), Some("kept"), "{field}");
+            }
+        }
+        // Words that are none of a fact's, among them shapes the generator does not steer.
+        let unknown = r#"{"ground_floor": "shop", "window_shape": "arched", "bay_windows": "two",
+                          "front_top": "dormer", "entrance": "ramp"}"#;
+        let plain = tag_map(&[("building", "yes")]);
+        assert_eq!(written(&[("building", "yes")], unknown), plain);
+        let square = r#"{"window_shape": "square"}"#;
+        assert_eq!(written(&[("building", "yes")], square), plain);
+        // Facts no stage reads yet are passed over, and their record still reads.
+        let later = r#"{"trim": "lighter", "windows_per_storey": 4, "pent_roof": true,
+                        "ground_floor_colour": "grey", "balcony_railing": "bars",
+                        "entrance": "steps"}"#;
+        let tags = written(&[("building", "yes")], later);
+        assert_eq!(get(&tags, ENTRANCE), Some("steps"));
+        assert_eq!(tags.len(), 2);
+    }
+
+    #[test]
+    fn a_roof_mapped_or_measured_stands_against_the_front_top() {
+        use crate::survey::roofs::{DIRECTION_HINT, SHAPE_HINT};
+        let top = |mapped: &[(&str, &str)], word: &str| {
+            let mut tags = vec![("building", "yes")];
+            tags.extend(mapped);
+            let rec = format!(r#"{{"front_top": "{word}"}}"#);
+            get(&written(&tags, &rec), FRONT_TOP).map(str::to_string)
+        };
+        let seen = |word: &str| Some(word.to_string());
+        assert_eq!(top(&[], "gable"), seen("gable"));
+        assert_eq!(top(&[("roof:shape", "gabled")], "gable"), seen("gable"));
+        for mapped in [
+            ("roof:shape", "hipped"),
+            ("roof:shape", "flat"),
+            ("roof:orientation", "along"),
+            ("roof:direction", "90"),
+            (DIRECTION_HINT, "90"),
+            (SHAPE_HINT, "hipped"),
+        ] {
+            assert_eq!(top(&[mapped], "gable"), None, "{mapped:?}");
+        }
+        assert_eq!(top(&[], "parapet"), seen("parapet"));
+        assert_eq!(top(&[("roof:shape", "flat")], "parapet"), seen("parapet"));
+        assert_eq!(top(&[(SHAPE_HINT, "flat")], "parapet"), seen("parapet"));
+        for mapped in [
+            ("roof:shape", "gabled"),
+            (SHAPE_HINT, "hipped"),
+            ("building:parapet", "no"),
+        ] {
+            assert_eq!(top(&[mapped], "parapet"), None, "{mapped:?}");
+        }
+        // The cornice sits on the wall under any roof.
+        for word in ["eave", "cornice"] {
+            assert_eq!(top(&[("roof:shape", "hipped")], word), seen(word));
+        }
+        // The roof a record brings itself counts as the mapped one does.
+        let own = r#"{"source": "photo", "front_top": "gable",
+                      "roof": {"shape": "gabled", "orientation": "along"}}"#;
+        let tags = written(&[("building", "yes")], own);
+        assert_eq!(get(&tags, "roof:orientation"), Some("along"));
+        assert_eq!(get(&tags, FRONT_TOP), None);
+        let mansard =
+            r#"{"source": "photo", "front_top": "parapet", "roof": {"shape": "mansard"}}"#;
+        let tags = written(&[("building", "yes")], mansard);
+        assert_eq!(get(&tags, "roof:shape"), Some("mansard"));
+        assert_eq!(get(&tags, FRONT_TOP), None);
+    }
+
+    #[test]
+    fn the_front_facts_wait_for_the_parsed_building() {
+        let rec = record(
+            r#"{"ground_floor": "same", "window_shape": "tall", "bay_windows": "one",
+                "front_top": "eave", "entrance": "level"}"#,
+        );
+        let mut tags = tag_map(&[("building", "yes")]);
+        assert!(write(&rec, &mut tags, Around::default(), Stage::Map).is_empty());
+        assert_eq!(
+            write(&rec, &mut tags, Around::default(), Stage::Measured),
+            FRONT_FACTS.map(|(key, ..)| key)
+        );
+    }
+
     #[test]
     fn parts_take_the_values_of_their_building_as_mapped_tags() {
         let node = |id: u64, lat: f64, lon: f64| OsmElement {
@@ -1579,7 +1754,9 @@ mod tests {
         let (transformer, xzbbox) = spec.transformer(&bbox).unwrap();
         let rec = record(
             r##"{"osm": "way/10", "anchor": [0.00405, 0.00405], "building": "retail",
-                 "levels": 2, "wall": {"cls": "plaster", "rgb": "#f0e0d0"}, "balconies": "all"}"##,
+                 "levels": 2, "wall": {"cls": "plaster", "rgb": "#f0e0d0"}, "balconies": "all",
+                 "ground_floor": "different", "window_shape": "wide", "bay_windows": "one",
+                 "front_top": "cornice", "entrance": "steps"}"##,
         );
         let mut v = BuildingValues::place(vec![rec], |lat, lon| {
             LLPoint::new(lat, lon)
@@ -1599,6 +1776,9 @@ mod tests {
         let plain = tags(&parsed, 11);
         assert_eq!(get(&plain, "building:part"), Some("retail"));
         assert_eq!(get(&plain, BALCONIES), None);
+        for (key, ..) in FRONT_FACTS {
+            assert_eq!(get(&plain, key), None, "{key} on a part");
+        }
         assert_eq!(get(&plain, "building:material"), Some("plaster"));
         assert_eq!(get(&plain, "building:colour"), Some("#f0e0d0"));
         let red = tags(&parsed, 12);
@@ -1607,13 +1787,24 @@ mod tests {
         assert_eq!(get(&tags(&parsed, 10), "building:levels"), None);
         assert_eq!(get(&tags(&parsed, 10), BALCONIES), None);
         let applied = v.apply_quietly(&mut parsed, &xzbbox, 1.0);
-        assert_eq!((applied.by_id, applied.written), (1, 5));
+        assert_eq!((applied.by_id, applied.written), (1, 10));
+        // The parts were read before the outline took its facade details.
+        for part in [11, 12] {
+            for (key, ..) in FRONT_FACTS {
+                assert_eq!(get(&tags(&parsed, part), key), None, "{key} on part {part}");
+            }
+        }
         let outline = tags(&parsed, 10);
         assert_eq!(get(&outline, "building:levels"), Some("2"));
         assert_eq!(get(&outline, BALCONIES), Some("all"));
+        assert_eq!(get(&outline, FRONT_TOP), Some("cornice"));
         assert_eq!(
             get(&outline, MARKER),
-            Some("building,building:material,building:colour,building:levels,arnis:balconies")
+            Some(
+                "building,building:material,building:colour,building:levels,arnis:balconies,\
+                 arnis:ground_floor,arnis:window_shape,arnis:bay_windows,arnis:front_top,\
+                 arnis:entrance"
+            )
         );
     }
 

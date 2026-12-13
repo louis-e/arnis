@@ -614,8 +614,8 @@ pub struct Args {
     pub climate_map: Option<PathBuf>,
 
     /// Experimental. A JSON file of building values: a few rough facts per real
-    /// building (type, storeys, wall, roof, shop, age), matched by OSM id or by a
-    /// point inside it and written only where the map leaves them open. A file
+    /// building (type, storeys, wall, roof, shop, age, details of the front), matched
+    /// by OSM id or by a point inside it and written only where the map leaves them open. A file
     /// that does not read is skipped with a warning.
     #[arg(long, value_name = "FILE")]
     pub building_values: Option<PathBuf>,
