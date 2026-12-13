@@ -15376,13 +15376,13 @@ impl BalconySite<'_> {
             return 0;
         }
         if let Some(editor) = editor {
-            // One rail for the whole building: a panel cannot turn a jog, bars can.
+            // One rail for the whole building: a panel turns a jog of one cell, bars any jog.
             let out = |c: &WallColumn| c.x * c.normal.0 + c.z * c.normal.1;
-            let jogged = plans
+            let deep_jog = plans
                 .iter()
-                .any(|(cols, _)| cols.windows(2).any(|w| out(&w[0]) != out(&w[1])));
+                .any(|(cols, _)| cols.windows(2).any(|w| (out(&w[0]) - out(&w[1])).abs() > 1));
             for (cols, h) in &plans {
-                self.build_run(editor, cols, *h, jogged);
+                self.build_run(editor, cols, *h, deep_jog);
             }
         }
         plans.len()
@@ -15439,6 +15439,17 @@ impl BalconySite<'_> {
         (b - a >= 3).then(|| &cols[a..=b])
     }
 
+    /// Depth of the floor before column `i` of a run: a cell more where the wall jogs out
+    /// beside it, so the rail never meets corner to corner.
+    fn run_depth(cols: &[WallColumn], i: usize) -> i32 {
+        let (nx, nz) = cols[0].normal;
+        let out = |c: &WallColumn| c.x * nx + c.z * nz;
+        let c = &cols[i];
+        let step = (i > 0 && out(&cols[i - 1]) > out(c))
+            || (i + 1 < cols.len() && out(&cols[i + 1]) > out(c));
+        RUN_BALCONY_DEPTH + i32::from(step)
+    }
+
     /// Floor cells, rail cells and the wall columns a rail ends against, for a run before `cols`.
     #[allow(clippy::type_complexity)]
     fn run_cells(
@@ -15450,14 +15461,10 @@ impl BalconySite<'_> {
     ) {
         let last = cols.len() - 1;
         let (nx, nz) = cols[0].normal;
-        let out = |c: &WallColumn| c.x * nx + c.z * nz;
         let mut floor: Vec<(i32, i32)> = Vec::new();
         let mut rail: FnvHashSet<(i32, i32)> = FnvHashSet::default();
         let mut anchors: FnvHashSet<(i32, i32)> = FnvHashSet::default();
         for (i, c) in cols.iter().enumerate() {
-            // The rail is doubled where the wall jogs out, so it never meets corner to corner.
-            let step =
-                (i > 0 && out(&cols[i - 1]) > out(c)) || (i < last && out(&cols[i + 1]) > out(c));
             let parts = i > 0
                 && i < last
                 && !c.slot().is_window()
@@ -15466,7 +15473,7 @@ impl BalconySite<'_> {
             if across {
                 anchors.insert((c.x, c.z));
             }
-            for d in 1..=RUN_BALCONY_DEPTH + i32::from(step) {
+            for d in 1..=Self::run_depth(cols, i) {
                 let cell = (c.x + nx * d, c.z + nz * d);
                 floor.push(cell);
                 if d >= RUN_BALCONY_DEPTH || across {
@@ -15478,18 +15485,19 @@ impl BalconySite<'_> {
     }
 
     /// One run balcony before `cols` at floor row `h`: a slab railed along its edge and ends
-    /// with bars, panes, a low parapet slab or, on a front without a jog, standing panels.
-    fn build_run(&mut self, editor: &mut WorldEditor, cols: &[WallColumn], h: i32, jogged: bool) {
+    /// with bars, panes, a low parapet slab or standing panels; a jog too deep for panels
+    /// (`deep_jog`) gives those bars.
+    fn build_run(&mut self, editor: &mut WorldEditor, cols: &[WallColumn], h: i32, deep_jog: bool) {
         let config = self.config;
         let y = h + config.abs_terrain_offset;
         let kit = config.balcony_kit;
         let (floor, rail, anchors) = Self::run_cells(cols);
-        let panels = matches!(kit, BalconyKit::Panels(_)) && !jogged;
+        let panels = matches!(kit, BalconyKit::Panels(_)) && !deep_jog;
         let last = cols.len() - 1;
         let (nx, nz) = cols[0].normal;
         let ends: FnvHashSet<(i32, i32)> = [0, last]
             .into_iter()
-            .flat_map(|i| (1..=RUN_BALCONY_DEPTH).map(move |d| (i, d)))
+            .flat_map(|i| (1..=Self::run_depth(cols, i)).map(move |d| (i, d)))
             .map(|(i, d)| (cols[i].x + nx * d, cols[i].z + nz * d))
             .collect();
         let trim = trim_slab(config.trim_block);
@@ -15523,8 +15531,39 @@ impl BalconySite<'_> {
                 }
             }
             BalconyKit::Panels(_) if panels => {
-                // An open trapdoor stands on the side of its cell opposite its facing.
-                let mut put = |(x, z): (i32, i32), facing: (i32, i32)| {
+                let out = |c: &WallColumn| c.x * nx + c.z * nz;
+                let reach = |i: usize| out(&cols[i]) + Self::run_depth(cols, i);
+                // Cell and facing of each panel: it stands on the side of its cell opposite its facing.
+                let mut stands: Vec<((i32, i32), (i32, i32))> = Vec::new();
+                // The side of column `j`'s floor, closed from column `i` over the depths `over`.
+                let mut side = |i: usize, j: usize, over: std::ops::RangeInclusive<i32>| {
+                    let (c, o) = (&cols[i], &cols[j]);
+                    let jog = out(o) - out(c);
+                    let away = (c.x - o.x + nx * jog, c.z - o.z + nz * jog);
+                    for d in over.map(|at| at - out(c)).filter(|&d| d >= 1) {
+                        stands.push(((c.x + nx * d, c.z + nz * d), away));
+                    }
+                };
+                for i in 0..=last {
+                    if i == 0 || i == last {
+                        // The end columns close the ends, on the edge toward the floor.
+                        let j = if i == 0 { 1 } else { last - 1 };
+                        side(i, j, out(&cols[j]) + 1..=reach(j));
+                        continue;
+                    }
+                    // Where a neighbour's floor reaches further out, its side is closed from here.
+                    for j in [i - 1, i + 1] {
+                        if j > 0 && j < last && reach(j) > reach(i) {
+                            side(i, j, reach(i) + 1..=reach(j));
+                        }
+                    }
+                }
+                // The front: a panel on the floor's outer edge.
+                for (i, c) in cols.iter().enumerate().take(last).skip(1) {
+                    let d = Self::run_depth(cols, i);
+                    stands.push(((c.x + nx * d, c.z + nz * d), (-nx, -nz)));
+                }
+                for ((x, z), facing) in stands {
                     editor.set_block_with_properties_absolute(
                         make_open_trapdoor(IRON_TRAPDOOR, facing_for_normal(facing.0, facing.1)),
                         x,
@@ -15533,28 +15572,6 @@ impl BalconySite<'_> {
                         Some(&[AIR]),
                         None,
                     );
-                };
-                for (i, c) in cols.iter().enumerate() {
-                    let side = if i == 0 {
-                        Some((c.x - cols[1].x, c.z - cols[1].z))
-                    } else if i == last {
-                        Some((c.x - cols[last - 1].x, c.z - cols[last - 1].z))
-                    } else {
-                        None
-                    };
-                    match side {
-                        // The end columns: a panel on the edge toward the floor, both cells deep.
-                        Some(away) => {
-                            for d in 1..=RUN_BALCONY_DEPTH {
-                                put((c.x + nx * d, c.z + nz * d), away);
-                            }
-                        }
-                        // The front: a panel on the floor's outer edge.
-                        None => put(
-                            (c.x + nx * RUN_BALCONY_DEPTH, c.z + nz * RUN_BALCONY_DEPTH),
-                            (-nx, -nz),
-                        ),
-                    }
                 }
             }
             _ => {
@@ -38065,6 +38082,60 @@ mod facade_integration_tests {
             }
         }
         assert!(rails > 300, "{rails} rail cells on twelve jogging slabs");
+    }
+
+    // A panel rail turns each jog of a wall five degrees off the grid: every open side of the
+    // floor has a panel of its own.
+    #[test]
+    fn a_panel_run_closes_every_jog() {
+        let flats: &[(&str, &str)] = &[
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("roof:shape", "flat"),
+        ];
+        let rect = [(0.0, 0.0), (36.0, 0.0), (36.0, 10.0), (0.0, 10.0)];
+        let mut panelled = 0;
+        for id in 900..960u64 {
+            let world = built_world(tokyo(), &tilted_way(id, 5.0, &rect, flats));
+            let named = |x: i32, y: i32, z: i32, name: &str| {
+                world.get(&(x, y, z)).is_some_and(|b| b.name() == name)
+            };
+            let panels = world
+                .iter()
+                .filter(|&(&(_, y, _), b)| y == 6 && b.name() == "iron_trapdoor")
+                .count();
+            if panels < 20 {
+                continue;
+            }
+            panelled += 1;
+            let outside = |x: i32, z: i32| !(1..=2).any(|g| world.contains_key(&(x, g, z)));
+            for y in [5, 8, 11] {
+                let floor = |x: i32, z: i32| outside(x, z) && named(x, y, z, "smooth_stone_slab");
+                let panel = |x: i32, z: i32| named(x, y + 1, z, "iron_trapdoor");
+                for &(x, _, z) in world.keys().filter(|&&(x, wy, z)| wy == y && floor(x, z)) {
+                    // Sides open to the air: no floor beside, nothing but a panel over it.
+                    let open: Vec<(i32, i32)> = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                        .into_iter()
+                        .map(|(dx, dz)| (x + dx, z + dz))
+                        .filter(|&(ox, oz)| {
+                            !world.contains_key(&(ox, y, oz))
+                                && (panel(ox, oz) || !world.contains_key(&(ox, y + 1, oz)))
+                        })
+                        .collect();
+                    // A cell holds one panel, so each open side needs its own.
+                    let closed = usize::from(panel(x, z))
+                        + open.iter().filter(|&&(ox, oz)| panel(ox, oz)).count();
+                    assert!(
+                        closed >= open.len(),
+                        "way {id}: the floor at {x}, {y}, {z} has {closed} panels for {open:?}"
+                    );
+                }
+            }
+        }
+        assert!(
+            panelled >= 5,
+            "{panelled} panelled runs on sixty jogging slabs"
+        );
     }
 
     // A parapet turns each jog of a wall three degrees off the grid with a second block.
