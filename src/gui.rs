@@ -4285,6 +4285,7 @@ mod locale_tests {
         ("sv", include_str!("gui/locales/sv.json")),
         ("ua", include_str!("gui/locales/ua.json")),
         ("vi", include_str!("gui/locales/vi.json")),
+        ("tr", include_str!("gui/locales/tr.json")),
         ("zh-CN", include_str!("gui/locales/zh-CN.json")),
     ];
 
