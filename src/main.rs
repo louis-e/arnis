@@ -1131,6 +1131,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         args.scale,
         args.water.water_detail.channel_width_cap(args.scale),
     );
+    ground.level_walled_basins(&parsed_elements, &xzbbox);
 
     // OSM's buildings with what the laser and Overture add, the same as the window.
     building_sources::merge(

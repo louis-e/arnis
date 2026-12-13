@@ -150,14 +150,32 @@ pub fn drop_unmapped_water(
 
 /// The cells of a grid, inclusive on both ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Bounds {
-    x0: usize,
-    z0: usize,
-    x1: usize,
-    z1: usize,
+pub(super) struct Bounds {
+    pub(super) x0: usize,
+    pub(super) z0: usize,
+    pub(super) x1: usize,
+    pub(super) z1: usize,
 }
 
 impl Bounds {
+    /// The bounds of these cells, given row-major.
+    pub(super) fn around(cells: &[u32], width: usize) -> Bounds {
+        let mut b = Bounds {
+            x0: usize::MAX,
+            z0: usize::MAX,
+            x1: 0,
+            z1: 0,
+        };
+        for &i in cells {
+            let (x, z) = (i as usize % width, i as usize / width);
+            b.x0 = b.x0.min(x);
+            b.z0 = b.z0.min(z);
+            b.x1 = b.x1.max(x);
+            b.z1 = b.z1.max(z);
+        }
+        b
+    }
+
     fn grow(self, by: usize, width: usize, height: usize) -> Bounds {
         Bounds {
             x0: self.x0.saturating_sub(by),
@@ -610,11 +628,11 @@ fn take_nearest_land_class(
 
 /// What the coastal pull did: it ran from the water cells, bending land within `reach` cells
 /// toward the nearest unless it stood more than `cliff` blocks above it.
-struct Pull<'a> {
-    dropped: &'a [u64],
-    was_water: &'a [u64],
-    reach: usize,
-    cliff: f32,
+pub(super) struct Pull<'a> {
+    pub(super) dropped: &'a [u64],
+    pub(super) was_water: &'a [u64],
+    pub(super) reach: usize,
+    pub(super) cliff: f32,
 }
 
 /// A neighbour of a refilled cell: another refilled cell, by its place in the walk, or ground
@@ -627,7 +645,7 @@ enum Side {
 
 /// Refills the ground the leveling flattened under dropped water, and the land the coastal pull
 /// bent toward it, as a smooth surface spanned by the land around.
-fn refill_ground(
+pub(super) fn refill_ground(
     heights: &mut [Vec<f32>],
     grid: &[Vec<u8>],
     pull: &Pull,

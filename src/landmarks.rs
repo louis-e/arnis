@@ -140,6 +140,28 @@ const WASHINGTON_SQUARE_NORTH_ROW_IDS: &[(&str, u64)] = &[
     ("way", 248_166_273),
 ];
 
+// Each pool, its parapet, and the rings mapped inside it: the brink, the pool, the void's lip.
+const MEMORIAL_NORTH_POOL_IDS: &[(&str, u64)] = &[
+    ("way", 697_722_178),
+    ("way", 697_722_177),
+    ("relation", 11_034_000),
+    ("relation", 6_104_490),
+    ("relation", 11_034_002),
+    ("way", 407_696_183),
+    ("way", 697_619_011),
+    ("way", 697_722_176),
+];
+const MEMORIAL_SOUTH_POOL_IDS: &[(&str, u64)] = &[
+    ("way", 697_722_181),
+    ("way", 697_722_180),
+    ("relation", 11_033_999),
+    ("relation", 6_104_489),
+    ("relation", 11_034_001),
+    ("way", 407_696_184),
+    ("way", 697_619_010),
+    ("way", 407_696_181),
+];
+
 // The town hall's multipolygon and the 41 building parts mapped inside it and on its front line.
 const NEUES_RATHAUS_IDS: &[(&str, u64)] = &[
     ("relation", 147_095),
@@ -1198,6 +1220,94 @@ const LANDMARKS: &[Landmark] = &[
         )),
         turn: Some(0.0),
     },
+    Landmark {
+        name: "9/11 Memorial North Pool",
+        qid: "",
+        osm_ids: MEMORIAL_NORTH_POOL_IDS,
+        model: Source::Built(crate::structures::september_11_memorial::build_square),
+        // Centre of the mapped pool.
+        lat: 40.712_139_2,
+        lon: -74.013_175_6,
+        anchor_x: crate::structures::september_11_memorial::SQUARE_SIDE as f64 / 2.0,
+        anchor_z: crate::structures::september_11_memorial::SQUARE_SIDE as f64 / 2.0,
+        ground_y: crate::structures::september_11_memorial::GROUND,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // Nothing else stands here; the box reaches out over the plaza so its ground sets the level.
+        suppress_half_x: 42.0,
+        suppress_half_z: 42.0,
+        reach_m: 43,
+        height: 1,
+        shared_walls: None,
+        turn: Some(-29.1),
+    },
+    Landmark {
+        name: "9/11 Memorial North Pool",
+        qid: "",
+        osm_ids: MEMORIAL_NORTH_POOL_IDS,
+        model: Source::Built(crate::structures::september_11_memorial::build),
+        // Centre of the mapped pool.
+        lat: 40.712_139_2,
+        lon: -74.013_175_6,
+        anchor_x: crate::structures::september_11_memorial::NORTH_SIDE as f64 / 2.0,
+        anchor_z: crate::structures::september_11_memorial::NORTH_SIDE as f64 / 2.0,
+        ground_y: crate::structures::september_11_memorial::GROUND,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // Nothing else stands here; the box reaches out over the plaza so its ground sets the level.
+        suppress_half_x: 42.0,
+        suppress_half_z: 42.0,
+        reach_m: 43,
+        height: 1,
+        shared_walls: None,
+        turn: Some(0.0),
+    },
+    Landmark {
+        name: "9/11 Memorial South Pool",
+        qid: "",
+        osm_ids: MEMORIAL_SOUTH_POOL_IDS,
+        model: Source::Built(crate::structures::september_11_memorial::build_square),
+        // Centre of the mapped pool.
+        lat: 40.711_029_6,
+        lon: -74.013_080_5,
+        anchor_x: crate::structures::september_11_memorial::SQUARE_SIDE as f64 / 2.0,
+        anchor_z: crate::structures::september_11_memorial::SQUARE_SIDE as f64 / 2.0,
+        ground_y: crate::structures::september_11_memorial::GROUND,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // Nothing else stands here; the box reaches out over the plaza so its ground sets the level.
+        suppress_half_x: 42.0,
+        suppress_half_z: 42.0,
+        reach_m: 43,
+        height: 1,
+        shared_walls: None,
+        turn: Some(-29.1),
+    },
+    Landmark {
+        name: "9/11 Memorial South Pool",
+        qid: "",
+        osm_ids: MEMORIAL_SOUTH_POOL_IDS,
+        model: Source::Built(crate::structures::september_11_memorial::build),
+        // Centre of the mapped pool.
+        lat: 40.711_029_6,
+        lon: -74.013_080_5,
+        anchor_x: crate::structures::september_11_memorial::NORTH_SIDE as f64 / 2.0,
+        anchor_z: crate::structures::september_11_memorial::NORTH_SIDE as f64 / 2.0,
+        ground_y: crate::structures::september_11_memorial::GROUND,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // Nothing else stands here; the box reaches out over the plaza so its ground sets the level.
+        suppress_half_x: 42.0,
+        suppress_half_z: 42.0,
+        reach_m: 43,
+        height: 1,
+        shared_walls: None,
+        turn: Some(0.0),
+    },
     // Munich's Neues Rathaus fills its block, so it shares no walls.
     Landmark {
         name: "Neues Rathaus",
@@ -1321,6 +1431,11 @@ pub fn tall_models_in(
             height_m: f64::from(l.height),
         })
         .collect()
+}
+
+/// Whether a bundled landmark builds this OSM element itself, in any of its drawings.
+pub fn replaces(kind: &str, id: u64) -> bool {
+    LANDMARKS.iter().any(|l| l.osm_ids.contains(&(kind, id)))
 }
 
 /// Whether a bundled landmark model stands for this Wikidata QID.
@@ -2085,6 +2200,16 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
             })
             .collect()
     };
+    // Luanti and Hytale turn flowing water into sources, which would flood what it falls into.
+    let sources_only = matches!(
+        editor.format(),
+        crate::world_editor::WorldFormat::LuantiWorld
+            | crate::world_editor::WorldFormat::HytaleWorld
+    );
+    let left_out: Vec<bool> = palette
+        .iter()
+        .map(|b| sources_only && is_flowing_water(b))
+        .collect();
     // A model layer covers `scale` world layers, so nothing gaps at scale > 1.
     let layer = |dy: i32| base_y + (dy as f64 * args.scale).round() as i32;
     // Columns reaching the ground layer carry load; roof spans do not.
@@ -2174,6 +2299,11 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
                 } else {
                     column_top.min(clear_top)
                 };
+                // A pit opens to the sky, through any ground standing higher and what grows on it.
+                let pit = own
+                    .iter()
+                    .all(|c| i32::from(c[c.len() - 1].1) < landmark.ground_y - 1);
+                let top = if pit { top.max(terrain + 3) } else { top };
                 for y in clear_from.max(world_floor)..top {
                     if editor.get_block_absolute(wx, y, wz).is_some() {
                         editor.set_block_absolute(AIR, wx, y, wz, None, Some(&[]));
@@ -2183,7 +2313,8 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
                     bearing = Some(column_bottom);
                 }
                 for (y, slot) in (column_bottom..).zip(layers) {
-                    let Some(slot) = slot.filter(|_| y >= world_floor) else {
+                    let Some(slot) = slot.filter(|&s| y >= world_floor && !left_out[s as usize])
+                    else {
                         continue;
                     };
                     editor.set_block_with_properties_absolute(
@@ -2258,6 +2389,16 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
             placed
         );
     }
+}
+
+/// Water with a level other than a source's.
+fn is_flowing_water(block: &BlockWithProperties) -> bool {
+    let level = match block.properties.as_deref() {
+        Some(Value::Compound(map)) => map.get("level"),
+        _ => None,
+    };
+    block.block == crate::block_definitions::WATER
+        && matches!(level, Some(Value::String(l)) if l != "0")
 }
 
 /// The ground offset in blocks, scaled like the model's layers.
@@ -2970,6 +3111,7 @@ mod tests {
     const CHELSEA_BBOX: &str = "40.7432,-73.9983,40.7454,-73.9953";
     const RATHAUS: &str = "Q152979";
     const MARIENPLATZ_BBOX: &str = "48.13664,11.57416,48.13894,11.57779";
+    const MEMORIAL_BBOX: &str = "40.7095,-74.0160,40.7135,-74.0110";
 
     // Within the tolerance every block lands on its own cell, as at the drawing's own turn.
     #[test]
@@ -3134,6 +3276,42 @@ mod tests {
                 11.576_850_0,
                 143,
                 49,
+            ),
+            (
+                "9/11 Memorial North Pool",
+                -29.1,
+                MEMORIAL_BBOX,
+                40.712_470_8,
+                -74.013_300_3,
+                4,
+                4,
+            ),
+            (
+                "9/11 Memorial North Pool",
+                0.0,
+                MEMORIAL_BBOX,
+                40.712_470_8,
+                -74.013_300_3,
+                32,
+                5,
+            ),
+            (
+                "9/11 Memorial South Pool",
+                -29.1,
+                MEMORIAL_BBOX,
+                40.711_361_2,
+                -74.013_205_2,
+                4,
+                3,
+            ),
+            (
+                "9/11 Memorial South Pool",
+                0.0,
+                MEMORIAL_BBOX,
+                40.711_361_2,
+                -74.013_205_2,
+                32,
+                5,
             ),
         ];
         let drawn = LANDMARKS.iter().filter(|l| l.turn.is_some()).count();

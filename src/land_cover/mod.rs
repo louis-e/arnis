@@ -15,6 +15,7 @@ pub mod osm_land_override;
 pub mod osm_water_override;
 mod shoreline;
 pub mod unmapped_water;
+pub mod walled_basins;
 
 #[cfg(feature = "gui")]
 use crate::telemetry::{send_log, LogLevel};

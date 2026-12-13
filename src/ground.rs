@@ -1102,6 +1102,27 @@ impl Ground {
         );
     }
 
+    /// Set ESA water in mapped fountains and reflecting pools at the ground around them.
+    pub fn level_walled_basins(&mut self, elements: &[ProcessedElement], xzbbox: &XZBBox) {
+        let (world_width, world_height) = self.world_dims();
+        let Ground {
+            land_cover,
+            elevation_data,
+            ..
+        } = self;
+        let (Some(lc), Some(data)) = (land_cover.as_mut(), elevation_data.as_mut()) else {
+            return;
+        };
+        crate::land_cover::walled_basins::level_walled_basins(
+            lc,
+            (data.heights.as_mut_slice(), data.blocks_per_meter),
+            world_width,
+            world_height,
+            elements,
+            xzbbox,
+        );
+    }
+
     /// Trim ESA water back to land where OSM shows roads, buildings or its own shoreline.
     pub fn apply_osm_land_override(
         &mut self,

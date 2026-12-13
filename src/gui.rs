@@ -3999,6 +3999,7 @@ fn gui_start_generation(
                         args.scale,
                         args.water.water_detail.channel_width_cap(args.scale),
                     );
+                    ground.level_walled_basins(&parsed_elements, &xzbbox);
                     // The same merge as run_cli: measured heights, Overture, garden buildings.
                     crate::building_sources::merge(
                         &mut parsed_elements,
