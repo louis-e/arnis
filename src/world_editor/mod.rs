@@ -1471,12 +1471,21 @@ impl<'a> WorldEditor<'a> {
 
     fn ground_kept(&self, x: i32, z: i32, paved: impl Fn(i32, i32) -> bool, green: bool) -> bool {
         let green_at = |x: i32, z: i32| green && self.green_at(x, z);
+        // A canopy tree before a door is refused and would leave its pit empty; a mapped tree
+        // stands where it is mapped.
+        let at_door = |tx: i32, tz: i32| {
+            self.in_door_way(tx, tz)
+                && !self
+                    .mapped_trunks
+                    .as_ref()
+                    .is_some_and(|t| t.trunk_within(tx, tz, 0, |_, _| true))
+        };
         // Every canopy slot lies in its own lattice cell, so the trunks within a block of
         // (x, z) are the indexed ones among the cells round it.
         if let Some(near) = self
             .standing_trunks
             .as_ref()
-            .and_then(|t| t.within_a_block(x, z, |tx, tz| !paved(tx, tz)))
+            .and_then(|t| t.within_a_block(x, z, |tx, tz| !paved(tx, tz) && !at_door(tx, tz)))
         {
             return near || green_at(x, z);
         }
@@ -1508,7 +1517,10 @@ impl<'a> WorldEditor<'a> {
                 continue;
             }
             seen[k] = slot;
-            if paved(slot.0, slot.1) || self.under_mapped_crown(slot.0, slot.1) {
+            if paved(slot.0, slot.1)
+                || self.under_mapped_crown(slot.0, slot.1)
+                || at_door(slot.0, slot.1)
+            {
                 continue;
             }
             let (_, tree) = crate::ground_generation::canopy_verdict(

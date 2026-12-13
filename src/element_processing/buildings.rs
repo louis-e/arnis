@@ -757,9 +757,10 @@ pub(crate) struct RoofContext {
     pub adobe: bool,
     /// Stands on residential land.
     pub residential_land: bool,
-    /// Stands on commercial, school or hospital grounds, or carries a shop, amenity,
-    /// office, craft or tourism tag of its own.
-    pub not_a_home: bool,
+    /// Carries a shop, amenity, office, craft or tourism tag of its own.
+    pub own_use: bool,
+    /// Stands on commercial, retail, school or hospital grounds.
+    pub other_grounds: bool,
     /// In Kyoto, whose landscape rules keep roofs dark grey kawara.
     pub dark_roofs: bool,
 }
@@ -777,7 +778,8 @@ impl Default for RoofContext {
             business: false,
             adobe: false,
             residential_land: false,
-            not_a_home: false,
+            own_use: false,
+            other_grounds: false,
             dark_roofs: false,
         }
     }
@@ -7541,13 +7543,13 @@ fn sunbelt_house(kind: &str, height: i32, footprint: usize, ctx: RoofContext) ->
         && f64::from(height) / ctx.scale <= 11.0
 }
 
-/// An untyped building the size of a home on residential land: not a shed, garage or shop.
-/// Japan seldom maps its residential land, and an untyped small building there is nearly
-/// always a house, unless the map gives it other land or a use of its own.
+/// An untyped building the size of a home on residential land, with no use of its own: not
+/// a shed, garage or shop. Japan seldom maps its residential land, and an untyped small
+/// building there is nearly always a house, unless the map gives it other grounds.
 fn untyped_home(footprint_m2: f64, ctx: RoofContext) -> bool {
-    let home_land = ctx.residential_land
-        || (ctx.materials == MaterialRegion::Japan && !ctx.not_a_home && !ctx.business);
-    home_land && (40.0..=220.0).contains(&footprint_m2)
+    let home_land =
+        ctx.residential_land || (ctx.materials == MaterialRegion::Japan && !ctx.other_grounds);
+    home_land && !ctx.own_use && !ctx.business && (40.0..=220.0).contains(&footprint_m2)
 }
 
 fn climate_gable_probability(climate: Climate) -> f64 {
@@ -18564,14 +18566,14 @@ pub fn generate_buildings(
                     .iter()
                     .any(|&(x, z)| land.residential.contains(x, z))
             }),
-            not_a_home: ["shop", "amenity", "office", "craft", "tourism"]
+            own_use: ["shop", "amenity", "office", "craft", "tourism"]
                 .iter()
-                .any(|k| element.tags.contains_key(*k))
-                || editor.garden_land().is_some_and(|land| {
-                    cached_floor_area
-                        .iter()
-                        .any(|&(x, z)| land.grounds.contains(x, z))
-                }),
+                .any(|k| element.tags.contains_key(*k)),
+            other_grounds: editor.garden_land().is_some_and(|land| {
+                cached_floor_area
+                    .iter()
+                    .any(|&(x, z)| land.grounds.contains(x, z))
+            }),
             dark_roofs: (34.88..35.12).contains(&lat) && (135.65..135.85).contains(&lon),
         }
     };
@@ -27353,6 +27355,12 @@ mod height_tests {
             ..ctx
         };
         assert!(sunbelt_house("yes", 5, 160, homes) && !sunbelt_house("yes", 5, 400, homes));
+        // A shop among the homes keeps its flat roof.
+        let shop = RoofContext {
+            own_use: true,
+            ..homes
+        };
+        assert!(!sunbelt_house("yes", 5, 160, shop));
         assert!(adobe_country(35.68, -105.94) && adobe_country(32.31, -106.78));
         assert!(!adobe_country(31.76, -106.49) && !adobe_country(32.22, -110.97));
         // The state line follows the Rio Grande above El Paso and runs at 103.04° W.
@@ -28595,9 +28603,14 @@ mod style_tests {
             ..jp
         };
         let grounds = RoofContext {
-            not_a_home: true,
+            other_grounds: true,
             ..unmapped
         };
+        let crafts = RoofContext {
+            own_use: true,
+            ..homes
+        };
+        assert!(!porch_entrance(C::Default, 6.0, 120.0, crafts, false, 0.0));
         let shop = RoofContext {
             business: true,
             ..unmapped
@@ -28721,9 +28734,16 @@ mod style_tests {
         // An untyped corner shop off residential land keeps its parapet, as does a shed.
         let shops = RoofContext {
             residential_land: false,
-            not_a_home: true,
+            other_grounds: true,
             ..jp
         };
+        // An office on residential land keeps its parapet too.
+        let office = RoofContext {
+            residential_land: true,
+            own_use: true,
+            ..na
+        };
+        assert!(!flat(C::Default, E::Unknown, 6.0, 120.0, office, false));
         assert!(!flat(C::Default, E::Unknown, 6.0, 120.0, shops, false));
         let unmapped = RoofContext {
             residential_land: false,
@@ -34410,7 +34430,7 @@ mod facade_integration_tests {
     }
 
     // A Japanese untyped house steps up at its door without mapped residential land; the
-    // same building with a shop of its own does not.
+    // same building with a craft of its own does not.
     #[test]
     fn an_untyped_japanese_house_steps_up_without_mapped_land() {
         use crate::coordinate_system::geographic::LLBBox;
@@ -34452,12 +34472,8 @@ mod facade_integration_tests {
         };
         let (doors, stepped) = steps(&[("building", "yes"), ("height", "7")]);
         assert!(doors >= 12 && stepped * 2 >= doors, "{stepped} of {doors}");
-        let (_, shop) = steps(&[
-            ("building", "yes"),
-            ("height", "7"),
-            ("shop", "convenience"),
-        ]);
-        assert_eq!(shop, 0);
+        let (_, craft) = steps(&[("building", "yes"), ("height", "7"), ("craft", "tailor")]);
+        assert_eq!(craft, 0);
     }
 
     // A flat-roofed house in Los Angeles ends at the wall in a cap of its own colour.

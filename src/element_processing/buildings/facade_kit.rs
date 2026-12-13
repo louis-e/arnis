@@ -936,7 +936,8 @@ mod tests {
         assert!(porches > 0, "no porch on any of the deep houses");
     }
 
-    // A porch rail joins its posts and stops short of the door's gap.
+    // A porch rail joins its posts and stops short of the door's gap, also along a wall drawn
+    // with a fifth node partway along it, straight or slightly bent.
     #[test]
     fn a_porch_rail_joins_its_posts() {
         let house: &[(&str, &str)] = &[
@@ -950,15 +951,26 @@ mod tests {
             matches!(v, Some(fastnbt::Value::Compound(m))
                 if m.get(k).is_some_and(|x| format!("{x:?}").contains("true")))
         };
-        let (mut fences, mut bad) = (0, Vec::new());
-        for (id, (x0, z0, x1, z1)) in (1600..1640u64)
-            .map(|id| (id, (30, 25, 37, 38)))
-            .chain((1640..1680u64).map(|id| (id, (30, 25, 39, 40))))
+        let (mut fences, mut bad, mut junctions) = (0, Vec::new(), 0);
+        let wide = |bend| (1640..1680u64).map(move |id| (id, (30, 25, 39, 40), bend));
+        for (id, (x0, z0, x1, z1), bend) in (1600..1640u64)
+            .map(|id| (id, (30, 25, 37, 38), None))
+            .chain(wide(None))
+            .chain(wide(Some((0, 2))))
+            .chain(wide(Some((0, 9))))
+            .chain(wide(Some((-1, 8))))
         {
             let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
             let road = bitmap_with_rect(&xz, 0, z0 - 14, 69, z0 - 11);
             let footprints = bitmap_with_rect(&xz, x0, z0, x1, z1);
-            let way = rect_way(id, x0, z0, x1, z1, house);
+            let mut way = rect_way(id, x0, z0, x1, z1, house);
+            // The porch's wall, the west one, split; its door mapped at the far corner.
+            if let Some((dx, dz)) = bend {
+                let mut mid = way.nodes[0].clone();
+                (mid.id, mid.x, mid.z) = (mid.id + 50, x0 + dx, z0 + dz);
+                way.nodes[3].tags.insert("entrance".into(), "main".into());
+                way.nodes.insert(4, mid);
+            }
             let mut editor = test_editor_at(&xz, chicago);
             let cache = FloodFillCache::new();
             let passages = CoordinateBitmap::new_empty();
@@ -991,6 +1003,11 @@ mod tests {
                             continue;
                         }
                         fences += 1;
+                        if bend.is_some_and(|(dx, dz)| (x, z) == (x0 + dx, z0 + dz))
+                            && fence(x, y, z + 1)
+                        {
+                            junctions += 1;
+                        }
                         let props = editor.block_properties_absolute(x, y, z);
                         for (k, dx, dz) in [
                             ("north", 0, -1),
@@ -1010,7 +1027,7 @@ mod tests {
                 }
             }
         }
-        assert!(fences > 0);
+        assert!(fences > 0 && junctions > 0, "{fences} {junctions}");
         assert!(bad.is_empty(), "{bad:?}");
     }
 
