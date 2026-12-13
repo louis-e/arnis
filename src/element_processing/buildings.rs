@@ -520,8 +520,7 @@ impl MaterialRegion {
         if (lat <= -10.5 && (112.0..=155.0).contains(&lon)) || (lat <= -33.5 && lon >= 165.0) {
             return R::Australasia;
         }
-        // Japan, without the Korean and Russian shores of the Sea of Japan and
-        // the islands off them; the Goto and the Ryukyu islands.
+        // Japan without the Korean and Russian shores opposite, with the Goto and Ryukyu islands.
         let japan = ((30.0..=45.6).contains(&lat)
             && (129.0..=146.0).contains(&lon)
             && !(lon < 129.6 && lat >= 34.8)
@@ -5666,8 +5665,7 @@ fn slab_footprint(long: f64, deep: f64) -> bool {
     long >= 16.0 && deep <= 18.0 && long >= 2.0 * deep
 }
 
-/// Where slabs of flats turn their balconies to the sun: always in Japan; off any street
-/// in Korea, China and post-war Europe with the former Soviet lands.
+/// Where slabs of flats turn balconies to the sun: Japan always, some regions off the street.
 fn turns_to_the_sun(
     materials: MaterialRegion,
     region: BuildingRegion,
@@ -5861,9 +5859,6 @@ const RUN_BALCONY_DEPTH: i32 = 2;
 const RUN_BALCONY_CLEARANCE: i32 = 5;
 /// The shortest stretch that makes a run of balconies.
 const MIN_RUN_COLUMNS: usize = 8;
-/// Whether a run also hangs, railed solid, on a front that steps off the grid every few
-/// blocks; off, such a front stays as it was.
-const STEEP_RUNS: bool = false;
 
 impl BalconyKit {
     /// Cells the balcony reaches out from the wall, its railing included.
@@ -15329,7 +15324,7 @@ impl BalconySite<'_> {
         let (x, z) = (wc.x, wc.z);
         let (nx, nz) = wc.normal;
         let (tx, tz) = (-nz, nx);
-        (STEEP_RUNS || !wc.stepped)
+        !wc.stepped
             && self.wall.get(&(x, z)) == Some(&Some((wc.run, wc.normal)))
             && !self.facade.is_party(x, z)
             && !self.facade.is_bay(x, z)
@@ -15347,7 +15342,7 @@ impl BalconySite<'_> {
                     })
             })
             // Two cells clear of the run of another wall, as at an inner corner.
-            && (1..=RUN_BALCONY_DEPTH + 1).all(|d| {
+            && (1..=RUN_BALCONY_DEPTH + 3).all(|d| {
                 (-2..=2).all(|t| {
                     !self
                         .taken
@@ -15388,16 +15383,13 @@ impl BalconySite<'_> {
         let last = cols.len() - 1;
         let (nx, nz) = cols[0].normal;
         let out = |c: &WallColumn| c.x * nx + c.z * nz;
-        // On a front stepping every few blocks the rail steps corner to corner as the wall does.
-        let sawtooth = cols.iter().any(|c| c.stepped);
         let mut floor: Vec<(i32, i32)> = Vec::new();
         let mut rail: FnvHashSet<(i32, i32)> = FnvHashSet::default();
         let mut anchors: FnvHashSet<(i32, i32)> = FnvHashSet::default();
         for (i, c) in cols.iter().enumerate() {
             // The rail is doubled where the wall jogs out, so it never meets corner to corner.
-            let step = !sawtooth
-                && ((i > 0 && out(&cols[i - 1]) > out(c))
-                    || (i < last && out(&cols[i + 1]) > out(c)));
+            let step =
+                (i > 0 && out(&cols[i - 1]) > out(c)) || (i < last && out(&cols[i + 1]) > out(c));
             let parts = i > 0
                 && i < last
                 && !c.slot().is_window()
@@ -15438,12 +15430,9 @@ impl BalconySite<'_> {
                 None,
             );
         }
-        // Bars and panes join only side to side: a sawtooth is railed solid.
         let solid = match kit {
             BalconyKit::Parapet { block, .. } => Some(block),
-            _ if !cols.iter().any(|c| c.stepped) => None,
-            BalconyKit::Glass => Some(GLASS),
-            _ => Some(SMOOTH_STONE),
+            _ => None,
         };
         match solid {
             Some(block) => {
@@ -15636,8 +15625,7 @@ fn generate_balconies(
     );
 }
 
-/// Hangs the building's balconies, or with no editor only plans them; how many there are.
-/// `street_only` keeps bands to the street walls whatever sunny side is set.
+/// Hangs the balconies, or only plans them with no editor; `street_only` ignores the sunny side.
 #[allow(clippy::too_many_arguments)]
 fn hang_balconies(
     mut editor: Option<&mut WorldEditor>,
@@ -38167,8 +38155,7 @@ mod facade_integration_tests {
         }
     }
 
-    // A run drawn for a sunny wall too steep to carry it gives way to the band the
-    // street front had: the straight north wall hangs its balconies as before.
+    // A run its steep sunny wall cannot carry gives way to the street front's old band.
     #[test]
     fn a_run_that_hangs_nothing_falls_through_to_the_street_band() {
         let flats: &[(&str, &str)] = &[
@@ -38193,8 +38180,7 @@ mod facade_integration_tests {
         assert!(hung >= 15, "{hung} of 30 hang a band on the street wall");
     }
 
-    // A Greek block of flats with no mapped age mostly runs a balcony along its street
-    // front; the same block in Rome, old fabric, never does.
+    // An undated Greek block mostly runs a balcony along its street front; in Rome never.
     #[test]
     fn a_greek_block_of_flats_runs_balconies_along_its_street_front() {
         use crate::coordinate_system::geographic::LLBBox;
@@ -38218,8 +38204,7 @@ mod facade_integration_tests {
         assert_eq!(runs(rome), 0);
     }
 
-    // A Sunbelt block whose roll falls between the old and the new odds hangs a band where
-    // the old odds left it the odd stack.
+    // A Sunbelt roll between the old and new odds hangs a band where it was the odd stack.
     #[test]
     fn regional_odds_reach_the_generated_building() {
         use crate::coordinate_system::geographic::LLBBox;
