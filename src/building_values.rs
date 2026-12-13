@@ -20,7 +20,7 @@
 //!   "ground_floor": "different",      same as the storeys above, or different
 //!   "window_shape": "tall",           tall or wide
 //!   "bay_windows": "one",             none, one or several
-//!   "front_top": "cornice",           eave, cornice, parapet or gable
+//!   "front_top": "cornice",           eave, cornice or parapet
 //!   "entrance": "steps"               level, steps or porch
 //! }]}
 //! ```
@@ -34,9 +34,7 @@
 //! The facade details sit on the outline, as `arnis:no_shop` does: a building
 //! drawn by its parts takes none of them.
 //! Balconies `all` give way to a fire escape or a porch the generator builds.
-//! Each of them chooses among what the generator builds for a building of that kind and
-//! changes nothing where it builds none. A mapped roof keeps its ridge and its pitch
-//! against `front_top`.
+//! Each chooses among what the generator builds for that kind; a mapped pitched roof takes no parapet.
 
 use crate::block_definitions::{get_roof_block_for_material, get_wall_block_for_material};
 use crate::colors::color_text_to_rgb_tuple;
@@ -77,7 +75,7 @@ pub const GROUND_FLOOR: &str = "arnis:ground_floor";
 pub const WINDOW_SHAPE: &str = "arnis:window_shape";
 /// Bay windows a record saw on the front: `none`, `one` or `several`.
 pub const BAY_WINDOWS: &str = "arnis:bay_windows";
-/// What a record saw end the front at the top: `eave`, `cornice`, `parapet` or `gable`.
+/// What a record saw end the front at the top: `eave`, `cornice` or `parapet`.
 pub const FRONT_TOP: &str = "arnis:front_top";
 /// The entrance a record saw: `level`, `steps` or `porch`.
 pub const ENTRANCE: &str = "arnis:entrance";
@@ -88,7 +86,7 @@ const DETAILS: [(&str, &[&str]); 7] = [
     (GROUND_FLOOR, &["same", "different"]),
     (WINDOW_SHAPE, &["tall", "wide"]),
     (BAY_WINDOWS, &["none", "one", "several"]),
-    (FRONT_TOP, &["eave", "cornice", "parapet", "gable"]),
+    (FRONT_TOP, &["eave", "cornice", "parapet"]),
     (ENTRANCE, &["level", "steps", "porch"]),
 ];
 const BUCKET: f64 = 32.0;
@@ -1008,8 +1006,7 @@ fn knows_building_type(kind: &str) -> bool {
     BuildingCategory::from_building_type(kind) != BuildingCategory::Default
 }
 
-/// Whether the roof as mapped, measured or just written leaves room for what `front_top` saw:
-/// a gable needs a ridge free to turn, a parapet no pitched roof.
+/// Whether the roof as mapped, measured or just written leaves room for a parapet `front_top` saw.
 fn roof_leaves_open(
     front_top: &str,
     tags: &HashMap<String, String>,
@@ -1019,30 +1016,10 @@ fn roof_leaves_open(
         tags.get(key)
             .or_else(|| new.iter().find(|(k, _)| *k == key).map(|(_, v)| v))
     };
-    let shape = value("roof:shape")
+    let pitched = value("roof:shape")
         .or_else(|| value(crate::survey::roofs::SHAPE_HINT))
-        .map(|s| parse_roof_type(s));
-    match front_top {
-        "gable" => {
-            let ridge = ["roof:orientation", "roof:direction"]
-                .into_iter()
-                .chain([crate::survey::roofs::DIRECTION_HINT]);
-            ridge.into_iter().all(|k| value(k).is_none())
-                && shape.is_none_or(|s| {
-                    matches!(
-                        s,
-                        RoofType::Gabled
-                            | RoofType::Gambrel
-                            | RoofType::HalfHipped
-                            | RoofType::DutchGabled
-                    )
-                })
-        }
-        "parapet" => {
-            value("building:parapet").is_none() && shape.is_none_or(|s| s == RoofType::Flat)
-        }
-        _ => true,
-    }
+        .is_some_and(|s| parse_roof_type(s) != RoofType::Flat);
+    front_top != "parapet" || (value("building:parapet").is_none() && !pitched)
 }
 
 /// What the map says about a building outside its own tags.
@@ -1614,11 +1591,7 @@ mod tests {
         (GROUND_FLOOR, "ground_floor", &["same", "different"]),
         (WINDOW_SHAPE, "window_shape", &["tall", "wide"]),
         (BAY_WINDOWS, "bay_windows", &["none", "one", "several"]),
-        (
-            FRONT_TOP,
-            "front_top",
-            &["eave", "cornice", "parapet", "gable"],
-        ),
+        (FRONT_TOP, "front_top", &["eave", "cornice", "parapet"]),
         (ENTRANCE, "entrance", &["level", "steps", "porch"]),
     ];
 
@@ -1636,7 +1609,7 @@ mod tests {
         }
         // Words that are none of a fact's, among them shapes the generator does not steer.
         let unknown = r#"{"ground_floor": "shop", "window_shape": "arched", "bay_windows": "two",
-                          "front_top": "dormer", "entrance": "ramp"}"#;
+                          "front_top": "gable", "entrance": "ramp"}"#;
         let plain = tag_map(&[("building", "yes")]);
         assert_eq!(written(&[("building", "yes")], unknown), plain);
         let square = r#"{"window_shape": "square"}"#;
@@ -1652,7 +1625,7 @@ mod tests {
 
     #[test]
     fn a_roof_mapped_or_measured_stands_against_the_front_top() {
-        use crate::survey::roofs::{DIRECTION_HINT, SHAPE_HINT};
+        use crate::survey::roofs::SHAPE_HINT;
         let top = |mapped: &[(&str, &str)], word: &str| {
             let mut tags = vec![("building", "yes")];
             tags.extend(mapped);
@@ -1660,18 +1633,6 @@ mod tests {
             get(&written(&tags, &rec), FRONT_TOP).map(str::to_string)
         };
         let seen = |word: &str| Some(word.to_string());
-        assert_eq!(top(&[], "gable"), seen("gable"));
-        assert_eq!(top(&[("roof:shape", "gabled")], "gable"), seen("gable"));
-        for mapped in [
-            ("roof:shape", "hipped"),
-            ("roof:shape", "flat"),
-            ("roof:orientation", "along"),
-            ("roof:direction", "90"),
-            (DIRECTION_HINT, "90"),
-            (SHAPE_HINT, "hipped"),
-        ] {
-            assert_eq!(top(&[mapped], "gable"), None, "{mapped:?}");
-        }
         assert_eq!(top(&[], "parapet"), seen("parapet"));
         assert_eq!(top(&[("roof:shape", "flat")], "parapet"), seen("parapet"));
         assert_eq!(top(&[(SHAPE_HINT, "flat")], "parapet"), seen("parapet"));
@@ -1687,11 +1648,6 @@ mod tests {
             assert_eq!(top(&[("roof:shape", "hipped")], word), seen(word));
         }
         // The roof a record brings itself counts as the mapped one does.
-        let own = r#"{"source": "photo", "front_top": "gable",
-                      "roof": {"shape": "gabled", "orientation": "along"}}"#;
-        let tags = written(&[("building", "yes")], own);
-        assert_eq!(get(&tags, "roof:orientation"), Some("along"));
-        assert_eq!(get(&tags, FRONT_TOP), None);
         let mansard =
             r#"{"source": "photo", "front_top": "parapet", "roof": {"shape": "mansard"}}"#;
         let tags = written(&[("building", "yes")], mansard);
