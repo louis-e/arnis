@@ -122,14 +122,12 @@ fn straight_wall(inp: &KitInputs, normal: (i32, i32), len: i32) -> bool {
 /// Whether the building may hang balconies of its own, a band or the odd
 /// stack, which a loggia must never take the place of.
 fn hung_balconies(config: &BuildingConfig) -> bool {
-    matches!(
-        config.category,
-        BuildingCategory::Residential | BuildingCategory::House
-    ) && config.punched_windows()
+    config.balcony_housing()
+        && config.punched_windows()
         && (!config.is_tall_building
             || matches!(
                 config.balcony_band,
-                BalconyBand::EveryBay | BalconyBand::Alternating
+                BalconyBand::EveryBay | BalconyBand::Alternating | BalconyBand::Run
             ))
 }
 

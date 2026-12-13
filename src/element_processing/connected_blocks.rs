@@ -126,7 +126,7 @@ fn refresh_neighbours(
 }
 
 /// A whole cube by name, whose face a wall, bar or fence joins in the game.
-fn whole_block(block: Block) -> bool {
+pub(crate) fn whole_block(block: Block) -> bool {
     const PARTIAL_ENDS: &[&str] = &[
         "_slab",
         "_stairs",
