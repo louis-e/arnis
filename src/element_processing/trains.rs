@@ -348,9 +348,15 @@ fn parse_kmh(raw: &str) -> Option<f64> {
 }
 
 impl TrainNetwork {
-    pub fn build(elements: &[ProcessedElement], scale: f64, world: &XZBBox) -> Self {
+    /// `laid` says which ways lay track in this area; the others are no part of the network.
+    pub fn build(
+        elements: &[ProcessedElement],
+        scale: f64,
+        world: &XZBBox,
+        laid: &dyn Fn(&ProcessedWay) -> bool,
+    ) -> Self {
         let size = scale.clamp(0.4, 3.0);
-        let pieces = pieces(elements, world);
+        let pieces = pieces(elements, world, laid);
         let mut routes = routes(&pieces, world, scale);
         let features = stop_features(elements);
         for route in &mut routes {
@@ -980,11 +986,17 @@ fn write_points(out: &mut String, r: usize, route: &Route, ys: &[f64]) {
 }
 
 /// The tracks trains run on, split where they meet and cut where they leave a drawn outline.
-fn pieces(elements: &[ProcessedElement], world: &XZBBox) -> Vec<Piece> {
+fn pieces(
+    elements: &[ProcessedElement],
+    world: &XZBBox,
+    laid: &dyn Fn(&ProcessedWay) -> bool,
+) -> Vec<Piece> {
     let found: Vec<(&ProcessedWay, Mode)> = elements
         .iter()
         .filter_map(|e| match e {
-            ProcessedElement::Way(w) if w.nodes.len() >= 2 => Mode::of(w).map(|m| (w, m)),
+            ProcessedElement::Way(w) if w.nodes.len() >= 2 && laid(w) => {
+                Mode::of(w).map(|m| (w, m))
+            }
             _ => None,
         })
         .collect();
@@ -2105,7 +2117,7 @@ mod tests {
     }
 
     fn net(elements: &[ProcessedElement]) -> TrainNetwork {
-        TrainNetwork::build(elements, 1.0, &world())
+        TrainNetwork::build(elements, 1.0, &world(), &|_| true)
     }
 
     #[test]
@@ -2129,7 +2141,7 @@ mod tests {
             ])
             .unwrap();
         let elements = vec![track(1, line(100, (0, 1000), (2000, 1000), 20), "rail")];
-        let net = TrainNetwork::build(&elements, 1.0, &world);
+        let net = TrainNetwork::build(&elements, 1.0, &world, &|_| true);
         assert_eq!(net.routes.len(), 2);
         for route in &net.routes {
             assert_eq!(
@@ -2169,7 +2181,7 @@ mod tests {
     fn a_train_on_the_largest_scale_stays_within_what_the_pack_follows() {
         let world = XZBBox::rect_from_min_max(0, 0, 4000, 2000).unwrap();
         let elements = vec![track(1, line(100, (0, 1000), (4000, 1000), 40), "rail")];
-        let net = TrainNetwork::build(&elements, crate::args::MAX_SCALE, &world);
+        let net = TrainNetwork::build(&elements, crate::args::MAX_SCALE, &world, &|_| true);
         assert!(!net.services.is_empty());
         for service in &net.services {
             // A through route's timetable wraps by its lap.
@@ -2215,6 +2227,25 @@ mod tests {
             }
         }
         assert!(served >= 2, "only {served} rings got trains");
+    }
+
+    /// A way that lays no track is no part of the network: routes end either side of it.
+    #[test]
+    fn a_route_ends_where_no_track_is_laid() {
+        let elements = vec![
+            track(1, line(100, (100, 500), (700, 500), 12), "rail"),
+            track(2, line(112, (700, 500), (1000, 500), 6), "rail"),
+            track(3, line(118, (1000, 500), (1600, 500), 12), "rail"),
+        ];
+        let whole = TrainNetwork::build(&elements, 1.0, &world(), &|_| true);
+        assert!(whole.routes.iter().any(|r| r.ways.contains(&2)));
+        let cut = TrainNetwork::build(&elements, 1.0, &world(), &|w| w.id != 2);
+        assert!(!cut.routes.is_empty());
+        for route in &cut.routes {
+            assert!(!route.ways.contains(&2));
+            let in_gap = |&(x, _): &(f64, f64)| x > 701.0 && x < 999.0;
+            assert!(!route.points.iter().any(in_gap), "a train in the gap");
+        }
     }
 
     #[test]

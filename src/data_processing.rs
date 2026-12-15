@@ -1929,7 +1929,10 @@ pub fn generate_world_with_options(
     // Rail centerlines, used to keep catenary masts off neighbouring tracks.
     let rail_mask = railways::collect_at_grade_rail_mask(&elements, &xzbbox);
     // What each track way joins at its ends, so every tile lays the joints alike.
-    let mut rail_joins = railways::RailJoins::build(&elements, railways::track_level);
+    let laid_levels = railways::laid_levels(&elements, &editor, &own_rect, args.scale);
+    let mut rail_joins =
+        railways::RailJoins::build(&elements, |way| laid_levels.get(&way.id).copied());
+    drop(laid_levels);
     // Each area clips ways at its own padding, so tracks keep level where areas meet.
     if one_world.is_some() {
         rail_joins.meet_at_edge_of(own_rect.clone());
@@ -1945,7 +1948,7 @@ pub fn generate_world_with_options(
         &xzbbox,
         args.scale,
     );
-    railways::add_tunnel_footprint(&elements, &xzbbox, &mut tunnel_footprint);
+    railways::add_tunnel_footprint(&elements, &rail_joins, &xzbbox, &mut tunnel_footprint);
     let mut tunnel_portals = highways::collect_tunnel_portals(
         &elements,
         &editor,
@@ -2022,7 +2025,11 @@ pub fn generate_world_with_options(
 
     // The trains are planned before the cars, which wait at the level crossings they close.
     let planned_trains = extras.cars.then(|| {
-        crate::element_processing::trains::TrainNetwork::build(&elements, args.scale, &xzbbox)
+        // A way that lays no track carries no train.
+        let laid = |way: &ProcessedWay| rail_joins.laid(way.id) != Some(None);
+        crate::element_processing::trains::TrainNetwork::build(
+            &elements, args.scale, &xzbbox, &laid,
+        )
     });
     // Level crossings are the Java pack's to close, like the traffic lights. Without it they
     // stand open, built as the traffic lights are then.

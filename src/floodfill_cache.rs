@@ -526,7 +526,9 @@ pub(crate) fn is_sealed_surface_way(way: &ProcessedWay) -> bool {
     }
     // Pedestrian plazas and other highway=* areas are flood-filled, not stamped
     // along a centerline, so the road mask does not cover them.
-    (way.tags.contains_key("highway") && way.tags.get("area").is_some_and(|v| v == "yes"))
+    (way.tags.contains_key("highway")
+        && way.tags.get("area").is_some_and(|v| v == "yes")
+        && !crate::element_processing::highways::area_under_ground(&way.tags))
         || aeroway_area_block(way).is_some()
 }
 

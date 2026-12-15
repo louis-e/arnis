@@ -2829,6 +2829,15 @@ pub(crate) mod test_support {
         level: f32,
         water: impl Fn(usize, usize) -> bool,
     ) -> Ground {
+        ground_with_water_over(vec![vec![level; width]; height], water)
+    }
+
+    /// `ground_with_water` over the given terrain, in blocks, a row for each z.
+    pub(crate) fn ground_with_water_over(
+        heights: Vec<Vec<f32>>,
+        water: impl Fn(usize, usize) -> bool,
+    ) -> Ground {
+        let (width, height) = (heights[0].len(), heights.len());
         let grid = (0..height)
             .map(|z| {
                 (0..width)
@@ -2852,7 +2861,7 @@ pub(crate) mod test_support {
             height,
             cells_per_meter: 1.0,
         };
-        ground_with_land_cover_and_heights(lc, vec![vec![level; width]; height], width, height)
+        ground_with_land_cover_and_heights(lc, heights, width, height)
     }
 
     /// `ground_with_land_cover_and_elevation` over the given terrain, in blocks.

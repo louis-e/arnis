@@ -332,8 +332,13 @@ const BORE_STEP_M: f64 = 2.0;
 fn is_bored(tags: &HashMap<String, String>) -> bool {
     let tunnel = tags.get("tunnel").map(String::as_str);
     let railway = tags.get("railway").map(String::as_str);
+    let subway = tags.get("subway").map(String::as_str);
+    let track = matches!(
+        railway,
+        Some("rail" | "light_rail" | "tram" | "narrow_gauge" | "monorail")
+    );
     (tunnel == Some("yes") && (tags.contains_key("highway") || railway.is_some()))
-        || (railway == Some("subway") && tunnel != Some("no"))
+        || ((railway == Some("subway") || (track && subway == Some("yes"))) && tunnel != Some("no"))
 }
 
 /// Points along the bored ways, and the `(lat, lon)` lines of the graded ones.

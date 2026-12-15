@@ -1082,7 +1082,9 @@ impl StationIndex {
             let ProcessedElement::Way(way) = element else {
                 continue;
             };
-            let Some(level) = track_level(way) else {
+            // A tunnel left out for want of room is still where the map puts its platforms.
+            let laid = inputs.rail_joins.laid(way.id).flatten();
+            let Some(level) = laid.or_else(|| track_level(way)) else {
                 continue;
             };
             let cells = track_cells(way).0;
@@ -4052,15 +4054,22 @@ mod tests {
 
     // Flat ground at 0, nothing else in the area.
     fn lay_out(elements: &[ProcessedElement], xzbbox: &XZBBox) -> StationIndex {
-        let editor = test_editor(xzbbox);
+        lay_out_in(&test_editor(xzbbox), elements, xzbbox)
+    }
+
+    fn lay_out_in(
+        editor: &WorldEditor,
+        elements: &[ProcessedElement],
+        xzbbox: &XZBBox,
+    ) -> StationIndex {
         let outlines = BridgeOutlineIndex::build(&[]);
         let bridges =
-            BridgeStructureMap::build(&[], &editor, &HighwayConnectivityMap::new(), &outlines, 1.0);
+            BridgeStructureMap::build(&[], editor, &HighwayConnectivityMap::new(), &outlines, 1.0);
         let none = CoordinateBitmap::new(xzbbox);
         StationIndex::build(
             elements,
             &StationInputs {
-                editor: &editor,
+                editor,
                 xzbbox,
                 bridges: &bridges,
                 tunnel_footprint: &none,
@@ -4987,6 +4996,43 @@ mod tests {
             &xzbbox,
         );
         assert_eq!(index.halls.len(), 2);
+    }
+
+    /// With no room under the ground a platform the map puts there is not built on the street.
+    #[test]
+    fn an_underground_platform_with_no_room_stays_off_the_street() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 200, 100).unwrap();
+        let mut editor = test_editor(&xzbbox);
+        let ground = crate::ground::Ground::new_flat(crate::world_editor::min_y() + 2);
+        editor.set_ground(std::sync::Arc::new(ground));
+        let station = |track: &[(&str, &str)], platform: &[(&str, &str)]| {
+            let mut tags = vec![("railway", "platform")];
+            tags.extend_from_slice(platform);
+            let elements = [
+                way(1, &[(10, 50), (190, 50)], track),
+                way(2, &rect(60, 52, 120, 57), &tags),
+            ];
+            let index = lay_out_in(&editor, &elements, &xzbbox);
+            (index.surface.len(), index.halls.len())
+        };
+        for platform in [
+            &[("location", "underground")][..],
+            &[("layer", "-2"), ("level", "-2")],
+            &[("tunnel", "yes")],
+            &[("level", "-2")],
+            &[],
+        ] {
+            assert_eq!(station(SUBWAY, platform), (0, 0), "{platform:?}");
+        }
+        // Open track keeps its platform, whatever the room under it.
+        let open = &[("railway", "subway"), ("tunnel", "no")];
+        assert_eq!(station(open, &[]), (1, 0));
+        assert_eq!(station(open, &[("level", "-1")]), (1, 0));
+        let viaduct = &[("railway", "subway"), ("bridge", "viaduct")];
+        assert_eq!(station(viaduct, &[("level", "1")]), (1, 0));
     }
 
     #[test]

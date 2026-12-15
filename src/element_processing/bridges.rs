@@ -2161,11 +2161,7 @@ pub(crate) fn grade_obstacle(way: &ProcessedWay, scale: f64) -> Option<(i32, i32
     }
     if let Some(highway) = way.tags.get("highway").map(String::as_str) {
         let below_ground = way.tags.get("tunnel").map(String::as_str) == Some("yes")
-            || way
-                .tags
-                .get("level")
-                .and_then(|l| l.parse::<i32>().ok())
-                .is_some_and(|l| l < 0);
+            || crate::element_processing::highways::below_street_level(&way.tags);
         if is_bridge_way(way)
             || below_ground
             || effective_layer(way) > 0
@@ -3319,6 +3315,20 @@ mod tests {
         assert!(lays_deck(&way_with(1, platform, &[(10, 40), (50, 40)])));
         let outline = [(10, 40), (50, 40), (50, 44), (10, 44), (10, 40)];
         assert!(!lays_deck(&way_with(2, platform, &outline)));
+    }
+
+    /// A passage under the street is nothing a viaduct's piers keep clear of.
+    #[test]
+    fn a_way_under_the_street_is_no_obstacle_to_a_bridge() {
+        let obstacle = |tags: &[(&str, &str)]| {
+            grade_obstacle(&way_with(1, tags, &[(10, 40), (50, 40)]), 1.0).is_some()
+        };
+        assert!(obstacle(&[("highway", "footway")]));
+        assert!(obstacle(&[("highway", "steps"), ("level", "-1;0")]));
+        for level in ["-1", "-0.7", "-1;-0.7", "-2;-1.5"] {
+            assert!(!obstacle(&[("highway", "footway"), ("level", level)]));
+        }
+        assert!(!obstacle(&[("highway", "footway"), ("tunnel", "yes")]));
     }
 
     #[test]

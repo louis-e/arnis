@@ -3831,7 +3831,7 @@ mod tests {
         use crate::coordinate_system::cartesian::XZBBox;
         use crate::element_processing::trains::TrainNetwork;
         let world = XZBBox::rect_from_min_max(0, 0, 3000, 1000).unwrap();
-        let mut net = TrainNetwork::build(&[], 1.0, &world);
+        let mut net = TrainNetwork::build(&[], 1.0, &world, &|_| true);
         net.add_aircraft(planned(3000, 9, 40));
         net
     }
