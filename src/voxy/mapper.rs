@@ -106,12 +106,15 @@ pub(crate) struct Mapper {
     /// Light dampening per block id, indexed directly; entry 0 is air.
     opacity: Vec<u8>,
     records: Vec<MappingRecord>,
+    /// DataVersion of the block names, so voxy upgrades the ones renamed since.
+    data_version: i32,
 }
 
 impl Mapper {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(data_version: i32) -> Self {
         Self {
             opacity: vec![0], // air
+            data_version,
             ..Default::default()
         }
     }
@@ -136,9 +139,11 @@ impl Mapper {
                 state.insert("Properties".to_string(), props.clone());
             }
         }
-        let mut root = HashMap::with_capacity(2);
+        let mut root = HashMap::with_capacity(3);
         root.insert("block_state".to_string(), Value::Compound(state));
         root.insert("id".to_string(), Value::Int(id as i32));
+        // Voxy for 26.3 reads a missing version as 1.21.11 and skips older renames.
+        root.insert("version".to_string(), Value::Int(self.data_version));
 
         self.records.push(MappingRecord {
             key: BLOCK_STATE_TYPE | id,
@@ -197,7 +202,7 @@ mod tests {
 
     #[test]
     fn air_is_id_zero_and_unrecorded() {
-        let mut m = Mapper::new();
+        let mut m = Mapper::new(3955);
         for name in ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"] {
             assert_eq!(
                 m.block_id(&state_key(&item(name, &[])), &item(name, &[])),
@@ -209,7 +214,7 @@ mod tests {
 
     #[test]
     fn block_ids_start_at_one_and_are_stable() {
-        let mut m = Mapper::new();
+        let mut m = Mapper::new(3955);
         let stone = item("minecraft:stone", &[]);
         let dirt = item("minecraft:dirt", &[]);
         assert_eq!(m.block_id(&state_key(&stone), &stone), 1);
@@ -240,7 +245,7 @@ mod tests {
 
     #[test]
     fn leaves_are_forced_opaque_for_mipping() {
-        let mut m = Mapper::new();
+        let mut m = Mapper::new(3955);
         let leaves = item("minecraft:oak_leaves", &[]);
         let glass = item("minecraft:glass", &[]);
         let id_leaves = m.block_id(&state_key(&leaves), &leaves);
@@ -254,7 +259,7 @@ mod tests {
     /// unnamed root compound.
     #[test]
     fn mapping_bodies_are_gzipped_unnamed_compounds() {
-        let mut m = Mapper::new();
+        let mut m = Mapper::new(3955);
         let stone = item("minecraft:stone", &[]);
         m.block_id(&state_key(&stone), &stone);
         let body = &m.records()[0].body;
@@ -280,9 +285,39 @@ mod tests {
         assert_eq!(state["Name"], Value::String("minecraft:stone".to_string()));
     }
 
+    fn record_root(record: &MappingRecord) -> HashMap<String, Value> {
+        use std::io::Read;
+        let mut raw = Vec::new();
+        flate2::read::GzDecoder::new(&record.body[..])
+            .read_to_end(&mut raw)
+            .unwrap();
+        match fastnbt::from_bytes(&raw).unwrap() {
+            Value::Compound(root) => root,
+            _ => panic!("not a compound"),
+        }
+    }
+
+    /// Voxy's `StateEntry.deserialize` upgrades a block from its `version`, so a renamed one
+    /// such as 1.21.1's `minecraft:chain` loads on 26.3 instead of turning into a random block.
+    #[test]
+    fn block_records_carry_the_names_data_version() {
+        let mut m = Mapper::new(3955);
+        let chain = item("minecraft:chain", &[("axis", "y")]);
+        m.block_id(&state_key(&chain), &chain);
+        m.biome_id("minecraft:plains");
+        assert_eq!(record_root(&m.records()[0])["version"], Value::Int(3955));
+        assert!(
+            !record_root(&m.records()[1]).contains_key("version"),
+            "biome entries have no version"
+        );
+        let mut old = Mapper::new(3465);
+        old.block_id(&state_key(&chain), &chain);
+        assert_eq!(record_root(&old.records()[0])["version"], Value::Int(3465));
+    }
+
     #[test]
     fn biome_ids_start_at_zero() {
-        let mut m = Mapper::new();
+        let mut m = Mapper::new(3955);
         assert_eq!(m.biome_id("minecraft:forest"), 0);
         assert_eq!(m.biome_id("minecraft:plains"), 1);
         assert_eq!(m.biome_id("minecraft:forest"), 0);

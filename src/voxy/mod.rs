@@ -259,7 +259,7 @@ impl VoxyWriter {
                 sections: 0,
                 bytes: 0,
             }),
-            mapper: Mutex::new(Mapper::new()),
+            mapper: Mutex::new(Mapper::new(crate::world_editor::java::chunk_data_version())),
         }))
     }
 
@@ -439,6 +439,38 @@ pub(crate) fn logged_puts(world_dir: &Path) -> std::collections::BTreeMap<(u32, 
         out.insert((cf, key), value);
     }
     out
+}
+
+/// A logged section's child mask and voxels, by (level, x, y, z).
+#[cfg(test)]
+pub(crate) type LoggedSections = std::collections::BTreeMap<(i32, i32, i32, i32), (u8, Vec<u64>)>;
+
+/// Every logged world section, decoded.
+#[cfg(test)]
+pub(crate) fn logged_sections(world_dir: &Path) -> LoggedSections {
+    let field = |key: i64, at: u32, bits: u32| ((key << (64 - at - bits)) >> (64 - bits)) as i32;
+    logged_puts(world_dir)
+        .into_iter()
+        .filter(|((cf, _), _)| *cf == rocks::CF_WORLD_SECTIONS)
+        .map(|((_, key), raw)| {
+            let key = i64::from_be_bytes(key.try_into().expect("an 8 byte key"));
+            let meta = i64::from_le_bytes(raw[8..16].try_into().unwrap());
+            let lut = 16 + lod::SECTION_VOLUME * 2;
+            let voxels = (0..lod::SECTION_VOLUME)
+                .map(|i| {
+                    let at = u16::from_le_bytes([raw[16 + i * 2], raw[17 + i * 2]]) as usize;
+                    u64::from_le_bytes(raw[lut + at * 8..lut + at * 8 + 8].try_into().unwrap())
+                })
+                .collect();
+            let pos = (
+                ((key >> 60) & 0xF) as i32,
+                field(key, 4, 24),
+                field(key, 52, 8),
+                field(key, 28, 24),
+            );
+            (pos, (((meta >> 16) & 0xFF) as u8, voxels))
+        })
+        .collect()
 }
 
 #[cfg(test)]

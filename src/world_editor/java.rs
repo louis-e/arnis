@@ -22,6 +22,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Minecraft 1.21.1 data version for chunk format identification.
 pub(crate) const DATA_VERSION: i32 = 3955;
 
+/// The DataVersion chunks are written with: 1.21.1's, or an older target's own.
+pub(crate) fn chunk_data_version() -> i32 {
+    DATA_VERSION.min(crate::java_version::target().data_version())
+}
+
 /// Cached base chunk sections (a grass plane at the terrain base).
 /// Keyed by that base: it sinks when the relief needs the extended floor, and a GUI process
 /// can generate several worlds in a row, so a plain OnceLock would go stale.
@@ -1596,10 +1601,7 @@ fn create_chunk_nbt_with_lighting(
     // Build root-level chunk NBT (modern format — no Level wrapper)
     let mut root = HashMap::from([
         // An older target's own, so a later game upgrades what is written for it.
-        (
-            "DataVersion".to_string(),
-            Value::Int(DATA_VERSION.min(crate::java_version::target().data_version())),
-        ),
+        ("DataVersion".to_string(), Value::Int(chunk_data_version())),
         ("xPos".to_string(), Value::Int(chunk.x_pos)),
         ("yPos".to_string(), Value::Int(world_min_section as i32)),
         ("zPos".to_string(), Value::Int(chunk.z_pos)),
@@ -3378,6 +3380,71 @@ mod merge_tests {
             .collect();
         left.sort();
         assert_eq!(left, ["storage"], "no staging or old copy is left");
+    }
+
+    /// A world of vanilla height keeps no air sections in voxy's cache.
+    #[test]
+    fn vanilla_height_voxy_cache_keeps_no_air_sections() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        crate::voxy::write_test_level_dat(dir.path(), -1743857021154781143);
+        let writer = crate::voxy::VoxyWriter::create(dir.path())
+            .unwrap()
+            .unwrap();
+        written(dir.path(), &mixed_region(), true, Some(&writer));
+        writer.finish().unwrap();
+        let sections = crate::voxy::logged_sections(dir.path());
+        assert!(sections.len() > 10);
+        assert!(sections.values().all(|(mask, _)| *mask != 0));
+    }
+
+    /// Past Y 319 the sky over each chunk is lit, and the air beside and above content is
+    /// kept, so no face there reads zero light.
+    #[test]
+    fn voxy_cache_lights_the_sky_past_the_vanilla_top() {
+        use crate::world_editor::{set_world_bounds, DEFAULT_MAX_Y, DEFAULT_MIN_Y};
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        crate::voxy::write_test_level_dat(dir.path(), -1743857021154781143);
+        let writer = crate::voxy::VoxyWriter::create(dir.path())
+            .unwrap()
+            .unwrap();
+        // Stone at the top east corner of section 25 in chunk (5, 5): the corner of a level-0
+        // section, at Y 415.
+        let mut region = region_with(&[(5, 5)], STONE);
+        region
+            .get_or_create_chunk(5, 5)
+            .sections
+            .get_or_default(25)
+            .storage
+            .set(15 * 256 + 15, STONE);
+        set_world_bounds(-2032, 2031);
+        written(dir.path(), &region, true, Some(&writer));
+        writer.finish().unwrap();
+        let on_write = crate::voxy::logged_sections(dir.path());
+        let summary = crate::voxy::from_existing(dir.path(), &|| false).unwrap();
+        let rebuilt = crate::voxy::logged_sections(dir.path());
+        set_world_bounds(DEFAULT_MIN_Y, DEFAULT_MAX_Y);
+        assert_eq!((summary.skipped_regions, summary.skipped_chunks), (0, 0));
+        assert!(rebuilt == on_write, "the rebuild matches");
+
+        let sky = |lvl, x, y, z, at: usize| {
+            let (mask, voxels) = &on_write[&(lvl, x, y, z)];
+            (*mask, voxels[at] >> 56 & 0x0F)
+        };
+        let at = |x: usize, y: usize, z: usize| (y << 10) | (z << 5) | x;
+        let (mask, voxels) = &on_write[&(0, 2, 12, 2)];
+        assert_eq!(*mask, 0xFF);
+        assert_ne!(voxels[at(31, 31, 16)] >> 27 & 0xF_FFFF, 0, "the stone");
+        // Chunk 4 shares that section and ends at section 19, yet its air there is sky.
+        assert_eq!(voxels[at(0, 0, 16)] >> 56 & 0x0F, 15);
+        // The air sections above and east of the stone, which its faces read.
+        assert_eq!(sky(0, 2, 13, 2, at(31, 0, 16)), (0, 15));
+        assert_eq!(sky(0, 3, 12, 2, at(0, 31, 16)), (0, 15));
     }
 
     /// A rebuild that reads nothing keeps the cache there was.

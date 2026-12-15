@@ -29,6 +29,9 @@ pub(crate) const SECTION_VOLUME: usize = 32 * 32 * 32;
 /// Levels 0..=4; level 4 is where one chunk section is a single voxel.
 pub(crate) const MAX_LOD: usize = 4;
 
+/// Highest chunk section of the vanilla build range (Y 304 to 319).
+const VANILLA_TOP_SECTION: i32 = 19;
+
 /// Offsets of each mip level inside the per-chunk-section scratch pyramid.
 const MIP_OFFSETS: [usize; 5] = [0, 4096, 4096 + 512, 4096 + 512 + 64, 4096 + 512 + 64 + 8];
 const PYRAMID_LEN: usize = 4096 + 512 + 64 + 8 + 1;
@@ -202,6 +205,49 @@ pub(crate) fn mark_live(live: &mut LiveSections, chunk_x: i32, section_y: i32, c
     }
 }
 
+/// Marks the in-region neighbours of sections reaching the vanilla top, whose air faces read.
+fn mark_sky_neighbours(live: &mut LiveSections) {
+    // Every level-4 entry is the region's own column.
+    let Some(&(rx, _, rz)) = live[MAX_LOD].iter().next() else {
+        return;
+    };
+    let reaching: Vec<Vec<(i32, i32, i32)>> = live
+        .iter()
+        .enumerate()
+        .map(|(lvl, level)| {
+            level
+                .iter()
+                .copied()
+                .filter(|&(_, y, _)| ((y + 1) << (lvl + 1)) > VANILLA_TOP_SECTION)
+                .collect()
+        })
+        .collect();
+    for (lvl, sections) in reaching.into_iter().enumerate() {
+        let side = 1 << (MAX_LOD - lvl);
+        let (x0, z0) = (rx * side, rz * side);
+        for (x, y, z) in sections {
+            for (dx, dy, dz) in [
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
+            ] {
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                if !(x0..x0 + side).contains(&nx) || !(z0..z0 + side).contains(&nz) {
+                    continue;
+                }
+                // Coarser levels too, which the ingest probes before any voxel work.
+                for (up, level) in live.iter_mut().enumerate().skip(lvl) {
+                    let shift = up - lvl;
+                    level.insert((nx >> shift, ny >> shift, nz >> shift));
+                }
+            }
+        }
+    }
+}
+
 /// A section under construction. `x`/`y`/`z` are section coordinates at this level.
 struct LodSection {
     x: i32,
@@ -246,6 +292,8 @@ pub(crate) struct RegionLod<'a> {
     compressor: zstd::bulk::Compressor<'static>,
     min_section_y: i32,
     max_section_y: i32,
+    /// Content above the vanilla top: the sky over each chunk is lit and lit air is kept.
+    tall: bool,
     pub(crate) sections_written: u64,
 }
 
@@ -257,8 +305,13 @@ impl<'a> RegionLod<'a> {
         writer: &'a VoxyWriter,
         min_section_y: i32,
         max_section_y: i32,
-        live: LiveSections,
+        mut live: LiveSections,
     ) -> Self {
+        // A vanilla height region stays exactly as before.
+        let tall = max_section_y > VANILLA_TOP_SECTION + 1;
+        if tall {
+            mark_sky_neighbours(&mut live);
+        }
         Self {
             writer,
             levels: (0..=MAX_LOD).map(|_| FnvHashMap::default()).collect(),
@@ -278,6 +331,7 @@ impl<'a> RegionLod<'a> {
                 .expect("zstd level 1 is always valid"),
             min_section_y,
             max_section_y,
+            tall,
             sections_written: 0,
         }
     }
@@ -343,6 +397,18 @@ impl<'a> RegionLod<'a> {
         }
 
         self.section_at = section_at;
+
+        // The sky over the chunk's top section, which the game lights without storing it.
+        if self.tall {
+            let sky = compose(0x0F, 0, 0);
+            for section_y in (to + 1).max(from)..=self.max_section_y {
+                if self.is_live(MAX_LOD, chunk_x, section_y, chunk_z) {
+                    for lvl in 0..=MAX_LOD {
+                        self.insert_uniform(lvl, chunk_x, section_y, chunk_z, sky);
+                    }
+                }
+            }
+        }
     }
 
     /// Called after the four chunks of Morton column `column` have been fed.
@@ -737,8 +803,10 @@ impl<'a> RegionLod<'a> {
                 section.children
             };
 
-            if children != 0 {
-                if lvl < MAX_LOD {
+            // Lit air is kept in a tall region, as voxy's own ingest keeps it.
+            let lit_air = self.tall && children == 0 && section.data.iter().any(|&v| v != 0);
+            if children != 0 || lit_air {
+                if lvl < MAX_LOD && children != 0 {
                     if let Some(parent) = self.levels[lvl + 1].get_mut(&(section.y >> 1)) {
                         parent.children |= 1 << child_octant(section.x, section.y, section.z);
                     }
