@@ -2,7 +2,9 @@
 //! so a region holds levels 0..=3 exactly; level 3 is flagged for DH to propagate.
 //! Chunks arrive in Morton order, so one section per level is resident at a time.
 
-use super::encode::{index, Encoder, Point, Registry, AIR_KIND, COLUMNS, GEN_STEP_LIGHT, WIDTH};
+use super::encode::{
+    index, Encoder, Point, Registry, AIR_KIND, AIR_PAIR, COLUMNS, GEN_STEP_LIGHT, WIDTH,
+};
 use super::DhWriter;
 use crate::world_editor::common::Section;
 
@@ -56,7 +58,8 @@ pub(crate) struct RegionLod<'a> {
 }
 
 impl<'a> RegionLod<'a> {
-    /// DH measures bottoms from `floor_y`; `ceiling_y` is one past the world's top.
+    /// DH measures bottoms from `floor_y`; `ceiling_y` is one past the world's top. Built
+    /// through `DhWriter::region_lod_within`, which notes the range for the surroundings.
     pub(crate) fn new(writer: &'a DhWriter, floor_y: i32, ceiling_y: i32) -> Self {
         Self {
             writer,
@@ -171,6 +174,26 @@ impl<'a> RegionLod<'a> {
                     bottom * 16,
                     self.floor_y,
                 );
+            }
+        }
+    }
+
+    /// Feeds a chunk the void generator makes: open air from the floor to the ceiling, complete,
+    /// so Distant Horizons takes the section as done and estimates none of it.
+    pub(crate) fn ingest_void_chunk(&mut self, chunk_x: i32, chunk_z: i32) {
+        let level = &mut self.levels[0];
+        level.x = chunk_x >> 2;
+        level.z = chunk_z >> 2;
+        level.filled = true;
+        let air = void_column(self.floor_y, self.ceiling_y);
+        let origin_x = ((chunk_x & 3) * 16) as usize;
+        let origin_z = ((chunk_z & 3) * 16) as usize;
+        for x in 0..16 {
+            for z in 0..16 {
+                let i = index(origin_x + x, origin_z + z);
+                level.columns[i].clear();
+                level.columns[i].extend_from_slice(&air);
+                level.gen_steps[i] = GEN_STEP_LIGHT;
             }
         }
     }
@@ -292,6 +315,37 @@ impl<'a> RegionLod<'a> {
             }
         }
     }
+}
+
+/// A column of open air over the whole build range `floor_y..ceiling_y`.
+pub(crate) fn void_column(floor_y: i32, ceiling_y: i32) -> [Point; 1] {
+    [Point {
+        id: AIR_PAIR,
+        height: (ceiling_y - floor_y) as u16,
+        bottom: 0,
+        light: OPEN_SKY,
+    }]
+}
+
+/// A column of one `pair` block at `y` under open air, over the build range `floor_y..ceiling_y`.
+pub(crate) fn plane_column(pair: u32, y: i32, floor_y: i32, ceiling_y: i32) -> Vec<Point> {
+    let y = y.clamp(floor_y, ceiling_y - 1);
+    let mut column = Vec::with_capacity(2);
+    if ceiling_y > y + 1 {
+        column.push(Point {
+            id: AIR_PAIR,
+            height: (ceiling_y - y - 1) as u16,
+            bottom: (y + 1 - floor_y) as u16,
+            light: OPEN_SKY,
+        });
+    }
+    column.push(Point {
+        id: pair,
+        height: 1,
+        bottom: (y - floor_y) as u16,
+        light: OPEN_SKY,
+    });
+    column
 }
 
 /// Ends `run` at `bottom` and appends it to the column, unless it is empty.
@@ -791,6 +845,26 @@ mod tests {
         assert!(out.is_empty());
     }
 
+    /// A chunk the void generator makes is open air from the floor to the ceiling, complete.
+    #[test]
+    fn a_void_chunk_is_open_air_and_complete() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = DhWriter::create(dir.path()).unwrap();
+        let mut lod = RegionLod::new(&writer, -64, 320);
+        lod.ingest_void_chunk(5, 6);
+        let level = &lod.levels[0];
+        assert!(level.filled);
+        assert_eq!((level.x, level.z), (1, 1));
+        for x in 16..32 {
+            for z in 32..48 {
+                assert_eq!(level.gen_steps[index(x, z)], GEN_STEP_LIGHT);
+                assert_eq!(level.columns[index(x, z)], void_column(-64, 320));
+            }
+        }
+        assert!(level.columns[index(0, 0)].is_empty());
+        assert_eq!(void_column(-64, 320)[0].height, 384);
+    }
+
     /// A full region in Morton order writes 64 + 16 + 4 + 1 rows, and only
     /// level 3 asks DH to propagate further.
     #[test]
@@ -813,7 +887,7 @@ mod tests {
         lod.finish();
         assert_eq!(lod.sections_written, 85);
         drop(lod);
-        writer.finish().unwrap();
+        writer.finish(super::super::Surroundings::Void).unwrap();
 
         let db = rusqlite::Connection::open(dir.path().join("data").join(super::super::DB_NAME))
             .unwrap();

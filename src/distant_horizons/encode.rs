@@ -215,6 +215,8 @@ pub(crate) struct Registry {
 }
 
 pub(crate) const AIR_KIND: u32 = 0;
+/// The pair [`Registry::new`] makes first: air in the default biome.
+pub(crate) const AIR_PAIR: u32 = 0;
 
 impl Registry {
     pub(crate) fn new() -> Self {
