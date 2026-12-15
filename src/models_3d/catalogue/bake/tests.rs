@@ -23,9 +23,13 @@ pub(super) fn played(glb: &[u8]) {
             false => (4 << 20, 25),
         };
         let mut held: Vec<Vec<u8>> = Vec::new();
-        loop {
+        // Past 3 GiB it only waits, so a limit that does not hold shows as the time limit.
+        while held.len() * step < 3 << 30 {
             held.push(vec![1u8; step]);
             std::thread::sleep(Duration::from_millis(pause));
+        }
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
     if says(b"dies") {
@@ -283,23 +287,30 @@ fn a_file_that_never_finishes_grows_without_end_or_kills_its_judge_is_refused_wi
             .map(|m| list.refused[&key_of(m)].clone())
             .collect::<Vec<_>>()
     };
+    // A loaded Linux runner needs seconds to start a child before the memory limit can end it.
+    let secs: u64 = if cfg!(target_os = "linux") { 8 } else { 2 };
+    let late = format!("judging did not finish in {secs} s, try 1 of 3");
     let started = Instant::now();
-    let done = bake(tmp.path(), &offline(2)).unwrap();
+    let done = bake(tmp.path(), &offline(secs)).unwrap();
     let took = started.elapsed();
-    assert!(took < Duration::from_secs(15), "{took:?}");
+    assert!(took < Duration::from_secs(secs + 13), "{took:?}");
     assert_eq!(counts(&done), [4, 1, 3, 4, 3, 0]);
     let why = refusals();
-    assert_eq!(why[0], "judging did not finish in 2 s, try 1 of 3");
+    assert_eq!(why[0], late);
     // Out of memory where memory is limited; elsewhere the time limit ends it.
     match cfg!(target_os = "linux") {
-        true => assert!(why[1].starts_with("judging broke off ("), "{}", why[1]),
-        false => assert_eq!(why[1], "judging did not finish in 2 s, try 1 of 3"),
+        true => assert!(
+            why[1].starts_with("judging broke off (signal 6)"),
+            "{}",
+            why[1]
+        ),
+        false => assert_eq!(why[1], late),
     }
     assert!(why[2].starts_with("judging broke off (") && why[2].ends_with(", try 1 of 3"));
     // The machine may have been at fault: the three are judged again in the next two bakes.
     for tries in [2, 3] {
         assert_eq!(
-            counts(&bake(tmp.path(), &offline(2)).unwrap()),
+            counts(&bake(tmp.path(), &offline(secs)).unwrap()),
             [4, 1, 3, 3, 3, 0]
         );
         let last = format!(", try {tries} of 3");
