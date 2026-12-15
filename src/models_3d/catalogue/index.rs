@@ -1,20 +1,20 @@
-//! The baked catalogue index: models by the OSM elements they replace.
+//! What the catalogue's list says of a model, what measuring it adds, and the two together.
 
-use once_cell::sync::Lazy;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-const RAW: &str = include_str!("../../../assets/model_catalogue.json");
-/// The index format this build reads.
-const VERSION: u64 = 2;
 /// Licence links a model may carry to be used: CC0 1.0 and CC BY 4.0.
 const LICENSES: [&str; 2] = [
     "https://creativecommons.org/publicdomain/zero/1.0/",
     "https://creativecommons.org/licenses/by/4.0/",
 ];
+/// Largest model file taken.
+pub const MAX_BYTES: u64 = 32 * 1024 * 1024;
+const FILES: &str = "https://immersivemap.dev/api/models/files/";
+const PAGES: &str = "https://immersivemap.dev/models/";
 
 /// What a model stands for; only an ordinary building must keep its windows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     #[default]
@@ -24,27 +24,121 @@ pub enum Kind {
     Tower,
 }
 
-/// One model as the catalogue's list describes it, with what the bake measured.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Entry {
+/// One model as the catalogue's list describes it.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Record {
     pub id: String,
     pub title: String,
     pub lat: f64,
     pub lon: f64,
     /// OSM elements the model stands in for, as `[kind, id]`.
     pub replaced: Vec<(String, u64)>,
-    /// Metres from the anchor: min east, min north, min up, max east, max north, max up.
-    pub bounds: [f64; 6],
-    /// Outer rings of the replaced outlines, metres east and north of the anchor.
-    #[serde(default)]
-    pub outline: Vec<Vec<[f64; 2]>>,
     pub license: String,
     pub license_url: String,
     pub credit: String,
     pub page: String,
     /// The file's permanent address; a changed model gets another.
     pub url: String,
-    /// Of the file the index was baked from; any other is not used.
+    pub sha256: String,
+    pub bytes: u64,
+    #[serde(default)]
+    pub updated: String,
+}
+
+impl Record {
+    /// A model of the API's list (`/api/models`), in its full detail.
+    pub fn from_api(m: &serde_json::Value) -> Option<Record> {
+        let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
+        let file = &m["files"]["high"];
+        let replaced = m["osm"]
+            .as_array()?
+            .iter()
+            .map(|e| Some((text(&e["type"])?, e["id"].as_u64()?)))
+            .collect::<Option<_>>()?;
+        Some(Record {
+            id: text(&m["id"])?,
+            title: text(&m["nameEn"]).or_else(|| text(&m["name"]))?,
+            lat: m["lat"].as_f64()?,
+            lon: m["lon"].as_f64()?,
+            replaced,
+            license: text(&m["license"])?,
+            license_url: text(&m["licenseUrl"])?,
+            credit: text(&m["credit"])?,
+            page: text(&m["page"])?,
+            url: text(&file["url"]).unwrap_or_default(),
+            sha256: text(&file["sha256"]).unwrap_or_default(),
+            bytes: file["bytes"].as_u64().unwrap_or(0),
+            updated: text(&m["updated"]).unwrap_or_default(),
+        })
+    }
+
+    /// Why the model may not be used whatever its file holds, if it may not: its licence first.
+    pub fn fault(&self) -> Option<&'static str> {
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        if !LICENSES.contains(&self.license_url.as_str()) {
+            Some("its licence is neither CC0 1.0 nor CC BY 4.0")
+        } else if self.sha256.len() != 64 || !self.sha256.bytes().all(hex) {
+            Some("its checksum is malformed")
+        } else if self.bytes == 0 {
+            Some("it has no size")
+        } else if self.bytes > MAX_BYTES {
+            Some("its file is too large")
+        } else if self.url != format!("{FILES}{}.glb", self.sha256)
+            || !self.page.starts_with(PAGES)
+            || !super::client::on_catalogue_host(&self.url)
+        {
+            Some("its file is not at the catalogue's address")
+        } else if !(self.lat.abs() <= 90.0 && self.lon.abs() <= 180.0) {
+            Some("it has no place")
+        } else {
+            None
+        }
+    }
+
+    /// The file and the elements a verdict was reached on: another file or another list of
+    /// elements is judged afresh.
+    pub fn verdict_key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let listed: Vec<String> = self
+            .replaced
+            .iter()
+            .map(|(k, i)| format!("{k}/{i}"))
+            .collect();
+        let sum = Sha256::digest(listed.join(",").as_bytes());
+        let short: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        format!("{}.{short}", self.sha256)
+    }
+}
+
+/// What measuring a model against the buildings it replaces adds to its record.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Facts {
+    /// Metres from the anchor: min east, min north, min up, max east, max north, max up.
+    pub bounds: [f64; 6],
+    /// Outer rings of the replaced outlines, metres east and north of the anchor.
+    #[serde(default)]
+    pub outline: Vec<Vec<[f64; 2]>>,
+    #[serde(default)]
+    pub kind: Kind,
+}
+
+/// A model that passed every rule: its record and its measures.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Entry {
+    pub id: String,
+    pub title: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub replaced: Vec<(String, u64)>,
+    pub bounds: [f64; 6],
+    #[serde(default)]
+    pub outline: Vec<Vec<[f64; 2]>>,
+    pub license: String,
+    pub license_url: String,
+    pub credit: String,
+    pub page: String,
+    pub url: String,
+    /// Of the file the model was judged on; any other is not used.
     pub sha256: String,
     pub bytes: u64,
     #[serde(default)]
@@ -52,35 +146,34 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn new(r: &Record, f: &Facts) -> Entry {
+        Entry {
+            id: r.id.clone(),
+            title: r.title.clone(),
+            lat: r.lat,
+            lon: r.lon,
+            replaced: r.replaced.clone(),
+            bounds: f.bounds,
+            outline: f.outline.clone(),
+            license: r.license.clone(),
+            license_url: r.license_url.clone(),
+            credit: r.credit.clone(),
+            page: r.page.clone(),
+            url: r.url.clone(),
+            sha256: r.sha256.clone(),
+            bytes: r.bytes,
+            kind: f.kind,
+        }
+    }
+
     /// Whether the licence asks for the credit to be named.
     pub fn asks_credit(&self) -> bool {
         self.license_url != LICENSES[0]
     }
-
-    /// Why the entry may not be used, if it may not.
-    fn fault(&self) -> Option<&'static str> {
-        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-        if !LICENSES.contains(&self.license_url.as_str()) {
-            Some("its licence is neither CC0 1.0 nor CC BY 4.0")
-        } else if !super::client::on_catalogue_host(&self.url) {
-            Some("its file is not at the catalogue's address")
-        } else if self.sha256.len() != 64 || !self.sha256.bytes().all(hex) {
-            Some("its checksum is malformed")
-        } else if self.bytes == 0 {
-            Some("it has no size")
-        } else {
-            None
-        }
-    }
 }
 
-pub struct Index {
-    pub models: Vec<Entry>,
-    by_element: HashMap<(&'static str, u64), Vec<usize>>,
-}
-
-/// The `ProcessedElement::kind` spelling of an index kind.
-fn static_kind(kind: &str) -> Option<&'static str> {
+/// The `ProcessedElement::kind` spelling of a listed kind.
+pub(super) fn static_kind(kind: &str) -> Option<&'static str> {
     match kind {
         "node" => Some("node"),
         "way" => Some("way"),
@@ -89,31 +182,15 @@ fn static_kind(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// The models of one run that passed, by the OSM elements they replace.
+#[derive(Default)]
+pub struct Index {
+    pub models: Vec<Entry>,
+    by_element: HashMap<(&'static str, u64), Vec<usize>>,
+}
+
 impl Index {
-    /// Reads a list in whatever state it is, baked in or fetched: an entry that does not hold
-    /// is left out and noted, a list of another version or none at all reads as empty.
-    pub fn read(raw: &str) -> (Index, Vec<String>) {
-        let (mut models, mut notes) = (Vec::new(), Vec::new());
-        match serde_json::from_str::<serde_json::Value>(raw) {
-            Err(e) => notes.push(format!("it is not a list ({e})")),
-            Ok(list) if list["version"].as_u64() != Some(VERSION) => notes.push(format!(
-                "it is version {}, and this build reads {VERSION}",
-                list["version"]
-            )),
-            Ok(mut list) => {
-                let items = list["models"].as_array_mut().map(std::mem::take);
-                for item in items.unwrap_or_default() {
-                    let id = item["id"].as_str().unwrap_or("an entry").to_string();
-                    let entry = serde_json::from_value::<Entry>(item)
-                        .map_err(|e| e.to_string())
-                        .and_then(|e| e.fault().map_or(Ok(e), |f| Err(f.to_string())));
-                    match entry {
-                        Ok(e) => models.push(e),
-                        Err(why) => notes.push(format!("{id}: {why}")),
-                    }
-                }
-            }
-        }
+    pub fn of(models: Vec<Entry>) -> Index {
         let mut by_element: HashMap<(&'static str, u64), Vec<usize>> = HashMap::new();
         for (i, e) in models.iter().enumerate() {
             for (kind, id) in &e.replaced {
@@ -122,14 +199,15 @@ impl Index {
                 }
             }
         }
-        (Index { models, by_element }, notes)
+        Index { models, by_element }
     }
 
-    /// A list that must be whole: the fixtures of the tests.
+    /// The fixtures of the tests: `{"models": [entry, ...]}`.
     #[cfg(test)]
     pub fn parse(raw: &str) -> Result<Index, String> {
-        let (index, notes) = Index::read(raw);
-        notes.first().map_or(Ok(index), |n| Err(n.clone()))
+        let mut list: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let models = serde_json::from_value(list["models"].take()).map_err(|e| e.to_string())?;
+        Ok(Index::of(models))
     }
 
     /// Models that replace this element.
@@ -140,90 +218,39 @@ impl Index {
     }
 }
 
-/// The one line a run says about what `read` left out, if anything.
-fn said(index: &Index, notes: &[String]) -> Option<String> {
-    let first = notes.first()?;
-    Some(if index.models.is_empty() {
-        format!("Catalogue index not used: {first}")
-    } else {
-        let n = notes.len();
-        format!("Catalogue index: {n} left out, the first {first}")
-    })
-}
-
-pub static INDEX: Lazy<Index> = Lazy::new(|| {
-    let (index, notes) = Index::read(RAW);
-    if let Some(line) = said(&index, &notes) {
-        println!("    {line}");
-    }
-    index
-});
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    const SUM: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
+    pub const SUM: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
 
-    fn one(extra: &str) -> String {
+    /// A record that holds, with `extra` fields.
+    pub fn one(extra: &str) -> String {
         format!(
-            r#"{{"id": "15/1/2/a", "title": "A", "lat": 1.0, "lon": 2.0, "bounds": [0, 0, 0, 1, 1, 1],
+            r#"{{"id": "15/1/2/a", "title": "A", "lat": 1.0, "lon": 2.0,
             "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-            "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/{SUM}.glb",
+            "credit": "c", "page": "https://immersivemap.dev/models/1/2/a/",
+            "url": "https://immersivemap.dev/api/models/files/{SUM}.glb",
             "sha256": "{SUM}", "bytes": 12{extra}}}"#
         )
     }
 
-    fn index_of(models: &[String]) -> String {
-        format!(r#"{{"version": 2, "models": [{}]}}"#, models.join(","))
-    }
-
-    fn way(id: u64) -> String {
+    pub fn way(id: u64) -> String {
         format!(r#", "replaced": [["way", {id}]]"#)
     }
 
-    #[test]
-    fn bundled_index_loads_and_every_entry_is_complete() {
-        let (index, notes) = Index::read(RAW);
-        assert_eq!(notes, Vec::<String>::new(), "no entry is left out");
-        let raw: serde_json::Value = serde_json::from_str(RAW).unwrap();
-        assert!(raw["as_of"].as_str().is_some_and(|s| !s.is_empty()));
-        assert_eq!(raw["models"].as_array().unwrap().len(), index.models.len());
-        assert!(!index.models.is_empty());
-        for e in &index.models {
-            assert_eq!(
-                e.url,
-                format!("https://immersivemap.dev/api/models/files/{}.glb", e.sha256),
-                "{}",
-                e.id
-            );
-            assert!(
-                e.page.starts_with("https://immersivemap.dev/models/"),
-                "{}",
-                e.id
-            );
-            assert!(!e.replaced.is_empty() && !e.credit.is_empty(), "{}", e.id);
-        }
-    }
-
-    #[test]
-    fn the_credits_page_names_every_licence_and_credit_of_the_index() {
-        let page = include_str!("../../gui/js/license.js");
-        let start = page.find("ImmersiveMap Building Models").unwrap();
-        let entry = &page[start..start + page[start..].find("</div>").unwrap()];
-        for e in &INDEX.models {
-            assert!(entry.contains(&e.license_url), "{}", e.license_url);
-            assert!(entry.contains(&e.license), "{}", e.license);
-            assert!(entry.contains(&e.credit), "{}", e.credit);
-        }
+    fn record(raw: &str) -> Result<Record, String> {
+        serde_json::from_str::<Record>(raw).map_err(|e| e.to_string())
     }
 
     #[test]
     fn models_are_found_by_the_elements_they_replace() {
-        let idx = Index::parse(&index_of(&[
-            one(r#", "replaced": [["way", 7], ["relation", 7]]"#),
-            one(&way(7)),
-        ]))
+        let entry = |extra: &str| one(&format!(r#", "bounds": [0, 0, 0, 1, 1, 1]{extra}"#));
+        let idx = Index::parse(&format!(
+            r#"{{"models": [{}, {}]}}"#,
+            entry(r#", "replaced": [["way", 7], ["relation", 7]]"#),
+            entry(&way(7))
+        ))
         .unwrap();
         assert_eq!(idx.models_for("way", 7), &[0, 1]);
         assert_eq!(idx.models_for("relation", 7), &[0]);
@@ -232,132 +259,135 @@ mod tests {
     }
 
     #[test]
-    fn the_new_format_reads_with_fields_it_does_not_know() {
-        let raw = format!(
-            r#"{{"version": 2, "source": "s", "as_of": "2026-12-15T08:39:22.085Z", "later": [1],
-            "models": [{}]}}"#,
-            one(
-                r#", "replaced": [["way", 7]], "kind": "worship", "outline": [[[0, 0], [1, 0], [1, 1]]],
-                "updated": "2026-11-26T09:15:40.563Z", "photos": [], "levels": {"low": 1}"#
-            )
-        );
-        let idx = Index::parse(&raw).unwrap();
-        let e = &idx.models[0];
-        assert_eq!(
-            (e.id.as_str(), e.bytes, e.kind),
-            ("15/1/2/a", 12, Kind::Worship)
-        );
-        assert_eq!(e.sha256, SUM);
-        assert_eq!(e.outline[0].len(), 3);
-        assert!(!e.asks_credit());
-    }
-
-    #[test]
-    fn an_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
+    fn a_record_that_does_not_hold_names_its_fault() {
         let sum = format!(r#""sha256": "{SUM}""#);
-        let bad = [
-            one(&way(1)).replace(r#", "bytes": 12"#, ""),
-            one(&way(2)).replace(r#", "bytes": 12"#, r#", "bytes": 0"#),
-            one(&way(3)).replace(&sum, r#""sha256": "abc""#),
-            one(&way(4)).replace(&sum, &sum.to_uppercase().replace("SHA256", "sha256")),
-            one(&way(5)).replace(
-                "https://immersivemap.dev/api",
-                "http://immersivemap.dev/api",
+        let good = record(&one(&way(1))).unwrap();
+        assert_eq!(good.fault(), None);
+        for (raw, why) in [
+            (
+                one(&way(2)).replace(r#", "bytes": 12"#, r#", "bytes": 0"#),
+                "size",
             ),
-            one(&way(6)).replace("https://immersivemap.dev/api", "https://example.org/api"),
-            one(&way(7)).replace(r#""lat": 1.0"#, r#""lat": "north""#),
-            one(&way(8)).replace(r#""page": "p", "#, ""),
-            r#"{"id": "15/1/2/odd"}"#.to_string(),
-            "7".to_string(),
-        ];
-        let mut models = bad.to_vec();
-        models.insert(3, one(&way(20)));
-        models.push(one(&way(21)));
-        let (idx, notes) = Index::read(&index_of(&models));
-        assert_eq!(idx.models.len(), 2);
-        assert_eq!(idx.models_for("way", 20), &[0]);
-        assert_eq!(idx.models_for("way", 21), &[1]);
-        for id in 1..=8 {
-            assert!(idx.models_for("way", id).is_empty(), "{id}");
-        }
-        assert_eq!(notes.len(), bad.len(), "{notes:?}");
-        assert!(notes[2].contains("checksum") && notes[3].contains("checksum"));
-        assert!(notes[4].contains("address") && notes[5].contains("address"));
-        let line = said(&idx, &notes).unwrap();
-        assert!(
-            line.contains("10 left out") && !line.contains('\n'),
-            "{line}"
-        );
-        assert!(Index::parse(&index_of(&models)).is_err());
-    }
-
-    #[test]
-    fn a_list_of_another_version_or_no_list_reads_as_empty_and_says_so() {
-        let v3 = index_of(&[one(&way(1))]).replace(r#""version": 2"#, r#""version": 3"#);
-        let unversioned = index_of(&[one(&way(1))]).replace(r#""version": 2, "#, "");
-        for raw in [
-            v3.as_str(),
-            unversioned.as_str(),
-            "",
-            "<html>",
-            "[]",
-            "null",
-            "{}",
+            (one(&way(3)).replace(&sum, r#""sha256": "abc""#), "checksum"),
+            (
+                one(&way(4)).replace(&sum, &sum.to_uppercase().replace("SHA256", "sha256")),
+                "checksum",
+            ),
+            (
+                one(&way(5)).replace(
+                    "https://immersivemap.dev/api",
+                    "http://immersivemap.dev/api",
+                ),
+                "address",
+            ),
+            (
+                one(&way(6)).replace("https://immersivemap.dev/api", "https://example.org/api"),
+                "address",
+            ),
+            (
+                one(&way(7)).replace("/api/models/files/", "/api/other/"),
+                "address",
+            ),
+            (
+                one(&way(8)).replace("https://immersivemap.dev/models/", "https://example.org/"),
+                "address",
+            ),
+            (
+                one(&way(9)).replace(r#""bytes": 12"#, r#""bytes": 33554433"#),
+                "large",
+            ),
+            (
+                one(&way(10)).replace(r#""lat": 1.0"#, r#""lat": 91.0"#),
+                "place",
+            ),
         ] {
-            let (idx, notes) = Index::read(raw);
-            assert!(idx.models.is_empty(), "{raw}");
-            assert!(idx.models_for("way", 1).is_empty(), "{raw}");
-            let line = said(&idx, &notes).unwrap_or_default();
-            assert!(
-                line.starts_with("Catalogue index not used"),
-                "{raw}: {line}"
-            );
+            let fault = record(&raw).unwrap().fault().unwrap_or("none");
+            assert!(fault.contains(why), "{raw}: {fault}");
         }
-        assert!(said(&Index::read(&v3).0, &Index::read(&v3).1)
-            .unwrap()
-            .contains("version 3"));
-        // A list that is whole says nothing.
-        let (idx, notes) = Index::read(&index_of(&[one(&way(1))]));
-        assert_eq!((idx.models.len(), said(&idx, &notes)), (1, None));
+        assert!(record(&one(&way(7)).replace(r#""lat": 1.0"#, r#""lat": "north""#)).is_err());
+        assert!(record(r#"{"id": "15/1/2/odd"}"#).is_err());
     }
 
     #[test]
     fn only_cc0_and_cc_by_models_are_kept() {
-        let under = |name: &str, link: &str, id: u64| {
-            one(&way(id))
-                .replace("CC0 1.0", name)
-                .replace("https://creativecommons.org/publicdomain/zero/1.0/", link)
+        let under = |name: &str, link: &str| {
+            record(
+                &one(&way(1))
+                    .replace("CC0 1.0", name)
+                    .replace("https://creativecommons.org/publicdomain/zero/1.0/", link),
+            )
+            .unwrap()
         };
-        let (idx, notes) = Index::read(&index_of(&[
-            under(
+        let by = "https://creativecommons.org/licenses/by/4.0/";
+        let cc0 = "https://creativecommons.org/publicdomain/zero/1.0/";
+        for (name, link, ok) in [
+            (
                 "CC BY-SA 4.0",
                 "https://creativecommons.org/licenses/by-sa/4.0/",
-                1,
+                false,
             ),
-            under(
-                "CC BY 4.0",
-                "https://creativecommons.org/licenses/by/4.0/",
-                2,
-            ),
-            under(
-                "CC0 1.0",
-                "https://creativecommons.org/publicdomain/zero/1.0/",
-                3,
-            ),
-            under(
+            ("CC BY 4.0", by, true),
+            ("CC0 1.0", cc0, true),
+            (
                 "CC BY-NC 4.0",
                 "https://creativecommons.org/licenses/by-nc/4.0/",
-                4,
+                false,
             ),
-            under("CC0 1.0", "", 5),
-        ]));
-        assert_eq!(idx.models.len(), 2);
-        assert_eq!(notes.len(), 3);
-        assert!(notes.iter().all(|n| n.contains("licence")), "{notes:?}");
-        assert!(idx.models_for("way", 1).is_empty());
-        assert!(idx.models_for("way", 4).is_empty());
-        assert!(idx.models_for("way", 5).is_empty());
-        assert!(idx.models[idx.models_for("way", 2)[0]].asks_credit());
-        assert!(!idx.models[idx.models_for("way", 3)[0]].asks_credit());
+            ("CC0 1.0", "", false),
+            (
+                "CC BY 4.0",
+                "https://creativecommons.org/licenses/by/3.0/",
+                false,
+            ),
+        ] {
+            let fault = under(name, link).fault();
+            assert_eq!(fault.is_none(), ok, "{name} {link}");
+            assert!(fault.is_none_or(|f| f.contains("licence")), "{name}");
+        }
+        let facts = Facts {
+            bounds: [0.0; 6],
+            outline: vec![],
+            kind: Kind::Building,
+        };
+        assert!(Entry::new(&under("CC BY 4.0", by), &facts).asks_credit());
+        assert!(!Entry::new(&under("CC0 1.0", cc0), &facts).asks_credit());
+    }
+
+    #[test]
+    fn a_record_is_read_from_the_apis_own_fields() {
+        let api = serde_json::json!({
+            "id": "15/1/2/a", "name": "А", "nameEn": "A", "lat": 1.5, "lon": 2.5,
+            "osm": [{"type": "way", "id": 7}, {"type": "relation", "id": 8}],
+            "updated": "2026-11-26T09:15:40.563Z", "license": "CC0 1.0",
+            "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "credit": "ImmersiveMap contributors", "photos": [{"author": "x"}],
+            "page": "https://immersivemap.dev/models/1/2/a/",
+            "files": {"high": {"url": format!("https://immersivemap.dev/api/models/files/{SUM}.glb"),
+                "sha256": SUM, "bytes": 12}, "low": {"url": "u", "sha256": "s", "bytes": 1}}
+        });
+        let r = Record::from_api(&api).unwrap();
+        assert_eq!(r.fault(), None);
+        assert_eq!((r.title.as_str(), r.bytes, r.replaced.len()), ("A", 12, 2));
+        assert_eq!(r.replaced[1], ("relation".to_string(), 8));
+        // Its own language's name when it has no English one; no file is a fault, not an error.
+        let mut plain = api.clone();
+        plain["nameEn"] = serde_json::Value::Null;
+        plain["files"] = serde_json::json!({});
+        let r = Record::from_api(&plain).unwrap();
+        assert_eq!(r.title, "А");
+        assert!(r.fault().is_some());
+        let mut odd = api;
+        odd["osm"] = serde_json::json!([{"type": "way"}]);
+        assert!(Record::from_api(&odd).is_none());
+    }
+
+    #[test]
+    fn a_verdict_is_keyed_by_the_file_and_the_elements() {
+        let a = record(&one(&way(1))).unwrap();
+        let b = record(&one(&way(2))).unwrap();
+        let key = a.verdict_key();
+        assert!(key.starts_with(SUM) && key.len() == SUM.len() + 17, "{key}");
+        assert_ne!(key, b.verdict_key());
+        assert_eq!(key, record(&one(&way(1))).unwrap().verdict_key());
     }
 }

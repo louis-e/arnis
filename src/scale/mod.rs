@@ -953,6 +953,12 @@ pub fn run_with(
             (!args.overpass_url.is_empty())
                 .then(|| ("ARNIS_OVERPASS_URL", args.overpass_url.join(","))),
         )
+        // One list of catalogue models for every piece, kept with the job for a resume.
+        .chain(
+            (args.use_3d && !args.skip_objects())
+                .then(|| crate::models_3d::catalogue::hold_for_pieces(&job.dir))
+                .flatten(),
+        )
         .collect();
     // The Overture release listing is asked once for the pieces, only when one is left to
     // build and reads Overture, and in the background: a piece started before the answer
@@ -1743,7 +1749,12 @@ fn open_piece_log(path: &Path, warm: bool) -> Option<std::fs::File> {
 
 /// Variables a run reads that a piece takes from the coordinator only: the window ignores
 /// them in its own environment.
-const PIECE_ENV: &[&str] = &["ARNIS_OFFLINE", "ARNIS_OVERPASS_URL", "MAPILLARY_TOKEN"];
+const PIECE_ENV: &[&str] = &[
+    "ARNIS_OFFLINE",
+    "ARNIS_OVERPASS_URL",
+    "MAPILLARY_TOKEN",
+    crate::models_3d::catalogue::HELD_LIST_ENV,
+];
 
 /// A piece run of `exe` with `argv`, given of [`PIECE_ENV`] only what `env` sets.
 fn piece_command(exe: &Path, argv: &[OsString], env: &[(&str, String)]) -> Command {

@@ -1,9 +1,12 @@
-//! Catalogue prescan (match by element, fetch, voxelise, gate, claim) and placement.
+//! Catalogue prescan (match by element, judge, fetch, voxelise, gate, claim) and placement.
 
 use super::client::{cache_root, fetch_glb_in, Miss};
 use super::gate::{self, Fronts, Measures, Scale};
-use super::index::{Entry, Index, INDEX};
+use super::index::{Entry, Facts, Index, Record};
+use super::list::List;
 use super::materials::{material, unlisted_to_report, Material};
+use super::rules::{self, Seen, Verdict};
+use super::verdicts;
 use crate::args::Args;
 use crate::block_definitions::*;
 use crate::block_palette::closest_block;
@@ -11,18 +14,22 @@ use crate::coordinate_system::geographic::{LLBBox, LLPoint};
 use crate::coordinate_system::transformation::geo_distance;
 use crate::models_3d::voxelize::{glb_model_bbox, voxelize_glb_materials, WorldTransform};
 use crate::models_3d::FetchError;
-use crate::osm_parser::ProcessedElement;
+use crate::osm_parser::{OsmData, ProcessedElement};
 use crate::world_editor::WorldEditor;
 use colored::Colorize;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Recessed panes compete with the reveal round them; this keeps a window a window.
 const GLASS_WEIGHT: f32 = 1.5;
 
-/// How far a model may reach past the bounds the index was baked with, in metres.
+/// How far a model may reach past the bounds it was measured with, in metres.
 const BOUNDS_MARGIN_M: f32 = 3.0;
+/// How far past the buildings it replaces a model not yet measured is taken to reach, in metres.
+const UNMEASURED_REACH_M: f64 = 30.0;
 /// Most blocks a model may span along any axis.
 const MAX_GRID_BLOCKS: f32 = 1024.0;
 
@@ -31,7 +38,7 @@ type ElementKey = (&'static str, u64);
 type Built = Result<Vec<([i32; 3], Block)>, Option<String>>;
 
 struct Placement {
-    model: usize,
+    entry: Entry,
     /// min x, min z, max x, max z of the voxels.
     footprint: [i32; 4],
     /// Voxels with the model's base at y = 0.
@@ -121,7 +128,7 @@ fn scale_of(transform: &WorldTransform) -> Scale {
     }
 }
 
-/// How far the GLB's own geometry reaches past the bounds the index lists, in metres.
+/// How far the GLB's own geometry reaches past the bounds it was measured with, in metres.
 fn overreach(glb: &[u8], entry: &Entry) -> Result<f32, String> {
     let (min, max) = glb_model_bbox(glb)?;
     let b = entry.bounds.map(|v| v as f32);
@@ -131,7 +138,7 @@ fn overreach(glb: &[u8], entry: &Entry) -> Result<f32, String> {
         .fold(0.0, f32::max))
 }
 
-/// Refuses a model that is not the one the index describes or too big to build, before it is
+/// Refuses a model that is not the one that was measured or too big to build, before it is
 /// voxelised.
 fn fits(glb: &[u8], entry: &Entry, scale: Scale) -> Result<(), String> {
     let over = overreach(glb, entry)?;
@@ -165,6 +172,16 @@ fn build(
     let positions: Vec<[i32; 3]> = voxels.iter().map(|(p, _)| *p).collect();
     gate::check(&positions, &outline, &measures, scale)?;
     Ok(voxels)
+}
+
+/// The bake's last rule, which a run applies to a model it measures itself: converted at one
+/// block a metre, unturned, the model must pass the gate.
+pub(super) fn gate_at_one(glb: &[u8], entry: &Entry) -> Result<(), String> {
+    fits(glb, entry, Scale::ONE)?;
+    let unturned = WorldTransform::new(0.0, 1.0, [0.0; 3], 1.0, 0.0, 0.0, 0.0, 0.0);
+    let (voxels, measures, outline) = convert(glb, unturned, entry)?;
+    let positions: Vec<[i32; 3]> = voxels.iter().map(|(p, _)| *p).collect();
+    gate::check(&positions, &outline, &measures, Scale::ONE)
 }
 
 type Converted = (Vec<([i32; 3], Block)>, Measures, Vec<Vec<[f64; 2]>>);
@@ -374,35 +391,195 @@ fn wall_openings(out: &[([i32; 3], Block)], glass: &[bool], reach: (i32, i32)) -
     (walls, lit)
 }
 
-/// Finds the indexed models whose elements are in the area, fetches and voxelises them, and
-/// claims the elements of each that passes the gate.
+type Survey = Arc<HashMap<String, Seen>>;
+
+/// What the map data of this run holds of the elements the listed models replace, by model.
+static SEEN: Mutex<Option<(u64, Survey)>> = Mutex::new(None);
+
+/// Reads from a run's map data, as fetched, what the rules need of the elements the listed
+/// models replace. Called before the data is parsed; the first call of a run takes its list.
+pub fn look_at(data: &OsmData) {
+    let list = super::list::snapshot();
+    let seen = Arc::new(rules::survey(data, list.records.iter()));
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((crate::net::run_number(), seen));
+}
+
+fn seen_in_this_run() -> Survey {
+    let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.as_ref()
+        .filter(|(run, _)| *run == crate::net::run_number())
+        .map(|(_, seen)| seen.clone())
+        .unwrap_or_default()
+}
+
+/// Finds the listed models whose elements are in the area, judges those no verdict is known
+/// for, fetches and voxelises the ones that pass, and claims the elements of each that passes
+/// the gate.
 pub fn prescan(
     elements: &[ProcessedElement],
     already_suppressed: &HashSet<ElementKey>,
     llbbox: LLBBox,
     args: &Args,
 ) -> PrescanResult {
-    prescan_cached(&cache_root(), elements, already_suppressed, llbbox, args)
+    let list = super::list::snapshot();
+    let seen = seen_in_this_run();
+    let dir = cache_root();
+    let result = prescan_cached(
+        &dir,
+        &list,
+        &seen,
+        elements,
+        already_suppressed,
+        llbbox,
+        args,
+    );
+    let t = super::client::tally();
+    if t.requests > 0 {
+        let mb = |bytes: u64| bytes as f64 / 1_048_576.0;
+        println!(
+            "    Catalogue: {} request{} to immersivemap.dev ({:.1} MB); {} model file{} from the cache ({:.1} MB)",
+            t.requests,
+            if t.requests == 1 { "" } else { "s" },
+            mb(t.bytes),
+            t.cached,
+            if t.cached == 1 { "" } else { "s" },
+            mb(t.cached_bytes)
+        );
+    }
+    result
 }
 
 fn prescan_cached(
     dir: &Path,
+    list: &List,
+    seen: &HashMap<String, Seen>,
     elements: &[ProcessedElement],
     already_suppressed: &HashSet<ElementKey>,
     llbbox: LLBBox,
     args: &Args,
 ) -> PrescanResult {
+    let area = area_of(llbbox, args);
+    let near = |e: &Entry| transform_for(e, llbbox, args).is_some_and(|t| reaches(e, &t, area));
+    let fetch = |e: &Entry| fetch_glb_in(dir, e);
+    let index = judged(dir, list, seen, elements, already_suppressed, near, fetch);
     prescan_with(
-        &INDEX,
+        &index,
         elements,
         already_suppressed,
-        area_of(llbbox, args),
+        area,
         |e, transform| {
             let glb = fetch_glb_in(dir, e).map_err(said)?;
             build(&glb, transform, e).map_err(Some)
         },
         |e| transform_for(e, llbbox, args),
     )
+}
+
+/// The record with the measures of a model not yet measured: the buildings it replaces and
+/// some way round them.
+fn unmeasured(record: &Record, seen: &Seen) -> Entry {
+    let m = UNMEASURED_REACH_M;
+    let mut b = [-m, -m, 0.0, m, m, 0.0];
+    for [e, n] in seen.rings.iter().flat_map(|(_, r)| r.iter()) {
+        b = [
+            b[0].min(e - m),
+            b[1].min(n - m),
+            0.0,
+            b[3].max(e + m),
+            b[4].max(n + m),
+            0.0,
+        ];
+    }
+    let facts = Facts {
+        bounds: b,
+        outline: seen.outline.clone(),
+        kind: Default::default(),
+    };
+    Entry::new(record, &facts)
+}
+
+/// The listed models with an element in the area that pass every rule: by the verdict the bake
+/// or an earlier run reached, or judged now on the area's own map data and the file, which is
+/// then downloaded. A model the area's data does not hold whole is not judged here: with fewer
+/// elements than the bake saw, a rule could pass that the bake would hold against it.
+fn judged(
+    dir: &Path,
+    list: &List,
+    seen: &HashMap<String, Seen>,
+    elements: &[ProcessedElement],
+    claimed: &HashSet<ElementKey>,
+    near: impl Fn(&Entry) -> bool + Sync,
+    fetch: impl Fn(&Entry) -> Result<Vec<u8>, Miss> + Sync,
+) -> Index {
+    let mut free: BTreeMap<usize, bool> = BTreeMap::new();
+    for e in elements {
+        let key = (e.kind(), e.id());
+        for &m in list.models_for(key.0, key.1) {
+            *free.entry(m).or_insert(true) &= !claimed.contains(&key);
+        }
+    }
+    let wanted: Vec<&Record> = free
+        .into_iter()
+        .filter_map(|(m, free)| free.then_some(&list.records[m]))
+        .collect();
+    let (cut, measured, refused) = (
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    );
+    let decide = |record: &Record| -> Option<Verdict> {
+        let Some(seen) = seen.get(&record.id).filter(|s| s.whole) else {
+            cut.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        let stand_in = unmeasured(record, seen);
+        if !rules::early(seen, record).is_empty() || !near(&stand_in) {
+            return None;
+        }
+        let glb = match fetch(&stand_in) {
+            Ok(glb) => glb,
+            Err(miss) => {
+                if let Some(why) = said(miss) {
+                    println!("    Left out catalogue model \"{}\": {why}", record.title);
+                }
+                return None;
+            }
+        };
+        // Whatever a model does to the measuring, the run goes on without it.
+        let judge = || rules::verdict(record, seen, &glb).0;
+        let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(judge))
+            .unwrap_or_else(|_| Verdict::Refused("it could not be measured".into()));
+        verdicts::keep(dir, record, &verdict);
+        measured.fetch_add(1, Ordering::Relaxed);
+        refused.fetch_add(
+            usize::from(matches!(verdict, Verdict::Refused(_))),
+            Ordering::Relaxed,
+        );
+        Some(verdict)
+    };
+    let passed: Vec<Entry> = wanted
+        .into_par_iter()
+        .filter_map(
+            |record| match verdicts::known(dir, record).or_else(|| decide(record))? {
+                Verdict::Pass(facts) => Some(Entry::new(record, &facts)),
+                Verdict::Refused(_) => None,
+            },
+        )
+        .collect();
+    let (cut, measured, refused) = (
+        cut.into_inner(),
+        measured.into_inner(),
+        refused.into_inner(),
+    );
+    if measured > 0 {
+        println!("    Catalogue: {measured} new models measured, {refused} of them refused");
+    }
+    if cut > 0 {
+        println!(
+            "    Catalogue: {cut} new models the area holds only part of the buildings of are left to a wider area"
+        );
+    }
+    Index::of(passed)
 }
 
 /// What a run says about a model it could not get: nothing offline, where the buildings are
@@ -414,7 +591,14 @@ fn said(miss: Miss) -> Option<String> {
             crate::net::note_uncached("3D models (ImmersiveMap)");
             None
         }
-        Miss::Changed => Some("its file is not the one the index was made from".into()),
+        Miss::Changed => Some("its file is not the one the list names".into()),
+        Miss::OutOfTime(first) => {
+            crate::net::note_uncached("3D models (ImmersiveMap)");
+            first.then(|| {
+                "this run's downloads took their time; what is missing is left to a later run"
+                    .into()
+            })
+        }
         Miss::Fetch(e) => {
             if matches!(e, FetchError::Failed(_)) {
                 crate::net::note_uncached("3D models (ImmersiveMap)");
@@ -551,7 +735,7 @@ fn prescan_with(
             .suppressed_ids
             .extend(beneath(elements, already_suppressed, &rings, rect));
         result.placements.push(Placement {
-            model: m,
+            entry: entry.clone(),
             footprint: [x0, z0, x1, z1],
             voxels,
         });
@@ -595,10 +779,6 @@ pub fn place_catalogue_models(
     prescan: &PrescanResult,
     indices: &[usize],
 ) {
-    place_with(editor, &INDEX, prescan, indices);
-}
-
-fn place_with(editor: &mut WorldEditor, index: &Index, prescan: &PrescanResult, indices: &[usize]) {
     if indices.is_empty() {
         return;
     }
@@ -610,7 +790,7 @@ fn place_with(editor: &mut WorldEditor, index: &Index, prescan: &PrescanResult, 
     );
     let mut total = 0usize;
     for p in indices.iter().map(|&i| &prescan.placements[i]) {
-        let entry = &index.models[p.model];
+        let entry = &p.entry;
         let [x0, z0, x1, z1] = p.footprint;
         let ground_y = crate::models_3d::lowest_ground_in_bbox(editor, x0, z0, x1, z1);
         let mut voxels = p.voxels.clone();
@@ -644,4 +824,4 @@ fn place_with(editor: &mut WorldEditor, index: &Index, prescan: &PrescanResult, 
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

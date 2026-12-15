@@ -3940,6 +3940,7 @@ fn gui_start_generation(
                 // Same as run_cli: 3D models download while they are placed, so their prescan
                 // fetches them. A prewarm owns no selected world, so nothing is removed.
                 if let (true, Ok(raw)) = (args.use_3d && !args.skip_objects(), fetch_result) {
+                    crate::models_3d::catalogue::look_at(&raw);
                     let (elements, ..) = osm_parser::parse_osm_data(
                         raw,
                         bbox,
@@ -3966,6 +3967,9 @@ fn gui_start_generation(
             // Run world generation
             match fetch_result {
                 Ok(raw_data) => {
+                    if args.use_3d && !args.skip_objects() {
+                        crate::models_3d::catalogue::look_at(&raw_data);
+                    }
                     let (
                         mut parsed_elements,
                         mut xzbbox,

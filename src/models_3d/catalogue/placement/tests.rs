@@ -30,10 +30,10 @@ fn cuboid(min: [f32; 3], max: [f32; 3]) -> (Vec<[f32; 3]>, Vec<u32>) {
 }
 
 /// Material name, sRGB factor, box min, box max.
-type Prim<'a> = (&'a str, [f32; 3], [f32; 3], [f32; 3]);
+pub type Prim<'a> = (&'a str, [f32; 3], [f32; 3], [f32; 3]);
 
 /// A GLB with one primitive per material and box.
-fn glb(prims: &[Prim]) -> Vec<u8> {
+pub fn glb(prims: &[Prim]) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut views, mut accessors, mut primitives, mut materials) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -268,7 +268,7 @@ fn way(id: u64) -> ProcessedElement {
 
 fn test_index() -> Index {
     Index::parse(
-        r#"{"version": 2, "models": [
+        r#"{"models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1], ["way", 2], ["way", 9]],
          "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb", "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1},
         {"id": "b", "title": "B", "lat": 0, "lon": 0, "replaced": [["way", 3]],
@@ -394,7 +394,7 @@ fn a_model_standing_outside_the_area_is_not_fetched() {
 #[test]
 fn a_model_whose_anchor_is_outside_but_whose_body_reaches_in_is_placed() {
     let idx = Index::parse(
-        r#"{"version": 2, "models": [
+        r#"{"models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [-5, -5, 0, 60, 5, 10], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c",
          "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb", "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1}]}"#,
@@ -417,7 +417,7 @@ fn a_model_whose_anchor_is_outside_but_whose_body_reaches_in_is_placed() {
 #[test]
 fn a_model_whose_anchor_is_inside_but_whose_body_and_buildings_are_not_is_left_out() {
     let idx = Index::parse(
-        r#"{"version": 2, "models": [
+        r#"{"models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [20, -5, 0, 60, 5, 10], "outline": [[[20, -5], [60, -5], [60, 5], [20, 5]]],
          "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb", "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1}]}"#,
@@ -444,7 +444,7 @@ fn a_model_whose_anchor_is_inside_but_whose_body_and_buildings_are_not_is_left_o
 #[test]
 fn a_piece_its_building_reaches_places_the_model_too() {
     let idx = Index::parse(
-        r#"{"version": 2, "models": [
+        r#"{"models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [-10, -5, 0, 10, 5, 10], "outline": [[[-10, -5], [14, -5], [14, 5], [-10, 5]]],
          "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb", "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1}]}"#,
@@ -488,7 +488,7 @@ fn in_a_one_world_far_from_its_origin_the_model_fills_its_outline_in_every_piece
     // The world's origin lies 15 degrees of latitude south, where a metre is fewer blocks.
     let (origin_lat, origin_lon) = (lat - 15.0, 6.0);
     let idx = Index::parse(&format!(
-        r#"{{"version": 2, "models": [
+        r#"{{"models": [
         {{"id": "a", "title": "A", "lat": {lat}, "lon": {lon}, "replaced": [["way", 1]],
          "bounds": [-15, -6, 0, 15, 6, 8], "outline": [[[-15, -6], [15, -6], [15, 6], [-15, 6]]],
          "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb",
@@ -593,7 +593,7 @@ fn shaped_way(id: u64, tags: &[(&str, &str)], at: [i32; 2], side: i32) -> Proces
 fn building_parts_and_unlisted_outlines_under_the_model_are_hidden_too() {
     // A 40 m square outline with a 10 m courtyard in its middle.
     let idx = Index::parse(
-        r#"{"version": 2, "models": [
+        r#"{"models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [0, -40, 0, 40, 0, 20],
          "outline": [[[0, 0], [40, 0], [40, -40], [0, -40]], [[15, -15], [25, -15], [25, -25], [15, -25]]],
@@ -636,10 +636,28 @@ fn offline_a_model_not_in_the_cache_leaves_its_buildings_and_records_no_miss() {
     let _floor = crate::world_editor::FLOOR_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let entry = &INDEX.models[0];
-    let (kind, id) = (entry.replaced[0].0.clone(), entry.replaced[0].1);
+    // A model the built-in list holds with the bake's verdict that it passes.
+    let seed = &super::super::list::SEED_LIST;
+    let passes = |r: &&Record| {
+        matches!(
+            verdicts::known(Path::new("/nowhere"), r),
+            Some(Verdict::Pass(_))
+        )
+    };
+    let record = seed
+        .records
+        .iter()
+        .find(passes)
+        .expect("a model that passes");
+    let (kind, id) = (record.replaced[0].0.clone(), record.replaced[0].1);
     let element = match kind.as_str() {
         "way" => way(id),
+        "node" => ProcessedElement::Node(crate::osm_parser::ProcessedNode {
+            id,
+            tags: HashMap::from([("historic".to_string(), "memorial".to_string())]),
+            x: 0,
+            z: 0,
+        }),
         _ => ProcessedElement::Relation(crate::osm_parser::ProcessedRelation {
             id,
             tags: HashMap::from([("building".to_string(), "yes".to_string())]),
@@ -650,17 +668,20 @@ fn offline_a_model_not_in_the_cache_leaves_its_buildings_and_records_no_miss() {
         "arnis".to_string(),
         format!(
             "--bbox={},{},{},{}",
-            entry.lat - 0.002,
-            entry.lon - 0.003,
-            entry.lat + 0.002,
-            entry.lon + 0.003
+            record.lat - 0.002,
+            record.lon - 0.003,
+            record.lat + 0.002,
+            record.lon + 0.003
         ),
     ]);
     let tmp = tempfile::tempdir().unwrap();
+    let list = List::of(seed.records.iter().cloned());
     crate::net::set_offline(true);
     let before = crate::net::offline_misses();
     let r = prescan_cached(
         tmp.path(),
+        &list,
+        &HashMap::new(),
         &[element],
         &HashSet::new(),
         args.bbox.unwrap(),
@@ -672,6 +693,255 @@ fn offline_a_model_not_in_the_cache_leaves_its_buildings_and_records_no_miss() {
     assert!(r.suppressed_ids.is_empty(), "the generator builds them");
     assert_eq!(before, after, "the offline run is not stopped for it");
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+/// A listed model 12 m square and 24 m high, its file, and the square way 1 it replaces as the
+/// map data of an area holds it.
+fn listed_tower(tags: &[(&str, &str)]) -> (List, Vec<u8>, HashMap<String, Seen>) {
+    use sha2::{Digest, Sha256};
+    let prims: Vec<Prim> = (0..48)
+        .map(|i| {
+            let y = i as f32 * 0.5;
+            ("lm_stone", [0.6; 3], [0.0, y, -12.0], [12.0, y + 0.5, 0.0])
+        })
+        .collect();
+    let model = glb(&prims);
+    let sum: String = Sha256::digest(&model)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let record = Record {
+        id: "15/1/2/tower".into(),
+        title: "Tower".into(),
+        lat: 51.8343,
+        lon: 6.6133,
+        replaced: vec![("way".into(), 1)],
+        license: "CC BY 4.0".into(),
+        license_url: "https://creativecommons.org/licenses/by/4.0/".into(),
+        credit: "c".into(),
+        page: "https://immersivemap.dev/models/1/2/tower/".into(),
+        url: format!("https://immersivemap.dev/api/models/files/{sum}.glb"),
+        sha256: sum,
+        bytes: model.len() as u64,
+        updated: String::new(),
+    };
+    let ring = vec![
+        [0.0, 0.0],
+        [12.0, 0.0],
+        [12.0, 12.0],
+        [0.0, 12.0],
+        [0.0, 0.0],
+    ];
+    let seen = Seen {
+        whole: true,
+        tags: vec![tags
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()],
+        rings: vec![(false, ring.clone())],
+        outline: vec![ring],
+    };
+    let seen = HashMap::from([(record.id.clone(), seen)]);
+    (List::of([record]), model, seen)
+}
+
+/// `judged` on way 1 with nothing claimed and everything near; how often the file was asked for.
+fn judge_tower(
+    dir: &Path,
+    list: &List,
+    seen: &HashMap<String, Seen>,
+    model: &[u8],
+) -> (Index, usize) {
+    let asked = AtomicUsize::new(0);
+    let fetch = |_: &Entry| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        Ok(model.to_vec())
+    };
+    let index = judged(dir, list, seen, &[way(1)], &HashSet::new(), |_| true, fetch);
+    (index, asked.into_inner())
+}
+
+#[test]
+fn a_new_model_is_measured_once_and_every_later_run_reads_its_verdict() {
+    let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
+    assert_eq!((index.models.len(), asked), (1, 1));
+    let e = &index.models[0];
+    assert_eq!(e.bounds, [0.0, 0.0, 0.0, 12.0, 12.0, 24.0]);
+    assert_eq!(
+        (e.kind, e.outline.len(), e.asks_credit()),
+        (Kind::Tower, 1, true)
+    );
+    assert_eq!(
+        std::fs::read_dir(tmp.path().join("verdicts"))
+            .unwrap()
+            .count(),
+        1
+    );
+    // Another area, with only a part of the building or none of its map data: the same verdict,
+    // and nothing is measured.
+    for later in [HashMap::new(), seen.clone()] {
+        let (again, asked) = judge_tower(tmp.path(), &list, &later, b"another file");
+        assert_eq!((again.models.len(), asked), (1, 0));
+        assert_eq!(again.models[0].bounds, e.bounds);
+    }
+    // The file listed with other elements is another question.
+    let mut moved = list.records[0].clone();
+    moved.replaced.push(("way".into(), 2));
+    let (index, asked) = judge_tower(tmp.path(), &List::of([moved]), &HashMap::new(), &model);
+    assert_eq!(
+        (index.models.len(), asked),
+        (0, 0),
+        "not whole, so not judged"
+    );
+}
+
+#[test]
+fn a_model_that_is_refused_is_not_downloaded_again() {
+    // An ordinary building by its tags: the gate holds its blind walls against it.
+    let (list, model, seen) = listed_tower(&[("building", "yes"), ("tourism", "attraction")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
+    assert_eq!((index.models.len(), asked), (0, 1));
+    let kept = verdicts::known(tmp.path(), &list.records[0]);
+    let Some(Verdict::Refused(why)) = kept else {
+        panic!("{kept:?}");
+    };
+    assert!(why.starts_with("R8 ") && why.contains("blind"), "{why}");
+    for later in [seen.clone(), HashMap::new()] {
+        let (index, asked) = judge_tower(tmp.path(), &list, &later, &model);
+        assert_eq!((index.models.len(), asked), (0, 0));
+    }
+    // A file that cannot be read as a model is refused for good too, and stops nothing.
+    let other = tempfile::tempdir().unwrap();
+    let (list, _, seen) = listed_tower(&[("man_made", "tower")]);
+    let (index, asked) = judge_tower(other.path(), &list, &seen, b"glTF, it says");
+    assert_eq!((index.models.len(), asked), (0, 1));
+    let (_, asked) = judge_tower(other.path(), &list, &seen, &model);
+    assert_eq!(asked, 0);
+}
+
+#[test]
+fn a_model_is_downloaded_only_when_the_map_data_and_its_place_allow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let none = |index: Index, asked: usize, what: &str| {
+        assert_eq!((index.models.len(), asked), (0, 0), "{what}");
+        assert!(
+            !tmp.path().join("verdicts").exists(),
+            "{what}: no verdict is kept"
+        );
+    };
+    // Not notable by its tags: the bake's rule before any download.
+    let (list, model, seen) = listed_tower(&[("building", "yes")]);
+    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
+    none(index, asked, "not notable");
+    // The area holds only a part of its buildings: the bake may have seen what rules it out.
+    let (list, model, mut seen) = listed_tower(&[("man_made", "tower")]);
+    seen.get_mut("15/1/2/tower").unwrap().whole = false;
+    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
+    none(index, asked, "cut by the area's edge");
+    let (index, asked) = judge_tower(tmp.path(), &list, &HashMap::new(), &model);
+    none(index, asked, "no map data");
+    // Its building is claimed by another source, or it stands outside the area.
+    seen.get_mut("15/1/2/tower").unwrap().whole = true;
+    let asked = AtomicUsize::new(0);
+    let fetch = |_: &Entry| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        Ok(model.clone())
+    };
+    let claimed = HashSet::from([("way", 1)]);
+    let index = judged(
+        tmp.path(),
+        &list,
+        &seen,
+        &[way(1)],
+        &claimed,
+        |_| true,
+        fetch,
+    );
+    none(index, asked.load(Ordering::SeqCst), "claimed");
+    let far = |e: &Entry| {
+        assert_eq!(
+            e.bounds,
+            [-30.0, -30.0, 0.0, 42.0, 42.0, 0.0],
+            "its buildings and 30 m"
+        );
+        false
+    };
+    let index = judged(
+        tmp.path(),
+        &list,
+        &seen,
+        &[way(1)],
+        &HashSet::new(),
+        far,
+        fetch,
+    );
+    none(index, asked.load(Ordering::SeqCst), "outside the area");
+    // A download that fails leaves the question open for the next run.
+    let fails = |_: &Entry| Err(Miss::Offline);
+    let index = judged(
+        tmp.path(),
+        &list,
+        &seen,
+        &[way(1)],
+        &HashSet::new(),
+        |_| true,
+        fails,
+    );
+    none(index, 0, "not downloaded");
+    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
+    assert_eq!((index.models.len(), asked), (1, 1));
+}
+
+#[test]
+fn a_model_judged_by_a_run_is_placed_where_its_buildings_stand() {
+    use clap::Parser;
+    let _floor = crate::world_editor::FLOOR_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
+    let tmp = tempfile::tempdir().unwrap();
+    // The file is in the cache, as after its download.
+    std::fs::write(
+        tmp.path().join(format!("{}.glb", list.records[0].sha256)),
+        &model,
+    )
+    .unwrap();
+    let args = crate::args::Args::parse_from([
+        "arnis".to_string(),
+        "--bbox=51.8335,6.6119,51.8352,6.6147".to_string(),
+    ]);
+    let ll = args.bbox.unwrap();
+    crate::net::set_offline(true);
+    let runs: Vec<PrescanResult> = [&seen, &HashMap::new()]
+        .into_iter()
+        .map(|seen| {
+            prescan_cached(
+                tmp.path(),
+                &list,
+                seen,
+                &[way(1)],
+                &HashSet::new(),
+                ll,
+                &args,
+            )
+        })
+        .collect();
+    crate::net::set_offline(false);
+    for r in &runs {
+        assert_eq!(r.placement_count(), 1);
+        assert_eq!(r.suppressed_ids, HashSet::from([("way", 1)]));
+    }
+    let blocks = |r: &PrescanResult| r.placements[0].voxels.clone();
+    assert_eq!(
+        blocks(&runs[0]),
+        blocks(&runs[1]),
+        "the same blocks from the kept verdict"
+    );
+    let high = blocks(&runs[0]).iter().map(|(p, _)| p[1]).max().unwrap();
+    assert!((23..=24).contains(&high), "24 m tall: {high}");
 }
 
 #[test]
@@ -759,7 +1029,7 @@ fn a_model_on_a_slope_stands_at_its_middle_ground_on_a_foundation() {
     let prescan = PrescanResult {
         suppressed_ids: HashSet::new(),
         placements: vec![Placement {
-            model: 0,
+            entry: entry(vec![]),
             footprint: [10, 10, 19, 15],
             voxels,
         }],
@@ -772,7 +1042,7 @@ fn a_model_on_a_slope_stands_at_its_middle_ground_on_a_foundation() {
         ground[0] < base && ground[9] > base,
         "the test needs a slope: {ground:?}"
     );
-    place_with(&mut editor, &test_index(), &prescan, &[0]);
+    place_catalogue_models(&mut editor, &prescan, &[0]);
     for (i, x) in (10..20).enumerate() {
         for z in 10..16 {
             let filled = |y: i32| editor.get_block_absolute(x, y, z) == Some(BRICK);

@@ -1,4 +1,5 @@
-//! Catalogue model files: fetched from the catalogue's host, kept by checksum, never in a run's way.
+//! Requests to the catalogue's host: model files kept by checksum and the pages of its list, one
+//! at a time, never in a run's way.
 
 use crate::elevation::cache::{missing_marker_holds, write_atomic};
 use crate::models_3d::catalogue::index::Entry;
@@ -7,12 +8,12 @@ use reqwest::blocking::{Client, ClientBuilder};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const CACHE_SUBDIR: &str = "arnis/model_catalogue";
 const HOST: &str = "immersivemap.dev";
-const MAX_GLB_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_GLB_BYTES: u64 = super::index::MAX_BYTES;
 /// Longest wait to connect, for the answer's head, and for any one read of the body.
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 /// A download's whole time: the floor, plus its listed size at the slowest rate accepted.
@@ -20,6 +21,11 @@ const BUDGET_FLOOR: Duration = Duration::from_secs(10);
 const BUDGET_CEILING: Duration = Duration::from_secs(60);
 const SLOWEST_BYTES_PER_SEC: u64 = 100 * 1024;
 const MAX_REDIRECTS: usize = 5;
+/// Least pause between two requests to the catalogue's host.
+const GAP: Duration = Duration::from_millis(500);
+/// How long after its first download a run still starts another: what is left waits for a
+/// later run.
+const RUN_ALLOWANCE: Duration = Duration::from_secs(120);
 
 /// Why no model came back. None of these stops a run: the generator builds the buildings.
 #[derive(Debug)]
@@ -28,8 +34,10 @@ pub enum Miss {
     Offline,
     /// The host failed earlier in this run and is not asked again.
     HostDown,
-    /// What the address gave is not the file the index was baked from, by size or checksum.
+    /// What the address gave is not the file the list names, by size or checksum.
     Changed,
+    /// This run has spent its time for downloads; whether it is the first model told so.
+    OutOfTime(bool),
     Fetch(FetchError),
 }
 
@@ -53,7 +61,7 @@ pub(super) fn on_catalogue_host(url: &str) -> bool {
         .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(HOST) && u.port().is_none())
 }
 
-/// The file the index lists: a GLB of that size and checksum.
+/// The file the list names: a GLB of that size and checksum.
 fn is_listed(bytes: &[u8], entry: &Entry) -> bool {
     bytes.len() as u64 == entry.bytes && sha256_hex(bytes) == entry.sha256
 }
@@ -136,6 +144,136 @@ impl Host {
     }
 }
 
+/// Requests to the catalogue's host take turns, `GAP` apart, so a run never loads it with
+/// several at once.
+struct Turns {
+    /// Whether a request is under way, and when the last one ended.
+    state: Mutex<(bool, Option<Instant>)>,
+    freed: Condvar,
+}
+
+static TURNS: Turns = Turns {
+    state: Mutex::new((false, None)),
+    freed: Condvar::new(),
+};
+
+struct Turn<'a>(&'a Turns);
+
+impl Turns {
+    /// The next turn, if it starts before `until`.
+    fn take(&self, gap: Duration, until: Instant) -> Option<Turn<'_>> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.0 {
+            let left = until.checked_duration_since(Instant::now())?;
+            state = self
+                .freed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        let start = state.1.map_or_else(Instant::now, |ended| ended + gap);
+        if start > until {
+            return None;
+        }
+        state.0 = true;
+        drop(state);
+        std::thread::sleep(start.saturating_duration_since(Instant::now()));
+        Some(Turn(self))
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.0.state.lock().unwrap_or_else(|e| e.into_inner()) = (false, Some(Instant::now()));
+        self.0.freed.notify_one();
+    }
+}
+
+/// What a run asked of the catalogue's host and took from the cache, for its one line of output.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Tally {
+    pub requests: usize,
+    pub bytes: u64,
+    pub cached: usize,
+    pub cached_bytes: u64,
+}
+
+/// The run, its tally, when its downloads end, and whether a model was told they have.
+static RUN: Mutex<(u64, Tally, Option<Instant>, bool)> = Mutex::new((
+    0,
+    Tally {
+        requests: 0,
+        bytes: 0,
+        cached: 0,
+        cached_bytes: 0,
+    },
+    None,
+    false,
+));
+
+fn this_run() -> std::sync::MutexGuard<'static, (u64, Tally, Option<Instant>, bool)> {
+    let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let now = crate::net::run_number();
+    if run.0 != now {
+        *run = (now, Tally::default(), None, false);
+    }
+    run
+}
+
+fn count_request(bytes: u64) {
+    let mut run = this_run();
+    run.1.requests += 1;
+    run.1.bytes += bytes;
+}
+
+/// The tally so far, handed out once.
+pub(super) fn tally() -> Tally {
+    std::mem::take(&mut this_run().1)
+}
+
+/// When this run's downloads end: `RUN_ALLOWANCE` after the first one is wanted.
+fn downloads_end() -> Instant {
+    *this_run()
+        .2
+        .get_or_insert_with(|| Instant::now() + RUN_ALLOWANCE)
+}
+
+/// One page of the catalogue's list, as text of `cap` bytes at most, done by `deadline`.
+pub(super) fn get_text(
+    url: &str,
+    deadline: Instant,
+    cap: u64,
+    gap: Duration,
+) -> Result<String, String> {
+    let client = client()?;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let _turn = TURNS.take(gap, deadline).ok_or("no turn in time")?;
+    let _permit = crate::net::request_permit_within(left()).ok_or("no free request slot")?;
+    if left().is_zero() {
+        return Err("out of time".into());
+    }
+    let resp = client
+        .get(url)
+        .timeout(left())
+        .send()
+        .map_err(|e| crate::net::failure_kind(&e))?;
+    if !resp.status().is_success() {
+        count_request(0);
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let body = read_body(resp, cap, Some(deadline));
+    match body {
+        Ok(Body::Whole(bytes)) => {
+            count_request(bytes.len() as u64);
+            String::from_utf8(bytes).map_err(|_| "not text".to_string())
+        }
+        Ok(Body::TooLong) => Err("too long".into()),
+        Ok(Body::TooSlow) => Err("too slow".into()),
+        Err(_) if left().is_zero() => Err("too slow".into()),
+        Err(_) => Err("broken off".into()),
+    }
+}
+
 /// How one download is held: where it may go, and how long it may take.
 struct Rules<'a> {
     host: &'a Host,
@@ -144,6 +282,10 @@ struct Rules<'a> {
     budget: Duration,
     /// For the head, in place of the client's own step timeout.
     head: Option<Duration>,
+    /// Between two requests.
+    gap: Duration,
+    /// When the run stops starting downloads.
+    end: Instant,
 }
 
 fn budget_for(bytes: u64) -> Duration {
@@ -156,6 +298,8 @@ pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
         allowed: on_catalogue_host,
         budget: budget_for(entry.bytes),
         head: None,
+        gap: GAP,
+        end: downloads_end(),
     };
     fetch_with(dir, entry, &rules)
 }
@@ -165,6 +309,9 @@ fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss>
     let path = dir.join(format!("{key}.glb"));
     if let Ok(bytes) = fs::read(&path) {
         if is_glb(&bytes) && is_listed(&bytes, entry) {
+            let mut run = this_run();
+            run.1.cached += 1;
+            run.1.cached_bytes += entry.bytes;
             return Ok(bytes);
         }
     }
@@ -183,9 +330,17 @@ fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss>
     if rules.host.down() {
         return Err(Miss::HostDown);
     }
+    let mut late = false;
     let got = unless_absent(&dir.join(format!("{key}.missing")), &what, || {
+        let Some(_turn) = TURNS.take(rules.gap, rules.end) else {
+            late = true;
+            return Err(FetchError::Failed(format!("{what}: no time left")));
+        };
         download(entry, rules, &what)
     });
+    if late {
+        return Err(Miss::OutOfTime(!std::mem::replace(&mut this_run().3, true)));
+    }
     let bytes = match got {
         Ok(Some(bytes)) if is_listed(&bytes, entry) => bytes,
         Ok(_) => {
@@ -222,8 +377,9 @@ fn download(entry: &Entry, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>,
     let resp = request
         .send()
         .map_err(|e| format!("{what}: {}", crate::net::failure_kind(&e)))?;
-    let resp = ok_status(resp, what)?;
+    let resp = ok_status(resp, what).inspect_err(|_| count_request(0))?;
     if resp.content_length().is_some_and(|n| n != entry.bytes) {
+        count_request(0);
         let page = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -236,7 +392,12 @@ fn download(entry: &Entry, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>,
         };
     }
     let cap = entry.bytes.min(MAX_GLB_BYTES);
-    match read_body(resp, cap, Some(deadline)).map_err(|e| format!("{what}: {e}"))? {
+    let body = read_body(resp, cap, Some(deadline)).map_err(|e| format!("{what}: {e}"));
+    count_request(match &body {
+        Ok(Body::Whole(bytes)) => bytes.len() as u64,
+        _ => 0,
+    });
+    match body? {
         Body::Whole(bytes) if is_glb(&bytes) => Ok(Some(bytes)),
         Body::Whole(_) => Err(FetchError::Failed(format!("{what}: not a GLB file"))),
         Body::TooLong => Ok(None),
@@ -248,7 +409,7 @@ fn download(entry: &Entry, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>,
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -285,7 +446,7 @@ mod tests {
 
     /// Hands each connection on a local port, with the path it asks for, to `answer`; the
     /// base URL.
-    fn serve_with(answer: impl Fn(&str, &mut TcpStream) + Send + 'static) -> String {
+    pub fn serve_with(answer: impl Fn(&str, &mut TcpStream) + Send + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         std::thread::spawn(move || {
@@ -327,7 +488,7 @@ mod tests {
         serve_counting(routes).0
     }
 
-    fn ok_body(body: &[u8]) -> Vec<u8> {
+    pub fn ok_body(body: &[u8]) -> Vec<u8> {
         let mut r = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
@@ -373,6 +534,8 @@ mod tests {
             allowed: |_| true,
             budget: Duration::from_secs(5),
             head: None,
+            gap: Duration::ZERO,
+            end: Instant::now() + Duration::from_secs(60),
         }
     }
 

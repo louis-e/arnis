@@ -32,7 +32,6 @@ pub struct Scale {
 }
 
 impl Scale {
-    #[cfg(test)]
     pub const ONE: Scale = Scale {
         across: 1.0,
         up: 1.0,

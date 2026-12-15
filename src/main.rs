@@ -1026,6 +1026,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     if args.prewarm {
         // 3D models download while they are placed, so their prescan runs here to fetch them.
         if args.use_3d && !skip_objects {
+            models_3d::catalogue::look_at(&raw_data);
             let (elements, ..) = osm_parser::parse_osm_data(
                 raw_data,
                 effective_bbox,
@@ -1099,6 +1100,9 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
             &effective_bbox,
         )
     });
+    if args.use_3d && !skip_objects {
+        models_3d::catalogue::look_at(&raw_data);
+    }
     let mut raw_data = raw_data;
     if let Some(values) = building_values.as_mut() {
         values.apply_to_map(&mut raw_data);
