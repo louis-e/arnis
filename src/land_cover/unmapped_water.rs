@@ -558,7 +558,28 @@ fn is_land_area(tags: &HashMap<String, String>) -> bool {
         || (tags.contains_key("highway") && tags.get("area").map(String::as_str) == Some("yes"));
     let parking = tags.get("amenity").map(String::as_str) == Some("parking")
         && tags.get("parking").map(String::as_str) != Some("underground");
-    road || parking || tags.get("place").map(String::as_str) == Some("square")
+    road || parking || tags.get("place").map(String::as_str) == Some("square") || is_dry_pitch(tags)
+}
+
+/// A sports pitch or running track, which ESA can read as water on wet turf.
+fn is_dry_pitch(tags: &HashMap<String, String>) -> bool {
+    const WET: [&str; 8] = [
+        "swimming",
+        "water_polo",
+        "diving",
+        "canoe",
+        "rowing",
+        "surfing",
+        "water_ski",
+        "scuba_diving",
+    ];
+    matches!(
+        tags.get("leisure").map(String::as_str),
+        Some("pitch" | "track")
+    ) && !tags
+        .get("sport")
+        .is_some_and(|s| s.split(';').any(|s| WET.contains(&s.trim())))
+        && tags.get("surface").map(String::as_str) != Some("water")
 }
 
 fn fill_closed(bits: &mut [u64], way: &ProcessedWay, map: &GridMap, xzbbox: &XZBBox) {
@@ -973,6 +994,33 @@ mod tests {
         assert_eq!(water_cells(&lc), 0);
         assert_eq!(lc.grid[30][30], LC_BUILT_UP);
         assert_eq!(lc.water_distance[30][30], 0);
+    }
+
+    #[test]
+    fn wet_turf_on_a_pitch_is_land_but_a_pool_is_not() {
+        let pitch = rect(
+            1,
+            20,
+            20,
+            40,
+            40,
+            &[("leisure", "pitch"), ("sport", "soccer")],
+        );
+        let mut lc = blob();
+        assert_eq!(run(&mut lc, None, &[pitch]), 100);
+        assert_eq!(water_cells(&lc), 0);
+
+        let pool = rect(
+            1,
+            20,
+            20,
+            40,
+            40,
+            &[("leisure", "pitch"), ("sport", "water_polo")],
+        );
+        let mut lc = blob();
+        assert_eq!(run(&mut lc, None, &[pool]), 0);
+        assert_eq!(water_cells(&lc), 100);
     }
 
     #[test]
