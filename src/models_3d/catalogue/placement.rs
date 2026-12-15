@@ -1,11 +1,11 @@
 //! Catalogue prescan (match by element, fetch, voxelise, gate, claim) and placement.
 
 use super::client::{cache_root, fetch_glb_in, Miss};
-use super::gate::{self, Measures, Scale};
+use super::gate::{self, Fronts, Measures, Scale};
 use super::index::{Entry, Index, Kind, INDEX};
 use super::materials::{material, unlisted_to_report, Material};
 use crate::args::Args;
-use crate::block_definitions::{Block, STONE_BRICKS};
+use crate::block_definitions::*;
 use crate::block_palette::closest_block;
 use crate::coordinate_system::geographic::{LLBBox, LLPoint};
 use crate::coordinate_system::transformation::geo_distance;
@@ -196,7 +196,7 @@ fn convert(glb: &[u8], transform: WorldTransform, entry: &Entry) -> Result<Conve
             .iter()
             .zip(&totals)
             .any(|(k, &t)| matches!(k, Material::Glass(_)) && t > 0.0),
-        needs_openings: entry.kind == Kind::Building,
+        kind: entry.kind,
         ..Default::default()
     };
     let weight = |i: usize, w: f32| match kinds[i] {
@@ -205,6 +205,7 @@ fn convert(glb: &[u8], transform: WorldTransform, entry: &Entry) -> Result<Conve
     };
     let mut out = Vec::with_capacity(voxels.len());
     let mut glass = Vec::with_capacity(voxels.len());
+    let mut painted = Vec::with_capacity(voxels.len());
     for (pos, votes) in voxels {
         let pick = votes
             .iter()
@@ -230,6 +231,7 @@ fn convert(glb: &[u8], transform: WorldTransform, entry: &Entry) -> Result<Conve
         let is_glass = pick.is_some_and(|i| matches!(kinds[i], Material::Glass(_)));
         measures.glass_blocks += usize::from(is_glass);
         glass.push(is_glass);
+        painted.push(pick.is_some_and(|i| matches!(kinds[i], Material::Paint | Material::Unknown)));
         out.push((pos, block));
     }
     let scale = scale_of(&transform);
@@ -238,6 +240,9 @@ fn convert(glb: &[u8], transform: WorldTransform, entry: &Entry) -> Result<Conve
         scale.up_blocks(OPENING_REACH.1),
     );
     (measures.wall_cells, measures.lit_wall_cells) = wall_openings(&out, &glass, reach);
+    measures.fronts = fronts(&out, &glass, &painted);
+    let ys = out.iter().map(|(p, _)| p[1]);
+    measures.height = (ys.clone().max().unwrap_or(0) - ys.min().unwrap_or(0) + 1) as usize;
     Ok((out, measures, world_outline(entry, &transform)))
 }
 
@@ -259,6 +264,83 @@ fn world_outline(entry: &Entry, transform: &WorldTransform) -> Vec<Vec<[f64; 2]>
 
 /// How far along and up a wall a pane lights it at scale 1: a bay and a storey either side.
 const OPENING_REACH: (f32, f32) = (4.0, 2.0);
+
+/// Blocks that read as grey stone or concrete whatever they stand for.
+const GREYS: &[Block] = &[
+    STONE_BRICKS,
+    CRACKED_STONE_BRICKS,
+    CHISELED_STONE_BRICKS,
+    STONE,
+    COBBLESTONE,
+    ANDESITE,
+    POLISHED_ANDESITE,
+    SMOOTH_STONE,
+    LIGHT_GRAY_CONCRETE,
+    GRAY_CONCRETE,
+    GRAY_CONCRETE_POWDER,
+    CYAN_TERRACOTTA,
+    DEEPSLATE,
+    DEEPSLATE_BRICKS,
+    POLISHED_DEEPSLATE,
+    COBBLED_DEEPSLATE,
+];
+
+/// What the model's fronts are made of (see [`Fronts`]).
+fn fronts(out: &[([i32; 3], Block)], glass: &[bool], painted: &[bool]) -> Fronts {
+    let at: HashMap<[i32; 3], usize> = out.iter().enumerate().map(|(i, (p, _))| (*p, i)).collect();
+    let mut tops: HashMap<(i32, i32), i32> = HashMap::new();
+    for ([x, y, z], _) in out {
+        let t = tops.entry((*x, *z)).or_insert(*y);
+        *t = (*t).max(*y);
+    }
+    let sides = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let front = |p: &[i32; 3]| {
+        tops[&(p[0], p[2])] > p[1]
+            && sides
+                .iter()
+                .any(|(dx, dz)| !at.contains_key(&[p[0] + dx, p[1], p[2] + dz]))
+    };
+    let mut f = Fronts::default();
+    let mut walls: HashMap<Block, usize> = HashMap::new();
+    for (i, (p, block)) in out.iter().enumerate() {
+        if !front(p) {
+            continue;
+        }
+        f.cells += 1;
+        let beside = |dx: i32, dz: i32| at.get(&[p[0] + dx, p[1], p[2] + dz]).copied();
+        if glass[i] {
+            f.glass += 1;
+            let wide = sides
+                .iter()
+                .any(|&(dx, dz)| beside(dx, dz).is_some_and(|j| glass[j] && front(&out[j].0)));
+            f.wide_glass += usize::from(wide);
+            continue;
+        }
+        *walls.entry(*block).or_default() += 1;
+        f.painted += usize::from(painted[i]);
+        f.grey += usize::from(GREYS.contains(block));
+        for (dx, dz) in [(1, 0), (0, 1)] {
+            if let Some(j) = beside(dx, dz).filter(|&j| !glass[j] && front(&out[j].0)) {
+                f.pairs += 1;
+                f.unlike += usize::from(out[j].1 != *block);
+            }
+        }
+    }
+    let low = out.iter().map(|(p, _)| p[1]).min().unwrap_or(0);
+    let high = tops.values().copied().max().unwrap_or(low);
+    f.columns = tops.len();
+    f.high_columns = tops
+        .values()
+        .filter(|&&t| 3 * (t - low + 1) > 2 * (high - low + 1))
+        .count();
+    let wall_cells: usize = walls.values().sum();
+    f.top_wall = walls.values().copied().max().unwrap_or(0);
+    f.wall_kinds = walls
+        .values()
+        .filter(|&&n| n * 100 >= wall_cells * 3)
+        .count();
+    f
+}
 
 /// Wall cells (open air beside them, below their column's top) and those within `reach` of glass.
 fn wall_openings(out: &[([i32; 3], Block)], glass: &[bool], reach: (i32, i32)) -> (usize, usize) {

@@ -105,7 +105,7 @@ fn entry(outline: Vec<Vec<[f64; 2]>>) -> Entry {
         url: "g".into(),
         sha256: "h".into(),
         bytes: 1,
-        kind: Kind::Monument,
+        kind: Kind::Tower,
     }
 }
 
@@ -181,9 +181,9 @@ fn an_ordinary_building_needs_its_windows() {
     assert!(why.contains("blind"), "{why}");
     assert!(
         build(&blind, at(0, 0, 0.0), &entry(vec![])).is_ok(),
-        "a monument may be solid"
+        "a tower may be solid"
     );
-    // Panes set into the south wall.
+    // Panes set into the south and north walls.
     let windowed = glb(&[
         (
             "lm_stone",
@@ -197,8 +197,31 @@ fn an_ordinary_building_needs_its_windows() {
             [2.5, 2.5, 0.3],
             [10.5, 7.5, 0.7],
         ),
+        (
+            "lm_stone.glass",
+            [0.75, 0.8, 0.87],
+            [2.5, 2.5, -11.7],
+            [10.5, 7.5, -11.3],
+        ),
     ]);
     assert!(build(&windowed, at(0, 0, 0.0), &building).is_ok());
+    // One window in a long wall lights its bay and still does not read.
+    let slit = glb(&[
+        (
+            "lm_stone",
+            [0.6, 0.6, 0.6],
+            [0.5, 0.5, -11.5],
+            [12.5, 9.5, 0.5],
+        ),
+        (
+            "lm_stone.glass",
+            [0.75, 0.8, 0.87],
+            [5.5, 2.5, 0.3],
+            [6.5, 7.5, 0.7],
+        ),
+    ]);
+    let why = build(&slit, at(0, 0, 0.0), &building).unwrap_err();
+    assert!(why.contains("blind") || why.contains("windows"), "{why}");
 }
 
 #[test]
@@ -468,7 +491,7 @@ fn in_a_one_world_far_from_its_origin_the_model_fills_its_outline_in_every_piece
         {{"id": "a", "title": "A", "lat": {lat}, "lon": {lon}, "replaced": [["way", 1]],
          "bounds": [-15, -6, 0, 15, 6, 8], "outline": [[[-15, -6], [15, -6], [15, 6], [-15, 6]]],
          "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb",
-         "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1, "kind": "monument"}}]}}"#
+         "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1, "kind": "tower"}}]}}"#
     ))
     .unwrap();
     let model = glb(&[(
@@ -892,8 +915,13 @@ fn bake_measures() {
             match convert(&glb, at(0, 0, 0.0), &entry) {
                 Ok((v, m, outline)) => {
                     let positions: Vec<[i32; 3]> = v.iter().map(|(p, _)| *p).collect();
+                    let f = m.fronts;
                     serde_json::json!({"id": entry.id, "blocks": v.len(), "wall_cells": m.wall_cells,
                         "lit_wall_cells": m.lit_wall_cells, "unmapped": m.unmapped, "over": over,
+                        "height": m.height, "fronts": {"cells": f.cells, "glass": f.glass,
+                            "wide_glass": f.wide_glass, "top_wall": f.top_wall, "wall_kinds": f.wall_kinds,
+                            "painted": f.painted, "grey": f.grey, "pairs": f.pairs, "unlike": f.unlike,
+                            "columns": f.columns, "high_columns": f.high_columns},
                         "gate": super::gate::check(&positions, &outline, &m, Scale::ONE).err()})
                 }
                 Err(e) => serde_json::json!({"id": entry.id, "gate": e}),
