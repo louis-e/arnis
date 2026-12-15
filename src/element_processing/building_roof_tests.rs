@@ -617,6 +617,7 @@ fn mirrored_neighbours_build_one_shared_stack() {
             .filter(|&y| e.get_block_absolute(x, y, 14) == Some(BRICK))
             .max()
     };
+    let ridge = *a.values().max().unwrap();
     let mut shared = 0;
     for (id_a, id_b) in [(1u64, 2u64), (7, 40), (13, 99), (21, 5)] {
         let (mut ea, mut eb) = (test_editor(&xz), test_editor(&xz));
@@ -624,9 +625,73 @@ fn mirrored_neighbours_build_one_shared_stack() {
         generate_gable_chimneys(&mut eb, &b, 0, id_b, BRICK, &party_b, 1.0);
         // Both halves of the stack on the shared wall, or neither, and of one height.
         assert_eq!(column(&ea, 21), column(&eb, 22), "{id_a} {id_b}");
+        assert!(column(&ea, 21).is_none_or(|y| y == ridge + 2));
         shared += usize::from(column(&ea, 21).is_some());
     }
     assert!(shared > 0);
+}
+
+#[test]
+fn house_chimneys_show_at_most_two_blocks_under_the_cap() {
+    let xz = editor_box();
+    let free = FnvHashSet::default();
+    let walls: FnvHashSet<(i32, i32)> = (0..40).flat_map(|z| [(9, z), (24, z)]).collect();
+    // Two crest rows, one, a hip, and a small hip whose stacks can stand a cell below the ridge.
+    for (width, depth, hipped) in [(14, 8, false), (14, 9, false), (14, 9, true), (7, 7, true)] {
+        let cells = rect_cells(10, 10, width, depth);
+        let mut config = roof_config(&cells);
+        config.building_height = 8;
+        let mut roof = test_editor(&xz);
+        let surface = if hipped {
+            generate_hipped_roof(&mut roof, &cells, &config)
+        } else {
+            generate_gabled_roof(
+                &mut roof,
+                &cells,
+                &config,
+                GableProfile::Standard,
+                &RidgeFrame::grid(true),
+                None,
+            )
+        };
+        let ridge = *surface.values().max().unwrap();
+        // Each run in an empty editor, so a stack's highest block is its cap.
+        let caps = |e: &WorldEditor| -> Vec<((i32, i32), i32)> {
+            cells
+                .iter()
+                .filter_map(|&(x, z)| e.highest_block_between(x, z, 0, 400).map(|y| ((x, z), y)))
+                .collect()
+        };
+        let mut counts = [0; 3];
+        for id in 0..30u64 {
+            let mut e = test_editor(&xz);
+            generate_chimney(&mut e, &surface, BASE, 0, id, None, BRICK);
+            for (c, cap) in caps(&e) {
+                assert_eq!(cap, surface[&c] + 2, "ridge stack {id} at {c:?}");
+                counts[0] += 1;
+            }
+            if hipped {
+                continue;
+            }
+            let mut e = test_editor(&xz);
+            generate_gable_chimneys(&mut e, &surface, 0, id, BRICK, &free, 1.0);
+            for (c, cap) in caps(&e) {
+                assert_eq!(cap, ridge + 2, "gable stack {id} at {c:?}");
+                counts[1] += 1;
+            }
+            // A block more on a party wall, to clear a neighbour's roof a block higher.
+            let mut e = test_editor(&xz);
+            generate_gable_chimneys(&mut e, &surface, 0, id, BRICK, &walls, 1.0);
+            for (c, cap) in caps(&e) {
+                assert_eq!(cap, ridge + 3, "shared stack {id} at {c:?}");
+                counts[2] += 1;
+            }
+        }
+        assert!(
+            counts[0] > 0 && (hipped || counts[1] > 0 && counts[2] > 0),
+            "{counts:?}"
+        );
+    }
 }
 
 #[test]
