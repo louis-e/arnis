@@ -385,6 +385,45 @@ struct Material<'a> {
     uncolored: bool,
 }
 
+/// Every triangle of a .glb in the model's own space, node transforms applied.
+pub fn glb_triangles(glb_bytes: &[u8]) -> Result<Vec<[[f32; 3]; 3]>, String> {
+    let (document, buffers, _) =
+        gltf::import_slice(glb_bytes).map_err(|e| format!("glTF parse: {e}"))?;
+    let scenes: Vec<_> = if let Some(scene) = document.default_scene() {
+        scene.nodes().collect()
+    } else {
+        document.scenes().flat_map(|s| s.nodes()).collect()
+    };
+    let mut stack: Vec<(gltf::Node, [[f32; 4]; 4])> =
+        scenes.into_iter().map(|n| (n, IDENT)).collect();
+    let mut out = Vec::new();
+    while let Some((node, parent)) = stack.pop() {
+        let world = mat_mul(&parent, &node.transform().matrix());
+        for primitive in node.mesh().iter().flat_map(|m| m.primitives()) {
+            if primitive.mode() != gltf::mesh::Mode::Triangles {
+                continue;
+            }
+            let reader = primitive.reader(|b| Some(&buffers[b.index()]));
+            let Some(positions) = reader.read_positions() else {
+                continue;
+            };
+            let positions: Vec<[f32; 3]> = positions.map(|p| transform_point(&world, p)).collect();
+            let indices: Vec<u32> = match reader.read_indices() {
+                Some(idx) => idx.into_u32().collect(),
+                None => (0..positions.len() as u32).collect(),
+            };
+            for &[a, b, c] in indices.as_chunks::<3>().0 {
+                let at = |i: u32| positions.get(i as usize).copied();
+                if let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c)) {
+                    out.push([a, b, c]);
+                }
+            }
+        }
+        stack.extend(node.children().map(|child| (child, world)));
+    }
+    Ok(out)
+}
+
 /// World-space bbox of all triangle vertices in a .glb.
 pub fn glb_model_bbox(glb_bytes: &[u8]) -> Result<([f32; 3], [f32; 3]), String> {
     let (document, buffers, _) =

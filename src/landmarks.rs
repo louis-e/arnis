@@ -1489,6 +1489,17 @@ pub fn has_landmark(qid: &str) -> bool {
     LANDMARKS.iter().any(|l| l.is_qid(qid))
 }
 
+/// Whether a bundled landmark model lists this element among those it replaces.
+pub(crate) fn lists(kind: &str, id: u64) -> bool {
+    let listed = |l: &Landmark| l.osm_ids.iter().any(|&(k, i)| k == kind && i == id);
+    LANDMARKS.iter().any(listed)
+}
+
+/// Where the bundled landmark models stand: latitude and longitude.
+pub(crate) fn anchors() -> impl Iterator<Item = (f64, f64)> {
+    LANDMARKS.iter().map(|l| (l.lat, l.lon))
+}
+
 impl Landmark {
     fn is_qid(&self, qid: &str) -> bool {
         !self.qid.is_empty() && qid.trim() == self.qid
