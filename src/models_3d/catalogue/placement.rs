@@ -2,7 +2,7 @@
 
 use super::client::{cache_root, fetch_glb_in, Miss};
 use super::gate::{self, Fronts, Measures, Scale};
-use super::index::{Entry, Index, Kind, INDEX};
+use super::index::{Entry, Index, INDEX};
 use super::materials::{material, unlisted_to_report, Material};
 use crate::args::Args;
 use crate::block_definitions::*;

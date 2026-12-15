@@ -1,5 +1,6 @@
 use super::*;
 use crate::block_definitions::{BRICK, GRAY_STAINED_GLASS, STONE_BRICKS};
+use crate::models_3d::catalogue::index::Kind;
 use crate::osm_parser::ProcessedWay;
 use std::collections::HashMap;
 
