@@ -27,6 +27,13 @@ const DEADLINE: Duration = Duration::from_secs(5);
 /// Most pages a list may come in, and the most one may hold.
 const MAX_PAGES: u32 = 64;
 const MAX_PAGE_BYTES: u64 = 16 * 1024 * 1024;
+/// Most models a list may hold and most bytes it may take: forty times today's.
+const MAX_RECORDS: usize = 65_536;
+const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
+/// How long a full list is updated by its changes before it is read whole again.
+const FULL_AGAIN_SECS: u64 = 30 * 24 * 3600;
+/// Failures in a row after which a full list broken off starts again at its first page.
+const CURSOR_TRIES: u32 = 2;
 /// Names the list a job's coordinator took, for its pieces to read in place of their own.
 pub const HELD_LIST_ENV: &str = "ARNIS_CATALOGUE_LIST";
 
@@ -166,6 +173,9 @@ struct State {
     /// Seconds since 1970 of the last try, and whether it failed.
     tried_at: u64,
     failed: bool,
+    /// When the list was last read whole, and how often its stored cursor has failed in a row.
+    full_at: u64,
+    cursor_failures: u32,
     models: BTreeMap<String, Record>,
 }
 
@@ -179,7 +189,20 @@ impl State {
     }
 
     fn save(&self, path: &Path) -> bool {
-        serde_json::to_vec(self).is_ok_and(|raw| write_atomic(path, &raw))
+        serde_json::to_vec(self)
+            .is_ok_and(|raw| raw.len() <= MAX_LIST_BYTES && write_atomic(path, &raw))
+    }
+
+    /// Whether these are a list and not the remains of one: half as many usable models as
+    /// the built-in list knows, at the least.
+    fn holds(&self, known: usize) -> bool {
+        let usable = self.models.values().filter(|r| r.fault().is_none());
+        usable.count() * 2 >= known
+    }
+
+    fn start_over(&mut self) {
+        (self.next, self.pages, self.cursor_failures) = (None, 0, 0);
+        self.models.clear();
     }
 
     /// Whether this is a whole list no older than the built-in one. The API's times are UTC
@@ -202,6 +225,8 @@ struct Api {
     allowed: fn(&str) -> bool,
     deadline: Duration,
     gap: Duration,
+    /// Models the built-in list knows, passed or refused.
+    known: usize,
 }
 
 fn on_the_list(url: &str) -> bool {
@@ -215,6 +240,7 @@ fn the_api() -> Api {
         allowed: on_the_list,
         deadline: DEADLINE,
         gap: Duration::from_millis(500),
+        known: SEED_LIST.verdicts.len(),
     }
 }
 
@@ -223,6 +249,7 @@ struct Page {
     models: Vec<Record>,
     removed: Vec<String>,
     next: Option<String>,
+    bytes: usize,
 }
 
 fn page(url: &str, api: &Api, deadline: Instant) -> Result<Page, String> {
@@ -241,16 +268,20 @@ fn page(url: &str, api: &Api, deadline: Instant) -> Result<Page, String> {
         serde_json::Value::String(next) => Some(next.clone()),
         _ => return Err("not a list".into()),
     };
+    // An entry this build cannot read is left out, and with it what the list held under its id.
+    let unread = models.iter().filter(|m| Record::from_api(m).is_none());
+    let unread = unread.filter_map(|m| m["id"].as_str().map(str::to_string));
     Ok(Page {
         as_of: as_of.to_string(),
-        // An entry this build cannot read is left out; the rest of the page stands.
         models: models.iter().filter_map(Record::from_api).collect(),
         removed: removed
             .unwrap_or_default()
             .iter()
             .filter_map(gone)
+            .chain(unread)
             .collect(),
         next,
+        bytes: text.len(),
     })
 }
 
@@ -262,48 +293,9 @@ struct Change {
     removed: usize,
 }
 
-/// Asks the API once: for the whole list while there is none, going on where an earlier try
-/// broke off, and afterwards for what changed since. A failure leaves a whole list as it was.
-fn refresh(state: &mut State, api: &Api, now: u64) -> Result<Change, String> {
-    let deadline = Instant::now() + api.deadline;
-    state.version = STATE_VERSION;
-    state.tried_at = now;
-    state.failed = true;
-    let mut change = Change {
-        full: !state.complete,
-        ..Change::default()
-    };
-    if state.complete {
-        let since = reqwest::Url::parse_with_params(&api.url, [("since", &state.as_of)]);
-        let mut url = since.map_err(|e| e.to_string())?.to_string();
-        let (mut as_of, mut models, mut removed) = (None, Vec::new(), Vec::new());
-        for _ in 0..MAX_PAGES {
-            let p = page(&url, api, deadline)?;
-            as_of.get_or_insert(p.as_of);
-            models.extend(p.models);
-            removed.extend(p.removed);
-            match p.next {
-                Some(next) => url = next,
-                None => {
-                    for m in models {
-                        change.changed += usize::from(state.models.get(&m.id) != Some(&m));
-                        state.models.insert(m.id.clone(), m);
-                    }
-                    for id in removed {
-                        change.removed += usize::from(state.models.remove(&id).is_some());
-                    }
-                    state.as_of = as_of.unwrap_or_default();
-                    state.failed = false;
-                    return Ok(change);
-                }
-            }
-        }
-        return Err("its pages do not end".into());
-    }
-    if state.next.is_none() || state.pages >= MAX_PAGES {
-        (state.next, state.pages) = (None, 0);
-        state.models.clear();
-    }
+/// Reads a full list on from where `state` stands to its last page.
+fn read_on(state: &mut State, api: &Api, deadline: Instant) -> Result<usize, String> {
+    let (mut read, mut bytes) = (0, 0);
     loop {
         if state.pages >= MAX_PAGES {
             return Err("its pages do not end".into());
@@ -313,30 +305,109 @@ fn refresh(state: &mut State, api: &Api, now: u64) -> Result<Change, String> {
         if state.pages == 0 {
             state.as_of = p.as_of;
         }
-        state.pages += 1;
-        change.changed += p.models.len();
+        (state.pages, state.cursor_failures) = (state.pages + 1, 0);
+        read += p.models.len();
+        bytes += p.bytes;
         state
             .models
             .extend(p.models.into_iter().map(|m| (m.id.clone(), m)));
+        if state.models.len() > MAX_RECORDS || bytes > MAX_LIST_BYTES {
+            return Err("it is too long".into());
+        }
         state.next = p.next;
         if state.next.is_none() {
+            return Ok(read);
+        }
+    }
+}
+
+/// Asks the API once: for the whole list while there is none, going on where an earlier try
+/// broke off, and afterwards for what changed since. A failure leaves a whole list as it was.
+fn refresh(state: &mut State, api: &Api, now: u64, deadline: Instant) -> Result<Change, String> {
+    state.version = STATE_VERSION;
+    state.tried_at = now;
+    state.failed = true;
+    let mut change = Change {
+        full: !state.complete || now.saturating_sub(state.full_at) >= FULL_AGAIN_SECS,
+        ..Change::default()
+    };
+    if !change.full {
+        let since = reqwest::Url::parse_with_params(&api.url, [("since", &state.as_of)]);
+        let mut url = since.map_err(|e| e.to_string())?.to_string();
+        let (mut as_of, mut models, mut removed, mut bytes) = (None, Vec::new(), Vec::new(), 0);
+        for _ in 0..MAX_PAGES {
+            let p = page(&url, api, deadline)?;
+            as_of.get_or_insert(p.as_of);
+            models.extend(p.models);
+            removed.extend(p.removed);
+            bytes += p.bytes;
+            if state.models.len() + models.len() > MAX_RECORDS || bytes > MAX_LIST_BYTES {
+                return Err("it is too long".into());
+            }
+            match p.next {
+                Some(next) => url = next,
+                None => {
+                    for id in removed {
+                        change.removed += usize::from(state.models.remove(&id).is_some());
+                    }
+                    for m in models {
+                        change.changed += usize::from(state.models.get(&m.id) != Some(&m));
+                        state.models.insert(m.id.clone(), m);
+                    }
+                    state.as_of = as_of.unwrap_or_default();
+                    state.failed = false;
+                    return Ok(change);
+                }
+            }
+        }
+        return Err("its pages do not end".into());
+    }
+    if state.complete {
+        // Read whole again beside the list in use, which stays unless the new one holds.
+        let mut again = State::default();
+        change.changed = read_on(&mut again, api, deadline)?;
+        if !again.holds(api.known) {
+            return Err("it holds too few models".into());
+        }
+        (state.as_of, state.models) = (again.as_of, again.models);
+        (state.full_at, state.failed) = (now, false);
+        return Ok(change);
+    }
+    if state.next.is_none() || state.pages >= MAX_PAGES {
+        state.start_over();
+    }
+    match read_on(state, api, deadline) {
+        Ok(_) if !state.holds(api.known) => {
+            state.start_over();
+            Err("it holds too few models".into())
+        }
+        Ok(read) => {
+            change.changed = read;
             (state.complete, state.failed, state.pages) = (true, false, 0);
-            return Ok(change);
+            state.full_at = now;
+            Ok(change)
+        }
+        Err(why) => {
+            state.cursor_failures += 1;
+            if state.cursor_failures >= CURSOR_TRIES || state.models.len() > MAX_RECORDS {
+                state.start_over();
+            }
+            Err(why)
         }
     }
 }
 
 /// Held while one process asks the API, so that several started together ask once.
-fn asking(dir: &Path, wait: Duration) -> Option<std::fs::File> {
+fn asking(dir: &Path, until: Instant) -> Option<std::fs::File> {
     use fs2::FileExt;
     std::fs::create_dir_all(dir).ok()?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(dir.join("list.lock"))
         .ok()?;
-    let until = Instant::now() + wait;
     loop {
         if lock.try_lock_exclusive().is_ok() {
             return Some(lock);
@@ -362,15 +433,16 @@ fn current(dir: &Path, api: &Api, now: u64, online: bool) -> (State, Option<Stri
     if !online || !state.due(now) {
         return (state, None);
     }
-    // Another process may be asking: its answer is waited for and read.
-    let Some(_asking) = asking(dir, api.deadline + Duration::from_secs(1)) else {
+    // Another process may be asking: its answer is waited for, within the same deadline.
+    let deadline = Instant::now() + api.deadline;
+    let Some(mut asking) = asking(dir, deadline) else {
         return (State::load(dir), None);
     };
     let mut state = State::load(dir);
-    if !state.due(now) {
+    if !state.due(now) || unsaved_try(dir, &mut asking, None).is_some_and(|t| !due_after(t, now)) {
         return (state, None);
     }
-    let line = match refresh(&mut state, api, now) {
+    let line = match refresh(&mut state, api, now, deadline) {
         Ok(change) if change.full => format!(
             "Catalogue list read: {} models as of {}",
             state.models.len(),
@@ -390,8 +462,35 @@ fn current(dir: &Path, api: &Api, now: u64, online: bool) -> (State, Option<Stri
             hours(RETRY_SECS)
         ),
     };
-    state.save(&dir.join(FILE));
+    if !state.save(&dir.join(FILE)) {
+        unsaved_try(dir, &mut asking, Some(now));
+    }
     (state, Some(line))
+}
+
+fn due_after(tried_at: u64, now: u64) -> bool {
+    now < tried_at || now - tried_at >= RETRY_SECS
+}
+
+/// The time of a try whose list could not be saved, kept in the lock file and in this process
+/// so that the next run does not ask again at once; `note` sets it.
+fn unsaved_try(dir: &Path, lock: &mut std::fs::File, note: Option<u64>) -> Option<u64> {
+    use std::io::{Read, Seek, Write};
+    static NOTED: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(now) = note {
+        noted.retain(|(d, _)| d != dir);
+        noted.push((dir.to_path_buf(), now));
+        let _ = lock.set_len(0);
+        let _ = lock
+            .rewind()
+            .and_then(|_| lock.write_all(now.to_string().as_bytes()));
+        return note;
+    }
+    let here = noted.iter().find(|(d, _)| d == dir).map(|(_, t)| *t);
+    let mut text = String::new();
+    let _ = lock.rewind().and_then(|_| lock.read_to_string(&mut text));
+    here.max(text.trim().parse().ok())
 }
 
 fn now_secs() -> u64 {

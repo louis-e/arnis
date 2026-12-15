@@ -169,6 +169,7 @@ fn api_at(base: &str) -> Api {
         allowed: |u| u.starts_with("http://127.0.0.1:"),
         deadline: Duration::from_millis(1500),
         gap: Duration::ZERO,
+        known: 0,
     }
 }
 
@@ -277,8 +278,9 @@ fn fails(api: &Api, asked: impl Fn() -> usize, why: &str) {
     let (_, line) = current(tmp.path(), api, T0 + RETRY_SECS - 1, true);
     assert_eq!((line, asked()), (None, before), "{why}: not asked again");
     let (_, line) = current(tmp.path(), api, T0 + RETRY_SECS, true);
+    // Only a try says this line; a host that is down or stalled counts no request.
     assert!(
-        line.is_some() && asked() >= before,
+        line.is_some_and(|l| l.contains("not refreshed")),
         "{why}: asked after six hours"
     );
 }
@@ -514,6 +516,106 @@ fn a_jobs_pieces_read_the_list_their_coordinator_took() {
     // A list that cannot be read leaves the piece on the built-in one.
     let missing = read_held(&tmp.path().join("gone.json"));
     assert_eq!(missing.records.len(), SEED_LIST.records.len());
+}
+
+#[test]
+fn a_list_too_short_to_be_the_catalogue_is_a_failure_and_never_replaces_a_list() {
+    let _floor = floor();
+    // What the server answers with: an empty list, one cut short, the whole of it.
+    let mode = Arc::new(AtomicUsize::new(0));
+    let now = mode.clone();
+    let (api, asked) = serve_list(move |path, base| match (now.load(Ordering::SeqCst), path) {
+        (0, _) => answer("T0", &[], &[], None),
+        (1, "/api/models") => answer("T0", &[api_model("15/1/1/a", 'a', "t")], &[], None),
+        (2, p) if p.contains("since") => answer("T4", &[], &["15/1/1/a"], None),
+        _ => two_pages(path, base),
+    });
+    let api = Api { known: 4, ..api };
+    let tmp = tempfile::tempdir().unwrap();
+    for (step, at) in [(0, T0), (1, T0 + RETRY_SECS)] {
+        mode.store(step, Ordering::SeqCst);
+        let (state, line) = current(tmp.path(), &api, at, true);
+        let line = line.unwrap();
+        assert!(
+            line.contains("too few models") && line.contains("built-in list"),
+            "{line}"
+        );
+        assert!(!state.complete && state.failed && state.models.is_empty());
+        assert_eq!(list_of(state).records.len(), SEED_LIST.records.len());
+    }
+    mode.store(2, Ordering::SeqCst);
+    let (state, _) = current(tmp.path(), &api, T0 + 2 * RETRY_SECS, true);
+    assert!(state.complete && state.models.len() == 3);
+    // A removal the catalogue reports is honoured.
+    let day = T0 + 2 * RETRY_SECS + DAY;
+    let (state, _) = current(tmp.path(), &api, day, true);
+    assert!(state.models.len() == 2 && asked.lock().unwrap().last().unwrap().contains("since"));
+    // After thirty days the list is read whole again, and kept when what comes is too short.
+    let month = T0 + 2 * RETRY_SECS + FULL_AGAIN_SECS;
+    mode.store(1, Ordering::SeqCst);
+    let (kept, line) = current(tmp.path(), &api, month, true);
+    assert_eq!(asked.lock().unwrap().last().unwrap(), "/api/models");
+    assert!(line.unwrap().contains("too few models"));
+    assert!(kept.complete && kept.failed && kept.models == state.models);
+    mode.store(2, Ordering::SeqCst);
+    let (state, line) = current(tmp.path(), &api, month + RETRY_SECS, true);
+    assert!(line.unwrap().contains("3 models as of T1"));
+    assert!(state.models.len() == 3 && state.full_at == month + RETRY_SECS && !state.failed);
+}
+
+#[test]
+fn a_cursor_that_fails_twice_is_dropped_and_an_entry_that_cannot_be_read_takes_its_record_along() {
+    let _floor = floor();
+    let down = Arc::new(AtomicUsize::new(1));
+    let fail = down.clone();
+    let (api, asked) = serve_list(move |path, base| {
+        if path == "/api/models?after=b" && fail.load(Ordering::SeqCst) == 1 {
+            return b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_vec();
+        }
+        if path.contains("since") {
+            // Model b comes changed in a way this build cannot read.
+            let mut odd = api_model("15/1/1/b", 'd', "t9");
+            odd["osm"] = serde_json::json!("everything");
+            return answer("T2", &[odd], &[], None);
+        }
+        two_pages(path, base)
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _) = current(tmp.path(), &api, T0, true);
+    assert!(state.next.is_some() && state.cursor_failures == 1 && state.models.len() == 2);
+    let (state, _) = current(tmp.path(), &api, T0 + RETRY_SECS, true);
+    assert!(
+        state.next.is_none() && state.models.is_empty(),
+        "from page one next time"
+    );
+    down.store(0, Ordering::SeqCst);
+    let (state, _) = current(tmp.path(), &api, T0 + 2 * RETRY_SECS, true);
+    assert!(state.complete && state.models.len() == 3);
+    let paths = asked.lock().unwrap().clone();
+    assert_eq!(paths[paths.len() - 2], "/api/models");
+    let (state, line) = current(tmp.path(), &api, T0 + 2 * RETRY_SECS + DAY, true);
+    let ids: Vec<&str> = state.models.keys().map(String::as_str).collect();
+    assert_eq!(ids, ["15/1/1/a", "15/1/1/c"], "{line:?}");
+}
+
+#[test]
+fn a_list_that_cannot_be_saved_is_not_asked_for_again_at_once() {
+    let _floor = floor();
+    let (api, asked) = serve_list(two_pages);
+    let tmp = tempfile::tempdir().unwrap();
+    // The list's place is taken by a folder: the lock file can be written, the list cannot.
+    std::fs::create_dir_all(tmp.path().join(FILE).join("in the way")).unwrap();
+    let (state, line) = current(tmp.path(), &api, T0, true);
+    assert!(state.complete && line.is_some());
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let (state, line) = current(tmp.path(), &api, T0 + 60, true);
+    assert!(
+        !state.complete && line.is_none(),
+        "the built-in list, unasked"
+    );
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let (_, line) = current(tmp.path(), &api, T0 + RETRY_SECS, true);
+    assert!(line.is_some() && asked.lock().unwrap().len() == 4);
 }
 
 #[test]
