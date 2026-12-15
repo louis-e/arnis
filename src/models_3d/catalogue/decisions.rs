@@ -38,6 +38,11 @@ impl Decisions {
         }
     }
 
+    /// Whether this run is a piece of a job, whose decisions it shares.
+    pub fn of_a_job(&self) -> bool {
+        self.dir.is_some()
+    }
+
     #[cfg(test)]
     pub fn in_dir(dir: &std::path::Path) -> Decisions {
         Decisions {

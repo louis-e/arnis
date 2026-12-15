@@ -502,17 +502,25 @@ pub fn prescan(
     result
 }
 
+/// Why a model is left out while another run holds its file's marker.
+const BEING_JUDGED: &str = "being judged by another run";
+
 /// What `pass` places under the job's decisions; made again for every model another piece
-/// decided otherwise while this one was at work.
+/// decided otherwise, or was still judging, while this one was at work.
 fn agreed(job: &Decisions, pass: impl Fn() -> PrescanResult) -> PrescanResult {
     let mut result = pass();
-    let mut retried: HashSet<String> = HashSet::new();
+    let (mut retried, mut awaited) = (HashSet::new(), HashSet::new());
     loop {
         let mut again = false;
         for p in &result.placements {
             again |= !job.settle(&p.entry.id, true, "placed");
         }
         for (id, why) in &result.missed {
+            // Another piece may be judging it: undecided until this one has looked once more.
+            if *why == BEING_JUDGED && job.of_a_job() && awaited.insert(id.clone()) {
+                again = true;
+                continue;
+            }
             // The job places it: its verdict and file are in the shared cache by now.
             let placed = job.get(id).unwrap_or_else(|| job.settle(id, false, why));
             again |= placed && retried.insert(id.clone());
@@ -655,7 +663,7 @@ fn judged(
             }
             Err(None) => {
                 busy.fetch_add(1, Ordering::Relaxed);
-                miss(record, "being judged by another run");
+                miss(record, BEING_JUDGED);
                 return None;
             }
         };

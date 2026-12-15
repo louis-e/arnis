@@ -1120,6 +1120,61 @@ fn a_file_a_run_died_judging_is_refused_and_one_another_run_is_judging_is_left_t
     assert_eq!((index.models.len(), asked), (0, 0));
 }
 
+/// Another piece that holds the record's marker, and keeps `verdict` when the returned is called.
+fn judging_elsewhere<'a>(
+    dir: &'a Path,
+    record: &'a Record,
+    verdict: Verdict,
+) -> impl Fn() + Sync + 'a {
+    let judging = Mutex::new(verdicts::begin(dir, record).ok());
+    move || {
+        let judging = judging.lock().unwrap().take().unwrap();
+        judging.keep(dir, record, &verdict);
+    }
+}
+
+#[test]
+fn a_piece_that_finds_a_model_being_judged_by_another_looks_again_before_it_counts_as_missed() {
+    let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
+    let record = &list.records[0];
+    let got = |_: &Entry| Ok(model.clone());
+    let job_of = |tmp: &tempfile::TempDir| Decisions::in_dir(&tmp.path().join("job"));
+    // The other piece passes the file: this one picks the verdict up and places the model.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    let pass = rules::verdict(record, &seen[&record.id], &model);
+    let passes = judging_elsewhere(tmp.path(), record, pass);
+    let placed = piece_while(tmp.path(), &list, &seen, &job, &got, &[1], &passes);
+    assert_eq!((placed, job.get(&record.id)), (1, Some(true)));
+    // The other piece refuses it: this one leaves it out, and nothing was missed.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    let refuses = judging_elsewhere(tmp.path(), record, Verdict::Refused("R6 plain box".into()));
+    let placed = piece_while(tmp.path(), &list, &seen, &job, &got, &[1], &refuses);
+    assert_eq!((placed, job.get(&record.id)), (0, None));
+    // The other piece died a moment ago: still no verdict at the second look, so a miss for all.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    verdicts::left_by_a_dead_run(tmp.path(), record, 1, 1);
+    let looks = AtomicUsize::new(0);
+    let counted = |e: &Entry| {
+        looks.fetch_add(1, Ordering::SeqCst);
+        got(e)
+    };
+    let placed = piece_while(tmp.path(), &list, &seen, &job, &counted, &[1], &|| {});
+    assert_eq!((placed, job.get(&record.id)), (0, Some(false)));
+    assert_eq!(looks.swap(0, Ordering::SeqCst), 2);
+    assert_eq!(verdicts::known(tmp.path(), record), None);
+    let later = piece(tmp.path(), &list, &seen, &job, Some(&model), &[1]);
+    assert_eq!(later, 0, "the job is of one mind");
+    // A run that is no piece of a job does not make its pass twice for it.
+    let tmp = tempfile::tempdir().unwrap();
+    verdicts::left_by_a_dead_run(tmp.path(), record, 1, 1);
+    let alone = Decisions::default();
+    let placed = piece_while(tmp.path(), &list, &seen, &alone, &counted, &[1], &|| {});
+    assert_eq!((placed, looks.into_inner()), (0, 1));
+}
+
 #[test]
 fn the_pieces_of_a_job_agree_on_a_model_only_one_of_them_can_judge() {
     let (list, model, whole) = listed_tower(&[("man_made", "tower")]);
