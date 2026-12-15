@@ -543,7 +543,7 @@ fn accumulate_glb(
                     let tri_uv = uvs
                         .as_ref()
                         .and_then(|t| Some([*t.get(ia)?, *t.get(ib)?, *t.get(ic)?]));
-                    let tri = [wa, wb, wc];
+                    let tri = levelled([wa, wb, wc]);
                     let texels_per_voxel = match (material.texture, tri_uv) {
                         (Some(tex), Some(uv)) => texel_density(tex.size(), &uv, tri),
                         _ => 1.0,
@@ -883,6 +883,7 @@ pub fn voxelize_solid_triangles(
         .iter()
         .map(|t| t.map(|v| transform.apply(v)))
         .filter(|t| triangle_finite(&t[0], &t[1], &t[2]))
+        .map(levelled)
         .collect();
     let mut voxelizer: DdaVoxelizer<()> = DdaVoxelizer::new();
     let shader = |_: Option<&()>, _: [i32; 3], _: [f32; 3]| {};
@@ -941,6 +942,34 @@ fn column_crossings(tris: &[[[f32; 3]; 3]]) -> std::collections::HashMap<[i32; 2
     out
 }
 
+/// Corners closer along an axis than this share of the triangle's size are put level.
+const LEVEL_SHARE: f32 = 1e-5;
+
+/// Levels corners a hair apart: the voxelizer divides by that gap and throws a row of blocks far off.
+fn levelled(mut t: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let span = |i: usize| {
+        let (lo, hi) = (
+            t[0][i].min(t[1][i]).min(t[2][i]),
+            t[0][i].max(t[1][i]).max(t[2][i]),
+        );
+        hi - lo
+    };
+    let hair = span(0).max(span(1)).max(span(2)) * LEVEL_SHARE;
+    for axis in 0..3 {
+        let mut u = t;
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            if (u[a][axis] - u[b][axis]).abs() < hair {
+                u[b][axis] = u[a][axis];
+            }
+        }
+        // A sliver keeps the axis that would flatten it to a line.
+        if cross3(sub3(u[1], u[0]), sub3(u[2], u[0])) != [0.0; 3] {
+            t = u;
+        }
+    }
+    t
+}
+
 #[inline]
 fn triangle_finite(a: &[f32; 3], b: &[f32; 3], c: &[f32; 3]) -> bool {
     [a, b, c].iter().all(|v| v.iter().all(|x| x.is_finite()))
@@ -952,6 +981,35 @@ mod tests {
 
     fn make_identity() -> WorldTransform {
         WorldTransform::new(0.0, 1.0, [0.0, 0.0, 0.0], 1.0, 0.0, 0.0, 0.0, 0.0)
+    }
+
+    #[test]
+    fn corners_a_hair_apart_are_put_level_and_a_sliver_is_not_flattened() {
+        // A real wall triangle, its feet 5e-11 apart in height.
+        let wall = [
+            [478.22293, 0.0, 591.1732],
+            [478.24802, 5.21283e-11, 590.72406],
+            [478.24805, 5.8486733, 590.7241],
+        ];
+        let l = levelled(wall);
+        assert_eq!((l[1][1], l[2][0]), (0.0, l[1][0]));
+        let cells = voxelize_solid_triangles(&[wall], make_identity(), STONE_BRICKS);
+        assert!(!cells.is_empty());
+        for (c, _) in &cells {
+            assert!(
+                (478..=479).contains(&c[0])
+                    && (0..=6).contains(&c[1])
+                    && (590..=592).contains(&c[2]),
+                "a block at {c:?}"
+            );
+        }
+        let sound = [[0.0, 0.0, 0.0], [4.0, 0.001, 0.0], [4.0, 6.0, 1.0]];
+        assert_eq!(levelled(sound), sound);
+        // Level along x; along z it would become a line.
+        let sliver = [[0.0, 0.0, 0.0], [1e-6, 3.0, 0.0], [0.0, 6.0, 1e-6]];
+        let l = levelled(sliver);
+        assert_eq!([l[0][0], l[1][0], l[2][0]], [0.0; 3]);
+        assert_eq!(l[2][2], 1e-6);
     }
 
     #[test]
