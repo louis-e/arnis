@@ -834,8 +834,25 @@ pub fn run_with(
 
     let side = units.iter().map(|u| u.size).max().unwrap_or(1);
     println!("One World: building {of} piece(s) of up to {side}x{side} regions");
-    // The extract is read once, here; each piece then cuts its own area from the bake.
+    // Laser data goes by the whole job: a large one builds every piece without it, a small one
+    // splits its download limit over the pieces by area.
     let mut argv = argv;
+    let job_km2 = bake_area.area_km2();
+    let lidar_share = |piece: &str| -> Option<u32> {
+        let km2 = crate::coordinate_system::geographic::LLBBox::from_str(piece)
+            .ok()?
+            .area_km2();
+        Some(lidar_mb_share(args.lidar_max_mb, km2, job_km2))
+    };
+    let lidar_pieces = args.lidar && job_km2 <= crate::survey::MAX_AREA_KM2;
+    if args.lidar && !lidar_pieces {
+        println!(
+            "Laser data skipped: the job covers {job_km2:.0} km², it is used for up to {:.0}",
+            crate::survey::MAX_AREA_KM2
+        );
+        argv = without_lidar(argv);
+    }
+    // The extract is read once, here; each piece then cuts its own area from the bake.
     if let Some(src) = crate::osm_pbf::Source::from_args(args).filter(|_| !args.skip_osm()) {
         match crate::osm_pbf::bake_for_job(&src, bake_area) {
             Err(e) if crate::osm_pbf::fallback_allowed(&src, crate::net::offline()) => {
@@ -1026,6 +1043,10 @@ pub fn run_with(
                 continue;
             }
             let mut warm_argv = child_args(argv.iter().cloned(), &bbox, &lease, false);
+            if let Some(mb) = lidar_share(&bbox).filter(|_| lidar_pieces) {
+                warm_argv = without_options(warm_argv, &["--lidar-max-mb"], &[]);
+                warm_argv.push(format!("--lidar-max-mb={mb}").into());
+            }
             let downloads = args
                 .max_downloads
                 .unwrap_or(crate::net::MAX_CONCURRENT_REQUESTS as u32)
@@ -1153,12 +1174,16 @@ pub fn run_with(
         let unit = &units[i];
         // The piece builds its halo too; its lease says which part it writes.
         let (lease, bbox) = piece_child(i)?;
-        let argv = sizing.child_args(child_args(
+        let mut argv = sizing.child_args(child_args(
             argv.iter().cloned(),
             &bbox,
             &lease,
             spawn_piece == Some(i),
         ));
+        if let Some(mb) = lidar_share(&bbox).filter(|_| lidar_pieces) {
+            argv = without_options(argv, &["--lidar-max-mb"], &[]);
+            argv.push(format!("--lidar-max-mb={mb}").into());
+        }
         let child_env: Vec<(&str, String)> =
             sizing.child_env().into_iter().chain(piece_env()).collect();
         let end = |how: Outcome| lock(&queue).finish(i, how);
@@ -1406,7 +1431,8 @@ pub fn run_with(
     if let Err(e) = crate::world_utils::touch_last_played(world_dir) {
         eprintln!("Warning: Failed to update LastPlayed: {e}");
     }
-    if args.world_border {
+    // A One World keeps the border it was given, as a single run does in `one_world::prepare`.
+    if args.world_border || manifest.world_border {
         one_world::apply_world_border(world_dir, &rect);
     }
     if skipped > 0 {
@@ -1669,6 +1695,35 @@ fn changed_options(a: &[String], b: &[String]) -> Vec<String> {
 }
 
 /// `argv` without the options `names` and their values, and without the `switches`.
+/// A piece's part of the job's laser download limit, by its share of the job's area.
+fn lidar_mb_share(job_mb: u32, piece_km2: f64, job_km2: f64) -> u32 {
+    if job_km2 <= 0.0 {
+        return job_mb;
+    }
+    ((f64::from(job_mb) * (piece_km2 / job_km2).min(1.0)).floor() as u32).max(1)
+}
+
+/// The command line without `--lidar`, in any of its forms.
+fn without_lidar(argv: Vec<OsString>) -> Vec<OsString> {
+    let mut out: Vec<OsString> = Vec::with_capacity(argv.len());
+    let mut after_flag = false;
+    for arg in argv {
+        let text = arg.to_string_lossy();
+        if std::mem::take(&mut after_flag) && (text == "true" || text == "false") {
+            continue;
+        }
+        if text == "--lidar" {
+            after_flag = true;
+            continue;
+        }
+        if text.starts_with("--lidar=") {
+            continue;
+        }
+        out.push(arg);
+    }
+    out
+}
+
 fn without_options(argv: Vec<OsString>, names: &[&str], switches: &[&str]) -> Vec<OsString> {
     let mut skip_value = false;
     argv.into_iter()
@@ -1900,6 +1955,25 @@ fn job_percent(done: &[f64]) -> f64 {
 mod tests {
     use super::*;
     use crate::coordinate_system::geographic::LLBBox;
+
+    #[test]
+    fn pieces_split_the_laser_limit_and_a_large_job_drops_laser_data() {
+        assert_eq!(lidar_mb_share(1000, 5.0, 20.0), 250);
+        assert_eq!(lidar_mb_share(1000, 0.001, 20.0), 1);
+        assert_eq!(lidar_mb_share(1000, 30.0, 20.0), 1000);
+        let argv: Vec<OsString> = [
+            "--lidar",
+            "true",
+            "--bbox=1",
+            "--lidar=true",
+            "--lidar",
+            "--x",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        let kept: Vec<OsString> = ["--bbox=1", "--x"].map(OsString::from).to_vec();
+        assert_eq!(without_lidar(argv), kept);
+    }
 
     #[test]
     fn a_piece_log_keeps_every_try() {
