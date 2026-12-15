@@ -28,7 +28,6 @@ fn record(replaced: &[(&str, u64)]) -> Record {
 
 fn seen(sets: &[&[(&str, &str)]]) -> Seen {
     Seen {
-        whole: true,
         tags: sets.iter().map(|t| tags(t)).collect(),
         ..Seen::default()
     }
@@ -415,7 +414,6 @@ fn the_map_data_of_an_area_gives_the_tags_and_outlines_of_the_listed_elements() 
     };
     // A relation: its ways joined into rings by role, its own tags only.
     let s = of(&[("relation", 20)]).unwrap();
-    assert!(s.whole);
     assert_eq!(
         s.tags,
         [tags(&[
@@ -442,7 +440,6 @@ fn the_map_data_of_an_area_gives_the_tags_and_outlines_of_the_listed_elements() 
     );
     // A building relation gives its members' tags too; a part's ring is no outline.
     let s = of(&[("relation", 21), ("way", 12), ("node", 8)]).unwrap();
-    assert!(s.whole);
     assert_eq!(s.tags.len(), 5);
     assert_eq!(
         s.tags[1],
@@ -460,8 +457,8 @@ fn the_map_data_of_an_area_gives_the_tags_and_outlines_of_the_listed_elements() 
     assert_eq!((s.rings.len(), s.outline.len()), (1, 1));
     // An open way has tags and no ring.
     let s = of(&[("way", 10)]).unwrap();
-    assert!(s.whole && s.rings.is_empty() && s.tags.len() == 1);
-    // Whatever the area lacks: an element, a member, a node.
+    assert!(s.rings.is_empty() && s.tags.len() == 1);
+    // Whatever the map data lacks, an element, a member, a node: what is there is read.
     for part in [
         &[("way", 13), ("way", 77)][..],
         &[("relation", 22)],
@@ -469,12 +466,11 @@ fn the_map_data_of_an_area_gives_the_tags_and_outlines_of_the_listed_elements() 
         &[("way", 13), ("node", 9)],
     ] {
         let s = of(part).unwrap();
-        assert!(!s.whole, "{part:?}");
-        assert!(!s.tags.is_empty());
+        assert!(!s.tags.is_empty(), "{part:?}");
     }
     assert!(
         of(&[("way", 77), ("relation", 10)]).is_none(),
-        "nothing of it in the area"
+        "nothing of it in the map data"
     );
 }
 
@@ -604,15 +600,15 @@ fn the_rule_version_stands_for_the_numbers_a_verdict_hangs_on() {
     let print: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         (RULES, print.as_str()),
-        (1, "2bb1ebae4b643455"),
+        (1, "e53759f5bf4e480e"),
         "a number that decides a verdict has changed: raise RULES in rules.rs, rebuild the \
          built-in list, and write the new pair here"
     );
 }
 
-/// Run over the bake's own files: `ARNIS_CATALOGUE_CHECK=<input.json>` names every listed
-/// model with the bake's verdict on it, the elements the bake read and the model files at hand.
-/// Each is judged here as a run judges it; what differs is written beside the input and fails.
+/// Run over the files of the bake this one replaced: `ARNIS_CATALOGUE_CHECK=<input.json>` names
+/// every listed model with that bake's verdict on it, the elements it read and the model files
+/// at hand. Each is judged here by the rules; what differs is written beside the input and fails.
 #[test]
 #[ignore]
 fn the_bakes_verdicts() {
@@ -629,17 +625,15 @@ fn the_bakes_verdicts() {
         .map(|m| serde_json::from_value(m["record"].clone()).unwrap())
         .collect();
     let seen = survey(&data, records.iter());
+    let kept: HashMap<String, Verdict> = super::super::list::SEED_LIST.verdicts().collect();
     let rows: Vec<serde_json::Value> = models
         .par_iter()
         .zip(&records)
         .map(|(m, record)| {
             let bake = &m["bake"];
-            let blank = Seen {
-                whole: true,
-                ..Seen::default()
-            };
+            let blank = Seen::default();
             let s = seen.get(&record.id).unwrap_or(&blank);
-            let mut row = serde_json::json!({"id": record.id, "whole": s.whole});
+            let mut row = serde_json::json!({"id": record.id});
             let reasons: Vec<String> = if let Some(fault) = record.fault() {
                 vec![format!("R1 {fault}")]
             } else if let Some(path) = m["glb"].as_str() {
@@ -662,10 +656,8 @@ fn the_bakes_verdicts() {
                 }
                 row["work"] = (crate::models_3d::voxelize::WORK - work.left()).into();
                 row["seconds"] = started.elapsed().as_secs_f64().into();
-                // The built-in list holds this verdict under the key a run asks with.
-                let kept = super::super::list::SEED_LIST
-                    .verdicts
-                    .get(&record.verdict_key());
+                // The built-in list holds this verdict under the file's key.
+                let kept = kept.get(&record.verdict_key());
                 row["kept"] = match kept {
                     Some(Verdict::Pass(_)) => reasons.is_empty(),
                     Some(Verdict::Refused(why)) => *why == reasons.join(", "),

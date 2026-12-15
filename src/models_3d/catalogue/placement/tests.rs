@@ -3,6 +3,7 @@ use crate::block_definitions::{BRICK, GRAY_STAINED_GLASS, STONE_BRICKS};
 use crate::models_3d::catalogue::index::Kind;
 use crate::osm_parser::ProcessedWay;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A box as 8 corners and 12 outward triangles.
 fn cuboid(min: [f32; 3], max: [f32; 3]) -> (Vec<[f32; 3]>, Vec<u32>) {
@@ -747,20 +748,10 @@ fn offline_a_model_not_in_the_cache_leaves_its_buildings_and_records_no_miss() {
     let _floor = crate::world_editor::FLOOR_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    // A model the built-in list holds with the bake's verdict that it passes.
-    let seed = &super::super::list::SEED_LIST;
-    let passes = |r: &&Record| {
-        matches!(
-            verdicts::known(Path::new("/nowhere"), r),
-            Some(Verdict::Pass(_))
-        )
-    };
-    let record = seed
-        .records
-        .iter()
-        .find(passes)
-        .expect("a model that passes");
-    let (kind, id) = (record.replaced[0].0.clone(), record.replaced[0].1);
+    // A model of the built-in list.
+    let list = super::super::list::snapshot();
+    let model = list.index.models.first().expect("a model that passes");
+    let (kind, id) = (model.replaced[0].0.clone(), model.replaced[0].1);
     let element = match kind.as_str() {
         "way" => way(id),
         "node" => ProcessedElement::Node(crate::osm_parser::ProcessedNode {
@@ -779,20 +770,18 @@ fn offline_a_model_not_in_the_cache_leaves_its_buildings_and_records_no_miss() {
         "arnis".to_string(),
         format!(
             "--bbox={},{},{},{}",
-            record.lat - 0.002,
-            record.lon - 0.003,
-            record.lat + 0.002,
-            record.lon + 0.003
+            model.lat - 0.002,
+            model.lon - 0.003,
+            model.lat + 0.002,
+            model.lon + 0.003
         ),
     ]);
     let tmp = tempfile::tempdir().unwrap();
-    let list = List::of(seed.records.iter().cloned());
     crate::net::set_offline(true);
     let before = crate::net::offline_misses();
     let r = prescan_cached(
         tmp.path(),
-        &list,
-        &HashMap::new(),
+        &list.index,
         &Decisions::default(),
         &[element],
         &HashSet::new(),
@@ -807,36 +796,15 @@ fn offline_a_model_not_in_the_cache_leaves_its_buildings_and_records_no_miss() {
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
 
-/// A listed model 12 m square and 24 m high, its file, and the square way 1 it replaces as the
-/// map data of an area holds it.
-fn listed_tower(tags: &[(&str, &str)]) -> (List, Vec<u8>, HashMap<String, Seen>) {
-    use sha2::{Digest, Sha256};
+/// A list of one model that passed, a tower 12 m square and 24 m high on the square ways 1
+/// and 2, and its file.
+fn listed_tower() -> (Index, Vec<u8>) {
     let prims: Vec<Prim> = (0..48)
         .map(|i| {
             let y = i as f32 * 0.5;
             ("lm_stone", [0.6; 3], [0.0, y, -12.0], [12.0, y + 0.5, 0.0])
         })
         .collect();
-    let model = glb(&prims);
-    let sum: String = Sha256::digest(&model)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let record = Record {
-        id: "15/1/2/tower".into(),
-        title: "Tower".into(),
-        lat: 51.8343,
-        lon: 6.6133,
-        replaced: vec![("way".into(), 1)],
-        license: "CC BY 4.0".into(),
-        license_url: "https://creativecommons.org/licenses/by/4.0/".into(),
-        credit: "c".into(),
-        page: "https://immersivemap.dev/models/1/2/tower/".into(),
-        url: format!("https://immersivemap.dev/api/models/files/{sum}.glb"),
-        sha256: sum,
-        bytes: model.len() as u64,
-        updated: String::new(),
-    };
     let ring = vec![
         [0.0, 0.0],
         [12.0, 0.0],
@@ -844,101 +812,27 @@ fn listed_tower(tags: &[(&str, &str)]) -> (List, Vec<u8>, HashMap<String, Seen>)
         [0.0, 12.0],
         [0.0, 0.0],
     ];
-    let seen = Seen {
-        whole: true,
-        tags: vec![tags
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()],
-        rings: vec![(false, ring.clone())],
-        outline: vec![ring],
+    let tower = Entry {
+        id: "15/1/2/tower".into(),
+        replaced: vec![("way".into(), 1), ("way".into(), 2)],
+        bounds: [0.0, 0.0, 0.0, 12.0, 12.0, 24.0],
+        kind: Kind::Tower,
+        ..entry(vec![ring])
     };
-    let seen = HashMap::from([(record.id.clone(), seen)]);
-    (List::of([record]), model, seen)
-}
-
-/// `judged` on way 1 with nothing claimed and everything near; how often the file was asked for.
-fn judge_tower(
-    dir: &Path,
-    list: &List,
-    seen: &HashMap<String, Seen>,
-    model: &[u8],
-) -> (Index, usize) {
-    let asked = AtomicUsize::new(0);
-    let fetch = |_: &Entry| {
-        asked.fetch_add(1, Ordering::SeqCst);
-        Ok(model.to_vec())
-    };
-    let index = judged(
-        dir,
-        list,
-        seen,
-        &Decisions::default(),
-        &[way(1)],
-        &HashSet::new(),
-        |_| true,
-        fetch,
-        &Mutex::new(Vec::new()),
-    );
-    (index, asked.into_inner())
-}
-
-#[test]
-fn a_new_model_is_measured_once_and_every_later_run_reads_its_verdict() {
-    let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
-    let tmp = tempfile::tempdir().unwrap();
-    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
-    assert_eq!((index.models.len(), asked), (1, 1));
-    let e = &index.models[0];
-    assert_eq!(e.bounds, [0.0, 0.0, 0.0, 12.0, 12.0, 24.0]);
-    assert_eq!(
-        (e.kind, e.outline.len(), e.asks_credit()),
-        (Kind::Tower, 1, true)
-    );
-    assert_eq!(
-        std::fs::read_dir(tmp.path().join("verdicts"))
-            .unwrap()
-            .count(),
-        1
-    );
-    // Another area, with only a part of the building or none of its map data: the same verdict,
-    // and nothing is measured.
-    for later in [HashMap::new(), seen.clone()] {
-        let (again, asked) = judge_tower(tmp.path(), &list, &later, b"another file");
-        assert_eq!((again.models.len(), asked), (1, 0));
-        assert_eq!(again.models[0].bounds, e.bounds);
-    }
-    // The file listed with other elements is another question.
-    let mut moved = list.records[0].clone();
-    moved.replaced.push(("way".into(), 2));
-    let (index, asked) = judge_tower(tmp.path(), &List::of([moved]), &HashMap::new(), &model);
-    assert_eq!(
-        (index.models.len(), asked),
-        (0, 0),
-        "not whole, so not judged"
-    );
+    (Index::of(vec![tower]), glb(&prims))
 }
 
 type Fetch<'a> = &'a (dyn Fn(&Entry) -> Result<Vec<u8>, Miss> + Sync);
 
 /// One piece's pass over the ways it holds, as `prescan` makes it, with the download played.
-fn piece(
-    cache: &Path,
-    list: &List,
-    seen: &HashMap<String, Seen>,
-    job: &Decisions,
-    model: Option<&[u8]>,
-    held: &[u64],
-) -> usize {
+fn piece(list: &Index, job: &Decisions, model: Option<&[u8]>, held: &[u64]) -> usize {
     let fetch = |_: &Entry| model.map(<[u8]>::to_vec).ok_or(Miss::Offline);
-    piece_while(cache, list, seen, job, &fetch, held, &|| {})
+    piece_while(list, job, &fetch, held, &|| {})
 }
 
 /// `piece`, with what happens `meanwhile`: after its first pass and before it settles.
 fn piece_while(
-    cache: &Path,
-    list: &List,
-    seen: &HashMap<String, Seen>,
+    list: &Index,
     job: &Decisions,
     fetch: Fetch,
     held: &[u64],
@@ -947,28 +841,15 @@ fn piece_while(
     let elements: Vec<ProcessedElement> = held.iter().map(|&i| way(i)).collect();
     let passes = AtomicUsize::new(0);
     let pass = || {
-        let missed = Mutex::new(Vec::new());
         let none = HashSet::new();
-        let index = judged(
-            cache,
-            list,
-            seen,
-            job,
-            &elements,
-            &none,
-            |_| true,
-            fetch,
-            &missed,
-        );
-        let mut r = prescan_with(
-            &index,
+        let r = prescan_with(
+            &wanted(list, job, &elements, &none),
             &elements,
             &none,
             [-1e6, -1e6, 1e6, 1e6],
             |e, t| build(&fetch(e).map_err(said)?, t, e).map_err(Some),
             |_| Some(at(0, 0, 0.0)),
         );
-        r.missed.extend(missed.into_inner().unwrap());
         if passes.fetch_add(1, Ordering::SeqCst) == 0 {
             meanwhile();
         }
@@ -980,271 +861,72 @@ fn piece_while(
 
 #[test]
 fn pieces_at_work_on_a_model_at_the_same_time_agree_in_every_order_of_events() {
-    let (list, model, whole) = listed_tower(&[("man_made", "tower")]);
-    let mut record = list.records[0].clone();
-    record.replaced.push(("way".into(), 2));
-    let list = List::of([record]);
-    let part: HashMap<String, Seen> = whole
-        .iter()
-        .map(|(id, s)| {
-            let cut = Seen {
-                whole: false,
-                ..s.clone()
-            };
-            (id.clone(), cut)
-        })
-        .collect();
+    let (list, model) = listed_tower();
     let got = |_: &Entry| Ok(model.clone());
     let lost = |_: &Entry| Err(Miss::Offline);
     // What the other piece places while the first is between its pass and its decision.
     let west = AtomicUsize::new(9);
     let job_of = |tmp: &tempfile::TempDir| Decisions::in_dir(&tmp.path().join("job"));
-    // East holds way 2 alone and finds the model cut; west then judges and places it.
+    // East holds way 2 alone and places the model as west does, which holds both.
     let tmp = tempfile::tempdir().unwrap();
     let job = job_of(&tmp);
-    let west_places = || {
-        let placed = piece(tmp.path(), &list, &whole, &job, Some(&model), &[1, 2]);
-        west.store(placed, Ordering::SeqCst);
-    };
-    let east = piece_while(tmp.path(), &list, &part, &job, &got, &[2], &west_places);
-    assert_eq!(
-        (west.load(Ordering::SeqCst), east),
-        (1, 1),
-        "cut, then placed"
-    );
+    let west_places = || west.store(piece(&list, &job, Some(&model), &[1, 2]), Ordering::SeqCst);
+    let east = piece_while(&list, &job, &got, &[2], &west_places);
+    assert_eq!((west.load(Ordering::SeqCst), east), (1, 1), "both place");
     // East's download fails; west places; the file is in the shared cache when east looks again.
     let tmp = tempfile::tempdir().unwrap();
     let job = job_of(&tmp);
     let cached = std::sync::atomic::AtomicBool::new(false);
     let west_places = || {
-        let placed = piece(tmp.path(), &list, &whole, &job, Some(&model), &[1, 2]);
-        west.store(placed, Ordering::SeqCst);
+        west.store(piece(&list, &job, Some(&model), &[1, 2]), Ordering::SeqCst);
         cached.store(true, Ordering::SeqCst);
     };
     let later = |e: &Entry| match cached.load(Ordering::SeqCst) {
         true => got(e),
         false => lost(e),
     };
-    let east = piece_while(tmp.path(), &list, &whole, &job, &later, &[2], &west_places);
+    let east = piece_while(&list, &job, &later, &[2], &west_places);
     assert_eq!(
         (west.load(Ordering::SeqCst), east),
         (1, 1),
-        "not downloaded"
+        "not downloaded, then placed"
     );
-    // The verdict is known and east cannot build the model at first; west places it.
-    let tmp = tempfile::tempdir().unwrap();
-    let job = job_of(&tmp);
-    let record = &list.records[0];
-    verdicts::keep(
-        tmp.path(),
-        record,
-        &rules::verdict(record, &whole[&record.id], &model),
-    );
-    cached.store(false, Ordering::SeqCst);
-    let west_places = || {
-        let placed = piece(tmp.path(), &list, &whole, &job, Some(&model), &[1, 2]);
-        west.store(placed, Ordering::SeqCst);
-        cached.store(true, Ordering::SeqCst);
-    };
-    let east = piece_while(tmp.path(), &list, &part, &job, &later, &[2], &west_places);
-    assert_eq!((west.load(Ordering::SeqCst), east), (1, 1), "not built");
     // West would place it; east, which cannot get the file, decides first: neither does.
     let tmp = tempfile::tempdir().unwrap();
     let job = job_of(&tmp);
     let east = AtomicUsize::new(9);
-    let east_misses = || {
-        let placed = piece(tmp.path(), &list, &part, &job, None, &[2]);
-        east.store(placed, Ordering::SeqCst);
-    };
-    let west = piece_while(tmp.path(), &list, &whole, &job, &got, &[1, 2], &east_misses);
+    let east_misses = || east.store(piece(&list, &job, None, &[2]), Ordering::SeqCst);
+    let west = piece_while(&list, &job, &got, &[1, 2], &east_misses);
     assert_eq!((west, east.load(Ordering::SeqCst)), (0, 0), "overruled");
+    // A later piece obeys what the job decided and asks for no file.
+    let asked = AtomicUsize::new(0);
+    let counted = |e: &Entry| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        got(e)
+    };
+    let third = piece_while(&list, &job, &counted, &[1], &|| {});
+    assert_eq!((third, asked.into_inner()), (0, 0), "left out as decided");
     // A piece that still cannot get what the job places looks once more and no further.
     let tmp = tempfile::tempdir().unwrap();
     let job = job_of(&tmp);
     let west_places = || {
-        piece(tmp.path(), &list, &whole, &job, Some(&model), &[1, 2]);
+        piece(&list, &job, Some(&model), &[1, 2]);
     };
-    let east = piece_while(tmp.path(), &list, &whole, &job, &lost, &[2], &west_places);
+    let east = piece_while(&list, &job, &lost, &[2], &west_places);
     assert_eq!(east, 0);
 }
 
 #[test]
-fn a_file_a_run_died_judging_is_refused_and_one_another_run_is_judging_is_left_to_it() {
-    let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
-    let record = &list.records[0];
-    // Another run is at it: this one leaves the model out and keeps nothing.
-    let tmp = tempfile::tempdir().unwrap();
-    let other = verdicts::begin(tmp.path(), record).ok().unwrap();
-    let missed = Mutex::new(Vec::new());
-    let index = judged(
-        tmp.path(),
-        &list,
-        &seen,
-        &Decisions::default(),
-        &[way(1)],
-        &HashSet::new(),
-        |_| true,
-        |_| Ok(model.clone()),
-        &missed,
-    );
-    assert!(index.models.is_empty());
-    assert_eq!(
-        missed.into_inner().unwrap(),
-        [(record.id.clone(), "being judged by another run")]
-    );
-    assert_eq!(verdicts::known(tmp.path(), record), None);
-    other.keep(
-        tmp.path(),
-        record,
-        &rules::verdict(record, &seen[&record.id], &model),
-    );
-    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
-    assert_eq!((index.models.len(), asked), (1, 0));
-    // A run was stopped or died judging it: it is judged once more, and passes as it would have.
-    let tmp = tempfile::tempdir().unwrap();
-    verdicts::left_by_a_dead_run(tmp.path(), record, 3600, 1);
-    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
-    assert_eq!((index.models.len(), asked), (1, 1));
-    assert!(matches!(
-        verdicts::known(tmp.path(), record),
-        Some(Verdict::Pass(_))
-    ));
-    // The second try died too: the file is refused for good, though it would pass.
-    let tmp = tempfile::tempdir().unwrap();
-    verdicts::left_by_a_dead_run(tmp.path(), record, 3600, 2);
-    let (index, _) = judge_tower(tmp.path(), &list, &seen, &model);
-    assert!(index.models.is_empty());
-    let kept = verdicts::known(tmp.path(), record);
-    assert_eq!(kept, Some(Verdict::Refused(verdicts::UNFINISHED.into())));
-    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
-    assert_eq!((index.models.len(), asked), (0, 0));
-}
-
-/// Another piece that holds the record's marker, and keeps `verdict` when the returned is called.
-fn judging_elsewhere<'a>(
-    dir: &'a Path,
-    record: &'a Record,
-    verdict: Verdict,
-) -> impl Fn() + Sync + 'a {
-    let judging = Mutex::new(verdicts::begin(dir, record).ok());
-    move || {
-        let judging = judging.lock().unwrap().take().unwrap();
-        judging.keep(dir, record, &verdict);
-    }
-}
-
-#[test]
-fn a_piece_that_finds_a_model_being_judged_by_another_looks_again_before_it_counts_as_missed() {
-    let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
-    let record = &list.records[0];
-    let got = |_: &Entry| Ok(model.clone());
-    let job_of = |tmp: &tempfile::TempDir| Decisions::in_dir(&tmp.path().join("job"));
-    // The other piece passes the file: this one picks the verdict up and places the model.
-    let tmp = tempfile::tempdir().unwrap();
-    let job = job_of(&tmp);
-    let pass = rules::verdict(record, &seen[&record.id], &model);
-    let passes = judging_elsewhere(tmp.path(), record, pass);
-    let placed = piece_while(tmp.path(), &list, &seen, &job, &got, &[1], &passes);
-    assert_eq!((placed, job.get(&record.id)), (1, Some(true)));
-    // The other piece refuses it: this one leaves it out, and nothing was missed.
-    let tmp = tempfile::tempdir().unwrap();
-    let job = job_of(&tmp);
-    let refuses = judging_elsewhere(tmp.path(), record, Verdict::Refused("R6 plain box".into()));
-    let placed = piece_while(tmp.path(), &list, &seen, &job, &got, &[1], &refuses);
-    assert_eq!((placed, job.get(&record.id)), (0, None));
-    // The other piece died a moment ago: still no verdict at the second look, so a miss for all.
-    let tmp = tempfile::tempdir().unwrap();
-    let job = job_of(&tmp);
-    verdicts::left_by_a_dead_run(tmp.path(), record, 1, 1);
-    let looks = AtomicUsize::new(0);
-    let counted = |e: &Entry| {
-        looks.fetch_add(1, Ordering::SeqCst);
-        got(e)
-    };
-    let placed = piece_while(tmp.path(), &list, &seen, &job, &counted, &[1], &|| {});
-    assert_eq!((placed, job.get(&record.id)), (0, Some(false)));
-    assert_eq!(looks.swap(0, Ordering::SeqCst), 2);
-    assert_eq!(verdicts::known(tmp.path(), record), None);
-    let later = piece(tmp.path(), &list, &seen, &job, Some(&model), &[1]);
-    assert_eq!(later, 0, "the job is of one mind");
-    // A run that is no piece of a job does not make its pass twice for it.
-    let tmp = tempfile::tempdir().unwrap();
-    verdicts::left_by_a_dead_run(tmp.path(), record, 1, 1);
-    let alone = Decisions::default();
-    let placed = piece_while(tmp.path(), &list, &seen, &alone, &counted, &[1], &|| {});
-    assert_eq!((placed, looks.into_inner()), (0, 1));
-}
-
-#[test]
-fn the_pieces_of_a_job_agree_on_a_model_only_one_of_them_can_judge() {
-    let (list, model, whole) = listed_tower(&[("man_made", "tower")]);
-    let mut record = list.records[0].clone();
-    record.replaced.push(("way".into(), 2));
-    let list = List::of([record]);
-    // The piece east of the seam holds way 2 alone and cannot judge a model it has no verdict on.
-    let part: HashMap<String, Seen> = whole
-        .iter()
-        .map(|(id, s)| {
-            let cut = Seen {
-                whole: false,
-                ..s.clone()
-            };
-            (id.clone(), cut)
-        })
-        .collect();
-    let model = Some(&model[..]);
-    let job_of = |tmp: &tempfile::TempDir| Decisions::in_dir(&tmp.path().join("job"));
-    // East first: the job leaves the model out, and the west piece does not ask for the file.
-    let tmp = tempfile::tempdir().unwrap();
-    let job = job_of(&tmp);
-    let east = piece(tmp.path(), &list, &part, &job, model, &[2]);
-    let west = piece(tmp.path(), &list, &whole, &job, model, &[1, 2]);
-    assert_eq!((east, west), (0, 0));
-    assert!(!tmp.path().join("verdicts").exists(), "never measured");
-    // West first: both place it.
-    let tmp = tempfile::tempdir().unwrap();
-    let job = job_of(&tmp);
-    let west = piece(tmp.path(), &list, &whole, &job, model, &[1, 2]);
-    let east = piece(tmp.path(), &list, &part, &job, model, &[2]);
-    assert_eq!((west, east), (1, 1));
-    // A piece whose download fails decides for the job as well.
-    let tmp = tempfile::tempdir().unwrap();
-    let job = job_of(&tmp);
-    let west = piece(tmp.path(), &list, &whole, &job, None, &[1, 2]);
-    let east = piece(tmp.path(), &list, &whole, &job, model, &[2]);
-    assert_eq!((west, east), (0, 0));
-    // Two runs that are no pieces of a job each go by what they hold.
-    let tmp = tempfile::tempdir().unwrap();
-    let alone = Decisions::default();
-    let east = piece(tmp.path(), &list, &part, &alone, model, &[2]);
-    let west = piece(tmp.path(), &list, &whole, &alone, model, &[1, 2]);
-    assert_eq!((east, west), (0, 1));
-}
-
-#[test]
 fn a_piece_overruled_by_another_makes_its_pass_again_under_the_jobs_decision() {
-    let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
+    let (list, model) = listed_tower();
     let tmp = tempfile::tempdir().unwrap();
     let job = Decisions::in_dir(&tmp.path().join("job"));
     // Another piece decides while this one is at work.
     let passes = AtomicUsize::new(0);
     let pass = || {
-        let missed = Mutex::new(Vec::new());
         let none = HashSet::new();
-        let fetch = |_: &Entry| Ok(model.clone());
-        let index = judged(
-            tmp.path(),
-            &list,
-            &seen,
-            &job,
-            &[way(1)],
-            &none,
-            |_| true,
-            fetch,
-            &missed,
-        );
         let r = prescan_with(
-            &index,
+            &wanted(&list, &job, &[way(1)], &none),
             &[way(1)],
             &none,
             [-1e6, -1e6, 1e6, 1e6],
@@ -1252,7 +934,7 @@ fn a_piece_overruled_by_another_makes_its_pass_again_under_the_jobs_decision() {
             |_| Some(at(0, 0, 0.0)),
         );
         if passes.fetch_add(1, Ordering::SeqCst) == 0 {
-            assert!(!job.settle(&list.records[0].id, false, "not downloaded"));
+            assert!(!job.settle(&list.models[0].id, false, "not built"));
         }
         r
     };
@@ -1265,157 +947,19 @@ fn a_piece_overruled_by_another_makes_its_pass_again_under_the_jobs_decision() {
 }
 
 #[test]
-fn a_model_that_is_refused_is_not_downloaded_again() {
-    // An ordinary building by its tags: the gate holds its blind walls against it.
-    let (list, model, seen) = listed_tower(&[("building", "yes"), ("tourism", "attraction")]);
-    let tmp = tempfile::tempdir().unwrap();
-    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
-    assert_eq!((index.models.len(), asked), (0, 1));
-    let kept = verdicts::known(tmp.path(), &list.records[0]);
-    let Some(Verdict::Refused(why)) = kept else {
-        panic!("{kept:?}");
-    };
-    assert!(why.starts_with("R8 ") && why.contains("blind"), "{why}");
-    for later in [seen.clone(), HashMap::new()] {
-        let (index, asked) = judge_tower(tmp.path(), &list, &later, &model);
-        assert_eq!((index.models.len(), asked), (0, 0));
-    }
-    // A file that cannot be read as a model is refused for good too, and stops nothing.
-    let other = tempfile::tempdir().unwrap();
-    let (list, _, seen) = listed_tower(&[("man_made", "tower")]);
-    let (index, asked) = judge_tower(other.path(), &list, &seen, b"glTF, it says");
-    assert_eq!((index.models.len(), asked), (0, 1));
-    let (_, asked) = judge_tower(other.path(), &list, &seen, &model);
-    assert_eq!(asked, 0);
-}
-
-#[test]
-fn a_model_is_downloaded_only_when_the_map_data_and_its_place_allow() {
-    let tmp = tempfile::tempdir().unwrap();
-    let none = |index: Index, asked: usize, what: &str| {
-        assert_eq!((index.models.len(), asked), (0, 0), "{what}");
-        assert!(
-            !tmp.path().join("verdicts").exists(),
-            "{what}: no verdict is kept"
-        );
-    };
-    // Not notable by its tags: the bake's rule before any download.
-    let (list, model, seen) = listed_tower(&[("building", "yes")]);
-    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
-    none(index, asked, "not notable");
-    // The area holds only a part of its buildings: the bake may have seen what rules it out.
-    let (list, model, mut seen) = listed_tower(&[("man_made", "tower")]);
-    seen.get_mut("15/1/2/tower").unwrap().whole = false;
-    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
-    none(index, asked, "cut by the area's edge");
-    let (index, asked) = judge_tower(tmp.path(), &list, &HashMap::new(), &model);
-    none(index, asked, "no map data");
-    // Its building is claimed by another source, or it stands outside the area.
-    seen.get_mut("15/1/2/tower").unwrap().whole = true;
-    let asked = AtomicUsize::new(0);
-    let fetch = |_: &Entry| {
-        asked.fetch_add(1, Ordering::SeqCst);
-        Ok(model.clone())
-    };
-    let claimed = HashSet::from([("way", 1)]);
-    let index = judged(
-        tmp.path(),
-        &list,
-        &seen,
-        &Decisions::default(),
-        &[way(1)],
-        &claimed,
-        |_| true,
-        fetch,
-        &Mutex::new(Vec::new()),
-    );
-    none(index, asked.load(Ordering::SeqCst), "claimed");
-    let far = |e: &Entry| {
-        assert_eq!(
-            e.bounds,
-            [-30.0, -30.0, 0.0, 42.0, 42.0, 0.0],
-            "its buildings and 30 m"
-        );
-        false
-    };
-    let index = judged(
-        tmp.path(),
-        &list,
-        &seen,
-        &Decisions::default(),
-        &[way(1)],
-        &HashSet::new(),
-        far,
-        fetch,
-        &Mutex::new(Vec::new()),
-    );
-    none(index, asked.load(Ordering::SeqCst), "outside the area");
-    // A download that fails leaves the question open for the next run.
-    let fails = |_: &Entry| Err(Miss::Offline);
-    let index = judged(
-        tmp.path(),
-        &list,
-        &seen,
-        &Decisions::default(),
-        &[way(1)],
-        &HashSet::new(),
-        |_| true,
-        fails,
-        &Mutex::new(Vec::new()),
-    );
-    none(index, 0, "not downloaded");
-    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
-    assert_eq!((index.models.len(), asked), (1, 1));
-}
-
-#[test]
-fn a_model_judged_by_a_run_is_placed_where_its_buildings_stand() {
-    use clap::Parser;
-    let _floor = crate::world_editor::FLOOR_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
-    let tmp = tempfile::tempdir().unwrap();
-    // The file is in the cache, as after its download.
-    std::fs::write(
-        tmp.path().join(format!("{}.glb", list.records[0].sha256)),
-        &model,
-    )
-    .unwrap();
-    let args = crate::args::Args::parse_from([
-        "arnis".to_string(),
-        "--bbox=51.8335,6.6119,51.8352,6.6147".to_string(),
-    ]);
-    let ll = args.bbox.unwrap();
-    crate::net::set_offline(true);
-    let runs: Vec<PrescanResult> = [&seen, &HashMap::new()]
-        .into_iter()
-        .map(|seen| {
-            prescan_cached(
-                tmp.path(),
-                &list,
-                seen,
-                &Decisions::default(),
-                &[way(1)],
-                &HashSet::new(),
-                ll,
-                &args,
-            )
-        })
-        .collect();
-    crate::net::set_offline(false);
-    for r in &runs {
-        assert_eq!(r.placement_count(), 1);
-        assert_eq!(r.suppressed_ids, HashSet::from([("way", 1)]));
-    }
-    let blocks = |r: &PrescanResult| r.placements[0].voxels.clone();
-    assert_eq!(
-        blocks(&runs[0]),
-        blocks(&runs[1]),
-        "the same blocks from the kept verdict"
-    );
-    let high = blocks(&runs[0]).iter().map(|(p, _)| p[1]).max().unwrap();
-    assert!((23..=24).contains(&high), "24 m tall: {high}");
+fn a_model_is_wanted_where_a_building_of_it_stands_that_no_other_source_has_taken() {
+    let (list, _) = listed_tower();
+    let free = Decisions::default();
+    let none = HashSet::new();
+    let ids = |index: Index| index.models.len();
+    assert_eq!(ids(wanted(&list, &free, &[way(7)], &none)), 0, "not here");
+    // The area holds one of its two buildings: wanted, as with both.
+    assert_eq!(ids(wanted(&list, &free, &[way(2)], &none)), 1);
+    assert_eq!(ids(wanted(&list, &free, &[way(1), way(2)], &none)), 1);
+    // A building of it that another source builds takes the model out.
+    let taken = HashSet::from([("way", 2)]);
+    assert_eq!(ids(wanted(&list, &free, &[way(1), way(2)], &taken)), 0);
+    assert_eq!(ids(wanted(&list, &free, &[way(1)], &taken)), 1);
 }
 
 #[test]
@@ -1658,7 +1202,7 @@ fn in_a_turned_and_scaled_world_the_model_lands_on_its_outline() {
     }
 }
 
-/// Run by the catalogue bake: `ARNIS_CATALOGUE_MEASURE=<list.json>` names GLBs and their index
+/// For tuning the look rules: `ARNIS_CATALOGUE_MEASURE=<list.json>` names GLBs and their list
 /// entries; the gate's measures of each are written beside it.
 #[test]
 #[ignore]

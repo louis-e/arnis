@@ -133,6 +133,22 @@ fn with_causes(e: &dyn std::error::Error) -> String {
     out
 }
 
+/// A query that is no area's, asked of the instances a run asks, in order: the first whole answer.
+pub(crate) fn ask_overpass(query: &str, timeout_secs: u64) -> Result<String, String> {
+    let mut last = String::from("no Overpass instance to ask");
+    for url in overpass_urls() {
+        let body = download_with_reqwest(&url, query, timeout_secs).map_err(|e| e.to_string());
+        match body.and_then(|b| match parse_overpass_response(&b) {
+            Ok(_) => Ok(b),
+            Err(e) => Err(e.message().to_string()),
+        }) {
+            Ok(body) => return Ok(body),
+            Err(why) => last = why,
+        }
+    }
+    Err(last)
+}
+
 /// Function to download data using `curl`
 fn download_with_curl(url: &str, query: &str) -> io::Result<String> {
     let output: std::process::Output = Command::new("curl").args(curl_args(url, query)).output()?;

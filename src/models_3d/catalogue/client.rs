@@ -1,5 +1,5 @@
-//! Requests to the catalogue's host: model files kept by checksum and the pages of its list, one
-//! at a time, never in a run's way.
+//! Requests for the catalogue: model files kept by checksum, one at a time and never in a run's
+//! way, the judged list from where it is published, and the pages of the catalogue's API for the bake.
 
 use crate::elevation::cache::{missing_marker_holds, write_atomic};
 use crate::models_3d::catalogue::index::Entry;
@@ -236,7 +236,53 @@ fn downloads_end() -> Instant {
         .get_or_insert_with(|| Instant::now() + RUN_ALLOWANCE)
 }
 
-/// One page of the catalogue's list, as text of `cap` bytes at most, done by `deadline`.
+/// What asking for the judged list brought.
+pub(super) enum Got {
+    /// The list is the one whose tag was sent.
+    Same,
+    New {
+        text: String,
+        etag: String,
+    },
+}
+
+/// The judged list at `url` unless it still carries `etag`, `cap` bytes at most, done by `deadline`.
+pub(super) fn get_list(url: &str, etag: &str, deadline: Instant, cap: u64) -> Result<Got, String> {
+    let client = client()?;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let _permit = crate::net::request_permit_within(left()).ok_or("no free request slot")?;
+    if left().is_zero() {
+        return Err("out of time".into());
+    }
+    let mut request = client.get(url).timeout(left());
+    if !etag.is_empty() {
+        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    let resp = request.send().map_err(|e| crate::net::failure_kind(&e))?;
+    if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(Got::Same);
+    }
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let tag = resp.headers().get(reqwest::header::ETAG);
+    let etag = tag
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    match read_body(resp, cap, Some(deadline)) {
+        Ok(Body::Whole(bytes)) => {
+            let text = String::from_utf8(bytes).map_err(|_| "not text".to_string())?;
+            Ok(Got::New { text, etag })
+        }
+        Ok(Body::TooLong) => Err("too long".into()),
+        Ok(Body::TooSlow) => Err("too slow".into()),
+        Err(_) if left().is_zero() => Err("too slow".into()),
+        Err(_) => Err("broken off".into()),
+    }
+}
+
+/// One page of the catalogue's API, as text of `cap` bytes at most, done by `deadline`.
 pub(super) fn get_text(
     url: &str,
     deadline: Instant,
@@ -302,13 +348,29 @@ pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
     fetch_with(dir, entry, &rules)
 }
 
+/// The model's file as `dir` holds it, if that is the file the list names.
+pub(super) fn held_glb(dir: &Path, entry: &Entry) -> Option<Vec<u8>> {
+    let bytes = fs::read(dir.join(format!("{}.glb", cache_key(&entry.sha256)))).ok()?;
+    (is_glb(&bytes) && is_listed(&bytes, entry)).then_some(bytes)
+}
+
+/// `fetch_glb_in` for the bake, which has no run to hold up: no end to its downloads.
+pub(super) fn fetch_glb_unhurried(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
+    let rules = Rules {
+        host: &HOST_STATE,
+        allowed: on_catalogue_host,
+        budget: budget_for(entry.bytes),
+        head: None,
+        gap: GAP,
+        end: Some(Instant::now() + Duration::from_secs(24 * 3600)),
+    };
+    fetch_with(dir, entry, &rules)
+}
+
 fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss> {
     let key = cache_key(&entry.sha256);
     let path = dir.join(format!("{key}.glb"));
-    let held = || {
-        let bytes = fs::read(&path).ok()?;
-        (is_glb(&bytes) && is_listed(&bytes, entry)).then_some(bytes)
-    };
+    let held = || held_glb(dir, entry);
     if let Some(bytes) = held() {
         let mut run = this_run();
         run.1.cached += 1;

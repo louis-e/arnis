@@ -1,15 +1,15 @@
-use super::super::client::tests::{ok_body, serve_with};
-use super::super::index::tests::{one, way, SUM};
+use super::super::index::tests::{one, way};
 use super::*;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const DAY: u64 = 24 * 3600;
 const T0: u64 = 1_800_000_000;
 
-fn seed_of(models: &[String], rest: &str) -> String {
+fn list_of(models: &[String], rest: &str) -> String {
     format!(
-        r#"{{"version": 3, "rules": {RULES}, "models": [{}]{rest}}}"#,
+        r#"{{"version": 3, "rules": 1, "models": [{}]{rest}}}"#,
         models.join(",")
     )
 }
@@ -18,32 +18,41 @@ fn measured(extra: &str) -> String {
     one(&format!(r#", "bounds": [0, 0, 0, 1, 1, 1]{extra}"#))
 }
 
+/// A list of `n` models as of `as_of`.
+fn listing(n: u64, as_of: &str) -> String {
+    let models: Vec<String> = (1..=n)
+        .map(|i| measured(&way(i)).replace("15/1/2/a", &format!("15/1/2/m{i}")))
+        .collect();
+    list_of(&models, &format!(r#", "as_of": "{as_of}""#))
+}
+
+fn ids(list: &List) -> Vec<&str> {
+    list.index.models.iter().map(|e| e.id.as_str()).collect()
+}
+
 #[test]
-fn the_built_in_list_loads_whole_with_a_verdict_on_every_file() {
-    let seed = Seed::read(SEED);
+fn the_built_in_list_loads_whole() {
+    let seed = Judged::read(SEED);
     assert_eq!(seed.notes, Vec::<String>::new(), "no entry is left out");
     let raw: serde_json::Value = serde_json::from_str(SEED).unwrap();
     assert!(raw["as_of"].as_str().is_some_and(|s| !s.is_empty()));
-    assert_eq!(raw["models"].as_array().unwrap().len(), seed.records.len());
-    assert!(!seed.records.is_empty());
-    for r in &seed.records {
+    assert_eq!(raw["models"].as_array().unwrap().len(), seed.models.len());
+    assert!(!seed.models.is_empty());
+    for (r, _) in &seed.models {
         assert!(!r.replaced.is_empty() && !r.credit.is_empty(), "{}", r.id);
-        let verdict = seed.verdicts.get(&r.verdict_key());
-        assert!(matches!(verdict, Some(Verdict::Pass(_))), "{}", r.id);
     }
-    let refused = seed
-        .verdicts
-        .values()
-        .filter(|v| matches!(v, Verdict::Refused(_)));
-    assert_eq!(refused.count(), raw["refused"].as_object().unwrap().len());
-    assert!(
-        seed.verdicts.len() > seed.records.len(),
-        "refused files too"
+    assert_eq!(
+        seed.refused.len(),
+        raw["refused"].as_object().unwrap().len()
     );
     assert_eq!(
-        List::of(seed.records).records.len(),
-        raw["models"].as_array().unwrap().len()
+        seed.verdicts().count(),
+        seed.models.len() + seed.refused.len()
     );
+    assert_eq!(seed.rules, u64::from(super::super::rules::RULES));
+    let list = newest(None, &seed);
+    assert_eq!(list.index.models.len(), seed.models.len());
+    assert!(ids(&list).is_sorted());
 }
 
 #[test]
@@ -51,7 +60,7 @@ fn the_credits_page_names_every_licence_and_credit_of_the_built_in_list() {
     let page = include_str!("../../../gui/js/license.js");
     let start = page.find("ImmersiveMap Building Models").unwrap();
     let entry = &page[start..start + page[start..].find("</div>").unwrap()];
-    for r in &SEED_LIST.records {
+    for (r, _) in &SEED_LIST.models {
         assert!(entry.contains(&r.license_url), "{}", r.license_url);
         assert!(entry.contains(&r.license), "{}", r.license);
         assert!(entry.contains(&r.credit), "{}", r.credit);
@@ -59,7 +68,7 @@ fn the_credits_page_names_every_licence_and_credit_of_the_built_in_list() {
 }
 
 #[test]
-fn a_seed_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
+fn a_list_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
     let bad = [
         measured(&way(1)).replace(r#", "bytes": 12"#, ""),
         measured(&way(2)).replace("https://immersivemap.dev/api", "https://example.org/api"),
@@ -74,101 +83,93 @@ fn a_seed_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
         r#"{}, "kind": "worship", "later": [1]"#,
         way(21)
     )));
-    let seed = Seed::read(&seed_of(
+    let list = Judged::read(&list_of(
         &models,
         r#", "refused": {"ab.cd": "R3 height"}, "more": 1"#,
     ));
-    assert_eq!(seed.records.len(), 2);
-    assert_eq!(seed.notes.len(), bad.len(), "{:?}", seed.notes);
-    assert!(seed.notes[1].contains("address") && seed.notes[2].contains("licence"));
-    assert!(seed.notes[3].contains("bounds"), "a model without measures");
-    let line = seed.said().unwrap();
+    assert_eq!(list.models.len(), 2);
+    assert_eq!(list.notes.len(), bad.len(), "{:?}", list.notes);
+    assert!(list.notes[1].contains("address") && list.notes[2].contains("licence"));
+    assert!(list.notes[3].contains("bounds"), "a model without measures");
+    let line = list.said("Catalogue list").unwrap();
     assert!(
         line.contains("6 left out") && !line.contains('\n'),
         "{line}"
     );
-    assert_eq!(seed.verdicts.len(), 3);
     assert_eq!(
-        seed.verdicts.get("ab.cd"),
-        Some(&Verdict::Refused("R3 height".into()))
+        list.refused.get("ab.cd").map(String::as_str),
+        Some("R3 height")
     );
-    let list = List::of(seed.records);
-    assert_eq!(list.models_for("way", 20), &[0]);
-    assert_eq!(list.models_for("way", 21), &[1]);
-    assert!(list.models_for("way", 3).is_empty());
+    assert_eq!(list.verdicts().count(), 3);
+    let index = Index::of(list.entries());
+    assert_eq!(index.models_for("way", 20), &[0]);
+    assert_eq!(index.models_for("way", 21), &[1]);
+    assert!(index.models_for("way", 3).is_empty());
 }
 
 #[test]
-fn a_seed_of_another_version_or_no_seed_reads_as_empty_and_says_so() {
-    let whole = seed_of(&[measured(&way(1))], "");
+fn a_list_of_another_version_or_no_list_reads_as_empty_and_says_so() {
+    let whole = list_of(&[measured(&way(1))], "");
     let v2 = whole.replace(r#""version": 3"#, r#""version": 2"#);
     for raw in [v2.as_str(), "", "<html>", "[]", "null", "{}"] {
-        let seed = Seed::read(raw);
-        assert!(seed.records.is_empty() && seed.verdicts.is_empty(), "{raw}");
-        let line = seed.said().unwrap_or_default();
+        let list = Judged::read(raw);
+        assert!(list.models.is_empty() && list.refused.is_empty(), "{raw}");
+        let line = list.said("Built-in catalogue list").unwrap_or_default();
         assert!(
             line.starts_with("Built-in catalogue list not used"),
             "{raw}: {line}"
         );
     }
-    assert!(Seed::read(&v2).said().unwrap().contains("version 2"));
-    let seed = Seed::read(&whole);
+    assert!(Judged::read(&v2).said("L").unwrap().contains("version 2"));
+    let list = Judged::read(&whole);
     assert_eq!(
-        (seed.records.len(), seed.verdicts.len(), seed.said()),
+        (list.models.len(), list.rules, list.said("L")),
         (1, 1, None)
     );
-    // Verdicts reached under other rules are not read; the models are, to be judged afresh.
-    let other = whole.replace(&format!(r#""rules": {RULES}"#), r#""rules": 0"#);
-    let seed = Seed::read(&other);
-    assert_eq!((seed.records.len(), seed.verdicts.len()), (1, 0));
 }
 
-fn api_model(id: &str, sum: char, updated: &str) -> serde_json::Value {
-    let sha = SUM.replace("aa", &format!("{sum}{sum}"));
-    serde_json::json!({
-        "id": id, "name": id, "nameEn": null, "lat": 1.0, "lon": 2.0,
-        "osm": [{"type": "way", "id": 7}], "updated": updated, "license": "CC0 1.0",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "credit": "ImmersiveMap contributors", "page": "https://immersivemap.dev/models/1/2/a/",
-        "files": {"high": {"url": format!("https://immersivemap.dev/api/models/files/{sha}.glb"),
-            "sha256": sha, "bytes": 12}}
-    })
-}
+/// What a request for the list is answered with: the status, a tag, a body.
+type Reply = (&'static str, &'static str, String);
+type Tags = Arc<Mutex<Vec<Option<String>>>>;
 
-fn answer(
-    as_of: &str,
-    models: &[serde_json::Value],
-    removed: &[&str],
-    next: Option<String>,
-) -> Vec<u8> {
-    let body = serde_json::json!({"about": "a", "asOf": as_of, "models": models,
-        "removed": removed, "next": next});
-    ok_body(body.to_string().as_bytes())
-}
-
-/// A list server: `reply(path, base)` is the raw answer to each request; the base URL and the
-/// paths asked for.
+/// A host for the list: `reply` answers each request from the tag it sent, or writes its own
+/// answer; the address, and the tags of the requests made.
 fn serve_list(
-    reply: impl Fn(&str, &str) -> Vec<u8> + Send + 'static,
-) -> (Api, Arc<Mutex<Vec<String>>>) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let (log, base_slot) = (asked.clone(), Arc::new(Mutex::new(String::new())));
-    let slot = base_slot.clone();
-    let base = serve_with(move |path, s| {
-        log.lock().unwrap().push(path.to_string());
-        let base = slot.lock().unwrap().clone();
-        let _ = s.write_all(&reply(path, &base));
+    reply: impl Fn(Option<&str>, &mut TcpStream) -> Option<Reply> + Send + 'static,
+) -> (Api, Tags) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let asked = Tags::default();
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let tag = req.lines().find_map(|l| {
+                let (name, value) = l.split_once(": ")?;
+                name.eq_ignore_ascii_case("if-none-match")
+                    .then(|| value.to_string())
+            });
+            log.lock().unwrap().push(tag.clone());
+            if let Some((status, etag, body)) = reply(tag.as_deref(), &mut s) {
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(body.as_bytes());
+            }
+        }
     });
-    *base_slot.lock().unwrap() = base.clone();
     (api_at(&base), asked)
 }
 
 fn api_at(base: &str) -> Api {
     Api {
-        url: format!("{base}/api/models"),
-        allowed: |u| u.starts_with("http://127.0.0.1:"),
+        url: format!("{base}/model_catalogue.json"),
         deadline: Duration::from_millis(1500),
-        gap: Duration::ZERO,
         known: 0,
     }
 }
@@ -179,118 +180,91 @@ fn floor() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// Two pages of two and one models.
-fn two_pages(path: &str, base: &str) -> Vec<u8> {
-    let (a, b, c) = (
-        api_model("15/1/1/a", 'a', "t1"),
-        api_model("15/1/1/b", 'b', "t2"),
-        api_model("15/1/1/c", 'c', "t3"),
-    );
-    match path {
-        "/api/models" => answer(
-            "T1",
-            &[a, b],
-            &[],
-            Some(format!("{base}/api/models?after=b")),
-        ),
-        "/api/models?after=b" => answer("T1b", &[c], &[], None),
-        _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
-    }
+fn as_of(text: &Option<String>) -> String {
+    let text = text.as_deref();
+    text.map_or(String::new(), |t| Judged::read(t).as_of)
 }
 
 #[test]
-fn the_first_request_reads_every_page_and_the_next_day_asks_only_what_changed() {
+fn the_list_is_asked_for_once_a_day_and_an_unchanged_one_is_not_sent_again() {
     let _floor = floor();
-    let (api, asked) = serve_list(|path, base| {
-        if path == "/api/models?since=T1" {
-            let changed = api_model("15/1/1/b", 'd', "t9");
-            let new = api_model("15/1/1/e", 'e', "t9");
-            let same = api_model("15/1/1/c", 'c', "t3");
-            let gone = serde_json::json!({"id": "15/1/1/a"});
-            let body = serde_json::json!({"asOf": "T2", "models": [changed, new, same],
-                "removed": [gone, "15/9/9/never-had"], "next": null});
-            return ok_body(body.to_string().as_bytes());
-        }
-        two_pages(path, base)
+    let day = Arc::new(AtomicUsize::new(1));
+    let now = day.clone();
+    let (api, asked) = serve_list(move |tag, _| {
+        let (etag, body) = match now.load(Ordering::SeqCst) {
+            1 => ("\"v1\"", listing(4, "T1")),
+            _ => ("\"v2\"", listing(5, "T2")),
+        };
+        Some(match tag == Some(etag) {
+            true => ("304 Not Modified", etag, String::new()),
+            false => ("200 OK", etag, body),
+        })
     });
     let tmp = tempfile::tempdir().unwrap();
-    let (state, line) = current(tmp.path(), &api, T0, true);
-    assert!(state.complete && !state.failed && state.next.is_none());
-    assert_eq!((state.as_of.as_str(), state.models.len()), ("T1", 3));
-    assert!(line.unwrap().contains("3 models as of T1"));
-    assert_eq!(asked.lock().unwrap().len(), 2, "one request a page");
-    // Within the day nothing is asked, by this run or any other reading the folder.
-    for later in [T0 + 1, T0 + DAY - 1] {
-        let (again, line) = current(tmp.path(), &api, later, true);
-        assert_eq!((again, line), (state.clone(), None));
-    }
-    assert_eq!(asked.lock().unwrap().len(), 2);
-    let (state, line) = current(tmp.path(), &api, T0 + DAY, true);
-    assert_eq!(
-        asked.lock().unwrap().last().unwrap(),
-        "/api/models?since=T1"
-    );
+    let (text, line) = current(tmp.path(), &api, T0, true);
+    assert_eq!(as_of(&text), "T1");
+    assert_eq!(line.unwrap(), "Catalogue list read: 4 models as of T1");
+    assert_eq!(*asked.lock().unwrap(), [None], "one request, no tag yet");
+    // The same day nothing is asked, in this run or another.
+    let (text, line) = current(tmp.path(), &api, T0 + DAY - 1, true);
+    assert_eq!((as_of(&text).as_str(), line), ("T1", None));
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    // A day later the tag goes along and the list is not sent again.
+    let (text, line) = current(tmp.path(), &api, T0 + DAY, true);
+    assert_eq!(as_of(&text), "T1");
+    assert_eq!(line.unwrap(), "Catalogue list unchanged since T1");
+    assert_eq!(asked.lock().unwrap()[1].as_deref(), Some("\"v1\""));
+    // A new list replaces the old.
+    day.store(2, Ordering::SeqCst);
+    let (text, line) = current(tmp.path(), &api, T0 + 2 * DAY, true);
+    assert_eq!(as_of(&text), "T2");
+    assert!(line.unwrap().contains("5 models as of T2"));
     assert_eq!(asked.lock().unwrap().len(), 3);
-    let line = line.unwrap();
-    assert!(line.contains("as of T2: 2 changed, 1 removed"), "{line}");
-    let ids: Vec<&str> = state.models.keys().map(String::as_str).collect();
-    assert_eq!(ids, ["15/1/1/b", "15/1/1/c", "15/1/1/e"]);
-    assert!(
-        state.models["15/1/1/b"].sha256.ends_with("dd"),
-        "the new file"
-    );
-    assert_eq!((state.as_of.as_str(), state.tried_at), ("T2", T0 + DAY));
-    assert_eq!(list_of(state).records.len(), 3);
-    // Offline nothing is asked however old the list is.
-    let (_, line) = current(tmp.path(), &api, T0 + 9 * DAY, false);
-    assert_eq!((line, asked.lock().unwrap().len()), (None, 3));
+    // Offline nothing is asked, however old the list.
+    let (text, line) = current(tmp.path(), &api, T0 + 9 * DAY, false);
+    assert_eq!((as_of(&text).as_str(), line), ("T2", None));
+    assert_eq!(asked.lock().unwrap().len(), 3);
+    // A list lost from the folder is asked for whole, whatever tag was kept.
+    std::fs::remove_file(tmp.path().join(FILE)).unwrap();
+    let (text, _) = current(tmp.path(), &api, T0 + 9 * DAY, true);
+    assert_eq!(as_of(&text), "T2");
+    assert_eq!(asked.lock().unwrap()[3], None);
 }
 
-/// A refresh that fails says so in one line, keeps the run on the built-in list, is over within
-/// its deadline and is not tried again for six hours.
+/// A try against `api` fails with `why`, leaves the list at hand and waits six hours.
 fn fails(api: &Api, asked: impl Fn() -> usize, why: &str) {
     let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join(FILE), listing(4, "T1")).unwrap();
     let started = Instant::now();
-    let (state, line) = current(tmp.path(), api, T0, true);
-    let took = started.elapsed();
-    assert!(
-        took < api.deadline + Duration::from_millis(700),
-        "{why}: {took:?}"
-    );
+    let (text, line) = current(tmp.path(), api, T0, true);
+    assert!(started.elapsed() < api.deadline + Duration::from_millis(700));
     let line = line.unwrap();
     assert!(
-        line.contains("not refreshed") && line.contains("built-in list") && !line.contains('\n'),
-        "{why}: {line}"
+        line.starts_with("Catalogue list not refreshed (") && line.contains(why),
+        "{line}"
     );
-    assert!(line.contains(why), "{why}: {line}");
-    assert!(
-        !line.contains("127.0.0.1"),
-        "no address in the output: {line}"
-    );
-    assert!(state.failed && !state.complete, "{why}");
-    let seed = SEED_LIST.records.len();
-    assert_eq!(
-        list_of(state).records.len(),
-        seed,
-        "{why}: the built-in list"
-    );
+    assert!(line.ends_with("asked again in 6 hours") && !line.contains('\n'));
+    assert_eq!(as_of(&text), "T1", "the list at hand stays");
     let before = asked();
     let (_, line) = current(tmp.path(), api, T0 + RETRY_SECS - 1, true);
-    assert_eq!((line, asked()), (None, before), "{why}: not asked again");
+    assert_eq!((line, asked()), (None, before), "not asked again at once");
     let (_, line) = current(tmp.path(), api, T0 + RETRY_SECS, true);
-    // Only a try says this line; a host that is down or stalled counts no request.
-    assert!(
-        line.is_some_and(|l| l.contains("not refreshed")),
-        "{why}: asked after six hours"
-    );
+    assert!(line.is_some() && asked() >= before);
+    // With no list at hand either, the run has the built-in one.
+    if why != "too few models" {
+        let bare = tempfile::tempdir().unwrap();
+        let (text, line) = current(bare.path(), api, T0, true);
+        assert!(text.is_none() && line.is_some());
+        assert!(!newest(text, &SEED_LIST).index.models.is_empty());
+    }
 }
 
 #[test]
-fn a_host_that_is_down_or_answers_with_an_error_leaves_the_built_in_list() {
+fn a_host_that_is_down_or_answers_with_an_error_leaves_the_list_at_hand() {
     let _floor = floor();
     let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
     };
     fails(
         &api_at(&format!("http://127.0.0.1:{port}")),
@@ -302,8 +276,7 @@ fn a_host_that_is_down_or_answers_with_an_error_leaves_the_built_in_list() {
         "404 Not Found",
         "429 Too Many Requests",
     ] {
-        let head = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
-        let (api, asked) = serve_list(move |_, _| head.clone().into_bytes());
+        let (api, asked) = serve_list(move |_, _| Some((status, "\"e\"", String::new())));
         fails(&api, move || asked.lock().unwrap().len(), &status[..3]);
     }
 }
@@ -311,467 +284,193 @@ fn a_host_that_is_down_or_answers_with_an_error_leaves_the_built_in_list() {
 #[test]
 fn a_host_that_stalls_or_trickles_is_given_up_at_the_deadline() {
     let _floor = floor();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let count = hits.clone();
-    let base = serve_with(move |_, _| {
-        count.fetch_add(1, Ordering::SeqCst);
+    let (api, asked) = serve_list(|_, _| {
         std::thread::sleep(Duration::from_secs(4));
+        None
     });
-    let seen = hits.clone();
-    fails(
-        &api_at(&base),
-        move || seen.load(Ordering::SeqCst),
-        "timeout",
-    );
+    fails(&api, move || asked.lock().unwrap().len(), "timeout");
     // A right answer, a byte every 20 ms: no read stalls, and it would take a minute.
-    let hits = Arc::new(AtomicUsize::new(0));
-    let count = hits.clone();
-    let base = serve_with(move |path, s| {
-        count.fetch_add(1, Ordering::SeqCst);
-        let whole = two_pages(path, "http://127.0.0.1:1");
-        let head = whole.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-        let _ = s.write_all(&whole[..head]);
-        for &b in &whole[head..] {
+    let (api, asked) = serve_list(|_, s| {
+        let body = listing(4, "T2");
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        let _ = s.write_all(head.as_bytes());
+        for b in body.bytes() {
             if s.write_all(&[b]).and_then(|_| s.flush()).is_err() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        None
     });
-    fails(
-        &api_at(&base),
-        move || hits.load(Ordering::SeqCst),
-        "too slow",
-    );
+    fails(&api, move || asked.lock().unwrap().len(), "too slow");
 }
 
 #[test]
-fn a_body_that_is_not_a_list_leaves_the_built_in_list() {
+fn a_body_that_is_no_list_or_a_list_that_collapsed_leaves_the_list_at_hand() {
     let _floor = floor();
-    let bodies: [&[u8]; 6] = [
-        b"<html>maintenance</html>",
-        b"",
-        b"{}",
-        br#"{"asOf": "T1"}"#,
-        br#"{"asOf": "T1", "models": [], "next": 7}"#,
-        &[0xff, 0xfe, 0x00, 0x01],
+    let bodies = [
+        "<html>maintenance</html>".to_string(),
+        String::new(),
+        "{}".to_string(),
+        listing(4, "T2").replace(r#""version": 3"#, r#""version": 4"#),
+        list_of(&[], r#", "as_of": "T2""#),
     ];
     for body in bodies {
-        let (api, asked) = serve_list(move |_, _| ok_body(body));
-        fails(&api, move || asked.lock().unwrap().len(), "not ");
+        let (api, asked) = serve_list(move |_, _| Some(("200 OK", "\"e\"", body.clone())));
+        fails(&api, move || asked.lock().unwrap().len(), "it ");
     }
-    // An entry this build cannot read is left out; the list stands.
-    let (api, _) = serve_list(|_, _| {
-        let odd = serde_json::json!({"id": "15/1/1/odd", "files": 3});
-        answer("T1", &[odd, api_model("15/1/1/a", 'a', "t1")], &[], None)
-    });
+    // Under half the models of the list at hand: not the catalogue.
+    let (api, asked) = serve_list(|_, _| Some(("200 OK", "\"e\"", listing(1, "T2"))));
+    fails(&api, move || asked.lock().unwrap().len(), "too few models");
+    // Half of them is a list, and so is a first list half as long as the built-in one.
+    let (api, _) = serve_list(|_, _| Some(("200 OK", "\"e\"", listing(2, "T2"))));
     let tmp = tempfile::tempdir().unwrap();
-    let (state, _) = current(tmp.path(), &api, T0, true);
-    assert!(state.complete);
-    assert_eq!(state.models.len(), 1);
-}
-
-#[test]
-fn pages_that_never_end_or_lead_elsewhere_are_given_up() {
-    let _floor = floor();
-    let n = Arc::new(AtomicUsize::new(0));
-    let (api, asked) = serve_list(move |_, base| {
-        let i = n.fetch_add(1, Ordering::SeqCst);
-        let m = api_model(&format!("15/1/1/m{i}"), 'a', "t");
-        answer(
-            "T1",
-            &[m],
-            &[],
-            Some(format!("{base}/api/models?after={i}")),
-        )
-    });
-    let api = Api {
-        deadline: Duration::from_secs(5),
+    std::fs::write(tmp.path().join(FILE), listing(4, "T1")).unwrap();
+    assert_eq!(as_of(&current(tmp.path(), &api, T0, true).0), "T2");
+    let bare = tempfile::tempdir().unwrap();
+    let short = Api {
+        known: 5,
+        url: api.url.clone(),
         ..api
     };
-    let count = asked.clone();
-    fails(
-        &api,
-        move || count.lock().unwrap().len(),
-        "pages do not end",
-    );
-    assert!(asked.lock().unwrap().len() <= 2 * MAX_PAGES as usize);
-    // A page on another host is not asked for.
-    let (elsewhere, other_asked) = serve_list(two_pages);
-    let other = format!("{}?elsewhere=1", elsewhere.url);
-    let (mut api, asked) = serve_list(move |_, _| {
-        answer(
-            "T1",
-            &[api_model("15/1/1/a", 'a', "t")],
-            &[],
-            Some(other.clone()),
-        )
-    });
-    api.allowed = |u| u.starts_with("http://127.0.0.1:") && !u.contains("elsewhere");
-    let tmp = tempfile::tempdir().unwrap();
-    let (state, line) = current(tmp.path(), &api, T0, true);
-    assert!(state.failed && line.unwrap().contains("not at the catalogue's address"));
+    let (text, line) = current(bare.path(), &short, T0, true);
+    assert!(text.is_none() && line.unwrap().contains("too few models"));
+    let enough = Api { known: 4, ..short };
     assert_eq!(
-        (
-            asked.lock().unwrap().len(),
-            other_asked.lock().unwrap().len()
-        ),
-        (1, 0)
+        as_of(&current(bare.path(), &enough, T0 + DAY, true).0),
+        "T2"
     );
-    for (url, ok) in [
-        ("https://immersivemap.dev/api/models", true),
-        ("https://immersivemap.dev/api/models?after=a%7Cb", true),
-        ("https://immersivemap.dev/api/models/materials", false),
-        ("http://immersivemap.dev/api/models", false),
-        ("https://example.org/api/models", false),
-    ] {
-        assert_eq!(on_the_list(url), ok, "{url}");
-    }
-}
-
-#[test]
-fn a_full_list_broken_off_goes_on_where_it_stopped_and_a_failed_update_keeps_the_list() {
-    let _floor = floor();
-    let broken = Arc::new(AtomicUsize::new(1));
-    let fail = broken.clone();
-    let (api, asked) = serve_list(move |path, base| {
-        let down = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_vec();
-        match (path, fail.load(Ordering::SeqCst)) {
-            ("/api/models?after=b", 1) => down,
-            (p, 2) if p.contains("since") => down,
-            (p, _) if p.contains("since") => answer("T3", &[], &["15/1/1/c"], None),
-            _ => two_pages(path, base),
+    // A longer answer than any list is not read to its end.
+    let (api, asked) = serve_list(|_, s| {
+        let long = MAX_LIST_BYTES + 1;
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {long}\r\n\r\n");
+        let _ = s.write_all(head.as_bytes());
+        let chunk = [b' '; 65_536];
+        for _ in 0..=long / chunk.len() as u64 {
+            if s.write_all(&chunk).is_err() {
+                break;
+            }
         }
+        None
     });
-    let tmp = tempfile::tempdir().unwrap();
-    let (state, line) = current(tmp.path(), &api, T0, true);
-    assert!(line.unwrap().contains("built-in list"));
-    assert!(!state.complete && state.models.len() == 2 && state.next.is_some());
-    assert_eq!(list_of(state).records.len(), SEED_LIST.records.len());
-    broken.store(2, Ordering::SeqCst);
-    let (state, _) = current(tmp.path(), &api, T0 + RETRY_SECS, true);
-    assert_eq!(
-        asked.lock().unwrap().len(),
-        3,
-        "only the page that was missing"
-    );
-    assert_eq!(asked.lock().unwrap()[2], "/api/models?after=b");
-    assert!(state.complete && state.models.len() == 3 && state.as_of == "T1");
-    // A failed update keeps the list as it was and says which list the run uses.
-    let (kept, line) = current(tmp.path(), &api, T0 + RETRY_SECS + DAY, true);
-    let line = line.unwrap();
-    assert!(
-        line.contains("not refreshed (HTTP 503): using the list of T1"),
-        "{line}"
-    );
-    assert!(kept.complete && kept.failed && kept.models == state.models && kept.as_of == "T1");
-    assert_eq!(list_of(kept).records.len(), 3);
-    broken.store(0, Ordering::SeqCst);
-    let (state, _) = current(tmp.path(), &api, T0 + 2 * RETRY_SECS + DAY, true);
-    assert_eq!((state.as_of.as_str(), state.models.len()), ("T3", 2));
+    fails(&api, move || asked.lock().unwrap().len(), "too long");
 }
 
 #[test]
-fn several_runs_started_together_ask_once_and_a_cache_that_cannot_be_written_leaves_the_built_in_list(
-) {
+fn several_runs_started_together_ask_once_and_a_folder_that_cannot_be_written_asks_nothing() {
     let _floor = floor();
-    let (api, asked) = serve_list(|path, base| {
+    let (api, asked) = serve_list(|_, _| {
         std::thread::sleep(Duration::from_millis(150));
-        two_pages(path, base)
+        Some(("200 OK", "\"v1\"", listing(3, "T1")))
     });
     let tmp = tempfile::tempdir().unwrap();
-    let got: Vec<usize> = std::thread::scope(|s| {
+    let got: Vec<String> = std::thread::scope(|s| {
         let runs: Vec<_> = (0..4)
-            .map(|_| s.spawn(|| current(tmp.path(), &api, T0, true).0.models.len()))
+            .map(|_| s.spawn(|| as_of(&current(tmp.path(), &api, T0, true).0)))
             .collect();
         runs.into_iter().map(|r| r.join().unwrap()).collect()
     });
-    assert_eq!(got, [3, 3, 3, 3], "every run reads the one answer");
-    assert_eq!(asked.lock().unwrap().len(), 2);
+    assert_eq!(
+        got,
+        ["T1", "T1", "T1", "T1"],
+        "every run reads the one answer"
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1);
     // A cache folder that is a file: nothing is asked, as the answer could not be kept.
     let dir = tmp.path().join("file");
     std::fs::write(&dir, b"").unwrap();
-    let (state, line) = current(&dir, &api, T0, true);
-    assert_eq!((state, line), (State::default(), None));
-    assert_eq!(asked.lock().unwrap().len(), 2);
-    // A list file that is not one reads as no list.
-    let odd = tempfile::tempdir().unwrap();
-    std::fs::write(odd.path().join(FILE), b"<html>").unwrap();
-    assert!(State::load(odd.path()) == State::default());
+    assert_eq!(current(&dir, &api, T0, true), (None, None));
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_list_that_cannot_be_kept_is_not_asked_for_again_at_once() {
+    let _floor = floor();
+    let (api, asked) = serve_list(|_, _| Some(("200 OK", "\"v1\"", listing(3, "T1"))));
+    let tmp = tempfile::tempdir().unwrap();
+    // The list's place and the note's are taken by folders: only the lock file can be written.
+    for name in [FILE, NOTE] {
+        std::fs::create_dir_all(tmp.path().join(name).join("in the way")).unwrap();
+    }
+    let (text, line) = current(tmp.path(), &api, T0, true);
+    assert!(text.is_none() && line.unwrap().contains("it could not be kept"));
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    let (text, line) = current(tmp.path(), &api, T0 + 60, true);
+    assert!(
+        text.is_none() && line.is_none(),
+        "the built-in list, unasked"
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    let (_, line) = current(tmp.path(), &api, T0 + RETRY_SECS, true);
+    assert!(line.is_some() && asked.lock().unwrap().len() == 2);
 }
 
 #[test]
 fn a_jobs_pieces_read_the_list_their_coordinator_took() {
-    let records: Vec<Record> = ['a', 'b']
-        .iter()
-        .filter_map(|&c| Record::from_api(&api_model(&format!("15/1/1/{c}"), c, "t")))
-        .collect();
-    let list = List::of(records);
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("catalogue_list.json");
-    assert!(hold(&list, &path));
+    let taken = newest(Some(listing(2, "Z")), &SEED_LIST);
+    assert_eq!(ids(&taken), ["15/1/2/m1", "15/1/2/m2"]);
+    assert!(hold(&taken, &path));
     let read = read_held(&path);
-    assert_eq!(read.records, list.records);
-    assert_eq!(read.models_for("way", 7), &[0, 1]);
+    assert_eq!(ids(&read), ids(&taken));
+    assert_eq!(read.index.models_for("way", 2), &[1]);
+    // A coordinator on the built-in list hands that on.
+    let built_in = newest(None, &SEED_LIST);
+    assert!(hold(&built_in, &path));
+    assert_eq!(ids(&read_held(&path)), ids(&built_in));
     // A list that cannot be read leaves the piece on the built-in one.
     let missing = read_held(&tmp.path().join("gone.json"));
-    assert_eq!(missing.records.len(), SEED_LIST.records.len());
-}
-
-#[test]
-fn a_first_list_too_short_to_be_the_catalogue_is_a_failure_and_is_asked_for_again_in_a_week() {
-    let _floor = floor();
-    // What the server answers with: an empty list, one cut short, the whole of it.
-    let mode = Arc::new(AtomicUsize::new(0));
-    let now = mode.clone();
-    let (api, asked) = serve_list(move |path, base| match (now.load(Ordering::SeqCst), path) {
-        (0, _) => answer("T0", &[], &[], None),
-        (1, "/api/models") => answer("T0", &[api_model("15/1/1/a", 'a', "t")], &[], None),
-        (2, p) if p.contains("since") => answer("T4", &[], &["15/1/1/a"], None),
-        _ => two_pages(path, base),
-    });
-    let api = Api { known: 4, ..api };
-    let tmp = tempfile::tempdir().unwrap();
-    for (step, at) in [(0, T0), (1, T0 + FULL_RETRY_SECS)] {
-        mode.store(step, Ordering::SeqCst);
-        let (state, line) = current(tmp.path(), &api, at, true);
-        let line = line.unwrap();
-        assert!(
-            line.contains("too few models") && line.contains("built-in list"),
-            "{line}"
-        );
-        assert!(line.contains("asked again in 7 days"), "{line}");
-        assert!(!state.complete && state.failed && state.models.is_empty());
-        assert_eq!(list_of(state).records.len(), SEED_LIST.records.len());
-        // Not every six hours, as after a host that failed.
-        let before = asked.lock().unwrap().len();
-        let (_, line) = current(tmp.path(), &api, at + FULL_RETRY_SECS - 1, true);
-        assert_eq!((line, asked.lock().unwrap().len()), (None, before));
-    }
-    mode.store(2, Ordering::SeqCst);
-    let (state, _) = current(tmp.path(), &api, T0 + 2 * FULL_RETRY_SECS, true);
-    assert!(state.complete && state.models.len() == 3);
-    // A removal the catalogue reports is honoured.
-    let day = T0 + 2 * FULL_RETRY_SECS + DAY;
-    let (state, _) = current(tmp.path(), &api, day, true);
-    assert!(state.models.len() == 2 && asked.lock().unwrap().last().unwrap().contains("since"));
-}
-
-const DOWN: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
-
-#[test]
-fn a_whole_list_read_again_that_fails_leaves_the_days_changes_and_goes_on_a_week_later() {
-    let _floor = floor();
-    // Whether the second page of the whole list can be had.
-    let broken = Arc::new(AtomicUsize::new(0));
-    let fail = broken.clone();
-    let (api, asked) = serve_list(move |path, base| match path {
-        "/api/models?after=b" if fail.load(Ordering::SeqCst) == 1 => DOWN.to_vec(),
-        p if p.contains("since") => {
-            let new = api_model("15/1/1/e", 'e', "t9");
-            answer("T2", &[new], &[], None)
-        }
-        _ => two_pages(path, base),
-    });
-    let tmp = tempfile::tempdir().unwrap();
-    let (state, _) = current(tmp.path(), &api, T0, true);
-    assert!(state.complete && state.models.len() == 3);
-    let asked_since = |from: usize| asked.lock().unwrap()[from..].to_vec();
-    // Thirty days on the whole list is due again, and breaks off at its second page.
-    broken.store(1, Ordering::SeqCst);
-    let month = T0 + FULL_AGAIN_SECS;
-    let (state, line) = current(tmp.path(), &api, month, true);
-    assert_eq!(
-        asked_since(2),
-        ["/api/models?since=T1", "/api/models", "/api/models?after=b"]
-    );
-    let line = line.unwrap();
-    assert!(line.contains("as of T2: 1 changed, 0 removed"), "{line}");
-    assert!(
-        line.contains("not read whole again (HTTP 503), tried again in 7 days"),
-        "{line}"
-    );
-    assert!(state.complete && !state.failed && state.as_of == "T2");
-    assert!(state.models.len() == 4, "the day's changes are in the list");
-    let partial = state.again.as_ref().unwrap();
-    assert!(partial.pages == 1 && partial.next.is_some() && partial.models.len() == 2);
-    // The days after, the changes alone are asked for: one request each.
-    for day in 1..7 {
-        let (state, line) = current(tmp.path(), &api, month + day * DAY, true);
-        assert!(!state.failed && !line.unwrap().contains("whole"));
-    }
-    assert!(asked_since(5).iter().all(|p| p.contains("since")));
-    assert_eq!(asked_since(5).len(), 6);
-    // A week after it broke off the whole list goes on at the page that was missing.
-    broken.store(0, Ordering::SeqCst);
-    let week = month + FULL_RETRY_SECS;
-    let (state, line) = current(tmp.path(), &api, week, true);
-    assert_eq!(
-        asked_since(11),
-        ["/api/models?since=T2", "/api/models?after=b"]
-    );
-    assert!(line.unwrap().contains("3 models as of T1"));
-    assert!(state.again.is_none() && state.full_at == week && !state.failed);
-    let ids: Vec<&str> = state.models.keys().map(String::as_str).collect();
-    assert_eq!(ids, ["15/1/1/a", "15/1/1/b", "15/1/1/c"]);
-}
-
-#[test]
-fn a_catalogue_that_shrinks_is_followed_down_and_only_a_collapse_in_one_step_is_refused() {
-    let _floor = floor();
-    // What the whole list holds now: all three, one, none.
-    let mode = Arc::new(AtomicUsize::new(0));
-    let now = mode.clone();
-    let (api, asked) = serve_list(move |path, base| match (now.load(Ordering::SeqCst), path) {
-        (1, p) if p.contains("since") => answer("T2", &[], &["15/1/1/a", "15/1/1/b"], None),
-        (_, p) if p.contains("since") => answer("T3", &[], &[], None),
-        (0, _) => two_pages(path, base),
-        (1 | 2, _) => answer("T5", &[api_model("15/1/1/c", 'c', "t3")], &[], None),
-        _ => answer("T6", &[], &[], None),
-    });
-    let api = Api { known: 4, ..api };
-    let tmp = tempfile::tempdir().unwrap();
-    let (state, _) = current(tmp.path(), &api, T0, true);
-    assert!(state.complete && state.models.len() == 3);
-    // Two of three removed: under half of what the built-in list knows, and honoured.
-    mode.store(1, Ordering::SeqCst);
-    let (state, line) = current(tmp.path(), &api, T0 + DAY, true);
-    assert!(line.unwrap().contains("0 changed, 2 removed"));
-    assert!(state.models.len() == 1 && !state.failed);
-    assert_eq!(list_of(state).records.len(), 1, "the list in use");
-    // Read whole again, the short list it has become replaces the one it was.
-    mode.store(2, Ordering::SeqCst);
-    let month = T0 + FULL_AGAIN_SECS;
-    let (state, line) = current(tmp.path(), &api, month, true);
-    assert!(line.unwrap().contains("1 models as of T5"));
-    assert!(state.models.len() == 1 && state.full_at == month && state.full_failed_at == 0);
-    // A whole list that comes empty in one step does not: the list stays, and its changes go on.
-    mode.store(3, Ordering::SeqCst);
-    let later = month + FULL_AGAIN_SECS;
-    let (kept, line) = current(tmp.path(), &api, later, true);
-    let line = line.unwrap();
-    assert!(
-        line.contains("not read whole again (it holds too few models)"),
-        "{line}"
-    );
-    assert!(kept.models.len() == 1 && !kept.failed && kept.as_of == "T3");
-    assert!(kept.full_failed_at == later && kept.again.is_none());
-    let before = asked.lock().unwrap().len();
-    let (next, _) = current(tmp.path(), &api, later + DAY, true);
-    assert_eq!(asked.lock().unwrap().len(), before + 1, "the changes alone");
-    assert!(next.models.len() == 1 && !next.failed);
-}
-
-#[test]
-fn a_cursor_that_fails_twice_is_dropped_and_an_entry_that_cannot_be_read_takes_its_record_along() {
-    let _floor = floor();
-    let down = Arc::new(AtomicUsize::new(1));
-    let fail = down.clone();
-    let (api, asked) = serve_list(move |path, base| {
-        if path == "/api/models?after=b" && fail.load(Ordering::SeqCst) == 1 {
-            return b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_vec();
-        }
-        if path.contains("since") {
-            // Model b comes changed in a way this build cannot read.
-            let mut odd = api_model("15/1/1/b", 'd', "t9");
-            odd["osm"] = serde_json::json!("everything");
-            return answer("T2", &[odd], &[], None);
-        }
-        two_pages(path, base)
-    });
-    let tmp = tempfile::tempdir().unwrap();
-    let (state, _) = current(tmp.path(), &api, T0, true);
-    assert!(state.next.is_some() && state.cursor_failures == 1 && state.models.len() == 2);
-    let (state, _) = current(tmp.path(), &api, T0 + RETRY_SECS, true);
-    assert!(
-        state.next.is_none() && state.models.is_empty(),
-        "from page one next time"
-    );
-    down.store(0, Ordering::SeqCst);
-    let (state, _) = current(tmp.path(), &api, T0 + 2 * RETRY_SECS, true);
-    assert!(state.complete && state.models.len() == 3);
-    let paths = asked.lock().unwrap().clone();
-    assert_eq!(paths[paths.len() - 2], "/api/models");
-    let (state, line) = current(tmp.path(), &api, T0 + 2 * RETRY_SECS + DAY, true);
-    let ids: Vec<&str> = state.models.keys().map(String::as_str).collect();
-    assert_eq!(ids, ["15/1/1/a", "15/1/1/c"], "{line:?}");
-}
-
-#[test]
-fn a_list_that_cannot_be_saved_is_not_asked_for_again_at_once() {
-    let _floor = floor();
-    let (api, asked) = serve_list(two_pages);
-    let tmp = tempfile::tempdir().unwrap();
-    // The list's place is taken by a folder: the lock file can be written, the list cannot.
-    std::fs::create_dir_all(tmp.path().join(FILE).join("in the way")).unwrap();
-    let (state, line) = current(tmp.path(), &api, T0, true);
-    assert!(state.complete && line.is_some());
-    assert_eq!(asked.lock().unwrap().len(), 2);
-    let (state, line) = current(tmp.path(), &api, T0 + 60, true);
-    assert!(
-        !state.complete && line.is_none(),
-        "the built-in list, unasked"
-    );
-    assert_eq!(asked.lock().unwrap().len(), 2);
-    let (_, line) = current(tmp.path(), &api, T0 + RETRY_SECS, true);
-    assert!(line.is_some() && asked.lock().unwrap().len() == 4);
+    assert_eq!(missing.index.models.len(), SEED_LIST.models.len());
 }
 
 #[test]
 fn a_built_in_list_newer_than_the_one_on_disk_is_used_in_its_place() {
-    let seed = Seed::read(&seed_of(
+    let seed = Judged::read(&list_of(
         &[measured(&way(1))],
         r#", "as_of": "2026-12-15T09:19:45.749Z""#,
     ));
     assert_eq!(seed.as_of, "2026-12-15T09:19:45.749Z");
-    let on_disk = |as_of: &str, complete: bool| State {
-        version: STATE_VERSION,
-        as_of: as_of.to_string(),
-        complete,
-        models: ['a', 'b']
-            .iter()
-            .filter_map(|&c| Record::from_api(&api_model(&format!("15/1/1/{c}"), c, "t")))
-            .map(|r| (r.id.clone(), r))
-            .collect(),
-        ..State::default()
-    };
-    let ids = |list: List| -> Vec<String> { list.records.into_iter().map(|r| r.id).collect() };
     // Read before the release was baked: the release knows more.
-    let older = on_disk("2026-12-14T23:00:00.000Z", true);
-    assert!(!older.newer_than(&seed));
-    assert_eq!(ids(newest(older, &seed)), ["15/1/2/a"]);
+    let older = newest(Some(listing(2, "2026-12-14T23:00:00.000Z")), &seed);
+    assert_eq!(ids(&older), ["15/1/2/a"]);
     for as_of in ["2026-12-15T09:19:45.749Z", "2026-12-15T11:26:45.606Z"] {
-        assert_eq!(
-            ids(newest(on_disk(as_of, true), &seed)),
-            ["15/1/1/a", "15/1/1/b"],
-            "{as_of}"
-        );
+        let disk = newest(Some(listing(2, as_of)), &seed);
+        assert_eq!(ids(&disk), ["15/1/2/m1", "15/1/2/m2"], "{as_of}");
     }
-    // A list broken off is no list, whatever its time.
-    let broken = on_disk("2026-12-16T00:00:00.000Z", false);
-    assert_eq!(ids(newest(broken, &seed)), ["15/1/2/a"]);
+    // What is no list is none, whatever it says of its time.
+    let broken = r#"{"version": 3, "as_of": "2026-12-16T00:00:00.000Z", "models": 7}"#;
+    assert_eq!(ids(&newest(Some(broken.to_string()), &seed)), ["15/1/2/a"]);
 }
 
 #[test]
 fn a_list_is_due_a_day_after_it_was_read_and_six_hours_after_a_failure() {
-    let state = |tried_at, failed| State {
-        version: STATE_VERSION,
+    let asked = |tried_at, failed| Asked {
+        version: NOTE_VERSION,
         tried_at,
         failed,
-        ..State::default()
+        ..Asked::default()
     };
-    assert!(State::default().due(T0), "never asked");
-    assert!(!state(T0, false).due(T0 + DAY - 1));
-    assert!(state(T0, false).due(T0 + DAY));
-    assert!(!state(T0, true).due(T0 + RETRY_SECS - 1));
-    assert!(state(T0, true).due(T0 + RETRY_SECS));
-    assert!(state(T0 + 5, false).due(T0), "the clock went back");
-    assert_eq!(hours(RETRY_SECS), "6 hours");
-    assert_eq!(hours(FULL_RETRY_SECS), "7 days");
-    // A first list that came too short is not asked for again at once.
-    let short = State {
-        full_failed_at: T0,
-        ..state(T0, true)
-    };
-    assert!(!short.due(T0 + FULL_RETRY_SECS - 1) && short.due(T0 + FULL_RETRY_SECS));
+    assert!(Asked::default().due(T0), "never asked");
+    assert!(!asked(T0, false).due(T0 + DAY - 1));
+    assert!(asked(T0, false).due(T0 + DAY));
+    assert!(!asked(T0, true).due(T0 + RETRY_SECS - 1));
+    assert!(asked(T0, true).due(T0 + RETRY_SECS));
+    assert!(asked(T0 + 5, false).due(T0), "the clock went back");
+}
+
+#[test]
+fn the_list_is_asked_for_at_the_projects_published_address() {
+    let api = the_api();
+    let url = reqwest::Url::parse(&api.url).unwrap();
+    assert_eq!(
+        (url.scheme(), url.host_str(), url.path()),
+        (
+            "https",
+            Some("raw.githubusercontent.com"),
+            "/louis-e/arnis/model-catalogue-data/model_catalogue.json"
+        )
+    );
+    assert_eq!(api.deadline, Duration::from_secs(5));
+    assert_eq!(api.known, SEED_LIST.models.len());
 }

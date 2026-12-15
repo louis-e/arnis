@@ -1,4 +1,4 @@
-//! The rules a catalogue model must pass, as the bake applies them: the tags and outlines of the
+//! The rules a catalogue model must pass, which the bake applies: the tags and outlines of the
 //! OSM elements it replaces first, then its file measured against them.
 
 use super::index::{Entry, Facts, Kind, Record};
@@ -7,7 +7,7 @@ use crate::osm_parser::{OsmData, OsmElement};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-/// Kept with every verdict: one reached under other rules is not read.
+/// Written into the list: the bake judges anew what was judged under other rules.
 pub const RULES: u32 = 1;
 
 type Tags = HashMap<String, String>;
@@ -99,11 +99,9 @@ pub enum Verdict {
     Refused(String),
 }
 
-/// What an area's map data holds of the elements a model replaces.
+/// What the map data holds of the elements a model replaces.
 #[derive(Debug, Default, Clone)]
 pub struct Seen {
-    /// Every listed element is there, with all of its members and nodes.
-    pub whole: bool,
     pub tags: Vec<Tags>,
     pub rings: Vec<Ring>,
     /// Outer rings of what is not a building part; of the parts when there is nothing else.
@@ -275,7 +273,7 @@ fn join_rings(ways: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
 }
 
 /// What `data` holds of the elements each record lists, by the record's id; records with none
-/// of their elements in it are left out.
+/// of their elements in it are left out. `data` is map data as fetched: unfiltered tags.
 pub fn survey<'a>(
     data: &OsmData,
     records: impl Iterator<Item = &'a Record>,
@@ -325,19 +323,13 @@ pub fn survey<'a>(
         {
             continue;
         }
-        let mut seen = Seen {
-            whole: true,
-            ..Seen::default()
-        };
-        let ring = |nodes: &[u64], whole: &mut bool| -> Vec<[f64; 2]> {
+        let mut seen = Seen::default();
+        let ring = |nodes: &[u64]| -> Vec<[f64; 2]> {
             let at = |n: &u64| coords.get(n).map(|&(la, lo)| local(r.lat, r.lon, la, lo));
-            let pts: Vec<[f64; 2]> = nodes.iter().filter_map(at).collect();
-            *whole &= pts.len() == nodes.len();
-            pts
+            nodes.iter().filter_map(at).collect()
         };
         for (kind, id) in &r.replaced {
             let Some(e) = found.get(&(kind.as_str(), *id)) else {
-                seen.whole = false;
                 continue;
             };
             let tags = tags_of(e);
@@ -350,7 +342,7 @@ pub fn survey<'a>(
             match kind.as_str() {
                 "way" => {
                     let nodes = e.nodes.as_deref().unwrap_or_default();
-                    let pts = ring(nodes, &mut seen.whole);
+                    let pts = ring(nodes);
                     if !nodes.is_empty() && nodes.first() == nodes.last() {
                         own.push((false, pts));
                     }
@@ -359,7 +351,6 @@ pub fn survey<'a>(
                     let (mut outer, mut inner) = (Vec::new(), Vec::new());
                     for m in e.members.iter().filter(is_way) {
                         let Some(w) = ways.get(&m.r#ref) else {
-                            seen.whole = false;
                             continue;
                         };
                         let nodes = w.nodes.clone().unwrap_or_default();
@@ -374,7 +365,7 @@ pub fn survey<'a>(
                     }
                     for (is_inner, lists) in [(false, outer), (true, inner)] {
                         for nodes in join_rings(lists) {
-                            own.push((is_inner, ring(&nodes, &mut seen.whole)));
+                            own.push((is_inner, ring(&nodes)));
                         }
                     }
                 }
@@ -774,7 +765,6 @@ fn numbers() -> String {
         super::gate::numbers(),
         super::placement::numbers(),
         crate::models_3d::voxelize::numbers(),
-        super::verdicts::numbers(),
         super::materials::tests::table(),
     ]
     .join("|")

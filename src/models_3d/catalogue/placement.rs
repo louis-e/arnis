@@ -1,13 +1,10 @@
-//! Catalogue prescan (match by element, judge, fetch, voxelise, gate, claim) and placement.
+//! Catalogue prescan (match by element, fetch, voxelise, check, claim) and placement.
 
 use super::client::{cache_root, fetch_glb_in, Miss};
 use super::decisions::Decisions;
 use super::gate::{self, Fronts, Measures, Scale};
-use super::index::{license_name, shown, shown_credit, Entry, Facts, Index, Record};
-use super::list::List;
+use super::index::{license_name, shown, shown_credit, Entry, Index};
 use super::materials::{material, unlisted_to_report, Material};
-use super::rules::{self, Seen, Verdict};
-use super::verdicts;
 use crate::args::Args;
 use crate::block_definitions::*;
 use crate::block_palette::closest_block;
@@ -15,22 +12,18 @@ use crate::coordinate_system::geographic::{LLBBox, LLPoint};
 use crate::coordinate_system::transformation::geo_distance;
 use crate::models_3d::voxelize::{glb_model_bbox, voxelize_glb_materials, Work, WorldTransform};
 use crate::models_3d::FetchError;
-use crate::osm_parser::{OsmData, ProcessedElement};
+use crate::osm_parser::ProcessedElement;
 use crate::world_editor::WorldEditor;
 use colored::Colorize;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 /// Recessed panes compete with the reveal round them; this keeps a window a window.
 const GLASS_WEIGHT: f32 = 1.5;
 
 /// How far a model may reach past the bounds it was measured with, in metres.
 const BOUNDS_MARGIN_M: f32 = 3.0;
-/// How far past the buildings it replaces a model not yet measured is taken to reach, in metres.
-const UNMEASURED_REACH_M: f64 = 30.0;
 /// Most blocks a model may span along any axis.
 const MAX_GRID_BLOCKS: f32 = 1024.0;
 /// How far below its origin a model may reach, in metres.
@@ -188,8 +181,7 @@ fn build(
     Ok(voxels)
 }
 
-/// The bake's last rule, which a run applies to a model it measures itself: converted at one
-/// block a metre, unturned, the model must pass the gate.
+/// The bake's last rule: converted at one block a metre, unturned, the model must pass the gate.
 pub(super) fn gate_at_one(glb: &[u8], entry: &Entry, work: &Work) -> Result<(), String> {
     gate_unturned(glb, entry, 1.0, work)
 }
@@ -437,28 +429,7 @@ fn wall_openings(out: &[([i32; 3], Block)], glass: &[bool], reach: (i32, i32)) -
     (walls, lit)
 }
 
-type Survey = Arc<HashMap<String, Seen>>;
-
-/// What the map data of this run holds of the elements the listed models replace, by model.
-static SEEN: Mutex<Option<(u64, Survey)>> = Mutex::new(None);
-
-/// Reads from a run's map data, as fetched, what the rules need of the elements the listed
-/// models replace. Called before the data is parsed; the first call of a run takes its list.
-pub fn look_at(data: &OsmData) {
-    let list = super::list::snapshot();
-    let seen = Arc::new(rules::survey(data, list.records.iter()));
-    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((crate::net::run_number(), seen));
-}
-
-fn seen_in_this_run() -> Survey {
-    let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    seen.as_ref()
-        .filter(|(run, _)| *run == crate::net::run_number())
-        .map(|(_, seen)| seen.clone())
-        .unwrap_or_default()
-}
-
-/// Judges the listed models in the area, builds those that pass and claims their elements.
+/// Places the listed models whose buildings stand in the area, and claims those buildings.
 pub fn prescan(
     elements: &[ProcessedElement],
     already_suppressed: &HashSet<ElementKey>,
@@ -470,14 +441,12 @@ pub fn prescan(
         return PrescanResult::default();
     }
     let list = super::list::snapshot();
-    let seen = seen_in_this_run();
     let dir = cache_root();
     let job = Decisions::of_this_run();
     let pass = || {
         prescan_cached(
             &dir,
-            &list,
-            &seen,
+            &list.index,
             &job,
             elements,
             already_suppressed,
@@ -502,26 +471,18 @@ pub fn prescan(
     result
 }
 
-/// Why a model is left out while another run holds its file's marker.
-const BEING_JUDGED: &str = "being judged by another run";
-
 /// What `pass` places under the job's decisions; made again for every model another piece
-/// decided otherwise, or was still judging, while this one was at work.
+/// decided otherwise while this one was at work.
 fn agreed(job: &Decisions, pass: impl Fn() -> PrescanResult) -> PrescanResult {
     let mut result = pass();
-    let (mut retried, mut awaited) = (HashSet::new(), HashSet::new());
+    let mut retried = HashSet::new();
     loop {
         let mut again = false;
         for p in &result.placements {
             again |= !job.settle(&p.entry.id, true, "placed");
         }
         for (id, why) in &result.missed {
-            // Another piece may be judging it: undecided until this one has looked once more.
-            if *why == BEING_JUDGED && job.of_a_job() && awaited.insert(id.clone()) {
-                again = true;
-                continue;
-            }
-            // The job places it: its verdict and file are in the shared cache by now.
+            // The job places it: its file is in the shared cache by now.
             let placed = job.get(id).unwrap_or_else(|| job.settle(id, false, why));
             again |= placed && retried.insert(id.clone());
         }
@@ -532,11 +493,9 @@ fn agreed(job: &Decisions, pass: impl Fn() -> PrescanResult) -> PrescanResult {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prescan_cached(
     dir: &Path,
-    list: &List,
-    seen: &HashMap<String, Seen>,
+    list: &Index,
     job: &Decisions,
     elements: &[ProcessedElement],
     already_suppressed: &HashSet<ElementKey>,
@@ -544,21 +503,8 @@ fn prescan_cached(
     args: &Args,
 ) -> PrescanResult {
     let area = area_of(llbbox, args);
-    let near = |e: &Entry| transform_for(e, llbbox, args).is_some_and(|t| reaches(e, &t, area));
-    let fetch = |e: &Entry| fetch_glb_in(dir, e);
-    let missed = Mutex::new(Vec::new());
-    let index = judged(
-        dir,
-        list,
-        seen,
-        job,
-        elements,
-        already_suppressed,
-        near,
-        fetch,
-        &missed,
-    );
-    let mut result = prescan_with(
+    let index = wanted(list, job, elements, already_suppressed);
+    prescan_with(
         &index,
         elements,
         already_suppressed,
@@ -568,48 +514,16 @@ fn prescan_cached(
             build(&glb, transform, e).map_err(Some)
         },
         |e| transform_for(e, llbbox, args),
-    );
-    result
-        .missed
-        .extend(missed.into_inner().unwrap_or_else(|e| e.into_inner()));
-    result
+    )
 }
 
-/// The record with the measures of a model not yet measured: the buildings it replaces and
-/// some way round them.
-fn unmeasured(record: &Record, seen: &Seen) -> Entry {
-    let m = UNMEASURED_REACH_M;
-    let mut b = [-m, -m, 0.0, m, m, 0.0];
-    for [e, n] in seen.rings.iter().flat_map(|(_, r)| r.iter()) {
-        b = [
-            b[0].min(e - m),
-            b[1].min(n - m),
-            0.0,
-            b[3].max(e + m),
-            b[4].max(n + m),
-            0.0,
-        ];
-    }
-    let facts = Facts {
-        bounds: b,
-        outline: seen.outline.clone(),
-        kind: Default::default(),
-    };
-    Entry::new(record, &facts)
-}
-
-/// The listed models in the area that pass: by a known verdict, or judged now if held whole.
-#[allow(clippy::too_many_arguments)]
-fn judged(
-    dir: &Path,
-    list: &List,
-    seen: &HashMap<String, Seen>,
+/// The listed models with a building in the area that no other source has taken and no other
+/// piece of the job has left out.
+fn wanted(
+    list: &Index,
     job: &Decisions,
     elements: &[ProcessedElement],
     claimed: &HashSet<ElementKey>,
-    near: impl Fn(&Entry) -> bool + Sync,
-    fetch: impl Fn(&Entry) -> Result<Vec<u8>, Miss> + Sync,
-    missed: &Mutex<Vec<(String, &'static str)>>,
 ) -> Index {
     let mut free: BTreeMap<usize, bool> = BTreeMap::new();
     for e in elements {
@@ -618,98 +532,15 @@ fn judged(
             *free.entry(m).or_insert(true) &= !claimed.contains(&key);
         }
     }
-    let wanted: Vec<&Record> = free
-        .into_iter()
-        .filter_map(|(m, free)| free.then_some(&list.records[m]))
-        .collect();
-    let [cut, measured, refused, left, busy] = [(); 5].map(|_| AtomicUsize::new(0));
-    let miss = |record: &Record, why| {
-        let mut missed = missed.lock().unwrap_or_else(|e| e.into_inner());
-        missed.push((record.id.clone(), why));
-    };
-    let decide = |record: &Record| -> Option<Verdict> {
-        let seen = seen.get(&record.id);
-        let stand_in = seen.map(|seen| unmeasured(record, seen));
-        let (Some(seen), Some(stand_in)) = (seen.filter(|s| s.whole), &stand_in) else {
-            // Counted when it stands in the area as far as its buildings show.
-            if stand_in.as_ref().is_none_or(&near) {
-                cut.fetch_add(1, Ordering::Relaxed);
-                miss(record, "cut by the area's edge");
-            }
-            return None;
-        };
-        if !rules::early(seen, record).is_empty() || !near(stand_in) {
-            return None;
-        }
-        let glb = match fetch(stand_in) {
-            Ok(glb) => glb,
-            Err(lost) => {
-                if let Some(why) = said(lost) {
-                    let title = shown(&record.title);
-                    println!("    Left out catalogue model \"{title}\": {why}");
-                }
-                miss(record, "not downloaded");
-                return None;
-            }
-        };
-        let judging = match verdicts::begin(dir, record) {
-            Ok(judging) => judging,
-            Err(Some(verdict)) => {
-                if verdict == Verdict::Refused(verdicts::UNFINISHED.into()) {
-                    let title = shown(&record.title);
-                    println!("    Left out catalogue model \"{title}\": an earlier run did not finish judging it");
-                }
-                return Some(verdict);
-            }
-            Err(None) => {
-                busy.fetch_add(1, Ordering::Relaxed);
-                miss(record, BEING_JUDGED);
-                return None;
-            }
-        };
-        // Whatever a model does to the measuring, the run goes on without it.
-        let judge = || rules::verdict(record, seen, &glb);
-        let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(judge))
-            .unwrap_or_else(|_| Verdict::Refused("it could not be measured".into()));
-        judging.keep(dir, record, &verdict);
-        measured.fetch_add(1, Ordering::Relaxed);
-        refused.fetch_add(
-            usize::from(matches!(verdict, Verdict::Refused(_))),
-            Ordering::Relaxed,
-        );
-        Some(verdict)
-    };
-    let passed: Vec<Entry> = wanted
-        .into_par_iter()
-        .filter_map(|record| {
-            // Another piece of the job stands in it too and could not place it.
-            if job.get(&record.id) == Some(false) {
-                left.fetch_add(1, Ordering::Relaxed);
-                return None;
-            }
-            match verdicts::known(dir, record).or_else(|| decide(record))? {
-                Verdict::Pass(facts) => Some(Entry::new(record, &facts)),
-                Verdict::Refused(_) => None,
-            }
-        })
-        .collect();
-    let [cut, measured, refused, left, busy] =
-        [cut, measured, refused, left, busy].map(AtomicUsize::into_inner);
-    if busy > 0 {
-        println!("    Catalogue: {busy} models left out, another run is judging them");
-    }
-    if left > 0 {
+    let free = free.into_iter().filter_map(|(m, free)| free.then_some(m));
+    let (kept, left): (Vec<&Entry>, Vec<&Entry>) = free
+        .map(|m| &list.models[m])
+        .partition(|e| job.get(&e.id) != Some(false));
+    if !left.is_empty() {
+        let left = left.len();
         println!("    Catalogue: {left} models left out as in another piece of this job");
     }
-    if measured > 0 {
-        println!("    Catalogue: {measured} models measured for the first time, {refused} of them refused");
-    }
-    if cut > 0 {
-        println!(
-            "    Catalogue: {cut} models not judged, the area holds only a part of their buildings"
-        );
-    }
-    Index::of(passed)
+    Index::of(kept.into_iter().cloned().collect())
 }
 
 /// What a run says about a model it could not get: nothing offline, where the buildings are

@@ -326,6 +326,14 @@ pub struct Args {
     #[arg(long, hide = true)]
     pub benchmark: bool,
 
+    /// Developer command of the scheduled job: bake the judged model catalogue list in DIR.
+    #[arg(long, hide = true, value_name = "DIR")]
+    pub bake_model_catalogue: Option<PathBuf>,
+
+    /// The bake's child: judge the model file a job names.
+    #[arg(long, hide = true, value_name = "JOB")]
+    pub judge_model_file: Option<PathBuf>,
+
     /// Bake per-chunk lighting so distant chunks render lit in LOD mods
     /// (Voxy/Chunky) without visiting them. Slower; off by default.
     #[arg(long, default_value_t = false)]

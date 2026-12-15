@@ -1,6 +1,7 @@
 //! ImmersiveMap catalogue: building models matched to the OSM elements they replace, from a list
-//! the catalogue's API keeps up to date, each judged by this build's own rules.
+//! the project's scheduled bake judges and publishes; a run places only what that list passes.
 
+mod bake;
 mod client;
 mod decisions;
 mod gate;
@@ -9,8 +10,8 @@ mod list;
 mod materials;
 mod placement;
 mod rules;
-mod verdicts;
 
+pub use bake::{judge_file, run as bake};
 pub(crate) use client::cache_root;
 pub use list::{hold_for_pieces, read_list_meanwhile, HELD_LIST_ENV};
-pub use placement::{look_at, place_catalogue_models, prescan, PrescanResult};
+pub use placement::{place_catalogue_models, prescan, PrescanResult};

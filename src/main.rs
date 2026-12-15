@@ -286,6 +286,22 @@ fn run_cli() {
         println!("{}", args::capabilities_json());
         return;
     }
+    // The model catalogue's bake and its child: developer commands, which build no world.
+    if let Some(job) = &args.judge_model_file {
+        if let Err(why) = models_3d::catalogue::judge_file(job) {
+            eprintln!("{why}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(dir) = &args.bake_model_catalogue {
+        retrieve_data::set_overpass_urls(args.overpass_url.clone());
+        net::set_offline(args.offline);
+        if !models_3d::catalogue::bake(dir, !args.offline) {
+            std::process::exit(1);
+        }
+        return;
+    }
     // Ahead of the early exits below, which would otherwise skip Live without a word.
     if let Err(e) = args::refuse_live_extras(&args) {
         eprintln!("{}: {}", "Error".red().bold(), e);
@@ -1029,7 +1045,6 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     if args.prewarm {
         // 3D models download while they are placed, so their prescan runs here to fetch them.
         if args.use_3d && !skip_objects {
-            models_3d::catalogue::look_at(&raw_data);
             let (elements, ..) = osm_parser::parse_osm_data(
                 raw_data,
                 effective_bbox,
@@ -1103,9 +1118,6 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
             &effective_bbox,
         )
     });
-    if args.use_3d && !skip_objects {
-        models_3d::catalogue::look_at(&raw_data);
-    }
     let mut raw_data = raw_data;
     if let Some(values) = building_values.as_mut() {
         values.apply_to_map(&mut raw_data);
