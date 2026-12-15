@@ -1929,7 +1929,7 @@ pub fn generate_world_with_options(
     // Rail centerlines, used to keep catenary masts off neighbouring tracks.
     let rail_mask = railways::collect_at_grade_rail_mask(&elements, &xzbbox);
     // What each track way joins at its ends, so every tile lays the joints alike.
-    let laid_levels = railways::laid_levels(&elements, &editor);
+    let laid_levels = railways::laid_levels(&elements, &editor, &own_rect, args.scale);
     let mut rail_joins =
         railways::RailJoins::build(&elements, |way| laid_levels.get(&way.id).copied());
     drop(laid_levels);
