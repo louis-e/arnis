@@ -560,7 +560,7 @@ fn voxelize_glb_for_placement(
         ground_y as f32,
         placement.anchor_z as f32,
     );
-    let work = Work::for_span(max_overall * args.scale as f32);
+    let work = Work::for_span(max_overall * args.scale as f32, args.scale as f32);
     voxelize_glb(bytes, transform, &work)
 }
 
@@ -628,7 +628,7 @@ fn voxelize_stl(
         })
         .collect();
 
-    let work = Work::for_span(max_overall * args.scale as f32);
+    let work = Work::for_span(max_overall * args.scale as f32, args.scale as f32);
     let mut voxels = voxelize_solid_triangles(&fitted, transform, STONE_BRICKS, &work)?;
     let seed = qid_seed(&placement.qid);
     if let Some(layers) = &placement.palette_layers {

@@ -264,7 +264,7 @@ pub fn place_three_dmr_models(
         );
 
         let painted = guarded(|| {
-            let work = work_as_placed(glb_bytes, &transform)?;
+            let work = work_as_placed(glb_bytes, &transform, scale as f32)?;
             voxelize_glb_paint(glb_bytes, transform, &work)
         })
         .map(|v| {

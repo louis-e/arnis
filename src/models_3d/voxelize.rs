@@ -107,8 +107,7 @@ impl WorldTransform {
         [r2x, r2y, r2z]
     }
 
-    /// The transform about a cell near the model when it stands far out, and that cell: there an
-    /// f32 cannot take the voxelizer's steps of one, and past 2^24 its sweep never ends.
+    /// The transform about a cell near a model that stands far out, and that cell: past 2^24 an f32 cannot take the voxelizer's steps.
     pub(crate) fn framed(mut self) -> (WorldTransform, [i32; 3]) {
         let mut cell = [0i32; 3];
         let moved = [&mut self.world_tx, &mut self.world_ty, &mut self.world_tz];
@@ -122,8 +121,7 @@ impl WorldTransform {
     }
 }
 
-/// From how far out a model is drawn about a cell of its own, and how far from that cell a
-/// triangle may reach to be drawn at all.
+/// From how far out a model is drawn about a cell of its own, and how far a triangle may reach to be drawn.
 const FRAME: f32 = 1_048_576.0;
 const FAR: f32 = 8_388_608.0;
 
@@ -433,8 +431,9 @@ const TEXTURED: u64 = 3;
 /// What a cell touched for the first time costs: its keeping, and the gate's look round it.
 const VOXEL_COST: u64 = 4096;
 
-/// The length in blocks up to which a model of the other sources has one budget.
+/// The length in blocks up to which a model of the other sources has one budget, and how many such lengths count.
 const SPAN: f32 = 256.0;
+const LONGEST: f32 = 16.0;
 
 /// What is left of a budget that was overdrawn.
 const SPENT: u64 = u64::MAX;
@@ -461,9 +460,14 @@ impl Work {
         Work::of(((WORK as f64 * s * s) as u64).min(u64::MAX / 2))
     }
 
-    /// For a model `blocks` long as it is placed: a budget's worth up to `SPAN`, by the square beyond.
-    pub fn for_span(blocks: f32) -> Work {
-        Work::at_scale(blocks / SPAN)
+    /// For a model `blocks` long as placed at `scale`: by the scale, or by its length over `SPAN` if longer.
+    pub fn for_span(blocks: f32, scale: f32) -> Work {
+        let long = if blocks.is_finite() {
+            blocks / SPAN
+        } else {
+            0.0
+        };
+        Work::at_scale(scale.max(long.min(LONGEST)))
     }
 
     pub(crate) fn of(steps: u64) -> Work {
@@ -489,19 +493,26 @@ impl Work {
     }
 }
 
-/// The budget for a .glb of the other sources under `transform`: by its length as placed.
-pub fn work_as_placed(glb_bytes: &[u8], transform: &WorldTransform) -> Result<Work, String> {
-    let (lo, hi) = glb_model_bbox(glb_bytes, &Work::new())?;
+/// The budget for a .glb of the other sources placed by `transform` at `scale`: by the length of what its triangles draw.
+pub fn work_as_placed(
+    glb_bytes: &[u8],
+    transform: &WorldTransform,
+    scale: f32,
+) -> Result<Work, String> {
+    let (transform, _) = transform.framed();
     let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-    for corner in 0..8 {
-        let pick = |i: usize| if corner >> i & 1 == 0 { lo[i] } else { hi[i] };
-        let p = transform.apply([pick(0), pick(1), pick(2)]);
-        for i in 0..3 {
-            (min[i], max[i]) = (min[i].min(p[i]), max[i].max(p[i]));
+    for t in glb_triangles(glb_bytes, &Work::new())? {
+        let t = t.map(|p| transform.apply(p));
+        if drawable(&t[0], &t[1], &t[2]) {
+            for p in t {
+                for i in 0..3 {
+                    (min[i], max[i]) = (min[i].min(p[i]), max[i].max(p[i]));
+                }
+            }
         }
     }
     let longest = (0..3).map(|i| max[i] - min[i]).fold(0.0, f32::max);
-    Ok(Work::for_span(longest))
+    Ok(Work::for_span(longest, scale))
 }
 
 /// A conversion run so that whatever a model's file does to it, the run goes on without the model.
@@ -753,8 +764,7 @@ fn textures(
     })
 }
 
-/// The order a primitive's corners are drawn in: its indices, or one after the other when it
-/// has none. `None` when it names indices that cannot be read, of which only the count was charged.
+/// The order a primitive's corners are drawn in; `None` when it names indices that cannot be read.
 fn corner_order<'a, 's, F>(
     primitive: &gltf::Primitive<'a>,
     reader: &gltf::mesh::Reader<'a, 's, F>,
@@ -1656,10 +1666,45 @@ mod tests {
 
     #[test]
     fn the_budget_of_a_model_follows_its_length_as_placed() {
-        assert_eq!(Work::for_span(12.0).left(), WORK);
-        assert_eq!(Work::for_span(256.0).left(), WORK);
-        assert_eq!(Work::for_span(512.0).left(), 4 * WORK);
-        assert_eq!(Work::for_span(f32::NAN).left(), WORK);
+        assert_eq!(Work::for_span(12.0, 1.0).left(), WORK);
+        assert_eq!(Work::for_span(256.0, 1.0).left(), WORK);
+        assert_eq!(Work::for_span(512.0, 1.0).left(), 4 * WORK);
+        // A short model in a larger world has that world's budget, as before.
+        assert_eq!(Work::for_span(24.0, 2.0).left(), 4 * WORK);
+        assert_eq!(Work::for_span(1024.0, 2.0).left(), 16 * WORK);
+        // No length buys more than sixteen spans' worth.
+        assert_eq!(Work::for_span(1.0e30, 1.0).left(), 256 * WORK);
+        for none in [f32::NAN, f32::INFINITY] {
+            assert_eq!(Work::for_span(none, 1.0).left(), WORK);
+        }
+        // A corner no triangle uses does not lengthen the model.
+        let stray = {
+            let corners: [[f32; 3]; 4] = [[0.0; 3], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [1.0e30; 3]];
+            let mut bin: Vec<u8> = corners
+                .iter()
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            bin.extend([0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()));
+            let doc = serde_json::json!({"asset": {"version": "2.0"}, "scene": 0,
+                "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+                "buffers": [{"byteLength": bin.len()}],
+                "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 48},
+                    {"buffer": 0, "byteOffset": 48, "byteLength": 12}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+                    "min": [0, 0, 0], "max": [1e30, 1e30, 1e30]},
+                    {"bufferView": 1, "componentType": 5125, "count": 3, "type": "SCALAR"}]});
+            pack(doc, &bin)
+        };
+        assert_eq!(glb_model_bbox(&stray, &Work::new()).unwrap().1[0], 1.0e30);
+        let budget = work_as_placed(&stray, &make_identity(), 1.0).unwrap();
+        assert_eq!(budget.left(), WORK);
+        let enlarged = WorldTransform::new(0.0, 256.0, [0.0; 3], 1.0, 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(
+            work_as_placed(&stray, &enlarged, 1.0).unwrap().left(),
+            16 * WORK
+        );
     }
 
     #[test]
@@ -2186,9 +2231,48 @@ mod tests {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
         };
-        let rows: Vec<(u64, String)> = files
+        // The same conversion in a world four times as large: a 3DMR model by its record, a
+        // solid at its largest size, any other as it is; whether it is the same within its budget.
+        let enlarged = |path: &std::path::Path| -> (usize, bool) {
+            let bytes = std::fs::read(path).unwrap();
+            if !bytes.starts_with(b"glTF") {
+                let tris = crate::models_3d::wikidata::stl::parse_triangles(&bytes).unwrap();
+                let (lo, hi) = crate::models_3d::wikidata::stl::bbox(&tris).unwrap();
+                let [x, y, z] = [0, 1, 2].map(|i| hi[i] - lo[i]);
+                let size = (225.0 / x.max(z)).min(600.0 / y);
+                let fit =
+                    WorldTransform::new(0.0, f64::from(size), [0.0; 3], 4.0, 0.0, 0.0, 0.0, 0.0);
+                let within = Work::for_span(x.max(y).max(z) * size * 4.0, 4.0);
+                let all = voxelize_solid_triangles(&tris, fit, STONE_BRICKS, &free()).unwrap();
+                let same = voxelize_solid_triangles(&tris, fit, STONE_BRICKS, &within)
+                    .is_ok_and(|v| v.len() == all.len());
+                return (all.len(), same);
+            }
+            let info = std::fs::read(path.with_extension("json")).ok();
+            let info = info.and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
+            let (at, within) = match &info {
+                Some(info) => {
+                    let id = info["id"].as_u64().unwrap_or(0);
+                    let (fit, yaw) = crate::models_3d::three_dmr::extra_fit(id);
+                    let scale = info["scale"].as_f64().unwrap_or(1.0) * fit;
+                    let turn = info["rotation"].as_f64().unwrap_or(0.0);
+                    let moved = [0, 1, 2].map(|i| info["translation"][i].as_f64().unwrap_or(0.0));
+                    let at = WorldTransform::new(turn, scale, moved, 4.0, yaw, 0.0, 0.0, 0.0);
+                    (at, work_as_placed(&bytes, &at, 4.0).unwrap())
+                }
+                None => {
+                    let at = WorldTransform::new(0.0, 1.0, [0.0; 3], 4.0, 0.0, 0.0, 0.0, 0.0);
+                    (at, Work::at_scale(4.0))
+                }
+            };
+            let all = voxelize_glb_materials(&bytes, at, &free()).map(|v| v.0);
+            let same = voxelize_glb_materials(&bytes, at, &within).map(|v| v.0) == all;
+            (all.as_ref().map_or(0, Vec::len), same && all.is_ok())
+        };
+        let rows: Vec<(u64, String, usize, usize)> = files
             .par_iter()
-            .map(|path| {
+            .enumerate()
+            .map(|(file, path)| {
                 let bytes = std::fs::read(path).unwrap();
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
                 let started = std::time::Instant::now();
@@ -2200,7 +2284,7 @@ mod tests {
                     let size = (225.0 / x.max(z)).min(600.0 / y);
                     let fit =
                         WorldTransform::new(0.0, f64::from(size), [0.0; 3], 1.0, 0.0, 0.0, 0.0, 0.0);
-                    let (w, within) = (free(), Work::for_span(x.max(y).max(z) * size));
+                    let (w, within) = (free(), Work::for_span(x.max(y).max(z) * size, 1.0));
                     let all = voxelize_solid_triangles(&tris, fit, STONE_BRICKS, &w).unwrap();
                     let same = voxelize_solid_triangles(&tris, fit, STONE_BRICKS, &within)
                         .is_ok_and(|v| v.len() == all.len());
@@ -2212,7 +2296,7 @@ mod tests {
                         tris.len(),
                         all.len(),
                     );
-                    return (spent(&w), line);
+                    return (spent(&w), line, file, all.len() * 64);
                 }
                 // A 3DMR model lies beside its record and is placed by it; any other as it is.
                 let info = std::fs::read(path.with_extension("json")).ok();
@@ -2230,7 +2314,7 @@ mod tests {
                     None => (make_identity(), String::new()),
                 };
                 let budget = || match &info {
-                    Some(_) => work_as_placed(&bytes, &at).unwrap(),
+                    Some(_) => work_as_placed(&bytes, &at, 1.0).unwrap(),
                     None => Work::new(),
                 };
                 let w = free();
@@ -2269,13 +2353,22 @@ mod tests {
                     all.as_ref().map_or(0, Vec::len),
                     document_len(&bytes),
                 );
-                (spent(&w), line)
+                let blocks = all.as_ref().map_or(0, Vec::len) * 16;
+                (spent(&w), line, file, blocks)
             })
             .collect();
         let mut rows = rows;
         rows.sort();
-        for (_, line) in &rows {
+        for (_, line, ..) in &rows {
             println!("{line}");
+        }
+        // One after the other, and none that would take more room than this machine has.
+        let largest = rows.iter().rev().filter(|r| r.3 <= 8_000_000).take(10);
+        for (_, _, file, _) in largest {
+            let name = files[*file].file_name().unwrap().to_string_lossy();
+            let (blocks, same) = enlarged(&files[*file]);
+            println!("{name} at scale 4: {blocks} blocks, within the budget and the same: {same}");
+            assert!(same, "{name}");
         }
         let most = rows.last().map_or(0, |r| r.0);
         println!(
@@ -2283,7 +2376,7 @@ mod tests {
             rows.len(),
             WORK as f64 / most.max(1) as f64
         );
-        assert!(rows.iter().all(|(_, l)| l.ends_with("the same: true")));
+        assert!(rows.iter().all(|r| r.1.ends_with("the same: true")));
     }
 
     /// Every model file under `ARNIS_MODEL_FILES`: the triangles that, drawn as before corners
