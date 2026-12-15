@@ -1083,20 +1083,20 @@ pub(crate) fn below_street_level(tags: &HashMap<String, String>) -> bool {
     })
 }
 
-/// A tunnel the map says lies under the ground, which with no room to bore is left out
-/// rather than drawn at grade.
+/// A tunnel the map puts under the ground: left out, not drawn at grade, if it cannot be bored.
 fn mapped_underground(way: &ProcessedWay) -> bool {
     way.tags.get("location").map(String::as_str) == Some("underground")
 }
 
-/// Whether the map puts a highway area under the ground: below level 0, underground or in
-/// a tunnel. A passage through a building is at the street's grade.
-fn area_under_ground(tags: &HashMap<String, String>) -> bool {
-    below_street_level(tags)
-        || tags.get("location").map(String::as_str) == Some("underground")
-        || tags
-            .get("tunnel")
-            .is_some_and(|t| t != "no" && t != "building_passage")
+/// A highway area under cover below the street: a concourse, not a sunken open plaza.
+pub(crate) fn area_under_ground(tags: &HashMap<String, String>) -> bool {
+    let tag = |k: &str| tags.get(k).map(String::as_str);
+    tag("location") == Some("underground")
+        || tag("tunnel") == Some("yes")
+        || (below_street_level(tags)
+            && ["indoor", "covered", "tunnel"]
+                .iter()
+                .any(|k| tag(k).is_some_and(|v| v != "no")))
 }
 
 // Endpoints shared by 2+ tunnel ways; these stay at depth instead of ramping up.
@@ -4727,6 +4727,7 @@ pub fn square_cells(
         if let ProcessedElement::Relation(r) = e {
             if r.tags.get("highway").is_some_and(|h| h == "pedestrian")
                 && r.tags.get("type").is_some_and(|t| t == "multipolygon")
+                && !area_under_ground(&r.tags)
             {
                 let rings = |role: crate::osm_parser::ProcessedMemberRole| {
                     let mut rings: Vec<Vec<ProcessedNode>> = r
@@ -4758,7 +4759,7 @@ pub fn square_cells(
         let ProcessedElement::Way(w) = e else {
             continue;
         };
-        if w.tags.get("highway").is_none_or(|h| h != "pedestrian") {
+        if w.tags.get("highway").is_none_or(|h| h != "pedestrian") || area_under_ground(&w.tags) {
             continue;
         }
         if w.tags.get("area").is_some_and(|a| a == "yes") {
@@ -7870,28 +7871,61 @@ mod tests {
 
     #[test]
     fn an_area_under_the_ground_is_no_square() {
+        // The last is the concourse under Kongens Nytorv.
         for tags in [
-            &[("level", "-1")][..],
-            &[("location", "underground")],
-            &[("tunnel", "passage")],
+            &[("location", "underground")][..],
             &[("tunnel", "yes"), ("layer", "-1")],
+            &[("level", "-1"), ("indoor", "yes")],
+            &[("level", "-1.5"), ("covered", "yes")],
+            &[("level", "-1"), ("tunnel", "passage")],
+            &[
+                ("layer", "-1"),
+                ("level", "-1"),
+                ("location", "underground"),
+                ("tunnel", "passage"),
+            ],
         ] {
             assert!(area_under_ground(&tags_of(tags)), "{tags:?}");
         }
+        // A sunken plaza is open to the sky, and an avalanche gallery stands on the ground.
         for tags in [
             &[][..],
+            &[("level", "-1")],
             &[("layer", "-1")],
+            &[("level", "-1"), ("covered", "no")],
+            &[("tunnel", "avalanche_protector")],
             &[("tunnel", "building_passage")],
-            &[("tunnel", "no")],
+            &[("tunnel", "passage")],
             &[("covered", "yes")],
-            &[("level", "0")],
+            &[("level", "0"), ("indoor", "yes")],
         ] {
             assert!(!area_under_ground(&tags_of(tags)), "{tags:?}");
         }
+        // Such an area keeps no square's level either.
+        let ring = [(10, 10), (30, 10), (30, 30), (10, 30), (10, 10)];
+        let square = |tags: &[(&str, &str)]| {
+            let mut way = straight_tunnel(tags);
+            way.nodes = ring
+                .iter()
+                .enumerate()
+                .map(|(i, &(x, z))| ProcessedNode {
+                    id: 1 + (i as u64 % 4),
+                    tags: StdMap::new(),
+                    x,
+                    z,
+                })
+                .collect();
+            ProcessedElement::Way(way)
+        };
+        let open = [("highway", "pedestrian"), ("area", "yes"), ("level", "-1")];
+        let mut under = open.to_vec();
+        under.push(("location", "underground"));
+        let sunk = CoordinateBitmap::new_empty();
+        assert!(!square_cells(&[square(&open)], &sunk, 1.0).is_empty());
+        assert!(square_cells(&[square(&under)], &sunk, 1.0).is_empty());
     }
 
-    /// With no room to bore, a road tunnel comes up to grade; a passage the map keeps under
-    /// the ground is left out instead.
+    /// With no room a road tunnel comes up to grade; a passage mapped underground is left out.
     #[test]
     fn an_underground_passage_with_no_room_is_left_out() {
         let _guard = crate::world_editor::FLOOR_TEST_LOCK
