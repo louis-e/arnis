@@ -225,15 +225,14 @@ fn a_bake_judges_each_new_file_once_and_a_day_without_changes_writes_the_same_li
     assert_eq!(std::fs::read_to_string(&list_path).unwrap(), text);
     // A model that changes what it is called keeps its verdict.
     let mut renamed = models.to_vec();
-    renamed[0]["nameEn"] = "The Tower".into();
+    renamed[0]["nameEn"] = format!("The Tower{}", "!".repeat(400)).into();
     std::fs::write(tmp.path().join(CATALOGUE), catalogue("T2", &renamed)).unwrap();
     let again = bake(tmp.path(), &childless()).unwrap();
     assert_eq!(counts(&again), [5, 1, 1, 0, 0, 1]);
     let list = Judged::read(&std::fs::read_to_string(&list_path).unwrap());
-    assert_eq!(
-        (list.models[0].0.title.as_str(), list.as_of.as_str()),
-        ("The Tower", "T2")
-    );
+    let title = &list.models[0].0.title;
+    assert!(title.starts_with("The Tower!") && title.chars().count() == TEXT);
+    assert_eq!(list.as_of, "T2");
     // A list judged under other rules is judged anew.
     let other = text.replacen(&format!("\"rules\":{RULES}"), "\"rules\":0", 1);
     std::fs::write(&list_path, other).unwrap();
@@ -261,32 +260,122 @@ fn a_file_that_never_finishes_grows_without_end_or_kills_its_judge_is_refused_wi
     ];
     let elements = [square(1, serde_json::json!({"man_made": "tower"}))];
     let tmp = folder(&models, &elements, &[&tower, &never, &grows, &dies]);
+    let refusals = || {
+        let list = Judged::read(&std::fs::read_to_string(tmp.path().join(LIST)).unwrap());
+        assert_eq!(list.models[0].0.id, "a-tower", "the bake goes on");
+        models[1..]
+            .iter()
+            .map(|m| list.refused[&key_of(m)].clone())
+            .collect::<Vec<_>>()
+    };
     let started = Instant::now();
-    let done = bake(tmp.path(), &offline(3)).unwrap();
+    let done = bake(tmp.path(), &offline(2)).unwrap();
     let took = started.elapsed();
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(took < Duration::from_secs(15), "{took:?}");
     assert_eq!(counts(&done), [4, 1, 3, 4, 3, 0]);
-    let list = Judged::read(&std::fs::read_to_string(tmp.path().join(LIST)).unwrap());
-    assert_eq!(list.models[0].0.id, "a-tower", "the bake goes on");
-    let why = |m: &serde_json::Value| list.refused[&key_of(m)].clone();
-    assert_eq!(why(&models[1]), "judging did not finish in 3 s");
+    let why = refusals();
+    assert_eq!(why[0], "judging did not finish in 2 s, try 1 of 3");
     // Out of memory where memory is limited; elsewhere the time limit ends it.
     match cfg!(target_os = "linux") {
-        true => assert!(
-            why(&models[2]).starts_with("judging broke off ("),
-            "{}",
-            why(&models[2])
-        ),
-        false => assert_eq!(why(&models[2]), "judging did not finish in 3 s"),
+        true => assert!(why[1].starts_with("judging broke off ("), "{}", why[1]),
+        false => assert_eq!(why[1], "judging did not finish in 2 s, try 1 of 3"),
     }
-    assert!(
-        why(&models[3]).starts_with("judging broke off ("),
-        "{}",
-        why(&models[3])
-    );
-    // Refused for good: the next bake starts no child for any of them.
+    assert!(why[2].starts_with("judging broke off (") && why[2].ends_with(", try 1 of 3"));
+    // The machine may have been at fault: the three are judged again in the next two bakes.
+    for tries in [2, 3] {
+        assert_eq!(
+            counts(&bake(tmp.path(), &offline(2)).unwrap()),
+            [4, 1, 3, 3, 3, 0]
+        );
+        let last = format!(", try {tries} of 3");
+        assert!(
+            refusals().iter().all(|why| why.ends_with(&last)),
+            "{:?}",
+            refusals()
+        );
+    }
+    // Then refused for good: a later bake starts no child for any of them.
     let again = bake(tmp.path(), &childless()).unwrap();
     assert_eq!(counts(&again), [4, 1, 3, 0, 0, 0]);
+    assert_eq!(tried("judging broke off (signal 6), try 2 of 3"), Some(2));
+    assert_eq!(tried("R4 not notable"), None);
+}
+
+/// As the workflow runs it: an ordinary file must come through its judging under the real limits.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_an_ordinary_file_is_judged_under_the_memory_limit_the_job_sets() {
+    let tower = tower();
+    let models = [listed("a-tower", 1, &tower, CC0)];
+    let elements = [square(1, serde_json::json!({"man_made": "tower"}))];
+    let tmp = folder(&models, &elements, &[&tower]);
+    let real = Bake {
+        limits: Limits {
+            time: JUDGE_TIME,
+            memory: JUDGE_MEMORY,
+        },
+        ..offline(0)
+    };
+    let done = bake(tmp.path(), &real).unwrap();
+    let list = std::fs::read_to_string(tmp.path().join(LIST)).unwrap();
+    assert_eq!(
+        counts(&done),
+        [1, 1, 0, 1, 0, 0],
+        "a sound model was not judged under the {JUDGE_MEMORY} bytes a child may have: the limit \
+         is too tight for this program, or does not mean what bake.rs takes it to mean: {list}"
+    );
+}
+
+#[test]
+fn a_bake_whose_map_elements_cannot_all_be_read_goes_on_with_those_it_has() {
+    let tower = tower();
+    let mut far = listed("b-waits", 9, &tower, CC0);
+    far["lat"] = (LAT + 1.0).into();
+    let models = [listed("a-tower", 1, &tower, CC0), far];
+    let elements = [square(1, serde_json::json!({"man_made": "tower"}))];
+    let tmp = folder(&models, &elements, &[&tower]);
+    let unchanged =
+        |_: &str| Ok(r#"{"asOf": "T1", "models": [], "removed": [], "next": null}"#.to_string());
+    let asked = Mutex::new(Vec::new());
+    let refusing = Bake {
+        online: true,
+        list_url: "https://immersivemap.dev/api/models".into(),
+        get: Box::new(unchanged),
+        overpass: Box::new(saved(&[""], &asked)),
+        ..offline(120)
+    };
+    let done = bake(tmp.path(), &refusing).unwrap();
+    assert_eq!(
+        (counts(&done), done.waiting, done.overpass_requests),
+        ([2, 1, 0, 1, 0, 0], 1, 1)
+    );
+    assert!(done
+        .said
+        .iter()
+        .any(|line| line.contains("no more asked in this bake (HTTP 503)")));
+    let list = Judged::read(&std::fs::read_to_string(tmp.path().join(LIST)).unwrap());
+    assert_eq!(
+        (list.models.len(), list.refused.len()),
+        (1, 0),
+        "nothing is said of the one that waits"
+    );
+    // The next bake asks again, and judges the model once its elements are read.
+    let answer = serde_json::json!({"elements": square(9, serde_json::json!({"building": "yes"}))});
+    let answer = answer.to_string();
+    let answers = [answer.as_str()];
+    let asked = Mutex::new(Vec::new());
+    let answering = Bake {
+        overpass: Box::new(saved(&answers, &asked)),
+        ..refusing
+    };
+    let done = bake(tmp.path(), &answering).unwrap();
+    assert_eq!(
+        (counts(&done), done.waiting, done.overpass_requests),
+        ([2, 1, 1, 1, 0, 0], 0, 1)
+    );
+    assert!(asked.lock().unwrap()[0].contains("(way(id:9);)"));
+    // A list longer than a run reads is not written.
+    assert!(kept(tmp.path(), &" ".repeat(MAX_LIST_BYTES + 1)).is_err());
 }
 
 /// Answers from saved ones, in order, noting what was asked; an empty one is a failure.
@@ -394,25 +483,33 @@ fn the_catalogue_is_read_whole_once_and_then_by_what_changed() {
 const SAVED_ELEMENTS: &str =
     include_str!("../../../../tests/fixtures/model_catalogue_elements.json");
 
+/// A record of `id` at a place, listing elements.
+fn lister(id: &str, place: (f64, f64), listed_elements: &[(&str, u64)]) -> Record {
+    let mut m = listed(id, 0, b"", CC0);
+    (m["lat"], m["lon"]) = (place.0.into(), place.1.into());
+    let osm: Vec<serde_json::Value> = listed_elements
+        .iter()
+        .map(|(kind, id)| serde_json::json!({"type": kind, "id": id}))
+        .collect();
+    m["osm"] = osm.into();
+    Record::from_api(&m).unwrap()
+}
+
+const MOSCOW: (f64, f64) = (55.7496, 37.6102);
+const WEEK: u64 = 7 * 24 * 3600;
+
 #[test]
 fn listed_elements_are_asked_of_overpass_by_id_once_and_kept() {
-    let moscow = (55.7496, 37.6102);
-    let wanted: HashMap<(String, u64), (f64, f64)> = [
-        ("way", 48_859_890),
-        ("relation", 451_292),
-        ("node", 4_481_478_260),
-        ("way", 404),
-    ]
-    .iter()
-    .map(|(k, i)| ((k.to_string(), *i), moscow))
-    .collect();
+    let church = [("way", 48_859_890), ("relation", 451_292)];
+    let all = [church[0], church[1], ("node", 4_481_478_260), ("way", 404)];
+    let model = lister("m", MOSCOW, &all);
     let asked = Mutex::new(Vec::new());
-    let answers = [SAVED_ELEMENTS];
+    let answers = [SAVED_ELEMENTS, r#"{"elements": []}"#];
     let none = Duration::ZERO;
     let mut store = Elements::default();
-    let read = read_elements(&mut store, &wanted, &saved(&answers, &asked), none);
-    assert_eq!(read, Ok(1));
-    // By id, within the square the models stand in and some way round it.
+    let read = read_elements(&mut store, &[&model], &saved(&answers, &asked), none, 1000);
+    assert_eq!(read, (1, None));
+    // By id, within the square the model stands in and some way round it.
     assert_eq!(
         asked.lock().unwrap()[0],
         "[out:json][timeout:120][bbox:55.68,37.58,55.82,37.72];\
@@ -420,45 +517,119 @@ fn listed_elements_are_asked_of_overpass_by_id_once_and_kept() {
          (way(r.listed);)->.members;(node(w.members);node(w.listed);)->.nodes;\
          .listed out body;.members out body;.nodes out skel qt;"
     );
-    assert_eq!(store.missing, [("way".to_string(), 404)], "not in the map");
+    let lacked = vec![("way".to_string(), 404)];
+    assert_eq!(store.absent["m"], (1000, lacked.clone()), "not in the map");
     let kinds = store.elements.iter().map(|e| e["type"].as_str().unwrap());
     assert!(kinds.is_sorted_by_key(kind_rank), "nodes, ways, relations");
+    assert!(
+        store.lacking(&store.held(), &model).is_empty(),
+        "ready to be judged"
+    );
     // What the rules read is all there: the listed elements, a relation's ways, every corner.
     let data: OsmData = serde_json::from_value(serde_json::to_value(&store).unwrap()).unwrap();
     let seen = |kind: &str, id: u64| {
-        let mut m = listed("m", id, b"", CC0);
-        m["osm"][0]["type"] = kind.into();
-        let r = Record::from_api(&m).unwrap();
+        let r = lister("one", MOSCOW, &[(kind, id)]);
         seen_of(&rules::survey(&data, std::iter::once(&r)), &r)
     };
-    let church = seen("way", 48_859_890);
-    assert!(church.tags[0].contains_key("building"), "{:?}", church.tags);
-    assert_eq!((church.rings.len(), church.outline.len()), (1, 1));
-    assert!(church.rings[0].1.len() > 8, "every corner has its place");
+    let church_seen = seen("way", 48_859_890);
+    assert!(church_seen.tags[0].contains_key("building"));
+    assert_eq!((church_seen.rings.len(), church_seen.outline.len()), (1, 1));
+    assert!(
+        church_seen.rings[0].1.len() > 8,
+        "every corner has its place"
+    );
     let telegraph = seen("relation", 451_292);
     assert!(!telegraph.rings.is_empty() && telegraph.rings.iter().all(|(_, r)| r.len() >= 4));
     let monument = seen("node", 4_481_478_260);
     assert!(!monument.tags[0].is_empty(), "a listed node keeps its tags");
-    // Asked once: neither what is held nor what the map lacks is asked for again.
-    let read = read_elements(&mut store, &wanted, &saved(&answers, &asked), none);
-    assert_eq!((read, asked.lock().unwrap().len()), (Ok(0), 1));
-    // More than one request's worth goes in batches, and models far apart by their squares.
-    let mut more: HashMap<(String, u64), (f64, f64)> = (1..=BATCH as u64 + 1)
-        .map(|i| (("way".to_string(), i), moscow))
-        .collect();
-    more.insert(("way".to_string(), 999), (LAT, LON));
+    // Asked once: neither what is held nor what the map lacked for this model is asked again,
+    let again = read_elements(
+        &mut store,
+        &[&model],
+        &saved(&answers, &asked),
+        none,
+        1000 + WEEK - 1,
+    );
+    assert_eq!((again, asked.lock().unwrap().len()), ((0, None), 1));
+    // until a week has passed: the map may hold it by then.
+    let later = read_elements(
+        &mut store,
+        &[&model],
+        &saved(&answers, &asked),
+        none,
+        1000 + WEEK,
+    );
+    assert_eq!(later, (1, None));
+    assert!(asked.lock().unwrap()[1].contains(";(way(id:404);)->.listed;"));
+    assert_eq!(store.absent["m"], (1000 + WEEK, lacked));
+}
+
+#[test]
+fn an_element_the_map_lacked_for_one_model_is_still_asked_for_another() {
+    // A record far from the buildings it lists asks in the wrong square and gets nothing.
+    let astray = lister("astray", (LAT, LON), &[("way", 48_859_890)]);
+    let church = lister("church", MOSCOW, &[("way", 48_859_890)]);
     let asked = Mutex::new(Vec::new());
-    let held = store.elements.len();
-    let answers = [SAVED_ELEMENTS, SAVED_ELEMENTS, ""];
-    let failed = read_elements(&mut store, &more, &saved(&answers, &asked), none);
-    // A request that fails keeps what there is and fails the bake.
-    assert!(failed.unwrap_err().contains("HTTP 503"));
-    let asked = asked.into_inner().unwrap();
-    assert_eq!(asked.len(), 3);
-    assert!(asked[0].contains("[bbox:51.78,6.58,51.92,6.72];(way(id:999);)"));
-    assert!(asked[1].contains(",300);)") && asked[2].contains("(way(id:301);)"));
-    assert_eq!(store.elements.len(), held);
-    assert!(store.missing.contains(&("way".to_string(), 300)));
-    let unasked = ("way".to_string(), BATCH as u64 + 1);
-    assert!(!store.missing.contains(&unasked), "not asked, not missing");
+    let answers = [r#"{"elements": []}"#, SAVED_ELEMENTS];
+    let none = Duration::ZERO;
+    let mut store = Elements::default();
+    let first = read_elements(&mut store, &[&astray], &saved(&answers, &asked), none, 1000);
+    assert_eq!((first, store.absent.len()), ((1, None), 1));
+    assert!(asked.lock().unwrap()[0].contains("[bbox:51.78,6.58,51.92,6.72];(way(id:48859890);)"));
+    // That absence is the stray record's alone: the model at the right place asks and is answered.
+    let second = read_elements(
+        &mut store,
+        &[&astray, &church],
+        &saved(&answers, &asked),
+        none,
+        2000,
+    );
+    assert_eq!(second, (1, None));
+    assert!(asked.lock().unwrap()[1].contains("[bbox:55.68,37.58,55.82,37.72];"));
+    let held = store.held();
+    assert!(store.lacking(&held, &church).is_empty() && store.lacking(&held, &astray).is_empty());
+    assert_eq!(store.absent.keys().collect::<Vec<_>>(), ["astray"]);
+}
+
+#[test]
+fn a_bake_asks_overpass_in_batches_a_few_times_and_stops_at_the_first_refusal() {
+    let none = Duration::ZERO;
+    // More than one request's worth in one square goes in batches.
+    let crowd: Vec<Record> = (1..=BATCH as u64 + 1)
+        .map(|i| lister(&format!("m{i:03}"), MOSCOW, &[("way", i)]))
+        .collect();
+    let crowd: Vec<&Record> = crowd.iter().collect();
+    let asked = Mutex::new(Vec::new());
+    let answers = [SAVED_ELEMENTS, ""];
+    let mut store = Elements::default();
+    let read = read_elements(&mut store, &crowd, &saved(&answers, &asked), none, 1000);
+    // A request that fails ends the asking; what came before it is kept.
+    assert_eq!(read, (2, Some("HTTP 503".to_string())));
+    let queries = asked.into_inner().unwrap();
+    assert!(queries[0].contains(",300);)") && queries[1].contains("(way(id:301);)"));
+    assert!(!store.elements.is_empty());
+    assert!(store.absent.contains_key("m300") && !store.absent.contains_key("m301"));
+    // Models in many squares: no more requests in one bake than a server takes kindly.
+    let spread: Vec<Record> = (0..MAX_REQUESTS as u64 + 3)
+        .map(|i| {
+            lister(
+                &format!("s{i:02}"),
+                (10.0 + i as f64, 20.0),
+                &[("way", 1000 + i)],
+            )
+        })
+        .collect();
+    let spread: Vec<&Record> = spread.iter().collect();
+    let asked = Mutex::new(Vec::new());
+    let empty = [r#"{"elements": []}"#; MAX_REQUESTS + 3];
+    let mut store = Elements::default();
+    let read = read_elements(&mut store, &spread, &saved(&empty, &asked), none, 1000);
+    assert_eq!(
+        (read, store.absent.len()),
+        ((MAX_REQUESTS, None), MAX_REQUESTS)
+    );
+    let waiting = spread
+        .iter()
+        .filter(|r| !store.lacking(&store.held(), r).is_empty());
+    assert_eq!(waiting.count(), 3, "left for the next bake");
 }
