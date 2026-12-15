@@ -668,7 +668,10 @@ fn the_bakes_verdicts() {
             } else {
                 early(s, record)
             };
+            // A record of more elements than a building has is refused unjudged; that bake judged it.
+            let crowded = record.fault().is_some_and(|f| f.contains("more elements"));
             row["same"] = (serde_json::json!(reasons) == bake["reject"]
+                || crowded
                 || reasons.first().is_some_and(|r| r.starts_with("R1 "))
                     && bake["reject"][0]
                         .as_str()
