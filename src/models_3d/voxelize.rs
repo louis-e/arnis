@@ -1988,6 +1988,16 @@ mod tests {
         files.sort();
         let free = || Work::of(u64::MAX / 2);
         let spent = |w: &Work| u64::MAX / 2 - w.left();
+        // The blocks a model converts to, for comparing one build with another.
+        let digest = |mut blocks: Vec<String>| {
+            use sha2::{Digest, Sha256};
+            blocks.sort();
+            let sum = Sha256::digest(blocks.join(";").as_bytes());
+            sum.iter()
+                .take(8)
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
         let rows: Vec<(u64, String)> = files
             .par_iter()
             .map(|path| {
@@ -2013,12 +2023,13 @@ mod tests {
                     let all = voxelize_solid_triangles(&tris, fit, STONE_BRICKS, &w).unwrap();
                     let same = voxelize_solid_triangles(&tris, fit, STONE_BRICKS, &within)
                         .is_ok_and(|v| v.len() == all.len());
+                    let took = started.elapsed();
+                    let blocks = digest(all.iter().map(|(p, _)| format!("{p:?}")).collect());
                     let line = format!(
-                        "{name} solid: {} steps, {} triangles, {} blocks, {:?}, within the budget and the same: {same}",
+                        "{name} solid: {} steps, {} triangles, {} blocks {blocks}, {took:?}, within the budget and the same: {same}",
                         spent(&w),
                         tris.len(),
                         all.len(),
-                        started.elapsed()
                     );
                     return (spent(&w), line);
                 }
@@ -2042,13 +2053,16 @@ mod tests {
                     charged += cells_of(&t);
                     stepped += n.get();
                 }
+                let painted = voxelize_glb_paint(&bytes, make_identity(), &free());
+                let painted = painted.unwrap_or_default().into_iter();
+                let blocks = digest(painted.map(|v| format!("{v:?}")).collect());
                 let within = Work::new();
                 let same = glb_triangles(&bytes, &within).is_ok()
                     && glb_model_bbox(&bytes, &within).is_ok() == all.is_ok()
                     && voxelize_glb_materials(&bytes, make_identity(), &within).map(|v| v.0) == all;
                 let line = format!(
                     "{name}: {} steps ({read} to read, {converting} to convert), {} triangles, cells {charged} charged {stepped} stepped, \
-                     {} blocks, document {} bytes, {took:?}, within the budget and the same: {same}",
+                     {} blocks {blocks}, document {} bytes, {took:?}, within the budget and the same: {same}",
                     spent(&w),
                     tris.len(),
                     all.as_ref().map_or(0, Vec::len),
