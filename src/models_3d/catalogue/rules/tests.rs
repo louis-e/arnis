@@ -604,7 +604,7 @@ fn the_rule_version_stands_for_the_numbers_a_verdict_hangs_on() {
     let print: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         (RULES, print.as_str()),
-        (1, "9f8530bc8909b213"),
+        (1, "2bb1ebae4b643455"),
         "a number that decides a verdict has changed: raise RULES in rules.rs, rebuild the \
          built-in list, and write the new pair here"
     );

@@ -1100,9 +1100,18 @@ fn a_file_a_run_died_judging_is_refused_and_one_another_run_is_judging_is_left_t
     );
     let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
     assert_eq!((index.models.len(), asked), (1, 0));
-    // A run died judging it: the file is refused for good, though it would pass.
+    // A run was stopped or died judging it: it is judged once more, and passes as it would have.
     let tmp = tempfile::tempdir().unwrap();
-    verdicts::left_by_a_dead_run(tmp.path(), record);
+    verdicts::left_by_a_dead_run(tmp.path(), record, 3600, 1);
+    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
+    assert_eq!((index.models.len(), asked), (1, 1));
+    assert!(matches!(
+        verdicts::known(tmp.path(), record),
+        Some(Verdict::Pass(_))
+    ));
+    // The second try died too: the file is refused for good, though it would pass.
+    let tmp = tempfile::tempdir().unwrap();
+    verdicts::left_by_a_dead_run(tmp.path(), record, 3600, 2);
     let (index, _) = judge_tower(tmp.path(), &list, &seen, &model);
     assert!(index.models.is_empty());
     let kept = verdicts::known(tmp.path(), record);
