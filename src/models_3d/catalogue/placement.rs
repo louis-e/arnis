@@ -316,7 +316,7 @@ fn prescan_cached(
         already_suppressed,
         area_of(llbbox, args),
         |e, transform| {
-            let glb = fetch_glb_in(dir, e, &INDEX.stamp).map_err(said)?;
+            let glb = fetch_glb_in(dir, e).map_err(said)?;
             build(&glb, transform, e).map_err(Some)
         },
         |e| transform_for(e, llbbox, args),
@@ -328,7 +328,7 @@ fn prescan_cached(
 fn said(miss: Miss) -> Option<String> {
     match miss {
         Miss::Offline => None,
-        Miss::Changed => Some("it changed upstream since the index was made".into()),
+        Miss::Changed => Some("its file is not the one the index was made from".into()),
         Miss::Fetch(e) => {
             if matches!(e, FetchError::Failed(_)) {
                 crate::net::note_uncached("3D models (ImmersiveMap)");
@@ -532,10 +532,10 @@ fn place_with(editor: &mut WorldEditor, index: &Index, prescan: &PrescanResult, 
             editor.set_block_absolute(block, x, y, z, None, Some(&[]));
         }
         total += voxels.len();
-        let credit = if entry.license == "CC0" {
-            String::new()
-        } else {
+        let credit = if entry.asks_credit() {
             format!(" {}, {}", entry.license_url, entry.credit)
+        } else {
+            String::new()
         };
         println!(
             "    ImmersiveMap \"{}\" ({}{credit}) {}",

@@ -91,19 +91,20 @@ fn glb(prims: &[Prim]) -> Vec<u8> {
 
 fn entry(outline: Vec<Vec<[f64; 2]>>) -> Entry {
     Entry {
-        id: "1-2-test".into(),
+        id: "15/1/2/test".into(),
         title: "Test".into(),
         lat: 0.0,
         lon: 0.0,
         replaced: vec![("way".into(), 1)],
         bounds: [-100.0, -100.0, 0.0, 100.0, 100.0, 100.0],
         outline,
-        license: "CC0".into(),
-        license_url: "u".into(),
+        license: "CC0 1.0".into(),
+        license_url: "https://creativecommons.org/publicdomain/zero/1.0/".into(),
         credit: "c".into(),
         page: "p".into(),
-        glb: "g".into(),
+        url: "g".into(),
         sha256: "h".into(),
+        bytes: 1,
         kind: Kind::Monument,
     }
 }
@@ -243,13 +244,13 @@ fn way(id: u64) -> ProcessedElement {
 
 fn test_index() -> Index {
     Index::parse(
-        r#"{"archive_stamp": "s", "models": [
+        r#"{"version": 2, "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1], ["way", 2], ["way", 9]],
-         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g", "sha256": "h"},
+         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g", "sha256": "h", "bytes": 1},
         {"id": "b", "title": "B", "lat": 0, "lon": 0, "replaced": [["way", 3]],
-         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g", "sha256": "h"},
+         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g", "sha256": "h", "bytes": 1},
         {"id": "c", "title": "C", "lat": 0, "lon": 0, "replaced": [["way", 3], ["way", 4]],
-         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g", "sha256": "h"}
+         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g", "sha256": "h", "bytes": 1}
         ]}"#,
     )
     .unwrap()
@@ -349,10 +350,10 @@ fn a_model_standing_outside_the_area_is_not_fetched() {
 #[test]
 fn a_model_whose_anchor_is_outside_but_whose_body_reaches_in_is_placed() {
     let idx = Index::parse(
-        r#"{"archive_stamp": "s", "models": [
+        r#"{"version": 2, "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
-         "bounds": [-5, -5, 0, 60, 5, 10], "license": "CC0", "license_url": "u", "credit": "c",
-         "page": "p", "glb": "g", "sha256": "h"}]}"#,
+         "bounds": [-5, -5, 0, 60, 5, 10], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c",
+         "page": "p", "url": "g", "sha256": "h", "bytes": 1}]}"#,
     )
     .unwrap();
     // The anchor stands west of the area; the model's east end reaches into it.
@@ -372,10 +373,10 @@ fn a_model_whose_anchor_is_outside_but_whose_body_reaches_in_is_placed() {
 #[test]
 fn a_model_whose_anchor_is_inside_but_whose_body_and_buildings_are_not_is_left_out() {
     let idx = Index::parse(
-        r#"{"archive_stamp": "s", "models": [
+        r#"{"version": 2, "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [20, -5, 0, 60, 5, 10], "outline": [[[20, -5], [60, -5], [60, 5], [20, 5]]],
-         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g", "sha256": "h"}]}"#,
+         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g", "sha256": "h", "bytes": 1}]}"#,
     )
     .unwrap();
     // The anchor is in the area, the model and its building stand east of it; the parser kept
@@ -399,10 +400,10 @@ fn a_model_whose_anchor_is_inside_but_whose_body_and_buildings_are_not_is_left_o
 #[test]
 fn a_piece_its_building_reaches_places_the_model_too() {
     let idx = Index::parse(
-        r#"{"archive_stamp": "s", "models": [
+        r#"{"version": 2, "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [-10, -5, 0, 10, 5, 10], "outline": [[[-10, -5], [14, -5], [14, 5], [-10, 5]]],
-         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g", "sha256": "h"}]}"#,
+         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g", "sha256": "h", "bytes": 1}]}"#,
     )
     .unwrap();
     // The building runs 4 m past the model into the next piece, which must not draw that strip.
@@ -443,11 +444,11 @@ fn in_a_one_world_far_from_its_origin_the_model_fills_its_outline_in_every_piece
     // The world's origin lies 15 degrees of latitude south, where a metre is fewer blocks.
     let (origin_lat, origin_lon) = (lat - 15.0, 6.0);
     let idx = Index::parse(&format!(
-        r#"{{"archive_stamp": "s", "models": [
+        r#"{{"version": 2, "models": [
         {{"id": "a", "title": "A", "lat": {lat}, "lon": {lon}, "replaced": [["way", 1]],
          "bounds": [-15, -6, 0, 15, 6, 8], "outline": [[[-15, -6], [15, -6], [15, 6], [-15, 6]]],
-         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g",
-         "sha256": "h", "kind": "monument"}}]}}"#
+         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g",
+         "sha256": "h", "bytes": 1, "kind": "monument"}}]}}"#
     ))
     .unwrap();
     let model = glb(&[(
@@ -548,12 +549,12 @@ fn shaped_way(id: u64, tags: &[(&str, &str)], at: [i32; 2], side: i32) -> Proces
 fn building_parts_and_unlisted_outlines_under_the_model_are_hidden_too() {
     // A 40 m square outline with a 10 m courtyard in its middle.
     let idx = Index::parse(
-        r#"{"archive_stamp": "s", "models": [
+        r#"{"version": 2, "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [0, -40, 0, 40, 0, 20],
          "outline": [[[0, 0], [40, 0], [40, -40], [0, -40]], [[15, -15], [25, -15], [25, -25], [15, -25]]],
-         "license": "CC0", "license_url": "u", "credit": "c", "page": "p", "glb": "g",
-         "sha256": "h"}]}"#,
+         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g",
+         "sha256": "h", "bytes": 1}]}"#,
     )
     .unwrap();
     let part = [("building:part", "yes")];

@@ -1,5 +1,5 @@
-//! Catalogue GLB download with an on-disk cache keyed by model id and bake, checked against the
-//! file the index was baked from.
+//! Catalogue GLB download with an on-disk cache keyed by the file's checksum. A file comes only
+//! from the catalogue's host and is used only if it is the one the index was baked from.
 
 use crate::elevation::cache::{missing_marker_holds, write_atomic};
 use crate::models_3d::catalogue::index::Entry;
@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 const CACHE_SUBDIR: &str = "arnis/model_catalogue";
+const HOST: &str = "immersivemap.dev";
 const MAX_GLB_BYTES: u64 = 64 * 1024 * 1024;
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 const MAX_REDIRECTS: usize = 5;
@@ -21,7 +22,7 @@ const MAX_REDIRECTS: usize = 5;
 pub enum Miss {
     /// Offline and not in the cache: the buildings are built as mapped and nothing is missed.
     Offline,
-    /// The file is not the one the index was baked from.
+    /// What the address gave is not the file the index was baked from, by size or checksum.
     Changed,
     Fetch(FetchError),
 }
@@ -38,18 +39,23 @@ pub(crate) fn cache_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("./.arnis_model_catalogue_cache"))
 }
 
-/// The model's file name in the cache: a later bake fetches it afresh.
-fn cache_key(id: &str, stamp: &str) -> String {
-    format!("{id}@{stamp}")
+/// The file's name in the cache, its checksum: a model that changes is another file.
+fn cache_key(sha256: &str) -> String {
+    sha256
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '@') {
-                c
-            } else {
-                '_'
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
+}
+
+/// An address on the catalogue's own host, over TLS.
+fn on_catalogue_host(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(HOST) && u.port().is_none())
+}
+
+/// The file the index lists: a GLB of that size and checksum.
+fn is_listed(bytes: &[u8], entry: &Entry) -> bool {
+    bytes.len() as u64 == entry.bytes && sha256_hex(bytes) == entry.sha256
 }
 
 /// A binary glTF 2.0 file whose header length is its own.
@@ -100,11 +106,15 @@ fn client() -> Result<&'static Client, String> {
         .map_err(Clone::clone)
 }
 
-pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry, stamp: &str) -> Result<Vec<u8>, Miss> {
-    let key = cache_key(&entry.id, stamp);
+pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
+    fetch_from(dir, entry, on_catalogue_host)
+}
+
+fn fetch_from(dir: &Path, entry: &Entry, allowed: fn(&str) -> bool) -> Result<Vec<u8>, Miss> {
+    let key = cache_key(&entry.sha256);
     let path = dir.join(format!("{key}.glb"));
     if let Ok(bytes) = fs::read(&path) {
-        if is_glb(&bytes) && sha256_hex(&bytes) == entry.sha256 {
+        if is_glb(&bytes) && is_listed(&bytes, entry) {
             return Ok(bytes);
         }
     }
@@ -116,17 +126,20 @@ pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry, stamp: &str) -> Result<Vec
         return Err(Miss::Changed);
     }
     let what = format!("catalogue model {}", entry.id);
+    if !allowed(&entry.url) {
+        return Err(FetchError::Failed(format!("{what}: not at the catalogue's address")).into());
+    }
     let bytes = unless_absent(&dir.join(format!("{key}.missing")), &what, || {
         let client = client()?;
         let _permit = crate::net::request_permit();
-        let resp = client.get(&entry.glb).send().map_err(|e| e.to_string())?;
+        let resp = client.get(&entry.url).send().map_err(|e| e.to_string())?;
         let bytes = read_capped(ok_status(resp, &what)?, MAX_GLB_BYTES)?;
         if !is_glb(&bytes) {
             return Err(FetchError::Failed(format!("{what}: not a GLB file")));
         }
         Ok(bytes)
     })?;
-    if sha256_hex(&bytes) != entry.sha256 {
+    if !is_listed(&bytes, entry) {
         write_atomic(&changed, b"");
         return Err(Miss::Changed);
     }
@@ -150,7 +163,7 @@ mod tests {
 
     fn entry() -> Entry {
         Entry {
-            id: "1-2-some-church".into(),
+            id: "15/1/2/some-church".into(),
             title: "Some church".into(),
             lat: 0.0,
             lon: 0.0,
@@ -161,8 +174,9 @@ mod tests {
             license_url: "u".into(),
             credit: "c".into(),
             page: "https://example.invalid/p".into(),
-            glb: "https://example.invalid/m.glb".into(),
+            url: "https://example.invalid/m.glb".into(),
             sha256: sha256_hex(&glb_bytes(0)),
+            bytes: 20,
             kind: Default::default(),
         }
     }
@@ -210,8 +224,21 @@ mod tests {
         .into_bytes()
     }
 
-    fn cached(dir: &Path, e: &Entry, stamp: &str) -> PathBuf {
-        dir.join(format!("{}.glb", cache_key(&e.id, stamp)))
+    fn cached(dir: &Path, e: &Entry) -> PathBuf {
+        dir.join(format!("{}.glb", cache_key(&e.sha256)))
+    }
+
+    /// An entry for the GLB `fill` makes, at `url`.
+    fn entry_for(fill: u8, url: String) -> Entry {
+        Entry {
+            url,
+            sha256: sha256_hex(&glb_bytes(fill)),
+            ..entry()
+        }
+    }
+
+    fn anywhere(_: &str) -> bool {
+        true
     }
 
     #[test]
@@ -220,26 +247,26 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
-        let held = Entry {
-            id: "3-4-cached".into(),
-            ..entry()
-        };
-        fs::write(cached(tmp.path(), &held, "s1"), glb_bytes(0)).unwrap();
+        let held = entry();
+        fs::write(cached(tmp.path(), &held), glb_bytes(0)).unwrap();
+        let other = entry_for(3, held.url.clone());
+        let spoilt = entry_for(5, held.url.clone());
+        fs::write(cached(tmp.path(), &spoilt), glb_bytes(6)).unwrap();
         crate::net::set_offline(true);
         let before = crate::net::offline_misses();
-        let hit = fetch_glb_in(tmp.path(), &held, "s1");
-        let miss = fetch_glb_in(tmp.path(), &entry(), "s1");
-        let stale = fetch_glb_in(tmp.path(), &held, "s2");
+        let hit = fetch_glb_in(tmp.path(), &held);
+        let miss = fetch_glb_in(tmp.path(), &other);
+        let stale = fetch_glb_in(tmp.path(), &spoilt);
         let after = crate::net::offline_misses();
         crate::net::set_offline(false);
         assert_eq!(hit.unwrap(), glb_bytes(0));
         assert!(matches!(miss, Err(Miss::Offline)));
         assert!(
             matches!(stale, Err(Miss::Offline)),
-            "another bake's file is not used"
+            "a cached file with another checksum is not used"
         );
         assert_eq!(before, after, "nothing is recorded as missing");
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1, "no marker");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2, "no marker");
     }
 
     #[test]
@@ -255,27 +282,24 @@ mod tests {
         });
         let tmp = tempfile::tempdir().unwrap();
         for path in ["/page.glb", "/short.glb"] {
-            let e = Entry {
-                glb: format!("{base}{path}"),
-                ..entry()
-            };
-            let got = fetch_glb_in(tmp.path(), &e, "s");
+            let e = entry_for(0, format!("{base}{path}"));
+            let got = fetch_from(tmp.path(), &e, anywhere);
             assert!(
                 matches!(got, Err(Miss::Fetch(FetchError::Failed(_)))),
                 "{path}"
             );
-            assert!(!cached(tmp.path(), &e, "s").exists(), "{path}");
+            assert!(!cached(tmp.path(), &e).exists(), "{path}");
         }
         // A cached file that is not a GLB is not used either.
-        fs::write(cached(tmp.path(), &entry(), "s"), b"<html>").unwrap();
+        fs::write(cached(tmp.path(), &entry()), b"<html>").unwrap();
         crate::net::set_offline(true);
-        let got = fetch_glb_in(tmp.path(), &entry(), "s");
+        let got = fetch_glb_in(tmp.path(), &entry());
         crate::net::set_offline(false);
         assert!(matches!(got, Err(Miss::Offline)));
     }
 
     #[test]
-    fn a_model_changed_upstream_is_left_out_and_not_fetched_again() {
+    fn a_file_of_another_checksum_or_size_is_refused_and_not_fetched_again() {
         let _floor = crate::world_editor::FLOOR_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -286,30 +310,75 @@ mod tests {
             ]
         });
         let tmp = tempfile::tempdir().unwrap();
-        let same = Entry {
-            glb: format!("{base}/same.glb"),
-            ..entry()
-        };
-        assert_eq!(fetch_glb_in(tmp.path(), &same, "s").unwrap(), glb_bytes(0));
-        assert!(cached(tmp.path(), &same, "s").exists());
-        let changed = Entry {
-            id: "5-6-changed".into(),
-            glb: format!("{base}/other.glb"),
-            ..entry()
-        };
+        let same = entry_for(0, format!("{base}/same.glb"));
+        assert_eq!(
+            fetch_from(tmp.path(), &same, anywhere).unwrap(),
+            glb_bytes(0)
+        );
+        assert!(cached(tmp.path(), &same).exists());
+        // The address answers with other bytes than the checksum it is listed under.
+        let changed = entry_for(1, format!("{base}/other.glb"));
         assert!(matches!(
-            fetch_glb_in(tmp.path(), &changed, "s"),
+            fetch_from(tmp.path(), &changed, anywhere),
             Err(Miss::Changed)
         ));
-        assert!(!cached(tmp.path(), &changed, "s").exists());
+        assert!(!cached(tmp.path(), &changed).exists());
         let again = Entry {
-            glb: format!("{base}/same.glb"),
+            url: format!("{base}/same.glb"),
             ..changed
         };
         assert!(
-            matches!(fetch_glb_in(tmp.path(), &again, "s"), Err(Miss::Changed)),
+            matches!(fetch_from(tmp.path(), &again, anywhere), Err(Miss::Changed)),
             "the marker holds"
         );
+        // The right bytes under a listed size they do not have.
+        let base = serve(|_| vec![("/sized.glb", ok_body(&glb_bytes(2)))]);
+        let tmp = tempfile::tempdir().unwrap();
+        let sized = Entry {
+            bytes: 21,
+            ..entry_for(2, format!("{base}/sized.glb"))
+        };
+        assert!(matches!(
+            fetch_from(tmp.path(), &sized, anywhere),
+            Err(Miss::Changed)
+        ));
+        assert!(!cached(tmp.path(), &sized).exists());
+        // Nor is such a file taken from the cache.
+        fs::write(cached(tmp.path(), &sized), glb_bytes(2)).unwrap();
+        crate::net::set_offline(true);
+        let got = fetch_glb_in(tmp.path(), &sized);
+        crate::net::set_offline(false);
+        assert!(matches!(got, Err(Miss::Offline)));
+    }
+
+    #[test]
+    fn a_file_is_fetched_only_from_the_catalogues_host() {
+        let _floor = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (url, ok) in [
+            ("https://immersivemap.dev/api/models/files/ab.glb", true),
+            ("http://immersivemap.dev/api/models/files/ab.glb", false),
+            (
+                "https://immersivemap.dev:8443/api/models/files/ab.glb",
+                false,
+            ),
+            ("https://immersivemap.dev.example.org/ab.glb", false),
+            ("https://example.org/immersivemap.dev/ab.glb", false),
+            ("https://files.immersivemap.dev/ab.glb", false),
+            ("immersivemap.dev/ab.glb", false),
+        ] {
+            assert_eq!(on_catalogue_host(url), ok, "{url}");
+        }
+        // The right file elsewhere is not asked for.
+        let base = serve(|_| vec![("/same.glb", ok_body(&glb_bytes(0)))]);
+        let tmp = tempfile::tempdir().unwrap();
+        let elsewhere = entry_for(0, format!("{base}/same.glb"));
+        assert!(matches!(
+            fetch_glb_in(tmp.path(), &elsewhere),
+            Err(Miss::Fetch(FetchError::Failed(_)))
+        ));
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -332,24 +401,20 @@ mod tests {
             ]
         });
         let tmp = tempfile::tempdir().unwrap();
-        let here = Entry {
-            glb: format!("{base}/here.glb"),
-            ..entry()
-        };
-        assert!(fetch_glb_in(tmp.path(), &here, "s").is_ok());
-        let away = Entry {
-            id: "7-8-away".into(),
-            glb: format!("{base}/away.glb"),
-            ..entry()
-        };
+        let here = entry_for(0, format!("{base}/here.glb"));
+        assert!(fetch_from(tmp.path(), &here, anywhere).is_ok());
+        // Another file, so the first one's cache entry does not answer for it.
+        let away = entry_for(0, format!("{base}/away.glb"));
+        let tmp = tempfile::tempdir().unwrap();
         assert!(matches!(
-            fetch_glb_in(tmp.path(), &away, "s"),
+            fetch_from(tmp.path(), &away, anywhere),
             Err(Miss::Fetch(FetchError::Failed(_)))
         ));
     }
 
     #[test]
     fn cache_keys_are_file_names() {
-        assert_eq!(cache_key("1-2-a/b", "20261212T1"), "1-2-a_b@20261212T1");
+        assert_eq!(cache_key("0aF9"), "0aF9");
+        assert_eq!(cache_key("../a b"), "___a_b");
     }
 }
