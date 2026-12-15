@@ -37,12 +37,12 @@ pub(super) struct PorchInputs<'a> {
     pub(super) roof_type: RoofType,
     /// The house has a storey over the porch, which then takes a roof of its own.
     pub(super) own_roof: bool,
+    /// The entrance a label saw.
+    pub(super) entrance: Option<EntranceLabel>,
 }
 
-/// The wall of the main mapped entrance, as the door code places it: a
-/// ground-level entrance that is no service or garage door, `main` first,
-/// on the longer of the two walls at its node.
-fn main_entrance_wall(nodes: &[ProcessedNode]) -> Option<usize> {
+/// The node of the main mapped entrance: at ground level, no service or garage door, `main` first.
+pub(super) fn main_entrance_node(nodes: &[ProcessedNode]) -> Option<usize> {
     let n = nodes.len().checked_sub(1)?;
     let rank = |k: usize| -> Option<u8> {
         let tags = &nodes[k].tags;
@@ -67,7 +67,12 @@ fn main_entrance_wall(nodes: &[ProcessedNode]) -> Option<usize> {
             _ => 2,
         })
     };
-    let k = (0..n).filter_map(|k| rank(k).map(|r| (r, k))).min()?.1;
+    Some((0..n).filter_map(|k| rank(k).map(|r| (r, k))).min()?.1)
+}
+
+/// The wall of the main mapped entrance, as the door code places it: the longer wall at its node.
+fn main_entrance_wall(nodes: &[ProcessedNode]) -> Option<usize> {
+    let k = main_entrance_node(nodes)?;
     let len = |j: usize| {
         (nodes[j].x - nodes[j + 1].x)
             .abs()
@@ -240,6 +245,15 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
         M::Japan if !modern => (PorchKind::Engawa, if old { 0.5 } else { 0.15 }),
         _ => return None,
     };
+    // A label saw the street door; an engawa faces the garden.
+    let seen = match (inp.entrance, kind) {
+        (_, PorchKind::Engawa) | (None | Some(EntranceLabel::Steps), _) => None,
+        (Some(EntranceLabel::Level), _) => Some(false),
+        (Some(EntranceLabel::Porch), _) => Some(true),
+    };
+    if seen == Some(false) {
+        return None;
+    }
     let segs = &inp.facade.segments;
     let len_of = |edges: &[usize]| -> i32 {
         edges
@@ -295,7 +309,7 @@ pub(super) fn pick(inp: &PorchInputs) -> Option<Porch> {
         return None;
     }
     let mut rng = element_rng(inp.element.id ^ 0x9020_C400_0000_0001);
-    if !rng.random_bool(chance) {
+    if !seen.unwrap_or_else(|| rng.random_bool(chance)) {
         return None;
     }
     let mut edges = vec![false; segs.len()];

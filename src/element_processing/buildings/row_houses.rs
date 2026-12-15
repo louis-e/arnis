@@ -404,6 +404,10 @@ pub(super) struct KitFacts<'a> {
     pub dressed_piers: bool,
     /// A label saw its windows bare.
     pub bare_windows: bool,
+    /// Whether a label saw bay windows on the front.
+    pub bay_seen: Option<bool>,
+    /// A label saw a parapet end the front.
+    pub parapet_seen: bool,
 }
 
 /// The kit of an old row house or Main Street block; the run's rolls, filtered by its facts.
@@ -441,7 +445,12 @@ pub(super) fn row_kit(f: &KitFacts) -> Option<RowKit> {
             _ => return None,
         };
         let share = r.place.map_or(0.0, |p| p.bay_share);
-        (r.frontage_m >= 6.0 && rolls.bay < share).then_some(reach)
+        // A label decides where the place builds bays at all.
+        let bay = match f.bay_seen {
+            Some(seen) => seen && share > 0.0,
+            None => rolls.bay < share,
+        };
+        (r.frontage_m >= 6.0 && bay).then_some(reach)
     });
     // Western Italianate rows and Main Street raise a false front; brick rows keep their cornice.
     let fronted = match tradition {
@@ -450,7 +459,8 @@ pub(super) fn row_kit(f: &KitFacts) -> Option<RowKit> {
         Some(_) => false,
     };
     // A corner keeps its cornice running round both streets.
-    let false_front = fronted && f.flat_roof && !f.corner && rolls.front < FALSE_FRONT_SHARE;
+    let false_front =
+        fronted && f.flat_roof && !f.corner && (f.parapet_seen || rolls.front < FALSE_FRONT_SHARE);
     let (heads_below, courses_below) = match tradition {
         // Main Street windows take hoods; a band would run into the next block's hoods.
         None => (65, 65),
@@ -1768,6 +1778,8 @@ mod tests {
             shop: false,
             dressed_piers: false,
             bare_windows: false,
+            bay_seen: None,
+            parapet_seen: false,
         }
     }
 
@@ -1963,6 +1975,107 @@ mod tests {
             });
             assert!(kit.is_none_or(|k| !k.heads));
         }
+    }
+
+    #[test]
+    fn a_bay_label_takes_the_place_of_the_bay_roll() {
+        let sf = place_at(37.776, -122.433);
+        let kit = |seed: u64, seen: Option<bool>| {
+            let own = with(facts(sf, BuildingRegion::NorthAmerica), |r| {
+                r.rolls = RunRolls::draw(seed)
+            });
+            row_kit(&KitFacts {
+                bay_seen: seen,
+                ..own
+            })
+        };
+        let (mut bayed, mut flat) = (0, 0);
+        for seed in 0..200 {
+            let Some(own) = kit(seed, None) else {
+                // A run left as it was takes no bay from a label either.
+                assert!(kit(seed, Some(true)).is_none(), "seed {seed}");
+                continue;
+            };
+            bayed += usize::from(own.bays.is_some());
+            flat += usize::from(own.bays.is_none());
+            assert_eq!(kit(seed, Some(false)).unwrap().bays, None, "seed {seed}");
+            let seen = kit(seed, Some(true)).unwrap().bays;
+            assert_eq!(seen, Some(BayReach::Full), "seed {seed}");
+        }
+        assert!(
+            bayed > 0 && flat > 0,
+            "{bayed} bays rolled, {flat} flat fronts"
+        );
+        // A front under six metres and a place that builds no bays take none.
+        let bays = |place, front: f64| {
+            let own = with(facts(place, BuildingRegion::NorthAmerica), |r| {
+                r.rolls = unplain(7);
+                r.frontage_m = front;
+            });
+            row_kit(&KitFacts {
+                bay_seen: Some(true),
+                ..own
+            })
+            .and_then(|k| k.bays)
+        };
+        assert_eq!(bays(sf, 8.0), Some(BayReach::Full));
+        assert_eq!(bays(sf, 5.5), None);
+        assert_eq!(bays(place_at(43.666, -79.364), 8.0), None);
+        assert_eq!(bays(None, 8.0), None);
+    }
+
+    #[test]
+    fn a_parapet_label_raises_the_false_front_its_run_may_raise() {
+        let sf = place_at(37.776, -122.433);
+        let kit = |seed: u64, seen: bool, flat_roof: bool, corner: bool| {
+            let own = with(facts(sf, BuildingRegion::NorthAmerica), |r| {
+                r.rolls = RunRolls::draw(seed)
+            });
+            row_kit(&KitFacts {
+                parapet_seen: seen,
+                bay_seen: Some(false),
+                flat_roof,
+                corner,
+                ..own
+            })
+        };
+        let mut rolled = 0;
+        for seed in 0..100 {
+            let Some(own) = kit(seed, false, true, false) else {
+                continue;
+            };
+            rolled += usize::from(own.false_front);
+            assert!(kit(seed, true, true, false).unwrap().false_front);
+            // Not over a pitched roof, nor round a corner.
+            assert!(!kit(seed, true, false, false).unwrap().false_front);
+            assert!(!kit(seed, true, true, true).unwrap().false_front);
+        }
+        assert!((1..75).contains(&rolled), "{rolled} false fronts rolled");
+    }
+
+    #[test]
+    fn a_bay_label_shows_on_the_street_front() {
+        let key = crate::building_values::BAY_WINDOWS;
+        // A bay stands a block before the wall up two storeys, three columns wide at least.
+        let bay = |id: u64, word: Option<&str>| {
+            let mut tags = HOUSE.to_vec();
+            tags.extend(word.map(|w| (key, w)));
+            let sf = row_house(37.776, -122.433, id, 35, &tags, no_row_runs());
+            let full = |x: i32| (6..12).all(|y| sf.get(&(x, y, 19)).is_some_and(|&b| b != AIR));
+            (21..33).any(|x| (x..x + 3).all(full))
+        };
+        let (mut rolled, mut seen) = (0, 0);
+        for id in 900..930u64 {
+            rolled += usize::from(bay(id, None));
+            seen += usize::from(bay(id, Some("one")));
+            assert!(!bay(id, Some("none")), "way {id}: a bay on none");
+            assert!(bay(id, Some("several")) == bay(id, Some("one")), "way {id}");
+            assert!(
+                bay(id, Some("two")) == bay(id, None),
+                "way {id}: an unknown word read"
+            );
+        }
+        assert!(seen > rolled, "{seen} bays on one, {rolled} rolled");
     }
 
     #[test]
