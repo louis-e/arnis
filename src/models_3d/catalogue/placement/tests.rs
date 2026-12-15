@@ -31,14 +31,28 @@ fn cuboid(min: [f32; 3], max: [f32; 3]) -> (Vec<[f32; 3]>, Vec<u32>) {
 
 /// Material name, sRGB factor, box min, box max.
 pub type Prim<'a> = (&'a str, [f32; 3], [f32; 3], [f32; 3]);
+/// Material name, sRGB factor, corners, triangles.
+type Mesh<'a> = (&'a str, [f32; 3], Vec<[f32; 3]>, Vec<u32>);
 
 /// A GLB with one primitive per material and box.
 pub fn glb(prims: &[Prim]) -> Vec<u8> {
+    let meshes: Vec<Mesh> = prims
+        .iter()
+        .map(|&(name, factor, min, max)| {
+            let (pos, idx) = cuboid(min, max);
+            (name, factor, pos, idx)
+        })
+        .collect();
+    glb_of(&meshes)
+}
+
+fn glb_of(meshes: &[Mesh]) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut views, mut accessors, mut primitives, mut materials) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (i, (name, factor, min, max)) in prims.iter().enumerate() {
-        let (pos, idx) = cuboid(*min, *max);
+    for (i, (name, factor, pos, idx)) in meshes.iter().enumerate() {
+        let min = [0, 1, 2].map(|k| pos.iter().map(|p| p[k]).fold(f32::MAX, f32::min));
+        let max = [0, 1, 2].map(|k| pos.iter().map(|p| p[k]).fold(f32::MIN, f32::max));
         let p_off = bin.len();
         pos.iter()
             .flatten()
@@ -53,7 +67,7 @@ pub fn glb(prims: &[Prim]) -> Vec<u8> {
             serde_json::json!({"buffer": 0, "byteOffset": i_off, "byteLength": bin.len() - i_off}),
         );
         accessors.push(
-            serde_json::json!({"bufferView": 2 * i, "componentType": 5126, "count": 8,
+            serde_json::json!({"bufferView": 2 * i, "componentType": 5126, "count": pos.len(),
             "type": "VEC3", "min": min, "max": max}),
         );
         accessors.push(
@@ -135,6 +149,33 @@ fn plus_x_is_east_and_minus_z_is_north_and_the_world_turn_applies() {
 }
 
 #[test]
+fn a_wall_foot_a_hair_off_the_ground_throws_no_blocks_across_the_world() {
+    let brick = [0.58, 0.29, 0.23];
+    let (tower, tower_tris) = cuboid([-4.25, 0.0, -4.25], [4.25, 12.0, 4.25]);
+    // As exported files have it: one foot of a pilaster a hair up.
+    let (mut pilaster, pilaster_tris) = cuboid([4.25, 0.0, -0.25], [4.75, 6.0, 0.25]);
+    pilaster[1][1] = 5.2e-11;
+    let model = glb_of(&[
+        ("lm_brick", brick, tower, tower_tris),
+        ("lm_brick", brick, pilaster, pilaster_tris),
+    ]);
+    let blocks = |x: i32, z: i32| -> Vec<[i32; 3]> {
+        let v = build(&model, at(x, z, 0.0), &entry(vec![])).unwrap();
+        v.iter().map(|(p, _)| [p[0] - x, p[1], p[2] - z]).collect()
+    };
+    let home = blocks(0, 0);
+    let stray: Vec<&[i32; 3]> = home
+        .iter()
+        .filter(|p| p[0] > -4 && p[0] < 4 && p[2].abs() < 4 && p[1] > 0 && p[1] < 12)
+        .collect();
+    assert!(stray.is_empty(), "blocks inside the shell: {stray:?}");
+    // The same blocks wherever the world puts the model.
+    for (x, z) in [(93, 94), (509, 588), (-184, -196)] {
+        assert_eq!(blocks(x, z), home, "at {x},{z}");
+    }
+}
+
+#[test]
 fn named_materials_become_their_blocks_and_glass_stays_glass() {
     let model = glb(&[
         (
@@ -178,10 +219,10 @@ fn an_ordinary_building_needs_its_windows() {
         kind: Kind::Building,
         ..entry(vec![])
     };
-    let why = build(&blind, at(0, 0, 0.0), &building).unwrap_err();
+    let why = gate_at_one(&blind, &building).unwrap_err();
     assert!(why.contains("blind"), "{why}");
     assert!(
-        build(&blind, at(0, 0, 0.0), &entry(vec![])).is_ok(),
+        gate_at_one(&blind, &entry(vec![])).is_ok(),
         "a tower may be solid"
     );
     // Panes set into the south and north walls.
@@ -205,7 +246,7 @@ fn an_ordinary_building_needs_its_windows() {
             [10.5, 7.5, -11.3],
         ),
     ]);
-    assert!(build(&windowed, at(0, 0, 0.0), &building).is_ok());
+    assert!(gate_at_one(&windowed, &building).is_ok());
     // One window in a long wall lights its bay and still does not read.
     let slit = glb(&[
         (
@@ -221,8 +262,66 @@ fn an_ordinary_building_needs_its_windows() {
             [6.5, 7.5, 0.7],
         ),
     ]);
-    let why = build(&slit, at(0, 0, 0.0), &building).unwrap_err();
+    let why = gate_at_one(&slit, &building).unwrap_err();
     assert!(why.contains("blind") || why.contains("windows"), "{why}");
+}
+
+#[test]
+fn a_world_builds_what_the_verdict_passed_wherever_it_is_and_however_it_is_turned() {
+    let wall = (
+        "lm_stone",
+        [0.6, 0.6, 0.6],
+        [0.5, 0.0, -11.5],
+        [12.5, 9.5, 0.5],
+    );
+    let glass = "lm_stone.glass";
+    let pane = [0.75, 0.8, 0.87];
+    // Panes two metres wide in the south and north walls: two blocks at one block a metre.
+    let mut parts = vec![wall];
+    for x in [1.5f32, 5.5, 9.5] {
+        parts.push((glass, pane, [x, 1.5, 0.3], [x + 2.0, 8.5, 0.7]));
+        parts.push((glass, pane, [x, 1.5, -11.7], [x + 2.0, 8.5, -11.3]));
+    }
+    let model = glb(&parts);
+    let building = Entry {
+        kind: Kind::Building,
+        ..entry(vec![vec![
+            [0.5, -0.5],
+            [12.5, -0.5],
+            [12.5, 11.5],
+            [0.5, 11.5],
+        ]])
+    };
+    assert_eq!(gate_at_one(&model, &building), Ok(()));
+    let turned = |x: i32, z: i32, across: f32, scale: f32, yaw: f64| {
+        WorldTransform::with_world_scale_xyz(
+            0.0,
+            1.0,
+            [0.0; 3],
+            [across * scale, scale, across * scale],
+            yaw,
+            x as f32,
+            0.0,
+            z as f32,
+        )
+    };
+    for yaw in [0.0, 7.0, 17.0, 30.0, 45.0, 62.0, -29.0, 90.0] {
+        for (x, z, across) in [(0, 0, 1.0), (93, 94, 0.9975), (509, 588, 0.9996)] {
+            let built = build(&model, turned(x, z, across, 1.0, yaw), &building);
+            assert!(built.is_ok(), "{yaw} degrees at {x},{z}: {built:?}");
+        }
+    }
+    // The look is not judged again in the world: a blind building is the verdict's to refuse.
+    let blind = glb(&[wall]);
+    assert!(gate_at_one(&blind, &building).is_err());
+    assert!(build(&blind, at(0, 0, 0.0), &building).is_ok());
+    // At another scale the whole gate is asked again, once, unturned at that scale.
+    for yaw in [0.0, 30.0] {
+        let why = build(&blind, turned(300, 300, 1.0, 2.0, yaw), &building).unwrap_err();
+        assert!(why.contains("blind"), "{yaw}: {why}");
+        let built = build(&model, turned(300, 300, 1.0, 2.0, yaw), &building);
+        assert!(built.is_ok(), "{yaw} degrees at twice the size: {built:?}");
+    }
 }
 
 #[test]
@@ -233,7 +332,7 @@ fn a_model_of_unknown_materials_or_off_its_outline_is_not_built() {
         [0.0, 0.0, -6.0],
         [6.0, 6.0, 0.0],
     )]);
-    let why = build(&unknown, at(0, 0, 0.0), &entry(vec![])).unwrap_err();
+    let why = gate_at_one(&unknown, &entry(vec![])).unwrap_err();
     assert!(why.contains("unknown"), "{why}");
     // A catalogue name newer than the table is no reason: it is painted by its colour.
     let newer = glb(&[(

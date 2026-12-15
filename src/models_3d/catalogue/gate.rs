@@ -22,6 +22,9 @@ const MIN_MONUMENT: f32 = 12.0;
 const OUTLINE_TOLERANCE: f64 = 2.0;
 /// Layers above the lowest that count as standing on the ground.
 const GROUND_LAYERS: f32 = 2.0;
+/// How much wider the conversion's limits are for a model built into a world. Its file has
+/// passed them unturned, and a world's turn and stretch move the shares by a fiftieth at most.
+const WORLD_SLACK: f32 = 2.0;
 
 /// Blocks per metre across and up. The gate's distances and sizes are set in blocks at scale 1
 /// and follow it, so any world judges a model as the bake did.
@@ -94,6 +97,41 @@ impl Measures {
     }
 }
 
+/// Why the blocks are not the model, if they are not: parts in the air, crumbs, a body off its
+/// outline. `slack` widens the limits.
+fn conversion(
+    voxels: &[[i32; 3]],
+    outline: &[Vec<[f64; 2]>],
+    scale: Scale,
+    slack: f32,
+) -> Result<(), String> {
+    let n = voxels.len().max(1) as f32;
+    let (floating, specks) = loose_parts(voxels, scale);
+    if floating as f32 / n > MAX_FLOATING * slack {
+        return Err(format!("{floating} of {} blocks float", voxels.len()));
+    }
+    if specks as f32 / n > MAX_SPECKS * slack {
+        return Err(format!("{specks} of {} blocks are specks", voxels.len()));
+    }
+    if let Some(share) = outside_share(voxels, outline, scale) {
+        if share > MAX_OUTSIDE * slack {
+            return Err(format!("{:.0}% stands outside the outline", share * 100.0));
+        }
+    }
+    Ok(())
+}
+
+/// Why a model built into a world is not placed, if it is not. Its file has passed [`check`]
+/// unturned, which decides its look in every world: here only a conversion gone wrong is
+/// refused, at limits the world's turn does not reach.
+pub fn check_built(
+    voxels: &[[i32; 3]],
+    outline: &[Vec<[f64; 2]>],
+    scale: Scale,
+) -> Result<(), String> {
+    conversion(voxels, outline, scale, WORLD_SLACK)
+}
+
 /// Why a model is not placed, if it is not.
 pub fn check(
     voxels: &[[i32; 3]],
@@ -101,19 +139,8 @@ pub fn check(
     m: &Measures,
     scale: Scale,
 ) -> Result<(), String> {
+    conversion(voxels, outline, scale, 1.0)?;
     let n = voxels.len().max(1) as f32;
-    let (floating, specks) = loose_parts(voxels, scale);
-    if floating as f32 / n > MAX_FLOATING {
-        return Err(format!("{floating} of {} blocks float", voxels.len()));
-    }
-    if specks as f32 / n > MAX_SPECKS {
-        return Err(format!("{specks} of {} blocks are specks", voxels.len()));
-    }
-    if let Some(share) = outside_share(voxels, outline, scale) {
-        if share > MAX_OUTSIDE {
-            return Err(format!("{:.0}% stands outside the outline", share * 100.0));
-        }
-    }
     if m.unmapped as f32 / n > MAX_UNMAPPED {
         return Err(format!("{} blocks of unknown material", m.unmapped));
     }
@@ -315,6 +342,39 @@ mod tests {
         assert!(check(&v, &[small], &ok(v.len()), Scale::ONE)
             .unwrap_err()
             .contains("outside"));
+    }
+
+    #[test]
+    fn a_world_refuses_a_built_model_only_when_its_conversion_went_wrong() {
+        // A fifth of the columns off the outline, as a turn can leave a model that passed at 15%.
+        let mut v = cube(0, 0, 0, 10);
+        v.extend((0..25).map(|i| [20 + i % 5, 0, i / 5]));
+        let lot = vec![square(0.0, 0.0, 10.0)];
+        assert!(check(&v, &lot, &ok(v.len()), Scale::ONE).is_err());
+        assert!(check_built(&v, &lot, Scale::ONE).is_ok());
+        // A row of blocks thrown across the world is a conversion gone wrong.
+        v.extend((0..40).map(|i| [30 + i, 0, 0]));
+        let why = check_built(&v, &lot, Scale::ONE).unwrap_err();
+        assert!(why.contains("outside"), "{why}");
+        let mut v = cube(0, 0, 0, 10);
+        v.extend(cube(0, 30, 0, 3));
+        assert!(
+            check_built(&v, &[], Scale::ONE).is_ok(),
+            "under 4% in the air"
+        );
+        v.extend(cube(5, 30, 5, 3));
+        assert!(check_built(&v, &[], Scale::ONE)
+            .unwrap_err()
+            .contains("float"));
+        // The look is the verdict's: a blind building its file's verdict passed is built.
+        let blind = Measures {
+            wall_cells: 400,
+            kind: Kind::Building,
+            ..Measures::default()
+        };
+        let v = cube(0, 0, 0, 10);
+        assert!(check(&v, &[], &blind, Scale::ONE).is_err());
+        assert!(check_built(&v, &[], Scale::ONE).is_ok());
     }
 
     #[test]

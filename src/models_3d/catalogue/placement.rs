@@ -160,8 +160,9 @@ fn fits(glb: &[u8], entry: &Entry, scale: Scale) -> Result<(), String> {
     Ok(())
 }
 
-/// Voxels and blocks of one model, or why it is not placed: the gate again, on the blocks this
-/// world gets, as one model converts differently from world to world.
+/// Voxels and blocks of one model, or why it is not placed. The verdict on its file decides its
+/// look, so that no area's turn or place loses a model another area gets; the blocks this world
+/// gets are only checked for a conversion gone wrong.
 fn build(
     glb: &[u8],
     transform: WorldTransform,
@@ -169,20 +170,34 @@ fn build(
 ) -> Result<Vec<([i32; 3], Block)>, String> {
     let scale = scale_of(&transform);
     fits(glb, entry, scale)?;
-    let (voxels, measures, outline) = convert(glb, transform, entry)?;
+    // The verdict was reached at one block a metre.
+    if scale.up != 1.0 {
+        gate_unturned(glb, entry, scale.up)?;
+    }
+    let (voxels, _, outline) = convert(glb, transform, entry)?;
     let positions: Vec<[i32; 3]> = voxels.iter().map(|(p, _)| *p).collect();
-    gate::check(&positions, &outline, &measures, scale)?;
+    gate::check_built(&positions, &outline, scale)?;
     Ok(voxels)
 }
 
 /// The bake's last rule, which a run applies to a model it measures itself: converted at one
 /// block a metre, unturned, the model must pass the gate.
 pub(super) fn gate_at_one(glb: &[u8], entry: &Entry) -> Result<(), String> {
-    fits(glb, entry, Scale::ONE)?;
-    let unturned = WorldTransform::new(0.0, 1.0, [0.0; 3], 1.0, 0.0, 0.0, 0.0, 0.0);
+    gate_unturned(glb, entry, 1.0)
+}
+
+/// The gate on the model converted unturned at the origin, `scale` blocks a metre: one answer
+/// for every area and every piece of a world at that scale.
+fn gate_unturned(glb: &[u8], entry: &Entry, scale: f32) -> Result<(), String> {
+    let s = Scale {
+        across: scale,
+        up: scale,
+    };
+    fits(glb, entry, s)?;
+    let unturned = WorldTransform::new(0.0, 1.0, [0.0; 3], f64::from(scale), 0.0, 0.0, 0.0, 0.0);
     let (voxels, measures, outline) = convert(glb, unturned, entry)?;
     let positions: Vec<[i32; 3]> = voxels.iter().map(|(p, _)| *p).collect();
-    gate::check(&positions, &outline, &measures, Scale::ONE)
+    gate::check(&positions, &outline, &measures, s)
 }
 
 type Converted = (Vec<([i32; 3], Block)>, Measures, Vec<Vec<[f64; 2]>>);
