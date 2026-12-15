@@ -1547,7 +1547,7 @@ pub(crate) mod scene {
     }
 
     pub(crate) fn trains(elements: &[ProcessedElement]) -> TrainNetwork {
-        TrainNetwork::build(elements, 1.0, &world())
+        TrainNetwork::build(elements, 1.0, &world(), &|_| true)
     }
 
     pub(crate) fn plan(elements: &[ProcessedElement], drives_on_left: bool) -> CrossingPlan {

@@ -2025,7 +2025,11 @@ pub fn generate_world_with_options(
 
     // The trains are planned before the cars, which wait at the level crossings they close.
     let planned_trains = extras.cars.then(|| {
-        crate::element_processing::trains::TrainNetwork::build(&elements, args.scale, &xzbbox)
+        // A way that lays no track carries no train.
+        let laid = |way: &ProcessedWay| rail_joins.laid(way.id) != Some(None);
+        crate::element_processing::trains::TrainNetwork::build(
+            &elements, args.scale, &xzbbox, &laid,
+        )
     });
     // Level crossings are the Java pack's to close, like the traffic lights. Without it they
     // stand open, built as the traffic lights are then.
