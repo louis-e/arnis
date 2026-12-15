@@ -3,7 +3,7 @@
 pub(crate) mod client;
 mod index;
 mod placement;
-mod stl;
+pub(super) mod stl;
 
 pub use index::PERMISSIVE_ATTRIBUTIONS;
 pub use placement::{place_wikidata_models, prescan, PrescanResult};

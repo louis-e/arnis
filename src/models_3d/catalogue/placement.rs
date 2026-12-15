@@ -13,7 +13,7 @@ use crate::block_definitions::*;
 use crate::block_palette::closest_block;
 use crate::coordinate_system::geographic::{LLBBox, LLPoint};
 use crate::coordinate_system::transformation::geo_distance;
-use crate::models_3d::voxelize::{glb_model_bbox, voxelize_glb_materials, WorldTransform};
+use crate::models_3d::voxelize::{glb_model_bbox, voxelize_glb_materials, Work, WorldTransform};
 use crate::models_3d::FetchError;
 use crate::osm_parser::{OsmData, ProcessedElement};
 use crate::world_editor::WorldEditor;
@@ -132,8 +132,8 @@ fn scale_of(transform: &WorldTransform) -> Scale {
 }
 
 /// How far the GLB's own geometry reaches past the bounds it was measured with, in metres.
-fn overreach(glb: &[u8], entry: &Entry) -> Result<f32, String> {
-    let (min, max) = glb_model_bbox(glb)?;
+fn overreach(glb: &[u8], entry: &Entry, work: &Work) -> Result<f32, String> {
+    let (min, max) = glb_model_bbox(glb, work)?;
     let b = entry.bounds.map(|v| v as f32);
     let (lo, hi) = ([b[0], b[2], -b[4]], [b[3], b[5], -b[1]]);
     Ok((0..3)
@@ -143,8 +143,8 @@ fn overreach(glb: &[u8], entry: &Entry) -> Result<f32, String> {
 
 /// Refuses a model that is not the one that was measured or too big to build, before it is
 /// voxelised.
-fn fits(glb: &[u8], entry: &Entry, scale: Scale) -> Result<(), String> {
-    let over = overreach(glb, entry)?;
+fn fits(glb: &[u8], entry: &Entry, scale: Scale, work: &Work) -> Result<(), String> {
+    let over = overreach(glb, entry, work)?;
     if over > BOUNDS_MARGIN_M {
         return Err(format!("it reaches {over:.0} m past its indexed bounds"));
     }
@@ -174,12 +174,15 @@ fn build(
     entry: &Entry,
 ) -> Result<Vec<([i32; 3], Block)>, String> {
     let scale = scale_of(&transform);
-    fits(glb, entry, scale)?;
+    // What the verdict's pass could do at one block a metre, a pass here can at this scale.
+    let work = || Work::at_scale(scale.across.max(scale.up));
+    let building = work();
+    fits(glb, entry, scale, &building)?;
     // The verdict was reached at one block a metre.
     if scale.up != 1.0 {
-        gate_unturned(glb, entry, scale.up)?;
+        gate_unturned(glb, entry, scale.up, &work())?;
     }
-    let (voxels, _, outline) = convert(glb, transform, entry)?;
+    let (voxels, _, outline) = convert(glb, transform, entry, &building)?;
     let positions: Vec<[i32; 3]> = voxels.iter().map(|(p, _)| *p).collect();
     gate::check_built(&positions, &outline, scale)?;
     Ok(voxels)
@@ -187,19 +190,19 @@ fn build(
 
 /// The bake's last rule, which a run applies to a model it measures itself: converted at one
 /// block a metre, unturned, the model must pass the gate.
-pub(super) fn gate_at_one(glb: &[u8], entry: &Entry) -> Result<(), String> {
-    gate_unturned(glb, entry, 1.0)
+pub(super) fn gate_at_one(glb: &[u8], entry: &Entry, work: &Work) -> Result<(), String> {
+    gate_unturned(glb, entry, 1.0, work)
 }
 
 /// The gate on the model unturned at the origin, `scale` blocks a metre: one answer per scale.
-fn gate_unturned(glb: &[u8], entry: &Entry, scale: f32) -> Result<(), String> {
+fn gate_unturned(glb: &[u8], entry: &Entry, scale: f32, work: &Work) -> Result<(), String> {
     let s = Scale {
         across: scale,
         up: scale,
     };
-    fits(glb, entry, s)?;
+    fits(glb, entry, s, work)?;
     let unturned = WorldTransform::new(0.0, 1.0, [0.0; 3], f64::from(scale), 0.0, 0.0, 0.0, 0.0);
-    let (voxels, measures, outline) = convert(glb, unturned, entry)?;
+    let (voxels, measures, outline) = convert(glb, unturned, entry, work)?;
     let positions: Vec<[i32; 3]> = voxels.iter().map(|(p, _)| *p).collect();
     gate::check(&positions, &outline, &measures, s)
 }
@@ -207,8 +210,13 @@ fn gate_unturned(glb: &[u8], entry: &Entry, scale: f32) -> Result<(), String> {
 type Converted = (Vec<([i32; 3], Block)>, Measures, Vec<Vec<[f64; 2]>>);
 
 /// The model's voxels and blocks, what the gate measures of them, and its outline in the world.
-fn convert(glb: &[u8], transform: WorldTransform, entry: &Entry) -> Result<Converted, String> {
-    let (voxels, materials) = voxelize_glb_materials(glb, transform)?;
+fn convert(
+    glb: &[u8],
+    transform: WorldTransform,
+    entry: &Entry,
+    work: &Work,
+) -> Result<Converted, String> {
+    let (voxels, materials) = voxelize_glb_materials(glb, transform, work)?;
     if voxels.is_empty() {
         return Err("no voxels".into());
     }
@@ -382,18 +390,37 @@ fn fronts(out: &[([i32; 3], Block)], glass: &[bool], painted: &[bool]) -> Fronts
 /// Wall cells (open air beside them, below their column's top) and those within `reach` of glass.
 fn wall_openings(out: &[([i32; 3], Block)], glass: &[bool], reach: (i32, i32)) -> (usize, usize) {
     let filled: HashSet<[i32; 3]> = out.iter().map(|(p, _)| *p).collect();
-    let panes: HashSet<[i32; 3]> = out
-        .iter()
-        .zip(glass)
-        .filter(|(_, &g)| g)
-        .map(|((p, _), _)| *p)
+    let (r, ry) = reach;
+    // By row, the spans of x within reach of a pane: a wall cell asks a row once, not cell by cell.
+    let mut rows: HashMap<(i32, i32), Vec<i32>> = HashMap::new();
+    for ((p, _), _) in out.iter().zip(glass).filter(|(_, &g)| g) {
+        rows.entry((p[1], p[2])).or_default().push(p[0]);
+    }
+    let rows: HashMap<(i32, i32), Vec<[i32; 2]>> = rows
+        .into_iter()
+        .map(|(row, mut xs)| {
+            xs.sort_unstable();
+            let mut spans: Vec<[i32; 2]> = Vec::new();
+            for x in xs {
+                match spans.last_mut() {
+                    Some(last) if x - r <= last[1] + 1 => last[1] = x + r,
+                    _ => spans.push([x - r, x + r]),
+                }
+            }
+            (row, spans)
+        })
         .collect();
+    let lit_in = |row: (i32, i32), x: i32| {
+        rows.get(&row).is_some_and(|spans| {
+            let at = spans.partition_point(|s| s[1] < x);
+            spans.get(at).is_some_and(|s| s[0] <= x)
+        })
+    };
     let mut tops: HashMap<(i32, i32), i32> = HashMap::new();
     for ([x, y, z], _) in out {
         let t = tops.entry((*x, *z)).or_insert(*y);
         *t = (*t).max(*y);
     }
-    let (r, ry) = reach;
     let (mut walls, mut lit) = (0, 0);
     for (p, _) in out {
         let open = [(1, 0), (-1, 0), (0, 1), (0, -1)]
@@ -403,9 +430,8 @@ fn wall_openings(out: &[([i32; 3], Block)], glass: &[bool], reach: (i32, i32)) -
             continue;
         }
         walls += 1;
-        let near = (-ry..=ry).any(|dy| {
-            (-r..=r).any(|dx| (-r..=r).any(|dz| panes.contains(&[p[0] + dx, p[1] + dy, p[2] + dz])))
-        });
+        let near = !rows.is_empty()
+            && (-ry..=ry).any(|dy| (-r..=r).any(|dz| lit_in((p[1] + dy, p[2] + dz), p[0])));
         lit += usize::from(near);
     }
     (walls, lit)
@@ -584,12 +610,7 @@ fn judged(
         .into_iter()
         .filter_map(|(m, free)| free.then_some(&list.records[m]))
         .collect();
-    let (cut, measured, refused, left) = (
-        AtomicUsize::new(0),
-        AtomicUsize::new(0),
-        AtomicUsize::new(0),
-        AtomicUsize::new(0),
-    );
+    let [cut, measured, refused, left, busy] = [(); 5].map(|_| AtomicUsize::new(0));
     let miss = |record: &Record, why| {
         let mut missed = missed.lock().unwrap_or_else(|e| e.into_inner());
         missed.push((record.id.clone(), why));
@@ -619,11 +640,26 @@ fn judged(
                 return None;
             }
         };
+        let judging = match verdicts::begin(dir, record) {
+            Ok(judging) => judging,
+            Err(Some(verdict)) => {
+                if verdict == Verdict::Refused(verdicts::UNFINISHED.into()) {
+                    let title = shown(&record.title);
+                    println!("    Left out catalogue model \"{title}\": an earlier run did not finish judging it");
+                }
+                return Some(verdict);
+            }
+            Err(None) => {
+                busy.fetch_add(1, Ordering::Relaxed);
+                miss(record, "being judged by another run");
+                return None;
+            }
+        };
         // Whatever a model does to the measuring, the run goes on without it.
         let judge = || rules::verdict(record, seen, &glb);
         let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(judge))
             .unwrap_or_else(|_| Verdict::Refused("it could not be measured".into()));
-        verdicts::keep(dir, record, &verdict);
+        judging.keep(dir, record, &verdict);
         measured.fetch_add(1, Ordering::Relaxed);
         refused.fetch_add(
             usize::from(matches!(verdict, Verdict::Refused(_))),
@@ -645,12 +681,11 @@ fn judged(
             }
         })
         .collect();
-    let (cut, measured, refused, left) = (
-        cut.into_inner(),
-        measured.into_inner(),
-        refused.into_inner(),
-        left.into_inner(),
-    );
+    let [cut, measured, refused, left, busy] =
+        [cut, measured, refused, left, busy].map(AtomicUsize::into_inner);
+    if busy > 0 {
+        println!("    Catalogue: {busy} models left out, another run is judging them");
+    }
     if left > 0 {
         println!("    Catalogue: {left} models left out as in another piece of this job");
     }

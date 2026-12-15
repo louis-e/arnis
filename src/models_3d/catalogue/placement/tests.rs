@@ -218,10 +218,10 @@ fn an_ordinary_building_needs_its_windows() {
         kind: Kind::Building,
         ..entry(vec![])
     };
-    let why = gate_at_one(&blind, &building).unwrap_err();
+    let why = gate_at_one(&blind, &building, &Work::new()).unwrap_err();
     assert!(why.contains("blind"), "{why}");
     assert!(
-        gate_at_one(&blind, &entry(vec![])).is_ok(),
+        gate_at_one(&blind, &entry(vec![]), &Work::new()).is_ok(),
         "a tower may be solid"
     );
     // Panes set into the south and north walls.
@@ -245,7 +245,7 @@ fn an_ordinary_building_needs_its_windows() {
             [10.5, 7.5, -11.3],
         ),
     ]);
-    assert!(gate_at_one(&windowed, &building).is_ok());
+    assert!(gate_at_one(&windowed, &building, &Work::new()).is_ok());
     // One window in a long wall lights its bay and still does not read.
     let slit = glb(&[
         (
@@ -261,7 +261,7 @@ fn an_ordinary_building_needs_its_windows() {
             [6.5, 7.5, 0.7],
         ),
     ]);
-    let why = gate_at_one(&slit, &building).unwrap_err();
+    let why = gate_at_one(&slit, &building, &Work::new()).unwrap_err();
     assert!(why.contains("blind") || why.contains("windows"), "{why}");
 }
 
@@ -291,7 +291,7 @@ fn a_world_builds_what_the_verdict_passed_wherever_it_is_and_however_it_is_turne
             [0.5, 11.5],
         ]])
     };
-    assert_eq!(gate_at_one(&model, &building), Ok(()));
+    assert_eq!(gate_at_one(&model, &building, &Work::new()), Ok(()));
     let turned = |x: i32, z: i32, across: f32, scale: f32, yaw: f64| {
         WorldTransform::with_world_scale_xyz(
             0.0,
@@ -312,7 +312,7 @@ fn a_world_builds_what_the_verdict_passed_wherever_it_is_and_however_it_is_turne
     }
     // The look is not judged again in the world: a blind building is the verdict's to refuse.
     let blind = glb(&[wall]);
-    assert!(gate_at_one(&blind, &building).is_err());
+    assert!(gate_at_one(&blind, &building, &Work::new()).is_err());
     assert!(build(&blind, at(0, 0, 0.0), &building).is_ok());
     // At another scale the whole gate is asked again, once, unturned at that scale.
     for yaw in [0.0, 30.0] {
@@ -331,7 +331,7 @@ fn a_model_of_unknown_materials_or_off_its_outline_is_not_built() {
         [0.0, 0.0, -6.0],
         [6.0, 6.0, 0.0],
     )]);
-    let why = gate_at_one(&unknown, &entry(vec![])).unwrap_err();
+    let why = gate_at_one(&unknown, &entry(vec![]), &Work::new()).unwrap_err();
     assert!(why.contains("unknown"), "{why}");
     // A catalogue name newer than the table is no reason: it is painted by its colour.
     let newer = glb(&[(
@@ -919,6 +919,8 @@ fn a_new_model_is_measured_once_and_every_later_run_reads_its_verdict() {
     );
 }
 
+type Fetch<'a> = &'a (dyn Fn(&Entry) -> Result<Vec<u8>, Miss> + Sync);
+
 /// One piece's pass over the ways it holds, as `prescan` makes it, with the download played.
 fn piece(
     cache: &Path,
@@ -928,8 +930,22 @@ fn piece(
     model: Option<&[u8]>,
     held: &[u64],
 ) -> usize {
-    let elements: Vec<ProcessedElement> = held.iter().map(|&i| way(i)).collect();
     let fetch = |_: &Entry| model.map(<[u8]>::to_vec).ok_or(Miss::Offline);
+    piece_while(cache, list, seen, job, &fetch, held, &|| {})
+}
+
+/// `piece`, with what happens `meanwhile`: after its first pass and before it settles.
+fn piece_while(
+    cache: &Path,
+    list: &List,
+    seen: &HashMap<String, Seen>,
+    job: &Decisions,
+    fetch: Fetch,
+    held: &[u64],
+    meanwhile: &(dyn Fn() + Sync),
+) -> usize {
+    let elements: Vec<ProcessedElement> = held.iter().map(|&i| way(i)).collect();
+    let passes = AtomicUsize::new(0);
     let pass = || {
         let missed = Mutex::new(Vec::new());
         let none = HashSet::new();
@@ -953,9 +969,56 @@ fn piece(
             |_| Some(at(0, 0, 0.0)),
         );
         r.missed.extend(missed.into_inner().unwrap());
+        if passes.fetch_add(1, Ordering::SeqCst) == 0 {
+            meanwhile();
+        }
+        assert!(passes.load(Ordering::SeqCst) < 5, "the passes do not end");
         r
     };
     agreed(job, pass).placement_count()
+}
+
+#[test]
+fn a_file_a_run_died_judging_is_refused_and_one_another_run_is_judging_is_left_to_it() {
+    let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
+    let record = &list.records[0];
+    // Another run is at it: this one leaves the model out and keeps nothing.
+    let tmp = tempfile::tempdir().unwrap();
+    let other = verdicts::begin(tmp.path(), record).ok().unwrap();
+    let missed = Mutex::new(Vec::new());
+    let index = judged(
+        tmp.path(),
+        &list,
+        &seen,
+        &Decisions::default(),
+        &[way(1)],
+        &HashSet::new(),
+        |_| true,
+        |_| Ok(model.clone()),
+        &missed,
+    );
+    assert!(index.models.is_empty());
+    assert_eq!(
+        missed.into_inner().unwrap(),
+        [(record.id.clone(), "being judged by another run")]
+    );
+    assert_eq!(verdicts::known(tmp.path(), record), None);
+    other.keep(
+        tmp.path(),
+        record,
+        &rules::verdict(record, &seen[&record.id], &model),
+    );
+    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
+    assert_eq!((index.models.len(), asked), (1, 0));
+    // A run died judging it: the file is refused for good, though it would pass.
+    let tmp = tempfile::tempdir().unwrap();
+    verdicts::left_by_a_dead_run(tmp.path(), record);
+    let (index, _) = judge_tower(tmp.path(), &list, &seen, &model);
+    assert!(index.models.is_empty());
+    let kept = verdicts::known(tmp.path(), record);
+    assert_eq!(kept, Some(Verdict::Refused(verdicts::UNFINISHED.into())));
+    let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
+    assert_eq!((index.models.len(), asked), (0, 0));
 }
 
 #[test]
@@ -1262,7 +1325,7 @@ fn the_colour_factor_is_read_as_the_srgb_it_stores() {
         [0.0, 0.0, -4.0],
         [4.0, 4.0, 0.0],
     )]);
-    let (_, materials) = voxelize_glb_materials(&model, at(0, 0, 0.0)).unwrap();
+    let (_, materials) = voxelize_glb_materials(&model, at(0, 0, 0.0), &Work::new()).unwrap();
     assert_eq!(materials[0].factor, (53, 53, 60));
 }
 
@@ -1456,11 +1519,11 @@ fn bake_measures() {
         .map(|item| {
             let entry: Entry = serde_json::from_value(item["entry"].clone()).unwrap();
             let glb = std::fs::read(item["glb"].as_str().unwrap()).unwrap();
-            let over = overreach(&glb, &entry).ok();
-            if let Err(e) = fits(&glb, &entry, Scale::ONE) {
+            let over = overreach(&glb, &entry, &Work::new()).ok();
+            if let Err(e) = fits(&glb, &entry, Scale::ONE, &Work::new()) {
                 return serde_json::json!({"id": entry.id, "over": over, "gate": e});
             }
-            match convert(&glb, at(0, 0, 0.0), &entry) {
+            match convert(&glb, at(0, 0, 0.0), &entry, &Work::new()) {
                 Ok((v, m, outline)) => {
                     let positions: Vec<[i32; 3]> = v.iter().map(|(p, _)| *p).collect();
                     let f = m.fronts;
@@ -1479,4 +1542,95 @@ fn bake_measures() {
     let mut path = std::path::PathBuf::from(list);
     path.set_extension("out.json");
     std::fs::write(path, serde_json::to_vec_pretty(&out).unwrap()).unwrap();
+}
+
+/// What a step of the budget takes in the gate at worst: walls a block thick, one pane far off.
+#[test]
+#[ignore]
+fn the_time_the_gate_takes_a_step() {
+    let planes = 20;
+    let (mut corners, mut tris) = (Vec::new(), Vec::new());
+    for k in 0..planes {
+        let z = -3.0 * k as f32;
+        let at = corners.len() as u32;
+        corners.extend([
+            [0.0, 0.0, z],
+            [900.0, 0.0, z],
+            [900.0, 100.0, z],
+            [0.0, 100.0, z],
+        ]);
+        tris.extend([at, at + 1, at + 2, at, at + 2, at + 3]);
+    }
+    let pane = vec![
+        [950.0, 0.0, 0.0],
+        [952.0, 0.0, 0.0],
+        [952.0, 2.0, 0.0],
+        [950.0, 2.0, 0.0],
+    ];
+    let model = glb_of(&[
+        ("lm_brick", [0.6, 0.3, 0.2], corners, tris),
+        ("lm_glass", [0.5, 0.6, 0.7], pane, vec![0, 1, 2, 0, 2, 3]),
+    ]);
+    let mut walls = entry(vec![]);
+    walls.bounds = [0.0, 0.0, 0.0, 952.0, 3.0 * planes as f64, 100.0];
+    walls.kind = Kind::Building;
+    let free = u64::MAX / 2;
+    let (work, started) = (Work::of(free), std::time::Instant::now());
+    let said = gate_at_one(&model, &walls, &work);
+    let (steps, took) = (free - work.left(), started.elapsed());
+    println!(
+        "the gate ({said:?}): {steps} steps in {took:?}, {:.3} ns a step; a whole budget {:.1} s",
+        took.as_nanos() as f64 / steps as f64,
+        took.as_secs_f64() * crate::models_3d::voxelize::WORK as f64 / steps as f64
+    );
+}
+
+#[test]
+fn wall_cells_near_a_pane_are_counted_as_cell_by_cell() {
+    // Scattered blocks, one in seven of them glass, by a fixed sequence.
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |below: i32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as i32
+    };
+    let sets = [
+        (4000, 7, (4, 2)),
+        (4000, 400, (4, 2)),
+        (900, 30, (8, 4)),
+        (2000, 50, (1, 1)),
+    ];
+    for (cells, glass_in, reach) in sets {
+        let mut at: HashMap<[i32; 3], bool> = HashMap::new();
+        for _ in 0..cells {
+            at.insert([next(40), next(14), next(40)], next(glass_in) == 0);
+        }
+        let out: Vec<([i32; 3], Block)> = at.keys().map(|p| (*p, STONE_BRICKS)).collect();
+        let glass: Vec<bool> = out.iter().map(|(p, _)| at[p]).collect();
+        let top = |x: i32, z: i32| {
+            at.keys()
+                .filter(|q| q[0] == x && q[2] == z)
+                .map(|q| q[1])
+                .max()
+        };
+        let (r, ry) = reach;
+        let (mut walls, mut lit) = (0, 0);
+        for (p, _) in &out {
+            let open = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|(dx, dz)| !at.contains_key(&[p[0] + dx, p[1], p[2] + dz]));
+            if !open || top(p[0], p[2]) <= Some(p[1]) {
+                continue;
+            }
+            walls += 1;
+            let pane =
+                |d: [i32; 3]| at.get(&[p[0] + d[0], p[1] + d[1], p[2] + d[2]]) == Some(&true);
+            let near =
+                (-ry..=ry).any(|dy| (-r..=r).any(|dx| (-r..=r).any(|dz| pane([dx, dy, dz]))));
+            lit += usize::from(near);
+        }
+        assert!(walls > 20 && lit > 0 && lit < walls, "{walls} {lit}");
+        assert_eq!(wall_openings(&out, &glass, reach), (walls, lit));
+    }
 }

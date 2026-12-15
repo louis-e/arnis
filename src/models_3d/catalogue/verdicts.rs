@@ -8,6 +8,11 @@ use crate::elevation::cache::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Longest a judging lasts under the work budget, with room for a slow machine, in seconds.
+const JUDGING_SECS: u64 = 600;
+/// What a file is refused with when a run died judging it.
+pub const UNFINISHED: &str = "judging did not finish";
+
 #[derive(Serialize, Deserialize)]
 struct Kept {
     rules: u32,
@@ -16,9 +21,20 @@ struct Kept {
     verdict: Verdict,
 }
 
+/// Left beside the verdicts while a file is judged: who judges it and since when.
+#[derive(Serialize, Deserialize)]
+struct Marker {
+    pid: u32,
+    at: u64,
+}
+
 fn path(dir: &Path, record: &Record) -> PathBuf {
     dir.join("verdicts")
         .join(format!("{}.r{RULES}.json", record.verdict_key()))
+}
+
+fn marker_path(dir: &Path, record: &Record) -> PathBuf {
+    path(dir, record).with_extension("started")
 }
 
 /// The verdict on the record's file, if the bake or an earlier run reached one under these rules.
@@ -38,5 +54,150 @@ pub fn keep(dir: &Path, record: &Record, verdict: &Verdict) {
     };
     if let Ok(raw) = serde_json::to_vec(&kept) {
         write_atomic(&path(dir, record), &raw);
+    }
+}
+
+/// A judging under way: its marker stands, locked, until the verdict is kept.
+pub struct Judging {
+    marker: Option<(PathBuf, std::fs::File)>,
+}
+
+impl Judging {
+    pub fn keep(self, dir: &Path, record: &Record, verdict: &Verdict) {
+        keep(dir, record, verdict);
+        if let Some((path, file)) = self.marker {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Marks the record's file as being judged by this run. `Err` when it is not to be judged now:
+/// with the verdict when a run died judging it, with none while another run is at it.
+pub fn begin(dir: &Path, record: &Record) -> Result<Judging, Option<Verdict>> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    begin_at(dir, record, now.map_or(0, |d| d.as_secs()))
+}
+
+fn begin_at(dir: &Path, record: &Record, now: u64) -> Result<Judging, Option<Verdict>> {
+    use fs2::FileExt;
+    use std::io::{Read, Seek, Write};
+    let path = marker_path(dir, record);
+    let made = path.parent().map(std::fs::create_dir_all);
+    let mut open = std::fs::OpenOptions::new();
+    open.create(true).truncate(false).read(true).write(true);
+    let (Some(Ok(())), Ok(mut file)) = (made, open.open(&path)) else {
+        // A cache that cannot be written keeps no verdict either.
+        return Ok(Judging { marker: None });
+    };
+    // The lock lasts as long as its owner lives; where there are no locks the marker's age does.
+    if let Err(e) = file.try_lock_exclusive() {
+        if e.kind() == fs2::lock_contended_error().kind() {
+            return Err(None);
+        }
+    }
+    let mut text = String::new();
+    let _ = file.read_to_string(&mut text);
+    let left = serde_json::from_str::<Marker>(&text).ok();
+    let done = known(dir, record);
+    if let (Some(left), None) = (&left, &done) {
+        if left.at <= now && now - left.at < JUDGING_SECS {
+            return Err(None);
+        }
+    }
+    if left.is_some() || done.is_some() {
+        let verdict = done.unwrap_or_else(|| {
+            let unfinished = Verdict::Refused(UNFINISHED.into());
+            keep(dir, record, &unfinished);
+            unfinished
+        });
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(Some(verdict));
+    }
+    let marker = Marker {
+        pid: std::process::id(),
+        at: now,
+    };
+    let raw = serde_json::to_vec(&marker).unwrap_or_default();
+    let _ = file
+        .set_len(0)
+        .and_then(|_| file.rewind())
+        .and_then(|_| file.write_all(&raw))
+        .and_then(|_| file.sync_all());
+    Ok(Judging {
+        marker: Some((path, file)),
+    })
+}
+
+#[cfg(test)]
+pub(super) fn numbers() -> String {
+    format!("{JUDGING_SECS}")
+}
+
+/// A marker as a run killed long ago leaves it.
+#[cfg(test)]
+pub(super) fn left_by_a_dead_run(dir: &Path, record: &Record) {
+    let path = marker_path(dir, record);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let left = Marker { pid: 1, at: 1000 };
+    std::fs::write(path, serde_json::to_vec(&left).unwrap()).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record() -> Record {
+        let raw = super::super::index::tests::one(&super::super::index::tests::way(1));
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    fn leave_marker(dir: &Path, record: &Record, at: u64) {
+        left_by_a_dead_run(dir, record);
+        let left = Marker { pid: 1, at };
+        std::fs::write(marker_path(dir, record), serde_json::to_vec(&left).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_file_being_judged_is_marked_until_its_verdict_is_kept() {
+        let (tmp, r) = (tempfile::tempdir().unwrap(), record());
+        let judging = begin_at(tmp.path(), &r, 1000).ok().unwrap();
+        assert!(marker_path(tmp.path(), &r).exists());
+        // Another run meanwhile leaves the file alone and keeps no verdict.
+        assert!(matches!(begin_at(tmp.path(), &r, 1001), Err(None)));
+        assert!(matches!(begin_at(tmp.path(), &r, 99_999), Err(None)));
+        assert_eq!(known(tmp.path(), &r), None);
+        let pass = Verdict::Refused("R6 plain box".into());
+        judging.keep(tmp.path(), &r, &pass);
+        assert!(!marker_path(tmp.path(), &r).exists());
+        assert_eq!(known(tmp.path(), &r), Some(pass));
+    }
+
+    #[test]
+    fn a_file_a_run_died_judging_is_refused_for_good() {
+        let (tmp, r) = (tempfile::tempdir().unwrap(), record());
+        // Left a moment ago: its owner may live where locks do not hold.
+        leave_marker(tmp.path(), &r, 1000);
+        assert!(matches!(begin_at(tmp.path(), &r, 1000 + 5), Err(None)));
+        assert!(marker_path(tmp.path(), &r).exists());
+        assert_eq!(known(tmp.path(), &r), None);
+        // Older than any judging lasts, and nobody holds it.
+        let later = begin_at(tmp.path(), &r, 1000 + JUDGING_SECS);
+        let unfinished = Verdict::Refused(UNFINISHED.into());
+        assert_eq!(later.err(), Some(Some(unfinished.clone())));
+        assert_eq!(known(tmp.path(), &r), Some(unfinished));
+        assert!(!marker_path(tmp.path(), &r).exists());
+        // A marker from a clock that has since gone back is not young.
+        let (tmp, r) = (tempfile::tempdir().unwrap(), record());
+        leave_marker(tmp.path(), &r, 5000);
+        assert!(matches!(begin_at(tmp.path(), &r, 1000), Err(Some(_))));
+        // A verdict kept beside a marker left behind is the verdict.
+        let (tmp, r) = (tempfile::tempdir().unwrap(), record());
+        let kept = Verdict::Refused("R6 plain box".into());
+        keep(tmp.path(), &r, &kept);
+        leave_marker(tmp.path(), &r, 1000);
+        assert_eq!(begin_at(tmp.path(), &r, 1001).err(), Some(Some(kept)));
+        assert!(!marker_path(tmp.path(), &r).exists());
     }
 }

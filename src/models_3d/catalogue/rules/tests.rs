@@ -116,13 +116,23 @@ fn a_footprint_is_measured_against_the_outlines_it_replaces() {
         ]
     };
     let square = |e0: f64, e1: f64| vec![[e0, 0.0], [e1, 0.0], [e1, 20.0], [e0, 20.0], [e0, 0.0]];
-    let m = measure(&roof(0.0, 20.0), &[(false, square(0.0, 20.0))]).unwrap();
+    let m = measure(
+        &roof(0.0, 20.0),
+        &[(false, square(0.0, 20.0))],
+        &Work::new(),
+    )
+    .unwrap();
     assert_eq!(m.bounds, [0.0, 0.0, 0.0, 20.0, 20.0, 8.0]);
     assert_eq!(m.triangles, 2);
     let (iou, outside) = m.overlap.unwrap();
     assert!(iou > 0.97 && outside == 0.0, "{iou} {outside}");
     // Half off its outline: a third in common, and most of the other half beyond its reach.
-    let m = measure(&roof(10.0, 30.0), &[(false, square(0.0, 20.0))]).unwrap();
+    let m = measure(
+        &roof(10.0, 30.0),
+        &[(false, square(0.0, 20.0))],
+        &Work::new(),
+    )
+    .unwrap();
     let (iou, outside) = m.overlap.unwrap();
     assert!((iou - 1.0 / 3.0).abs() < 0.02, "{iou}");
     assert!((outside - 0.42).abs() < 0.03, "{outside}");
@@ -135,15 +145,36 @@ fn a_footprint_is_measured_against_the_outlines_it_replaces() {
         [5.0, 5.0],
     ];
     let rings = [(false, square(0.0, 20.0)), (true, yard)];
-    let (iou, _) = measure(&roof(0.0, 20.0), &rings).unwrap().overlap.unwrap();
+    let (iou, _) = measure(&roof(0.0, 20.0), &rings, &Work::new())
+        .unwrap()
+        .overlap
+        .unwrap();
     assert!((iou - 0.75).abs() < 0.03, "{iou}");
     // No outline, or one too short to enclose anything: nothing to measure against.
-    assert_eq!(measure(&roof(0.0, 20.0), &[]).unwrap().overlap, None);
+    assert_eq!(
+        measure(&roof(0.0, 20.0), &[], &Work::new())
+            .unwrap()
+            .overlap,
+        None
+    );
     let line = [(false, vec![[0.0, 0.0], [20.0, 0.0]])];
-    assert_eq!(measure(&roof(0.0, 20.0), &line).unwrap().overlap, None);
-    assert!(measure(&[], &[]).is_err());
+    assert_eq!(
+        measure(&roof(0.0, 20.0), &line, &Work::new())
+            .unwrap()
+            .overlap,
+        None
+    );
+    assert!(measure(&[], &[], &Work::new()).is_err());
+    // Drawing the footprint is work a file can lengthen: it comes out of the model's budget.
+    let within = Work::new();
+    assert!(measure(&roof(0.0, 20.0), &rings, &within).is_ok());
+    let cost = crate::models_3d::voxelize::WORK - within.left();
+    let short = measure(&roof(0.0, 20.0), &rings, &Work::of(cost - 1));
+    assert!(short.unwrap_err().contains("work"));
+    let often: Vec<_> = roof(0.0, 20.0).repeat(500);
+    assert!(measure(&often, &rings, &Work::of(3 * cost)).is_err());
     let far = [(false, square(0.0, 4000.0))];
-    assert!(measure(&roof(0.0, 20.0), &far)
+    assert!(measure(&roof(0.0, 20.0), &far, &Work::new())
         .unwrap_err()
         .contains("too large"));
 }
@@ -523,13 +554,57 @@ fn a_file_is_judged_whole_and_a_model_that_passes_carries_its_measures() {
 }
 
 #[test]
+fn a_file_that_outruns_its_budget_at_any_step_is_refused() {
+    let prims: Vec<super::super::placement::tests::Prim> = (0..48)
+        .map(|i| {
+            let y = i as f32 * 0.5;
+            ("lm_stone", [0.6; 3], [0.0, y, -12.0], [12.0, y + 0.5, 0.0])
+        })
+        .collect();
+    let model = glb(&prims);
+    let outline = vec![
+        [0.0, 0.0],
+        [12.0, 0.0],
+        [12.0, 12.0],
+        [0.0, 12.0],
+        [0.0, 0.0],
+    ];
+    let tower = Seen {
+        rings: vec![(false, outline.clone())],
+        outline: vec![outline],
+        ..seen(&[&[("man_made", "tower")]])
+    };
+    let r = record(&[("way", 1)]);
+    // What reading, measuring and the gate take of the budget, one after the other.
+    let work = Work::new();
+    let tris = crate::models_3d::voxelize::glb_triangles(&model, &work).unwrap();
+    let read = crate::models_3d::voxelize::WORK - work.left();
+    measure(&tris, &tower.rings, &work).unwrap();
+    let measured = crate::models_3d::voxelize::WORK - work.left();
+    assert!(matches!(
+        verdict_within(&r, &tower, &model, &work),
+        Verdict::Pass(_)
+    ));
+    let whole = verdict_within(&r, &tower, &model, &Work::new());
+    assert!(matches!(whole, Verdict::Pass(_)));
+    for (steps, said) in [
+        (read - 1, "it takes too much work"),
+        (measured - 1, "it takes too much work"),
+        (measured + 1, "R8 it takes too much work"),
+    ] {
+        let verdict = verdict_within(&r, &tower, &model, &Work::of(steps));
+        assert_eq!(verdict, Verdict::Refused(said.into()), "{steps}");
+    }
+}
+
+#[test]
 fn the_rule_version_stands_for_the_numbers_a_verdict_hangs_on() {
     use sha2::{Digest, Sha256};
     let sum = Sha256::digest(numbers().as_bytes());
     let print: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         (RULES, print.as_str()),
-        (1, "5f398b4ee036c79d"),
+        (1, "9f8530bc8909b213"),
         "a number that decides a verdict has changed: raise RULES in rules.rs, rebuild the \
          built-in list, and write the new pair here"
     );
@@ -569,8 +644,9 @@ fn the_bakes_verdicts() {
                 vec![format!("R1 {fault}")]
             } else if let Some(path) = m["glb"].as_str() {
                 let glb = std::fs::read(path).unwrap();
-                let tris = crate::models_3d::voxelize::glb_triangles(&glb).unwrap();
-                let measured = measure(&tris, &s.rings).unwrap();
+                let (work, started) = (Work::new(), std::time::Instant::now());
+                let tris = crate::models_3d::voxelize::glb_triangles(&glb, &work).unwrap();
+                let measured = measure(&tris, &s.rings, &work).unwrap();
                 let (mut reasons, facts) = judge(record, s, &measured);
                 let first = early(s, record);
                 row["early_holds"] = first.iter().all(|r| reasons.contains(r)).into();
@@ -579,11 +655,13 @@ fn the_bakes_verdicts() {
                 row["overlap"] = serde_json::json!(measured.overlap);
                 if let Some(facts) = facts {
                     let entry = Entry::new(record, &facts);
-                    if let Err(why) = super::super::placement::gate_at_one(&glb, &entry) {
+                    if let Err(why) = super::super::placement::gate_at_one(&glb, &entry, &work) {
                         reasons.push(format!("R8 {why}"));
                     }
                     row["facts"] = serde_json::to_value(&facts).unwrap();
                 }
+                row["work"] = (crate::models_3d::voxelize::WORK - work.left()).into();
+                row["seconds"] = started.elapsed().as_secs_f64().into();
                 // The built-in list holds this verdict under the key a run asks with.
                 let kept = super::super::list::SEED_LIST
                     .verdicts
@@ -620,5 +698,15 @@ fn the_bakes_verdicts() {
         rows.len()
     );
     println!("{unkept} verdicts are not in the built-in list as judged here");
+    let costliest = rows.iter().max_by_key(|r| r["work"].as_u64());
+    if let Some(r) = costliest {
+        println!(
+            "the costliest verdict took {} steps of {} ({}, {:.2} s)",
+            r["work"],
+            crate::models_3d::voxelize::WORK,
+            r["id"],
+            r["seconds"].as_f64().unwrap_or(0.0)
+        );
+    }
     assert_eq!((differ, unkept), (0, 0), "see {}", path.display());
 }

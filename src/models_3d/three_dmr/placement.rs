@@ -5,7 +5,7 @@ use crate::block_definitions::{Block, BROWN_TERRACOTTA, MUD_BRICKS};
 use crate::block_palette::{closest_block, closest_of};
 use crate::colors::RGBTuple;
 use crate::models_3d::three_dmr::client::{fetch_glb, fetch_info, ModelInfo};
-use crate::models_3d::voxelize::{voxelize_glb_paint, WorldTransform};
+use crate::models_3d::voxelize::{voxelize_glb_paint, Work, WorldTransform};
 use crate::models_3d::FetchError;
 use crate::osm_parser::ProcessedElement;
 use crate::world_editor::WorldEditor;
@@ -257,7 +257,8 @@ pub fn place_three_dmr_models(
             placement.anchor_z as f32,
         );
 
-        let painted = voxelize_glb_paint(glb_bytes, transform).map(|v| {
+        let work = Work::at_scale(scale as f32);
+        let painted = voxelize_glb_paint(glb_bytes, transform, &work).map(|v| {
             v.into_iter()
                 .map(|(pos, paint)| {
                     let block = match fix {
