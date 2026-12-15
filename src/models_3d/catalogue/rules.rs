@@ -73,6 +73,10 @@ const CELL: f64 = 0.5;
 const OUTLINE_REACH: usize = 3;
 /// A footprint wider than this many cells is not measured.
 const MAX_CELLS: usize = 6_000;
+/// Most work drawing a model's triangles may take, in cells and rows: a few seconds.
+const MAX_DRAWING: u64 = 2_000_000_000;
+/// What a row of a triangle costs beside one of its cells.
+const ROW_COST: u64 = 16;
 
 /// Whether a model may be placed, and with what measures.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -618,8 +622,17 @@ fn footprint(
     let half = reach + 2.0 * CELL;
     let cell = |e: f64, n: f64| (((e + half) / CELL) as i32, ((half - n) / CELL) as i32);
     let mut model = Raster::new(side);
+    let mut drawing = 0u64;
     for t in tris {
         let pts = t.map(|p| cell(f64::from(p[0]), -f64::from(p[2])));
+        let span = |of: fn(&(i32, i32)) -> i32| {
+            let (lo, hi) = (pts.iter().map(of).min(), pts.iter().map(of).max());
+            u64::from(hi.unwrap_or(0).abs_diff(lo.unwrap_or(0))) + 1
+        };
+        drawing += (span(|p| p.0) + ROW_COST) * span(|p| p.1);
+        if drawing > MAX_DRAWING {
+            return Err("it is too much to measure".into());
+        }
         model.polygon(&pts, true);
     }
     // Closed once, so hairline gaps between triangles do not count as open ground.

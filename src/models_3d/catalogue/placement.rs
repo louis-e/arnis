@@ -32,6 +32,8 @@ const BOUNDS_MARGIN_M: f32 = 3.0;
 const UNMEASURED_REACH_M: f64 = 30.0;
 /// Most blocks a model may span along any axis.
 const MAX_GRID_BLOCKS: f32 = 1024.0;
+/// How far below its origin a model may reach, in metres.
+const MAX_DEPTH_M: f32 = 10.0;
 
 type ElementKey = (&'static str, u64);
 /// A model's voxels, or why it is not placed (`None` when there is nothing to say).
@@ -146,14 +148,18 @@ fn fits(glb: &[u8], entry: &Entry, scale: Scale) -> Result<(), String> {
         return Err(format!("it reaches {over:.0} m past its indexed bounds"));
     }
     let b = entry.bounds.map(|v| v as f32);
+    if -b[2] > MAX_DEPTH_M {
+        return Err(format!("it reaches {:.0} m below its origin", -b[2]));
+    }
     let span = [
         (b[3] - b[0]) * scale.across,
-        b[5] * scale.up,
+        (b[5] - b[2].min(0.0)) * scale.up,
         (b[4] - b[1]) * scale.across,
     ];
-    if span
+    // Written so that a bound that is no number is refused too.
+    if !span
         .iter()
-        .any(|&s| s + 2.0 * BOUNDS_MARGIN_M * scale.across > MAX_GRID_BLOCKS)
+        .all(|&s| s + 2.0 * BOUNDS_MARGIN_M * scale.across <= MAX_GRID_BLOCKS)
     {
         return Err("it is too big for the world".into());
     }

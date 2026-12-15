@@ -1074,6 +1074,25 @@ fn a_model_larger_than_its_indexed_bounds_or_the_world_allows_is_not_voxelised()
     };
     let why = build(&huge, at(0, 0, 0.0), &wide).unwrap_err();
     assert!(why.contains("too big"), "{why}");
+    // Its whole height counts, and how far it reaches below its origin.
+    let deep = glb(&[(
+        "lm_stone",
+        [0.6, 0.6, 0.6],
+        [0.0, -8.0, -10.0],
+        [10.0, 1015.0, 0.0],
+    )]);
+    let tall = Entry {
+        bounds: [0.0, 0.0, -8.0, 10.0, 10.0, 1015.0],
+        ..entry(vec![])
+    };
+    let why = build(&deep, at(0, 0, 0.0), &tall).unwrap_err();
+    assert!(why.contains("too big"), "{why}");
+    let sunk = Entry {
+        bounds: [0.0, 0.0, -40.0, 10.0, 10.0, 30.0],
+        ..entry(vec![])
+    };
+    let why = build(&model, at(0, 0, 0.0), &sunk).unwrap_err();
+    assert!(why.contains("below its origin"), "{why}");
 }
 
 #[test]

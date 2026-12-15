@@ -385,10 +385,33 @@ struct Material<'a> {
     uncolored: bool,
 }
 
-/// Every triangle of a .glb in the model's own space, node transforms applied.
-pub fn glb_triangles(glb_bytes: &[u8]) -> Result<Vec<[[f32; 3]; 3]>, String> {
-    let (document, buffers, _) =
-        gltf::import_slice(glb_bytes).map_err(|e| format!("glTF parse: {e}"))?;
+/// Most triangles a model may hold: fourteen times the largest of the catalogue's files.
+pub const MAX_TRIANGLES: usize = 2_000_000;
+/// Most nodes walked, and most waiting to be: a file whose nodes loop or fan out is refused.
+const MAX_NODES: usize = 65_536;
+/// Most textures a model may use, and the most their pixels may take decoded.
+const MAX_TEXTURES: usize = 256;
+const MAX_TEXTURE_BYTES: u64 = 1 << 30;
+
+/// A .glb's document and buffers, its images left undecoded.
+fn open(glb_bytes: &[u8]) -> Result<(gltf::Document, Vec<gltf::buffer::Data>), String> {
+    let gltf::Gltf { document, blob } =
+        gltf::Gltf::from_slice(glb_bytes).map_err(|e| format!("glTF parse: {e}"))?;
+    // An accessor without a buffer view reads as zeros, as many as it says.
+    let fits = |a: gltf::Accessor| (a.count() as u64).saturating_mul(a.size() as u64);
+    if document
+        .accessors()
+        .any(|a| fits(a) > glb_bytes.len() as u64)
+    {
+        return Err("glTF names more data than the file holds".into());
+    }
+    let buffers =
+        gltf::import_buffers(&document, None, blob).map_err(|e| format!("glTF parse: {e}"))?;
+    Ok((document, buffers))
+}
+
+/// Every mesh a scene draws with its world matrix, within the limits on nodes and triangles.
+fn drawn_meshes(document: &gltf::Document) -> Result<Vec<(gltf::Mesh<'_>, [[f32; 4]; 4])>, String> {
     let scenes: Vec<_> = if let Some(scene) = document.default_scene() {
         scene.nodes().collect()
     } else {
@@ -396,10 +419,87 @@ pub fn glb_triangles(glb_bytes: &[u8]) -> Result<Vec<[[f32; 3]; 3]>, String> {
     };
     let mut stack: Vec<(gltf::Node, [[f32; 4]; 4])> =
         scenes.into_iter().map(|n| (n, IDENT)).collect();
-    let mut out = Vec::new();
+    let (mut out, mut walked, mut triangles) = (Vec::new(), 0usize, 0usize);
     while let Some((node, parent)) = stack.pop() {
+        walked += 1;
         let world = mat_mul(&parent, &node.transform().matrix());
-        for primitive in node.mesh().iter().flat_map(|m| m.primitives()) {
+        for child in node.children() {
+            stack.push((child, world));
+            if walked + stack.len() > MAX_NODES {
+                return Err("glTF nodes loop or do not end".into());
+            }
+        }
+        let Some(mesh) = node.mesh() else {
+            continue;
+        };
+        for primitive in mesh.primitives() {
+            let corners = primitive
+                .indices()
+                .or_else(|| primitive.get(&gltf::Semantic::Positions));
+            triangles += corners.map_or(0, |a| a.count()) / 3;
+        }
+        if triangles > MAX_TRIANGLES {
+            return Err(format!("it has more than {MAX_TRIANGLES} triangles"));
+        }
+        out.push((mesh, world));
+    }
+    Ok(out)
+}
+
+/// The images base colour textures use, decoded, by image index.
+fn texture_images(
+    document: &gltf::Document,
+    buffers: &[gltf::buffer::Data],
+) -> Result<Vec<Option<gltf::image::Data>>, String> {
+    use base64::Engine;
+    let used: HashSet<usize> = document
+        .materials()
+        .filter_map(|m| m.pbr_metallic_roughness().base_color_texture())
+        .map(|t| t.texture().source().index())
+        .collect();
+    if used.len() > MAX_TEXTURES {
+        return Err(format!("it has more than {MAX_TEXTURES} textures"));
+    }
+    let used = || document.images().filter(|i| used.contains(&i.index()));
+    // Sizes first, from the headers: nothing is decoded for a model that is refused.
+    let mut pixels = 0u64;
+    for image in used() {
+        let encoded: Option<std::borrow::Cow<[u8]>> = match image.source() {
+            gltf::image::Source::View { view, .. } => buffers
+                .get(view.buffer().index())
+                .and_then(|b| b.get(view.offset()..view.offset().checked_add(view.length())?))
+                .map(Into::into),
+            gltf::image::Source::Uri { uri, .. } => uri
+                .strip_prefix("data:")
+                .and_then(|u| u.split_once(";base64,"))
+                .and_then(|(_, data)| base64::engine::general_purpose::STANDARD.decode(data).ok())
+                .map(Into::into),
+        };
+        let size = encoded.and_then(|e| {
+            let reader = image::ImageReader::new(std::io::Cursor::new(e.as_ref()));
+            reader.with_guessed_format().ok()?.into_dimensions().ok()
+        });
+        let (w, h) = size.ok_or("glTF image cannot be read")?;
+        pixels += u64::from(w) * u64::from(h) * 4;
+        if pixels > MAX_TEXTURE_BYTES {
+            return Err("its textures are too large".into());
+        }
+    }
+    let mut out: Vec<Option<gltf::image::Data>> = document.images().map(|_| None).collect();
+    for image in used() {
+        let data = gltf::image::Data::from_source(image.source(), None, buffers)
+            .map_err(|e| format!("glTF parse: {e}"))?;
+        out[image.index()] = Some(data);
+    }
+    Ok(out)
+}
+
+/// Every triangle of a .glb in the model's own space, node transforms applied.
+pub fn glb_triangles(glb_bytes: &[u8]) -> Result<Vec<[[f32; 3]; 3]>, String> {
+    let (document, buffers) = open(glb_bytes)?;
+    let mut out = Vec::new();
+    for (mesh, world) in drawn_meshes(&document)? {
+        for primitive in mesh.primitives() {
             if primitive.mode() != gltf::mesh::Mode::Triangles {
                 continue;
             }
@@ -419,54 +519,39 @@ pub fn glb_triangles(glb_bytes: &[u8]) -> Result<Vec<[[f32; 3]; 3]>, String> {
                 }
             }
         }
-        stack.extend(node.children().map(|child| (child, world)));
     }
     Ok(out)
 }
 
 /// World-space bbox of all triangle vertices in a .glb.
 pub fn glb_model_bbox(glb_bytes: &[u8]) -> Result<([f32; 3], [f32; 3]), String> {
-    let (document, buffers, _) =
-        gltf::import_slice(glb_bytes).map_err(|e| format!("glTF parse: {e}"))?;
-    let scenes: Vec<_> = if let Some(scene) = document.default_scene() {
-        scene.nodes().collect()
-    } else {
-        document.scenes().flat_map(|s| s.nodes()).collect()
-    };
-    let mut stack: Vec<(gltf::Node, [[f32; 4]; 4])> =
-        scenes.into_iter().map(|n| (n, IDENT)).collect();
+    let (document, buffers) = open(glb_bytes)?;
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
     let mut any = false;
-    while let Some((node, parent)) = stack.pop() {
-        let world = mat_mul(&parent, &node.transform().matrix());
-        if let Some(mesh) = node.mesh() {
-            for primitive in mesh.primitives() {
-                if primitive.mode() != gltf::mesh::Mode::Triangles {
-                    continue;
-                }
-                let reader = primitive.reader(|b| Some(&buffers[b.index()]));
-                let Some(positions) = reader.read_positions() else {
-                    continue;
-                };
-                for v in positions {
-                    let p = transform_point(&world, v);
-                    for i in 0..3 {
-                        if p[i].is_finite() {
-                            if p[i] < min[i] {
-                                min[i] = p[i];
-                            }
-                            if p[i] > max[i] {
-                                max[i] = p[i];
-                            }
-                            any = true;
+    for (mesh, world) in drawn_meshes(&document)? {
+        for primitive in mesh.primitives() {
+            if primitive.mode() != gltf::mesh::Mode::Triangles {
+                continue;
+            }
+            let reader = primitive.reader(|b| Some(&buffers[b.index()]));
+            let Some(positions) = reader.read_positions() else {
+                continue;
+            };
+            for v in positions {
+                let p = transform_point(&world, v);
+                for i in 0..3 {
+                    if p[i].is_finite() {
+                        if p[i] < min[i] {
+                            min[i] = p[i];
                         }
+                        if p[i] > max[i] {
+                            max[i] = p[i];
+                        }
+                        any = true;
                     }
                 }
             }
-        }
-        for child in node.children() {
-            stack.push((child, world));
         }
     }
     if !any {
@@ -503,154 +588,137 @@ fn accumulate_glb_votes(
     transform: WorldTransform,
     votes: Option<&RefCell<MaterialVotes>>,
 ) -> Result<HashMap<[i32; 3], VoxelAccum>, String> {
-    let (document, buffers, images) =
-        gltf::import_slice(glb_bytes).map_err(|e| format!("glTF parse: {e}"))?;
+    let (document, buffers) = open(glb_bytes)?;
+    let meshes = drawn_meshes(&document)?;
+    let images = texture_images(&document, &buffers)?;
 
     let accum: RefCell<HashMap<[i32; 3], VoxelAccum>> = RefCell::new(HashMap::new());
     // The last triangle to reach each cell, so a triangle shades a cell once.
     let mut visits: DdaVoxelizer<u32> = DdaVoxelizer::new();
     let mut tri_id: u32 = 0;
 
-    let scenes: Vec<_> = if let Some(scene) = document.default_scene() {
-        scene.nodes().collect()
-    } else {
-        document.scenes().flat_map(|s| s.nodes()).collect()
-    };
-
-    let mut stack: Vec<(gltf::Node, [[f32; 4]; 4])> =
-        scenes.into_iter().map(|n| (n, IDENT)).collect();
-
-    while let Some((node, parent)) = stack.pop() {
-        let local = node.transform().matrix();
-        let world = mat_mul(&parent, &local);
-
-        if let Some(mesh) = node.mesh() {
-            for primitive in mesh.primitives() {
-                if primitive.mode() != gltf::mesh::Mode::Triangles {
-                    continue;
-                }
-
-                let mat = primitive.material();
-                let mat_index = mat.index().map_or(u32::MAX, |i| i as u32);
-                let pbr = mat.pbr_metallic_roughness();
-                let factor = pbr.base_color_factor();
-                let tex_info = pbr.base_color_texture();
-                let cutoff = match mat.alpha_mode() {
-                    gltf::material::AlphaMode::Opaque => None,
-                    gltf::material::AlphaMode::Mask => Some(mat.alpha_cutoff().unwrap_or(0.5)),
-                    gltf::material::AlphaMode::Blend => Some(BLEND_CUTOFF),
-                };
-                // Built per primitive and dropped after it, so one mip chain is
-                // alive at a time; the sampler comes with the glTF texture.
-                let mips = tex_info.as_ref().and_then(|info| {
-                    let tex = info.texture();
-                    let sampler = tex.sampler();
-                    let img = images.get(tex.source().index())?;
-                    MipTexture::new(img, [sampler.wrap_s(), sampler.wrap_t()], cutoff.is_some())
-                });
-                let texture = mips.as_ref();
-                let material = Material {
-                    factor,
-                    texture,
-                    tex_coord: tex_info.as_ref().map_or(0, |i| i.tex_coord()),
-                    cutoff,
-                    uncolored: texture.is_none() && is_default_white(factor),
-                };
-
-                let reader = primitive.reader(|b| Some(&buffers[b.index()]));
-                let Some(positions) = reader.read_positions() else {
-                    continue;
-                };
-                let positions: Vec<[f32; 3]> = positions.collect();
-                let indices: Vec<u32> = if let Some(idx) = reader.read_indices() {
-                    idx.into_u32().collect()
-                } else {
-                    (0..positions.len() as u32).collect()
-                };
-                // Taken as authored: 3D Builder, which made the stadium, writes them as sRGB.
-                let vertex_colors: Option<Vec<[f32; 4]>> =
-                    reader.read_colors(0).map(|c| c.into_rgba_f32().collect());
-                let uvs: Option<Vec<[f32; 2]>> = material.texture.and_then(|_| {
-                    reader
-                        .read_tex_coords(material.tex_coord)
-                        .map(|t| t.into_f32().collect())
-                });
-
-                for &[a0, b0, c0] in indices.as_chunks::<3>().0 {
-                    let (ia, ib, ic) = (a0 as usize, b0 as usize, c0 as usize);
-                    if ia.max(ib).max(ic) >= positions.len() {
-                        continue;
-                    }
-                    let wa = transform.apply(transform_point(&world, positions[ia]));
-                    let wb = transform.apply(transform_point(&world, positions[ib]));
-                    let wc = transform.apply(transform_point(&world, positions[ic]));
-                    if !triangle_finite(&wa, &wb, &wc) {
-                        continue;
-                    }
-
-                    let vcol = vertex_colors.as_ref().and_then(|vc| {
-                        let (a, b, c) = (vc.get(ia)?, vc.get(ib)?, vc.get(ic)?);
-                        Some([0, 1, 2, 3].map(|i| (a[i] + b[i] + c[i]) / 3.0))
-                    });
-                    let tri_uv = uvs
-                        .as_ref()
-                        .and_then(|t| Some([*t.get(ia)?, *t.get(ib)?, *t.get(ic)?]));
-                    let tri = levelled([wa, wb, wc]);
-                    let texels_per_voxel = match (material.texture, tri_uv) {
-                        (Some(tex), Some(uv)) => texel_density(tex.size(), &uv, tri),
-                        _ => 1.0,
-                    };
-                    // Only a textured triangle needs its frame; untextured ones
-                    // are one colour throughout.
-                    let frame = tri_uv.and(TriFrame::new(&tri));
-                    // The DDA picks the cells; its weights drift on diagonal
-                    // lines, so each cell is shaded from its own footprint.
-                    tri_id = tri_id.wrapping_add(1);
-                    let id = tri_id;
-                    let shade = |prev: Option<&u32>, cell: [i32; 3], _: [f32; 3]| {
-                        if prev == Some(&id) {
-                            return id;
-                        }
-                        let s = match &frame {
-                            Some(frame) => shade_footprint(
-                                &material,
-                                frame,
-                                tri_uv.as_ref(),
-                                texels_per_voxel,
-                                vcol,
-                                cell,
-                            ),
-                            None => shade_sample(
-                                &material,
-                                tri_uv.as_ref(),
-                                texels_per_voxel,
-                                vcol,
-                                [1.0 / 3.0; 3],
-                            ),
-                        }
-                        .of_triangle();
-                        if let Some(votes) = votes {
-                            let mut votes = votes.borrow_mut();
-                            let cell_votes = votes.entry(cell).or_default();
-                            match cell_votes.iter_mut().find(|(m, _)| *m == mat_index) {
-                                Some(v) => v.1 += s.coverage,
-                                None => cell_votes.push((mat_index, s.coverage)),
-                            }
-                        }
-                        accum
-                            .borrow_mut()
-                            .entry(cell)
-                            .and_modify(|a| *a = a.add(&s))
-                            .or_insert(s);
-                        id
-                    };
-                    visits.add_triangle(&tri, &shade);
-                }
+    for (mesh, world) in meshes {
+        for primitive in mesh.primitives() {
+            if primitive.mode() != gltf::mesh::Mode::Triangles {
+                continue;
             }
-        }
 
-        for child in node.children() {
-            stack.push((child, world));
+            let mat = primitive.material();
+            let mat_index = mat.index().map_or(u32::MAX, |i| i as u32);
+            let pbr = mat.pbr_metallic_roughness();
+            let factor = pbr.base_color_factor();
+            let tex_info = pbr.base_color_texture();
+            let cutoff = match mat.alpha_mode() {
+                gltf::material::AlphaMode::Opaque => None,
+                gltf::material::AlphaMode::Mask => Some(mat.alpha_cutoff().unwrap_or(0.5)),
+                gltf::material::AlphaMode::Blend => Some(BLEND_CUTOFF),
+            };
+            // Built per primitive and dropped after it, so one mip chain is
+            // alive at a time; the sampler comes with the glTF texture.
+            let mips = tex_info.as_ref().and_then(|info| {
+                let tex = info.texture();
+                let sampler = tex.sampler();
+                let img = images.get(tex.source().index())?.as_ref()?;
+                MipTexture::new(img, [sampler.wrap_s(), sampler.wrap_t()], cutoff.is_some())
+            });
+            let texture = mips.as_ref();
+            let material = Material {
+                factor,
+                texture,
+                tex_coord: tex_info.as_ref().map_or(0, |i| i.tex_coord()),
+                cutoff,
+                uncolored: texture.is_none() && is_default_white(factor),
+            };
+
+            let reader = primitive.reader(|b| Some(&buffers[b.index()]));
+            let Some(positions) = reader.read_positions() else {
+                continue;
+            };
+            let positions: Vec<[f32; 3]> = positions.collect();
+            let indices: Vec<u32> = if let Some(idx) = reader.read_indices() {
+                idx.into_u32().collect()
+            } else {
+                (0..positions.len() as u32).collect()
+            };
+            // Taken as authored: 3D Builder, which made the stadium, writes them as sRGB.
+            let vertex_colors: Option<Vec<[f32; 4]>> =
+                reader.read_colors(0).map(|c| c.into_rgba_f32().collect());
+            let uvs: Option<Vec<[f32; 2]>> = material.texture.and_then(|_| {
+                reader
+                    .read_tex_coords(material.tex_coord)
+                    .map(|t| t.into_f32().collect())
+            });
+
+            for &[a0, b0, c0] in indices.as_chunks::<3>().0 {
+                let (ia, ib, ic) = (a0 as usize, b0 as usize, c0 as usize);
+                if ia.max(ib).max(ic) >= positions.len() {
+                    continue;
+                }
+                let wa = transform.apply(transform_point(&world, positions[ia]));
+                let wb = transform.apply(transform_point(&world, positions[ib]));
+                let wc = transform.apply(transform_point(&world, positions[ic]));
+                if !triangle_finite(&wa, &wb, &wc) {
+                    continue;
+                }
+
+                let vcol = vertex_colors.as_ref().and_then(|vc| {
+                    let (a, b, c) = (vc.get(ia)?, vc.get(ib)?, vc.get(ic)?);
+                    Some([0, 1, 2, 3].map(|i| (a[i] + b[i] + c[i]) / 3.0))
+                });
+                let tri_uv = uvs
+                    .as_ref()
+                    .and_then(|t| Some([*t.get(ia)?, *t.get(ib)?, *t.get(ic)?]));
+                let tri = levelled([wa, wb, wc]);
+                let texels_per_voxel = match (material.texture, tri_uv) {
+                    (Some(tex), Some(uv)) => texel_density(tex.size(), &uv, tri),
+                    _ => 1.0,
+                };
+                // Only a textured triangle needs its frame; untextured ones
+                // are one colour throughout.
+                let frame = tri_uv.and(TriFrame::new(&tri));
+                // The DDA picks the cells; its weights drift on diagonal
+                // lines, so each cell is shaded from its own footprint.
+                tri_id = tri_id.wrapping_add(1);
+                let id = tri_id;
+                let shade = |prev: Option<&u32>, cell: [i32; 3], _: [f32; 3]| {
+                    if prev == Some(&id) {
+                        return id;
+                    }
+                    let s = match &frame {
+                        Some(frame) => shade_footprint(
+                            &material,
+                            frame,
+                            tri_uv.as_ref(),
+                            texels_per_voxel,
+                            vcol,
+                            cell,
+                        ),
+                        None => shade_sample(
+                            &material,
+                            tri_uv.as_ref(),
+                            texels_per_voxel,
+                            vcol,
+                            [1.0 / 3.0; 3],
+                        ),
+                    }
+                    .of_triangle();
+                    if let Some(votes) = votes {
+                        let mut votes = votes.borrow_mut();
+                        let cell_votes = votes.entry(cell).or_default();
+                        match cell_votes.iter_mut().find(|(m, _)| *m == mat_index) {
+                            Some(v) => v.1 += s.coverage,
+                            None => cell_votes.push((mat_index, s.coverage)),
+                        }
+                    }
+                    accum
+                        .borrow_mut()
+                        .entry(cell)
+                        .and_modify(|a| *a = a.add(&s))
+                        .or_insert(s);
+                    id
+                };
+                visits.add_triangle(&tri, &shade);
+            }
         }
     }
 
@@ -1082,6 +1150,154 @@ mod tests {
 
     fn make_identity() -> WorldTransform {
         WorldTransform::new(0.0, 1.0, [0.0, 0.0, 0.0], 1.0, 0.0, 0.0, 0.0, 0.0)
+    }
+
+    /// A .glb of `doc` and its binary part.
+    fn pack(doc: serde_json::Value, bin: &[u8]) -> Vec<u8> {
+        let mut json = serde_json::to_vec(&doc).unwrap();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let mut bin = bin.to_vec();
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        let mut out = b"glTF".to_vec();
+        out.extend(2u32.to_le_bytes());
+        out.extend((28 + json.len() as u32 + bin.len() as u32).to_le_bytes());
+        out.extend((json.len() as u32).to_le_bytes());
+        out.extend(0x4E4F_534Au32.to_le_bytes());
+        out.extend(json);
+        out.extend((bin.len() as u32).to_le_bytes());
+        out.extend(0x004E_4942u32.to_le_bytes());
+        out.extend(bin);
+        out
+    }
+
+    /// One triangle drawn by `nodes`, with `more` fields beside them.
+    fn one_triangle(nodes: serde_json::Value, more: serde_json::Value) -> Vec<u8> {
+        let corners: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]];
+        let bin: Vec<u8> = corners
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut doc = serde_json::json!({"asset": {"version": "2.0"}, "scene": 0,
+            "scenes": [{"nodes": [0]}], "nodes": nodes,
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": bin.len()}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [4, 4, 0]}]});
+        for (k, v) in more.as_object().unwrap() {
+            doc[k] = v.clone();
+        }
+        pack(doc, &bin)
+    }
+
+    fn all_refuse(glb: &[u8], why: &str) {
+        let said = [
+            glb_triangles(glb).err(),
+            glb_model_bbox(glb).err(),
+            voxelize_glb_materials(glb, make_identity()).err(),
+        ];
+        for e in said {
+            assert!(e.as_deref().is_some_and(|e| e.contains(why)), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_whose_nodes_loop_or_fan_out_is_refused() {
+        let sound = one_triangle(serde_json::json!([{"mesh": 0}]), serde_json::json!({}));
+        assert_eq!(glb_triangles(&sound).unwrap().len(), 1);
+        let own_child = one_triangle(
+            serde_json::json!([{"mesh": 0, "children": [0]}]),
+            serde_json::json!({}),
+        );
+        all_refuse(&own_child, "nodes");
+        // Two nodes that each list both: the walk doubles at every step.
+        let both = serde_json::json!([{"mesh": 0, "children": [0, 1]}, {"children": [0, 1]}]);
+        all_refuse(&one_triangle(both, serde_json::json!({})), "nodes");
+    }
+
+    #[test]
+    fn an_accessor_that_names_more_than_the_file_holds_is_refused() {
+        // Sparse over no buffer view: it reads as two thousand million zeros.
+        let zeros = serde_json::json!({"accessors": [{"componentType": 5126,
+            "count": 2_000_000_000u32, "type": "VEC3", "min": [0, 0, 0], "max": [0, 0, 0],
+            "sparse": {"count": 1, "indices": {"bufferView": 0, "componentType": 5125},
+                "values": {"bufferView": 0}}}]});
+        all_refuse(
+            &one_triangle(serde_json::json!([{"mesh": 0}]), zeros),
+            "more data",
+        );
+    }
+
+    #[test]
+    fn a_model_of_too_many_triangles_is_refused() {
+        // 1,000 triangles drawn by 2,001 nodes.
+        let bin: Vec<u8> = [0.0f32; 9].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let children: Vec<usize> = (1..=MAX_TRIANGLES / 1000 + 1).collect();
+        let mut nodes = vec![serde_json::json!({"children": children})];
+        nodes.extend(children.iter().map(|_| serde_json::json!({"mesh": 0})));
+        let doc = serde_json::json!({"asset": {"version": "2.0"}, "scene": 0,
+            "scenes": [{"nodes": [0]}], "nodes": nodes,
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+            "buffers": [{"byteLength": bin.len() + 3000}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": bin.len()},
+                {"buffer": 0, "byteOffset": bin.len(), "byteLength": 3000}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [0, 0, 0]},
+                {"bufferView": 1, "componentType": 5121, "count": 3000, "type": "SCALAR"}]});
+        let mut data = bin;
+        data.resize(data.len() + 3000, 0);
+        all_refuse(&pack(doc, &data), "triangles");
+    }
+
+    #[test]
+    fn textures_are_decoded_only_when_used_and_only_within_bounds() {
+        let png = |side: u32| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(side, side)
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        };
+        // `n` materials, each with its own image of one shared picture.
+        let textured = |picture: &[u8], n: usize| {
+            let corners: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]];
+            let mut bin: Vec<u8> = corners
+                .iter()
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            bin.extend(picture);
+            let each = |f: &dyn Fn(usize) -> serde_json::Value| (0..n).map(f).collect::<Vec<_>>();
+            pack(
+                serde_json::json!({"asset": {"version": "2.0"}, "scene": 0,
+                "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+                "materials": each(&|i| serde_json::json!({"pbrMetallicRoughness":
+                    {"baseColorTexture": {"index": i}}})),
+                "textures": each(&|i| serde_json::json!({"source": i})),
+                "images": each(&|_| serde_json::json!({"bufferView": 1, "mimeType": "image/png"})),
+                "buffers": [{"byteLength": bin.len()}],
+                "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                    {"buffer": 0, "byteOffset": 36, "byteLength": picture.len()}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                    "min": [0, 0, 0], "max": [4, 4, 0]}]}),
+                &bin,
+            )
+        };
+        let small = png(4);
+        assert!(voxelize_glb_materials(&textured(&small, 2), make_identity()).is_ok());
+        let many = voxelize_glb_materials(&textured(&small, MAX_TEXTURES + 1), make_identity());
+        assert!(many.unwrap_err().contains("textures"));
+        // 64 MiB of pixels each, refused by their headers before any is decoded.
+        let large = png(4096);
+        let heavy = voxelize_glb_materials(&textured(&large, 17), make_identity());
+        assert!(heavy.unwrap_err().contains("too large"));
+        // What only measures a model reads no picture at all.
+        let broken = textured(b"not a picture", 1);
+        assert_eq!(glb_triangles(&broken).unwrap().len(), 1);
+        assert!(glb_model_bbox(&broken).is_ok());
+        assert!(voxelize_glb_materials(&broken, make_identity()).is_err());
     }
 
     #[test]
