@@ -22983,8 +22983,8 @@ fn gable_ridge(
     Some((ridge, crest, step, ends))
 }
 
-/// Stacks on the gable walls at the ends of the ridge, a block or two above it with a pot per
-/// flue. On a party wall the stack is shared, and both houses agree on it by its place.
+/// Stacks on the gable walls at the ends of the ridge, a block above it with a pot per flue.
+/// On a party wall the stack is shared, and both houses agree on it by its place.
 fn generate_gable_chimneys(
     editor: &mut WorldEditor,
     surface: &RoofSurface,
@@ -23003,8 +23003,8 @@ fn generate_gable_chimneys(
         return false;
     }
     let mut rng = element_rng(element_id ^ 0xC41E_0000_0000_0005);
-    // One height for all of a house's stacks.
-    let rise = 1 + i32::from(rng.random_bool(0.5));
+    // The old height roll, still drawn so the same stacks stand.
+    let _ = rng.random_bool(0.5);
     let mut placed = false;
     for d in [step, (-step.0, -step.1)] {
         let cells: Vec<(i32, i32)> = ends.iter().filter(|e| e.1 == d).map(|e| e.0).collect();
@@ -23015,7 +23015,7 @@ fn generate_gable_chimneys(
             .iter()
             .any(|c| (1..=2).any(|k| party.contains(&(c.0 + d.0 * k, c.1 + d.1 * k))));
         // A shared stack is rolled from the wall, so both houses build the same one, a block
-        // taller to clear the neighbour's roof.
+        // taller to clear a neighbour's roof that may sit a block higher.
         let (wanted, top) = if shared {
             let key = cells
                 .iter()
@@ -23023,12 +23023,9 @@ fn generate_gable_chimneys(
                 .min()
                 .unwrap_or(cells[0]);
             let mut wall = coord_rng(key.0, key.1, 0xC41E_0000_5EED_0006);
-            (
-                wall.random_bool(0.8),
-                ridge + 2 + i32::from(wall.random_bool(0.5)),
-            )
+            (wall.random_bool(0.8), ridge + 2)
         } else {
-            (rng.random_bool(0.65), ridge + rise)
+            (rng.random_bool(0.65), ridge + 1)
         };
         if !wanted {
             continue;
@@ -23167,8 +23164,8 @@ fn generate_chimney_breast(
 
 /// Chimney stacks in a row on the ridge of a pitched roof: one, sometimes
 /// two, on a house; one per `row_spacing` blocks of ridge (at most six) on a
-/// town block, where every flat had its flue. Each stands one or two blocks
-/// clear of the ridge under a slab or a pot. Stacks keep two cells off every
+/// town block, where every flat had its flue. Each rises a block past the
+/// roof at its cell, under a slab or a pot. Stacks keep two cells off every
 /// wall, so none is buried at a gable end or sunk at an eave. Heights come
 /// from the roof's own `surface`, not the world, so every tile agrees.
 fn generate_chimney(
@@ -23243,7 +23240,9 @@ fn generate_chimney(
     let base = roof_base + abs_terrain_offset;
     for i in picks {
         let (x, z) = row[i.min(n - 1)];
-        let top = ridge + abs_terrain_offset + rng.random_range(1..=2);
+        // The old height roll, still drawn so the caps stay as they were.
+        let _ = rng.random_range(1..=2);
+        let top = surface[&(x, z)] + 1 + abs_terrain_offset;
         for y in base + 1..=top {
             editor.set_block_absolute(shaft, x, y, z, None, Some(replace_any));
         }
@@ -42024,7 +42023,8 @@ mod roof_geometry_tests {
         assert_eq!(stack.len(), 1, "one stack on a short house");
         let (x, z) = stack[0];
         assert!((2..=11).contains(&x) && (3..=4).contains(&z), "{x},{z}");
-        assert!(top(&editor, x, z) >= ridge + 2);
+        // One block past the ridge, then the cap.
+        assert_eq!(top(&editor, x, z), ridge + 2);
     }
 
     // Dormers stand on the window axes of the wall below, every other one.
