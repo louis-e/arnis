@@ -5,7 +5,7 @@ use crate::block_definitions::*;
 use crate::block_palette::closest_blocks;
 use crate::colors::{color_text_to_rgb_tuple, RGBTuple};
 use crate::models_3d::voxelize::{
-    glb_model_bbox, voxelize_glb, voxelize_solid_triangles, Work, WorldTransform,
+    glb_model_bbox, guarded, voxelize_glb, voxelize_solid_triangles, Work, WorldTransform,
 };
 use crate::models_3d::wikidata::client::fetch_model;
 use crate::models_3d::wikidata::index::lookup;
@@ -270,7 +270,7 @@ pub fn place_wikidata_models(
             crate::models_3d::lowest_ground_in_bbox(editor, fp.min_x, fp.min_z, fp.max_x, fp.max_z);
 
         let mut voxels = if is_glb(bytes) {
-            match voxelize_glb_for_placement(bytes, placement, args, ground_y) {
+            match guarded(|| voxelize_glb_for_placement(bytes, placement, args, ground_y)) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!(
@@ -283,7 +283,7 @@ pub fn place_wikidata_models(
                 }
             }
         } else {
-            match voxelize_stl(bytes, placement, args, ground_y) {
+            match guarded(|| voxelize_stl(bytes, placement, args, ground_y)) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!(
@@ -524,8 +524,7 @@ fn voxelize_glb_for_placement(
     args: &Args,
     ground_y: i32,
 ) -> Result<Vec<([i32; 3], Block)>, String> {
-    let work = Work::at_scale(args.scale as f32);
-    let (bmin, bmax) = glb_model_bbox(bytes, &work)?;
+    let (bmin, bmax) = glb_model_bbox(bytes, &Work::new())?;
     let model_y = bmax[1] - bmin[1];
     let model_x = bmax[0] - bmin[0];
     let model_z = bmax[2] - bmin[2];
@@ -561,6 +560,7 @@ fn voxelize_glb_for_placement(
         ground_y as f32,
         placement.anchor_z as f32,
     );
+    let work = Work::for_span(max_overall * args.scale as f32);
     voxelize_glb(bytes, transform, &work)
 }
 
@@ -628,7 +628,7 @@ fn voxelize_stl(
         })
         .collect();
 
-    let work = Work::at_scale(args.scale as f32);
+    let work = Work::for_span(max_overall * args.scale as f32);
     let mut voxels = voxelize_solid_triangles(&fitted, transform, STONE_BRICKS, &work)?;
     let seed = qid_seed(&placement.qid);
     if let Some(layers) = &placement.palette_layers {

@@ -5,7 +5,7 @@ use crate::block_definitions::{Block, BROWN_TERRACOTTA, MUD_BRICKS};
 use crate::block_palette::{closest_block, closest_of};
 use crate::colors::RGBTuple;
 use crate::models_3d::three_dmr::client::{fetch_glb, fetch_info, ModelInfo};
-use crate::models_3d::voxelize::{voxelize_glb_paint, Work, WorldTransform};
+use crate::models_3d::voxelize::{guarded, voxelize_glb_paint, work_as_placed, WorldTransform};
 use crate::models_3d::FetchError;
 use crate::osm_parser::ProcessedElement;
 use crate::world_editor::WorldEditor;
@@ -67,6 +67,12 @@ const MODEL_OVERRIDES: &[ModelOverride] = &[ModelOverride {
 
 fn model_override(id: u64) -> Option<&'static ModelOverride> {
     MODEL_OVERRIDES.iter().find(|o| o.id == id)
+}
+
+/// The extra scale and yaw a model is placed with.
+#[cfg(test)]
+pub(crate) fn extra_fit(id: u64) -> (f64, f64) {
+    model_override(id).map_or((1.0, 0.0), |o| (o.scale, o.yaw_deg))
 }
 
 /// Assumed max XZ half-extent (m) for the otherwise-uncapped 3DMR models, so their regions can
@@ -257,8 +263,11 @@ pub fn place_three_dmr_models(
             placement.anchor_z as f32,
         );
 
-        let work = Work::at_scale(scale as f32);
-        let painted = voxelize_glb_paint(glb_bytes, transform, &work).map(|v| {
+        let painted = guarded(|| {
+            let work = work_as_placed(glb_bytes, &transform)?;
+            voxelize_glb_paint(glb_bytes, transform, &work)
+        })
+        .map(|v| {
             v.into_iter()
                 .map(|(pos, paint)| {
                     let block = match fix {

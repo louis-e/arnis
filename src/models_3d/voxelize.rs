@@ -106,6 +106,29 @@ impl WorldTransform {
         let r2z = mx * self.world_rot_sin + mz * self.world_rot_cos + self.world_tz;
         [r2x, r2y, r2z]
     }
+
+    /// The transform about a cell near the model when it stands far out, and that cell: there an
+    /// f32 cannot take the voxelizer's steps of one, and past 2^24 its sweep never ends.
+    pub(crate) fn framed(mut self) -> (WorldTransform, [i32; 3]) {
+        let mut cell = [0i32; 3];
+        let moved = [&mut self.world_tx, &mut self.world_ty, &mut self.world_tz];
+        for (t, c) in moved.into_iter().zip(&mut cell) {
+            if t.is_finite() && t.abs() >= FRAME {
+                *c = t.floor() as i32;
+                *t -= *c as f32;
+            }
+        }
+        (self, cell)
+    }
+}
+
+/// From how far out a model is drawn about a cell of its own, and how far from that cell a
+/// triangle may reach to be drawn at all.
+const FRAME: f32 = 1_048_576.0;
+const FAR: f32 = 8_388_608.0;
+
+fn out_of_frame(cell: [i32; 3], frame: [i32; 3]) -> [i32; 3] {
+    [0, 1, 2].map(|i| cell[i].saturating_add(frame[i]))
 }
 
 /// True when baseColorFactor matches glTF's default-white (≈1,1,1).
@@ -410,6 +433,9 @@ const TEXTURED: u64 = 3;
 /// What a cell touched for the first time costs: its keeping, and the gate's look round it.
 const VOXEL_COST: u64 = 4096;
 
+/// The length in blocks up to which a model of the other sources has one budget.
+const SPAN: f32 = 256.0;
+
 /// What is left of a budget that was overdrawn.
 const SPENT: u64 = u64::MAX;
 
@@ -432,7 +458,12 @@ impl Work {
     /// For a conversion at `scale` blocks a metre, whose cells grow by its square.
     pub fn at_scale(scale: f32) -> Work {
         let s = f64::from(scale.max(1.0));
-        Work::of((WORK as f64 * s * s) as u64)
+        Work::of(((WORK as f64 * s * s) as u64).min(u64::MAX / 2))
+    }
+
+    /// For a model `blocks` long as it is placed: a budget's worth up to `SPAN`, by the square beyond.
+    pub fn for_span(blocks: f32) -> Work {
+        Work::at_scale(blocks / SPAN)
     }
 
     pub(crate) fn of(steps: u64) -> Work {
@@ -456,6 +487,27 @@ impl Work {
     pub(crate) fn left(&self) -> u64 {
         self.left.get()
     }
+}
+
+/// The budget for a .glb of the other sources under `transform`: by its length as placed.
+pub fn work_as_placed(glb_bytes: &[u8], transform: &WorldTransform) -> Result<Work, String> {
+    let (lo, hi) = glb_model_bbox(glb_bytes, &Work::new())?;
+    let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for corner in 0..8 {
+        let pick = |i: usize| if corner >> i & 1 == 0 { lo[i] } else { hi[i] };
+        let p = transform.apply([pick(0), pick(1), pick(2)]);
+        for i in 0..3 {
+            (min[i], max[i]) = (min[i].min(p[i]), max[i].max(p[i]));
+        }
+    }
+    let longest = (0..3).map(|i| max[i] - min[i]).fold(0.0, f32::max);
+    Ok(Work::for_span(longest))
+}
+
+/// A conversion run so that whatever a model's file does to it, the run goes on without the model.
+pub fn guarded<T>(convert: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(convert))
+        .unwrap_or_else(|_| Err("it could not be converted".into()))
 }
 
 /// Bytes of the process's texture room, held until dropped.
@@ -577,7 +629,7 @@ fn cells_of(t: &[[f32; 3]; 3]) -> u64 {
         u[2] * v[0] - u[0] * v[2],
         u[0] * v[1] - u[1] * v[0],
     ]);
-    (twice_area + len(u) + len(v) + len(edge(1, 2))) as u64 + 2
+    ((twice_area + len(u) + len(v) + len(edge(1, 2))) as u64).saturating_add(2)
 }
 
 /// A model's mip chains, by image and by whether its alpha counts, and the room they hold.
@@ -701,6 +753,23 @@ fn textures(
     })
 }
 
+/// The order a primitive's corners are drawn in: its indices, or one after the other when it
+/// has none. `None` when it names indices that cannot be read, of which only the count was charged.
+fn corner_order<'a, 's, F>(
+    primitive: &gltf::Primitive<'a>,
+    reader: &gltf::mesh::Reader<'a, 's, F>,
+    corners: usize,
+) -> Option<Vec<u32>>
+where
+    F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+{
+    match (primitive.indices(), reader.read_indices()) {
+        (_, Some(indices)) => Some(indices.into_u32().collect()),
+        (Some(_), None) => None,
+        (None, None) => Some((0..corners as u32).collect()),
+    }
+}
+
 /// Every triangle of a .glb in the model's own space, node transforms applied.
 pub fn glb_triangles(glb_bytes: &[u8], work: &Work) -> Result<Vec<[[f32; 3]; 3]>, String> {
     let (document, buffers) = open(glb_bytes)?;
@@ -718,9 +787,8 @@ pub fn glb_triangles(glb_bytes: &[u8], work: &Work) -> Result<Vec<[[f32; 3]; 3]>
                 continue;
             };
             let positions: Vec<[f32; 3]> = positions.map(|p| transform_point(&world, p)).collect();
-            let indices: Vec<u32> = match reader.read_indices() {
-                Some(idx) => idx.into_u32().collect(),
-                None => (0..positions.len() as u32).collect(),
+            let Some(indices) = corner_order(&primitive, &reader, positions.len()) else {
+                continue;
             };
             for &[a, b, c] in indices.as_chunks::<3>().0 {
                 let at = |i: u32| positions.get(i as usize).copied();
@@ -784,8 +852,8 @@ pub fn voxelize_glb(
         .collect())
 }
 
-/// Coverage each material leaves in a voxel, by glTF material index.
-type MaterialVotes = HashMap<[i32; 3], Vec<(u32, f32)>>;
+/// Coverage each material leaves in a voxel, by voxel and glTF material index.
+type MaterialVotes = HashMap<([i32; 3], u32), f32>;
 
 /// Every voxel any triangle touches, with its shading samples; with `votes`, also how much of
 /// each voxel every material covers.
@@ -798,6 +866,7 @@ fn accumulate_glb(
     let (document, buffers) = open(glb_bytes)?;
     let meshes = drawn_meshes(&document, work)?;
     let textures = textures(&document, &buffers, work)?;
+    let (transform, origin) = transform.framed();
 
     let accum: RefCell<HashMap<[i32; 3], VoxelAccum>> = RefCell::new(HashMap::new());
     // The last triangle to reach each cell, so a triangle shades a cell once.
@@ -853,10 +922,8 @@ fn accumulate_glb(
                 continue;
             };
             let positions: Vec<[f32; 3]> = positions.collect();
-            let indices: Vec<u32> = if let Some(idx) = reader.read_indices() {
-                idx.into_u32().collect()
-            } else {
-                (0..positions.len() as u32).collect()
+            let Some(indices) = corner_order(&primitive, &reader, positions.len()) else {
+                continue;
             };
             // Taken as authored: 3D Builder, which made the stadium, writes them as sRGB.
             let vertex_colors: Option<Vec<[f32; 4]>> =
@@ -875,7 +942,7 @@ fn accumulate_glb(
                 let wa = transform.apply(transform_point(&world, positions[ia]));
                 let wb = transform.apply(transform_point(&world, positions[ib]));
                 let wc = transform.apply(transform_point(&world, positions[ic]));
-                if !triangle_finite(&wa, &wb, &wc) {
+                if !drawable(&wa, &wb, &wc) {
                     continue;
                 }
 
@@ -901,6 +968,8 @@ fn accumulate_glb(
                 tri_id = tri_id.wrapping_add(1);
                 let id = tri_id;
                 let shade = |prev: Option<&u32>, cell: [i32; 3], _: [f32; 3]| {
+                    #[cfg(test)]
+                    tests::step();
                     if prev == Some(&id) {
                         return id;
                     }
@@ -922,13 +991,9 @@ fn accumulate_glb(
                         ),
                     }
                     .of_triangle();
+                    let cell = out_of_frame(cell, origin);
                     if let Some(votes) = votes {
-                        let mut votes = votes.borrow_mut();
-                        let cell_votes = votes.entry(cell).or_default();
-                        match cell_votes.iter_mut().find(|(m, _)| *m == mat_index) {
-                            Some(v) => v.1 += s.coverage,
-                            None => cell_votes.push((mat_index, s.coverage)),
-                        }
+                        *votes.borrow_mut().entry((cell, mat_index)).or_default() += s.coverage;
                     }
                     accum
                         .borrow_mut()
@@ -997,12 +1062,19 @@ pub fn voxelize_glb_materials(
 ) -> Result<(Vec<([i32; 3], Vec<(u32, f32)>)>, Vec<GlbMaterial>), String> {
     let votes = RefCell::new(MaterialVotes::new());
     let accum = accumulate_glb(glb_bytes, transform, Some(&votes), work)?;
-    let mut votes = votes.into_inner();
+    let mut by_cell: HashMap<[i32; 3], Vec<(u32, f32)>> = HashMap::new();
+    for ((cell, material), share) in votes.into_inner() {
+        by_cell.entry(cell).or_default().push((material, share));
+    }
     let mut kept: Vec<[i32; 3]> = kept_voxels(&accum).into_iter().collect();
     kept.sort_unstable();
     let voxels = kept
         .into_iter()
-        .map(|p| (p, votes.remove(&p).unwrap_or_default()))
+        .map(|p| {
+            let mut shares = by_cell.remove(&p).unwrap_or_default();
+            shares.sort_unstable_by_key(|&(material, _)| material);
+            (p, shares)
+        })
         .collect();
     let gltf = gltf::Gltf::from_slice(glb_bytes).map_err(|e| format!("glTF parse: {e}"))?;
     let materials = gltf
@@ -1274,14 +1346,18 @@ pub fn voxelize_solid_triangles(
     block: Block,
     work: &Work,
 ) -> Result<Vec<([i32; 3], Block)>, String> {
+    let (transform, frame) = transform.framed();
     let world: Vec<[[f32; 3]; 3]> = triangles
         .iter()
         .map(|t| t.map(|v| transform.apply(v)))
-        .filter(|t| triangle_finite(&t[0], &t[1], &t[2]))
+        .filter(|t| drawable(&t[0], &t[1], &t[2]))
         .map(levelled)
         .collect();
     let mut voxelizer: DdaVoxelizer<()> = DdaVoxelizer::new();
-    let shader = |_: Option<&()>, _: [i32; 3], _: [f32; 3]| {};
+    let shader = |_: Option<&()>, _: [i32; 3], _: [f32; 3]| {
+        #[cfg(test)]
+        tests::step();
+    };
     for t in &world {
         work.spend(SOLID_CELL_COST.saturating_mul(cells_of(t)))?;
         voxelizer.add_triangle(t, &shader);
@@ -1300,7 +1376,10 @@ pub fn voxelize_solid_triangles(
             }
         }
     }
-    Ok(cells.into_iter().map(|pos| (pos, block)).collect())
+    let placed = cells
+        .into_iter()
+        .map(|pos| (out_of_frame(pos, frame), block));
+    Ok(placed.collect())
 }
 
 /// What a cell of a solid model costs, which is neither shaded nor judged.
@@ -1326,7 +1405,7 @@ fn column_crossings(tris: &[[[f32; 3]; 3]], work: &Work) -> Result<Crossings, St
         let z0 = (az.min(bz).min(cz) - JZ).ceil() as i32;
         let z1 = (az.max(bz).max(cz) - JZ).floor() as i32;
         let span = |lo: i32, hi: i32| u64::from(hi.abs_diff(lo)) + 1;
-        work.spend(READ_COST * span(x0, x1).saturating_mul(span(z0, z1)))?;
+        work.spend(READ_COST.saturating_mul(span(x0, x1).saturating_mul(span(z0, z1))))?;
         for x in x0..=x1 {
             for z in z0..=z1 {
                 let (px, pz) = (x as f32 + JX, z as f32 + JZ);
@@ -1375,9 +1454,10 @@ fn levelled(mut t: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
     t
 }
 
+/// Whether every corner is a number the voxelizer can step from.
 #[inline]
-fn triangle_finite(a: &[f32; 3], b: &[f32; 3], c: &[f32; 3]) -> bool {
-    [a, b, c].iter().all(|v| v.iter().all(|x| x.is_finite()))
+fn drawable(a: &[f32; 3], b: &[f32; 3], c: &[f32; 3]) -> bool {
+    [a, b, c].iter().all(|v| v.iter().all(|x| x.abs() <= FAR))
 }
 
 #[cfg(test)]
@@ -1472,6 +1552,114 @@ mod tests {
             &one_triangle(serde_json::json!([{"mesh": 0}]), zeros),
             "more data",
         );
+    }
+
+    #[test]
+    fn a_primitive_whose_indices_cannot_be_read_is_skipped() {
+        let nodes = || serde_json::json!([{"mesh": 0}]);
+        // Six corners, and an index accessor of more indices than its buffer view holds.
+        let six = |indices: bool| {
+            let mut glb = serde_json::json!({
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3",
+                    "min": [0, 0, 0], "max": [4, 4, 0]},
+                    {"bufferView": 0, "componentType": 5125, "count": 30, "type": "SCALAR"}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}]});
+            if indices {
+                glb["meshes"][0]["primitives"][0]["indices"] = 1.into();
+            }
+            let corners: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]];
+            let bin: Vec<u8> = (corners.iter().chain(&corners).flatten())
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            glb["buffers"] = serde_json::json!([{"byteLength": bin.len()}]);
+            glb["bufferViews"] =
+                serde_json::json!([{"buffer": 0, "byteOffset": 0, "byteLength": bin.len()}]);
+            let mut doc = serde_json::json!({"asset": {"version": "2.0"}, "scene": 0,
+                "scenes": [{"nodes": [0]}], "nodes": nodes()});
+            for (k, v) in glb.as_object().unwrap() {
+                doc[k] = v.clone();
+            }
+            pack(doc, &bin)
+        };
+        assert_eq!(glb_triangles(&six(false), &Work::new()).unwrap().len(), 2);
+        assert_eq!(glb_triangles(&six(true), &Work::new()).unwrap().len(), 0);
+        let drawn = |glb: &[u8]| voxelize_glb_materials(glb, make_identity(), &Work::new());
+        assert!(!drawn(&six(false)).unwrap().0.is_empty());
+        assert!(drawn(&six(true)).unwrap().0.is_empty());
+    }
+
+    thread_local! {
+        /// Cells the voxelizer may still be given on this thread before a test fails.
+        static STEPS: Cell<u64> = const { Cell::new(u64::MAX) };
+    }
+
+    pub(super) fn step() {
+        STEPS.with(|s| {
+            assert!(s.get() > 0, "the voxelizer does not end");
+            s.set(s.get() - 1);
+        });
+    }
+
+    #[test]
+    fn a_model_far_from_the_origin_is_drawn_as_at_it_and_its_drawing_ends() {
+        // Fails by the steps, not by never ending.
+        STEPS.with(|s| s.set(2_000_000));
+        let wall: Vec<[[f32; 3]; 3]> = vec![
+            [[0.2, 0.0, 0.3], [9.7, 0.0, 0.3], [9.7, 7.5, 2.1]],
+            [[0.2, 0.0, 0.3], [9.7, 7.5, 2.1], [0.2, 7.5, 2.1]],
+        ];
+        let at = |x: f32, z: f32| WorldTransform::new(0.0, 1.0, [0.0; 3], 1.0, 0.0, x, 0.0, z);
+        let solid = |x: f32, z: f32| {
+            let mut cells: Vec<[i32; 3]> =
+                voxelize_solid_triangles(&wall, at(x, z), STONE_BRICKS, &Work::new())
+                    .unwrap()
+                    .into_iter()
+                    .map(|(p, _)| [p[0] - x as i32, p[1], p[2] - z as i32])
+                    .collect();
+            cells.sort_unstable();
+            cells
+        };
+        let glb = one_triangle(serde_json::json!([{"mesh": 0}]), serde_json::json!({}));
+        let shell = |x: f32, z: f32| {
+            let (cells, _) = voxelize_glb_materials(&glb, at(x, z), &Work::new()).unwrap();
+            let moved = cells.into_iter();
+            moved
+                .map(|(p, v)| ([p[0] - x as i32, p[1], p[2] - z as i32], v))
+                .collect::<Vec<_>>()
+        };
+        let (near, near_shell) = (solid(0.0, 0.0), shell(0.0, 0.0));
+        assert!(near.len() > 50 && !near_shell.is_empty());
+        // Up to a million blocks out a model is drawn where it stands; beyond, about its own cell.
+        for far in [30_000_000.0, 16_777_218.0, 1_048_576.0] {
+            assert_eq!(solid(far, -far), near, "{far}");
+            assert_eq!(shell(-far, far), near_shell, "{far}");
+        }
+        // A corner too far from the rest to step to is not drawn.
+        let stray = [[[0.0, 0.0, 0.0], [3.0e7, 0.0, 0.0], [3.0e7, 0.0, 1.0e-3]]];
+        let drawn =
+            voxelize_solid_triangles(&stray, at(0.0, 0.0), STONE_BRICKS, &Work::of(u64::MAX / 2));
+        assert_eq!(drawn.unwrap().len(), 0);
+        STEPS.with(|s| s.set(u64::MAX));
+    }
+
+    #[test]
+    fn a_triangle_too_large_to_count_costs_the_whole_budget() {
+        let huge = [[0.0; 3], [f32::MAX, 0.0, 0.0], [0.0, f32::MAX, 0.0]];
+        assert_eq!(cells_of(&huge), u64::MAX);
+        let long = [[
+            [-2.0e9, 0.0, -2.0e9],
+            [2.0e9, 0.0, -2.0e9],
+            [0.0, 1.0, 2.0e9],
+        ]];
+        assert!(column_crossings(&long, &Work::new()).is_err());
+    }
+
+    #[test]
+    fn the_budget_of_a_model_follows_its_length_as_placed() {
+        assert_eq!(Work::for_span(12.0).left(), WORK);
+        assert_eq!(Work::for_span(256.0).left(), WORK);
+        assert_eq!(Work::for_span(512.0).left(), 4 * WORK);
+        assert_eq!(Work::for_span(f32::NAN).left(), WORK);
     }
 
     #[test]
@@ -2008,18 +2196,11 @@ mod tests {
                     // Solid models are fitted to their building: here to the largest one allowed.
                     let tris = crate::models_3d::wikidata::stl::parse_triangles(&bytes).unwrap();
                     let (lo, hi) = crate::models_3d::wikidata::stl::bbox(&tris).unwrap();
-                    let widest = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f32::max);
-                    let fit = WorldTransform::new(
-                        0.0,
-                        f64::from(225.0 / widest),
-                        [0.0; 3],
-                        1.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                    );
-                    let (w, within) = (free(), Work::new());
+                    let [x, y, z] = [0, 1, 2].map(|i| hi[i] - lo[i]);
+                    let size = (225.0 / x.max(z)).min(600.0 / y);
+                    let fit =
+                        WorldTransform::new(0.0, f64::from(size), [0.0; 3], 1.0, 0.0, 0.0, 0.0, 0.0);
+                    let (w, within) = (free(), Work::for_span(x.max(y).max(z) * size));
                     let all = voxelize_solid_triangles(&tris, fit, STONE_BRICKS, &w).unwrap();
                     let same = voxelize_solid_triangles(&tris, fit, STONE_BRICKS, &within)
                         .is_ok_and(|v| v.len() == all.len());
@@ -2033,17 +2214,36 @@ mod tests {
                     );
                     return (spent(&w), line);
                 }
+                // A 3DMR model lies beside its record and is placed by it; any other as it is.
+                let info = std::fs::read(path.with_extension("json")).ok();
+                let info = info.and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
+                let (at, placed) = match &info {
+                    Some(info) => {
+                        let id = info["id"].as_u64().unwrap_or(0);
+                        let (fit, yaw) = crate::models_3d::three_dmr::extra_fit(id);
+                        let scale = info["scale"].as_f64().unwrap_or(1.0) * fit;
+                        let turn = info["rotation"].as_f64().unwrap_or(0.0);
+                        let moved = [0, 1, 2].map(|i| info["translation"][i].as_f64().unwrap_or(0.0));
+                        let at = WorldTransform::new(turn, scale, moved, 1.0, yaw, 0.0, 0.0, 0.0);
+                        (at, format!(" placed at {scale}"))
+                    }
+                    None => (make_identity(), String::new()),
+                };
+                let budget = || match &info {
+                    Some(_) => work_as_placed(&bytes, &at).unwrap(),
+                    None => Work::new(),
+                };
                 let w = free();
                 let tris = glb_triangles(&bytes, &w).unwrap();
                 let read = spent(&w);
                 let _ = glb_model_bbox(&bytes, &w);
                 let before = spent(&w);
-                let all = voxelize_glb_materials(&bytes, make_identity(), &w).map(|v| v.0);
+                let all = voxelize_glb_materials(&bytes, at, &w).map(|v| v.0);
                 let took = started.elapsed();
                 let converting = spent(&w) - before;
                 // What the estimate charges against the cells the voxelizer really steps through.
                 let (mut charged, mut stepped) = (0u64, 0u64);
-                for t in tris.iter().filter(|t| triangle_finite(&t[0], &t[1], &t[2])) {
+                for t in tris.iter().filter(|t| drawable(&t[0], &t[1], &t[2])) {
                     let t = levelled(*t);
                     let n = Cell::new(0u64);
                     let mut one: DdaVoxelizer<()> = DdaVoxelizer::new();
@@ -2053,15 +2253,16 @@ mod tests {
                     charged += cells_of(&t);
                     stepped += n.get();
                 }
-                let painted = voxelize_glb_paint(&bytes, make_identity(), &free());
+                let painted = voxelize_glb_paint(&bytes, at, &free());
                 let painted = painted.unwrap_or_default().into_iter();
                 let blocks = digest(painted.map(|v| format!("{v:?}")).collect());
-                let within = Work::new();
+                let within = budget();
                 let same = glb_triangles(&bytes, &within).is_ok()
                     && glb_model_bbox(&bytes, &within).is_ok() == all.is_ok()
-                    && voxelize_glb_materials(&bytes, make_identity(), &within).map(|v| v.0) == all;
+                    && voxelize_glb_materials(&bytes, at, &within).map(|v| v.0) == all
+                    && all.is_ok();
                 let line = format!(
-                    "{name}: {} steps ({read} to read, {converting} to convert), {} triangles, cells {charged} charged {stepped} stepped, \
+                    "{name}{placed}: {} steps ({read} to read, {converting} to convert), {} triangles, cells {charged} charged {stepped} stepped, \
                      {} blocks {blocks}, document {} bytes, {took:?}, within the budget and the same: {same}",
                     spent(&w),
                     tris.len(),
@@ -2145,9 +2346,8 @@ mod tests {
                         for [x, z] in anchors {
                             let at = WorldTransform::new(0.0, scale, [0.0; 3], 1.0, yaw, x, 0.0, z);
                             let world = tris.iter().map(|t| t.map(|v| at.apply(v)));
-                            let world: Vec<_> = world
-                                .filter(|t| triangle_finite(&t[0], &t[1], &t[2]))
-                                .collect();
+                            let world: Vec<_> =
+                                world.filter(|t| drawable(&t[0], &t[1], &t[2])).collect();
                             let before: Vec<i32> =
                                 world.iter().map(&thrown).filter(|&d| d > 0).collect();
                             let after = world.iter().filter(|t| thrown(&levelled(**t)) > 0).count();
