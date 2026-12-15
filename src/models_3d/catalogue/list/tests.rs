@@ -517,6 +517,41 @@ fn a_jobs_pieces_read_the_list_their_coordinator_took() {
 }
 
 #[test]
+fn a_built_in_list_newer_than_the_one_on_disk_is_used_in_its_place() {
+    let seed = Seed::read(&seed_of(
+        &[measured(&way(1))],
+        r#", "as_of": "2026-12-15T09:19:45.749Z""#,
+    ));
+    assert_eq!(seed.as_of, "2026-12-15T09:19:45.749Z");
+    let on_disk = |as_of: &str, complete: bool| State {
+        version: STATE_VERSION,
+        as_of: as_of.to_string(),
+        complete,
+        models: ['a', 'b']
+            .iter()
+            .filter_map(|&c| Record::from_api(&api_model(&format!("15/1/1/{c}"), c, "t")))
+            .map(|r| (r.id.clone(), r))
+            .collect(),
+        ..State::default()
+    };
+    let ids = |list: List| -> Vec<String> { list.records.into_iter().map(|r| r.id).collect() };
+    // Read before the release was baked: the release knows more.
+    let older = on_disk("2026-12-14T23:00:00.000Z", true);
+    assert!(!older.newer_than(&seed));
+    assert_eq!(ids(newest(older, &seed)), ["15/1/2/a"]);
+    for as_of in ["2026-12-15T09:19:45.749Z", "2026-12-15T11:26:45.606Z"] {
+        assert_eq!(
+            ids(newest(on_disk(as_of, true), &seed)),
+            ["15/1/1/a", "15/1/1/b"],
+            "{as_of}"
+        );
+    }
+    // A list broken off is no list, whatever its time.
+    let broken = on_disk("2026-12-16T00:00:00.000Z", false);
+    assert_eq!(ids(newest(broken, &seed)), ["15/1/2/a"]);
+}
+
+#[test]
 fn a_list_is_due_a_day_after_it_was_read_and_six_hours_after_a_failure() {
     let state = |tried_at, failed| State {
         version: STATE_VERSION,

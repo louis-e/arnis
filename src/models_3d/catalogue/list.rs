@@ -69,6 +69,8 @@ impl List {
 
 /// The list baked into this build with the bake's verdicts on its files.
 pub struct Seed {
+    /// The API's time of the list the bake read.
+    pub as_of: String,
     pub records: Vec<Record>,
     /// By [`Record::verdict_key`].
     pub verdicts: HashMap<String, Verdict>,
@@ -81,6 +83,7 @@ impl Seed {
     /// noted, a seed of another version or none at all reads as empty.
     pub fn read(raw: &str) -> Seed {
         let (mut records, mut verdicts, mut notes) = (Vec::new(), HashMap::new(), Vec::new());
+        let mut as_of = String::new();
         match serde_json::from_str::<serde_json::Value>(raw) {
             Err(e) => notes.push(format!("it is not a list ({e})")),
             Ok(seed) if seed["version"].as_u64() != Some(SEED_VERSION) => notes.push(format!(
@@ -88,6 +91,7 @@ impl Seed {
                 seed["version"]
             )),
             Ok(mut seed) => {
+                as_of = seed["as_of"].as_str().unwrap_or_default().to_string();
                 let judged = seed["rules"].as_u64() == Some(u64::from(RULES));
                 if !judged {
                     notes.push("its verdicts were reached under other rules".to_string());
@@ -120,6 +124,7 @@ impl Seed {
             }
         }
         Seed {
+            as_of,
             records,
             verdicts,
             notes,
@@ -175,6 +180,12 @@ impl State {
 
     fn save(&self, path: &Path) -> bool {
         serde_json::to_vec(self).is_ok_and(|raw| write_atomic(path, &raw))
+    }
+
+    /// Whether this is a whole list no older than the built-in one. The API's times are UTC
+    /// in one form, so they order as text.
+    fn newer_than(&self, seed: &Seed) -> bool {
+        self.complete && self.as_of >= seed.as_of
     }
 
     /// Whether the API is due a request: never asked, a day after a list, some hours after
@@ -371,7 +382,7 @@ fn current(dir: &Path, api: &Api, now: u64, online: bool) -> (State, Option<Stri
         ),
         Err(why) => format!(
             "Catalogue list not refreshed ({why}): using {}; asked again in {}",
-            if state.complete {
+            if state.newer_than(&SEED_LIST) {
                 format!("the list of {}", state.as_of)
             } else {
                 "the built-in list".to_string()
@@ -389,12 +400,17 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn list_of(state: State) -> List {
-    if state.complete {
+/// The newer of the list on disk and the built-in one, which a later release brings.
+fn newest(state: State, seed: &Seed) -> List {
+    if state.newer_than(seed) {
         List::of(state.models.into_values())
     } else {
-        List::of(SEED_LIST.records.iter().cloned())
+        List::of(seed.records.iter().cloned())
     }
+}
+
+fn list_of(state: State) -> List {
+    newest(state, &SEED_LIST)
 }
 
 /// The list a job's coordinator took, when this is one of its pieces.
@@ -408,10 +424,14 @@ fn read_held(path: &Path) -> List {
     let state = std::fs::read(path)
         .ok()
         .and_then(|raw| serde_json::from_slice::<State>(&raw).ok());
-    if state.is_none() {
-        println!("    The job's catalogue list could not be read: using the built-in list");
+    // The coordinator chose between its list and the built-in one; a piece takes what it holds.
+    match state {
+        Some(state) => List::of(state.models.into_values()),
+        None => {
+            println!("    The job's catalogue list could not be read: using the built-in list");
+            List::of(SEED_LIST.records.iter().cloned())
+        }
     }
-    list_of(state.unwrap_or_default())
 }
 
 /// The list of this run: read once, at the first call, and the same to the run's end.
