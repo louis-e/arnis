@@ -781,6 +781,7 @@ fn offline_a_model_not_in_the_cache_leaves_its_buildings_and_records_no_miss() {
         tmp.path(),
         &list,
         &HashMap::new(),
+        &Decisions::default(),
         &[element],
         &HashSet::new(),
         args.bbox.unwrap(),
@@ -856,7 +857,17 @@ fn judge_tower(
         asked.fetch_add(1, Ordering::SeqCst);
         Ok(model.to_vec())
     };
-    let index = judged(dir, list, seen, &[way(1)], &HashSet::new(), |_| true, fetch);
+    let index = judged(
+        dir,
+        list,
+        seen,
+        &Decisions::default(),
+        &[way(1)],
+        &HashSet::new(),
+        |_| true,
+        fetch,
+        &Mutex::new(Vec::new()),
+    );
     (index, asked.into_inner())
 }
 
@@ -893,6 +904,134 @@ fn a_new_model_is_measured_once_and_every_later_run_reads_its_verdict() {
         (index.models.len(), asked),
         (0, 0),
         "not whole, so not judged"
+    );
+}
+
+/// One piece's pass over the ways it holds, as `prescan` makes it, with the download played.
+fn piece(
+    cache: &Path,
+    list: &List,
+    seen: &HashMap<String, Seen>,
+    job: &Decisions,
+    model: Option<&[u8]>,
+    held: &[u64],
+) -> usize {
+    let elements: Vec<ProcessedElement> = held.iter().map(|&i| way(i)).collect();
+    let fetch = |_: &Entry| model.map(<[u8]>::to_vec).ok_or(Miss::Offline);
+    let pass = || {
+        let missed = Mutex::new(Vec::new());
+        let none = HashSet::new();
+        let index = judged(
+            cache,
+            list,
+            seen,
+            job,
+            &elements,
+            &none,
+            |_| true,
+            fetch,
+            &missed,
+        );
+        let mut r = prescan_with(
+            &index,
+            &elements,
+            &none,
+            [-1e6, -1e6, 1e6, 1e6],
+            |e, t| build(&fetch(e).map_err(said)?, t, e).map_err(Some),
+            |_| Some(at(0, 0, 0.0)),
+        );
+        r.missed.extend(missed.into_inner().unwrap());
+        r
+    };
+    agreed(job, pass).placement_count()
+}
+
+#[test]
+fn the_pieces_of_a_job_agree_on_a_model_only_one_of_them_can_judge() {
+    let (list, model, whole) = listed_tower(&[("man_made", "tower")]);
+    let mut record = list.records[0].clone();
+    record.replaced.push(("way".into(), 2));
+    let list = List::of([record]);
+    // The piece east of the seam holds way 2 alone and cannot judge a model it has no verdict on.
+    let part: HashMap<String, Seen> = whole
+        .iter()
+        .map(|(id, s)| {
+            let cut = Seen {
+                whole: false,
+                ..s.clone()
+            };
+            (id.clone(), cut)
+        })
+        .collect();
+    let model = Some(&model[..]);
+    let job_of = |tmp: &tempfile::TempDir| Decisions::in_dir(&tmp.path().join("job"));
+    // East first: the job leaves the model out, and the west piece does not ask for the file.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    let east = piece(tmp.path(), &list, &part, &job, model, &[2]);
+    let west = piece(tmp.path(), &list, &whole, &job, model, &[1, 2]);
+    assert_eq!((east, west), (0, 0));
+    assert!(!tmp.path().join("verdicts").exists(), "never measured");
+    // West first: both place it.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    let west = piece(tmp.path(), &list, &whole, &job, model, &[1, 2]);
+    let east = piece(tmp.path(), &list, &part, &job, model, &[2]);
+    assert_eq!((west, east), (1, 1));
+    // A piece whose download fails decides for the job as well.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    let west = piece(tmp.path(), &list, &whole, &job, None, &[1, 2]);
+    let east = piece(tmp.path(), &list, &whole, &job, model, &[2]);
+    assert_eq!((west, east), (0, 0));
+    // Two runs that are no pieces of a job each go by what they hold.
+    let tmp = tempfile::tempdir().unwrap();
+    let alone = Decisions::default();
+    let east = piece(tmp.path(), &list, &part, &alone, model, &[2]);
+    let west = piece(tmp.path(), &list, &whole, &alone, model, &[1, 2]);
+    assert_eq!((east, west), (0, 1));
+}
+
+#[test]
+fn a_piece_overruled_by_another_makes_its_pass_again_under_the_jobs_decision() {
+    let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(&tmp.path().join("job"));
+    // Another piece decides while this one is at work.
+    let passes = AtomicUsize::new(0);
+    let pass = || {
+        let missed = Mutex::new(Vec::new());
+        let none = HashSet::new();
+        let fetch = |_: &Entry| Ok(model.clone());
+        let index = judged(
+            tmp.path(),
+            &list,
+            &seen,
+            &job,
+            &[way(1)],
+            &none,
+            |_| true,
+            fetch,
+            &missed,
+        );
+        let r = prescan_with(
+            &index,
+            &[way(1)],
+            &none,
+            [-1e6, -1e6, 1e6, 1e6],
+            |e, t| build(&model, t, e).map_err(Some),
+            |_| Some(at(0, 0, 0.0)),
+        );
+        if passes.fetch_add(1, Ordering::SeqCst) == 0 {
+            assert!(!job.settle(&list.records[0].id, false, "not downloaded"));
+        }
+        r
+    };
+    let r = agreed(&job, pass);
+    assert_eq!((r.placement_count(), passes.into_inner()), (0, 2));
+    assert!(
+        r.suppressed_ids.is_empty(),
+        "the generator builds it here too"
     );
 }
 
@@ -954,10 +1093,12 @@ fn a_model_is_downloaded_only_when_the_map_data_and_its_place_allow() {
         tmp.path(),
         &list,
         &seen,
+        &Decisions::default(),
         &[way(1)],
         &claimed,
         |_| true,
         fetch,
+        &Mutex::new(Vec::new()),
     );
     none(index, asked.load(Ordering::SeqCst), "claimed");
     let far = |e: &Entry| {
@@ -972,10 +1113,12 @@ fn a_model_is_downloaded_only_when_the_map_data_and_its_place_allow() {
         tmp.path(),
         &list,
         &seen,
+        &Decisions::default(),
         &[way(1)],
         &HashSet::new(),
         far,
         fetch,
+        &Mutex::new(Vec::new()),
     );
     none(index, asked.load(Ordering::SeqCst), "outside the area");
     // A download that fails leaves the question open for the next run.
@@ -984,10 +1127,12 @@ fn a_model_is_downloaded_only_when_the_map_data_and_its_place_allow() {
         tmp.path(),
         &list,
         &seen,
+        &Decisions::default(),
         &[way(1)],
         &HashSet::new(),
         |_| true,
         fails,
+        &Mutex::new(Vec::new()),
     );
     none(index, 0, "not downloaded");
     let (index, asked) = judge_tower(tmp.path(), &list, &seen, &model);
@@ -1021,6 +1166,7 @@ fn a_model_judged_by_a_run_is_placed_where_its_buildings_stand() {
                 tmp.path(),
                 &list,
                 seen,
+                &Decisions::default(),
                 &[way(1)],
                 &HashSet::new(),
                 ll,
@@ -1151,6 +1297,7 @@ fn a_model_on_a_slope_stands_at_its_middle_ground_on_a_foundation() {
             footprint: [10, 10, 19, 15],
             voxels,
         }],
+        missed: Vec::new(),
     };
     let ground: Vec<i32> = (10..20).map(|x| editor.get_ground_level(x, 12)).collect();
     let mut sorted = ground.clone();

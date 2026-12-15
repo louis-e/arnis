@@ -2,6 +2,7 @@
 //! the catalogue's API keeps up to date, each judged by this build's own rules.
 
 mod client;
+mod decisions;
 mod gate;
 mod index;
 mod list;

@@ -1,6 +1,7 @@
 //! Catalogue prescan (match by element, judge, fetch, voxelise, gate, claim) and placement.
 
 use super::client::{cache_root, fetch_glb_in, Miss};
+use super::decisions::Decisions;
 use super::gate::{self, Fronts, Measures, Scale};
 use super::index::{Entry, Facts, Index, Record};
 use super::list::List;
@@ -51,6 +52,8 @@ struct Placement {
 pub struct PrescanResult {
     pub suppressed_ids: HashSet<ElementKey>,
     placements: Vec<Placement>,
+    /// Models that stand in this area and are not placed for a reason another area may not have.
+    missed: Vec<(String, &'static str)>,
 }
 
 impl PrescanResult {
@@ -450,15 +453,20 @@ pub fn prescan(
     let list = super::list::snapshot();
     let seen = seen_in_this_run();
     let dir = cache_root();
-    let result = prescan_cached(
-        &dir,
-        &list,
-        &seen,
-        elements,
-        already_suppressed,
-        llbbox,
-        args,
-    );
+    let job = Decisions::of_this_run();
+    let pass = || {
+        prescan_cached(
+            &dir,
+            &list,
+            &seen,
+            &job,
+            elements,
+            already_suppressed,
+            llbbox,
+            args,
+        )
+    };
+    let result = agreed(&job, pass);
     let t = super::client::tally();
     if t.requests > 0 {
         let mb = |bytes: u64| bytes as f64 / 1_048_576.0;
@@ -475,10 +483,31 @@ pub fn prescan(
     result
 }
 
+/// What `pass` places once the job has it too: this piece's decisions are put to the job, and
+/// where another piece decided first the pass is made again under the job's decisions.
+fn agreed(job: &Decisions, pass: impl Fn() -> PrescanResult) -> PrescanResult {
+    let result = pass();
+    let mut overruled = false;
+    for p in &result.placements {
+        overruled |= !job.settle(&p.entry.id, true, "placed");
+    }
+    for (id, why) in &result.missed {
+        // What the job places and this piece cannot is said by the pass itself.
+        overruled |= job.get(id).is_none() && job.settle(id, false, why);
+    }
+    if overruled {
+        pass()
+    } else {
+        result
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prescan_cached(
     dir: &Path,
     list: &List,
     seen: &HashMap<String, Seen>,
+    job: &Decisions,
     elements: &[ProcessedElement],
     already_suppressed: &HashSet<ElementKey>,
     llbbox: LLBBox,
@@ -487,8 +516,19 @@ fn prescan_cached(
     let area = area_of(llbbox, args);
     let near = |e: &Entry| transform_for(e, llbbox, args).is_some_and(|t| reaches(e, &t, area));
     let fetch = |e: &Entry| fetch_glb_in(dir, e);
-    let index = judged(dir, list, seen, elements, already_suppressed, near, fetch);
-    prescan_with(
+    let missed = Mutex::new(Vec::new());
+    let index = judged(
+        dir,
+        list,
+        seen,
+        job,
+        elements,
+        already_suppressed,
+        near,
+        fetch,
+        &missed,
+    );
+    let mut result = prescan_with(
         &index,
         elements,
         already_suppressed,
@@ -498,7 +538,11 @@ fn prescan_cached(
             build(&glb, transform, e).map_err(Some)
         },
         |e| transform_for(e, llbbox, args),
-    )
+    );
+    result
+        .missed
+        .extend(missed.into_inner().unwrap_or_else(|e| e.into_inner()));
+    result
 }
 
 /// The record with the measures of a model not yet measured: the buildings it replaces and
@@ -528,14 +572,17 @@ fn unmeasured(record: &Record, seen: &Seen) -> Entry {
 /// or an earlier run reached, or judged now on the area's own map data and the file, which is
 /// then downloaded. A model the area's data does not hold whole is not judged here: with fewer
 /// elements than the bake saw, a rule could pass that the bake would hold against it.
+#[allow(clippy::too_many_arguments)]
 fn judged(
     dir: &Path,
     list: &List,
     seen: &HashMap<String, Seen>,
+    job: &Decisions,
     elements: &[ProcessedElement],
     claimed: &HashSet<ElementKey>,
     near: impl Fn(&Entry) -> bool + Sync,
     fetch: impl Fn(&Entry) -> Result<Vec<u8>, Miss> + Sync,
+    missed: &Mutex<Vec<(String, &'static str)>>,
 ) -> Index {
     let mut free: BTreeMap<usize, bool> = BTreeMap::new();
     for e in elements {
@@ -548,18 +595,25 @@ fn judged(
         .into_iter()
         .filter_map(|(m, free)| free.then_some(&list.records[m]))
         .collect();
-    let (cut, measured, refused) = (
+    let (cut, measured, refused, left) = (
+        AtomicUsize::new(0),
         AtomicUsize::new(0),
         AtomicUsize::new(0),
         AtomicUsize::new(0),
     );
+    let miss = |record: &Record, why| {
+        let mut missed = missed.lock().unwrap_or_else(|e| e.into_inner());
+        missed.push((record.id.clone(), why));
+    };
     let decide = |record: &Record| -> Option<Verdict> {
         let seen = seen.get(&record.id);
         let stand_in = seen.map(|seen| unmeasured(record, seen));
         let (Some(seen), Some(stand_in)) = (seen.filter(|s| s.whole), &stand_in) else {
             // Counted when it stands in the area as far as its buildings show.
-            let here = stand_in.as_ref().is_none_or(&near);
-            cut.fetch_add(usize::from(here), Ordering::Relaxed);
+            if stand_in.as_ref().is_none_or(&near) {
+                cut.fetch_add(1, Ordering::Relaxed);
+                miss(record, "cut by the area's edge");
+            }
             return None;
         };
         if !rules::early(seen, record).is_empty() || !near(stand_in) {
@@ -567,10 +621,11 @@ fn judged(
         }
         let glb = match fetch(stand_in) {
             Ok(glb) => glb,
-            Err(miss) => {
-                if let Some(why) = said(miss) {
+            Err(lost) => {
+                if let Some(why) = said(lost) {
                     println!("    Left out catalogue model \"{}\": {why}", record.title);
                 }
+                miss(record, "not downloaded");
                 return None;
             }
         };
@@ -588,18 +643,27 @@ fn judged(
     };
     let passed: Vec<Entry> = wanted
         .into_par_iter()
-        .filter_map(
-            |record| match verdicts::known(dir, record).or_else(|| decide(record))? {
+        .filter_map(|record| {
+            // Another piece of the job stands in it too and could not place it.
+            if job.get(&record.id) == Some(false) {
+                left.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            match verdicts::known(dir, record).or_else(|| decide(record))? {
                 Verdict::Pass(facts) => Some(Entry::new(record, &facts)),
                 Verdict::Refused(_) => None,
-            },
-        )
+            }
+        })
         .collect();
-    let (cut, measured, refused) = (
+    let (cut, measured, refused, left) = (
         cut.into_inner(),
         measured.into_inner(),
         refused.into_inner(),
+        left.into_inner(),
     );
+    if left > 0 {
+        println!("    Catalogue: {left} models left out as in another piece of this job");
+    }
     if measured > 0 {
         println!("    Catalogue: {measured} models measured for the first time, {refused} of them refused");
     }
@@ -720,8 +784,25 @@ fn prescan_with(
                 reaches(&index.models[m], &t, area).then_some((m, keys, t))
             })
             .collect();
+    // Present and in reach, yet not placed below: taken by an earlier model, or not built.
+    let mut missed: HashSet<usize> = elements
+        .iter()
+        .flat_map(|e| index.models_for(e.kind(), e.id()).iter().copied())
+        .filter(|&m| {
+            transform_of(&index.models[m]).is_some_and(|t| reaches(&index.models[m], &t, area))
+        })
+        .collect();
+    let missed_of = |missed: HashSet<usize>| {
+        let ids = missed.into_iter().map(|m| index.models[m].id.clone());
+        let mut ids: Vec<(String, &'static str)> = ids.map(|id| (id, "not built")).collect();
+        ids.sort();
+        ids
+    };
     if found.is_empty() {
-        return PrescanResult::default();
+        return PrescanResult {
+            missed: missed_of(missed),
+            ..PrescanResult::default()
+        };
     }
     let built: Vec<(usize, Vec<ElementKey>, WorldTransform, Built)> = found
         .into_par_iter()
@@ -757,6 +838,7 @@ fn prescan_with(
         for ([x, _, z], _) in &voxels {
             (x0, z0, x1, z1) = (x0.min(*x), z0.min(*z), x1.max(*x), z1.max(*z));
         }
+        missed.remove(&m);
         result.suppressed_ids.extend(keys);
         let rings = world_outline(entry, &t);
         let rect = [x0, z0, x1, z1].map(f64::from);
@@ -769,6 +851,7 @@ fn prescan_with(
             voxels,
         });
     }
+    result.missed = missed_of(missed);
     result
 }
 
