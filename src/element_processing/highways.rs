@@ -820,8 +820,7 @@ pub fn generate_highways(
         if let Some(cars) = editor.car_network() {
             cars.place_way(editor, way.id);
         }
-        // A way with no room to be bored falls through and renders at grade, unless the map
-        // keeps it under the ground.
+        // With no room to bore it renders at grade, or not at all if mapped underground.
         if renders_as_highway_tunnel(way)
             && (generate_highway_tunnel_shell(
                 editor,
@@ -1073,8 +1072,7 @@ fn renders_as_highway_tunnel(way: &ProcessedWay) -> bool {
     )
 }
 
-/// Indoor mapping under the street: every `level` listed lies below 0, as `-2` or `-1.5;-1`.
-/// Stairs listing 0 too come up to the street and are drawn.
+/// Indoor mapping under the street: every `level` listed is below 0, as `-2` or `-1.5;-1`.
 pub(crate) fn below_street_level(tags: &HashMap<String, String>) -> bool {
     tags.get("level").is_some_and(|levels| {
         levels
@@ -4971,8 +4969,7 @@ pub(crate) fn surface_highway_type(way: &ProcessedWay) -> Option<&str> {
     Some(highway_type)
 }
 
-/// Tunnels render underground, unless there is no room to bore one. One the map keeps
-/// under the ground is then not drawn at all.
+/// Tunnels render underground, or at grade with no room, unless mapped underground.
 pub(crate) fn tunnel_renders_at_surface(
     way: &ProcessedWay,
     editor: Option<&WorldEditor>,

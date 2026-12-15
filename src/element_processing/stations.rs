@@ -4998,8 +4998,7 @@ mod tests {
         assert_eq!(index.halls.len(), 2);
     }
 
-    /// Two blocks over the world's floor nothing fits under the ground. A platform the map
-    /// puts there, by its own tags or by the tunnel it serves, is then not built on the street.
+    /// With no room under the ground a platform the map puts there is not built on the street.
     #[test]
     fn an_underground_platform_with_no_room_stays_off_the_street() {
         let _g = crate::world_editor::FLOOR_TEST_LOCK
