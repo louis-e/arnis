@@ -324,10 +324,14 @@ fn prescan_cached(
 }
 
 /// What a run says about a model it could not get: nothing offline, where the buildings are
-/// simply built as mapped.
+/// simply built as mapped, and nothing once the host has failed in this run and said so.
 fn said(miss: Miss) -> Option<String> {
     match miss {
         Miss::Offline => None,
+        Miss::HostDown => {
+            crate::net::note_uncached("3D models (ImmersiveMap)");
+            None
+        }
         Miss::Changed => Some("its file is not the one the index was made from".into()),
         Miss::Fetch(e) => {
             if matches!(e, FetchError::Failed(_)) {

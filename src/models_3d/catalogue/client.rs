@@ -1,36 +1,36 @@
-//! Catalogue GLB download with an on-disk cache keyed by the file's checksum. A file comes only
-//! from the catalogue's host and is used only if it is the one the index was baked from.
+//! Catalogue model files: fetched from the catalogue's host, kept by checksum, never in a run's way.
 
 use crate::elevation::cache::{missing_marker_holds, write_atomic};
 use crate::models_3d::catalogue::index::Entry;
-use crate::models_3d::{ok_status, read_capped, unless_absent, FetchError};
+use crate::models_3d::{ok_status, read_body, unless_absent, Body, FetchError};
 use reqwest::blocking::{Client, ClientBuilder};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const CACHE_SUBDIR: &str = "arnis/model_catalogue";
 const HOST: &str = "immersivemap.dev";
 const MAX_GLB_BYTES: u64 = 64 * 1024 * 1024;
-const REQUEST_TIMEOUT_SECS: u64 = 60;
+/// Longest wait to connect, for the answer's head, and for any one read of the body.
+const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// A download's whole time: the floor, plus its listed size at the slowest rate accepted.
+const BUDGET_FLOOR: Duration = Duration::from_secs(10);
+const BUDGET_CEILING: Duration = Duration::from_secs(60);
+const SLOWEST_BYTES_PER_SEC: u64 = 100 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
-/// Why no model came back.
+/// Why no model came back. None of these stops a run: the generator builds the buildings.
 #[derive(Debug)]
 pub enum Miss {
     /// Offline and not in the cache: the buildings are built as mapped and nothing is missed.
     Offline,
+    /// The host failed earlier in this run and is not asked again.
+    HostDown,
     /// What the address gave is not the file the index was baked from, by size or checksum.
     Changed,
     Fetch(FetchError),
-}
-
-impl From<FetchError> for Miss {
-    fn from(e: FetchError) -> Self {
-        Miss::Fetch(e)
-    }
 }
 
 pub(crate) fn cache_root() -> PathBuf {
@@ -48,7 +48,7 @@ fn cache_key(sha256: &str) -> String {
 }
 
 /// An address on the catalogue's own host, over TLS.
-fn on_catalogue_host(url: &str) -> bool {
+pub(super) fn on_catalogue_host(url: &str) -> bool {
     reqwest::Url::parse(url)
         .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(HOST) && u.port().is_none())
 }
@@ -73,12 +73,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// A redirect may stay on the host it started from, a few times.
+/// A redirect may stay at the scheme, host and port it started from, a few times.
 fn may_follow(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
     previous.len() < MAX_REDIRECTS
-        && previous
-            .first()
-            .is_some_and(|start| start.host_str() == next.host_str())
+        && previous.first().is_some_and(|start| {
+            start.scheme() == next.scheme()
+                && start.host_str() == next.host_str()
+                && start.port_or_known_default() == next.port_or_known_default()
+        })
 }
 
 fn client() -> Result<&'static Client, String> {
@@ -86,7 +88,8 @@ fn client() -> Result<&'static Client, String> {
     CLIENT
         .get_or_init(|| {
             ClientBuilder::new()
-                .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+                .timeout(STEP_TIMEOUT)
+                .connect_timeout(STEP_TIMEOUT)
                 .user_agent(concat!(
                     "Arnis/",
                     env!("CARGO_PKG_VERSION"),
@@ -106,11 +109,58 @@ fn client() -> Result<&'static Client, String> {
         .map_err(Clone::clone)
 }
 
-pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
-    fetch_from(dir, entry, on_catalogue_host)
+/// The run in which the host last failed. It is left alone for the rest of that run, so the
+/// models still to come do not each wait out a timeout of their own.
+struct Host {
+    failed_in: Mutex<Option<u64>>,
+    run: fn() -> u64,
 }
 
-fn fetch_from(dir: &Path, entry: &Entry, allowed: fn(&str) -> bool) -> Result<Vec<u8>, Miss> {
+static HOST_STATE: Host = Host {
+    failed_in: Mutex::new(None),
+    run: crate::net::run_number,
+};
+
+impl Host {
+    fn down(&self) -> bool {
+        *self.failed_in.lock().unwrap_or_else(|e| e.into_inner()) == Some((self.run)())
+    }
+
+    /// Notes the failure; whether it is this run's first, the one the output names.
+    fn fail(&self) -> bool {
+        let mut failed_in = self.failed_in.lock().unwrap_or_else(|e| e.into_inner());
+        let run = Some((self.run)());
+        let first = *failed_in != run;
+        *failed_in = run;
+        first
+    }
+}
+
+/// How one download is held: where it may go, and how long it may take.
+struct Rules<'a> {
+    host: &'a Host,
+    allowed: fn(&str) -> bool,
+    /// Head and body together.
+    budget: Duration,
+    /// For the head, in place of the client's own step timeout.
+    head: Option<Duration>,
+}
+
+fn budget_for(bytes: u64) -> Duration {
+    (BUDGET_FLOOR + Duration::from_secs(bytes / SLOWEST_BYTES_PER_SEC)).min(BUDGET_CEILING)
+}
+
+pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
+    let rules = Rules {
+        host: &HOST_STATE,
+        allowed: on_catalogue_host,
+        budget: budget_for(entry.bytes),
+        head: None,
+    };
+    fetch_with(dir, entry, &rules)
+}
+
+fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss> {
     let key = cache_key(&entry.sha256);
     let path = dir.join(format!("{key}.glb"));
     if let Ok(bytes) = fs::read(&path) {
@@ -126,32 +176,82 @@ fn fetch_from(dir: &Path, entry: &Entry, allowed: fn(&str) -> bool) -> Result<Ve
         return Err(Miss::Changed);
     }
     let what = format!("catalogue model {}", entry.id);
-    if !allowed(&entry.url) {
-        return Err(FetchError::Failed(format!("{what}: not at the catalogue's address")).into());
+    if !(rules.allowed)(&entry.url) {
+        let e = format!("{what}: not at the catalogue's address");
+        return Err(Miss::Fetch(FetchError::Failed(e)));
     }
-    let bytes = unless_absent(&dir.join(format!("{key}.missing")), &what, || {
-        let client = client()?;
-        let _permit = crate::net::request_permit();
-        let resp = client.get(&entry.url).send().map_err(|e| e.to_string())?;
-        let bytes = read_capped(ok_status(resp, &what)?, MAX_GLB_BYTES)?;
-        if !is_glb(&bytes) {
-            return Err(FetchError::Failed(format!("{what}: not a GLB file")));
+    if rules.host.down() {
+        return Err(Miss::HostDown);
+    }
+    let got = unless_absent(&dir.join(format!("{key}.missing")), &what, || {
+        download(entry, rules, &what)
+    });
+    let bytes = match got {
+        Ok(Some(bytes)) if is_listed(&bytes, entry) => bytes,
+        Ok(_) => {
+            write_atomic(&changed, b"");
+            return Err(Miss::Changed);
         }
-        Ok(bytes)
-    })?;
-    if !is_listed(&bytes, entry) {
-        write_atomic(&changed, b"");
-        return Err(Miss::Changed);
-    }
+        Err(FetchError::Failed(e)) => {
+            // Only the run's first failure is said.
+            return Err(if rules.host.fail() {
+                let e = format!("{e}; the catalogue is not asked again in this run");
+                Miss::Fetch(FetchError::Failed(e))
+            } else {
+                Miss::HostDown
+            });
+        }
+        Err(e) => return Err(Miss::Fetch(e)),
+    };
     write_atomic(&path, &bytes);
     Ok(bytes)
+}
+
+/// The body if it is a GLB of the listed length at most; `None` if it is some other file. An
+/// error is the host's failing, a 404 apart.
+fn download(entry: &Entry, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>, FetchError> {
+    let client = client()?;
+    let _permit = crate::net::request_permit();
+    let deadline = Instant::now() + rules.budget;
+    let mut request = client.get(&entry.url);
+    if let Some(head) = rules.head {
+        request = request.timeout(head);
+    }
+    let resp = request
+        .send()
+        .map_err(|e| format!("{what}: {}", crate::net::failure_kind(&e)))?;
+    let resp = ok_status(resp, what)?;
+    if resp.content_length().is_some_and(|n| n != entry.bytes) {
+        let page = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|t| t.starts_with("text/"));
+        return if page {
+            Err(FetchError::Failed(format!("{what}: not a model file")))
+        } else {
+            Ok(None)
+        };
+    }
+    let cap = entry.bytes.min(MAX_GLB_BYTES);
+    match read_body(resp, cap, Some(deadline)).map_err(|e| format!("{what}: {e}"))? {
+        Body::Whole(bytes) if is_glb(&bytes) => Ok(Some(bytes)),
+        Body::Whole(_) => Err(FetchError::Failed(format!("{what}: not a GLB file"))),
+        Body::TooLong => Ok(None),
+        Body::TooSlow => Err(FetchError::Failed(format!(
+            "{what}: not finished in {} s",
+            rules.budget.as_secs()
+        ))),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     fn glb_bytes(fill: u8) -> Vec<u8> {
         let mut b = b"glTF".to_vec();
@@ -181,12 +281,11 @@ mod tests {
         }
     }
 
-    /// Answers each request on a local port from the routes (path, raw response) made for its
-    /// base URL; the base URL.
-    fn serve(routes: impl FnOnce(&str) -> Vec<(&'static str, Vec<u8>)>) -> String {
+    /// Hands each connection on a local port, with the path it asks for, to `answer`; the
+    /// base URL.
+    fn serve_with(answer: impl Fn(&str, &mut TcpStream) + Send + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let routes = routes(&base);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut s) = stream else { continue };
@@ -194,17 +293,36 @@ mod tests {
                 let n = s.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
-                let reply = routes
-                    .iter()
-                    .find(|(p, _)| *p == path)
-                    .map(|(_, r)| r.clone())
-                    .unwrap_or_else(|| {
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
-                    });
-                let _ = s.write_all(&reply);
+                answer(&path, &mut s);
             }
         });
         base
+    }
+
+    /// Answers each request from the routes (path, raw response) made for its base URL, and
+    /// counts the requests.
+    fn serve_counting(
+        routes: impl FnOnce(&str) -> Vec<(&'static str, Vec<u8>)>,
+    ) -> (String, Arc<AtomicUsize>) {
+        let (asked, seen) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None)));
+        let (count, slot) = (asked.clone(), seen.clone());
+        let base = serve_with(move |path, s| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let routes: Vec<(&'static str, Vec<u8>)> =
+                slot.lock().unwrap().clone().unwrap_or_default();
+            let reply = routes
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, r)| r.clone())
+                .unwrap_or_else(|| b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec());
+            let _ = s.write_all(&reply);
+        });
+        *seen.lock().unwrap() = Some(routes(&base));
+        (base, asked)
+    }
+
+    fn serve(routes: impl FnOnce(&str) -> Vec<(&'static str, Vec<u8>)>) -> String {
+        serve_counting(routes).0
     }
 
     fn ok_body(body: &[u8]) -> Vec<u8> {
@@ -237,8 +355,27 @@ mod tests {
         }
     }
 
-    fn anywhere(_: &str) -> bool {
-        true
+    static TEST_RUN: AtomicU64 = AtomicU64::new(1);
+
+    /// A host nothing has failed against, in a run of the tests' own.
+    fn host() -> Host {
+        Host {
+            failed_in: Mutex::new(None),
+            run: || TEST_RUN.load(Ordering::SeqCst),
+        }
+    }
+
+    fn anywhere(host: &Host) -> Rules<'_> {
+        Rules {
+            host,
+            allowed: |_| true,
+            budget: Duration::from_secs(5),
+            head: None,
+        }
+    }
+
+    fn failed(got: &Result<Vec<u8>, Miss>) -> bool {
+        matches!(got, Err(Miss::Fetch(FetchError::Failed(_))))
     }
 
     #[test]
@@ -270,26 +407,31 @@ mod tests {
     }
 
     #[test]
-    fn a_body_that_is_not_a_glb_is_not_cached() {
+    fn a_body_that_is_not_a_model_fails_and_is_not_cached() {
         let _floor = crate::world_editor::FLOOR_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let base = serve(|_| {
-            vec![
-                ("/page.glb", ok_body(b"<html>maintenance</html>")),
-                ("/short.glb", ok_body(&glb_bytes(0)[..16])),
-            ]
-        });
+        let page = b"<html>maintenance</html>";
+        let mut typed = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n",
+            page.len()
+        )
+        .into_bytes();
+        typed.extend(page);
+        let base = serve(|_| vec![("/page.glb", typed), ("/noise.glb", ok_body(&[7u8; 20]))]);
         let tmp = tempfile::tempdir().unwrap();
-        for path in ["/page.glb", "/short.glb"] {
+        for path in ["/page.glb", "/noise.glb"] {
             let e = entry_for(0, format!("{base}{path}"));
-            let got = fetch_from(tmp.path(), &e, anywhere);
-            assert!(
-                matches!(got, Err(Miss::Fetch(FetchError::Failed(_)))),
-                "{path}"
-            );
-            assert!(!cached(tmp.path(), &e).exists(), "{path}");
+            let host = host();
+            let got = fetch_with(tmp.path(), &e, &anywhere(&host));
+            assert!(failed(&got), "{path}: {got:?}");
+            assert!(host.down(), "{path}");
         }
+        assert_eq!(
+            fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "no file, no marker"
+        );
         // A cached file that is not a GLB is not used either.
         fs::write(cached(tmp.path(), &entry()), b"<html>").unwrap();
         crate::net::set_offline(true);
@@ -303,52 +445,69 @@ mod tests {
         let _floor = crate::world_editor::FLOOR_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let base = serve(|_| {
+        let mut unsized_long = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        unsized_long.extend([glb_bytes(2), vec![0u8; 5000]].concat());
+        let (base, asked) = serve_counting(|_| {
             vec![
                 ("/same.glb", ok_body(&glb_bytes(0))),
                 ("/other.glb", ok_body(&glb_bytes(7))),
+                ("/sized.glb", ok_body(&glb_bytes(2))),
+                (
+                    "/long.glb",
+                    ok_body(&[glb_bytes(2), vec![0u8; 5000]].concat()),
+                ),
+                ("/unsized.glb", unsized_long),
             ]
         });
         let tmp = tempfile::tempdir().unwrap();
+        let host = host();
+        let rules = anywhere(&host);
         let same = entry_for(0, format!("{base}/same.glb"));
-        assert_eq!(
-            fetch_from(tmp.path(), &same, anywhere).unwrap(),
-            glb_bytes(0)
-        );
+        assert_eq!(fetch_with(tmp.path(), &same, &rules).unwrap(), glb_bytes(0));
         assert!(cached(tmp.path(), &same).exists());
         // The address answers with other bytes than the checksum it is listed under.
         let changed = entry_for(1, format!("{base}/other.glb"));
-        assert!(matches!(
-            fetch_from(tmp.path(), &changed, anywhere),
-            Err(Miss::Changed)
-        ));
+        let got = fetch_with(tmp.path(), &changed, &rules);
+        assert!(matches!(got, Err(Miss::Changed)), "{got:?}");
         assert!(!cached(tmp.path(), &changed).exists());
+        let before = asked.load(Ordering::SeqCst);
         let again = Entry {
             url: format!("{base}/same.glb"),
             ..changed
         };
-        assert!(
-            matches!(fetch_from(tmp.path(), &again, anywhere), Err(Miss::Changed)),
-            "the marker holds"
-        );
-        // The right bytes under a listed size they do not have.
-        let base = serve(|_| vec![("/sized.glb", ok_body(&glb_bytes(2)))]);
-        let tmp = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            fetch_with(tmp.path(), &again, &rules),
+            Err(Miss::Changed)
+        ));
+        assert_eq!(asked.load(Ordering::SeqCst), before, "the marker holds");
+        // A listed size the answer does not have, announced or not: changed, never absent.
+        for (path, bytes) in [("/sized.glb", 21), ("/long.glb", 20), ("/unsized.glb", 20)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let e = Entry {
+                bytes,
+                ..entry_for(2, format!("{base}{path}"))
+            };
+            let got = fetch_with(tmp.path(), &e, &rules);
+            assert!(matches!(got, Err(Miss::Changed)), "{path}: {got:?}");
+            assert!(!cached(tmp.path(), &e).exists(), "{path}");
+            let key = cache_key(&e.sha256);
+            assert!(tmp.path().join(format!("{key}.changed")).exists(), "{path}");
+            assert!(
+                !tmp.path().join(format!("{key}.missing")).exists(),
+                "{path}"
+            );
+        }
+        // Nor is a file of another size than listed taken from the cache.
         let sized = Entry {
             bytes: 21,
             ..entry_for(2, format!("{base}/sized.glb"))
         };
-        assert!(matches!(
-            fetch_from(tmp.path(), &sized, anywhere),
-            Err(Miss::Changed)
-        ));
-        assert!(!cached(tmp.path(), &sized).exists());
-        // Nor is such a file taken from the cache.
         fs::write(cached(tmp.path(), &sized), glb_bytes(2)).unwrap();
         crate::net::set_offline(true);
         let got = fetch_glb_in(tmp.path(), &sized);
         crate::net::set_offline(false);
         assert!(matches!(got, Err(Miss::Offline)));
+        assert!(!host.down(), "another file is no failure of the host");
     }
 
     #[test]
@@ -371,45 +530,255 @@ mod tests {
             assert_eq!(on_catalogue_host(url), ok, "{url}");
         }
         // The right file elsewhere is not asked for.
-        let base = serve(|_| vec![("/same.glb", ok_body(&glb_bytes(0)))]);
+        let (base, asked) = serve_counting(|_| vec![("/same.glb", ok_body(&glb_bytes(0)))]);
         let tmp = tempfile::tempdir().unwrap();
         let elsewhere = entry_for(0, format!("{base}/same.glb"));
-        assert!(matches!(
-            fetch_glb_in(tmp.path(), &elsewhere),
-            Err(Miss::Fetch(FetchError::Failed(_)))
-        ));
+        assert!(failed(&fetch_glb_in(tmp.path(), &elsewhere)));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
     #[test]
-    fn a_redirect_to_another_host_is_not_followed() {
+    fn a_redirect_to_another_host_scheme_or_port_is_not_followed() {
         let _floor = crate::world_editor::FLOOR_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        // The same server under another host name, which a followed redirect would reach.
+        let url = |s: &str| reqwest::Url::parse(s).unwrap();
+        let start = [url("https://immersivemap.dev/a.glb")];
+        for (next, ok) in [
+            ("https://immersivemap.dev/b.glb", true),
+            ("https://immersivemap.dev:443/b.glb", true),
+            ("http://immersivemap.dev/b.glb", false),
+            ("https://immersivemap.dev:8443/b.glb", false),
+            ("https://cdn.immersivemap.dev/b.glb", false),
+        ] {
+            assert_eq!(may_follow(&start, &url(next)), ok, "{next}");
+        }
+        // The same file behind another port and another name of this machine.
+        let (elsewhere, asked) = serve_counting(|_| vec![("/model.glb", ok_body(&glb_bytes(0)))]);
         let base = serve(|base| {
             vec![
                 ("/model.glb", ok_body(&glb_bytes(0))),
                 ("/here.glb", redirect("/model.glb")),
+                ("/port.glb", redirect(&format!("{elsewhere}/model.glb"))),
                 (
-                    "/away.glb",
+                    "/name.glb",
                     redirect(&format!(
                         "{}/model.glb",
                         base.replace("127.0.0.1", "localhost")
                     )),
                 ),
+                (
+                    "/scheme.glb",
+                    redirect(&format!("{}/model.glb", base.replace("http:", "https:"))),
+                ),
             ]
         });
         let tmp = tempfile::tempdir().unwrap();
+        let host = host();
         let here = entry_for(0, format!("{base}/here.glb"));
-        assert!(fetch_from(tmp.path(), &here, anywhere).is_ok());
-        // Another file, so the first one's cache entry does not answer for it.
-        let away = entry_for(0, format!("{base}/away.glb"));
+        assert!(fetch_with(tmp.path(), &here, &anywhere(&host)).is_ok());
+        for path in ["/port.glb", "/name.glb", "/scheme.glb"] {
+            let (tmp, host) = (tempfile::tempdir().unwrap(), self::host());
+            let away = entry_for(0, format!("{base}{path}"));
+            let got = fetch_with(tmp.path(), &away, &anywhere(&host));
+            assert!(failed(&got), "{path}: {got:?}");
+        }
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            0,
+            "the other port was not asked"
+        );
+    }
+
+    #[test]
+    fn a_host_that_is_down_fails_one_model_and_is_left_alone_for_the_run() {
+        let _floor = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // A port nothing listens on.
+        let port = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
         let tmp = tempfile::tempdir().unwrap();
+        let host = host();
+        let rules = anywhere(&host);
+        let started = Instant::now();
+        let first = fetch_with(
+            tmp.path(),
+            &entry_for(0, format!("http://127.0.0.1:{port}/a.glb")),
+            &rules,
+        );
+        let Err(Miss::Fetch(FetchError::Failed(said))) = first else {
+            panic!("{first:?}");
+        };
+        assert!(said.contains("not asked again"), "{said}");
+        for fill in 1..40 {
+            let e = entry_for(fill, format!("http://127.0.0.1:{port}/{fill}.glb"));
+            let got = fetch_with(tmp.path(), &e, &rules);
+            assert!(matches!(got, Err(Miss::HostDown)), "{got:?}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "nothing remembered"
+        );
+        // The next run asks again.
+        TEST_RUN.fetch_add(1, Ordering::SeqCst);
+        assert!(!host.down());
+        let next = entry_for(0, format!("http://127.0.0.1:{port}/a.glb"));
+        assert!(failed(&fetch_with(tmp.path(), &next, &rules)));
+    }
+
+    #[test]
+    fn a_host_that_accepts_and_says_nothing_is_given_up_within_the_step_timeout() {
+        let _floor = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let base = serve_with(|_, _| std::thread::sleep(Duration::from_secs(3)));
+        let tmp = tempfile::tempdir().unwrap();
+        let host = host();
+        let rules = Rules {
+            head: Some(Duration::from_millis(300)),
+            ..anywhere(&host)
+        };
+        let started = Instant::now();
+        let got = fetch_with(tmp.path(), &entry_for(0, format!("{base}/a.glb")), &rules);
+        assert!(failed(&got), "{got:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        let next = fetch_with(tmp.path(), &entry_for(1, format!("{base}/b.glb")), &rules);
+        assert!(matches!(next, Err(Miss::HostDown)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the second did not wait"
+        );
+    }
+
+    #[test]
+    fn a_body_that_trickles_is_given_up_at_the_downloads_deadline() {
+        let _floor = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // The right file, one byte every 100 ms: never a stalled read, two seconds in all.
+        let base = serve_with(|_, s| {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n");
+            for b in glb_bytes(0) {
+                if s.write_all(&[b]).and_then(|_| s.flush()).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let host = host();
+        let rules = Rules {
+            budget: Duration::from_millis(400),
+            ..anywhere(&host)
+        };
+        let e = entry_for(0, format!("{base}/slow.glb"));
+        let started = Instant::now();
+        let got = fetch_with(tmp.path(), &e, &rules);
+        let Err(Miss::Fetch(FetchError::Failed(said))) = got else {
+            panic!("{got:?}");
+        };
+        assert!(said.contains("not finished"), "{said}");
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(host.down());
+        assert_eq!(
+            fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "not filed as absent"
+        );
+    }
+
+    #[test]
+    fn an_error_status_fails_the_host_and_a_missing_file_only_itself() {
+        let _floor = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (base, asked) = serve_counting(|_| {
+            vec![
+                ("/same.glb", ok_body(&glb_bytes(0))),
+                (
+                    "/broken.glb",
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                ),
+            ]
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let host = host();
+        let rules = anywhere(&host);
+        // 404: this model is absent, which is remembered; the host is fine.
+        let gone = entry_for(4, format!("{base}/gone.glb"));
+        let got = fetch_with(tmp.path(), &gone, &rules);
+        assert!(
+            matches!(got, Err(Miss::Fetch(FetchError::Absent(_)))),
+            "{got:?}"
+        );
+        assert!(!host.down());
         assert!(matches!(
-            fetch_from(tmp.path(), &away, anywhere),
-            Err(Miss::Fetch(FetchError::Failed(_)))
+            fetch_with(tmp.path(), &gone, &rules),
+            Err(Miss::Fetch(FetchError::Absent(_)))
         ));
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "not asked twice");
+        let same = entry_for(0, format!("{base}/same.glb"));
+        assert!(fetch_with(tmp.path(), &same, &rules).is_ok());
+        // 503: the host is failing; the next model is not asked for.
+        let broken = entry_for(5, format!("{base}/broken.glb"));
+        assert!(failed(&fetch_with(tmp.path(), &broken, &rules)));
+        let before = asked.load(Ordering::SeqCst);
+        let later = entry_for(6, format!("{base}/same.glb"));
+        assert!(matches!(
+            fetch_with(tmp.path(), &later, &rules),
+            Err(Miss::HostDown)
+        ));
+        assert_eq!(asked.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_written_still_gives_the_model() {
+        let _floor = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (base, asked) = serve_counting(|_| {
+            vec![
+                ("/same.glb", ok_body(&glb_bytes(0))),
+                ("/other.glb", ok_body(&glb_bytes(7))),
+            ]
+        });
+        // A cache folder that is a file: nothing can be kept in it.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("cache");
+        fs::write(&dir, b"").unwrap();
+        let host = host();
+        let rules = anywhere(&host);
+        let same = entry_for(0, format!("{base}/same.glb"));
+        assert_eq!(fetch_with(&dir, &same, &rules).unwrap(), glb_bytes(0));
+        assert_eq!(fetch_with(&dir, &same, &rules).unwrap(), glb_bytes(0));
+        let other = entry_for(1, format!("{base}/other.glb"));
+        assert!(matches!(
+            fetch_with(&dir, &other, &rules),
+            Err(Miss::Changed)
+        ));
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        assert!(!host.down());
+    }
+
+    #[test]
+    fn a_download_gets_ten_seconds_and_its_size_at_the_slowest_rate_up_to_a_minute() {
+        assert_eq!(budget_for(0), Duration::from_secs(10));
+        assert_eq!(budget_for(1_300_000), Duration::from_secs(22));
+        assert_eq!(budget_for(40 * 1024 * 1024), Duration::from_secs(60));
     }
 
     #[test]

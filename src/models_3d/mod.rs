@@ -154,9 +154,42 @@ pub(crate) fn ok_status(
     }
 }
 
+/// A response body as far as it was wanted.
+pub(crate) enum Body {
+    Whole(Vec<u8>),
+    /// More than the cap; the rest was not read.
+    TooLong,
+    /// Not finished by the deadline.
+    TooSlow,
+}
+
+/// The body up to `cap` bytes, given up at `deadline`: the client's own timeout starts afresh
+/// with every read, so a trickling server would otherwise hold a download without end.
+pub(crate) fn read_body(
+    mut resp: reqwest::blocking::Response,
+    cap: u64,
+    deadline: Option<std::time::Instant>,
+) -> Result<Body, String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let n = resp.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(Body::Whole(buf));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() as u64 > cap {
+            return Ok(Body::TooLong);
+        }
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Ok(Body::TooSlow);
+        }
+    }
+}
+
 /// The body; one over `cap` bytes is absent.
 pub(crate) fn read_capped(
-    mut resp: reqwest::blocking::Response,
+    resp: reqwest::blocking::Response,
     cap: u64,
 ) -> Result<Vec<u8>, FetchError> {
     if let Some(len) = resp.content_length() {
@@ -166,13 +199,12 @@ pub(crate) fn read_capped(
             )));
         }
     }
-    let mut buf = Vec::new();
-    let mut taken = (&mut resp).take(cap + 1);
-    taken.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-    if buf.len() as u64 > cap {
-        return Err(FetchError::Absent(format!("model exceeds {cap}-byte cap")));
+    match read_body(resp, cap, None)? {
+        Body::Whole(buf) => Ok(buf),
+        Body::TooLong | Body::TooSlow => {
+            Err(FetchError::Absent(format!("model exceeds {cap}-byte cap")))
+        }
     }
-    Ok(buf)
 }
 
 /// Minimum ground Y across an XZ bbox: stride-sampled for ~16×16 samples plus explicit corners.

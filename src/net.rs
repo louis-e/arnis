@@ -1,7 +1,7 @@
 //! Process-wide ceiling on in-flight HTTP requests, and how a request failed.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 /// Sits above every per-provider download pool (4-8 threads), so ordinary
@@ -75,8 +75,16 @@ pub fn offline_mode() -> bool {
 #[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
 pub struct RunScope(());
 
+/// Counts the window's runs, so that what one run learned of a server is not held against the next.
+static RUN: AtomicU64 = AtomicU64::new(0);
+
+pub fn run_number() -> u64 {
+    RUN.load(Ordering::Relaxed)
+}
+
 #[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
 pub fn begin_run(offline: bool, prewarm: bool) -> RunScope {
+    RUN.fetch_add(1, Ordering::Relaxed);
     set_prewarm(prewarm);
     OFFLINE.store(offline, Ordering::SeqCst);
     // A preview caught mid-fetch is refused from here on; the misses are cleared after it.
