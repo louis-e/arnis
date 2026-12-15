@@ -95,18 +95,19 @@ fn pages(
     get: &dyn Fn(&str) -> Result<String, String>,
 ) -> Result<(String, Vec<serde_json::Value>, Vec<String>), String> {
     let (mut as_of, mut models, mut removed) = (None, Vec::new(), Vec::new());
-    let mut next = Some(url);
-    for _ in 0..MAX_PAGES {
-        let Some(url) = next else {
-            return Ok((as_of.unwrap_or_default(), models, removed));
-        };
+    let (mut next, mut read) = (Some(url), 0);
+    while let Some(url) = next {
+        if read == MAX_PAGES {
+            return Err("its pages do not end".into());
+        }
+        read += 1;
         let p = page(&get(&url)?)?;
         as_of.get_or_insert(p.as_of);
         models.extend(p.models);
         removed.extend(p.removed);
         next = p.next;
     }
-    Err("its pages do not end".into())
+    Ok((as_of.unwrap_or_default(), models, removed))
 }
 
 /// Brings `state` up to the API's list: the whole list while there is none, afterwards what

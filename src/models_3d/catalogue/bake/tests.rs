@@ -367,6 +367,12 @@ fn the_catalogue_is_read_whole_once_and_then_by_what_changed() {
         assert_eq!(failed.unwrap_err(), why);
         assert_eq!(serde_json::to_string(&state).unwrap(), before);
     }
+    // As many pages as a list may come in are a list.
+    let mut longest = vec![pages[4]; MAX_PAGES - 1];
+    longest.push(pages[3]);
+    let asked = Mutex::new(Vec::new());
+    assert!(read_catalogue(&mut state, url, &saved(&longest, &asked)).is_ok());
+    assert_eq!(asked.lock().unwrap().len(), MAX_PAGES);
     let mut none = Catalogue::default();
     let asked = Mutex::new(Vec::new());
     assert!(read_catalogue(&mut none, url, &saved(&[pages[0], ""], &asked)).is_err());
