@@ -1082,7 +1082,9 @@ impl StationIndex {
             let ProcessedElement::Way(way) = element else {
                 continue;
             };
-            let Some(level) = track_level(way) else {
+            // A tunnel left out for want of room is still where the map puts its platforms.
+            let laid = inputs.rail_joins.laid(way.id).flatten();
+            let Some(level) = laid.or_else(|| track_level(way)) else {
                 continue;
             };
             let cells = track_cells(way).0;

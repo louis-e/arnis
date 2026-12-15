@@ -1929,8 +1929,10 @@ pub fn generate_world_with_options(
     // Rail centerlines, used to keep catenary masts off neighbouring tracks.
     let rail_mask = railways::collect_at_grade_rail_mask(&elements, &xzbbox);
     // What each track way joins at its ends, so every tile lays the joints alike.
+    let laid_levels = railways::laid_levels(&elements, &editor);
     let mut rail_joins =
-        railways::RailJoins::build(&elements, |way| railways::laid_level(way, &editor));
+        railways::RailJoins::build(&elements, |way| laid_levels.get(&way.id).copied());
+    drop(laid_levels);
     // Each area clips ways at its own padding, so tracks keep level where areas meet.
     if one_world.is_some() {
         rail_joins.meet_at_edge_of(own_rect.clone());
@@ -1946,7 +1948,7 @@ pub fn generate_world_with_options(
         &xzbbox,
         args.scale,
     );
-    railways::add_tunnel_footprint(&elements, &editor, &xzbbox, &mut tunnel_footprint);
+    railways::add_tunnel_footprint(&elements, &rail_joins, &xzbbox, &mut tunnel_footprint);
     let mut tunnel_portals = highways::collect_tunnel_portals(
         &elements,
         &editor,

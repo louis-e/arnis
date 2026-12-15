@@ -76,6 +76,8 @@ pub struct RailJoins {
     area: Option<XZBBox>,
     /// The tunnels, once planned.
     tunnels: FnvHashMap<u64, TunnelBore>,
+    /// What each way lays, once the area's tracks are worked out; a way not listed lays none.
+    laid: Option<FnvHashMap<u64, TrackLevel>>,
 }
 
 struct Track<'a> {
@@ -93,10 +95,12 @@ impl RailJoins {
         elements: &[ProcessedElement],
         level: impl Fn(&ProcessedWay) -> Option<TrackLevel>,
     ) -> Self {
+        let mut laid: FnvHashMap<u64, TrackLevel> = FnvHashMap::default();
         let tracks: Vec<Track> = elements
             .iter()
             .filter_map(|e| match e {
                 ProcessedElement::Way(way) => level(way).map(|level| {
+                    laid.insert(way.id, level);
                     let (cells, node_cells) = track_cells(way);
                     Track {
                         way,
@@ -205,7 +209,13 @@ impl RailJoins {
             ends,
             area: None,
             tunnels: FnvHashMap::default(),
+            laid: Some(laid),
         }
+    }
+
+    /// What a way lays in this area, `Some(None)` for none; `None` before that is worked out.
+    pub fn laid(&self, way: u64) -> Option<Option<TrackLevel>> {
+        self.laid.as_ref().map(|laid| laid.get(&way).copied())
     }
 
     /// What lies past the start and the end of a way.

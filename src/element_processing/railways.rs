@@ -24,7 +24,7 @@ use crate::element_processing::tunnel_grade::{
 use crate::floodfill_cache::CoordinateBitmap;
 use crate::osm_parser::{ProcessedElement, ProcessedWay};
 use crate::world_editor::WorldEditor;
-use fnv::FnvHashMap;
+use fnv::{FnvHashMap, FnvHashSet};
 use std::collections::{HashMap, HashSet};
 
 const CATENARY_MAST_INTERVAL: usize = 16;
@@ -135,7 +135,7 @@ pub fn generate_railways(
     rail_mask: &CoordinateBitmap,
     rail_joins: &RailJoins,
 ) {
-    let Some(level) = laid_level(element, editor) else {
+    let Some(level) = level_in(element, rail_joins) else {
         return;
     };
     if level == TrackLevel::Tunnel {
@@ -143,7 +143,9 @@ pub fn generate_railways(
         return;
     }
 
-    if is_rail_bridge(element) {
+    // A tunnel laid at grade for want of room is neither a bridge nor wired.
+    let surfaced = track_level(element) == Some(TrackLevel::Tunnel);
+    if is_rail_bridge(element) && !surfaced {
         generate_rail_bridge(
             editor,
             element,
@@ -154,7 +156,7 @@ pub fn generate_railways(
         );
     } else {
         generate_at_grade_rail(editor, element, rail_joins, bridge_structures);
-        if catenary_wanted(element) {
+        if catenary_wanted(element) && !surfaced {
             let points = build_smoothed_centerline(element);
             if points.len() >= 2 {
                 generate_catenary(editor, &points, road_mask, building_footprints, rail_mask);
@@ -214,8 +216,7 @@ pub(crate) fn track_level(way: &ProcessedWay) -> Option<TrackLevel> {
     })
 }
 
-/// Whether a bore of `way` gets under the ground anywhere along it: over the lowest floor a
-/// bore may take, its roof still lies under the lowest terrain across the shell.
+/// Whether a bore of `way` gets its roof under the ground anywhere along it.
 fn rail_bore_fits(editor: &WorldEditor, way: &ProcessedWay) -> bool {
     let roof = crate::world_editor::min_y() + 1 + INTERIOR_HEIGHT + 1;
     // Raw terrain, which every tile reads alike.
@@ -231,10 +232,117 @@ fn rail_bore_fits(editor: &WorldEditor, way: &ProcessedWay) -> bool {
     })
 }
 
-/// The track a way lays in this world. A tunnel with no room under the ground lays none: what
-/// the map puts under the ground is not drawn on it.
-pub(crate) fn laid_level(way: &ProcessedWay, editor: &WorldEditor) -> Option<TrackLevel> {
-    track_level(way).filter(|&level| level == TrackLevel::Surface || rail_bore_fits(editor, way))
+/// Whether the tags themselves put a track under the ground, rather than a subway's default.
+fn mapped_under_ground(way: &ProcessedWay) -> bool {
+    let tag = |k: &str| way.tags.get(k).map(String::as_str);
+    let open = ["cutting", "embankment"]
+        .iter()
+        .any(|k| tag(k).is_some_and(|v| v != "no"));
+    !open
+        && (tag("tunnel") == Some("yes")
+            || tag("location") == Some("underground")
+            || crate::element_processing::stations::depth_key(&way.tags).is_some_and(|d| d < 0))
+}
+
+/// Longest run of tunnel, in cells, taken for an underpass when it cannot be bored.
+const UNDERPASS_MAX_CELLS: usize = 256;
+
+/// Sets of ways joined at a node, as lists of indices into `nodes`.
+fn joined_at_nodes(nodes: &[Vec<u64>]) -> Vec<Vec<usize>> {
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<usize> = (0..nodes.len()).collect();
+    let mut first: FnvHashMap<u64, usize> = FnvHashMap::default();
+    for (i, ids) in nodes.iter().enumerate() {
+        for id in ids {
+            let j = *first.entry(*id).or_insert(i);
+            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+            parent[a.max(b)] = a.min(b);
+        }
+    }
+    let mut sets: FnvHashMap<usize, Vec<usize>> = FnvHashMap::default();
+    for i in 0..nodes.len() {
+        sets.entry(find(&mut parent, i)).or_default().push(i);
+    }
+    let mut sets: Vec<Vec<usize>> = sets.into_values().collect();
+    sets.sort_unstable();
+    sets
+}
+
+/// What every track way of the area lays. Tunnels joined into one run are bored whole if the
+/// run gets under the ground anywhere. A run with no room is laid at grade where the map
+/// does not itself put it under the ground, or where it is a short underpass between open
+/// track; otherwise it lays nothing.
+pub fn laid_levels(
+    elements: &[ProcessedElement],
+    editor: &WorldEditor,
+) -> FnvHashMap<u64, TrackLevel> {
+    let mut laid: FnvHashMap<u64, TrackLevel> = FnvHashMap::default();
+    let mut tunnels: Vec<&ProcessedWay> = Vec::new();
+    let mut open_nodes: FnvHashSet<u64> = FnvHashSet::default();
+    for element in elements {
+        let ProcessedElement::Way(way) = element else {
+            continue;
+        };
+        match track_level(way) {
+            Some(TrackLevel::Tunnel) => tunnels.push(way),
+            Some(TrackLevel::Surface) => {
+                laid.insert(way.id, TrackLevel::Surface);
+                open_nodes.extend(way.nodes.iter().map(|n| n.id));
+            }
+            None => {}
+        }
+    }
+    let node_ids = |ways: &[&ProcessedWay]| -> Vec<Vec<u64>> {
+        ways.iter()
+            .map(|w| w.nodes.iter().map(|n| n.id).collect())
+            .collect()
+    };
+    let mut cramped: Vec<&ProcessedWay> = Vec::new();
+    for run in joined_at_nodes(&node_ids(&tunnels)) {
+        if run.iter().any(|&i| rail_bore_fits(editor, tunnels[i])) {
+            laid.extend(run.iter().map(|&i| (tunnels[i].id, TrackLevel::Tunnel)));
+            continue;
+        }
+        for way in run.into_iter().map(|i| tunnels[i]) {
+            if mapped_under_ground(way) {
+                cramped.push(way);
+            } else {
+                laid.insert(way.id, TrackLevel::Surface);
+                open_nodes.extend(way.nodes.iter().map(|n| n.id));
+            }
+        }
+    }
+    for run in joined_at_nodes(&node_ids(&cramped)) {
+        let ways: Vec<&ProcessedWay> = run.into_iter().map(|i| cramped[i]).collect();
+        let mut uses: FnvHashMap<u64, usize> = FnvHashMap::default();
+        for id in ways.iter().flat_map(|w| w.nodes.iter().map(|n| n.id)) {
+            *uses.entry(id).or_default() += 1;
+        }
+        let ends: Vec<u64> = ways
+            .iter()
+            .flat_map(|w| [w.nodes[0].id, w.nodes[w.nodes.len() - 1].id])
+            .filter(|id| uses[id] == 1)
+            .collect();
+        let cells: usize = ways.iter().map(|w| track_cells(w).0.len()).sum();
+        let underpass = ends.len() >= 2
+            && ends.iter().all(|id| open_nodes.contains(id))
+            && cells <= UNDERPASS_MAX_CELLS;
+        if underpass {
+            laid.extend(ways.iter().map(|w| (w.id, TrackLevel::Surface)));
+        }
+    }
+    laid
+}
+
+/// What a way lays here: by its tags until the area's tracks are worked out.
+pub(crate) fn level_in(way: &ProcessedWay, joins: &RailJoins) -> Option<TrackLevel> {
+    joins.laid(way.id).unwrap_or_else(|| track_level(way))
 }
 
 /// Track laid on the ground.
@@ -853,11 +961,11 @@ pub fn collect_rail_passages(
 /// Adds every rendered rail-tunnel shell coordinate to the shared tunnel footprint.
 pub fn add_tunnel_footprint(
     elements: &[ProcessedElement],
-    editor: &WorldEditor,
+    joins: &RailJoins,
     xzbbox: &XZBBox,
     footprint: &mut CoordinateBitmap,
 ) {
-    let bored = |w: &ProcessedWay| laid_level(w, editor) == Some(TrackLevel::Tunnel);
+    let bored = |w: &ProcessedWay| level_in(w, joins) == Some(TrackLevel::Tunnel);
     if !elements
         .iter()
         .any(|e| matches!(e, ProcessedElement::Way(w) if bored(w)))
@@ -1704,9 +1812,7 @@ pub fn plan_rail_tunnels(
     let ways: Vec<&ProcessedWay> = elements
         .iter()
         .filter_map(|e| match e {
-            ProcessedElement::Way(w) if laid_level(w, editor) == Some(TrackLevel::Tunnel) => {
-                Some(w)
-            }
+            ProcessedElement::Way(w) if level_in(w, joins) == Some(TrackLevel::Tunnel) => Some(w),
             _ => None,
         })
         .collect();
@@ -3205,7 +3311,7 @@ mod tests {
         let mut footprint = CoordinateBitmap::new_empty();
         add_tunnel_footprint(
             &[ProcessedElement::Way(way.clone())],
-            editor,
+            &RailJoins::default(),
             xzbbox,
             &mut footprint,
         );
@@ -3391,83 +3497,250 @@ mod tests {
         editor
     }
 
-    /// What the map puts under the ground goes there or nowhere: the tags say which track is
-    /// a tunnel, and the room under the ground says whether it is laid.
+    type Piece<'a> = (u64, i32, i32, &'a [(&'a str, &'a str)]);
+
+    /// Ways along z = 50 between the given x, each from node `x` to node `x'`.
+    fn line_of(pieces: &[Piece]) -> Vec<ProcessedElement> {
+        pieces
+            .iter()
+            .map(|&(id, x0, x1, tags)| {
+                let way = rail_between(id, (x0, x0 as u64 + 1000), (x1, x1 as u64 + 1000), tags);
+                ProcessedElement::Way(way)
+            })
+            .collect()
+    }
+
+    /// The tags say which track is a tunnel; the room under the ground says what is laid.
     #[test]
-    fn a_tunnel_is_laid_only_where_it_gets_under_the_ground() {
+    fn a_lone_tunnel_is_bored_only_where_it_gets_under_the_ground() {
         let _g = crate::world_editor::FLOOR_TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
-        let floor = crate::world_editor::min_y();
         // The lowest floor, the bore over it and its roof: the ground has to lie over that.
-        let roof = floor + 1 + INTERIOR_HEIGHT + 1;
-        let on_floor = flat_editor(&xzbbox, floor + 2);
+        let roof = crate::world_editor::min_y() + 1 + INTERIOR_HEIGHT + 1;
+        let on_floor = flat_editor(&xzbbox, crate::world_editor::min_y() + 2);
         let bare = flat_editor(&xzbbox, roof);
         let covered = flat_editor(&xzbbox, roof + 1);
         use TrackLevel::{Surface, Tunnel};
         type Tags = [(&'static str, &'static str)];
-        let cases: &[(&Tags, Option<TrackLevel>)] = &[
-            (&[("railway", "subway")], Some(Tunnel)),
-            (&[("railway", "subway"), ("layer", "-1")], Some(Tunnel)),
-            (&[("railway", "subway"), ("tunnel", "yes")], Some(Tunnel)),
-            (&[("railway", "rail"), ("tunnel", "yes")], Some(Tunnel)),
+        // Tags, what they map, and what a way alone lays with no room under the ground.
+        let cases: &[(&Tags, Option<TrackLevel>, Option<TrackLevel>)] = &[
+            (
+                &[("railway", "subway"), ("tunnel", "yes")],
+                Some(Tunnel),
+                None,
+            ),
+            (TUNNEL, Some(Tunnel), None),
+            (
+                &[("railway", "subway"), ("layer", "-1")],
+                Some(Tunnel),
+                None,
+            ),
+            (
+                &[("railway", "subway"), ("location", "underground")],
+                Some(Tunnel),
+                None,
+            ),
+            (
+                &[
+                    ("railway", "light_rail"),
+                    ("subway", "yes"),
+                    ("level", "-2"),
+                ],
+                Some(Tunnel),
+                None,
+            ),
+            // A subway's default alone, or tags that open it to the sky: laid at grade.
+            (&[("railway", "subway")], Some(Tunnel), Some(Surface)),
             (
                 &[("railway", "light_rail"), ("subway", "yes")],
                 Some(Tunnel),
+                Some(Surface),
             ),
-            (&[("railway", "subway"), ("tunnel", "no")], Some(Surface)),
             (
-                &[("railway", "subway"), ("tunnel", "no"), ("cutting", "yes")],
+                &[("railway", "subway"), ("tunnel", "building_passage")],
+                Some(Tunnel),
+                Some(Surface),
+            ),
+            (
+                &[("railway", "subway"), ("cutting", "yes"), ("layer", "-1")],
+                Some(Tunnel),
+                Some(Surface),
+            ),
+            (
+                &[("railway", "subway"), ("embankment", "yes")],
+                Some(Tunnel),
+                Some(Surface),
+            ),
+            (
+                &[("railway", "subway"), ("tunnel", "no")],
+                Some(Surface),
                 Some(Surface),
             ),
             (
                 &[("railway", "subway"), ("bridge", "viaduct")],
                 Some(Surface),
+                Some(Surface),
             ),
-            (&[("railway", "rail"), ("layer", "-1")], Some(Surface)),
-            (&[("railway", "rail")], Some(Surface)),
-            (&[("railway", "platform"), ("tunnel", "yes")], None),
+            (
+                &[("railway", "rail"), ("layer", "-1")],
+                Some(Surface),
+                Some(Surface),
+            ),
+            (OPEN, Some(Surface), Some(Surface)),
+            (&[("railway", "platform"), ("tunnel", "yes")], None, None),
         ];
-        for (tags, mapped) in cases {
+        for (tags, mapped, cramped) in cases {
             let way = straight_rail(tags);
+            let elements = [ProcessedElement::Way(way.clone())];
+            let laid = |editor: &WorldEditor| laid_levels(&elements, editor).get(&1).copied();
             assert_eq!(track_level(&way), *mapped, "{tags:?} as mapped");
-            assert_eq!(laid_level(&way, &covered), *mapped, "{tags:?} with room");
-            let surface = mapped.filter(|&l| l == Surface);
-            assert_eq!(
-                laid_level(&way, &bare),
-                surface,
-                "{tags:?}, roof in the open"
-            );
-            assert_eq!(
-                laid_level(&way, &on_floor),
-                surface,
-                "{tags:?} on the floor"
-            );
+            assert_eq!(laid(&covered), *mapped, "{tags:?} with room");
+            assert_eq!(laid(&bare), *cramped, "{tags:?}, roof in the open");
+            assert_eq!(laid(&on_floor), *cramped, "{tags:?} on the floor");
         }
     }
 
-    /// A bore somewhere under a hill is dug along its whole way, as before.
+    /// Low ground with a hill over x 80..=120, read as terrain the way the generator does.
+    fn terrain_hill_editor(xzbbox: &XZBBox) -> WorldEditor<'_> {
+        let low = (crate::world_editor::min_y() + 2) as f32;
+        let heights: Vec<Vec<f32>> = (0..120)
+            .map(|_| {
+                (0..200)
+                    .map(|x| low + if (80..=120).contains(&x) { 20.0 } else { 0.0 })
+                    .collect()
+            })
+            .collect();
+        let ground = crate::ground::test_support::ground_with_water_over(heights, |_, _| false);
+        let mut editor = test_editor(xzbbox);
+        editor.set_ground(std::sync::Arc::new(ground));
+        editor
+    }
+
+    /// Room is found for a run of joined ways as a whole, so none of them ends blind.
     #[test]
-    fn a_tunnel_with_room_under_part_of_it_is_still_bored() {
+    fn a_run_with_room_under_one_way_is_bored_whole() {
         let _g = crate::world_editor::FLOOR_TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
-        let low = crate::world_editor::min_y() + 2;
-        let mut editor = test_editor(&xzbbox);
-        for x in -10..210 {
-            for z in 40..=60 {
-                let hill = if (35..=45).contains(&x) { 20 } else { 0 };
-                editor.register_road_surface_y(x, z, low + hill);
-            }
+        let editor = terrain_hill_editor(&xzbbox);
+        assert_eq!(editor.terrain_level(100, 50), Some(-42));
+        assert_eq!(editor.terrain_level(60, 50), Some(-62));
+        // Only the middle way lies under the hill; the last stands apart on low ground.
+        let elements = line_of(&[
+            (1, 10, 30, OPEN),
+            (2, 30, 70, TUNNEL),
+            (3, 70, 130, TUNNEL),
+            (4, 130, 160, TUNNEL),
+            (5, 165, 190, TUNNEL),
+        ]);
+        let laid = laid_levels(&elements, &editor);
+        let level = |id: u64| laid.get(&id).copied();
+        assert_eq!(level(1), Some(TrackLevel::Surface));
+        for id in 2..=4 {
+            assert_eq!(level(id), Some(TrackLevel::Tunnel), "way {id} of the run");
         }
-        let way = straight_rail(&[("railway", "rail"), ("tunnel", "yes")]);
-        assert_eq!(laid_level(&way, &editor), Some(TrackLevel::Tunnel));
+        assert_eq!(level(5), None, "a run of its own with no room");
+
+        let joins = RailJoins::build(&elements, |w| laid.get(&w.id).copied());
+        let bores = plan_rail_tunnels(&elements, &editor, &joins);
+        let mut planned: Vec<u64> = bores.keys().copied().collect();
+        planned.sort_unstable();
+        assert_eq!(planned, vec![2, 3, 4]);
+        let [_, end] = joins.ends(1);
+        assert!(end.shared && !end.meets_surface);
+        assert!(
+            joins.ends(2)[0].meets_surface,
+            "the run opens at its portal"
+        );
     }
 
-    /// The reported tube on the street: on flat ground two blocks over the world's floor a
-    /// subway was laid at the surface inside its shell. Nothing of it is built there now.
+    /// With no room anywhere a short run between open track is an underpass and stays in
+    /// the line at grade; a run ending under the ground, or a long one, is left out.
+    #[test]
+    fn a_run_with_no_room_is_an_underpass_at_grade_or_left_out() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let xzbbox = XZBBox::rect_from_xz_lengths(400.0, 120.0).unwrap();
+        let ground = crate::world_editor::min_y() + 2;
+        let fate = |pieces: &[Piece]| {
+            let editor = flat_editor(&xzbbox, ground);
+            let laid = laid_levels(&line_of(pieces), &editor);
+            let mut ids: Vec<(u64, TrackLevel)> = laid.into_iter().collect();
+            ids.sort_unstable_by_key(|l| l.0);
+            ids
+        };
+        use TrackLevel::Surface;
+        let subway: &[(&str, &str)] = &[("railway", "subway")];
+        // Open track either side, over two ways.
+        let under = fate(&[
+            (1, 10, 40, OPEN),
+            (2, 40, 60, TUNNEL),
+            (3, 60, 80, TUNNEL),
+            (4, 80, 120, OPEN),
+        ]);
+        assert_eq!(under, (1..=4).map(|id| (id, Surface)).collect::<Vec<_>>());
+        // An untagged subway laid at grade counts as open track for the tunnel between.
+        let metro = fate(&[
+            (1, 10, 40, subway),
+            (2, 40, 80, TUNNEL),
+            (3, 80, 120, subway),
+        ]);
+        assert_eq!(metro, (1..=3).map(|id| (id, Surface)).collect::<Vec<_>>());
+        // One portal only: the line goes under the ground and stays there.
+        assert_eq!(
+            fate(&[(1, 10, 40, OPEN), (2, 40, 80, TUNNEL)]),
+            vec![(1, Surface)]
+        );
+        assert_eq!(fate(&[(2, 40, 80, TUNNEL)]), vec![]);
+        // Too long for an underpass.
+        let long = UNDERPASS_MAX_CELLS as i32 + 40;
+        assert_eq!(
+            fate(&[
+                (1, 10, 40, OPEN),
+                (2, 40, long, TUNNEL),
+                (3, long, long + 30, OPEN)
+            ]),
+            vec![(1, Surface), (3, Surface)]
+        );
+    }
+
+    /// An underpass with no room is laid as open track, rail to rail with the line.
+    #[test]
+    fn an_underpass_with_no_room_keeps_the_line_whole() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
+        let ground = crate::world_editor::min_y() + 2;
+        let mut editor = flat_editor(&xzbbox, ground);
+        let elements = line_of(&[(1, 20, 60, OPEN), (2, 60, 90, TUNNEL), (3, 90, 130, OPEN)]);
+        let laid = laid_levels(&elements, &editor);
+        let mut joins = RailJoins::build(&elements, |w| laid.get(&w.id).copied());
+        joins.set_tunnels(plan_rail_tunnels(&elements, &editor, &joins));
+        let mut footprint = CoordinateBitmap::new_empty();
+        add_tunnel_footprint(&elements, &joins, &xzbbox, &mut footprint);
+        assert!(footprint.is_empty(), "nothing bored");
+        let mask = CoordinateBitmap::new(rail_mask_bbox());
+        for element in &elements {
+            let ProcessedElement::Way(way) = element else {
+                unreachable!()
+            };
+            assert!(run_joined(&mut editor, way, &mask, &joins).is_empty());
+        }
+        assert_eq!(rail_ys(&editor, 20..=130), vec![ground + 1; 111]);
+        for x in 55..=95 {
+            assert!(
+                (ground + 2..ground + 8).all(|y| !editor.block_exists_absolute(x, y, 50)),
+                "something over the rail at x={x}"
+            );
+        }
+    }
+
+    /// The reported tube on the street: a subway on the world's floor builds nothing now.
     #[test]
     fn a_subway_with_no_room_under_the_ground_is_left_out() {
         let _g = crate::world_editor::FLOOR_TEST_LOCK
@@ -3477,21 +3750,23 @@ mod tests {
         let ground = crate::world_editor::min_y() + 2;
         for tags in [
             &[("railway", "subway"), ("tunnel", "yes"), ("layer", "-4")][..],
-            &[("railway", "subway")],
-            &[("railway", "rail"), ("tunnel", "yes")],
+            &[("railway", "subway"), ("layer", "-1")],
+            TUNNEL,
         ] {
             let mut editor = flat_editor(&xzbbox, ground);
             let way = straight_rail(tags);
             let elements = [ProcessedElement::Way(way.clone())];
+            let laid = laid_levels(&elements, &editor);
+            let joins = RailJoins::build(&elements, |w| laid.get(&w.id).copied());
+            assert_eq!(joins.laid(1), Some(None));
 
             let mut footprint = CoordinateBitmap::new_empty();
-            add_tunnel_footprint(&elements, &editor, &xzbbox, &mut footprint);
+            add_tunnel_footprint(&elements, &joins, &xzbbox, &mut footprint);
             assert!(footprint.is_empty(), "{tags:?}: nothing to keep clear");
-            let joins = RailJoins::build(&elements, |w| laid_level(w, &editor));
             assert!(plan_rail_tunnels(&elements, &editor, &joins).is_empty());
 
-            let points =
-                run_collecting_tunnel_points(&mut editor, &way, &CoordinateBitmap::new(&xzbbox));
+            let mask = CoordinateBitmap::new(&xzbbox);
+            let points = run_joined(&mut editor, &way, &mask, &joins);
             assert!(points.is_empty(), "{tags:?}: nothing to carve");
             for x in 15..=65 {
                 for z in 45..=55 {
@@ -3506,7 +3781,7 @@ mod tests {
         }
     }
 
-    /// A surface track running into such a tunnel ends at its mouth and lays its own last rail.
+    /// Open track running into a tunnel that is left out ends at its mouth with its own rail.
     #[test]
     fn track_ends_where_its_tunnel_has_no_room() {
         let _g = crate::world_editor::FLOOR_TEST_LOCK
@@ -3515,23 +3790,17 @@ mod tests {
         let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
         let ground = crate::world_editor::min_y() + 2;
         let mut editor = flat_editor(&xzbbox, ground);
-        let ways = [
-            rail_between(1, (20, 1), (60, 2), &[("railway", "rail")]),
-            rail_between(
-                2,
-                (60, 2),
-                (120, 3),
-                &[("railway", "rail"), ("tunnel", "yes")],
-            ),
-        ];
-        let elements: Vec<ProcessedElement> =
-            ways.iter().cloned().map(ProcessedElement::Way).collect();
-        let mut joins = RailJoins::build(&elements, |w| laid_level(w, &editor));
+        let elements = line_of(&[(1, 20, 60, OPEN), (2, 60, 120, TUNNEL)]);
+        let laid = laid_levels(&elements, &editor);
+        let mut joins = RailJoins::build(&elements, |w| laid.get(&w.id).copied());
         joins.set_tunnels(plan_rail_tunnels(&elements, &editor, &joins));
         let [_, end] = joins.ends(1);
         assert!(end.owns && !end.shared, "the open track ends on its own");
         let mask = CoordinateBitmap::new(rail_mask_bbox());
-        for way in &ways {
+        for element in &elements {
+            let ProcessedElement::Way(way) = element else {
+                unreachable!()
+            };
             assert!(run_joined(&mut editor, way, &mask, &joins).is_empty());
         }
         assert_eq!(rail_ys(&editor, 20..=60), vec![ground + 1; 41]);
@@ -3569,9 +3838,9 @@ mod tests {
             ProcessedElement::Way(straight_rail(&[("railway", "platform"), ("tunnel", "yes")])),
             ProcessedElement::Way(straight_rail(&[("railway", "station"), ("subway", "yes")])),
         ];
-        let editor = test_editor(&xzbbox);
+        let joins = RailJoins::default();
         let mut footprint = CoordinateBitmap::new_empty();
-        add_tunnel_footprint(&non_tracks, &editor, &xzbbox, &mut footprint);
+        add_tunnel_footprint(&non_tracks, &joins, &xzbbox, &mut footprint);
         assert!(
             footprint.is_empty(),
             "platform and station ways do not allocate a tunnel footprint"
@@ -3583,7 +3852,7 @@ mod tests {
             ("railway", "rail"),
             ("tunnel", "yes"),
         ]))];
-        add_tunnel_footprint(&track, &editor, &xzbbox, &mut footprint);
+        add_tunnel_footprint(&track, &joins, &xzbbox, &mut footprint);
 
         assert!(
             footprint.contains(10, 10),
