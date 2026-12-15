@@ -67,7 +67,7 @@ const MARGIN_M: f64 = 40.0;
 /// Largest area the survey runs for, in square kilometres of source grid. Garden
 /// detail is a town-scale feature; past this the run is region-scale and the
 /// downloads would be too.
-const MAX_AREA_KM2: f64 = 16.0;
+pub const MAX_AREA_KM2: f64 = 25.0;
 
 /// The classified survey on the world's sampling grid (like the canopy map:
 /// equal latitude rows from the bbox's north edge, one cell per block).

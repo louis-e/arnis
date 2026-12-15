@@ -219,8 +219,8 @@ pub struct Args {
     /// (Bavaria, North Rhine-Westphalia, Brandenburg, France, the Netherlands, Luxembourg,
     /// Estonia, Latvia, Switzerland, much of the United States, parts of Canada). Off by
     /// default: the first run of an area downloads 50 to 330 MB a square kilometre.
-    /// The features below follow it. Never used for One World pieces, and skipped
-    /// for areas over 16 km² or past --lidar-max-mb.
+    /// The features below follow it. Skipped for areas over 25 km² (for a One World job,
+    /// its whole selection), past --lidar-max-mb, and in Live.
     #[arg(long = "lidar", default_value_t = false, action = ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub lidar: bool,
 
@@ -1450,8 +1450,8 @@ impl Args {
             None
         } else if !self.body.is_earth() {
             Some("it is the Earth's only".to_string())
-        } else if self.one_world {
-            Some("One World does not use it".to_string())
+        } else if self.live.tile {
+            Some("Live does not use it".to_string())
         } else if self.scale < LASER_MIN_SCALE {
             Some(format!(
                 "it needs a scale of {LASER_MIN_SCALE} or more, and this run's is {:.2}",

@@ -4007,7 +4007,7 @@ function refreshLidarRows() {
   const scale = parseFloat(document.getElementById('scale-value-slider')?.value ?? '1');
   const reason = why(
     [selectedCelestialBody === 'earth', 'reason_earth'],
-    [!isOneWorldEnabled(), 'reason_not_one_world'],
+    [!isLiveMode(), 'reason_live'],
     [!(scale < LASER_MIN_SCALE), 'reason_scale_laser'],
   );
   setSettingsRowAvailable('lidar-toggle', !reason, reason);

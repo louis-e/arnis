@@ -834,8 +834,17 @@ pub fn run_with(
 
     let side = units.iter().map(|u| u.size).max().unwrap_or(1);
     println!("One World: building {of} piece(s) of up to {side}x{side} regions");
-    // The extract is read once, here; each piece then cuts its own area from the bake.
+    // Laser data goes by the whole selection, so every piece of a large job does without.
     let mut argv = argv;
+    if args.lidar && selection.area_km2() > crate::survey::MAX_AREA_KM2 {
+        println!(
+            "Laser data skipped: the selection is {:.0} km², it is used for up to {:.0}",
+            selection.area_km2(),
+            crate::survey::MAX_AREA_KM2
+        );
+        argv = without_lidar(argv);
+    }
+    // The extract is read once, here; each piece then cuts its own area from the bake.
     if let Some(src) = crate::osm_pbf::Source::from_args(args).filter(|_| !args.skip_osm()) {
         match crate::osm_pbf::bake_for_job(&src, bake_area) {
             Err(e) if crate::osm_pbf::fallback_allowed(&src, crate::net::offline()) => {
@@ -1406,7 +1415,8 @@ pub fn run_with(
     if let Err(e) = crate::world_utils::touch_last_played(world_dir) {
         eprintln!("Warning: Failed to update LastPlayed: {e}");
     }
-    if args.world_border {
+    // A One World keeps the border it was given, as a single run does in `one_world::prepare`.
+    if args.world_border || manifest.world_border {
         one_world::apply_world_border(world_dir, &rect);
     }
     if skipped > 0 {
@@ -1669,6 +1679,27 @@ fn changed_options(a: &[String], b: &[String]) -> Vec<String> {
 }
 
 /// `argv` without the options `names` and their values, and without the `switches`.
+/// The command line without `--lidar`, in any of its forms.
+fn without_lidar(argv: Vec<OsString>) -> Vec<OsString> {
+    let mut out: Vec<OsString> = Vec::with_capacity(argv.len());
+    let mut after_flag = false;
+    for arg in argv {
+        let text = arg.to_string_lossy();
+        if std::mem::take(&mut after_flag) && (text == "true" || text == "false") {
+            continue;
+        }
+        if text == "--lidar" {
+            after_flag = true;
+            continue;
+        }
+        if text.starts_with("--lidar=") {
+            continue;
+        }
+        out.push(arg);
+    }
+    out
+}
+
 fn without_options(argv: Vec<OsString>, names: &[&str], switches: &[&str]) -> Vec<OsString> {
     let mut skip_value = false;
     argv.into_iter()
