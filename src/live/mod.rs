@@ -744,6 +744,48 @@ struct Player {
     seen: Instant,
     last_safe: Option<(f64, f64, f64)>,
     told: Option<Instant>,
+    /// The way the player last went, and when, so land ahead is built while the border holds them.
+    heading: Option<((f64, f64), Instant)>,
+}
+
+impl Player {
+    /// The velocity the build ahead goes by: the last heading for a while after stopping.
+    fn lead(&self, now: Instant) -> (f64, f64) {
+        if self.vx.hypot(self.vz) >= HEADING_SPEED {
+            return (self.vx, self.vz);
+        }
+        match self.heading {
+            Some(((hx, hz), at)) if now.duration_since(at) < HEADING_KEPT => {
+                (hx * HEADING_SPEED, hz * HEADING_SPEED)
+            }
+            _ => (self.vx, self.vz),
+        }
+    }
+}
+
+/// Blocks a second from which a player counts as going somewhere.
+const HEADING_SPEED: f64 = 3.0;
+const HEADING_KEPT: Duration = Duration::from_secs(20);
+
+/// Tile workers for this machine: more cores take more, as far as the memory holds them
+/// beside the server.
+fn tile_workers(cores: usize, available_mb: u64) -> usize {
+    const SERVER_MB: u64 = 4096;
+    const TILE_MB: u64 = 1536;
+    let by_cores = match cores {
+        0..=5 => 1,
+        6..=11 => 2,
+        12..=15 => 3,
+        _ => 4,
+    };
+    let by_memory = (available_mb.saturating_sub(SERVER_MB) / TILE_MB).max(1) as usize;
+    by_cores.min(by_memory)
+}
+
+fn available_mb() -> u64 {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    sys.available_memory() / (1024 * 1024)
 }
 
 /// Everything the running session works on.
@@ -1337,11 +1379,10 @@ fn run(cfg: Config, mut args: Args, reporter: &Reporter) -> Result<(), String> {
 
     let view = cfg.view_distance.clamp(4, 32) as i32;
     let margin = view + 4;
-    let workers_n = if std::thread::available_parallelism().map_or(4, |n| n.get()) >= 6 {
-        2
-    } else {
-        1
-    };
+    let workers_n = tile_workers(
+        std::thread::available_parallelism().map_or(4, |n| n.get()),
+        available_mb(),
+    );
     let flags = tiles::tile_flags(&args, &manifest);
     let next_map = crate::map_item::next_map_id(&WorldLayout::of(&world_dir).maps_dir(&world_dir));
     let workers = tiles::Workers::new(
@@ -1473,6 +1514,7 @@ fn play(
     }
     install_live_pack(&world_dir)?;
     let (rules, cheats) = world_rules(&world_dir);
+    let saved_ops = Ops::load(&world_dir);
     let preferred = cfg.port.or(Some(lan::DEFAULT_PORT));
     // Open to the network, players join through the relay and the server keeps to loopback.
     let mut lan = cfg.lan.then(|| lan::Lan::bind(preferred)).transpose()?;
@@ -1516,6 +1558,7 @@ fn play(
         rcon_password: &password,
         view_distance: cfg.view_distance.clamp(4, 32),
         rules: &rules,
+        ops: if cheats { &saved_ops } else { "[]" },
     };
     // The server takes the lock itself.
     drop(lock.take());
@@ -1575,6 +1618,7 @@ fn play(
         positions,
         &address,
         lan.as_ref(),
+        Ops::watch(&world_dir, &dir, &saved_ops),
     );
     // `/stop` typed in the game ends the session like the Stop button.
     let result = match result {
@@ -1659,6 +1703,72 @@ fn land(
 const TELEPORT_PATIENCE: Duration = Duration::from_secs(300);
 
 /// Moves the border to `sq`, through the live pack's function where it loaded.
+/// The world's ops, kept in the world between sessions since the server's folder is shared.
+struct Ops {
+    world_file: PathBuf,
+    server_file: PathBuf,
+    saved: String,
+    any: bool,
+    checked: Instant,
+}
+
+impl Ops {
+    fn path(world_dir: &Path) -> PathBuf {
+        world_dir.join("arnis_one_world").join("live_ops.json")
+    }
+
+    /// The saved ops.json, `[]` where there is none.
+    fn load(world_dir: &Path) -> String {
+        fs::read_to_string(Self::path(world_dir))
+            .ok()
+            .filter(|t| serde_json::from_str::<Vec<serde_json::Value>>(t).is_ok())
+            .unwrap_or_else(|| "[]".to_string())
+    }
+
+    fn watch(world_dir: &Path, server_dir: &Path, saved: &str) -> Self {
+        Self {
+            world_file: Self::path(world_dir),
+            server_file: server_dir.join("ops.json"),
+            saved: saved.to_string(),
+            any: ops_count(saved) > 0,
+            checked: Instant::now(),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.any
+    }
+
+    fn claimed(&mut self) {
+        self.any = true;
+    }
+
+    /// Copies the server's ops.json into the world when it changed, at most every few seconds.
+    fn keep(&mut self) {
+        if self.checked.elapsed() < Duration::from_secs(5) {
+            return;
+        }
+        self.checked = Instant::now();
+        let Ok(now) = fs::read_to_string(&self.server_file) else {
+            return;
+        };
+        if now == self.saved || serde_json::from_str::<Vec<serde_json::Value>>(&now).is_err() {
+            return;
+        }
+        if let Some(dir) = self.world_file.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        if crate::world_utils::replace_file_atomically(&self.world_file, now.as_bytes()).is_ok() {
+            self.any = ops_count(&now) > 0 || self.any;
+            self.saved = now;
+        }
+    }
+}
+
+fn ops_count(json: &str) -> usize {
+    serde_json::from_str::<Vec<serde_json::Value>>(json).map_or(0, |v| v.len())
+}
+
 fn set_border(
     rcon: &mut rcon::Rcon,
     use_function: &mut bool,
@@ -1690,6 +1800,7 @@ fn session_loop(
     positions: &[(f64, f64)],
     address: &str,
     lan: Option<&lan::Lan>,
+    mut ops: Ops,
 ) -> Result<(), String> {
     let fallback = positions.first().copied();
     let reporter = live.reporter;
@@ -1770,10 +1881,17 @@ fn session_loop(
             last_list = tick;
             names = rcon::parse_list(&rcon.cmd("list")?);
             for name in &names {
-                // Commands stay with this computer: a player from elsewhere gets them by /op.
-                if cheats && !opped.contains(name) && lan.is_none_or(|l| l.logged_in_here(name)) {
+                // Commands stay with the host. Through the LAN relay that is anyone logging in
+                // from this computer; on loopback alone, where a tunnel looks local too, the
+                // first player in a world with no ops. Others get them by /op, which is kept.
+                let host = match lan {
+                    Some(l) => l.logged_in_here(name),
+                    None => !ops.any(),
+                };
+                if cheats && !opped.contains(name) && host {
                     let _ = rcon.cmd(&format!("op {name}"));
                     opped.insert(name.clone());
+                    ops.claimed();
                 }
                 if joined.insert(name.clone()) {
                     {
@@ -1800,6 +1918,9 @@ fn session_loop(
             }
         }
 
+        if cheats {
+            ops.keep();
+        }
         let now = Instant::now();
         let waiting_to_land: Vec<String> = landing.keys().cloned().collect();
         for name in waiting_to_land {
@@ -1828,6 +1949,7 @@ fn session_loop(
                 seen: now,
                 last_safe: None,
                 told: None,
+                heading: None,
             });
             let dt = now.duration_since(entry.seen).as_secs_f64().max(0.05);
             let (dx, dz) = (p.x - entry.x, p.z - entry.z);
@@ -1838,6 +1960,10 @@ fn session_loop(
             } else {
                 entry.vx = 0.7 * entry.vx + 0.3 * dx / dt;
                 entry.vz = 0.7 * entry.vz + 0.3 * dz / dt;
+                let speed = entry.vx.hypot(entry.vz);
+                if speed >= HEADING_SPEED {
+                    entry.heading = Some(((entry.vx / speed, entry.vz / speed), now));
+                }
             }
             entry.x = p.x;
             entry.y = p.y;
@@ -1962,11 +2088,14 @@ fn session_loop(
         }
         let movers: Vec<plan::Mover> = players
             .values()
-            .map(|p| plan::Mover {
-                x: p.x,
-                z: p.z,
-                vx: p.vx,
-                vz: p.vz,
+            .map(|p| {
+                let (vx, vz) = p.lead(now);
+                plan::Mover {
+                    x: p.x,
+                    z: p.z,
+                    vx,
+                    vz,
+                }
             })
             .collect();
         // A teleport's land comes first.
@@ -2155,6 +2284,52 @@ mod tests {
             let want = if bordered { 512.0 } else { VANILLA_BORDER };
             assert_eq!(border_size(&world), want);
         }
+    }
+
+    #[test]
+    fn workers_follow_cores_and_memory() {
+        assert_eq!(tile_workers(4, 32_000), 1);
+        assert_eq!(tile_workers(8, 32_000), 2);
+        assert_eq!(tile_workers(16, 32_000), 4);
+        assert_eq!(tile_workers(16, 7_000), 1);
+        assert_eq!(tile_workers(16, 1_000), 1);
+    }
+
+    #[test]
+    fn a_player_held_at_the_border_keeps_its_heading() {
+        let now = Instant::now();
+        let mut p = Player {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            vx: 0.0,
+            vz: 0.0,
+            seen: now,
+            last_safe: None,
+            told: None,
+            heading: Some(((1.0, 0.0), now)),
+        };
+        assert_eq!(p.lead(now), (HEADING_SPEED, 0.0));
+        assert_eq!(p.lead(now + HEADING_KEPT), (0.0, 0.0));
+        p.vz = 10.0;
+        assert_eq!(p.lead(now), (0.0, 10.0));
+    }
+
+    #[test]
+    fn ops_go_into_the_world_and_come_back() {
+        let world = tempfile::tempdir().unwrap();
+        let server = tempfile::tempdir().unwrap();
+        assert_eq!(Ops::load(world.path()), "[]");
+        let mut ops = Ops::watch(world.path(), server.path(), "[]");
+        assert!(!ops.any());
+        let op = r#"[{"uuid":"0","name":"host","level":4,"bypassesPlayerLimit":false}]"#;
+        fs::write(server.path().join("ops.json"), op).unwrap();
+        ops.checked = Instant::now() - Duration::from_secs(10);
+        ops.keep();
+        assert!(ops.any());
+        assert_eq!(Ops::load(world.path()), op);
+        let next = Ops::watch(world.path(), server.path(), &Ops::load(world.path()));
+        assert!(next.any());
     }
 
     #[test]
