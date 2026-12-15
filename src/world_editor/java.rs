@@ -674,9 +674,15 @@ fn write_region_to_disk(
     let slots = region_slots(region_to_modify, (region_x, region_z), mode, void_world);
     let mut lod = voxy.map(|writer| {
         let (min_y, max_y) = region_content_span(region_to_modify);
+        let tall_world = crate::world_editor::world_max_y() > crate::world_editor::DEFAULT_MAX_Y;
         let sky = crate::voxy::Sky {
-            tall_world: crate::world_editor::world_max_y() > crate::world_editor::DEFAULT_MAX_Y,
-            top_block_section: region_top_block_section(region_to_modify, &base_sections),
+            tall_world,
+            // Only a tall world asks whether a region reaches past the vanilla top.
+            top_block_section: if tall_world {
+                region_top_block_section(region_to_modify, &base_sections)
+            } else {
+                i32::MIN
+            },
         };
         writer.region_lod(
             min_y,
@@ -912,7 +918,8 @@ fn region_content_span(region: &super::common::RegionToModify) -> (i32, i32) {
     (min_y, max_y + 1)
 }
 
-/// The highest section holding a block in a region, the filler's included.
+/// The highest section past the vanilla top holding a block in a region, the filler's included,
+/// or `i32::MIN` where none does.
 fn region_top_block_section(region: &super::common::RegionToModify, filler: &[Section]) -> i32 {
     let holds_block = |s: &super::common::SectionToModify| {
         s.storage.iter().any(|b| b != crate::block_definitions::AIR)
@@ -921,7 +928,9 @@ fn region_top_block_section(region: &super::common::RegionToModify, filler: &[Se
         .chunks
         .values()
         .flat_map(|chunk| chunk.sections.iter())
-        .filter(|(_, section)| holds_block(section))
+        .filter(|&(y, section)| {
+            i32::from(y) > crate::voxy::VANILLA_TOP_SECTION && holds_block(section)
+        })
         .map(|(y, _)| i32::from(y));
     let filler = filler
         .iter()
@@ -931,7 +940,8 @@ fn region_top_block_section(region: &super::common::RegionToModify, filler: &[Se
                 .iter()
                 .any(|p| !crate::voxy::is_air_name(&p.name))
         })
-        .map(|s| i32::from(s.y));
+        .map(|s| i32::from(s.y))
+        .filter(|&y| y > crate::voxy::VANILLA_TOP_SECTION);
     area.chain(filler).max().unwrap_or(i32::MIN)
 }
 

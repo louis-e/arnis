@@ -24,7 +24,7 @@ mod mapper;
 mod rocks;
 
 pub use existing::from_existing;
-pub(crate) use lod::{mark_live, LiveSections, RegionLod, Sky};
+pub(crate) use lod::{mark_live, LiveSections, RegionLod, Sky, VANILLA_TOP_SECTION};
 pub(crate) use mapper::is_air_name;
 
 use fnv::FnvHashSet;

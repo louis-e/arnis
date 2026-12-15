@@ -30,7 +30,7 @@ pub(crate) const SECTION_VOLUME: usize = 32 * 32 * 32;
 pub(crate) const MAX_LOD: usize = 4;
 
 /// Highest chunk section of the vanilla build range (Y 304 to 319).
-const VANILLA_TOP_SECTION: i32 = 19;
+pub(crate) const VANILLA_TOP_SECTION: i32 = 19;
 
 /// Offsets of each mip level inside the per-chunk-section scratch pyramid.
 const MIP_OFFSETS: [usize; 5] = [0, 4096, 4096 + 512, 4096 + 512 + 64, 4096 + 512 + 64 + 8];
