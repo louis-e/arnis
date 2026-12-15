@@ -1089,9 +1089,14 @@ fn mapped_underground(way: &ProcessedWay) -> bool {
 /// A highway area under cover below the street: a concourse, not a sunken open plaza.
 pub(crate) fn area_under_ground(tags: &HashMap<String, String>) -> bool {
     let tag = |k: &str| tags.get(k).map(String::as_str);
+    // The level says how deep; without one the layer does.
+    let deep = match tag("level") {
+        Some(_) => below_street_level(tags),
+        None => tag("layer").is_some_and(|l| l.trim().parse::<f64>().is_ok_and(|l| l < 0.0)),
+    };
     tag("location") == Some("underground")
         || tag("tunnel") == Some("yes")
-        || (below_street_level(tags)
+        || (deep
             && ["indoor", "covered", "tunnel"]
                 .iter()
                 .any(|k| tag(k).is_some_and(|v| v != "no")))
@@ -7875,6 +7880,9 @@ mod tests {
             &[("level", "-1"), ("indoor", "yes")],
             &[("level", "-1.5"), ("covered", "yes")],
             &[("level", "-1"), ("tunnel", "passage")],
+            &[("layer", "-1"), ("tunnel", "passage")],
+            &[("layer", "-1"), ("indoor", "yes")],
+            &[("layer", "-2"), ("covered", "yes")],
             &[
                 ("layer", "-1"),
                 ("level", "-1"),
@@ -7895,6 +7903,8 @@ mod tests {
             &[("tunnel", "passage")],
             &[("covered", "yes")],
             &[("level", "0"), ("indoor", "yes")],
+            &[("level", "0"), ("layer", "-1"), ("covered", "yes")],
+            &[("layer", "1"), ("covered", "yes")],
         ] {
             assert!(!area_under_ground(&tags_of(tags)), "{tags:?}");
         }
