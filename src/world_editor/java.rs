@@ -686,28 +686,36 @@ fn write_region_to_disk(
                     let chunk_z = sz * 2 + dz;
                     let abs_chunk_x = chunk_x + (region_x * 32);
                     let abs_chunk_z = chunk_z + (region_z * 32);
-                    let (sections, other, lighting, span) =
-                        match slots[slot_index(chunk_x, chunk_z)] {
-                            SlotWrite::Skip => continue,
-                            SlotWrite::Chunk(chunk_to_modify) => {
-                                let sections: Vec<Section> = chunk_to_modify.sections().collect();
-                                let span = chunk_section_span(&sections);
-                                let lighting =
-                                    bake_lighting.then(|| compute_chunk_lighting(&sections, span));
-                                (
-                                    sections,
-                                    strip_orphan_block_entities(chunk_to_modify),
-                                    lighting,
-                                    span,
-                                )
+                    let (sections, other, lighting, span) = match slots
+                        [slot_index(chunk_x, chunk_z)]
+                    {
+                        SlotWrite::Skip => {
+                            // The void generator makes this one: open air, which Distant
+                            // Horizons would otherwise estimate as a sea up to Y -63.
+                            if let Some(lod) = dh_lod.as_mut().filter(|_| void_world && !merge) {
+                                lod.ingest_void_chunk(abs_chunk_x, abs_chunk_z);
                             }
-                            SlotWrite::Filler => (
-                                base_sections.to_vec(),
-                                FnvHashMap::default(),
-                                base_lighting.clone(),
-                                (base_min_y, base_max_y),
-                            ),
-                        };
+                            continue;
+                        }
+                        SlotWrite::Chunk(chunk_to_modify) => {
+                            let sections: Vec<Section> = chunk_to_modify.sections().collect();
+                            let span = chunk_section_span(&sections);
+                            let lighting =
+                                bake_lighting.then(|| compute_chunk_lighting(&sections, span));
+                            (
+                                sections,
+                                strip_orphan_block_entities(chunk_to_modify),
+                                lighting,
+                                span,
+                            )
+                        }
+                        SlotWrite::Filler => (
+                            base_sections.to_vec(),
+                            FnvHashMap::default(),
+                            base_lighting.clone(),
+                            (base_min_y, base_max_y),
+                        ),
+                    };
 
                     let biome_names = crate::biome::chunk_biome_names(
                         abs_chunk_x,
@@ -2405,6 +2413,68 @@ mod merge_tests {
         .unwrap();
     }
 
+    /// In a void world the chunks left to the generator still reach the LOD, as open air, so
+    /// every section of the region is written whole.
+    #[test]
+    fn a_void_region_gives_distant_horizons_every_section() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let writer = crate::distant_horizons::DhWriter::create(dir.path()).unwrap();
+        let region = region_with(&[(5, 5)], STONE);
+        write_region_to_disk(
+            dir.path(),
+            &llbbox(),
+            None,
+            false,
+            true,
+            None,
+            None,
+            Some(&writer),
+            0,
+            0,
+            &region,
+            &RegionWriteMode::Fresh,
+            (0, 0),
+            None,
+        )
+        .unwrap();
+        writer
+            .finish(crate::distant_horizons::Surroundings::Void)
+            .unwrap();
+        let conn =
+            rusqlite::Connection::open(dir.path().join("data").join("DistantHorizons.sqlite"))
+                .unwrap();
+        let in_region: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM FullData WHERE DetailLevel <= 3 AND PosX >= 0 AND PosZ >= 0 AND PosX < (8 >> DetailLevel) AND PosZ < (8 >> DetailLevel)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(in_region, 85);
+        // No section holds a column Distant Horizons would estimate.
+        let mut stmt = conn
+            .prepare("SELECT ColumnGenerationStep FROM FullData WHERE DetailLevel <= 3 AND PosX >= 0 AND PosZ >= 0 AND PosX < (8 >> DetailLevel) AND PosZ < (8 >> DetailLevel)")
+            .unwrap();
+        let steps: Vec<Vec<u8>> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for blob in steps {
+            let steps = zstd::stream::decode_all(blob.as_slice()).unwrap();
+            assert_eq!(steps.len(), 4096);
+            assert!(steps.iter().all(|&s| s != 0), "a column was left empty");
+        }
+        // Only the area's chunk reached the region file.
+        let mca = dir.path().join("region").join("r.0.0.mca");
+        let mut file = fastanvil::Region::from_stream(std::fs::File::open(mca).unwrap()).unwrap();
+        assert!(file.read_chunk(5, 5).unwrap().is_some());
+        assert!(file.read_chunk(0, 0).unwrap().is_none());
+    }
+
     /// LODs from the region files of a world on disk: a database appears, no region changes.
     #[test]
     fn dh_lod_only_touches_no_region() {
@@ -2423,8 +2493,13 @@ mod merge_tests {
             std::fs::metadata(&mca).unwrap().modified().unwrap(),
         );
 
-        let summary =
-            crate::distant_horizons::from_existing(dir.path(), (-64, 319), &|| false).unwrap();
+        let summary = crate::distant_horizons::from_existing(
+            dir.path(),
+            (-64, 319),
+            crate::distant_horizons::Surroundings::Void,
+            &|| false,
+        )
+        .unwrap();
         assert!(summary.sections > 0, "LOD rows written");
         assert!(dir
             .path()
@@ -2439,6 +2514,7 @@ mod merge_tests {
         assert!(crate::distant_horizons::from_existing(
             tempfile::tempdir().unwrap().path(),
             (-64, 319),
+            crate::distant_horizons::Surroundings::Void,
             &|| false
         )
         .is_err());

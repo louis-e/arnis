@@ -1442,8 +1442,13 @@ pub fn upkeep(world_dir: &Path, upkeep: Upkeep, in_run: bool) -> Vec<Result<Stri
         say("Building the Distant Horizons LOD cache...");
         let started = std::time::Instant::now();
         let built = match Manifest::load(world_dir) {
-            Ok(Some(m)) => crate::distant_horizons::from_existing(world_dir, m.y_range(), &stop)
-                .map_err(|e| e.to_string()),
+            Ok(Some(m)) => crate::distant_horizons::from_existing(
+                world_dir,
+                m.y_range(),
+                crate::distant_horizons::Surroundings::Void,
+                &stop,
+            )
+            .map_err(|e| e.to_string()),
             Ok(None) => Err(format!("{} is not a One World.", world_dir.display())),
             Err(e) => Err(e),
         };

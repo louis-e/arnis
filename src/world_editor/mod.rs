@@ -3950,7 +3950,16 @@ impl<'a> WorldEditor<'a> {
         let Some(dh) = self.dh.take() else {
             return;
         };
-        match dh.finish() {
+        let around = if self.void_world {
+            crate::distant_horizons::Surroundings::Void
+        } else {
+            // The superflat template's top layer, which the generator lifts to the base.
+            crate::distant_horizons::Surroundings::Plane {
+                y: common::base_chunk_y(),
+                block: crate::block_definitions::GRASS_BLOCK,
+            }
+        };
+        match dh.finish(around) {
             Ok(summary) => {
                 println!(
                     "  Distant Horizons LOD: {} sections, {:.1} MB",
