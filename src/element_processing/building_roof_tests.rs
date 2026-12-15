@@ -636,9 +636,9 @@ fn house_chimneys_show_at_most_two_blocks_under_the_cap() {
     let xz = editor_box();
     let free = FnvHashSet::default();
     let walls: FnvHashSet<(i32, i32)> = (0..40).flat_map(|z| [(9, z), (24, z)]).collect();
-    // One crest row, two, and a hip whose ridge line falls off at its ends.
-    for (depth, hipped) in [(8, false), (9, false), (9, true)] {
-        let cells = rect_cells(10, 10, 14, depth);
+    // Two crest rows, one, a hip, and a small hip whose stacks can stand a cell below the ridge.
+    for (width, depth, hipped) in [(14, 8, false), (14, 9, false), (14, 9, true), (7, 7, true)] {
+        let cells = rect_cells(10, 10, width, depth);
         let mut config = roof_config(&cells);
         config.building_height = 8;
         let mut roof = test_editor(&xz);

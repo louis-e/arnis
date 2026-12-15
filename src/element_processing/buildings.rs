@@ -22984,7 +22984,7 @@ fn gable_ridge(
 }
 
 /// Stacks on the gable walls at the ends of the ridge, a block above it with a pot per flue.
-/// On a party wall the stack is shared, and both houses agree on it by its place.
+/// On a party wall the stack is shared, a block taller, and both houses agree on it by its place.
 fn generate_gable_chimneys(
     editor: &mut WorldEditor,
     surface: &RoofSurface,
@@ -23003,7 +23003,7 @@ fn generate_gable_chimneys(
         return false;
     }
     let mut rng = element_rng(element_id ^ 0xC41E_0000_0000_0005);
-    // The old height roll, still drawn so the same stacks stand.
+    // Drawn so later rolls match.
     let _ = rng.random_bool(0.5);
     let mut placed = false;
     for d in [step, (-step.0, -step.1)] {
@@ -23014,8 +23014,7 @@ fn generate_gable_chimneys(
         let shared = cells
             .iter()
             .any(|c| (1..=2).any(|k| party.contains(&(c.0 + d.0 * k, c.1 + d.1 * k))));
-        // A shared stack is rolled from the wall, so both houses build the same one, a block
-        // taller to clear a neighbour's roof that may sit a block higher.
+        // Rolled from the wall so both houses agree; a block taller to clear the neighbour's roof.
         let (wanted, top) = if shared {
             let key = cells
                 .iter()
@@ -23240,7 +23239,7 @@ fn generate_chimney(
     let base = roof_base + abs_terrain_offset;
     for i in picks {
         let (x, z) = row[i.min(n - 1)];
-        // The old height roll, still drawn so the caps stay as they were.
+        // Drawn so later rolls match.
         let _ = rng.random_range(1..=2);
         let top = surface[&(x, z)] + 1 + abs_terrain_offset;
         for y in base + 1..=top {
