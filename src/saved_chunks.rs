@@ -16,6 +16,8 @@ const DEFAULT_BIOME: &str = "minecraft:plains";
 pub(crate) struct SavedChunk {
     pub sections: Vec<Section>,
     pub biomes: [&'static str; 16],
+    /// The DataVersion its block names are written for.
+    pub data_version: Option<i32>,
 }
 
 /// A slot of a region file. A chunk the game has not finished generating counts as absent.
@@ -113,6 +115,13 @@ impl SavedRegion {
         self.read(x, z, block_ys)
     }
 
+    /// The lowest section of the dimension, as the chunk at local `(x, z)` records it.
+    pub fn min_section(&self, x: i32, z: i32) -> Saved<i32> {
+        self.read(x, z, |nbt| {
+            fastnbt::from_bytes::<ChunkFloor>(nbt).ok().map(|c| c.y_pos)
+        })
+    }
+
     fn read<T>(&self, x: i32, z: i32, parse: impl Fn(&[u8]) -> Option<Option<T>>) -> Saved<T> {
         let raw = match &self.entries[slot_index(x, z)] {
             None => return Saved::Absent,
@@ -162,8 +171,16 @@ fn decompress(version: u8, data: &[u8]) -> io::Result<Vec<u8>> {
 struct ChunkNbt {
     #[serde(rename = "Status")]
     status: Option<String>,
+    #[serde(rename = "DataVersion")]
+    data_version: Option<i32>,
     #[serde(default)]
     sections: Vec<SectionNbt>,
+}
+
+#[derive(Deserialize)]
+struct ChunkFloor {
+    #[serde(rename = "yPos")]
+    y_pos: Option<i32>,
 }
 
 /// Arnis and the game write `minecraft:full`; older saves wrote `full`.
@@ -233,7 +250,11 @@ struct Container {
 /// `keep_air` keeps the sections that hold only air. `None` when it does not parse,
 /// `Some(None)` for a chunk not fully generated.
 fn parse(nbt: &[u8], keep_air: bool) -> Option<Option<SavedChunk>> {
-    let ChunkNbt { status, sections } = fastnbt::from_bytes(nbt).ok()?;
+    let ChunkNbt {
+        status,
+        data_version,
+        sections,
+    } = fastnbt::from_bytes(nbt).ok()?;
     if !is_full(status.as_deref()) {
         return Some(None);
     }
@@ -267,6 +288,7 @@ fn parse(nbt: &[u8], keep_air: bool) -> Option<Option<SavedChunk>> {
     Some(Some(SavedChunk {
         sections: out,
         biomes,
+        data_version,
     }))
 }
 

@@ -24,9 +24,10 @@ mod mapper;
 mod rocks;
 
 pub use existing::from_existing;
-pub(crate) use lod::{mark_live, LiveSections, RegionLod};
+pub(crate) use lod::{mark_live, LiveSections, RegionLod, Sky};
 pub(crate) use mapper::is_air_name;
 
+use fnv::FnvHashSet;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{BufWriter, Read};
@@ -175,6 +176,10 @@ struct Wal {
     error: Option<std::io::Error>,
     sections: u64,
     bytes: u64,
+    /// Sections a region wants beside its content in a neighbouring region.
+    edge_wants: FnvHashSet<i64>,
+    /// Sections written where a neighbouring region may want them.
+    edge_written: FnvHashSet<i64>,
 }
 
 impl Wal {
@@ -258,6 +263,8 @@ impl VoxyWriter {
                 error: None,
                 sections: 0,
                 bytes: 0,
+                edge_wants: FnvHashSet::default(),
+                edge_written: FnvHashSet::default(),
             }),
             mapper: Mutex::new(Mapper::new(crate::world_editor::java::chunk_data_version())),
         }))
@@ -269,14 +276,20 @@ impl VoxyWriter {
         min_section_y: i32,
         max_section_y: i32,
         live: LiveSections,
+        sky: Sky,
     ) -> RegionLod<'_> {
-        RegionLod::new(self, min_section_y, max_section_y, live)
+        RegionLod::new(self, min_section_y, max_section_y, live, sky)
     }
 
-    /// Registers a blockstate, returning its voxy id and light dampening.
-    pub(crate) fn intern_block(&self, key: &str, item: &PaletteItem) -> (u32, u8) {
+    /// Registers a blockstate named for `version`, returning its voxy id and light dampening.
+    pub(crate) fn intern_block(
+        &self,
+        key: &str,
+        item: &PaletteItem,
+        version: Option<i32>,
+    ) -> (u32, u8) {
         let mut mapper = self.mapper.lock().unwrap_or_else(|p| p.into_inner());
-        let id = mapper.block_id(key, item);
+        let id = mapper.block_id(key, item, version);
         let opacity = mapper.opacity_table()[id as usize];
         (id, opacity)
     }
@@ -294,6 +307,18 @@ impl VoxyWriter {
         let mut wal = self.wal.lock().unwrap_or_else(|p| p.into_inner());
         wal.put(rocks::CF_WORLD_SECTIONS, &key.to_be_bytes(), compressed);
         wal.sections += 1;
+        if lod::is_edge_section(key) {
+            wal.edge_written.insert(key);
+        }
+    }
+
+    /// Notes sections beside a region's content that belong to its neighbours.
+    pub(crate) fn want_edge_sections(&self, keys: Vec<i64>) {
+        if keys.is_empty() {
+            return;
+        }
+        let mut wal = self.wal.lock().unwrap_or_else(|p| p.into_inner());
+        wal.edge_wants.extend(keys);
     }
 
     /// Latch a failure from a region thread; surfaced by [`Self::finish`].
@@ -308,6 +333,18 @@ impl VoxyWriter {
     /// makes the directory a database RocksDB will open.
     pub fn finish(&self) -> Result<(u64, u64), std::io::Error> {
         let mut wal = self.wal.lock().unwrap_or_else(|p| p.into_inner());
+        // Wanted sections no neighbour wrote hold no block there: open air under the sky.
+        let mut missing: Vec<i64> = wal
+            .edge_wants
+            .difference(&wal.edge_written)
+            .copied()
+            .collect();
+        missing.sort_unstable();
+        for key in missing {
+            let blob = zstd::bulk::compress(&lod::open_air_section(key), ZSTD_LEVEL)?;
+            wal.put(rocks::CF_WORLD_SECTIONS, &key.to_be_bytes(), &blob);
+            wal.sections += 1;
+        }
         {
             let mapper = self.mapper.lock().unwrap_or_else(|p| p.into_inner());
             for record in mapper.records() {
