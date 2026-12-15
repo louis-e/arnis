@@ -820,16 +820,17 @@ pub fn generate_highways(
         if let Some(cars) = editor.car_network() {
             cars.place_way(editor, way.id);
         }
-        // A way with no room to be bored falls through and renders at grade.
+        // A way with no room to be bored falls through and renders at grade, unless the map
+        // keeps it under the ground.
         if renders_as_highway_tunnel(way)
-            && generate_highway_tunnel_shell(
+            && (generate_highway_tunnel_shell(
                 editor,
                 way,
                 args,
                 tunnel_internal_endpoints,
                 tunnel_portals,
                 tunnel_cells,
-            )
+            ) || mapped_underground(way))
         {
             return;
         }
@@ -1063,18 +1064,39 @@ fn renders_as_highway_tunnel(way: &ProcessedWay) -> bool {
     {
         return false;
     }
-    if way
-        .tags
-        .get("level")
-        .and_then(|l| l.parse::<i32>().ok())
-        .is_some_and(|l| l < 0)
-    {
+    if below_street_level(&way.tags) {
         return false;
     }
     !matches!(
         way.tags.get("highway").map(String::as_str),
         Some("street_lamp" | "crossing" | "bus_stop" | "proposed" | "construction" | "razed")
     )
+}
+
+/// Indoor mapping under the street: every `level` listed lies below 0, as `-2` or `-1.5;-1`.
+/// Stairs listing 0 too come up to the street and are drawn.
+pub(crate) fn below_street_level(tags: &HashMap<String, String>) -> bool {
+    tags.get("level").is_some_and(|levels| {
+        levels
+            .split(';')
+            .all(|l| l.trim().parse::<f64>().is_ok_and(|l| l < 0.0))
+    })
+}
+
+/// A tunnel the map says lies under the ground, which with no room to bore is left out
+/// rather than drawn at grade.
+fn mapped_underground(way: &ProcessedWay) -> bool {
+    way.tags.get("location").map(String::as_str) == Some("underground")
+}
+
+/// Whether the map puts a highway area under the ground: below level 0, underground or in
+/// a tunnel. A passage through a building is at the street's grade.
+fn area_under_ground(tags: &HashMap<String, String>) -> bool {
+    below_street_level(tags)
+        || tags.get("location").map(String::as_str) == Some("underground")
+        || tags
+            .get("tunnel")
+            .is_some_and(|t| t != "no" && t != "building_passage")
 }
 
 // Endpoints shared by 2+ tunnel ways; these stay at depth instead of ramping up.
@@ -2377,6 +2399,10 @@ fn generate_highways_internal(
             let ProcessedElement::Way(way) = element else {
                 return;
             };
+            // A concourse under the street is no square on it.
+            if area_under_ground(&way.tags) {
+                return;
+            }
 
             // Handle areas like pedestrian plazas. Unified surface handling
             // via the shared surfaces module.
@@ -2410,10 +2436,8 @@ fn generate_highways_internal(
             let layer_value = layer_value_effective;
 
             // Skip if 'level' is negative in the tags (indoor mapping)
-            if let Some(level) = element.tags().get("level") {
-                if level.parse::<i32>().unwrap_or(0) < 0 {
-                    return;
-                }
+            if below_street_level(element.tags()) {
+                return;
             }
 
             let ProcessedElement::Way(way) = element else {
@@ -4940,24 +4964,21 @@ pub(crate) fn surface_highway_type(way: &ProcessedWay) -> Option<&str> {
         return None;
     }
     // Negative levels are indoor mapping.
-    if way
-        .tags
-        .get("level")
-        .and_then(|l| l.parse::<i32>().ok())
-        .is_some_and(|l| l < 0)
-    {
+    if below_street_level(&way.tags) {
         return None;
     }
     Some(highway_type)
 }
 
-/// Tunnels render underground, unless there is no room to bore one.
+/// Tunnels render underground, unless there is no room to bore one. One the map keeps
+/// under the ground is then not drawn at all.
 pub(crate) fn tunnel_renders_at_surface(
     way: &ProcessedWay,
     editor: Option<&WorldEditor>,
     scale: f64,
 ) -> bool {
-    !renders_as_highway_tunnel(way) || editor.is_some_and(|e| !tunnel_bore_fits(e, way, scale))
+    !renders_as_highway_tunnel(way)
+        || (!mapped_underground(way) && editor.is_some_and(|e| !tunnel_bore_fits(e, way, scale)))
 }
 
 /// Collect all (x, z) coordinates that are covered by any rendered road or path
@@ -7799,6 +7820,103 @@ mod tests {
             ("railway", "rail"),
             ("tunnel", "yes"),
         ])));
+    }
+
+    fn tags_of(tags: &[(&str, &str)]) -> StdMap<String, String> {
+        straight_tunnel(tags).tags
+    }
+
+    #[test]
+    fn levels_under_the_street_are_read_whole() {
+        let below = |level: &str| below_street_level(&tags_of(&[("level", level)]));
+        for level in [
+            "-1",
+            "-2",
+            "-0.7",
+            "-1.5",
+            "-1;-2",
+            "-1.5;-1",
+            " -2 ; -1.5 ",
+        ] {
+            assert!(below(level), "{level} lies under the street");
+        }
+        // Stairs and lifts that reach the street are drawn, as is anything unreadable.
+        for level in [
+            "0",
+            "1",
+            "-1;0",
+            "-0.7;0",
+            "0;-1",
+            "-2;-1;0;1",
+            "",
+            "-1-0",
+            "B1",
+        ] {
+            assert!(!below(level), "{level} reaches the street");
+        }
+        assert!(!below_street_level(&tags_of(&[("layer", "-1")])));
+
+        // A way under the street is neither bored nor drawn at grade.
+        for level in ["-1", "-0.7", "-1;-2"] {
+            let steps = straight_tunnel(&[("highway", "steps"), ("level", level)]);
+            assert_eq!(surface_highway_type(&steps), None, "{level}");
+            let bored =
+                straight_tunnel(&[("highway", "steps"), ("tunnel", "yes"), ("level", level)]);
+            assert!(!renders_as_highway_tunnel(&bored), "{level}");
+        }
+        let down = straight_tunnel(&[("highway", "steps"), ("level", "-1;0")]);
+        assert_eq!(surface_highway_type(&down), Some("steps"));
+    }
+
+    #[test]
+    fn an_area_under_the_ground_is_no_square() {
+        for tags in [
+            &[("level", "-1")][..],
+            &[("location", "underground")],
+            &[("tunnel", "passage")],
+            &[("tunnel", "yes"), ("layer", "-1")],
+        ] {
+            assert!(area_under_ground(&tags_of(tags)), "{tags:?}");
+        }
+        for tags in [
+            &[][..],
+            &[("layer", "-1")],
+            &[("tunnel", "building_passage")],
+            &[("tunnel", "no")],
+            &[("covered", "yes")],
+            &[("level", "0")],
+        ] {
+            assert!(!area_under_ground(&tags_of(tags)), "{tags:?}");
+        }
+    }
+
+    /// With no room to bore, a road tunnel comes up to grade; a passage the map keeps under
+    /// the ground is left out instead.
+    #[test]
+    fn an_underground_passage_with_no_room_is_left_out() {
+        let _guard = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        crate::world_editor::set_terrain_floor_y(-62);
+        let xzbbox = XZBBox::rect_from_xz_lengths(120.0, 120.0).unwrap();
+        let low = tunnel_editor(&xzbbox, crate::ground::Ground::new_flat(-62));
+        let high = tunnel_editor(&xzbbox, crate::ground::Ground::new_flat(0));
+        let road = straight_tunnel(&[("highway", "residential"), ("tunnel", "yes")]);
+        let passage = straight_tunnel(&[
+            ("highway", "footway"),
+            ("tunnel", "yes"),
+            ("layer", "-1"),
+            ("location", "underground"),
+        ]);
+        let at_surface = |way, editor| tunnel_renders_at_surface(way, Some(editor), 1.0);
+        let got = (
+            at_surface(&road, &low),
+            at_surface(&passage, &low),
+            at_surface(&road, &high),
+            at_surface(&passage, &high),
+        );
+        crate::world_editor::set_terrain_floor_y(crate::world_editor::DEFAULT_MIN_Y);
+        assert_eq!(got, (true, false, false, false));
     }
 
     #[test]
