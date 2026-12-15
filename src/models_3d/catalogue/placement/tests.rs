@@ -210,6 +210,16 @@ fn a_model_of_unknown_materials_or_off_its_outline_is_not_built() {
     )]);
     let why = build(&unknown, at(0, 0, 0.0), &entry(vec![])).unwrap_err();
     assert!(why.contains("unknown"), "{why}");
+    // A catalogue name newer than the table is no reason: it is painted by its colour.
+    let newer = glb(&[(
+        "lm_named_after_the_table",
+        [0.8, 0.2, 0.2],
+        [0.0, 0.0, -6.0],
+        [6.0, 6.0, 0.0],
+    )]);
+    let v = build(&newer, at(0, 0, 0.0), &entry(vec![])).unwrap();
+    let paint = crate::block_palette::facade_block_for_color((204, 51, 51));
+    assert!(v.iter().all(|(_, b)| *b == paint));
     let model = glb(&[(
         "lm_stone",
         [0.6, 0.6, 0.6],

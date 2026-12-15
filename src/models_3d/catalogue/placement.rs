@@ -3,7 +3,7 @@
 use super::client::{cache_root, fetch_glb_in, Miss};
 use super::gate::{self, Measures, Scale};
 use super::index::{Entry, Index, Kind, INDEX};
-use super::materials::{material, Material};
+use super::materials::{material, unlisted_to_report, Material};
 use crate::args::Args;
 use crate::block_definitions::{Block, STONE_BRICKS};
 use crate::block_palette::closest_block;
@@ -428,6 +428,13 @@ fn prescan_with(
         .into_par_iter()
         .map(|(m, keys, t)| (m, keys, t, make(&index.models[m], t)))
         .collect();
+    let unlisted = unlisted_to_report();
+    if !unlisted.is_empty() {
+        println!(
+            "    Catalogue materials not in the table, painted by their colour: {}",
+            unlisted.join(", ")
+        );
+    }
     let mut result = PrescanResult::default();
     for (m, keys, t, made) in built {
         let entry = &index.models[m];
