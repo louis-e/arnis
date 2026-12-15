@@ -29,8 +29,10 @@ const MAX_PAGE_BYTES: u64 = 16 * 1024 * 1024;
 /// Most models a list may hold and most bytes it may take: forty times today's.
 const MAX_RECORDS: usize = 65_536;
 const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
-/// How long a full list is updated by its changes before it is read whole again.
+/// How long a full list is updated by its changes before it is read whole again, and how long
+/// after a whole list that failed or came too short one is asked for again.
 const FULL_AGAIN_SECS: u64 = 30 * 24 * 3600;
+const FULL_RETRY_SECS: u64 = 7 * 24 * 3600;
 /// Failures in a row after which a full list broken off starts again at its first page.
 const CURSOR_TRIES: u32 = 2;
 /// Names the list a job's coordinator took, for its pieces to read in place of their own.
@@ -173,6 +175,11 @@ struct State {
     /// When the list was last read whole, and how often its stored cursor has failed in a row.
     full_at: u64,
     cursor_failures: u32,
+    /// When a whole list last came too short or, read again, failed.
+    full_failed_at: u64,
+    /// A whole list being read again beside the one in use, as far as it has come.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    again: Option<Box<State>>,
     models: BTreeMap<String, Record>,
 }
 
@@ -190,10 +197,14 @@ impl State {
             .is_ok_and(|raw| raw.len() <= MAX_LIST_BYTES && write_atomic(path, &raw))
     }
 
-    /// Whether it holds half as many usable models as the built-in list knows: a list, not remains.
-    fn holds(&self, known: usize) -> bool {
+    fn usable(&self) -> usize {
         let usable = self.models.values().filter(|r| r.fault().is_none());
-        usable.count() * 2 >= known
+        usable.count()
+    }
+
+    /// Whether it holds half as many usable models as `known`: a list, not remains.
+    fn holds(&self, known: usize) -> bool {
+        self.usable() * 2 >= known
     }
 
     fn start_over(&mut self) {
@@ -206,11 +217,27 @@ impl State {
         self.complete && self.as_of >= seed.as_of
     }
 
+    /// How long after the last try the API is asked again.
+    fn wait(&self) -> u64 {
+        let short = !self.complete && self.full_failed_at == self.tried_at && self.tried_at != 0;
+        match self.failed {
+            true if short => FULL_RETRY_SECS,
+            true => RETRY_SECS,
+            false => FRESH_SECS,
+        }
+    }
+
     /// Whether the API is due a request: never asked, a day after a list, some hours after
     /// a failure, or when the clock has gone back behind the last try.
     fn due(&self, now: u64) -> bool {
-        let wait = if self.failed { RETRY_SECS } else { FRESH_SECS };
-        self.version != STATE_VERSION || now < self.tried_at || now - self.tried_at >= wait
+        self.version != STATE_VERSION || now < self.tried_at || now - self.tried_at >= self.wait()
+    }
+
+    /// Whether the list in use is due to be read whole again.
+    fn reread_due(&self, now: u64) -> bool {
+        let past = |then: u64, wait: u64| now < then || now - then >= wait;
+        past(self.full_at, FULL_AGAIN_SECS)
+            && (self.full_failed_at == 0 || past(self.full_failed_at, FULL_RETRY_SECS))
     }
 }
 
@@ -286,6 +313,8 @@ struct Change {
     full: bool,
     changed: usize,
     removed: usize,
+    /// Why the list was not read whole again when that was due.
+    reread: Option<String>,
 }
 
 /// Reads a full list on from where `state` stands to its last page.
@@ -316,75 +345,106 @@ fn read_on(state: &mut State, api: &Api, deadline: Instant) -> Result<usize, Str
     }
 }
 
-/// Asks the API once, for the whole list or what changed since; a failure leaves a whole list.
+/// Asks the API once: for the whole list while there is none, afterwards for what changed and,
+/// when that is due, for the whole list again. A failure leaves a whole list as it was.
 fn refresh(state: &mut State, api: &Api, now: u64, deadline: Instant) -> Result<Change, String> {
     state.version = STATE_VERSION;
     state.tried_at = now;
     state.failed = true;
-    let mut change = Change {
-        full: !state.complete || now.saturating_sub(state.full_at) >= FULL_AGAIN_SECS,
-        ..Change::default()
-    };
-    if !change.full {
-        let since = reqwest::Url::parse_with_params(&api.url, [("since", &state.as_of)]);
-        let mut url = since.map_err(|e| e.to_string())?.to_string();
-        let (mut as_of, mut models, mut removed, mut bytes) = (None, Vec::new(), Vec::new(), 0);
-        for _ in 0..MAX_PAGES {
-            let p = page(&url, api, deadline)?;
-            as_of.get_or_insert(p.as_of);
-            models.extend(p.models);
-            removed.extend(p.removed);
-            bytes += p.bytes;
-            if state.models.len() + models.len() > MAX_RECORDS || bytes > MAX_LIST_BYTES {
-                return Err("it is too long".into());
-            }
-            match p.next {
-                Some(next) => url = next,
-                None => {
-                    for id in removed {
-                        change.removed += usize::from(state.models.remove(&id).is_some());
-                    }
-                    for m in models {
-                        change.changed += usize::from(state.models.get(&m.id) != Some(&m));
-                        state.models.insert(m.id.clone(), m);
-                    }
-                    state.as_of = as_of.unwrap_or_default();
-                    state.failed = false;
-                    return Ok(change);
-                }
-            }
-        }
-        return Err("its pages do not end".into());
+    if !state.complete {
+        return first_list(state, api, now, deadline);
     }
-    if state.complete {
-        // Read whole again beside the list in use, which stays unless the new one holds.
-        let mut again = State::default();
-        change.changed = read_on(&mut again, api, deadline)?;
-        if !again.holds(api.known) {
-            return Err("it holds too few models".into());
+    let mut change = changes_since(state, api, deadline)?;
+    state.failed = false;
+    if state.reread_due(now) {
+        // In what is left of the refresh's time; the changes are in whatever comes of it.
+        match read_again(state, api, now, deadline) {
+            Ok(read) => (change.full, change.changed) = (true, read),
+            Err(why) => (state.full_failed_at, change.reread) = (now, Some(why)),
         }
-        (state.as_of, state.models) = (again.as_of, again.models);
-        (state.full_at, state.failed) = (now, false);
-        return Ok(change);
     }
+    Ok(change)
+}
+
+/// The first whole list, which must hold half as many models as the built-in list knows.
+fn first_list(state: &mut State, api: &Api, now: u64, deadline: Instant) -> Result<Change, String> {
     if state.next.is_none() || state.pages >= MAX_PAGES {
         state.start_over();
     }
     match read_on(state, api, deadline) {
         Ok(_) if !state.holds(api.known) => {
             state.start_over();
+            state.full_failed_at = now;
             Err("it holds too few models".into())
         }
         Ok(read) => {
-            change.changed = read;
             (state.complete, state.failed, state.pages) = (true, false, 0);
             state.full_at = now;
-            Ok(change)
+            Ok(Change {
+                full: true,
+                changed: read,
+                ..Change::default()
+            })
         }
         Err(why) => {
             state.cursor_failures += 1;
             if state.cursor_failures >= CURSOR_TRIES || state.models.len() > MAX_RECORDS {
                 state.start_over();
+            }
+            Err(why)
+        }
+    }
+}
+
+/// What changed and was removed since the list's time, taken into it once every page is read.
+fn changes_since(state: &mut State, api: &Api, deadline: Instant) -> Result<Change, String> {
+    let since = reqwest::Url::parse_with_params(&api.url, [("since", &state.as_of)]);
+    let mut url = since.map_err(|e| e.to_string())?.to_string();
+    let (mut as_of, mut models, mut removed, mut bytes) = (None, Vec::new(), Vec::new(), 0);
+    for _ in 0..MAX_PAGES {
+        let p = page(&url, api, deadline)?;
+        as_of.get_or_insert(p.as_of);
+        models.extend(p.models);
+        removed.extend(p.removed);
+        bytes += p.bytes;
+        if state.models.len() + models.len() > MAX_RECORDS || bytes > MAX_LIST_BYTES {
+            return Err("it is too long".into());
+        }
+        let Some(next) = p.next else {
+            let mut change = Change::default();
+            for id in removed {
+                change.removed += usize::from(state.models.remove(&id).is_some());
+            }
+            for m in models {
+                change.changed += usize::from(state.models.get(&m.id) != Some(&m));
+                state.models.insert(m.id.clone(), m);
+            }
+            state.as_of = as_of.unwrap_or_default();
+            return Ok(change);
+        };
+        url = next;
+    }
+    Err("its pages do not end".into())
+}
+
+/// Reads the whole list again beside the one in use, on from where an earlier try broke off.
+/// The list in use stays unless the new one holds half as many models as it does.
+fn read_again(state: &mut State, api: &Api, now: u64, deadline: Instant) -> Result<usize, String> {
+    let mut again = state.again.take().map_or_else(State::default, |a| *a);
+    if again.next.is_none() || again.pages >= MAX_PAGES {
+        again = State::default();
+    }
+    match read_on(&mut again, api, deadline) {
+        Ok(_) if !again.holds(state.usable()) => Err("it holds too few models".into()),
+        Ok(read) => {
+            (state.as_of, state.models) = (again.as_of, again.models);
+            state.full_at = now;
+            Ok(read)
+        }
+        Err(why) => {
+            again.cursor_failures += 1;
+            if again.cursor_failures < CURSOR_TRIES && again.models.len() <= MAX_RECORDS {
+                state.again = Some(Box::new(again));
             }
             Err(why)
         }
@@ -416,6 +476,7 @@ fn asking(dir: &Path, until: Instant) -> Option<std::fs::File> {
 fn hours(secs: u64) -> String {
     match secs / 3600 {
         1 => "1 hour".to_string(),
+        h if h >= 48 => format!("{} days", h / 24),
         h => format!("{h} hours"),
     }
 }
@@ -442,8 +503,14 @@ fn current(dir: &Path, api: &Api, now: u64, online: bool) -> (State, Option<Stri
             state.as_of
         ),
         Ok(change) => format!(
-            "Catalogue list as of {}: {} changed, {} removed",
-            state.as_of, change.changed, change.removed
+            "Catalogue list as of {}: {} changed, {} removed{}",
+            state.as_of,
+            change.changed,
+            change.removed,
+            change.reread.map_or(String::new(), |why| format!(
+                "; not read whole again ({why}), tried again in {}",
+                hours(FULL_RETRY_SECS)
+            ))
         ),
         Err(why) => format!(
             "Catalogue list not refreshed ({why}): using {}; asked again in {}",
@@ -452,7 +519,7 @@ fn current(dir: &Path, api: &Api, now: u64, online: bool) -> (State, Option<Stri
             } else {
                 "the built-in list".to_string()
             },
-            hours(RETRY_SECS)
+            hours(state.wait())
         ),
     };
     if !state.save(&dir.join(FILE)) {

@@ -519,7 +519,7 @@ fn a_jobs_pieces_read_the_list_their_coordinator_took() {
 }
 
 #[test]
-fn a_list_too_short_to_be_the_catalogue_is_a_failure_and_never_replaces_a_list() {
+fn a_first_list_too_short_to_be_the_catalogue_is_a_failure_and_is_asked_for_again_in_a_week() {
     let _floor = floor();
     // What the server answers with: an empty list, one cut short, the whole of it.
     let mode = Arc::new(AtomicUsize::new(0));
@@ -532,7 +532,7 @@ fn a_list_too_short_to_be_the_catalogue_is_a_failure_and_never_replaces_a_list()
     });
     let api = Api { known: 4, ..api };
     let tmp = tempfile::tempdir().unwrap();
-    for (step, at) in [(0, T0), (1, T0 + RETRY_SECS)] {
+    for (step, at) in [(0, T0), (1, T0 + FULL_RETRY_SECS)] {
         mode.store(step, Ordering::SeqCst);
         let (state, line) = current(tmp.path(), &api, at, true);
         let line = line.unwrap();
@@ -540,27 +540,126 @@ fn a_list_too_short_to_be_the_catalogue_is_a_failure_and_never_replaces_a_list()
             line.contains("too few models") && line.contains("built-in list"),
             "{line}"
         );
+        assert!(line.contains("asked again in 7 days"), "{line}");
         assert!(!state.complete && state.failed && state.models.is_empty());
         assert_eq!(list_of(state).records.len(), SEED_LIST.records.len());
+        // Not every six hours, as after a host that failed.
+        let before = asked.lock().unwrap().len();
+        let (_, line) = current(tmp.path(), &api, at + FULL_RETRY_SECS - 1, true);
+        assert_eq!((line, asked.lock().unwrap().len()), (None, before));
     }
     mode.store(2, Ordering::SeqCst);
-    let (state, _) = current(tmp.path(), &api, T0 + 2 * RETRY_SECS, true);
+    let (state, _) = current(tmp.path(), &api, T0 + 2 * FULL_RETRY_SECS, true);
     assert!(state.complete && state.models.len() == 3);
     // A removal the catalogue reports is honoured.
-    let day = T0 + 2 * RETRY_SECS + DAY;
+    let day = T0 + 2 * FULL_RETRY_SECS + DAY;
     let (state, _) = current(tmp.path(), &api, day, true);
     assert!(state.models.len() == 2 && asked.lock().unwrap().last().unwrap().contains("since"));
-    // After thirty days the list is read whole again, and kept when what comes is too short.
-    let month = T0 + 2 * RETRY_SECS + FULL_AGAIN_SECS;
-    mode.store(1, Ordering::SeqCst);
-    let (kept, line) = current(tmp.path(), &api, month, true);
-    assert_eq!(asked.lock().unwrap().last().unwrap(), "/api/models");
-    assert!(line.unwrap().contains("too few models"));
-    assert!(kept.complete && kept.failed && kept.models == state.models);
-    mode.store(2, Ordering::SeqCst);
-    let (state, line) = current(tmp.path(), &api, month + RETRY_SECS, true);
+}
+
+const DOWN: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
+
+#[test]
+fn a_whole_list_read_again_that_fails_leaves_the_days_changes_and_goes_on_a_week_later() {
+    let _floor = floor();
+    // Whether the second page of the whole list can be had.
+    let broken = Arc::new(AtomicUsize::new(0));
+    let fail = broken.clone();
+    let (api, asked) = serve_list(move |path, base| match path {
+        "/api/models?after=b" if fail.load(Ordering::SeqCst) == 1 => DOWN.to_vec(),
+        p if p.contains("since") => {
+            let new = api_model("15/1/1/e", 'e', "t9");
+            answer("T2", &[new], &[], None)
+        }
+        _ => two_pages(path, base),
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _) = current(tmp.path(), &api, T0, true);
+    assert!(state.complete && state.models.len() == 3);
+    let asked_since = |from: usize| asked.lock().unwrap()[from..].to_vec();
+    // Thirty days on the whole list is due again, and breaks off at its second page.
+    broken.store(1, Ordering::SeqCst);
+    let month = T0 + FULL_AGAIN_SECS;
+    let (state, line) = current(tmp.path(), &api, month, true);
+    assert_eq!(
+        asked_since(2),
+        ["/api/models?since=T1", "/api/models", "/api/models?after=b"]
+    );
+    let line = line.unwrap();
+    assert!(line.contains("as of T2: 1 changed, 0 removed"), "{line}");
+    assert!(
+        line.contains("not read whole again (HTTP 503), tried again in 7 days"),
+        "{line}"
+    );
+    assert!(state.complete && !state.failed && state.as_of == "T2");
+    assert!(state.models.len() == 4, "the day's changes are in the list");
+    let partial = state.again.as_ref().unwrap();
+    assert!(partial.pages == 1 && partial.next.is_some() && partial.models.len() == 2);
+    // The days after, the changes alone are asked for: one request each.
+    for day in 1..7 {
+        let (state, line) = current(tmp.path(), &api, month + day * DAY, true);
+        assert!(!state.failed && !line.unwrap().contains("whole"));
+    }
+    assert!(asked_since(5).iter().all(|p| p.contains("since")));
+    assert_eq!(asked_since(5).len(), 6);
+    // A week after it broke off the whole list goes on at the page that was missing.
+    broken.store(0, Ordering::SeqCst);
+    let week = month + FULL_RETRY_SECS;
+    let (state, line) = current(tmp.path(), &api, week, true);
+    assert_eq!(
+        asked_since(11),
+        ["/api/models?since=T2", "/api/models?after=b"]
+    );
     assert!(line.unwrap().contains("3 models as of T1"));
-    assert!(state.models.len() == 3 && state.full_at == month + RETRY_SECS && !state.failed);
+    assert!(state.again.is_none() && state.full_at == week && !state.failed);
+    let ids: Vec<&str> = state.models.keys().map(String::as_str).collect();
+    assert_eq!(ids, ["15/1/1/a", "15/1/1/b", "15/1/1/c"]);
+}
+
+#[test]
+fn a_catalogue_that_shrinks_is_followed_down_and_only_a_collapse_in_one_step_is_refused() {
+    let _floor = floor();
+    // What the whole list holds now: all three, one, none.
+    let mode = Arc::new(AtomicUsize::new(0));
+    let now = mode.clone();
+    let (api, asked) = serve_list(move |path, base| match (now.load(Ordering::SeqCst), path) {
+        (1, p) if p.contains("since") => answer("T2", &[], &["15/1/1/a", "15/1/1/b"], None),
+        (_, p) if p.contains("since") => answer("T3", &[], &[], None),
+        (0, _) => two_pages(path, base),
+        (1 | 2, _) => answer("T5", &[api_model("15/1/1/c", 'c', "t3")], &[], None),
+        _ => answer("T6", &[], &[], None),
+    });
+    let api = Api { known: 4, ..api };
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _) = current(tmp.path(), &api, T0, true);
+    assert!(state.complete && state.models.len() == 3);
+    // Two of three removed: under half of what the built-in list knows, and honoured.
+    mode.store(1, Ordering::SeqCst);
+    let (state, line) = current(tmp.path(), &api, T0 + DAY, true);
+    assert!(line.unwrap().contains("0 changed, 2 removed"));
+    assert!(state.models.len() == 1 && !state.failed);
+    assert_eq!(list_of(state).records.len(), 1, "the list in use");
+    // Read whole again, the short list it has become replaces the one it was.
+    mode.store(2, Ordering::SeqCst);
+    let month = T0 + FULL_AGAIN_SECS;
+    let (state, line) = current(tmp.path(), &api, month, true);
+    assert!(line.unwrap().contains("1 models as of T5"));
+    assert!(state.models.len() == 1 && state.full_at == month && state.full_failed_at == 0);
+    // A whole list that comes empty in one step does not: the list stays, and its changes go on.
+    mode.store(3, Ordering::SeqCst);
+    let later = month + FULL_AGAIN_SECS;
+    let (kept, line) = current(tmp.path(), &api, later, true);
+    let line = line.unwrap();
+    assert!(
+        line.contains("not read whole again (it holds too few models)"),
+        "{line}"
+    );
+    assert!(kept.models.len() == 1 && !kept.failed && kept.as_of == "T3");
+    assert!(kept.full_failed_at == later && kept.again.is_none());
+    let before = asked.lock().unwrap().len();
+    let (next, _) = current(tmp.path(), &api, later + DAY, true);
+    assert_eq!(asked.lock().unwrap().len(), before + 1, "the changes alone");
+    assert!(next.models.len() == 1 && !next.failed);
 }
 
 #[test]
@@ -668,4 +767,11 @@ fn a_list_is_due_a_day_after_it_was_read_and_six_hours_after_a_failure() {
     assert!(state(T0, true).due(T0 + RETRY_SECS));
     assert!(state(T0 + 5, false).due(T0), "the clock went back");
     assert_eq!(hours(RETRY_SECS), "6 hours");
+    assert_eq!(hours(FULL_RETRY_SECS), "7 days");
+    // A first list that came too short is not asked for again at once.
+    let short = State {
+        full_failed_at: T0,
+        ..state(T0, true)
+    };
+    assert!(!short.due(T0 + FULL_RETRY_SECS - 1) && short.due(T0 + FULL_RETRY_SECS));
 }
