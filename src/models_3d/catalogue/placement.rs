@@ -160,7 +160,8 @@ fn fits(glb: &[u8], entry: &Entry, scale: Scale) -> Result<(), String> {
     Ok(())
 }
 
-/// Voxels and blocks of one model, or why it is not placed.
+/// Voxels and blocks of one model, or why it is not placed: the gate again, on the blocks this
+/// world gets, as one model converts differently from world to world.
 fn build(
     glb: &[u8],
     transform: WorldTransform,
