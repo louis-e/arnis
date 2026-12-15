@@ -979,6 +979,96 @@ fn piece_while(
 }
 
 #[test]
+fn pieces_at_work_on_a_model_at_the_same_time_agree_in_every_order_of_events() {
+    let (list, model, whole) = listed_tower(&[("man_made", "tower")]);
+    let mut record = list.records[0].clone();
+    record.replaced.push(("way".into(), 2));
+    let list = List::of([record]);
+    let part: HashMap<String, Seen> = whole
+        .iter()
+        .map(|(id, s)| {
+            let cut = Seen {
+                whole: false,
+                ..s.clone()
+            };
+            (id.clone(), cut)
+        })
+        .collect();
+    let got = |_: &Entry| Ok(model.clone());
+    let lost = |_: &Entry| Err(Miss::Offline);
+    // What the other piece places while the first is between its pass and its decision.
+    let west = AtomicUsize::new(9);
+    let job_of = |tmp: &tempfile::TempDir| Decisions::in_dir(&tmp.path().join("job"));
+    // East holds way 2 alone and finds the model cut; west then judges and places it.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    let west_places = || {
+        let placed = piece(tmp.path(), &list, &whole, &job, Some(&model), &[1, 2]);
+        west.store(placed, Ordering::SeqCst);
+    };
+    let east = piece_while(tmp.path(), &list, &part, &job, &got, &[2], &west_places);
+    assert_eq!(
+        (west.load(Ordering::SeqCst), east),
+        (1, 1),
+        "cut, then placed"
+    );
+    // East's download fails; west places; the file is in the shared cache when east looks again.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    let cached = std::sync::atomic::AtomicBool::new(false);
+    let west_places = || {
+        let placed = piece(tmp.path(), &list, &whole, &job, Some(&model), &[1, 2]);
+        west.store(placed, Ordering::SeqCst);
+        cached.store(true, Ordering::SeqCst);
+    };
+    let later = |e: &Entry| match cached.load(Ordering::SeqCst) {
+        true => got(e),
+        false => lost(e),
+    };
+    let east = piece_while(tmp.path(), &list, &whole, &job, &later, &[2], &west_places);
+    assert_eq!(
+        (west.load(Ordering::SeqCst), east),
+        (1, 1),
+        "not downloaded"
+    );
+    // The verdict is known and east cannot build the model at first; west places it.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    let record = &list.records[0];
+    verdicts::keep(
+        tmp.path(),
+        record,
+        &rules::verdict(record, &whole[&record.id], &model),
+    );
+    cached.store(false, Ordering::SeqCst);
+    let west_places = || {
+        let placed = piece(tmp.path(), &list, &whole, &job, Some(&model), &[1, 2]);
+        west.store(placed, Ordering::SeqCst);
+        cached.store(true, Ordering::SeqCst);
+    };
+    let east = piece_while(tmp.path(), &list, &part, &job, &later, &[2], &west_places);
+    assert_eq!((west.load(Ordering::SeqCst), east), (1, 1), "not built");
+    // West would place it; east, which cannot get the file, decides first: neither does.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    let east = AtomicUsize::new(9);
+    let east_misses = || {
+        let placed = piece(tmp.path(), &list, &part, &job, None, &[2]);
+        east.store(placed, Ordering::SeqCst);
+    };
+    let west = piece_while(tmp.path(), &list, &whole, &job, &got, &[1, 2], &east_misses);
+    assert_eq!((west, east.load(Ordering::SeqCst)), (0, 0), "overruled");
+    // A piece that still cannot get what the job places looks once more and no further.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = job_of(&tmp);
+    let west_places = || {
+        piece(tmp.path(), &list, &whole, &job, Some(&model), &[1, 2]);
+    };
+    let east = piece_while(tmp.path(), &list, &whole, &job, &lost, &[2], &west_places);
+    assert_eq!(east, 0);
+}
+
+#[test]
 fn a_file_a_run_died_judging_is_refused_and_one_another_run_is_judging_is_left_to_it() {
     let (list, model, seen) = listed_tower(&[("man_made", "tower")]);
     let record = &list.records[0];

@@ -502,21 +502,25 @@ pub fn prescan(
     result
 }
 
-/// What `pass` places under the job's decisions; made again when another piece decided first.
+/// What `pass` places under the job's decisions; made again for every model another piece
+/// decided otherwise while this one was at work.
 fn agreed(job: &Decisions, pass: impl Fn() -> PrescanResult) -> PrescanResult {
-    let result = pass();
-    let mut overruled = false;
-    for p in &result.placements {
-        overruled |= !job.settle(&p.entry.id, true, "placed");
-    }
-    for (id, why) in &result.missed {
-        // What the job places and this piece cannot is said by the pass itself.
-        overruled |= job.get(id).is_none() && job.settle(id, false, why);
-    }
-    if overruled {
-        pass()
-    } else {
-        result
+    let mut result = pass();
+    let mut retried: HashSet<String> = HashSet::new();
+    loop {
+        let mut again = false;
+        for p in &result.placements {
+            again |= !job.settle(&p.entry.id, true, "placed");
+        }
+        for (id, why) in &result.missed {
+            // The job places it: its verdict and file are in the shared cache by now.
+            let placed = job.get(id).unwrap_or_else(|| job.settle(id, false, why));
+            again |= placed && retried.insert(id.clone());
+        }
+        if !again {
+            return result;
+        }
+        result = pass();
     }
 }
 
