@@ -3,7 +3,7 @@
 use super::client::{cache_root, fetch_glb_in, Miss};
 use super::decisions::Decisions;
 use super::gate::{self, Fronts, Measures, Scale};
-use super::index::{Entry, Facts, Index, Record};
+use super::index::{license_name, shown, Entry, Facts, Index, Record};
 use super::list::List;
 use super::materials::{material, unlisted_to_report, Material};
 use super::rules::{self, Seen, Verdict};
@@ -623,7 +623,8 @@ fn judged(
             Ok(glb) => glb,
             Err(lost) => {
                 if let Some(why) = said(lost) {
-                    println!("    Left out catalogue model \"{}\": {why}", record.title);
+                    let title = shown(&record.title);
+                    println!("    Left out catalogue model \"{title}\": {why}");
                 }
                 miss(record, "not downloaded");
                 return None;
@@ -829,7 +830,8 @@ fn prescan_with(
             Ok(v) => v,
             Err(why) => {
                 if let Some(why) = why {
-                    println!("    Left out catalogue model \"{}\": {why}", entry.title);
+                    let (title, why) = (shown(&entry.title), shown(&why));
+                    println!("    Left out catalogue model \"{title}\": {why}");
                 }
                 continue;
             }
@@ -841,10 +843,9 @@ fn prescan_with(
         missed.remove(&m);
         result.suppressed_ids.extend(keys);
         let rings = world_outline(entry, &t);
-        let rect = [x0, z0, x1, z1].map(f64::from);
         result
             .suppressed_ids
-            .extend(beneath(elements, already_suppressed, &rings, rect));
+            .extend(beneath(elements, already_suppressed, &rings));
         result.placements.push(Placement {
             entry: entry.clone(),
             footprint: [x0, z0, x1, z1],
@@ -855,23 +856,16 @@ fn prescan_with(
     result
 }
 
-/// Unclaimed buildings and building parts whose anchor lies in the model's outline (its voxel
-/// footprint when it has none), as 3DMR and Wikidata models hide them: parts and relation
-/// outlines the index does not list would show through the model otherwise.
+/// Unclaimed buildings and parts whose anchor lies in the model's outline, which would show
+/// through it otherwise. A model without outline hides nothing it does not list.
 fn beneath(
     elements: &[ProcessedElement],
     claimed: &HashSet<ElementKey>,
     rings: &[Vec<[f64; 2]>],
-    rect: [f64; 4],
 ) -> Vec<ElementKey> {
     let rings: Vec<&Vec<[f64; 2]>> = rings.iter().filter(|r| r.len() >= 3).collect();
-    let inside = |x: f64, z: f64| {
-        if rings.is_empty() {
-            return x >= rect[0] && x <= rect[2] && z >= rect[1] && z <= rect[3];
-        }
-        // Even-odd, so a courtyard's inner ring stays outside.
-        rings.iter().filter(|r| gate::contains(r, [x, z])).count() % 2 == 1
-    };
+    // The rings are outer ones, some inside others: within any of them is under the model.
+    let inside = |x: f64, z: f64| rings.iter().any(|r| gate::contains(r, [x, z]));
     elements
         .iter()
         .filter(|e| !claimed.contains(&(e.kind(), e.id())))
@@ -918,13 +912,15 @@ pub fn place_catalogue_models(
         }
         total += voxels.len();
         let credit = if entry.asks_credit() {
-            format!(" {}, {}", entry.license_url, entry.credit)
+            format!(" {}, {}", shown(&entry.license_url), shown(&entry.credit))
         } else {
             String::new()
         };
         println!(
             "    ImmersiveMap \"{}\" ({}{credit}) {}",
-            entry.title, entry.license, entry.page
+            shown(&entry.title),
+            license_name(&entry.license_url),
+            shown(&entry.page)
         );
     }
     println!(

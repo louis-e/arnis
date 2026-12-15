@@ -8,7 +8,7 @@ use reqwest::blocking::{Client, ClientBuilder};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const CACHE_SUBDIR: &str = "arnis/model_catalogue";
@@ -231,7 +231,7 @@ pub(super) fn tally() -> Tally {
     std::mem::take(&mut this_run().1)
 }
 
-/// When this run's downloads end: `RUN_ALLOWANCE` after the first one is wanted.
+/// When this run's downloads end: `RUN_ALLOWANCE` after the first one starts.
 fn downloads_end() -> Instant {
     *this_run()
         .2
@@ -284,8 +284,8 @@ struct Rules<'a> {
     head: Option<Duration>,
     /// Between two requests.
     gap: Duration,
-    /// When the run stops starting downloads.
-    end: Instant,
+    /// When the run stops starting downloads; `None` is two minutes after its first.
+    end: Option<Instant>,
 }
 
 fn budget_for(bytes: u64) -> Duration {
@@ -299,7 +299,7 @@ pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
         budget: budget_for(entry.bytes),
         head: None,
         gap: GAP,
-        end: downloads_end(),
+        end: None,
     };
     fetch_with(dir, entry, &rules)
 }
@@ -307,22 +307,40 @@ pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
 fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss> {
     let key = cache_key(&entry.sha256);
     let path = dir.join(format!("{key}.glb"));
-    if let Ok(bytes) = fs::read(&path) {
-        if is_glb(&bytes) && is_listed(&bytes, entry) {
-            let mut run = this_run();
-            run.1.cached += 1;
-            run.1.cached_bytes += entry.bytes;
-            return Ok(bytes);
-        }
+    let held = || {
+        let bytes = fs::read(&path).ok()?;
+        (is_glb(&bytes) && is_listed(&bytes, entry)).then_some(bytes)
+    };
+    if let Some(bytes) = held() {
+        let mut run = this_run();
+        run.1.cached += 1;
+        run.1.cached_bytes += entry.bytes;
+        return Ok(bytes);
     }
     if crate::net::offline() {
         return Err(Miss::Offline);
+    }
+    // A second model of the same file waits for the first and reads what it fetched.
+    static IN_FLIGHT: Mutex<Vec<(PathBuf, Arc<Mutex<()>>)>> = Mutex::new(Vec::new());
+    let flight = {
+        let mut all = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        match all.iter().find(|(p, _)| *p == path) {
+            Some((_, flight)) => flight.clone(),
+            None => {
+                all.push((path.clone(), Arc::default()));
+                all[all.len() - 1].1.clone()
+            }
+        }
+    };
+    let _one = flight.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(bytes) = held() {
+        return Ok(bytes);
     }
     let changed = dir.join(format!("{key}.changed"));
     if missing_marker_holds(&changed) {
         return Err(Miss::Changed);
     }
-    let what = format!("catalogue model {}", entry.id);
+    let what = format!("catalogue model {}", super::index::shown(&entry.id));
     if !(rules.allowed)(&entry.url) {
         let e = format!("{what}: not at the catalogue's address");
         return Err(Miss::Fetch(FetchError::Failed(e)));
@@ -332,7 +350,8 @@ fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss>
     }
     let mut late = false;
     let got = unless_absent(&dir.join(format!("{key}.missing")), &what, || {
-        let Some(_turn) = TURNS.take(rules.gap, rules.end) else {
+        let end = rules.end.unwrap_or_else(downloads_end);
+        let Some(_turn) = TURNS.take(rules.gap, end) else {
             late = true;
             return Err(FetchError::Failed(format!("{what}: no time left")));
         };
@@ -535,7 +554,7 @@ pub(super) mod tests {
             budget: Duration::from_secs(5),
             head: None,
             gap: Duration::ZERO,
-            end: Instant::now() + Duration::from_secs(60),
+            end: Some(Instant::now() + Duration::from_secs(60)),
         }
     }
 
@@ -569,6 +588,30 @@ pub(super) mod tests {
         );
         assert_eq!(before, after, "nothing is recorded as missing");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2, "no marker");
+    }
+
+    #[test]
+    fn two_models_of_one_file_ask_for_it_once() {
+        let _floor = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = hits.clone();
+        let base = serve_with(move |_, s| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(150));
+            let _ = std::io::Write::write_all(s, &ok_body(&glb_bytes(0)));
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let e = entry_for(0, format!("{base}/a.glb"));
+        let host = host();
+        let got: Vec<bool> = std::thread::scope(|s| {
+            let both =
+                [0, 1].map(|_| s.spawn(|| fetch_with(tmp.path(), &e, &anywhere(&host)).is_ok()));
+            both.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(got, [true, true]);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

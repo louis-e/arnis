@@ -690,7 +690,7 @@ fn shaped_way(id: u64, tags: &[(&str, &str)], at: [i32; 2], side: i32) -> Proces
 
 #[test]
 fn building_parts_and_unlisted_outlines_under_the_model_are_hidden_too() {
-    // A 40 m square outline with a 10 m courtyard in its middle.
+    // A 40 m square outline with the outline of a part in its middle, as a relation gives them.
     let idx = Index::parse(
         r#"{"models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
@@ -709,7 +709,7 @@ fn building_parts_and_unlisted_outlines_under_the_model_are_hidden_too() {
         shaped_way(11, &part, [28, 28], 8),
         // An outline the index does not list.
         shaped_way(12, &building, [2, 28], 8),
-        // Claimed by another source, in the courtyard, outside, not a building.
+        // Claimed by another source, within the inner outline, outside, not a building.
         shaped_way(13, &building, [28, 2], 8),
         shaped_way(14, &part, [17, 17], 4),
         shaped_way(15, &building, [50, 50], 8),
@@ -726,7 +726,20 @@ fn building_parts_and_unlisted_outlines_under_the_model_are_hidden_too() {
     );
     let mut hidden: Vec<u64> = r.suppressed_ids.iter().map(|k| k.1).collect();
     hidden.sort_unstable();
-    assert_eq!(hidden, vec![1, 10, 11, 12]);
+    assert_eq!(hidden, vec![1, 10, 11, 12, 14]);
+    // A model without outline hides what it lists and nothing else under it.
+    let mut bare = idx.models.clone();
+    bare[0].outline.clear();
+    let bare = Index::of(bare);
+    let r = prescan_with(
+        &bare,
+        &elements,
+        &claimed,
+        ANYWHERE,
+        |_, _| Ok(cube()),
+        |_| Some(at(0, 0, 0.0)),
+    );
+    assert_eq!(r.suppressed_ids, HashSet::from([("way", 1)]));
 }
 
 #[test]

@@ -178,6 +178,26 @@ impl Entry {
 }
 
 /// The `ProcessedElement::kind` spelling of a listed kind.
+/// Text from the list as a run prints it: on one line, without control characters, cut short.
+pub(super) fn shown(text: &str) -> String {
+    const MOST: usize = 120;
+    let mut clean = text.chars().filter(|c| !c.is_control());
+    let mut out: String = clean.by_ref().take(MOST).collect();
+    if clean.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// The licence's name as Arnis knows it, whatever the list calls it.
+pub(super) fn license_name(url: &str) -> &'static str {
+    match LICENSES.iter().position(|l| *l == url) {
+        Some(0) => "CC0 1.0",
+        Some(_) => "CC BY 4.0",
+        None => "unknown licence",
+    }
+}
+
 pub(super) fn static_kind(kind: &str) -> Option<&'static str> {
     match kind {
         "node" => Some("node"),
@@ -384,6 +404,15 @@ pub(super) mod tests {
         let mut odd = api;
         odd["osm"] = serde_json::json!([{"type": "way"}]);
         assert!(Record::from_api(&odd).is_none());
+    }
+
+    #[test]
+    fn text_from_the_list_is_printed_on_one_line_and_cut_short() {
+        assert_eq!(shown("Храм\n\u{1b}[2J Климента\r"), "Храм[2J Климента");
+        let long = shown(&"x".repeat(500));
+        assert_eq!(long.chars().count(), 121);
+        assert_eq!(license_name(LICENSES[0]), "CC0 1.0");
+        assert_eq!(license_name(LICENSES[1]), "CC BY 4.0");
     }
 
     #[test]
