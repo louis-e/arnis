@@ -573,6 +573,16 @@ fn the_bakes_verdicts() {
                     }
                     row["facts"] = serde_json::to_value(&facts).unwrap();
                 }
+                // The built-in list holds this verdict under the key a run asks with.
+                let kept = super::super::list::SEED_LIST
+                    .verdicts
+                    .get(&record.verdict_key());
+                row["kept"] = match kept {
+                    Some(Verdict::Pass(_)) => reasons.is_empty(),
+                    Some(Verdict::Refused(why)) => *why == reasons.join(", "),
+                    None => false,
+                }
+                .into();
                 reasons
             } else {
                 early(s, record)
@@ -589,6 +599,7 @@ fn the_bakes_verdicts() {
         })
         .collect();
     let differ = rows.iter().filter(|r| r["same"] != true).count();
+    let unkept = rows.iter().filter(|r| r["kept"] == false).count();
     let out = std::env::var_os("ARNIS_CATALOGUE_CHECK").unwrap();
     let mut path = std::path::PathBuf::from(out);
     path.set_extension("out.json");
@@ -597,5 +608,6 @@ fn the_bakes_verdicts() {
         "{} models judged, {differ} verdicts differ from the bake's",
         rows.len()
     );
-    assert_eq!(differ, 0, "see {}", path.display());
+    println!("{unkept} verdicts are not in the built-in list as judged here");
+    assert_eq!((differ, unkept), (0, 0), "see {}", path.display());
 }

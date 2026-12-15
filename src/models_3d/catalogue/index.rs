@@ -50,6 +50,8 @@ impl Record {
     pub fn from_api(m: &serde_json::Value) -> Option<Record> {
         let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
         let file = &m["files"]["high"];
+        // As the built-in list keeps places, so that one model has one place and one key.
+        let place = |v: &serde_json::Value| Some((v.as_f64()? * 1e8).round() / 1e8);
         let replaced = m["osm"]
             .as_array()?
             .iter()
@@ -58,8 +60,8 @@ impl Record {
         Some(Record {
             id: text(&m["id"])?,
             title: text(&m["nameEn"]).or_else(|| text(&m["name"]))?,
-            lat: m["lat"].as_f64()?,
-            lon: m["lon"].as_f64()?,
+            lat: place(&m["lat"])?,
+            lon: place(&m["lon"])?,
             replaced,
             license: text(&m["license"])?,
             license_url: text(&m["licenseUrl"])?,
@@ -90,20 +92,23 @@ impl Record {
             Some("its file is not at the catalogue's address")
         } else if !(self.lat.abs() <= 90.0 && self.lon.abs() <= 180.0) {
             Some("it has no place")
+        } else if self.replaced.iter().any(|(k, _)| static_kind(k).is_none()) {
+            Some("it lists an element of no known kind")
         } else {
             None
         }
     }
 
-    /// The file and the elements a verdict was reached on: another file or another list of
-    /// elements is judged afresh.
+    /// What a verdict was reached on: the file, the elements in any order, the place to 0.1 m.
     pub fn verdict_key(&self) -> String {
         use sha2::{Digest, Sha256};
-        let listed: Vec<String> = self
+        let mut listed: Vec<String> = self
             .replaced
             .iter()
             .map(|(k, i)| format!("{k}/{i}"))
             .collect();
+        listed.sort();
+        listed.push(format!("{:.6},{:.6}", self.lat, self.lon));
         let sum = Sha256::digest(listed.join(",").as_bytes());
         let short: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
         format!("{}.{short}", self.sha256)
@@ -382,12 +387,29 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_verdict_is_keyed_by_the_file_and_the_elements() {
+    fn a_verdict_is_keyed_by_the_file_the_elements_and_the_place() {
         let a = record(&one(&way(1))).unwrap();
         let b = record(&one(&way(2))).unwrap();
         let key = a.verdict_key();
         assert!(key.starts_with(SUM) && key.len() == SUM.len() + 17, "{key}");
         assert_ne!(key, b.verdict_key());
         assert_eq!(key, record(&one(&way(1))).unwrap().verdict_key());
+        // The bake script writes the same key for this record.
+        assert!(key.ends_with(".8563e86118604a0b"), "{key}");
+        // Moved by a metre it is another question; by a centimetre, or listed in another order, not.
+        let at = |lat: f64, replaced: &[(&str, u64)]| Record {
+            lat,
+            replaced: replaced.iter().map(|(k, i)| (k.to_string(), *i)).collect(),
+            ..a.clone()
+        };
+        assert_ne!(at(1.00001, &[("way", 1)]).verdict_key(), key);
+        assert_eq!(at(1.0000001, &[("way", 1)]).verdict_key(), key);
+        let two = [("way", 7), ("relation", 3)];
+        assert_eq!(
+            at(1.0, &two).verdict_key(),
+            at(1.0, &[two[1], two[0]]).verdict_key()
+        );
+        let odd = at(1.0, &[("area", 1)]);
+        assert!(odd.fault().is_some_and(|f| f.contains("kind")));
     }
 }
