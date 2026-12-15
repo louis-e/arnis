@@ -767,8 +767,8 @@ impl Player {
 const HEADING_SPEED: f64 = 3.0;
 const HEADING_KEPT: Duration = Duration::from_secs(20);
 
-/// Tile workers for this machine: more cores take more, as far as the memory holds them
-/// beside the server.
+/// Tile workers for this machine: two from six cores as before, more with more cores where
+/// the memory holds them beside the server.
 fn tile_workers(cores: usize, available_mb: u64) -> usize {
     const SERVER_MB: u64 = 4096;
     const TILE_MB: u64 = 1536;
@@ -778,8 +778,9 @@ fn tile_workers(cores: usize, available_mb: u64) -> usize {
         12..=15 => 3,
         _ => 4,
     };
-    let by_memory = (available_mb.saturating_sub(SERVER_MB) / TILE_MB).max(1) as usize;
-    by_cores.min(by_memory)
+    let floor = if cores >= 6 { 2 } else { 1 };
+    let by_memory = (available_mb.saturating_sub(SERVER_MB) / TILE_MB) as usize;
+    by_cores.min(by_memory).max(floor)
 }
 
 fn available_mb() -> u64 {
@@ -1608,6 +1609,7 @@ fn play(
         }
         reporter.update(|s| s.lan = true);
     }
+    let mut ops = Ops::watch(&world_dir, &dir, &saved_ops, &cfg.saves_dir);
     let result = session_loop(
         live,
         &mut server,
@@ -1618,7 +1620,7 @@ fn play(
         positions,
         &address,
         lan.as_ref(),
-        Ops::watch(&world_dir, &dir, &saved_ops),
+        &mut ops,
     );
     // `/stop` typed in the game ends the session like the Stop button.
     let result = match result {
@@ -1663,6 +1665,9 @@ fn play(
         let _ = rcon.cmd(&c);
     }
     server.stop(Some(&mut rcon), Duration::from_secs(120));
+    if cheats {
+        ops.flush();
+    }
     drop(lan);
     // A server that went down on its own saved the border it had.
     leave_border(&world_dir);
@@ -1710,6 +1715,8 @@ struct Ops {
     saved: String,
     any: bool,
     checked: Instant,
+    /// The accounts the game beside these saves played as, from its own logs.
+    hosts: HashSet<String>,
 }
 
 impl Ops {
@@ -1725,18 +1732,42 @@ impl Ops {
             .unwrap_or_else(|| "[]".to_string())
     }
 
-    fn watch(world_dir: &Path, server_dir: &Path, saved: &str) -> Self {
+    fn watch(world_dir: &Path, server_dir: &Path, saved: &str, saves_dir: &Path) -> Self {
+        // A name proves nothing on a server that does not check accounts.
+        let online = fs::read_to_string(server_dir.join("server.properties")).map_or(true, |t| {
+            !t.lines().any(|l| l.trim() == "online-mode=false")
+        });
+        let mut dirs: Vec<PathBuf> = saves_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .collect();
+        dirs.extend(mojang::game_dir(saves_dir));
+        dirs.dedup();
         Self {
             world_file: Self::path(world_dir),
             server_file: server_dir.join("ops.json"),
             saved: saved.to_string(),
             any: ops_count(saved) > 0,
             checked: Instant::now(),
+            hosts: if online {
+                dirs.iter()
+                    .flat_map(|d| logged_in_users(&d.join("logs")))
+                    .collect()
+            } else {
+                HashSet::new()
+            },
         }
     }
 
-    fn any(&self) -> bool {
-        self.any
+    /// Whether `name` gets op on joining: an account of this computer's game, or where none is
+    /// known, the first player in a world without ops.
+    fn is_host(&self, name: &str) -> bool {
+        if self.hosts.is_empty() {
+            !self.any
+        } else {
+            self.hosts.contains(name)
+        }
     }
 
     fn claimed(&mut self) {
@@ -1748,6 +1779,11 @@ impl Ops {
         if self.checked.elapsed() < Duration::from_secs(5) {
             return;
         }
+        self.flush();
+    }
+
+    /// Copies the server's ops.json into the world now if it changed.
+    fn flush(&mut self) {
         self.checked = Instant::now();
         let Ok(now) = fs::read_to_string(&self.server_file) else {
             return;
@@ -1763,6 +1799,44 @@ impl Ops {
             self.saved = now;
         }
     }
+}
+
+/// The names the game logged in as, from `latest.log` and the newest older logs in `logs`.
+fn logged_in_users(logs: &Path) -> HashSet<String> {
+    const OLDER_LOGS: usize = 20;
+    let mut names = HashSet::new();
+    let mut read = |text: &str| {
+        for line in text.lines() {
+            if let Some((_, name)) = line.split_once("Setting user: ") {
+                let name = name.trim();
+                if !name.is_empty() && name.len() <= 16 {
+                    names.insert(name.to_string());
+                }
+            }
+        }
+    };
+    if let Ok(text) = fs::read_to_string(logs.join("latest.log")) {
+        read(&text);
+    }
+    let mut older: Vec<PathBuf> = fs::read_dir(logs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().ends_with(".log.gz"))
+        .collect();
+    older.sort();
+    for path in older.iter().rev().take(OLDER_LOGS) {
+        let Ok(file) = fs::File::open(path) else {
+            continue;
+        };
+        let mut text = String::new();
+        let mut gz = std::io::Read::take(flate2::read::GzDecoder::new(file), 4 << 20);
+        if std::io::Read::read_to_string(&mut gz, &mut text).is_ok() {
+            read(&text);
+        }
+    }
+    names
 }
 
 fn ops_count(json: &str) -> usize {
@@ -1800,7 +1874,7 @@ fn session_loop(
     positions: &[(f64, f64)],
     address: &str,
     lan: Option<&lan::Lan>,
-    mut ops: Ops,
+    ops: &mut Ops,
 ) -> Result<(), String> {
     let fallback = positions.first().copied();
     let reporter = live.reporter;
@@ -1882,11 +1956,11 @@ fn session_loop(
             names = rcon::parse_list(&rcon.cmd("list")?);
             for name in &names {
                 // Commands stay with the host. Through the LAN relay that is anyone logging in
-                // from this computer; on loopback alone, where a tunnel looks local too, the
-                // first player in a world with no ops. Others get them by /op, which is kept.
+                // from this computer; on loopback alone, where a tunnel looks local too, an
+                // account this game folder played as. Others get them by /op, which is kept.
                 let host = match lan {
                     Some(l) => l.logged_in_here(name),
-                    None => !ops.any(),
+                    None => ops.is_host(name),
                 };
                 if cheats && !opped.contains(name) && host {
                     let _ = rcon.cmd(&format!("op {name}"));
@@ -1957,6 +2031,7 @@ fn session_loop(
             if jumped {
                 entry.vx = 0.0;
                 entry.vz = 0.0;
+                entry.heading = None;
             } else {
                 entry.vx = 0.7 * entry.vx + 0.3 * dx / dt;
                 entry.vz = 0.7 * entry.vz + 0.3 * dz / dt;
@@ -2290,9 +2365,11 @@ mod tests {
     fn workers_follow_cores_and_memory() {
         assert_eq!(tile_workers(4, 32_000), 1);
         assert_eq!(tile_workers(8, 32_000), 2);
+        assert_eq!(tile_workers(8, 0), 2);
+        assert_eq!(tile_workers(12, 9_000), 3);
         assert_eq!(tile_workers(16, 32_000), 4);
-        assert_eq!(tile_workers(16, 7_000), 1);
-        assert_eq!(tile_workers(16, 1_000), 1);
+        assert_eq!(tile_workers(16, 7_000), 2);
+        assert_eq!(tile_workers(4, 1_000), 1);
     }
 
     #[test]
@@ -2320,16 +2397,64 @@ mod tests {
         let world = tempfile::tempdir().unwrap();
         let server = tempfile::tempdir().unwrap();
         assert_eq!(Ops::load(world.path()), "[]");
-        let mut ops = Ops::watch(world.path(), server.path(), "[]");
-        assert!(!ops.any());
+        let saves = world.path().join("saves");
+        let mut ops = Ops::watch(world.path(), server.path(), "[]", &saves);
+        assert!(!ops.any);
         let op = r#"[{"uuid":"0","name":"host","level":4,"bypassesPlayerLimit":false}]"#;
         fs::write(server.path().join("ops.json"), op).unwrap();
         ops.checked = Instant::now() - Duration::from_secs(10);
         ops.keep();
-        assert!(ops.any());
+        assert!(ops.any);
         assert_eq!(Ops::load(world.path()), op);
-        let next = Ops::watch(world.path(), server.path(), &Ops::load(world.path()));
-        assert!(next.any());
+        let next = Ops::watch(
+            world.path(),
+            server.path(),
+            &Ops::load(world.path()),
+            &saves,
+        );
+        assert!(next.any);
+    }
+
+    #[test]
+    fn the_host_is_an_account_the_game_played_as() {
+        let game = tempfile::tempdir().unwrap();
+        let logs = game.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("latest.log"),
+            "[12:00:00] [Render thread/INFO]: Setting user: Host\n[12:00:01] [Render thread/INFO]: Backend library: LWJGL\n",
+        )
+        .unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, b"[09:00:00] [main/INFO]: Setting user: HostAlt\n")
+            .unwrap();
+        fs::write(logs.join("2026-12-01-1.log.gz"), gz.finish().unwrap()).unwrap();
+        let names = logged_in_users(&logs);
+        assert!(names.contains("Host") && names.contains("HostAlt") && names.len() == 2);
+
+        let server = tempfile::tempdir().unwrap();
+        let world = tempfile::tempdir().unwrap();
+        let ops = Ops::watch(
+            world.path(),
+            server.path(),
+            "[]",
+            &game.path().join("saves"),
+        );
+        assert!(ops.is_host("Host") && ops.is_host("HostAlt") && !ops.is_host("Guest"));
+
+        fs::write(
+            server.path().join("server.properties"),
+            "online-mode=false\n",
+        )
+        .unwrap();
+        let offline = Ops::watch(
+            world.path(),
+            server.path(),
+            "[]",
+            &game.path().join("saves"),
+        );
+        // Without account checks only the first player of a world without ops is trusted.
+        assert!(offline.is_host("Guest"));
     }
 
     #[test]

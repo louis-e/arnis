@@ -573,10 +573,13 @@ fn is_dry_pitch(tags: &HashMap<String, String>) -> bool {
         "water_ski",
         "scuba_diving",
     ];
-    matches!(
-        tags.get("leisure").map(String::as_str),
-        Some("pitch" | "track")
-    ) && !tags
+    // A closed track way is often only the ring around an infield, which may hold a lake.
+    let area = match tags.get("leisure").map(String::as_str) {
+        Some("pitch") => true,
+        Some("track") => tags.get("area").map(String::as_str) == Some("yes"),
+        _ => false,
+    };
+    area && !tags
         .get("sport")
         .is_some_and(|s| s.split(';').any(|s| WET.contains(&s.trim())))
         && tags.get("surface").map(String::as_str) != Some("water")
@@ -1021,6 +1024,16 @@ mod tests {
         let mut lc = blob();
         assert_eq!(run(&mut lc, None, &[pool]), 0);
         assert_eq!(water_cells(&lc), 100);
+    }
+
+    #[test]
+    fn a_track_ring_leaves_its_infield_water() {
+        let ring = rect(1, 20, 20, 40, 40, &[("leisure", "track")]);
+        let mut lc = blob();
+        assert_eq!(run(&mut lc, None, &[ring]), 0);
+        let area = rect(1, 20, 20, 40, 40, &[("leisure", "track"), ("area", "yes")]);
+        let mut lc = blob();
+        assert_eq!(run(&mut lc, None, &[area]), 100);
     }
 
     #[test]
