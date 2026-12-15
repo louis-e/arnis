@@ -167,7 +167,7 @@ Aeroplanes and jet bridge by French_Prod</p>
 </div>
 <div class="credit">
 <h4>ImmersiveMap Building Models</h4>
-<p>Some landmark buildings are voxelized from the community model catalogue of <a href="https://immersivemap.dev/models/" target="_blank" rel="noopener noreferrer">ImmersiveMap</a>, each matched to the OpenStreetMap buildings it replaces. The models are released under <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0</a>; a few published before 6 December 2026 are under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>, credited to "ImmersiveMap contributors". The generation log names every model placed, with its licence and its page in the catalogue.</p>
+<p>Some landmark buildings are voxelized from the community model catalogue of <a href="https://immersivemap.dev/models/" target="_blank" rel="noopener noreferrer">ImmersiveMap</a>, each matched to the OpenStreetMap buildings it replaces. The models used are by ImmersiveMap contributors and released under <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0 1.0</a> or <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>; models under any other licence are left out. The generation log names every model placed, with its licence and its page in the catalogue.</p>
 </div>
 <div id="license-runtime-credits" class="credits-runtime"></div>
 </div>

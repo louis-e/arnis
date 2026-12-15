@@ -166,6 +166,18 @@ mod tests {
     }
 
     #[test]
+    fn the_credits_page_names_every_licence_and_credit_of_the_index() {
+        let page = include_str!("../../gui/js/license.js");
+        let start = page.find("ImmersiveMap Building Models").unwrap();
+        let entry = &page[start..start + page[start..].find("</div>").unwrap()];
+        for e in &INDEX.models {
+            assert!(entry.contains(&e.license_url), "{}", e.license_url);
+            assert!(entry.contains(&e.license), "{}", e.license);
+            assert!(entry.contains(&e.credit), "{}", e.credit);
+        }
+    }
+
+    #[test]
     fn models_are_found_by_the_elements_they_replace() {
         let idx = Index::parse(&index_of(&[
             one(r#", "replaced": [["way", 7], ["relation", 7]]"#),
