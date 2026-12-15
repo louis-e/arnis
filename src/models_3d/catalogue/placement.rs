@@ -3,7 +3,7 @@
 use super::client::{cache_root, fetch_glb_in, Miss};
 use super::decisions::Decisions;
 use super::gate::{self, Fronts, Measures, Scale};
-use super::index::{license_name, shown, Entry, Facts, Index, Record};
+use super::index::{license_name, shown, shown_credit, Entry, Facts, Index, Record};
 use super::list::List;
 use super::materials::{material, unlisted_to_report, Material};
 use super::rules::{self, Seen, Verdict};
@@ -937,7 +937,11 @@ pub fn place_catalogue_models(
         }
         total += voxels.len();
         let credit = if entry.asks_credit() {
-            format!(" {}, {}", shown(&entry.license_url), shown(&entry.credit))
+            format!(
+                " {}, {}",
+                shown(&entry.license_url),
+                shown_credit(&entry.credit)
+            )
         } else {
             String::new()
         };

@@ -175,12 +175,22 @@ impl Entry {
     }
 }
 
-/// The `ProcessedElement::kind` spelling of a listed kind.
-/// Text from the list as a run prints it: on one line, without control characters, cut short.
+/// Text from the list as a run prints it: on one line, without control characters or marks
+/// that turn the text round, cut short.
 pub(super) fn shown(text: &str) -> String {
-    const MOST: usize = 120;
-    let mut clean = text.chars().filter(|c| !c.is_control());
-    let mut out: String = clean.by_ref().take(MOST).collect();
+    shown_to(text, 120)
+}
+
+/// A credit as a run prints it: clean as `shown`, and whole unless it is no credit's length.
+pub(super) fn shown_credit(text: &str) -> String {
+    shown_to(text, 300)
+}
+
+fn shown_to(text: &str, most: usize) -> String {
+    let turns = |c: &char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let spaced = text.chars().map(|c| if c == '\n' { ' ' } else { c });
+    let mut clean = spaced.filter(|c| !c.is_control() && !turns(c));
+    let mut out: String = clean.by_ref().take(most).collect();
     if clean.next().is_some() {
         out.push('…');
     }
@@ -196,6 +206,7 @@ pub(super) fn license_name(url: &str) -> &'static str {
     }
 }
 
+/// The `ProcessedElement::kind` spelling of a listed kind.
 pub(super) fn static_kind(kind: &str) -> Option<&'static str> {
     match kind {
         "node" => Some("node"),
@@ -406,9 +417,18 @@ pub(super) mod tests {
 
     #[test]
     fn text_from_the_list_is_printed_on_one_line_and_cut_short() {
-        assert_eq!(shown("Храм\n\u{1b}[2J Климента\r"), "Храм[2J Климента");
+        assert_eq!(shown("Храм\n\u{1b}[2J Климента\r"), "Храм [2J Климента");
+        // Marks that turn the text round would let a name rewrite the line it is printed on.
+        assert_eq!(
+            shown("a\u{202e}b\u{2066}c\u{200f}d\u{2069}e\u{202c}"),
+            "abcde"
+        );
         let long = shown(&"x".repeat(500));
         assert_eq!(long.chars().count(), 121);
+        // A credit is not cut at a title's length.
+        let credit = format!("{}\n{}", "x".repeat(150), "y".repeat(100));
+        assert_eq!(shown_credit(&credit), credit.replace('\n', " "));
+        assert_eq!(shown_credit(&"x".repeat(500)).chars().count(), 301);
         assert_eq!(license_name(LICENSES[0]), "CC0 1.0");
         assert_eq!(license_name(LICENSES[1]), "CC BY 4.0");
     }
