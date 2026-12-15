@@ -1,12 +1,15 @@
 name: Model catalogue
 
-# Judges the model files of the ImmersiveMap catalogue and publishes the list every Arnis places
-# models from. A model file is anyone's upload: the job that reads them cannot write to the
-# repository, and the job that writes runs nothing of theirs.
+# Model files are anyone's upload: the job that reads them cannot write to the repository, and the job that writes runs nothing of theirs.
 on:
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
+    inputs:
+      allow_shrink:
+        description: Publish a list with fewer than half the models of the published one
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -17,15 +20,17 @@ concurrency:
 jobs:
   bake:
     runs-on: ubuntu-latest
-    # The first bake reads map elements at the pace Overpass allows: some hours, once.
-    timeout-minutes: 340
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-arnis-linux
         with:
           gui-deps: "false"
+          cache: "false"
 
       - name: Build
         run: cargo build --release --no-default-features
@@ -35,9 +40,6 @@ jobs:
 
       - name: Bake
         run: .github/scripts/model-catalogue.sh bake bake
-
-      - name: Refuse a list that collapsed
-        run: .github/scripts/model-catalogue.sh check bake
 
       - uses: actions/upload-artifact@v7
         with:
@@ -63,4 +65,6 @@ jobs:
           path: baked
 
       - name: Commit the list and the state to the data branch
+        env:
+          ALLOW_SHRINK: ${{ inputs.allow_shrink }}
         run: .github/scripts/model-catalogue.sh publish baked

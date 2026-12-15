@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# model-catalogue.sh STEP DIR: the steps of .github/workflows/model-catalogue.yml, one at a time
-# so that each can be run by hand. DIR is the bake's folder.
+# model-catalogue.sh STEP DIR: the steps of .github/workflows/model-catalogue.yml, each runnable by hand; DIR is the bake's folder.
 #   previous  the list and the state of the last bake, from the data branch; before there is
 #             one, the list built into this checkout, so that no file it judged is judged again
 #   bake      the bake itself
-#   check     stops when the new list holds fewer than half the models of the previous one
-#   publish   commits the list and the state to the data branch if they changed
+#   publish   commits the list and the state to the data branch if they changed; refuses a list
+#             with fewer than half the models of the published one unless ALLOW_SHRINK is true
 # CATALOGUE_REMOTE (default origin), CATALOGUE_BRANCH (default model-catalogue-data) and
 # ARNIS_BIN (default target/release/arnis) say where.
 set -euo pipefail
@@ -35,31 +34,29 @@ case $step in
       cp assets/model_catalogue.json "$dir/model_catalogue.json"
       echo "no $branch yet: starting from the built-in list, $(models "$dir/model_catalogue.json") models"
     fi
-    cp "$dir/model_catalogue.json" "$dir/previous.json"
     ;;
   bake)
     "$bin" --bake-model-catalogue "$dir"
-    ;;
-  check)
-    before=$(models "$dir/previous.json")
-    now=$(models "$dir/model_catalogue.json")
-    echo "$now models, $before before"
-    if [ "$now" -eq 0 ] || [ $((now * 2)) -lt "$before" ]; then
-      echo "the new list holds fewer than half the models of the previous one: not published" >&2
-      exit 1
-    fi
     ;;
   publish)
     # Read as data only: nothing of the bake's output is run here.
     as_of=$(python3 -c 'import json, re, sys; a = json.load(open(sys.argv[1], encoding="utf-8")).get("as_of", ""); print(a if re.fullmatch(r"[0-9TZ:.+-]{1,40}", a) else "an unreadable time")' "$dir/model_catalogue.json")
     count=$(models "$dir/model_catalogue.json")
     tree=$(mktemp -d)
+    before=0
     if git fetch --quiet --depth 1 "$remote" "$branch" 2>/dev/null; then
       git worktree add --quiet --detach "$tree" FETCH_HEAD
+      before=$(models "$tree/model_catalogue.json")
     else
       git worktree add --quiet --detach "$tree"
       git -C "$tree" checkout --quiet --orphan "$branch"
       git -C "$tree" rm --quiet -rf . > /dev/null
+    fi
+    echo "$count models, $before published"
+    if [ "$count" -eq 0 ] || { [ $((count * 2)) -lt "$before" ] && [ "${ALLOW_SHRINK:-false}" != true ]; }; then
+      git worktree remove --force "$tree"
+      echo "the new list holds fewer than half the models of the published one: not published (start the workflow by hand with allow_shrink if that is meant)" >&2
+      exit 1
     fi
     mkdir -p "$tree/state"
     cp "$dir/model_catalogue.json" "$tree/model_catalogue.json"
