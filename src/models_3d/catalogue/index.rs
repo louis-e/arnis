@@ -10,6 +10,12 @@ const LICENSES: [&str; 2] = [
 ];
 /// Largest model file taken.
 pub const MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// What a list entry may claim: elements replaced, outline rings and corners, a corner's reach past the bounds and a model's length in metres.
+const MAX_REPLACED: usize = 64;
+const MAX_RINGS: usize = 32;
+const MAX_CORNERS: usize = 2_000;
+const OUTLINE_REACH: f64 = 16.0;
+const MAX_SPAN: f64 = 1_024.0;
 const FILES: &str = "https://immersivemap.dev/api/models/files/";
 const PAGES: &str = "https://immersivemap.dev/models/";
 
@@ -94,6 +100,8 @@ impl Record {
             Some("it has no place")
         } else if self.replaced.iter().any(|(k, _)| static_kind(k).is_none()) {
             Some("it lists an element of no known kind")
+        } else if self.replaced.len() > MAX_REPLACED {
+            Some("it lists more elements than a building has")
         } else {
             None
         }
@@ -125,6 +133,30 @@ pub struct Facts {
     pub outline: Vec<Vec<[f64; 2]>>,
     #[serde(default)]
     pub kind: Kind,
+}
+
+impl Facts {
+    /// Why the measures cannot be a model's, if they cannot: a list is not believed unread.
+    pub fn fault(&self) -> Option<&'static str> {
+        let b = &self.bounds;
+        let spans = [b[3] - b[0], b[4] - b[1], b[5] - b[2].min(0.0), b[5] - b[2]];
+        let corners = || self.outline.iter().flatten();
+        let reach = OUTLINE_REACH;
+        let near = |p: &[f64; 2]| {
+            (b[0] - reach..=b[3] + reach).contains(&p[0])
+                && (b[1] - reach..=b[4] + reach).contains(&p[1])
+        };
+        // Written so that a number that is none fails too.
+        if !spans.iter().all(|s| (0.0..=MAX_SPAN).contains(s)) {
+            Some("its bounds are not a model's")
+        } else if self.outline.len() > MAX_RINGS || corners().count() > MAX_CORNERS {
+            Some("its outline has too many corners")
+        } else if !corners().all(near) {
+            Some("its outline lies outside the model")
+        } else {
+            None
+        }
+    }
 }
 
 /// A model that passed every rule: its record and its measures.
@@ -431,6 +463,49 @@ pub(super) mod tests {
         assert_eq!(shown_credit(&"x".repeat(500)).chars().count(), 301);
         assert_eq!(license_name(LICENSES[0]), "CC0 1.0");
         assert_eq!(license_name(LICENSES[1]), "CC BY 4.0");
+    }
+
+    #[test]
+    fn measures_that_cannot_be_a_models_are_a_fault() {
+        let facts = |bounds: [f64; 6], outline: Vec<Vec<[f64; 2]>>| Facts {
+            bounds,
+            outline,
+            kind: Kind::Building,
+        };
+        let model = [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0];
+        let square = |r: f64| vec![[-r, -r], [r, -r], [r, r], [-r, r], [-r, -r]];
+        assert_eq!(facts(model, vec![square(10.0), square(26.0)]).fault(), None);
+        assert_eq!(facts(model, vec![]).fault(), None, "a statue on a node");
+        // A ring that takes in the town round the model would hide the town.
+        let town = facts(model, vec![square(26.5)]).fault().unwrap();
+        assert!(town.contains("outside the model"), "{town}");
+        let far = facts(model, vec![vec![[0.0, 0.0], [f64::NAN, 0.0], [1.0, 1.0]]]);
+        assert!(far.fault().is_some());
+        let many = facts(model, vec![square(1.0); MAX_RINGS + 1])
+            .fault()
+            .unwrap();
+        assert!(many.contains("too many corners"), "{many}");
+        let long = vec![vec![[0.0, 0.0]; MAX_CORNERS + 1]];
+        assert!(facts(model, long).fault().is_some());
+        for bounds in [
+            [-600.0, 0.0, 0.0, 600.0, 10.0, 10.0],
+            [0.0, 0.0, 0.0, 10.0, 10.0, 1025.0],
+            [0.0, 0.0, -1000.0, 10.0, 10.0, 100.0],
+            [10.0, 0.0, 0.0, 0.0, 10.0, 10.0],
+            [0.0, 0.0, 0.0, f64::INFINITY, 10.0, 10.0],
+            [0.0, f64::NAN, 0.0, 10.0, 10.0, 10.0],
+        ] {
+            let why = facts(bounds, vec![]).fault();
+            assert_eq!(why, Some("its bounds are not a model's"), "{bounds:?}");
+        }
+        // A record may list a building's parts, not a town's buildings.
+        let listing = |n: u64| {
+            let ways: Vec<String> = (1..=n).map(|i| format!(r#"["way", {i}]"#)).collect();
+            record(&one(&format!(r#", "replaced": [{}]"#, ways.join(",")))).unwrap()
+        };
+        assert_eq!(listing(MAX_REPLACED as u64).fault(), None);
+        let town = listing(MAX_REPLACED as u64 + 1).fault().unwrap();
+        assert!(town.contains("more elements"), "{town}");
     }
 
     #[test]

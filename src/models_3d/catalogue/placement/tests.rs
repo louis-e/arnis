@@ -582,6 +582,24 @@ fn one_world(bbox: [f64; 4], origin_lat: f64, origin_lon: f64) -> crate::args::A
 }
 
 #[test]
+fn a_model_too_far_from_the_worlds_origin_for_single_precision_is_left_out() {
+    let (lat, lon) = (51.8343, 6.6133);
+    let tower = Entry {
+        lat,
+        lon,
+        ..entry(vec![])
+    };
+    let bbox = [lat - 0.001, lon - 0.001, lat + 0.001, lon + 0.001];
+    let stands = |origin_lon: f64| {
+        let args = one_world(bbox, lat, origin_lon);
+        transform_for(&tower, args.bbox.unwrap(), &args).is_some()
+    };
+    assert!(stands(lon - 1.0), "70 km from the origin");
+    assert!(stands(lon - 100.0), "6,900 km: under 2^23 blocks");
+    assert!(!stands(lon - 130.0), "8,900 km: past 2^23 blocks");
+}
+
+#[test]
 fn in_a_one_world_far_from_its_origin_the_model_fills_its_outline_in_every_piece() {
     let (lat, lon) = (51.8343, 6.6133);
     // The world's origin lies 15 degrees of latitude south, where a metre is fewer blocks.

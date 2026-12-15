@@ -2,7 +2,7 @@
 //! published as one file, baked in as a seed, and looked for anew at most once a day.
 
 use super::client::{self, Got};
-use super::index::{Entry, Facts, Index, Record};
+use super::index::{shown, Entry, Facts, Index, Record};
 use super::rules::Verdict;
 use crate::elevation::cache::write_atomic;
 use once_cell::sync::Lazy;
@@ -24,6 +24,8 @@ const NOTE_VERSION: u32 = 2;
 /// How long a list is used before it is looked for again, and how long after a failed try.
 const FRESH_SECS: u64 = 24 * 3600;
 const RETRY_SECS: u64 = 6 * 3600;
+/// How far ahead of this machine's clock a list's time may lie.
+const AHEAD_SECS: u64 = 24 * 3600;
 /// The whole of a refresh, the wait for another process that is asking included.
 const DEADLINE: Duration = Duration::from_secs(5);
 /// Most bytes a list may take: fifty times today's.
@@ -60,13 +62,14 @@ impl Judged {
                 list.rules = doc["rules"].as_u64().unwrap_or(0);
                 let items = doc["models"].as_array_mut().map(std::mem::take);
                 for item in items.unwrap_or_default() {
-                    let id = item["id"].as_str().unwrap_or("an entry").to_string();
+                    let id = shown(item["id"].as_str().unwrap_or("an entry"));
                     let read = serde_json::from_value::<Record>(item.clone())
                         .map_err(|e| e.to_string())
                         .and_then(|r| r.fault().map_or(Ok(r), |f| Err(f.to_string())))
                         .and_then(|r| {
                             let facts = serde_json::from_value::<Facts>(item);
-                            Ok((r, facts.map_err(|e| e.to_string())?))
+                            let facts = facts.map_err(|e| e.to_string())?;
+                            facts.fault().map_or(Ok((r, facts)), |f| Err(f.to_string()))
                         });
                     match read {
                         Ok(model) => list.models.push(model),
@@ -81,6 +84,48 @@ impl Judged {
             }
         }
         list
+    }
+
+    /// Seconds since 1970 of its time, when that is a time ("2026-12-15T09:19:45.749Z").
+    fn time(&self) -> Option<u64> {
+        let t = self.as_of.strip_suffix('Z')?.as_bytes();
+        let digits = |from: usize, to: usize| -> Option<u64> {
+            let part = std::str::from_utf8(t.get(from..to)?).ok()?;
+            part.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| part.parse().ok())?
+        };
+        let marks = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+        let fraction = t.get(19..).is_some_and(|f| {
+            f.is_empty() || (f[0] == b'.' && f.len() > 1 && f[1..].iter().all(u8::is_ascii_digit))
+        });
+        if !fraction || !marks.iter().all(|&(at, mark)| t.get(at) == Some(&mark)) {
+            return None;
+        }
+        let (y, m, d) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
+        let (h, min, s) = (digits(11, 13)?, digits(14, 16)?, digits(17, 19)?);
+        if y < 1970
+            || !(1..=12).contains(&m)
+            || !(1..=31).contains(&d)
+            || h > 23
+            || min > 59
+            || s > 60
+        {
+            return None;
+        }
+        // Days since 1970 of a date, by the months counted from March.
+        let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+        let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 1 - 719_468;
+        Some(days * 86_400 + h * 3600 + min * 60 + s)
+    }
+
+    /// Why the list is not taken at `now`, if it is not: no time of its own, or one yet to come.
+    fn untimely(&self, now: u64) -> Option<&'static str> {
+        match self.time() {
+            None => Some("its time is no time"),
+            Some(t) if t > now.saturating_add(AHEAD_SECS) => Some("its time is yet to come"),
+            Some(_) => None,
+        }
     }
 
     /// The verdicts it holds, by [`Record::verdict_key`].
@@ -150,8 +195,7 @@ impl Asked {
         serde_json::to_vec(self).is_ok_and(|raw| write_atomic(&dir.join(NOTE), &raw))
     }
 
-    /// Whether the list is due a request: never asked, a day after an answer, some hours after
-    /// a failure, or when the clock has gone back behind the last try.
+    /// Whether the list is due a request: never asked, a day after an answer, hours after a failure, or the clock went back.
     fn due(&self, now: u64) -> bool {
         let wait = if self.failed { RETRY_SECS } else { FRESH_SECS };
         self.version != NOTE_VERSION || now < self.tried_at || now - self.tried_at >= wait
@@ -204,13 +248,19 @@ fn asking(dir: &Path, until: Instant) -> Option<std::fs::File> {
 }
 
 /// One conditional request for the list: what it brought, kept in `dir` when it is a list.
-fn refresh(dir: &Path, asked: &mut Asked, api: &Api, deadline: Instant) -> Result<String, String> {
+fn refresh(
+    dir: &Path,
+    asked: &mut Asked,
+    api: &Api,
+    now: u64,
+    deadline: Instant,
+) -> Result<String, String> {
     let held = on_disk(dir).map(|(list, _)| list);
     // Without the list on disk its tag would only hide the list.
     let etag = held.as_ref().map_or("", |_| asked.etag.as_str());
     let (text, etag) = match client::get_list(&api.url, etag, deadline, MAX_LIST_BYTES)? {
         Got::Same => {
-            let as_of = held.map_or(String::new(), |l| l.as_of);
+            let as_of = held.map_or(String::new(), |l| shown(&l.as_of));
             return Ok(format!("Catalogue list unchanged since {as_of}"));
         }
         Got::New { text, etag } => (text, etag),
@@ -219,9 +269,11 @@ fn refresh(dir: &Path, asked: &mut Asked, api: &Api, deadline: Instant) -> Resul
     if let Some(why) = new.notes.first().filter(|_| new.models.is_empty()) {
         return Err(why.clone());
     }
-    // A list that collapsed is not taken for the catalogue.
-    let most = held.map_or(0, |l| l.models.len()).max(api.known);
-    if new.models.len() * 2 < most {
+    if let Some(why) = new.untimely(now) {
+        return Err(why.into());
+    }
+    // Against an empty or broken list, not against a catalogue that shrinks.
+    if new.models.is_empty() || new.models.len() * 4 < api.known {
         return Err("it holds too few models".into());
     }
     if !write_atomic(&dir.join(FILE), text.as_bytes()) {
@@ -231,7 +283,7 @@ fn refresh(dir: &Path, asked: &mut Asked, api: &Api, deadline: Instant) -> Resul
     Ok(format!(
         "Catalogue list read: {} models as of {}",
         new.models.len(),
-        new.as_of
+        shown(&new.as_of)
     ))
 }
 
@@ -252,7 +304,7 @@ fn current(dir: &Path, api: &Api, now: u64, online: bool) -> (Option<String>, Op
     }
     asked.version = NOTE_VERSION;
     asked.tried_at = now;
-    let line = match refresh(dir, &mut asked, api, deadline) {
+    let line = match refresh(dir, &mut asked, api, now, deadline) {
         Ok(line) => {
             asked.failed = false;
             line
@@ -300,14 +352,21 @@ fn now_secs() -> u64 {
 }
 
 /// The newer of the list on disk and the built-in one, which a later release brings.
-fn newest(disk: Option<String>, seed: &Judged) -> List {
+fn newest(disk: Option<String>, seed: &Judged, now: u64) -> List {
     let read = disk.map(|text| (Judged::read(&text), text));
+    let timely = |list: &Judged| {
+        !list.models.is_empty() && list.untimely(now).is_none() && list.time() >= seed.time()
+    };
     match read {
-        // The catalogue's times order as text.
-        Some((list, text)) if !list.models.is_empty() && list.as_of >= seed.as_of => List {
-            index: Index::of(list.entries()),
-            text: Some(text),
-        },
+        Some((list, text)) if timely(&list) => {
+            if let Some(line) = list.said("Catalogue list") {
+                println!("    {line}");
+            }
+            List {
+                index: Index::of(list.entries()),
+                text: Some(text),
+            }
+        }
         _ => List {
             index: Index::of(seed.entries()),
             text: None,
@@ -334,7 +393,7 @@ fn read_held(path: &Path) -> List {
         },
         _ => {
             println!("    The job's catalogue list could not be read: using the built-in list");
-            newest(None, &SEED_LIST)
+            newest(None, &SEED_LIST, 0)
         }
     }
 }
@@ -350,14 +409,14 @@ pub fn snapshot() -> Arc<List> {
     let list = Arc::new(match held() {
         Some(path) => read_held(&path),
         // No test asks for the list or reads this machine's cache.
-        None if cfg!(test) => newest(None, &SEED_LIST),
+        None if cfg!(test) => newest(None, &SEED_LIST, 0),
         None => {
-            let online = !crate::net::offline_mode();
-            let (disk, line) = current(&client::cache_root(), &the_api(), now_secs(), online);
+            let (online, now) = (!crate::net::offline_mode(), now_secs());
+            let (disk, line) = current(&client::cache_root(), &the_api(), now, online);
             if let Some(line) = line {
                 println!("    {line}");
             }
-            newest(disk, &SEED_LIST)
+            newest(disk, &SEED_LIST, now)
         }
     });
     *taken = Some((run, list.clone()));

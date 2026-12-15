@@ -5,7 +5,10 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const DAY: u64 = 24 * 3600;
+/// 15 January 2027, 08:00; the lists of the tests are of that day and the day before.
 const T0: u64 = 1_800_000_000;
+const T1: &str = "2027-01-14T00:00:00.000Z";
+const T2: &str = "2027-01-15T00:00:00.000Z";
 
 fn list_of(models: &[String], rest: &str) -> String {
     format!(
@@ -50,7 +53,7 @@ fn the_built_in_list_loads_whole() {
         seed.models.len() + seed.refused.len()
     );
     assert_eq!(seed.rules, u64::from(super::super::rules::RULES));
-    let list = newest(None, &seed);
+    let list = newest(None, &seed, 0);
     assert_eq!(list.index.models.len(), seed.models.len());
     assert!(ids(&list).is_sorted());
 }
@@ -77,6 +80,13 @@ fn a_list_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
         r#"{"id": "15/1/2/odd"}"#.to_string(),
         "7".to_string(),
     ];
+    let mut bad = bad.to_vec();
+    // Measures no model has: an outline a kilometre off, bounds two kilometres long.
+    bad.push(measured(&format!(
+        r#"{}, "outline": [[[0, 0], [900, 0], [900, 900]]]"#,
+        way(5)
+    )));
+    bad.push(measured(&way(6)).replace("[0, 0, 0, 1, 1, 1]", "[0, 0, 0, 2000, 1, 1]"));
     let mut models = bad.to_vec();
     models.insert(2, measured(&way(20)));
     models.push(measured(&format!(
@@ -91,9 +101,15 @@ fn a_list_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
     assert_eq!(list.notes.len(), bad.len(), "{:?}", list.notes);
     assert!(list.notes[1].contains("address") && list.notes[2].contains("licence"));
     assert!(list.notes[3].contains("bounds"), "a model without measures");
+    assert!(
+        list.notes[6].contains("outside the model"),
+        "{:?}",
+        list.notes
+    );
+    assert!(list.notes[7].contains("bounds are not"), "{:?}", list.notes);
     let line = list.said("Catalogue list").unwrap();
     assert!(
-        line.contains("6 left out") && !line.contains('\n'),
+        line.contains("8 left out") && !line.contains('\n'),
         "{line}"
     );
     assert_eq!(
@@ -192,8 +208,8 @@ fn the_list_is_asked_for_once_a_day_and_an_unchanged_one_is_not_sent_again() {
     let now = day.clone();
     let (api, asked) = serve_list(move |tag, _| {
         let (etag, body) = match now.load(Ordering::SeqCst) {
-            1 => ("\"v1\"", listing(4, "T1")),
-            _ => ("\"v2\"", listing(5, "T2")),
+            1 => ("\"v1\"", listing(4, T1)),
+            _ => ("\"v2\"", listing(5, T2)),
         };
         Some(match tag == Some(etag) {
             true => ("304 Not Modified", etag, String::new()),
@@ -202,39 +218,45 @@ fn the_list_is_asked_for_once_a_day_and_an_unchanged_one_is_not_sent_again() {
     });
     let tmp = tempfile::tempdir().unwrap();
     let (text, line) = current(tmp.path(), &api, T0, true);
-    assert_eq!(as_of(&text), "T1");
-    assert_eq!(line.unwrap(), "Catalogue list read: 4 models as of T1");
+    assert_eq!(as_of(&text), T1);
+    assert_eq!(
+        line.unwrap(),
+        format!("Catalogue list read: 4 models as of {T1}")
+    );
     assert_eq!(*asked.lock().unwrap(), [None], "one request, no tag yet");
     // The same day nothing is asked, in this run or another.
     let (text, line) = current(tmp.path(), &api, T0 + DAY - 1, true);
-    assert_eq!((as_of(&text).as_str(), line), ("T1", None));
+    assert_eq!((as_of(&text).as_str(), line), (T1, None));
     assert_eq!(asked.lock().unwrap().len(), 1);
     // A day later the tag goes along and the list is not sent again.
     let (text, line) = current(tmp.path(), &api, T0 + DAY, true);
-    assert_eq!(as_of(&text), "T1");
-    assert_eq!(line.unwrap(), "Catalogue list unchanged since T1");
+    assert_eq!(as_of(&text), T1);
+    assert_eq!(
+        line.unwrap(),
+        format!("Catalogue list unchanged since {T1}")
+    );
     assert_eq!(asked.lock().unwrap()[1].as_deref(), Some("\"v1\""));
     // A new list replaces the old.
     day.store(2, Ordering::SeqCst);
     let (text, line) = current(tmp.path(), &api, T0 + 2 * DAY, true);
-    assert_eq!(as_of(&text), "T2");
-    assert!(line.unwrap().contains("5 models as of T2"));
+    assert_eq!(as_of(&text), T2);
+    assert!(line.unwrap().contains("5 models as of 2027-01-15"));
     assert_eq!(asked.lock().unwrap().len(), 3);
     // Offline nothing is asked, however old the list.
     let (text, line) = current(tmp.path(), &api, T0 + 9 * DAY, false);
-    assert_eq!((as_of(&text).as_str(), line), ("T2", None));
+    assert_eq!((as_of(&text).as_str(), line), (T2, None));
     assert_eq!(asked.lock().unwrap().len(), 3);
     // A list lost from the folder is asked for whole, whatever tag was kept.
     std::fs::remove_file(tmp.path().join(FILE)).unwrap();
     let (text, _) = current(tmp.path(), &api, T0 + 9 * DAY, true);
-    assert_eq!(as_of(&text), "T2");
+    assert_eq!(as_of(&text), T2);
     assert_eq!(asked.lock().unwrap()[3], None);
 }
 
 /// A try against `api` fails with `why`, leaves the list at hand and waits six hours.
 fn fails(api: &Api, asked: impl Fn() -> usize, why: &str) {
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join(FILE), listing(4, "T1")).unwrap();
+    std::fs::write(tmp.path().join(FILE), listing(4, T1)).unwrap();
     let started = Instant::now();
     let (text, line) = current(tmp.path(), api, T0, true);
     assert!(started.elapsed() < api.deadline + Duration::from_millis(700));
@@ -244,7 +266,7 @@ fn fails(api: &Api, asked: impl Fn() -> usize, why: &str) {
         "{line}"
     );
     assert!(line.ends_with("asked again in 6 hours") && !line.contains('\n'));
-    assert_eq!(as_of(&text), "T1", "the list at hand stays");
+    assert_eq!(as_of(&text), T1, "the list at hand stays");
     let before = asked();
     let (_, line) = current(tmp.path(), api, T0 + RETRY_SECS - 1, true);
     assert_eq!((line, asked()), (None, before), "not asked again at once");
@@ -255,7 +277,7 @@ fn fails(api: &Api, asked: impl Fn() -> usize, why: &str) {
         let bare = tempfile::tempdir().unwrap();
         let (text, line) = current(bare.path(), api, T0, true);
         assert!(text.is_none() && line.is_some());
-        assert!(!newest(text, &SEED_LIST).index.models.is_empty());
+        assert!(!newest(text, &SEED_LIST, T0).index.models.is_empty());
     }
 }
 
@@ -291,7 +313,7 @@ fn a_host_that_stalls_or_trickles_is_given_up_at_the_deadline() {
     fails(&api, move || asked.lock().unwrap().len(), "timeout");
     // A right answer, a byte every 20 ms: no read stalls, and it would take a minute.
     let (api, asked) = serve_list(|_, s| {
-        let body = listing(4, "T2");
+        let body = listing(4, T2);
         let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
         let _ = s.write_all(head.as_bytes());
         for b in body.bytes() {
@@ -312,34 +334,44 @@ fn a_body_that_is_no_list_or_a_list_that_collapsed_leaves_the_list_at_hand() {
         "<html>maintenance</html>".to_string(),
         String::new(),
         "{}".to_string(),
-        listing(4, "T2").replace(r#""version": 3"#, r#""version": 4"#),
-        list_of(&[], r#", "as_of": "T2""#),
+        listing(4, T2).replace(r#""version": 3"#, r#""version": 4"#),
+        list_of(&[], &format!(r#", "as_of": "{T2}""#)),
+        // A list that names no time, or one three days ahead of the clock.
+        listing(4, "9"),
+        listing(4, "2027-01-18T08:00:01Z"),
     ];
     for body in bodies {
         let (api, asked) = serve_list(move |_, _| Some(("200 OK", "\"e\"", body.clone())));
-        fails(&api, move || asked.lock().unwrap().len(), "it ");
+        fails(&api, move || asked.lock().unwrap().len(), "(it");
     }
-    // Under half the models of the list at hand: not the catalogue.
-    let (api, asked) = serve_list(|_, _| Some(("200 OK", "\"e\"", listing(1, "T2"))));
-    fails(&api, move || asked.lock().unwrap().len(), "too few models");
-    // Half of them is a list, and so is a first list half as long as the built-in one.
-    let (api, _) = serve_list(|_, _| Some(("200 OK", "\"e\"", listing(2, "T2"))));
+    // A catalogue that shrinks is followed down, whatever the list at hand held.
+    let (api, _) = serve_list(|_, _| Some(("200 OK", "\"e\"", listing(1, T2))));
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join(FILE), listing(4, "T1")).unwrap();
-    assert_eq!(as_of(&current(tmp.path(), &api, T0, true).0), "T2");
-    let bare = tempfile::tempdir().unwrap();
-    let short = Api {
+    std::fs::write(tmp.path().join(FILE), listing(4, T1)).unwrap();
+    let (text, _) = current(tmp.path(), &api, T0, true);
+    assert_eq!(
+        (
+            as_of(&text).as_str(),
+            ids(&newest(text, &SEED_LIST, T0)).len()
+        ),
+        (T2, 1)
+    );
+    // Under a quarter of what the built-in list holds it is taken for broken.
+    let broken = Api {
         known: 5,
         url: api.url.clone(),
         ..api
     };
-    let (text, line) = current(bare.path(), &short, T0, true);
+    let bare = tempfile::tempdir().unwrap();
+    let (text, line) = current(bare.path(), &broken, T0, true);
     assert!(text.is_none() && line.unwrap().contains("too few models"));
-    let enough = Api { known: 4, ..short };
-    assert_eq!(
-        as_of(&current(bare.path(), &enough, T0 + DAY, true).0),
-        "T2"
-    );
+    let enough = Api { known: 4, ..broken };
+    assert_eq!(as_of(&current(bare.path(), &enough, T0 + DAY, true).0), T2);
+    // A list half a day ahead of this machine's clock is one.
+    let (api, _) = serve_list(|_, _| Some(("200 OK", "\"e\"", listing(1, T2))));
+    let early = tempfile::tempdir().unwrap();
+    let (text, _) = current(early.path(), &api, T0 - 20 * 3600, true);
+    assert_eq!(as_of(&text), T2);
     // A longer answer than any list is not read to its end.
     let (api, asked) = serve_list(|_, s| {
         let long = MAX_LIST_BYTES + 1;
@@ -361,7 +393,7 @@ fn several_runs_started_together_ask_once_and_a_folder_that_cannot_be_written_as
     let _floor = floor();
     let (api, asked) = serve_list(|_, _| {
         std::thread::sleep(Duration::from_millis(150));
-        Some(("200 OK", "\"v1\"", listing(3, "T1")))
+        Some(("200 OK", "\"v1\"", listing(3, T1)))
     });
     let tmp = tempfile::tempdir().unwrap();
     let got: Vec<String> = std::thread::scope(|s| {
@@ -370,11 +402,7 @@ fn several_runs_started_together_ask_once_and_a_folder_that_cannot_be_written_as
             .collect();
         runs.into_iter().map(|r| r.join().unwrap()).collect()
     });
-    assert_eq!(
-        got,
-        ["T1", "T1", "T1", "T1"],
-        "every run reads the one answer"
-    );
+    assert_eq!(got, [T1; 4], "every run reads the one answer");
     assert_eq!(asked.lock().unwrap().len(), 1);
     // A cache folder that is a file: nothing is asked, as the answer could not be kept.
     let dir = tmp.path().join("file");
@@ -386,7 +414,7 @@ fn several_runs_started_together_ask_once_and_a_folder_that_cannot_be_written_as
 #[test]
 fn a_list_that_cannot_be_kept_is_not_asked_for_again_at_once() {
     let _floor = floor();
-    let (api, asked) = serve_list(|_, _| Some(("200 OK", "\"v1\"", listing(3, "T1"))));
+    let (api, asked) = serve_list(|_, _| Some(("200 OK", "\"v1\"", listing(3, T1))));
     let tmp = tempfile::tempdir().unwrap();
     // The list's place and the note's are taken by folders: only the lock file can be written.
     for name in [FILE, NOTE] {
@@ -409,14 +437,14 @@ fn a_list_that_cannot_be_kept_is_not_asked_for_again_at_once() {
 fn a_jobs_pieces_read_the_list_their_coordinator_took() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("catalogue_list.json");
-    let taken = newest(Some(listing(2, "Z")), &SEED_LIST);
+    let taken = newest(Some(listing(2, T1)), &SEED_LIST, T0);
     assert_eq!(ids(&taken), ["15/1/2/m1", "15/1/2/m2"]);
     assert!(hold(&taken, &path));
     let read = read_held(&path);
     assert_eq!(ids(&read), ids(&taken));
     assert_eq!(read.index.models_for("way", 2), &[1]);
     // A coordinator on the built-in list hands that on.
-    let built_in = newest(None, &SEED_LIST);
+    let built_in = newest(None, &SEED_LIST, T0);
     assert!(hold(&built_in, &path));
     assert_eq!(ids(&read_held(&path)), ids(&built_in));
     // A list that cannot be read leaves the piece on the built-in one.
@@ -432,15 +460,29 @@ fn a_built_in_list_newer_than_the_one_on_disk_is_used_in_its_place() {
     ));
     assert_eq!(seed.as_of, "2026-12-15T09:19:45.749Z");
     // Read before the release was baked: the release knows more.
-    let older = newest(Some(listing(2, "2026-12-14T23:00:00.000Z")), &seed);
+    let older = newest(Some(listing(2, "2026-12-14T23:00:00.000Z")), &seed, T0);
     assert_eq!(ids(&older), ["15/1/2/a"]);
     for as_of in ["2026-12-15T09:19:45.749Z", "2026-12-15T11:26:45.606Z"] {
-        let disk = newest(Some(listing(2, as_of)), &seed);
+        let disk = newest(Some(listing(2, as_of)), &seed, T0);
         assert_eq!(ids(&disk), ["15/1/2/m1", "15/1/2/m2"], "{as_of}");
     }
     // What is no list is none, whatever it says of its time.
     let broken = r#"{"version": 3, "as_of": "2026-12-16T00:00:00.000Z", "models": 7}"#;
-    assert_eq!(ids(&newest(Some(broken.to_string()), &seed)), ["15/1/2/a"]);
+    let on_disk = |text: String| newest(Some(text), &seed, T0);
+    assert_eq!(ids(&on_disk(broken.to_string())), ["15/1/2/a"]);
+    // Nor is a list whose time is none, or lies ahead of the clock: it would outlast every later one.
+    for as_of in [
+        "9",
+        "2026-12-15T09:19:45.749",
+        "2026-13-01T00:00:00Z",
+        "2027-01-17T00:00:00Z",
+    ] {
+        assert_eq!(ids(&on_disk(listing(2, as_of))), ["15/1/2/a"], "{as_of}");
+    }
+    let time = |as_of: &str| Judged::read(&listing(1, as_of)).time();
+    assert_eq!(time("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(time("2027-01-15T08:00:00.000Z"), Some(T0));
+    assert_eq!(time("2024-02-29T23:59:59.5Z"), Some(1_709_251_199));
 }
 
 #[test]

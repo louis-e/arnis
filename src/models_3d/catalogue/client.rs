@@ -337,6 +337,10 @@ fn budget_for(bytes: u64) -> Duration {
 }
 
 pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
+    // No test asks the catalogue's host, whatever entry of the built-in list it comes by.
+    if cfg!(test) && on_catalogue_host(&entry.url) && held_glb(dir, entry).is_none() {
+        return Err(Miss::Offline);
+    }
     let rules = Rules {
         host: &HOST_STATE,
         allowed: on_catalogue_host,
@@ -354,10 +358,17 @@ pub(super) fn held_glb(dir: &Path, entry: &Entry) -> Option<Vec<u8>> {
     (is_glb(&bytes) && is_listed(&bytes, entry)).then_some(bytes)
 }
 
-/// `fetch_glb_in` for the bake, which has no run to hold up: no end to its downloads.
+/// `fetch_glb_in` for the bake: no end to its downloads, and one failure does not leave the host alone.
 pub(super) fn fetch_glb_unhurried(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
+    if cfg!(test) && on_catalogue_host(&entry.url) && held_glb(dir, entry).is_none() {
+        return Err(Miss::Offline);
+    }
+    let host = Host {
+        failed_in: Mutex::new(None),
+        run: crate::net::run_number,
+    };
     let rules = Rules {
-        host: &HOST_STATE,
+        host: &host,
         allowed: on_catalogue_host,
         budget: budget_for(entry.bytes),
         head: None,
@@ -1046,6 +1057,20 @@ pub(super) mod tests {
         assert_eq!(budget_for(0), Duration::from_secs(10));
         assert_eq!(budget_for(1_300_000), Duration::from_secs(22));
         assert_eq!(budget_for(40 * 1024 * 1024), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn no_test_reaches_the_catalogues_host_through_an_entry_of_the_built_in_list() {
+        let list = super::super::list::snapshot();
+        let entry = &list.index.models[0];
+        assert!(on_catalogue_host(&entry.url));
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            fetch_glb_in(tmp.path(), entry),
+            Err(Miss::Offline)
+        ));
+        let unhurried = fetch_glb_unhurried(tmp.path(), entry);
+        assert!(matches!(unhurried, Err(Miss::Offline)));
     }
 
     #[test]

@@ -18,6 +18,7 @@ use colored::Colorize;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Mutex;
 
 /// Recessed panes compete with the reveal round them; this keeps a window a window.
 const GLASS_WEIGHT: f32 = 1.5;
@@ -28,6 +29,8 @@ const BOUNDS_MARGIN_M: f32 = 3.0;
 const MAX_GRID_BLOCKS: f32 = 1024.0;
 /// How far below its origin a model may reach, in metres.
 const MAX_DEPTH_M: f32 = 10.0;
+/// How far from the world's origin a model may stand, in blocks.
+const MAX_ANCHOR: u32 = 1 << 23;
 
 type ElementKey = (&'static str, u64);
 /// A model's voxels, or why it is not placed (`None` when there is nothing to say).
@@ -75,11 +78,11 @@ fn candidates(
     claimed: &HashSet<ElementKey>,
 ) -> Vec<(usize, Vec<ElementKey>)> {
     let mut present: BTreeMap<usize, Vec<ElementKey>> = BTreeMap::new();
+    let mut met: HashSet<(usize, ElementKey)> = HashSet::new();
     for e in elements {
         for &m in index.models_for(e.kind(), e.id()) {
-            let keys = present.entry(m).or_default();
-            if !keys.contains(&(e.kind(), e.id())) {
-                keys.push((e.kind(), e.id()));
+            if met.insert((m, (e.kind(), e.id()))) {
+                present.entry(m).or_default().push((e.kind(), e.id()));
             }
         }
     }
@@ -593,10 +596,24 @@ fn area_of(llbbox: LLBBox, args: &Args) -> [f64; 4] {
     area
 }
 
+/// Says once a run that catalogue models are left out this far from the world's origin.
+fn too_far() {
+    static SAID: Mutex<Option<u64>> = Mutex::new(None);
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.replace(crate::net::run_number()) != Some(crate::net::run_number()) {
+        println!("    Catalogue models are left out here: more than {MAX_ANCHOR} blocks from the world's origin");
+    }
+}
+
 /// The model's place from its own coordinates, so every area and every One World piece puts it
 /// in the same spot whatever part of its buildings they keep.
 fn transform_for(entry: &Entry, llbbox: LLBBox, args: &Args) -> Option<WorldTransform> {
     let (x, z) = crate::landmarks::world_anchor(entry.lat, entry.lon, llbbox, args)?;
+    // Past 2^23 blocks single precision no longer tells one block from the next.
+    if x.unsigned_abs().max(z.unsigned_abs()) > MAX_ANCHOR {
+        too_far();
+        return None;
+    }
     let across = map_scale_at(entry.lat, entry.lon, llbbox, args)?;
     Some(world_transform(args, x, z, across))
 }
