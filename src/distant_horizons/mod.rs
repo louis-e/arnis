@@ -19,6 +19,7 @@ pub fn has_cache(world_dir: &Path) -> bool {
 
 pub(crate) use lod::RegionLod;
 
+use fnv::{FnvHashMap, FnvHashSet};
 use rusqlite::{params, Connection};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -125,6 +126,38 @@ struct State {
     error: Option<String>,
     sections: u64,
     bytes: u64,
+    /// The sections written in each region, as the bits `section_bit` gives.
+    written: FnvHashMap<(i32, i32), u128>,
+    /// The build range `floor_y..ceiling_y` the sections were built against.
+    range: Option<(i32, i32)>,
+    /// Regions that could not be read, which the surroundings leave for DH to build.
+    unread: Vec<(i32, i32)>,
+}
+
+/// What the world's generator makes past the area. The LOD repeats it around the area, so
+/// Distant Horizons estimates none of the land in view: its rough surface takes a superflat
+/// world's floor for a sea bed and floods everything up to the flat sea level at Y -63.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Surroundings {
+    /// Open air, as the void generator makes.
+    Void,
+    /// One layer of `block` at `y` under open air, as the flat filler.
+    Plane {
+        y: i32,
+        block: crate::block_definitions::Block,
+    },
+}
+
+/// The farthest Distant Horizons draws, in blocks: 1024 chunks, four times its default.
+const SURROUND_REACH: i64 = 16_384;
+
+/// The coarsest level Distant Horizons keeps, its `ROOT_SECTION_DETAIL_LEVEL` as a data level.
+const SURROUND_TOP_LEVEL: u8 = 8;
+
+/// How far from the player Distant Horizons draws `level`, in blocks, on its finest preset
+/// (EXTREME: 20 chunks a distance unit, base 2.2).
+fn draw_distance(level: u8) -> i64 {
+    (320.0 * 2.2f64.powi(i32::from(level) + 1)).ceil() as i64
 }
 
 /// Collects a world's LOD rows, shared across the region-save threads. Rows go into a
@@ -195,6 +228,9 @@ impl DhWriter {
                 error: None,
                 sections: 0,
                 bytes: 0,
+                written: FnvHashMap::default(),
+                range: None,
+                unread: Vec::new(),
             }),
         })
     }
@@ -209,6 +245,9 @@ impl DhWriter {
 
     /// `region_lod` for the build range `min_y..=max_y`.
     pub(crate) fn region_lod_within(&self, min_y: i32, max_y: i32) -> RegionLod<'_> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.range.get_or_insert((min_y, max_y + 1));
+        drop(state);
         RegionLod::new(self, min_y, max_y + 1)
     }
 
@@ -228,33 +267,92 @@ impl DhWriter {
         let Some(conn) = state.conn.as_ref() else {
             return;
         };
-        let result = conn.prepare_cached(INSERT_ROW).and_then(|mut stmt| {
-            stmt.execute(params![
-                level,
-                x,
-                z,
-                row.checksum,
-                row.data,
-                row.gen_steps,
-                row.compression_modes,
-                row.mapping,
-                row.north,
-                row.south,
-                row.east,
-                row.west,
-                encode::DATA_FORMAT_VERSION,
-                encode::COMPRESSION_MODE,
-                apply_to_parent,
-                self.created_ms,
-            ])
-        });
-        match result {
+        match insert_row(conn, (level, x, z), row, apply_to_parent, self.created_ms) {
             Ok(_) => {
                 state.sections += 1;
                 state.bytes += row.len() as u64;
+                if level <= REGION_LEVEL {
+                    let (region, bit) = section_bit(level, x, z);
+                    *state.written.entry(region).or_default() |= 1 << bit;
+                }
             }
             Err(e) => state.error = Some(e.to_string()),
         }
+    }
+
+    /// Writes the world's `around` into every section within reach of the area that nothing
+    /// was written for, each level out to the distance Distant Horizons draws it at.
+    fn write_surroundings(
+        &self,
+        conn: &Connection,
+        state: &mut State,
+        around: Surroundings,
+    ) -> Result<(), BoxError> {
+        let Some((floor_y, ceiling_y)) = state.range else {
+            return Ok(());
+        };
+        let mut registry = encode::Registry::new();
+        let column = match around {
+            Surroundings::Void => lod::void_column(floor_y, ceiling_y).to_vec(),
+            Surroundings::Plane { y, block } => {
+                let item = crate::world_editor::common::PaletteItem {
+                    name: block.name().to_string(),
+                    properties: block.properties(),
+                };
+                let kind = registry.kind(&item);
+                let pair = registry.pair(0, kind);
+                lod::plane_column(pair, y, floor_y, ceiling_y)
+            }
+        };
+        let area: Vec<(i32, i32)> = state.written.keys().copied().collect();
+        if area.is_empty() {
+            return Ok(());
+        }
+        let row = encode::Encoder::new().encode(
+            &vec![column; encode::COLUMNS],
+            &[encode::GEN_STEP_LIGHT; encode::COLUMNS],
+            &registry,
+        )?;
+        let unread: FnvHashSet<(i32, i32)> = state.unread.iter().copied().collect();
+        let mut added = (0u64, 0u64);
+        for level in 0..=SURROUND_TOP_LEVEL {
+            let width = 64i64 << level;
+            let reach = draw_distance(level).min(SURROUND_REACH) + width;
+            // The coarse sections over a region that could not be read.
+            let coarse_unread: FnvHashSet<(i32, i32)> = match level.checked_sub(REGION_LEVEL) {
+                Some(up) if up > 0 => unread.iter().map(|&(x, z)| (x >> up, z >> up)).collect(),
+                _ => FnvHashSet::default(),
+            };
+            for (z, spans) in rings(&area, level, (reach + width - 1) / width) {
+                for x in spans.into_iter().flat_map(|(a, b)| a..=b) {
+                    let (x, z) = (x as i32, z as i32);
+                    let skip = if level <= REGION_LEVEL {
+                        let (region, bit) = section_bit(level, x, z);
+                        state
+                            .written
+                            .get(&region)
+                            .is_some_and(|m| m >> bit & 1 == 1)
+                            || unread.contains(&region)
+                    } else {
+                        coarse_unread.contains(&(x, z))
+                    };
+                    if skip {
+                        continue;
+                    }
+                    insert_row(conn, (level, x, z), &row, false, self.created_ms)?;
+                    added = (added.0 + 1, added.1 + row.len() as u64);
+                }
+            }
+        }
+        state.sections += added.0;
+        state.bytes += added.1;
+        Ok(())
+    }
+
+    /// Keeps the surroundings off a region whose chunks could not be read.
+    pub(crate) fn leave_region(&self, region_x: i32, region_z: i32) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.unread.push((region_x, region_z));
     }
 
     pub(crate) fn record_error(&self, error: String) {
@@ -262,10 +360,12 @@ impl DhWriter {
         state.error.get_or_insert(error);
     }
 
-    /// Commits, switches to the WAL journal DH uses, and moves the file into place for
-    /// both folder layouts. Only a failure on the first fails the cache.
-    pub fn finish(&self) -> Result<Summary, BoxError> {
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+    /// Writes what the world holds `around` the area, commits, switches to the WAL journal DH
+    /// uses, and moves the file into place for both folder layouts. Only a failure on the
+    /// first fails the cache.
+    pub fn finish(&self, around: Surroundings) -> Result<Summary, BoxError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let state = &mut *guard;
         let conn = state
             .conn
             .take()
@@ -276,7 +376,13 @@ impl DhWriter {
                 drop(conn);
                 Err(error.into())
             }
-            None => seal(conn),
+            None => match self.write_surroundings(&conn, state, around) {
+                Ok(()) => seal(conn),
+                Err(e) => {
+                    drop(conn);
+                    Err(e)
+                }
+            },
         };
         if let Err(e) = sealed {
             let _ = remove_database(&self.staging);
@@ -326,6 +432,96 @@ impl Drop for DhWriter {
             let _ = remove_database(&self.staging);
         }
     }
+}
+
+/// The level whose sections are whole regions, the coarsest the area writes itself.
+const REGION_LEVEL: u8 = lod::TOP_LEVEL as u8;
+
+/// The region a section of `level` (at most `REGION_LEVEL`) lies in, and its bit in that
+/// region's mask: 64 bits for level 0, then 16 for level 1, 4 for level 2 and 1 for level 3.
+fn section_bit(level: u8, x: i32, z: i32) -> ((i32, i32), u32) {
+    let shift = REGION_LEVEL - level;
+    let side = 1i32 << shift;
+    let first = [0, 64, 80, 84][usize::from(level)];
+    let local = (z & (side - 1)) * side + (x & (side - 1));
+    ((x >> shift, z >> shift), first + local as u32)
+}
+
+/// The sections at `level` within `cells` of a written region, as merged spans of x per row
+/// z, so areas far apart each get their own ring.
+fn rings(
+    regions: &[(i32, i32)],
+    level: u8,
+    cells: i64,
+) -> std::collections::BTreeMap<i64, Vec<(i64, i64)>> {
+    use std::collections::BTreeMap;
+    // The sections of `level` along one axis of region `r`, inclusive.
+    let covered = |r: i32| {
+        let r = i64::from(r);
+        match level.checked_sub(REGION_LEVEL) {
+            Some(up) => (r >> up, r >> up),
+            None => {
+                let down = REGION_LEVEL - level;
+                (r << down, ((r + 1) << down) - 1)
+            }
+        }
+    };
+    let mut rows: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+    for &(rx, rz) in regions {
+        let ((x0, x1), (z0, z1)) = (covered(rx), covered(rz));
+        for z in z0..=z1 {
+            rows.entry(z).or_default().push((x0 - cells, x1 + cells));
+        }
+    }
+    rows.values_mut().for_each(merge_spans);
+    let mut out: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+    for (&z, spans) in &rows {
+        for dz in -cells..=cells {
+            out.entry(z + dz).or_default().extend_from_slice(spans);
+        }
+    }
+    out.values_mut().for_each(merge_spans);
+    out
+}
+
+/// Sorts inclusive spans and joins those that overlap or touch.
+fn merge_spans(spans: &mut Vec<(i64, i64)>) {
+    spans.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(spans.len());
+    for &(a, b) in spans.iter() {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 + 1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    *spans = merged;
+}
+
+fn insert_row(
+    conn: &Connection,
+    (level, x, z): (u8, i32, i32),
+    row: &encode::Row,
+    apply_to_parent: bool,
+    created_ms: i64,
+) -> rusqlite::Result<usize> {
+    conn.prepare_cached(INSERT_ROW)?.execute(params![
+        level,
+        x,
+        z,
+        row.checksum,
+        row.data,
+        row.gen_steps,
+        row.compression_modes,
+        row.mapping,
+        row.north,
+        row.south,
+        row.east,
+        row.west,
+        encode::DATA_FORMAT_VERSION,
+        encode::COMPRESSION_MODE,
+        apply_to_parent,
+        created_ms,
+    ])
 }
 
 fn seal(conn: Connection) -> Result<(), BoxError> {
@@ -380,7 +576,7 @@ mod tests {
             )
             .unwrap();
         writer.put_section(0, -3, 7, &row, false);
-        let summary = writer.finish().unwrap();
+        let summary = writer.finish(Surroundings::Void).unwrap();
         assert_eq!(summary.sections, 1);
         assert!(summary.dimensions_error.is_none());
 
@@ -475,6 +671,176 @@ mod tests {
         assert_eq!((level, x, z, version, mode, apply), (0, -3, 7, 2, 4, false));
     }
 
+    /// One region of open air in Morton order, as a void world's area-less region.
+    fn void_region(writer: &DhWriter) {
+        let mut lod = writer.region_lod_within(-64, 319);
+        for column in 0..256usize {
+            let (sx, sz) = crate::world_editor::java::morton_16(column);
+            for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                lod.ingest_void_chunk(sx * 2 + dx, sz * 2 + dz);
+            }
+            lod.end_column(column);
+        }
+        lod.finish();
+    }
+
+    /// Level, x, z, ApplyToParent, data, generation steps and mapping of a row.
+    type DbRow = (u8, i32, i32, bool, Vec<u8>, Vec<u8>, Vec<u8>);
+
+    fn rows(dir: &Path) -> Vec<DbRow> {
+        let conn = Connection::open(dir.join("data").join(DB_NAME)).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT DetailLevel, PosX, PosZ, ApplyToParent, Data, ColumnGenerationStep, Mapping FROM FullData")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        rows
+    }
+
+    /// The first column of a row's data, as (block, bottom, height) runs top-down.
+    fn first_column(data: &[u8], mapping: &[u8]) -> Vec<(String, u16, u16)> {
+        let names = encode::tests::read_mapping(&encode::tests::decompress(mapping));
+        let mut columns = vec![Vec::new(); encode::COLUMNS];
+        encode::tests::read_columns(&encode::tests::decompress(data), &mut columns, 1..63, 1..63);
+        columns[encode::index(1, 1)]
+            .iter()
+            .map(|&(id, height, bottom, _)| (names[id as usize].clone(), bottom, height))
+            .collect()
+    }
+
+    #[test]
+    fn the_world_past_the_area_is_written_at_every_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = DhWriter::create(dir.path()).unwrap();
+        void_region(&writer);
+        let summary = writer.finish(Surroundings::Void).unwrap();
+        let rows = rows(dir.path());
+        assert_eq!(summary.sections as usize, rows.len());
+
+        // The region's own 85 sections, and only its top one asks DH to propagate.
+        let inside =
+            |r: &DbRow| r.0 <= 3 && (0..8 >> r.0).contains(&r.1) && (0..8 >> r.0).contains(&r.2);
+        assert_eq!(rows.iter().filter(|r| inside(r)).count(), 85);
+        assert!(rows.iter().all(|r| r.3 == (r.0 == 3 && inside(r))));
+
+        // Each level reaches as far past the region as DH draws it on its finest preset.
+        for level in 0..=SURROUND_TOP_LEVEL {
+            let width = 64i64 << level;
+            let reach = draw_distance(level).min(SURROUND_REACH) + width;
+            let cells = (reach + width - 1) / width;
+            let span = -cells..=((7 >> level) + cells);
+            let at_level: Vec<_> = rows.iter().filter(|r| r.0 == level).collect();
+            let side = span.clone().count();
+            assert_eq!(at_level.len(), side * side, "level {level}");
+            assert!(at_level
+                .iter()
+                .all(|r| span.contains(&i64::from(r.1)) && span.contains(&i64::from(r.2))));
+        }
+        assert_eq!(draw_distance(0), 704);
+        assert!(rows.iter().any(|r| r.0 == 0 && r.1 == -12));
+
+        // Every column is open air from the floor to the ceiling, and complete.
+        for r in &rows {
+            let steps = encode::tests::decompress(&r.5);
+            assert!(steps.iter().all(|&s| s == encode::GEN_STEP_LIGHT));
+            assert_eq!(
+                first_column(&r.4, &r.6),
+                [("minecraft:plains_DH-BSW_AIR".to_string(), 0, 384)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_flat_world_is_surrounded_by_its_plane() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = DhWriter::create(dir.path()).unwrap();
+        void_region(&writer);
+        let plane = Surroundings::Plane {
+            y: -56,
+            block: crate::block_definitions::GRASS_BLOCK,
+        };
+        writer.finish(plane).unwrap();
+        let rows = rows(dir.path());
+        let past = rows.iter().find(|r| r.0 == 5).unwrap();
+        assert_eq!(
+            first_column(&past.4, &past.6),
+            [
+                ("minecraft:plains_DH-BSW_AIR".to_string(), 9, 375),
+                (
+                    "minecraft:plains_DH-BSW_minecraft:grass_block".to_string(),
+                    8,
+                    1
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn areas_far_apart_each_get_their_own_ring() {
+        let spans = rings(&[(0, 0), (1_000, 0)], 3, 2);
+        assert_eq!(spans.len(), 5);
+        assert_eq!(spans[&0], [(-2, 2), (998, 1_002)]);
+        assert_eq!(rings(&[(0, 0), (3, 0)], 3, 2)[&-2], [(-2, 5)]);
+        // A region is 8 sections wide at level 0, and shares one with its neighbour at level 4.
+        let fine = rings(&[(0, 0)], 0, 2);
+        assert_eq!((fine.len(), &fine[&9]), (12, &vec![(-2, 9)]));
+        assert_eq!(rings(&[(0, 0), (1, 0)], 4, 1)[&0], [(-1, 1)]);
+    }
+
+    #[test]
+    fn each_section_of_a_region_has_its_own_bit() {
+        let mut bits = std::collections::HashSet::new();
+        for level in 0..=REGION_LEVEL {
+            let side = 8 >> level;
+            for x in 0..side {
+                for z in 0..side {
+                    let (region, bit) = section_bit(level, x - side, z + side);
+                    assert_eq!(region, (-1, 1));
+                    assert!(bit < 85 && bits.insert(bit));
+                }
+            }
+        }
+        assert_eq!(bits.len(), 85);
+        assert_eq!(section_bit(0, 9, -1), ((1, -1), 57));
+    }
+
+    #[test]
+    fn a_region_that_could_not_be_read_is_left_to_dh() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = DhWriter::create(dir.path()).unwrap();
+        void_region(&writer);
+        writer.leave_region(1, 0);
+        writer.finish(Surroundings::Void).unwrap();
+        let rows = rows(dir.path());
+        // Nothing at levels 0 to 3 over region (1, 0), nor at the coarser sections over it.
+        assert!(!rows.iter().any(|r| r.0 <= 3
+            && (8 >> r.0..16 >> r.0).contains(&r.1)
+            && (0..8 >> r.0).contains(&r.2)));
+        assert!(!rows.iter().any(|r| r.0 == 4 && (r.1, r.2) == (0, 0)));
+        assert!(rows.iter().any(|r| r.0 == 0 && (r.1, r.2) == (-1, 0)));
+    }
+
+    #[test]
+    fn nothing_is_written_around_a_world_without_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = DhWriter::create(dir.path()).unwrap();
+        drop(writer.region_lod_within(-64, 319));
+        assert_eq!(writer.finish(Surroundings::Void).unwrap().sections, 0);
+    }
+
     #[test]
     fn regenerating_replaces_the_old_database() {
         let dir = tempfile::tempdir().unwrap();
@@ -490,7 +856,7 @@ mod tests {
         assert!(!data.join(DB_NAME).exists());
         assert!(!data.join(format!("{DB_NAME}-wal")).exists());
         assert!(!twin_dir.join(DB_NAME).exists());
-        writer.finish().unwrap();
+        writer.finish(Surroundings::Void).unwrap();
         let conn = Connection::open(data.join(DB_NAME)).unwrap();
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM FullData", [], |r| r.get(0))
@@ -503,7 +869,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let writer = DhWriter::create(dir.path()).unwrap();
         writer.record_error("disk on fire".to_string());
-        assert!(writer.finish().is_err());
+        assert!(writer.finish(Surroundings::Void).is_err());
         let data = dir.path().join("data");
         assert!(!data.join(DB_NAME).exists());
         assert!(!data.join(format!("{DB_NAME}.arnis-tmp")).exists());

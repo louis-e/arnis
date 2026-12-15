@@ -29,6 +29,9 @@ pub(crate) const SECTION_VOLUME: usize = 32 * 32 * 32;
 /// Levels 0..=4; level 4 is where one chunk section is a single voxel.
 pub(crate) const MAX_LOD: usize = 4;
 
+/// Highest chunk section of the vanilla build range (Y 304 to 319).
+pub(crate) const VANILLA_TOP_SECTION: i32 = 19;
+
 /// Offsets of each mip level inside the per-chunk-section scratch pyramid.
 const MIP_OFFSETS: [usize; 5] = [0, 4096, 4096 + 512, 4096 + 512 + 64, 4096 + 512 + 64 + 8];
 const PYRAMID_LEN: usize = 4096 + 512 + 64 + 8 + 1;
@@ -202,6 +205,94 @@ pub(crate) fn mark_live(live: &mut LiveSections, chunk_x: i32, section_y: i32, c
     }
 }
 
+/// Whether a level-`lvl` section at height `y` reaches the vanilla top section.
+fn reaches_vanilla_top(lvl: usize, y: i32) -> bool {
+    ((y + 1) << (lvl + 1)) > VANILLA_TOP_SECTION
+}
+
+/// Whether a section sits in the outermost column of its region at its level.
+fn on_region_border(lvl: usize, x: i32, z: i32) -> bool {
+    let side = 1 << (MAX_LOD - lvl);
+    let edge = |c: i32| c.rem_euclid(side) == 0 || c.rem_euclid(side) == side - 1;
+    edge(x) || edge(z)
+}
+
+/// Whether a section key is one a neighbouring region may want as the air beside its content.
+pub(crate) fn is_edge_section(key: i64) -> bool {
+    let lvl = ((key >> 60) & 0xF) as usize;
+    let (x, y, z) = (
+        ((key << 36) >> 40) as i32,
+        ((key << 4) >> 56) as i32,
+        ((key << 12) >> 40) as i32,
+    );
+    lvl <= MAX_LOD && reaches_vanilla_top(lvl, y) && on_region_border(lvl, x, z)
+}
+
+/// A section of open air under the sky, serialized like any other.
+pub(crate) fn open_air_section(key: i64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + SECTION_VOLUME * 2 + 8);
+    out.extend_from_slice(&key.to_le_bytes());
+    out.extend_from_slice(&1i64.to_le_bytes()); // one LUT entry, no children
+    out.resize(16 + SECTION_VOLUME * 2, 0);
+    out.extend_from_slice(&compose(0x0F, 0, 0).to_le_bytes());
+    out
+}
+
+/// Marks the neighbours of sections reaching the vanilla top; returns those in other regions.
+fn mark_sky_neighbours(live: &mut LiveSections) -> Vec<i64> {
+    let mut beyond = Vec::new();
+    // Every level-4 entry is the region's own column.
+    let Some(&(rx, _, rz)) = live[MAX_LOD].iter().next() else {
+        return beyond;
+    };
+    let reaching: Vec<Vec<(i32, i32, i32)>> = live
+        .iter()
+        .enumerate()
+        .map(|(lvl, level)| {
+            level
+                .iter()
+                .copied()
+                .filter(|&(_, y, _)| reaches_vanilla_top(lvl, y))
+                .collect()
+        })
+        .collect();
+    for (lvl, sections) in reaching.into_iter().enumerate() {
+        let side = 1 << (MAX_LOD - lvl);
+        let (x0, z0) = (rx * side, rz * side);
+        for (x, y, z) in sections {
+            for (dx, dy, dz) in [
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
+            ] {
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                if !(x0..x0 + side).contains(&nx) || !(z0..z0 + side).contains(&nz) {
+                    beyond.push(section_key(lvl as i32, nx, ny, nz));
+                    continue;
+                }
+                // Coarser levels too, which the ingest probes before any voxel work.
+                for (up, level) in live.iter_mut().enumerate().skip(lvl) {
+                    let shift = up - lvl;
+                    level.insert((nx >> shift, ny >> shift, nz >> shift));
+                }
+            }
+        }
+    }
+    beyond
+}
+
+/// How much of the sky a region lights beyond the light its chunks store.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sky {
+    /// The world reaches past Y 319, where the game lights the sky without storing it.
+    pub tall_world: bool,
+    /// Highest section in the region that holds a block.
+    pub top_block_section: i32,
+}
+
 /// A section under construction. `x`/`y`/`z` are section coordinates at this level.
 struct LodSection {
     x: i32,
@@ -246,6 +337,18 @@ pub(crate) struct RegionLod<'a> {
     compressor: zstd::bulk::Compressor<'static>,
     min_section_y: i32,
     max_section_y: i32,
+    /// Lights the sky above each chunk's sections, up to `sky_top`.
+    tall_world: bool,
+    /// Blocks past the vanilla top: lit air sections are kept for the faces beside them.
+    tall: bool,
+    /// Top of the highest live section, as a chunk section.
+    sky_top: i32,
+    /// DataVersion of the block names being fed, when not the writer's own.
+    names_version: Option<i32>,
+    /// Sections beside this region's content in its neighbours, handed over once it is lit.
+    edge_wants: Vec<i64>,
+    /// Some chunk came with its light.
+    lit: bool,
     pub(crate) sections_written: u64,
 }
 
@@ -257,8 +360,22 @@ impl<'a> RegionLod<'a> {
         writer: &'a VoxyWriter,
         min_section_y: i32,
         max_section_y: i32,
-        live: LiveSections,
+        mut live: LiveSections,
+        sky: Sky,
     ) -> Self {
+        // A world of vanilla height stays exactly as before.
+        let tall_world = sky.tall_world;
+        let tall = tall_world && sky.top_block_section > VANILLA_TOP_SECTION;
+        let edge_wants = if tall {
+            mark_sky_neighbours(&mut live)
+        } else {
+            Vec::new()
+        };
+        let sky_top = live[MAX_LOD]
+            .iter()
+            .map(|&(_, y, _)| ((y + 1) << (MAX_LOD + 1)) - 1)
+            .max()
+            .unwrap_or(max_section_y);
         Self {
             writer,
             levels: (0..=MAX_LOD).map(|_| FnvHashMap::default()).collect(),
@@ -278,6 +395,12 @@ impl<'a> RegionLod<'a> {
                 .expect("zstd level 1 is always valid"),
             min_section_y,
             max_section_y,
+            tall_world,
+            tall,
+            sky_top,
+            names_version: None,
+            edge_wants,
+            lit: false,
             sections_written: 0,
         }
     }
@@ -343,6 +466,36 @@ impl<'a> RegionLod<'a> {
         }
 
         self.section_at = section_at;
+
+        self.lit |= lighting.is_some();
+        // Air over the region's content is open sky; lit only when the chunk's own light is.
+        if self.tall_world && lighting.is_some() {
+            self.fill_sky(chunk_x, chunk_z, (to + 1).max(from));
+        }
+    }
+
+    /// Feeds a slot the game leaves as open air, as in a void world; skipped when light is not baked.
+    pub(crate) fn ingest_open_air(&mut self, chunk_x: i32, chunk_z: i32) {
+        if self.tall_world {
+            self.fill_sky(chunk_x, chunk_z, self.min_section_y);
+        }
+    }
+
+    /// Takes the names of the chunks fed next as written for this DataVersion.
+    pub(crate) fn set_names_version(&mut self, version: Option<i32>) {
+        self.names_version = version;
+    }
+
+    /// Sky-lit air from section `from` up to the top of the live sections.
+    fn fill_sky(&mut self, chunk_x: i32, chunk_z: i32, from: i32) {
+        let sky = compose(0x0F, 0, 0);
+        for section_y in from..=self.sky_top {
+            if self.is_live(MAX_LOD, chunk_x, section_y, chunk_z) {
+                for lvl in 0..=MAX_LOD {
+                    self.insert_uniform(lvl, chunk_x, section_y, chunk_z, sky);
+                }
+            }
+        }
     }
 
     /// Called after the four chunks of Morton column `column` have been fed.
@@ -359,10 +512,14 @@ impl<'a> RegionLod<'a> {
         }
     }
 
-    /// Flushes whatever is left, in case a caller stops short of a full region.
+    /// Flushes whatever is left and hands the writer the neighbours' sections this region wants.
     pub(crate) fn finish(&mut self) {
         for lvl in 0..=MAX_LOD {
             self.flush_level(lvl);
+        }
+        if self.lit {
+            self.writer
+                .want_edge_sections(std::mem::take(&mut self.edge_wants));
         }
     }
 
@@ -400,7 +557,11 @@ impl<'a> RegionLod<'a> {
                         match self.block_cache.get(self.state_key.as_str()) {
                             Some(&id) => id,
                             None => {
-                                let (id, opacity) = self.writer.intern_block(&self.state_key, item);
+                                let (id, opacity) = self.writer.intern_block(
+                                    &self.state_key,
+                                    item,
+                                    self.names_version,
+                                );
                                 if self.opacity.len() <= id as usize {
                                     self.opacity.resize(id as usize + 1, 15);
                                 }
@@ -737,8 +898,10 @@ impl<'a> RegionLod<'a> {
                 section.children
             };
 
-            if children != 0 {
-                if lvl < MAX_LOD {
+            // Lit air is kept in a tall region, as voxy's own ingest keeps it.
+            let lit_air = self.tall && children == 0 && section.data.iter().any(|&v| v != 0);
+            if children != 0 || lit_air {
+                if lvl < MAX_LOD && children != 0 {
                     if let Some(parent) = self.levels[lvl + 1].get_mut(&(section.y >> 1)) {
                         parent.children |= 1 << child_octant(section.x, section.y, section.z);
                     }

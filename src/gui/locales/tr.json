@@ -880,7 +880,7 @@
   "settings_search_empty": "Eşleşen ayar yok.",
   "lidar": "Lazer Verisi",
   "lidar_desc": "Bir bölgenin taramalarını yayımladığı yerlerde ölçülmüş detay. Deneysel.",
-  "lidar_tip": "Bir bölgenin yayımladığı yerlerde, OpenStreetMap'te bulunmayan detaylar için açık lazer taramalarını ve hava fotoğraflarını okur. One World veya 16 km²'den büyük alanlar için kullanılmaz. Bavyera, Kuzey Ren-Vestfalya, Fransa, Hollanda, Lüksemburg, Estonya, Letonya, İsviçre, ABD'nin büyük bölümü ve Kanada'nın bazı kısımlarını kapsar. Deneysel.",
+  "lidar_tip": "Bir bölgenin yayımladığı yerlerde, OpenStreetMap'te bulunmayan detaylar için açık lazer taramalarını ve hava fotoğraflarını okur. Live veya 25 km²'den büyük alanlar için kullanılmaz. Bavyera, Kuzey Ren-Vestfalya, Fransa, Hollanda, Lüksemburg, Estonya, Letonya, İsviçre, ABD'nin büyük bölümü ve Kanada'nın bazı kısımlarını kapsar. Deneysel.",
   "measured_trees": "Ölçülmüş Ağaçlar",
   "measured_trees_desc": "Lazerin gördüğü yerde, boylarında ağaçlar.",
   "measured_trees_tip": "Ağaçları küresel ağaç örtüsü haritası yerine lazerin gördüğü yerlere, ölçülen boylarında yerleştirir. Haritada işaretlenmiş ağaçlar da ölçülen boyu alır.",

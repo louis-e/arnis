@@ -2578,6 +2578,16 @@ fn piece_argv(args: &Args, world_path: &Path, flags: &[String]) -> Vec<std::ffi:
     if let Some(t) = args.timeout {
         values.push(format!("--timeout={}", t.as_secs()));
     }
+    if args.lidar {
+        values.extend([
+            "--lidar=true".to_string(),
+            format!("--garden-detail={}", args.garden_detail),
+            format!("--measured-trees={}", args.measured_trees),
+            format!("--measured-heights={}", args.measured_heights),
+            format!("--measured-roofs={}", args.measured_roofs),
+            format!("--lidar-max-mb={}", args.lidar_max_mb),
+        ]);
+    }
     // Without a token a piece refuses the facades it is asked for; the window builds without.
     if let Some(on) = args.mapillary_facades {
         let on = on && args.mapillary_api_token().is_some();

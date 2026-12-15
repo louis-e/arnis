@@ -59,6 +59,8 @@ pub struct Launch<'a> {
     pub rcon_password: &'a str,
     pub view_distance: u32,
     pub rules: &'a WorldRules,
+    /// The world's ops.json, `[]` for none.
+    pub ops: &'a str,
 }
 
 pub struct Server {
@@ -100,15 +102,12 @@ pub fn motd(world_name: &str) -> String {
 
 fn write_properties(dir: &Path, l: &Launch) -> Result<(), String> {
     let r = l.rules;
-    let props = [
+    // What Live needs to run, written on every start.
+    let fixed = [
         ("server-ip", "127.0.0.1".to_string()),
         ("server-port", l.port.to_string()),
         ("level-name", l.world_name.to_string()),
         ("motd", motd(l.world_name)),
-        ("online-mode", "true".to_string()),
-        // 26.x servers default to a whitelist; Live has none, like the game's own Open to LAN.
-        ("white-list", "false".to_string()),
-        ("enforce-whitelist", "false".to_string()),
         ("enable-rcon", "true".to_string()),
         ("rcon.port", l.rcon_port.to_string()),
         ("rcon.password", l.rcon_password.to_string()),
@@ -120,23 +119,60 @@ fn write_properties(dir: &Path, l: &Launch) -> Result<(), String> {
         ("gamemode", r.gamemode.to_string()),
         ("difficulty", r.difficulty.to_string()),
         ("hardcore", r.hardcore.to_string()),
-        ("force-gamemode", "false".to_string()),
-        ("allow-flight", "true".to_string()),
-        ("spawn-protection", "0".to_string()),
-        ("enable-command-block", "true".to_string()),
-        ("max-players", "8".to_string()),
         ("pause-when-empty-seconds", "-1".to_string()),
-        ("log-ips", "false".to_string()),
         ("sync-chunk-writes", "true".to_string()),
     ];
-    let mut text = String::from("# Written by Arnis for live mode on every start.\n");
-    for (k, v) in props {
-        text.push_str(&format!("{k}={v}\n"));
-    }
+    // Defaults a host may change in the file, kept from then on.
+    let defaults = [
+        ("online-mode", "true"),
+        // 26.x servers default to a whitelist; Live has none, like the game's own Open to LAN.
+        ("white-list", "false"),
+        ("enforce-whitelist", "false"),
+        ("force-gamemode", "false"),
+        ("allow-flight", "true"),
+        ("spawn-protection", "0"),
+        ("enable-command-block", "true"),
+        ("max-players", "8"),
+        ("log-ips", "false"),
+    ];
     let path = dir.join("server.properties");
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let text = merged_properties(&old, &fixed, &defaults);
     crate::world_utils::replace_file_atomically(&path, text.as_bytes())?;
     keep_private(&path);
     Ok(())
+}
+
+/// The properties file with `fixed` set, `defaults` added where missing and every other line kept.
+fn merged_properties(old: &str, fixed: &[(&str, String)], defaults: &[(&str, &str)]) -> String {
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for line in old.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let k = k.trim();
+            if !fixed.iter().any(|(f, _)| *f == k) && !kept.iter().any(|(e, _)| e == k) {
+                kept.push((k.to_string(), v.trim().to_string()));
+            }
+        }
+    }
+    for (k, v) in defaults {
+        if !kept.iter().any(|(e, _)| e == k) {
+            kept.push((k.to_string(), v.to_string()));
+        }
+    }
+    let mut text = String::from(
+        "# Written by Arnis for live mode. Its own keys are set on every start; other values are kept.\n",
+    );
+    for (k, v) in fixed {
+        text.push_str(&format!("{k}={v}\n"));
+    }
+    for (k, v) in kept {
+        text.push_str(&format!("{k}={v}\n"));
+    }
+    text
 }
 
 /// Readable by this user only, for files holding the RCON password.
@@ -164,8 +200,8 @@ impl Server {
             return Err("The Minecraft EULA has not been accepted.".to_string());
         }
         write_properties(dir, l)?;
-        // Every world shares this folder; ops come from the world's cheats setting each session.
-        fs::write(dir.join("ops.json"), "[]").map_err(|e| e.to_string())?;
+        // Every world shares this folder, so its ops come from the world each session.
+        fs::write(dir.join("ops.json"), l.ops).map_err(|e| e.to_string())?;
         // Every player comes in over loopback, so an IP ban would shut out everyone, the host too.
         fs::write(dir.join("banned-ips.json"), "[]").map_err(|e| e.to_string())?;
         let mut cmd = Command::new(l.java);
@@ -367,6 +403,26 @@ mod tests {
             let game = free_port(None);
             assert_ne!(free_port_besides(game), game);
         }
+    }
+
+    #[test]
+    fn a_hosts_own_settings_survive_a_restart() {
+        let fixed = [
+            ("server-port", "25570".to_string()),
+            ("gamemode", "creative".to_string()),
+        ];
+        let defaults = [("force-gamemode", "false"), ("spawn-protection", "0")];
+        let first = merged_properties("", &fixed, &defaults);
+        assert!(first.contains("force-gamemode=false") && first.contains("spawn-protection=0"));
+        let edited = first
+            .replace("force-gamemode=false", "force-gamemode=true")
+            .replace("server-port=25570", "server-port=1")
+            + "pvp=false\n";
+        let next = merged_properties(&edited, &fixed, &defaults);
+        assert!(next.contains("force-gamemode=true"));
+        assert!(next.contains("pvp=false"));
+        assert!(next.contains("server-port=25570") && !next.contains("server-port=1\n"));
+        assert_eq!(next.matches("gamemode=creative").count(), 1);
     }
 
     #[test]

@@ -23,6 +23,8 @@ pub(super) struct Loggia {
     parapet: Parapet,
     /// Window and pier widths of the whole building.
     bays: BayRhythm,
+    /// One band the length of the wall, piers and steps included, the glass a single cell back.
+    band: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,17 +39,34 @@ impl Loggia {
         normal != (0, 0) && self.faces.contains(&normal)
     }
 
-    fn bay(&self, slot: BaySlot) -> bool {
-        matches!(slot, BaySlot::Window { bay, .. } if bay % self.every == 0)
+    pub(super) fn band(&self) -> bool {
+        self.band
     }
 
-    fn parapet_rows(cycle: i32) -> i32 {
-        if cycle >= 5 {
+    pub(super) fn bay(&self, slot: BaySlot) -> bool {
+        match slot {
+            BaySlot::Window { bay, .. } => self.band || bay % self.every == 0,
+            BaySlot::Pier => self.band,
+            _ => false,
+        }
+    }
+
+    // A band's parapet is one slab at any storey height: two would leave a gap between them.
+    fn parapet_rows(&self, cycle: i32) -> i32 {
+        if cycle >= 5 && !self.band {
             2
         } else {
             1
         }
     }
+}
+
+/// Whether the storey of row `h` carries a recessed band: an upper one whose opening no wall top or top band closes.
+pub(super) fn band_storey(config: &BuildingConfig, h: i32) -> bool {
+    let top = config.start_y_offset + config.building_height;
+    let band = config.top_band.map_or(0, |(_, rows)| rows);
+    let lintel = h - config.floor_row(h) + config.floor_cycle;
+    h > config.ground_floor_top() && lintel <= top && lintel - 1 <= top - band
 }
 
 /// What the kit is chosen from besides the config.
@@ -187,6 +206,9 @@ fn pre_1914(config: &BuildingConfig, inp: &KitInputs) -> bool {
 /// America and the estates of Central and Eastern Europe.
 fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
     use MaterialRegion as M;
+    if let Some(band) = recessed_band(config, inp) {
+        return Some(band);
+    }
     if !housing(config, inp)
         || !config.punched_windows()
         || !config.recess_windows
@@ -282,6 +304,38 @@ fn pick_loggia(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
         every,
         parapet,
         bays,
+        band: false,
+    })
+}
+
+/// The recessed band of a slab whose sunny side steps too steeply for balconies hung out.
+fn recessed_band(config: &BuildingConfig, inp: &KitInputs) -> Option<Loggia> {
+    let face = config.recessed_band.as_ref()?.0;
+    if !config.punched_windows()
+        || !config.is_ground_level
+        || config.condition != BuildingCondition::Normal
+        || config.fire_escape
+        || config.balcony_band == BalconyBand::Bare
+        || inp.element.tags.contains_key("building:part")
+    {
+        return None;
+    }
+    // A slab of the parapet's stone: half a block reads as a rail before the opening.
+    let slab = match config.balcony_kit {
+        BalconyKit::Parapet {
+            block: WHITE_CONCRETE | SMOOTH_QUARTZ,
+            ..
+        } => SMOOTH_QUARTZ_SLAB,
+        BalconyKit::Parapet { .. } => SMOOTH_STONE_SLAB,
+        _ if rooftops::hash2(config.style_seed ^ 0xBA1C_5AB5, 0, 0) & 1 == 0 => SMOOTH_QUARTZ_SLAB,
+        _ => SMOOTH_STONE_SLAB,
+    };
+    Some(Loggia {
+        faces: [face, (0, 0)],
+        every: 1,
+        parapet: Parapet::Solid(slab),
+        bays: config.bays,
+        band: true,
     })
 }
 
@@ -333,14 +387,15 @@ pub(super) fn loggia_block(
     config: &BuildingConfig,
     col: ColumnFacade,
     slot: BaySlot,
-    floor_row: i32,
+    h: i32,
 ) -> Option<Block> {
     let l = config.kit.loggia?;
-    if !col.loggia || floor_row == 0 || !l.bay(slot) {
+    let floor_row = config.floor_row(h);
+    if !col.loggia || floor_row == 0 || !l.bay(slot) || (l.band && !band_storey(config, h)) {
         return None;
     }
     Some(match l.parapet {
-        Parapet::Solid(b) if floor_row <= Loggia::parapet_rows(config.floor_cycle) => b,
+        Parapet::Solid(b) if floor_row <= l.parapet_rows(config.floor_cycle) => b,
         _ => AIR,
     })
 }
@@ -368,14 +423,61 @@ pub(super) fn generate_loggias(
     } else {
         config.window_block
     };
+    // How far out each column beside a band stands, and whether the band opens it.
+    let out_of = |wc: &WallColumn| wc.x * wc.normal.0 + wc.z * wc.normal.1;
+    let band_out: FnvHashMap<(usize, i32), (i32, bool)> = columns
+        .iter()
+        .filter(|wc| l.band && wc.normal != (0, 0))
+        .map(|wc| {
+            (
+                (wc.run, wc.pos),
+                (out_of(wc), wc.loggia && l.bay(wc.slot())),
+            )
+        })
+        .collect();
     for wc in columns.iter() {
-        if !wc.loggia || wc.normal == (0, 0) || config.is_flat_column(wc.x, wc.z) {
+        if !(wc.loggia || l.band) || wc.normal == (0, 0) || config.is_flat_column(wc.x, wc.z) {
             continue;
         }
         let col = wc.facade(facade);
         let (nx, nz) = wc.normal;
         let back = |d: i32| (wc.x - nx * d, wc.z - nz * d);
-        let here = l.bay(wc.slot());
+        let here = wc.loggia && l.bay(wc.slot());
+        if l.band {
+            // Glass behind a window, wall behind a pier; a column a step out from a band bay turns the parapet.
+            let behind = (wc.x - nx, wc.z - nz);
+            let lower = |d: i32| {
+                band_out
+                    .get(&(wc.run, wc.pos + d))
+                    .is_some_and(|&(out, band)| out < out_of(wc) && (here || band))
+            };
+            let step = lower(-1) || lower(1);
+            if !open(behind) || (!here && !step) {
+                continue;
+            }
+            carved.insert(behind);
+            for h in config.ground_floor_top() + 1..=top {
+                let r = config.floor_row(h);
+                if r == 0
+                    || !band_storey(config, h)
+                    || col.party_at(h, config.start_y_offset, config.floor_cycle)
+                {
+                    continue;
+                }
+                // Behind a pier the wall stands on, so no room is seen through pier to pier.
+                let block = if step && r <= l.parapet_rows(config.floor_cycle) {
+                    match l.parapet {
+                        Parapet::Solid(b) | Parapet::Rail(b) => b,
+                    }
+                } else if here && wc.slot().is_window() {
+                    glass
+                } else {
+                    config.wall_block
+                };
+                editor.set_block_absolute(block, behind.0, h + abs, behind.1, None, Some(&[]));
+            }
+            continue;
+        }
         let beside = !here && (l.bay(wc.slot_at(-1)) || l.bay(wc.slot_at(1)));
         if !here && !beside {
             continue;
@@ -431,7 +533,7 @@ pub(super) fn generate_loggias(
                     }
                 }
                 if let Parapet::Rail(rail) = l.parapet {
-                    if r <= Loggia::parapet_rows(config.floor_cycle) {
+                    if r <= l.parapet_rows(config.floor_cycle) {
                         let joined = crate::element_processing::connected_blocks::connected_fence(
                             rail,
                             along.1 != 0,
@@ -1064,5 +1166,60 @@ mod tests {
             }
         }
         assert!(seen > 0, "no loggias among 30 Tokyo towers");
+    }
+
+    // A band opens no storey that a top band closes, and its parapet is one slab at any storey height.
+    #[test]
+    fn a_band_keeps_clear_of_a_top_band() {
+        use super::super::style_tests::test_config;
+        let ring: Vec<ProcessedNode> = [(0, 0), (20, 0), (20, 10), (0, 10), (0, 0)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: i as u64,
+                tags: HashMap::new(),
+                x,
+                z,
+            })
+            .collect();
+        for cycle in [3, 5] {
+            let mut config = test_config(12, false, false);
+            config.floor_cycle = cycle;
+            // Two storeys over the ground floor.
+            let first = config.ground_floor_top() + 1;
+            config.building_height = first + 2 * cycle - config.start_y_offset;
+            config.kit.loggia = Some(Loggia {
+                faces: [(0, 1), (0, 0)],
+                every: 1,
+                parapet: Parapet::Solid(SMOOTH_STONE_SLAB),
+                bays: config.bays,
+                band: true,
+            });
+            let columns = facade_columns(&ring, &config);
+            let wc = columns
+                .iter()
+                .find(|wc| wc.slot().is_window())
+                .expect("a window column");
+            let col = ColumnFacade {
+                loggia: true,
+                ..wc.facade(&FacadePlan::empty())
+            };
+            let storey = |config: &BuildingConfig, floor: i32| -> Vec<Block> {
+                (floor + 1..floor + cycle)
+                    .map(|h| determine_wall_block_at_position_pristine(h, config, col))
+                    .collect()
+            };
+            let mut open = vec![SMOOTH_STONE_SLAB];
+            open.resize(cycle as usize - 1, AIR);
+            assert_eq!(storey(&config, first), open, "cycle {cycle}");
+            assert_eq!(storey(&config, first + cycle), open, "cycle {cycle}");
+            config.top_band = Some((GRAY_CONCRETE, 2));
+            assert_eq!(storey(&config, first), open, "cycle {cycle}");
+            let top = storey(&config, first + cycle);
+            assert!(
+                !top.contains(&AIR) && !top.contains(&SMOOTH_STONE_SLAB),
+                "cycle {cycle}: {top:?} under a top band"
+            );
+        }
     }
 }

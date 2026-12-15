@@ -22,6 +22,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Minecraft 1.21.1 data version for chunk format identification.
 pub(crate) const DATA_VERSION: i32 = 3955;
 
+/// The DataVersion chunks are written with: 1.21.1's, or an older target's own.
+pub(crate) fn chunk_data_version() -> i32 {
+    DATA_VERSION.min(crate::java_version::target().data_version())
+}
+
 /// Cached base chunk sections (a grass plane at the terrain base).
 /// Keyed by that base: it sinks when the relief needs the extended floor, and a GUI process
 /// can generate several worlds in a row, so a plain OnceLock would go stale.
@@ -669,10 +674,21 @@ fn write_region_to_disk(
     let slots = region_slots(region_to_modify, (region_x, region_z), mode, void_world);
     let mut lod = voxy.map(|writer| {
         let (min_y, max_y) = region_content_span(region_to_modify);
+        let tall_world = crate::world_editor::world_max_y() > crate::world_editor::DEFAULT_MAX_Y;
+        let sky = crate::voxy::Sky {
+            tall_world,
+            // Only a tall world asks whether a region reaches past the vanilla top.
+            top_block_section: if tall_world {
+                region_top_block_section(region_to_modify, &base_sections)
+            } else {
+                i32::MIN
+            },
+        };
         writer.region_lod(
             min_y,
             max_y,
             live_lod_sections(region_x, region_z, &slots, &base_sections),
+            sky,
         )
     });
     let mut dh_lod = dh.map(|writer| writer.region_lod());
@@ -686,28 +702,42 @@ fn write_region_to_disk(
                     let chunk_z = sz * 2 + dz;
                     let abs_chunk_x = chunk_x + (region_x * 32);
                     let abs_chunk_z = chunk_z + (region_z * 32);
-                    let (sections, other, lighting, span) =
-                        match slots[slot_index(chunk_x, chunk_z)] {
-                            SlotWrite::Skip => continue,
-                            SlotWrite::Chunk(chunk_to_modify) => {
-                                let sections: Vec<Section> = chunk_to_modify.sections().collect();
-                                let span = chunk_section_span(&sections);
-                                let lighting =
-                                    bake_lighting.then(|| compute_chunk_lighting(&sections, span));
-                                (
-                                    sections,
-                                    strip_orphan_block_entities(chunk_to_modify),
-                                    lighting,
-                                    span,
-                                )
+                    let (sections, other, lighting, span) = match slots
+                        [slot_index(chunk_x, chunk_z)]
+                    {
+                        SlotWrite::Skip => {
+                            // The void generator makes this one: open air, which Distant
+                            // Horizons would otherwise estimate as a sea up to Y -63.
+                            if let Some(lod) = dh_lod.as_mut().filter(|_| void_world && !merge) {
+                                lod.ingest_void_chunk(abs_chunk_x, abs_chunk_z);
                             }
-                            SlotWrite::Filler => (
-                                base_sections.to_vec(),
-                                FnvHashMap::default(),
-                                base_lighting.clone(),
-                                (base_min_y, base_max_y),
-                            ),
-                        };
+                            if let Some(lod) = lod
+                                .as_mut()
+                                .filter(|_| void_world && !merge && bake_lighting)
+                            {
+                                lod.ingest_open_air(abs_chunk_x, abs_chunk_z);
+                            }
+                            continue;
+                        }
+                        SlotWrite::Chunk(chunk_to_modify) => {
+                            let sections: Vec<Section> = chunk_to_modify.sections().collect();
+                            let span = chunk_section_span(&sections);
+                            let lighting =
+                                bake_lighting.then(|| compute_chunk_lighting(&sections, span));
+                            (
+                                sections,
+                                strip_orphan_block_entities(chunk_to_modify),
+                                lighting,
+                                span,
+                            )
+                        }
+                        SlotWrite::Filler => (
+                            base_sections.to_vec(),
+                            FnvHashMap::default(),
+                            base_lighting.clone(),
+                            (base_min_y, base_max_y),
+                        ),
+                    };
 
                     let biome_names = crate::biome::chunk_biome_names(
                         abs_chunk_x,
@@ -886,6 +916,33 @@ fn region_content_span(region: &super::common::RegionToModify) -> (i32, i32) {
     // Dropping the +1 leaves dark air over the tallest roofs in the coarse
     // levels; going further only fills sections that nothing samples.
     (min_y, max_y + 1)
+}
+
+/// The highest section past the vanilla top holding a block in a region, the filler's included,
+/// or `i32::MIN` where none does.
+fn region_top_block_section(region: &super::common::RegionToModify, filler: &[Section]) -> i32 {
+    let holds_block = |s: &super::common::SectionToModify| {
+        s.storage.iter().any(|b| b != crate::block_definitions::AIR)
+    };
+    let area = region
+        .chunks
+        .values()
+        .flat_map(|chunk| chunk.sections.iter())
+        .filter(|&(y, section)| {
+            i32::from(y) > crate::voxy::VANILLA_TOP_SECTION && holds_block(section)
+        })
+        .map(|(y, _)| i32::from(y));
+    let filler = filler
+        .iter()
+        .filter(|s| {
+            s.block_states
+                .palette
+                .iter()
+                .any(|p| !crate::voxy::is_air_name(&p.name))
+        })
+        .map(|s| i32::from(s.y))
+        .filter(|&y| y > crate::voxy::VANILLA_TOP_SECTION);
+    area.chain(filler).max().unwrap_or(i32::MIN)
 }
 
 /// Owned, `Send` context for writing regions off the main thread (background flush).
@@ -1588,10 +1645,7 @@ fn create_chunk_nbt_with_lighting(
     // Build root-level chunk NBT (modern format — no Level wrapper)
     let mut root = HashMap::from([
         // An older target's own, so a later game upgrades what is written for it.
-        (
-            "DataVersion".to_string(),
-            Value::Int(DATA_VERSION.min(crate::java_version::target().data_version())),
-        ),
+        ("DataVersion".to_string(), Value::Int(chunk_data_version())),
         ("xPos".to_string(), Value::Int(chunk.x_pos)),
         ("yPos".to_string(), Value::Int(world_min_section as i32)),
         ("zPos".to_string(), Value::Int(chunk.z_pos)),
@@ -2405,6 +2459,68 @@ mod merge_tests {
         .unwrap();
     }
 
+    /// In a void world the chunks left to the generator still reach the LOD, as open air, so
+    /// every section of the region is written whole.
+    #[test]
+    fn a_void_region_gives_distant_horizons_every_section() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let writer = crate::distant_horizons::DhWriter::create(dir.path()).unwrap();
+        let region = region_with(&[(5, 5)], STONE);
+        write_region_to_disk(
+            dir.path(),
+            &llbbox(),
+            None,
+            false,
+            true,
+            None,
+            None,
+            Some(&writer),
+            0,
+            0,
+            &region,
+            &RegionWriteMode::Fresh,
+            (0, 0),
+            None,
+        )
+        .unwrap();
+        writer
+            .finish(crate::distant_horizons::Surroundings::Void)
+            .unwrap();
+        let conn =
+            rusqlite::Connection::open(dir.path().join("data").join("DistantHorizons.sqlite"))
+                .unwrap();
+        let in_region: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM FullData WHERE DetailLevel <= 3 AND PosX >= 0 AND PosZ >= 0 AND PosX < (8 >> DetailLevel) AND PosZ < (8 >> DetailLevel)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(in_region, 85);
+        // No section holds a column Distant Horizons would estimate.
+        let mut stmt = conn
+            .prepare("SELECT ColumnGenerationStep FROM FullData WHERE DetailLevel <= 3 AND PosX >= 0 AND PosZ >= 0 AND PosX < (8 >> DetailLevel) AND PosZ < (8 >> DetailLevel)")
+            .unwrap();
+        let steps: Vec<Vec<u8>> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for blob in steps {
+            let steps = zstd::stream::decode_all(blob.as_slice()).unwrap();
+            assert_eq!(steps.len(), 4096);
+            assert!(steps.iter().all(|&s| s != 0), "a column was left empty");
+        }
+        // Only the area's chunk reached the region file.
+        let mca = dir.path().join("region").join("r.0.0.mca");
+        let mut file = fastanvil::Region::from_stream(std::fs::File::open(mca).unwrap()).unwrap();
+        assert!(file.read_chunk(5, 5).unwrap().is_some());
+        assert!(file.read_chunk(0, 0).unwrap().is_none());
+    }
+
     /// LODs from the region files of a world on disk: a database appears, no region changes.
     #[test]
     fn dh_lod_only_touches_no_region() {
@@ -2423,8 +2539,13 @@ mod merge_tests {
             std::fs::metadata(&mca).unwrap().modified().unwrap(),
         );
 
-        let summary =
-            crate::distant_horizons::from_existing(dir.path(), (-64, 319), &|| false).unwrap();
+        let summary = crate::distant_horizons::from_existing(
+            dir.path(),
+            (-64, 319),
+            crate::distant_horizons::Surroundings::Void,
+            &|| false,
+        )
+        .unwrap();
         assert!(summary.sections > 0, "LOD rows written");
         assert!(dir
             .path()
@@ -2439,6 +2560,7 @@ mod merge_tests {
         assert!(crate::distant_horizons::from_existing(
             tempfile::tempdir().unwrap().path(),
             (-64, 319),
+            crate::distant_horizons::Surroundings::Void,
             &|| false
         )
         .is_err());
@@ -3302,6 +3424,205 @@ mod merge_tests {
             .collect();
         left.sort();
         assert_eq!(left, ["storage"], "no staging or old copy is left");
+    }
+
+    /// A world of vanilla height keeps no air sections in voxy's cache.
+    #[test]
+    fn vanilla_height_voxy_cache_keeps_no_air_sections() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        crate::voxy::write_test_level_dat(dir.path(), -1743857021154781143);
+        let writer = crate::voxy::VoxyWriter::create(dir.path())
+            .unwrap()
+            .unwrap();
+        written(dir.path(), &mixed_region(), true, Some(&writer));
+        writer.finish().unwrap();
+        let sections = crate::voxy::logged_sections(dir.path());
+        assert!(sections.len() > 10);
+        assert!(sections.values().all(|(mask, _)| *mask != 0));
+    }
+
+    /// Voxy's cache for `region` in a tall world, as written and as rebuilt after `edit`.
+    fn tall_world_cache(
+        region: &RegionToModify,
+        bake: bool,
+        void: bool,
+        edit: impl Fn(&mut HashMap<String, Value>),
+    ) -> (
+        crate::voxy::LoggedSections,
+        crate::voxy::LoggedSections,
+        String,
+    ) {
+        use crate::world_editor::{set_world_bounds, DEFAULT_MAX_Y, DEFAULT_MIN_Y};
+        let dir = tempfile::tempdir().unwrap();
+        crate::voxy::write_test_level_dat(dir.path(), -1743857021154781143);
+        let writer = crate::voxy::VoxyWriter::create(dir.path())
+            .unwrap()
+            .unwrap();
+        set_world_bounds(-2032, 2031);
+        write_region_to_disk(
+            dir.path(),
+            &llbbox(),
+            None,
+            bake,
+            void,
+            None,
+            Some(&writer),
+            None,
+            0,
+            0,
+            region,
+            &RegionWriteMode::Fresh,
+            (0, 0),
+            None,
+        )
+        .unwrap();
+        writer.finish().unwrap();
+        let on_write = crate::voxy::logged_sections(dir.path());
+
+        let path = dir.path().join("region").join("r.0.0.mca");
+        let mut file = fastanvil::Region::from_stream(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap(),
+        )
+        .unwrap();
+        for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
+            if let Some(raw) = file.read_chunk(x, z).unwrap() {
+                let mut chunk: HashMap<String, Value> = fastnbt::from_bytes(&raw).unwrap();
+                edit(&mut chunk);
+                file.write_chunk(x, z, &fastnbt::to_bytes(&chunk).unwrap())
+                    .unwrap();
+            }
+        }
+        drop(file);
+        crate::voxy::from_existing(dir.path(), &|| false).unwrap();
+        let rebuilt = crate::voxy::logged_sections(dir.path());
+        let mappings = crate::voxy::logged_puts(dir.path())
+            .into_values()
+            .filter_map(|v| String::from_utf8(v).ok())
+            .collect();
+        set_world_bounds(DEFAULT_MIN_Y, DEFAULT_MAX_Y);
+        (on_write, rebuilt, mappings)
+    }
+
+    /// Stone at the top east corner of section 25 in each chunk: a level-0 section's corner.
+    fn towers(chunks: &[(i32, i32)]) -> RegionToModify {
+        let mut region = region_with(chunks, STONE);
+        for &(cx, cz) in chunks {
+            region
+                .get_or_create_chunk(cx, cz)
+                .sections
+                .get_or_default(25)
+                .storage
+                .set(15 * 256 + 15, STONE);
+        }
+        region
+    }
+
+    /// Sky light of a logged section's voxel, with the section's child mask.
+    fn sky_at(
+        sections: &crate::voxy::LoggedSections,
+        pos: (i32, i32, i32, i32),
+        (x, y, z): (usize, usize, usize),
+    ) -> Option<(u8, u64)> {
+        let (mask, voxels) = sections.get(&pos)?;
+        Some((*mask, voxels[(y << 10) | (z << 5) | x] >> 56 & 0x0F))
+    }
+
+    /// Past Y 319 the sky is lit and the air beside content kept, here and next door.
+    #[test]
+    fn voxy_cache_lights_the_sky_past_the_vanilla_top() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (on_write, rebuilt, _) =
+            tall_world_cache(&towers(&[(5, 5), (31, 5)]), true, false, |_| {});
+        assert!(rebuilt == on_write, "the rebuild matches");
+
+        let (mask, voxels) = &on_write[&(0, 2, 12, 2)];
+        assert_eq!(*mask, 0xFF);
+        assert_ne!(
+            voxels[(31 << 10) | (16 << 5) | 31] >> 27 & 0xF_FFFF,
+            0,
+            "the stone"
+        );
+        // Chunk 4 shares that section and ends at section 19, yet its air there is sky.
+        assert_eq!(
+            sky_at(&on_write, (0, 2, 12, 2), (0, 0, 16)),
+            Some((0xFF, 15))
+        );
+        // The air sections above and east of the stone, which its faces read.
+        assert_eq!(sky_at(&on_write, (0, 2, 13, 2), (31, 0, 16)), Some((0, 15)));
+        assert_eq!(sky_at(&on_write, (0, 3, 12, 2), (0, 31, 16)), Some((0, 15)));
+        // East of chunk 31 is the next region, which writes nothing there.
+        assert_eq!(
+            sky_at(&on_write, (0, 16, 12, 2), (0, 31, 16)),
+            Some((0, 15))
+        );
+    }
+
+    /// A void world's empty slots are open sky beside a tower, not dark.
+    #[test]
+    fn voxy_cache_lights_a_void_worlds_empty_slots() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (on_write, rebuilt, _) = tall_world_cache(&towers(&[(5, 5)]), true, true, |_| {});
+        assert!(rebuilt == on_write, "the rebuild matches");
+        // Chunks 6 and 7 are left to the void generator.
+        assert_eq!(sky_at(&on_write, (0, 3, 12, 2), (0, 31, 16)), Some((0, 15)));
+        assert_eq!(
+            sky_at(&on_write, (0, 2, 12, 2), (0, 0, 16)),
+            Some((0xFF, 15))
+        );
+    }
+
+    /// Without baked light nothing is lit, the sky included.
+    #[test]
+    fn unlit_voxy_cache_lights_no_sky() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (on_write, _, _) = tall_world_cache(&towers(&[(5, 5)]), false, false, |_| {});
+        assert_eq!(
+            sky_at(&on_write, (0, 2, 12, 2), (0, 0, 16)),
+            Some((0xFF, 0))
+        );
+        assert!(on_write.values().all(|(mask, _)| *mask != 0));
+    }
+
+    /// An empty section past Y 319 does not make a region keep air sections.
+    #[test]
+    fn an_air_section_past_the_vanilla_top_keeps_no_air() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut region = region_with(&[(5, 5)], STONE);
+        region.get_or_create_chunk(5, 5).sections.get_or_default(25);
+        assert!(region
+            .chunks
+            .values()
+            .any(|c| c.sections.keys().any(|y| y == 25)));
+        let (on_write, _, _) = tall_world_cache(&region, true, false, |_| {});
+        assert!(on_write.values().all(|(mask, _)| *mask != 0));
+    }
+
+    /// A rebuild names blocks for the DataVersion of the chunks it reads, not its own run's.
+    #[test]
+    fn voxy_rebuild_takes_the_saved_chunks_data_version() {
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (_, _, mappings) = tall_world_cache(&towers(&[(5, 5)]), true, false, |chunk| {
+            chunk.insert("DataVersion".to_string(), Value::Int(3465));
+        });
+        assert!(mappings.contains("version:Int(3465)"));
+        assert!(!mappings.contains("version:Int(3955)"));
     }
 
     /// A rebuild that reads nothing keeps the cache there was.
