@@ -1,14 +1,12 @@
-//! The catalogue's named materials (`lm_<name>`, with `.glass` and `.reveal` variants, and `rim`)
-//! as blocks, using the generator's own picks for the same materials. An `lm_` name or variant
-//! the table lacks is painted by the colour its file gives it and named once in the run output;
-//! any other name is unknown, which the gate counts.
+//! The catalogue's named materials (`lm_<name>`, `.glass`, `.reveal`, `rim`) as the generator's blocks.
 
 use crate::block_definitions::*;
 use crate::block_palette::facade_block_for_color;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-/// What a catalogue material becomes.
+/// What a catalogue material becomes. An `lm_` name the table lacks is painted by the colour
+/// its file gives it and named once a run; any other name is unknown, which the gate counts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Material {
     Block(Block),
@@ -35,11 +33,11 @@ fn material_noting(name: &str, unlisted: &Unlisted) -> Material {
     if variant == "glass" {
         return Material::Glass(GRAY_STAINED_GLASS);
     }
-    let listed = base_material(base);
-    if listed.is_none() || !matches!(variant, "" | "reveal") {
+    // A variant not known yet takes its wall's material.
+    base_material(base).unwrap_or_else(|| {
         unlisted.note(name);
-    }
-    listed.unwrap_or(Material::Paint)
+        Material::Paint
+    })
 }
 
 fn base_material(base: &str) -> Option<Material> {
@@ -102,27 +100,46 @@ fn base_material(base: &str) -> Option<Material> {
     })
 }
 
-/// Names the table lacked, and whether the run output has named each.
-struct Unlisted(Mutex<BTreeMap<String, bool>>);
+/// Names painted for want of an entry, each with whether the output has named it, and the
+/// run they were met in: the window's next run names them afresh.
+struct Unlisted {
+    seen: Mutex<(u64, BTreeMap<String, bool>)>,
+    run: fn() -> u64,
+}
 
-static UNLISTED: Unlisted = Unlisted(Mutex::new(BTreeMap::new()));
+static UNLISTED: Unlisted = Unlisted {
+    seen: Mutex::new((0, BTreeMap::new())),
+    run: crate::net::run_number,
+};
 
 impl Unlisted {
+    fn of_this_run(&self) -> std::sync::MutexGuard<'_, (u64, BTreeMap<String, bool>)> {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let run = (self.run)();
+        if seen.0 != run {
+            *seen = (run, BTreeMap::new());
+        }
+        seen
+    }
+
     fn note(&self, name: &str) {
-        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        seen.entry(name.to_string()).or_insert(false);
+        self.of_this_run()
+            .1
+            .entry(name.to_string())
+            .or_insert(false);
     }
 
     /// The names noted since the last call, each handed out once.
     fn to_report(&self) -> Vec<String> {
-        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        seen.iter_mut()
+        self.of_this_run()
+            .1
+            .iter_mut()
             .filter_map(|(name, told)| (!std::mem::replace(told, true)).then(|| name.clone()))
             .collect()
     }
 }
 
-/// Unlisted names met in this run that its output has not named yet.
+/// Painted names met in this run that its output has not named yet.
 pub fn unlisted_to_report() -> Vec<String> {
     UNLISTED.to_report()
 }
@@ -205,7 +222,7 @@ mod tests {
     fn every_listed_material_is_in_the_table_and_gives_a_block() {
         let listed = listed();
         assert_eq!(listed.len(), 144);
-        let unlisted = Unlisted(Mutex::new(BTreeMap::new()));
+        let unlisted = fresh();
         for (name, colour) in listed {
             for variant in ["", ".reveal", ".glass"] {
                 let full = format!("lm_{name}{variant}");
@@ -235,24 +252,37 @@ mod tests {
         }
     }
 
+    static TEST_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn fresh() -> Unlisted {
+        Unlisted {
+            seen: Mutex::new((0, BTreeMap::new())),
+            run: || TEST_RUN.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+
     #[test]
-    fn a_name_the_table_lacks_is_painted_and_reported_once() {
-        let unlisted = Unlisted(Mutex::new(BTreeMap::new()));
+    fn a_name_the_table_lacks_is_painted_and_named_once_a_run() {
+        let unlisted = fresh();
         let of = |name: &str| material_noting(name, &unlisted);
         assert_eq!(of("lm_new_stone"), Material::Paint);
         assert_eq!(of("lm_new_stone.reveal"), Material::Paint);
-        // A variant not known yet takes its wall's material.
-        assert_eq!(of("lm_brick.sill"), Material::Block(BRICK));
         assert!(of("lm_new_stone").block((120, 90, 70)).is_some());
         assert!(matches!(of("lm_new_stone.glass"), Material::Glass(_)));
+        // A variant not known yet takes its wall's block and is not among the painted.
+        assert_eq!(of("lm_brick.sill"), Material::Block(BRICK));
         // Names from elsewhere stay unknown, for the gate to count.
         assert_eq!(of("Material.001"), Material::Unknown);
         assert_eq!(
             unlisted.to_report(),
-            ["lm_brick.sill", "lm_new_stone", "lm_new_stone.reveal"]
+            ["lm_new_stone", "lm_new_stone.reveal"]
         );
         of("lm_new_stone");
         assert!(unlisted.to_report().is_empty(), "named once");
+        // The window's next run names it again.
+        TEST_RUN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        of("lm_new_stone");
+        assert_eq!(unlisted.to_report(), ["lm_new_stone"]);
     }
 
     #[test]
