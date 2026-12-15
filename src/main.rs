@@ -922,6 +922,9 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         println!("{} Fetching Overture Maps data...", "  [+]".bold());
     }
     let fetch_start = std::time::Instant::now();
+    if args.use_3d && !skip_objects {
+        models_3d::catalogue::read_list_meanwhile();
+    }
     let (peak_tx, peaks) = crate::elevation::PeakSource::channel();
     let (raw_data, overture_data, mut ground) = std::thread::scope(|s| {
         // Owned here, so a panic below drops it and the terrain thread stops waiting.

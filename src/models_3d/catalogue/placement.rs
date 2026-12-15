@@ -421,6 +421,10 @@ pub fn prescan(
     llbbox: LLBBox,
     args: &Args,
 ) -> PrescanResult {
+    // A run without map data has nothing to replace and asks for no list.
+    if elements.is_empty() {
+        return PrescanResult::default();
+    }
     let list = super::list::snapshot();
     let seen = seen_in_this_run();
     let dir = cache_root();
@@ -528,15 +532,18 @@ fn judged(
         AtomicUsize::new(0),
     );
     let decide = |record: &Record| -> Option<Verdict> {
-        let Some(seen) = seen.get(&record.id).filter(|s| s.whole) else {
-            cut.fetch_add(1, Ordering::Relaxed);
+        let seen = seen.get(&record.id);
+        let stand_in = seen.map(|seen| unmeasured(record, seen));
+        let (Some(seen), Some(stand_in)) = (seen.filter(|s| s.whole), &stand_in) else {
+            // Counted when it stands in the area as far as its buildings show.
+            let here = stand_in.as_ref().is_none_or(&near);
+            cut.fetch_add(usize::from(here), Ordering::Relaxed);
             return None;
         };
-        let stand_in = unmeasured(record, seen);
-        if !rules::early(seen, record).is_empty() || !near(&stand_in) {
+        if !rules::early(seen, record).is_empty() || !near(stand_in) {
             return None;
         }
-        let glb = match fetch(&stand_in) {
+        let glb = match fetch(stand_in) {
             Ok(glb) => glb,
             Err(miss) => {
                 if let Some(why) = said(miss) {
@@ -572,11 +579,11 @@ fn judged(
         refused.into_inner(),
     );
     if measured > 0 {
-        println!("    Catalogue: {measured} new models measured, {refused} of them refused");
+        println!("    Catalogue: {measured} models measured for the first time, {refused} of them refused");
     }
     if cut > 0 {
         println!(
-            "    Catalogue: {cut} new models the area holds only part of the buildings of are left to a wider area"
+            "    Catalogue: {cut} models not judged, the area holds only a part of their buildings"
         );
     }
     Index::of(passed)

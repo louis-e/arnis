@@ -439,6 +439,12 @@ pub fn snapshot() -> Arc<List> {
     list
 }
 
+/// Takes this run's list on a thread of its own, so that asking the API falls into the time the
+/// map data downloads; whoever needs the list first waits for it.
+pub fn read_list_meanwhile() {
+    std::thread::spawn(snapshot);
+}
+
 /// Writes this run's list into `job_dir` for the pieces of its job, unless an earlier run of
 /// the job did: a job resumed builds on with the list it began with. The variable to hand them.
 pub fn hold_for_pieces(job_dir: &Path) -> Option<(&'static str, String)> {

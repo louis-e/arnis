@@ -11,5 +11,5 @@ mod rules;
 mod verdicts;
 
 pub(crate) use client::cache_root;
-pub use list::{hold_for_pieces, HELD_LIST_ENV};
+pub use list::{hold_for_pieces, read_list_meanwhile, HELD_LIST_ENV};
 pub use placement::{look_at, place_catalogue_models, prescan, PrescanResult};
