@@ -1145,6 +1145,15 @@ fn triangle_finite(a: &[f32; 3], b: &[f32; 3], c: &[f32; 3]) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn numbers() -> String {
+    let cover = (BLEND_CUTOFF, FOOTPRINT_STEPS, FOOTPRINT_SPAN, RESCUE_MIN);
+    format!(
+        "{:?}",
+        (LEVEL_SHARE, cover, MAX_TEXTURE_SIDE, MAX_TRIANGLES)
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

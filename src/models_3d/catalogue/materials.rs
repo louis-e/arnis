@@ -156,7 +156,7 @@ impl Material {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// The catalogue's list (`/api/models/materials`, 15 December 2026): name and colour.
@@ -202,6 +202,12 @@ mod tests {
                 (name, ((c >> 16) as u8, (c >> 8) as u8, c as u8))
             })
             .collect()
+    }
+
+    /// What every listed name becomes.
+    pub fn table() -> String {
+        let row = |(name, _): (&str, _)| format!("{name}={:?}", material(&format!("lm_{name}")));
+        listed().into_iter().map(row).collect::<Vec<_>>().join(",")
     }
 
     #[test]

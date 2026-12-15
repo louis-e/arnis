@@ -68,6 +68,18 @@ const WORSHIP_BUILDING: [&str; 8] = [
 /// Least overlap of footprint and outlines, and most of the footprint beyond them.
 const MIN_IOU: f64 = 0.6;
 const MAX_OUTSIDE: f64 = 0.15;
+/// A model's height over the mapped one, and its metres to a mapped level, lowest and highest.
+const HEIGHT_RATIO: [f64; 2] = [0.8, 1.25];
+const LEVEL_METRES: [f64; 2] = [2.0, 8.0];
+/// A building that is only listed: its height limit, and the height or area that makes it notable.
+const LISTED: [f64; 3] = [60.0, 40.0, 2500.0];
+/// How far past a model's bounds a hand-built landmark still covers it, in metres.
+const LANDMARK_REACH: f64 = 5.0;
+/// Mapped parts from which the map describes the building, unless the model is this much taller.
+const PARTS: usize = 8;
+const ADDS_HEIGHT: f64 = 1.3;
+/// Fewest triangles and least height of a model that is more than a box.
+const PLAIN: (usize, f64) = (500, 6.0);
 /// Side of a footprint cell in metres, and how many cells past an outline still count as on it.
 const CELL: f64 = 0.5;
 const OUTLINE_REACH: usize = 3;
@@ -177,7 +189,7 @@ pub fn early(seen: &Seen, record: &Record) -> Vec<String> {
     if !(f.landmark || f.listed) {
         reasons.push("R4 not notable");
     }
-    if f.parts >= 8 && f.part_height.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+    if f.parts >= PARTS && f.part_height.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         reasons.push("R5 OSM parts");
     }
     reasons.into_iter().map(String::from).collect()
@@ -672,12 +684,15 @@ pub fn judge(record: &Record, seen: &Seen, m: &Measured) -> (Vec<String>, Option
     let f = tag_facts(tags);
     // Curtain-wall towers voxelise to stripes; the generator builds them cleaner.
     let notable = f.landmark
-        || (f.listed && h < 60.0 && (h >= 40.0 || (b[3] - b[0]) * (b[4] - b[1]) >= 2500.0));
+        || (f.listed
+            && h < LISTED[0]
+            && (h >= LISTED[1] || (b[3] - b[0]) * (b[4] - b[1]) >= LISTED[2]));
     let within = |v: f64, lo: f64, hi: f64| lo <= v && v <= hi;
     let mut reasons = Vec::new();
     let by_place = crate::landmarks::anchors().any(|(la, lo)| {
         let [e, n] = local(record.lat, record.lon, la, lo);
-        within(e, b[0] - 5.0, b[3] + 5.0) && within(n, b[1] - 5.0, b[4] + 5.0)
+        let r = LANDMARK_REACH;
+        within(e, b[0] - r, b[3] + r) && within(n, b[1] - r, b[4] + r)
     });
     if covered_by_tags(tags, &record.replaced) || by_place {
         reasons.push("covered");
@@ -689,18 +704,22 @@ pub fn judge(record: &Record, seen: &Seen, m: &Measured) -> (Vec<String>, Option
         reasons.push("R2 overlap");
     }
     match (map_height, levels) {
-        (Some(mapped), _) if !within(h / mapped, 0.8, 1.25) => reasons.push("R3 height"),
-        (None, Some(levels)) if !within(h / levels, 2.0, 8.0) => reasons.push("R3 height"),
+        (Some(mapped), _) if !within(h / mapped, HEIGHT_RATIO[0], HEIGHT_RATIO[1]) => {
+            reasons.push("R3 height")
+        }
+        (None, Some(levels)) if !within(h / levels, LEVEL_METRES[0], LEVEL_METRES[1]) => {
+            reasons.push("R3 height")
+        }
         _ => {}
     }
     if !notable {
         reasons.push("R4 not notable");
     }
-    let adds_height = f.part_height > 0.0 && h > 1.3 * f.part_height;
-    if f.parts >= 8 && !adds_height {
+    let adds_height = f.part_height > 0.0 && h > ADDS_HEIGHT * f.part_height;
+    if f.parts >= PARTS && !adds_height {
         reasons.push("R5 OSM parts");
     }
-    if m.triangles < 500 || h < 6.0 {
+    if m.triangles < PLAIN.0 || h < PLAIN.1 {
         reasons.push("R6 plain box");
     }
     let reasons: Vec<String> = reasons.into_iter().map(String::from).collect();
@@ -738,6 +757,28 @@ pub fn verdict(record: &Record, seen: &Seen, glb: &[u8]) -> (Verdict, Option<Mea
         },
     };
     (verdict, Some(measured))
+}
+
+/// The numbers a verdict hangs on, here and in the gate, the converter and the material table.
+#[cfg(test)]
+fn numbers() -> String {
+    let own = format!(
+        "{:?}",
+        (
+            (MIN_IOU, MAX_OUTSIDE, CELL, OUTLINE_REACH, MAX_CELLS),
+            (HEIGHT_RATIO, LEVEL_METRES, LISTED, LANDMARK_REACH),
+            (PARTS, ADDS_HEIGHT, PLAIN, MAX_DRAWING, ROW_COST),
+            (NOTABLE_BUILDING, MONUMENT, HISTORIC, WORSHIP_BUILDING),
+        )
+    );
+    [
+        own,
+        super::gate::numbers(),
+        super::placement::numbers(),
+        crate::models_3d::voxelize::numbers(),
+        super::materials::tests::table(),
+    ]
+    .join("|")
 }
 
 #[cfg(test)]

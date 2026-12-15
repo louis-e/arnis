@@ -524,6 +524,19 @@ fn a_file_is_judged_whole_and_a_model_that_passes_carries_its_measures() {
     assert!(matches!(verdict, Verdict::Refused(_)) && measured.is_none());
 }
 
+#[test]
+fn the_rule_version_stands_for_the_numbers_a_verdict_hangs_on() {
+    use sha2::{Digest, Sha256};
+    let sum = Sha256::digest(numbers().as_bytes());
+    let print: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        (RULES, print.as_str()),
+        (1, "5f398b4ee036c79d"),
+        "a number that decides a verdict has changed: raise RULES in rules.rs, rebuild the \
+         built-in list, and write the new pair here"
+    );
+}
+
 /// Run over the bake's own files: `ARNIS_CATALOGUE_CHECK=<input.json>` names every listed
 /// model with the bake's verdict on it, the elements the bake read and the model files at hand.
 /// Each is judged here as a run judges it; what differs is written beside the input and fails.

@@ -278,6 +278,16 @@ pub(super) fn edge_distance(ring: &[[f64; 2]], p: [f64; 2]) -> f64 {
 }
 
 #[cfg(test)]
+pub(super) fn numbers() -> String {
+    let shares = (MAX_FLOATING, MAX_SPECKS, MAX_OUTSIDE, MAX_UNMAPPED);
+    let look = (MIN_OPENINGS, MIN_WIDE_GLASS, MAX_CROWN, MIN_MONUMENT);
+    format!(
+        "{:?}",
+        (shares, SPECK_BLOCKS, look, OUTLINE_TOLERANCE, GROUND_LAYERS)
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

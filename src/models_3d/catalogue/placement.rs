@@ -936,4 +936,10 @@ pub fn place_catalogue_models(
 }
 
 #[cfg(test)]
+pub(super) fn numbers() -> String {
+    let fit = (BOUNDS_MARGIN_M, MAX_GRID_BLOCKS, MAX_DEPTH_M);
+    format!("{:?}", (GLASS_WEIGHT, fit, OPENING_REACH, GREYS.len()))
+}
+
+#[cfg(test)]
 pub(super) mod tests;
