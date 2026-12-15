@@ -211,7 +211,9 @@ fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss>
 /// error is the host's failing, a 404 apart.
 fn download(entry: &Entry, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>, FetchError> {
     let client = client()?;
-    let _permit = crate::net::request_permit();
+    let Some(_permit) = crate::net::request_permit_within(STEP_TIMEOUT) else {
+        return Err(FetchError::Failed(format!("{what}: no free request slot")));
+    };
     let deadline = Instant::now() + rules.budget;
     let mut request = client.get(&entry.url);
     if let Some(head) = rules.head {
