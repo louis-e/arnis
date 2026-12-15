@@ -1064,6 +1064,71 @@ impl Ground {
         }
     }
 
+    /// Return ESA water no OSM water accounts for to land where OSM maps streets and buildings.
+    pub fn drop_unmapped_water(
+        &mut self,
+        elements: &[ProcessedElement],
+        xzbbox: &XZBBox,
+        scale: f64,
+        channel_width_cap: Option<i32>,
+    ) {
+        let (world_width, world_height) = self.world_dims();
+        let Ground {
+            land_cover,
+            elevation_data,
+            roads_at_grade,
+            ..
+        } = self;
+        let Some(lc) = land_cover.as_mut() else {
+            return;
+        };
+        let channels = crate::element_processing::waterways::ChannelShape {
+            scale,
+            width_cap: channel_width_cap,
+            roads_at_grade: roads_at_grade.as_ref(),
+        };
+        let terrain = elevation_data
+            .as_mut()
+            .map(|d| (d.heights.as_mut_slice(), d.blocks_per_meter));
+        crate::land_cover::unmapped_water::drop_unmapped_water(
+            lc,
+            terrain,
+            world_width,
+            world_height,
+            elements,
+            xzbbox,
+            scale,
+            channels,
+        );
+    }
+
+    /// Set ESA water in mapped fountains and reflecting pools at the ground around them.
+    pub fn level_walled_basins(
+        &mut self,
+        elements: &[ProcessedElement],
+        xzbbox: &XZBBox,
+        args: &crate::args::Args,
+    ) {
+        let (world_width, world_height) = self.world_dims();
+        let Ground {
+            land_cover,
+            elevation_data,
+            ..
+        } = self;
+        let (Some(lc), Some(data)) = (land_cover.as_mut(), elevation_data.as_mut()) else {
+            return;
+        };
+        crate::land_cover::walled_basins::level_walled_basins(
+            lc,
+            (data.heights.as_mut_slice(), data.blocks_per_meter),
+            world_width,
+            world_height,
+            elements,
+            xzbbox,
+            &|kind, id| crate::landmarks::builds(args, kind, id),
+        );
+    }
+
     /// Trim ESA water back to land where OSM shows roads, buildings or its own shoreline.
     pub fn apply_osm_land_override(
         &mut self,

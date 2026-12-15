@@ -2,8 +2,8 @@
 //! guessed, from open airborne laser scans and aerial photographs.
 //!
 //! Where a source covers the area (see [`source::SOURCES`]: Bavaria, North
-//! Rhine-Westphalia, France, the Netherlands, Switzerland, Estonia, Luxembourg,
-//! Latvia, the United States, Canada), the parts of its laser tiles and photos
+//! Rhine-Westphalia, Brandenburg, France, the Netherlands, Switzerland, Estonia,
+//! Luxembourg, Latvia, the United States, Canada), the parts of its laser tiles and photos
 //! the area needs are read ([`copc`] and [`ept`] read octrees in part), boiled down to
 //! a few numbers per square metre ([`laser`], [`photo`]), classified per metre
 //! on the source's own grid ([`classify`], [`crs`]) and sampled onto the world's
@@ -20,6 +20,7 @@
 //! memory at each stage.
 
 pub mod bavaria;
+pub mod brandenburg;
 pub mod canada;
 pub mod classify;
 pub mod copc;

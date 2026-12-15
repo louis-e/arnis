@@ -63,6 +63,9 @@ struct Landmark {
     /// Half-extents in metres of the area whose OSM features this replaces.
     suppress_half_x: f64,
     suppress_half_z: f64,
+    /// Width in metres of a ring past the suppress box whose ground sets the base height, for
+    /// a model that is mostly a pit; 0 reads the ground over the box itself.
+    ground_ring_m: f64,
     /// Farthest the model reaches from the anchor, in metres.
     reach_m: i32,
     /// Blocks the model stands above its ground, so the build height can count it without
@@ -138,6 +141,28 @@ const WASHINGTON_SQUARE_NORTH_ROW_IDS: &[(&str, u64)] = &[
     ("way", 248_166_217),
     ("way", 248_166_213),
     ("way", 248_166_273),
+];
+
+// Each pool, its parapet, and the rings mapped inside it: the brink, the pool, the void's lip.
+const MEMORIAL_NORTH_POOL_IDS: &[(&str, u64)] = &[
+    ("way", 697_722_178),
+    ("way", 697_722_177),
+    ("relation", 11_034_000),
+    ("relation", 6_104_490),
+    ("relation", 11_034_002),
+    ("way", 407_696_183),
+    ("way", 697_619_011),
+    ("way", 697_722_176),
+];
+const MEMORIAL_SOUTH_POOL_IDS: &[(&str, u64)] = &[
+    ("way", 697_722_181),
+    ("way", 697_722_180),
+    ("relation", 11_033_999),
+    ("relation", 6_104_489),
+    ("relation", 11_034_001),
+    ("way", 407_696_184),
+    ("way", 697_619_010),
+    ("way", 407_696_181),
 ];
 
 // The town hall's multipolygon and the 41 building parts mapped inside it and on its front line.
@@ -221,6 +246,7 @@ const LANDMARKS: &[Landmark] = &[
         // Stops short of the retail units 155 m east and the roofs 210 m north.
         suppress_half_x: 135.0,
         suppress_half_z: 145.0,
+        ground_ring_m: 0.0,
         reach_m: 217,
         height: 84,
         shared_walls: None,
@@ -293,6 +319,7 @@ const LANDMARKS: &[Landmark] = &[
         // Short of the admin office and the retail unit, which are not modelled.
         suppress_half_x: 60.0,
         suppress_half_z: 50.0,
+        ground_ring_m: 0.0,
         reach_m: 238,
         height: 61,
         shared_walls: None,
@@ -342,6 +369,7 @@ const LANDMARKS: &[Landmark] = &[
         ground_overlap: 0,
         suppress_half_x: 40.0,
         suppress_half_z: 55.0,
+        ground_ring_m: 0.0,
         reach_m: 135,
         height: 69,
         shared_walls: None,
@@ -366,6 +394,7 @@ const LANDMARKS: &[Landmark] = &[
         // Not the visitor entrance building 27 m east.
         suppress_half_x: 22.0,
         suppress_half_z: 22.0,
+        ground_ring_m: 0.0,
         reach_m: 22,
         height: 291,
         shared_walls: None,
@@ -388,6 +417,7 @@ const LANDMARKS: &[Landmark] = &[
         // The tower's own parts, not the Palace wings against it.
         suppress_half_x: 8.0,
         suppress_half_z: 8.0,
+        ground_ring_m: 0.0,
         reach_m: 13,
         height: 96,
         shared_walls: None,
@@ -411,6 +441,7 @@ const LANDMARKS: &[Landmark] = &[
         // The podium and its shells, not the forecourt buildings.
         suppress_half_x: 72.0,
         suppress_half_z: 102.0,
+        ground_ring_m: 0.0,
         reach_m: 155,
         height: 64,
         shared_walls: None,
@@ -433,6 +464,7 @@ const LANDMARKS: &[Landmark] = &[
         // Gate, colonnades and gatehouses, not Haus Sommer or Haus Liebermann beside them.
         suppress_half_x: 30.0,
         suppress_half_z: 38.0,
+        ground_ring_m: 0.0,
         reach_m: 46,
         height: 26,
         shared_walls: None,
@@ -455,6 +487,7 @@ const LANDMARKS: &[Landmark] = &[
         // The building and its steps, not the visitor pavilions on Platz der Republik.
         suppress_half_x: 64.0,
         suppress_half_z: 74.0,
+        ground_ring_m: 0.0,
         reach_m: 92,
         height: 53,
         shared_walls: None,
@@ -477,6 +510,7 @@ const LANDMARKS: &[Landmark] = &[
         // The warehouse and its parts, short of the ticket pavilion east of it.
         suppress_half_x: 57.5,
         suppress_half_z: 41.5,
+        ground_ring_m: 0.0,
         reach_m: 72,
         height: 100,
         shared_walls: None,
@@ -498,6 +532,7 @@ const LANDMARKS: &[Landmark] = &[
         ground_overlap: 0,
         suppress_half_x: 56.0,
         suppress_half_z: 10.0,
+        ground_ring_m: 0.0,
         reach_m: 58,
         height: 14,
         shared_walls: None,
@@ -520,6 +555,7 @@ const LANDMARKS: &[Landmark] = &[
         // The henge; nothing is built inside it.
         suppress_half_x: 62.0,
         suppress_half_z: 62.0,
+        ground_ring_m: 0.0,
         reach_m: 162,
         height: 8,
         shared_walls: None,
@@ -544,6 +580,7 @@ const LANDMARKS: &[Landmark] = &[
         // The ellipse and nothing past it.
         suppress_half_x: 92.0,
         suppress_half_z: 80.0,
+        ground_ring_m: 0.0,
         reach_m: 100,
         height: 49,
         shared_walls: None,
@@ -585,6 +622,7 @@ const LANDMARKS: &[Landmark] = &[
         ground_overlap: 0,
         suppress_half_x: 20.0,
         suppress_half_z: 18.0,
+        ground_ring_m: 0.0,
         reach_m: 32,
         height: 76,
         shared_walls: None,
@@ -611,6 +649,7 @@ const LANDMARKS: &[Landmark] = &[
         // River wall to great gate, wall to wall; not the forecourt south of the gate.
         suppress_half_x: 155.0,
         suppress_half_z: 224.0,
+        ground_ring_m: 0.0,
         reach_m: 275,
         height: 76,
         shared_walls: None,
@@ -682,6 +721,7 @@ const LANDMARKS: &[Landmark] = &[
         ground_overlap: 0,
         suppress_half_x: 37.5,
         suppress_half_z: 20.5,
+        ground_ring_m: 0.0,
         reach_m: 50,
         height: 18,
         shared_walls: None,
@@ -706,6 +746,7 @@ const LANDMARKS: &[Landmark] = &[
         ground_overlap: 0,
         suppress_half_x: 26.0,
         suppress_half_z: 28.0,
+        ground_ring_m: 0.0,
         reach_m: 40,
         height: 50,
         shared_walls: None,
@@ -740,6 +781,7 @@ const LANDMARKS: &[Landmark] = &[
         ground_overlap: 0,
         suppress_half_x: 64.0,
         suppress_half_z: 89.0,
+        ground_ring_m: 0.0,
         reach_m: 116,
         height: 85,
         shared_walls: None,
@@ -791,6 +833,7 @@ const LANDMARKS: &[Landmark] = &[
         // The pillars and the kiosks under them, not the buildings round the esplanade.
         suppress_half_x: 66.0,
         suppress_half_z: 66.0,
+        ground_ring_m: 0.0,
         reach_m: 90,
         height: 330,
         shared_walls: None,
@@ -816,6 +859,7 @@ const LANDMARKS: &[Landmark] = &[
         ground_overlap: 0,
         suppress_half_x: 37.0,
         suppress_half_z: 95.0,
+        ground_ring_m: 0.0,
         reach_m: 98,
         height: 192,
         shared_walls: None,
@@ -840,6 +884,7 @@ const LANDMARKS: &[Landmark] = &[
         // The pavilion and halo, not the entry canopy 30 m south.
         suppress_half_x: 22.0,
         suppress_half_z: 22.0,
+        ground_ring_m: 0.0,
         reach_m: 23,
         height: 186,
         shared_walls: None,
@@ -865,6 +910,7 @@ const LANDMARKS: &[Landmark] = &[
         // The outline, short of the neighbours on either side.
         suppress_half_x: 27.0,
         suppress_half_z: 12.0,
+        ground_ring_m: 0.0,
         reach_m: 34,
         height: 58,
         shared_walls: Some(include_bytes!(
@@ -890,6 +936,7 @@ const LANDMARKS: &[Landmark] = &[
         // The outline, short of the neighbours on either side.
         suppress_half_x: 15.0,
         suppress_half_z: 9.0,
+        ground_ring_m: 0.0,
         reach_m: 49,
         height: 58,
         shared_walls: Some(include_bytes!(
@@ -916,6 +963,7 @@ const LANDMARKS: &[Landmark] = &[
         // The outline, not Bryant Park behind it.
         suppress_half_x: 40.0,
         suppress_half_z: 56.0,
+        ground_ring_m: 0.0,
         reach_m: 92,
         height: 35,
         shared_walls: Some(include_bytes!(
@@ -941,6 +989,7 @@ const LANDMARKS: &[Landmark] = &[
         // The outline, not Bryant Park behind it.
         suppress_half_x: 29.0,
         suppress_half_z: 38.0,
+        ground_ring_m: 0.0,
         reach_m: 107,
         height: 35,
         shared_walls: Some(include_bytes!(
@@ -989,6 +1038,7 @@ const LANDMARKS: &[Landmark] = &[
         // The outline, not the tower against its east wall.
         suppress_half_x: 14.0,
         suppress_half_z: 28.0,
+        ground_ring_m: 0.0,
         reach_m: 38,
         height: 21,
         shared_walls: Some(include_bytes!(
@@ -1015,6 +1065,7 @@ const LANDMARKS: &[Landmark] = &[
         // The head house; the subway entrance canopy at its south-west corner stays.
         suppress_half_x: 59.0,
         suppress_half_z: 52.0,
+        ground_ring_m: 0.0,
         reach_m: 83,
         height: 57,
         shared_walls: Some(include_bytes!(
@@ -1040,6 +1091,7 @@ const LANDMARKS: &[Landmark] = &[
         // The head house; the subway entrance canopy at its south-west corner stays.
         suppress_half_x: 50.0,
         suppress_half_z: 32.0,
+        ground_ring_m: 0.0,
         reach_m: 111,
         height: 54,
         shared_walls: Some(include_bytes!(
@@ -1067,6 +1119,7 @@ const LANDMARKS: &[Landmark] = &[
         // The block and nothing across its streets.
         suppress_half_x: 21.0,
         suppress_half_z: 27.0,
+        ground_ring_m: 0.0,
         reach_m: 45,
         height: 96,
         shared_walls: Some(include_bytes!(
@@ -1093,6 +1146,7 @@ const LANDMARKS: &[Landmark] = &[
         // The block and nothing across its streets.
         suppress_half_x: 13.0,
         suppress_half_z: 25.0,
+        ground_ring_m: 0.0,
         reach_m: 54,
         height: 96,
         shared_walls: Some(include_bytes!(
@@ -1119,6 +1173,7 @@ const LANDMARKS: &[Landmark] = &[
         // The chapel; the churchyard round it stays.
         suppress_half_x: 19.0,
         suppress_half_z: 11.0,
+        ground_ring_m: 0.0,
         reach_m: 30,
         height: 67,
         shared_walls: None,
@@ -1142,6 +1197,7 @@ const LANDMARKS: &[Landmark] = &[
         // The chapel; the churchyard round it stays.
         suppress_half_x: 13.0,
         suppress_half_z: 7.0,
+        ground_ring_m: 0.0,
         reach_m: 39,
         height: 67,
         shared_walls: None,
@@ -1166,6 +1222,7 @@ const LANDMARKS: &[Landmark] = &[
         // The houses, not the Washington Mews houses behind them.
         suppress_half_x: 59.0,
         suppress_half_z: 4.0,
+        ground_ring_m: 0.0,
         reach_m: 75,
         height: 20,
         shared_walls: Some(include_bytes!(
@@ -1191,11 +1248,104 @@ const LANDMARKS: &[Landmark] = &[
         // The houses, not the Washington Mews houses behind them.
         suppress_half_x: 14.0,
         suppress_half_z: 6.0,
+        ground_ring_m: 0.0,
         reach_m: 91,
         height: 21,
         shared_walls: Some(include_bytes!(
             "../assets/structures/landmarks/washington_square_north_row_unturned_shared.schem"
         )),
+        turn: Some(0.0),
+    },
+    Landmark {
+        name: "9/11 Memorial North Pool",
+        qid: "",
+        osm_ids: MEMORIAL_NORTH_POOL_IDS,
+        model: Source::Built(crate::structures::september_11_memorial::build_square),
+        // Centre of the mapped pool.
+        lat: 40.712_139_2,
+        lon: -74.013_175_6,
+        anchor_x: crate::structures::september_11_memorial::SQUARE_SIDE as f64 / 2.0,
+        anchor_z: crate::structures::september_11_memorial::SQUARE_SIDE as f64 / 2.0,
+        ground_y: crate::structures::september_11_memorial::GROUND,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The drawing; the plaza in a ring past it sets the level, as the pool is a pit.
+        suppress_half_x: 31.0,
+        suppress_half_z: 31.0,
+        ground_ring_m: 10.0,
+        reach_m: 43,
+        height: 1,
+        shared_walls: None,
+        turn: Some(-29.1),
+    },
+    Landmark {
+        name: "9/11 Memorial North Pool",
+        qid: "",
+        osm_ids: MEMORIAL_NORTH_POOL_IDS,
+        model: Source::Built(crate::structures::september_11_memorial::build),
+        // Centre of the mapped pool.
+        lat: 40.712_139_2,
+        lon: -74.013_175_6,
+        anchor_x: crate::structures::september_11_memorial::NORTH_SIDE as f64 / 2.0,
+        anchor_z: crate::structures::september_11_memorial::NORTH_SIDE as f64 / 2.0,
+        ground_y: crate::structures::september_11_memorial::GROUND,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The drawing; the plaza in a ring past it sets the level, as the pool is a pit.
+        suppress_half_x: 42.0,
+        suppress_half_z: 42.0,
+        ground_ring_m: 10.0,
+        reach_m: 53,
+        height: 1,
+        shared_walls: None,
+        turn: Some(0.0),
+    },
+    Landmark {
+        name: "9/11 Memorial South Pool",
+        qid: "",
+        osm_ids: MEMORIAL_SOUTH_POOL_IDS,
+        model: Source::Built(crate::structures::september_11_memorial::build_square),
+        // Centre of the mapped pool.
+        lat: 40.711_029_6,
+        lon: -74.013_080_5,
+        anchor_x: crate::structures::september_11_memorial::SQUARE_SIDE as f64 / 2.0,
+        anchor_z: crate::structures::september_11_memorial::SQUARE_SIDE as f64 / 2.0,
+        ground_y: crate::structures::september_11_memorial::GROUND,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The drawing; the plaza in a ring past it sets the level, as the pool is a pit.
+        suppress_half_x: 31.0,
+        suppress_half_z: 31.0,
+        ground_ring_m: 10.0,
+        reach_m: 43,
+        height: 1,
+        shared_walls: None,
+        turn: Some(-29.1),
+    },
+    Landmark {
+        name: "9/11 Memorial South Pool",
+        qid: "",
+        osm_ids: MEMORIAL_SOUTH_POOL_IDS,
+        model: Source::Built(crate::structures::september_11_memorial::build),
+        // Centre of the mapped pool.
+        lat: 40.711_029_6,
+        lon: -74.013_080_5,
+        anchor_x: crate::structures::september_11_memorial::NORTH_SIDE as f64 / 2.0,
+        anchor_z: crate::structures::september_11_memorial::NORTH_SIDE as f64 / 2.0,
+        ground_y: crate::structures::september_11_memorial::GROUND,
+        ground_offset: 0,
+        interior_marker: &[],
+        ground_overlap: 0,
+        // The drawing; the plaza in a ring past it sets the level, as the pool is a pit.
+        suppress_half_x: 42.0,
+        suppress_half_z: 42.0,
+        ground_ring_m: 10.0,
+        reach_m: 53,
+        height: 1,
+        shared_walls: None,
         turn: Some(0.0),
     },
     // Munich's Neues Rathaus fills its block, so it shares no walls.
@@ -1219,6 +1369,7 @@ const LANDMARKS: &[Landmark] = &[
         // Inside the outline; the parts on the front line are matched by id.
         suppress_half_x: 48.0,
         suppress_half_z: 40.0,
+        ground_ring_m: 0.0,
         reach_m: 76,
         height: 85,
         shared_walls: None,
@@ -1242,6 +1393,7 @@ const LANDMARKS: &[Landmark] = &[
         // Inside the outline; the parts on the front line are matched by id.
         suppress_half_x: 42.0,
         suppress_half_z: 30.0,
+        ground_ring_m: 0.0,
         reach_m: 94,
         height: 85,
         shared_walls: None,
@@ -1321,6 +1473,15 @@ pub fn tall_models_in(
             height_m: f64::from(l.height),
         })
         .collect()
+}
+
+/// Whether this run places a bundled landmark that builds this OSM element itself: landmarks
+/// are placed and one of its drawings suits the world's rotation.
+pub fn builds(args: &Args, kind: &str, id: u64) -> bool {
+    placed(args)
+        && LANDMARKS
+            .iter()
+            .any(|l| l.fits(args.rotation) && l.osm_ids.contains(&(kind, id)))
 }
 
 /// Whether a bundled landmark model stands for this Wikidata QID.
@@ -2011,14 +2172,15 @@ fn held_regions(placement: &LandmarkPlacement, args: &Args, model: &Model) -> Ve
         .collect()
 }
 
-/// World AABB of the base-height sample: the suppress box's corners, rounded as the samples are.
+/// World AABB of the base-height sample: the corners of the suppress box and its ring, rounded
+/// as the samples are.
 fn sample_bounds(placement: &LandmarkPlacement, args: &Args) -> (i32, i32, i32, i32) {
     let l = placement.landmark;
     let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
     for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let (mx, mz) = (
-            l.anchor_x + sx * l.suppress_half_x,
-            l.anchor_z + sz * l.suppress_half_z,
+            l.anchor_x + sx * (l.suppress_half_x + l.ground_ring_m),
+            l.anchor_z + sz * (l.suppress_half_z + l.ground_ring_m),
         );
         let (wx, wz) = to_world_xz(placement, args, mx, mz);
         let (wx, wz) = (wx.round() as i32, wz.round() as i32);
@@ -2085,6 +2247,16 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
             })
             .collect()
     };
+    // Luanti and Hytale turn flowing water into sources, which would flood what it falls into.
+    let sources_only = matches!(
+        editor.format(),
+        crate::world_editor::WorldFormat::LuantiWorld
+            | crate::world_editor::WorldFormat::HytaleWorld
+    );
+    let left_out: Vec<bool> = palette
+        .iter()
+        .map(|b| sources_only && is_flowing_water(b))
+        .collect();
     // A model layer covers `scale` world layers, so nothing gaps at scale > 1.
     let layer = |dy: i32| base_y + (dy as f64 * args.scale).round() as i32;
     // Columns reaching the ground layer carry load; roof spans do not.
@@ -2174,6 +2346,15 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
                 } else {
                     column_top.min(clear_top)
                 };
+                // A pit opens to the sky, through any ground standing higher and what grows on it.
+                let pit = own
+                    .iter()
+                    .all(|c| i32::from(c[c.len() - 1].1) < landmark.ground_y - 1);
+                let top = if pit && shared.is_empty() {
+                    top.max(terrain + 3)
+                } else {
+                    top
+                };
                 for y in clear_from.max(world_floor)..top {
                     if editor.get_block_absolute(wx, y, wz).is_some() {
                         editor.set_block_absolute(AIR, wx, y, wz, None, Some(&[]));
@@ -2183,7 +2364,8 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
                     bearing = Some(column_bottom);
                 }
                 for (y, slot) in (column_bottom..).zip(layers) {
-                    let Some(slot) = slot.filter(|_| y >= world_floor) else {
+                    let Some(slot) = slot.filter(|&s| y >= world_floor && !left_out[s as usize])
+                    else {
                         continue;
                     };
                     editor.set_block_with_properties_absolute(
@@ -2258,6 +2440,16 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
             placed
         );
     }
+}
+
+/// Water with a level other than a source's.
+fn is_flowing_water(block: &BlockWithProperties) -> bool {
+    let level = match block.properties.as_deref() {
+        Some(Value::Compound(map)) => map.get("level"),
+        _ => None,
+    };
+    block.block == crate::block_definitions::WATER
+        && matches!(level, Some(Value::String(l)) if l != "0")
 }
 
 /// The ground offset in blocks, scaled like the model's layers.
@@ -2589,21 +2781,30 @@ fn column_layers(
     (low, layers.collect())
 }
 
-/// The cells the base height is read at: a 17 by 17 grid over the suppress box.
+/// The cells the base height is read at: a 17 by 17 grid over the suppress box, or over the box
+/// and its ring with the box itself left out.
 fn ground_samples<'a>(
     placement: &'a LandmarkPlacement,
     args: &'a Args,
 ) -> impl Iterator<Item = (i32, i32)> + 'a {
     const SAMPLES: i32 = 16;
     let landmark = placement.landmark;
+    let ring = landmark.ground_ring_m.max(0.0);
+    let (half_x, half_z) = (
+        landmark.suppress_half_x + ring,
+        landmark.suppress_half_z + ring,
+    );
     (0..=SAMPLES).flat_map(move |i| {
-        (0..=SAMPLES).map(move |j| {
-            let mx = landmark.anchor_x
-                + landmark.suppress_half_x * (2.0 * i as f64 / SAMPLES as f64 - 1.0);
-            let mz = landmark.anchor_z
-                + landmark.suppress_half_z * (2.0 * j as f64 / SAMPLES as f64 - 1.0);
+        (0..=SAMPLES).filter_map(move |j| {
+            let dx = half_x * (2.0 * i as f64 / SAMPLES as f64 - 1.0);
+            let dz = half_z * (2.0 * j as f64 / SAMPLES as f64 - 1.0);
+            let in_box = dx.abs() < landmark.suppress_half_x && dz.abs() < landmark.suppress_half_z;
+            if ring > 0.0 && in_box {
+                return None;
+            }
+            let (mx, mz) = (landmark.anchor_x + dx, landmark.anchor_z + dz);
             let (wx, wz) = to_world_xz(placement, args, mx, mz);
-            (wx.round() as i32, wz.round() as i32)
+            Some((wx.round() as i32, wz.round() as i32))
         })
     })
 }
@@ -2959,6 +3160,50 @@ mod tests {
         ])
     }
 
+    #[test]
+    fn a_memorial_pool_counts_as_built_only_where_its_model_goes() {
+        use clap::Parser;
+        let pool = ("way", 697_722_178);
+        assert!(builds(&world_turned(MEMORIAL_BBOX, -29.1), pool.0, pool.1));
+        assert!(builds(&world_turned(MEMORIAL_BBOX, 0.0), pool.0, pool.1));
+        assert!(!builds(&world_turned(MEMORIAL_BBOX, 45.0), pool.0, pool.1));
+        let no_models = Args::parse_from(["arnis", &format!("--bbox={MEMORIAL_BBOX}"), "--no-3d"]);
+        assert!(!builds(&no_models, pool.0, pool.1));
+        assert!(!builds(&world_turned(MEMORIAL_BBOX, 0.0), "way", 1));
+    }
+
+    #[test]
+    fn a_pit_reads_its_ground_from_the_ring_past_it() {
+        let args = world_turned(MEMORIAL_BBOX, -29.1);
+        let pool = LANDMARKS
+            .iter()
+            .find(|l| l.name == "9/11 Memorial North Pool" && l.turn == Some(-29.1))
+            .unwrap();
+        let placement = LandmarkPlacement {
+            landmark: pool,
+            world_x: 0,
+            world_z: 0,
+        };
+        let samples: Vec<(i32, i32)> = ground_samples(&placement, &args).collect();
+        assert!(!samples.is_empty());
+        for (x, z) in samples {
+            let (mx, mz) = to_model_xz(&placement, &args, x as f64, z as f64);
+            let out = (mx - pool.anchor_x).abs().max((mz - pool.anchor_z).abs());
+            assert!(
+                out >= pool.suppress_half_x - 1.0,
+                "sample {out} m out reads the pit"
+            );
+        }
+        // Without a ring the box itself is read.
+        let plain = LANDMARKS.iter().find(|l| l.ground_ring_m == 0.0).unwrap();
+        let placement = LandmarkPlacement {
+            landmark: plain,
+            world_x: 0,
+            world_z: 0,
+        };
+        assert_eq!(ground_samples(&placement, &args).count(), 17 * 17);
+    }
+
     fn drawing(qid: &str, turn: f64) -> &'static Landmark {
         LANDMARKS
             .iter()
@@ -2970,6 +3215,7 @@ mod tests {
     const CHELSEA_BBOX: &str = "40.7432,-73.9983,40.7454,-73.9953";
     const RATHAUS: &str = "Q152979";
     const MARIENPLATZ_BBOX: &str = "48.13664,11.57416,48.13894,11.57779";
+    const MEMORIAL_BBOX: &str = "40.7095,-74.0160,40.7135,-74.0110";
 
     // Within the tolerance every block lands on its own cell, as at the drawing's own turn.
     #[test]
@@ -3134,6 +3380,42 @@ mod tests {
                 11.576_850_0,
                 143,
                 49,
+            ),
+            (
+                "9/11 Memorial North Pool",
+                -29.1,
+                MEMORIAL_BBOX,
+                40.712_470_8,
+                -74.013_300_3,
+                4,
+                4,
+            ),
+            (
+                "9/11 Memorial North Pool",
+                0.0,
+                MEMORIAL_BBOX,
+                40.712_470_8,
+                -74.013_300_3,
+                32,
+                5,
+            ),
+            (
+                "9/11 Memorial South Pool",
+                -29.1,
+                MEMORIAL_BBOX,
+                40.711_361_2,
+                -74.013_205_2,
+                4,
+                3,
+            ),
+            (
+                "9/11 Memorial South Pool",
+                0.0,
+                MEMORIAL_BBOX,
+                40.711_361_2,
+                -74.013_205_2,
+                32,
+                5,
             ),
         ];
         let drawn = LANDMARKS.iter().filter(|l| l.turn.is_some()).count();

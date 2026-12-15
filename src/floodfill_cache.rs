@@ -170,6 +170,12 @@ impl CoordinateBitmap {
         }
     }
 
+    /// Whether a coordinate lies in the area the bitmap covers.
+    #[inline]
+    pub fn in_bounds(&self, x: i32, z: i32) -> bool {
+        self.coord_to_index(x, z).is_some()
+    }
+
     /// Checks if a coordinate is set.
     #[inline]
     pub fn contains(&self, x: i32, z: i32) -> bool {

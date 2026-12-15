@@ -216,8 +216,8 @@ pub struct Args {
     pub canopy_height: bool,
 
     /// Use open airborne laser scans and aerial photos where a region publishes them
-    /// (Bavaria, North Rhine-Westphalia, France, the Netherlands, Luxembourg, Estonia,
-    /// Latvia, Switzerland, much of the United States, parts of Canada). Off by
+    /// (Bavaria, North Rhine-Westphalia, Brandenburg, France, the Netherlands, Luxembourg,
+    /// Estonia, Latvia, Switzerland, much of the United States, parts of Canada). Off by
     /// default: the first run of an area downloads 50 to 330 MB a square kilometre.
     /// The features below follow it. Never used for One World pieces, and skipped
     /// for areas over 16 km² or past --lidar-max-mb.

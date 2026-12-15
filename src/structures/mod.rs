@@ -17,6 +17,7 @@ pub mod plane;
 pub mod playground;
 pub mod reichstag;
 pub mod schematic;
+pub mod september_11_memorial;
 pub mod starship;
 pub mod stonehenge;
 pub mod sydney_opera_house;

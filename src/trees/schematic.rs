@@ -484,20 +484,33 @@ pub fn place_schematic_tree(
     // Building top per column, sampled before stamping so the model cannot occlude itself.
     // Only built when the footprint actually overlaps a building, so distant trees pay nothing.
     let top_probe_y = base_y + schem.height;
-    let roof_tops: Option<Vec<i32>> = footprints
+    let reach = crate::element_processing::tree::EAVE_REACH;
+    // Per column: the building top, and whether it is an eave, which spares the trunk.
+    let roof_tops: Option<Vec<(i32, bool)>> = footprints
         .filter(|fp| {
-            (0..fw).any(|rx| (0..fl).any(|rz| fp.contains(anchor_x + rx - cx, anchor_z + rz - cz)))
+            (-reach..fw + reach).any(|rx| {
+                (-reach..fl + reach).any(|rz| fp.contains(anchor_x + rx - cx, anchor_z + rz - cz))
+            })
         })
         .map(|fp| {
-            let mut tops = vec![i32::MIN; (fw * fl).max(0) as usize];
+            let mut tops = vec![(i32::MIN, false); (fw * fl).max(0) as usize];
             for rx in 0..fw {
                 for rz in 0..fl {
                     let (wx, wz) = (anchor_x + rx - cx, anchor_z + rz - cz);
                     if fp.contains(wx, wz) {
                         // Nothing stamped in a footprint column: cull the whole column.
-                        tops[(rx * fl + rz) as usize] = editor
+                        tops[(rx * fl + rz) as usize].0 = editor
                             .highest_block_between(wx, wz, base_y, top_probe_y)
                             .unwrap_or(top_probe_y);
+                    } else if let Some(y) = crate::element_processing::tree::eave_top(
+                        editor,
+                        fp,
+                        wx,
+                        wz,
+                        base_y,
+                        top_probe_y,
+                    ) {
+                        tops[(rx * fl + rz) as usize] = (y, true);
                     }
                 }
             }
@@ -515,7 +528,8 @@ pub fn place_schematic_tree(
         let wz = anchor_z + rz - cz;
         // Cull only at or below the building top so canopies drape over low roofs.
         if let Some(tops) = &roof_tops {
-            if base_y + vy <= tops[(rx * fl + rz) as usize] {
+            let (top, eave) = tops[(rx * fl + rz) as usize];
+            if base_y + vy <= top && !(eave && is_log(block)) {
                 continue;
             }
         }
@@ -536,7 +550,15 @@ pub fn place_schematic_tree(
                 continue;
             }
         }
-        editor.set_block_absolute(block, wx, base_y + vy, wz, None, Some(blacklist));
+        if is_log(block) {
+            editor.set_block_absolute(block, wx, base_y + vy, wz, None, Some(blacklist));
+        } else {
+            // A leaf never takes the place of an eave, sill or hood.
+            editor.try_set_block_absolute_if(block, wx, base_y + vy, wz, |b| {
+                !blacklist.iter().any(|k| k.id() == b.id())
+                    && !crate::element_processing::tree::is_trim(b)
+            });
+        }
         if is_log(block) {
             let wy = base_y + vy;
             // Undergrowth already standing right under the wood would read as

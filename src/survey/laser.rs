@@ -1717,6 +1717,48 @@ mod tests {
     }
 
     #[test]
+    fn brandenburg_roofs_come_from_the_pulses() {
+        let src = &Sheet::at(&super::super::brandenburg::BRANDENBURG, 13.0);
+        let layout = PointLayout {
+            format: 6,
+            record_len: 30,
+            scale: [0.01, 0.01, 0.01],
+            offset: [0.0, 0.0, 0.0],
+        };
+        // A point in row 500 of tile 367_5806 at column `col`, z metres, class,
+        // return `ret` of `nret` (point format 6: 4 bits each, class in byte 16).
+        let rec = |col: usize, z: f64, class: u8, ret: u8, nret: u8| {
+            let mut r = vec![0u8; 30];
+            let x = ((367_000.0 + col as f64 + 0.5) / 0.01) as i32;
+            let y = ((5_807_000.0 - 500.0 - 0.5) / 0.01) as i32;
+            r[0..4].copy_from_slice(&x.to_le_bytes());
+            r[4..8].copy_from_slice(&y.to_le_bytes());
+            r[8..12].copy_from_slice(&((z / 0.01) as i32).to_le_bytes());
+            r[14] = ret | (nret << 4);
+            r[16] = class;
+            r
+        };
+        let mut m = Measure::new(src, 367, 5806, (0, 0, TILE, TILE));
+        for col in 490..530 {
+            m.add(&layout, &rec(col, 30.0, 2, 1, 1));
+        }
+        // A roof: single returns in class 20. A crown: a first return in class
+        // 0 and its last in class 20.
+        m.add(&layout, &rec(500, 36.0, 20, 1, 1));
+        m.add(&layout, &rec(500, 36.1, 20, 1, 1));
+        m.add(&layout, &rec(520, 39.0, 0, 1, 2));
+        m.add(&layout, &rec(520, 35.0, 20, 2, 2));
+        let t = m.finish("test");
+        let c = |col: usize| 500 * TILE + col;
+        assert_eq!((t.n_bld[c(500)], t.n_obj[c(500)]), (2, 0));
+        assert_eq!(t.h_bld[c(500)], 30, "6 m in fifths");
+        assert_eq!(
+            (t.n_bld[c(520)], t.n_obj[c(520)], t.n_veg[c(520)]),
+            (0, 2, 1)
+        );
+    }
+
+    #[test]
     fn low_plants_on_the_ground_read_as_the_darkest_ground() {
         let src = &Sheet::at(&super::super::latvia::LATVIA, 24.0);
         let layout = PointLayout {

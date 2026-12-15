@@ -471,6 +471,8 @@ pub struct FacadePlan {
     pub stair_columns: FnvHashSet<(i32, i32)>,
     /// Columns of the window bays entrance doors stand in, with their wall's normal.
     pub door_bay_columns: FnvHashSet<((i32, i32), (i32, i32))>,
+    /// Walls of the long side a slab of flats turns to the sun, where its balconies hang.
+    pub sun_columns: FnvHashSet<(i32, i32)>,
 }
 
 impl FacadePlan {
@@ -489,6 +491,7 @@ impl FacadePlan {
             ridge_front: None,
             stair_columns: FnvHashSet::default(),
             door_bay_columns: FnvHashSet::default(),
+            sun_columns: FnvHashSet::default(),
         }
     }
 
@@ -586,6 +589,16 @@ impl FacadePlan {
     #[inline]
     pub fn is_front(&self, x: i32, z: i32) -> bool {
         self.front_columns.contains(&(x, z))
+    }
+
+    /// Where a band of balconies hangs: the sunny long side if one is set, else street walls.
+    #[inline]
+    pub fn is_balcony_front(&self, x: i32, z: i32) -> bool {
+        if self.sun_columns.is_empty() {
+            self.is_street(x, z)
+        } else {
+            self.sun_columns.contains(&(x, z))
+        }
     }
 
     /// Keeps the front glass to the street sides shop points lie against, else to the front's.
@@ -1018,6 +1031,7 @@ pub fn compute_stepped_facade_plan(
         ridge_front,
         stair_columns: FnvHashSet::default(),
         door_bay_columns: FnvHashSet::default(),
+        sun_columns: FnvHashSet::default(),
     }
 }
 

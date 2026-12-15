@@ -25,5 +25,6 @@ pub fn generate_doors(editor: &mut WorldEditor, element: &ProcessedNode) {
         editor.set_block(GRAY_CONCRETE, x, 0, z, None, None);
         editor.set_block(DARK_OAK_DOOR_LOWER, x, 1, z, None, None);
         editor.set_block(DARK_OAK_DOOR_UPPER, x, 2, z, None, None);
+        editor.keep_door_way_around(x, z);
     }
 }

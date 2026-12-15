@@ -466,6 +466,8 @@ pub struct WorldEditor<'a> {
     frame_cells: FnvHashSet<(i32, i32, i32)>,
     /// Trunk slots a schematic tree already stands in.
     tree_slots: FnvHashSet<(i32, i32)>,
+    /// Cells before a door, which a tree planted after the building keeps its trunk off.
+    door_ways: FnvHashSet<(i32, i32)>,
     /// Door nodes on an outline whose walls stepped in under the eave: the
     /// building set their door on the stepped wall, so none stands in the strip.
     stepped_doors: FnvHashSet<(i32, i32)>,
@@ -569,6 +571,7 @@ impl<'a> WorldEditor<'a> {
             strict_bounds: None,
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
+            door_ways: FnvHashSet::default(),
             stepped_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
@@ -672,6 +675,7 @@ impl<'a> WorldEditor<'a> {
             strict_bounds: None,
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
+            door_ways: FnvHashSet::default(),
             stepped_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
@@ -775,6 +779,7 @@ impl<'a> WorldEditor<'a> {
             strict_bounds: None,
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
+            door_ways: FnvHashSet::default(),
             stepped_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
@@ -1466,12 +1471,21 @@ impl<'a> WorldEditor<'a> {
 
     fn ground_kept(&self, x: i32, z: i32, paved: impl Fn(i32, i32) -> bool, green: bool) -> bool {
         let green_at = |x: i32, z: i32| green && self.green_at(x, z);
+        // A canopy tree before a door is refused and would leave its pit empty; a mapped tree
+        // stands where it is mapped.
+        let at_door = |tx: i32, tz: i32| {
+            self.in_door_way(tx, tz)
+                && !self
+                    .mapped_trunks
+                    .as_ref()
+                    .is_some_and(|t| t.trunk_within(tx, tz, 0, |_, _| true))
+        };
         // Every canopy slot lies in its own lattice cell, so the trunks within a block of
         // (x, z) are the indexed ones among the cells round it.
         if let Some(near) = self
             .standing_trunks
             .as_ref()
-            .and_then(|t| t.within_a_block(x, z, |tx, tz| !paved(tx, tz)))
+            .and_then(|t| t.within_a_block(x, z, |tx, tz| !paved(tx, tz) && !at_door(tx, tz)))
         {
             return near || green_at(x, z);
         }
@@ -1503,7 +1517,10 @@ impl<'a> WorldEditor<'a> {
                 continue;
             }
             seen[k] = slot;
-            if paved(slot.0, slot.1) || self.under_mapped_crown(slot.0, slot.1) {
+            if paved(slot.0, slot.1)
+                || self.under_mapped_crown(slot.0, slot.1)
+                || at_door(slot.0, slot.1)
+            {
                 continue;
             }
             let (_, tree) = crate::ground_generation::canopy_verdict(
@@ -1638,6 +1655,28 @@ impl<'a> WorldEditor<'a> {
     /// Claims the trunk slot (x, z); false when a tree already stands in it.
     pub fn claim_tree_slot(&mut self, x: i32, z: i32) -> bool {
         self.tree_slots.insert((x, z))
+    }
+
+    /// Keeps the cell (x, z) before a door clear of tree trunks.
+    pub fn keep_door_way(&mut self, x: i32, z: i32) {
+        self.door_ways.insert((x, z));
+    }
+
+    /// Whether (x, z) lies before a door.
+    pub fn in_door_way(&self, x: i32, z: i32) -> bool {
+        self.door_ways.contains(&(x, z))
+    }
+
+    /// Keeps the cells within two of a door node clear, its outside unknown.
+    pub fn keep_door_way_around(&mut self, x: i32, z: i32) {
+        for d in 1..=2 {
+            for (a, b) in [(d, 0), (-d, 0), (0, d), (0, -d)] {
+                self.keep_door_way(x + a, z + b);
+            }
+        }
+        for (a, b) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            self.keep_door_way(x + a, z + b);
+        }
     }
 
     /// Marks the door node at (x, z) as moved onto a stepped wall.
@@ -3565,6 +3604,31 @@ impl<'a> WorldEditor<'a> {
         };
         self.world
             .set_block_with_properties_if(x, absolute_y, z, block_with_props, replace)
+    }
+
+    /// Writes `block` into an empty cell, or over one whose block `replace` accepts, with
+    /// one read of the cell; whether it was written.
+    #[inline]
+    pub fn try_set_block_absolute_if(
+        &mut self,
+        block: Block,
+        x: i32,
+        absolute_y: i32,
+        z: i32,
+        replace: impl Fn(Block) -> bool,
+    ) -> bool {
+        if !self.xzbbox.contains(&XZPoint::new(x, z)) || self.is_region_flushed(x, z) {
+            return false;
+        }
+        if !self.owns(x, z) && crate::ground_decoration::is_undergrowth(block) {
+            return false;
+        }
+        let with_props = BlockWithProperties {
+            block,
+            properties: None,
+        };
+        self.world
+            .set_block_with_properties_if(x, absolute_y, z, with_props, replace)
     }
 
     /// Fill a rectangular volume with a block using absolute Y coordinates.
