@@ -495,9 +495,7 @@ fn a_file_is_judged_whole_and_a_model_that_passes_carries_its_measures() {
         ..seen(&[&[("man_made", "tower")]])
     };
     let r = record(&[("way", 1)]);
-    let (verdict, measured) = verdict(&r, &tower, &model);
-    let measured = measured.unwrap();
-    assert_eq!(measured.triangles, 576);
+    let verdict = verdict(&r, &tower, &model);
     let Verdict::Pass(facts) = verdict else {
         panic!("{verdict:?}");
     };
@@ -508,7 +506,7 @@ fn a_file_is_judged_whole_and_a_model_that_passes_carries_its_measures() {
         tags: vec![tags(&[("building", "yes"), ("tourism", "attraction")])],
         ..tower.clone()
     };
-    let (verdict, _) = super::verdict(&r, &hall, &model);
+    let verdict = super::verdict(&r, &hall, &model);
     let Verdict::Refused(why) = verdict else {
         panic!("{verdict:?}");
     };
@@ -518,10 +516,10 @@ fn a_file_is_judged_whole_and_a_model_that_passes_carries_its_measures() {
         tags: vec![tags(&[("building", "yes")])],
         ..tower
     };
-    let (verdict, _) = super::verdict(&r, &plain, &model);
+    let verdict = super::verdict(&r, &plain, &model);
     assert_eq!(verdict, Verdict::Refused("R4 not notable".into()));
-    let (verdict, measured) = super::verdict(&r, &plain, b"not a model");
-    assert!(matches!(verdict, Verdict::Refused(_)) && measured.is_none());
+    let verdict = super::verdict(&r, &plain, b"not a model");
+    assert!(matches!(verdict, Verdict::Refused(_)));
 }
 
 #[test]

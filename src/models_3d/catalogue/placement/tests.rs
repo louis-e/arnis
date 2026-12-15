@@ -113,7 +113,6 @@ fn entry(outline: Vec<Vec<[f64; 2]>>) -> Entry {
         replaced: vec![("way".into(), 1)],
         bounds: [-100.0, -100.0, 0.0, 100.0, 100.0, 100.0],
         outline,
-        license: "CC0 1.0".into(),
         license_url: "https://creativecommons.org/publicdomain/zero/1.0/".into(),
         credit: "c".into(),
         page: "p".into(),

@@ -18,8 +18,7 @@ const SEED_VERSION: u64 = 3;
 const LIST_URL: &str = "https://immersivemap.dev/api/models";
 const FILE: &str = "list.json";
 const STATE_VERSION: u32 = 1;
-/// How long a list is used before the API is asked what changed, and how long after a try
-/// that failed.
+/// How long a list is used before the API is asked again, and how long after a failed try.
 const FRESH_SECS: u64 = 24 * 3600;
 const RETRY_SECS: u64 = 6 * 3600;
 /// The whole of a refresh, every page of it, connecting included.
@@ -37,8 +36,7 @@ const CURSOR_TRIES: u32 = 2;
 /// Names the list a job's coordinator took, for its pieces to read in place of their own.
 pub const HELD_LIST_ENV: &str = "ARNIS_CATALOGUE_LIST";
 
-/// The models of one run, by the OSM elements they replace. Only those whose record holds:
-/// the licence is decided here, before anything is downloaded.
+/// The models of one run whose record holds, by the OSM elements they replace.
 #[derive(Default)]
 pub struct List {
     pub records: Vec<Record>,
@@ -86,8 +84,7 @@ pub struct Seed {
 }
 
 impl Seed {
-    /// Reads a seed in whatever state it is: an entry that does not hold is left out and
-    /// noted, a seed of another version or none at all reads as empty.
+    /// Reads a seed in whatever state: a bad entry is left out and noted, a bad seed is empty.
     pub fn read(raw: &str) -> Seed {
         let (mut records, mut verdicts, mut notes) = (Vec::new(), HashMap::new(), Vec::new());
         let mut as_of = String::new();
@@ -193,8 +190,7 @@ impl State {
             .is_ok_and(|raw| raw.len() <= MAX_LIST_BYTES && write_atomic(path, &raw))
     }
 
-    /// Whether these are a list and not the remains of one: half as many usable models as
-    /// the built-in list knows, at the least.
+    /// Whether it holds half as many usable models as the built-in list knows: a list, not remains.
     fn holds(&self, known: usize) -> bool {
         let usable = self.models.values().filter(|r| r.fault().is_none());
         usable.count() * 2 >= known
@@ -205,8 +201,7 @@ impl State {
         self.models.clear();
     }
 
-    /// Whether this is a whole list no older than the built-in one. The API's times are UTC
-    /// in one form, so they order as text.
+    /// Whether this is a whole list no older than the built-in one (the API's times order as text).
     fn newer_than(&self, seed: &Seed) -> bool {
         self.complete && self.as_of >= seed.as_of
     }
@@ -321,8 +316,7 @@ fn read_on(state: &mut State, api: &Api, deadline: Instant) -> Result<usize, Str
     }
 }
 
-/// Asks the API once: for the whole list while there is none, going on where an earlier try
-/// broke off, and afterwards for what changed since. A failure leaves a whole list as it was.
+/// Asks the API once, for the whole list or what changed since; a failure leaves a whole list.
 fn refresh(state: &mut State, api: &Api, now: u64, deadline: Instant) -> Result<Change, String> {
     state.version = STATE_VERSION;
     state.tried_at = now;
@@ -426,8 +420,7 @@ fn hours(secs: u64) -> String {
     }
 }
 
-/// The state of the list in `dir` after at most one request to the API, and the line a run
-/// says about it: none when nothing was asked.
+/// The list in `dir` after at most one try, and the line a run says about a try.
 fn current(dir: &Path, api: &Api, now: u64, online: bool) -> (State, Option<String>) {
     let state = State::load(dir);
     if !online || !state.due(now) {
@@ -472,8 +465,7 @@ fn due_after(tried_at: u64, now: u64) -> bool {
     now < tried_at || now - tried_at >= RETRY_SECS
 }
 
-/// The time of a try whose list could not be saved, kept in the lock file and in this process
-/// so that the next run does not ask again at once; `note` sets it.
+/// When a try's list could not be saved, by the lock file and this process; `note` sets it.
 fn unsaved_try(dir: &Path, lock: &mut std::fs::File, note: Option<u64>) -> Option<u64> {
     use std::io::{Read, Seek, Write};
     static NOTED: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
@@ -558,14 +550,12 @@ pub fn snapshot() -> Arc<List> {
     list
 }
 
-/// Takes this run's list on a thread of its own, so that asking the API falls into the time the
-/// map data downloads; whoever needs the list first waits for it.
+/// Takes this run's list on a thread of its own, while the map data downloads.
 pub fn read_list_meanwhile() {
     std::thread::spawn(snapshot);
 }
 
-/// Writes this run's list into `job_dir` for the pieces of its job, unless an earlier run of
-/// the job did: a job resumed builds on with the list it began with. The variable to hand them.
+/// Writes this run's list into `job_dir` once for the job's pieces; the variable to hand them.
 pub fn hold_for_pieces(job_dir: &Path) -> Option<(&'static str, String)> {
     let path = job_dir.join("catalogue_list.json");
     if !path.exists() && !hold(&snapshot(), &path) {

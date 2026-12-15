@@ -23,8 +23,7 @@ const SLOWEST_BYTES_PER_SEC: u64 = 100 * 1024;
 const MAX_REDIRECTS: usize = 5;
 /// Least pause between two requests to the catalogue's host.
 const GAP: Duration = Duration::from_millis(500);
-/// How long after its first download a run still starts another: what is left waits for a
-/// later run.
+/// How long after its first download a run still starts another.
 const RUN_ALLOWANCE: Duration = Duration::from_secs(120);
 
 /// Why no model came back. None of these stops a run: the generator builds the buildings.
@@ -144,8 +143,7 @@ impl Host {
     }
 }
 
-/// Requests to the catalogue's host take turns, `GAP` apart, so a run never loads it with
-/// several at once.
+/// Requests of this process to the catalogue's host take turns, `GAP` apart.
 struct Turns {
     /// Whether a request is under way, and when the last one ended.
     state: Mutex<(bool, Option<Instant>)>,
@@ -452,7 +450,6 @@ pub(super) mod tests {
             replaced: vec![("way".into(), 1)],
             bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             outline: vec![],
-            license: "CC0".into(),
             license_url: "u".into(),
             credit: "c".into(),
             page: "https://example.invalid/p".into(),

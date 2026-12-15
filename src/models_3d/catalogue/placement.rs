@@ -105,9 +105,7 @@ fn candidates(
         .collect()
 }
 
-/// GLB origin at the anchor, +X east and -Z north as authored, never turned by an OSM
-/// `direction`. Across it takes the blocks per metre the map gets at the anchor, which in a One
-/// World change with latitude away from the origin; up, the world's scale, as the buildings around.
+/// GLB origin at the anchor, +X east, -Z north; `across` is the map's blocks per metre there.
 fn world_transform(args: &Args, anchor_x: i32, anchor_z: i32, across: f64) -> WorldTransform {
     let across = across as f32;
     WorldTransform::with_world_scale_xyz(
@@ -169,9 +167,7 @@ fn fits(glb: &[u8], entry: &Entry, scale: Scale) -> Result<(), String> {
     Ok(())
 }
 
-/// Voxels and blocks of one model, or why it is not placed. The verdict on its file decides its
-/// look, so that no area's turn or place loses a model another area gets; the blocks this world
-/// gets are only checked for a conversion gone wrong.
+/// One model's blocks, or why not: its look is the verdict's, the conversion is checked here.
 fn build(
     glb: &[u8],
     transform: WorldTransform,
@@ -195,8 +191,7 @@ pub(super) fn gate_at_one(glb: &[u8], entry: &Entry) -> Result<(), String> {
     gate_unturned(glb, entry, 1.0)
 }
 
-/// The gate on the model converted unturned at the origin, `scale` blocks a metre: one answer
-/// for every area and every piece of a world at that scale.
+/// The gate on the model unturned at the origin, `scale` blocks a metre: one answer per scale.
 fn gate_unturned(glb: &[u8], entry: &Entry, scale: f32) -> Result<(), String> {
     let s = Scale {
         across: scale,
@@ -437,16 +432,14 @@ fn seen_in_this_run() -> Survey {
         .unwrap_or_default()
 }
 
-/// Finds the listed models whose elements are in the area, judges those no verdict is known
-/// for, fetches and voxelises the ones that pass, and claims the elements of each that passes
-/// the gate.
+/// Judges the listed models in the area, builds those that pass and claims their elements.
 pub fn prescan(
     elements: &[ProcessedElement],
     already_suppressed: &HashSet<ElementKey>,
     llbbox: LLBBox,
     args: &Args,
 ) -> PrescanResult {
-    // A run without map data has nothing to replace and asks for no list.
+    // A run without map data has nothing to replace.
     if elements.is_empty() {
         return PrescanResult::default();
     }
@@ -483,8 +476,7 @@ pub fn prescan(
     result
 }
 
-/// What `pass` places once the job has it too: this piece's decisions are put to the job, and
-/// where another piece decided first the pass is made again under the job's decisions.
+/// What `pass` places under the job's decisions; made again when another piece decided first.
 fn agreed(job: &Decisions, pass: impl Fn() -> PrescanResult) -> PrescanResult {
     let result = pass();
     let mut overruled = false;
@@ -568,10 +560,7 @@ fn unmeasured(record: &Record, seen: &Seen) -> Entry {
     Entry::new(record, &facts)
 }
 
-/// The listed models with an element in the area that pass every rule: by the verdict the bake
-/// or an earlier run reached, or judged now on the area's own map data and the file, which is
-/// then downloaded. A model the area's data does not hold whole is not judged here: with fewer
-/// elements than the bake saw, a rule could pass that the bake would hold against it.
+/// The listed models in the area that pass: by a known verdict, or judged now if held whole.
 #[allow(clippy::too_many_arguments)]
 fn judged(
     dir: &Path,
@@ -631,7 +620,7 @@ fn judged(
             }
         };
         // Whatever a model does to the measuring, the run goes on without it.
-        let judge = || rules::verdict(record, seen, &glb).0;
+        let judge = || rules::verdict(record, seen, &glb);
         let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(judge))
             .unwrap_or_else(|_| Verdict::Refused("it could not be measured".into()));
         verdicts::keep(dir, record, &verdict);
@@ -753,9 +742,7 @@ fn map_scale_at(lat: f64, lon: f64, llbbox: LLBBox, args: &Args) -> Option<f64> 
     Some(((x1 - x0).abs() / east_m + (z1 - z0).abs() / north_m) / 2.0)
 }
 
-/// Whether the model or one of the buildings it replaces reaches into `area` (min x, min z,
-/// max x, max z). A piece its buildings reach places it too, so none of them is drawn there; a
-/// relation the parser keeps can list a building far outside.
+/// Whether the model or a building it replaces reaches into `area` (min x, min z, max x, max z).
 fn reaches(entry: &Entry, transform: &WorldTransform, area: [f64; 4]) -> bool {
     let b = entry.bounds;
     let corners = [(b[0], b[1]), (b[3], b[1]), (b[0], b[4]), (b[3], b[4])];
@@ -856,8 +843,7 @@ fn prescan_with(
     result
 }
 
-/// Unclaimed buildings and parts whose anchor lies in the model's outline, which would show
-/// through it otherwise. A model without outline hides nothing it does not list.
+/// Unclaimed buildings and parts anchored in the model's outline; without outline, none.
 fn beneath(
     elements: &[ProcessedElement],
     claimed: &HashSet<ElementKey>,

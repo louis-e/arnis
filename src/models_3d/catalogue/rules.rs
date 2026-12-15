@@ -394,8 +394,7 @@ pub fn survey<'a>(
     out
 }
 
-/// A grid of cells drawn as Pillow draws polygons, which the bake's footprints were made with:
-/// corners cut to whole cells, every row an edge touches filled between the edges.
+/// A grid of cells drawn as Pillow draws polygons, which the bake's footprints were made with.
 struct Raster {
     side: usize,
     cells: Vec<bool>,
@@ -672,8 +671,7 @@ fn footprint(
     )))
 }
 
-/// Why a measured model is not used, rule by rule in the bake's order and words, and its
-/// measures when no rule of the map data holds against it.
+/// Why a measured model is not used, in the bake's order and words, and its measures if it is.
 pub fn judge(record: &Record, seen: &Seen, m: &Measured) -> (Vec<String>, Option<Facts>) {
     let gb = &m.bounds;
     let b = [gb[0], gb[1], 0.0, gb[3], gb[4], gb[5] - gb[2]];
@@ -735,28 +733,22 @@ pub fn judge(record: &Record, seen: &Seen, m: &Measured) -> (Vec<String>, Option
     (reasons, facts)
 }
 
-/// The whole verdict on a model's file: the rules of the map data, then the model converted
-/// to blocks at one block a metre and put through the gate.
-pub fn verdict(record: &Record, seen: &Seen, glb: &[u8]) -> (Verdict, Option<Measured>) {
-    let refused = |why: String| Verdict::Refused(why);
-    let tris = match crate::models_3d::voxelize::glb_triangles(glb) {
-        Ok(t) => t,
-        Err(e) => return (refused(e), None),
-    };
-    let measured = match measure(&tris, &seen.rings) {
+/// The whole verdict on a model's file: the rules of the map data, then the gate at scale 1.
+pub fn verdict(record: &Record, seen: &Seen, glb: &[u8]) -> Verdict {
+    let measured =
+        crate::models_3d::voxelize::glb_triangles(glb).and_then(|tris| measure(&tris, &seen.rings));
+    let measured = match measured {
         Ok(m) => m,
-        Err(e) => return (refused(e), None),
+        Err(e) => return Verdict::Refused(e),
     };
-    drop(tris);
     let (reasons, facts) = judge(record, seen, &measured);
-    let verdict = match facts {
-        None => refused(reasons.join(", ")),
+    match facts {
+        None => Verdict::Refused(reasons.join(", ")),
         Some(facts) => match super::placement::gate_at_one(glb, &Entry::new(record, &facts)) {
             Ok(()) => Verdict::Pass(facts),
-            Err(why) => refused(format!("R8 {why}")),
+            Err(why) => Verdict::Refused(format!("R8 {why}")),
         },
-    };
-    (verdict, Some(measured))
+    }
 }
 
 /// The numbers a verdict hangs on, here and in the gate, the converter and the material table.

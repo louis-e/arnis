@@ -410,8 +410,10 @@ fn open(glb_bytes: &[u8]) -> Result<(gltf::Document, Vec<gltf::buffer::Data>), S
     Ok((document, buffers))
 }
 
+type Drawn<'a> = (gltf::Mesh<'a>, [[f32; 4]; 4]);
+
 /// Every mesh a scene draws with its world matrix, within the limits on nodes and triangles.
-fn drawn_meshes(document: &gltf::Document) -> Result<Vec<(gltf::Mesh<'_>, [[f32; 4]; 4])>, String> {
+fn drawn_meshes(document: &gltf::Document) -> Result<Vec<Drawn<'_>>, String> {
     let scenes: Vec<_> = if let Some(scene) = document.default_scene() {
         scene.nodes().collect()
     } else {
@@ -1112,9 +1114,7 @@ fn column_crossings(tris: &[[[f32; 3]; 3]]) -> std::collections::HashMap<[i32; 2
 /// Corners closer along an axis than this share of the triangle's size are put level.
 const LEVEL_SHARE: f32 = 1e-5;
 
-/// The triangle with corners a hair apart along an axis put level there: the voxelizer steps
-/// its scanlines by an edge over that gap, and a step f32 cannot hold throws a row of blocks
-/// far off the triangle, to a place that changes with the world's coordinates.
+/// Corners a hair apart along an axis put level: the voxelizer's step over that gap overflows f32.
 fn levelled(mut t: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
     let span = |i: usize| {
         let (lo, hi) = (

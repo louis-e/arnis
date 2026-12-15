@@ -138,7 +138,6 @@ pub struct Entry {
     pub bounds: [f64; 6],
     #[serde(default)]
     pub outline: Vec<Vec<[f64; 2]>>,
-    pub license: String,
     pub license_url: String,
     pub credit: String,
     pub page: String,
@@ -160,7 +159,6 @@ impl Entry {
             replaced: r.replaced.clone(),
             bounds: f.bounds,
             outline: f.outline.clone(),
-            license: r.license.clone(),
             license_url: r.license_url.clone(),
             credit: r.credit.clone(),
             page: r.page.clone(),

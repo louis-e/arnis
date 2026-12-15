@@ -22,8 +22,7 @@ const MIN_MONUMENT: f32 = 12.0;
 const OUTLINE_TOLERANCE: f64 = 2.0;
 /// Layers above the lowest that count as standing on the ground.
 const GROUND_LAYERS: f32 = 2.0;
-/// How much wider the conversion's limits are for a model built into a world. Its file has
-/// passed them unturned, and a world's turn and stretch move the shares by a fiftieth at most.
+/// How much wider the conversion's limits are in a world, whose turn moves the shares by 0.02.
 const WORLD_SLACK: f32 = 2.0;
 
 /// Blocks per metre across and up. The gate's distances and sizes are set in blocks at scale 1
@@ -98,8 +97,7 @@ impl Measures {
     }
 }
 
-/// Why the blocks are not the model, if they are not: parts in the air, crumbs, a body off its
-/// outline. `slack` widens the limits.
+/// Why the blocks are not the model: parts in the air, crumbs, a body off its outline.
 fn conversion(
     voxels: &[[i32; 3]],
     outline: &[Vec<[f64; 2]>],
@@ -122,9 +120,7 @@ fn conversion(
     Ok(())
 }
 
-/// Why a model built into a world is not placed, if it is not. Its file has passed [`check`]
-/// unturned, which decides its look in every world: here only a conversion gone wrong is
-/// refused, at limits the world's turn does not reach.
+/// Why a model whose file passed [`check`] is not built into a world: only a conversion gone wrong.
 pub fn check_built(
     voxels: &[[i32; 3]],
     outline: &[Vec<[f64; 2]>],
