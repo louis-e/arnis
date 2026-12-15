@@ -19,7 +19,7 @@ pub fn has_cache(world_dir: &Path) -> bool {
 
 pub(crate) use lod::RegionLod;
 
-use fnv::FnvHashSet;
+use fnv::{FnvHashMap, FnvHashSet};
 use rusqlite::{params, Connection};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -126,8 +126,8 @@ struct State {
     error: Option<String>,
     sections: u64,
     bytes: u64,
-    /// Every section written, by level and position.
-    written: FnvHashSet<(u8, i32, i32)>,
+    /// The sections written in each region, as the bits `section_bit` gives.
+    written: FnvHashMap<(i32, i32), u128>,
     /// The build range `floor_y..ceiling_y` the sections were built against.
     range: Option<(i32, i32)>,
     /// Regions that could not be read, which the surroundings leave for DH to build.
@@ -228,7 +228,7 @@ impl DhWriter {
                 error: None,
                 sections: 0,
                 bytes: 0,
-                written: FnvHashSet::default(),
+                written: FnvHashMap::default(),
                 range: None,
                 unread: Vec::new(),
             }),
@@ -271,7 +271,10 @@ impl DhWriter {
             Ok(_) => {
                 state.sections += 1;
                 state.bytes += row.len() as u64;
-                state.written.insert((level, x, z));
+                if level <= REGION_LEVEL {
+                    let (region, bit) = section_bit(level, x, z);
+                    *state.written.entry(region).or_default() |= 1 << bit;
+                }
             }
             Err(e) => state.error = Some(e.to_string()),
         }
@@ -301,12 +304,7 @@ impl DhWriter {
                 lod::plane_column(pair, y, floor_y, ceiling_y)
             }
         };
-        let area: Vec<(i32, i32)> = state
-            .written
-            .iter()
-            .filter(|w| w.0 == 0)
-            .map(|w| (w.1, w.2))
-            .collect();
+        let area: Vec<(i32, i32)> = state.written.keys().copied().collect();
         if area.is_empty() {
             return Ok(());
         }
@@ -315,27 +313,33 @@ impl DhWriter {
             &[encode::GEN_STEP_LIGHT; encode::COLUMNS],
             &registry,
         )?;
-        let unread = |level: u8, x: i64, z: i64| {
-            let width = 64i64 << level;
-            state.unread.iter().any(|&(rx, rz)| {
-                let (rx, rz) = (i64::from(rx) * 512, i64::from(rz) * 512);
-                x * width < rx + 512
-                    && rx < (x + 1) * width
-                    && z * width < rz + 512
-                    && rz < (z + 1) * width
-            })
-        };
+        let unread: FnvHashSet<(i32, i32)> = state.unread.iter().copied().collect();
         let mut added = (0u64, 0u64);
         for level in 0..=SURROUND_TOP_LEVEL {
             let width = 64i64 << level;
             let reach = draw_distance(level).min(SURROUND_REACH) + width;
+            // The coarse sections over a region that could not be read.
+            let coarse_unread: FnvHashSet<(i32, i32)> = match level.checked_sub(REGION_LEVEL) {
+                Some(up) if up > 0 => unread.iter().map(|&(x, z)| (x >> up, z >> up)).collect(),
+                _ => FnvHashSet::default(),
+            };
             for (z, spans) in rings(&area, level, (reach + width - 1) / width) {
                 for x in spans.into_iter().flat_map(|(a, b)| a..=b) {
-                    let at = (level, x as i32, z as i32);
-                    if state.written.contains(&at) || unread(level, x, z) {
+                    let (x, z) = (x as i32, z as i32);
+                    let skip = if level <= REGION_LEVEL {
+                        let (region, bit) = section_bit(level, x, z);
+                        state
+                            .written
+                            .get(&region)
+                            .is_some_and(|m| m >> bit & 1 == 1)
+                            || unread.contains(&region)
+                    } else {
+                        coarse_unread.contains(&(x, z))
+                    };
+                    if skip {
                         continue;
                     }
-                    insert_row(conn, at, &row, false, self.created_ms)?;
+                    insert_row(conn, (level, x, z), &row, false, self.created_ms)?;
                     added = (added.0 + 1, added.1 + row.len() as u64);
                 }
             }
@@ -430,18 +434,44 @@ impl Drop for DhWriter {
     }
 }
 
-/// The sections at `level` within `cells` of a written level-0 section, as merged spans of x
-/// per row z, so areas far apart each get their own ring.
+/// The level whose sections are whole regions, the coarsest the area writes itself.
+const REGION_LEVEL: u8 = lod::TOP_LEVEL as u8;
+
+/// The region a section of `level` (at most `REGION_LEVEL`) lies in, and its bit in that
+/// region's mask: 64 bits for level 0, then 16 for level 1, 4 for level 2 and 1 for level 3.
+fn section_bit(level: u8, x: i32, z: i32) -> ((i32, i32), u32) {
+    let shift = REGION_LEVEL - level;
+    let side = 1i32 << shift;
+    let first = [0, 64, 80, 84][usize::from(level)];
+    let local = (z & (side - 1)) * side + (x & (side - 1));
+    ((x >> shift, z >> shift), first + local as u32)
+}
+
+/// The sections at `level` within `cells` of a written region, as merged spans of x per row
+/// z, so areas far apart each get their own ring.
 fn rings(
-    area: &[(i32, i32)],
+    regions: &[(i32, i32)],
     level: u8,
     cells: i64,
 ) -> std::collections::BTreeMap<i64, Vec<(i64, i64)>> {
     use std::collections::BTreeMap;
+    // The sections of `level` along one axis of region `r`, inclusive.
+    let covered = |r: i32| {
+        let r = i64::from(r);
+        match level.checked_sub(REGION_LEVEL) {
+            Some(up) => (r >> up, r >> up),
+            None => {
+                let down = REGION_LEVEL - level;
+                (r << down, ((r + 1) << down) - 1)
+            }
+        }
+    };
     let mut rows: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
-    for &(x, z) in area {
-        let (x, z) = (i64::from(x) >> level, i64::from(z) >> level);
-        rows.entry(z).or_default().push((x - cells, x + cells));
+    for &(rx, rz) in regions {
+        let ((x0, x1), (z0, z1)) = (covered(rx), covered(rz));
+        for z in z0..=z1 {
+            rows.entry(z).or_default().push((x0 - cells, x1 + cells));
+        }
     }
     rows.values_mut().for_each(merge_spans);
     let mut out: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
@@ -760,10 +790,31 @@ mod tests {
 
     #[test]
     fn areas_far_apart_each_get_their_own_ring() {
-        let spans = rings(&[(0, 0), (10_000, 0)], 0, 2);
+        let spans = rings(&[(0, 0), (1_000, 0)], 3, 2);
         assert_eq!(spans.len(), 5);
-        assert_eq!(spans[&0], [(-2, 2), (9_998, 10_002)]);
-        assert_eq!(rings(&[(0, 0), (3, 0)], 0, 2)[&-2], [(-2, 5)]);
+        assert_eq!(spans[&0], [(-2, 2), (998, 1_002)]);
+        assert_eq!(rings(&[(0, 0), (3, 0)], 3, 2)[&-2], [(-2, 5)]);
+        // A region is 8 sections wide at level 0, and shares one with its neighbour at level 4.
+        let fine = rings(&[(0, 0)], 0, 2);
+        assert_eq!((fine.len(), &fine[&9]), (12, &vec![(-2, 9)]));
+        assert_eq!(rings(&[(0, 0), (1, 0)], 4, 1)[&0], [(-1, 1)]);
+    }
+
+    #[test]
+    fn each_section_of_a_region_has_its_own_bit() {
+        let mut bits = std::collections::HashSet::new();
+        for level in 0..=REGION_LEVEL {
+            let side = 8 >> level;
+            for x in 0..side {
+                for z in 0..side {
+                    let (region, bit) = section_bit(level, x - side, z + side);
+                    assert_eq!(region, (-1, 1));
+                    assert!(bit < 85 && bits.insert(bit));
+                }
+            }
+        }
+        assert_eq!(bits.len(), 85);
+        assert_eq!(section_bit(0, 9, -1), ((1, -1), 57));
     }
 
     #[test]
