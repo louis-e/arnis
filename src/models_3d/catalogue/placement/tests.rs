@@ -124,6 +124,27 @@ fn entry(outline: Vec<Vec<[f64; 2]>>) -> Entry {
     }
 }
 
+/// The helper's roomy bounds drawn in to the file's own, as a list's are; any other bounds are the test's.
+fn fitted(e: &Entry, glb: &[u8]) -> Entry {
+    let roomy = e.bounds == entry(vec![]).bounds;
+    let own = glb_model_bbox(glb, &Work::new()).ok().filter(|_| roomy);
+    let bounds = own.map_or(e.bounds, |(min, max)| {
+        [min[0], -max[2], min[1], max[0], -min[2], max[1]].map(f64::from)
+    });
+    Entry {
+        bounds,
+        ..e.clone()
+    }
+}
+
+fn build(glb: &[u8], t: WorldTransform, e: &Entry) -> Result<Vec<([i32; 3], Block)>, String> {
+    super::build(glb, t, &fitted(e, glb))
+}
+
+fn gate_at_one(glb: &[u8], e: &Entry, work: &Work) -> Result<(), String> {
+    super::gate_at_one(glb, &fitted(e, glb), work)
+}
+
 fn at(x: i32, z: i32, yaw: f64) -> WorldTransform {
     WorldTransform::new(0.0, 1.0, [0.0; 3], 1.0, yaw, x as f32, 0.0, z as f32)
 }
@@ -358,9 +379,15 @@ fn a_model_of_unknown_materials_or_off_its_outline_is_not_built() {
 }
 
 fn way(id: u64) -> ProcessedElement {
+    let corner = crate::osm_parser::ProcessedNode {
+        id,
+        tags: HashMap::new(),
+        x: 0,
+        z: 0,
+    };
     ProcessedElement::Way(ProcessedWay {
         id,
-        nodes: vec![],
+        nodes: vec![corner],
         tags: HashMap::from([("building".to_string(), "yes".to_string())]),
     })
 }
@@ -1028,8 +1055,94 @@ fn a_model_larger_than_its_indexed_bounds_or_the_world_allows_is_not_voxelised()
         bounds: [0.0, 0.0, -40.0, 10.0, 10.0, 30.0],
         ..entry(vec![])
     };
-    let why = build(&model, at(0, 0, 0.0), &sunk).unwrap_err();
+    let cellar = glb(&[(
+        "lm_stone",
+        [0.6, 0.6, 0.6],
+        [0.0, -40.0, -10.0],
+        [10.0, 30.0, 0.0],
+    )]);
+    let why = build(&cellar, at(0, 0, 0.0), &sunk).unwrap_err();
     assert!(why.contains("below its origin"), "{why}");
+    // Bounds may not be larger than the file either: an outline could then take in the street.
+    let why = build(&model, at(0, 0, 0.0), &sunk).unwrap_err();
+    assert!(
+        why.contains("its indexed bounds reach 40 m past it"),
+        "{why}"
+    );
+    let roomy = Entry {
+        bounds: [-200.0, -200.0, -40.0, 200.0, 200.0, 30.0],
+        ..entry(vec![])
+    };
+    let why = build(&cellar, at(0, 0, 0.0), &roomy).unwrap_err();
+    assert!(why.contains("its indexed bounds reach"), "{why}");
+}
+
+#[test]
+fn a_listed_element_is_hidden_only_where_the_model_stands_and_if_it_is_a_building_or_a_point() {
+    let placed = |tags: &[(&str, &str)], x: i32, z: i32, node: bool| {
+        let tags: HashMap<String, String> = tags
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let corner = crate::osm_parser::ProcessedNode {
+            id: 1,
+            tags: tags.clone(),
+            x,
+            z,
+        };
+        let listed = match node {
+            true => ProcessedElement::Node(corner),
+            false => ProcessedElement::Way(ProcessedWay {
+                id: 1,
+                nodes: vec![corner],
+                tags,
+            }),
+        };
+        // The model of way 1: a metre square at the origin, placed at 100, 100.
+        let idx = test_index();
+        let model = Index::of(vec![Entry {
+            replaced: vec![("way".into(), 1), ("node".into(), 1)],
+            ..idx.models[1].clone()
+        }]);
+        let r = prescan_with(
+            &model,
+            &[listed],
+            &HashSet::new(),
+            ANYWHERE,
+            |_, _| Ok(cube()),
+            |_| Some(at(100, 100, 0.0)),
+        );
+        (r.placement_count(), r.suppressed_ids.len())
+    };
+    let building = [("building", "yes")];
+    assert_eq!(placed(&building, 100, 100, false), (1, 1));
+    assert_eq!(
+        placed(&[("building:part", "yes")], 110, 88, false),
+        (1, 1),
+        "within 16 m"
+    );
+    // Listed, yet a street away: the model stands, the building too.
+    assert_eq!(placed(&building, 100, 130, false), (1, 0));
+    assert_eq!(placed(&building, 80, 100, false), (1, 0));
+    // A road or a park is nothing a model replaces; a statue's point is.
+    assert_eq!(
+        placed(&[("highway", "residential")], 100, 100, false),
+        (1, 0)
+    );
+    assert_eq!(placed(&[("leisure", "park")], 100, 100, false), (1, 0));
+    assert_eq!(placed(&[("historic", "memorial")], 100, 100, true), (1, 1));
+    assert_eq!(placed(&[("historic", "memorial")], 100, 140, true), (1, 0));
+}
+
+#[test]
+fn far_from_the_origin_a_world_still_measures_a_metre_as_it_is() {
+    use clap::Parser;
+    let args = crate::args::Args::parse_from(["arnis", "--bbox=0,0,0.01,0.01"]);
+    for far in [0, 1 << 20, 1 << 22] {
+        let scale = scale_of(&world_transform(&args, far, -far, 0.9));
+        assert!((scale.across - 0.9).abs() < 1e-5, "{far}: {}", scale.across);
+        assert_eq!(scale.up, 1.0);
+    }
 }
 
 #[test]
@@ -1235,7 +1348,7 @@ fn bake_measures() {
         .map(|item| {
             let entry: Entry = serde_json::from_value(item["entry"].clone()).unwrap();
             let glb = std::fs::read(item["glb"].as_str().unwrap()).unwrap();
-            let over = overreach(&glb, &entry, &Work::new()).ok();
+            let over = overreach(&glb, &entry, &Work::new()).ok().map(|o| o.0);
             if let Err(e) = fits(&glb, &entry, Scale::ONE, &Work::new()) {
                 return serde_json::json!({"id": entry.id, "over": over, "gate": e});
             }

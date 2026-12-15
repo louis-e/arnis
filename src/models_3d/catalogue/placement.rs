@@ -118,6 +118,8 @@ fn world_transform(args: &Args, anchor_x: i32, anchor_z: i32, across: f64) -> Wo
 
 /// Blocks per metre across and up under `transform`.
 fn scale_of(transform: &WorldTransform) -> Scale {
+    // About a cell of its own: far out, positions a block apart no longer differ by a block.
+    let (transform, _) = transform.framed();
     let o = transform.apply([0.0; 3]);
     let east = transform.apply([1.0, 0.0, 0.0]);
     let up = transform.apply([0.0, 1.0, 0.0]);
@@ -127,22 +129,31 @@ fn scale_of(transform: &WorldTransform) -> Scale {
     }
 }
 
-/// How far the GLB's own geometry reaches past the bounds it was measured with, in metres.
-fn overreach(glb: &[u8], entry: &Entry, work: &Work) -> Result<f32, String> {
+/// How far the GLB's own geometry reaches past the listed bounds, and they past it, in metres.
+fn overreach(glb: &[u8], entry: &Entry, work: &Work) -> Result<(f32, f32), String> {
     let (min, max) = glb_model_bbox(glb, work)?;
     let b = entry.bounds.map(|v| v as f32);
     let (lo, hi) = ([b[0], b[2], -b[4]], [b[3], b[5], -b[1]]);
-    Ok((0..3)
-        .map(|i| (lo[i] - min[i]).max(max[i] - hi[i]))
-        .fold(0.0, f32::max))
+    let most = |of: fn(f32, f32, f32, f32) -> f32| {
+        let each = (0..3).map(|i| of(lo[i], hi[i], min[i], max[i]));
+        each.fold(0.0, f32::max)
+    };
+    Ok((
+        most(|lo, hi, min, max| (lo - min).max(max - hi)),
+        most(|lo, hi, min, max| (min - lo).max(hi - max)),
+    ))
 }
 
 /// Refuses a model that is not the one that was measured or too big to build, before it is
 /// voxelised.
 fn fits(glb: &[u8], entry: &Entry, scale: Scale, work: &Work) -> Result<(), String> {
-    let over = overreach(glb, entry, work)?;
+    let (over, under) = overreach(glb, entry, work)?;
     if over > BOUNDS_MARGIN_M {
         return Err(format!("it reaches {over:.0} m past its indexed bounds"));
+    }
+    // Bounds larger than the file would let an outline take in what the model does not cover.
+    if under > BOUNDS_MARGIN_M {
+        return Err(format!("its indexed bounds reach {under:.0} m past it"));
     }
     let b = entry.bounds.map(|v| v as f32);
     if -b[2] > MAX_DEPTH_M {
@@ -723,7 +734,11 @@ fn prescan_with(
             (x0, z0, x1, z1) = (x0.min(*x), z0.min(*z), x1.max(*x), z1.max(*z));
         }
         missed.remove(&m);
-        result.suppressed_ids.extend(keys);
+        let hidden = keys.into_iter().filter(|key| {
+            let element = elements.iter().find(|e| (e.kind(), e.id()) == *key);
+            element.is_some_and(|e| replaced_here(entry, &t, e))
+        });
+        result.suppressed_ids.extend(hidden);
         let rings = world_outline(entry, &t);
         result
             .suppressed_ids
@@ -736,6 +751,37 @@ fn prescan_with(
     }
     result.missed = missed_of(missed);
     result
+}
+
+/// How far past its bounds a model still hides an element it lists, in metres.
+const HIDE_REACH_M: f64 = 16.0;
+
+/// Whether a listed element is the model's to hide: a building, a part or a point, standing at the model.
+fn replaced_here(entry: &Entry, transform: &WorldTransform, element: &ProcessedElement) -> bool {
+    let point = matches!(element, ProcessedElement::Node(_));
+    if !point && !crate::models_3d::may_be_hidden(element.tags()) {
+        return false;
+    }
+    let (b, r) = (entry.bounds, HIDE_REACH_M);
+    let corners = [
+        (b[0] - r, b[1] - r),
+        (b[3] + r, b[1] - r),
+        (b[0] - r, b[4] + r),
+        (b[3] + r, b[4] + r),
+    ];
+    let (transform, origin) = transform.framed();
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for (e, n) in corners {
+        let p = transform.apply([e as f32, 0.0, -n as f32]);
+        (lo, hi) = (
+            [lo[0].min(p[0]), lo[1].min(p[2])],
+            [hi[0].max(p[0]), hi[1].max(p[2])],
+        );
+    }
+    crate::models_3d::element_anchor(element).is_some_and(|(x, z)| {
+        let at = [(x - origin[0]) as f32, (z - origin[2]) as f32];
+        (0..2).all(|i| lo[i] <= at[i] && at[i] <= hi[i])
+    })
 }
 
 /// Unclaimed buildings and parts anchored in the model's outline; without outline, none.
