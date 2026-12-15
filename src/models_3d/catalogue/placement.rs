@@ -430,7 +430,14 @@ fn prescan_with(
     }
     let built: Vec<(usize, Vec<ElementKey>, WorldTransform, Built)> = found
         .into_par_iter()
-        .map(|(m, keys, t)| (m, keys, t, make(&index.models[m], t)))
+        .map(|(m, keys, t)| {
+            // Whatever a model does to the fetch or the converter, the run goes on without it.
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                make(&index.models[m], t)
+            }));
+            let made = made.unwrap_or_else(|_| Err(Some("it could not be converted".into())));
+            (m, keys, t, made)
+        })
         .collect();
     let unlisted = unlisted_to_report();
     if !unlisted.is_empty() {

@@ -246,11 +246,11 @@ fn test_index() -> Index {
     Index::parse(
         r#"{"version": 2, "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1], ["way", 2], ["way", 9]],
-         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g", "sha256": "h", "bytes": 1},
+         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb", "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1},
         {"id": "b", "title": "B", "lat": 0, "lon": 0, "replaced": [["way", 3]],
-         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g", "sha256": "h", "bytes": 1},
+         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb", "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1},
         {"id": "c", "title": "C", "lat": 0, "lon": 0, "replaced": [["way", 3], ["way", 4]],
-         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g", "sha256": "h", "bytes": 1}
+         "bounds": [0, 0, 0, 1, 1, 1], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb", "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1}
         ]}"#,
     )
     .unwrap()
@@ -316,6 +316,26 @@ fn a_model_that_fails_leaves_its_buildings_to_the_generator() {
 }
 
 #[test]
+fn a_model_that_breaks_the_converter_is_left_out_and_the_run_goes_on() {
+    let r = prescan_with(
+        &test_index(),
+        &[way(1), way(2), way(3)],
+        &HashSet::new(),
+        ANYWHERE,
+        |e, _| {
+            if e.id == "a" {
+                panic!("a model the converter cannot take");
+            }
+            Ok(cube())
+        },
+        |_| Some(at(0, 0, 0.0)),
+    );
+    assert_eq!(r.placement_count(), 1, "the other model is placed");
+    let hidden: Vec<u64> = r.suppressed_ids.iter().map(|k| k.1).collect();
+    assert_eq!(hidden, vec![3], "the broken model's buildings are built");
+}
+
+#[test]
 fn an_area_without_indexed_elements_fetches_nothing() {
     let idx = test_index();
     let r = prescan_with(
@@ -353,7 +373,7 @@ fn a_model_whose_anchor_is_outside_but_whose_body_reaches_in_is_placed() {
         r#"{"version": 2, "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [-5, -5, 0, 60, 5, 10], "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c",
-         "page": "p", "url": "g", "sha256": "h", "bytes": 1}]}"#,
+         "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb", "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1}]}"#,
     )
     .unwrap();
     // The anchor stands west of the area; the model's east end reaches into it.
@@ -376,7 +396,7 @@ fn a_model_whose_anchor_is_inside_but_whose_body_and_buildings_are_not_is_left_o
         r#"{"version": 2, "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [20, -5, 0, 60, 5, 10], "outline": [[[20, -5], [60, -5], [60, 5], [20, 5]]],
-         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g", "sha256": "h", "bytes": 1}]}"#,
+         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb", "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1}]}"#,
     )
     .unwrap();
     // The anchor is in the area, the model and its building stand east of it; the parser kept
@@ -403,7 +423,7 @@ fn a_piece_its_building_reaches_places_the_model_too() {
         r#"{"version": 2, "models": [
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [-10, -5, 0, 10, 5, 10], "outline": [[[-10, -5], [14, -5], [14, 5], [-10, 5]]],
-         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g", "sha256": "h", "bytes": 1}]}"#,
+         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb", "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1}]}"#,
     )
     .unwrap();
     // The building runs 4 m past the model into the next piece, which must not draw that strip.
@@ -447,8 +467,8 @@ fn in_a_one_world_far_from_its_origin_the_model_fills_its_outline_in_every_piece
         r#"{{"version": 2, "models": [
         {{"id": "a", "title": "A", "lat": {lat}, "lon": {lon}, "replaced": [["way", 1]],
          "bounds": [-15, -6, 0, 15, 6, 8], "outline": [[[-15, -6], [15, -6], [15, 6], [-15, 6]]],
-         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g",
-         "sha256": "h", "bytes": 1, "kind": "monument"}}]}}"#
+         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb",
+         "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1, "kind": "monument"}}]}}"#
     ))
     .unwrap();
     let model = glb(&[(
@@ -553,8 +573,8 @@ fn building_parts_and_unlisted_outlines_under_the_model_are_hidden_too() {
         {"id": "a", "title": "A", "lat": 0, "lon": 0, "replaced": [["way", 1]],
          "bounds": [0, -40, 0, 40, 0, 20],
          "outline": [[[0, 0], [40, 0], [40, -40], [0, -40]], [[15, -15], [25, -15], [25, -25], [15, -25]]],
-         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "g",
-         "sha256": "h", "bytes": 1}]}"#,
+         "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "credit": "c", "page": "p", "url": "https://immersivemap.dev/api/models/files/00000000000000000000000000000000000000000000000000000000000000aa.glb",
+         "sha256": "00000000000000000000000000000000000000000000000000000000000000aa", "bytes": 1}]}"#,
     )
     .unwrap();
     let part = [("building:part", "yes")];
