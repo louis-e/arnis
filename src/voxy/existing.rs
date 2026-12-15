@@ -1,6 +1,6 @@
 //! The voxy LOD cache of a world already on disk, from its region files. No region is touched.
 
-use super::{mark_live, LiveSections, VoxyWriter};
+use super::{mark_live, LiveSections, Sky, VoxyWriter};
 use crate::saved_chunks::{overworld_regions, Saved, SavedRegion};
 use crate::world_editor::java::{chunk_section_span, compute_chunk_lighting, morton_16};
 use rayon::prelude::*;
@@ -44,13 +44,14 @@ fn build(
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Summary, BoxError> {
     let (dir, regions) = overworld_regions(world_dir)?;
+    let tall_world = dimension_is_tall(&dir, &regions);
     let (read, bad_chunks) = (AtomicU64::new(0), AtomicU64::new(0));
     let bad_regions = Mutex::new(Vec::new());
     regions.par_iter().for_each(|&(rx, rz)| {
         if stop() {
             return;
         }
-        match ingest_region(writer, &dir, rx, rz) {
+        match ingest_region(writer, &dir, rx, rz, tall_world) {
             Ok(None) => {}
             Ok(Some(bad)) => {
                 read.fetch_add(1, Ordering::Relaxed);
@@ -85,6 +86,21 @@ fn build(
     })
 }
 
+/// Whether the dimension reaches below Y -64, as under the extended height datapack.
+fn dimension_is_tall(dir: &Path, regions: &[(i32, i32)]) -> bool {
+    for &(rx, rz) in regions {
+        let Ok(Some(region)) = SavedRegion::open(dir, rx, rz) else {
+            continue;
+        };
+        for i in 0..1024 {
+            if let Saved::Chunk(floor) = region.min_section(i % 32, i / 32) {
+                return floor < -4;
+            }
+        }
+    }
+    false
+}
+
 /// Feeds one region to the writer; returns how many of its chunks could not be read, or
 /// `None` for an empty file.
 fn ingest_region(
@@ -92,13 +108,14 @@ fn ingest_region(
     dir: &Path,
     rx: i32,
     rz: i32,
+    tall_world: bool,
 ) -> std::io::Result<Option<u64>> {
     let Some(region) = SavedRegion::open(dir, rx, rz)? else {
         return Ok(None);
     };
     // The builder needs every section that can hold a block before the first chunk arrives;
     // a first pass reads only their heights, so a region is never held parsed whole.
-    let (mut bad, mut present) = (0, [false; 1024]);
+    let (mut bad, mut present, mut absent) = (0, [false; 1024], [false; 1024]);
     let mut live = LiveSections::default();
     let (mut min_y, mut max_y) = (-4, None::<i32>);
     for (i, slot) in present.iter_mut().enumerate() {
@@ -109,7 +126,10 @@ fn ingest_region(
                 bad += 1;
                 continue;
             }
-            Saved::Absent => continue,
+            Saved::Absent => {
+                absent[i] = true;
+                continue;
+            }
         };
         *slot = true;
         for y in ys.into_iter().map(i32::from) {
@@ -123,11 +143,19 @@ fn ingest_region(
     };
 
     // One section past the top, as `region_content_span` gives the generation path.
-    let mut lod = writer.region_lod(min_y, max_y + 1, live);
+    let sky = Sky {
+        tall_world,
+        top_block_section: max_y,
+    };
+    let mut lod = writer.region_lod(min_y, max_y + 1, live, sky);
     for column in 0..256usize {
         let (sx, sz) = morton_16(column);
         for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let (x, z) = (sx * 2 + dx, sz * 2 + dz);
+            if absent[(x + z * 32) as usize] {
+                // Never generated: open air, as a void world's generator leaves it.
+                lod.ingest_open_air(rx * 32 + x, rz * 32 + z);
+            }
             if !present[(x + z * 32) as usize] {
                 continue;
             }
@@ -137,6 +165,7 @@ fn ingest_region(
             };
             let span = chunk_section_span(&chunk.sections);
             let lighting = compute_chunk_lighting(&chunk.sections, span);
+            lod.set_names_version(chunk.data_version);
             lod.ingest_chunk(
                 rx * 32 + x,
                 rz * 32 + z,
