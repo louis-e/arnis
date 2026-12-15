@@ -2,7 +2,7 @@
 
 use super::client;
 use super::index::{Entry, Facts, Record};
-use super::list::{Judged, LIST_VERSION};
+use super::list::{in_the_form_read, Judged, LIST_VERSION};
 use super::rules::{self, Seen, Verdict, RULES};
 use crate::elevation::cache::write_atomic;
 use crate::osm_parser::OsmData;
@@ -31,6 +31,11 @@ const MARGIN: f64 = 0.02;
 /// The pause between two requests to Overpass, and the most requests in one bake.
 const PACE: Duration = Duration::from_secs(10);
 const MAX_REQUESTS: usize = 12;
+/// Bakes in which a square's request may fail before the models waiting on it are refused, and with what.
+const SQUARE_TRIES: u32 = 5;
+const UNREAD: &str = "its map elements could not be read in five tries";
+/// How long a bake starts new downloads and children; what is left waits for the next.
+const BAKE_TIME: Duration = Duration::from_secs(40 * 60);
 /// How long an element the map lacked is not asked for again, in seconds.
 const ABSENT_SECS: u64 = 7 * 24 * 3600;
 /// The longest a child may take over one file, and the most memory of its own it may have.
@@ -157,6 +162,9 @@ struct Elements {
     /// By model id: when its elements were asked for, and those of them the map did not hold.
     #[serde(default)]
     absent: BTreeMap<String, (u64, Vec<Element>)>,
+    /// By square: the bakes in a row whose request for it failed.
+    #[serde(default)]
+    failed: BTreeMap<String, u32>,
 }
 
 fn kind_rank(kind: &str) -> u8 {
@@ -209,14 +217,14 @@ fn elements_query(square: Square, batch: &[Element]) -> String {
     )
 }
 
-/// Asks for the elements `open` records lack, `pace` apart: the requests made, and why the asking stopped early if it did.
+/// Asks for the elements `open` records lack, `pace` apart: the requests made, why the asking stopped early, and the models given up on.
 fn read_elements(
     store: &mut Elements,
     open: &[&Record],
     ask: &dyn Fn(&str) -> Result<String, String>,
     pace: Duration,
     now: u64,
-) -> (usize, Option<String>) {
+) -> (usize, Option<String>, Vec<String>) {
     // An absence is one record's, and is asked about again after a week.
     store
         .absent
@@ -241,9 +249,26 @@ fn read_elements(
             slot.or_insert((e, Vec::new())).1.push(&record.id);
         }
     }
-    let (mut asked, mut stopped) = (0, None);
-    'squares: for (square, listed) in &lacking {
-        let listed: Vec<&(Element, Vec<&str>)> = listed.values().collect();
+    // A square whose request failed goes behind the others, so one bad record holds up its own square only.
+    let name = |square: &Square| format!("{},{}", square.0, square.1);
+    let failures = |store: &Elements, square: &Square| store.failed.get(&name(square)).copied();
+    let mut order: Vec<(u32, Square)> = lacking
+        .keys()
+        .map(|square| (failures(store, square).unwrap_or(0), *square))
+        .collect();
+    order.sort();
+    store
+        .failed
+        .retain(|square, _| order.iter().any(|(_, s)| name(s) == *square));
+    let (mut asked, mut stopped, mut given_up) = (0, None, Vec::new());
+    'squares: for (failed, square) in &order {
+        let listed: Vec<&(Element, Vec<&str>)> = lacking[square].values().collect();
+        if *failed >= SQUARE_TRIES {
+            let askers = listed.iter().flat_map(|(_, askers)| askers.iter());
+            given_up.extend(askers.map(|id| id.to_string()));
+            store.failed.remove(&name(square));
+            continue;
+        }
         for batch in listed.chunks(BATCH) {
             if asked == MAX_REQUESTS {
                 break 'squares;
@@ -262,6 +287,7 @@ fn read_elements(
             let got = match read {
                 Ok(got) => got,
                 Err(why) => {
+                    *store.failed.entry(name(square)).or_default() += 1;
                     stopped = Some(why);
                     break 'squares;
                 }
@@ -290,9 +316,12 @@ fn read_elements(
                 }
             }
         }
+        store.failed.remove(&name(square));
     }
     store.elements = held.into_values().collect();
-    (asked, stopped)
+    given_up.sort();
+    given_up.dedup();
+    (asked, stopped, given_up)
 }
 
 /// What the child reads: the model, its file, and the map elements to judge it against.
@@ -430,6 +459,8 @@ pub struct Bake<'a> {
     overpass: Ask<'a>,
     /// The pause between two requests to Overpass.
     pace: Duration,
+    /// How long the bake starts new downloads and children.
+    time: Duration,
     child: Box<dyn Fn(&Path) -> Command + Sync + 'a>,
     limits: Limits,
 }
@@ -448,6 +479,7 @@ impl Bake<'_> {
             }),
             overpass: Box::new(|query| crate::retrieve_data::ask_overpass(query, 180)),
             pace: PACE,
+            time: BAKE_TIME,
             child: Box::new(move |job| {
                 let mut child = Command::new(&program);
                 child.arg("--judge-model-file").arg(job);
@@ -473,6 +505,8 @@ pub struct Baked {
     pub not_fetched: usize,
     /// Models left for a later bake: their map elements are not read yet.
     pub waiting: usize,
+    /// Files left for a later bake: this one had run its time.
+    pub late: usize,
     pub overpass_requests: usize,
     pub said: Vec<String>,
 }
@@ -517,6 +551,7 @@ fn now_secs() -> u64 {
 /// One bake in `dir`: the catalogue brought up to date, every model without a verdict judged, the list written.
 pub fn bake(dir: &Path, how: &Bake) -> Result<Baked, String> {
     let mut done = Baked::default();
+    let end = Instant::now() + how.time;
     let read_json = |name: &str| std::fs::read(dir.join(name)).ok();
     let mut state: Catalogue = read_json(CATALOGUE)
         .and_then(|raw| serde_json::from_slice(&raw).ok())
@@ -534,6 +569,8 @@ pub fn bake(dir: &Path, how: &Bake) -> Result<Baked, String> {
     if state.models.is_empty() {
         return Err("there is no catalogue to bake from".into());
     }
+    let as_of =
+        in_the_form_read(&state.as_of).ok_or("the catalogue's time is none a run would read")?;
     let records: Vec<Record> = state
         .models
         .values()
@@ -564,12 +601,17 @@ pub fn bake(dir: &Path, how: &Bake) -> Result<Baked, String> {
         .unwrap_or_default();
     let before_read = serde_json::to_vec(&store).map_err(|e| e.to_string())?;
     if how.online {
-        let (asked, stopped) =
+        let (asked, stopped, given_up) =
             read_elements(&mut store, &open, &*how.overpass, how.pace, now_secs());
         done.overpass_requests = asked;
         if let Some(why) = stopped {
             done.said
                 .push(format!("Map elements: no more asked in this bake ({why})"));
+        }
+        for record in records.iter().filter(|r| given_up.contains(&r.id)) {
+            let title = super::index::shown(&record.title);
+            done.said.push(format!("Refused \"{title}\": {UNREAD}"));
+            verdicts.insert(record.verdict_key(), Verdict::Refused(UNREAD.into()));
         }
     }
     let raw = serde_json::to_vec(&store).map_err(|e| e.to_string())?;
@@ -580,6 +622,7 @@ pub fn bake(dir: &Path, how: &Bake) -> Result<Baked, String> {
     let held = store.held();
     let (open, waiting): (Vec<&Record>, Vec<&Record>) = open
         .into_iter()
+        .filter(|r| tries(&verdicts, &r.verdict_key()) < TRIES)
         .partition(|r| store.lacking(&held, r).is_empty());
     done.waiting = waiting.len();
     let data: OsmData = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
@@ -606,7 +649,8 @@ pub fn bake(dir: &Path, how: &Bake) -> Result<Baked, String> {
         );
         if client::held_glb(&files, &stand_in).is_none() {
             let ruled_out = !rules::early(&seen_of(&seen, record), record).is_empty();
-            if ruled_out || !how.online || failed >= FAILED_DOWNLOADS {
+            let late = Instant::now() >= end;
+            if ruled_out || !how.online || failed >= FAILED_DOWNLOADS || late {
                 done.not_fetched += usize::from(!ruled_out);
                 continue;
             }
@@ -637,20 +681,26 @@ pub fn bake(dir: &Path, how: &Bake) -> Result<Baked, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let (child, limits) = (&how.child, how.limits);
-    type Judging = Result<Vec<(String, Result<Verdict, String>)>, String>;
+    type Judging = Result<Vec<Option<(String, Result<Verdict, String>)>>, String>;
     let judged: Judging = pool.install(|| {
         jobs.par_iter()
             .map(|(record, job)| {
-                let verdict = judge_in_child(child(job), job, limits);
+                // Past the bake's time no child is started: the file is judged by the next bake.
+                let started = (Instant::now() < end).then(|| child(job));
+                let verdict = started.map(|child| judge_in_child(child, job, limits));
                 let _ = std::fs::remove_file(job);
-                Ok((record.verdict_key(), verdict?))
+                match verdict {
+                    Some(verdict) => Ok(Some((record.verdict_key(), verdict?))),
+                    None => Ok(None),
+                }
             })
             .collect()
     });
     let _ = std::fs::remove_dir(dir.join("judging"));
     let judged = judged?;
-    done.judged = judged.len();
-    for (key, verdict) in judged {
+    done.late = judged.iter().filter(|j| j.is_none()).count();
+    done.judged = judged.len() - done.late;
+    for (key, verdict) in judged.into_iter().flatten() {
         let verdict = match verdict {
             // What a child measured is checked as any list entry is.
             Ok(Verdict::Pass(facts)) => match facts.fault() {
@@ -688,7 +738,7 @@ pub fn bake(dir: &Path, how: &Bake) -> Result<Baked, String> {
     }
     passed.sort_by(|a, b| a.0.id.cmp(&b.0.id));
     (done.passed, done.refused) = (passed.len(), refused.len());
-    kept(dir, &written(&state.as_of, &passed, &refused))?;
+    kept(dir, &written(&as_of, &passed, &refused))?;
     Ok(done)
 }
 
@@ -713,12 +763,13 @@ pub fn run(dir: &Path, online: bool) -> bool {
             }
             println!(
                 "Model catalogue baked: {} listed, {} pass, {} files refused; {} files judged now \
-                 ({} without a verdict), {} not fetched, {} waiting for map elements, {} Overpass requests",
+                 ({} without a verdict, {} left for the next bake), {} not fetched, {} waiting for map elements, {} Overpass requests",
                 done.listed,
                 done.passed,
                 done.refused,
                 done.judged,
                 done.unfinished,
+                done.late,
                 done.not_fetched,
                 done.waiting,
                 done.overpass_requests

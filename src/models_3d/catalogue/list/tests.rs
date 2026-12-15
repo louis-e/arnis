@@ -483,6 +483,35 @@ fn a_built_in_list_newer_than_the_one_on_disk_is_used_in_its_place() {
     assert_eq!(time("1970-01-01T00:00:00Z"), Some(0));
     assert_eq!(time("2027-01-15T08:00:00.000Z"), Some(T0));
     assert_eq!(time("2024-02-29T23:59:59.5Z"), Some(1_709_251_199));
+    // What the bake writes is in that form: as it came, or brought to UTC from a time with an offset.
+    let read = |as_of: &str| in_the_form_read(as_of);
+    assert_eq!(
+        read("2026-12-15T09:19:45.749Z").as_deref(),
+        Some("2026-12-15T09:19:45.749Z")
+    );
+    assert_eq!(
+        read("2026-12-15T12:19:45+03:00").as_deref(),
+        Some("2026-12-15T09:19:45Z")
+    );
+    assert_eq!(
+        read("2027-01-01T01:00:00.5+03:00").as_deref(),
+        Some("2026-12-31T22:00:00Z")
+    );
+    assert_eq!(
+        read("2024-02-28T20:00:00-05:30").as_deref(),
+        Some("2024-02-29T01:30:00Z")
+    );
+    for odd in [
+        "",
+        "T1",
+        "2026-12-15",
+        "2026-12-15T12:19:45+0300",
+        "2026-12-15 12:19:45+03:00",
+        "ю26-12-15T12:19:45+03:00",
+    ] {
+        assert_eq!(read(odd), None, "{odd}");
+    }
+    assert!(read("2026-12-15T12:19:45+03:00").is_some_and(|t| time(&t).is_some()));
 }
 
 #[test]

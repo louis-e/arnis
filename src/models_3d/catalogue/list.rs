@@ -86,37 +86,8 @@ impl Judged {
         list
     }
 
-    /// Seconds since 1970 of its time, when that is a time ("2026-12-15T09:19:45.749Z").
     fn time(&self) -> Option<u64> {
-        let t = self.as_of.strip_suffix('Z')?.as_bytes();
-        let digits = |from: usize, to: usize| -> Option<u64> {
-            let part = std::str::from_utf8(t.get(from..to)?).ok()?;
-            part.bytes()
-                .all(|b| b.is_ascii_digit())
-                .then(|| part.parse().ok())?
-        };
-        let marks = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
-        let fraction = t.get(19..).is_some_and(|f| {
-            f.is_empty() || (f[0] == b'.' && f.len() > 1 && f[1..].iter().all(u8::is_ascii_digit))
-        });
-        if !fraction || !marks.iter().all(|&(at, mark)| t.get(at) == Some(&mark)) {
-            return None;
-        }
-        let (y, m, d) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
-        let (h, min, s) = (digits(11, 13)?, digits(14, 16)?, digits(17, 19)?);
-        if y < 1970
-            || !(1..=12).contains(&m)
-            || !(1..=31).contains(&d)
-            || h > 23
-            || min > 59
-            || s > 60
-        {
-            return None;
-        }
-        // Days since 1970 of a date, by the months counted from March.
-        let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
-        let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 1 - 719_468;
-        Some(days * 86_400 + h * 3600 + min * 60 + s)
+        time_of(&self.as_of)
     }
 
     /// Why the list is not taken at `now`, if it is not: no time of its own, or one yet to come.
@@ -152,6 +123,72 @@ impl Judged {
             format!("{name}: {n} left out, the first {first}")
         })
     }
+}
+
+/// Seconds since 1970 of a list's time, when it is one in the form a run reads ("2026-12-15T09:19:45.749Z").
+fn time_of(as_of: &str) -> Option<u64> {
+    let t = as_of.strip_suffix('Z')?.as_bytes();
+    let digits = |from: usize, to: usize| -> Option<u64> {
+        let part = std::str::from_utf8(t.get(from..to)?).ok()?;
+        let whole = part.bytes().all(|b| b.is_ascii_digit());
+        whole.then(|| part.parse().ok())?
+    };
+    let marks = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    let fraction = t.get(19..).is_some_and(|f| {
+        f.is_empty() || (f[0] == b'.' && f.len() > 1 && f[1..].iter().all(u8::is_ascii_digit))
+    });
+    if !fraction || !marks.iter().all(|&(at, mark)| t.get(at) == Some(&mark)) {
+        return None;
+    }
+    let (y, m, d) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
+    let (h, min, s) = (digits(11, 13)?, digits(14, 16)?, digits(17, 19)?);
+    let date = y >= 1970 && (1..=12).contains(&m) && (1..=31).contains(&d);
+    if !date || h > 23 || min > 59 || s > 60 {
+        return None;
+    }
+    // Days since 1970 of a date, by the months counted from March.
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 1 - 719_468;
+    Some(days * 86_400 + h * 3600 + min * 60 + s)
+}
+
+/// A catalogue time in the form a run reads: as it is, or brought to UTC from one with an offset ("...+03:00").
+pub fn in_the_form_read(as_of: &str) -> Option<String> {
+    if time_of(as_of).is_some() {
+        return Some(as_of.to_string());
+    }
+    let at = as_of.len().checked_sub(6)?;
+    let (local, offset) = (as_of.get(..at)?, as_of.get(at..)?.as_bytes());
+    let two = |from: usize| {
+        std::str::from_utf8(&offset[from..from + 2])
+            .ok()?
+            .parse::<u64>()
+            .ok()
+    };
+    let ahead = match (offset[0], offset[3]) {
+        (b'+', b':') => true,
+        (b'-', b':') => false,
+        _ => return None,
+    };
+    let (shift, local) = (
+        two(1)? * 3600 + two(4)? * 60,
+        time_of(&format!("{local}Z"))?,
+    );
+    let utc = if ahead {
+        local.checked_sub(shift)?
+    } else {
+        local + shift
+    };
+    // The date of a day count, by the months counted from March.
+    let (days, secs) = (utc / 86_400 + 719_468, utc % 86_400);
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let of_year = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let (d, m) = (of_year - (153 * month + 2) / 5 + 1, (month + 2) % 12 + 1);
+    let y = year + era * 400 + u64::from(m <= 2);
+    let (h, min, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    Some(format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z"))
 }
 
 /// The list baked into this build.
