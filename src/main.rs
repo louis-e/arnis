@@ -286,6 +286,22 @@ fn run_cli() {
         println!("{}", args::capabilities_json());
         return;
     }
+    // The model catalogue's bake and its child: developer commands, which build no world.
+    if let Some(job) = &args.judge_model_file {
+        if let Err(why) = models_3d::catalogue::judge_file(job) {
+            eprintln!("{why}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(dir) = &args.bake_model_catalogue {
+        retrieve_data::set_overpass_urls(args.overpass_url.clone());
+        net::set_offline(args.offline);
+        if !models_3d::catalogue::bake(dir, !args.offline) {
+            std::process::exit(1);
+        }
+        return;
+    }
     // Ahead of the early exits below, which would otherwise skip Live without a word.
     if let Err(e) = args::refuse_live_extras(&args) {
         eprintln!("{}: {}", "Error".red().bold(), e);
@@ -922,6 +938,9 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         println!("{} Fetching Overture Maps data...", "  [+]".bold());
     }
     let fetch_start = std::time::Instant::now();
+    if args.use_3d && !skip_objects {
+        models_3d::catalogue::read_list_meanwhile();
+    }
     let (peak_tx, peaks) = crate::elevation::PeakSource::channel();
     let (raw_data, overture_data, mut ground) = std::thread::scope(|s| {
         // Owned here, so a panic below drops it and the terrain thread stops waiting.
@@ -1032,7 +1051,13 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
                 args.debug,
                 &projection::ProjectionSpec::from_args(&args),
             );
-            models_3d::Models3dPipeline::prescan(&elements, &args, &Default::default()).prewarm();
+            models_3d::Models3dPipeline::prescan(
+                &elements,
+                &args,
+                &Default::default(),
+                effective_bbox,
+            )
+            .prewarm();
         }
         let uncached = net::uncached();
         if !uncached.is_empty() {

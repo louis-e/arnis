@@ -5,7 +5,7 @@ use crate::block_definitions::{Block, BROWN_TERRACOTTA, MUD_BRICKS};
 use crate::block_palette::{closest_block, closest_of};
 use crate::colors::RGBTuple;
 use crate::models_3d::three_dmr::client::{fetch_glb, fetch_info, ModelInfo};
-use crate::models_3d::voxelize::{voxelize_glb_paint, WorldTransform};
+use crate::models_3d::voxelize::{guarded, voxelize_glb_paint, work_as_placed, WorldTransform};
 use crate::models_3d::FetchError;
 use crate::osm_parser::ProcessedElement;
 use crate::world_editor::WorldEditor;
@@ -69,6 +69,12 @@ fn model_override(id: u64) -> Option<&'static ModelOverride> {
     MODEL_OVERRIDES.iter().find(|o| o.id == id)
 }
 
+/// The extra scale and yaw a model is placed with.
+#[cfg(test)]
+pub(crate) fn extra_fit(id: u64) -> (f64, f64) {
+    model_override(id).map_or((1.0, 0.0), |o| (o.scale, o.yaw_deg))
+}
+
 /// Assumed max XZ half-extent (m) for the otherwise-uncapped 3DMR models, so their regions can
 /// be deferred under stream-to-disk. Generous; a model exceeding this (+512-block ring) truncates.
 const ASSUMED_HALF_EXTENT_M: f64 = 384.0;
@@ -119,7 +125,7 @@ pub fn prescan(
         let Some(model_id) = parse_model_id(id_str) else {
             continue;
         };
-        let Some((anchor_x, anchor_z)) = anchor_xz(element) else {
+        let Some((anchor_x, anchor_z)) = crate::models_3d::element_anchor(element) else {
             continue;
         };
 
@@ -163,7 +169,7 @@ pub fn prescan(
             if !crate::models_3d::may_be_hidden(tags) {
                 continue;
             }
-            let Some((cx, cz)) = anchor_xz(element) else {
+            let Some((cx, cz)) = crate::models_3d::element_anchor(element) else {
                 continue;
             };
             if footprints.iter().any(|b| b.contains(cx, cz)) {
@@ -257,7 +263,11 @@ pub fn place_three_dmr_models(
             placement.anchor_z as f32,
         );
 
-        let painted = voxelize_glb_paint(glb_bytes, transform).map(|v| {
+        let painted = guarded(|| {
+            let work = work_as_placed(glb_bytes, &transform, scale as f32)?;
+            voxelize_glb_paint(glb_bytes, transform, &work)
+        })
+        .map(|v| {
             v.into_iter()
                 .map(|(pos, paint)| {
                     let block = match fix {
@@ -316,37 +326,6 @@ pub fn place_three_dmr_models(
 
 fn parse_model_id(raw: &str) -> Option<u64> {
     raw.trim().parse::<u64>().ok()
-}
-
-fn anchor_xz(element: &ProcessedElement) -> Option<(i32, i32)> {
-    if let Some((anchor, _)) = crate::models_3d::whole_footprint(element.tags()) {
-        return Some(anchor);
-    }
-    match element {
-        ProcessedElement::Node(n) => Some((n.x, n.z)),
-        ProcessedElement::Way(w) => centroid(w.nodes.iter().map(|n| (n.x, n.z))),
-        ProcessedElement::Relation(r) => centroid(
-            r.members
-                .iter()
-                .flat_map(|m| m.way.nodes.iter().map(|n| (n.x, n.z))),
-        ),
-    }
-}
-
-fn centroid<I: Iterator<Item = (i32, i32)>>(coords: I) -> Option<(i32, i32)> {
-    let mut sx: i64 = 0;
-    let mut sz: i64 = 0;
-    let mut count: i64 = 0;
-    for (x, z) in coords {
-        sx += x as i64;
-        sz += z as i64;
-        count += 1;
-    }
-    if count == 0 {
-        None
-    } else {
-        Some(((sx / count) as i32, (sz / count) as i32))
-    }
 }
 
 fn osm_bbox(element: &ProcessedElement) -> Option<Bbox> {
@@ -445,12 +424,6 @@ mod tests {
         assert_eq!(parse_model_id(" 7 "), Some(7));
         assert_eq!(parse_model_id(""), None);
         assert_eq!(parse_model_id("not-a-number"), None);
-    }
-
-    #[test]
-    fn centroid_of_square() {
-        let pts = [(0, 0), (10, 0), (10, 10), (0, 10)].into_iter();
-        assert_eq!(centroid(pts), Some((5, 5)));
     }
 
     #[test]

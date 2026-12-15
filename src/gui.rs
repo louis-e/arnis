@@ -3937,6 +3937,9 @@ fn gui_start_generation(
                     (fetch_result, overture_data, ground_handle.join().ok())
                 })
             };
+            if args.use_3d && !args.skip_objects() {
+                crate::models_3d::catalogue::read_list_meanwhile();
+            }
             let (fetch_result, overture_data, ground) = off_worker(fetch_all);
 
             offline_complete()?;
@@ -3960,6 +3963,7 @@ fn gui_start_generation(
                         &elements,
                         &args,
                         &Default::default(),
+                        bbox,
                     )
                     .prewarm();
                 }

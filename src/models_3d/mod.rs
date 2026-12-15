@@ -1,5 +1,6 @@
-//! 3D model substitution pipelines (3DMR glTF, Wikidata P4896 STL).
+//! 3D model substitution pipelines (3DMR glTF, Wikidata P4896 STL, ImmersiveMap catalogue).
 
+pub(crate) mod catalogue;
 pub(crate) mod pipeline;
 pub(crate) mod three_dmr;
 pub(crate) mod voxelize;
@@ -9,7 +10,7 @@ pub use pipeline::Models3dPipeline;
 
 use crate::block_definitions::Block;
 use crate::elevation::cache::{clear_cache_dir, CacheClearStats};
-use crate::osm_parser::ProcessedNode;
+use crate::osm_parser::{ProcessedElement, ProcessedNode};
 use crate::world_editor::WorldEditor;
 use std::collections::HashMap;
 use std::io::Read;
@@ -63,6 +64,39 @@ pub(crate) fn whole_footprint(tags: &HashMap<String, String>) -> Option<((i32, i
         return None;
     };
     Some(((x, z), [x0, z0, x1, z1]))
+}
+
+/// Where an element stands for the models: its whole footprint's anchor when the parser left
+/// one, else the mean of its nodes.
+pub(crate) fn element_anchor(element: &ProcessedElement) -> Option<(i32, i32)> {
+    if let Some((anchor, _)) = whole_footprint(element.tags()) {
+        return Some(anchor);
+    }
+    match element {
+        ProcessedElement::Node(n) => Some((n.x, n.z)),
+        ProcessedElement::Way(w) => centroid(w.nodes.iter().map(|n| (n.x, n.z))),
+        ProcessedElement::Relation(r) => centroid(
+            r.members
+                .iter()
+                .flat_map(|m| m.way.nodes.iter().map(|n| (n.x, n.z))),
+        ),
+    }
+}
+
+fn centroid<I: Iterator<Item = (i32, i32)>>(coords: I) -> Option<(i32, i32)> {
+    let mut sx: i64 = 0;
+    let mut sz: i64 = 0;
+    let mut count: i64 = 0;
+    for (x, z) in coords {
+        sx += x as i64;
+        sz += z as i64;
+        count += 1;
+    }
+    if count == 0 {
+        None
+    } else {
+        Some(((sx / count) as i32, (sz / count) as i32))
+    }
 }
 
 /// Why a model download gave nothing.
@@ -120,9 +154,42 @@ pub(crate) fn ok_status(
     }
 }
 
+/// A response body as far as it was wanted.
+pub(crate) enum Body {
+    Whole(Vec<u8>),
+    /// More than the cap; the rest was not read.
+    TooLong,
+    /// Not finished by the deadline.
+    TooSlow,
+}
+
+/// The body up to `cap` bytes, given up at `deadline`: the client's own timeout starts afresh
+/// with every read, so a trickling server would otherwise hold a download without end.
+pub(crate) fn read_body(
+    mut resp: reqwest::blocking::Response,
+    cap: u64,
+    deadline: Option<std::time::Instant>,
+) -> Result<Body, String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let n = resp.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(Body::Whole(buf));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() as u64 > cap {
+            return Ok(Body::TooLong);
+        }
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Ok(Body::TooSlow);
+        }
+    }
+}
+
 /// The body; one over `cap` bytes is absent.
 pub(crate) fn read_capped(
-    mut resp: reqwest::blocking::Response,
+    resp: reqwest::blocking::Response,
     cap: u64,
 ) -> Result<Vec<u8>, FetchError> {
     if let Some(len) = resp.content_length() {
@@ -132,13 +199,12 @@ pub(crate) fn read_capped(
             )));
         }
     }
-    let mut buf = Vec::new();
-    let mut taken = (&mut resp).take(cap + 1);
-    taken.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-    if buf.len() as u64 > cap {
-        return Err(FetchError::Absent(format!("model exceeds {cap}-byte cap")));
+    match read_body(resp, cap, None)? {
+        Body::Whole(buf) => Ok(buf),
+        Body::TooLong | Body::TooSlow => {
+            Err(FetchError::Absent(format!("model exceeds {cap}-byte cap")))
+        }
     }
-    Ok(buf)
 }
 
 /// Minimum ground Y across an XZ bbox: stride-sampled for ~16×16 samples plus explicit corners.
@@ -174,6 +240,59 @@ pub(crate) fn lowest_ground_in_bbox(
     } else {
         lowest
     }
+}
+
+/// Columns whose lowest voxel is this close to the model's base carry it.
+const LOAD_BEARING_BAND: i32 = 2;
+/// Deepest foundation built where the terrain falls away under a model.
+const MAX_FOUNDATION_DEPTH: i32 = 64;
+
+/// Lowest voxel of each column, with its block.
+fn column_bottoms(voxels: &[([i32; 3], Block)]) -> HashMap<(i32, i32), (i32, Block)> {
+    let mut bottoms: HashMap<(i32, i32), (i32, Block)> = HashMap::new();
+    for &([x, y, z], block) in voxels {
+        let e = bottoms.entry((x, z)).or_insert((y, block));
+        if y < e.0 {
+            *e = (y, block);
+        }
+    }
+    bottoms
+}
+
+/// Median terrain under the model's base layer, so a slope neither buries the
+/// base nor leaves it standing on its lowest corner.
+pub(crate) fn footprint_ground(
+    editor: &WorldEditor,
+    voxels: &[([i32; 3], Block)],
+    min_y: i32,
+) -> Option<i32> {
+    let mut levels: Vec<i32> = column_bottoms(voxels)
+        .into_iter()
+        .filter(|(_, (y, _))| *y <= min_y + LOAD_BEARING_BAND)
+        .map(|((x, z), _)| editor.get_ground_level(x, z))
+        .collect();
+    if levels.is_empty() {
+        return None;
+    }
+    levels.sort_unstable();
+    Some(levels[levels.len() / 2])
+}
+
+/// Fill from each load-bearing column down to the terrain, in the column's own block.
+pub(crate) fn foundation_under(
+    editor: &WorldEditor,
+    voxels: &[([i32; 3], Block)],
+    base_y: i32,
+) -> Vec<([i32; 3], Block)> {
+    let mut out = Vec::new();
+    for ((x, z), (y, block)) in column_bottoms(voxels) {
+        if y > base_y + LOAD_BEARING_BAND {
+            continue;
+        }
+        let floor = (y - MAX_FOUNDATION_DEPTH).max(editor.get_ground_level(x, z) + 1);
+        out.extend((floor..y).map(|fy| ([x, fy, z], block)));
+    }
+    out
 }
 
 /// Tallest tree the footprint sweep looks for above the ground.
@@ -268,6 +387,7 @@ pub fn model_cache_roots() -> Vec<std::path::PathBuf> {
     vec![
         three_dmr::client::cache_root(),
         wikidata::client::cache_root(),
+        catalogue::cache_root(),
         retired_archetype_cache_root(),
     ]
 }
@@ -276,12 +396,19 @@ pub fn model_cache_roots() -> Vec<std::path::PathBuf> {
 pub fn clear_model_caches() -> CacheClearStats {
     clear_cache_dir(&three_dmr::client::cache_root())
         .combined(clear_cache_dir(&wikidata::client::cache_root()))
+        .combined(clear_cache_dir(&catalogue::cache_root()))
         .combined(clear_cache_dir(&retired_archetype_cache_root()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centroid_of_square() {
+        let pts = [(0, 0), (10, 0), (10, 10), (0, 10)].into_iter();
+        assert_eq!(centroid(pts), Some((5, 5)));
+    }
 
     #[test]
     fn a_model_the_server_lacks_is_not_asked_for_again() {

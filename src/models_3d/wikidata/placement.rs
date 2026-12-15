@@ -5,7 +5,7 @@ use crate::block_definitions::*;
 use crate::block_palette::closest_blocks;
 use crate::colors::{color_text_to_rgb_tuple, RGBTuple};
 use crate::models_3d::voxelize::{
-    glb_model_bbox, voxelize_glb, voxelize_solid_triangles, WorldTransform,
+    glb_model_bbox, guarded, voxelize_glb, voxelize_solid_triangles, Work, WorldTransform,
 };
 use crate::models_3d::wikidata::client::fetch_model;
 use crate::models_3d::wikidata::index::lookup;
@@ -109,7 +109,7 @@ pub fn prescan(
         let qid = qid_raw.trim();
         let Some(entry) = lookup(qid) else { continue };
 
-        let Some((anchor_x, anchor_z)) = anchor_xz(element) else {
+        let Some((anchor_x, anchor_z)) = crate::models_3d::element_anchor(element) else {
             continue;
         };
 
@@ -219,7 +219,7 @@ pub fn prescan(
             if !crate::models_3d::may_be_hidden(tags) {
                 continue;
             }
-            let Some((cx, cz)) = anchor_xz(element) else {
+            let Some((cx, cz)) = crate::models_3d::element_anchor(element) else {
                 continue;
             };
             if footprints.iter().any(|b| b.contains(cx, cz)) {
@@ -270,7 +270,7 @@ pub fn place_wikidata_models(
             crate::models_3d::lowest_ground_in_bbox(editor, fp.min_x, fp.min_z, fp.max_x, fp.max_z);
 
         let mut voxels = if is_glb(bytes) {
-            match voxelize_glb_for_placement(bytes, placement, args, ground_y) {
+            match guarded(|| voxelize_glb_for_placement(bytes, placement, args, ground_y)) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!(
@@ -283,7 +283,7 @@ pub fn place_wikidata_models(
                 }
             }
         } else {
-            match voxelize_stl(bytes, placement, args, ground_y) {
+            match guarded(|| voxelize_stl(bytes, placement, args, ground_y)) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!(
@@ -308,14 +308,15 @@ pub fn place_wikidata_models(
         }
 
         let min_voxel_y = voxels.iter().map(|(p, _)| p[1]).min().unwrap();
-        let base_y = footprint_ground(editor, &voxels, min_voxel_y).unwrap_or(ground_y);
+        let base_y =
+            crate::models_3d::footprint_ground(editor, &voxels, min_voxel_y).unwrap_or(ground_y);
         let dy = base_y - min_voxel_y;
         if dy != 0 {
             for (pos, _) in voxels.iter_mut() {
                 pos[1] += dy;
             }
         }
-        let foundation = foundation_under(editor, &voxels, base_y);
+        let foundation = crate::models_3d::foundation_under(editor, &voxels, base_y);
 
         crate::models_3d::stamp_voxels(editor, &voxels);
         for &([x, y, z], block) in &foundation {
@@ -337,55 +338,6 @@ pub fn place_wikidata_models(
         if placed == 1 { "" } else { "s" },
         total_voxels
     );
-}
-
-/// Columns whose lowest voxel is this close to the model's base carry it.
-const LOAD_BEARING_BAND: i32 = 2;
-/// Deepest foundation built where the terrain falls away under a model.
-const MAX_FOUNDATION_DEPTH: i32 = 64;
-
-/// Lowest voxel of each column, with its block.
-fn column_bottoms(voxels: &[([i32; 3], Block)]) -> HashMap<(i32, i32), (i32, Block)> {
-    let mut bottoms: HashMap<(i32, i32), (i32, Block)> = HashMap::new();
-    for &([x, y, z], block) in voxels {
-        let e = bottoms.entry((x, z)).or_insert((y, block));
-        if y < e.0 {
-            *e = (y, block);
-        }
-    }
-    bottoms
-}
-
-/// Median terrain under the model's base layer, so a slope neither buries the
-/// base nor leaves it standing on its lowest corner.
-fn footprint_ground(editor: &WorldEditor, voxels: &[([i32; 3], Block)], min_y: i32) -> Option<i32> {
-    let mut levels: Vec<i32> = column_bottoms(voxels)
-        .into_iter()
-        .filter(|(_, (y, _))| *y <= min_y + LOAD_BEARING_BAND)
-        .map(|((x, z), _)| editor.get_ground_level(x, z))
-        .collect();
-    if levels.is_empty() {
-        return None;
-    }
-    levels.sort_unstable();
-    Some(levels[levels.len() / 2])
-}
-
-/// Fill from each load-bearing column down to the terrain, in the column's own block.
-fn foundation_under(
-    editor: &WorldEditor,
-    voxels: &[([i32; 3], Block)],
-    base_y: i32,
-) -> Vec<([i32; 3], Block)> {
-    let mut out = Vec::new();
-    for ((x, z), (y, block)) in column_bottoms(voxels) {
-        if y > base_y + LOAD_BEARING_BAND {
-            continue;
-        }
-        let floor = (y - MAX_FOUNDATION_DEPTH).max(editor.get_ground_level(x, z) + 1);
-        out.extend((floor..y).map(|fy| ([x, fy, z], block)));
-    }
-    out
 }
 
 // Per-category block pools modeled after `buildings::*_WALL_OPTIONS`.
@@ -572,7 +524,7 @@ fn voxelize_glb_for_placement(
     args: &Args,
     ground_y: i32,
 ) -> Result<Vec<([i32; 3], Block)>, String> {
-    let (bmin, bmax) = glb_model_bbox(bytes)?;
+    let (bmin, bmax) = glb_model_bbox(bytes, &Work::new())?;
     let model_y = bmax[1] - bmin[1];
     let model_x = bmax[0] - bmin[0];
     let model_z = bmax[2] - bmin[2];
@@ -608,7 +560,8 @@ fn voxelize_glb_for_placement(
         ground_y as f32,
         placement.anchor_z as f32,
     );
-    voxelize_glb(bytes, transform)
+    let work = Work::for_span(max_overall * args.scale as f32, args.scale as f32);
+    voxelize_glb(bytes, transform, &work)
 }
 
 fn voxelize_stl(
@@ -675,7 +628,8 @@ fn voxelize_stl(
         })
         .collect();
 
-    let mut voxels = voxelize_solid_triangles(&fitted, transform, STONE_BRICKS);
+    let work = Work::for_span(max_overall * args.scale as f32, args.scale as f32);
+    let mut voxels = voxelize_solid_triangles(&fitted, transform, STONE_BRICKS, &work)?;
     let seed = qid_seed(&placement.qid);
     if let Some(layers) = &placement.palette_layers {
         let (y_min, y_max) = voxel_y_range(&voxels);
@@ -952,37 +906,6 @@ fn apply_fit(v: [f32; 3], fit: &ModelFit) -> [f32; 3] {
         *slot = v[src] * sign * fit.scale[axis];
     }
     out
-}
-
-fn anchor_xz(element: &ProcessedElement) -> Option<(i32, i32)> {
-    if let Some((anchor, _)) = crate::models_3d::whole_footprint(element.tags()) {
-        return Some(anchor);
-    }
-    match element {
-        ProcessedElement::Node(n) => Some((n.x, n.z)),
-        ProcessedElement::Way(w) => centroid(w.nodes.iter().map(|n| (n.x, n.z))),
-        ProcessedElement::Relation(r) => centroid(
-            r.members
-                .iter()
-                .flat_map(|m| m.way.nodes.iter().map(|n| (n.x, n.z))),
-        ),
-    }
-}
-
-fn centroid<I: Iterator<Item = (i32, i32)>>(coords: I) -> Option<(i32, i32)> {
-    let mut sx: i64 = 0;
-    let mut sz: i64 = 0;
-    let mut count: i64 = 0;
-    for (x, z) in coords {
-        sx += x as i64;
-        sz += z as i64;
-        count += 1;
-    }
-    if count == 0 {
-        None
-    } else {
-        Some(((sx / count) as i32, (sz / count) as i32))
-    }
 }
 
 fn osm_bbox(element: &ProcessedElement) -> Option<Bbox> {

@@ -1,0 +1,70 @@
+name: Model catalogue
+
+# Model files are anyone's upload: the job that reads them cannot write to the repository, and the job that writes runs nothing of theirs.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      allow_shrink:
+        description: Publish a list with fewer than half the models of the published one
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: model-catalogue
+  cancel-in-progress: false
+
+jobs:
+  bake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-arnis-linux
+        with:
+          gui-deps: "false"
+          cache: "false"
+
+      - name: Build
+        run: cargo build --release --no-default-features
+
+      - name: Fetch the previous list and state
+        run: .github/scripts/model-catalogue.sh previous bake
+
+      - name: Bake
+        run: .github/scripts/model-catalogue.sh bake bake
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: model-catalogue
+          path: |
+            bake/model_catalogue.json
+            bake/catalogue.json
+            bake/elements.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: bake
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: model-catalogue
+          path: baked
+
+      - name: Commit the list and the state to the data branch
+        env:
+          ALLOW_SHRINK: ${{ inputs.allow_shrink }}
+        run: .github/scripts/model-catalogue.sh publish baked

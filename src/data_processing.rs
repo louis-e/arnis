@@ -1967,7 +1967,7 @@ pub fn generate_world_with_options(
     // 3D model pipeline pre-scan: elements rendered as 3D models instead of
     // voxels are recorded here and skipped by the element loop below.
     let models_3d_pipeline = args.use_3d.then(|| {
-        crate::models_3d::Models3dPipeline::prescan(&elements, args, landmarks.suppressed())
+        crate::models_3d::Models3dPipeline::prescan(&elements, args, landmarks.suppressed(), llbbox)
     });
     // What the stations leave alone: landmarks, models and outlines their parts replace.
     let station_taken: HashSet<(&'static str, u64)> = landmarks
