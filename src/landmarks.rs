@@ -2415,7 +2415,7 @@ impl Laid {
     }
 }
 
-/// The placed drawings a process keeps, files by their checksum.
+/// The placed drawings a process keeps, files by their checksum and origin.
 #[derive(Default)]
 struct Kept {
     files: Vec<(String, &'static RunDrawing)>,
@@ -2430,6 +2430,11 @@ static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept {
 });
 
 impl ReadyDrawing {
+    /// A file as read for its origin: the footing hangs on the layer on the ground.
+    fn file_key(&self) -> String {
+        format!("{} {:?}", self.sha256, self.origin)
+    }
+
     /// Tells one entry's landmark from another's of the same file.
     fn key(&self) -> String {
         format!(
@@ -2443,7 +2448,7 @@ impl Kept {
     /// Whether keeping `ready` stays within `most` bytes.
     fn has_room(&self, ready: &ReadyDrawing, most: usize) -> bool {
         let key = ready.key();
-        let file = match self.files.iter().any(|(sum, _)| *sum == ready.sha256) {
+        let file = match self.files.iter().any(|(k, _)| *k == ready.file_key()) {
             true => 0,
             false => ready.run.bytes(),
         };
@@ -2456,7 +2461,7 @@ impl Kept {
 
     /// The landmark a placed drawing is in this process, kept until it ends.
     fn keep(&mut self, ready: ReadyDrawing) -> LandmarkPlacement {
-        let key = ready.key();
+        let (key, file_key) = (ready.key(), ready.file_key());
         let r = ready;
         let (world_x, world_z) = r.world;
         if let Some(&(_, landmark)) = self.landmarks.iter().find(|(k, _)| *k == key) {
@@ -2466,12 +2471,12 @@ impl Kept {
                 world_z,
             };
         }
-        let run = match self.files.iter().find(|(sum, _)| *sum == r.sha256) {
+        let run = match self.files.iter().find(|(k, _)| *k == file_key) {
             Some((_, run)) => *run,
             None => {
                 self.bytes += r.run.bytes();
                 let run: &'static RunDrawing = Box::leak(Box::new(r.run));
-                self.files.push((r.sha256, run));
+                self.files.push((file_key, run));
                 run
             }
         };
@@ -5217,7 +5222,9 @@ mod tests {
         let args = world_turned(CHELSEA_BBOX, -29.0);
         let kept_file = |sum: &str| {
             let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-            kept.files.iter().any(|(s, _)| s == sum)
+            kept.files
+                .iter()
+                .any(|(k, _)| k.starts_with(&format!("{sum} ")))
         };
         let judged_only = drawing_of(&schem, size, -29.0, "judged only");
         assert!(judged(&judged_only, &args, llbbox).is_ok());
@@ -5241,6 +5248,33 @@ mod tests {
         let mut landmarks = LandmarkPrescan::default();
         landmarks.add_drawing(ready);
         assert!(kept_file("third file"));
+    }
+
+    // One file listed at two origins stands on two footings: what hangs on the origin is kept by it.
+    #[test]
+    fn a_file_kept_for_one_origin_is_not_reused_for_another() {
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let cells = [
+            ([0i16, 0, 0], "minecraft:stone"),
+            ([1, 1, 0], "minecraft:stone"),
+        ];
+        let schem = crate::structures::schematic::test_schem([2, 2, 1], &cells);
+        let low = drawing_of(&schem, [2, 2, 1], -29.0, "two origins");
+        let high = Drawing {
+            origin: [0, 1, 0],
+            name: "the other entry",
+            ..low
+        };
+        let mut kept = Kept::default();
+        for d in [&low, &high] {
+            kept.keep(judged(d, &args, llbbox).unwrap());
+        }
+        let footing = |i: usize| match kept.landmarks[i].1.model {
+            Source::Drawing { run, .. } => run.footing.len(),
+            _ => 0,
+        };
+        assert_eq!((kept.files.len(), footing(0), footing(1)), (2, 1, 2));
     }
 
     // A refused drawing leaves no block name behind: names are taken only for one placed.

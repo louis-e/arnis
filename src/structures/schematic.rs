@@ -1095,7 +1095,10 @@ fn load_in_box(
     let mut listed: std::collections::HashSet<i32> = std::collections::HashSet::new();
     for (name, v) in palette_c {
         if let Value::Int(i) = v {
-            listed.insert(*i);
+            // Which of two entries of one index a cell takes would hang on the hash order.
+            if !listed.insert(*i) && strict {
+                return Err("schem: two palette entries share an index".into());
+            }
             if let Some(bwp) = block(name)? {
                 if palette.len() >= 256 {
                     return Err("schem: more than 256 rendered palette entries".into());
@@ -1763,8 +1766,13 @@ mod tests {
             &[stone.clone(), ("minecraft:dirt", Value::Short(2))],
             vec![1; 3],
         );
-        let unlisted = schem_of(&[stone], vec![1, 2, 1]);
-        for (file, why) in [(unindexed, "no index"), (unlisted, "does not list")] {
+        let unlisted = schem_of(std::slice::from_ref(&stone), vec![1, 2, 1]);
+        let shared = schem_of(&[stone, ("minecraft:dirt", Value::Int(1))], vec![1; 3]);
+        for (file, why) in [
+            (unindexed, "no index"),
+            (unlisted, "does not list"),
+            (shared, "share an index"),
+        ] {
             let said = load_drawing(&file, 32 << 20, false, 0).err().unwrap();
             assert!(said.contains(why), "{said}");
             assert!(load_palettized(&file).is_ok());
