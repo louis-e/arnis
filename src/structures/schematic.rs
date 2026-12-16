@@ -444,8 +444,36 @@ const ACTING: [&str; 21] = [
     "sculk",
     "vault",
 ];
-/// The same, by their whole name.
-const ACTING_NAMED: [&str; 2] = ["fire", "soul_fire"];
+/// The same, by their whole name; a dry sponge drains the water around it.
+const ACTING_NAMED: [&str; 8] = [
+    "fire",
+    "soul_fire",
+    "frosted_ice",
+    "redstone_block",
+    "redstone_torch",
+    "redstone_wall_torch",
+    "observer",
+    "sponge",
+];
+/// Blocks a falling block drops through.
+const GIVES_WAY: [&str; 16] = [
+    "water",
+    "short_grass",
+    "tall_grass",
+    "fern",
+    "large_fern",
+    "dead_bush",
+    "vine",
+    "glow_lichen",
+    "seagrass",
+    "tall_seagrass",
+    "snow",
+    "light",
+    "structure_void",
+    "nether_sprouts",
+    "crimson_roots",
+    "warped_roots",
+];
 /// Families a drawing may not hold beyond the table: they keep data beside their state.
 const KEEPS_DATA: [&str; 31] = [
     "sign",
@@ -953,11 +981,12 @@ pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i
     })
 }
 
-/// A drawing whole or not at all, its box's height, and whether it names blocks beyond the table.
+/// A drawing whole or not at all, with its box's height and whether it goes beyond the table.
 pub fn load_drawing(
     gz_bytes: &[u8],
     max_unpacked: u64,
     named: bool,
+    ground_y: i32,
 ) -> Result<(PalettizedSchematic, i32, bool), String> {
     let beyond = std::cell::Cell::new(false);
     let name = |name: &str| {
@@ -967,10 +996,51 @@ pub fn load_drawing(
             false => Some(UNNAMED),
         }
     };
+    // Per palette slot: the name of a block that falls, and whether it holds one up.
+    let kinds = std::cell::RefCell::new(Vec::new());
     let (drawing, height) = load_in_box(gz_bytes, max_unpacked, true, |state| {
-        map_drawing_block(state, &name)
+        let block = map_drawing_block(state, &name)?;
+        if block.is_some() {
+            let base = state.split('[').next().unwrap_or(state);
+            let base = base.strip_prefix("minecraft:").unwrap_or(base);
+            let falling = falls(base).then(|| base.to_string());
+            kinds
+                .borrow_mut()
+                .push((falling, !GIVES_WAY.contains(&base)));
+        }
+        Ok(block)
     })?;
+    let kinds: Vec<(Option<String>, bool)> = kinds.into_inner();
+    if kinds.iter().any(|k| k.0.is_some()) {
+        let at: HashMap<(i16, i16, i16), u8> = drawing
+            .voxels
+            .iter()
+            .map(|&(x, y, z, s)| ((x, y, z), s))
+            .collect();
+        let mut lowest: HashMap<(i16, i16), i16> = HashMap::new();
+        for &(x, y, z, _) in &drawing.voxels {
+            let low = lowest.entry((x, z)).or_insert(y);
+            *low = (*low).min(y);
+        }
+        for &(x, y, z, s) in &drawing.voxels {
+            let Some(falling) = &kinds[s as usize].0 else {
+                continue;
+            };
+            let held = at.get(&(x, y - 1, z)).is_some_and(|&b| kinds[b as usize].1);
+            // The lowest block of a column on the ground stands on what the placer fills under it.
+            let borne = lowest[&(x, z)] == y && i32::from(y) <= ground_y;
+            if !held && !borne {
+                return Err(format!("{falling} in it would fall"));
+            }
+        }
+    }
     Ok((drawing, height, beyond.get()))
+}
+
+/// Blocks the game lets fall where nothing holds them up.
+fn falls(base: &str) -> bool {
+    let anvil = matches!(base, "anvil" | "chipped_anvil" | "damaged_anvil");
+    anvil || matches!(base, "sand" | "red_sand" | "gravel") || base.ends_with("_concrete_powder")
 }
 
 /// `strict`: the file is from outside the build, and anything amiss in it refuses it whole.
@@ -1634,7 +1704,7 @@ mod tests {
     }
 
     fn refused_unread(raw: &[u8]) -> String {
-        let why = load_drawing(&gz(raw), 32 << 20, false).err().unwrap();
+        let why = load_drawing(&gz(raw), 32 << 20, false, 0).err().unwrap();
         assert!(nbt_within_bounds(raw).is_err());
         why
     }
@@ -1663,7 +1733,7 @@ mod tests {
         assert!(refused_unread(&root_around(&cut)).contains("no NBT"));
         // A schematic's own shape passes.
         let schem = test_schem([2, 1, 1], &[([0, 0, 0], "minecraft:stone")]);
-        assert!(load_drawing(&schem, 32 << 20, false).is_ok());
+        assert!(load_drawing(&schem, 32 << 20, false, 0).is_ok());
     }
 
     fn schem_of(palette: &[(&str, Value)], data: Vec<i8>) -> Vec<u8> {
@@ -1695,7 +1765,7 @@ mod tests {
         );
         let unlisted = schem_of(&[stone], vec![1, 2, 1]);
         for (file, why) in [(unindexed, "no index"), (unlisted, "does not list")] {
-            let said = load_drawing(&file, 32 << 20, false).err().unwrap();
+            let said = load_drawing(&file, 32 << 20, false, 0).err().unwrap();
             assert!(said.contains(why), "{said}");
             assert!(load_palettized(&file).is_ok());
         }
@@ -1745,6 +1815,12 @@ mod tests {
             "minecraft:oak_hanging_sign[rotation=2]",
             "minecraft:trapped_chest[facing=north]",
             "minecraft:wheat[age=7]",
+            "minecraft:frosted_ice[age=0]",
+            "minecraft:redstone_block",
+            "minecraft:redstone_torch[lit=true]",
+            "minecraft:redstone_wall_torch[facing=north,lit=true]",
+            "minecraft:observer[facing=up,powered=false]",
+            "minecraft:sponge",
             "minecraft:carrots",
             "minecraft:bamboo[age=1,leaves=large,stage=0]",
         ] {
@@ -1755,6 +1831,8 @@ mod tests {
             "minecraft:fire_coral",
             "minecraft:bone_block",
             "minecraft:purpur_pillar[axis=x]",
+            "minecraft:wet_sponge",
+            "minecraft:magma_block",
         ] {
             assert!(drawing_block(name).is_ok(), "{name}");
         }
@@ -1778,7 +1856,10 @@ mod tests {
                 "minecraft:lever[face=wall,facing=north,powered=true]",
                 &["face=wall", "facing=north"][..],
             ),
-            ("minecraft:observer[facing=up,powered=true]", &["facing=up"]),
+            (
+                "minecraft:oak_button[face=floor,facing=north,powered=true]",
+                &["face=floor", "facing=north"],
+            ),
             ("minecraft:redstone_lamp[lit=true]", &["lit=true"]),
             (
                 "minecraft:white_candle[candles=2,lit=true]",
@@ -1845,6 +1926,41 @@ mod tests {
             let kept: Vec<String> = kept.iter().map(|s| s.to_string()).collect();
             assert_eq!(kept_states(name), Some(kept), "{name}");
         }
+    }
+
+    // Sand, gravel, concrete powder and anvils stay only where something holds them up.
+    #[test]
+    fn a_block_that_would_fall_keeps_the_drawing_out() {
+        let load = |cells: &[([i16; 3], &str)], ground_y: i32| {
+            load_drawing(&test_schem([2, 3, 1], cells), 32 << 20, false, ground_y)
+        };
+        let sand = "minecraft:sand";
+        assert!(load(&[([0, 0, 0], "minecraft:stone"), ([0, 1, 0], sand)], 0).is_ok());
+        assert!(load(
+            &[
+                ([0, 0, 0], "minecraft:oak_slab[type=bottom]"),
+                ([0, 1, 0], sand)
+            ],
+            0
+        )
+        .is_ok());
+        assert!(load(&[([0, 0, 0], sand)], 0).is_ok(), "on the ground");
+        assert!(
+            load(&[([0, 1, 0], sand)], 1).is_ok(),
+            "on the ground, a layer up"
+        );
+        let why = load(&[([1, 0, 0], "minecraft:stone"), ([0, 1, 0], sand)], 0)
+            .err()
+            .unwrap();
+        assert!(why.contains("sand in it would fall"), "{why}");
+        let powder = "minecraft:white_concrete_powder";
+        let on_grass = [([0, 0, 0], "minecraft:short_grass"), ([0, 1, 0], powder)];
+        assert!(load(&on_grass, 0).is_err());
+        let anvil = [
+            ([0, 0, 0], "minecraft:stone"),
+            ([0, 2, 0], "minecraft:anvil[facing=north]"),
+        ];
+        assert!(load(&anvil, 0).is_err());
     }
 
     // BlockData must match the declared volume. A stream that runs long or short

@@ -54,6 +54,8 @@ struct RunDrawing {
     columns: Vec<u64>,
     /// Whether it holds a block beyond the generator's table.
     beyond_table: bool,
+    /// Its layer that stands on the ground.
+    ground_y: i32,
 }
 
 /// One bundled landmark model.
@@ -2300,6 +2302,7 @@ impl RunDrawing {
             footing: Vec::new(),
             columns: vec![0; (size[0] as usize * size[2] as usize).div_ceil(64)],
             beyond_table: false,
+            ground_y,
         };
         let (parsed, beyond) = run.load(false)?;
         run.beyond_table = beyond;
@@ -2328,7 +2331,7 @@ impl RunDrawing {
     fn load(&self, named: bool) -> Result<(PalettizedSchematic, bool), String> {
         let cells: u64 = self.size.iter().map(|&s| s.max(0) as u64).product();
         let most = (cells * 3 + (1 << 20)).min(MAX_UNPACKED);
-        let (parsed, height, beyond) = load_drawing(&self.schem, most, named)?;
+        let (parsed, height, beyond) = load_drawing(&self.schem, most, named, self.ground_y)?;
         if [parsed.width, height, parsed.length] != self.size {
             return Err("it is not of its listed size".to_string());
         }
