@@ -106,9 +106,11 @@ fn relief(columns: usize) -> Arc<Relief> {
     Arc::new(Relief::read(&file, true).unwrap())
 }
 
+type Wall = ([(f64, f64); 2], [(i32, i32); 2], Vec<(i32, i32)>);
+
 /// A front `length` m long running `angle` degrees off x from (100.3, 100.4), the building
 /// behind it 12 m deep: the front's points, their blocks, the generator's ring.
-fn wall(length: f64, angle: f64) -> ([(f64, f64); 2], [(i32, i32); 2], Vec<(i32, i32)>) {
+fn wall(length: f64, angle: f64) -> Wall {
     let (s, c) = angle.to_radians().sin_cos();
     let l = (100.3, 100.4);
     let r = (l.0 + length * c, l.1 + length * s);

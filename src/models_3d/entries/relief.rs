@@ -323,11 +323,11 @@ fn runs(
     owned: &mut usize,
 ) -> Result<Vec<u16>, String> {
     let bad = || Err("its cells do not hold".to_string());
-    if pairs.len() % 2 != 0 || pairs.len() / 2 > volume {
+    if !pairs.len().is_multiple_of(2) || pairs.len() / 2 > volume {
         return bad();
     }
     let mut cells = Vec::with_capacity(volume);
-    for pair in pairs.chunks_exact(2) {
+    for pair in pairs.as_chunks::<2>().0 {
         let (count, value) = (pair[0] as usize, pair[1] as usize);
         if count == 0 || value > states || cells.len() + count > volume {
             return bad();
@@ -338,7 +338,7 @@ fn runs(
                 return Err("it holds more cells than a relief may".to_string());
             }
         }
-        cells.extend(std::iter::repeat(value as u16).take(count));
+        cells.extend(std::iter::repeat_n(value as u16, count));
     }
     if cells.len() != volume {
         return bad();
@@ -346,8 +346,9 @@ fn runs(
     Ok(cells)
 }
 
-/// The plans of this run, by the id of the ring the generator builds.
-static PLANS: Mutex<(u64, Option<HashMap<u64, Arc<Plan>>>)> = Mutex::new((0, None));
+/// The plans of a run, by the id of the ring the generator builds, and the run's number.
+type Plans = (u64, Option<HashMap<u64, Arc<Plan>>>);
+static PLANS: Mutex<Plans> = Mutex::new((0, None));
 
 /// The front relief the generator lays on the ring it builds under `way`, if any.
 pub(crate) fn plan_for(way: u64) -> Option<Arc<Plan>> {

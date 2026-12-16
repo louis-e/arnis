@@ -390,7 +390,8 @@ fn lay_relief(
         .map(|&(lat, lon)| landmarks::world_point(lat, lon, world.llbbox, args))
         .collect::<Option<_>>()
         .ok_or("its front is no place in this world")?;
-    let (floats, nodes): (Vec<(f64, f64)>, Vec<(i32, i32)>) = front.into_iter().unzip();
+    let floats: Vec<(f64, f64)> = front.iter().map(|p| p.0).collect();
+    let nodes: Vec<(i32, i32)> = front.iter().map(|p| p.1).collect();
     // The width the wall has here, else the nearest wider; never one narrower than the wall.
     let wall = relief.span.map(|span| relief::wall_columns(&floats, span));
     let fits = |v: &&list::Variant| match (v.columns, wall) {
