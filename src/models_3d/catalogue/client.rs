@@ -60,10 +60,45 @@ pub(super) fn on_catalogue_host(url: &str) -> bool {
         .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(HOST) && u.port().is_none())
 }
 
-/// The file the list names: a GLB of that size and checksum.
-fn is_listed(bytes: &[u8], entry: &Entry) -> bool {
-    bytes.len() as u64 == entry.bytes && sha256_hex(bytes) == entry.sha256
+/// A file a list names: what a run calls it, its address, and the size and checksum it must have.
+pub(in crate::models_3d) struct Listed<'a> {
+    pub what: String,
+    pub url: &'a str,
+    pub sha256: &'a str,
+    pub bytes: u64,
 }
+
+impl Listed<'_> {
+    fn is(&self, bytes: &[u8]) -> bool {
+        bytes.len() as u64 == self.bytes && sha256_hex(bytes) == self.sha256
+    }
+}
+
+fn listed(entry: &Entry) -> Listed<'_> {
+    Listed {
+        what: format!("catalogue model {}", super::index::shown(&entry.id)),
+        url: &entry.url,
+        sha256: &entry.sha256,
+        bytes: entry.bytes,
+    }
+}
+
+/// The kind of file a host is asked for.
+pub(in crate::models_3d) struct Format {
+    /// Its ending in the cache folder.
+    pub ext: &'static str,
+    /// As a failure names it.
+    pub name: &'static str,
+    pub is: fn(&[u8]) -> bool,
+    pub max_bytes: u64,
+}
+
+const GLB: Format = Format {
+    ext: "glb",
+    name: "GLB",
+    is: is_glb,
+    max_bytes: MAX_GLB_BYTES,
+};
 
 /// A binary glTF 2.0 file whose header length is its own.
 fn is_glb(bytes: &[u8]) -> bool {
@@ -73,7 +108,7 @@ fn is_glb(bytes: &[u8]) -> bool {
         && u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize == bytes.len()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(in crate::models_3d) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -118,17 +153,21 @@ fn client() -> Result<&'static Client, String> {
 
 /// The run in which the host last failed. It is left alone for the rest of that run, so the
 /// models still to come do not each wait out a timeout of their own.
-struct Host {
+pub(in crate::models_3d) struct Host {
     failed_in: Mutex<Option<u64>>,
     run: fn() -> u64,
 }
 
-static HOST_STATE: Host = Host {
-    failed_in: Mutex::new(None),
-    run: crate::net::run_number,
-};
+static HOST_STATE: Host = Host::new();
 
 impl Host {
+    pub(in crate::models_3d) const fn new() -> Host {
+        Host {
+            failed_in: Mutex::new(None),
+            run: crate::net::run_number,
+        }
+    }
+
     fn down(&self) -> bool {
         *self.failed_in.lock().unwrap_or_else(|e| e.into_inner()) == Some((self.run)())
     }
@@ -143,21 +182,25 @@ impl Host {
     }
 }
 
-/// Requests of this process to the catalogue's host take turns, `GAP` apart.
-struct Turns {
+/// Requests of this process to one host take turns, a gap apart.
+pub(in crate::models_3d) struct Turns {
     /// Whether a request is under way, and when the last one ended.
     state: Mutex<(bool, Option<Instant>)>,
     freed: Condvar,
 }
 
-static TURNS: Turns = Turns {
-    state: Mutex::new((false, None)),
-    freed: Condvar::new(),
-};
+static TURNS: Turns = Turns::new();
 
 struct Turn<'a>(&'a Turns);
 
 impl Turns {
+    pub(in crate::models_3d) const fn new() -> Turns {
+        Turns {
+            state: Mutex::new((false, None)),
+            freed: Condvar::new(),
+        }
+    }
+
     /// The next turn, if it starts before `until`.
     fn take(&self, gap: Duration, until: Instant) -> Option<Turn<'_>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -236,8 +279,8 @@ fn downloads_end() -> Instant {
         .get_or_insert_with(|| Instant::now() + RUN_ALLOWANCE)
 }
 
-/// What asking for the judged list brought.
-pub(super) enum Got {
+/// What asking for a published list brought.
+pub(in crate::models_3d) enum Got {
     /// The list is the one whose tag was sent.
     Same,
     New {
@@ -246,8 +289,13 @@ pub(super) enum Got {
     },
 }
 
-/// The judged list at `url` unless it still carries `etag`, `cap` bytes at most, done by `deadline`.
-pub(super) fn get_list(url: &str, etag: &str, deadline: Instant, cap: u64) -> Result<Got, String> {
+/// The published list at `url` unless it still carries `etag`, `cap` bytes at most, done by `deadline`.
+pub(in crate::models_3d) fn get_list(
+    url: &str,
+    etag: &str,
+    deadline: Instant,
+    cap: u64,
+) -> Result<Got, String> {
     let client = client()?;
     let left = || deadline.saturating_duration_since(Instant::now());
     let _permit = crate::net::request_permit_within(left()).ok_or("no free request slot")?;
@@ -319,20 +367,42 @@ pub(super) fn get_text(
 }
 
 /// How one download is held: where it may go, and how long it may take.
-struct Rules<'a> {
-    host: &'a Host,
-    allowed: fn(&str) -> bool,
+pub(in crate::models_3d) struct Rules<'a> {
+    pub host: &'a Host,
+    pub turns: &'a Turns,
+    /// As a failure names where the files are.
+    pub source: &'a str,
+    pub format: &'a Format,
+    pub allowed: fn(&str) -> bool,
     /// Head and body together.
-    budget: Duration,
+    pub budget: Duration,
     /// For the head, in place of the client's own step timeout.
-    head: Option<Duration>,
+    pub head: Option<Duration>,
     /// Between two requests.
-    gap: Duration,
+    pub gap: Duration,
     /// When the run stops starting downloads; `None` is two minutes after its first.
-    end: Option<Instant>,
+    pub end: Option<Instant>,
+    /// Whether the catalogue's line of a run counts it.
+    pub tallied: bool,
 }
 
-fn budget_for(bytes: u64) -> Duration {
+/// A catalogue download's rules but for `host`, `budget` and `end`.
+fn catalogue_rules(host: &Host, budget: Duration, end: Option<Instant>) -> Rules<'_> {
+    Rules {
+        host,
+        turns: &TURNS,
+        source: "the catalogue",
+        format: &GLB,
+        allowed: on_catalogue_host,
+        budget,
+        head: None,
+        gap: GAP,
+        end,
+        tallied: true,
+    }
+}
+
+pub(in crate::models_3d) fn budget_for(bytes: u64) -> Duration {
     (BUDGET_FLOOR + Duration::from_secs(bytes / SLOWEST_BYTES_PER_SEC)).min(BUDGET_CEILING)
 }
 
@@ -341,21 +411,20 @@ pub(super) fn fetch_glb_in(dir: &Path, entry: &Entry) -> Result<Vec<u8>, Miss> {
     if cfg!(test) && on_catalogue_host(&entry.url) && held_glb(dir, entry).is_none() {
         return Err(Miss::Offline);
     }
-    let rules = Rules {
-        host: &HOST_STATE,
-        allowed: on_catalogue_host,
-        budget: budget_for(entry.bytes),
-        head: None,
-        gap: GAP,
-        end: None,
-    };
+    let rules = catalogue_rules(&HOST_STATE, budget_for(entry.bytes), None);
     fetch_with(dir, entry, &rules)
 }
 
 /// The model's file as `dir` holds it, if that is the file the list names.
 pub(super) fn held_glb(dir: &Path, entry: &Entry) -> Option<Vec<u8>> {
-    let bytes = fs::read(dir.join(format!("{}.glb", cache_key(&entry.sha256)))).ok()?;
-    (is_glb(&bytes) && is_listed(&bytes, entry)).then_some(bytes)
+    held(dir, &listed(entry), &GLB)
+}
+
+/// The file as `dir` holds it, if that is the file the list names.
+pub(in crate::models_3d) fn held(dir: &Path, file: &Listed, format: &Format) -> Option<Vec<u8>> {
+    let name = format!("{}.{}", cache_key(file.sha256), format.ext);
+    let bytes = fs::read(dir.join(name)).ok()?;
+    ((format.is)(&bytes) && file.is(&bytes)).then_some(bytes)
 }
 
 /// `fetch_glb_in` for the bake: no end to its downloads, and one failure does not leave the host alone.
@@ -363,29 +432,34 @@ pub(super) fn fetch_glb_unhurried(dir: &Path, entry: &Entry) -> Result<Vec<u8>, 
     if cfg!(test) && on_catalogue_host(&entry.url) && held_glb(dir, entry).is_none() {
         return Err(Miss::Offline);
     }
-    let host = Host {
-        failed_in: Mutex::new(None),
-        run: crate::net::run_number,
-    };
-    let rules = Rules {
-        host: &host,
-        allowed: on_catalogue_host,
-        budget: budget_for(entry.bytes),
-        head: None,
-        gap: GAP,
-        end: Some(Instant::now() + Duration::from_secs(24 * 3600)),
-    };
-    fetch_with(dir, entry, &rules)
+    let host = Host::new();
+    let end = Some(Instant::now() + Duration::from_secs(24 * 3600));
+    fetch_with(
+        dir,
+        entry,
+        &catalogue_rules(&host, budget_for(entry.bytes), end),
+    )
 }
 
 fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss> {
-    let key = cache_key(&entry.sha256);
-    let path = dir.join(format!("{key}.glb"));
-    let held = || held_glb(dir, entry);
+    fetch_listed(dir, &listed(entry), rules)
+}
+
+/// The listed file from `dir`, or from its address under `rules` and then kept in `dir`.
+pub(in crate::models_3d) fn fetch_listed(
+    dir: &Path,
+    entry: &Listed,
+    rules: &Rules,
+) -> Result<Vec<u8>, Miss> {
+    let key = cache_key(entry.sha256);
+    let path = dir.join(format!("{key}.{}", rules.format.ext));
+    let held = || held(dir, entry, rules.format);
     if let Some(bytes) = held() {
-        let mut run = this_run();
-        run.1.cached += 1;
-        run.1.cached_bytes += entry.bytes;
+        if rules.tallied {
+            let mut run = this_run();
+            run.1.cached += 1;
+            run.1.cached_bytes += entry.bytes;
+        }
         return Ok(bytes);
     }
     if crate::net::offline() {
@@ -411,28 +485,28 @@ fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss>
     if missing_marker_holds(&changed) {
         return Err(Miss::Changed);
     }
-    let what = format!("catalogue model {}", super::index::shown(&entry.id));
-    if !(rules.allowed)(&entry.url) {
-        let e = format!("{what}: not at the catalogue's address");
+    let what = &entry.what;
+    if !(rules.allowed)(entry.url) {
+        let e = format!("{what}: not at the address of {}", rules.source);
         return Err(Miss::Fetch(FetchError::Failed(e)));
     }
     if rules.host.down() {
         return Err(Miss::HostDown);
     }
     let mut late = false;
-    let got = unless_absent(&dir.join(format!("{key}.missing")), &what, || {
+    let got = unless_absent(&dir.join(format!("{key}.missing")), what, || {
         let end = rules.end.unwrap_or_else(downloads_end);
-        let Some(_turn) = TURNS.take(rules.gap, end) else {
+        let Some(_turn) = rules.turns.take(rules.gap, end) else {
             late = true;
             return Err(FetchError::Failed(format!("{what}: no time left")));
         };
-        download(entry, rules, &what)
+        download(entry, rules, what)
     });
     if late {
         return Err(Miss::OutOfTime(!std::mem::replace(&mut this_run().3, true)));
     }
     let bytes = match got {
-        Ok(Some(bytes)) if is_listed(&bytes, entry) => bytes,
+        Ok(Some(bytes)) if entry.is(&bytes) => bytes,
         Ok(_) => {
             write_atomic(&changed, b"");
             return Err(Miss::Changed);
@@ -440,7 +514,7 @@ fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss>
         Err(FetchError::Failed(e)) => {
             // Only the run's first failure is said.
             return Err(if rules.host.fail() {
-                let e = format!("{e}; the catalogue is not asked again in this run");
+                let e = format!("{e}; {} is not asked again in this run", rules.source);
                 Miss::Fetch(FetchError::Failed(e))
             } else {
                 Miss::HostDown
@@ -452,15 +526,20 @@ fn fetch_with(dir: &Path, entry: &Entry, rules: &Rules) -> Result<Vec<u8>, Miss>
     Ok(bytes)
 }
 
-/// The body if it is a GLB of the listed length at most; `None` if it is some other file. An
-/// error is the host's failing, a 404 apart.
-fn download(entry: &Entry, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>, FetchError> {
+/// The body if it is a file of the format and of the listed length at most; `None` if it is some
+/// other file. An error is the host's failing, a 404 apart.
+fn download(entry: &Listed, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>, FetchError> {
+    let count_request = |bytes: u64| {
+        if rules.tallied {
+            count_request(bytes);
+        }
+    };
     let client = client()?;
     let Some(_permit) = crate::net::request_permit_within(STEP_TIMEOUT) else {
         return Err(FetchError::Failed(format!("{what}: no free request slot")));
     };
     let deadline = Instant::now() + rules.budget;
-    let mut request = client.get(&entry.url);
+    let mut request = client.get(entry.url);
     if let Some(head) = rules.head {
         request = request.timeout(head);
     }
@@ -481,15 +560,18 @@ fn download(entry: &Entry, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>,
             Ok(None)
         };
     }
-    let cap = entry.bytes.min(MAX_GLB_BYTES);
+    let cap = entry.bytes.min(rules.format.max_bytes);
     let body = read_body(resp, cap, Some(deadline)).map_err(|e| format!("{what}: {e}"));
     count_request(match &body {
         Ok(Body::Whole(bytes)) => bytes.len() as u64,
         _ => 0,
     });
     match body? {
-        Body::Whole(bytes) if is_glb(&bytes) => Ok(Some(bytes)),
-        Body::Whole(_) => Err(FetchError::Failed(format!("{what}: not a GLB file"))),
+        Body::Whole(bytes) if (rules.format.is)(&bytes) => Ok(Some(bytes)),
+        Body::Whole(_) => Err(FetchError::Failed(format!(
+            "{what}: not a {} file",
+            rules.format.name
+        ))),
         Body::TooLong => Ok(None),
         Body::TooSlow => Err(FetchError::Failed(format!(
             "{what}: not finished in {} s",
@@ -499,7 +581,7 @@ fn download(entry: &Entry, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>,
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::models_3d) mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -619,12 +701,13 @@ pub(super) mod tests {
 
     fn anywhere(host: &Host) -> Rules<'_> {
         Rules {
-            host,
             allowed: |_| true,
-            budget: Duration::from_secs(5),
-            head: None,
             gap: Duration::ZERO,
-            end: Some(Instant::now() + Duration::from_secs(60)),
+            ..catalogue_rules(
+                host,
+                Duration::from_secs(5),
+                Some(Instant::now() + Duration::from_secs(60)),
+            )
         }
     }
 

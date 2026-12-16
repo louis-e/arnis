@@ -1,8 +1,10 @@
 use super::super::index::tests::{one, way};
 use super::*;
+use crate::models_3d::published::{Asked, NOTE_VERSION, RETRY_SECS};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 const DAY: u64 = 24 * 3600;
 /// 15 January 2027, 08:00; the lists of the tests are of that day and the day before.
@@ -187,6 +189,7 @@ fn api_at(base: &str) -> Api {
         url: format!("{base}/model_catalogue.json"),
         deadline: Duration::from_millis(1500),
         known: 0,
+        kind: &CATALOGUE,
     }
 }
 
@@ -417,7 +420,7 @@ fn a_list_that_cannot_be_kept_is_not_asked_for_again_at_once() {
     let (api, asked) = serve_list(|_, _| Some(("200 OK", "\"v1\"", listing(3, T1))));
     let tmp = tempfile::tempdir().unwrap();
     // The list's place and the note's are taken by folders: only the lock file can be written.
-    for name in [FILE, NOTE] {
+    for name in [CATALOGUE.file, CATALOGUE.note] {
         std::fs::create_dir_all(tmp.path().join(name).join("in the way")).unwrap();
     }
     let (text, line) = current(tmp.path(), &api, T0, true);

@@ -2,10 +2,10 @@
 //! the project's scheduled bake judges and publishes; a run places only what that list passes.
 
 mod bake;
-mod client;
-mod decisions;
+pub(super) mod client;
+pub(super) mod decisions;
 mod gate;
-mod index;
+pub(super) mod index;
 mod list;
 mod materials;
 mod placement;

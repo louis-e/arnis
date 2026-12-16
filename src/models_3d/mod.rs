@@ -2,6 +2,7 @@
 
 pub(crate) mod catalogue;
 pub(crate) mod pipeline;
+mod published;
 pub(crate) mod three_dmr;
 pub(crate) mod voxelize;
 pub(crate) mod wikidata;
