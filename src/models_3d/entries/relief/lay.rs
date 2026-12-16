@@ -1058,22 +1058,18 @@ impl Plan {
             let (ap, aq) = (p.u + m, q.u + m);
             let side = if (q.c - p.c) * f.dir > 0 { 3 } else { 1 };
             let face = |y: usize| relief.at(ap, y, 0);
-            // A door on any layer, or an opening up from the ground; a window is no way through.
-            let walk_through = |y: usize| {
-                let door = (relief.d_min..=0).any(|l| {
-                    let name = name_of(relief, relief.at(ap, y, l));
-                    name.contains("door") && !name.contains("trapdoor")
-                });
-                // A row is clear where no layer of it holds glass or a full block.
-                let clear = |r: usize| {
-                    (relief.d_min..=0).all(|l| {
-                        let name = name_of(relief, relief.at(ap, r, l));
-                        !is_full(name)
-                            && !["glass", "pane", "bars"].iter().any(|w| name.contains(w))
-                    })
-                };
-                door || (0..=y).all(clear)
-            };
+            let names =
+                |y: usize| (relief.d_min..=0).map(move |l| name_of(relief, relief.at(ap, y, l)));
+            // A door on any layer, or rows up from the ground with no glass or full block on any.
+            let mut clear = true;
+            let walk_through: Vec<bool> = (0..relief.rows)
+                .map(|y| {
+                    clear &= names(y).all(|n| {
+                        !is_full(n) && !["glass", "pane", "bars"].iter().any(|w| n.contains(w))
+                    });
+                    clear || names(y).any(|n| n.contains("door") && !n.contains("trapdoor"))
+                })
+                .collect();
             let top = (0..relief.rows)
                 .rev()
                 .find(|&y| !is_air(relief, face(y)))
@@ -1110,7 +1106,7 @@ impl Plan {
                     }
                     if is_full(name_of(relief, v)) {
                         put(&mut out, &mut set, (x, wy, z), turned(relief, v, f.q, 0));
-                    } else if walk_through(y) {
+                    } else if walk_through[y] {
                         // Behind a door or an arch the way stays open.
                     } else if open || d >= 2 {
                         // In glass where a window runs on, else the wall's block: no inside shows.
