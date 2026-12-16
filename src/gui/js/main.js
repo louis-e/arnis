@@ -4544,15 +4544,19 @@ async function runTurnPreview() {
   const request = turnRequest;
   turnBusy = true;
   let corners = null;
+  let angle = 0;
   try {
     const r = await invoke('gui_turn_preview', request.args);
-    if (r && Array.isArray(r.corners) && r.corners.length === 4) corners = r.corners;
+    if (r && Array.isArray(r.corners) && r.corners.length === 4) {
+      corners = r.corners;
+      angle = r.angle;
+    }
   } catch (error) {
     console.warn('Turn preview failed:', error);
   } finally {
     turnBusy = false;
   }
-  if (turnRequest === request && corners) postToMap({ type: 'turnPreview', corners });
+  if (turnRequest === request && corners) postToMap({ type: 'turnPreview', corners, angle });
   // A plan on show was made before the turn was known.
   if (turnRequest === request && request.args.alignToStreets) refreshDataPlan();
   if (turnPending) {
