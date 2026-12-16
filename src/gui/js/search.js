@@ -211,7 +211,7 @@ var citySearch = {
         var b = result.boundingbox.map(Number);
         var bounds = [b[0], b[2], b[1], b[3]];
         this.notePlace(result);
-        map.fitBounds([[b[0], b[2]], [b[1], b[3]]]);
+        window.arnisFlyTo({ bounds: [[b[0], b[2]], [b[1], b[3]]] });
         if (window.arnisMeldOn) {
             window.parent.postMessage({ type: 'selectArea', bounds: bounds }, '*');
         } else {
@@ -281,7 +281,7 @@ var citySearch = {
             }
             
             // Simply zoom to location without adding markers or popups
-            map.setView([lat, lon], 12);
+            window.arnisFlyTo({ lat: lat, lng: lon, zoom: 12 });
             
             // Clear search box
             $('#city-search').val('');

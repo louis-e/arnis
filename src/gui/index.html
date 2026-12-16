@@ -1108,13 +1108,14 @@
                   <label for="tile-theme-select" class="setting-label">
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-palette"></use></svg>
                     <span class="setting-text">
-                      <span class="setting-heading"><span data-localize="map_theme">Map Theme</span></span>
+                      <span class="setting-heading"><span data-localize="map_theme">Map Theme</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="globe-theme" data-new-when="#tile-theme-select option:checked:not([value=&quot;globe&quot;])"></span>
                       <span class="setting-desc" data-localize="map_theme_desc">Style of the map you pick your area on.</span>
                     </span>
                   </label>
                   <div class="settings-control">
                     <select id="tile-theme-select" name="tile-theme-select" class="settings-select">
-                      <option value="osm">Standard</option>
+                      <option value="globe" data-localize="map_theme_globe">Globe</option>
+                      <option value="osm" data-localize="map_theme_classic">Classic</option>
                       <option value="esri-imagery" data-localize="map_theme_satellite">Satellite</option>
                       <option value="opentopomap" data-localize="map_theme_topographic">Topographic</option>
                       <option value="stadia-bright" data-localize="map_theme_smooth_bright">Smooth Bright</option>
@@ -2172,12 +2173,12 @@
                   <label for="layout-select" class="setting-label">
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-layout"></use></svg>
                     <span class="setting-text">
-                      <span class="setting-heading"><span data-localize="layout_mode">Main Page Layout</span></span>
-                      <span class="setting-desc" data-localize="layout_mode_desc">The map-first page or the classic one. Auto shows the map first for a build in cells.</span>
+                      <span class="setting-heading"><span data-localize="layout_mode">Main Page Layout</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="layout-map-first" data-new-when="#layout-select option:checked:not([value=&quot;map&quot;])"></span>
+                      <span class="setting-desc" data-localize="layout_mode_desc">Explorer fills the window with the map; Classic is the earlier page.</span>
                     </span>
                   </label>
                   <div class="settings-control">
-                    <select id="layout-select" name="layout-select" class="settings-select"><option value="auto" selected data-localize="layout_mode_auto">Auto</option><option value="map" data-localize="layout_mode_map">Map first</option><option value="classic" data-localize="layout_mode_classic">Classic</option></select>
+                    <select id="layout-select" name="layout-select" class="settings-select"><option value="map" selected data-localize="layout_mode_map">Explorer</option><option value="classic" data-localize="layout_mode_classic">Classic</option></select>
                   </div>
                 </div>
 

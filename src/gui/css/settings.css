@@ -687,6 +687,15 @@ button.setting-reason:focus-visible {
   margin-left: -64px;
 }
 
+/* Without a tooltip the room holds the badge alone. */
+.settings-row.has-new-badge:not(.is-modified) .setting-heading > [data-localize]:has(+ .setting-revert + .new-badge) {
+  padding-right: 48px;
+}
+
+.settings-row.has-new-badge:not(.is-modified) .setting-heading > [data-localize]:has(+ .setting-revert + .new-badge) + .setting-revert + .new-badge {
+  margin-left: -42px;
+}
+
 /* Clear of the modified dot in the item's corner */
 .settings-nav-item .new-badge {
   flex-shrink: 0;

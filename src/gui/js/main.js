@@ -14,7 +14,7 @@ import { initSettingsLayout, syncSettingsLayout } from './settings-layout.js';
 import { initNewBadges } from './new-badges.js';
 import {
   t as oneWorldText,
-  initMeldFeatures, refreshLayout, meldFlags, cellsKey, generationTarget, generationShapes, progressText, holdsNotice,
+  initMeldFeatures, meldFlags, cellsKey, generationTarget, generationShapes, progressText, holdsNotice,
   initRunControls, initCellMenu, notePiece, clearPieces, dropStalePieces, resetPieces, showRunControls,
   initJobPlan, schedulePlan, planPieces, planPending, isPiecesJob, selectWithRing,
   setPlanMask, hasPlanMask, refreshStretch,
@@ -192,10 +192,8 @@ window.addEventListener("DOMContentLoaded", async () => {
 function applyStoredLayout() {
   try {
     const values = JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {};
-    // Auto is the default, so it is not stored; it shows the map first for a build in cells.
-    const mode = values['layout-select'] || 'auto';
-    const cells = values['advanced-meld-features-toggle'] === true && values['one-world-group'] === 'on' && !!values['meld-workers-select'];
-    document.body.classList.toggle('map-first', mode === 'map' || (mode === 'auto' && cells));
+    // Map first is the default, so it is not stored; only Classic is.
+    document.body.classList.toggle('map-first', values['layout-select'] !== 'classic');
   } catch (_) { /* the store's own restore sets it */ }
 }
 
@@ -368,8 +366,6 @@ async function initFooter() {
       .replace("{year}", currentYear)
       .replace("{version}", version);
 
-    // The map-first page shows the version under the logo on hover.
-    document.getElementById("arnis-logo")?.closest("a")?.setAttribute("data-version", `v${version}`);
     // The About section of the settings page repeats the same line.
     const aboutVersion = document.getElementById("about-version");
     if (aboutVersion) aboutVersion.textContent = footerElement.textContent;
@@ -1554,9 +1550,7 @@ function initSettings() {
     });
   });
 
-  initMeldFeatures({
-    buildsInCells: () => isOneWorldEnabled() && !isLiveMode() && !!document.getElementById('meld-workers-select')?.value,
-  });
+  initMeldFeatures();
   initRunControls({
     invoke,
     post: (message) => getMapFrame()?.contentWindow?.postMessage(message, '*'),
@@ -1624,6 +1618,30 @@ function initSettings() {
   document.getElementById('meld-snap-group')?.addEventListener('click', () => setTimeout(pushMeldToMap));
   getMapFrame()?.addEventListener('load', pushMeldToMap);
   pushMeldToMap();
+
+  // What the Explorer page lays over the map (card, logo, footer), so the map frames places in the part left free.
+  const pushInsetsToMap = () => {
+    const frame = getMapFrame();
+    if (!frame) return;
+    const insets = { top: 0, right: 0, bottom: 0, left: 0 };
+    if (document.body.classList.contains('map-first')) {
+      const f = frame.getBoundingClientRect();
+      const rect = (selector) => { const r = document.querySelector(selector)?.getBoundingClientRect(); return r && r.width && r.height ? r : null; };
+      const card = rect('.controls-box');
+      const logo = rect('.row');
+      const footer = rect('.footer');
+      if (card) insets.right = f.right - card.left + 16;
+      if (logo) insets.top = logo.bottom - f.top + 8;
+      if (footer) insets.bottom = f.bottom - footer.top + 8;
+    }
+    postToMap({ type: 'mapInsets', insets });
+  };
+  document.addEventListener('change', () => setTimeout(pushInsetsToMap));
+  window.addEventListener('resize', pushInsetsToMap);
+  getMapFrame()?.addEventListener('load', pushInsetsToMap);
+  const controlsBox = document.querySelector('.controls-box');
+  if (controlsBox && window.ResizeObserver) new ResizeObserver(pushInsetsToMap).observe(controlsBox);
+  pushInsetsToMap();
   // A One World's built land, and a ring of regions around it to build next.
   document.getElementById('plan-expand-button').addEventListener('click', () => {
     if (!builtAreas.length) return;
@@ -1863,8 +1881,12 @@ function initSettings() {
   const tileThemeSelect = document.getElementById("tile-theme-select");
 
   // Load saved tile theme preference
-  const savedTileTheme = localStorage.getItem('selectedTileTheme') || 'osm';
+  // Stadia serves keyless only to http(s) pages: the Windows app, not the tauri:// one on macOS and Linux.
+  if (!/^https?:$/.test(location.protocol)) tileThemeSelect.querySelectorAll('option[value^="stadia-"]').forEach((o) => o.remove());
+  const savedTileTheme = localStorage.getItem('selectedTileTheme') || 'globe';
   tileThemeSelect.value = savedTileTheme;
+  // A theme since removed shows as the default.
+  if (!tileThemeSelect.value) tileThemeSelect.value = 'globe';
 
   // Handle tile theme change
   tileThemeSelect.addEventListener("change", () => {
@@ -4088,8 +4110,6 @@ function refreshAdvancedRows() {
   for (const id of ['meld-road-detail-group', 'meld-props-group', 'meld-river-bed-group', 'meld-water-detail-group',
     'meld-climate-mode-group', 'meld-osm-source-group']) group(id, true);
   refreshTurnRows();
-  // Auto's page follows One World and Parallel cells, which these same changes move.
-  refreshLayout();
 }
 
 // Ground Level for a run into the One World if `oneWorld`, else into a world of its own.
@@ -4293,7 +4313,6 @@ let oneWorldRefit = false;
 let redrawProjects = () => {};
 async function refreshOneWorldState() {
   const seq = ++oneWorldRefreshSeq;
-  refreshLayout();
   // An outline picked while One World was off is written once it is on.
   if (outline && isOneWorldEnabled() !== outlineWritten) noteOutline(outline);
   if (!outline && selectedShapes && wantsShapesMask() !== shapesWritten) writeShapesMask();

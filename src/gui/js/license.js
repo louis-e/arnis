@@ -32,6 +32,10 @@ export const licenseText = `
 <p>© <a href="https://www.stadiamaps.com/" target="_blank" rel="noopener noreferrer">Stadia Maps</a> © <a href="https://openmaptiles.org/" target="_blank" rel="noopener noreferrer">OpenMapTiles</a> © OpenStreetMap contributors</p>
 </div>
 <div class="credit">
+<h4>NASA (globe imagery)</h4>
+<p>Earth by day: NASA Blue Marble Next Generation. Earth at night: NASA Black Marble, VIIRS 2016. Both via <a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noopener noreferrer">NASA GIBS</a>. Moon: LRO WAC global mosaic, NASA/GSFC/Arizona State University; Mars: Viking MDIM 2.1, NASA/USGS; both via <a href="https://trek.nasa.gov/" target="_blank" rel="noopener noreferrer">NASA Solar System Treks</a>. Time zone places from the tz database (public domain).</p>
+</div>
+<div class="credit">
 <h4>OpenFreeMap</h4>
 <p>Vector tiles © <a href="https://openfreemap.org" target="_blank" rel="noopener noreferrer">OpenFreeMap</a>, "Liberty" style © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener noreferrer">OpenMapTiles</a>, map data © OpenStreetMap contributors</p>
 </div>

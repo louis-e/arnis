@@ -548,8 +548,9 @@
   left: 10px;
 }
 
+/* Narrower in a narrow window, so it stays clear of the footer centred beside it. */
 .map-first #city-search {
-  width: 340px;
+  width: clamp(200px, calc(50vw - 212px), 340px);
 }
 
 .map-first #search-results {
@@ -585,4 +586,79 @@
 .map-first .bbox-hint-overlay,
 .map-first .rotation-toast {
   bottom: 44px;
+}
+
+/* The Explorer page's credits: a pill in the controls' style that folds into an "i" once the map is
+   used and opens again when pointed at, focused or clicked (bbox.js). Bottom-right, level with the
+   search bar, it stays clear of the footer in the middle. */
+.map-first.map-first .leaflet-container .leaflet-control-attribution {
+  position: relative;
+  box-sizing: border-box;
+  max-width: 24px;
+  min-height: 24px;
+  margin: 0 12px 17px 0;
+  padding: 3px 24px 3px 0;
+  overflow: hidden;
+  white-space: nowrap;
+  border: 1px solid var(--map-border);
+  border-radius: 12px;
+  background: var(--map-surface);
+  -webkit-backdrop-filter: blur(10px) saturate(120%);
+  backdrop-filter: blur(10px) saturate(120%);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  color: transparent;
+  font-family: var(--map-font);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  transition: max-width 0.25s ease, color 0.2s ease;
+}
+
+.map-first .leaflet-control-attribution::after {
+  content: "i";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 22px;
+  height: 22px;
+  color: var(--map-text);
+  font: italic 600 13px/22px Georgia, "Times New Roman", serif;
+  text-align: center;
+}
+
+.map-first .leaflet-control-attribution a,
+.map-first .leaflet-control-attribution .leaflet-attribution-flag {
+  color: inherit;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.map-first.map-first .leaflet-container .leaflet-control-attribution.is-open,
+.map-first.map-first .leaflet-container .leaflet-control-attribution:hover,
+.map-first.map-first .leaflet-container .leaflet-control-attribution:focus-within {
+  max-width: min(520px, calc(50vw - 170px));
+  padding-left: 10px;
+  white-space: normal;
+  border-radius: 9px;
+  color: var(--map-muted);
+  cursor: auto;
+}
+
+.map-first .leaflet-control-attribution.is-open a,
+.map-first .leaflet-control-attribution:hover a,
+.map-first .leaflet-control-attribution:focus-within a {
+  color: var(--map-text);
+  opacity: 1;
+}
+
+.map-first .leaflet-control-attribution.is-open .leaflet-attribution-flag,
+.map-first .leaflet-control-attribution:hover .leaflet-attribution-flag,
+.map-first .leaflet-control-attribution:focus-within .leaflet-attribution-flag {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-first.map-first .leaflet-container .leaflet-control-attribution {
+    transition: none;
+  }
 }

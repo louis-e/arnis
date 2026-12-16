@@ -1,0 +1,61 @@
+/* The zoomed-out globe (globe.js): space behind a transparent map canvas. */
+.arnis-globe {
+  background-color: #010208;
+  background-repeat: repeat;
+}
+
+.arnis-globe-sky,
+.arnis-globe-front {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.arnis-globe-front {
+  z-index: 1;
+}
+
+.arnis-globe .maplibregl-canvas {
+  outline: none;
+}
+
+/* A faint vignette, the way a lens sees space. */
+.arnis-globe::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, 0.45) 100%);
+  z-index: 1;
+}
+
+/* Over the Leaflet panes, under its controls (z-index 800). */
+.arnis-globe-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 450;
+  display: none;
+  opacity: 0;
+  transition: opacity 0.45s ease;
+}
+
+.arnis-globe-overlay.is-on {
+  opacity: 1;
+}
+
+/* The opening comes up slowly out of the dark. */
+.arnis-globe-overlay.is-intro {
+  transition-duration: 1.4s;
+}
+
+/* The flat map's attribution, which credits the globe too, dark over space. */
+.leaflet-container.globe-active .leaflet-control-attribution {
+  background: rgba(0, 0, 0, 0.45);
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.leaflet-container.globe-active .leaflet-control-attribution a {
+  color: rgba(255, 255, 255, 0.85);
+}

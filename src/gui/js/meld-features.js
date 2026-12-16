@@ -86,17 +86,13 @@ export function progressText({ message = '', detail = '' }) {
   return { text: message, title: detail, log: detail || null, notice: false };
 }
 
-let refreshPageLayout = () => {};
-export const refreshLayout = () => refreshPageLayout();
-
-export function initMeldFeatures({ buildsInCells = () => false } = {}) {
+export function initMeldFeatures() {
   const toggle = el('advanced-meld-features-toggle');
   if (!toggle) return;
-  // The map-first page (styles.css, body.map-first): Map first, or Auto while a build in cells is set up.
+  // The map-first page (styles.css, body.map-first) unless Classic is picked.
   const layout = el('layout-select');
-  refreshPageLayout = () => {
-    const mode = layout ? layout.value : 'auto';
-    const mapFirst = mode === 'map' || (mode === 'auto' && toggle.checked && buildsInCells());
+  const refreshPageLayout = () => {
+    const mapFirst = !layout || layout.value !== 'classic';
     document.body.classList.toggle('map-first', mapFirst);
   };
   const apply = () => {

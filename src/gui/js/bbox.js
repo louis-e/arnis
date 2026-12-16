@@ -481,9 +481,63 @@ $(document).ready(function () {
     // Initialize map
     map = L.map('map', { zoomControl: false }).setView([50.114768, 8.687322], 4);
 
+    // What the Explorer page lays over the map (the parent's card, logo and footer, and this page's
+    // tools), so a place that is framed lands in the part left free. All zero on the Classic page.
+    var mapInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+    function framing(pad) {
+        pad = pad || 0;
+        return {
+            paddingTopLeft: [mapInsets.left + pad, mapInsets.top + pad],
+            paddingBottomRight: [mapInsets.right + pad, mapInsets.bottom + pad]
+        };
+    }
+    // The map centre that puts `latlng` in the middle of the free part at `zoom`.
+    function framedCenter(latlng, zoom) {
+        var shift = L.point((mapInsets.right - mapInsets.left) / 2, (mapInsets.bottom - mapInsets.top) / 2);
+        return map.unproject(map.project(latlng, zoom).add(shift), zoom);
+    }
+    function setMapInsets(sent) {
+        var next = { top: 0, right: 0, bottom: 0, left: 0 };
+        var any = false;
+        Object.keys(next).forEach(function (side) {
+            var v = sent && Number(sent[side]);
+            if (isFinite(v) && v > 0) { next[side] = Math.round(v); any = true; }
+        });
+        // The tools on the left are this page's own.
+        var tools = any && document.querySelector('.leaflet-top.leaflet-left');
+        if (tools) next.left = Math.max(next.left, Math.round(tools.getBoundingClientRect().right) + 12);
+        mapInsets = next;
+    }
+
+    // The Explorer page's credits stay open until the map is first used, then fold into an "i" that
+    // opens when pointed at or clicked (map-controls.css). Classic shows them as before.
+    (function () {
+        var credits = map.attributionControl && map.attributionControl.getContainer();
+        if (!credits) return;
+        credits.classList.add('is-open');
+        var events = ['pointerdown', 'wheel', 'keydown'];
+        var fold = function (e) {
+            if (credits.contains(e.target)) return;
+            credits.classList.remove('is-open');
+            events.forEach(function (name) { map.getContainer().removeEventListener(name, fold, true); });
+        };
+        events.forEach(function (name) { map.getContainer().addEventListener(name, fold, true); });
+        credits.addEventListener('click', function (e) {
+            if (!e.target.closest('a')) credits.classList.toggle('is-open');
+        });
+    })();
+
     // Define available tile themes
     var tileThemes = {
         'osm': {
+            url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+            options: {
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+                maxZoom: 19
+            }
+        },
+        // Zoomed out a 3D globe (globe.js), zoomed in the standard map.
+        'globe': {
             url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
             options: {
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -583,13 +637,19 @@ $(document).ready(function () {
     **  replaced.
     **
     */
+    // Stadia serves keyless only to http(s) pages: the Windows app, not the tauri:// one on macOS and Linux.
+    if (!/^https?:$/.test(location.protocol)) {
+        delete tileThemes['stadia-bright'];
+        delete tileThemes['stadia-dark'];
+    }
+
     var BASEMAP_FALLBACK_CHAIN = [
         'osm',
         'esri-imagery',
         'opentopomap',
         'stadia-bright',
         'openfreemap-liberty'
-    ];
+    ].filter(function (key) { return tileThemes[key]; });
 
     // Enough failures to rule out a couple of unlucky tiles, low enough to
     // recover well inside the watchdog when the host fails fast (DNS, TLS, 4xx).
@@ -684,7 +744,10 @@ $(document).ready(function () {
         if (themeKey !== 'custom' && !tileThemes[themeKey]) return;
         selectedEarthTheme = themeKey;
         localStorage.setItem('selectedTileTheme', themeKey);
+        // Picking the globe again gives it another go on a computer it stuttered on.
+        if (themeKey === 'globe' && globeView) globeView.retry();
         if (currentBody === 'earth') applyBasemap();
+        if (globeView) globeView.refresh();
     }
 
     function detachBasemap() {
@@ -876,11 +939,16 @@ $(document).ready(function () {
             return;
         }
 
-        showEarthTheme(selectedEarthTheme);
+        // A computer that cannot draw the globe gets the standard map, as before.
+        var theme = selectedEarthTheme === 'globe' && !(window.ArnisGlobe && window.ArnisGlobe.supported())
+            ? 'osm' : selectedEarthTheme;
+        showEarthTheme(theme);
     }
 
-    // Load saved theme or default to OSM
-    var savedTheme = localStorage.getItem('selectedTileTheme') || 'osm';
+    // Load saved theme or default to the globe
+    var savedTheme = localStorage.getItem('selectedTileTheme') || 'globe';
+    // A theme this app cannot show (Smooth Bright and Dark off http) falls back to the default.
+    if (savedTheme !== 'custom' && !tileThemes[savedTheme]) savedTheme = 'globe';
     var selectedEarthTheme = savedTheme;
 
     var BODY_CYCLE = ['earth', 'moon', 'mars'];
@@ -896,11 +964,20 @@ $(document).ready(function () {
         refreshToolLabel(_bodyToggleBtn);
     }
 
+    // The world toggle and the bodies in the globe's sky both come through here.
+    function switchBody(body) {
+        changeBody(body);
+        // The parent gates Earth-only settings off this.
+        window.parent.postMessage({ type: 'bodyChanged', body: currentBody }, '*');
+    }
+
     // Driven by the world toggle in the map toolbar. Earth is restored on every
     // start, so a Moon world stays a deliberate choice.
     function changeBody(body) {
         if (body === currentBody) return;
         currentBody = bodyBasemaps[body] ? body : 'earth';
+        // The globe flies to the new body before the flat map below moves.
+        if (globeView) globeView.refresh();
 
         // A bbox from another body is meaningless. The existing delete path also
         // resets bounds to the 0,0,0,0 sentinel the parent watches for.
@@ -933,6 +1010,62 @@ $(document).ready(function () {
     }
 
     applyBasemap();
+
+    // Zoomed out, the map becomes a globe of the body it shows (globe.js).
+    var globeView = window.ArnisGlobe ? window.ArnisGlobe.attach(map, {
+        body: function () { return currentBody; },
+        wanted: function () { return selectedEarthTheme === 'globe'; },
+        shapes: globeShapes,
+        setBody: function (body) { switchBody(body); },
+        canTravel: function () { return !liveActive; },
+        unavailable: function () { if (currentBody === 'earth') applyBasemap(); },
+        text: mapText
+    }) : null;
+
+    // The selection, build cells and overlaid worlds for the globe, with a beacon at each centre.
+    function globeShapes() {
+        var features = [];
+        function box(b, kind) {
+            var sw = b.getSouthWest(), ne = b.getNorthEast();
+            features.push({ type: 'Feature', properties: { kind: kind }, geometry: { type: 'Polygon', coordinates: [[
+                [sw.lng, sw.lat], [ne.lng, sw.lat], [ne.lng, ne.lat], [sw.lng, ne.lat], [sw.lng, sw.lat]
+            ]] } });
+            if (kind !== 'cell') {
+                var c = b.getCenter();
+                features.push({ type: 'Feature', properties: { kind: 'beacon' }, geometry: { type: 'Point', coordinates: [c.lng, c.lat] } });
+            }
+        }
+        if (drawnItems) {
+            drawnItems.eachLayer(function (l) {
+                if (l.getBounds) {
+                    var f = l.toGeoJSON();
+                    f.properties = { kind: 'selection' };
+                    features.push(f);
+                    var c = l.getBounds().getCenter();
+                    features.push({ type: 'Feature', properties: { kind: 'beacon' }, geometry: { type: 'Point', coordinates: [c.lng, c.lat] } });
+                }
+            });
+        }
+        if (typeof pieceLayer !== 'undefined' && pieceLayer) {
+            pieceLayer.eachLayer(function (l) { if (l instanceof L.Rectangle) box(l.getBounds(), 'cell'); });
+        }
+        if (worldOverlay && worldOverlayData && map.hasLayer(worldOverlay)) {
+            (worldOverlayData.areas || [worldOverlayData]).forEach(function (a) {
+                box(L.latLngBounds([a.min_lat, a.min_lon], [a.max_lat, a.max_lon]), 'world');
+            });
+        }
+        return { type: 'FeatureCollection', features: features };
+    }
+
+    // Flies to { lat, lng, zoom } or { bounds }, across the globe when it shows.
+    window.arnisFlyTo = function (target) {
+        var land = function (duration) {
+            if (target.bounds) map.flyToBounds(target.bounds, L.extend({ duration: duration }, framing()));
+            else map.flyTo(framedCenter(L.latLng(target.lat, target.lng), target.zoom), target.zoom, { duration: duration });
+        };
+        if (globeView) globeView.flyTo(target, land);
+        else land(1.3);
+    };
 
     // World overlay state. For a One World the data carries `areas` and the
     // overlay is a layer group.
@@ -1944,6 +2077,11 @@ $(document).ready(function () {
             applyBboxFromParent(event.data.bounds);
         }
 
+        // The parts of the map the Explorer page covers (main.js)
+        if (event.data && event.data.type === 'mapInsets') {
+            setMapInsets(event.data.insets);
+        }
+
         // Earth / Moon / Mars picked in the settings modal
         if (event.data && event.data.type === 'changeBody') {
             changeBody(event.data.body);
@@ -1969,7 +2107,7 @@ $(document).ready(function () {
                 [data.min_lat, data.min_lon],
                 [data.max_lat, data.max_lon]
             );
-            map.fitBounds(bounds, { padding: [50, 50] });
+            map.fitBounds(bounds, framing(50));
 
             // Auto-enable the overlay
             if (!worldOverlayEnabled) {
@@ -2032,7 +2170,7 @@ $(document).ready(function () {
                 }
                 if (globalThis.arnisShouldFit(worldPath, oneWorldFittedPath, event.data.refit)) {
                     var bounds = oneWorldBounds(areas);
-                    if (bounds) map.fitBounds(bounds, { padding: [50, 50] });
+                    if (bounds) map.fitBounds(bounds, framing(50));
                 }
             }
             oneWorldFittedPath = areas.length > 0 ? worldPath : null;
@@ -2926,9 +3064,7 @@ $(document).ready(function () {
                 // A live session plays Earth until it ends.
                 if (liveActive) return;
                 var i = BODY_CYCLE.indexOf(currentBody);
-                changeBody(BODY_CYCLE[(i + 1) % BODY_CYCLE.length]);
-                // The parent gates Earth-only settings off this.
-                window.parent.postMessage({ type: 'bodyChanged', body: currentBody }, '*');
+                switchBody(BODY_CYCLE[(i + 1) % BODY_CYCLE.length]);
             });
 
         _bodyToggleBtn = btn;
@@ -3325,9 +3461,9 @@ $(document).ready(function () {
 
         var onlyMarker = drawnItems.getLayers().length == 1 && drawnItems.getLayers()[0] instanceof L.Marker;
         if (!e.geojson && !onlyMarker) {
-            map.fitBounds(bounds.getBounds());
+            map.fitBounds(bounds.getBounds(), framing());
         } else if (onlyMarker) {
-            map.panTo(drawnItems.getLayers()[0].getLatLng());
+            map.panTo(framedCenter(drawnItems.getLayers()[0].getLatLng(), map.getZoom()));
         }
 
         refreshBboxHandles();
@@ -3348,9 +3484,9 @@ $(document).ready(function () {
 
         syncSelection();
         if (areas.length) {
-            map.fitBounds(bounds.getBounds());
+            map.fitBounds(bounds.getBounds(), framing());
         } else if (drawnItems.getLayers().length == 1) {
-            map.panTo(drawnItems.getLayers()[0].getLatLng());
+            map.panTo(framedCenter(drawnItems.getLayers()[0].getLatLng(), map.getZoom()));
         }
 
         refreshBboxHandles();
@@ -3358,7 +3494,7 @@ $(document).ready(function () {
 
     map.on('draw:edited', function (e) {
         syncSelection();
-        map.fitBounds(bounds.getBounds());
+        map.fitBounds(bounds.getBounds(), framing());
     });
 
     // Note: leaflet.draw's edit and delete modes are both disabled (always-on
@@ -3391,7 +3527,7 @@ $(document).ready(function () {
         if (is_valid) {
             rsidebar.hide();
             $('#create-geojson a').toggleClass('enabled');
-            map.fitBounds(bounds.getBounds());
+            map.fitBounds(bounds.getBounds(), framing());
         }
     });
     $('button#clear').on('click', function (evt) {

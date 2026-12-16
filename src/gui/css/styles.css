@@ -1366,9 +1366,10 @@ body.map-first .container {
   padding: 0;
 }
 
+/* The map fills the window edge to edge. */
 body.map-first .flex-container {
   position: absolute;
-  inset: 6px;
+  inset: 0;
   margin: 0;
   min-height: 0;
   display: block;
@@ -1379,14 +1380,19 @@ body.map-first .map-box {
   inset: 0;
   width: auto;
   min-height: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+body.map-first .map-container {
+  border-radius: 0;
 }
 
 /* The logo is the title: centred on the window at the top, level with the control card, no box
-   behind it. A click opens the Arnis site (its link); on hover the version shows under it
-   (main.js sets data-version). */
+   behind it. A click opens the Arnis site (its link); pointed at, it lifts a little. */
 body.map-first .row {
   position: absolute;
-  top: 18px;
+  top: 12px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 5;
@@ -1404,28 +1410,19 @@ body.map-first #arnis-logo {
   padding: 0;
   image-rendering: pixelated;
   filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.7));
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.25s ease;
 }
 
-body.map-first .row a::after {
-  content: attr(data-version);
-  position: absolute;
-  top: 100%;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 1px 8px;
-  border-radius: 4px;
-  background: rgba(30, 30, 30, 0.9);
-  color: #f2f2f2;
-  font-size: 11px;
-  line-height: 16px;
-  white-space: nowrap;
-  opacity: 0;
-  transition: opacity 0.15s;
-  pointer-events: none;
+body.map-first .row a:hover #arnis-logo,
+body.map-first .row a:focus-visible #arnis-logo {
+  transform: translateY(-2px) scale(1.04);
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.6));
 }
 
-body.map-first .row a:hover::after {
-  opacity: 1;
+@media (prefers-reduced-motion: reduce) {
+  body.map-first #arnis-logo {
+    transition: none;
+  }
 }
 
 /* The controls: one stack of cards on the map's right, under the city search */
@@ -1439,9 +1436,11 @@ body.map-first .controls-box {
   overflow-y: auto;
 }
 
+/* The map's tools and search wear the same outline (map-controls.css --map-border). */
 body.map-first .controls-content {
   height: auto;
   padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 10px;
   background: #2a2a2a; /* opaque: the cell grid and labels must not show through */
   color: var(--ui-text, #f2f2f2);
@@ -1465,13 +1464,12 @@ body.map-first .one-world-status:not(.is-warn):not(.is-error) {
 }
 
 /* The footer: the search bar's box (same height, row, fill, radius and font size; map-controls.css) but
-   narrow and centred in the window, quiet until pointed at. Bottom is the search bar's: its 12 px
-   inside the 6 px map inset. */
+   narrow and centred in the window, quiet until pointed at. Bottom is the search bar's 12 px. */
 body.map-first .footer {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: 18px;
+  bottom: 12px;
   z-index: 5;
   box-sizing: border-box;
   display: flex;
