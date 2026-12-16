@@ -283,6 +283,8 @@ struct Facts {
     /// Per column and row: its face cell is an opening.
     open: Vec<Vec<bool>>,
     any_open: Vec<bool>,
+    /// The blocks the relief puts right behind glass.
+    backing: FnvHashSet<u16>,
 }
 
 fn is_air(relief: &Relief, v: u16) -> bool {
@@ -341,12 +343,24 @@ impl Facts {
             })
             .collect();
         let any_open = open.iter().map(|o| o.iter().any(|&b| b)).collect();
+        let mut backing = FnvHashSet::default();
+        for a in 0..cols + 2 * m {
+            for y in 0..rows {
+                for l in relief.d_min + 1..=relief.d_max {
+                    let (v, w) = (relief.at(a, y, l), relief.at(a, y, l - 1));
+                    if name_of(relief, v).contains("glass") && is_full(name_of(relief, w)) {
+                        backing.insert(w);
+                    }
+                }
+            }
+        }
         Facts {
             sig,
             run_len,
             run_id,
             open,
             any_open,
+            backing,
         }
     }
 }
@@ -746,6 +760,37 @@ impl Plan {
                     .zip(&facts.open[b.u])
                     .any(|(x, y)| *x && *y)
         };
+        // Rows where the prouder face's backing shows at its side, seen past the other's front.
+        let shows = |a: Shown, b: Shown| {
+            let (p, q) = if a.t > b.t { (a, b) } else { (b, a) };
+            let k = p.t - q.t;
+            if k == 0 || (a.c - b.c).abs() != 1 {
+                return 0;
+            }
+            let (ap, aq) = (p.u + relief.margin, q.u + relief.margin);
+            let side = |y: usize| {
+                for d in 1..=-relief.d_min {
+                    let vq = if k - d > relief.d_max {
+                        0
+                    } else {
+                        relief.at(aq, y, k - d)
+                    };
+                    let nq = name_of(&relief, vq);
+                    if is_full(nq) || nq.contains("glass") {
+                        return false;
+                    }
+                    let vp = relief.at(ap, y, -d);
+                    if facts.backing.contains(&vp) {
+                        return true;
+                    }
+                    if is_full(name_of(&relief, vp)) {
+                        return false;
+                    }
+                }
+                false
+            };
+            (0..relief.rows).filter(|&y| side(y)).count()
+        };
         // A two-deep join of pieces across an opening: one face moves one, once, never ahead.
         let unmoved = shown.clone();
         for i in 0..shown.len().saturating_sub(1) {
@@ -782,7 +827,15 @@ impl Plan {
             let splits = shown
                 .get(other)
                 .is_some_and(|&o| (o.t - s.t).abs() >= 2 && opening(o, s));
-            if !rank((k, d)).0 && !splits {
+            // Only where fewer rows then show a backing at the moved face's two sides.
+            let around = |s: Shown| -> usize {
+                [k.wrapping_sub(1), k + 1]
+                    .iter()
+                    .filter_map(|&n| shown.get(n))
+                    .map(|&n| shows(s, n))
+                    .sum()
+            };
+            if !rank((k, d)).0 && !splits && around(s) < around(shown[k]) {
                 shown[k] = s;
             }
         }

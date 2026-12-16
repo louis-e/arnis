@@ -1422,3 +1422,44 @@ fn one_to_one_relief_columns_follow_their_place_along_the_front() {
     let us: Vec<usize> = p.unwrap().shown().iter().map(|s| s.u).collect();
     assert_eq!(us, (0..columns).collect::<Vec<_>>());
 }
+
+#[test]
+fn a_join_is_spread_only_where_fewer_rows_then_show_a_backing() {
+    // The front steps two back between x 109 and 110; black is what stands behind glass.
+    let front = [(100.6, 100.4), (110.5, 100.4), (110.5, 98.4), (131.6, 98.4)];
+    let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+    let mut ring = nodes.clone();
+    ring.extend([(131, 85), (100, 85), nodes[0]]);
+    let columns = lay::wall_columns(&front, (0.0, 31.0));
+    let layers = (D[1] - D[0] + 1) as usize;
+    let at = |u: usize, y: usize, d: i32| ((u + 1) * ROWS + y) * layers + (d - D[0]) as usize;
+    const BLACK: u32 = 7;
+    let plan = |cells: &[u32]| {
+        let text = relief_text_cells(columns, 31.0, 31.0, "", cells);
+        let mut palette = PALETTE.to_vec();
+        palette.push("minecraft:black_concrete");
+        let text = text.replace(&format!("{PALETTE:?}"), &format!("{palette:?}"));
+        let r = Relief::read(&gz(&text), true).unwrap();
+        let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+        let t = |c: i32| p.shown().iter().find(|s| s.c == c).unwrap().t;
+        (t(108), t(109), t(110))
+    };
+    let window = |cells: &mut Vec<u32>, u: usize, face: u32, back: [u32; 2]| {
+        for y in 2..7 {
+            cells[at(u, y, 0)] = face;
+            cells[at(u, y, -1)] = back[0];
+            cells[at(u, y, -2)] = back[1];
+        }
+    };
+    // A window pair across the join, black behind its glass: the step shows it on every row.
+    let mut cells = front_cells(columns, 1, AIR_V);
+    window(&mut cells, 8, AIR_V, [GLASS, BLACK]);
+    window(&mut cells, 9, AIR_V, [GLASS, BLACK]);
+    assert_eq!(plan(&cells), (100, 99, 98));
+    // The outer window's side shows nothing, but moved it would bare its neighbour's black.
+    let mut cells = front_cells(columns, 1, AIR_V);
+    window(&mut cells, 7, GLASS, [BLACK, AIR_V]);
+    window(&mut cells, 8, AIR_V, [GLASS, 0]);
+    window(&mut cells, 9, AIR_V, [GLASS, BLACK]);
+    assert_eq!(plan(&cells), (100, 100, 98));
+}
