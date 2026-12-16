@@ -3,9 +3,7 @@
 mod lay;
 
 pub(crate) use lay::Plan;
-pub(super) use lay::{
-    front_holds, off_grid, on_ring, wall_columns, MAX_ANGLE_DEG, MAX_ANGLE_EXACT_DEG,
-};
+pub(super) use lay::{front_holds, off_grid, on_ring, wall_columns, MAX_ANGLE_DEG};
 
 use crate::block_definitions::BlockWithProperties;
 use serde::Deserialize;

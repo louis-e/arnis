@@ -8,10 +8,8 @@ use fastnbt::Value;
 use fnv::{FnvHashMap, FnvHashSet};
 use std::sync::Arc;
 
-/// Steepest a front may run off the grid with columns left out; past it openings go.
-pub(crate) const MAX_ANGLE_DEG: f64 = 40.0;
-/// The same where the list offers the relief in the wall's own width, laid one to one.
-pub(crate) const MAX_ANGLE_EXACT_DEG: f64 = 45.0;
+/// Steepest a front may run off the grid and take its relief, columns left out or not.
+pub(crate) const MAX_ANGLE_DEG: f64 = 45.0;
 /// A segment of the front further than this cosine off the front's line is a return.
 const FRONT_COS: f64 = 0.8;
 /// What runs this many columns along the wall is carried round a step; a sill or a head is not.
@@ -309,6 +307,10 @@ fn is_air(relief: &Relief, v: u16) -> bool {
 
 fn name_of(relief: &Relief, v: u16) -> &str {
     relief.kind(v).map_or("air", |k| k.name.as_str())
+}
+
+fn opening(name: &str) -> bool {
+    name == "air" || OPENING.iter().any(|w| name.contains(w))
 }
 
 fn is_full(name: &str) -> bool {
@@ -668,38 +670,50 @@ impl Plan {
         }
         // As wide as the wall: every segment's columns one to one, nothing left out.
         let exact = count == relief.columns;
+        // As wide as the wall, each segment takes the next relief columns, one for each of its own.
+        let (mut next, mut taken) = (0usize, FnvHashSet::default());
         for (si, seg) in with_cols.iter().enumerate() {
-            let (mut lo, mut hi) = (seg.s0.min(seg.s1), seg.s0.max(seg.s1));
-            if seg.front {
-                if fronts.first() == Some(&si) {
-                    lo = f64::NEG_INFINITY;
-                }
-                if fronts.last() == Some(&si) {
-                    hi = f64::INFINITY;
-                }
-            }
-            let r: Vec<usize> = (0..relief.columns)
-                .filter(|&u| lo - 1e-6 <= along[u] && along[u] < hi - 1e-6)
-                .collect();
-            let (Some(&r0), Some(&r1)) = (r.first(), r.last()) else {
-                continue;
-            };
-            // A segment takes the world columns over its relief columns, the ends to the span's.
-            let half = (relief.span.1 - relief.span.0) / (2 * relief.columns) as f64;
-            let from = if r0 == 0 {
-                relief.span.0
+            let (keep, r) = if exact {
+                let keep: Vec<usize> = (0..seg.cols.len())
+                    .filter(|&j| in_span(relief.span, seg.s[j]) && taken.insert(seg.cols[j]))
+                    .collect();
+                let r: Vec<usize> = (next..next + keep.len()).collect();
+                next += keep.len();
+                (keep, r)
             } else {
-                along[r0] - half
+                let (mut lo, mut hi) = (seg.s0.min(seg.s1), seg.s0.max(seg.s1));
+                if seg.front {
+                    if fronts.first() == Some(&si) {
+                        lo = f64::NEG_INFINITY;
+                    }
+                    if fronts.last() == Some(&si) {
+                        hi = f64::INFINITY;
+                    }
+                }
+                let r: Vec<usize> = (0..relief.columns)
+                    .filter(|&u| lo - 1e-6 <= along[u] && along[u] < hi - 1e-6)
+                    .collect();
+                let (Some(&r0), Some(&r1)) = (r.first(), r.last()) else {
+                    continue;
+                };
+                // A segment takes the world columns over its relief columns, the ends to the span's.
+                let half = (relief.span.1 - relief.span.0) / (2 * relief.columns) as f64;
+                let from = if r0 == 0 {
+                    relief.span.0
+                } else {
+                    along[r0] - half
+                };
+                let to = if r1 + 1 == relief.columns {
+                    relief.span.1
+                } else {
+                    along[r1] + half
+                };
+                let keep: Vec<usize> = (0..seg.cols.len())
+                    .filter(|&j| in_span((from, to), seg.s[j]))
+                    .collect();
+                (keep, r)
             };
-            let to = if r1 + 1 == relief.columns {
-                relief.span.1
-            } else {
-                along[r1] + half
-            };
-            let keep: Vec<usize> = (0..seg.cols.len())
-                .filter(|&j| in_span((from, to), seg.s[j]))
-                .collect();
-            if keep.is_empty() {
+            if keep.is_empty() || r.is_empty() {
                 tally.left_out_open += r.iter().filter(|&&u| facts.any_open[u]).count();
                 continue;
             }
@@ -734,7 +748,8 @@ impl Plan {
         }
         let used: FnvHashSet<usize> = shown.iter().map(|s| s.u).collect();
         tally.shown = used.len();
-        tally.exact = exact;
+        // Said only when it holds: every relief column once, on as many world columns.
+        tally.exact = exact && used.len() == relief.columns && shown.len() == relief.columns;
         for w in shown.windows(2) {
             let dt = (w[1].t - w[0].t).abs();
             if dt > 0 {
@@ -888,7 +903,8 @@ impl Plan {
     ) {
         let relief = &*self.relief;
         let f = self.frame;
-        self.rebuild_plain(editor, base, rim);
+        // Every cell is worked out before any is written, so a fault leaves the world as it was.
+        let plain = self.rebuild_plain(editor, base, rim);
         let mut laid: Laying = Vec::new();
         let put = |laid: &mut Laying, c: i32, t: i32, a: usize, from: i32| {
             for d in from.max(relief.d_min)..=relief.d_max {
@@ -914,23 +930,24 @@ impl Plan {
             })
         };
         mine(&mut laid);
-        write(editor, &laid);
-        let mut fills = self.closings(editor, base);
+        let mut fills = self.closings(editor, base, &laid);
         mine(&mut fills);
-        write(editor, &fills);
-        laid.extend(fills);
         let mut parts = self.raised(base);
         mine(&mut parts);
-        write(editor, &parts);
-        laid.extend(parts);
-        let joins = joined(&laid);
-        write(editor, &joins);
+        let mut all = laid;
+        all.extend(fills);
+        all.extend(parts);
+        let joins = joined(&all);
+        for cells in [&plain, &all, &joins] {
+            write(editor, cells);
+        }
     }
 
-    /// The shell's outer two cells under the eave in the relief's wall block, its windows kept.
-    fn rebuild_plain(&self, editor: &mut WorldEditor, base: i32, rim: &[(i32, i32)]) {
+    /// The shell's wall ring under the eave in the relief's wall block, its windows kept.
+    fn rebuild_plain(&self, editor: &WorldEditor, base: i32, rim: &[(i32, i32)]) -> Laying {
         let relief = &*self.relief;
         let top = relief.eave + if relief.flat { 2 } else { 0 };
+        let mut out = Vec::new();
         for &(x, z) in rim {
             for row in 0..top {
                 let y = base + row;
@@ -950,29 +967,28 @@ impl Plan {
                     _ => &relief.wall,
                 };
                 if paint.block != block {
-                    editor.set_block_with_properties_absolute(
-                        paint.clone(),
-                        x,
-                        y,
-                        z,
-                        None,
-                        Some(&[]),
-                    );
+                    out.push(((x, y, z), Some(paint.clone())));
                 }
             }
         }
+        out
     }
 
     /// Closes every step behind the prouder face and carries courses before the plane round it.
-    fn closings(&self, editor: &WorldEditor, base: i32) -> Laying {
+    fn closings(&self, editor: &WorldEditor, base: i32, front: &Laying) -> Laying {
         let relief = &*self.relief;
         let f = self.frame;
         let m = relief.margin;
+        let under: FnvHashMap<(i32, i32, i32), bool> =
+            front.iter().map(|(p, b)| (*p, b.is_none())).collect();
         let air_at = |laid: &Laying, x: i32, y: i32, z: i32| {
-            // What this pass already set counts, so nothing is set twice.
+            // This pass, then the front not yet written, then the world.
             match laid.iter().rev().find(|(p, _)| *p == (x, y, z)) {
                 Some((_, b)) => b.is_none(),
-                None => editor.get_block_absolute(x, y, z).is_none_or(|b| b == AIR),
+                None => match under.get(&(x, y, z)) {
+                    Some(&air) => air,
+                    None => editor.get_block_absolute(x, y, z).is_none_or(|b| b == AIR),
+                },
             }
         };
         let mut out: Laying = Vec::new();
@@ -991,7 +1007,8 @@ impl Plan {
                 .rev()
                 .find(|&y| !is_air(relief, face(y)))
                 .map_or(0, |y| y + 1);
-            for d in 1..=k {
+            // Never past the relief's own depth into the building.
+            for d in 1..=k.min(-relief.d_min) {
                 let (x, z) = f.cell(p.c, p.t - d);
                 // Over the eave a cell closes the parapet's end; deeper it stood as a strip.
                 let top = if d > 1 {
@@ -1008,6 +1025,8 @@ impl Plan {
                     } else if glass(v) && (d < k || glass(relief.at(aq, y, 0))) {
                         // A window across the step or open to its side: its glass follows.
                         out.push(((x, wy, z), turned(relief, v, f.q, 0)));
+                    } else if opening(name_of(relief, v)) {
+                        // Behind a door or an arch the way stays open.
                     } else if (d >= 2 || d < k) && air_at(&out, x, wy, z) {
                         out.push(((x, wy, z), Some(relief.wall.clone())));
                     }

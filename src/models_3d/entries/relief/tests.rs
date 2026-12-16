@@ -254,8 +254,7 @@ fn a_turned_front_turns_its_blocks() {
 }
 
 #[test]
-fn at_a_step_the_wall_is_closed_and_the_cornice_carried_round() {
-    // The layer behind the face owned air: only the closings can fill it.
+fn at_a_step_the_cornice_is_carried_round() {
     let (front, nodes, ring) = wall(31.0, 30.0);
     let text = relief_text_behind(31, 31.0, 31.0, "", AIR_V);
     let open = Arc::new(Relief::read(&gz(&text), true).unwrap());
@@ -268,13 +267,6 @@ fn at_a_step_the_wall_is_closed_and_the_cornice_carried_round() {
             continue;
         }
         let (hi, lo) = if a.t > b.t { (a, b) } else { (b, a) };
-        // Behind the prouder face, where its side meets the street, nothing open under the eave.
-        for d in 1..hi.t - lo.t {
-            for y in 0..EAVE as i32 {
-                let cell = (hi.c, 10 + y, hi.t - d);
-                assert!(w.contains_key(&cell), "open behind a step at {cell:?}");
-            }
-        }
         // The cornice before both runs on through the further-back column's line.
         for t in lo.t + 2..=hi.t + 1 {
             let cell = (lo.c, 10 + EAVE as i32, t);
@@ -726,8 +718,13 @@ fn a_step_of_any_depth_is_closed_and_glass_across_it_follows() {
         for d in 1..=k {
             for y in 0..EAVE as i32 {
                 let cell = w.get(&(c, 10 + y, t - d)).map(String::as_str);
-                // Glass where the window meets the street or another window across the step.
-                let window = u % 4 >= 2 && (2..7).contains(&y) && (d < k || (u + 1) % 4 >= 2);
+                // Glass where the window meets the street or another window across the step;
+                // behind it, beside the further face, the way inside stays open.
+                let glazed = u % 4 >= 2 && (2..7).contains(&y);
+                let window = glazed && (d < k || (u + 1) % 4 >= 2);
+                if glazed && !window {
+                    continue;
+                }
                 match window {
                     true => assert_eq!(cell, Some("glass"), "{u} {d} {y}"),
                     false => assert!(cell.is_some(), "open behind {u} at {d} {y}"),
@@ -858,4 +855,75 @@ fn a_ring_wound_the_other_way_from_another_node_lays_the_same_front() {
     };
     assert_eq!(cells(&a), cells(&b));
     assert_eq!(laid(&a), laid(&b));
+}
+
+#[test]
+fn a_relief_as_wide_as_a_front_of_several_nodes_lays_each_wall_column_once() {
+    let fronts: [&[(f64, f64)]; 3] = [
+        &[(100.6, 100.4), (112.4, 100.4), (131.6, 100.4)],
+        &[
+            (100.6, 100.4),
+            (107.3, 100.4),
+            (112.4, 100.4),
+            (119.85, 100.4),
+            (131.6, 100.4),
+        ],
+        &[
+            (100.6, 100.4),
+            (109.7, 100.4),
+            (109.7, 98.2),
+            (124.15, 98.2),
+            (131.6, 98.2),
+        ],
+    ];
+    for front in fronts {
+        let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+        let mut ring = nodes.clone();
+        ring.extend([(131, 85), (100, 85), nodes[0]]);
+        let wall = lay::wall_columns(front, (0.0, 31.0));
+        let r = Relief::read(&gz(&relief_text_over(wall, 31.0, 31.0, "")), true).unwrap();
+        let p = Plan::new(Arc::new(r), front, &nodes, &ring).unwrap();
+        let cols: Vec<i32> = p.shown().iter().map(|s| s.c).collect();
+        let us: Vec<usize> = p.shown().iter().map(|s| s.u).collect();
+        assert_eq!(
+            cols,
+            (101..101 + wall as i32).collect::<Vec<_>>(),
+            "{front:?}"
+        );
+        assert_eq!(us, (0..wall).collect::<Vec<_>>(), "{front:?}");
+        assert!(p.tally.exact, "{front:?}");
+    }
+}
+
+#[test]
+fn a_deep_step_leaves_a_door_open_and_closes_nothing_past_the_reliefs_depth() {
+    let text = relief_text_behind(10, 10.0, 10.0, "", AIR_V);
+    let open = Arc::new(Relief::read(&gz(&text), true).unwrap());
+    let (front, nodes, ring) = wall(10.0, 0.0);
+    let p = Plan::new(open, &front, &nodes, &ring).unwrap();
+    let (c0, t0) = (p.shown()[0].c, p.shown()[0].t);
+    // The door stands in column 5, two before column 6; column 2 four before column 3.
+    let ts = [0, 0, 0, -4, -4, -4, -6, -6, -6, -6];
+    let shown = (0..10)
+        .map(|u| Shown {
+            c: c0 + u as i32,
+            u,
+            t: t0 + ts[u],
+        })
+        .collect();
+    let w = laid(&p.with_shown(shown));
+    let door = (c0 + 5, t0 - 4);
+    for y in 0..2 {
+        assert!(
+            !w.contains_key(&(door.0, 10 + y, door.1 - 1)),
+            "door row {y}"
+        );
+    }
+    assert!(w.contains_key(&(door.0, 12, door.1 - 1)));
+    // The relief reaches two layers behind its face; nothing deeper.
+    for y in 0..EAVE as i32 {
+        for d in 3..=4 {
+            assert!(!w.contains_key(&(c0 + 2, 10 + y, t0 - d)), "{y} {d}");
+        }
+    }
 }

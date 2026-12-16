@@ -967,14 +967,13 @@ fn the_width_the_wall_has_is_fetched_alone_and_laid_one_to_one() {
         (vec![8_833], false)
     );
     assert_eq!(asked.load(Ordering::SeqCst), 0);
-    // Past the limit for columns left out only the wall's own width is laid.
+    // At 44 degrees the wall's own width, else a wider one with columns left out.
     let args = world_turned(TURN + 44.0);
     let front = front_in(&args);
-    assert!(relief::off_grid(front[0], front[1]) > relief::MAX_ANGLE_DEG);
     let wall = relief::wall_columns(&front, (0.0, 11.0));
     for (way, widths, laid) in [
         (8_834, [wall, wall + 1], true),
-        (8_835, [wall + 1, wall + 2], false),
+        (8_835, [wall + 1, wall + 2], true),
     ] {
         let files: Vec<_> = widths.iter().map(|&c| width(c)).collect();
         let (home, asked) = serve_any(files.iter().map(|f| f.1.clone()).collect());

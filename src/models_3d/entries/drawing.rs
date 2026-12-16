@@ -412,13 +412,8 @@ fn lay_relief(
         .iter()
         .filter(fits)
         .min_by_key(|v| v.columns);
-    let exact = variant.is_some_and(|v| v.columns.is_some() && v.columns == wall);
     let off = relief::off_grid(floats[0], floats[floats.len() - 1]);
-    let limit = match exact {
-        true => relief::MAX_ANGLE_EXACT_DEG,
-        false => relief::MAX_ANGLE_DEG,
-    };
-    if off > limit {
+    if off > relief::MAX_ANGLE_DEG {
         return Err(format!(
             "its front runs {off:.0} degrees off the block grid"
         ));
