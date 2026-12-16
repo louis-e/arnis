@@ -680,11 +680,18 @@ impl Plan {
                     .collect()
             })
             .collect();
-        let placed: Vec<(f64, usize)> = keeps
+        let mut placed: Vec<(f64, usize, usize)> = keeps
             .iter()
             .enumerate()
             .flat_map(|(si, keep)| keep.iter().map(move |&j| (si, j)))
-            .map(|(si, j)| (with_cols[si].s[j], si))
+            .map(|(si, j)| (with_cols[si].s[j], si, j))
+            .collect();
+        placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // One to one, relief columns go out in order of place along the front.
+        let rank: FnvHashMap<(usize, usize), usize> = placed
+            .iter()
+            .enumerate()
+            .map(|(u, &(_, si, j))| ((si, j), u))
             .collect();
         let nearest = |u: usize| {
             placed
@@ -693,16 +700,13 @@ impl Plan {
                 .map(|p| p.1)
         };
         let shares: Vec<Option<usize>> = (0..relief.columns).map(nearest).collect();
-        let mut next = 0usize;
         for (si, seg) in with_cols.iter().enumerate() {
             let keep = keeps[si].clone();
             if keep.is_empty() {
                 continue;
             }
             let r: Vec<usize> = if exact {
-                let r = (next..next + keep.len()).collect();
-                next += keep.len();
-                r
+                keep.iter().map(|&j| rank[&(si, j)]).collect()
             } else {
                 let r: Vec<usize> = (0..relief.columns)
                     .filter(|&u| shares[u] == Some(si))

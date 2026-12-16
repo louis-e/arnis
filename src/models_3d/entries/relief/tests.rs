@@ -1382,3 +1382,33 @@ fn a_recess_behind_a_thin_face_stays_and_rows_left_to_the_generator_are_closed()
         assert!(w.contains_key(&(c, 10 + y, t - 2)), "{y}");
     }
 }
+
+#[test]
+fn one_to_one_relief_columns_follow_their_place_along_the_front() {
+    // The second piece runs back past the first one's start.
+    let front = [(100.6, 100.4), (104.4, 100.4), (96.6, 98.4), (131.6, 98.4)];
+    let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+    let mut ring = nodes.clone();
+    ring.extend([(131, 85), (96, 85), nodes[0]]);
+    let columns = lay::wall_columns(&front, (-1.5, 30.5));
+    let along: Vec<String> = (0..columns)
+        .map(|u| format!("{:.2}", u as f64 * 31.0 / (columns - 1) as f64 - 1.0))
+        .collect();
+    let text = relief_text_over(columns, 31.0, 31.0, "");
+    let i = text.find("\"along_m\": [").unwrap();
+    let j = i + text[i..].find(']').unwrap();
+    let text = format!(
+        "{}\"along_m\": [{}{}",
+        &text[..i],
+        along.join(","),
+        &text[j..]
+    );
+    let p = Plan::new(
+        Arc::new(Relief::read(&gz(&text), true).unwrap()),
+        &front,
+        &nodes,
+        &ring,
+    );
+    let us: Vec<usize> = p.unwrap().shown().iter().map(|s| s.u).collect();
+    assert_eq!(us, (0..columns).collect::<Vec<_>>());
+}
