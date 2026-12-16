@@ -1,5 +1,5 @@
 //! Orchestrates 3D-model substitution: 3DMR → Wikidata → catalogue, each leaving what an
-//! earlier one claimed.
+//! earlier one claimed, and all of them what a landmark or a building entry holds.
 
 use crate::args::Args;
 use crate::coordinate_system::geographic::LLBBox;
@@ -16,21 +16,23 @@ pub struct Models3dPipeline {
 }
 
 impl Models3dPipeline {
-    /// `already_suppressed` holds elements a landmark model already claims.
+    /// No model takes what a landmark claims or an entry holds; only the former is suppressed.
     pub fn prescan(
         elements: &[ProcessedElement],
         args: &Args,
         already_suppressed: &HashSet<(&'static str, u64)>,
+        held: &HashSet<(&'static str, u64)>,
         llbbox: LLBBox,
     ) -> Self {
-        let three_dmr = three_dmr::prescan(elements, already_suppressed, args.rotation);
-
-        let mut combined: HashSet<(&'static str, u64)> = already_suppressed.clone();
+        let mut combined: HashSet<(&'static str, u64)> =
+            already_suppressed.union(held).copied().collect();
+        let three_dmr = three_dmr::prescan(elements, &combined, args.rotation);
         combined.extend(three_dmr.suppressed_ids.iter().copied());
         let wikidata = wikidata::prescan(elements, &combined, args.rotation, args.scale);
         combined.extend(wikidata.suppressed_ids.iter().copied());
         let catalogue = catalogue::prescan(elements, &combined, llbbox, args);
         combined.extend(catalogue.suppressed_ids.iter().copied());
+        combined.retain(|key| !held.contains(key) || already_suppressed.contains(key));
 
         Self {
             three_dmr,
@@ -98,6 +100,18 @@ fn split_indices(indices: &[usize], counts: [usize; 2]) -> [Vec<usize>; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_entry_holds_is_claimed_and_not_suppressed() {
+        use clap::Parser;
+        let args = Args::parse_from(["arnis", "--bbox=40.7432,-73.9983,40.7454,-73.9953"]);
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let replaced: HashSet<(&'static str, u64)> = [("way", 1), ("way", 2)].into();
+        let held: HashSet<(&'static str, u64)> = [("way", 2), ("way", 3)].into();
+        let pipeline = Models3dPipeline::prescan(&[], &args, &replaced, &held, llbbox);
+        assert_eq!(pipeline.suppressed(), &replaced);
+        assert_eq!(pipeline.placement_count(), 0);
+    }
 
     #[test]
     fn catalogue_placements_follow_those_of_3dmr_and_wikidata() {

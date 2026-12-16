@@ -420,6 +420,447 @@ fn map_structure_block(name: &str) -> Option<BlockWithProperties> {
     Some(BlockWithProperties::new(block, parse_state(name)))
 }
 
+/// Families of blocks no drawing may hold, in the table or not: they act on the world.
+const ACTING: [&str; 21] = [
+    "lava",
+    "barrier",
+    "bedrock",
+    "tnt",
+    "command_block",
+    "structure_",
+    "jigsaw",
+    "spawner",
+    "portal",
+    "gateway",
+    "piston",
+    "infested_",
+    "frogspawn",
+    "turtle_egg",
+    "sniffer_egg",
+    "dried_ghast",
+    "_cauldron",
+    "dragon_egg",
+    "respawn_anchor",
+    "sculk",
+    "vault",
+];
+/// The same, by their whole name; a dry sponge drains the water around it.
+const ACTING_NAMED: [&str; 8] = [
+    "fire",
+    "soul_fire",
+    "frosted_ice",
+    "redstone_block",
+    "redstone_torch",
+    "redstone_wall_torch",
+    "observer",
+    "sponge",
+];
+/// Blocks a falling block drops through.
+const GIVES_WAY: [&str; 16] = [
+    "water",
+    "short_grass",
+    "tall_grass",
+    "fern",
+    "large_fern",
+    "dead_bush",
+    "vine",
+    "glow_lichen",
+    "seagrass",
+    "tall_seagrass",
+    "snow",
+    "light",
+    "structure_void",
+    "nether_sprouts",
+    "crimson_roots",
+    "warped_roots",
+];
+/// Families a drawing may not hold beyond the table: they keep data beside their state.
+const KEEPS_DATA: [&str; 31] = [
+    "sign",
+    "banner",
+    "_bed",
+    "shulker_box",
+    "_head",
+    "skull",
+    "chest",
+    "barrel",
+    "furnace",
+    "smoker",
+    "hopper",
+    "dropper",
+    "dispenser",
+    "brewing_stand",
+    "beacon",
+    "bell",
+    "lectern",
+    "jukebox",
+    "campfire",
+    "enchanting_table",
+    "conduit",
+    "beehive",
+    "bee_nest",
+    "decorated_pot",
+    "chiseled_bookshelf",
+    "suspicious_",
+    "crafter",
+    "comparator",
+    "daylight_detector",
+    "creaking_heart",
+    "test_",
+];
+/// Blocks whose look is their age: a drawing cannot hold them at any other age than a seedling's.
+const AGED: [&str; 13] = [
+    "wheat",
+    "carrots",
+    "potatoes",
+    "beetroots",
+    "nether_wart",
+    "cocoa",
+    "sweet_berry_bush",
+    "melon_stem",
+    "pumpkin_stem",
+    "torchflower_crop",
+    "pitcher_crop",
+    "chorus_flower",
+    "bamboo",
+];
+/// States a drawing's block keeps, beside `level` on water and light and `lit` on lamps and candles.
+const KEPT_STATES: [&str; 28] = [
+    "facing",
+    "axis",
+    "half",
+    "type",
+    "shape",
+    "hinge",
+    "open",
+    "part",
+    "rotation",
+    "north",
+    "east",
+    "south",
+    "west",
+    "up",
+    "down",
+    "attachment",
+    "face",
+    "layers",
+    "hanging",
+    "persistent",
+    "waterlogged",
+    "vertical_direction",
+    "thickness",
+    "in_wall",
+    "candles",
+    "pickles",
+    "flower_amount",
+    "bites",
+];
+/// Most characters of a block's name, most states of it, most characters of a state's key or value.
+const MAX_NAME: usize = 64;
+const MAX_STATES: usize = 16;
+const MAX_STATE_WORD: usize = 32;
+/// The blocks of the oldest game version that takes a block by its name, a line a name.
+const VANILLA: &str = include_str!("../../assets/minecraft/blocks_1_21_4.txt");
+/// Stands for a block beyond the table while a drawing is only judged.
+const UNNAMED: Block = Block::from_raw_id(u16::MAX);
+
+/// A drawing's block as this build takes it.
+struct Drawn<'a> {
+    name: &'a str,
+    /// The generator's own block of that name, where its table has one.
+    table: Option<Block>,
+    states: Vec<(&'a str, &'a str)>,
+}
+
+/// A drawing's block state `name[k=v,...]`: `None` is air, an error keeps the drawing out.
+fn drawing_block<'a>(name: &'a str) -> Result<Option<Drawn<'a>>, String> {
+    static TABLE: once_cell::sync::Lazy<HashMap<String, Block>> =
+        once_cell::sync::Lazy::new(|| {
+            let mut table = HashMap::new();
+            for block in (0..crate::block_definitions::FIRST_DRAWN_ID).map(Block::from_raw_id) {
+                // Ids of one name differ in a state they bring along; the drawing's own applies.
+                if let Some(name) = block.try_name() {
+                    table.entry(name.to_string()).or_insert(block);
+                }
+            }
+            table
+        });
+    static GAME: once_cell::sync::Lazy<std::collections::HashSet<&'static str>> =
+        once_cell::sync::Lazy::new(|| VANILLA.lines().collect());
+    let word = |w: &str, most: usize| {
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+        (1..=most).contains(&w.len()) && w.bytes().all(plain)
+    };
+    let (base, states) = match name.split_once('[') {
+        Some((base, states)) => (base, states.strip_suffix(']')),
+        None => (name, Some("")),
+    };
+    let base = base.strip_prefix("minecraft:").unwrap_or(base);
+    let states: Option<Vec<(&str, &str)>> = states.and_then(|s| {
+        let pairs = s.split(',').filter(|kv| !kv.is_empty());
+        pairs.map(|kv| kv.split_once('=')).collect()
+    });
+    // A way to face that is none cannot be turned with the drawing.
+    const SIDES: [&str; 4] = ["north", "east", "south", "west"];
+    let faces = |&(k, v): &(&str, &str)| match k {
+        "facing" => SIDES.contains(&v) || v == "up" || v == "down",
+        "axis" => ["x", "y", "z"].contains(&v),
+        "rotation" => v.parse::<u8>().is_ok_and(|r| r < 16),
+        "shape" => v
+            .strip_prefix("ascending_")
+            .is_none_or(|to| SIDES.contains(&to)),
+        _ => true,
+    };
+    let well_formed = word(base, MAX_NAME)
+        && states.as_ref().is_some_and(|s| {
+            let words = |(k, v): &(&str, &str)| word(k, MAX_STATE_WORD) && word(v, MAX_STATE_WORD);
+            s.len() <= MAX_STATES && s.iter().all(words) && s.iter().all(faces)
+        });
+    let Some(states) = states.filter(|_| well_formed) else {
+        return Err("it names a block in no form this build reads".to_string());
+    };
+    if matches!(base, "air" | "cave_air" | "void_air") {
+        return Ok(None);
+    }
+    let refused = || {
+        Err(format!(
+            "it names a block this build does not place ({base})"
+        ))
+    };
+    let state = |key: &str| states.iter().find(|&&(k, _)| k == key).map(|&(_, v)| v);
+    let flows = base == "water" && state("level").is_some_and(|level| level != "0");
+    let acts = ACTING.iter().any(|family| base.contains(family)) || ACTING_NAMED.contains(&base);
+    // A state the placer cannot turn with the drawing.
+    if acts || flows || state("orientation").is_some() || AGED.contains(&base) {
+        return refused();
+    }
+    let level_ok = state("level").is_none_or(|l| l.parse::<u8>().is_ok_and(|l| l <= 15));
+    if base == "light" && !level_ok {
+        return Err("it names a block in no form this build reads".to_string());
+    }
+    let table = TABLE.get(base).copied();
+    let passed = GAME.contains(base) && !KEEPS_DATA.iter().any(|family| base.contains(family));
+    if table.is_none() && !passed {
+        return refused();
+    }
+    let kept = |&(k, _): &(&str, &str)| match base {
+        // An invisible light only shines: its level and nothing else.
+        "light" => k == "level",
+        "water" => k == "level" || KEPT_STATES.contains(&k),
+        _ => KEPT_STATES.contains(&k) || (k == "lit" && lit_as_drawn(base)),
+    };
+    Ok(Some(Drawn {
+        name: base,
+        table,
+        states: states.into_iter().filter(kept).collect(),
+    }))
+}
+
+/// Whether a block's `lit` is taken as drawn: a lamp or a candle only gives light.
+fn lit_as_drawn(base: &str) -> bool {
+    base.contains("lamp") || base.contains("candle")
+}
+
+/// The table block's states, the drawing's over them, and a safe value where a default would act.
+fn safe_states(drawn: &Drawn, built_in: Option<Value>) -> HashMap<String, Value> {
+    let mut states = match built_in.filter(|_| drawn.table.is_some()) {
+        Some(Value::Compound(states)) => states,
+        _ => HashMap::new(),
+    };
+    for &(k, v) in &drawn.states {
+        states.insert(k.to_string(), Value::String(v.to_string()));
+    }
+    let base = drawn.name;
+    let set = |states: &mut HashMap<String, Value>, k: &str, v: &str| {
+        states.insert(k.to_string(), Value::String(v.to_string()));
+    };
+    let wet_by_default = base == "sea_pickle" || base.ends_with("coral") || base.contains("coral_");
+    let coral_block = base.ends_with("coral_block");
+    if states.contains_key("waterlogged") || (wet_by_default && !coral_block) {
+        set(&mut states, "waterlogged", "false");
+    }
+    let lit_by_default =
+        base.ends_with("campfire") || (base.starts_with("redstone_") && base.contains("torch"));
+    if !lit_as_drawn(base) && (states.contains_key("lit") || lit_by_default) {
+        set(&mut states, "lit", "false");
+    }
+    if base.ends_with("_leaves") {
+        set(&mut states, "persistent", "true");
+    }
+    states
+}
+
+/// Why a block a drawing's list says it uses keeps the drawing out, if it does; and whether
+/// the block lies beyond the table.
+pub fn drawing_block_listed(name: &str) -> Result<bool, String> {
+    drawing_block(name).map(|drawn| drawn.is_some_and(|d| d.table.is_none()))
+}
+
+/// A block of a drawing with the states it keeps; one beyond the table is `named`.
+fn map_drawing_block(
+    name: &str,
+    named: &dyn Fn(&str) -> Option<Block>,
+) -> Result<Option<BlockWithProperties>, String> {
+    let Some(drawn) = drawing_block(name)? else {
+        return Ok(None);
+    };
+    let block = match drawn.table {
+        Some(block) => block,
+        None => named(drawn.name)
+            .ok_or("it names more kinds of block beyond this build's than a run takes")?,
+    };
+    let states = safe_states(&drawn, block.properties());
+    let states = (!states.is_empty()).then_some(Value::Compound(states));
+    Ok(Some(BlockWithProperties::new(block, states)))
+}
+
+/// Most cells a drawing's box spans, and most of them that hold a block.
+const MAX_DRAWN_VOLUME: usize = 1 << 24;
+const MAX_DRAWN_CELLS: usize = 2_000_000;
+/// Most a tag of a drawing's file may nest, most tags it may hold, most bytes a name or text.
+const MAX_NBT_DEPTH: usize = 16;
+const MAX_NBT_TAGS: usize = 65_536;
+const MAX_NBT_TEXT: usize = 2_048;
+
+/// Walks unpacked NBT without recursion before a parser that recurses reads it.
+pub(crate) fn nbt_within_bounds(raw: &[u8]) -> Result<(), String> {
+    let bad = || "schem: it is no NBT a drawing is made of".to_string();
+    let mut at = 0usize;
+    let mut take = |n: usize| -> Result<&[u8], String> {
+        let end = at.checked_add(n).filter(|&end| end <= raw.len());
+        let bytes = &raw[at..end.ok_or_else(bad)?];
+        at += n;
+        Ok(bytes)
+    };
+    let mut tags = 0usize;
+    // An open compound is `None`; an open list is the kind of its elements and how many are left.
+    let mut open: Vec<Option<(u8, u32)>> = Vec::new();
+    let mut next = Some(take(1)?[0]);
+    let mut named = true;
+    loop {
+        let kind = match next.take() {
+            Some(kind) => kind,
+            None => match open.last_mut() {
+                None => return Ok(()),
+                Some(None) => {
+                    named = true;
+                    take(1)?[0]
+                }
+                Some(Some((_, 0))) => {
+                    open.pop();
+                    continue;
+                }
+                Some(Some((kind, left))) => {
+                    *left -= 1;
+                    named = false;
+                    *kind
+                }
+            },
+        };
+        if kind == 0 && named && !open.is_empty() {
+            open.pop();
+            continue;
+        }
+        tags += 1;
+        if tags > MAX_NBT_TAGS {
+            return Err(bad());
+        }
+        let short = |b: &[u8]| usize::from(u16::from_be_bytes([b[0], b[1]]));
+        let long = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        if named {
+            let length = short(take(2)?);
+            if length > MAX_NBT_TEXT {
+                return Err(bad());
+            }
+            take(length)?;
+        }
+        match kind {
+            1 => drop(take(1)?),
+            2 => drop(take(2)?),
+            3 | 5 => drop(take(4)?),
+            4 | 6 => drop(take(8)?),
+            7 | 11 | 12 => {
+                let width = [1, 4, 8][usize::from(kind == 11) + 2 * usize::from(kind == 12)];
+                let length = long(take(4)?) as usize;
+                take(length.checked_mul(width).ok_or_else(bad)?)?;
+            }
+            8 => {
+                let length = short(take(2)?);
+                if length > MAX_NBT_TEXT {
+                    return Err(bad());
+                }
+                take(length)?;
+            }
+            9 | 10 => {
+                if open.len() >= MAX_NBT_DEPTH {
+                    return Err(bad());
+                }
+                open.push(match kind {
+                    9 => {
+                        let of = take(1)?[0];
+                        let count = long(take(4)?);
+                        if of == 0 && count > 0 {
+                            return Err(bad());
+                        }
+                        Some((of, count))
+                    }
+                    _ => None,
+                });
+            }
+            _ => return Err(bad()),
+        }
+    }
+}
+
+/// A gzipped Sponge v3 `.schem` of `size` holding the block states of `cells`, for tests.
+#[cfg(test)]
+pub(crate) fn test_schem(size: [i16; 3], cells: &[([i16; 3], &str)]) -> Vec<u8> {
+    use std::io::Write;
+    let [width, height, length] = size.map(|s| s as usize);
+    let mut names: Vec<&str> = vec!["minecraft:air"];
+    let mut slots = vec![0u16; width * height * length];
+    for &([x, y, z], name) in cells {
+        let slot = names.iter().position(|n| *n == name).unwrap_or_else(|| {
+            names.push(name);
+            names.len() - 1
+        });
+        slots[x as usize + z as usize * width + y as usize * width * length] = slot as u16;
+    }
+    let mut data = Vec::with_capacity(slots.len());
+    for mut slot in slots {
+        while slot >= 0x80 {
+            data.push((slot as u8 & 0x7f | 0x80) as i8);
+            slot >>= 7;
+        }
+        data.push(slot as i8);
+    }
+    let palette = names.iter().enumerate();
+    let palette: HashMap<String, Value> = palette
+        .map(|(i, n)| (n.to_string(), Value::Int(i as i32)))
+        .collect();
+    let blocks = HashMap::from([
+        ("Palette".to_string(), Value::Compound(palette)),
+        (
+            "Data".to_string(),
+            Value::ByteArray(fastnbt::ByteArray::new(data)),
+        ),
+    ]);
+    let schematic = HashMap::from([
+        ("Version".to_string(), Value::Int(3)),
+        ("Width".to_string(), Value::Short(size[0])),
+        ("Height".to_string(), Value::Short(size[1])),
+        ("Length".to_string(), Value::Short(size[2])),
+        ("Blocks".to_string(), Value::Compound(blocks)),
+    ]);
+    let root = HashMap::from([("Schematic".to_string(), Value::Compound(schematic))]);
+    let nbt = fastnbt::to_bytes(&Value::Compound(root)).unwrap();
+    let mut out = Vec::new();
+    let mut gz = flate2::write::GzEncoder::new(&mut out, flate2::Compression::fast());
+    gz.write_all(&nbt).unwrap();
+    gz.finish().unwrap();
+    out
+}
+
 /// Parse the `[k=v,...]` suffix into an NBT compound (values as strings); None if no state.
 fn parse_state(name: &str) -> Option<Value> {
     let start = name.find('[')?;
@@ -537,12 +978,93 @@ pub fn load_palettized(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
 /// As `load_palettized`, keeping the empty layers below so files drawn in one box stay aligned;
 /// also the box's height.
 pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i32), String> {
+    load_in_box(gz_bytes, u64::MAX, false, |name| {
+        Ok(map_structure_block(name))
+    })
+}
+
+/// A drawing whole or not at all, with its box's height and whether it goes beyond the table.
+pub fn load_drawing(
+    gz_bytes: &[u8],
+    max_unpacked: u64,
+    named: bool,
+    ground_y: i32,
+) -> Result<(PalettizedSchematic, i32, bool), String> {
+    let beyond = std::cell::Cell::new(false);
+    let name = |name: &str| {
+        beyond.set(true);
+        match named {
+            true => Block::drawn(name),
+            false => Some(UNNAMED),
+        }
+    };
+    // Per palette slot: the name of a block that falls, and whether it holds one up.
+    let kinds = std::cell::RefCell::new(Vec::new());
+    let (drawing, height) = load_in_box(gz_bytes, max_unpacked, true, |state| {
+        let block = map_drawing_block(state, &name)?;
+        if block.is_some() {
+            let base = state.split('[').next().unwrap_or(state);
+            let base = base.strip_prefix("minecraft:").unwrap_or(base);
+            let falling = falls(base).then(|| base.to_string());
+            kinds
+                .borrow_mut()
+                .push((falling, !GIVES_WAY.contains(&base)));
+        }
+        Ok(block)
+    })?;
+    let kinds: Vec<(Option<String>, bool)> = kinds.into_inner();
+    if kinds.iter().any(|k| k.0.is_some()) {
+        let at: HashMap<(i16, i16, i16), u8> = drawing
+            .voxels
+            .iter()
+            .map(|&(x, y, z, s)| ((x, y, z), s))
+            .collect();
+        let mut lowest: HashMap<(i16, i16), i16> = HashMap::new();
+        for &(x, y, z, _) in &drawing.voxels {
+            let low = lowest.entry((x, z)).or_insert(y);
+            *low = (*low).min(y);
+        }
+        for &(x, y, z, s) in &drawing.voxels {
+            let Some(falling) = &kinds[s as usize].0 else {
+                continue;
+            };
+            let held = at.get(&(x, y - 1, z)).is_some_and(|&b| kinds[b as usize].1);
+            // The lowest block of a column on the ground stands on what the placer fills under it.
+            let borne = lowest[&(x, z)] == y && i32::from(y) <= ground_y;
+            if !held && !borne {
+                return Err(format!("{falling} in it would fall"));
+            }
+        }
+    }
+    Ok((drawing, height, beyond.get()))
+}
+
+/// Blocks the game lets fall where nothing holds them up.
+fn falls(base: &str) -> bool {
+    let anvil = matches!(base, "anvil" | "chipped_anvil" | "damaged_anvil");
+    anvil || matches!(base, "sand" | "red_sand" | "gravel") || base.ends_with("_concrete_powder")
+}
+
+/// `strict`: the file is from outside the build, and anything amiss in it refuses it whole.
+fn load_in_box(
+    gz_bytes: &[u8],
+    max_unpacked: u64,
+    strict: bool,
+    block: impl Fn(&str) -> Result<Option<BlockWithProperties>, String>,
+) -> Result<(PalettizedSchematic, i32), String> {
     // Scoped so the decompressed NBT is freed before the voxel list grows.
     let root: Value = {
         let mut raw = Vec::new();
         flate2::read::GzDecoder::new(gz_bytes)
+            .take(max_unpacked.saturating_add(1))
             .read_to_end(&mut raw)
             .map_err(|e| format!("schem: gunzip failed: {e}"))?;
+        if raw.len() as u64 > max_unpacked {
+            return Err("schem: it unpacks to more than its size allows".into());
+        }
+        if strict {
+            nbt_within_bounds(&raw)?;
+        }
         fastnbt::from_bytes(&raw).map_err(|e| format!("schem: nbt parse: {e}"))?
     };
     let root_c = as_compound(&root).ok_or("schem: root not a compound")?;
@@ -572,15 +1094,22 @@ pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i
     // Compacted so the per-voxel index stays a byte however sparse the source is.
     let mut palette: Vec<BlockWithProperties> = Vec::new();
     let mut idx_to_slot: HashMap<i32, u8> = HashMap::new();
+    let mut listed: std::collections::HashSet<i32> = std::collections::HashSet::new();
     for (name, v) in palette_c {
         if let Value::Int(i) = v {
-            if let Some(bwp) = map_structure_block(name) {
+            // Which of two entries of one index a cell takes would hang on the hash order.
+            if !listed.insert(*i) && strict {
+                return Err("schem: two palette entries share an index".into());
+            }
+            if let Some(bwp) = block(name)? {
                 if palette.len() >= 256 {
                     return Err("schem: more than 256 rendered palette entries".into());
                 }
                 idx_to_slot.insert(*i, palette.len() as u8);
                 palette.push(bwp);
             }
+        } else if strict {
+            return Err("schem: a palette entry has no index".into());
         }
     }
 
@@ -595,6 +1124,9 @@ pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i
         return Err("schem: volume exceeds the supported range".into());
     }
     let volume = volume as usize;
+    if strict && volume > MAX_DRAWN_VOLUME {
+        return Err("schem: its box is larger than a drawing's".into());
+    }
 
     let wl = width * length;
     let mut voxels: Vec<(i16, i16, i16, u8)> = Vec::new();
@@ -604,7 +1136,14 @@ pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i
             return Err("schem: BlockData longer than Width*Height*Length".into());
         }
         seen = i + 1;
+        if strict && !listed.contains(&idx) {
+            return Err("schem: a cell holds a block the palette does not list".into());
+        }
         if let Some(&slot) = idx_to_slot.get(&idx) {
+            // A solid box would cost gigabytes once the placer maps it.
+            if strict && voxels.len() >= MAX_DRAWN_CELLS {
+                return Err("schem: it holds more blocks than a drawing may".into());
+            }
             let i = i as i32;
             let y = i / wl;
             voxels.push((
@@ -716,6 +1255,15 @@ fn rotate_rail_shape(s: &str, k: u8) -> String {
 
 /// Rotate a block-state compound by `k` quarter-turns: facing, connection sides, rail shape, axis.
 pub(crate) fn rotate_props(props: &Value, k: u8) -> Value {
+    turn_props(props, k, false)
+}
+
+/// As `rotate_props`, and a standing sign's, banner's or head's sixteenths of a turn too.
+pub(crate) fn rotate_drawing_props(props: &Value, k: u8) -> Value {
+    turn_props(props, k, true)
+}
+
+fn turn_props(props: &Value, k: u8, sixteenths: bool) -> Value {
     let Value::Compound(c) = props else {
         return props.clone();
     };
@@ -730,6 +1278,12 @@ pub(crate) fn rotate_props(props: &Value, k: u8) -> Value {
             }
             ("shape", Value::String(s)) => {
                 out.insert("shape".into(), Value::String(rotate_rail_shape(s, k)));
+            }
+            ("rotation", Value::String(s))
+                if sixteenths && s.parse::<u8>().is_ok_and(|r| r < 16) =>
+            {
+                let r = (s.parse::<u8>().unwrap_or(0) + 4 * (k & 3)) % 16;
+                out.insert("rotation".into(), Value::String(r.to_string()));
             }
             ("axis", Value::String(s)) if k & 1 == 1 => {
                 let a = match s.as_str() {
@@ -1145,6 +1699,323 @@ mod tests {
         enc.write_all(&nbt).unwrap();
         enc.finish().unwrap();
         out
+    }
+
+    fn gz(raw: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = Vec::new();
+        let mut enc = flate2::write::GzEncoder::new(&mut out, flate2::Compression::fast());
+        enc.write_all(raw).unwrap();
+        enc.finish().unwrap();
+        out
+    }
+
+    /// An unnamed root compound around `body`, as raw NBT.
+    fn root_around(body: &[u8]) -> Vec<u8> {
+        [&[10u8, 0, 0][..], body, &[0]].concat()
+    }
+
+    fn refused_unread(raw: &[u8]) -> String {
+        let why = load_drawing(&gz(raw), 32 << 20, false, 0).err().unwrap();
+        assert!(nbt_within_bounds(raw).is_err());
+        why
+    }
+
+    #[test]
+    fn a_drawing_file_beyond_the_bounds_is_refused_before_it_is_parsed() {
+        // Lists nested 200,000 deep would overflow the parser's stack.
+        let mut deep = vec![9u8, 0, 1, b'x'];
+        for _ in 0..200_000 {
+            deep.extend([9, 0, 0, 0, 1]);
+        }
+        deep.extend([0, 0, 0, 0, 0]);
+        let why = refused_unread(&root_around(&deep));
+        assert!(why.contains("no NBT a drawing"), "{why}");
+        // A list of 100,000 empty compounds, and a text no schematic holds.
+        let mut many = vec![9u8, 0, 1, b'x', 10];
+        many.extend(100_000u32.to_be_bytes());
+        many.extend(vec![0u8; 100_000]);
+        assert!(refused_unread(&root_around(&many)).contains("no NBT"));
+        let mut long = vec![8u8, 0, 1, b'x'];
+        long.extend(4000u16.to_be_bytes());
+        long.extend(vec![b'a'; 4000]);
+        assert!(refused_unread(&root_around(&long)).contains("no NBT"));
+        let mut cut = vec![9u8, 0, 1, b'x', 1];
+        cut.extend(9u32.to_be_bytes());
+        assert!(refused_unread(&root_around(&cut)).contains("no NBT"));
+        // A schematic's own shape passes.
+        let schem = test_schem([2, 1, 1], &[([0, 0, 0], "minecraft:stone")]);
+        assert!(load_drawing(&schem, 32 << 20, false, 0).is_ok());
+    }
+
+    fn schem_of(palette: &[(&str, Value)], data: Vec<i8>) -> Vec<u8> {
+        let palette = palette.iter().map(|(n, v)| (n.to_string(), v.clone()));
+        let blocks = HashMap::from([
+            ("Palette".to_string(), Value::Compound(palette.collect())),
+            (
+                "Data".to_string(),
+                Value::ByteArray(fastnbt::ByteArray::new(data)),
+            ),
+        ]);
+        let schematic = HashMap::from([
+            ("Width".to_string(), Value::Short(3)),
+            ("Height".to_string(), Value::Short(1)),
+            ("Length".to_string(), Value::Short(1)),
+            ("Blocks".to_string(), Value::Compound(blocks)),
+        ]);
+        let root = HashMap::from([("Schematic".to_string(), Value::Compound(schematic))]);
+        gz(&fastnbt::to_bytes(&Value::Compound(root)).unwrap())
+    }
+
+    // A drawing is placed whole or not at all; a bundled model keeps what it can read.
+    #[test]
+    fn a_drawing_with_a_palette_amiss_is_refused_whole() {
+        let stone = ("minecraft:stone", Value::Int(1));
+        let unindexed = schem_of(
+            &[stone.clone(), ("minecraft:dirt", Value::Short(2))],
+            vec![1; 3],
+        );
+        let unlisted = schem_of(std::slice::from_ref(&stone), vec![1, 2, 1]);
+        let shared = schem_of(&[stone, ("minecraft:dirt", Value::Int(1))], vec![1; 3]);
+        for (file, why) in [
+            (unindexed, "no index"),
+            (unlisted, "does not list"),
+            (shared, "share an index"),
+        ] {
+            let said = load_drawing(&file, 32 << 20, false, 0).err().unwrap();
+            assert!(said.contains(why), "{said}");
+            assert!(load_palettized(&file).is_ok());
+        }
+    }
+
+    /// A box of `size` filled with stone.
+    fn solid_schem(size: [i16; 3]) -> Vec<u8> {
+        let volume = size.iter().map(|&s| s as usize).product();
+        let palette = [
+            ("minecraft:air", Value::Int(0)),
+            ("minecraft:stone", Value::Int(1)),
+        ];
+        let blocks = HashMap::from([
+            (
+                "Palette".to_string(),
+                Value::Compound(palette.map(|(n, v)| (n.to_string(), v)).into()),
+            ),
+            (
+                "Data".to_string(),
+                Value::ByteArray(fastnbt::ByteArray::new(vec![1; volume])),
+            ),
+        ]);
+        let schematic = HashMap::from([
+            ("Width".to_string(), Value::Short(size[0])),
+            ("Height".to_string(), Value::Short(size[1])),
+            ("Length".to_string(), Value::Short(size[2])),
+            ("Blocks".to_string(), Value::Compound(blocks)),
+        ]);
+        let root = HashMap::from([("Schematic".to_string(), Value::Compound(schematic))]);
+        gz(&fastnbt::to_bytes(&Value::Compound(root)).unwrap())
+    }
+
+    // A small file of a large solid box would cost gigabytes at placing.
+    #[test]
+    fn a_drawing_holds_a_bounded_box_and_count_of_blocks() {
+        let load = |size: [i16; 3]| load_drawing(&solid_schem(size), 32 << 20, false, 0);
+        let why = load([256, 384, 256]).err().unwrap();
+        assert!(why.contains("box is larger"), "{why}");
+        let why = load([200, 60, 200]).err().unwrap();
+        assert!(why.contains("more blocks"), "{why}");
+        assert_eq!(load([100, 60, 100]).unwrap().0.voxels.len(), 600_000);
+    }
+
+    fn kept_states(name: &str) -> Option<Vec<String>> {
+        let block = map_drawing_block(name, &|_| Some(UNNAMED)).ok()??;
+        let Some(Value::Compound(states)) = block.properties.as_deref() else {
+            return Some(Vec::new());
+        };
+        let mut kept: Vec<String> = states
+            .iter()
+            .map(|(k, v)| match v {
+                Value::String(v) => format!("{k}={v}"),
+                _ => panic!("{k} is no text"),
+            })
+            .collect();
+        kept.sort();
+        Some(kept)
+    }
+
+    #[test]
+    fn a_drawing_names_only_blocks_of_the_game_that_neither_act_nor_keep_data() {
+        let refused = |name: &str| drawing_block(name).err().unwrap_or_default();
+        // Not a block of the oldest version that takes names: a typo, or one too new.
+        for name in [
+            "minecraft:block_of_tomorrow",
+            "minecraft:leaf_litter",
+            "minecraft:stone_brik",
+        ] {
+            assert!(refused(name).contains("does not place"), "{name}");
+        }
+        for name in [
+            "minecraft:infested_stone_bricks",
+            "minecraft:frogspawn",
+            "minecraft:turtle_egg[eggs=2,hatch=0]",
+            "minecraft:sniffer_egg",
+            "minecraft:dried_ghast",
+            "minecraft:water_cauldron[level=3]",
+            "minecraft:lava_cauldron",
+            "minecraft:powder_snow_cauldron[level=1]",
+            "minecraft:trial_spawner",
+            "minecraft:sticky_piston[facing=up]",
+            "minecraft:end_gateway",
+            "minecraft:sculk_shrieker[can_summon=true]",
+            "minecraft:soul_fire",
+            "minecraft:oak_hanging_sign[rotation=2]",
+            "minecraft:trapped_chest[facing=north]",
+            "minecraft:wheat[age=7]",
+            "minecraft:frosted_ice[age=0]",
+            "minecraft:redstone_block",
+            "minecraft:redstone_torch[lit=true]",
+            "minecraft:redstone_wall_torch[facing=north,lit=true]",
+            "minecraft:observer[facing=up,powered=false]",
+            "minecraft:sponge",
+            "minecraft:carrots",
+            "minecraft:bamboo[age=1,leaves=large,stage=0]",
+        ] {
+            assert!(refused(name).contains("does not place"), "{name}");
+        }
+        for name in [
+            "minecraft:cauldron",
+            "minecraft:fire_coral",
+            "minecraft:bone_block",
+            "minecraft:purpur_pillar[axis=x]",
+            "minecraft:wet_sponge",
+            "minecraft:magma_block",
+        ] {
+            assert!(drawing_block(name).is_ok(), "{name}");
+        }
+        // A way to face that cannot be turned keeps the drawing out.
+        for name in [
+            "minecraft:oak_stairs[facing=sideways]",
+            "minecraft:oak_log[axis=w]",
+            "minecraft:oak_sign[rotation=16]",
+            "minecraft:rail[shape=ascending_up]",
+            "minecraft:light[level=16]",
+        ] {
+            assert!(refused(name).contains("no form"), "{name}");
+        }
+    }
+
+    // Shape and direction stay, over the table's own states; nothing arrives powered, lit or wet.
+    #[test]
+    fn a_drawings_block_keeps_only_its_shape_and_direction() {
+        for (name, kept) in [
+            (
+                "minecraft:lever[face=wall,facing=north,powered=true]",
+                &["face=wall", "facing=north"][..],
+            ),
+            (
+                "minecraft:oak_button[face=floor,facing=north,powered=true]",
+                &["face=floor", "facing=north"],
+            ),
+            ("minecraft:redstone_lamp[lit=true]", &["lit=true"]),
+            (
+                "minecraft:white_candle[candles=2,lit=true]",
+                &["candles=2", "lit=true"],
+            ),
+            ("minecraft:redstone_ore[lit=true]", &[]),
+            ("minecraft:light[level=7,waterlogged=true]", &["level=7"]),
+            ("minecraft:light", &[]),
+            (
+                "minecraft:campfire[facing=north,lit=false,signal_fire=false]",
+                &["facing=north", "lit=false"],
+            ),
+            (
+                "minecraft:sea_pickle[pickles=3,waterlogged=true]",
+                &["pickles=3", "waterlogged=false"],
+            ),
+            ("minecraft:sea_pickle", &["pickles=2", "waterlogged=false"]),
+            ("minecraft:tube_coral", &["waterlogged=false"]),
+            ("minecraft:dead_brain_coral_fan", &["waterlogged=false"]),
+            ("minecraft:tube_coral_block", &[]),
+            (
+                "minecraft:oak_leaves[waterlogged=false]",
+                &["persistent=true", "waterlogged=false"],
+            ),
+            (
+                "minecraft:pointed_dripstone[thickness=tip,vertical_direction=down]",
+                &["thickness=tip", "vertical_direction=down"],
+            ),
+            (
+                "minecraft:oak_fence_gate[facing=north,in_wall=true,open=false,powered=false]",
+                &["facing=north", "in_wall=true", "open=false"],
+            ),
+            ("minecraft:cake[bites=3]", &["bites=3"]),
+            (
+                "minecraft:pink_petals[facing=east,flower_amount=3]",
+                &["facing=east", "flower_amount=3"],
+            ),
+            ("minecraft:note_block[instrument=bell,note=3]", &[]),
+            ("minecraft:water[level=0]", &["level=0"]),
+            (
+                "minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=true]",
+                &[
+                    "facing=east",
+                    "half=bottom",
+                    "shape=straight",
+                    "waterlogged=false",
+                ],
+            ),
+            (
+                "minecraft:oak_leaves[distance=3,persistent=false]",
+                &["persistent=true"],
+            ),
+            (
+                "minecraft:stone_brick_wall[east=low,north=none,south=tall,up=true,west=none]",
+                &[
+                    "east=low",
+                    "north=none",
+                    "south=tall",
+                    "up=true",
+                    "west=none",
+                ],
+            ),
+        ] {
+            let kept: Vec<String> = kept.iter().map(|s| s.to_string()).collect();
+            assert_eq!(kept_states(name), Some(kept), "{name}");
+        }
+    }
+
+    // Sand, gravel, concrete powder and anvils stay only where something holds them up.
+    #[test]
+    fn a_block_that_would_fall_keeps_the_drawing_out() {
+        let load = |cells: &[([i16; 3], &str)], ground_y: i32| {
+            load_drawing(&test_schem([2, 3, 1], cells), 32 << 20, false, ground_y)
+        };
+        let sand = "minecraft:sand";
+        assert!(load(&[([0, 0, 0], "minecraft:stone"), ([0, 1, 0], sand)], 0).is_ok());
+        assert!(load(
+            &[
+                ([0, 0, 0], "minecraft:oak_slab[type=bottom]"),
+                ([0, 1, 0], sand)
+            ],
+            0
+        )
+        .is_ok());
+        assert!(load(&[([0, 0, 0], sand)], 0).is_ok(), "on the ground");
+        assert!(
+            load(&[([0, 1, 0], sand)], 1).is_ok(),
+            "on the ground, a layer up"
+        );
+        let why = load(&[([1, 0, 0], "minecraft:stone"), ([0, 1, 0], sand)], 0)
+            .err()
+            .unwrap();
+        assert!(why.contains("sand in it would fall"), "{why}");
+        let powder = "minecraft:white_concrete_powder";
+        let on_grass = [([0, 0, 0], "minecraft:short_grass"), ([0, 1, 0], powder)];
+        assert!(load(&on_grass, 0).is_err());
+        let anvil = [
+            ([0, 0, 0], "minecraft:stone"),
+            ([0, 2, 0], "minecraft:anvil[facing=north]"),
+        ];
+        assert!(load(&anvil, 0).is_err());
     }
 
     // BlockData must match the declared volume. A stream that runs long or short

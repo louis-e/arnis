@@ -976,6 +976,12 @@ pub fn run_with(
                 .then(|| crate::models_3d::catalogue::hold_for_pieces(&job.dir))
                 .flatten(),
         )
+        // And one list of building entries.
+        .chain(
+            crate::models_3d::entries::active(args)
+                .then(|| crate::models_3d::entries::hold_for_pieces(&job.dir))
+                .flatten(),
+        )
         .collect();
     // The Overture release listing is asked once for the pieces, only when one is left to
     // build and reads Overture, and in the background: a piece started before the answer
@@ -1809,6 +1815,7 @@ const PIECE_ENV: &[&str] = &[
     "ARNIS_OVERPASS_URL",
     "MAPILLARY_TOKEN",
     crate::models_3d::catalogue::HELD_LIST_ENV,
+    crate::models_3d::entries::HELD_ENV,
 ];
 
 /// A piece run of `exe` with `argv`, given of [`PIECE_ENV`] only what `env` sets.

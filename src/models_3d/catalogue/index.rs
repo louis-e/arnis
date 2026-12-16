@@ -209,12 +209,12 @@ impl Entry {
 
 /// Text from the list as a run prints it: on one line, without control characters or marks
 /// that turn the text round, cut short.
-pub(super) fn shown(text: &str) -> String {
+pub(in crate::models_3d) fn shown(text: &str) -> String {
     shown_to(text, 120)
 }
 
 /// A credit as a run prints it: clean as `shown`, and whole unless it is no credit's length.
-pub(super) fn shown_credit(text: &str) -> String {
+pub(in crate::models_3d) fn shown_credit(text: &str) -> String {
     shown_to(text, 300)
 }
 
@@ -239,7 +239,7 @@ pub(super) fn license_name(url: &str) -> &'static str {
 }
 
 /// The `ProcessedElement::kind` spelling of a listed kind.
-pub(super) fn static_kind(kind: &str) -> Option<&'static str> {
+pub(in crate::models_3d) fn static_kind(kind: &str) -> Option<&'static str> {
     match kind {
         "node" => Some("node"),
         "way" => Some("way"),

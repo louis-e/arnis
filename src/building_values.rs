@@ -16,9 +16,14 @@
 //!   "shop": true,
 //!   "year": 1897,                     or "decade": 1890
 //!   "window_surround": "frames",      none, frames or shutters
-//!   "balconies": "some"               none, some or all
+//!   "balconies": "some",              none, some or all
+//!   "eave_m": 13.5,                   metres from the ground to the top of the walls
+//!   "ignore": ["building:levels"],    mapped tags of the building the record's values replace
+//!   "leave_out": ["way/124"]          mapped parts and roofs of the building that are not built
 //! }]}
 //! ```
+//!
+//! `ignore` takes those mapped tags off first; `eave_m` becomes `height`, ahead of the laser.
 //!
 //! `cls` is an OSM material word or a material class of the detail format
 //! (`stone_ashlar`, `roof_clay_tile`, ...), `rgb` a hex colour or colour name,
@@ -63,10 +68,33 @@ pub const NO_SHOP: &str = "arnis:no_shop";
 pub const WINDOW_SURROUND: &str = "arnis:window_surround";
 /// How many balconies a record saw: `none`, `some` or `all`.
 pub const BALCONIES: &str = "arnis:balconies";
+/// The building entry whose values a building took.
+pub const ENTRY: &str = "arnis:entry";
 const BUCKET: f64 = 32.0;
 /// Bucket cells past which an outline is kept beside the grid, not in it.
 const WIDE_CELLS: i64 = 4096;
 const YEAR_KEYS: [&str; 3] = ["start_date", "construction_date", "year_of_construction"];
+/// Mapped tags a record may have ignored, beside the wall's material keys.
+pub const IGNORABLE: [&str; 15] = [
+    "height",
+    "building:height",
+    "building:levels",
+    "roof:levels",
+    "roof:height",
+    "min_height",
+    "roof:shape",
+    "roof:orientation",
+    "roof:direction",
+    "building:colour",
+    "colour",
+    "building:cladding",
+    "material",
+    "roof:material",
+    "roof:colour",
+];
+/// Most elements a record leaves out, and the reach of an eave in metres.
+const MAX_LEFT_OUT: usize = 64;
+const EAVE_M: std::ops::RangeInclusive<f64> = 2.0..=1000.0;
 
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default)]
@@ -100,6 +128,35 @@ pub struct Record {
     pub decade: Option<i32>,
     pub window_surround: Option<String>,
     pub balconies: Option<String>,
+    pub eave_m: Option<f64>,
+    pub ignore: Option<Vec<String>>,
+    pub leave_out: Option<Vec<String>>,
+    /// The building entry a record is of, none for a file's: it goes to the building it names
+    /// and to no other, after the file's records.
+    #[serde(skip)]
+    pub entry: Option<String>,
+    /// The elements that entry replaces.
+    #[serde(skip)]
+    pub replaces: Vec<(&'static str, u64)>,
+}
+
+impl Record {
+    /// The mapped tags the record has ignored, of those it may.
+    fn ignored(&self) -> impl Iterator<Item = &str> {
+        let keys = self.ignore.iter().flatten().map(String::as_str);
+        keys.filter(|k| IGNORABLE.contains(k) || WALL_MATERIAL_KEYS.contains(k))
+    }
+
+    /// The eave it gives, if that is a building's.
+    fn eave(&self) -> Option<f64> {
+        self.eave_m.filter(|h| EAVE_M.contains(h))
+    }
+
+    /// The element the record names.
+    pub fn element(&self) -> Option<(&'static str, u64)> {
+        let (kind, id) = self.osm.as_deref().and_then(osm_key)?;
+        Some((kind.name(), id))
+    }
 }
 
 #[derive(Deserialize)]
@@ -114,6 +171,8 @@ struct File {
 pub struct BuildingValues {
     records: Vec<(Record, (f64, f64))>,
     unreadable: usize,
+    /// Whether a file gave records, which the run's line counts.
+    from_file: bool,
     /// The run's projection, for the map's nodes before they are parsed.
     projection: Option<(CoordTransformer, XZBBox, f64)>,
     /// Per record, where [`BuildingValues::apply_to_map`] put it and which tags it wrote there.
@@ -136,7 +195,11 @@ enum Stage {
 }
 
 impl Stage {
-    fn takes(self, key: &str) -> bool {
+    /// `with_eave`: the record gives a height, which its storeys go along with into the map.
+    fn takes(self, key: &str, with_eave: bool) -> bool {
+        if with_eave && key == "building:levels" {
+            return self != Stage::Measured;
+        }
         let measured = matches!(
             key,
             "building:levels"
@@ -170,6 +233,15 @@ enum Kind {
     Relation,
 }
 
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Way => "way",
+            Kind::Relation => "relation",
+        }
+    }
+}
+
 /// What a file holds, before its anchors are placed.
 enum Parsed {
     Records(Vec<Record>, usize),
@@ -191,37 +263,54 @@ fn parse(text: &str) -> Result<Parsed, String> {
     Ok(Parsed::Records(records, unreadable))
 }
 
-/// Reads `path` for the area `llbbox` as the run projects it; None, with one line, when it
-/// does not read or is newer than this build.
-pub fn load(path: &Path, spec: &ProjectionSpec, llbbox: &LLBBox) -> Option<BuildingValues> {
-    let warn = |why: String| {
-        eprintln!(
-            "{} Building values {} not read ({why}); generating without them",
-            "Warning:".yellow().bold(),
-            path.display()
-        );
-    };
+/// The records of the file `path`, and how many of it do not read; None, with one line, when
+/// it does not read or is newer than this build.
+fn read_file(path: &Path) -> Option<(Vec<Record>, usize)> {
     let parsed = std::fs::read_to_string(path)
         .map_err(|e| e.to_string())
         .and_then(|text| parse(&text));
-    let (records, unreadable) = match parsed {
-        Ok(Parsed::Records(records, unreadable)) => (records, unreadable),
+    match parsed {
+        Ok(Parsed::Records(records, unreadable)) => Some((records, unreadable)),
         Ok(Parsed::Newer(version)) => {
             println!(
                 "  Building values {} are version {version}, newer than this Arnis reads; skipped",
                 path.display()
             );
-            return None;
+            None
         }
-        Err(e) => {
-            warn(e);
-            return None;
+        Err(why) => {
+            eprintln!(
+                "{} Building values {} not read ({why}); generating without them",
+                "Warning:".yellow().bold(),
+                path.display()
+            );
+            None
         }
-    };
+    }
+}
+
+/// The values of a run for the area `llbbox` as it is projected: the records of the file
+/// `path`, then `listed`, those of the building entries; None when there are none.
+pub fn load(
+    path: Option<&Path>,
+    listed: Vec<Record>,
+    spec: &ProjectionSpec,
+    llbbox: &LLBBox,
+) -> Option<BuildingValues> {
+    let file = path.and_then(read_file);
+    if file.is_none() && listed.is_empty() {
+        return None;
+    }
+    let from_file = file.is_some();
+    let (mut records, unreadable) = file.unwrap_or_default();
+    records.extend(listed);
     let (transformer, xzbbox) = match spec.transformer(llbbox) {
         Ok(t) => t,
-        Err(e) => {
-            warn(e);
+        Err(why) => {
+            eprintln!(
+                "{} Building values not used ({why}); generating without them",
+                "Warning:".yellow().bold()
+            );
             return None;
         }
     };
@@ -231,7 +320,22 @@ pub fn load(path: &Path, spec: &ProjectionSpec, llbbox: &LLBBox) -> Option<Build
             .map(|p| transformer.transform_point_f64(p))
     });
     values.unreadable += unreadable;
+    values.from_file = from_file;
     values.projection = Some((transformer, xzbbox, spec.scale));
+    Some(values)
+}
+
+/// The values of this run, a file's and the building entries', their map stage written into
+/// `data` before it is parsed.
+pub fn for_run(
+    args: &crate::args::Args,
+    data: &mut OsmData,
+    llbbox: &LLBBox,
+) -> Option<BuildingValues> {
+    let listed = crate::models_3d::entries::values_for(args, data);
+    let spec = ProjectionSpec::from_args(args);
+    let mut values = load(args.building_values.as_deref(), listed, &spec, llbbox)?;
+    values.apply_to_map(data);
     Some(values)
 }
 
@@ -256,16 +360,20 @@ impl BuildingValues {
         values
     }
 
-    /// Writes each record onto the building it matches and prints one line.
+    /// Writes each record onto the building it matches and prints one line about a file's.
     pub fn apply(&self, elements: &mut [ProcessedElement], xzbbox: &XZBBox, scale: f64) {
         let applied = self.apply_quietly(elements, xzbbox, scale);
+        if !self.from_file {
+            return;
+        }
+        let of_file = self.records.iter().filter(|(r, _)| r.entry.is_none());
         println!(
             "  Building values: {} of {} records matched ({} by id, {} by position), {} values written{}",
             (applied.by_id + applied.by_position)
                 .to_string()
                 .bright_white()
                 .bold(),
-            self.records.len() + self.unreadable,
+            of_file.count() + self.unreadable,
             applied.by_id,
             applied.by_position,
             applied.written,
@@ -292,7 +400,8 @@ impl BuildingValues {
     /// Per record, the outline it goes to and whether by id: the building its OSM id names, if
     /// the anchor lies inside it and the areas agree within a factor of two; else the smallest
     /// building around the anchor whose area agrees. Each building takes one record, id
-    /// matches first, then file order. `open`: the records still to match.
+    /// matches first, then file order; a building entry's record goes by its id alone, wherever
+    /// its anchor lies, to a building no record of a file took. `open`: the records still to match.
     fn match_records(
         &self,
         outlines: &[Outline],
@@ -305,20 +414,26 @@ impl BuildingValues {
             by_id.entry(o.key).or_default().push(i);
         }
         let mut matched = vec![None; self.records.len()];
-        for (r, (record, xz)) in self.records.iter().enumerate() {
-            let Some(key) = record.osm.as_deref().and_then(osm_key).filter(|_| open[r]) else {
-                continue;
-            };
-            let hit = by_id.get(&key).into_iter().flatten().copied().find(|&o| {
-                !taken[o] && outlines[o].contains(*xz) && areas_agree(record, &outlines[o])
-            });
-            if let Some(o) = hit {
-                taken[o] = true;
-                matched[r] = Some((o, true));
+        let by_ids = |listed: bool, taken: &mut [bool], matched: &mut [Option<(usize, bool)>]| {
+            for (r, (record, xz)) in self.records.iter().enumerate() {
+                let key = record.osm.as_deref().and_then(osm_key);
+                let Some(key) = key.filter(|_| open[r] && record.entry.is_some() == listed) else {
+                    continue;
+                };
+                // A file's record must lie in the building it names; an entry lists its elements.
+                let hit = by_id.get(&key).into_iter().flatten().copied().find(|&o| {
+                    let agrees = outlines[o].contains(*xz) && areas_agree(record, &outlines[o]);
+                    !taken[o] && (listed || agrees)
+                });
+                if let Some(o) = hit {
+                    taken[o] = true;
+                    matched[r] = Some((o, true));
+                }
             }
-        }
+        };
+        by_ids(false, taken, &mut matched);
         for (r, (record, xz)) in self.records.iter().enumerate() {
-            if !open[r] || matched[r].is_some() {
+            if !open[r] || matched[r].is_some() || record.entry.is_some() {
                 continue;
             }
             let hit = grid
@@ -337,6 +452,7 @@ impl BuildingValues {
                 matched[r] = Some((o, false));
             }
         }
+        by_ids(true, taken, &mut matched);
         matched
     }
 
@@ -380,15 +496,20 @@ impl BuildingValues {
                     part_walls: walled.iter().any(|p| outlines[o].contains(*p)),
                     ..Around::default()
                 };
-                let keys = write(&self.records[r].0, tags, around, Stage::Map);
+                let record = &self.records[r].0;
+                let keys = write(record, tags, around, Stage::Map);
                 let wrote: Vec<(&str, String)> =
                     keys.iter().map(|k| (*k, tags[*k].clone())).collect();
                 for &i in copies[&outlines[o].key].iter().filter(|&&i| i != first) {
                     let tags = elements[i].tags.get_or_insert_with(HashMap::new);
+                    for key in record.ignored() {
+                        tags.remove(key);
+                    }
                     for (k, v) in &wrote {
                         tags.insert(k.to_string(), v.clone());
                     }
                 }
+                leave_out(record, elements, &outlines[o], &transformer);
                 Some(InMap {
                     key: outlines[o].key,
                     by_id,
@@ -425,15 +546,17 @@ impl BuildingValues {
         for (o, outline) in outlines.iter().enumerate() {
             at.entry(outline.key).or_insert(o);
         }
+        let of_file = |r: usize| self.records[r].0.entry.is_none();
         for (r, in_map) in self.in_map.iter().enumerate() {
             let Some(in_map) = in_map else { continue };
             open[r] = false;
-            if in_map.by_id {
+            if !of_file(r) {
+            } else if in_map.by_id {
                 applied.by_id += 1;
             } else {
                 applied.by_position += 1;
             }
-            applied.written += in_map.keys.len();
+            applied.written += usize::from(of_file(r)) * in_map.keys.len();
             if let Some(o) = at.get(&in_map.key).copied().filter(|&o| !taken[o]) {
                 taken[o] = true;
                 matched[r] = Some((o, in_map.by_id));
@@ -446,12 +569,13 @@ impl BuildingValues {
         {
             if let Some((o, by_id)) = m {
                 matched[r] = Some((o, by_id));
-                if by_id {
+                if !of_file(r) {
+                } else if by_id {
                     applied.by_id += 1;
                 } else {
                     applied.by_position += 1;
                 }
-            } else if open[r] {
+            } else if open[r] && of_file(r) {
                 applied.unmatched += 1;
             }
         }
@@ -480,7 +604,7 @@ impl BuildingValues {
                 ..Around::default()
             };
             let keys = write(&self.records[r].0, tags, around, stage);
-            applied.written += keys.len();
+            applied.written += usize::from(of_file(r)) * keys.len();
             let all: Vec<&str> = in_map
                 .into_iter()
                 .flat_map(|m| m.keys.iter().copied())
@@ -489,8 +613,90 @@ impl BuildingValues {
             if !all.is_empty() {
                 tags.insert(MARKER.to_string(), all.join(","));
             }
+            if let Some(entry) = &self.records[r].0.entry {
+                tags.insert(ENTRY.to_string(), entry.clone());
+            }
         }
         applied
+    }
+}
+
+/// Strips the left-out parts that lie in the record's building or that its entry replaces.
+fn leave_out(
+    record: &Record,
+    elements: &mut [OsmElement],
+    outline: &Outline,
+    transformer: &CoordTransformer,
+) {
+    let named = record.leave_out.iter().flatten().take(MAX_LEFT_OUT);
+    let gone: FnvHashSet<(Kind, u64)> = named.filter_map(|e| osm_key(e)).collect();
+    if gone.is_empty() {
+        return;
+    }
+    let key = |e: &OsmElement| {
+        let kind = match e.r#type.as_str() {
+            "way" => Kind::Way,
+            "relation" => Kind::Relation,
+            _ => return None,
+        };
+        // Only what belongs to a building: a part, or a roof standing before it.
+        let part = e.tags.as_ref().is_some_and(|t| {
+            t.contains_key("building:part") || t.get("building").is_some_and(|b| b == "roof")
+        });
+        Some((kind, e.id)).filter(|key| part && gone.contains(key))
+    };
+    let ways_of = |e: &OsmElement| -> Vec<u64> {
+        match e.r#type.as_str() {
+            "way" => vec![e.id],
+            _ => {
+                let ways = e.members.iter().filter(|m| m.r#type == "way");
+                ways.map(|m| m.r#ref).collect()
+            }
+        }
+    };
+    let ways: FnvHashSet<u64> = elements
+        .iter()
+        .filter(|e| key(e).is_some())
+        .flat_map(ways_of)
+        .collect();
+    let nodes_of: FnvHashMap<u64, &[u64]> = elements
+        .iter()
+        .filter(|e| e.r#type == "way" && ways.contains(&e.id))
+        .map(|e| (e.id, e.nodes.as_deref().unwrap_or_default()))
+        .collect();
+    let wanted: FnvHashSet<u64> = nodes_of.values().flat_map(|n| n.iter().copied()).collect();
+    let at: FnvHashMap<u64, (f64, f64)> = elements
+        .iter()
+        .filter(|e| e.r#type == "node" && wanted.contains(&e.id))
+        .filter_map(|e| {
+            let p = transformer.transform_point(LLPoint::new(e.lat?, e.lon?).ok()?);
+            Some((e.id, (f64::from(p.x) + 0.5, f64::from(p.z) + 0.5)))
+        })
+        .collect();
+    let inside = |e: &OsmElement| {
+        let ways = ways_of(e);
+        let nodes = ways.iter().filter_map(|w| nodes_of.get(w));
+        let points: Vec<(f64, f64)> = nodes
+            .flat_map(|n| n.iter().filter_map(|id| at.get(id).copied()))
+            .collect();
+        let n = points.len() as f64;
+        let middle = (
+            points.iter().map(|p| p.0).sum::<f64>() / n,
+            points.iter().map(|p| p.1).sum::<f64>() / n,
+        );
+        !points.is_empty() && outline.contains(middle)
+    };
+    let goes: Vec<usize> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            key(e)
+                .is_some_and(|(kind, id)| record.replaces.contains(&(kind.name(), id)) || inside(e))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for i in goes {
+        elements[i].tags = None;
     }
 }
 
@@ -995,7 +1201,26 @@ fn write(
 ) -> Vec<&'static str> {
     let street = record.source.as_deref() == Some("street");
     let mut new: Vec<(&'static str, String)> = Vec::new();
+    // What the record has ignored goes before the map stage writes; the later stage finds it gone.
+    if stage != Stage::Measured {
+        for key in record.ignored() {
+            tags.remove(key);
+        }
+    }
     let open = |key: &str| !tags.contains_key(key);
+    if let Some(eave) = record.eave() {
+        if open("height") && open("building:height") {
+            // The generator takes a mapped roof's height off the building's, under a roof
+            // that is not flat: the mapped one, else the one this record brings.
+            let own = record.roof.as_ref().and_then(|r| r.shape.as_deref());
+            let shape = tags.get("roof:shape").map(String::as_str).or(own);
+            let pitched = shape.is_some_and(|s| s.trim() != "flat");
+            let roof = tags.get("roof:height").filter(|_| pitched);
+            let roof = roof.and_then(|h| h.trim_end_matches('m').trim().parse::<f64>().ok());
+            let height = eave + roof.filter(|h| EAVE_M.contains(h)).unwrap_or(0.0);
+            new.push(("height", format!("{}", (height * 10.0).round() / 10.0)));
+        }
+    }
 
     if let Some(kind) = record
         .building
@@ -1122,7 +1347,7 @@ fn write(
         }
     }
 
-    new.retain(|(k, _)| stage.takes(k));
+    new.retain(|(k, _)| stage.takes(k, record.eave().is_some()));
     let keys = new.iter().map(|(k, _)| *k).collect();
     for (k, v) in new {
         tags.insert(k.to_string(), v);
@@ -1618,6 +1843,152 @@ mod tests {
     }
 
     #[test]
+    fn a_record_has_mapped_tags_ignored_gives_the_eave_and_leaves_parts_out() {
+        let node = |id: u64, lat: f64, lon: f64| OsmElement {
+            r#type: "node".into(),
+            id,
+            lat: Some(lat),
+            lon: Some(lon),
+            nodes: None,
+            tags: None,
+            members: Vec::new(),
+        };
+        let way = |id: u64, refs: &[u64], tags: &[(&str, &str)]| OsmElement {
+            r#type: "way".into(),
+            id,
+            lat: None,
+            lon: None,
+            nodes: Some(refs.to_vec()),
+            tags: Some(tag_map(tags)),
+            members: Vec::new(),
+        };
+        let (a, b, c) = (0.0040, 0.0041, 0.0042);
+        let mapped = [
+            ("building", "yes"),
+            ("name", "Town hall"),
+            ("building:levels", "2"),
+            ("height", "7"),
+            ("roof:shape", "gabled"),
+            ("roof:height", "3"),
+            ("building:colour", "white"),
+        ];
+        let map = || {
+            OsmData::from_elements(vec![
+                node(1, a, a),
+                node(2, a, b),
+                node(3, a, c),
+                node(4, c, c),
+                node(5, c, b),
+                node(6, c, a),
+                way(10, &[1, 3, 4, 6, 1], &mapped),
+                way(11, &[1, 2, 5, 6, 1], &[("building:part", "yes")]),
+                way(12, &[2, 3, 4, 5, 2], &[("building:part", "yes")]),
+                way(13, &[1, 2, 5, 6, 1], &[("building", "roof")]),
+                way(14, &[2, 3, 4, 5, 2], &[("building", "yes")]),
+                node(7, 0.0050, 0.0050),
+                node(8, 0.0050, 0.0051),
+                node(9, 0.0051, 0.0051),
+                way(15, &[7, 8, 9, 7], &[("building:part", "yes")]),
+            ])
+        };
+        let spec = ProjectionSpec::local(1.0);
+        let bbox = LLBBox::new(0.0, 0.0, 0.01, 0.01).unwrap();
+        let values = |json: &str| {
+            let (transformer, xzbbox) = spec.transformer(&bbox).unwrap();
+            let mut v = BuildingValues::place(vec![record(json)], |lat, lon| {
+                LLPoint::new(lat, lon)
+                    .ok()
+                    .map(|p| transformer.transform_point_f64(p))
+            });
+            v.projection = Some((transformer, xzbbox, 1.0));
+            v
+        };
+        let tags = |data: &OsmData, id: u64| {
+            let element = data.elements().iter().find(|e| e.id == id).unwrap();
+            element.tags.clone().unwrap_or_default()
+        };
+        let at = r#""osm": "way/10", "anchor": [0.00405, 0.00405]"#;
+
+        // Without the new fields the map keeps what it says, as before.
+        let mut data = map();
+        let plain = format!(r#"{{{at}, "levels": 4, "roof": {{"shape": "mansard"}}}}"#);
+        values(&plain).apply_to_map(&mut data);
+        assert_eq!(tags(&data, 10), tag_map(&mapped));
+        assert!(tags(&data, 11).contains_key("building:part"));
+
+        // The eave alone goes only where no height is mapped.
+        let mut data = map();
+        values(&format!(r#"{{{at}, "levels": 4, "eave_m": 13.4}}"#)).apply_to_map(&mut data);
+        assert_eq!(tags(&data, 10), tag_map(&mapped));
+
+        // What the record has ignored is gone, and its eave and storeys stand in the map.
+        let mut data = map();
+        let knows = format!(
+            r#"{{{at}, "levels": 4, "eave_m": 13.4, "roof": {{"shape": "mansard"}},
+            "ignore": ["building:levels", "height", "roof:shape", "name", "building"],
+            "leave_out": ["way/11", "way/13", "way/14", "way/15", "way/99", "node/1", "nonsense"]}}"#
+        );
+        let mut v = values(&knows);
+        v.apply_to_map(&mut data);
+        let outline = tags(&data, 10);
+        assert_eq!(get(&outline, "building:levels"), Some("4"));
+        // The mapped roof's three metres come off a height in the generator, so they go on.
+        assert_eq!(get(&outline, "height"), Some("16.4"));
+        assert_eq!(get(&outline, "roof:shape"), None, "waits for the laser");
+        assert_eq!(
+            get(&outline, "name"),
+            Some("Town hall"),
+            "not a tag to ignore"
+        );
+        assert_eq!(get(&outline, "building"), Some("yes"));
+        assert_eq!(get(&outline, "building:colour"), Some("white"));
+        // The part and the roof it names are off the map; the house and the other part stay.
+        assert!(tags(&data, 11).is_empty() && tags(&data, 13).is_empty());
+        assert!(tags(&data, 12).contains_key("building:part"));
+        assert_eq!(get(&tags(&data, 14), "building"), Some("yes"));
+        // A part of some other building keeps its tags, unless the record's entry replaces it.
+        assert!(tags(&data, 15).contains_key("building:part"));
+        let mut data = map();
+        let mut of_entry = values(&knows);
+        of_entry.records[0].0.replaces = vec![("way", 10), ("way", 15)];
+        of_entry.apply_to_map(&mut data);
+        assert!(tags(&data, 15).is_empty() && tags(&data, 11).is_empty());
+        let (_, xzbbox) = spec.transformer(&bbox).unwrap();
+        let (mut parsed, ..) = crate::osm_parser::parse_osm_data(data, bbox, false, &spec);
+        v.apply_quietly(&mut parsed, &xzbbox, 1.0);
+        let built = parsed
+            .iter()
+            .find(|e| matches!(e, ProcessedElement::Way(w) if w.id == 10))
+            .unwrap();
+        assert_eq!(get(built.tags(), "roof:shape"), Some("mansard"));
+        assert_eq!(get(built.tags(), "building:levels"), Some("4"));
+        let left_out = parsed.iter().filter(|e| e.id() == 11 || e.id() == 13);
+        assert!(left_out
+            .flat_map(|e| e.tags().keys())
+            .all(|k| !k.starts_with("building")));
+
+        // Under a flat roof, or with the roof's height ignored too, the eave is the height.
+        for ignore in [
+            r#"["height", "roof:shape"]"#,
+            r#"["height", "roof:height"]"#,
+        ] {
+            let mut data = map();
+            let flat = format!(
+                r#"{{{at}, "eave_m": 13.44, "roof": {{"shape": "flat"}}, "ignore": {ignore}}}"#
+            );
+            values(&flat).apply_to_map(&mut data);
+            assert_eq!(get(&tags(&data, 10), "height"), Some("13.4"), "{ignore}");
+        }
+        // An eave that is no building's is not written.
+        for eave in ["0.5", "5000", "-3"] {
+            let mut data = map();
+            let odd = format!(r#"{{{at}, "eave_m": {eave}, "ignore": ["height"]}}"#);
+            values(&odd).apply_to_map(&mut data);
+            assert_eq!(get(&tags(&data, 10), "height"), None, "{eave}");
+        }
+    }
+
+    #[test]
     fn a_part_with_a_wall_of_its_own_keeps_it() {
         let node = |id: u64, lat: f64, lon: f64| OsmElement {
             r#type: "node".into(),
@@ -1963,7 +2334,83 @@ mod tests {
         let missing = std::path::Path::new("/nonexistent/values.json");
         let spec = ProjectionSpec::local(1.0);
         let bbox = LLBBox::new(0.0, 0.0, 0.01, 0.01).unwrap();
-        assert!(load(missing, &spec, &bbox).is_none());
+        assert!(load(Some(missing), Vec::new(), &spec, &bbox).is_none());
+        assert!(load(None, Vec::new(), &spec, &bbox).is_none());
+    }
+
+    /// A record as a building entry `id` gives it.
+    fn listed(json: &str, id: &str, xz: (f64, f64)) -> Record {
+        Record {
+            entry: Some(id.to_string()),
+            anchor: Some([xz.1, xz.0]),
+            ..record(json)
+        }
+    }
+
+    #[test]
+    fn an_entrys_values_go_as_a_files_do_and_a_files_record_wins() {
+        let yes = [("building", "yes")];
+        let houses = || {
+            vec![
+                ProcessedElement::Way(rect_way(1, 10, 10, 20, 20, &yes)),
+                ProcessedElement::Way(rect_way(2, 30, 10, 40, 20, &yes)),
+            ]
+        };
+        let of_entry = r#"{"osm": "way/1", "levels": 5, "roof": {"shape": "mansard"},
+            "balconies": "many"}"#;
+        let place = |records: Vec<Record>| BuildingValues::place(records, |la, lo| Some((lo, la)));
+        // Alone, the entry's record writes what a file's would, and says whose it is.
+        let mut elements = houses();
+        let alone = place(vec![listed(of_entry, "Q1", (15.0, 15.0))]);
+        let applied = alone.apply_quietly(&mut elements, &world(), 1.0);
+        let tags = elements[0].tags();
+        assert_eq!(get(tags, "building:levels"), Some("5"));
+        assert_eq!(get(tags, "roof:shape"), Some("mansard"));
+        assert_eq!(get(tags, ENTRY), Some("Q1"));
+        assert_eq!(
+            get(tags, BALCONIES),
+            None,
+            "a word this build does not know"
+        );
+        assert_eq!(applied, Applied::default(), "a file's line counts no entry");
+        let mut same = houses();
+        let mut file = record(of_entry);
+        file.anchor = Some([15.0, 15.0]);
+        place(vec![file]).apply_quietly(&mut same, &world(), 1.0);
+        let mut of_file = same[0].tags().clone();
+        of_file.insert(ENTRY.to_string(), "Q1".to_string());
+        assert_eq!(&of_file, tags);
+
+        // A file's record for the same building, by id or by position, takes it: the entry's
+        // goes nowhere, not even to the building beside it.
+        for of_file in [r#"{"osm": "way/1", "levels": 2}"#, r#"{"levels": 2}"#] {
+            let mut file = record(of_file);
+            file.anchor = Some([15.0, 15.0]);
+            let both = place(vec![listed(of_entry, "Q1", (15.0, 15.0)), file]);
+            let mut elements = houses();
+            let applied = both.apply_quietly(&mut elements, &world(), 1.0);
+            let tags = elements[0].tags();
+            assert_eq!(get(tags, "building:levels"), Some("2"), "{of_file}");
+            assert_eq!(get(tags, "roof:shape"), None, "{of_file}");
+            assert_eq!(get(tags, ENTRY), None, "{of_file}");
+            assert_eq!(get(elements[1].tags(), MARKER), None, "{of_file}");
+            assert_eq!(applied.by_id + applied.by_position, 1);
+            assert_eq!(applied.unmatched, 0, "the entry's record is not the file's");
+        }
+
+        // An entry's record whose building is not in the area is left: it never goes by position.
+        let gone = r#"{"osm": "way/9", "levels": 5}"#;
+        let mut elements = houses();
+        place(vec![listed(gone, "Q1", (15.0, 15.0))]).apply_quietly(&mut elements, &world(), 1.0);
+        assert!(elements.iter().all(|e| get(e.tags(), MARKER).is_none()));
+        assert!(elements.iter().all(|e| get(e.tags(), ENTRY).is_none()));
+        // It goes to the building it names wherever its anchor lies: in a neighbour, or in none.
+        for at in [(35.0, 15.0), (150.0, 150.0)] {
+            let mut elements = houses();
+            place(vec![listed(of_entry, "Q1", at)]).apply_quietly(&mut elements, &world(), 1.0);
+            assert_eq!(get(elements[0].tags(), ENTRY), Some("Q1"), "{at:?}");
+            assert_eq!(get(elements[1].tags(), MARKER), None, "{at:?}");
+        }
     }
 
     #[test]
@@ -1978,7 +2425,7 @@ mod tests {
         .unwrap();
         let spec = ProjectionSpec::local(1.0);
         let bbox = LLBBox::new(0.0, 0.0, 0.01, 0.01).unwrap();
-        let v = load(&path, &spec, &bbox).unwrap();
+        let v = load(Some(&path), Vec::new(), &spec, &bbox).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!((v.records.len(), v.unreadable), (1, 1));
         let (transformer, xzbbox) = spec.transformer(&bbox).unwrap();

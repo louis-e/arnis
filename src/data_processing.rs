@@ -1966,11 +1966,24 @@ pub fn generate_world_with_options(
 
     // Resolved before the 3D archetypes so they never claim a landmark's element.
     let relief = editor.elevation_blocks_per_meter();
-    let landmarks = crate::landmarks::prescan(&elements, &xzbbox, llbbox, args, relief);
+    let mut landmarks = crate::landmarks::prescan(&elements, &xzbbox, llbbox, args, relief);
+    // The building entries next: a drawing goes in as a landmark, values leave the building
+    // to the generator, and the models below take neither.
+    let entries =
+        crate::models_3d::entries::prescan(&elements, llbbox, args, &mut landmarks, &|x, z| {
+            editor.get_ground_level(x, z)
+        });
+    let landmarks = landmarks;
     // 3D model pipeline pre-scan: elements rendered as 3D models instead of
     // voxels are recorded here and skipped by the element loop below.
     let models_3d_pipeline = args.use_3d.then(|| {
-        crate::models_3d::Models3dPipeline::prescan(&elements, args, landmarks.suppressed(), llbbox)
+        crate::models_3d::Models3dPipeline::prescan(
+            &elements,
+            args,
+            landmarks.suppressed(),
+            entries.held(),
+            llbbox,
+        )
     });
     // What the stations leave alone: landmarks, models and outlines their parts replace.
     let station_taken: HashSet<(&'static str, u64)> = landmarks

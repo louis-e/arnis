@@ -638,7 +638,7 @@ mod tests {
         let fixture = fixture();
         let blocks = fixture["blocks"].as_object().unwrap();
         let mut stand_ins = 0;
-        for id in 0..=u16::MAX {
+        for id in 0..crate::block_definitions::FIRST_DRAWN_ID {
             let block = Block::from_raw_id(id);
             let Some(name) = block.try_name() else {
                 continue;
@@ -685,7 +685,7 @@ mod tests {
             k
         };
         let mut stand_ins = Vec::new();
-        for id in 0..=u16::MAX {
+        for id in 0..crate::block_definitions::FIRST_DRAWN_ID {
             let block = Block::from_raw_id(id);
             let Some(name) = block.try_name() else {
                 continue;

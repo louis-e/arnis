@@ -90,6 +90,8 @@ impl TerrainHints {
                         args.bbox.as_ref(),
                         rotation,
                     ));
+                    let entries = crate::models_3d::entries::tall_models_in(data, args, rotation);
+                    models.extend(entries);
                 }
                 models
             },

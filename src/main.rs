@@ -941,6 +941,9 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     if args.use_3d && !skip_objects {
         models_3d::catalogue::read_list_meanwhile();
     }
+    if models_3d::entries::active(&args) {
+        models_3d::entries::read_list_meanwhile();
+    }
     let (peak_tx, peaks) = crate::elevation::PeakSource::channel();
     let (raw_data, overture_data, mut ground) = std::thread::scope(|s| {
         // Owned here, so a panic below drops it and the terrain thread stops waiting.
@@ -1051,9 +1054,11 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
                 args.debug,
                 &projection::ProjectionSpec::from_args(&args),
             );
+            models_3d::entries::prewarm(&elements, &args);
             models_3d::Models3dPipeline::prescan(
                 &elements,
                 &args,
+                &Default::default(),
                 &Default::default(),
                 effective_bbox,
             )
@@ -1111,17 +1116,8 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     }
     let args = args;
 
-    let mut building_values = args.building_values.as_deref().and_then(|path| {
-        building_values::load(
-            path,
-            &projection::ProjectionSpec::from_args(&args),
-            &effective_bbox,
-        )
-    });
     let mut raw_data = raw_data;
-    if let Some(values) = building_values.as_mut() {
-        values.apply_to_map(&mut raw_data);
-    }
+    let building_values = building_values::for_run(&args, &mut raw_data, &effective_bbox);
 
     // Parse raw data
     let (mut parsed_elements, mut xzbbox, outline_suppression, part_groups, relation_parts) =

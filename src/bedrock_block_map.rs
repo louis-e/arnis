@@ -857,7 +857,7 @@ mod tests {
             ("tilt", &["partial"]),
         ];
         let mut failures = Vec::new();
-        for id in 0..=u16::MAX {
+        for id in 0..crate::block_definitions::FIRST_DRAWN_ID {
             let block = Block::from_raw_id(id);
             if block.try_name().is_none() {
                 continue;

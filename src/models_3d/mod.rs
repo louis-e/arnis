@@ -1,7 +1,10 @@
-//! 3D model substitution pipelines (3DMR glTF, Wikidata P4896 STL, ImmersiveMap catalogue).
+//! 3D model substitution pipelines (3DMR glTF, Wikidata P4896 STL, ImmersiveMap catalogue) and
+//! the building entries.
 
 pub(crate) mod catalogue;
+pub(crate) mod entries;
 pub(crate) mod pipeline;
+mod published;
 pub(crate) mod three_dmr;
 pub(crate) mod voxelize;
 pub(crate) mod wikidata;
@@ -388,6 +391,7 @@ pub fn model_cache_roots() -> Vec<std::path::PathBuf> {
         three_dmr::client::cache_root(),
         wikidata::client::cache_root(),
         catalogue::cache_root(),
+        entries::cache_root(),
         retired_archetype_cache_root(),
     ]
 }
@@ -397,6 +401,7 @@ pub fn clear_model_caches() -> CacheClearStats {
     clear_cache_dir(&three_dmr::client::cache_root())
         .combined(clear_cache_dir(&wikidata::client::cache_root()))
         .combined(clear_cache_dir(&catalogue::cache_root()))
+        .combined(clear_cache_dir(&entries::cache_root()))
         .combined(clear_cache_dir(&retired_archetype_cache_root()))
 }
 
