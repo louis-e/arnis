@@ -1,8 +1,4 @@
-//! Where a relief's columns go on a wall at any turn, and laying them into the world.
-//!
-//! One world column takes one relief column with all its layers straight along the other axis;
-//! the columns that do not fit are chosen in one pass over the wall. Everything here is decided
-//! from the wall and the relief alone, so every tile that holds part of the building lays the same.
+//! Where a relief's columns go on a wall at any turn, decided from wall and relief alone so every tile lays the same.
 
 use super::{Relief, MAX_FRONT_M};
 use crate::block_definitions::{BlockWithProperties, AIR};
@@ -12,8 +8,7 @@ use fastnbt::Value;
 use fnv::{FnvHashMap, FnvHashSet};
 use std::sync::Arc;
 
-/// Steepest a front may run off the block grid and still take its relief, in degrees: past
-/// it a narrow front loses most of its openings to the columns left out.
+/// Steepest a front may run off the grid with columns left out; past it openings go.
 pub(crate) const MAX_ANGLE_DEG: f64 = 40.0;
 /// The same where the list offers the relief in the wall's own width, laid one to one.
 pub(crate) const MAX_ANGLE_EXACT_DEG: f64 = 45.0;
@@ -46,8 +41,7 @@ const NOT_WALL: [&str; 27] = [
     "cauldron", "campfire", "candle", "ladder", "vine", "rail", "lamp",
 ];
 
-/// How world cells and the wall's own axes meet: columns run along x or z, `dir` left to right
-/// as seen from the street, `out` the depth axis's sign outward; `q` turns a south front onto it.
+/// The wall's axes: columns along x or z running `dir`, depth outward `out`, `q` turns.
 #[derive(Clone, Copy, Debug)]
 struct Frame {
     along_x: bool,
@@ -163,8 +157,7 @@ fn front_path(ring: &[(i32, i32)], nodes: &[(i32, i32)]) -> Option<Vec<usize>> {
     Some(best.1)
 }
 
-/// One straight piece of the front's chain: the world columns it spans, left to right, each
-/// with its place along the front and its line's depth; its ends' places.
+/// A straight piece of the front: its world columns with their places along the front and depths.
 struct Piece {
     front: bool,
     cols: Vec<i32>,
@@ -232,8 +225,7 @@ fn in_span(span: (f64, f64), s: f64) -> bool {
     span.0 - 1e-3 <= s && s <= span.1 + 1e-3
 }
 
-/// The wall's own column count over `span` (metres along the front from its left end): the
-/// world columns along the nearer axis whose middle, put on the front's line, lies in the span.
+/// The world columns along the nearer axis whose middle, put on the front's line, lies in `span`.
 pub(crate) fn wall_columns(front: &[(f64, f64)], span: (f64, f64)) -> usize {
     if chain_holds(front).is_err() {
         return 0;
@@ -388,8 +380,7 @@ struct Seg {
     s1: f64,
 }
 
-/// The columns of `r` the segment's `cols` show and where each face stands; the pass that
-/// keeps the ends, leaves out what shows least, and moves steps off openings.
+/// Which columns of `r` the segment shows and where each face stands.
 fn lay_segment(
     relief: &Relief,
     facts: &Facts,
@@ -538,8 +529,7 @@ impl Plan {
         self
     }
 
-    /// Lays `relief` out on the front whose chain runs through `front` (world points, left to
-    /// right as seen from the street, `nodes` their blocks) on the generator's ring `ring`.
+    /// Plans `relief` on `front` (world points left to right, `nodes` their blocks) of `ring`.
     pub fn new(
         relief: Arc<Relief>,
         front: &[(f64, f64)],
@@ -595,8 +585,7 @@ impl Plan {
             out,
             q,
         };
-        // The generator's wall cells of a piece of the front, outermost per column: the line
-        // between its nodes as the generator rasterises it, a node of the ring between them aside.
+        // The generator's raster of a piece of the front, outermost per column.
         let wall_of = |a: (i32, i32), b: (i32, i32)| -> FnvHashMap<i32, i32> {
             let mut out: FnvHashMap<i32, i32> = FnvHashMap::default();
             for (x, _, z) in bresenham_line(a.0, 0, a.1, b.0, 0, b.1) {
@@ -606,8 +595,7 @@ impl Plan {
             }
             out
         };
-        // Within a drawing's reach of the grid the face stands where the drawing's does; beyond
-        // it, on the generator's own raster of the line, so it never stands a cell off its wall.
+        // Near the grid the face stands where the drawing's does, beyond it on the generator's raster.
         let snap = off_grid(l, rr) > SNAP_DEG;
         let mut segs = Vec::new();
         for i in 0..front.len() - 1 {
@@ -729,8 +717,7 @@ impl Plan {
                 });
             }
         }
-        // Where two pieces stand in one world column (a return under its neighbour) the one
-        // nearer the street is laid.
+        // Where two pieces share a world column the one nearer the street is laid.
         let mut front_most: FnvHashMap<i32, Shown> = FnvHashMap::default();
         for s in &laid {
             match front_most.get(&s.c) {
@@ -891,9 +878,7 @@ fn turned(relief: &Relief, v: u16, q: u8, extra: u8) -> Option<BlockWithProperti
 }
 
 impl Plan {
-    /// Lays the relief on the building the generator has built: its shell's outer cells
-    /// `rim` rebuilt plain, then the front, the closings at its steps, its raised parts.
-    /// `base` is the world layer of the relief's first row.
+    /// Lays the relief on the generator's building, `rim` rebuilt plain, row 0 at layer `base`.
     pub fn lay(
         &self,
         editor: &mut WorldEditor,
@@ -940,11 +925,9 @@ impl Plan {
         laid.extend(parts);
         let joins = joined(&laid);
         write(editor, &joins);
-        dump(&laid, &joins, &self.tally);
     }
 
-    /// The shell's outer two cells under the eave (and a flat roof's parapet) in the relief's
-    /// wall block: the generator's own piers and stripes go, its windows stay.
+    /// The shell's outer two cells under the eave in the relief's wall block, its windows kept.
     fn rebuild_plain(&self, editor: &mut WorldEditor, base: i32, rim: &[(i32, i32)]) {
         let relief = &*self.relief;
         let top = relief.eave + if relief.flat { 2 } else { 0 };
@@ -980,8 +963,7 @@ impl Plan {
         }
     }
 
-    /// At every step the prouder column is wall behind its face as deep as the step, and what
-    /// runs along the wall before its plane on both sides is carried round the step.
+    /// Closes every step behind the prouder face and carries courses before the plane round it.
     fn closings(&self, editor: &WorldEditor, base: i32) -> Laying {
         let relief = &*self.relief;
         let f = self.frame;
@@ -1110,8 +1092,7 @@ fn write(editor: &mut WorldEditor, laid: &Laying) {
     }
 }
 
-/// Panes, bars, fences and walls of the relief joined to the relief's own neighbours as the
-/// game would join them; a side toward a cell the relief does not lay keeps its state.
+/// Panes, bars, fences and walls joined to the relief's own neighbours, other sides kept.
 fn joined(laid: &Laying) -> Laying {
     use crate::element_processing::connected_blocks::{is_connectable, joined, joins};
     let at: FnvHashMap<(i32, i32, i32), &Option<BlockWithProperties>> =
@@ -1166,30 +1147,4 @@ fn state_of(b: &BlockWithProperties) -> String {
         }
     }
     s
-}
-
-/// With `ARNIS_RELIEF_DUMP` set, the cells laid go to that file, a line a building.
-fn dump(laid: &Laying, joins: &Laying, tally: &Tally) {
-    let Some(path) = std::env::var_os("ARNIS_RELIEF_DUMP") else {
-        return;
-    };
-    let mut last: FnvHashMap<(i32, i32, i32), String> = FnvHashMap::default();
-    for (p, b) in laid.iter().chain(joins) {
-        let state = match b {
-            Some(b) => state_of(b),
-            None => "minecraft:air".to_string(),
-        };
-        last.insert(*p, state);
-    }
-    let mut cells: Vec<_> = last.into_iter().collect();
-    cells.sort();
-    let line = serde_json::to_string(&cells).unwrap_or_default();
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "# {tally:?}\n{line}");
-    }
 }

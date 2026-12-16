@@ -756,3 +756,106 @@ fn a_margin_lays_only_what_stands_before_the_plane() {
         assert!(!w.contains_key(&(last.c + 1, 10 + y, last.t)));
     }
 }
+
+#[test]
+fn before_a_laid_relief_no_door_footing_awning_or_sign_of_the_generator_stays() {
+    use crate::osm_parser::{ProcessedNode, ProcessedWay};
+    let (front, nodes, ring) = wall(24.0, 0.0);
+    let id = 990_300;
+    let way = ProcessedWay {
+        id,
+        nodes: ring
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: id * 10 + (i % 4) as u64,
+                tags: HashMap::new(),
+                x,
+                z,
+            })
+            .collect(),
+        tags: crate::element_processing::building_test_support::tag_map(&[
+            ("building", "retail"),
+            ("shop", "bakery"),
+            ("name", "Bakery"),
+            ("building:levels", "3"),
+        ]),
+    };
+    let p = Plan::new(relief(24), &front, &nodes, &ring).unwrap();
+    let shown = p.shown().to_vec();
+    keep(id, p);
+    let cells = building_cells((60, 60, 170, 170), &way);
+    let t = shown[0].t;
+    let slab = cells
+        .iter()
+        .find(|((x, _, z), s)| *x == shown[3].c && *z == t + 1 && s.starts_with("stone_brick_slab"))
+        .map(|((_, y, _), _)| *y)
+        .unwrap();
+    let base = slab - EAVE as i32;
+    let own = [
+        "stone_bricks",
+        "glass",
+        "stone_brick_slab",
+        "stone_brick_stairs",
+        "oak_door",
+        "bricks",
+    ];
+    let mut foreign = Vec::new();
+    for s in &shown {
+        for z in t..=t + 3 {
+            for y in base - 3..base + EAVE as i32 {
+                if let Some(state) = cells.get(&(s.c, y, z)) {
+                    let name = state.split(' ').next().unwrap();
+                    if !own.contains(&name) && (z > t || y >= base) {
+                        foreign.push(((s.c, y - base, z - t), name.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(foreign.is_empty(), "{foreign:?}");
+}
+
+#[test]
+fn north_and_east_facing_fronts_lay_their_cornice_before_their_face() {
+    // Running west the front faces north (-z); running north it faces east (+x).
+    for (angle, out) in [(180.0, (0, -1)), (-90.0, (1, 0)), (0.0, (0, 1))] {
+        let w = laid(&plan(12, angle));
+        let face = |s: Option<&String>| {
+            s.is_some_and(|s| {
+                ["stone_bricks", "glass", "oak_door"]
+                    .iter()
+                    .any(|f| s.starts_with(f))
+            })
+        };
+        let slabs: Vec<_> = w
+            .iter()
+            .filter(|(_, s)| s.starts_with("stone_brick_slab"))
+            .map(|(p, _)| *p)
+            .collect();
+        assert!(slabs.len() >= 10, "{angle}");
+        for (x, y, z) in slabs {
+            assert!(
+                face(w.get(&(x - out.0, y - 1, z - out.1))),
+                "{angle}: {x} {z}"
+            );
+            assert!(!face(w.get(&(x, y - 1, z))), "{angle}: {x} {z}");
+        }
+    }
+}
+
+#[test]
+fn a_ring_wound_the_other_way_from_another_node_lays_the_same_front() {
+    let (front, nodes, ring) = wall(20.0, 15.0);
+    let other = [ring[2], ring[1], ring[0], ring[3], ring[2]];
+    let a = Plan::new(relief(20), &front, &nodes, &ring).unwrap();
+    let b = Plan::new(relief(20), &front, &nodes, &other).unwrap();
+    let cells = |p: &Plan| {
+        p.shown()
+            .iter()
+            .map(|s| (s.c, s.u, s.t))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cells(&a), cells(&b));
+    assert_eq!(laid(&a), laid(&b));
+}

@@ -696,9 +696,7 @@ pub fn drawing_block_listed(name: &str) -> Result<bool, String> {
     drawing_block(name).map(|drawn| drawn.is_some_and(|d| d.table.is_none()))
 }
 
-/// A relief's block state by a drawing's rules: `None` is air; with it whether it lies beyond the
-/// table, and whether it would fall and whether it bears one that does. `named` gives a block beyond
-/// the table its name; else one stands for it.
+/// A relief's block by a drawing's rules (`None` air), with beyond-table, falls and bears flags.
 pub(crate) fn relief_block(
     state: &str,
     named: bool,

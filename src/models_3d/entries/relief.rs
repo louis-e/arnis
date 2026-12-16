@@ -1,6 +1,4 @@
-//! An entry's front relief: its street front as blocks in wall coordinates (a column per metre
-//! along the wall, rows over the ground, depth layers about the wall's plane), laid on the
-//! generator's own front wall where the world's turn keeps the drawing out.
+//! An entry's street front as columns, rows and depth layers, laid on the generator's wall.
 
 mod lay;
 
@@ -110,8 +108,7 @@ pub(crate) struct Relief {
     pub flat: bool,
     /// The length of the front it was made for.
     pub front_m: f64,
-    /// Per column: its place along the front from the left end, its plane against the first
-    /// column's at the drawing's turn, its plane against its own line of the outline.
+    /// Per column: its place along the front, its plane against the first's, against its own line.
     pub along: Vec<f64>,
     /// Metres along the front its columns cover, which its wall's columns are counted over.
     pub span: (f64, f64),
@@ -146,8 +143,7 @@ impl Relief {
         (v > 0).then(|| &self.palette[usize::from(v) - 1])
     }
 
-    /// Reads a relief file: gzipped JSON. `named` names blocks beyond the table for placing;
-    /// without it a relief holding one is refused.
+    /// Reads a gzipped relief; without `named` one holding a block beyond the table is refused.
     pub fn read(gz: &[u8], named: bool) -> Result<Relief, String> {
         if gz.len() as u64 > MAX_RELIEF_BYTES {
             return Err("its file is too large".to_string());
@@ -327,7 +323,7 @@ impl Relief {
     }
 }
 
-/// Run-length cells (count, value pairs) over exactly `volume` cells, each value 0 or a palette entry's.
+/// Run-length cells over exactly `volume` cells, each value 0 or a palette entry's.
 fn runs(
     pairs: &[u32],
     volume: usize,
