@@ -48,6 +48,8 @@ struct RunDrawing {
     footing: Vec<(i16, i16)>,
     /// One bit per column that holds a block, x fastest.
     columns: Vec<u64>,
+    /// Whether it holds a block beyond the generator's table.
+    beyond_table: bool,
     /// Said after the line that places it.
     credits: String,
 }
@@ -2266,6 +2268,16 @@ pub(crate) struct ReadyDrawing {
     suppressed: HashSet<(&'static str, u64)>,
 }
 
+/// Whether this run's world can hold a block the generator's table lacks: a Java world for
+/// the newest version written, which takes a block by its name. Other outputs go by the table.
+pub(crate) fn takes_blocks_beyond_table(args: &Args) -> bool {
+    args.java() && args.mc_version == crate::java_version::JavaVersion::default()
+}
+
+/// Why a drawing with a block beyond the table is left out of a world that cannot hold it.
+pub(crate) const BEYOND_TABLE: &str =
+    "it holds blocks only a Java world for the newest version can take";
+
 /// How far apart the ground under a drawing's footing may lie, a tenth of it at either end
 /// left out: more would bury a storey or stand it on stilts.
 const MAX_GROUND_SPREAD: i32 = 2;
@@ -2319,9 +2331,11 @@ fn drawing_landmark(drawing: &Drawing) -> Result<&'static Landmark, String> {
         size: d.size,
         footing: Vec::new(),
         columns: vec![0; (d.size[0] as usize * d.size[2] as usize).div_ceil(64)],
+        beyond_table: false,
         credits: d.credits.to_string(),
     };
     let parsed = run.load()?;
+    run.beyond_table = parsed.palette.iter().any(|b| b.block.beyond_table());
     let mut lowest: HashMap<(i16, i16), i16> = HashMap::new();
     for &(x, y, z, _) in &parsed.voxels {
         let low = lowest.entry((x, z)).or_insert(y);
@@ -2390,6 +2404,10 @@ impl LandmarkPrescan {
             return Err("it is drawn for another turn of the world".to_string());
         }
         let landmark = drawing_landmark(drawing)?;
+        let beyond = matches!(landmark.model, Source::Drawing(run) if run.beyond_table);
+        if beyond && !takes_blocks_beyond_table(args) {
+            return Err(BEYOND_TABLE.to_string());
+        }
         let (world_x, world_z) = world_anchor(landmark.lat, landmark.lon, llbbox, args)
             .ok_or("its anchor is no place in this world")?;
         let placement = LandmarkPlacement {
@@ -4730,18 +4748,29 @@ mod tests {
             ready.map(|_| ()).unwrap_err()
         };
         let flat = |_: i32, _: i32| 0;
-        // A block this build does not know: none of the drawing goes in.
-        let cells = [
-            ([0i16, 0, 0], "minecraft:stone"),
-            ([1, 0, 0], "minecraft:block_of_tomorrow[lit=true]"),
-        ];
-        let unknown = crate::structures::schematic::test_schem([2, 1, 1], &cells);
-        let why = judge(
-            &drawing_of(&unknown, [2, 1, 1], -29.0, "unknown"),
-            &args,
-            &flat,
-        );
-        assert!(why.contains("block_of_tomorrow"), "{why}");
+        // A block this build does not place: none of the drawing goes in.
+        for (i, (refused, said)) in [
+            (
+                "minecraft:repeating_command_block[facing=up]",
+                "command_block",
+            ),
+            ("minecraft:lava", "lava"),
+            ("minecraft:water[level=3]", "water"),
+            ("minecraft:oak_wall_sign[facing=north]", "oak_wall_sign"),
+            ("minecraft:crafter[orientation=north_up]", "crafter"),
+            ("othermod:cogwheel", "no form"),
+            ("minecraft:Stone", "no form"),
+            ("minecraft:stone[facing=north", "no form"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cells = [([0i16, 0, 0], "minecraft:stone"), ([1, 0, 0], refused)];
+            let schem = crate::structures::schematic::test_schem([2, 1, 1], &cells);
+            let name = format!("refused {i}");
+            let why = judge(&drawing_of(&schem, [2, 1, 1], -29.0, &name), &args, &flat);
+            assert!(why.contains(said), "{refused}: {why}");
+        }
         let why = judge(&drawing_of(&schem, [5, 2, 4], -29.0, "sized"), &args, &flat);
         assert_eq!(why, "it is not of its listed size");
         let why = judge(
@@ -4777,6 +4806,58 @@ mod tests {
             judge(&d, &args, &slope),
             "the ground under it is too uneven"
         );
+    }
+
+    // A block of the game the table lacks goes into a Java world for the newest version under
+    // its own name and state; no other world takes the drawing.
+    #[test]
+    fn a_block_beyond_the_table_goes_into_a_java_world_by_its_name() {
+        let cells = [
+            ([0i16, 0, 0], "minecraft:stone"),
+            ([1, 0, 0], "minecraft:block_of_tomorrow[axis=x,lit=true]"),
+            ([2, 0, 0], "minecraft:bone_block"),
+        ];
+        let schem = crate::structures::schematic::test_schem([3, 1, 1], &cells);
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, 61.0);
+        let d = drawing_of(&schem, [3, 1, 1], -29.0, "tomorrow");
+        let mut landmarks = LandmarkPrescan::default();
+        let ready = landmarks.judge_drawing(&d, &[], llbbox, &args, |_, _| 0);
+        landmarks.add_drawing(ready.unwrap());
+        let (x0, z0) = (
+            landmarks.placements[0].world_x,
+            landmarks.placements[0].world_z,
+        );
+        let bbox = XZBBox::rect_from_min_max(x0 - 9, z0 - 9, x0 + 9, z0 + 9).unwrap();
+        let mut editor =
+            WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+        let base = editor.get_ground_level(x0, z0) + 1;
+        place_one(&mut editor, &args, &landmarks.placements[0]);
+        // A quarter turn on: x runs south.
+        let block = editor.get_block_absolute(x0, base, z0 + 1).unwrap();
+        assert!(block.beyond_table());
+        assert_eq!(block.name(), "block_of_tomorrow");
+        let Some(Value::Compound(props)) = editor.block_properties_absolute(x0, base, z0 + 1)
+        else {
+            panic!("no state");
+        };
+        assert_eq!(props.get("axis"), Some(&Value::String("z".into())));
+        assert_eq!(props.get("lit"), Some(&Value::String("true".into())));
+        let bone = editor.get_block_absolute(x0, base, z0 + 2).unwrap();
+        assert_eq!(bone.name(), "bone_block");
+        assert_eq!(
+            crate::block_definitions::Block::drawn("bone_block"),
+            Some(bone)
+        );
+
+        let mut older = world_turned(CHELSEA_BBOX, 61.0);
+        older.mc_version = crate::java_version::JavaVersion::V1_21_1;
+        let mut bedrock = world_turned(CHELSEA_BBOX, 61.0);
+        bedrock.bedrock = true;
+        for args in [older, bedrock] {
+            let left = landmarks.judge_drawing(&d, &[], llbbox, &args, |_, _| 0);
+            assert_eq!(left.err().as_deref(), Some(BEYOND_TABLE));
+        }
     }
 
     // A drawing replaces what its entry lists and the parts drawn over, and no building beside.

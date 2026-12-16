@@ -420,13 +420,77 @@ fn map_structure_block(name: &str) -> Option<BlockWithProperties> {
     Some(BlockWithProperties::new(block, parse_state(name)))
 }
 
-/// A block of a drawing from outside the build: one of the generator's own table by its own
-/// name, with the state it is drawn in. `Ok(None)` is air; an error names the block not known.
-fn map_drawing_block(name: &str) -> Result<Option<BlockWithProperties>, String> {
+/// Blocks no drawing may hold, in the table or not: they act on the world or cannot be seen.
+const ACTING: [&str; 5] = ["lava", "fire", "soul_fire", "barrier", "bedrock"];
+/// Parts of the names of blocks beyond the table that a drawing may not hold: they act on the
+/// world or keep data of their own beside their state.
+const NOT_PASSED: [&str; 45] = [
+    "command_block",
+    "structure_",
+    "jigsaw",
+    "spawner",
+    "vault",
+    "tnt",
+    "portal",
+    "gateway",
+    "piston",
+    "sign",
+    "banner",
+    "_bed",
+    "shulker_box",
+    "_head",
+    "skull",
+    "chest",
+    "barrel",
+    "furnace",
+    "smoker",
+    "hopper",
+    "dropper",
+    "dispenser",
+    "brewing_stand",
+    "beacon",
+    "bell",
+    "lectern",
+    "jukebox",
+    "campfire",
+    "enchanting_table",
+    "conduit",
+    "beehive",
+    "bee_nest",
+    "sculk",
+    "decorated_pot",
+    "chiseled_bookshelf",
+    "suspicious_",
+    "crafter",
+    "comparator",
+    "daylight_detector",
+    "creaking_heart",
+    "_shelf",
+    "statue",
+    "test_",
+    "respawn_anchor",
+    "dragon_egg",
+];
+/// Most characters of a block's name, most states of it, most characters of a state's key or value.
+const MAX_NAME: usize = 64;
+const MAX_STATES: usize = 16;
+const MAX_STATE_WORD: usize = 32;
+
+/// What a drawing's block is to this build.
+enum Drawn<'a> {
+    Air,
+    /// One of the generator's own table, by its own name.
+    Table(Block),
+    /// A plain block of the game the table lacks, by its name.
+    Beyond(&'a str),
+}
+
+/// Reads a drawing's block state `name[k=v,...]`; an error says why none of the drawing goes in.
+fn drawing_block(name: &str) -> Result<Drawn<'_>, String> {
     static TABLE: once_cell::sync::Lazy<HashMap<String, Block>> =
         once_cell::sync::Lazy::new(|| {
             let mut table = HashMap::new();
-            for block in (0..4096).map(Block::from_raw_id) {
+            for block in (0..crate::block_definitions::FIRST_DRAWN_ID).map(Block::from_raw_id) {
                 // Ids of one name differ in a state they bring along; the drawing's own applies.
                 if let Some(name) = block.try_name() {
                     table.entry(name.to_string()).or_insert(block);
@@ -434,20 +498,62 @@ fn map_drawing_block(name: &str) -> Result<Option<BlockWithProperties>, String> 
             }
             table
         });
-    let base = name.split('[').next().unwrap_or(name);
+    let word = |w: &str, most: usize| {
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+        (1..=most).contains(&w.len()) && w.bytes().all(plain)
+    };
+    let (base, states) = match name.split_once('[') {
+        Some((base, states)) => (base, states.strip_suffix(']')),
+        None => (name, Some("")),
+    };
     let base = base.strip_prefix("minecraft:").unwrap_or(base);
+    let states: Option<Vec<(&str, &str)>> = states.and_then(|s| {
+        let pairs = s.split(',').filter(|kv| !kv.is_empty());
+        pairs.map(|kv| kv.split_once('=')).collect()
+    });
+    let well_formed = word(base, MAX_NAME)
+        && states.as_ref().is_some_and(|s| {
+            let words = |(k, v): &(&str, &str)| word(k, MAX_STATE_WORD) && word(v, MAX_STATE_WORD);
+            s.len() <= MAX_STATES && s.iter().all(words)
+        });
+    let Some(states) = states.filter(|_| well_formed) else {
+        return Err("it names a block in no form this build reads".to_string());
+    };
     if matches!(base, "air" | "cave_air" | "void_air") {
-        return Ok(None);
+        return Ok(Drawn::Air);
     }
-    let state = parse_state(name);
-    // A state the placer cannot turn with the drawing.
-    let turns = !matches!(&state, Some(Value::Compound(c)) if c.contains_key("orientation"));
+    let refused = || {
+        Err(format!(
+            "it names a block this build does not place ({base})"
+        ))
+    };
+    // A state the placer cannot turn with the drawing, and water that would flow.
+    let flows = base == "water" && states.iter().any(|&(k, v)| k == "level" && v != "0");
+    if ACTING.contains(&base) || flows || states.iter().any(|&(k, _)| k == "orientation") {
+        return refused();
+    }
     match TABLE.get(base) {
-        Some(&block) if turns => Ok(Some(BlockWithProperties::new(block, state))),
-        _ => Err(format!(
-            "it names a block this build does not know ({name})"
-        )),
+        Some(&block) => Ok(Drawn::Table(block)),
+        None if NOT_PASSED.iter().any(|part| base.contains(part)) => refused(),
+        None => Ok(Drawn::Beyond(base)),
     }
+}
+
+/// Why a block a drawing's list says it uses keeps the drawing out, if it does; and whether
+/// the block lies beyond the table.
+pub fn drawing_block_listed(name: &str) -> Result<bool, String> {
+    drawing_block(name).map(|drawn| matches!(drawn, Drawn::Beyond(_)))
+}
+
+/// A block of a drawing from outside the build, with the state it is drawn in. `Ok(None)` is air.
+fn map_drawing_block(name: &str) -> Result<Option<BlockWithProperties>, String> {
+    let block = match drawing_block(name)? {
+        Drawn::Air => return Ok(None),
+        Drawn::Table(block) => block,
+        Drawn::Beyond(base) => Block::drawn(base)
+            .ok_or("it names more kinds of block beyond this build's than a run takes")?,
+    };
+    Ok(Some(BlockWithProperties::new(block, parse_state(name))))
 }
 
 /// A gzipped Sponge v3 `.schem` of `size` holding the block states of `cells`, for tests.

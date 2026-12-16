@@ -1102,7 +1102,7 @@ mod tests {
     #[test]
     fn every_block_maps_to_a_mineclonia_node() {
         let mut unmapped = Vec::new();
-        for id in 0..=u16::MAX {
+        for id in 0..crate::block_definitions::FIRST_DRAWN_ID {
             let block = Block::from_raw_id(id);
             let Some(name) = block.try_name() else {
                 continue;

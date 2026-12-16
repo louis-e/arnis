@@ -215,6 +215,14 @@ fn draw(
     if quarter_turns(drawing.turn, args.rotation).is_none() {
         return Err("it is drawn for another turn of the world".to_string());
     }
+    // What the list says of its blocks spares the download; the file is checked all the same.
+    let takes_beyond = landmarks::takes_blocks_beyond_table(args);
+    for name in &drawing.blocks {
+        let beyond = crate::structures::schematic::drawing_block_listed(name)?;
+        if beyond && !takes_beyond {
+            return Err(landmarks::BEYOND_TABLE.to_string());
+        }
+    }
     let elsewhere = "another piece of this world left it out";
     let key = format!("entry/{}", entry.id);
     if job.get(&key) == Some(false) {

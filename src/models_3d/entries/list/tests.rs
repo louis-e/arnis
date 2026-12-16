@@ -37,10 +37,13 @@ fn read(entries: &[String]) -> Entries {
     Entries::read(&list_of(entries), HOME)
 }
 
-fn floor() -> std::sync::MutexGuard<'static, ()> {
-    crate::world_editor::FLOOR_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+/// Held by a test that asks a host: it takes request permits and may set the run offline.
+fn floor() -> [std::sync::MutexGuard<'static, ()>; 2] {
+    let lock = |m: &'static std::sync::Mutex<()>| m.lock().unwrap_or_else(|e| e.into_inner());
+    [
+        lock(&crate::net::PERMIT_TEST_LOCK),
+        lock(&crate::world_editor::FLOOR_TEST_LOCK),
+    ]
 }
 
 #[test]

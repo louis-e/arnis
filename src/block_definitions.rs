@@ -90,7 +90,40 @@ impl BlockWithProperties {
     }
 }
 
+/// The first id of the blocks a drawing names beyond the table; every table id lies below.
+pub const FIRST_DRAWN_ID: u16 = 0x8000;
+/// Most blocks beyond the table one process names.
+const MAX_DRAWN: usize = 4096;
+static DRAWN: std::sync::RwLock<Vec<&'static str>> = std::sync::RwLock::new(Vec::new());
+
+fn drawn_name(id: u16) -> Option<&'static str> {
+    let at = usize::from(id.checked_sub(FIRST_DRAWN_ID)?);
+    let drawn = DRAWN.read().unwrap_or_else(|e| e.into_inner());
+    drawn.get(at).copied()
+}
+
 impl Block {
+    /// A block the table lacks, under its name in the game, for a drawing: it is written to a
+    /// Java world as named and no other output knows it. `None` once the process has named
+    /// `MAX_DRAWN` of them.
+    pub(crate) fn drawn(name: &str) -> Option<Block> {
+        let mut drawn = DRAWN.write().unwrap_or_else(|e| e.into_inner());
+        let at = match drawn.iter().position(|n| *n == name) {
+            Some(at) => at,
+            None if drawn.len() < MAX_DRAWN => {
+                drawn.push(Box::leak(name.to_string().into_boxed_str()));
+                drawn.len() - 1
+            }
+            None => return None,
+        };
+        Some(Block::new(FIRST_DRAWN_ID + at as u16))
+    }
+
+    /// Whether the block is one a drawing named beyond the table.
+    pub(crate) fn beyond_table(&self) -> bool {
+        self.id >= FIRST_DRAWN_ID
+    }
+
     /// Ids are internal only. A section whose blocks all have ids below 256
     /// stores one byte per block; a single higher id moves the whole section
     /// to the larger, slower paletted form. So the blocks placed most often,
@@ -641,7 +674,7 @@ impl Block {
             542 => "red_candle",
             543 => "campfire",
             544 => "pale_oak_planks",
-            _ => return None,
+            _ => return drawn_name(self.id),
         })
         // Block ids are u16 handles; keep the name and property tables in sync
         // when assigning a new one.
@@ -2521,7 +2554,7 @@ mod material_tests {
 
         // Every named block can flow through the material -> stair/slab/wall
         // derivations, so walk the whole assigned id space rather than a sample.
-        for id in 0..=u16::MAX {
+        for id in 0..crate::block_definitions::FIRST_DRAWN_ID {
             let material = Block::from_raw_id(id);
             if material.try_name().is_none() {
                 continue;

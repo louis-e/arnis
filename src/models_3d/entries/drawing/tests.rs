@@ -16,10 +16,13 @@ const TURN: f64 = -29.0;
 const LAT: f64 = 40.7443;
 const LON: f64 = -73.9968;
 
-fn floor() -> std::sync::MutexGuard<'static, ()> {
-    crate::world_editor::FLOOR_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+/// Held by a test that asks a host: it takes request permits and may set the run offline.
+fn floor() -> [std::sync::MutexGuard<'static, ()>; 2] {
+    let lock = |m: &'static std::sync::Mutex<()>| m.lock().unwrap_or_else(|e| e.into_inner());
+    [
+        lock(&crate::net::PERMIT_TEST_LOCK),
+        lock(&crate::world_editor::FLOOR_TEST_LOCK),
+    ]
 }
 
 fn llbbox() -> LLBBox {
@@ -386,9 +389,10 @@ fn offline_a_drawing_in_the_cache_is_placed_and_one_that_is_not_is_no_miss() {
 #[test]
 fn a_drawing_with_a_block_this_build_does_not_know_is_not_placed_at_all() {
     let _floor = floor();
-    let later = house("minecraft:block_of_tomorrow");
+    let later = house("minecraft:chain_command_block");
     let (home, asked) = serve_files(vec![later.clone()]);
-    let list = list_of(&[entry_json("Q1", 7, &later, &home)], &home);
+    let listed = entry_json("Q1", 7, &later, &home);
+    let list = list_of(std::slice::from_ref(&listed), &home);
     let args = world_turned(TURN);
     let elements = [building(7, &args, Some("Q1"))];
     let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
@@ -397,6 +401,38 @@ fn a_drawing_with_a_block_this_build_does_not_know_is_not_placed_at_all() {
         (0, vec![])
     );
     assert_eq!((held, asked.load(Ordering::SeqCst)), (vec![7], 1));
+    // Where the list names the drawing's blocks, such a drawing is not even asked for.
+    let origin = r#""origin": [0, 0, 0]"#;
+    let named = format!(r#"{origin}, "blocks": ["bricks", "chain_command_block"]"#);
+    let list = list_of(&[listed.replace(origin, &named)], &home);
+    let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_drawing_with_a_block_beyond_the_table_goes_only_into_a_world_that_takes_it() {
+    let _floor = floor();
+    let later = house("minecraft:block_of_tomorrow");
+    let (home, asked) = serve_files(vec![later.clone()]);
+    let origin = r#""origin": [0, 0, 0]"#;
+    let named = format!(r#"{origin}, "blocks": ["bricks", "block_of_tomorrow"]"#);
+    let listed = entry_json("Q1", 7, &later, &home);
+    let job = Decisions::default();
+    let mut bedrock = world_turned(TURN);
+    bedrock.bedrock = true;
+    for (entry, asked_for) in [(listed.replace(origin, &named), 0), (listed, 1)] {
+        let list = list_of(&[entry], &home);
+        let before = asked.load(Ordering::SeqCst);
+        let elements = [building(7, &bedrock, Some("Q1"))];
+        let (landmarks, held) = Run::new().prescan(&list, &job, &bedrock, &elements);
+        assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
+        assert_eq!(asked.load(Ordering::SeqCst) - before, asked_for);
+        let java = world_turned(TURN);
+        let elements = [building(7, &java, Some("Q1"))];
+        let (landmarks, held) = Run::new().prescan(&list, &job, &java, &elements);
+        assert_eq!((landmarks.placement_count(), held), (1, vec![]));
+    }
 }
 
 #[test]

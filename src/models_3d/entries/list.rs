@@ -33,6 +33,8 @@ const MAX_CREDITS: usize = 16;
 /// Largest drawing file taken, and the most blocks one may span along x, y and z.
 pub const MAX_DRAWING_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SPAN: [i64; 3] = [512, 512, 512];
+/// Most kinds of block a drawing's entry lists; a longer list is not read.
+const MAX_BLOCKS: usize = 1024;
 
 type ElementKey = (&'static str, u64);
 
@@ -46,6 +48,8 @@ pub struct Drawing {
     pub bytes: u64,
     pub size: [i32; 3],
     pub origin: [i32; 3],
+    /// The kinds of block the list says it uses, where it says so; the file itself is checked.
+    pub blocks: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,7 +163,15 @@ impl Drawing {
         if !origin.iter().zip(size).all(|(o, s)| (0..s).contains(o)) {
             return Err("its origin lies outside it".to_string());
         }
+        let blocks = match &v["blocks"] {
+            Value::Array(names) if names.len() <= MAX_BLOCKS => {
+                let names = names.iter().filter_map(Value::as_str);
+                names.map(str::to_string).collect()
+            }
+            _ => Vec::new(),
+        };
         Ok(Some(Drawing {
+            blocks,
             turn,
             url: url.to_string(),
             sha256: sha256.to_string(),
