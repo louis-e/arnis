@@ -696,6 +696,34 @@ pub fn drawing_block_listed(name: &str) -> Result<bool, String> {
     drawing_block(name).map(|drawn| drawn.is_some_and(|d| d.table.is_none()))
 }
 
+/// A relief's block state by a drawing's rules: `None` is air; with it whether it lies beyond the
+/// table, and whether it would fall and whether it bears one that does. `named` gives a block beyond
+/// the table its name; else one stands for it.
+pub(crate) fn relief_block(
+    state: &str,
+    named: bool,
+) -> Result<Option<(BlockWithProperties, bool, bool, bool)>, String> {
+    let Some(drawn) = drawing_block(state)? else {
+        return Ok(None);
+    };
+    let (falling, bears) = (falls(drawn.name), !GIVES_WAY.contains(&drawn.name));
+    let beyond = drawn.table.is_none();
+    let block = match drawn.table {
+        Some(block) => block,
+        None if named => Block::drawn(drawn.name)
+            .ok_or("it names more kinds of block beyond this build's than a run takes")?,
+        None => UNNAMED,
+    };
+    let states = safe_states(&drawn, block.properties());
+    let states = (!states.is_empty()).then_some(Value::Compound(states));
+    Ok(Some((
+        BlockWithProperties::new(block, states),
+        beyond,
+        falling,
+        bears,
+    )))
+}
+
 /// A block of a drawing with the states it keeps; one beyond the table is `named`.
 fn map_drawing_block(
     name: &str,

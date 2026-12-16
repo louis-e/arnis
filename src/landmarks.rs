@@ -1671,6 +1671,27 @@ pub(crate) fn world_anchor(lat: f64, lon: f64, llbbox: LLBBox, args: &Args) -> O
     ))
 }
 
+/// Where `lat`, `lon` lies in this world before it is rounded to a block, and the block a map
+/// node there is put in.
+pub(crate) fn world_point(
+    lat: f64,
+    lon: f64,
+    llbbox: LLBBox,
+    args: &Args,
+) -> Option<((f64, f64), (i32, i32))> {
+    use crate::map_transformation::rotate::{rotate_xz_f64, rotate_xz_point};
+    let llpoint = LLPoint::new(lat, lon).ok()?;
+    let (transformer, pre_rotation_bbox) = crate::projection::ProjectionSpec::from_args(args)
+        .transformer(&llbbox)
+        .ok()?;
+    let (fx, fz) = transformer.transform_point_f64(llpoint);
+    let xz = transformer.transform_point(llpoint);
+    Some((
+        rotate_xz_f64(fx, fz, args.rotation, &pre_rotation_bbox),
+        rotate_xz_point(xz.x, xz.z, args.rotation, &pre_rotation_bbox),
+    ))
+}
+
 /// The landmark's own elements plus what stands where the model goes.
 fn suppressed_by(
     placement: &LandmarkPlacement,
@@ -2965,7 +2986,7 @@ fn join_connectables(model: &mut PalettizedSchematic) {
 }
 
 /// Carries over what joining can't tell: tall wall sides, a raised post, water.
-fn keep_authored(fresh: &mut BlockWithProperties, authored: &BlockWithProperties) {
+pub(crate) fn keep_authored(fresh: &mut BlockWithProperties, authored: &BlockWithProperties) {
     let is = |props: &HashMap<String, Value>, key: &str, want: &str| matches!(props.get(key), Some(Value::String(v)) if v == want);
     let (Some(Value::Compound(old)), Some(new)) =
         (authored.properties.as_deref(), fresh.properties.as_mut())
@@ -2988,7 +3009,7 @@ fn keep_authored(fresh: &mut BlockWithProperties, authored: &BlockWithProperties
 }
 
 /// A block with full sides that walls, fences and panes join, read from its name.
-fn sturdy(block: Block) -> bool {
+pub(crate) fn sturdy(block: Block) -> bool {
     const THIN: &[&str] = &[
         "air",
         "light",
