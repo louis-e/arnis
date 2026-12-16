@@ -2278,6 +2278,10 @@ pub(crate) fn takes_blocks_beyond_table(args: &Args) -> bool {
 pub(crate) const BEYOND_TABLE: &str =
     "it holds blocks only a Java world for the newest version can take";
 
+/// Most blocks a drawing spans along x, y and z.
+pub(crate) const MAX_DRAWING_SIZE: [i32; 3] = [256, 384, 256];
+/// Most a drawing's file unpacks to, whatever its size.
+const MAX_UNPACKED: u64 = 32 * 1024 * 1024;
 /// How far apart the ground under a drawing's footing may lie, a tenth of it at either end
 /// left out: more would bury a storey or stand it on stilts.
 const MAX_GROUND_SPREAD: i32 = 2;
@@ -2287,7 +2291,8 @@ const FOOTING_SAMPLES: usize = 512;
 impl RunDrawing {
     /// What the file may unpack to: its cells as indices, and room for the palette.
     fn max_unpacked(size: [i32; 3]) -> u64 {
-        size.iter().map(|&s| s.max(0) as u64).product::<u64>() * 3 + (1 << 20)
+        let cells: u64 = size.iter().map(|&s| s.max(0) as u64).product();
+        (cells * 3 + (1 << 20)).min(MAX_UNPACKED)
     }
 
     fn load(&self) -> Result<PalettizedSchematic, String> {
@@ -2402,6 +2407,11 @@ impl LandmarkPrescan {
         }
         if quarter_turns(drawing.turn, args.rotation).is_none() {
             return Err("it is drawn for another turn of the world".to_string());
+        }
+        let sized =
+            (drawing.size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| (1..=most).contains(s));
+        if !sized {
+            return Err("its size is not a building's".to_string());
         }
         let landmark = drawing_landmark(drawing)?;
         let beyond = matches!(landmark.model, Source::Drawing(run) if run.beyond_table);
@@ -4425,6 +4435,9 @@ mod tests {
             flate2::read::GzDecoder::new(bytes)
                 .read_to_end(&mut raw)
                 .unwrap();
+            // The bounds a drawing's file is held to suit every bundled model.
+            let bounded = crate::structures::schematic::nbt_within_bounds(&raw);
+            assert!(bounded.is_ok(), "{} is out of a drawing's bounds", l.name);
             let root: Value = fastnbt::from_bytes(&raw).unwrap();
             let child = |v: &Value, key: &str| match v {
                 Value::Compound(c) => c.get(key).cloned(),
@@ -4806,6 +4819,37 @@ mod tests {
             judge(&d, &args, &slope),
             "the ground under it is too uneven"
         );
+        for size in [[257, 2, 3], [5, 385, 3]] {
+            let big = Drawing { size, ..d };
+            assert_eq!(judge(&big, &args, &flat), "its size is not a building's");
+        }
+    }
+
+    // A file declared small or large unpacks to 32 MiB at most.
+    #[test]
+    fn a_drawings_file_unpacks_to_a_fixed_bound_whatever_its_size() {
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        use std::io::Write;
+        let size = [256, 384, 256];
+        let schematic = HashMap::from([
+            ("Width".to_string(), Value::Short(256)),
+            ("Height".to_string(), Value::Short(384)),
+            ("Length".to_string(), Value::Short(256)),
+            ("Palette".to_string(), Value::Compound(HashMap::new())),
+            (
+                "BlockData".to_string(),
+                Value::ByteArray(fastnbt::ByteArray::new(vec![0; 34_000_000])),
+            ),
+        ]);
+        let nbt = fastnbt::to_bytes(&Value::Compound(schematic)).unwrap();
+        let mut full = Vec::new();
+        let mut gz = flate2::write::GzEncoder::new(&mut full, flate2::Compression::fast());
+        gz.write_all(&nbt).unwrap();
+        gz.finish().unwrap();
+        let d = drawing_of(&full, size, -29.0, "full");
+        let ready = LandmarkPrescan::default().judge_drawing(&d, &[], llbbox, &args, |_, _| 0);
+        assert!(ready.map(|_| ()).unwrap_err().contains("unpacks"));
     }
 
     // A block of the game the table lacks goes into a Java world for the newest version under

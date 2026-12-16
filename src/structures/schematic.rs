@@ -556,20 +556,122 @@ fn map_drawing_block(name: &str) -> Result<Option<BlockWithProperties>, String> 
     Ok(Some(BlockWithProperties::new(block, parse_state(name))))
 }
 
+/// Most a tag of a drawing's file may nest, most tags it may hold, most bytes a name or text.
+const MAX_NBT_DEPTH: usize = 16;
+const MAX_NBT_TAGS: usize = 65_536;
+const MAX_NBT_TEXT: usize = 2_048;
+
+/// Walks unpacked NBT without recursion before a parser that recurses reads it.
+pub(crate) fn nbt_within_bounds(raw: &[u8]) -> Result<(), String> {
+    let bad = || "schem: it is no NBT a drawing is made of".to_string();
+    let mut at = 0usize;
+    let mut take = |n: usize| -> Result<&[u8], String> {
+        let end = at.checked_add(n).filter(|&end| end <= raw.len());
+        let bytes = &raw[at..end.ok_or_else(bad)?];
+        at += n;
+        Ok(bytes)
+    };
+    let mut tags = 0usize;
+    // An open compound is `None`; an open list is the kind of its elements and how many are left.
+    let mut open: Vec<Option<(u8, u32)>> = Vec::new();
+    let mut next = Some(take(1)?[0]);
+    let mut named = true;
+    loop {
+        let kind = match next.take() {
+            Some(kind) => kind,
+            None => match open.last_mut() {
+                None => return Ok(()),
+                Some(None) => {
+                    named = true;
+                    take(1)?[0]
+                }
+                Some(Some((_, 0))) => {
+                    open.pop();
+                    continue;
+                }
+                Some(Some((kind, left))) => {
+                    *left -= 1;
+                    named = false;
+                    *kind
+                }
+            },
+        };
+        if kind == 0 && named && !open.is_empty() {
+            open.pop();
+            continue;
+        }
+        tags += 1;
+        if tags > MAX_NBT_TAGS {
+            return Err(bad());
+        }
+        let short = |b: &[u8]| usize::from(u16::from_be_bytes([b[0], b[1]]));
+        let long = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        if named {
+            let length = short(take(2)?);
+            if length > MAX_NBT_TEXT {
+                return Err(bad());
+            }
+            take(length)?;
+        }
+        match kind {
+            1 => drop(take(1)?),
+            2 => drop(take(2)?),
+            3 | 5 => drop(take(4)?),
+            4 | 6 => drop(take(8)?),
+            7 | 11 | 12 => {
+                let width = [1, 4, 8][usize::from(kind == 11) + 2 * usize::from(kind == 12)];
+                let length = long(take(4)?) as usize;
+                take(length.checked_mul(width).ok_or_else(bad)?)?;
+            }
+            8 => {
+                let length = short(take(2)?);
+                if length > MAX_NBT_TEXT {
+                    return Err(bad());
+                }
+                take(length)?;
+            }
+            9 | 10 => {
+                if open.len() >= MAX_NBT_DEPTH {
+                    return Err(bad());
+                }
+                open.push(match kind {
+                    9 => {
+                        let of = take(1)?[0];
+                        let count = long(take(4)?);
+                        if of == 0 && count > 0 {
+                            return Err(bad());
+                        }
+                        Some((of, count))
+                    }
+                    _ => None,
+                });
+            }
+            _ => return Err(bad()),
+        }
+    }
+}
+
 /// A gzipped Sponge v3 `.schem` of `size` holding the block states of `cells`, for tests.
 #[cfg(test)]
 pub(crate) fn test_schem(size: [i16; 3], cells: &[([i16; 3], &str)]) -> Vec<u8> {
     use std::io::Write;
     let [width, height, length] = size.map(|s| s as usize);
     let mut names: Vec<&str> = vec!["minecraft:air"];
-    let mut data = vec![0i8; width * height * length];
+    let mut slots = vec![0u16; width * height * length];
     for &([x, y, z], name) in cells {
         let slot = names.iter().position(|n| *n == name).unwrap_or_else(|| {
             names.push(name);
             names.len() - 1
         });
-        assert!(slot < 128, "one byte an index");
-        data[x as usize + z as usize * width + y as usize * width * length] = slot as i8;
+        slots[x as usize + z as usize * width + y as usize * width * length] = slot as u16;
+    }
+    let mut data = Vec::with_capacity(slots.len());
+    for mut slot in slots {
+        while slot >= 0x80 {
+            data.push((slot as u8 & 0x7f | 0x80) as i8);
+            slot >>= 7;
+        }
+        data.push(slot as i8);
     }
     let palette = names.iter().enumerate();
     let palette: HashMap<String, Value> = palette
@@ -715,7 +817,9 @@ pub fn load_palettized(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
 /// As `load_palettized`, keeping the empty layers below so files drawn in one box stay aligned;
 /// also the box's height.
 pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i32), String> {
-    load_in_box(gz_bytes, u64::MAX, |name| Ok(map_structure_block(name)))
+    load_in_box(gz_bytes, u64::MAX, false, |name| {
+        Ok(map_structure_block(name))
+    })
 }
 
 /// A drawing from outside the build, in its own box and with the box's height: no block it
@@ -724,12 +828,14 @@ pub fn load_drawing(
     gz_bytes: &[u8],
     max_unpacked: u64,
 ) -> Result<(PalettizedSchematic, i32), String> {
-    load_in_box(gz_bytes, max_unpacked, map_drawing_block)
+    load_in_box(gz_bytes, max_unpacked, true, map_drawing_block)
 }
 
+/// `strict`: the file is from outside the build, and anything amiss in it refuses it whole.
 fn load_in_box(
     gz_bytes: &[u8],
     max_unpacked: u64,
+    strict: bool,
     block: impl Fn(&str) -> Result<Option<BlockWithProperties>, String>,
 ) -> Result<(PalettizedSchematic, i32), String> {
     // Scoped so the decompressed NBT is freed before the voxel list grows.
@@ -741,6 +847,9 @@ fn load_in_box(
             .map_err(|e| format!("schem: gunzip failed: {e}"))?;
         if raw.len() as u64 > max_unpacked {
             return Err("schem: it unpacks to more than its size allows".into());
+        }
+        if strict {
+            nbt_within_bounds(&raw)?;
         }
         fastnbt::from_bytes(&raw).map_err(|e| format!("schem: nbt parse: {e}"))?
     };
@@ -771,8 +880,10 @@ fn load_in_box(
     // Compacted so the per-voxel index stays a byte however sparse the source is.
     let mut palette: Vec<BlockWithProperties> = Vec::new();
     let mut idx_to_slot: HashMap<i32, u8> = HashMap::new();
+    let mut listed: std::collections::HashSet<i32> = std::collections::HashSet::new();
     for (name, v) in palette_c {
         if let Value::Int(i) = v {
+            listed.insert(*i);
             if let Some(bwp) = block(name)? {
                 if palette.len() >= 256 {
                     return Err("schem: more than 256 rendered palette entries".into());
@@ -780,6 +891,8 @@ fn load_in_box(
                 idx_to_slot.insert(*i, palette.len() as u8);
                 palette.push(bwp);
             }
+        } else if strict {
+            return Err("schem: a palette entry has no index".into());
         }
     }
 
@@ -803,6 +916,9 @@ fn load_in_box(
             return Err("schem: BlockData longer than Width*Height*Length".into());
         }
         seen = i + 1;
+        if strict && !listed.contains(&idx) {
+            return Err("schem: a cell holds a block the palette does not list".into());
+        }
         if let Some(&slot) = idx_to_slot.get(&idx) {
             let i = i as i32;
             let y = i / wl;
@@ -1359,6 +1475,88 @@ mod tests {
         enc.write_all(&nbt).unwrap();
         enc.finish().unwrap();
         out
+    }
+
+    fn gz(raw: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = Vec::new();
+        let mut enc = flate2::write::GzEncoder::new(&mut out, flate2::Compression::fast());
+        enc.write_all(raw).unwrap();
+        enc.finish().unwrap();
+        out
+    }
+
+    /// An unnamed root compound around `body`, as raw NBT.
+    fn root_around(body: &[u8]) -> Vec<u8> {
+        [&[10u8, 0, 0][..], body, &[0]].concat()
+    }
+
+    fn refused_unread(raw: &[u8]) -> String {
+        let why = load_drawing(&gz(raw), 32 << 20).err().unwrap();
+        assert!(nbt_within_bounds(raw).is_err());
+        why
+    }
+
+    #[test]
+    fn a_drawing_file_beyond_the_bounds_is_refused_before_it_is_parsed() {
+        // Lists nested 200,000 deep would overflow the parser's stack.
+        let mut deep = vec![9u8, 0, 1, b'x'];
+        for _ in 0..200_000 {
+            deep.extend([9, 0, 0, 0, 1]);
+        }
+        deep.extend([0, 0, 0, 0, 0]);
+        let why = refused_unread(&root_around(&deep));
+        assert!(why.contains("no NBT a drawing"), "{why}");
+        // A list of 100,000 empty compounds, and a text no schematic holds.
+        let mut many = vec![9u8, 0, 1, b'x', 10];
+        many.extend(100_000u32.to_be_bytes());
+        many.extend(vec![0u8; 100_000]);
+        assert!(refused_unread(&root_around(&many)).contains("no NBT"));
+        let mut long = vec![8u8, 0, 1, b'x'];
+        long.extend(4000u16.to_be_bytes());
+        long.extend(vec![b'a'; 4000]);
+        assert!(refused_unread(&root_around(&long)).contains("no NBT"));
+        let mut cut = vec![9u8, 0, 1, b'x', 1];
+        cut.extend(9u32.to_be_bytes());
+        assert!(refused_unread(&root_around(&cut)).contains("no NBT"));
+        // A schematic's own shape passes.
+        let schem = test_schem([2, 1, 1], &[([0, 0, 0], "minecraft:stone")]);
+        assert!(load_drawing(&schem, 32 << 20).is_ok());
+    }
+
+    fn schem_of(palette: &[(&str, Value)], data: Vec<i8>) -> Vec<u8> {
+        let palette = palette.iter().map(|(n, v)| (n.to_string(), v.clone()));
+        let blocks = HashMap::from([
+            ("Palette".to_string(), Value::Compound(palette.collect())),
+            (
+                "Data".to_string(),
+                Value::ByteArray(fastnbt::ByteArray::new(data)),
+            ),
+        ]);
+        let schematic = HashMap::from([
+            ("Width".to_string(), Value::Short(3)),
+            ("Height".to_string(), Value::Short(1)),
+            ("Length".to_string(), Value::Short(1)),
+            ("Blocks".to_string(), Value::Compound(blocks)),
+        ]);
+        let root = HashMap::from([("Schematic".to_string(), Value::Compound(schematic))]);
+        gz(&fastnbt::to_bytes(&Value::Compound(root)).unwrap())
+    }
+
+    // A drawing is placed whole or not at all; a bundled model keeps what it can read.
+    #[test]
+    fn a_drawing_with_a_palette_amiss_is_refused_whole() {
+        let stone = ("minecraft:stone", Value::Int(1));
+        let unindexed = schem_of(
+            &[stone.clone(), ("minecraft:dirt", Value::Short(2))],
+            vec![1; 3],
+        );
+        let unlisted = schem_of(&[stone], vec![1, 2, 1]);
+        for (file, why) in [(unindexed, "no index"), (unlisted, "does not list")] {
+            let said = load_drawing(&file, 32 << 20).err().unwrap();
+            assert!(said.contains(why), "{said}");
+            assert!(load_palettized(&file).is_ok());
+        }
     }
 
     // BlockData must match the declared volume. A stream that runs long or short

@@ -32,7 +32,6 @@ const MAX_REPLACED: usize = 64;
 const MAX_CREDITS: usize = 16;
 /// Largest drawing file taken, and the most blocks one may span along x, y and z.
 pub const MAX_DRAWING_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_SPAN: [i64; 3] = [512, 512, 512];
 /// Most kinds of block a drawing's entry lists; a longer list is not read.
 const MAX_BLOCKS: usize = 1024;
 
@@ -152,9 +151,10 @@ impl Drawing {
             return Err("its file is not at the list's own address".to_string());
         }
         let size = whole3(&v["size"], "size")?;
+        let most = crate::landmarks::MAX_DRAWING_SIZE.map(i64::from);
         if !size
             .iter()
-            .zip(MAX_SPAN)
+            .zip(most)
             .all(|(s, most)| (1..=most).contains(s))
         {
             return Err("its size is not a building's".to_string());
