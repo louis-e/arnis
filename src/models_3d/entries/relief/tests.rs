@@ -43,7 +43,7 @@ fn runs_of(cells: &[u32]) -> Vec<u32> {
 
 /// A front of `columns` metres: two-wide windows between two-wide piers, a door in the
 /// middle, a slab cornice before the plane at the eave, the street before it cleared.
-fn front_cells(columns: usize, margin: usize) -> Vec<u32> {
+fn front_cells(columns: usize, margin: usize, behind: u32) -> Vec<u32> {
     let mut cells = Vec::new();
     for a in 0..columns + 2 * margin {
         let u = a as i64 - margin as i64;
@@ -65,7 +65,7 @@ fn front_cells(columns: usize, margin: usize) -> Vec<u32> {
                     (true, 1) if y == EAVE => SLAB,
                     (true, 1) if y == 1 && u % 4 < 2 => STAIRS,
                     (true, 1..=3) if y < EAVE => AIR_V,
-                    (true, -1) if y < EAVE => WALL,
+                    (true, -1) if y < EAVE => behind,
                     _ => 0,
                 };
                 cells.push(v);
@@ -82,6 +82,11 @@ pub(crate) fn relief_text(columns: usize, front_m: f64, extra: &str) -> String {
 
 /// The same front made in `columns` columns over the first `span` metres of its front.
 pub(crate) fn relief_text_over(columns: usize, span: f64, front_m: f64, extra: &str) -> String {
+    relief_text_behind(columns, span, front_m, extra, WALL)
+}
+
+/// The same with `behind` in the layer behind the face.
+fn relief_text_behind(columns: usize, span: f64, front_m: f64, extra: &str, behind: u32) -> String {
     let margin = 1;
     let along: Vec<String> = (0..columns)
         .map(|u| format!("{:.2}", (u as f64 + 0.5) * span / columns as f64))
@@ -97,7 +102,7 @@ pub(crate) fn relief_text_over(columns: usize, span: f64, front_m: f64, extra: &
         EAVE + 1,
         along.join(","),
         PALETTE,
-        runs_of(&front_cells(columns, margin)),
+        runs_of(&front_cells(columns, margin, behind)),
     )
 }
 
@@ -238,7 +243,11 @@ fn a_turned_front_turns_its_blocks() {
 
 #[test]
 fn at_a_step_the_wall_is_closed_and_the_cornice_carried_round() {
-    let p = plan(31, 30.0);
+    // The layer behind the face owned air: only the closings can fill it.
+    let (front, nodes, ring) = wall(31.0, 30.0);
+    let text = relief_text_behind(31, 31.0, 31.0, "", AIR_V);
+    let open = Arc::new(Relief::read(&gz(&text), true).unwrap());
+    let p = Plan::new(open, &front, &nodes, &ring).unwrap();
     let w = laid(&p);
     let mut checked = 0;
     for pair in p.shown().windows(2) {
@@ -247,8 +256,8 @@ fn at_a_step_the_wall_is_closed_and_the_cornice_carried_round() {
             continue;
         }
         let (hi, lo) = if a.t > b.t { (a, b) } else { (b, a) };
-        // Behind the prouder face, as deep as the step, nothing open under the eave.
-        for d in 1..=(hi.t - lo.t) {
+        // Behind the prouder face, where its side meets the street, nothing open under the eave.
+        for d in 1..hi.t - lo.t {
             for y in 0..EAVE as i32 {
                 let cell = (hi.c, 10 + y, hi.t - d);
                 assert!(w.contains_key(&cell), "open behind a step at {cell:?}");
@@ -585,7 +594,7 @@ fn where_every_column_is_a_step_courses_and_glass_follow_the_stairs() {
     // A front all glass cannot keep its steps off it: the glass follows the stairs.
     let (front, nodes, ring) = wall(31.0, 44.5);
     let columns = lay::wall_columns(&front, (0.0, 31.0));
-    let text = relief_text_over(columns, 31.0, 31.0, "")
+    let text = relief_text_behind(columns, 31.0, 31.0, "", AIR_V)
         .replace("minecraft:stone_bricks", "minecraft:white_stained_glass");
     let mut r = Relief::read(&gz(&text), true).unwrap();
     r.span = (0.0, 31.0);
@@ -661,5 +670,38 @@ fn a_relief_as_wide_as_a_jogged_wall_lays_each_column_on_its_own_line() {
     );
     for s in shown {
         assert_eq!(s.t, if s.c < 112 { 100 } else { 97 }, "{s:?}");
+    }
+}
+
+#[test]
+fn a_step_of_any_depth_is_closed_and_glass_across_it_follows() {
+    let text = relief_text_behind(10, 10.0, 10.0, "", AIR_V);
+    let open = Arc::new(Relief::read(&gz(&text), true).unwrap());
+    let (front, nodes, ring) = wall(10.0, 0.0);
+    let p = Plan::new(open, &front, &nodes, &ring).unwrap();
+    let (c0, t0) = (p.shown()[0].c, p.shown()[0].t);
+    // Two deep across a window (2, 3), one between piers (4, 5), two from a window to a pier (7, 8).
+    let ts = [0, 0, 0, -2, -2, -3, -3, -3, -5, -5];
+    let shown = (0..10)
+        .map(|u| Shown {
+            c: c0 + u as i32,
+            u,
+            t: t0 + ts[u],
+        })
+        .collect();
+    let w = laid(&p.with_shown(shown));
+    for u in [2, 4, 7] {
+        let (k, c, t) = (ts[u] - ts[u + 1], c0 + u as i32, t0 + ts[u]);
+        for d in 1..=k {
+            for y in 0..EAVE as i32 {
+                let cell = w.get(&(c, 10 + y, t - d)).map(String::as_str);
+                // Glass where the window meets the street or another window across the step.
+                let window = u % 4 >= 2 && (2..7).contains(&y) && (d < k || (u + 1) % 4 >= 2);
+                match window {
+                    true => assert_eq!(cell, Some("glass"), "{u} {d} {y}"),
+                    false => assert!(cell.is_some(), "open behind {u} at {d} {y}"),
+                }
+            }
+        }
     }
 }

@@ -532,6 +532,12 @@ fn lay_segment(
 }
 
 impl Plan {
+    #[cfg(test)]
+    pub fn with_shown(mut self, shown: Vec<Shown>) -> Plan {
+        self.shown = shown;
+        self
+    }
+
     /// Lays `relief` out on the front whose chain runs through `front` (world points, left to
     /// right as seen from the street, `nodes` their blocks) on the generator's ring `ring`.
     pub fn new(
@@ -1016,10 +1022,10 @@ impl Plan {
                     let glass = |v: u16| name_of(relief, v).contains("glass");
                     if is_full(name_of(relief, v)) {
                         out.push(((x, wy, z), turned(relief, v, f.q, 0)));
-                    } else if k == 1 && glass(v) && glass(relief.at(aq, y, 0)) {
-                        // A window across the step: its glass follows the stair.
+                    } else if glass(v) && (d < k || glass(relief.at(aq, y, 0))) {
+                        // A window across the step or open to its side: its glass follows.
                         out.push(((x, wy, z), turned(relief, v, f.q, 0)));
-                    } else if d >= 2 && air_at(&out, x, wy, z) {
+                    } else if (d >= 2 || d < k) && air_at(&out, x, wy, z) {
                         out.push(((x, wy, z), Some(relief.wall.clone())));
                     }
                 }
