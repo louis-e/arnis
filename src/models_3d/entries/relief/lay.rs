@@ -1038,20 +1038,20 @@ impl Plan {
                         // wall's block, so no recess or window shows the inside of the building.
                         let set_back = (relief.d_min..0)
                             .rev()
-                            .map(|l| relief.at(ap, y, l))
-                            .find(|&l| !is_air(relief, l));
-                        let pane = [Some(v), Some(vq), set_back]
+                            .map(|l| (-l, relief.at(ap, y, l)))
+                            .find(|&(_, l)| !is_air(relief, l));
+                        // Behind p's own window glass would show the dark inside: wall there.
+                        let behind = set_back.is_some_and(|(g, _)| d > g);
+                        let pane = [Some(v), Some(vq), set_back.map(|s| s.1)]
                             .into_iter()
                             .flatten()
-                            .find(|&g| glass(g));
-                        match pane {
-                            Some(g) if glass(v) || air_at(&out, x, wy, z) => {
-                                out.push(((x, wy, z), turned(relief, g, f.q, 0)));
-                            }
-                            None if air_at(&out, x, wy, z) => {
-                                out.push(((x, wy, z), Some(relief.wall.clone())));
-                            }
-                            _ => {}
+                            .find(|&g| glass(g) && !behind);
+                        if air_at(&out, x, wy, z) {
+                            let block = match pane {
+                                Some(g) => turned(relief, g, f.q, 0),
+                                None => Some(relief.wall.clone()),
+                            };
+                            out.push(((x, wy, z), block));
                         }
                     }
                 }
