@@ -153,14 +153,28 @@ impl Run {
         ground: &dyn Fn(i32, i32) -> i32,
     ) -> (LandmarkPrescan, Vec<u64>) {
         let fetch = |e: &Entry, d: &list::Drawing| fetch(self.cache.path(), e, d, &self.rules());
+        let relief_rules = Rules {
+            format: &RELIEF,
+            ..self.rules()
+        };
+        let fetch_relief =
+            |e: &Entry, r: &list::ReliefRef| fetch_relief(self.cache.path(), e, r, &relief_rules);
+        let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
+        let outlines = HashSet::new();
         let world = World {
             elements,
             llbbox: llbbox(),
+            xzbbox: &xzbbox,
+            outlines: &outlines,
             args,
             ground,
         };
+        let fetches = Fetches {
+            drawing: &fetch,
+            relief: &fetch_relief,
+        };
         let mut landmarks = LandmarkPrescan::default();
-        let out = prescan_with(list, job, &fetch, &world, &mut landmarks);
+        let out = prescan_with(list, job, &fetches, &world, &mut landmarks);
         let mut held: Vec<u64> = out.held().iter().map(|k| k.1).collect();
         held.sort_unstable();
         (landmarks, held)
@@ -613,7 +627,17 @@ fn no_test_asks_the_projects_host_and_an_empty_list_does_nothing() {
     let args = world_turned(TURN);
     let mut landmarks = LandmarkPrescan::default();
     let elements = [building(7, &args, Some("Q1"))];
-    let out = prescan(&elements, llbbox(), &args, &mut landmarks, &|_, _| 0);
+    let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
+    let none = HashSet::new();
+    let out = prescan(
+        &elements,
+        llbbox(),
+        &xzbbox,
+        &none,
+        &args,
+        &mut landmarks,
+        &|_, _| 0,
+    );
     assert!(out.held().is_empty() && landmarks.placement_count() == 0);
     assert!(crate::models_3d::entries::tall_models_in(
         &crate::osm_parser::OsmData::empty(),
@@ -621,4 +645,238 @@ fn no_test_asks_the_projects_host_and_an_empty_list_does_nothing() {
         None
     )
     .is_empty());
+}
+
+/// The geographic point of the world point (x, z) of a world turned as the drawing's.
+fn geo(x: f64, z: f64) -> (f64, f64) {
+    let args = world_turned(TURN);
+    let spec = crate::projection::ProjectionSpec::from_args(&args);
+    let (t, before) = spec.transformer(&llbbox()).unwrap();
+    let (fx, fz) = crate::map_transformation::rotate::rotate_xz_f64(x, z, -TURN, &before);
+    t.untransform_point_f64(fx, fz)
+}
+
+/// A building 11 by 7 blocks south-east of the anchor in the drawing's world, its south side
+/// the front: its corners on the map, the front's first.
+fn corners() -> Vec<(f64, f64)> {
+    let (x, z) = landmarks::world_anchor(LAT, LON, llbbox(), &world_turned(TURN)).unwrap();
+    let (x, z) = (f64::from(x), f64::from(z));
+    [(0.0, 7.0), (11.0, 7.0), (11.0, 0.0), (0.0, 0.0)]
+        .map(|(dx, dz)| geo(x + dx, z + dz))
+        .to_vec()
+}
+
+/// That building in a world of `args`, marked by `entry`.
+fn outlined(way: u64, args: &Args, entry: Option<&str>) -> ProcessedElement {
+    let mut points = corners();
+    points.push(points[0]);
+    let nodes = points
+        .iter()
+        .enumerate()
+        .map(|(i, &(lat, lon))| {
+            let (_, (x, z)) = landmarks::world_point(lat, lon, llbbox(), args).unwrap();
+            crate::osm_parser::ProcessedNode {
+                id: way * 10 + (i % 4) as u64,
+                tags: std::collections::HashMap::new(),
+                x,
+                z,
+            }
+        })
+        .collect();
+    let mut tags = vec![("building", "yes")];
+    tags.extend(entry.map(|id| (ENTRY, id)));
+    ProcessedElement::Way(crate::osm_parser::ProcessedWay {
+        id: way,
+        nodes,
+        tags: crate::element_processing::building_test_support::tag_map(&tags),
+    })
+}
+
+/// The building's floor as a drawing, its origin on the anchor.
+fn floor_drawing() -> Vec<u8> {
+    let mut cells = vec![([5i16, 1, 3], "minecraft:glass")];
+    for x in 0..12 {
+        for z in 0..8 {
+            cells.push(([x, 0, z], "minecraft:bricks"));
+        }
+    }
+    test_schem([12, 2, 8], &cells)
+}
+
+/// The front relief of that building, made for a front `front_m` long.
+fn front_relief(front_m: f64) -> Vec<u8> {
+    super::relief::tests::gz(&super::relief::tests::relief_text(11, front_m, ""))
+}
+
+/// An entry `id` for that building `way` with a drawing (if any) and its relief.
+fn relieved_json(id: &str, way: u64, schem: Option<&[u8]>, relief: &[u8], home: &str) -> String {
+    let drawing = schem.map_or(String::new(), |schem| {
+        format!(
+            r#""drawing": {{"level": 1, "turn": {TURN}, "url": "{home}files/{sum}.schem",
+            "sha256": "{sum}", "bytes": {bytes}, "size": [12, 2, 8], "origin": [0, 0, 0]}},"#,
+            sum = sha256_hex(schem),
+            bytes = schem.len()
+        )
+    });
+    let front: Vec<String> = corners()[..2]
+        .iter()
+        .map(|(lat, lon)| format!("[{lat}, {lon}]"))
+        .collect();
+    format!(
+        r#"{{"id": "{id}", "level": 1, "replaces": [{{"type": "way", "id": {way}}}],
+        "anchor": {{"lat": {LAT}, "lon": {LON}}}, "values": [{{"osm": "way/{way}", "levels": 3}}],
+        {drawing}
+        "relief": {{"level": 1, "url": "{home}files/{sum}.relief", "sha256": "{sum}",
+            "bytes": {bytes}, "front": [{front}]}}}}"#,
+        sum = sha256_hex(relief),
+        bytes = relief.len(),
+        front = front.join(", ")
+    )
+}
+
+/// A host that serves drawings and reliefs by their checksum.
+fn serve_any(files: Vec<Vec<u8>>) -> (String, Arc<AtomicUsize>) {
+    serve(move |path, s| {
+        let file = files.iter().find(|f| {
+            let sum = sha256_hex(f);
+            path == format!("/files/{sum}.schem") || path == format!("/files/{sum}.relief")
+        });
+        let reply = match file {
+            Some(file) => ok_body(file),
+            None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        };
+        let _ = s.write_all(&reply);
+    })
+}
+
+#[test]
+fn the_drawing_where_its_turn_fits_else_the_relief_else_the_values() {
+    let _floor = floor();
+    let (schem, relief) = (floor_drawing(), front_relief(11.0));
+    let (home, asked) = serve_any(vec![schem.clone(), relief.clone()]);
+    // Square to neither axis: the relief only if the limit reaches that far.
+    let diagonal = TURN + 45.0;
+    let front = corners();
+    let at = |(lat, lon): (f64, f64)| {
+        landmarks::world_point(lat, lon, llbbox(), &world_turned(diagonal))
+            .unwrap()
+            .0
+    };
+    let off = relief::off_grid(at(front[0]), at(front[1]));
+    assert!(off > 44.0);
+    for (way, rotation, drawn, relieved) in [
+        (8_801, TURN, 1, false),
+        (8_802, TURN + 90.0, 1, false),
+        (8_803, TURN + 20.0, 0, true),
+        (8_804, TURN - 25.0, 0, true),
+        (8_805, diagonal, 0, off <= relief::MAX_ANGLE_DEG),
+    ] {
+        let list = list_of(
+            &[relieved_json("Q1", way, Some(&schem), &relief, &home)],
+            &home,
+        );
+        let args = world_turned(rotation);
+        let before = asked.load(Ordering::SeqCst);
+        let elements = [outlined(way, &args, Some("Q1"))];
+        let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        assert_eq!(landmarks.placement_count(), drawn, "{rotation}");
+        assert_eq!(relief::plan_for(way).is_some(), relieved, "{rotation}");
+        // Never both, never neither: the building is the drawing's or the generator's.
+        assert_eq!(
+            held,
+            if drawn == 1 { vec![] } else { vec![way] },
+            "{rotation}"
+        );
+        // One file asked for: the drawing's or the relief's, none for the values alone.
+        let fetched = asked.load(Ordering::SeqCst) - before;
+        assert_eq!(fetched, usize::from(drawn == 1 || relieved), "{rotation}");
+    }
+}
+
+#[test]
+fn a_relief_that_does_not_hold_leaves_the_building_to_its_values() {
+    let _floor = floor();
+    let (good, long) = (front_relief(11.0), front_relief(20.0));
+    let (home, asked) = serve_any(vec![good.clone(), long.clone()]);
+    let args = world_turned(TURN + 20.0);
+    let run = |way: u64, relief: &[u8], args: &Args, ground: &dyn Fn(i32, i32) -> i32| {
+        let list = list_of(&[relieved_json("Q1", way, None, relief, &home)], &home);
+        let elements = [outlined(way, args, Some("Q1"))];
+        let (landmarks, held) =
+            Run::new().prescan_on(&list, &Decisions::default(), args, &elements, ground);
+        (
+            landmarks.placement_count(),
+            held,
+            relief::plan_for(way).is_some(),
+        )
+    };
+    assert_eq!(run(8_811, &good, &args, &|_, _| 0), (0, vec![8_811], true));
+    // At another scale nothing is asked for.
+    let before = asked.load(Ordering::SeqCst);
+    let mut scaled = world_turned(TURN + 20.0);
+    scaled.scale = 2.0;
+    assert_eq!(
+        run(8_812, &good, &scaled, &|_, _| 0),
+        (0, vec![8_812], false)
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), before);
+    // A front of another length than the wall's, uneven ground under it.
+    assert_eq!(run(8_813, &long, &args, &|_, _| 0), (0, vec![8_813], false));
+    let steep = |x: i32, _: i32| 3 * x;
+    assert_eq!(run(8_814, &good, &args, &steep), (0, vec![8_814], false));
+    // A front the outline does not hold asks for nothing.
+    let list = list_of(&[relieved_json("Q1", 8_815, None, &good, &home)], &home);
+    let away = rect_way(
+        8_815,
+        -400,
+        -400,
+        -390,
+        -390,
+        &[("building", "yes"), (ENTRY, "Q1")],
+    );
+    let before = asked.load(Ordering::SeqCst);
+    let (_, held) = Run::new().prescan(
+        &list,
+        &Decisions::default(),
+        &args,
+        &[ProcessedElement::Way(away)],
+    );
+    assert_eq!(
+        (held, relief::plan_for(8_815).is_some()),
+        (vec![8_815], false)
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), before);
+}
+
+#[test]
+fn the_pieces_of_a_job_lay_a_relief_or_leave_it_together() {
+    let _floor = floor();
+    let relief = front_relief(11.0);
+    let (home, _) = serve_any(vec![relief.clone()]);
+    let args = world_turned(TURN + 20.0);
+    let tmp = tempfile::tempdir().unwrap();
+    let steep = |x: i32, _: i32| 3 * x;
+    // The first piece lays it; a later one lays it too on whatever ground it holds.
+    let job = Decisions::in_dir(&tmp.path().join("a"));
+    let list = list_of(&[relieved_json("Q1", 8_821, None, &relief, &home)], &home);
+    let elements = [outlined(8_821, &args, Some("Q1"))];
+    Run::new().prescan(&list, &job, &args, &elements);
+    assert_eq!(job.get("relief/Q1"), Some(true));
+    let list = list_of(&[relieved_json("Q1", 8_822, None, &relief, &home)], &home);
+    let elements = [outlined(8_822, &args, Some("Q1"))];
+    Run::new().prescan_on(&list, &job, &args, &elements, &steep);
+    assert!(relief::plan_for(8_822).is_some());
+    // A first piece that could not lay it decides for the job.
+    let job = Decisions::in_dir(&tmp.path().join("b"));
+    let list = list_of(&[relieved_json("Q1", 8_823, None, &relief, &home)], &home);
+    let elements = [outlined(8_823, &args, Some("Q1"))];
+    Run::new().prescan_on(&list, &job, &args, &elements, &steep);
+    assert_eq!(job.get("relief/Q1"), Some(false));
+    let list = list_of(&[relieved_json("Q1", 8_824, None, &relief, &home)], &home);
+    let elements = [outlined(8_824, &args, Some("Q1"))];
+    let (_, held) = Run::new().prescan(&list, &job, &args, &elements);
+    assert_eq!(
+        (held, relief::plan_for(8_824).is_some()),
+        (vec![8_824], false)
+    );
 }

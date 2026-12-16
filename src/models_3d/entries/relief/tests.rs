@@ -1,0 +1,526 @@
+use super::lay::{off_grid, Shown};
+use super::*;
+use crate::block_definitions::AIR;
+use crate::coordinate_system::cartesian::XZBBox;
+use crate::element_processing::building_test_support::test_editor;
+use std::io::Write as _;
+
+const PALETTE: [&str; 6] = [
+    "minecraft:air",
+    "minecraft:stone_bricks",
+    "minecraft:glass",
+    "minecraft:stone_brick_slab[type=bottom]",
+    "minecraft:stone_brick_stairs[facing=south,half=bottom]",
+    "minecraft:oak_door[facing=south,half=lower]",
+];
+const AIR_V: u32 = 1;
+const WALL: u32 = 2;
+const GLASS: u32 = 3;
+const SLAB: u32 = 4;
+const STAIRS: u32 = 5;
+const DOOR: u32 = 6;
+const ROWS: usize = 12;
+const EAVE: usize = 9;
+const D: [i32; 2] = [-2, 4];
+
+pub(crate) fn gz(text: &str) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(text.as_bytes()).unwrap();
+    e.finish().unwrap()
+}
+
+/// Count, value pairs of `cells`.
+fn runs_of(cells: &[u32]) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    for &v in cells {
+        match out.len() {
+            n if n >= 2 && out[n - 1] == v => out[n - 2] += 1,
+            _ => out.extend([1, v]),
+        }
+    }
+    out
+}
+
+/// A front of `columns` metres: two-wide windows between two-wide piers, a door in the
+/// middle, a slab cornice before the plane at the eave, the street before it cleared.
+fn front_cells(columns: usize, margin: usize) -> Vec<u32> {
+    let mut cells = Vec::new();
+    for a in 0..columns + 2 * margin {
+        let u = a as i64 - margin as i64;
+        for y in 0..ROWS {
+            for d in D[0]..=D[1] {
+                let inside = (0..columns as i64).contains(&u);
+                let v = match (inside, d) {
+                    (false, 1..=3) if y < EAVE => AIR_V,
+                    (false, _) => 0,
+                    (true, 0) if y < EAVE => {
+                        let window = u % 4 >= 2 && (2..7).contains(&y);
+                        let door = u == columns as i64 / 2 && y < 2;
+                        match (door, window) {
+                            (true, _) => DOOR,
+                            (_, true) => GLASS,
+                            _ => WALL,
+                        }
+                    }
+                    (true, 1) if y == EAVE => SLAB,
+                    (true, 1) if y == 1 && u % 4 < 2 => STAIRS,
+                    (true, 1..=3) if y < EAVE => AIR_V,
+                    (true, -1) if y < EAVE => WALL,
+                    _ => 0,
+                };
+                cells.push(v);
+            }
+        }
+    }
+    cells
+}
+
+/// A relief file's text for a front of `columns` columns made for `front_m` metres.
+pub(crate) fn relief_text(columns: usize, front_m: f64, extra: &str) -> String {
+    let margin = 1;
+    let along: Vec<String> = (0..columns)
+        .map(|u| format!("{:.2}", u as f64 + 0.5))
+        .collect();
+    let zeros = vec!["0"; columns].join(",");
+    format!(
+        r#"{{"relief": 1, "columns": {columns}, "rows": {ROWS}, "layers": [{}, {}], "margin": {margin},
+        "eave": {EAVE}, "top": {}, "wall": "minecraft:bricks", "band": null, "flat": true,
+        "front_m": {front_m}, "along_m": [{}], "plane": [{zeros}], "jog": [{zeros}],
+        "palette": {:?}, "cells": {:?}{extra}}}"#,
+        D[0],
+        D[1],
+        EAVE + 1,
+        along.join(","),
+        PALETTE,
+        runs_of(&front_cells(columns, margin)),
+    )
+}
+
+fn relief(columns: usize) -> Arc<Relief> {
+    let file = gz(&relief_text(columns, columns as f64, ""));
+    Arc::new(Relief::read(&file, true).unwrap())
+}
+
+/// A front `length` m long running `angle` degrees off x from (100.3, 100.4), the building
+/// behind it 12 m deep: the front's points, their blocks, the generator's ring.
+fn wall(length: f64, angle: f64) -> ([(f64, f64); 2], [(i32, i32); 2], Vec<(i32, i32)>) {
+    let (s, c) = angle.to_radians().sin_cos();
+    let l = (100.3, 100.4);
+    let r = (l.0 + length * c, l.1 + length * s);
+    // The street lies south of a front that runs east.
+    let back = |p: (f64, f64)| (p.0 + 12.0 * s, p.1 - 12.0 * c);
+    let node = |p: (f64, f64)| (p.0.round() as i32, p.1.round() as i32);
+    let ring = vec![node(l), node(r), node(back(r)), node(back(l)), node(l)];
+    ([l, r], [node(l), node(r)], ring)
+}
+
+fn plan(columns: usize, angle: f64) -> Plan {
+    let (front, nodes, ring) = wall(columns as f64, angle);
+    Plan::new(relief(columns), &front, &nodes, &ring).unwrap()
+}
+
+#[test]
+fn square_on_the_grid_every_column_stands_in_its_own_place() {
+    let p = plan(19, 0.0);
+    let shown = p.shown();
+    assert_eq!(shown.len(), 19);
+    assert!(shown.iter().enumerate().all(|(i, s)| s.u == i));
+    assert!(shown
+        .windows(2)
+        .all(|w| w[1].c == w[0].c + 1 && w[1].t == w[0].t));
+    assert_eq!((p.tally.steps, p.turns()), (0, 0));
+}
+
+#[test]
+fn a_turned_wall_shows_one_relief_column_per_world_column_and_keeps_its_ends() {
+    for angle in [10.0, 20.0, 30.0, -25.0] {
+        let p = plan(31, angle);
+        let shown = p.shown();
+        let cols: Vec<i32> = shown.iter().map(|s| s.c).collect();
+        assert!(
+            cols.windows(2).all(|w| w[1] == w[0] + 1),
+            "{angle}: {cols:?}"
+        );
+        assert_eq!(shown[0].u, 0, "{angle}");
+        assert_eq!(shown[shown.len() - 1].u, 30, "{angle}");
+        assert!(shown.windows(2).all(|w| w[1].u > w[0].u), "{angle}");
+        let fits = (31.0 * f64::to_radians(angle).cos()).round() as i64;
+        assert!(
+            (shown.len() as i64 - fits).abs() <= 1,
+            "{angle}: {}",
+            shown.len()
+        );
+        assert!(p.tally.steps > 0 && shown.windows(2).all(|w| (w[1].t - w[0].t).abs() <= 2));
+    }
+}
+
+#[test]
+fn steps_keep_off_the_windows_where_they_can() {
+    for angle in [10.0, 20.0] {
+        let p = plan(31, angle);
+        assert_eq!(p.tally.torn_rows, 0, "{angle}: {:?}", p.tally);
+    }
+}
+
+#[test]
+fn columns_left_out_are_piers_before_windows() {
+    let p = plan(31, 20.0);
+    let shown: Vec<usize> = p.shown().iter().map(|s| s.u).collect();
+    let out: Vec<usize> = (0..31).filter(|u| !shown.contains(u)).collect();
+    assert!(!out.is_empty());
+    // A window two wide keeps both its columns while a pier two wide can give one.
+    assert!(out.iter().all(|u| u % 4 < 2), "{out:?}");
+    assert_eq!(p.tally.left_out_open, 0);
+}
+
+#[test]
+fn a_front_nearer_the_z_axis_turns_its_blocks_with_it() {
+    // Runs south, so it faces west; north, east; west, north.
+    assert_eq!(plan(15, 85.0).turns(), 1);
+    assert_eq!(plan(15, 265.0).turns(), 3);
+    assert_eq!(plan(15, 180.0).turns(), 2);
+}
+
+/// The cells of an editor over the area after `p` was laid on nothing, with their facing.
+fn laid(p: &Plan) -> HashMap<(i32, i32, i32), String> {
+    let xz = XZBBox::rect_from_min_max(40, 40, 180, 180).unwrap();
+    let mut editor = test_editor(&xz);
+    p.lay(&mut editor, 10, &[], &|_, _| false);
+    let mut cells = HashMap::new();
+    for x in 40..=180 {
+        for z in 40..=180 {
+            for y in 10..10 + ROWS as i32 + 4 {
+                if let Some(b) = editor.get_block_absolute(x, y, z).filter(|b| *b != AIR) {
+                    let facing = match editor.block_properties_absolute(x, y, z) {
+                        Some(fastnbt::Value::Compound(c)) => match c.get("facing") {
+                            Some(fastnbt::Value::String(f)) => format!("[{f}]"),
+                            _ => String::new(),
+                        },
+                        _ => String::new(),
+                    };
+                    cells.insert((x, y, z), format!("{}{facing}", b.name()));
+                }
+            }
+        }
+    }
+    cells
+}
+
+#[test]
+fn laid_square_on_it_is_the_relief_cell_for_cell() {
+    let p = plan(10, 0.0);
+    let w = laid(&p);
+    let s: Vec<Shown> = p.shown().to_vec();
+    let face = s[0].t;
+    // Column 1 is a pier: its face is wall, its stair before it faces the street.
+    assert_eq!(w[&(s[1].c, 10 + 4, face)], "stone_bricks");
+    assert_eq!(w[&(s[1].c, 11, face + 1)], "stone_brick_stairs[south]");
+    assert_eq!(w[&(s[3].c, 10 + 4, face)], "glass");
+    assert_eq!(w[&(s[3].c, 10 + EAVE as i32, face + 1)], "stone_brick_slab");
+    assert!(!w.contains_key(&(s[3].c, 10 + 4, face + 1)));
+}
+
+#[test]
+fn a_turned_front_turns_its_blocks() {
+    // Facing west: the stair before a pier faces west, the column runs north to south.
+    let p = plan(10, 90.0);
+    let w = laid(&p);
+    let s = p.shown()[1];
+    assert_eq!(w[&(-(s.t + 1), 11, s.c)], "stone_brick_stairs[west]");
+}
+
+#[test]
+fn at_a_step_the_wall_is_closed_and_the_cornice_carried_round() {
+    let p = plan(31, 30.0);
+    let w = laid(&p);
+    let mut checked = 0;
+    for pair in p.shown().windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.t == b.t {
+            continue;
+        }
+        let (hi, lo) = if a.t > b.t { (a, b) } else { (b, a) };
+        // Behind the prouder face, as deep as the step, nothing open under the eave.
+        for d in 1..=(hi.t - lo.t) {
+            for y in 0..EAVE as i32 {
+                let cell = (hi.c, 10 + y, hi.t - d);
+                assert!(w.contains_key(&cell), "open behind a step at {cell:?}");
+            }
+        }
+        // The cornice before both runs on through the further-back column's line.
+        for t in lo.t + 2..=hi.t + 1 {
+            let cell = (lo.c, 10 + EAVE as i32, t);
+            assert_eq!(w.get(&cell).map(String::as_str), Some("stone_brick_slab"));
+        }
+        checked += 1;
+    }
+    assert!(checked > 3);
+}
+
+#[test]
+fn a_raised_part_stands_whole_on_the_grid_over_its_column() {
+    let part = r#", "parts": [{"kind": "tower", "u0": 4, "y0": 9, "d_front": 0, "size": [3, 2, 2],
+        "cells": [12, 2]}]"#;
+    let file = gz(&relief_text(15, 15.0, part));
+    let r = Arc::new(Relief::read(&file, true).unwrap());
+    let (front, nodes, ring) = wall(15.0, 30.0);
+    let p = Plan::new(r, &front, &nodes, &ring).unwrap();
+    let w = laid(&p);
+    let under = p
+        .shown()
+        .iter()
+        .min_by_key(|s| (s.u as i32 - 5).abs())
+        .copied()
+        .unwrap();
+    for (dc, dt) in [(-1, 0), (0, 0), (1, 0), (-1, -1), (0, -1), (1, -1)] {
+        for y in 19..21 {
+            let cell = (under.c + dc, y, under.t + dt);
+            assert_eq!(
+                w.get(&cell).map(String::as_str),
+                Some("stone_bricks"),
+                "{cell:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn another_buildings_cells_are_left_to_it() {
+    let p = plan(10, 20.0);
+    let xz = XZBBox::rect_from_min_max(40, 40, 180, 180).unwrap();
+    let mut editor = test_editor(&xz);
+    let c0 = p.shown()[0].c;
+    p.lay(&mut editor, 10, &[], &|x, _| x == c0);
+    let mut own = 0;
+    for z in 40..=180 {
+        for y in 10..30 {
+            assert!(editor.get_block_absolute(c0, y, z).is_none_or(|b| b == AIR));
+            own += usize::from(
+                editor
+                    .get_block_absolute(c0 + 1, y, z)
+                    .is_some_and(|b| b != AIR),
+            );
+        }
+    }
+    assert!(own > 0);
+}
+
+#[test]
+fn the_angle_off_the_grid_is_measured_to_the_nearer_axis() {
+    let at = |deg: f64| {
+        let (s, c) = deg.to_radians().sin_cos();
+        off_grid((0.0, 0.0), (10.0 * c, 10.0 * s))
+    };
+    for (deg, off) in [
+        (0.0, 0.0),
+        (10.0, 10.0),
+        (30.0, 30.0),
+        (60.0, 30.0),
+        (135.0, 45.0),
+        (-170.0, 10.0),
+    ] {
+        assert!((at(deg) - off).abs() < 1e-9, "{deg}");
+    }
+}
+
+#[test]
+fn a_front_that_does_not_match_its_wall_is_refused() {
+    let r = relief(20);
+    // More than a tenth longer than the relief was made for.
+    let (front, nodes, ring) = wall(22.5, 10.0);
+    let e = Plan::new(r.clone(), &front, &nodes, &ring).err().unwrap();
+    assert!(e.contains("m long here"), "{e}");
+    // A node the outline does not hold.
+    let (front, mut nodes, ring) = wall(20.0, 10.0);
+    nodes[1].0 += 3;
+    assert!(!lay::on_ring(&ring, &nodes));
+    assert!(Plan::new(r.clone(), &front, &nodes, &ring).is_err());
+    // Its ends the other way round: the street would be inside.
+    let (front, nodes, ring) = wall(20.0, 10.0);
+    let e = Plan::new(r, &[front[1], front[0]], &[nodes[1], nodes[0]], &ring)
+        .err()
+        .unwrap();
+    assert!(e.contains("not in order"), "{e}");
+}
+
+#[test]
+fn uneven_ground_under_the_front_keeps_the_relief_out() {
+    let p = plan(20, 10.0);
+    assert!(p.ground_holds(&|_, _| 64).is_ok());
+    let c0 = p.shown()[0].c;
+    // One column of twenty off is the tenth left out; a quarter of them is not.
+    assert!(p
+        .ground_holds(&|x, _| if x == c0 { 70 } else { 64 })
+        .is_ok());
+    assert!(p
+        .ground_holds(&|x, _| if x < c0 + 5 { 70 } else { 64 })
+        .is_err());
+}
+
+fn read(text: &str) -> Result<Relief, String> {
+    Relief::read(&gz(text), false)
+}
+
+#[test]
+fn a_relief_file_that_does_not_hold_is_refused() {
+    let good = relief_text(6, 6.0, "");
+    assert!(read(&good).is_ok());
+    let cases = [
+        good.replace(r#""relief": 1"#, r#""relief": 2"#),
+        good.replace(r#""columns": 6"#, r#""columns": 257"#),
+        good.replace(r#""rows": 12"#, r#""rows": 385"#),
+        good.replace(r#""layers": [-2, 4]"#, r#""layers": [-9, 4]"#),
+        good.replace(r#""layers": [-2, 4]"#, r#""layers": [1, 4]"#),
+        good.replace(r#""eave": 9"#, r#""eave": 13"#),
+        good.replace(r#""front_m": 6"#, r#""front_m": 1e9"#),
+        good.replace("[0.50,1.50", "[1.50,0.50"),
+        good.replacen("[0,0,0,0,0,0]", "[0,0,0,0,0,9]", 1),
+        good.replace(r#""band": null"#, r#""band": ["minecraft:bricks", 1]"#),
+        good.replace(
+            r#""wall": "minecraft:bricks""#,
+            r#""wall": "minecraft:sand""#,
+        ),
+        good.replace("minecraft:glass", "minecraft:command_block"),
+        good.replace("minecraft:glass", "minecraft:not_a_block"),
+        good.replace("minecraft:glass", "minecraft:glass[facing=nowhere]"),
+        good.replace("minecraft:stone_brick_slab[type=bottom]", "minecraft:sand"),
+        good.replace(r#""cells": ["#, r#""cells": [1, 7, "#),
+        good.replace(r#""cells": ["#, r#""cells": [1, 1, "#),
+        good.replace(r#""cells": ["#, r#""cells": [0, 1, "#),
+        good.replace(r#""cells": ["#, r#""cells": [1, "#),
+        good.replace(r#""palette": ["#, r#""palette": [1, "#),
+        "not json at all".to_string(),
+    ];
+    for (i, text) in cases.iter().enumerate() {
+        assert!(read(text).is_err(), "case {i} was taken");
+    }
+    // Neither bytes that are no gzip nor a file that unpacks past its bound.
+    assert!(Relief::read(b"\x1f\x8bnot gzip at all", false).is_err());
+    let bomb = gz(&format!("{}{}", good, " ".repeat(MAX_UNPACKED as usize)));
+    assert!(Relief::read(&bomb, false).is_err());
+}
+
+#[test]
+fn a_relief_holds_only_so_much() {
+    let good = relief_text(6, 6.0, "");
+    let part = |text: &str, size: &str, cells: &str| {
+        text.replace(
+            r#""cells": ["#,
+            &format!(r#""parts": [{{"u0": 0, "y0": 0, "d_front": 0, "size": {size}, "cells": {cells}}}], "cells": ["#),
+        )
+    };
+    assert!(read(&part(&good, "[2, 2, 2]", "[8, 2]")).is_ok());
+    assert!(read(&part(&good, "[65, 1, 1]", "[65, 2]")).is_err());
+    assert!(read(&part(&good, "[2, 2, 2]", "[7, 2]")).is_err());
+    // A block that falls with nothing under it.
+    let gravel = good.replace("minecraft:stone_bricks\"", "minecraft:gravel\"");
+    assert!(read(&part(&gravel, "[1, 2, 1]", "[1, 3, 1, 2]")).is_ok());
+    assert!(read(&part(&gravel, "[1, 2, 1]", "[1, 0, 1, 2]")).is_err());
+    let one = r#"{"u0": 0, "y0": 0, "d_front": 0, "size": [1, 1, 1], "cells": [1, 2]}"#;
+    let many = vec![one; 17].join(",");
+    let text = good.replace(
+        r#""cells": ["#,
+        &format!(r#""parts": [{many}], "cells": ["#),
+    );
+    assert!(read(&text).is_err());
+    // More owned cells than a relief may hold, without spending the memory to show it.
+    assert!(runs(&[2_000_001, 1], 2_000_001, 1, &mut 0).is_err());
+    assert!(runs(&[u32::MAX, 1], 4, 1, &mut 0).is_err());
+}
+
+#[test]
+fn a_block_beyond_the_table_waits_for_a_world_that_takes_it() {
+    let text = relief_text(6, 6.0, "").replace("minecraft:glass", "minecraft:verdant_froglight");
+    let e = read(&text).err().unwrap();
+    assert_eq!(e, crate::landmarks::BEYOND_TABLE);
+    assert!(Relief::read(&gz(&text), true).is_ok_and(|r| r.beyond_table));
+}
+
+#[test]
+fn a_plan_is_kept_for_its_ring_in_this_run_only() {
+    keep(990_001, plan(8, 0.0));
+    assert!(plan_for(990_001).is_some());
+    assert!(plan_for(990_002).is_none());
+}
+
+/// Every cell a building with a relief lays into an editor over `area`, with its states.
+fn building_cells(
+    area: (i32, i32, i32, i32),
+    way: &crate::osm_parser::ProcessedWay,
+) -> HashMap<(i32, i32, i32), String> {
+    use crate::element_processing::building_facade::BuildingContext;
+    use crate::element_processing::buildings;
+    use crate::floodfill_cache::{CoordinateBitmap, FloodFillCache};
+    let xz = XZBBox::rect_from_min_max(area.0, area.1, area.2, area.3).unwrap();
+    let mut editor = test_editor(&xz);
+    let args = crate::element_processing::building_test_support::flat_ground_args();
+    let cache = FloodFillCache::new();
+    let empty = CoordinateBitmap::new_empty();
+    let groups = fnv::FnvHashMap::default();
+    let ctx = BuildingContext {
+        flood_fill_cache: &cache,
+        building_passages: &empty,
+        rail_passages: crate::element_processing::railways::RailPassages::none(),
+        road_mask: &empty,
+        building_footprints: &empty,
+        group_members: &groups,
+        relation_part_groups: &Default::default(),
+        neighbour_heights: buildings::no_neighbour_heights(),
+        party_tops: buildings::no_party_tops(),
+        inset_plan: buildings::no_inset_plan(),
+        row_runs: buildings::no_row_runs(),
+        interior_uses: crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+        streets: None,
+        eras: None,
+    };
+    buildings::generate_buildings(&mut editor, way, &args, None, None, &ctx, way.id);
+    let mut cells = HashMap::new();
+    for x in area.0..=area.2 {
+        for z in area.1..=area.3 {
+            for y in -4..48 {
+                if let Some(b) = editor.get_block_absolute(x, y, z).filter(|b| *b != AIR) {
+                    let props = editor.block_properties_absolute(x, y, z);
+                    cells.insert((x, y, z), format!("{} {props:?}", b.name()));
+                }
+            }
+        }
+    }
+    cells
+}
+
+#[test]
+fn a_building_cut_by_a_tile_line_lays_the_same_cells_on_either_side() {
+    use crate::osm_parser::{ProcessedNode, ProcessedWay};
+    let (front, nodes, ring) = wall(24.0, 20.0);
+    let id = 990_200;
+    let way = ProcessedWay {
+        id,
+        nodes: ring
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: id * 10 + (i % 4) as u64,
+                tags: HashMap::new(),
+                x,
+                z,
+            })
+            .collect(),
+        tags: crate::element_processing::building_test_support::tag_map(&[
+            ("building", "yes"),
+            ("building:levels", "3"),
+        ]),
+    };
+    keep(id, Plan::new(relief(24), &front, &nodes, &ring).unwrap());
+    let whole = building_cells((60, 60, 170, 170), &way);
+    // The front is laid: its cornice slab stands over the eave.
+    assert!(whole.values().any(|s| s.starts_with("stone_brick_slab")));
+    let cut = 112;
+    let west = building_cells((60, 60, cut - 1, 170), &way);
+    let east = building_cells((cut, 60, 170, 170), &way);
+    let mut halves = west;
+    halves.extend(east);
+    assert_eq!(whole.len(), halves.len());
+    for (cell, block) in &whole {
+        assert_eq!(halves.get(cell), Some(block), "{cell:?}");
+    }
+}

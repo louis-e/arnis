@@ -611,3 +611,58 @@ fn a_list_older_than_the_built_in_one_or_out_of_time_is_not_used() {
     assert_eq!(used(Some("<html>".into())), 0);
     assert_eq!(used(None), 0);
 }
+
+/// A relief that holds, as a field of an entry.
+fn relief(extra: &str) -> String {
+    format!(
+        r#", "relief": {{"level": 1, "url": "{HOME}files/{SUM}.relief", "sha256": "{SUM}",
+        "bytes": 1094, "front": [[55.68, 12.58], [55.6801, 12.5803]]{extra}}}"#
+    )
+}
+
+#[test]
+fn a_relief_is_read_beside_the_values_and_left_out_alone_where_it_does_not_hold() {
+    let list = read(&[entry("Q1", 1, &relief(""))]);
+    let r = list.entries[0].relief.as_ref().unwrap();
+    assert_eq!((r.bytes, r.front.len()), (1094, 2));
+    assert_eq!(r.front[1], (55.6801, 12.5803));
+    // A relief alone holds its entry: the generator builds the building and lays it.
+    let alone = entry("Q2", 2, &format!(r#", "values": "none"{}"#, relief("")));
+    assert_eq!(read(&[alone]).entries.len(), 1);
+    // Of a higher level it is left alone, and so is a field it does not know.
+    let higher = relief("").replace(r#""level": 1"#, r#""level": 2"#);
+    let list = read(&[
+        entry("Q3", 3, &higher),
+        entry("Q4", 4, &relief(r#", "new": 1"#)),
+    ]);
+    assert!(list.entries[0].relief.is_none() && list.notes.is_empty());
+    assert!(list.entries[1].relief.is_some());
+    let bad = [
+        relief("").replace(".relief\"", ".schem\""),
+        relief("").replace("https://", "http://"),
+        relief("").replace(r#""bytes": 1094"#, r#""bytes": 1048577"#),
+        relief("").replace(r#""level": 1, "#, ""),
+        relief("").replace("[[55.68, 12.58], [55.6801, 12.5803]]", "[[55.68, 12.58]]"),
+        relief("").replace("[55.6801, 12.5803]", "[55.68, 12.58]"),
+        relief("").replace("[55.6801, 12.5803]", "[95.0, 12.58]"),
+        relief("").replace("[55.6801, 12.5803]", r#"["55.6801", 12.5803]"#),
+    ];
+    for (i, field) in bad.iter().enumerate() {
+        let list = read(&[entry("Q5", 5, field)]);
+        assert_eq!(list.entries.len(), 1, "case {i}");
+        assert!(list.entries[0].relief.is_none(), "case {i}");
+        assert!(
+            list.notes[0].contains("its relief is left out"),
+            "case {i}: {:?}",
+            list.notes
+        );
+    }
+    let many: Vec<String> = (0..65)
+        .map(|i| format!("[55.68, {}]", 12.58 + f64::from(i) * 1e-4))
+        .collect();
+    let long = relief("").replace(
+        "[[55.68, 12.58], [55.6801, 12.5803]]",
+        &format!("[{}]", many.join(",")),
+    );
+    assert!(read(&[entry("Q6", 6, &long)]).entries[0].relief.is_none());
+}
