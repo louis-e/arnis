@@ -10,8 +10,6 @@ use std::sync::Arc;
 
 /// Steepest a front may run off the grid and take its relief, columns left out or not.
 pub(crate) const MAX_ANGLE_DEG: f64 = 45.0;
-/// A segment of the front further than this cosine off the front's line is a return.
-const FRONT_COS: f64 = 0.8;
 /// What runs this many columns along the wall is carried round a step; a sill or a head is not.
 const WRAP_MIN: usize = 5;
 /// Most relief columns left out between two shown ones.
@@ -159,12 +157,9 @@ fn front_path(ring: &[(i32, i32)], nodes: &[(i32, i32)]) -> Option<Vec<usize>> {
 
 /// A straight piece of the front: its world columns with their places along the front and depths.
 struct Piece {
-    front: bool,
     cols: Vec<i32>,
     s: Vec<f64>,
     w: Vec<f64>,
-    s0: f64,
-    s1: f64,
 }
 
 /// The piece of `front` from node `i`, for columns along x (else z) running `dir`.
@@ -173,9 +168,7 @@ fn piece(front: &[(f64, f64)], i: usize, along_x: bool, dir: i32) -> Option<Piec
     let length = (r.0 - l.0).hypot(r.1 - l.1);
     let e = ((r.0 - l.0) / length, (r.1 - l.1) / length);
     let (p, q) = (front[i], front[i + 1]);
-    let (vx, vz) = (q.0 - p.0, q.1 - p.1);
-    let ln = vx.hypot(vz);
-    if ln < 1e-6 || length < 1e-6 {
+    if (q.0 - p.0).hypot(q.1 - p.1) < 1e-6 || length < 1e-6 {
         return None;
     }
     let split = |pt: (f64, f64)| if along_x { pt } else { (pt.1, pt.0) };
@@ -188,15 +181,11 @@ fn piece(front: &[(f64, f64)], i: usize, along_x: bool, dir: i32) -> Option<Piec
     if dir < 0 {
         cols.reverse();
     }
-    let (s0, s1) = (s_of(p), s_of(q));
     if cols.is_empty() || (qc - pc).abs() < 1e-6 {
         return Some(Piece {
-            front: false,
             cols: Vec::new(),
             s: Vec::new(),
             w: Vec::new(),
-            s0,
-            s1,
         });
     }
     let w: Vec<f64> = cols
@@ -211,14 +200,7 @@ fn piece(front: &[(f64, f64)], i: usize, along_x: bool, dir: i32) -> Option<Piec
             s_of(if along_x { (a, w) } else { (w, a) })
         })
         .collect();
-    Some(Piece {
-        front: (vx * e.0 + vz * e.1) / ln > FRONT_COS,
-        cols,
-        s,
-        w,
-        s0,
-        s1,
-    })
+    Some(Piece { cols, s, w })
 }
 
 fn in_span(span: (f64, f64), s: f64) -> bool {
@@ -371,13 +353,10 @@ impl Facts {
 
 /// One straight piece of the front's chain: the world columns it spans and where its wall stands.
 struct Seg {
-    front: bool,
     cols: Vec<i32>,
     /// Per column: its place along the front, its face's depth before any jog.
     s: Vec<f64>,
     base: Vec<i32>,
-    s0: f64,
-    s1: f64,
 }
 
 /// Which columns of `r` the segment shows and where each face stands.
@@ -627,23 +606,8 @@ impl Plan {
             let Some(piece) = piece(front, i, frame.along_x, frame.dir) else {
                 continue;
             };
-            let Piece {
-                front: is_front,
-                cols,
-                s,
-                w,
-                s0,
-                s1,
-            } = piece;
+            let Piece { cols, s, w } = piece;
             if cols.is_empty() {
-                segs.push(Seg {
-                    front: false,
-                    cols,
-                    s,
-                    base: Vec::new(),
-                    s0,
-                    s1,
-                });
                 continue;
             }
             let line: Vec<i32> = w.iter().map(|w| frame.out * w.floor() as i32).collect();
@@ -663,21 +627,11 @@ impl Plan {
                     _ => t,
                 })
                 .collect();
-            segs.push(Seg {
-                front: is_front,
-                cols,
-                s,
-                base,
-                s0,
-                s1,
-            });
+            segs.push(Seg { cols, s, base });
         }
         let facts = Facts::of(&relief);
         let along = &relief.along;
         let with_cols: Vec<&Seg> = segs.iter().filter(|s| !s.cols.is_empty()).collect();
-        let fronts: Vec<usize> = (0..with_cols.len())
-            .filter(|&i| with_cols[i].front)
-            .collect();
         let mut laid: Vec<Shown> = Vec::new();
         let mut tally = Tally {
             columns: relief.columns,
@@ -693,48 +647,62 @@ impl Plan {
         }
         // As wide as the wall: every segment's columns one to one, nothing left out.
         let exact = count == relief.columns;
-        // As wide as the wall, each segment takes the next relief columns, one for each of its own.
-        let (mut next, mut taken) = (0usize, FnvHashSet::default());
-        for (si, seg) in with_cols.iter().enumerate() {
-            let (keep, r) = if exact {
-                let keep: Vec<usize> = (0..seg.cols.len())
+        // Every wall column goes to one segment; relief columns are shared out in order: as
+        // wide as the wall one each, else split midway between the segments' own columns.
+        let mut taken = FnvHashSet::default();
+        let keeps: Vec<Vec<usize>> = with_cols
+            .iter()
+            .map(|seg| {
+                (0..seg.cols.len())
                     .filter(|&j| in_span(relief.span, seg.s[j]) && taken.insert(seg.cols[j]))
-                    .collect();
-                let r: Vec<usize> = (next..next + keep.len()).collect();
+                    .collect()
+            })
+            .collect();
+        let ends: Vec<Option<(f64, f64)>> = with_cols
+            .iter()
+            .zip(&keeps)
+            .map(|(seg, keep)| Some((seg.s[*keep.first()?], seg.s[*keep.last()?])))
+            .collect();
+        let mut next = 0usize;
+        for (si, seg) in with_cols.iter().enumerate() {
+            let keep = keeps[si].clone();
+            let r: Vec<usize> = if exact {
+                let r = (next..next + keep.len()).collect();
                 next += keep.len();
-                (keep, r)
+                r
             } else {
-                let (mut lo, mut hi) = (seg.s0.min(seg.s1), seg.s0.max(seg.s1));
-                if seg.front {
-                    if fronts.first() == Some(&si) {
-                        lo = f64::NEG_INFINITY;
-                    }
-                    if fronts.last() == Some(&si) {
-                        hi = f64::INFINITY;
-                    }
-                }
-                let r: Vec<usize> = (0..relief.columns)
-                    .filter(|&u| lo - 1e-6 <= along[u] && along[u] < hi - 1e-6)
-                    .collect();
-                let (Some(&r0), Some(&r1)) = (r.first(), r.last()) else {
+                let Some((first, last)) = ends[si] else {
                     continue;
                 };
-                // A segment takes the world columns over its relief columns, the ends to the span's.
-                let half = (relief.span.1 - relief.span.0) / (2 * relief.columns) as f64;
-                let from = if r0 == 0 {
-                    relief.span.0
-                } else {
-                    along[r0] - half
-                };
-                let to = if r1 + 1 == relief.columns {
-                    relief.span.1
-                } else {
-                    along[r1] + half
-                };
-                let keep: Vec<usize> = (0..seg.cols.len())
-                    .filter(|&j| in_span((from, to), seg.s[j]))
+                let before = ends[..si]
+                    .iter()
+                    .rev()
+                    .flatten()
+                    .next()
+                    .map(|e| (e.1 + first) / 2.0);
+                let after = ends[si + 1..]
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map(|e| (last + e.0) / 2.0);
+                let (lo, hi) = (
+                    before.unwrap_or(f64::NEG_INFINITY),
+                    after.unwrap_or(f64::INFINITY),
+                );
+                let r: Vec<usize> = (0..relief.columns)
+                    .filter(|&u| lo <= along[u] && along[u] < hi)
                     .collect();
-                (keep, r)
+                match r.is_empty() {
+                    // Too short for a column of its own: the nearest one, shown twice.
+                    true => (0..relief.columns)
+                        .min_by(|&a, &b| {
+                            let m = (first + last) / 2.0;
+                            (along[a] - m).abs().total_cmp(&(along[b] - m).abs())
+                        })
+                        .into_iter()
+                        .collect(),
+                    false => r,
+                }
             };
             if keep.is_empty() || r.is_empty() {
                 tally.left_out_open += r.iter().filter(|&&u| facts.any_open[u]).count();

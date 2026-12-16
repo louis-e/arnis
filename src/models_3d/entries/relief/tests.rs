@@ -1009,3 +1009,40 @@ fn a_window_recess_at_a_step_is_closed_and_an_arch_from_the_ground_stays_open() 
         assert_eq!(cell, Some("glass"), "{y}");
     }
 }
+
+#[test]
+fn a_wider_relief_on_a_front_of_several_nodes_still_lays_every_wall_column() {
+    let fronts: [&[(f64, f64)]; 3] = [
+        &[(100.6, 100.4), (112.4, 100.4), (131.6, 100.4)],
+        &[
+            (100.6, 100.4),
+            (107.3, 100.4),
+            (112.4, 100.4),
+            (119.85, 100.4),
+            (131.6, 100.4),
+        ],
+        &[
+            (100.6, 100.4),
+            (109.7, 100.4),
+            (109.7, 98.2),
+            (124.15, 98.2),
+            (131.6, 98.2),
+        ],
+    ];
+    for front in fronts {
+        let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+        let mut ring = nodes.clone();
+        ring.extend([(131, 85), (100, 85), nodes[0]]);
+        let wall = lay::wall_columns(front, (0.0, 31.0));
+        let r = Relief::read(&gz(&relief_text_over(wall + 4, 31.0, 31.0, "")), true).unwrap();
+        let p = Plan::new(Arc::new(r), front, &nodes, &ring).unwrap();
+        let cols: Vec<i32> = p.shown().iter().map(|s| s.c).collect();
+        assert_eq!(
+            cols,
+            (101..101 + wall as i32).collect::<Vec<_>>(),
+            "{front:?}"
+        );
+        assert!(p.shown().windows(2).all(|w| w[1].u >= w[0].u), "{front:?}");
+        assert!(!p.tally.exact);
+    }
+}
