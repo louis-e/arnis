@@ -164,15 +164,6 @@ impl Layout {
     }
 }
 
-/// Where a facade tree's per-run export directories live.
-///
-/// Spelled here rather than only in `pipeline` because the 3D preview reads
-/// these without ever building a `PipelineConfig`, and two spellings of one
-/// path is how a preview ends up looking at a directory nothing writes.
-pub fn exports_root(facade_dir: &Path) -> PathBuf {
-    facade_dir.join("exports")
-}
-
 /// Rejects anything that is not a plain identifier before it becomes a path.
 ///
 /// Mapillary ids are decimal and cluster ids are too, but they arrive from the

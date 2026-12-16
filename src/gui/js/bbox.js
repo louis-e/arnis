@@ -563,8 +563,6 @@ $(document).ready(function () {
     // Global variable to store current tile layer
     var currentTileLayer = null;
     var currentBody = 'earth';
-    // Read by updateTerrainPreviewButton, which lives outside this scope.
-    window._currentBody = currentBody;
 
     /*
     **
@@ -903,7 +901,6 @@ $(document).ready(function () {
     function changeBody(body) {
         if (body === currentBody) return;
         currentBody = bodyBasemaps[body] ? body : 'earth';
-        window._currentBody = currentBody;
 
         // A bbox from another body is meaningless. The existing delete path also
         // resets bounds to the 0,0,0,0 sentinel the parent watches for.
@@ -933,8 +930,6 @@ $(document).ready(function () {
         if (search) search.style.display = currentBody === 'earth' ? '' : 'none';
 
         syncBodyToggleButton();
-        // Earth-only, so its tooltip and enabled state change with the body.
-        updateTerrainPreviewButton();
     }
 
     applyBasemap();
@@ -2465,19 +2460,6 @@ $(document).ready(function () {
                 note: worldPreviewAvailable ? '' : mapText('map_tool_world_preview_unavailable', 'Available after generating a world.')
             };
         }
-        if (btn.id === 'terrain-preview-btn') {
-            var terrainNote = '';
-            if (c.contains('disabled')) {
-                terrainNote = currentBody !== 'earth'
-                    ? mapText('map_tool_terrain_earth_only', 'Only available on Earth.')
-                    : mapText('map_tool_terrain_select', 'Select an area of up to 500 km² first.');
-            }
-            return {
-                name: mapText('map_tool_terrain', '3D terrain preview'),
-                desc: mapText('map_tool_terrain_desc', "Shows the selected area's terrain in 3D."),
-                note: terrainNote
-            };
-        }
         if (btn.id === 'body-toggle-btn') {
             var bodyName = mapText('body_' + currentBody,
                 currentBody.charAt(0).toUpperCase() + currentBody.slice(1));
@@ -2923,38 +2905,6 @@ $(document).ready(function () {
         window.arnisHold(btn, clearAll, window.arnisClearHoldMs, function () {
             return !window.arnisMeldOn || btn.classList.contains('leaflet-disabled');
         });
-    })();
-
-    // Terrain preview button: usable once the selected bbox fits the 3D
-    // preview size gate; clicking asks the parent to render the mini preview.
-    (function addTerrainPreviewButton() {
-        var editToolbar = document.querySelector('.leaflet-draw-toolbar:not(.leaflet-draw-toolbar-top)');
-        if (!editToolbar) {
-            var anchor = document.querySelector('.leaflet-draw-edit-remove');
-            if (anchor) editToolbar = anchor.parentElement;
-        }
-        if (!editToolbar) return;
-
-        var btn = document.createElement('a');
-        btn.className = 'leaflet-draw-edit-terrain disabled';
-        btn.href = '#';
-        btn.id = 'terrain-preview-btn';
-
-        btn.addEventListener('click', function (e) {
-            e.preventDefault();
-            e.stopPropagation();
-            if (btn.classList.contains('disabled')) return;
-            // Field is deliberately NOT named bboxText: the parent's message
-            // handler treats any bboxText-bearing message as a selection update.
-            window.parent.postMessage({
-                type: 'renderTerrainPreview',
-                previewBBoxText: document.getElementById('boxbounds').textContent
-            }, '*');
-        });
-
-        editToolbar.appendChild(btn);
-        window._terrainPreviewBtn = btn;
-        updateTerrainPreviewButton();
     })();
 
     // World toggle: its own toolbar group below the edit tools, cycling
@@ -3494,7 +3444,6 @@ function notifyBboxUpdate() {
     }
     window.parent.postMessage({ bboxText: bboxText, shapes: shapes }, '*');
     refreshShapesRect();
-    updateTerrainPreviewButton();
 }
 
 // One World not in pieces builds the rectangle around the shapes: shown dashed while it does.
@@ -3555,27 +3504,6 @@ function setPlanMask(geometry) {
         layer: L.geoJSON(geometry, { interactive: false, style: { color: window.arnisPieceStyle.mask, weight: 2, fillOpacity: 0.05 } }).addTo(map)
     } : null;
     window.parent.postMessage({ type: 'planMask', geojson: geometry || null }, '*');
-}
-
-// Max bbox area for the 3D terrain preview; mirrors MINI_MAX_AREA_M2 in preview3d.js.
-var TERRAIN_PREVIEW_MAX_AREA_M2 = 500000000;
-
-// Enables the terrain-preview toolbar button while the selection fits the gate.
-function updateTerrainPreviewButton() {
-    var btn = window._terrainPreviewBtn;
-    if (!btn) return;
-    var parts = (document.getElementById('boxbounds').textContent || '').trim().split(/[,\s]+/).map(Number);
-    var ok = false;
-    // The preview reads Earth terrain tiles, which say nothing about Moon/Mars.
-    if (window._currentBody === 'earth' && parts.length === 4 && parts.every(isFinite)) {
-        var midLat = ((parts[0] + parts[2]) / 2) * Math.PI / 180;
-        var area = Math.abs(parts[2] - parts[0]) * 111320 *
-            Math.abs(parts[3] - parts[1]) * 111320 * Math.cos(midLat);
-        ok = area > 0 && area <= TERRAIN_PREVIEW_MAX_AREA_M2;
-    }
-    btn.classList.toggle('disabled', !ok);
-    // The tooltip explains the disabled state; see describeTool.
-    if (typeof window.refreshMapToolLabel === 'function') window.refreshMapToolLabel(btn);
 }
 
 // Expose marker coordinates to the parent window

@@ -140,11 +140,6 @@ impl<'scope> CanopyJob<'scope> {
         Self { job, data: None }
     }
 
-    /// No canopy map.
-    pub fn none() -> Self {
-        Self::new(None)
-    }
-
     /// The map, once it has downloaded; `None` if there is none.
     pub fn get(&mut self) -> Option<&CanopyData> {
         if let Some(job) = self.job.take() {

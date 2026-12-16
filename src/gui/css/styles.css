@@ -1359,7 +1359,7 @@ body:not(.meld-off) .one-world-status:not(.is-warn):not(.is-error) {
 }
 
 /* ---- Map-first main page (Meld features; off = the 3.4.0 layout above) ----
-   The map fills the window; logo, title, the control cards, the 3D preview and the footer
+   The map fills the window; logo, title, the control cards and the footer
    float over it. CSS only: every element keeps its place in the markup. */
 body.map-first .container {
   position: relative;
@@ -1461,52 +1461,6 @@ body.map-first .progress-info-text:empty {
    them (a warning or an error still shows). */
 body.map-first .bbox-selection-text.is-plan,
 body.map-first .one-world-status:not(.is-warn):not(.is-error) {
-  display: none;
-}
-
-/* The 3D preview: a card docked bottom-right over the map, clear of Leaflet's attribution.
-   Its grip in the top-left corner (#preview3d-grip, meld-features.js) resizes it, the bottom-right
-   staying put; the height follows the width (aspect-ratio), 200 px to 60 % of the window. A click
-   still opens the full preview; meld-features.js remembers the width. */
-body.map-first .preview3d-mini {
-  position: fixed;
-  right: 18px;
-  bottom: 34px;
-  z-index: 6;
-  width: 300px;
-  height: auto;
-  aspect-ratio: 16 / 10;
-  min-width: 200px;
-  max-width: 60vw;
-  max-height: 60vh;
-  margin: 0;
-}
-
-/* Three diagonal strokes in the corner, as the native grip draws them (mirrored to the top-left) */
-.preview3d-mini .preview3d-grip { /* two classes: .controls-box button sets width, margin and shadow */
-  position: absolute;
-  margin: 0;
-  box-shadow: none;
-  top: 0;
-  left: 0;
-  z-index: 3;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: none;
-  background: linear-gradient(135deg, transparent 0 3px, rgba(255, 255, 255, 0.85) 3px 4.5px, transparent 4.5px 7px, rgba(255, 255, 255, 0.85) 7px 8.5px, transparent 8.5px 11px, rgba(255, 255, 255, 0.85) 11px 12.5px, transparent 12.5px);
-  background-color: rgba(0, 0, 0, 0.25);
-  border-radius: 8px 0 8px 0;
-  cursor: nwse-resize;
-  touch-action: none;
-}
-
-.preview3d-mini .preview3d-grip:focus-visible {
-  outline: 2px solid var(--primary-accent);
-  outline-offset: -2px;
-}
-
-body:not(.map-first) .preview3d-mini .preview3d-grip {
   display: none;
 }
 

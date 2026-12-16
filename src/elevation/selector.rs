@@ -8,7 +8,7 @@ use crate::elevation::providers::planetary::PlanetaryDem;
 /// How the caller wants the elevation source chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceMode {
-    /// Mapterhorn, falling back to AWS. Used for generation and the 3D preview.
+    /// Mapterhorn, falling back to AWS.
     Auto,
     /// Legacy AWS tiles only (--aws-only-elevation / "Legacy terrain" toggle).
     AwsOnly,
