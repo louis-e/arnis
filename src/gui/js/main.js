@@ -600,17 +600,15 @@ function closeOnBackdrop(modal, close) {
   });
 }
 
-// License, version info, the 3D preview and the Discord invite ask nothing, so
+// License, version info and the Discord invite ask nothing, so
 // a click beside them may close them. The consent dialog is left alone: it
 // wants an answer.
 function initDialogs() {
   const license = document.getElementById("license-modal");
   const update = document.getElementById("update-modal");
-  const preview3d = document.getElementById("preview3d-modal");
   const discord = document.getElementById("discord-modal");
   if (license) closeOnBackdrop(license, () => window.closeLicense());
   if (update) closeOnBackdrop(update, closeUpdateModal);
-  if (preview3d) closeOnBackdrop(preview3d, () => window.closePreview3D && window.closePreview3D());
   if (discord) closeOnBackdrop(discord, closeDiscordModal);
 }
 
@@ -772,12 +770,18 @@ function getFacadeSource() {
 // The Moon and Mars are terrain only, so there is no wall to hang anything on
 // and every source resolves to off there. As with the format gate, the stored
 // choice is left alone so coming back to Earth restores it.
-function getEffectiveFacadeSource() {
+function shownFacadeSource() {
   const source = getFacadeSource();
   if (selectedCelestialBody !== 'earth') return 'off';
   // The presets are off in One World too.
   if (source === 'preset' && !panelsAvailable()) return 'off';
   return source;
+}
+
+// Facades are an Advanced feature: off with the switch, as Offline Mode is.
+function getEffectiveFacadeSource() {
+  const advanced = meldOn() || advancedHeldForHytale();
+  return advanced ? shownFacadeSource() : 'off';
 }
 
 function getFacadesEnabled() {
@@ -799,7 +803,7 @@ function refreshFacadeSourceRows() {
   if (!group) return;
   const java = selectedWorldFormat === 'java';
   const earth = selectedCelestialBody === 'earth';
-  const source = getEffectiveFacadeSource();
+  const source = shownFacadeSource();
 
   // Off Earth the whole section is dead, the source picker included, so it is
   // greyed like the row it sits in rather than left looking live.
@@ -1315,7 +1319,6 @@ function setupProgressListener() {
       } else if (message.startsWith("Error!")) {
         progressInfo.style.color = "#fa7878";
         setGenerationButtonEnabled(true);
-        window.arnisPreview3D?.setGenerationRunning(false);
         if (lastRunOneWorld) {
           // The world keeps its name; the status line carries the reason.
           setWorldNameLabel(oneWorldDisplayName());
@@ -1327,26 +1330,21 @@ function setupProgressListener() {
       } else if (message.startsWith("Done!")) {
         progressInfo.style.color = "#7bd864";
         setGenerationButtonEnabled(true);
-        window.arnisPreview3D?.setGenerationRunning(false);
         resetEta();
         // The world just grew by one area: reload its status and overlays.
         if (lastRunOneWorld) {
           oneWorldOverlayKey = null;
           refreshOneWorldState().then(rememberRunPlace);
         }
-        // A generation just built facades into the same cache, so the preview
-        // has something new to say.
         if (lastRunPrewarm) {
           prefetchDone = true;
         } else {
-          window.arnisPreview3D?.refreshFacades();
           noteGenerationDone();
         }
       } else if (message.startsWith("Stopped.") || message.startsWith("The retried cells are built")) {
         // A job in pieces ends here when stopped or when only some pieces were asked for.
         progressInfo.style.color = "#ececec";
         setGenerationButtonEnabled(true);
-        window.arnisPreview3D?.setGenerationRunning(false);
         resetEta();
         if (lastRunOneWorld) {
           oneWorldOverlayKey = null;
@@ -1620,6 +1618,8 @@ function initSettings() {
     // A world picked in Projects is the target only with the switch on: read the target again.
     oneWorldOverlayKey = null;
     refreshOneWorldState();
+    // Facades are on only with the switch, and Precompute with them.
+    refreshPrecomputeButton();
   });
   document.getElementById('meld-snap-group')?.addEventListener('click', () => setTimeout(pushMeldToMap));
   getMapFrame()?.addEventListener('load', pushMeldToMap);
@@ -2628,10 +2628,10 @@ function initClearCacheButton() {
 }
 
 /* Precompute: fills the Mapillary facade cache for the selected area, so the
-   generation that follows does no image work and the 3D preview can show the
-   walls. The backend refuses a second precompute and one started beside a
-   generation; the button state here is that same rule said early, so pressing
-   it is never the way to find out it cannot run. */
+   generation that follows does no image work. The backend refuses a second
+   precompute and one started beside a generation; the button state here is
+   that same rule said early, so pressing it is never the way to find out it
+   cannot run. */
 
 let precomputeRunning = false;
 let precomputeStartedAt = 0;
@@ -2760,7 +2760,6 @@ function initPrecomputeFacadesButton() {
       // area with nothing to find both come back plain: neither is a failure
       // and neither left a wall behind.
       setPrecomputeStatus(outcome.summary, outcome.built ? 'success' : '', outcome.detail);
-      if (outcome.built) window.arnisPreview3D?.refreshFacades();
       refreshCacheSize();
     } catch (error) {
       // Every refusal from the backend is a sentence meant to be read. The
@@ -3372,7 +3371,6 @@ function displayBboxInfoText(bboxText, shapes) {
     if (!customBBoxValid) {
       selectedBBox = "";
     }
-    window.arnisPreview3D?.onBboxCleared();
     refreshPrecomputeButton();
     refreshTurnPreview();
     return;
@@ -3401,8 +3399,6 @@ function displayBboxInfoText(bboxText, shapes) {
 
   displayBboxSizeStatus(bboxSelectionInfo, selectedSize);
 
-  // Hide any rendered mini 3D preview if the selection actually changed
-  window.arnisPreview3D?.onBboxChanged(selectedBBox);
   refreshPrecomputeButton();
   refreshTurnPreview();
 }
@@ -5400,7 +5396,6 @@ async function startGeneration(confirmed = false, prewarm = false) {
     setEtaSignageExpected(settings.signage !== "none" && getEffectiveWorldFormat() === "java");
     resetEta();
     started = true;
-    window.arnisPreview3D?.setGenerationRunning(true);
   } catch (error) {
     console.error("Error starting generation:", error);
   } finally {
@@ -5413,7 +5408,6 @@ async function startGeneration(confirmed = false, prewarm = false) {
       const info = document.getElementById('progress-info');
       if (info && info.textContent === STARTING_MESSAGE) info.textContent = "";
       setGenerationButtonEnabled(true);
-      window.arnisPreview3D?.setGenerationRunning(false);
     }
     refreshPrecomputeButton();
   }

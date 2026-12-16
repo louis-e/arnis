@@ -108,10 +108,9 @@ fn fetch_thread_count() -> usize {
         .clamp(2, FETCH_THREADS_MAX)
 }
 
-/// One pool for the process, not one per fetch: the 3D preview re-fetches on
-/// every pan, and spawning threads each time would cost more than the requests
-/// do. Kept separate from the global Rayon pool so that blocking on HTTP cannot
-/// starve the generation work sharing it.
+/// One pool for the process, not one per fetch. Kept separate from the global
+/// Rayon pool so that blocking on HTTP cannot starve the generation work
+/// sharing it.
 fn fetch_pool() -> Result<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<std::result::Result<rayon::ThreadPool, String>> =
         std::sync::OnceLock::new();
@@ -373,15 +372,12 @@ fn ring_overlaps_bbox(ring: &[(f64, f64)], bbox: &LLBBox) -> bool {
 /// Read every Overture building overlapping `bbox` from the tile archive.
 ///
 /// Mirrors [`super::collect_overture_buildings`]: OSM-sourced rows are mined for
-/// height hints and then dropped unless `include_osm_sourced`, and the result is
-/// capped at `max_buildings`.
+/// height hints and then dropped, and the result is capped at `max_buildings`.
 pub fn collect_from_tiles(
     client: &Client,
     bbox: &LLBBox,
     release: &str,
-    include_osm_sourced: bool,
     max_buildings: usize,
-    report_gaps: bool,
     debug: bool,
 ) -> Result<OvertureCollection> {
     let wanted = tile_count(bbox);
@@ -474,10 +470,8 @@ pub fn collect_from_tiles(
                             if candidate.building.is_osm_sourced {
                                 // An OSM-sourced row duplicates a footprint we
                                 // already have, but carries conflated Microsoft
-                                // / Esri / 3DEP values. Keep only those unless
-                                // the caller asked for the geometry: in a
-                                // European city these are 99% of the rows, and
-                                // their rings would be discarded anyway.
+                                // / Esri / 3DEP values. Keep only those: in a
+                                // European city these are 99% of the rows.
                                 if let Some(key) = candidate.building.osm_ref {
                                     harvest.hints.push((
                                         key,
@@ -487,9 +481,7 @@ pub fn collect_from_tiles(
                                         },
                                     ));
                                 }
-                                if !include_osm_sourced {
-                                    continue;
-                                }
+                                continue;
                             }
                             harvest.buildings.push(candidate);
                         }
@@ -541,7 +533,7 @@ pub fn collect_from_tiles(
             "all {lost_tiles} Overture tile(s) holding data could not be read"
         ));
     }
-    if report_gaps && lost_tiles > 0 {
+    if lost_tiles > 0 {
         eprintln!(
             "{} Overture Maps data incomplete: {lost_tiles} tile(s) could not be read. \
              Buildings are missing from the areas they cover.",
@@ -558,7 +550,7 @@ pub fn collect_from_tiles(
     collected.truncate(max_buildings);
     let buildings: Vec<OvertureBuilding> = collected.into_iter().map(|c| c.building).collect();
 
-    if report_gaps && capped {
+    if capped {
         eprintln!(
             "{} Reached the Overture Maps building limit ({max_buildings}); footprints \
              beyond it were dropped, which leaves whole districts without them. \

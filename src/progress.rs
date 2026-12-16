@@ -8,12 +8,6 @@ pub static MAIN_WINDOW: OnceCell<WebviewWindow> = OnceCell::new();
 // Highest progress emitted so far (percent * 100), keeps the bar monotonic.
 static PROGRESS_FLOOR: AtomicU32 = AtomicU32::new(0);
 
-// Held (>0) while 3D-preview fetches reuse the generation pipeline, whose
-// 9-18% emits would otherwise move the progress bar and pollute the monotonic
-// floor. A refcount, not a bool: terrain/land-cover/buildings previews can
-// overlap, and the first one finishing must not unmute the rest.
-static SUPPRESS_COUNT: AtomicU32 = AtomicU32::new(0);
-
 thread_local! {
     /// The status this thread last showed, for `while_waiting` to put back.
     static LAST_STATUS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -43,37 +37,6 @@ fn remember_status(message: &str) {
             s.push_str(message);
         });
     }
-}
-
-/// Mutes/unmutes progress emits; used by the 3D terrain preview fetches.
-pub fn set_progress_suppressed(suppressed: bool) {
-    if suppressed {
-        SUPPRESS_COUNT.fetch_add(1, Ordering::Relaxed);
-    } else {
-        let mut v = SUPPRESS_COUNT.load(Ordering::Relaxed);
-        while let Err(now) = SUPPRESS_COUNT.compare_exchange_weak(
-            v,
-            v.saturating_sub(1),
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            v = now;
-        }
-    }
-}
-
-// Terminal messages always pass: a generation finishing or failing while a
-// preview fetch holds the mute must still reach the GUI, or the Generate
-// button stays locked forever (main.js re-enables it on these four).
-fn emits_suppressed(progress: f64, message: &str) -> bool {
-    SUPPRESS_COUNT.load(Ordering::Relaxed) > 0 && !ends_run(progress, message)
-}
-
-fn ends_run(progress: f64, message: &str) -> bool {
-    progress >= 100.0
-        || ["Error!", "Stopped.", "The retried cells are built"]
-            .iter()
-            .any(|end| message.starts_with(end))
 }
 
 /// Resets the monotonic progress floor at the start of a generation.
@@ -129,9 +92,6 @@ pub fn is_running_with_gui() -> bool {
 ///
 /// The function `emit_gui_progress_update` is used to send real-time progress updates to the UI.
 pub fn emit_gui_progress_update(progress: f64, message: &str) {
-    if emits_suppressed(progress, message) {
-        return;
-    }
     remember_status(message);
     crate::progress_json::progress(progress, message);
     crate::discord::progress(message);
@@ -152,9 +112,6 @@ pub fn emit_gui_progress_update(progress: f64, message: &str) {
 /// ~instant when streaming, a real save otherwise). Additive payload field;
 /// only the two terrain emits use it, all other sites stay on the plain fn.
 pub fn emit_gui_progress_update_ex(progress: f64, message: &str, streaming: bool) {
-    if emits_suppressed(progress, message) {
-        return;
-    }
     remember_status(message);
     crate::progress_json::progress(progress, message);
     crate::discord::progress(message);
@@ -184,9 +141,6 @@ pub fn emit_gui_piece(piece: &serde_json::Value) {
 /// the OSM Data Source panel (`transfer` in the payload). Also sent on
 /// `--progress json` as a `transfer` record, so a child's reaches the window.
 pub fn emit_gui_transfer(progress: f64, message: &str, transfer: &crate::transfer::Transfer) {
-    if emits_suppressed(progress, message) {
-        return;
-    }
     remember_status(message);
     crate::progress_json::progress(progress, message);
     crate::progress_json::record("transfer", json!(transfer));
@@ -218,9 +172,6 @@ pub fn emit_gui_error(message: &str) {
     crate::progress_json::error(message);
     let payload = error_payload(message);
     let shown = payload["message"].as_str().unwrap_or_default();
-    if emits_suppressed(0.0, shown) {
-        return;
-    }
     remember_status(shown);
     crate::progress_json::progress(0.0, shown);
     crate::discord::progress(shown);
@@ -290,22 +241,6 @@ mod tests {
         })
         .join()
         .unwrap();
-    }
-
-    /// What ends a run (and frees Start in the window) passes a preview fetch's mute.
-    #[test]
-    fn the_end_of_a_run_is_never_muted() {
-        assert!(ends_run(100.0, "Done! World generation completed."));
-        assert!(ends_run(0.0, "Error! Failed"));
-        assert!(ends_run(
-            MESSAGE_ONLY,
-            "Stopped. Finished cells are kept; starting again resumes them."
-        ));
-        assert!(ends_run(
-            MESSAGE_ONLY,
-            "The retried cells are built; starting again builds the rest."
-        ));
-        assert!(!ends_run(40.0, "Generating area..."));
     }
 
     #[test]

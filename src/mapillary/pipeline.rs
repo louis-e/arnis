@@ -220,7 +220,7 @@ impl PipelineConfig {
     /// each other and a run that found nothing wiped a good export. A run mints
     /// its own below and hands the path back in [`PipelineResult::export_dir`].
     pub fn exports_dir(&self) -> PathBuf {
-        cache::exports_root(&self.facade_cache)
+        self.facade_cache.join("exports")
     }
 
     fn cancelled(&self) -> bool {
@@ -1588,87 +1588,20 @@ static EXPORT_COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// `elevation::cache` is the backstop for whatever this misses.
 const EXPORT_RETENTION: std::time::Duration = std::time::Duration::from_secs(3600);
 
-/// How many areas keep an export past [`EXPORT_RETENTION`] for the preview.
-///
-/// A count and not a size, because the count is what has to be bounded: without
-/// it every box the user ever drew would keep an export for thirty days. What
-/// one costs varies with how much facade the box holds, and the small end is
-/// measured: the Munich test box exports 111 walls in 4.8 MB, beside 4.8 MB of
-/// per wall products and 600 MB of imagery for the same area. The largest box
-/// anyone waits an hour of pipeline for is maybe fifteen times that, so eight
-/// of those is a few hundred megabytes, and the thirty day sweep and the clear
-/// cache button both reach it.
-const EXPORT_KEEP_AREAS: usize = 8;
-
-/// Removes export directories older than `retention`, `keep` and the newest of
-/// each area excepted. Best effort: a failure here costs disk, not a run.
-///
-/// The newest of each area survives because it is what the 3D preview shows
-/// (`facades::preview_walls_from_cache`). Without that rule an area precomputed
-/// an hour ago is still in the per wall cache, so the next generation over it
-/// is instant, but the preview goes blank the moment any other run sweeps, and
-/// the user is told nothing was computed when it was. One export per box
-/// precomputed is a few megabytes and clearing the cache takes it.
+/// Removes export directories older than `retention`, `keep` excepted.
+/// Best effort: a failure here costs disk, not a run.
 fn sweep_exports(exports: &Path, keep: &Path, retention: std::time::Duration) {
     let Ok(entries) = std::fs::read_dir(exports) else {
         return;
     };
     let now = std::time::SystemTime::now();
-    // The area is the leading field of the directory name minted by
-    // `mint_export_dir`, so two runs of one box group without reading anything.
-    let mut newest: HashMap<String, (std::time::SystemTime, PathBuf)> = HashMap::new();
-    let mut aged: Vec<PathBuf> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path == keep || !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
-            continue;
-        };
-        let area = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.split('-').next())
-            .unwrap_or_default()
-            .to_string();
-        let best = newest
-            .entry(area)
-            .or_insert_with(|| (modified, path.clone()));
-        // The path breaks a tie, the same way the preview's own ordering does,
-        // so the pair never disagree about which of two is the newer.
-        if (modified, &path) > (best.0, &best.1) {
-            aged.push(std::mem::replace(best, (modified, path)).1);
-        } else if path != best.1 {
-            aged.push(path);
-        }
-    }
-    // This run's own area keeps `keep`, which is younger than anything here, so
-    // the survivor of that group is swept like the rest once it ages out.
-    let keep_area = keep
-        .file_name()
-        .and_then(|n| n.to_str())
-        .and_then(|n| n.split('-').next())
-        .unwrap_or_default();
-    if let Some((_, path)) = newest.remove(keep_area) {
-        aged.push(path);
-    }
-    // And only the most recent areas are spared, or a year of generating would
-    // keep an export of every box the user ever drew. Beyond this the per wall
-    // cache still holds the walls, so the area is still built instantly; only
-    // the preview has to be given a run to read, which is one press of
-    // Precompute or one generation.
-    let mut survivors: Vec<(std::time::SystemTime, PathBuf)> = newest.into_values().collect();
-    survivors.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    aged.extend(
-        survivors
-            .into_iter()
-            .skip(EXPORT_KEEP_AREAS)
-            .map(|(_, p)| p),
-    );
-
-    for path in aged {
-        let old = std::fs::metadata(&path)
+        let old = entry
+            .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|m| now.duration_since(m).ok())
@@ -2599,9 +2532,7 @@ mod tests {
     fn the_sweep_spares_this_run_and_everything_recent() {
         let tmp = tempfile::tempdir().unwrap();
         let exports = tmp.path().join("exports");
-        // Two exports of one box, named as `mint_export_dir` names them: the
-        // sweep keeps the newest of each area for the preview, so a pair from
-        // different areas would both survive and say nothing about retention.
+        // Two exports of one box, named as `mint_export_dir` names them.
         let keep = exports.join("a1b2-2-1-1");
         let other = exports.join("a1b2-1-1-0");
         for d in [&keep, &other] {
@@ -2619,66 +2550,6 @@ mod tests {
         sweep_exports(&exports, &keep, std::time::Duration::ZERO);
         assert!(keep.exists(), "a run never sweeps its own export");
         assert!(!other.exists());
-    }
-
-    /// The 3D preview reads these directories, so an area that was precomputed
-    /// yesterday has to still have one, whatever has been generated since.
-    #[test]
-    fn the_sweep_keeps_the_newest_export_of_every_area() {
-        let tmp = tempfile::tempdir().unwrap();
-        let exports = tmp.path().join("exports");
-        // Two areas, two exports each, plus the run doing the sweeping.
-        let old_a = exports.join("aaaa-1-1-0");
-        let new_a = exports.join("aaaa-2-1-1");
-        let old_b = exports.join("bbbb-1-1-2");
-        let new_b = exports.join("bbbb-2-1-3");
-        let keep = exports.join("cccc-9-1-4");
-        for d in [&old_a, &new_a, &old_b, &new_b, &keep] {
-            std::fs::create_dir_all(d).unwrap();
-            std::fs::write(d.join("manifest.json"), b"{}").unwrap();
-            // The name says which is newer; the file system's own timestamps
-            // are milliseconds apart and would order these by creation.
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-
-        sweep_exports(&exports, &keep, std::time::Duration::ZERO);
-        assert!(keep.exists(), "a run never sweeps its own export");
-        assert!(
-            new_a.exists(),
-            "the newest of an area survives for the preview"
-        );
-        assert!(new_b.exists(), "and so does the newest of every other area");
-        assert!(!old_a.exists(), "the runs it superseded do not");
-        assert!(!old_b.exists());
-    }
-
-    /// Sparing one export per area cannot mean sparing one per box the user has
-    /// ever drawn, or a year of generating fills the cache directory.
-    #[test]
-    fn the_sweep_spares_only_the_last_few_areas() {
-        let tmp = tempfile::tempdir().unwrap();
-        let exports = tmp.path().join("exports");
-        let mut areas = Vec::new();
-        for i in 0..EXPORT_KEEP_AREAS + 3 {
-            let dir = exports.join(format!("area{i:04x}-1-1-{i:x}"));
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("manifest.json"), b"{}").unwrap();
-            areas.push(dir);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let keep = exports.join("mine-9-1-0");
-        std::fs::create_dir_all(&keep).unwrap();
-
-        sweep_exports(&exports, &keep, std::time::Duration::ZERO);
-        let left = areas.iter().filter(|d| d.exists()).count();
-        assert_eq!(
-            left, EXPORT_KEEP_AREAS,
-            "only the most recent areas survive"
-        );
-        // And they are the most recent ones, not an arbitrary handful.
-        for dir in areas.iter().take(3) {
-            assert!(!dir.exists(), "{} is the oldest and must go", dir.display());
-        }
     }
 
     // ------------------------------------------------------- reuse across bboxes

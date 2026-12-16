@@ -2,7 +2,7 @@
 // Start the window with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port> (default 9888).
 // At 1000x650 and 1920x1080: the copyright notice shares the search bar's top and bottom (2 px), is
 // centred, and touches neither the search bar, the map attribution nor the logo; the estimate on the
-// progress bar is clipped at the fill's edge at 0, 50 and 100 %; the 3D card's grip resizes it.
+// progress bar is clipped at the fill's edge at 0, 50 and 100 %.
 import assert from 'node:assert';
 
 const port = process.argv[2] || 9888;

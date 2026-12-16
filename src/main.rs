@@ -64,8 +64,6 @@ mod osm_tiles;
 mod output_args;
 mod overture;
 #[cfg(feature = "gui")]
-mod preview_3d;
-#[cfg(feature = "gui")]
 mod progress;
 mod progress_json;
 mod projection;

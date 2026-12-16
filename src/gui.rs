@@ -255,10 +255,6 @@ pub fn run_gui() -> Result<(), String> {
             gui_get_world_map_data,
             gui_show_in_folder,
             gui_get_3d_model_attributions,
-            gui_get_terrain_preview,
-            gui_get_preview_landcover,
-            gui_get_preview_buildings,
-            gui_get_preview_facades,
             gui_turn_preview,
             gui_precompute_facades,
             gui_cancel_precompute,
@@ -1223,64 +1219,6 @@ pub fn update_player_spawn_y_after_generation(
     // Write the updated level.dat file
     crate::world_utils::replace_file_atomically(&level_path, &compressed_data)
         .map_err(|e| format!("Failed to write updated level.dat: {e}"))
-}
-
-/// Fetches a reduced-resolution elevation + land-cover grid for the 3D
-/// terrain preview. Returns one raw binary blob (layout in preview_3d.rs)
-/// so megabytes of grid data skip JSON serialization.
-#[tauri::command]
-async fn gui_get_terrain_preview(
-    bbox_text: String,
-    aws_only: bool,
-) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        let _preview = crate::net::preview()?;
-        crate::preview_3d::build_preview_payload(&bbox_text, aws_only)
-    })
-    .await
-    .map_err(|e| format!("Preview task failed: {e}"))??;
-    Ok(tauri::ipc::Response::new(bytes))
-}
-
-/// ESA land-cover grid for the 3D preview, fetched lazily when the user
-/// enables the overlay toggle (layout in preview_3d.rs).
-#[tauri::command]
-async fn gui_get_preview_landcover(bbox_text: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        let _preview = crate::net::preview()?;
-        crate::preview_3d::build_landcover_grid(&bbox_text)
-    })
-    .await
-    .map_err(|e| format!("Preview land cover task failed: {e}"))??;
-    Ok(tauri::ipc::Response::new(bytes))
-}
-
-/// Facade wall quads for the 3D preview: lon/lat corners pushed clear of the
-/// extruded footprint (see `preview_walls_from_cache`), wall height, and the
-/// 8 px/m texture as a data URL.
-///
-/// Read from the facade cache, so whatever a generation or the Precompute
-/// button has already built for this area shows without a setting and without
-/// the network. An area nothing has been built for yields an empty list.
-#[tauri::command]
-async fn gui_get_preview_facades(bbox_text: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::mapillary::facades::preview_walls_from_cache(&bbox_text)
-    })
-    .await
-    .map_err(|e| format!("Preview facades task failed: {e}"))?
-}
-
-/// Overture building footprints for the 3D preview as GeoJSON. Size-gated;
-/// the frontend ignores all errors (buildings are a best-effort overlay).
-#[tauri::command]
-async fn gui_get_preview_buildings(bbox_text: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let _preview = crate::net::preview()?;
-        crate::preview_3d::build_buildings_geojson(&bbox_text)
-    })
-    .await
-    .map_err(|e| format!("Preview buildings task failed: {e}"))?
 }
 
 /// What the map shows for a selection with Align to Streets or a typed angle.
