@@ -462,7 +462,7 @@ fn a_relief_holds_only_so_much() {
     let empty = r#"{"u0": 0, "y0": 0, "d_front": 0, "size": [64, 256, 16], "cells": [262144, 0]}"#;
     let eight = wide.replace(
         r#""cells": ["#,
-        &format!(r#""parts": [{}], "cells": ["#, vec![empty; 8].join(",")),
+        &format!(r#""parts": [{}], "cells": ["#, [empty; 8].join(",")),
     );
     assert!(read(&eight).is_err());
     // More owned cells than a relief may hold, without spending the memory to show it.
