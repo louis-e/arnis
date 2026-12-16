@@ -1281,3 +1281,28 @@ fn a_window_pair_across_a_two_deep_join_shows_no_backing_and_both_panes() {
         }
     }
 }
+
+#[test]
+fn a_setback_three_deep_stays_where_it_is() {
+    let front = [(100.3, 100.4), (111.3, 100.4), (111.3, 97.4), (131.3, 97.4)];
+    let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+    let mut ring = nodes.clone();
+    ring.extend([(131, 85), (100, 85), nodes[0]]);
+    let t = |p: &Plan, c: i32| p.shown().iter().find(|s| s.c == c).unwrap().t;
+    let r = Relief::read(&gz(&relief_text_over(31, 31.0, 31.0, "")), true).unwrap();
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    assert_eq!((t(&p, 110), t(&p, 111)), (100, 97), "{:?}", p.shown());
+    // The same across a pair of windows.
+    let mut cells = front_cells(31, 1, WALL);
+    let layers = (D[1] - D[0] + 1) as usize;
+    let at = |u: usize, y: usize, d: i32| ((u + 1) * ROWS + y) * layers + (d - D[0]) as usize;
+    for u in [9, 10] {
+        for y in 2..7 {
+            cells[at(u, y, 0)] = AIR_V;
+            cells[at(u, y, -1)] = GLASS;
+        }
+    }
+    let r = Relief::read(&gz(&relief_text_cells(31, 31.0, 31.0, "", &cells)), true).unwrap();
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    assert_eq!((t(&p, 110), t(&p, 111)), (100, 97), "{:?}", p.shown());
+}

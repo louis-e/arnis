@@ -643,7 +643,7 @@ impl Plan {
         let along = &relief.along;
         let with_cols: Vec<&Seg> = segs.iter().filter(|s| !s.cols.is_empty()).collect();
         let mut laid: Vec<Shown> = Vec::new();
-        let mut lines: FnvHashMap<i32, (f64, Option<i32>)> = FnvHashMap::default();
+        let mut lines: FnvHashMap<i32, (f64, Option<i32>, usize)> = FnvHashMap::default();
         let mut tally = Tally {
             columns: relief.columns,
             ..Tally::default()
@@ -730,7 +730,7 @@ impl Plan {
                 .filter(|u| !shown.contains(u) && facts.any_open[**u])
                 .count();
             for (&j, (u, t)) in keep.iter().zip(path) {
-                lines.insert(seg.cols[j], (seg.w[j], seg.wall[j]));
+                lines.insert(seg.cols[j], (seg.w[j], seg.wall[j], si));
                 laid.push(Shown {
                     c: seg.cols[j],
                     u,
@@ -740,48 +740,51 @@ impl Plan {
         }
         let mut shown = laid;
         shown.sort_by_key(|s| s.c * frame.dir);
-        // Only joins step deeper than one: across an opening such a step is spread out.
-        let splits = |a: Shown, b: Shown| {
-            (a.t - b.t).abs() >= 2
-                && (a.c - b.c).abs() == 1
-                && b.t - a.t != relief.plane[b.u] - relief.plane[a.u]
+        let opening = |a: Shown, b: Shown| {
+            (a.c - b.c).abs() == 1
                 && facts.open[a.u]
                     .iter()
                     .zip(&facts.open[b.u])
                     .any(|(x, y)| *x && *y)
         };
-        for _ in 0..MAX_STEP {
-            let mut moved = false;
-            for i in 0..shown.len().saturating_sub(1) {
-                if !splits(shown[i], shown[i + 1]) {
-                    continue;
-                }
-                let p = i + usize::from(shown[i].t < shown[i + 1].t);
-                // On or behind the generator's wall first, then nearer the outline's line.
-                let rank = |(k, d): (usize, i32)| {
-                    let (w, wall) = lines.get(&shown[k].c).copied().unwrap_or((0.0, None));
-                    let t = shown[k].t + d;
-                    let ahead = wall.is_some_and(|g| t - relief.jog[shown[k].u] > g);
-                    (ahead, (f64::from(frame.out * t) + 0.5 - w).abs())
-                };
-                let mut ways = [(p, -1), (2 * i + 1 - p, 1)];
-                if rank(ways[1]) < rank(ways[0]) {
-                    ways.swap(0, 1);
-                }
-                // A move must not split an opening on its other side.
-                let holds = |&(k, d): &(usize, i32)| {
-                    let mut s = shown[k];
-                    s.t += d;
-                    let other = if k == i { i.wrapping_sub(1) } else { k + 1 };
-                    shown.get(other).is_none_or(|&o| !splits(o, s))
-                };
-                if let Some(&(k, d)) = ways.iter().find(|w| holds(w)) {
-                    shown[k].t += d;
-                    moved = true;
-                }
+        // A two-deep join of pieces across an opening: one face moves one, once, never ahead.
+        let unmoved = shown.clone();
+        for i in 0..shown.len().saturating_sub(1) {
+            let (a, b) = (unmoved[i], unmoved[i + 1]);
+            let piece = |s: Shown| lines.get(&s.c).map(|l| l.2);
+            if (a.t - b.t).abs() != 2
+                || piece(a) == piece(b)
+                || relief.plane[a.u] != relief.plane[b.u]
+                || relief.jog[a.u] != relief.jog[b.u]
+                || !opening(a, b)
+                || shown[i].t != a.t
+                || shown[i + 1].t != b.t
+            {
+                continue;
             }
-            if !moved {
-                break;
+            let p = i + usize::from(a.t < b.t);
+            // On or behind the generator's wall, then nearer the outline's line.
+            let rank = |(k, d): (usize, i32)| {
+                let (w, wall, _) = lines.get(&shown[k].c).copied().unwrap_or((0.0, None, 0));
+                let t = shown[k].t + d - relief.jog[shown[k].u];
+                (
+                    wall.is_some_and(|g| t > g),
+                    (f64::from(frame.out * t) + 0.5 - w).abs(),
+                )
+            };
+            let ways = [(p, -1), (2 * i + 1 - p, 1)];
+            let (k, d) = match rank(ways[0]) <= rank(ways[1]) {
+                true => ways[0],
+                false => ways[1],
+            };
+            let mut s = shown[k];
+            s.t += d;
+            let other = if k == i { i.wrapping_sub(1) } else { k + 1 };
+            let splits = shown
+                .get(other)
+                .is_some_and(|&o| (o.t - s.t).abs() >= 2 && opening(o, s));
+            if !rank((k, d)).0 && !splits {
+                shown[k] = s;
             }
         }
         if shown.is_empty() {
