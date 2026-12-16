@@ -2230,6 +2230,7 @@ $(document).ready(function () {
         });
     }
     window.arnisSelectionShapes = selectionShapes;
+    window.arnisAreaLayers = areaLayers;
 
     // Point in an area: by bounds for a rectangle, even-odd for a shape.
     function areaContains(layer, latlng) {
@@ -3511,16 +3512,37 @@ function refreshShapesRect() {
     }).addTo(map);
 }
 
-// Align to Streets or a typed angle builds the selection turned on the map: that area, dashed.
+// Align to Streets or a typed angle builds the selection turned on the map: that area, solid
+// over a dark halo, with the angle at its north-west corner. The drawn selection fades meanwhile.
 var turnLayer = null;
+function fadeSelection(faded) {
+    var areas = typeof window.arnisAreaLayers === 'function' ? window.arnisAreaLayers() : [];
+    areas.forEach(function (l) {
+        if (l.setStyle) l.setStyle(faded ? { opacity: 0.35, fillOpacity: 0 } : { opacity: 0.8, fillOpacity: 0.1 });
+    });
+}
 function showTurnPreview(msg) {
     if (turnLayer) map.removeLayer(turnLayer);
     turnLayer = null;
-    if (!msg.corners || msg.corners.length !== 4) return;
-    turnLayer = L.polygon(msg.corners, {
-        interactive: false, fill: false, weight: 2,
-        color: window.arnisPieceStyle.selection, dashArray: '4, 6'
-    }).addTo(map);
+    if (!msg.corners || msg.corners.length !== 4) {
+        fadeSelection(false);
+        return;
+    }
+    var color = window.arnisPieceStyle.selection;
+    turnLayer = L.featureGroup([
+        L.polygon(msg.corners, { interactive: false, fill: false, weight: 7, color: '#000', opacity: 0.35 }),
+        L.polygon(msg.corners, {
+            interactive: false, weight: 3, color: color, opacity: 1,
+            fillColor: color, fillOpacity: 0.15, lineJoin: 'round'
+        })
+    ]);
+    if (typeof msg.angle === 'number' && Math.abs(msg.angle) >= 0.05) {
+        var label = (msg.angle > 0 ? '\u21bb ' : '\u21ba ') + Math.abs(msg.angle).toFixed(1) + '\u00b0';
+        turnLayer.addLayer(L.tooltip({ permanent: true, direction: 'top', className: 'turn-angle-label' })
+            .setLatLng(msg.corners[0]).setContent(label));
+    }
+    turnLayer.addTo(map);
+    fadeSelection(true);
 }
 
 // The outline the selection was made from, drawn on the map and sent to the window, which

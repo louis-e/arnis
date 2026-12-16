@@ -652,3 +652,16 @@ body,
   border-right-color: rgba(30, 30, 30, 0.94);
 }
 
+
+/* The angle of a turned selection, at the turned area's north-west corner. */
+.leaflet-tooltip.turn-angle-label {
+    background: rgba(20, 20, 20, 0.85);
+    border: 1px solid #fecc44;
+    color: #fecc44;
+    font-weight: 600;
+    padding: 2px 6px;
+    box-shadow: none;
+}
+.leaflet-tooltip-top.turn-angle-label::before {
+    border-top-color: #fecc44;
+}
