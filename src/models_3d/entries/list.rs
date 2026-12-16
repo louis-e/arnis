@@ -1,0 +1,549 @@
+//! The list of building entries: published as one file, baked in as a seed, looked for anew at
+//! most once a day, and read so that a newer list never breaks this build.
+
+use crate::building_values::Record;
+use crate::elevation::cache::write_atomic;
+use crate::models_3d::catalogue::index::{shown, static_kind};
+use crate::models_3d::published::DEADLINE;
+use crate::models_3d::published::{current, now_secs, time_of, untimely, Api, Kind, Summary};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// What of the list this build may use: an entry or a drawing of a higher level is left alone.
+pub const LEVEL: u64 = 1;
+/// The list's own shape; another shape is published under another name.
+const FORMAT: u64 = 1;
+const SEED: &str = include_str!("../../../assets/building_entries.json");
+/// Where the list and its drawings are published: a branch of the repository.
+const HOME: &str = "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/";
+const LIST_NAME: &str = "building_entries.json";
+const DRAWINGS: &str = "files/";
+/// For whoever writes the data: another home to read the list and its drawings from, to try
+/// them before they are published. Over TLS, or on this machine.
+const DEV_HOME_ENV: &str = "ARNIS_BUILDING_ENTRIES_AT";
+/// Names the list a job's coordinator took, for its pieces to read in place of their own.
+pub const HELD_ENV: &str = "ARNIS_BUILDING_ENTRIES";
+const MAX_LIST_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_ENTRIES: usize = 100_000;
+const MAX_ID: usize = 64;
+const MAX_REPLACED: usize = 64;
+const MAX_CREDITS: usize = 16;
+/// Largest drawing file taken, and the most blocks one may span along x, y and z.
+pub const MAX_DRAWING_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_SPAN: [i64; 3] = [512, 512, 512];
+
+type ElementKey = (&'static str, u64);
+
+/// A building's drawing as the list names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawing {
+    /// The `--rotation` of the world it was made in.
+    pub turn: f64,
+    pub url: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub size: [i32; 3],
+    pub origin: [i32; 3],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Credit {
+    pub text: String,
+    pub url: Option<String>,
+}
+
+/// One entry this build may use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub id: String,
+    pub name: String,
+    pub replaces: Vec<ElementKey>,
+    pub lat: f64,
+    pub lon: f64,
+    /// Building-values records, each for one of the replaced buildings.
+    pub values: Vec<Record>,
+    /// None also where the drawing is of a higher level or does not hold.
+    pub drawing: Option<Drawing>,
+    pub credits: Vec<Credit>,
+}
+
+impl Entry {
+    /// The credits as a run prints them, empty without any.
+    pub fn credits_shown(&self) -> String {
+        let one = |c: &Credit| match &c.url {
+            Some(url) => format!(
+                "{} {}",
+                crate::models_3d::catalogue::index::shown_credit(&c.text),
+                shown(url)
+            ),
+            None => crate::models_3d::catalogue::index::shown_credit(&c.text),
+        };
+        self.credits.iter().map(one).collect::<Vec<_>>().join("; ")
+    }
+}
+
+/// A list as read: the entries this build may use, and what was left out.
+#[derive(Default)]
+pub struct Entries {
+    pub as_of: String,
+    pub entries: Vec<Entry>,
+    /// Entries of a higher level than this build's.
+    pub above: usize,
+    /// What was left out in reading it.
+    pub notes: Vec<String>,
+    /// Why it is no list, if it is none.
+    fault: Option<String>,
+    by_element: HashMap<ElementKey, usize>,
+    text: Option<String>,
+}
+
+fn number(v: &Value, what: &str) -> Result<f64, String> {
+    v.as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or(format!("its {what} is no number"))
+}
+
+fn place(lat: &Value, lon: &Value) -> Result<(f64, f64), String> {
+    let (lat, lon) = (number(lat, "anchor")?, number(lon, "anchor")?);
+    if lat.abs() <= 90.0 && lon.abs() <= 180.0 {
+        Ok((lat, lon))
+    } else {
+        Err("its anchor is no place".to_string())
+    }
+}
+
+fn whole3(v: &Value, what: &str) -> Result<[i64; 3], String> {
+    let read = || {
+        let a = v.as_array().filter(|a| a.len() == 3)?;
+        Some([a[0].as_i64()?, a[1].as_i64()?, a[2].as_i64()?])
+    };
+    read().ok_or(format!("its {what} is not three whole numbers"))
+}
+
+impl Drawing {
+    /// The drawing of an entry, `None` when it is of a higher level than this build's.
+    fn read(v: &Value, home: &str) -> Result<Option<Drawing>, String> {
+        let level = v["level"].as_u64().ok_or("it has no level")?;
+        if level > LEVEL {
+            return Ok(None);
+        }
+        let turn = number(&v["turn"], "turn")?;
+        if turn.abs() > 360.0 {
+            return Err("its turn is no angle".to_string());
+        }
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        let sha256 = v["sha256"].as_str().unwrap_or_default();
+        if sha256.len() != 64 || !sha256.bytes().all(hex) {
+            return Err("its checksum is malformed".to_string());
+        }
+        let bytes = v["bytes"].as_u64().unwrap_or(0);
+        if bytes == 0 || bytes > MAX_DRAWING_BYTES {
+            return Err("its file has no size or is too large".to_string());
+        }
+        // A changed drawing is another file: the address holds the checksum.
+        let url = v["url"].as_str().unwrap_or_default();
+        if url != format!("{home}{DRAWINGS}{sha256}.schem") || !under(home, url) {
+            return Err("its file is not at the list's own address".to_string());
+        }
+        let size = whole3(&v["size"], "size")?;
+        if !size
+            .iter()
+            .zip(MAX_SPAN)
+            .all(|(s, most)| (1..=most).contains(s))
+        {
+            return Err("its size is not a building's".to_string());
+        }
+        let origin = whole3(&v["origin"], "origin")?;
+        if !origin.iter().zip(size).all(|(o, s)| (0..s).contains(o)) {
+            return Err("its origin lies outside it".to_string());
+        }
+        Ok(Some(Drawing {
+            turn,
+            url: url.to_string(),
+            sha256: sha256.to_string(),
+            bytes,
+            size: size.map(|s| s as i32),
+            origin: origin.map(|o| o as i32),
+        }))
+    }
+}
+
+/// One record of an entry's values, in the form of a building-values file. A field in a form
+/// this build does not read is left out as one it does not know is.
+fn read_values(
+    v: &Value,
+    entry: &str,
+    replaces: &[ElementKey],
+    anchor: (f64, f64),
+) -> Option<Record> {
+    let mut known = serde_json::Map::new();
+    for (key, value) in v.as_object()? {
+        let alone: serde_json::Map<String, Value> =
+            std::iter::once((key.clone(), value.clone())).collect();
+        if serde_json::from_value::<Record>(Value::Object(alone)).is_ok() {
+            known.insert(key.clone(), value.clone());
+        }
+    }
+    let mut record: Record = serde_json::from_value(Value::Object(known)).ok()?;
+    if !replaces.contains(&record.element()?) {
+        return None;
+    }
+    // Without a point of its own the record goes by the entry's.
+    let [lat, lon] = record.anchor.unwrap_or([anchor.0, anchor.1]);
+    if !(lat.abs() <= 90.0 && lon.abs() <= 180.0) {
+        return None;
+    }
+    record.anchor = Some([lat, lon]);
+    record.entry = Some(entry.to_string());
+    Some(record)
+}
+
+impl Entry {
+    /// An entry and what was left out of it; `Ok(None)` when it is of a higher level than this
+    /// build's; an error when it does not hold.
+    fn read(v: &Value, home: &str) -> Result<Option<(Entry, Vec<String>)>, String> {
+        let level = v["level"].as_u64().ok_or("it has no level")?;
+        if level > LEVEL {
+            return Ok(None);
+        }
+        let id = v["id"].as_str().unwrap_or_default();
+        if !(1..=MAX_ID).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err("its id is not 1 to 64 printable characters".to_string());
+        }
+        let name = match &v["name"] {
+            Value::String(name) if !name.trim().is_empty() => name.clone(),
+            Value::Null => id.to_string(),
+            _ => return Err("its name is no text".to_string()),
+        };
+        let listed = v["replaces"].as_array().map_or(&[][..], Vec::as_slice);
+        if listed.is_empty() || listed.len() > MAX_REPLACED {
+            return Err("it replaces no element or more than a building has".to_string());
+        }
+        let mut replaces: Vec<ElementKey> = Vec::new();
+        for element in listed {
+            let kind = element["type"].as_str().and_then(static_kind);
+            match (kind, element["id"].as_u64()) {
+                (Some(kind @ ("way" | "relation")), Some(id)) if id > 0 => {
+                    if !replaces.contains(&(kind, id)) {
+                        replaces.push((kind, id));
+                    }
+                }
+                _ => return Err("it replaces what is no way or relation".to_string()),
+            }
+        }
+        let anchor = place(&v["anchor"]["lat"], &v["anchor"]["lon"])?;
+        let mut notes = Vec::new();
+        let mut values = Vec::new();
+        match &v["values"] {
+            Value::Null => {}
+            Value::Array(records) if records.len() <= MAX_REPLACED => {
+                for record in records {
+                    match read_values(record, id, &replaces, anchor) {
+                        Some(record) => values.push(record),
+                        None => notes.push("values of it are left out".to_string()),
+                    }
+                }
+            }
+            _ => return Err("its values are no list of records".to_string()),
+        }
+        let drawing = match &v["drawing"] {
+            Value::Null => None,
+            drawing => Drawing::read(drawing, home).unwrap_or_else(|why| {
+                notes.push(format!("its drawing is left out: {why}"));
+                None
+            }),
+        };
+        let mut credits = Vec::new();
+        match &v["credits"] {
+            Value::Null => {}
+            Value::Array(listed) if listed.len() <= MAX_CREDITS => {
+                for credit in listed {
+                    let text = credit["text"].as_str().map(str::trim).unwrap_or_default();
+                    let url = match &credit["url"] {
+                        Value::Null => None,
+                        Value::String(url) if web_address(url) => Some(url.clone()),
+                        _ => return Err("a credit of it has no web address".to_string()),
+                    };
+                    if text.is_empty() {
+                        return Err("a credit of it says nothing".to_string());
+                    }
+                    credits.push(Credit {
+                        text: text.to_string(),
+                        url,
+                    });
+                }
+            }
+            _ => return Err("its credits are no list".to_string()),
+        }
+        let entry = Entry {
+            id: id.to_string(),
+            name,
+            replaces,
+            lat: anchor.0,
+            lon: anchor.1,
+            values,
+            drawing,
+            credits,
+        };
+        Ok(Some((entry, notes)))
+    }
+}
+
+fn web_address(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "https" | "http"))
+}
+
+/// Whether `url` lies under `home`: the same host and port, over TLS unless `home` is this
+/// machine, nothing but a path.
+pub(super) fn under(home: &str, url: &str) -> bool {
+    let (Ok(home), Ok(url)) = (reqwest::Url::parse(home), reqwest::Url::parse(url)) else {
+        return false;
+    };
+    let local = matches!(home.host_str(), Some("127.0.0.1" | "localhost"));
+    (url.scheme() == "https" || (local && url.scheme() == "http"))
+        && url.scheme() == home.scheme()
+        && url.host_str() == home.host_str()
+        && url.port() == home.port()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path().starts_with(home.path())
+}
+
+impl Entries {
+    /// Reads a list in whatever state: an entry that does not hold is left out and noted, an
+    /// entry or drawing of a higher level is left alone, a field not known is ignored.
+    pub fn read(raw: &str, home: &str) -> Entries {
+        let mut list = Entries::default();
+        let doc = match serde_json::from_str::<Value>(raw) {
+            Ok(doc) => doc,
+            Err(e) => {
+                list.fault = Some(format!("it is not a list ({e})"));
+                return list;
+            }
+        };
+        if doc["format"].as_u64() != Some(FORMAT) {
+            let format = &doc["format"];
+            list.fault = Some(format!(
+                "it is format {format}, and this build reads {FORMAT}"
+            ));
+            return list;
+        }
+        let Some(items) = doc["entries"].as_array().filter(|e| e.len() <= MAX_ENTRIES) else {
+            list.fault = Some("it holds no entries or more than a list holds".to_string());
+            return list;
+        };
+        list.as_of = doc["as_of"].as_str().unwrap_or_default().to_string();
+        let mut ids: HashSet<String> = HashSet::new();
+        for item in items {
+            let id = shown(item["id"].as_str().unwrap_or("an entry"));
+            match Entry::read(item, home) {
+                Ok(None) => list.above += 1,
+                Ok(Some((entry, _))) if !ids.insert(entry.id.clone()) => {
+                    list.notes.push(format!("{id}: its id is listed twice"));
+                }
+                // The first to list an element keeps it, so no two entries build one building.
+                Ok(Some((entry, _)))
+                    if entry
+                        .replaces
+                        .iter()
+                        .any(|k| list.by_element.contains_key(k)) =>
+                {
+                    list.notes
+                        .push(format!("{id}: an earlier entry replaces an element of it"));
+                }
+                Ok(Some((entry, notes))) => {
+                    list.notes
+                        .extend(notes.iter().map(|note| format!("{id}: {note}")));
+                    for key in &entry.replaces {
+                        list.by_element.insert(*key, list.entries.len());
+                    }
+                    list.entries.push(entry);
+                }
+                Err(why) => list.notes.push(format!("{id}: {why}")),
+            }
+        }
+        list.text = Some(raw.to_string());
+        list
+    }
+
+    /// The entry that replaces this element.
+    pub fn entry_for(&self, kind: &str, id: u64) -> Option<usize> {
+        self.by_element.get(&(static_kind(kind)?, id)).copied()
+    }
+
+    fn time(&self) -> Option<u64> {
+        time_of(&self.as_of)
+    }
+
+    fn summary(&self) -> Summary {
+        Summary {
+            as_of: self.as_of.clone(),
+            count: self.entries.len() + self.above,
+            fault: self.fault.clone(),
+        }
+    }
+
+    /// The one line a run says about what `read` left out, if anything.
+    fn said(&self) -> Option<String> {
+        let first = self.notes.first()?;
+        let n = self.notes.len();
+        Some(format!("Building entries: {n} left out, the first {first}"))
+    }
+}
+
+/// Where the list and its drawings are read from, and whether that is a developer's own home.
+struct Home {
+    base: String,
+    dev: bool,
+}
+
+fn home_of(dev: Option<String>) -> Home {
+    let dev = dev.map(|base| match base.ends_with('/') {
+        true => base,
+        false => format!("{base}/"),
+    });
+    match dev {
+        Some(base) if under(&base, &format!("{base}{LIST_NAME}")) => Home { base, dev: true },
+        Some(base) => {
+            eprintln!("{DEV_HOME_ENV}={base} is no address over TLS or on this machine: not used");
+            home_of(None)
+        }
+        None => Home {
+            base: HOME.to_string(),
+            dev: false,
+        },
+    }
+}
+
+fn home() -> &'static Home {
+    static AT: OnceLock<Home> = OnceLock::new();
+    AT.get_or_init(|| home_of(std::env::var(DEV_HOME_ENV).ok().filter(|v| !v.is_empty())))
+}
+
+/// Whether a drawing may be asked for at `url`.
+pub(super) fn at_home(url: &str) -> bool {
+    under(&home().base, url)
+}
+
+/// Whether `url` is on the project's own host, which no test asks.
+pub(super) fn published(url: &str) -> bool {
+    under(HOME, url)
+}
+
+/// The cache folder: the list, the note about asking for it, and the drawings by checksum.
+pub(crate) fn cache_root() -> PathBuf {
+    let name = match home().dev {
+        true => "arnis/building_entries_dev",
+        false => "arnis/building_entries",
+    };
+    crate::elevation::cache::user_cache_dir()
+        .map(|d| d.join(name))
+        .unwrap_or_else(|| PathBuf::from("./.arnis_building_entries_cache"))
+}
+
+/// The entries' list among the published lists.
+pub(super) static ENTRIES: Kind = Kind {
+    name: "Building entries",
+    holds: "entries",
+    file: "list.json",
+    note: "list.asked.json",
+    lock: "list.lock",
+    max_bytes: MAX_LIST_BYTES,
+    may_be_empty: true,
+    read: |raw| Entries::read(raw, &home().base).summary(),
+};
+
+/// The list baked into this build.
+fn seed() -> Entries {
+    Entries::read(SEED, HOME)
+}
+
+fn the_api() -> Api {
+    Api {
+        url: format!("{}{LIST_NAME}", home().base),
+        deadline: DEADLINE,
+        known: seed().summary().count,
+        kind: &ENTRIES,
+    }
+}
+
+/// The newer of the list on disk and the built-in one, which a later release brings.
+pub(super) fn newest(disk: Option<String>, seed: Entries, home: &str, now: u64) -> Entries {
+    let timely = |list: &Entries| {
+        list.fault.is_none() && untimely(&list.as_of, now).is_none() && list.time() >= seed.time()
+    };
+    match disk.map(|text| Entries::read(&text, home)) {
+        Some(list) if timely(&list) => {
+            if let Some(line) = list.said() {
+                println!("    {line}");
+            }
+            list
+        }
+        _ => seed,
+    }
+}
+
+fn read_held(path: &Path) -> Entries {
+    let text = std::fs::read(path)
+        .ok()
+        .and_then(|raw| String::from_utf8(raw).ok());
+    // The coordinator chose between its list and the built-in one; a piece takes what it holds.
+    match text.map(|text| Entries::read(&text, &home().base)) {
+        Some(list) if list.fault.is_none() => list,
+        _ => {
+            println!("    The job's building entries could not be read: using the built-in list");
+            seed()
+        }
+    }
+}
+
+/// The list of this run: read once, at the first call, and the same to the run's end.
+pub fn snapshot() -> Arc<Entries> {
+    static TAKEN: Mutex<Option<(u64, Arc<Entries>)>> = Mutex::new(None);
+    let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    let run = crate::net::run_number();
+    if let Some((_, list)) = taken.as_ref().filter(|(of, _)| *of == run) {
+        return list.clone();
+    }
+    let held = std::env::var_os(HELD_ENV).filter(|v| !v.is_empty());
+    let list = Arc::new(match held {
+        Some(path) => read_held(Path::new(&path)),
+        // No test asks for the list or reads this machine's cache.
+        None if cfg!(test) => seed(),
+        None => {
+            let (online, now) = (!crate::net::offline_mode(), now_secs());
+            let (disk, line) = current(&cache_root(), &the_api(), now, online);
+            if let Some(line) = line {
+                println!("    {line}");
+            }
+            newest(disk, seed(), &home().base, now)
+        }
+    });
+    *taken = Some((run, list.clone()));
+    list
+}
+
+/// Takes this run's list on a thread of its own, while the map data downloads.
+pub fn read_list_meanwhile() {
+    std::thread::spawn(snapshot);
+}
+
+/// Writes this run's list into `job_dir` once for the job's pieces; the variable to hand them.
+pub fn hold_for_pieces(job_dir: &Path) -> Option<(&'static str, String)> {
+    let path = job_dir.join(LIST_NAME);
+    if !path.exists() && !hold(&snapshot(), &path) {
+        return None;
+    }
+    Some((HELD_ENV, path.to_string_lossy().into_owned()))
+}
+
+pub(super) fn hold(list: &Entries, path: &Path) -> bool {
+    write_atomic(path, list.text.as_deref().unwrap_or(SEED).as_bytes())
+}
+
+#[cfg(test)]
+mod tests;

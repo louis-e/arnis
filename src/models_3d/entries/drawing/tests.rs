@@ -1,0 +1,501 @@
+use super::*;
+use crate::building_values::ENTRY;
+use crate::element_processing::building_test_support::rect_way;
+use crate::models_3d::catalogue::client::sha256_hex;
+use crate::models_3d::catalogue::client::tests::{ok_body, serve_with};
+use crate::structures::schematic::test_schem;
+use clap::Parser;
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+const BBOX: &str = "40.7432,-73.9983,40.7454,-73.9953";
+const TURN: f64 = -29.0;
+const LAT: f64 = 40.7443;
+const LON: f64 = -73.9968;
+
+fn floor() -> std::sync::MutexGuard<'static, ()> {
+    crate::world_editor::FLOOR_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn llbbox() -> LLBBox {
+    LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap()
+}
+
+fn world_turned(rotation: f64) -> Args {
+    Args::parse_from([
+        "arnis".to_string(),
+        format!("--bbox={BBOX}"),
+        format!("--rotation={rotation}"),
+    ])
+}
+
+/// A small house as a drawing, `marked` by a block of its own so that two are two files.
+fn house(marked: &str) -> Vec<u8> {
+    let mut cells = vec![([1i16, 1, 1], marked)];
+    for x in 0..3 {
+        for z in 0..3 {
+            cells.push(([x, 0, z], "minecraft:bricks"));
+        }
+    }
+    test_schem([3, 2, 3], &cells)
+}
+
+/// An entry `id` for the building `way` whose drawing is `schem`, published under `home`.
+fn entry_json(id: &str, way: u64, schem: &[u8], home: &str) -> String {
+    format!(
+        r#"{{"id": "{id}", "name": "House {id}", "level": 1,
+        "replaces": [{{"type": "way", "id": {way}}}],
+        "anchor": {{"lat": {LAT}, "lon": {LON}}},
+        "values": [{{"osm": "way/{way}", "levels": 5}}],
+        "drawing": {{"level": 1, "turn": {TURN}, "url": "{home}files/{sum}.schem",
+            "sha256": "{sum}", "bytes": {bytes}, "size": [3, 2, 3], "origin": [0, 0, 0]}},
+        "credits": [{{"text": "Photo: A. Person (CC BY-SA 4.0)", "url": "https://example.org/p"}}]}}"#,
+        sum = sha256_hex(schem),
+        bytes = schem.len()
+    )
+}
+
+fn list_of(entries: &[String], home: &str) -> Entries {
+    let raw = format!(
+        r#"{{"format": 1, "as_of": "2027-01-14T00:00:00Z", "entries": [{}]}}"#,
+        entries.join(",")
+    );
+    let list = Entries::read(&raw, home);
+    assert!(list.notes.is_empty(), "{:?}", list.notes);
+    list
+}
+
+/// A host for drawings: `answer` writes the reply to a path; the home it is, and how often
+/// it was asked.
+fn serve(answer: impl Fn(&str, &mut TcpStream) + Send + 'static) -> (String, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let base = serve_with(move |path, s| {
+        count.fetch_add(1, Ordering::SeqCst);
+        answer(path, s);
+    });
+    (format!("{base}/"), asked)
+}
+
+/// A host that serves `files` by their checksum.
+fn serve_files(files: Vec<Vec<u8>>) -> (String, Arc<AtomicUsize>) {
+    serve(move |path, s| {
+        let file = files
+            .iter()
+            .find(|f| path == format!("/files/{}.schem", sha256_hex(f)));
+        let reply = match file {
+            Some(file) => ok_body(file),
+            None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        };
+        let _ = s.write_all(&reply);
+    })
+}
+
+/// A run of the tests: its cache folder, its host's state, and when its downloads end.
+struct Run {
+    cache: tempfile::TempDir,
+    host: Host,
+    turns: Turns,
+    budget: Duration,
+    end: Instant,
+}
+
+impl Run {
+    fn new() -> Run {
+        Run {
+            cache: tempfile::tempdir().unwrap(),
+            host: Host::new(),
+            turns: Turns::new(),
+            budget: Duration::from_secs(5),
+            end: Instant::now() + Duration::from_secs(60),
+        }
+    }
+
+    fn rules(&self) -> Rules<'_> {
+        Rules {
+            host: &self.host,
+            turns: &self.turns,
+            allowed: |url| url.starts_with("http://127.0.0.1:"),
+            budget: self.budget,
+            gap: Duration::ZERO,
+            end: Some(self.end),
+            ..run_rules(0)
+        }
+    }
+
+    /// What the entries of `list` do in a world of `args` holding `elements`: the landmarks
+    /// after it and the buildings held for the generator.
+    fn prescan(
+        &self,
+        list: &Entries,
+        job: &Decisions,
+        args: &Args,
+        elements: &[ProcessedElement],
+    ) -> (LandmarkPrescan, Vec<u64>) {
+        let fetch = |e: &Entry, d: &list::Drawing| fetch(self.cache.path(), e, d, &self.rules());
+        let world = World {
+            elements,
+            llbbox: llbbox(),
+            args,
+            ground: &|_, _| 0,
+        };
+        let mut landmarks = LandmarkPrescan::default();
+        let out = prescan_with(list, job, &fetch, &world, &mut landmarks);
+        let mut held: Vec<u64> = out.held().iter().map(|k| k.1).collect();
+        held.sort_unstable();
+        (landmarks, held)
+    }
+}
+
+/// The building `way` at the entries' anchor, with the mark an entry's values leave on it.
+fn building(way: u64, args: &Args, entry: Option<&str>) -> ProcessedElement {
+    let (x, z) = landmarks::world_anchor(LAT, LON, llbbox(), args).unwrap();
+    let mut tags = vec![("building", "yes")];
+    tags.extend(entry.map(|id| (ENTRY, id)));
+    ProcessedElement::Way(rect_way(way, x, z, x + 2, z + 2, &tags))
+}
+
+fn replaced(landmarks: &LandmarkPrescan) -> Vec<u64> {
+    let mut ids: Vec<u64> = landmarks.suppressed().iter().map(|k| k.1).collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[test]
+fn a_drawing_is_fetched_once_and_placed_where_the_worlds_turn_fits() {
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let (home, asked) = serve_files(vec![schem.clone()]);
+    let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
+    let job = Decisions::default();
+    for (rotation, fits) in [
+        (TURN, true),
+        (TURN + 2.5, true),
+        (TURN + 90.0, true),
+        (TURN + 180.0, true),
+        (TURN - 90.0, true),
+        (0.0, false),
+        (30.0, false),
+        (TURN + 45.0, false),
+    ] {
+        let (run, before) = (Run::new(), asked.load(Ordering::SeqCst));
+        let args = world_turned(rotation);
+        let elements = [building(7, &args, Some("Q1"))];
+        let (landmarks, held) = run.prescan(&list, &job, &args, &elements);
+        let fetched = asked.load(Ordering::SeqCst) - before;
+        if fits {
+            // The drawing replaces the building, which nothing else then builds.
+            assert_eq!(landmarks.placement_count(), 1, "{rotation}");
+            assert_eq!((replaced(&landmarks), held, fetched), (vec![7], vec![], 1));
+            // Again in the same cache folder nothing is asked.
+            let (again, _) = run.prescan(&list, &job, &args, &elements);
+            assert_eq!(again.placement_count(), 1);
+            assert_eq!(
+                asked.load(Ordering::SeqCst) - before,
+                1,
+                "kept by its checksum"
+            );
+        } else {
+            // The generator builds it from the values, and nothing of the drawing is asked for.
+            assert_eq!(landmarks.placement_count(), 0, "{rotation}");
+            assert_eq!((replaced(&landmarks), held, fetched), (vec![], vec![7], 0));
+        }
+    }
+}
+
+#[test]
+fn a_world_a_drawing_cannot_go_into_asks_for_nothing() {
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let (home, asked) = serve_files(vec![schem.clone()]);
+    let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
+    let job = Decisions::default();
+    let mut scaled = world_turned(TURN);
+    scaled.scale = 2.0;
+    let mut bare = world_turned(TURN);
+    bare.use_3d = false;
+    let mut no_landmarks = world_turned(TURN);
+    no_landmarks.props = Some(crate::structures::PropSet::NONE);
+    for args in [scaled, no_landmarks] {
+        let elements = [building(7, &args, Some("Q1"))];
+        let (landmarks, held) = Run::new().prescan(&list, &job, &args, &elements);
+        assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
+    }
+    assert!(!crate::models_3d::entries::active(&bare));
+    // Without values on the building the entry holds nothing: a later source may take it.
+    let args = world_turned(30.0);
+    let (landmarks, held) = Run::new().prescan(&list, &job, &args, &[building(7, &args, None)]);
+    assert_eq!((landmarks.placement_count(), held), (0, vec![]));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+/// The run goes on without the drawing, for the reason `why`, and the values stand.
+fn left_out(run: &Run, list: &Entries, why: &str) {
+    let args = world_turned(TURN);
+    let elements = [building(7, &args, Some("Q1"))];
+    let started = Instant::now();
+    let (landmarks, held) = run.prescan(list, &Decisions::default(), &args, &elements);
+    assert!(started.elapsed() < Duration::from_secs(4), "{why}");
+    assert_eq!((landmarks.placement_count(), held), (0, vec![7]), "{why}");
+    let entry = &list.entries[0];
+    let drawing = entry.drawing.as_ref().unwrap();
+    let said = fetch(run.cache.path(), entry, drawing, &run.rules()).unwrap_err();
+    assert!(said.contains(why), "{said}, not {why}");
+}
+
+#[test]
+fn a_host_that_fails_in_any_way_leaves_the_building_to_the_generator() {
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let listed = |home: &str| list_of(&[entry_json("Q1", 7, &schem, home)], home);
+    // Nothing listens.
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    left_out(
+        &Run::new(),
+        &listed(&format!("http://127.0.0.1:{port}/")),
+        "",
+    );
+    // The file is not there, or the host is failing.
+    let (gone, _) = serve_files(vec![]);
+    left_out(&Run::new(), &listed(&gone), "");
+    let (failing, _) = serve(|_, s| {
+        let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+    });
+    left_out(&Run::new(), &listed(&failing), "failed earlier");
+    // Another file at the address: of another checksum, of another size, no drawing at all.
+    let other = house("minecraft:stone");
+    let (changed, _) = serve(move |_, s| {
+        let _ = s.write_all(&ok_body(&other));
+    });
+    left_out(&Run::new(), &listed(&changed), "not the one listed");
+    let long = [schem.clone(), vec![0u8; 4000]].concat();
+    let (longer, _) = serve(move |_, s| {
+        let _ = s.write_all(&ok_body(&long));
+    });
+    left_out(&Run::new(), &listed(&longer), "not the one listed");
+    let page = vec![b'x'; schem.len()];
+    let (pages, _) = serve(move |_, s| {
+        let _ = s.write_all(&ok_body(&page));
+    });
+    left_out(&Run::new(), &listed(&pages), "failed earlier");
+    // A host that accepts and says nothing, and one that trickles past the download's time.
+    let (silent, _) = serve(|_, _| std::thread::sleep(Duration::from_secs(3)));
+    let hurried = Run {
+        budget: Duration::from_millis(400),
+        ..Run::new()
+    };
+    let rules = Rules {
+        head: Some(Duration::from_millis(300)),
+        ..hurried.rules()
+    };
+    let list = listed(&silent);
+    let drawing = list.entries[0].drawing.as_ref().unwrap();
+    let started = Instant::now();
+    assert!(fetch(hurried.cache.path(), &list.entries[0], drawing, &rules).is_err());
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let file = schem.clone();
+    let (trickling, _) = serve(move |_, s| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", file.len());
+        let _ = s.write_all(head.as_bytes());
+        for b in &file {
+            if s.write_all(&[*b]).and_then(|_| s.flush()).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let hurried = Run {
+        budget: Duration::from_millis(400),
+        ..Run::new()
+    };
+    left_out(&hurried, &listed(&trickling), "failed earlier");
+}
+
+#[test]
+fn a_failed_host_is_left_alone_for_the_run_and_no_download_starts_late() {
+    let _floor = floor();
+    let (a, b) = (house("minecraft:glass"), house("minecraft:stone"));
+    let (home, asked) = serve(|_, s| {
+        let _ = s.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+    });
+    let entries = [
+        entry_json("Q1", 7, &a, &home),
+        entry_json("Q2", 8, &b, &home),
+    ];
+    let list = list_of(&entries, &home);
+    let args = world_turned(TURN);
+    let elements = [
+        building(7, &args, Some("Q1")),
+        building(8, &args, Some("Q2")),
+    ];
+    let run = Run::new();
+    let (landmarks, held) = run.prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!((landmarks.placement_count(), held), (0, vec![7, 8]));
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "the second drawing was not asked for"
+    );
+    // A run whose time for downloads is spent starts none.
+    let (home, asked) = serve_files(vec![a.clone()]);
+    let list = list_of(&[entry_json("Q1", 7, &a, &home)], &home);
+    let late = Run {
+        end: Instant::now() - Duration::from_secs(1),
+        ..Run::new()
+    };
+    left_out(&late, &list, "time for downloads is spent");
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn offline_a_drawing_in_the_cache_is_placed_and_one_that_is_not_is_no_miss() {
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let (home, asked) = serve_files(vec![schem.clone()]);
+    let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
+    let args = world_turned(TURN);
+    let elements = [building(7, &args, Some("Q1"))];
+    let job = Decisions::default();
+    let run = Run::new();
+    assert_eq!(
+        run.prescan(&list, &job, &args, &elements)
+            .0
+            .placement_count(),
+        1
+    );
+    crate::net::set_offline(true);
+    let before = crate::net::offline_misses();
+    let cached = run.prescan(&list, &job, &args, &elements);
+    let missing = Run::new().prescan(&list, &job, &args, &elements);
+    let after = crate::net::offline_misses();
+    crate::net::set_offline(false);
+    assert_eq!(cached.0.placement_count(), 1);
+    assert_eq!((missing.0.placement_count(), missing.1), (0, vec![7]));
+    assert_eq!(before, after, "nothing is recorded as missing");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_drawing_with_a_block_this_build_does_not_know_is_not_placed_at_all() {
+    let _floor = floor();
+    let later = house("minecraft:block_of_tomorrow");
+    let (home, asked) = serve_files(vec![later.clone()]);
+    let list = list_of(&[entry_json("Q1", 7, &later, &home)], &home);
+    let args = world_turned(TURN);
+    let elements = [building(7, &args, Some("Q1"))];
+    let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!(
+        (landmarks.placement_count(), replaced(&landmarks)),
+        (0, vec![])
+    );
+    assert_eq!((held, asked.load(Ordering::SeqCst)), (vec![7], 1));
+}
+
+#[test]
+fn a_building_a_drawing_before_it_covers_is_not_built_twice() {
+    let _floor = floor();
+    let (a, b) = (house("minecraft:glass"), house("minecraft:stone"));
+    let (home, asked) = serve_files(vec![a.clone(), b.clone()]);
+    let entries = [
+        entry_json("Q1", 7, &a, &home),
+        entry_json("Q2", 8, &b, &home),
+    ];
+    let list = list_of(&entries, &home);
+    let args = world_turned(TURN);
+    // The second entry's element is a part the first one's drawing stands on.
+    let (x, z) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+    let part = rect_way(
+        8,
+        x,
+        z,
+        x + 2,
+        z + 2,
+        &[("building:part", "yes"), (ENTRY, "Q2")],
+    );
+    let elements = [building(7, &args, Some("Q1")), ProcessedElement::Way(part)];
+    let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!(landmarks.placement_count(), 1);
+    assert_eq!((replaced(&landmarks), held), (vec![7, 8], vec![]));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_pieces_of_a_job_place_a_drawing_or_leave_it_together() {
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let (home, asked) = serve_files(vec![schem.clone()]);
+    let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
+    let args = world_turned(TURN);
+    let elements = [building(7, &args, Some("Q1"))];
+    let tmp = tempfile::tempdir().unwrap();
+    // The first piece places it; a second whose downloads are over reads the first one's file.
+    let job = Decisions::in_dir(&tmp.path().join("a"));
+    let first = Run::new();
+    assert_eq!(
+        first
+            .prescan(&list, &job, &args, &elements)
+            .0
+            .placement_count(),
+        1
+    );
+    assert_eq!(job.get("entry/Q1"), Some(true));
+    let second = Run {
+        end: Instant::now() - Duration::from_secs(1),
+        ..Run::new()
+    };
+    let alone = second.prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!(
+        alone.0.placement_count(),
+        0,
+        "on its own it has no time left"
+    );
+    let dir = second.cache.path();
+    for file in std::fs::read_dir(first.cache.path()).unwrap().flatten() {
+        std::fs::copy(file.path(), dir.join(file.file_name())).unwrap();
+    }
+    let (landmarks, held) = second.prescan(&list, &job, &args, &elements);
+    assert_eq!((landmarks.placement_count(), held), (1, vec![]));
+    // A piece that could not place it decides for the job: the next asks for nothing.
+    let job = Decisions::in_dir(&tmp.path().join("b"));
+    let late = Run {
+        end: Instant::now() - Duration::from_secs(1),
+        ..Run::new()
+    };
+    assert_eq!(late.prescan(&list, &job, &args, &elements).1, vec![7]);
+    assert_eq!(job.get("entry/Q1"), Some(false));
+    let before = asked.load(Ordering::SeqCst);
+    let (landmarks, held) = Run::new().prescan(&list, &job, &args, &elements);
+    assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
+    assert_eq!(asked.load(Ordering::SeqCst), before);
+}
+
+#[test]
+fn no_test_asks_the_projects_host_and_an_empty_list_does_nothing() {
+    let schem = house("minecraft:glass");
+    let home = "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/";
+    let list = list_of(&[entry_json("Q1", 7, &schem, home)], home);
+    let (run, entry) = (Run::new(), &list.entries[0]);
+    let drawing = entry.drawing.as_ref().unwrap();
+    let said = fetch(run.cache.path(), entry, drawing, &run_rules(drawing.bytes));
+    assert_eq!(said.unwrap_err(), "not asked for in a test");
+    // The built-in list: no element is looked at and nothing is held.
+    let args = world_turned(TURN);
+    let mut landmarks = LandmarkPrescan::default();
+    let elements = [building(7, &args, Some("Q1"))];
+    let out = prescan(&elements, llbbox(), &args, &mut landmarks, &|_, _| 0);
+    assert!(out.held().is_empty() && landmarks.placement_count() == 0);
+    assert!(crate::models_3d::entries::tall_models_in(
+        &crate::osm_parser::OsmData::empty(),
+        &args,
+        None
+    )
+    .is_empty());
+}

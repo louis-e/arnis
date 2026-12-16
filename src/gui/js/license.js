@@ -169,6 +169,10 @@ Aeroplanes and jet bridge by French_Prod</p>
 <h4>ImmersiveMap Building Models</h4>
 <p>Some landmark buildings are voxelized from the community model catalogue of <a href="https://immersivemap.dev/models/" target="_blank" rel="noopener noreferrer">ImmersiveMap</a>, each matched to the OpenStreetMap buildings it replaces. The models used are by ImmersiveMap contributors and released under <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0 1.0</a> or <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>; models under any other licence are left out. Which models are used is decided by the Arnis project, which checks the catalogue's files and publishes the list of those that pass. With 3D models on, Arnis looks for that list at most once a day and downloads a model from the catalogue only for an area that uses it. The generation log names every model placed, with its licence and its page in the catalogue.</p>
 </div>
+<div class="credit">
+<h4>Building Entries</h4>
+<p>For some notable buildings Arnis reads how to build them from a list the Arnis project publishes: facts about the building such as its storeys, wall and roof, and for some of them the whole building drawn block by block. The entries are made by the project from OpenStreetMap data and from photographs under free licences; every entry names its sources, and the generation log prints them for each entry a world uses. With 3D models on, Arnis looks for the list at most once a day and downloads a drawing only for an area that holds its building, in a world turned as the drawing is.</p>
+</div>
 <div id="license-runtime-credits" class="credits-runtime"></div>
 </div>
 </section>

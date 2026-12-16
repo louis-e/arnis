@@ -3940,6 +3940,9 @@ fn gui_start_generation(
             if args.use_3d && !args.skip_objects() {
                 crate::models_3d::catalogue::read_list_meanwhile();
             }
+            if crate::models_3d::entries::active(&args) {
+                crate::models_3d::entries::read_list_meanwhile();
+            }
             let (fetch_result, overture_data, ground) = off_worker(fetch_all);
 
             offline_complete()?;
@@ -3959,9 +3962,11 @@ fn gui_start_generation(
                         args.debug,
                         &crate::projection::ProjectionSpec::from_args(&args),
                     );
+                    crate::models_3d::entries::prewarm(&elements, &args);
                     crate::models_3d::Models3dPipeline::prescan(
                         &elements,
                         &args,
+                        &Default::default(),
                         &Default::default(),
                         bbox,
                     )
@@ -3979,6 +3984,10 @@ fn gui_start_generation(
             // Run world generation
             match fetch_result {
                 Ok(raw_data) => {
+                    // Same as run_cli: the building entries' values, before the map is parsed.
+                    let mut raw_data = raw_data;
+                    let building_values =
+                        crate::building_values::for_run(&args, &mut raw_data, &bbox);
                     let (
                         mut parsed_elements,
                         mut xzbbox,
@@ -4022,7 +4031,7 @@ fn gui_start_generation(
                         &xzbbox,
                         args.overture && !args.skip_objects(),
                         args.scale,
-                        None,
+                        building_values.as_ref(),
                     );
 
                     osm_parser::sort_by_priority(&mut parsed_elements);

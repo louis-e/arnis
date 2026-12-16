@@ -24,9 +24,12 @@ pub struct Decisions {
 }
 
 impl Decisions {
-    /// Kept beside the list the job's coordinator took.
+    /// Kept beside the lists the job's coordinator took.
     pub fn of_this_run() -> Decisions {
-        Decisions::of_run(std::env::var_os(HELD_LIST_ENV), crate::net::prewarm())
+        let lists = [HELD_LIST_ENV, crate::models_3d::entries::HELD_ENV];
+        let mut held = lists.iter().filter_map(std::env::var_os);
+        let held = held.find(|v| !v.is_empty());
+        Decisions::of_run(held, crate::net::prewarm())
     }
 
     /// A run that only fills the caches claims nothing, so what it places decides nothing.
