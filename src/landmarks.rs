@@ -2285,6 +2285,11 @@ const KEPT_LANDMARK: usize = 512;
 const MAX_GROUND_SPREAD: i32 = 2;
 /// Most footing columns the ground is read at.
 const FOOTING_SAMPLES: usize = 512;
+/// Percent of drawn columns that may lie past the building's box widened by `NEAR_BUILDING`.
+const MOST_BEYOND_PERCENT: usize = 15;
+const NEAR_BUILDING: i32 = 6;
+/// No drawn column lies farther from the building's box.
+const FAR_FROM_BUILDING: i32 = 24;
 
 impl RunDrawing {
     /// Reads a drawing's file without naming a block beyond the table; an error refuses it.
@@ -2361,8 +2366,9 @@ impl Laid {
         (self.origin[0] + dx, self.origin[2] + dz)
     }
 
-    /// Whether a drawing of `size` covers the outlines' middle and half their bounding box.
-    fn lies_on(&self, size: [i32; 3], outlines: &[(i32, i32)]) -> bool {
+    /// Whether `run` covers the outlines' middle and half their box, and keeps its blocks near it.
+    fn lies_on(&self, run: &RunDrawing, outlines: &[(i32, i32)]) -> bool {
+        let size = run.size;
         let span = |points: &[(i32, i32)]| {
             let (xs, zs) = (points.iter().map(|p| p.0), points.iter().map(|p| p.1));
             Some((xs.clone().min()?, xs.max()?, zs.clone().min()?, zs.max()?))
@@ -2384,7 +2390,25 @@ impl Laid {
             * over((building.2, building.3), (drawn.2, drawn.3));
         let whole = i64::from(building.1 - building.0 + 1) * i64::from(building.3 - building.2 + 1);
         let on_it = (0..size[0]).contains(&mx) && (0..size[2]).contains(&mz);
-        on_it && 2 * shared >= whole
+        if !on_it || 2 * shared < whole {
+            return false;
+        }
+        // From the drawing's side too: a drawing larger than its building would bury the neighbours.
+        let (mut drawn, mut beyond) = (0usize, 0usize);
+        for (x, z) in (0..size[2]).flat_map(|z| (0..size[0]).map(move |x| (x, z))) {
+            if !run.covers(x, z) {
+                continue;
+            }
+            let (wx, wz) = self.to_world(x, z);
+            let off = (building.0 - wx).max(wx - building.1);
+            let off = off.max(building.2 - wz).max(wz - building.3);
+            if off > FAR_FROM_BUILDING {
+                return false;
+            }
+            drawn += 1;
+            beyond += usize::from(off > NEAR_BUILDING);
+        }
+        beyond * 100 <= drawn * MOST_BEYOND_PERCENT
     }
 }
 
@@ -2535,7 +2559,7 @@ impl LandmarkPrescan {
                 })
                 .collect();
             // A wrong anchor would take the building out and stand the drawing elsewhere.
-            if !laid.lies_on(d.size, &outlines) {
+            if !laid.lies_on(&run, &outlines) {
                 return Err("it does not lie on the building it replaces".to_string());
             }
             let cells = run.footing.iter();
@@ -5060,6 +5084,126 @@ mod tests {
         let elsewhere = [ProcessedElement::Way(rect_way(8, x, z, x + 4, z + 2, &[]))];
         let why = landmarks.judge_drawing(&d, &elsewhere, llbbox, &args, Some(&flat));
         assert!(why.is_err(), "its own building is not in the world");
+    }
+
+    /// A drawing of `size` with a floor under `floor` cells (x, z) and one block at each of `posts`.
+    fn floor_and_posts(size: [i16; 3], floor: (i16, i16), posts: &[(i16, i16)]) -> Vec<u8> {
+        let mut cells: Vec<([i16; 3], &str)> = Vec::new();
+        for x in 0..floor.0 {
+            for z in 0..floor.1 {
+                cells.push(([x, 0, z], "minecraft:stone"));
+            }
+        }
+        cells.extend(posts.iter().map(|&(x, z)| ([x, 0, z], "minecraft:stone")));
+        crate::structures::schematic::test_schem(size, &cells)
+    }
+
+    // A drawing far larger than its building, or with blocks far from it, would bury the neighbours.
+    #[test]
+    fn a_drawing_keeps_its_blocks_near_its_building() {
+        use crate::element_processing::building_test_support::rect_way;
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let flat = |_: i32, _: i32| 0;
+        let (x, z) = world_anchor(40.7443, -73.9968, llbbox, &args).unwrap();
+        // A kiosk of 10 by 10 blocks at the anchor.
+        let kiosk = [ProcessedElement::Way(rect_way(7, x, z, x + 9, z + 9, &[]))];
+        let judge = |schem: &[u8], size: [i16; 3]| {
+            let d = drawing_of(schem, size.map(i32::from), -29.0, "kiosk");
+            let landmarks = LandmarkPrescan::default();
+            landmarks.judge_drawing(&d, &kiosk, llbbox, &args, Some(&flat))
+        };
+        let solid = floor_and_posts([60, 1, 60], (60, 60), &[]);
+        assert!(
+            judge(&solid, [60, 1, 60]).is_err(),
+            "solid, six times as wide"
+        );
+        let eaves = floor_and_posts([14, 1, 14], (14, 14), &[]);
+        assert!(
+            judge(&eaves, [14, 1, 14]).is_ok(),
+            "four blocks of eaves on two sides"
+        );
+        let far = floor_and_posts([10, 1, 40], (10, 10), &[(5, 33)]);
+        assert!(judge(&far, [10, 1, 40]).is_ok(), "one block 24 out");
+        let farther = floor_and_posts([10, 1, 40], (10, 10), &[(5, 34)]);
+        assert!(judge(&farther, [10, 1, 40]).is_err(), "one block 25 out");
+        let posts: Vec<(i16, i16)> = (0..10).flat_map(|x| [(x, 16), (x, 17)]).collect();
+        let near = floor_and_posts([10, 1, 18], (10, 10), &posts[..11]);
+        assert!(
+            judge(&near, [10, 1, 18]).is_ok(),
+            "a tenth of its columns 7 out"
+        );
+        let many = floor_and_posts([10, 1, 18], (10, 10), &posts);
+        assert!(
+            judge(&many, [10, 1, 18]).is_err(),
+            "a sixth of its columns 7 out"
+        );
+    }
+
+    // The expectation turns each cell by its own sine and cosine, apart from `Laid`.
+    #[test]
+    fn a_drawing_lies_on_its_building_at_every_quarter_turn() {
+        use crate::element_processing::building_test_support::rect_way;
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let schem = floor_and_posts([12, 1, 5], (12, 5), &[]);
+        let flat = |_: i32, _: i32| 0;
+        for quarters in 0..4 {
+            let args = world_turned(CHELSEA_BBOX, -29.0 + 90.0 * f64::from(quarters));
+            let d = Drawing {
+                origin: [3, 0, 1],
+                ..drawing_of(&schem, [12, 1, 5], -29.0, "quartered")
+            };
+            let (ax, az) = world_anchor(d.lat, d.lon, llbbox, &args).unwrap();
+            let (sin, cos) = f64::from(90 * quarters).to_radians().sin_cos();
+            let turned = |x: i32, z: i32| {
+                let (dx, dz) = (f64::from(x - 3), f64::from(z - 1));
+                let wx = ax + (dx * cos - dz * sin).round() as i32;
+                (wx, az + (dx * sin + dz * cos).round() as i32)
+            };
+            let (a, b) = (turned(0, 0), turned(11, 4));
+            let (x0, x1, z0, z1) = (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1));
+            let landmarks = LandmarkPrescan::default();
+            let judge = |dx: i32, dz: i32| {
+                let way = rect_way(7, x0 + dx, z0 + dz, x1 + dx, z1 + dz, &[]);
+                let building = [ProcessedElement::Way(way)];
+                landmarks.judge_drawing(&d, &building, llbbox, &args, Some(&flat))
+            };
+            assert!(judge(0, 0).is_ok(), "{quarters} quarters");
+            let (w, l) = (x1 - x0 + 1, z1 - z0 + 1);
+            assert!(
+                judge(w, 0).is_err() && judge(0, l).is_err(),
+                "{quarters} quarters"
+            );
+            assert!(
+                judge(-w, 0).is_err() && judge(0, -l).is_err(),
+                "{quarters} quarters"
+            );
+        }
+    }
+
+    // What a drawing clears is its own drawn columns: a hole in it keeps what stands there.
+    #[test]
+    fn a_drawing_clears_only_the_columns_it_draws() {
+        use crate::block_definitions::BRICK;
+        let (schem, size, _) = turnable();
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let d = drawing_of(&schem, size, -29.0, "holed");
+        let mut landmarks = LandmarkPrescan::default();
+        landmarks.add_drawing(judged(&d, &args, llbbox).unwrap());
+        let placement = &landmarks.placements[0];
+        let (x0, z0) = (placement.world_x, placement.world_z);
+        let bbox = XZBBox::rect_from_min_max(x0 - 9, z0 - 9, x0 + 9, z0 + 9).unwrap();
+        let mut editor =
+            WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+        let base = editor.get_ground_level(x0, z0) + 1;
+        // (2, 2) is empty in the drawing, (2, 1) holds a pane on the ground layer only.
+        for (x, z) in [(2, 2), (2, 1)] {
+            editor.set_block_absolute(BRICK, x0 + x, base + 1, z0 + z, None, None);
+        }
+        place_one(&mut editor, &args, placement);
+        let at = |x: i32, z: i32| editor.get_block_absolute(x0 + x, base + 1, z0 + z);
+        assert_eq!((at(2, 2), at(2, 1)), (Some(BRICK), None));
     }
 
     // Only placed drawings are kept, each file once, within a bound.
