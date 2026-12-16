@@ -3327,12 +3327,8 @@ fn generate_highways_internal(
 
                         // Paint rides at the Y of the road cell under it; clamped because a
                         // rounded cell can land one outside the stamp on diagonals.
-                        let paint = |editor: &mut WorldEditor,
-                                     block: Block,
-                                     sx: i32,
-                                     sz: i32,
-                                     over: &[Block]| {
-                            let sy = if let Some(info) = bridge_member {
+                        let surface_y = |editor: &WorldEditor, sx: i32, sz: i32| {
+                            if let Some(info) = bridge_member {
                                 info.y_at(column_tds(sx, sz))
                             } else if let Some(ay) = approach_at(sx - *x, sz - *z) {
                                 ay
@@ -3340,7 +3336,14 @@ fn generate_highways_internal(
                                 flat_y(editor, sx, sz, offset)
                             } else {
                                 offset
-                            };
+                            }
+                        };
+                        let paint = |editor: &mut WorldEditor,
+                                     block: Block,
+                                     sx: i32,
+                                     sz: i32,
+                                     over: &[Block]| {
+                            let sy = surface_y(editor, sx, sz);
                             // Only over a road surface, so paint never lands on a neighbour.
                             if use_absolute_y {
                                 editor.set_block_absolute(block, sx, sy, sz, Some(over), None);
@@ -3442,6 +3445,42 @@ fn generate_highways_internal(
                                             CrossMark::Zebra | CrossMark::CrossingLines(_)
                                         ) {
                                             editor.mark_crossing(sx, sz);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // A refuge island's kerb on the road's middle; the crossing runs
+                            // through it at road level.
+                            for row in markings.islands(way.id).iter().filter(|r| r.t == t) {
+                                let r = row.half + 1;
+                                for dx in -r..=r {
+                                    for dz in -r..=r {
+                                        let s = dx as f32 * ux + dz as f32 * uz;
+                                        let p = dx as f32 * perp_x + dz as f32 * perp_z;
+                                        if s.abs() > 0.5 || p.abs() > row.half as f32 + 0.5 {
+                                            continue;
+                                        }
+                                        let (sx, sz) = (*x + dx, *z + dz);
+                                        let sy = surface_y(editor, sx, sz) + 1;
+                                        if use_absolute_y {
+                                            editor.set_block_absolute(
+                                                SMOOTH_STONE_SLAB,
+                                                sx,
+                                                sy,
+                                                sz,
+                                                None,
+                                                None,
+                                            );
+                                        } else {
+                                            editor.set_block(
+                                                SMOOTH_STONE_SLAB,
+                                                sx,
+                                                sy,
+                                                sz,
+                                                None,
+                                                None,
+                                            );
                                         }
                                     }
                                 }
@@ -7427,6 +7466,34 @@ mod tests {
     }
 
     /// [`build_marked_ways`] with `--road-detail <detail>`.
+    #[test]
+    fn a_crossing_island_stands_on_the_road_with_a_level_cut_through() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 200.0).unwrap();
+        let road = way_through(
+            1,
+            &[(10, 10, 50), (2, 100, 50), (11, 190, 50)],
+            &[("highway", "secondary")],
+        );
+        let crossing = way_through(
+            2,
+            &[(20, 100, 30), (2, 100, 50), (21, 100, 70)],
+            &[
+                ("highway", "footway"),
+                ("footway", "crossing"),
+                ("crossing:island", "yes"),
+            ],
+        );
+        let mut editor = test_editor(&xzbbox);
+        build_marked_ways_at(&mut editor, &[road, crossing], "max");
+        let raised = |x: i32| editor.check_for_block(x, 1, 50, Some(&[SMOOTH_STONE_SLAB]));
+        let row: Vec<i32> = (85..=115).filter(|&x| raised(x)).collect();
+        assert!(!row.is_empty(), "no island");
+        assert!(!raised(100), "the crossing runs through at road level");
+        assert!(row.iter().any(|&x| x < 100) && row.iter().any(|&x| x > 100));
+        // Clear of the lanes either side.
+        assert!((85..=115).all(|x| !editor.check_for_block(x, 1, 53, Some(&[SMOOTH_STONE_SLAB]))));
+    }
+
     fn build_marked_ways_at(editor: &mut WorldEditor, ways: &[ProcessedWay], detail: &str) {
         let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4", "--road-detail", detail].iter());
         build_marked_ways_with(editor, ways, &args);
