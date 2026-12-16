@@ -676,6 +676,20 @@ fn lanes_each_way(way: &ProcessedWay, half: i32, oneway: i8) -> (usize, usize) {
     )
 }
 
+/// How far either way from a two-way road's middle stays clear of its cars, in blocks; None
+/// on a one-way road, whose middle is a lane.
+pub(crate) fn middle_clearance(way: &ProcessedWay, half: i32, scale: f64) -> Option<f64> {
+    let highway = way.tags.get("highway").map_or("", String::as_str);
+    if oneway_sign(highway, &way.tags) != 0 {
+        return None;
+    }
+    // Lanes are laid out inside any parking rows, as the cars' pieces are.
+    let half = highway_lane_range(highway, &way.tags, scale).min(half);
+    let (forward, backward) = lanes_each_way(way, half, 0);
+    let inner = |count: usize| lane_offset(half, count, 0, true);
+    Some(inner(forward).min(inner(backward)) - CAR_HALF_WIDTH)
+}
+
 /// The nearest to the road's middle a lane moves in where a building stands on the road.
 /// Cars side by side, or meeting on a two-way road, still pass each other.
 fn lane_floor(half: i32, offset: f64, count: usize, two_way: bool) -> f64 {
