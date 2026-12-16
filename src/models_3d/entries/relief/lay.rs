@@ -245,17 +245,25 @@ pub(crate) fn wall_columns(front: &[(f64, f64)], span: (f64, f64)) -> usize {
     } else {
         sign(r.1 - l.1)
     };
+    let pieces: Vec<Piece> = (0..front.len() - 1)
+        .filter_map(|i| piece(front, i, along_x, dir))
+        .collect();
+    count_columns(pieces.iter().map(|p| (&p.cols[..], &p.s[..])), span)
+}
+
+/// The wall's own columns over `span`: each world column once, whichever piece holds it.
+fn count_columns<'a>(
+    pieces: impl Iterator<Item = (&'a [i32], &'a [f64])>,
+    span: (f64, f64),
+) -> usize {
     let mut cols = FnvHashSet::default();
-    for i in 0..front.len() - 1 {
-        if let Some(p) = piece(front, i, along_x, dir) {
-            cols.extend(
-                p.cols
-                    .iter()
-                    .zip(&p.s)
-                    .filter(|(_, &s)| in_span(span, s))
-                    .map(|(c, _)| *c),
-            );
-        }
+    for (c, s) in pieces {
+        cols.extend(
+            c.iter()
+                .zip(s)
+                .filter(|(_, &s)| in_span(span, s))
+                .map(|(c, _)| *c),
+        );
     }
     cols.len()
 }
@@ -656,44 +664,17 @@ impl Plan {
             columns: relief.columns,
             ..Tally::default()
         };
-        // The wall's own columns over the relief's span, the front-most of each.
-        let span = relief.span;
-        let mut wall: FnvHashMap<i32, (f64, i32)> = FnvHashMap::default();
-        for seg in &with_cols {
-            for ((&c, &s), &t) in seg.cols.iter().zip(&seg.s).zip(&seg.base) {
-                if in_span(span, s) && wall.get(&c).is_none_or(|o| t > o.1) {
-                    wall.insert(c, (s, t));
-                }
-            }
-        }
-        let mut wall: Vec<(i32, f64, i32)> =
-            wall.into_iter().map(|(c, (s, t))| (c, s, t)).collect();
-        wall.sort_by_key(|w| w.0 * frame.dir);
-        if wall.len() > relief.columns {
+        let pieces = with_cols.iter().map(|s| (&s.cols[..], &s.s[..]));
+        let count = count_columns(pieces, relief.span);
+        if count > relief.columns {
             return Err(format!(
-                "its {} columns are fewer than its wall's {}",
-                relief.columns,
-                wall.len()
+                "its {} columns are fewer than its wall's {count}",
+                relief.columns
             ));
         }
-        // As wide as the wall: one to one, nothing left out and nothing doubled.
-        let exact = wall.len() == relief.columns;
-        if exact {
-            let seg = Seg {
-                front: true,
-                cols: wall.iter().map(|w| w.0).collect(),
-                s: wall.iter().map(|w| w.1).collect(),
-                base: wall.iter().map(|w| w.2).collect(),
-                s0: span.0,
-                s1: span.1,
-            };
-            let all: Vec<usize> = (0..relief.columns).collect();
-            let path = lay_segment(&relief, &facts, &seg, &all, &all)?;
-            for (&c, (u, t)) in seg.cols.iter().zip(path) {
-                laid.push(Shown { c, u, t });
-            }
-        }
-        for (si, seg) in with_cols.iter().enumerate().filter(|_| !exact) {
+        // As wide as the wall: every segment's columns one to one, nothing left out.
+        let exact = count == relief.columns;
+        for (si, seg) in with_cols.iter().enumerate() {
             let (mut lo, mut hi) = (seg.s0.min(seg.s1), seg.s0.max(seg.s1));
             if seg.front {
                 if fronts.first() == Some(&si) {
@@ -709,10 +690,20 @@ impl Plan {
             let (Some(&r0), Some(&r1)) = (r.first(), r.last()) else {
                 continue;
             };
+            // A segment takes the world columns over its relief columns, the ends to the span's.
+            let half = (relief.span.1 - relief.span.0) / (2 * relief.columns) as f64;
+            let from = if r0 == 0 {
+                relief.span.0
+            } else {
+                along[r0] - half
+            };
+            let to = if r1 + 1 == relief.columns {
+                relief.span.1
+            } else {
+                along[r1] + half
+            };
             let keep: Vec<usize> = (0..seg.cols.len())
-                .filter(|&j| {
-                    along[r0] - 0.5 - 1e-3 <= seg.s[j] && seg.s[j] <= along[r1] + 0.5 + 1e-3
-                })
+                .filter(|&j| in_span((from, to), seg.s[j]))
                 .collect();
             if keep.is_empty() {
                 tally.left_out_open += r.iter().filter(|&&u| facts.any_open[u]).count();

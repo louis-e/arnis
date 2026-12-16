@@ -637,3 +637,29 @@ fn a_front_beyond_the_world_or_far_from_its_anchor_is_refused_before_anything_is
     assert!(lay::front_holds(&front, (105.0, 105.0)).is_ok());
     assert!(lay::front_holds(&front, (105.0, 900.0)).is_err());
 }
+
+#[test]
+fn a_relief_as_wide_as_a_jogged_wall_lays_each_column_on_its_own_line() {
+    // Twelve metres on z 100, a setback of three, nineteen more on z 97.
+    let front = [(100.3, 100.4), (112.3, 100.4), (112.3, 97.4), (131.3, 97.4)];
+    let nodes = [(100, 100), (112, 100), (112, 97), (131, 97)];
+    let ring = [
+        nodes[0],
+        nodes[1],
+        nodes[2],
+        nodes[3],
+        (131, 85),
+        (100, 85),
+        nodes[0],
+    ];
+    let p = Plan::new(relief(31), &front, &nodes, &ring).unwrap();
+    assert!(p.tally.exact);
+    let shown = p.shown();
+    assert_eq!(
+        shown.iter().map(|s| s.u).collect::<Vec<_>>(),
+        (0..31).collect::<Vec<_>>()
+    );
+    for s in shown {
+        assert_eq!(s.t, if s.c < 112 { 100 } else { 97 }, "{s:?}");
+    }
+}
