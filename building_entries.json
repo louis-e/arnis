@@ -1,1 +1,5713 @@
-{"format": 1, "as_of": "2026-12-16T00:00:00.000Z", "entries": []}
+{
+ "format": 1,
+ "as_of": "2026-12-16T14:45:54.000Z",
+ "entries": [
+  {
+   "id": "Q10333699",
+   "name": "Museu da Inconfidência",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "relation",
+     "id": 7025589
+    }
+   ],
+   "anchor": {
+    "lat": -20.3860085,
+    "lon": -43.5035342
+   },
+   "values": [
+    {
+     "osm": "relation/7025589",
+     "anchor": [
+      -20.386126,
+      -43.503707
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#f1efe6",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -11.58,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/14065e613cc9edf516c30c192022301bde9e1f43064b3264166d17a9bd285c8a.schem",
+    "sha256": "14065e613cc9edf516c30c192022301bde9e1f43064b3264166d17a9bd285c8a",
+    "bytes": 2710,
+    "size": [
+     33,
+     29,
+     44
+    ],
+    "origin": [
+     31,
+     0,
+     2
+    ],
+    "blocks": [
+     "barrel",
+     "birch_trapdoor",
+     "black_concrete",
+     "calcite",
+     "cauldron",
+     "cobblestone_wall",
+     "cracked_stone_bricks",
+     "cut_sandstone",
+     "cut_sandstone_slab",
+     "cyan_terracotta",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "deepslate_tile_stairs",
+     "deepslate_tiles",
+     "end_rod",
+     "glass",
+     "grindstone",
+     "iron_bars",
+     "iron_block",
+     "iron_trapdoor",
+     "light",
+     "light_gray_carpet",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "mossy_stone_bricks",
+     "oak_planks",
+     "polished_andesite",
+     "polished_blackstone_pressure_plate",
+     "polished_diorite",
+     "polished_diorite_slab",
+     "polished_diorite_stairs",
+     "quartz_block",
+     "sandstone_wall",
+     "smooth_quartz",
+     "smooth_quartz_stairs",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_stairs",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_pressure_plate",
+     "stone_stairs",
+     "white_wool"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      -20.3860085,
+      -43.5035342
+     ],
+     [
+      -20.3859544,
+      -43.5038139
+     ]
+    ],
+    "span": [
+     0.42,
+     29.42
+    ],
+    "variants": [
+     {
+      "columns": 23,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cb829cbf1d1ccbb9efc6fff875c032b1daf1f18b943184e0c0ba9f686385e0ac.relief",
+      "sha256": "cb829cbf1d1ccbb9efc6fff875c032b1daf1f18b943184e0c0ba9f686385e0ac",
+      "bytes": 1183
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/76a3a7ea782ff9a148bff5200257182453ed66010c4143f8b1afa4d031a329fc.relief",
+      "sha256": "76a3a7ea782ff9a148bff5200257182453ed66010c4143f8b1afa4d031a329fc",
+      "bytes": 1154
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/035b709a3c9d3ab4cd13fcb9beaadbdb46415fe0bf54de967088ce4651c5f626.relief",
+      "sha256": "035b709a3c9d3ab4cd13fcb9beaadbdb46415fe0bf54de967088ce4651c5f626",
+      "bytes": 1222
+     },
+     {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b3810d3f5d0e257f006fc4fc22e801d1dbebd00d133a282437bdeaaf166c2fef.relief",
+      "sha256": "b3810d3f5d0e257f006fc4fc22e801d1dbebd00d133a282437bdeaaf166c2fef",
+      "bytes": 1245
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/74325951b2423ae0bbf2086e3442354a68b16336a75fcd5953735528cfb5995b.relief",
+      "sha256": "74325951b2423ae0bbf2086e3442354a68b16336a75fcd5953735528cfb5995b",
+      "bytes": 1167
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/95c7f6bf45461def40ae72c167dc98f2227ee20e9ddbf0e3c13655ef46e5ee64.relief",
+      "sha256": "95c7f6bf45461def40ae72c167dc98f2227ee20e9ddbf0e3c13655ef46e5ee64",
+      "bytes": 1236
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Alex costa maciel (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Museu_da_Inconfid%C3%AAncia_Ouro_Preto-MG.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Paulo SP/ Wikimedia (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Museu_da_Inconfid%C3%AAncia,_Ouro_Preto,_Minas_Gerais_-_2023-11-07_-_DSC03421.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q13035451",
+   "name": "Michaelis Collection",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 609226195
+    },
+    {
+     "type": "way",
+     "id": 823143314
+    }
+   ],
+   "anchor": {
+    "lat": -33.9230068,
+    "lon": 18.4198875
+   },
+   "values": [
+    {
+     "osm": "way/609226195",
+     "anchor": [
+      -33.923122,
+      18.419901
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#e6d6a0",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -41.28,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/70f5c83606fc955228a6afb2c4698e7f1e80fce562ece7d7f8ccd1d70a08632e.schem",
+    "sha256": "70f5c83606fc955228a6afb2c4698e7f1e80fce562ece7d7f8ccd1d70a08632e",
+    "bytes": 1380,
+    "size": [
+     18,
+     19,
+     24
+    ],
+    "origin": [
+     1,
+     0,
+     1
+    ],
+    "blocks": [
+     "black_concrete",
+     "cauldron",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_bars",
+     "iron_block",
+     "iron_trapdoor",
+     "light",
+     "light_gray_carpet",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "polished_blackstone_pressure_plate",
+     "polished_blackstone_slab",
+     "sandstone",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_sandstone",
+     "smooth_sandstone_slab",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_stairs",
+     "stone_brick_wall",
+     "stone_bricks"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      -33.9231104,
+      18.4200287
+     ],
+     [
+      -33.9230068,
+      18.4198875
+     ]
+    ],
+    "span": [
+     0.48,
+     17.48
+    ],
+    "variants": [
+     {
+      "columns": 11,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/686c5d081dd16a9ade9146b7c87faac508e13e6fb00355533178c723b118267f.relief",
+      "sha256": "686c5d081dd16a9ade9146b7c87faac508e13e6fb00355533178c723b118267f",
+      "bytes": 816
+     },
+     {
+      "columns": 15,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6f08c3cbbed2cd2fba80866112c8e5287f101e835fef6af78998a8f41e36f3b0.relief",
+      "sha256": "6f08c3cbbed2cd2fba80866112c8e5287f101e835fef6af78998a8f41e36f3b0",
+      "bytes": 833
+     },
+     {
+      "columns": 17,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2745d8cedf696acedd434eaca77e3b47e94fb4e2d8dd4ada55e3c1efa427bd34.relief",
+      "sha256": "2745d8cedf696acedd434eaca77e3b47e94fb4e2d8dd4ada55e3c1efa427bd34",
+      "bytes": 818
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Ossewa (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Old_Town_House,_Greenmarket_Square,_Cape_Town.JPG"
+    },
+    {
+     "text": "Photo used to describe the building: Olga Ernst (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Iziko_Old_Town_House_Museum_and_Central_Methodist_Church,_Cape_Town_(2017).jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q133888029",
+   "name": "Provincetown Town Hall",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 164023890
+    }
+   ],
+   "anchor": {
+    "lat": 42.0511149,
+    "lon": -70.1875894
+   },
+   "values": [
+    {
+     "osm": "way/164023890",
+     "anchor": [
+      42.051277,
+      -70.187642
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#9fb8ae",
+      "cls": "wood"
+     },
+     "roof": {
+      "shape": "hipped",
+      "material": {
+       "rgb": "#4a5560"
+      }
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 45.96,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/086f9c1c3933b9f2d6aa2dbb50749cfa3cd792b68b6f3db41e161585d4172c87.schem",
+    "sha256": "086f9c1c3933b9f2d6aa2dbb50749cfa3cd792b68b6f3db41e161585d4172c87",
+    "bytes": 1706,
+    "size": [
+     21,
+     31,
+     34
+    ],
+    "origin": [
+     1,
+     0,
+     31
+    ],
+    "blocks": [
+     "azalea_leaves",
+     "black_concrete",
+     "calcite",
+     "cobbled_deepslate",
+     "cobbled_deepslate_slab",
+     "cobbled_deepslate_stairs",
+     "dark_oak_door",
+     "deepslate_tile_stairs",
+     "glass",
+     "gray_concrete",
+     "iron_bars",
+     "jungle_stairs",
+     "light",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "nether_brick_fence",
+     "oak_door",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "quartz_block",
+     "quartz_bricks",
+     "quartz_pillar",
+     "quartz_slab",
+     "quartz_stairs",
+     "smooth_sandstone_stairs",
+     "spruce_leaves",
+     "stone",
+     "stone_brick_stairs",
+     "stone_bricks"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      42.0511149,
+      -70.1875894
+     ],
+     [
+      42.0512401,
+      -70.1874275
+     ]
+    ],
+    "span": [
+     0.35,
+     19.35
+    ],
+    "variants": [
+     {
+      "columns": 12,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/43f17c21eff59e536018bbe33c1329ad932b3ce9628fe5530ff6e11bf00d7856.relief",
+      "sha256": "43f17c21eff59e536018bbe33c1329ad932b3ce9628fe5530ff6e11bf00d7856",
+      "bytes": 1114
+     },
+     {
+      "columns": 13,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d69301eec6c35110af121cb2bed878848930adada7d48cdb04f05e2b0446c6ab.relief",
+      "sha256": "d69301eec6c35110af121cb2bed878848930adada7d48cdb04f05e2b0446c6ab",
+      "bytes": 1126
+     },
+     {
+      "columns": 14,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7f2e7ad429d89768291830748a9b4dad8ab40f2e81126f16634a3cbc5464dfb2.relief",
+      "sha256": "7f2e7ad429d89768291830748a9b4dad8ab40f2e81126f16634a3cbc5464dfb2",
+      "bytes": 1137
+     },
+     {
+      "columns": 15,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/fb1b7e606b07470a20d40f8c25723bd67c0cb52b701c41ca3e5376c5dd14036c.relief",
+      "sha256": "fb1b7e606b07470a20d40f8c25723bd67c0cb52b701c41ca3e5376c5dd14036c",
+      "bytes": 1120
+     },
+     {
+      "columns": 16,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4e6be6b58d0fef44b6f604e7d34f5e8ae778879664973588d0ba88c18ec9eb23.relief",
+      "sha256": "4e6be6b58d0fef44b6f604e7d34f5e8ae778879664973588d0ba88c18ec9eb23",
+      "bytes": 1164
+     },
+     {
+      "columns": 17,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6d9becc4d52dfac1dcdae70b86f50c527dbd276599ae8e69ec66391870a87871.relief",
+      "sha256": "6d9becc4d52dfac1dcdae70b86f50c527dbd276599ae8e69ec66391870a87871",
+      "bytes": 1181
+     },
+     {
+      "columns": 19,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3c055f6ce7959ec34688a6072db0aa4e2c5af4d652defc99f76c1b17488fdbb0.relief",
+      "sha256": "3c055f6ce7959ec34688a6072db0aa4e2c5af4d652defc99f76c1b17488fdbb0",
+      "bytes": 1166
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Angelika Lindner (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:ProvincetownEndOfUS6.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Andre Carrotflower (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:20180523_-_32_-_Provincetown,_MA.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q1402071",
+   "name": "Parliament House",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "relation",
+     "id": 19852469
+    },
+    {
+     "type": "way",
+     "id": 618243199
+    }
+   ],
+   "anchor": {
+    "lat": -33.8672681,
+    "lon": 151.2125701
+   },
+   "values": [
+    {
+     "osm": "relation/19852469",
+     "anchor": [
+      -33.867433,
+      151.212565
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#d9b189",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "hipped",
+      "material": {
+       "rgb": "#e6e6e6"
+      }
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 83.59,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b2fa1419801e88b46104b10512ad97e5d2fbf6bf8ffde8dd0ac3a92a18f02448.schem",
+    "sha256": "b2fa1419801e88b46104b10512ad97e5d2fbf6bf8ffde8dd0ac3a92a18f02448",
+    "bytes": 10428,
+    "size": [
+     113,
+     22,
+     98
+    ],
+    "origin": [
+     50,
+     0,
+     12
+    ],
+    "blocks": [
+     "acacia_leaves",
+     "acacia_log",
+     "azalea_leaves",
+     "birch_leaves",
+     "black_concrete",
+     "black_stained_glass",
+     "cauldron",
+     "cobblestone_wall",
+     "cracked_stone_bricks",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "dark_oak_leaves",
+     "dark_oak_trapdoor",
+     "diorite",
+     "end_rod",
+     "fern",
+     "gray_concrete",
+     "gray_wool",
+     "iron_bars",
+     "iron_trapdoor",
+     "jungle_leaves",
+     "light",
+     "light_gray_carpet",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "mangrove_wood",
+     "mud_brick_wall",
+     "oak_door",
+     "oak_leaves",
+     "oak_log",
+     "oxeye_daisy",
+     "polished_blackstone",
+     "polished_granite_slab",
+     "polished_granite_stairs",
+     "poppy",
+     "red_terracotta",
+     "sandstone",
+     "sea_lantern",
+     "short_grass",
+     "smooth_sandstone",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "spruce_leaves",
+     "spruce_log",
+     "spruce_trapdoor",
+     "stone",
+     "stone_brick_slab",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_pressure_plate",
+     "white_concrete"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      -33.8672681,
+      151.2125701
+     ],
+     [
+      -33.867595,
+      151.2125262
+     ]
+    ],
+    "span": [
+     -0.31,
+     36.69
+    ],
+    "variants": [
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f8921d2a163173e276e763ccadf71b40950e66787969a5bd6de6a1f917258316.relief",
+      "sha256": "f8921d2a163173e276e763ccadf71b40950e66787969a5bd6de6a1f917258316",
+      "bytes": 829
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Bidgee (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:New_South_Wales_Parliament_House_on_Macquarie_Street_2.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Didier Blavin Sam67fr (CC BY 2.5), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Parliament_House,_Sydney.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q1416812",
+   "name": "Ford's Theatre",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 152132898
+    }
+   ],
+   "anchor": {
+    "lat": 38.8967798,
+    "lon": -77.0258377
+   },
+   "values": [
+    {
+     "osm": "way/152132898",
+     "anchor": [
+      38.896636,
+      -77.025635
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#9c4632",
+      "cls": "brick"
+     },
+     "roof": {
+      "shape": "flat"
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 89.74,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/dfa368f3b9f325a13dc3371591d2555ea41e2016615580eaa87e0cdce5815fd2.schem",
+    "sha256": "dfa368f3b9f325a13dc3371591d2555ea41e2016615580eaa87e0cdce5815fd2",
+    "bytes": 1880,
+    "size": [
+     34,
+     46,
+     37
+    ],
+    "origin": [
+     33,
+     0,
+     1
+    ],
+    "blocks": [
+     "andesite",
+     "andesite_wall",
+     "birch_trapdoor",
+     "black_concrete",
+     "black_stained_glass",
+     "blast_furnace",
+     "bricks",
+     "cauldron",
+     "cobblestone_wall",
+     "dark_oak_door",
+     "end_rod",
+     "glass",
+     "gray_concrete",
+     "gray_wool",
+     "iron_block",
+     "iron_trapdoor",
+     "light",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "pale_oak_trapdoor",
+     "polished_blackstone_pressure_plate",
+     "polished_deepslate",
+     "polished_granite",
+     "polished_granite_slab",
+     "quartz_bricks",
+     "quartz_slab",
+     "quartz_stairs",
+     "red_terracotta",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_slab",
+     "stone_brick_stairs",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_stairs"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      38.8967798,
+      -77.0258377
+     ],
+     [
+      38.8964826,
+      -77.0258394
+     ]
+    ],
+    "span": [
+     0.31,
+     33.31
+    ],
+    "variants": [
+     {
+      "columns": 22,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8bb236d766ee6d6b12d35f497b91312b5e7832f86d1bd05e905499f8c6fbfc9c.relief",
+      "sha256": "8bb236d766ee6d6b12d35f497b91312b5e7832f86d1bd05e905499f8c6fbfc9c",
+      "bytes": 816
+     },
+     {
+      "columns": 23,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f0990ebe55baedbe35342714a75291393ac4a78926afb4ef0a7236a9f2034898.relief",
+      "sha256": "f0990ebe55baedbe35342714a75291393ac4a78926afb4ef0a7236a9f2034898",
+      "bytes": 872
+     },
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/86ae7c9b945bf05a35abe5a7c99c00b108dc310c2c40066582a19256c1969b8a.relief",
+      "sha256": "86ae7c9b945bf05a35abe5a7c99c00b108dc310c2c40066582a19256c1969b8a",
+      "bytes": 855
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7f1da957a7fdca8a2c1d7227f04d5311e7c3c96a71309fb6ea75ff20d36ee88f.relief",
+      "sha256": "7f1da957a7fdca8a2c1d7227f04d5311e7c3c96a71309fb6ea75ff20d36ee88f",
+      "bytes": 871
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a239c9111633a4439e744ca500e836c1f2a581aa47788c02601d3e7593f270ca.relief",
+      "sha256": "a239c9111633a4439e744ca500e836c1f2a581aa47788c02601d3e7593f270ca",
+      "bytes": 886
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2346516214b89144bdcb1b8f1eaa98da480afe4f98c106088e8547a3fbde45f0.relief",
+      "sha256": "2346516214b89144bdcb1b8f1eaa98da480afe4f98c106088e8547a3fbde45f0",
+      "bytes": 903
+     },
+     {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4251e40417d28a9f855ac44136359fe971df3b5c58e60c8b4087ce96def55352.relief",
+      "sha256": "4251e40417d28a9f855ac44136359fe971df3b5c58e60c8b4087ce96def55352",
+      "bytes": 921
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/839292f3dd6731d56059b95c9a17c25be0b82029bb2daf891b207b3359be3ce0.relief",
+      "sha256": "839292f3dd6731d56059b95c9a17c25be0b82029bb2daf891b207b3359be3ce0",
+      "bytes": 941
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2210034ac61205ea840d33ec25203112c567265e96e63193afc2c6329c9fa3e1.relief",
+      "sha256": "2210034ac61205ea840d33ec25203112c567265e96e63193afc2c6329c9fa3e1",
+      "bytes": 909
+     },
+     {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/197a17644b320a3d91a9aef7b9f2f693706be9407727f46c5adb06619caecefd.relief",
+      "sha256": "197a17644b320a3d91a9aef7b9f2f693706be9407727f46c5adb06619caecefd",
+      "bytes": 953
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/43841351ac0a96bc877c88bb082186e9bf3f16184dbcd8aa4ea6d18c26dfe82f.relief",
+      "sha256": "43841351ac0a96bc877c88bb082186e9bf3f16184dbcd8aa4ea6d18c26dfe82f",
+      "bytes": 957
+     },
+     {
+      "columns": 33,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/80b7ed455f42e06e3d2999e6877c64444b94c3878b5b07ee169373531391772c.relief",
+      "sha256": "80b7ed455f42e06e3d2999e6877c64444b94c3878b5b07ee169373531391772c",
+      "bytes": 916
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8574cd09854ce7e6b94460c3cff17f7a255e888169bff6c9abb7374765e4c7c3.relief",
+      "sha256": "8574cd09854ce7e6b94460c3cff17f7a255e888169bff6c9abb7374765e4c7c3",
+      "bytes": 967
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: DestinationFearFan (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Ford%27s_Theatre_exterior.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Wknight94 talk (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Ford%27s_Theatre_exterior,_Washington,_D.C._2011.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q1658537",
+   "name": "Iliou Melathron",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 81916363
+    }
+   ],
+   "anchor": {
+    "lat": 37.9778956,
+    "lon": 23.7352594
+   },
+   "values": [
+    {
+     "osm": "way/81916363",
+     "anchor": [
+      37.977837,
+      23.73549
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#efe0a8",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -55.97,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/851b75dea80f2870aaffa69c6786e6880adab5067364b247835b18ddb6f83b8b.schem",
+    "sha256": "851b75dea80f2870aaffa69c6786e6880adab5067364b247835b18ddb6f83b8b",
+    "bytes": 1751,
+    "size": [
+     29,
+     24,
+     27
+    ],
+    "origin": [
+     1,
+     0,
+     25
+    ],
+    "blocks": [
+     "andesite_wall",
+     "barrel",
+     "black_concrete",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "dark_oak_leaves",
+     "diorite_wall",
+     "end_rod",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_trapdoor",
+     "jungle_leaves",
+     "light",
+     "light_gray_carpet",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "polished_blackstone_slab",
+     "polished_diorite",
+     "polished_granite_slab",
+     "quartz_bricks",
+     "quartz_pillar",
+     "quartz_slab",
+     "quartz_stairs",
+     "smooth_sandstone",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "spruce_trapdoor",
+     "stone",
+     "stone_bricks"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      37.9778956,
+      23.7352594
+     ],
+     [
+      37.9777087,
+      23.7354184
+     ]
+    ],
+    "span": [
+     0.09,
+     25.09
+    ],
+    "variants": [
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/547fa2a21ef788e3dde619cbc440e16a7a1f149b75be09c55c0c3619b8ce122c.relief",
+      "sha256": "547fa2a21ef788e3dde619cbc440e16a7a1f149b75be09c55c0c3619b8ce122c",
+      "bytes": 849
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: C messier (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:%CE%99%CE%BB%CE%AF%CE%BF%CF%85_%CE%9C%CE%AD%CE%BB%CE%B1%CE%B8%CF%81%CE%BF%CE%BD_6649.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: George E. Koronaios (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:The_Numismatic_Museum_of_Athens_(Iliou_Melathron)_on_August_2,_2020.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q17183387",
+   "name": "Luneta Hotel",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 136842220
+    }
+   ],
+   "anchor": {
+    "lat": 14.5799781,
+    "lon": 120.9779925
+   },
+   "values": [
+    {
+     "osm": "way/136842220",
+     "anchor": [
+      14.57992,
+      120.978114
+     ],
+     "source": "photo",
+     "levels": 6,
+     "wall": {
+      "rgb": "#e8dcae",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -61.52,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6574bc5fe99c208a6c95f7f7651fece82cc2ceac97d7885a974af25d0c2d0a84.schem",
+    "sha256": "6574bc5fe99c208a6c95f7f7651fece82cc2ceac97d7885a974af25d0c2d0a84",
+    "bytes": 1520,
+    "size": [
+     25,
+     28,
+     20
+    ],
+    "origin": [
+     1,
+     0,
+     18
+    ],
+    "blocks": [
+     "andesite",
+     "black_concrete",
+     "black_stained_glass",
+     "calcite",
+     "cauldron",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_bars",
+     "iron_block",
+     "light",
+     "light_gray_carpet",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "pale_oak_trapdoor",
+     "polished_blackstone_pressure_plate",
+     "polished_blackstone_slab",
+     "polished_diorite_slab",
+     "sandstone",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_sandstone",
+     "smooth_sandstone_slab",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_bricks",
+     "white_concrete"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      14.5799781,
+      120.9779925
+     ],
+     [
+      14.5797895,
+      120.9780975
+     ]
+    ],
+    "span": [
+     0.39,
+     23.39
+    ],
+    "variants": [
+     {
+      "columns": 15,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/615677255b43615f38af69510832fa9ab28af7277eddff26f836e066b3030e6f.relief",
+      "sha256": "615677255b43615f38af69510832fa9ab28af7277eddff26f836e066b3030e6f",
+      "bytes": 834
+     },
+     {
+      "columns": 16,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a532248cfaf72ee3d859d734e9b3e8236a371ab7dbcd85940d90d8a8a28d6deb.relief",
+      "sha256": "a532248cfaf72ee3d859d734e9b3e8236a371ab7dbcd85940d90d8a8a28d6deb",
+      "bytes": 856
+     },
+     {
+      "columns": 17,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8ec640a70d7b160ef6d14a0c0e65975186462b78839145b749329b884346b092.relief",
+      "sha256": "8ec640a70d7b160ef6d14a0c0e65975186462b78839145b749329b884346b092",
+      "bytes": 862
+     },
+     {
+      "columns": 18,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/87fc627e387532729c06bfa4439117f874ab15be7300788e85ba5a9916c61646.relief",
+      "sha256": "87fc627e387532729c06bfa4439117f874ab15be7300788e85ba5a9916c61646",
+      "bytes": 875
+     },
+     {
+      "columns": 19,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/efa77ab49e600692dc0b86bb1b24aea72906eb03112c7cc2f192a858eb01501f.relief",
+      "sha256": "efa77ab49e600692dc0b86bb1b24aea72906eb03112c7cc2f192a858eb01501f",
+      "bytes": 875
+     },
+     {
+      "columns": 20,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ee8b163e54b3eb1a86063614182de34a8d2e5d7d70664e0d6126397038db31a3.relief",
+      "sha256": "ee8b163e54b3eb1a86063614182de34a8d2e5d7d70664e0d6126397038db31a3",
+      "bytes": 882
+     },
+     {
+      "columns": 21,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/18ac6296c9c2f769ac416d59e9bee74d2946b3ecc82a4c508e9c97c5c4113bfc.relief",
+      "sha256": "18ac6296c9c2f769ac416d59e9bee74d2946b3ecc82a4c508e9c97c5c4113bfc",
+      "bytes": 908
+     },
+     {
+      "columns": 22,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/10ed00dda2316b84c076f11995aaa47753717be5dafcb22a129220bc7840776b.relief",
+      "sha256": "10ed00dda2316b84c076f11995aaa47753717be5dafcb22a129220bc7840776b",
+      "bytes": 920
+     },
+     {
+      "columns": 23,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b91b5e1e26b44e5bd86a69ad049a19060a4ce17af7cb367cd991245cf0d9e2e3.relief",
+      "sha256": "b91b5e1e26b44e5bd86a69ad049a19060a4ce17af7cb367cd991245cf0d9e2e3",
+      "bytes": 874
+     },
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a5b3097c57c48eef047402546a836a82ce0799b945517fea5acff595ed1cba06.relief",
+      "sha256": "a5b3097c57c48eef047402546a836a82ce0799b945517fea5acff595ed1cba06",
+      "bytes": 934
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Filipinayzd (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Luneta_Hotel_in_Manila.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Lawrence Ruiz (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Luneta_Hotel_Manila_(2).JPG"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q2499012",
+   "name": "Auberge de Castille",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "relation",
+     "id": 5760252
+    }
+   ],
+   "anchor": {
+    "lat": 35.8959403,
+    "lon": 14.5109514
+   },
+   "values": [
+    {
+     "osm": "relation/5760252",
+     "anchor": [
+      35.895866,
+      14.511315
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#e6d8b0",
+      "cls": "stone"
+     },
+     "roof": {
+      "shape": "flat"
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -52.5,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8a7415c5f30ffc27b09624b5374c65f6d6baa22e314a0cba0e1005b0b8f39ac0.schem",
+    "sha256": "8a7415c5f30ffc27b09624b5374c65f6d6baa22e314a0cba0e1005b0b8f39ac0",
+    "bytes": 2682,
+    "size": [
+     55,
+     21,
+     55
+    ],
+    "origin": [
+     1,
+     0,
+     53
+    ],
+    "blocks": [
+     "andesite_slab",
+     "andesite_wall",
+     "barrel",
+     "birch_trapdoor",
+     "black_concrete",
+     "cobblestone_wall",
+     "cracked_stone_bricks",
+     "cut_sandstone",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "end_rod",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_block",
+     "iron_door",
+     "iron_trapdoor",
+     "light",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "mossy_stone_bricks",
+     "polished_blackstone_pressure_plate",
+     "polished_blackstone_slab",
+     "sandstone",
+     "smoker",
+     "smooth_sandstone",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "stone",
+     "stone_brick_stairs",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_stairs",
+     "white_concrete",
+     "white_wool"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      35.8959403,
+      14.5109514
+     ],
+     [
+      35.8955961,
+      14.5112751
+     ],
+     [
+      35.8955775,
+      14.5112962
+     ]
+    ],
+    "span": [
+     0.37,
+     50.37
+    ],
+    "variants": [
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/757a9ad91f7f41cea579d1b9fba61df76706de5863a3e6211c92a0f9c25ff5ae.relief",
+      "sha256": "757a9ad91f7f41cea579d1b9fba61df76706de5863a3e6211c92a0f9c25ff5ae",
+      "bytes": 849
+     },
+     {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ea70850f509d639f0fa7bb334aa935cd42a6dada59a050689cacf0c611e24723.relief",
+      "sha256": "ea70850f509d639f0fa7bb334aa935cd42a6dada59a050689cacf0c611e24723",
+      "bytes": 815
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1b8d70c5f16d249824a64175eb711099268958408a211172c0b27afd9393821c.relief",
+      "sha256": "1b8d70c5f16d249824a64175eb711099268958408a211172c0b27afd9393821c",
+      "bytes": 874
+     },
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2744a489d9539d25ca6dae12f37c8b55fdaebe59bc41cb7eb6bf14a90712d451.relief",
+      "sha256": "2744a489d9539d25ca6dae12f37c8b55fdaebe59bc41cb7eb6bf14a90712d451",
+      "bytes": 891
+     },
+     {
+      "columns": 38,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1579ab2d4ae49253eafd1aebfd197789e7a986d0b0a0de764778f4c662399212.relief",
+      "sha256": "1579ab2d4ae49253eafd1aebfd197789e7a986d0b0a0de764778f4c662399212",
+      "bytes": 892
+     },
+     {
+      "columns": 39,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6d82600e1ea1d4b9cac568c63b1074f263204d857b7701ca9abbc03d87db629e.relief",
+      "sha256": "6d82600e1ea1d4b9cac568c63b1074f263204d857b7701ca9abbc03d87db629e",
+      "bytes": 907
+     },
+     {
+      "columns": 40,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2e88608507dc06f79080097a1042f963727a0c1f89ce53eae5076ef5c75d1d58.relief",
+      "sha256": "2e88608507dc06f79080097a1042f963727a0c1f89ce53eae5076ef5c75d1d58",
+      "bytes": 846
+     },
+     {
+      "columns": 41,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e8de4db961237fde223a9ed4a179a55474cf03058dbdac4ef3fec7ddeb835b1b.relief",
+      "sha256": "e8de4db961237fde223a9ed4a179a55474cf03058dbdac4ef3fec7ddeb835b1b",
+      "bytes": 917
+     },
+     {
+      "columns": 42,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3177511d0c04330a8c6d0652685fa2f606e545cebe5ab19da58da23743abe6f3.relief",
+      "sha256": "3177511d0c04330a8c6d0652685fa2f606e545cebe5ab19da58da23743abe6f3",
+      "bytes": 913
+     },
+     {
+      "columns": 43,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0219d83739932b848ab6e013800cc67c2f802b73186f38f83d40a1e829cd42c3.relief",
+      "sha256": "0219d83739932b848ab6e013800cc67c2f802b73186f38f83d40a1e829cd42c3",
+      "bytes": 937
+     },
+     {
+      "columns": 44,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d4d0e09a0db7f7f6af588832d27d237387bbccbc59c97921f7a6ebc0d339bd4d.relief",
+      "sha256": "d4d0e09a0db7f7f6af588832d27d237387bbccbc59c97921f7a6ebc0d339bd4d",
+      "bytes": 929
+     },
+     {
+      "columns": 45,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/40cede207319eb7887ce2db060a89ef7131fbd106a77c10a447385f8fb89c53f.relief",
+      "sha256": "40cede207319eb7887ce2db060a89ef7131fbd106a77c10a447385f8fb89c53f",
+      "bytes": 869
+     },
+     {
+      "columns": 46,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/dc0e5432bf3a5d9711e808e90457f2930874844e409eb30c8184aed97c57ed72.relief",
+      "sha256": "dc0e5432bf3a5d9711e808e90457f2930874844e409eb30c8184aed97c57ed72",
+      "bytes": 939
+     },
+     {
+      "columns": 47,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c2306d3363dc8e643943f75e0a1bd117df6368661f765448ad997693e3a022ff.relief",
+      "sha256": "c2306d3363dc8e643943f75e0a1bd117df6368661f765448ad997693e3a022ff",
+      "bytes": 960
+     },
+     {
+      "columns": 48,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5d8b390855eea3fbe1d539ba4a7e6c9c62cf0e41351e1bc01c32fce2d351c311.relief",
+      "sha256": "5d8b390855eea3fbe1d539ba4a7e6c9c62cf0e41351e1bc01c32fce2d351c311",
+      "bytes": 956
+     },
+     {
+      "columns": 49,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/092e9e696e6dbcc0f805e7a9483d42601dd6854650055c1f50175d4d8d07b307.relief",
+      "sha256": "092e9e696e6dbcc0f805e7a9483d42601dd6854650055c1f50175d4d8d07b307",
+      "bytes": 982
+     },
+     {
+      "columns": 50,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d385180e8e8ed05befef9dce0cea52e8595c07251302f53dd3740835b3297fc0.relief",
+      "sha256": "d385180e8e8ed05befef9dce0cea52e8595c07251302f53dd3740835b3297fc0",
+      "bytes": 888
+     },
+     {
+      "columns": 51,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cbb273226542eace06d0e36998ce1f4a3cae6ecf33ea88119bd3f1d259666a5c.relief",
+      "sha256": "cbb273226542eace06d0e36998ce1f4a3cae6ecf33ea88119bd3f1d259666a5c",
+      "bytes": 990
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Diego Delso (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Albergue_de_Castilla,_La_Valeta,_isla_de_Malta,_Malta,_2021-08-25,_DD_181.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Txllxt TxllxT (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Malta_-_Valletta_-_Pope_Pius_V_Street_-_Auberge_de_Castille.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q2680709",
+   "name": "Government House",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 156581638
+    },
+    {
+     "type": "way",
+     "id": 625461201
+    },
+    {
+     "type": "way",
+     "id": 625461202
+    }
+   ],
+   "anchor": {
+    "lat": -33.8601914,
+    "lon": 151.2153406
+   },
+   "values": [
+    {
+     "osm": "way/156581638",
+     "anchor": [
+      -33.859928,
+      151.215015
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#ece2c8",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "hipped",
+      "material": {
+       "rgb": "#8c8074"
+      }
+     },
+     "leave_out": [
+      "way/625461201",
+      "way/625461202"
+     ]
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -77.84,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/940566ad57bae8b650b6e7825238ffd29c233b707cc96face0729c3fee47fa18.schem",
+    "sha256": "940566ad57bae8b650b6e7825238ffd29c233b707cc96face0729c3fee47fa18",
+    "bytes": 3906,
+    "size": [
+     93,
+     21,
+     54
+    ],
+    "origin": [
+     81,
+     0,
+     3
+    ],
+    "blocks": [
+     "birch_trapdoor",
+     "black_concrete",
+     "brown_glazed_terracotta",
+     "dark_oak_door",
+     "dark_oak_leaves",
+     "gray_concrete",
+     "gray_stained_glass",
+     "light",
+     "light_gray_stained_glass",
+     "oak_door",
+     "polished_andesite",
+     "polished_andesite_slab",
+     "polished_andesite_stairs",
+     "polished_granite_slab",
+     "quartz_pillar",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_sandstone",
+     "stone",
+     "stone_brick_stairs",
+     "stone_bricks"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      -33.8601914,
+      151.2153406
+     ],
+     [
+      -33.8598067,
+      151.2152415
+     ]
+    ],
+    "span": [
+     -0.12,
+     43.88
+    ],
+    "variants": [
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/627f86593eb1d5bbc5c58eeaabd32f4f090ed94cf17e4a7bf2ddf96b501accdb.relief",
+      "sha256": "627f86593eb1d5bbc5c58eeaabd32f4f090ed94cf17e4a7bf2ddf96b501accdb",
+      "bytes": 826
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f2f4a2cc019a7af8f706ae00fc7974a0293dc5c155e83292d13834510a0a4d4a.relief",
+      "sha256": "f2f4a2cc019a7af8f706ae00fc7974a0293dc5c155e83292d13834510a0a4d4a",
+      "bytes": 843
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/80123dadff2697e1ade8870e4981e66ca78e5e0f363fe4528d4fde1608d07071.relief",
+      "sha256": "80123dadff2697e1ade8870e4981e66ca78e5e0f363fe4528d4fde1608d07071",
+      "bytes": 891
+     },
+     {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6e76c73f0492737f95efa9b0eb2eb741beaf4337d1124693c3daba15e116c9d2.relief",
+      "sha256": "6e76c73f0492737f95efa9b0eb2eb741beaf4337d1124693c3daba15e116c9d2",
+      "bytes": 876
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/795819633bc07ff69e26ed7ba4548af52415109bb5148288e26c1826f0be728d.relief",
+      "sha256": "795819633bc07ff69e26ed7ba4548af52415109bb5148288e26c1826f0be728d",
+      "bytes": 864
+     },
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f99d1611ac7930a48fb7903bfef34c13ea7e8a803f348142e10347a8106d1cb6.relief",
+      "sha256": "f99d1611ac7930a48fb7903bfef34c13ea7e8a803f348142e10347a8106d1cb6",
+      "bytes": 915
+     },
+     {
+      "columns": 38,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/75e0ee0089e13bc4bc1832b5c7625ce353001bf3bb110eb97e9ce821c98a5157.relief",
+      "sha256": "75e0ee0089e13bc4bc1832b5c7625ce353001bf3bb110eb97e9ce821c98a5157",
+      "bytes": 899
+     },
+     {
+      "columns": 39,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8a7f93d8394d3dc4b96be6f1cdd50089f9e2034c9216283d94285facaa189924.relief",
+      "sha256": "8a7f93d8394d3dc4b96be6f1cdd50089f9e2034c9216283d94285facaa189924",
+      "bytes": 927
+     },
+     {
+      "columns": 40,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8ba617eb1d6727b731ce79f8d7ce2228af915da762ee544c57d41fae76afe50b.relief",
+      "sha256": "8ba617eb1d6727b731ce79f8d7ce2228af915da762ee544c57d41fae76afe50b",
+      "bytes": 885
+     },
+     {
+      "columns": 41,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0a3acfdca4a8add4048dfaedfd69f4284761fde9a1606940f14eb1f6e5c1d0f2.relief",
+      "sha256": "0a3acfdca4a8add4048dfaedfd69f4284761fde9a1606940f14eb1f6e5c1d0f2",
+      "bytes": 941
+     },
+     {
+      "columns": 42,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7da611282832b179f418a4f9a8962ce3b5af6ea7ae0efed9c81034f311aee4cc.relief",
+      "sha256": "7da611282832b179f418a4f9a8962ce3b5af6ea7ae0efed9c81034f311aee4cc",
+      "bytes": 927
+     },
+     {
+      "columns": 43,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/079a21216d9be295a89aad4ff5a6852cb7d4b9181ab20261dc5b2b576484fb61.relief",
+      "sha256": "079a21216d9be295a89aad4ff5a6852cb7d4b9181ab20261dc5b2b576484fb61",
+      "bytes": 970
+     },
+     {
+      "columns": 44,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c4895f195a25e80b13601d90add7598e22f42a8ea40070d94e6e84ec1cc281da.relief",
+      "sha256": "c4895f195a25e80b13601d90add7598e22f42a8ea40070d94e6e84ec1cc281da",
+      "bytes": 882
+     },
+     {
+      "columns": 45,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a5ea13569507d2af83d0fe377534c3e74b10c9556777ad8ef1e0b36703e28106.relief",
+      "sha256": "a5ea13569507d2af83d0fe377534c3e74b10c9556777ad8ef1e0b36703e28106",
+      "bytes": 985
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Yewenyi at English Wikipedia (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Parramatta-NSW-GovernmentHouse.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Paora (CC0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Government_House_Sydney_28_January_2024_PA03.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q2719120",
+   "name": "Casa del Fascio",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 30626543
+    }
+   ],
+   "anchor": {
+    "lat": 45.8123712,
+    "lon": 9.0856756
+   },
+   "values": [
+    {
+     "osm": "way/30626543",
+     "anchor": [
+      45.812291,
+      9.085966
+     ],
+     "source": "photo",
+     "levels": 4,
+     "wall": {
+      "rgb": "#e8e6e0",
+      "cls": "concrete"
+     },
+     "roof": {
+      "shape": "flat",
+      "material": {
+       "rgb": "#cfcdc8"
+      }
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -65.56,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d9beb325c18da087963cf77f3ebb968fd3ba89d7976054bb8baea3b7b12e84e3.schem",
+    "sha256": "d9beb325c18da087963cf77f3ebb968fd3ba89d7976054bb8baea3b7b12e84e3",
+    "bytes": 1617,
+    "size": [
+     38,
+     20,
+     37
+    ],
+    "origin": [
+     1,
+     0,
+     35
+    ],
+    "blocks": [
+     "black_concrete",
+     "black_stained_glass",
+     "blast_furnace",
+     "calcite",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "end_rod",
+     "gray_concrete",
+     "gray_stained_glass",
+     "grindstone",
+     "light",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "pale_oak_trapdoor",
+     "polished_blackstone_pressure_plate",
+     "polished_diorite_slab",
+     "polished_diorite_stairs",
+     "quartz_pillar",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_stairs",
+     "stone_brick_wall",
+     "stone_bricks",
+     "white_concrete"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      45.8123712,
+      9.0856756
+     ],
+     [
+      45.8120856,
+      9.0858605
+     ]
+    ],
+    "span": [
+     -0.17,
+     34.83
+    ],
+    "variants": [
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d6d6a2b8d4ad3e304f8940e1b5c647fa8822d7e2521d8c8c0152415b2f82b71a.relief",
+      "sha256": "d6d6a2b8d4ad3e304f8940e1b5c647fa8822d7e2521d8c8c0152415b2f82b71a",
+      "bytes": 728
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c97b814b085649863e1492327d712a3f779d5421e656f4b112d3fff3a5714edd.relief",
+      "sha256": "c97b814b085649863e1492327d712a3f779d5421e656f4b112d3fff3a5714edd",
+      "bytes": 698
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b2c8122befcae347d5e9656063c32b1994e6d3a3fbd772de39c6dd1d17cf15e3.relief",
+      "sha256": "b2c8122befcae347d5e9656063c32b1994e6d3a3fbd772de39c6dd1d17cf15e3",
+      "bytes": 738
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bf8bffc16f7b351cd9a948a2492697692b5cab81a24bbfecdfdd5905890a8db7.relief",
+      "sha256": "bf8bffc16f7b351cd9a948a2492697692b5cab81a24bbfecdfdd5905890a8db7",
+      "bytes": 755
+     },
+     {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d62704552c9bf62b3ced95ba616dcf7fb5233547e291c0b33d2527fe18325878.relief",
+      "sha256": "d62704552c9bf62b3ced95ba616dcf7fb5233547e291c0b33d2527fe18325878",
+      "bytes": 706
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e7e17a7b25301e3f5c8e5d5087325c0e0c58eb55eb83dbb7fec2d155f7fb4dfe.relief",
+      "sha256": "e7e17a7b25301e3f5c8e5d5087325c0e0c58eb55eb83dbb7fec2d155f7fb4dfe",
+      "bytes": 764
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/234f1f0237b3e0c7ef79a304027f4ff0ec5883f56721e1465c2922a57f5abf05.relief",
+      "sha256": "234f1f0237b3e0c7ef79a304027f4ff0ec5883f56721e1465c2922a57f5abf05",
+      "bytes": 733
+     },
+     {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/59320c220cd501b24c7e3e95124830dcccbe8d849f9c512cc50dfe549b88e06d.relief",
+      "sha256": "59320c220cd501b24c7e3e95124830dcccbe8d849f9c512cc50dfe549b88e06d",
+      "bytes": 785
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bd10e3c8a3d6bfcfc2c467929a49ff0b8f8e0650aa94df054050c3ef2d488ec7.relief",
+      "sha256": "bd10e3c8a3d6bfcfc2c467929a49ff0b8f8e0650aa94df054050c3ef2d488ec7",
+      "bytes": 804
+     },
+     {
+      "columns": 33,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d5032701d7684cfee0dd4bf32f2939d3cdffb2747e76a634d573a7faea5e2712.relief",
+      "sha256": "d5032701d7684cfee0dd4bf32f2939d3cdffb2747e76a634d573a7faea5e2712",
+      "bytes": 800
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/566f9231fc0e1691c9c81426199f1513d96861b991760a2128850489a726eb75.relief",
+      "sha256": "566f9231fc0e1691c9c81426199f1513d96861b991760a2128850489a726eb75",
+      "bytes": 809
+     },
+     {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6b14ee99c5431a290f03752262baeda5679326277173adeb6467b7c50a087868.relief",
+      "sha256": "6b14ee99c5431a290f03752262baeda5679326277173adeb6467b7c50a087868",
+      "bytes": 749
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/57f27c5f74d531dbf413131526ef19347850000bd52ab5ac48264b0fd044b0b9.relief",
+      "sha256": "57f27c5f74d531dbf413131526ef19347850000bd52ab5ac48264b0fd044b0b9",
+      "bytes": 825
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Marimari52 (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Omaggio_a_Terragni_con_la_proiezione_di_Novocomum_sulla_Ex_Casa_del_Fascio.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Nicola Quirico (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Casa_del_Fascio_(Como)_02.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q27528891",
+   "name": "Bank of Iwate Red Brick Building",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 427693421
+    }
+   ],
+   "anchor": {
+    "lat": 39.7005174,
+    "lon": 141.1550269
+   },
+   "values": [
+    {
+     "osm": "way/427693421",
+     "anchor": [
+      39.700547,
+      141.155143
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#a4523c",
+      "cls": "brick"
+     },
+     "roof": {
+      "shape": "mansard",
+      "material": {
+       "rgb": "#5d6b66"
+      }
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -33.46,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/aa63652c558d0f9a6c1231b62db46dab4d1bd2e5889ca4a212947327ecc9a54b.schem",
+    "sha256": "aa63652c558d0f9a6c1231b62db46dab4d1bd2e5889ca4a212947327ecc9a54b",
+    "bytes": 2654,
+    "size": [
+     36,
+     27,
+     28
+    ],
+    "origin": [
+     12,
+     0,
+     25
+    ],
+    "blocks": [
+     "black_concrete",
+     "bricks",
+     "cobbled_deepslate",
+     "cobbled_deepslate_stairs",
+     "cobblestone_wall",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass_pane",
+     "iron_bars",
+     "light",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "oak_planks",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "polished_andesite_slab",
+     "polished_andesite_stairs",
+     "polished_diorite_slab",
+     "polished_diorite_stairs",
+     "polished_granite_stairs",
+     "quartz_bricks",
+     "quartz_slab",
+     "quartz_stairs",
+     "red_terracotta",
+     "stone",
+     "stone_brick_stairs",
+     "stone_bricks"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      39.7005752,
+      141.1549112
+     ],
+     [
+      39.7005439,
+      141.1549791
+     ],
+     [
+      39.7005307,
+      141.1549675
+     ],
+     [
+      39.7005057,
+      141.1550148
+     ],
+     [
+      39.7005174,
+      141.1550269
+     ],
+     [
+      39.700434,
+      141.1551898
+     ]
+    ],
+    "span": [
+     -0.39,
+     28.61
+    ],
+    "variants": [
+     {
+      "columns": 23,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/efaedc66dc9fc710da7d9dc77f53d9058ddaec5de612e5167269a74a9e0474c0.relief",
+      "sha256": "efaedc66dc9fc710da7d9dc77f53d9058ddaec5de612e5167269a74a9e0474c0",
+      "bytes": 1414
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8feaee4279bb1040d2b5ee726e30bc64bcc13de2fd13450fec936d0fd06bb2b8.relief",
+      "sha256": "8feaee4279bb1040d2b5ee726e30bc64bcc13de2fd13450fec936d0fd06bb2b8",
+      "bytes": 1472
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/df0a5da9d34cb11f4ce5b25e6b734dfc539eb4e3dfdac01bc25079ac69843aa4.relief",
+      "sha256": "df0a5da9d34cb11f4ce5b25e6b734dfc539eb4e3dfdac01bc25079ac69843aa4",
+      "bytes": 1471
+     },
+     {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ea78170a03fe4dee73a14e1d52379fa8ecefe73b7cfda922a43079b45dc46dfe.relief",
+      "sha256": "ea78170a03fe4dee73a14e1d52379fa8ecefe73b7cfda922a43079b45dc46dfe",
+      "bytes": 1501
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/32a287dc871503d3da0454c75c32cba2bac97f44134138eaf3dcc7a5c6439bae.relief",
+      "sha256": "32a287dc871503d3da0454c75c32cba2bac97f44134138eaf3dcc7a5c6439bae",
+      "bytes": 1455
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/11f8cdf7e9044254bda72f3e1224828d3210e387e842162d87fd7e7d3065db74.relief",
+      "sha256": "11f8cdf7e9044254bda72f3e1224828d3210e387e842162d87fd7e7d3065db74",
+      "bytes": 1515
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: あおもりくま,(Aomorikuma) (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Iwate_Bank_AkaRenga_IMG_8167_stitch_x6.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: @yb_woodstock (CC BY-SA 2.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Former_Morioka_Bank_Head_Office_02.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q287360",
+   "name": "Sursock Museum",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 478623062
+    }
+   ],
+   "anchor": {
+    "lat": 33.8929205,
+    "lon": 35.5161882
+   },
+   "values": [
+    {
+     "osm": "way/478623062",
+     "anchor": [
+      33.893026,
+      35.51636
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#f0f1f2",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -0.04,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/87ebd1ae280371e9f4991303bc2746c18345ec98f22fdff0408bba15b2b639b0.schem",
+    "sha256": "87ebd1ae280371e9f4991303bc2746c18345ec98f22fdff0408bba15b2b639b0",
+    "bytes": 1762,
+    "size": [
+     35,
+     32,
+     19
+    ],
+    "origin": [
+     1,
+     0,
+     17
+    ],
+    "blocks": [
+     "barrel",
+     "black_concrete",
+     "blast_furnace",
+     "dark_oak_door",
+     "dark_prismarine_stairs",
+     "diorite_wall",
+     "end_rod",
+     "glass",
+     "gray_concrete",
+     "iron_bars",
+     "iron_trapdoor",
+     "light",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "quartz_pillar",
+     "quartz_slab",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_slab",
+     "stone_brick_stairs",
+     "stone_bricks",
+     "white_concrete"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      33.8929205,
+      35.5161882
+     ],
+     [
+      33.8929203,
+      35.5165244
+     ]
+    ],
+    "span": [
+     0.28,
+     31.28
+    ],
+    "variants": [
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d92670612a0690438b9f1d9f468b09126da4acd6e44af32b1eabd22b553fdea2.relief",
+      "sha256": "d92670612a0690438b9f1d9f468b09126da4acd6e44af32b1eabd22b553fdea2",
+      "bytes": 1123
+     },
+     {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f02e8886095991adda6e0c58529ffb976663033e592f7eb6ee78198edfd5a771.relief",
+      "sha256": "f02e8886095991adda6e0c58529ffb976663033e592f7eb6ee78198edfd5a771",
+      "bytes": 1090
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8f1728655f274118352f8b6afef04c69f7504400c33699bbd1ced260a41d422c.relief",
+      "sha256": "8f1728655f274118352f8b6afef04c69f7504400c33699bbd1ced260a41d422c",
+      "bytes": 1168
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: murielkahwagi (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:The_Sursock_Museum_fa%C3%A7ade.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Bdx (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Sursock_Museum,_Beirut,_2017.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q3121408",
+   "name": "Hotel D'Angleterre",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 133045890
+    }
+   ],
+   "anchor": {
+    "lat": 55.6804956,
+    "lon": 12.5848281
+   },
+   "values": [
+    {
+     "osm": "way/133045890",
+     "anchor": [
+      55.680473,
+      12.584111
+     ],
+     "source": "photo",
+     "levels": 5,
+     "wall": {
+      "rgb": "#efece4",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "mansard",
+      "material": {
+       "rgb": "#31363b"
+      }
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -71.83,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ae64d343b838cd0df7b4be4f870cf594db96da2bda13666e06760dee44ce7ca3.schem",
+    "sha256": "ae64d343b838cd0df7b4be4f870cf594db96da2bda13666e06760dee44ce7ca3",
+    "bytes": 8129,
+    "size": [
+     60,
+     36,
+     93
+    ],
+    "origin": [
+     38,
+     0,
+     1
+    ],
+    "blocks": [
+     "acacia_trapdoor",
+     "birch_trapdoor",
+     "black_concrete",
+     "black_stained_glass",
+     "cracked_stone_bricks",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "deepslate_tile_slab",
+     "deepslate_tile_stairs",
+     "deepslate_tiles",
+     "flower_pot",
+     "gray_concrete",
+     "gray_stained_glass_pane",
+     "iron_trapdoor",
+     "light",
+     "light_gray_carpet",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "mossy_stone_bricks",
+     "pale_oak_trapdoor",
+     "polished_diorite",
+     "polished_diorite_slab",
+     "polished_diorite_stairs",
+     "polished_granite_slab",
+     "polished_granite_stairs",
+     "quartz_block",
+     "quartz_pillar",
+     "redstone_lamp",
+     "sea_lantern",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "stone",
+     "stone_brick_slab",
+     "stone_brick_wall",
+     "stone_bricks",
+     "white_wool"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      55.6803519,
+      12.5848871
+     ],
+     [
+      55.680489,
+      12.5847993
+     ],
+     [
+      55.6804956,
+      12.5848281
+     ],
+     [
+      55.6806568,
+      12.5847349
+     ],
+     [
+      55.6806529,
+      12.5847047
+     ],
+     [
+      55.6807899,
+      12.584641
+     ]
+    ],
+    "span": [
+     -0.06,
+     50.94
+    ],
+    "variants": [
+     {
+      "columns": 47,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f0128607c4754935b6ede61d65ccd606a4e8f05638bf6e6be8b51410792e221c.relief",
+      "sha256": "f0128607c4754935b6ede61d65ccd606a4e8f05638bf6e6be8b51410792e221c",
+      "bytes": 1178
+     },
+     {
+      "columns": 51,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/53517bd79212ea820737aeb0b36a8bc263382f7f86ab9de19b3f9fed8e7bec23.relief",
+      "sha256": "53517bd79212ea820737aeb0b36a8bc263382f7f86ab9de19b3f9fed8e7bec23",
+      "bytes": 1145
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Thomas Dahlstrøm Nielsen (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Hotel_d%E2%80%99Angleterre,_Kongens_Nytorv_34,_Copenhagen.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: kallerna (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Hotel_d%27Angleterre_winter_2026.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q3444329",
+   "name": "Ljubljana Town Hall",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "relation",
+     "id": 7848981
+    },
+    {
+     "type": "way",
+     "id": 615385067
+    }
+   ],
+   "anchor": {
+    "lat": 46.0499421,
+    "lon": 14.5069215
+   },
+   "values": [
+    {
+     "osm": "relation/7848981",
+     "anchor": [
+      46.049834,
+      14.507144
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#efefe9",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "gabled",
+      "orientation": "along",
+      "material": {
+       "rgb": "#5a6b5e"
+      }
+     },
+     "balconies": "some",
+     "leave_out": [
+      "way/615385067"
+     ]
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 53.62,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d1fd94820d80eb329eb0c43e182370c95180b20f3cff8f69eb7e69c45a96a8cb.schem",
+    "sha256": "d1fd94820d80eb329eb0c43e182370c95180b20f3cff8f69eb7e69c45a96a8cb",
+    "bytes": 6593,
+    "size": [
+     67,
+     34,
+     50
+    ],
+    "origin": [
+     36,
+     0,
+     1
+    ],
+    "blocks": [
+     "birch_door",
+     "black_concrete",
+     "bricks",
+     "chain",
+     "cobbled_deepslate",
+     "cobbled_deepslate_slab",
+     "cobbled_deepslate_stairs",
+     "cobblestone",
+     "cyan_terracotta",
+     "dark_oak_door",
+     "dark_oak_leaves",
+     "deepslate_tile_stairs",
+     "deepslate_tiles",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_bars",
+     "light",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "oak_fence",
+     "oak_leaves",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "polished_andesite_slab",
+     "polished_andesite_stairs",
+     "polished_diorite",
+     "polished_diorite_stairs",
+     "polished_granite_slab",
+     "polished_granite_stairs",
+     "quartz_block",
+     "smooth_quartz",
+     "smooth_quartz_stairs",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "spruce_log",
+     "spruce_planks",
+     "spruce_slab",
+     "spruce_stairs",
+     "stone",
+     "stone_brick_slab",
+     "stone_bricks"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      46.0499421,
+      14.5069215
+     ],
+     [
+      46.0498476,
+      14.5068219
+     ]
+    ],
+    "span": [
+     -0.46,
+     12.54
+    ],
+    "variants": [
+     {
+      "columns": 13,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/08f78e16c6150ce2ac2937c5819d38d6c0f31507458848a3a7666da982174b97.relief",
+      "sha256": "08f78e16c6150ce2ac2937c5819d38d6c0f31507458848a3a7666da982174b97",
+      "bytes": 1110
+     },
+     {
+      "columns": 14,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e18693f19b7a996974c5d78eb29ab3dbfbb65d3bc637e04ce1a5057fdc200735.relief",
+      "sha256": "e18693f19b7a996974c5d78eb29ab3dbfbb65d3bc637e04ce1a5057fdc200735",
+      "bytes": 1155
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Berthold Werner (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Ljubljana_BW_2014-10-09_11-34-41.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Leonhard Lenz (CC0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Mestna_ob%C4%8Dina_Ljubljana_2026-01-21_02.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q404416",
+   "name": "Stockholm Stock Exchange Building",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "relation",
+     "id": 255059
+    },
+    {
+     "type": "way",
+     "id": 1552920082
+    },
+    {
+     "type": "way",
+     "id": 1552920083
+    },
+    {
+     "type": "relation",
+     "id": 21289109
+    }
+   ],
+   "anchor": {
+    "lat": 59.3251524,
+    "lon": 18.0706483
+   },
+   "values": [
+    {
+     "osm": "relation/255059",
+     "anchor": [
+      59.325305,
+      18.070737
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#f2b48c",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "leave_out": [
+      "way/1552920082",
+      "way/1552920083",
+      "relation/21289109"
+     ]
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 14.8,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/64324ec752a206e981c3727b9769b9f3d2696eab238bd2334dc5958aae71f751.schem",
+    "sha256": "64324ec752a206e981c3727b9769b9f3d2696eab238bd2334dc5958aae71f751",
+    "bytes": 3330,
+    "size": [
+     58,
+     35,
+     42
+    ],
+    "origin": [
+     21,
+     0,
+     37
+    ],
+    "blocks": [
+     "barrel",
+     "black_concrete",
+     "blast_furnace",
+     "cobblestone_wall",
+     "cracked_stone_bricks",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "diorite_wall",
+     "end_rod",
+     "gray_concrete",
+     "grindstone",
+     "iron_block",
+     "iron_trapdoor",
+     "light",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "mossy_stone_bricks",
+     "pale_oak_trapdoor",
+     "polished_blackstone_pressure_plate",
+     "quartz_bricks",
+     "quartz_pillar",
+     "quartz_slab",
+     "quartz_stairs",
+     "sandstone",
+     "smooth_sandstone",
+     "smooth_sandstone_slab",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "spruce_trapdoor",
+     "stone",
+     "stone_brick_stairs",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_stairs",
+     "waxed_oxidized_copper",
+     "white_concrete",
+     "white_terracotta"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      59.3251278,
+      18.0703807
+     ],
+     [
+      59.3251657,
+      18.0706398
+     ],
+     [
+      59.3251524,
+      18.0706483
+     ],
+     [
+      59.3251888,
+      18.0709164
+     ],
+     [
+      59.3252007,
+      18.0709082
+     ],
+     [
+      59.3252348,
+      18.0711663
+     ]
+    ],
+    "span": [
+     -0.04,
+     45.96
+    ],
+    "variants": [
+     {
+      "columns": 40,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/025c50f858442c938a9da19926ea7a831770bc5cf20cda2a2131fec8feb079c9.relief",
+      "sha256": "025c50f858442c938a9da19926ea7a831770bc5cf20cda2a2131fec8feb079c9",
+      "bytes": 1381
+     },
+     {
+      "columns": 42,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f63ef7f7606ed92044f033e56b32f799a180c333fd9335d19a56602be3cdc186.relief",
+      "sha256": "f63ef7f7606ed92044f033e56b32f799a180c333fd9335d19a56602be3cdc186",
+      "bytes": 1414
+     },
+     {
+      "columns": 44,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/dabe9ede0b70cf35af955ba17e425114bce32e4b66a5e3aac96ce95f81b1933d.relief",
+      "sha256": "dabe9ede0b70cf35af955ba17e425114bce32e4b66a5e3aac96ce95f81b1933d",
+      "bytes": 1446
+     },
+     {
+      "columns": 45,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2b900731dd795eefb3bdb2bb867bb1cc53267a8ceb32b1a2f51ebddcf5df431a.relief",
+      "sha256": "2b900731dd795eefb3bdb2bb867bb1cc53267a8ceb32b1a2f51ebddcf5df431a",
+      "bytes": 1451
+     },
+     {
+      "columns": 46,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/613217900f19afc2d5e3e066853e08e13c93743e6f7a5272d7003dc31924b504.relief",
+      "sha256": "613217900f19afc2d5e3e066853e08e13c93743e6f7a5272d7003dc31924b504",
+      "bytes": 1368
+     },
+     {
+      "columns": 47,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/25961a56a730d5974a901592e8c56004d0bb5e8cd546c44e14f4b3042e66e6f4.relief",
+      "sha256": "25961a56a730d5974a901592e8c56004d0bb5e8cd546c44e14f4b3042e66e6f4",
+      "bytes": 1491
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Paasikivi (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:StockholmStockExchangeBuilding_01.JPG"
+    },
+    {
+     "text": "Photo used to describe the building: Bahnfrend (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:B%C3%B6rshuset,_Stockholm,_2019_(01).jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q4348433",
+   "name": "Casa de la Panadería",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 254145873
+    },
+    {
+     "type": "way",
+     "id": 435193719
+    },
+    {
+     "type": "way",
+     "id": 435193720
+    },
+    {
+     "type": "way",
+     "id": 435193748
+    },
+    {
+     "type": "way",
+     "id": 435193750
+    },
+    {
+     "type": "way",
+     "id": 435193752
+    },
+    {
+     "type": "way",
+     "id": 435193754
+    },
+    {
+     "type": "way",
+     "id": 435193755
+    },
+    {
+     "type": "way",
+     "id": 435193757
+    },
+    {
+     "type": "way",
+     "id": 1503537939
+    }
+   ],
+   "anchor": {
+    "lat": 40.4157735,
+    "lon": -3.707597
+   },
+   "values": [
+    {
+     "osm": "way/254145873",
+     "anchor": [
+      40.41588,
+      -3.707405
+     ],
+     "source": "photo",
+     "levels": 4,
+     "wall": {
+      "rgb": "#c89b73",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "hipped",
+      "material": {
+       "rgb": "#3a3f47"
+      }
+     },
+     "balconies": "some",
+     "leave_out": [
+      "way/435193719",
+      "way/435193720",
+      "way/435193748",
+      "way/435193750",
+      "way/435193752",
+      "way/435193754",
+      "way/435193755",
+      "way/435193757",
+      "way/1503537939"
+     ]
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 3.56,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/690d5ce0664ad6cca6f26e6c98cdc818761fb37cb91be300d221606d2f88fe51.schem",
+    "sha256": "690d5ce0664ad6cca6f26e6c98cdc818761fb37cb91be300d221606d2f88fe51",
+    "bytes": 3030,
+    "size": [
+     45,
+     50,
+     27
+    ],
+    "origin": [
+     6,
+     0,
+     23
+    ],
+    "blocks": [
+     "black_concrete",
+     "cobbled_deepslate",
+     "cobbled_deepslate_slab",
+     "cobbled_deepslate_stairs",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "deepslate_tile_slab",
+     "deepslate_tile_stairs",
+     "deepslate_tiles",
+     "glass",
+     "granite_stairs",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_bars",
+     "light",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "mud_bricks",
+     "pale_oak_trapdoor",
+     "polished_diorite_slab",
+     "polished_diorite_stairs",
+     "polished_granite_slab",
+     "quartz_bricks",
+     "quartz_slab",
+     "quartz_stairs",
+     "smooth_quartz",
+     "smooth_sandstone",
+     "smooth_sandstone_stairs",
+     "stone",
+     "stone_bricks",
+     "stone_stairs",
+     "waxed_oxidized_copper",
+     "waxed_oxidized_cut_copper_stairs",
+     "white_terracotta"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      40.4157674,
+      -3.7076673
+     ],
+     [
+      40.4157702,
+      -3.7075966
+     ],
+     [
+      40.4157735,
+      -3.707597
+     ],
+     [
+      40.4157913,
+      -3.7072241
+     ],
+     [
+      40.4157869,
+      -3.7072237
+     ],
+     [
+      40.4157901,
+      -3.7071541
+     ]
+    ],
+    "span": [
+     0.27,
+     43.27
+    ],
+    "variants": [
+     {
+      "columns": 41,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/acbadb430e6e5894293cd2a12d5a3676a5da874ce39bafebfac40a29ca0975a7.relief",
+      "sha256": "acbadb430e6e5894293cd2a12d5a3676a5da874ce39bafebfac40a29ca0975a7",
+      "bytes": 1534
+     },
+     {
+      "columns": 42,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/61a8792302d2d98aa4fd5bb2d3eb300cbd0c255d353077237c2811f9e5e5b169.relief",
+      "sha256": "61a8792302d2d98aa4fd5bb2d3eb300cbd0c255d353077237c2811f9e5e5b169",
+      "bytes": 1542
+     },
+     {
+      "columns": 43,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5e433d84d05a8fff5b50d9c3a32f8097948ab74fa2df8b9c7f72945a296d810c.relief",
+      "sha256": "5e433d84d05a8fff5b50d9c3a32f8097948ab74fa2df8b9c7f72945a296d810c",
+      "bytes": 1594
+     },
+     {
+      "columns": 44,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/17dad43758a24010892422b548d61ea4c348715839ca505e8a68067409087af3.relief",
+      "sha256": "17dad43758a24010892422b548d61ea4c348715839ca505e8a68067409087af3",
+      "bytes": 1562
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: 2macia22 (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Painted_Building_in_Plaza_Mayor.JPG"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q4710411",
+   "name": "Albert Hall Museum",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 229590208
+    }
+   ],
+   "anchor": {
+    "lat": 26.9118921,
+    "lon": 75.8196657
+   },
+   "values": [
+    {
+     "osm": "way/229590208",
+     "anchor": [
+      26.911767,
+      75.819482
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#e6d6b4",
+      "cls": "stone"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -12.72,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3acf612aa4af66f17f3ba78039e5b82a94239ae6046fa463a068122f4cb86cf8.schem",
+    "sha256": "3acf612aa4af66f17f3ba78039e5b82a94239ae6046fa463a068122f4cb86cf8",
+    "bytes": 5050,
+    "size": [
+     70,
+     37,
+     58
+    ],
+    "origin": [
+     47,
+     0,
+     0
+    ],
+    "blocks": [
+     "acacia_leaves",
+     "andesite_wall",
+     "barrel",
+     "black_concrete",
+     "blue_wool",
+     "cauldron",
+     "cobblestone_wall",
+     "cut_sandstone",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "diorite_wall",
+     "end_rod",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_bars",
+     "iron_block",
+     "iron_trapdoor",
+     "light",
+     "light_gray_carpet",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "pale_oak_trapdoor",
+     "polished_blackstone_pressure_plate",
+     "polished_blackstone_slab",
+     "quartz_bricks",
+     "quartz_slab",
+     "quartz_stairs",
+     "smoker",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_bricks",
+     "stone_pressure_plate",
+     "stone_stairs"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      26.9117917,
+      75.8198666
+     ],
+     [
+      26.9118071,
+      75.8197908
+     ],
+     [
+      26.9117898,
+      75.8197863
+     ],
+     [
+      26.9118079,
+      75.8196968
+     ],
+     [
+      26.9118266,
+      75.8197016
+     ],
+     [
+      26.9118367,
+      75.8196517
+     ],
+     [
+      26.9118921,
+      75.8196657
+     ],
+     [
+      26.9119385,
+      75.8194367
+     ],
+     [
+      26.9118851,
+      75.8194231
+     ],
+     [
+      26.9118955,
+      75.8193717
+     ],
+     [
+      26.9118785,
+      75.8193674
+     ],
+     [
+      26.9118975,
+      75.8192736
+     ],
+     [
+      26.9119227,
+      75.81928
+     ],
+     [
+      26.9119385,
+      75.8192021
+     ]
+    ],
+    "span": [
+     0.4,
+     67.4
+    ],
+    "variants": [
+     {
+      "columns": 67,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/80b41782fdd1cb7a363ef0f364bc01cb372d31bf0ee189f43cc1b3fb041eda2b.relief",
+      "sha256": "80b41782fdd1cb7a363ef0f364bc01cb372d31bf0ee189f43cc1b3fb041eda2b",
+      "bytes": 1735
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Suman Dowerah (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Albert_Hall_Museum,_Jaipur,_Rajasthan.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Anjaliup79 (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Albert_Hall_museum,_Jaipur.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q4929255",
+   "name": "Blue House",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 405793051
+    }
+   ],
+   "anchor": {
+    "lat": 22.2739805,
+    "lon": 114.1741127
+   },
+   "values": [
+    {
+     "osm": "way/405793051",
+     "anchor": [
+      22.273905,
+      114.174098
+     ],
+     "source": "photo",
+     "levels": 4,
+     "wall": {
+      "rgb": "#3f6fa3",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 68.93,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0cfdef519687cd9a4303ad2ff447a18f33adb353635b6830c83cc4e0ba6401e5.schem",
+    "sha256": "0cfdef519687cd9a4303ad2ff447a18f33adb353635b6830c83cc4e0ba6401e5",
+    "bytes": 1824,
+    "size": [
+     25,
+     26,
+     17
+    ],
+    "origin": [
+     19,
+     0,
+     1
+    ],
+    "blocks": [
+     "black_concrete",
+     "cauldron",
+     "cobbled_deepslate",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "dark_prismarine_stairs",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_bars",
+     "jungle_trapdoor",
+     "light",
+     "light_blue_concrete",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "oak_leaves",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "polished_blackstone",
+     "potted_allium",
+     "quartz_pillar",
+     "quartz_slab",
+     "quartz_stairs",
+     "smoker",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_stairs",
+     "stone_bricks",
+     "white_concrete",
+     "white_wool"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      22.2739805,
+      114.1741127
+     ],
+     [
+      22.2738385,
+      114.174054
+     ]
+    ],
+    "span": [
+     -0.4,
+     16.6
+    ],
+    "variants": [
+     {
+      "columns": 15,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d4086d345fc05d11d5f285451baf946c92471d05a4253fc6589130b3f4a1f47d.relief",
+      "sha256": "d4086d345fc05d11d5f285451baf946c92471d05a4253fc6589130b3f4a1f47d",
+      "bytes": 753
+     },
+     {
+      "columns": 16,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/614717016b795987c073d8e6c89db16e04a654b5bc0cf8a128daaef0c0367867.relief",
+      "sha256": "614717016b795987c073d8e6c89db16e04a654b5bc0cf8a128daaef0c0367867",
+      "bytes": 784
+     },
+     {
+      "columns": 17,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cb18266bee689ef622f0c5da3defb6b9f7fc12abc30a300eefaed5df396c9f5f.relief",
+      "sha256": "cb18266bee689ef622f0c5da3defb6b9f7fc12abc30a300eefaed5df396c9f5f",
+      "bytes": 751
+     },
+     {
+      "columns": 18,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c30566dd722883ca86df311aa6b8958b9bb66c91d37ecb5f7dab179f209b18de.relief",
+      "sha256": "c30566dd722883ca86df311aa6b8958b9bb66c91d37ecb5f7dab179f209b18de",
+      "bytes": 812
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Asatsuyu2022 (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Exterior_of_Blue_House.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Prosperity Horizons (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Blue_House,_Hong_Kong.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q5056137",
+   "name": "Cecil Hotel",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 110658142
+    }
+   ],
+   "anchor": {
+    "lat": 31.2005987,
+    "lon": 29.8986471
+   },
+   "values": [
+    {
+     "osm": "way/110658142",
+     "anchor": [
+      31.20071,
+      29.89843
+     ],
+     "source": "photo",
+     "levels": 6,
+     "wall": {
+      "rgb": "#ece6da",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -69.8,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d4ef25ec1e470dabba7754e4040a0e309eb3ad3204045df62207c41f3f9f1b88.schem",
+    "sha256": "d4ef25ec1e470dabba7754e4040a0e309eb3ad3204045df62207c41f3f9f1b88",
+    "bytes": 2417,
+    "size": [
+     41,
+     37,
+     33
+    ],
+    "origin": [
+     39,
+     0,
+     1
+    ],
+    "blocks": [
+     "andesite_wall",
+     "barrel",
+     "black_concrete",
+     "calcite",
+     "cauldron",
+     "cobblestone_wall",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass",
+     "grindstone",
+     "iron_bars",
+     "iron_trapdoor",
+     "light",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "polished_blackstone",
+     "polished_blackstone_pressure_plate",
+     "polished_diorite",
+     "polished_diorite_slab",
+     "quartz_block",
+     "quartz_pillar",
+     "redstone_lamp",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_stairs",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_pressure_plate",
+     "white_wool"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      31.2005987,
+      29.8986471
+     ],
+     [
+      31.2009152,
+      29.8985119
+     ]
+    ],
+    "span": [
+     0.13,
+     37.13
+    ],
+    "variants": [
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c772e9400374d67c529033a88a8b533a01a025fe4c146db7bf5bf8c5b7565f20.relief",
+      "sha256": "c772e9400374d67c529033a88a8b533a01a025fe4c146db7bf5bf8c5b7565f20",
+      "bytes": 1312
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/006100ad1b1130080cef39caf26533eab927e2ff3a40312e3d5ad9d957034b52.relief",
+      "sha256": "006100ad1b1130080cef39caf26533eab927e2ff3a40312e3d5ad9d957034b52",
+      "bytes": 1345
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b075096916101c824a4fe6e821695beccfc1b3bbad1e24db85522a33022740c9.relief",
+      "sha256": "b075096916101c824a4fe6e821695beccfc1b3bbad1e24db85522a33022740c9",
+      "bytes": 1425
+     },
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/535dccca7920cecfa6924359afd9d962f2b230d366c779a6a7bbd68b23497964.relief",
+      "sha256": "535dccca7920cecfa6924359afd9d962f2b230d366c779a6a7bbd68b23497964",
+      "bytes": 1382
+     },
+     {
+      "columns": 38,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/994f7a42aef38c25f43abaa5ddbe34597d015070a9e5a1277de947072a8536c4.relief",
+      "sha256": "994f7a42aef38c25f43abaa5ddbe34597d015070a9e5a1277de947072a8536c4",
+      "bytes": 1477
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Jerrye & Roy Klotz, MD (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:CECIL_HOTEL,_ALEXANDRIA,_EGYPT.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Abdelrhman 1990 (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Cecil_Alexandria_hotel.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q5061355",
+   "name": "Edinburgh Central Library",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 42121790
+    }
+   ],
+   "anchor": {
+    "lat": 55.9481206,
+    "lon": -3.1926473
+   },
+   "values": [
+    {
+     "osm": "way/42121790",
+     "anchor": [
+      55.948318,
+      -3.192473
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#8f8a7d",
+      "cls": "stone"
+     },
+     "roof": {
+      "shape": "hipped",
+      "material": {
+       "rgb": "#4d4d4d"
+      }
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 18.19,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5cf1af25473579ff34d2897aa890e5a0730ca32b4fae3a704950926c2a5a2f49.schem",
+    "sha256": "5cf1af25473579ff34d2897aa890e5a0730ca32b4fae3a704950926c2a5a2f49",
+    "bytes": 3004,
+    "size": [
+     39,
+     40,
+     31
+    ],
+    "origin": [
+     3,
+     0,
+     30
+    ],
+    "blocks": [
+     "andesite_wall",
+     "black_concrete",
+     "cobbled_deepslate",
+     "cobbled_deepslate_slab",
+     "cobbled_deepslate_stairs",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "deepslate_tile_slab",
+     "deepslate_tile_stairs",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_bars",
+     "light",
+     "light_gray_carpet",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "polished_andesite_slab",
+     "polished_andesite_stairs",
+     "polished_deepslate",
+     "polished_deepslate_slab",
+     "polished_deepslate_stairs",
+     "polished_diorite_stairs",
+     "smooth_quartz_stairs",
+     "stone",
+     "stone_brick_slab",
+     "stone_brick_stairs",
+     "stone_brick_wall",
+     "stone_bricks",
+     "white_wool"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      55.9481206,
+      -3.1926473
+     ],
+     [
+      55.9482026,
+      -3.1922048
+     ]
+    ],
+    "span": [
+     -0.48,
+     28.52
+    ],
+    "variants": [
+     {
+      "columns": 23,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bc3facb9e9b4be57dfee11b370d566e07b4c662f9559f288c16e00f4b3835dc4.relief",
+      "sha256": "bc3facb9e9b4be57dfee11b370d566e07b4c662f9559f288c16e00f4b3835dc4",
+      "bytes": 1109
+     },
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8cae923a4c42d2c4762dafc1e18ec8f537d90cb4dc087aa144a4d589f8fce67b.relief",
+      "sha256": "8cae923a4c42d2c4762dafc1e18ec8f537d90cb4dc087aa144a4d589f8fce67b",
+      "bytes": 1152
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d4b57f4332bd0904e3f772855bb0247b3fb4dee5729b97b10fb751d79624e609.relief",
+      "sha256": "d4b57f4332bd0904e3f772855bb0247b3fb4dee5729b97b10fb751d79624e609",
+      "bytes": 1109
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/19cfb2f3e1778ab05b3e1a9842107a6be31c18425b26a1d0f4142c1902d7ab8a.relief",
+      "sha256": "19cfb2f3e1778ab05b3e1a9842107a6be31c18425b26a1d0f4142c1902d7ab8a",
+      "bytes": 1138
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b11626328adbe6099357c58eb1e4146c981df3c6859ec98929eeb232b2d455a9.relief",
+      "sha256": "b11626328adbe6099357c58eb1e4146c981df3c6859ec98929eeb232b2d455a9",
+      "bytes": 1150
+     },
+     {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f621f0789fdc0874d41a94122827faf99a452ae066b8e8fa246ae55d2acb13d7.relief",
+      "sha256": "f621f0789fdc0874d41a94122827faf99a452ae066b8e8fa246ae55d2acb13d7",
+      "bytes": 1161
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cf57ff830919489aa4e9908a980e3f1257887a9fb178ab1b863d0ec20cccc4df.relief",
+      "sha256": "cf57ff830919489aa4e9908a980e3f1257887a9fb178ab1b863d0ec20cccc4df",
+      "bytes": 1115
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/9ab05b4358b07fcba81132b6947259ae034707fe6e9c19f2fa5b7113f0a29b25.relief",
+      "sha256": "9ab05b4358b07fcba81132b6947259ae034707fe6e9c19f2fa5b7113f0a29b25",
+      "bytes": 1170
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Garyjohlc (CC BY 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:CarnegielibraryEdinburghScotland.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Brian McNeil (CC BY 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Central_Library_Edinburgh_pano3.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q5196138",
+   "name": "Curzon Hall",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 264272612
+    }
+   ],
+   "anchor": {
+    "lat": 23.7272153,
+    "lon": 90.4023922
+   },
+   "values": [
+    {
+     "osm": "way/264272612",
+     "anchor": [
+      23.727373,
+      90.401918
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#9c4a2f",
+      "cls": "brick"
+     },
+     "roof": {
+      "shape": "flat"
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 89.89,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1ed43873cab753fe4ba242f1fb6ecfee18ec1a682be4ce2b42b068e0945fe530.schem",
+    "sha256": "1ed43873cab753fe4ba242f1fb6ecfee18ec1a682be4ce2b42b068e0945fe530",
+    "bytes": 5315,
+    "size": [
+     51,
+     30,
+     96
+    ],
+    "origin": [
+     8,
+     0,
+     95
+    ],
+    "blocks": [
+     "barrel",
+     "black_concrete",
+     "black_stained_glass",
+     "blue_wool",
+     "bricks",
+     "cauldron",
+     "cobblestone",
+     "cracked_stone_bricks",
+     "dark_oak_door",
+     "diorite_wall",
+     "end_rod",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_block",
+     "iron_trapdoor",
+     "jungle_leaves",
+     "light",
+     "light_gray_carpet",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "mossy_cobblestone",
+     "mossy_stone_bricks",
+     "oak_leaves",
+     "pale_oak_trapdoor",
+     "polished_blackstone_pressure_plate",
+     "polished_diorite",
+     "polished_diorite_slab",
+     "polished_diorite_stairs",
+     "polished_granite",
+     "polished_granite_slab",
+     "polished_granite_stairs",
+     "quartz_pillar",
+     "smoker",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "spruce_trapdoor",
+     "stone",
+     "stone_brick_slab",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_pressure_plate"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      23.7272153,
+      90.4023922
+     ],
+     [
+      23.7274552,
+      90.4023927
+     ]
+    ],
+    "span": [
+     0.37,
+     26.37
+    ],
+    "variants": [
+     {
+      "columns": 22,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/118d07848b008e899121a0d1ec8f0e8e89692c5dee19c1dcbdde5bca5ed0a950.relief",
+      "sha256": "118d07848b008e899121a0d1ec8f0e8e89692c5dee19c1dcbdde5bca5ed0a950",
+      "bytes": 1165
+     },
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8020a281a3d996e92acf9fb84e02b9983d89125e08746ac2fd5d3cd63b723087.relief",
+      "sha256": "8020a281a3d996e92acf9fb84e02b9983d89125e08746ac2fd5d3cd63b723087",
+      "bytes": 1220
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/509476e5c040d82cd51271d84975a470f08bfff07c41df00db8aaa37ac04a479.relief",
+      "sha256": "509476e5c040d82cd51271d84975a470f08bfff07c41df00db8aaa37ac04a479",
+      "bytes": 1209
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: PronabDU (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Dept_Of_Chemistry.JPG"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q53211",
+   "name": "former Poznań Town Hall",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 30611684
+    },
+    {
+     "type": "way",
+     "id": 245877504
+    },
+    {
+     "type": "way",
+     "id": 245877505
+    },
+    {
+     "type": "way",
+     "id": 245877507
+    },
+    {
+     "type": "way",
+     "id": 245877510
+    }
+   ],
+   "anchor": {
+    "lat": 52.4084776,
+    "lon": 16.9340273
+   },
+   "values": [
+    {
+     "osm": "way/30611684",
+     "anchor": [
+      52.408568,
+      16.934033
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#e6dcc6",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "leave_out": [
+      "way/245877504",
+      "way/245877505",
+      "way/245877507",
+      "way/245877510"
+     ]
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -18.0,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/24ff9f4449a60638be58b5a5ffc3aad8cb161705204f4bec534310ec8004c949.schem",
+    "sha256": "24ff9f4449a60638be58b5a5ffc3aad8cb161705204f4bec534310ec8004c949",
+    "bytes": 2915,
+    "size": [
+     39,
+     62,
+     24
+    ],
+    "origin": [
+     24,
+     0,
+     20
+    ],
+    "blocks": [
+     "barrel",
+     "black_concrete",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "deepslate_tile_stairs",
+     "deepslate_tiles",
+     "diorite_wall",
+     "end_rod",
+     "gray_concrete",
+     "grindstone",
+     "iron_bars",
+     "iron_trapdoor",
+     "light",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "polished_andesite",
+     "quartz_bricks",
+     "quartz_pillar",
+     "quartz_slab",
+     "quartz_stairs",
+     "sandstone",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_sandstone",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "spruce_trapdoor",
+     "stone",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_stairs"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      52.4085364,
+      16.9337256
+     ],
+     [
+      52.4085062,
+      16.9338776
+     ],
+     [
+      52.4084983,
+      16.9338733
+     ],
+     [
+      52.4084891,
+      16.9339192
+     ],
+     [
+      52.4084978,
+      16.9339238
+     ],
+     [
+      52.4084865,
+      16.9339805
+     ],
+     [
+      52.408475,
+      16.9339743
+     ],
+     [
+      52.4084657,
+      16.934021
+     ],
+     [
+      52.4084776,
+      16.9340273
+     ],
+     [
+      52.4084537,
+      16.934147
+     ],
+     [
+      52.4084418,
+      16.9341406
+     ],
+     [
+      52.408428,
+      16.9342101
+     ]
+    ],
+    "span": [
+     0.08,
+     35.08
+    ],
+    "variants": [
+     {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4100f1fdd22b0e7f6615e3ae171f05de1f12eef759232e48ff8ead327aa18189.relief",
+      "sha256": "4100f1fdd22b0e7f6615e3ae171f05de1f12eef759232e48ff8ead327aa18189",
+      "bytes": 1625
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ed65087e1e8e700e58e3fe02ee4996664dfb348e1f1f852ce834b6d2081c55db.relief",
+      "sha256": "ed65087e1e8e700e58e3fe02ee4996664dfb348e1f1f852ce834b6d2081c55db",
+      "bytes": 1645
+     },
+     {
+      "columns": 33,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/449caeb605b27e93aa602950406320a4af5d8c097702069b5bdcffcb8db0ea4d.relief",
+      "sha256": "449caeb605b27e93aa602950406320a4af5d8c097702069b5bdcffcb8db0ea4d",
+      "bytes": 1643
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f5fb5e3bab4614582fd4398a440f5d2693e7f6385c405c0c45c57ef0b9029d4a.relief",
+      "sha256": "f5fb5e3bab4614582fd4398a440f5d2693e7f6385c405c0c45c57ef0b9029d4a",
+      "bytes": 1653
+     },
+     {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d0ee3c2a19b61d6ace7de26dc46529ff1ed61c69a4529adbe9a016a6474df044.relief",
+      "sha256": "d0ee3c2a19b61d6ace7de26dc46529ff1ed61c69a4529adbe9a016a6474df044",
+      "bytes": 1708
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2429165da9d427110fdd7390cefe6191a70a384530fe7da1a2865c0d8770c7bf.relief",
+      "sha256": "2429165da9d427110fdd7390cefe6191a70a384530fe7da1a2865c0d8770c7bf",
+      "bytes": 1677
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: A.Savin (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Poznan_10-2013_img10_Town_hall.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Leandro Neumann Ciuffo (CC BY 2.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Colorful_Narrow_traders_houses_(6296244132).jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q5957873",
+   "name": "Amir Chakhmaq Square",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 383427625
+    }
+   ],
+   "anchor": {
+    "lat": 31.8933083,
+    "lon": 54.369591
+   },
+   "values": [
+    {
+     "osm": "way/383427625",
+     "anchor": [
+      31.893381,
+      54.369474
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#cdaa7d",
+      "cls": "brick"
+     },
+     "roof": {
+      "shape": "flat"
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -42.77,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/205d4ee521d8d884a4e25921333136d977b26f65d32ed7dfc79993f0deaa2c81.schem",
+    "sha256": "205d4ee521d8d884a4e25921333136d977b26f65d32ed7dfc79993f0deaa2c81",
+    "bytes": 635,
+    "size": [
+     37,
+     15,
+     7
+    ],
+    "origin": [
+     35,
+     0,
+     2
+    ],
+    "blocks": [
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "light_gray_concrete",
+     "polished_diorite_stairs",
+     "sandstone",
+     "sandstone_wall",
+     "smooth_sandstone_stairs",
+     "stone_bricks"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      31.8933083,
+      54.369591
+     ],
+     [
+      31.8935114,
+      54.3693342
+     ]
+    ],
+    "span": [
+     -0.03,
+     32.97
+    ],
+    "variants": [
+     {
+      "columns": 33,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/954329303b01e6d8579d5b7173e3be6be39d864dfdaaa2533a89e80d182adfe8.relief",
+      "sha256": "954329303b01e6d8579d5b7173e3be6be39d864dfdaaa2533a89e80d182adfe8",
+      "bytes": 591
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8c9aa90fedc3ca1a6544783aad4e8c72ddf6597ffc77dd0d481eb4801cccf3f0.relief",
+      "sha256": "8c9aa90fedc3ca1a6544783aad4e8c72ddf6597ffc77dd0d481eb4801cccf3f0",
+      "bytes": 663
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Petr Adam Dohnálek (CC BY-SA 3.0 cz), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Amir_Chakmaq_Complex_(Yazd)_002.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: مهدی خبره دست (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:%D8%A7%D9%85%DB%8C%D8%B1_%DA%86%D9%82%D9%85%D8%A7%D9%82_(cropped).jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q6392606",
+   "name": "Kenya National Archives",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 78308386
+    },
+    {
+     "type": "way",
+     "id": 1559159598
+    }
+   ],
+   "anchor": {
+    "lat": -1.2848783,
+    "lon": 36.8257113
+   },
+   "values": [
+    {
+     "osm": "way/78308386",
+     "anchor": [
+      -1.284932,
+      36.825958
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#e6d49a",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -62.82,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e91a08363afd0c86042ff2c7d48688ab5bc6154d10df2a6ec1f939b83573cce4.schem",
+    "sha256": "e91a08363afd0c86042ff2c7d48688ab5bc6154d10df2a6ec1f939b83573cce4",
+    "bytes": 3497,
+    "size": [
+     65,
+     26,
+     38
+    ],
+    "origin": [
+     14,
+     0,
+     36
+    ],
+    "blocks": [
+     "black_concrete",
+     "cut_sandstone_slab",
+     "cyan_terracotta",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "end_rod",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_bars",
+     "iron_door",
+     "iron_trapdoor",
+     "light",
+     "light_gray_carpet",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "moss_block",
+     "oak_door",
+     "pale_oak_trapdoor",
+     "polished_blackstone_pressure_plate",
+     "polished_blackstone_slab",
+     "sandstone",
+     "smoker",
+     "smooth_sandstone",
+     "smooth_sandstone_slab",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_stairs",
+     "stone_bricks",
+     "stone_pressure_plate",
+     "white_concrete"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      -1.2848783,
+      36.8257113
+     ],
+     [
+      -1.2851632,
+      36.8258566
+     ]
+    ],
+    "span": [
+     -0.22,
+     35.78
+    ],
+    "variants": [
+     {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7a131e366fd198bb93b53589fe7185e57ed13611fc4e02417f28e1bd2ada62d4.relief",
+      "sha256": "7a131e366fd198bb93b53589fe7185e57ed13611fc4e02417f28e1bd2ada62d4",
+      "bytes": 814
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c7f68345d66f5967fee24ad34685a2c504961ca7307a45379db796b599eb38bc.relief",
+      "sha256": "c7f68345d66f5967fee24ad34685a2c504961ca7307a45379db796b599eb38bc",
+      "bytes": 833
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8d61e4d9b833b0991e1c5ce5e7d3818de484685fb7647615631c797f28d4e3d1.relief",
+      "sha256": "8d61e4d9b833b0991e1c5ce5e7d3818de484685fb7647615631c797f28d4e3d1",
+      "bytes": 855
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/72e34df673d396303443f533844323833bff1ceebec67338c613075b4006c9c3.relief",
+      "sha256": "72e34df673d396303443f533844323833bff1ceebec67338c613075b4006c9c3",
+      "bytes": 882
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/39d12e8c7477c2fe3bf7d53c84d78c6ca2c2fc53fb4becc9d7c51e6d45b51275.relief",
+      "sha256": "39d12e8c7477c2fe3bf7d53c84d78c6ca2c2fc53fb4becc9d7c51e6d45b51275",
+      "bytes": 859
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Jorge Láscar from Australia (CC BY 2.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Lascar_Kenya_National_Archives_building_(4540823420).jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Francis Akuka for the Wikimedia Foundation (CC0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Kenyan_National_Archive.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q694760",
+   "name": "Looshaus",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 107222887
+    }
+   ],
+   "anchor": {
+    "lat": 48.208315,
+    "lon": 16.3665902
+   },
+   "values": [
+    {
+     "osm": "way/107222887",
+     "anchor": [
+      48.208316,
+      16.366703
+     ],
+     "source": "photo",
+     "levels": 6,
+     "wall": {
+      "rgb": "#f0efe8",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "hipped",
+      "material": {
+       "rgb": "#6fa89a"
+      }
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -11.15,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/caf2b73922744d23e8c2bdd4d5a4e1cfe99bfda87d47ad4e8525c84a8d7f49a3.schem",
+    "sha256": "caf2b73922744d23e8c2bdd4d5a4e1cfe99bfda87d47ad4e8525c84a8d7f49a3",
+    "bytes": 2458,
+    "size": [
+     42,
+     33,
+     37
+    ],
+    "origin": [
+     18,
+     0,
+     35
+    ],
+    "blocks": [
+     "birch_door",
+     "black_concrete",
+     "blast_furnace",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "end_rod",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_trapdoor",
+     "light",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "polished_diorite",
+     "polished_diorite_slab",
+     "polished_diorite_stairs",
+     "polished_granite_slab",
+     "quartz_pillar",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_sandstone",
+     "smooth_stone",
+     "stone",
+     "stone_brick_stairs",
+     "stone_brick_wall",
+     "stone_bricks",
+     "white_concrete"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      48.208315,
+      16.3665902
+     ],
+     [
+      48.2082847,
+      16.3668192
+     ]
+    ],
+    "span": [
+     0.1,
+     17.1
+    ],
+    "variants": [
+     {
+      "columns": 15,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/867a1cb6056162e882f12d83a93b9bd6017351355051049eb048d3613326ef52.relief",
+      "sha256": "867a1cb6056162e882f12d83a93b9bd6017351355051049eb048d3613326ef52",
+      "bytes": 660
+     },
+     {
+      "columns": 16,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2d0185811d913b99ce1960b642537feea4601478162d3dc9eb6f61058b69b74f.relief",
+      "sha256": "2d0185811d913b99ce1960b642537feea4601478162d3dc9eb6f61058b69b74f",
+      "bytes": 687
+     },
+     {
+      "columns": 17,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f7dfcc6133362f38901385b7f2b1e04c4b7491925ccdb9a12595b8b60de19468.relief",
+      "sha256": "f7dfcc6133362f38901385b7f2b1e04c4b7491925ccdb9a12595b8b60de19468",
+      "bytes": 642
+     },
+     {
+      "columns": 18,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6efc8b3e75320f56e5a35c5018c58740eb52180347027f23560ae2172e66e3ca.relief",
+      "sha256": "6efc8b3e75320f56e5a35c5018c58740eb52180347027f23560ae2172e66e3ca",
+      "bytes": 698
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Ralf Roletschek (CC BY 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:13-05-24-wien-RalfR-149.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Thomas Ledl (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Looshaus_Michaelerplatz.JPG"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q706692",
+   "name": "National Taiwan Museum",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 1050624691
+    },
+    {
+     "type": "way",
+     "id": 1050624690
+    }
+   ],
+   "anchor": {
+    "lat": 25.0428887,
+    "lon": 121.5151026
+   },
+   "values": [
+    {
+     "osm": "way/1050624691",
+     "anchor": [
+      25.042746,
+      121.515013
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#e6dfc8",
+      "cls": "stone"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "leave_out": [
+      "way/1050624690"
+     ]
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -0.65,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/29da0b208463f27969a416a0dba5801d5669b6a128cfdbc292b2f978862d37a7.schem",
+    "sha256": "29da0b208463f27969a416a0dba5801d5669b6a128cfdbc292b2f978862d37a7",
+    "bytes": 3869,
+    "size": [
+     94,
+     27,
+     37
+    ],
+    "origin": [
+     57,
+     0,
+     3
+    ],
+    "blocks": [
+     "birch_trapdoor",
+     "black_concrete",
+     "blast_furnace",
+     "cauldron",
+     "cracked_stone_bricks",
+     "cut_sandstone_slab",
+     "cyan_terracotta",
+     "dark_oak_door",
+     "end_rod",
+     "glass",
+     "grindstone",
+     "iron_block",
+     "iron_trapdoor",
+     "jungle_leaves",
+     "light",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "mud_bricks",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "polished_blackstone_pressure_plate",
+     "quartz_bricks",
+     "quartz_pillar",
+     "quartz_slab",
+     "quartz_stairs",
+     "sandstone",
+     "sandstone_wall",
+     "short_grass",
+     "smooth_sandstone",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_stairs",
+     "stone_bricks",
+     "stone_pressure_plate"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      25.0428673,
+      121.5151191
+     ],
+     [
+      25.0428675,
+      121.5151023
+     ],
+     [
+      25.0428887,
+      121.5151026
+     ],
+     [
+      25.0428907,
+      121.5149103
+     ],
+     [
+      25.0428728,
+      121.5149101
+     ],
+     [
+      25.042873,
+      121.5148894
+     ]
+    ],
+    "span": [
+     -0.49,
+     23.51
+    ],
+    "variants": [
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c3c202086c353202174dbe0cf309064a360d3b147897285e4a59b5d8f1a6d9f2.relief",
+      "sha256": "c3c202086c353202174dbe0cf309064a360d3b147897285e4a59b5d8f1a6d9f2",
+      "bytes": 927
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Taiwan Junior (CC BY 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:National_Taiwan_Museum_front_20070912.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Guan Zhen Chen (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:%E8%87%BA%E7%81%A3%E7%B8%BD%E7%9D%A3%E5%BA%9C%E5%8D%9A%E7%89%A9%E9%A4%A8(%E5%9C%8B%E7%AB%8B%E8%87%BA%E7%81%A3%E5%8D%9A%E7%89%A9%E9%A4%A8).jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q7589484",
+   "name": "St. Lawrence Hall",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 24626954
+    },
+    {
+     "type": "way",
+     "id": 304463254
+    },
+    {
+     "type": "way",
+     "id": 1290821203
+    },
+    {
+     "type": "way",
+     "id": 1290821212
+    },
+    {
+     "type": "way",
+     "id": 1290821213
+    },
+    {
+     "type": "way",
+     "id": 1290821214
+    },
+    {
+     "type": "way",
+     "id": 1290821226
+    },
+    {
+     "type": "way",
+     "id": 1290821227
+    },
+    {
+     "type": "way",
+     "id": 1290821228
+    },
+    {
+     "type": "way",
+     "id": 1291192967
+    },
+    {
+     "type": "way",
+     "id": 1291192968
+    },
+    {
+     "type": "way",
+     "id": 1291192969
+    },
+    {
+     "type": "way",
+     "id": 1291192970
+    },
+    {
+     "type": "way",
+     "id": 1291192971
+    },
+    {
+     "type": "way",
+     "id": 1291192972
+    },
+    {
+     "type": "way",
+     "id": 1291192973
+    },
+    {
+     "type": "way",
+     "id": 1291192974
+    },
+    {
+     "type": "way",
+     "id": 1291192975
+    },
+    {
+     "type": "way",
+     "id": 1291192976
+    },
+    {
+     "type": "way",
+     "id": 1291192977
+    },
+    {
+     "type": "way",
+     "id": 1291192978
+    },
+    {
+     "type": "way",
+     "id": 1291192979
+    },
+    {
+     "type": "way",
+     "id": 1291192980
+    },
+    {
+     "type": "way",
+     "id": 1291192982
+    }
+   ],
+   "anchor": {
+    "lat": 43.650308,
+    "lon": -79.3721545
+   },
+   "values": [
+    {
+     "osm": "way/24626954",
+     "anchor": [
+      43.65014,
+      -79.372187
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#d6c9a8",
+      "cls": "stone"
+     },
+     "roof": {
+      "shape": "mansard",
+      "material": {
+       "rgb": "#6b6f73"
+      }
+     },
+     "balconies": "some",
+     "leave_out": [
+      "way/304463254",
+      "way/1290821203",
+      "way/1290821212",
+      "way/1290821213",
+      "way/1290821214",
+      "way/1290821226",
+      "way/1290821227",
+      "way/1290821228",
+      "way/1291192967",
+      "way/1291192968",
+      "way/1291192969",
+      "way/1291192970",
+      "way/1291192971",
+      "way/1291192972",
+      "way/1291192973",
+      "way/1291192974",
+      "way/1291192975",
+      "way/1291192976",
+      "way/1291192977",
+      "way/1291192978",
+      "way/1291192979",
+      "way/1291192980",
+      "way/1291192982"
+     ]
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 16.21,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f52cb105a1d39381b2510e72fdbfed11baafaa320545c53881353acd9ddd5fa7.schem",
+    "sha256": "f52cb105a1d39381b2510e72fdbfed11baafaa320545c53881353acd9ddd5fa7",
+    "bytes": 3289,
+    "size": [
+     45,
+     42,
+     35
+    ],
+    "origin": [
+     29,
+     0,
+     0
+    ],
+    "blocks": [
+     "birch_leaves",
+     "birch_trapdoor",
+     "black_concrete",
+     "cobbled_deepslate",
+     "cobbled_deepslate_slab",
+     "cobbled_deepslate_stairs",
+     "cut_sandstone",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "deepslate_tiles",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass_pane",
+     "lantern",
+     "light",
+     "light_gray_carpet",
+     "light_gray_stained_glass",
+     "mossy_cobblestone_stairs",
+     "mud_bricks",
+     "oak_leaves",
+     "pale_oak_trapdoor",
+     "sandstone",
+     "smooth_sandstone",
+     "smooth_sandstone_stairs",
+     "stone",
+     "stone_brick_slab",
+     "stone_brick_stairs",
+     "stone_bricks"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      43.6503416,
+      -79.3719715
+     ],
+     [
+      43.6503019,
+      -79.3721518
+     ],
+     [
+      43.650308,
+      -79.3721545
+     ],
+     [
+      43.6502736,
+      -79.3723169
+     ],
+     [
+      43.6502674,
+      -79.3723144
+     ],
+     [
+      43.6502297,
+      -79.3724942
+     ]
+    ],
+    "span": [
+     0.25,
+     43.25
+    ],
+    "variants": [
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7cac6f543e1ade832b90f783c0acbd6a751841d4802db4ae1b099813b399363c.relief",
+      "sha256": "7cac6f543e1ade832b90f783c0acbd6a751841d4802db4ae1b099813b399363c",
+      "bytes": 1333
+     },
+     {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/64a57f05f7962d2003b426641d250e1e28a54dddddffbaeb3675bfad4d9e2ab4.relief",
+      "sha256": "64a57f05f7962d2003b426641d250e1e28a54dddddffbaeb3675bfad4d9e2ab4",
+      "bytes": 1365
+     },
+     {
+      "columns": 33,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/07085289db532ed3eec99fe30bb09715fdc518c2dc46e0f41e53af21de8fae12.relief",
+      "sha256": "07085289db532ed3eec99fe30bb09715fdc518c2dc46e0f41e53af21de8fae12",
+      "bytes": 1362
+     },
+     {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e177915682c460f4c667fca8c79d0c3b87dc9d9b9c25e1b04175dcb22373c829.relief",
+      "sha256": "e177915682c460f4c667fca8c79d0c3b87dc9d9b9c25e1b04175dcb22373c829",
+      "bytes": 1377
+     },
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/014a8efd313f44f7c39968120d2116d5e9689bafa059c5044b71be860c85676b.relief",
+      "sha256": "014a8efd313f44f7c39968120d2116d5e9689bafa059c5044b71be860c85676b",
+      "bytes": 1394
+     },
+     {
+      "columns": 39,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4fd0bfe1747847dbe2e948a9be15e22118ab0bd38b40e39eb8f4e30cc13be0d9.relief",
+      "sha256": "4fd0bfe1747847dbe2e948a9be15e22118ab0bd38b40e39eb8f4e30cc13be0d9",
+      "bytes": 1423
+     },
+     {
+      "columns": 41,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cf99e52e27796c7249d9eab9f9ea879f1bc08539b94c44b714b0d0aab3b02599.relief",
+      "sha256": "cf99e52e27796c7249d9eab9f9ea879f1bc08539b94c44b714b0d0aab3b02599",
+      "bytes": 1430
+     },
+     {
+      "columns": 43,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7d4d02b9bda3a417f90ceb9e07f43f31154ca385d064dfce50a02144a1702c9f.relief",
+      "sha256": "7d4d02b9bda3a417f90ceb9e07f43f31154ca385d064dfce50a02144a1702c9f",
+      "bytes": 1347
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Geo Swan (talk) (Public domain), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:St_Lawrence_Town_Hall,_late_afternoon_-a.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Geo Swan from Toronto, Canada (CC0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:St_Lawrence_Hall,_Jarvis,_2023_04_17_(52825491804).jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q7621231",
+   "name": "Strand Hotel",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 102682120
+    }
+   ],
+   "anchor": {
+    "lat": 16.7698616,
+    "lon": 96.1624258
+   },
+   "values": [
+    {
+     "osm": "way/102682120",
+     "anchor": [
+      16.769642,
+      96.162603
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#efe6c8",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 88.68,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2b836c6da14f946b48e41936b9c329a93b2bd933ac797cfa5baa83458c31fefd.schem",
+    "sha256": "2b836c6da14f946b48e41936b9c329a93b2bd933ac797cfa5baa83458c31fefd",
+    "bytes": 2490,
+    "size": [
+     62,
+     26,
+     41
+    ],
+    "origin": [
+     61,
+     0,
+     3
+    ],
+    "blocks": [
+     "andesite_wall",
+     "black_concrete",
+     "blue_wool",
+     "cauldron",
+     "cobblestone_wall",
+     "cracked_stone_bricks",
+     "cut_sandstone_slab",
+     "cyan_terracotta",
+     "dark_oak_door",
+     "end_rod",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass",
+     "grindstone",
+     "iron_bars",
+     "iron_block",
+     "iron_trapdoor",
+     "light",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "mossy_stone_bricks",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "polished_blackstone_pressure_plate",
+     "polished_blackstone_slab",
+     "quartz_pillar",
+     "sandstone",
+     "smoker",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_sandstone",
+     "smooth_sandstone_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "spruce_trapdoor",
+     "stone",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_pressure_plate"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      16.7698616,
+      96.1624258
+     ],
+     [
+      16.7693233,
+      96.1624129
+     ]
+    ],
+    "span": [
+     7.38,
+     49.38
+    ],
+    "variants": [
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ebef978a12c4922feeef782ae356e0f2611671377b107ef2c25c0013008b006f.relief",
+      "sha256": "ebef978a12c4922feeef782ae356e0f2611671377b107ef2c25c0013008b006f",
+      "bytes": 1015
+     },
+     {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f6d8a6bbfe513eccc1762747aafb45a099bedc9143cf3631c2a4d1153589fafe.relief",
+      "sha256": "f6d8a6bbfe513eccc1762747aafb45a099bedc9143cf3631c2a4d1153589fafe",
+      "bytes": 964
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b9756b99c3068a0e27654e9d518e77ad597f00140212c7bc41c2bae43f26d946.relief",
+      "sha256": "b9756b99c3068a0e27654e9d518e77ad597f00140212c7bc41c2bae43f26d946",
+      "bytes": 987
+     },
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2946ffc42f2552725db8b6bed7662601e5ed87546254f8ed280ef6310cf4d316.relief",
+      "sha256": "2946ffc42f2552725db8b6bed7662601e5ed87546254f8ed280ef6310cf4d316",
+      "bytes": 1041
+     },
+     {
+      "columns": 38,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2c28dc79a71e7bffb7adf7e0c43d2f6c4ae7066744b19a235962acab01faf4ef.relief",
+      "sha256": "2c28dc79a71e7bffb7adf7e0c43d2f6c4ae7066744b19a235962acab01faf4ef",
+      "bytes": 1029
+     },
+     {
+      "columns": 39,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f9af0281101d431b7c72488d7250d8be4e7a430a6214112a988eb6feb457b3d1.relief",
+      "sha256": "f9af0281101d431b7c72488d7250d8be4e7a430a6214112a988eb6feb457b3d1",
+      "bytes": 1043
+     },
+     {
+      "columns": 41,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3d6e272b078c20e2411b1c821e1349ea1aed55bd8acddbed8949f5851e244961.relief",
+      "sha256": "3d6e272b078c20e2411b1c821e1349ea1aed55bd8acddbed8949f5851e244961",
+      "bytes": 1095
+     },
+     {
+      "columns": 42,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3a072aa976c2604dcabe41255ffb5ef9f9f0176287ef4be6677e5822438ac180.relief",
+      "sha256": "3a072aa976c2604dcabe41255ffb5ef9f9f0176287ef4be6677e5822438ac180",
+      "bytes": 1028
+     },
+     {
+      "columns": 43,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c3b4f8891a3b1349661f220e858da79e10b63a1a9324278fe14424cfe3836d2f.relief",
+      "sha256": "c3b4f8891a3b1349661f220e858da79e10b63a1a9324278fe14424cfe3836d2f",
+      "bytes": 1116
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: David Stanley from Nanaimo, Canada (CC BY 2.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Strand_Hotel_(41774332854).jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Bjoertvedt (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:The_Strand_IMG_20180407_114724_strand_road_yangon.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q7813650",
+   "name": "Toko Merah",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 491984853
+    }
+   ],
+   "anchor": {
+    "lat": -6.1360356,
+    "lon": 106.8114062
+   },
+   "values": [
+    {
+     "osm": "way/491984853",
+     "anchor": [
+      -6.135989,
+      106.811116
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#c98f8f",
+      "cls": "brick"
+     },
+     "roof": {
+      "shape": "hipped",
+      "material": {
+       "rgb": "#b5472f"
+      }
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -75.76,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8f2a527f5ab0687c4e7e2e0a6c8f9ed6c7a3366d994a815197248e7c2e56e8fc.schem",
+    "sha256": "8f2a527f5ab0687c4e7e2e0a6c8f9ed6c7a3366d994a815197248e7c2e56e8fc",
+    "bytes": 1923,
+    "size": [
+     29,
+     21,
+     57
+    ],
+    "origin": [
+     27,
+     0,
+     0
+    ],
+    "blocks": [
+     "black_concrete",
+     "bricks",
+     "cut_sandstone_slab",
+     "cyan_terracotta",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "glass",
+     "gray_concrete",
+     "light",
+     "light_gray_carpet",
+     "light_gray_stained_glass",
+     "light_gray_terracotta",
+     "pink_terracotta",
+     "polished_diorite",
+     "polished_diorite_slab",
+     "polished_diorite_stairs",
+     "polished_granite",
+     "polished_granite_slab",
+     "polished_granite_stairs",
+     "quartz_slab",
+     "smooth_sandstone_stairs",
+     "stone",
+     "stone_bricks"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      -6.1360356,
+      106.8114062
+     ],
+     [
+      -6.1358079,
+      106.8113485
+     ]
+    ],
+    "span": [
+     0.36,
+     26.36
+    ],
+    "variants": [
+     {
+      "columns": 17,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4691381aa1778e47d3121eb14612f21a17a155207eafdf85364079de904cad37.relief",
+      "sha256": "4691381aa1778e47d3121eb14612f21a17a155207eafdf85364079de904cad37",
+      "bytes": 669
+     },
+     {
+      "columns": 19,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8b0d913d1d39c8a9dfaf954fcbd39c7d69219e2ecb985e51c7add970d9a166eb.relief",
+      "sha256": "8b0d913d1d39c8a9dfaf954fcbd39c7d69219e2ecb985e51c7add970d9a166eb",
+      "bytes": 682
+     },
+     {
+      "columns": 21,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1cb7700251f35dfff6041d9f3c3d74e34a011822233a38e6b03d75bcda0c56e0.relief",
+      "sha256": "1cb7700251f35dfff6041d9f3c3d74e34a011822233a38e6b03d75bcda0c56e0",
+      "bytes": 706
+     },
+     {
+      "columns": 22,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/54e8f431d41de6bfe662bde0c1b1ef844891c34efa56c9b5957c1af0697ab65e.relief",
+      "sha256": "54e8f431d41de6bfe662bde0c1b1ef844891c34efa56c9b5957c1af0697ab65e",
+      "bytes": 701
+     },
+     {
+      "columns": 23,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/42084880892e141431184917edbcb28992b26c1bb1b6d5a45ab025ffc2ab85d1.relief",
+      "sha256": "42084880892e141431184917edbcb28992b26c1bb1b6d5a45ab025ffc2ab85d1",
+      "bytes": 719
+     },
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/69cbfe1d6802d694812aa9a68406b68cfb2b1572f940a5805db2df30ca054a5d.relief",
+      "sha256": "69cbfe1d6802d694812aa9a68406b68cfb2b1572f940a5805db2df30ca054a5d",
+      "bytes": 711
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/85e33b9c295ec424b427bf29ef125d6cbdc82ac8a5e8c572892c5c7cf9cd427c.relief",
+      "sha256": "85e33b9c295ec424b427bf29ef125d6cbdc82ac8a5e8c572892c5c7cf9cd427c",
+      "bytes": 704
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6e4e0112885609671a274a969dcd26edba08d3a78d1d8c1643452b3de935cdba.relief",
+      "sha256": "6e4e0112885609671a274a969dcd26edba08d3a78d1d8c1643452b3de935cdba",
+      "bytes": 685
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/646c06956302203090fcfb185cb3f2b8183eac7aba15d0b95ee2bdad96890ab9.relief",
+      "sha256": "646c06956302203090fcfb185cb3f2b8183eac7aba15d0b95ee2bdad96890ab9",
+      "bytes": 761
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Chainwit. (CC BY 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Jakarta_-_Toko_Merah_(2025)_-_img_07.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: Chainwit. (CC BY 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Jakarta_-_Toko_Merah_(2025)_-_img_03.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q9082179",
+   "name": "National Theatre of Panama",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 140348512
+    },
+    {
+     "type": "way",
+     "id": 1384399457
+    },
+    {
+     "type": "way",
+     "id": 1384399458
+    },
+    {
+     "type": "way",
+     "id": 1384399459
+    },
+    {
+     "type": "way",
+     "id": 1384399460
+    },
+    {
+     "type": "way",
+     "id": 1384399461
+    },
+    {
+     "type": "way",
+     "id": 1384399462
+    },
+    {
+     "type": "way",
+     "id": 1384399463
+    },
+    {
+     "type": "way",
+     "id": 1384399464
+    },
+    {
+     "type": "way",
+     "id": 1384399465
+    },
+    {
+     "type": "way",
+     "id": 1384399466
+    },
+    {
+     "type": "way",
+     "id": 1384399467
+    }
+   ],
+   "anchor": {
+    "lat": 8.9529326,
+    "lon": -79.5329274
+   },
+   "values": [
+    {
+     "osm": "way/140348512",
+     "anchor": [
+      8.952604,
+      -79.533123
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#f1d9db",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     },
+     "leave_out": [
+      "way/1384399457",
+      "way/1384399458",
+      "way/1384399459",
+      "way/1384399460",
+      "way/1384399461",
+      "way/1384399462",
+      "way/1384399463",
+      "way/1384399464",
+      "way/1384399465",
+      "way/1384399466",
+      "way/1384399467"
+     ]
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -4.44,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/be40d3525d63538e0bdf80e3e94c25bbdf9c25d3623fa776b02091e86f44512c.schem",
+    "sha256": "be40d3525d63538e0bdf80e3e94c25bbdf9c25d3623fa776b02091e86f44512c",
+    "bytes": 3402,
+    "size": [
+     53,
+     21,
+     82
+    ],
+    "origin": [
+     45,
+     0,
+     0
+    ],
+    "blocks": [
+     "acacia_leaves",
+     "andesite_slab",
+     "barrel",
+     "black_concrete",
+     "blast_furnace",
+     "cauldron",
+     "cobblestone_wall",
+     "cyan_terracotta",
+     "dark_oak_door",
+     "dark_oak_planks",
+     "dark_oak_trapdoor",
+     "end_rod",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass",
+     "gray_wool",
+     "iron_block",
+     "iron_trapdoor",
+     "jungle_leaves",
+     "lantern",
+     "light",
+     "light_gray_carpet",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "mud_bricks",
+     "pale_oak_trapdoor",
+     "polished_blackstone",
+     "polished_blackstone_pressure_plate",
+     "polished_diorite_slab",
+     "polished_diorite_stairs",
+     "quartz_block",
+     "smoker",
+     "smooth_quartz",
+     "smooth_quartz_slab",
+     "smooth_quartz_stairs",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_stairs",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_pressure_plate",
+     "yellow_concrete"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      8.9529326,
+      -79.5329274
+     ],
+     [
+      8.9529577,
+      -79.5332524
+     ]
+    ],
+    "span": [
+     -0.42,
+     35.58
+    ],
+    "variants": [
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2df850367d9b20ab8f345324f44118b2a121bdaf86f3ac60a4e6ae02a6a37489.relief",
+      "sha256": "2df850367d9b20ab8f345324f44118b2a121bdaf86f3ac60a4e6ae02a6a37489",
+      "bytes": 776
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/09a0bcb899cee536c4c6dc93c6145973d1dbe603a08209d8ba00aac005f1e1b7.relief",
+      "sha256": "09a0bcb899cee536c4c6dc93c6145973d1dbe603a08209d8ba00aac005f1e1b7",
+      "bytes": 819
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8b6b9f7f4981ff8eb1b5fe99193632a1790d5c5db10f813333ba5151a6f6cefe.relief",
+      "sha256": "8b6b9f7f4981ff8eb1b5fe99193632a1790d5c5db10f813333ba5151a6f6cefe",
+      "bytes": 793
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/da8482ed581cda596c055e1ab46d530ffcc2fd5f82423f58bd1630ba0b6f0cf7.relief",
+      "sha256": "da8482ed581cda596c055e1ab46d530ffcc2fd5f82423f58bd1630ba0b6f0cf7",
+      "bytes": 853
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b66392c24e515bd5338c158c061ba45a0d4e7be7980b99b95e97e3353787e738.relief",
+      "sha256": "b66392c24e515bd5338c158c061ba45a0d4e7be7980b99b95e97e3353787e738",
+      "bytes": 832
+     },
+     {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/237f17e3be27ade4f21ac8d9319977fa8dc0e7a66864a8151fd1f5066171b35e.relief",
+      "sha256": "237f17e3be27ade4f21ac8d9319977fa8dc0e7a66864a8151fd1f5066171b35e",
+      "bytes": 886
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/67481f45d2c7f0738ee9d106bb963fc3a9621887ced218d57a98bca98ea8298f.relief",
+      "sha256": "67481f45d2c7f0738ee9d106bb963fc3a9621887ced218d57a98bca98ea8298f",
+      "bytes": 870
+     },
+     {
+      "columns": 33,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c426cd9b14efca1a9d42a6849001507efb676d8d376c1f4355f1bc7acbf21010.relief",
+      "sha256": "c426cd9b14efca1a9d42a6849001507efb676d8d376c1f4355f1bc7acbf21010",
+      "bytes": 873
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0c9047c015dae09952ddc8bd6c5086ba50015998fa92b486d9d5f21a6db28ca9.relief",
+      "sha256": "0c9047c015dae09952ddc8bd6c5086ba50015998fa92b486d9d5f21a6db28ca9",
+      "bytes": 900
+     },
+     {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/dd17fa113554c543257f29074d0ec1dd93cfdb6e3d02a448f90aad76a4cb055b.relief",
+      "sha256": "dd17fa113554c543257f29074d0ec1dd93cfdb6e3d02a448f90aad76a4cb055b",
+      "bytes": 903
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f26c1f222ef74591334a9d80efb26a5441d6e48398ebb7e89a902830ad77d05d.relief",
+      "sha256": "f26c1f222ef74591334a9d80efb26a5441d6e48398ebb7e89a902830ad77d05d",
+      "bytes": 848
+     },
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c454d277a79e021f527b600cb6bb49cc1042e2f690904d8e348eee48bbe59158.relief",
+      "sha256": "c454d277a79e021f527b600cb6bb49cc1042e2f690904d8e348eee48bbe59158",
+      "bytes": 928
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: Linette Gonzalez (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Fachada_del_Teatro_Nacional.JPG"
+    },
+    {
+     "text": "Photo used to describe the building: Magela Cabrera Arias (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Fachada_principal_del_Teatro_Nacional.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q924603",
+   "name": "Pera Palace Hotel",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 252672894
+    }
+   ],
+   "anchor": {
+    "lat": 41.0312736,
+    "lon": 28.9734763
+   },
+   "values": [
+    {
+     "osm": "way/252672894",
+     "anchor": [
+      41.031023,
+      28.97349
+     ],
+     "source": "photo",
+     "levels": 8,
+     "wall": {
+      "rgb": "#e6ddc8",
+      "cls": "stone"
+     },
+     "roof": {
+      "shape": "mansard",
+      "material": {
+       "rgb": "#4a4f55"
+      }
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 58.49,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2d1122f8a627ce700a056d277c13453eb5288d60e2327a1972b26b5004346066.schem",
+    "sha256": "2d1122f8a627ce700a056d277c13453eb5288d60e2327a1972b26b5004346066",
+    "bytes": 2129,
+    "size": [
+     46,
+     47,
+     25
+    ],
+    "origin": [
+     45,
+     0,
+     0
+    ],
+    "blocks": [
+     "birch_door",
+     "black_concrete",
+     "cobbled_deepslate",
+     "cobbled_deepslate_slab",
+     "cobbled_deepslate_stairs",
+     "dark_oak_door",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass",
+     "gray_stained_glass_pane",
+     "iron_bars",
+     "light",
+     "light_gray_stained_glass",
+     "pale_oak_trapdoor",
+     "polished_andesite",
+     "quartz_bricks",
+     "quartz_pillar",
+     "quartz_slab",
+     "quartz_stairs",
+     "stone",
+     "stone_bricks",
+     "warped_trapdoor"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      41.0308112,
+      28.973463
+     ],
+     [
+      41.031153,
+      28.9737388
+     ]
+    ],
+    "span": [
+     -0.42,
+     44.58
+    ],
+    "variants": [
+     {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8a72dc067bc3cd17960955b0025545bddb8623bc5fcca926ccdb794910835c2c.relief",
+      "sha256": "8a72dc067bc3cd17960955b0025545bddb8623bc5fcca926ccdb794910835c2c",
+      "bytes": 1206
+     },
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/624fd61af299d5462d3aa0c28f9fd3d63a73098649be49a544d532a8dfe80df8.relief",
+      "sha256": "624fd61af299d5462d3aa0c28f9fd3d63a73098649be49a544d532a8dfe80df8",
+      "bytes": 1273
+     },
+     {
+      "columns": 38,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a92a144816b1c2cb9e60e31a116c7148941b2ff9699c65cad6a0da12804ccd93.relief",
+      "sha256": "a92a144816b1c2cb9e60e31a116c7148941b2ff9699c65cad6a0da12804ccd93",
+      "bytes": 1357
+     },
+     {
+      "columns": 39,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/fbbff84541347363646427e09a3c60d1307486d378ab7d4e8f9171e95ab16d0d.relief",
+      "sha256": "fbbff84541347363646427e09a3c60d1307486d378ab7d4e8f9171e95ab16d0d",
+      "bytes": 1315
+     },
+     {
+      "columns": 40,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7a7e871f5118a9fec927751b170af9abf84819cb615ecf0eec7559f515651a78.relief",
+      "sha256": "7a7e871f5118a9fec927751b170af9abf84819cb615ecf0eec7559f515651a78",
+      "bytes": 1332
+     },
+     {
+      "columns": 41,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/648727351623345ba8bafec73d6219ac88c768197b1d84d5a0ff61b82e5eeaae.relief",
+      "sha256": "648727351623345ba8bafec73d6219ac88c768197b1d84d5a0ff61b82e5eeaae",
+      "bytes": 1353
+     },
+     {
+      "columns": 42,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1bd034b528d160b65e6bb7fb333d8a726c7a7e4047c6e5c05897855cba52febd.relief",
+      "sha256": "1bd034b528d160b65e6bb7fb333d8a726c7a7e4047c6e5c05897855cba52febd",
+      "bytes": 1319
+     },
+     {
+      "columns": 43,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/604bc766e200ab559aa166ada9a166d5b7bc6d806e33e0668f0a35e10709a76f.relief",
+      "sha256": "604bc766e200ab559aa166ada9a166d5b7bc6d806e33e0668f0a35e10709a76f",
+      "bytes": 1394
+     },
+     {
+      "columns": 44,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cf1ec3a69a0bd7aa29593655fab386d6a8f05cbf697ff8bb59f996024cd2bbb9.relief",
+      "sha256": "cf1ec3a69a0bd7aa29593655fab386d6a8f05cbf697ff8bb59f996024cd2bbb9",
+      "bytes": 1370
+     },
+     {
+      "columns": 45,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/227c79773938ad84b616e4d2b76f3c04bd38793a5a298c6d5318e3771fc0c81f.relief",
+      "sha256": "227c79773938ad84b616e4d2b76f3c04bd38793a5a298c6d5318e3771fc0c81f",
+      "bytes": 1348
+     },
+     {
+      "columns": 46,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/10ece747628f0a14391326e38bdc8c660dd0553ffce8fdd1525bec58e55598df.relief",
+      "sha256": "10ece747628f0a14391326e38bdc8c660dd0553ffce8fdd1525bec58e55598df",
+      "bytes": 1463
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: A.Savin (FAL), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Istanbul_asv2020-02_img39_Pera_Palace_Hotel.jpg"
+    },
+    {
+     "text": "Photo used to describe the building: CeeGee (CC BY-SA 4.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:PeraPalaceHotel_(2).JPG"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q954653",
+   "name": "Cinema Impero",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 278139137
+    }
+   ],
+   "anchor": {
+    "lat": 15.3366317,
+    "lon": 38.9401462
+   },
+   "values": [
+    {
+     "osm": "way/278139137",
+     "anchor": [
+      15.336829,
+      38.940216
+     ],
+     "source": "photo",
+     "levels": 2,
+     "wall": {
+      "rgb": "#a8524a",
+      "cls": "plaster"
+     },
+     "roof": {
+      "shape": "flat"
+     }
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": 0.97,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/acef698612ea66515166053229b46f2556e221281ab096d8a2c8896a50b1ace5.schem",
+    "sha256": "acef698612ea66515166053229b46f2556e221281ab096d8a2c8896a50b1ace5",
+    "bytes": 1571,
+    "size": [
+     23,
+     17,
+     48
+    ],
+    "origin": [
+     3,
+     0,
+     46
+    ],
+    "blocks": [
+     "andesite",
+     "black_concrete",
+     "blast_furnace",
+     "bricks",
+     "cobblestone_wall",
+     "cut_sandstone_slab",
+     "dark_oak_door",
+     "dark_oak_trapdoor",
+     "glass",
+     "gray_concrete",
+     "iron_bars",
+     "iron_block",
+     "iron_trapdoor",
+     "light",
+     "light_gray_stained_glass",
+     "lightning_rod",
+     "pale_oak_trapdoor",
+     "pink_terracotta",
+     "polished_andesite",
+     "polished_andesite_slab",
+     "polished_blackstone_pressure_plate",
+     "polished_granite",
+     "polished_granite_slab",
+     "red_terracotta",
+     "smoker",
+     "smooth_quartz",
+     "smooth_quartz_stairs",
+     "smooth_sandstone",
+     "smooth_stone",
+     "smooth_stone_slab",
+     "stone",
+     "stone_brick_wall",
+     "stone_bricks",
+     "stone_pressure_plate",
+     "stone_stairs",
+     "white_concrete"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      15.3366317,
+      38.9401462
+     ],
+     [
+      15.3366348,
+      38.9403356
+     ]
+    ],
+    "span": [
+     0.3,
+     20.3
+    ],
+    "variants": [
+     {
+      "columns": 13,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2dac0cd55af8370a9d94ca758839c624833fedb75336ed2d4cd806ca4a855d0f.relief",
+      "sha256": "2dac0cd55af8370a9d94ca758839c624833fedb75336ed2d4cd806ca4a855d0f",
+      "bytes": 641
+     },
+     {
+      "columns": 14,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/25af84bcba48eadbdb7a772d8f7415451d90a65071860b2a96fed5c4534312a4.relief",
+      "sha256": "25af84bcba48eadbdb7a772d8f7415451d90a65071860b2a96fed5c4534312a4",
+      "bytes": 635
+     },
+     {
+      "columns": 15,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/74f9cbc113235117e67e562a39657eb922d0a87b80971a7361d248d7062b88f9.relief",
+      "sha256": "74f9cbc113235117e67e562a39657eb922d0a87b80971a7361d248d7062b88f9",
+      "bytes": 641
+     },
+     {
+      "columns": 16,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ada9087f915dc2e04833842f89f653cfdea9a481b57e28255b75af9e6b7f03e3.relief",
+      "sha256": "ada9087f915dc2e04833842f89f653cfdea9a481b57e28255b75af9e6b7f03e3",
+      "bytes": 635
+     },
+     {
+      "columns": 17,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4415c186d0cd19f453f3bb7536dc6a0540aac69fccfbfb0567bd0c9f154c3ef2.relief",
+      "sha256": "4415c186d0cd19f453f3bb7536dc6a0540aac69fccfbfb0567bd0c9f154c3ef2",
+      "bytes": 687
+     },
+     {
+      "columns": 18,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7ea79d51826d13a6a0200a2d6265b40de0cd79cad01f33f1cd4308bcb7437da4.relief",
+      "sha256": "7ea79d51826d13a6a0200a2d6265b40de0cd79cad01f33f1cd4308bcb7437da4",
+      "bytes": 669
+     },
+     {
+      "columns": 19,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7809c00e9440aac1d4fb617bbc401f21e9f635f5fdfa8e4974b3cc58d2d5a0c6.relief",
+      "sha256": "7809c00e9440aac1d4fb617bbc401f21e9f635f5fdfa8e4974b3cc58d2d5a0c6",
+      "bytes": 681
+     },
+     {
+      "columns": 20,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/80d8ea3e675b1fdeed7e3298447540fce2744970994fd0e193e8715a1775a2a3.relief",
+      "sha256": "80d8ea3e675b1fdeed7e3298447540fce2744970994fd0e193e8715a1775a2a3",
+      "bytes": 662
+     },
+     {
+      "columns": 21,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/73855cd2eebd105e7cee12bb48aa4fc5e1445ac8b3b34db8d93a31c400a7b471.relief",
+      "sha256": "73855cd2eebd105e7cee12bb48aa4fc5e1445ac8b3b34db8d93a31c400a7b471",
+      "bytes": 711
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: sailko (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Asmara,_cinema_impero,_07.JPG"
+    },
+    {
+     "text": "Photo used to describe the building: Nicholas Gemini (CC BY-SA 3.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:Eritrea_corner%27s_17.jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  },
+  {
+   "id": "Q9698289",
+   "name": "Casa de Ferro",
+   "level": 1,
+   "replaces": [
+    {
+     "type": "way",
+     "id": 239868593
+    }
+   ],
+   "anchor": {
+    "lat": -25.9703972,
+    "lon": 32.5727761
+   },
+   "values": [
+    {
+     "osm": "way/239868593",
+     "anchor": [
+      -25.970419,
+      32.572889
+     ],
+     "source": "photo",
+     "levels": 3,
+     "wall": {
+      "rgb": "#c9d0d2",
+      "cls": "metal"
+     },
+     "roof": {
+      "shape": "hipped",
+      "material": {
+       "rgb": "#2a2e34"
+      }
+     },
+     "balconies": "some"
+    }
+   ],
+   "drawing": {
+    "level": 1,
+    "turn": -44.08,
+    "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0468340c6287586d73eaad495abe2ec39301084311e17500115d01a4daf08960.schem",
+    "sha256": "0468340c6287586d73eaad495abe2ec39301084311e17500115d01a4daf08960",
+    "bytes": 1344,
+    "size": [
+     21,
+     20,
+     12
+    ],
+    "origin": [
+     0,
+     0,
+     11
+    ],
+    "blocks": [
+     "acacia_leaves",
+     "black_concrete",
+     "calcite",
+     "cobblestone_wall",
+     "dark_oak_door",
+     "deepslate_tile_slab",
+     "deepslate_tile_stairs",
+     "deepslate_tiles",
+     "glass",
+     "gray_concrete",
+     "gray_stained_glass",
+     "iron_bars",
+     "jungle_leaves",
+     "light",
+     "light_gray_concrete",
+     "light_gray_stained_glass",
+     "oak_leaves",
+     "pale_oak_trapdoor",
+     "polished_diorite_slab",
+     "polished_diorite_stairs",
+     "quartz_block",
+     "quartz_bricks",
+     "quartz_pillar",
+     "quartz_slab",
+     "quartz_stairs",
+     "smooth_stone",
+     "spruce_trapdoor",
+     "stone",
+     "stone_bricks"
+    ]
+   },
+   "relief": {
+    "level": 1,
+    "front": [
+     [
+      -25.9703972,
+      32.5727761
+     ],
+     [
+      -25.970518,
+      32.5729139
+     ]
+    ],
+    "span": [
+     0.15,
+     19.15
+    ],
+    "variants": [
+     {
+      "columns": 17,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e31319908a471435e7a229878fd374b963ddab1c73cb7e592bc6df5321308d07.relief",
+      "sha256": "e31319908a471435e7a229878fd374b963ddab1c73cb7e592bc6df5321308d07",
+      "bytes": 683
+     },
+     {
+      "columns": 18,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bde6246e762f0e21039e438c8a10a14596b1f90cba031ca4396235e55fc5a054.relief",
+      "sha256": "bde6246e762f0e21039e438c8a10a14596b1f90cba031ca4396235e55fc5a054",
+      "bytes": 712
+     },
+     {
+      "columns": 19,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/db226f1d2de9dcb2991b89a9176c0b3e406a3f08509812a6a923423fe59575ff.relief",
+      "sha256": "db226f1d2de9dcb2991b89a9176c0b3e406a3f08509812a6a923423fe59575ff",
+      "bytes": 714
+     },
+     {
+      "columns": 20,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e21f506da575dc3493aabccc42d896e61ffdd1ff69265c46935b55014d16ebdf.relief",
+      "sha256": "e21f506da575dc3493aabccc42d896e61ffdd1ff69265c46935b55014d16ebdf",
+      "bytes": 733
+     }
+    ]
+   },
+   "credits": [
+    {
+     "text": "Photo used to describe the building: René C. Nielsen from Brooklyn, United States (CC BY-SA 2.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:The_Iron_House_(5032403618).jpg"
+    },
+    {
+     "text": "Photo used to describe the building: René C. Nielsen from Brooklyn, United States (CC BY-SA 2.0), Wikimedia Commons",
+     "url": "https://commons.wikimedia.org/wiki/File:The_Iron_House_(5032406900).jpg"
+    },
+    {
+     "text": "Map data © OpenStreetMap contributors (ODbL)",
+     "url": "https://www.openstreetmap.org/copyright"
+    }
+   ]
+  }
+ ]
+}
