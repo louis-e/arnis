@@ -480,8 +480,24 @@ const KEEPS_DATA: [&str; 31] = [
     "creaking_heart",
     "test_",
 ];
-/// States a drawing's block keeps, beside `level` on water and `lit` on lamps and candles.
-const KEPT_STATES: [&str; 21] = [
+/// Blocks whose look is their age: a drawing cannot hold them at any other age than a seedling's.
+const AGED: [&str; 13] = [
+    "wheat",
+    "carrots",
+    "potatoes",
+    "beetroots",
+    "nether_wart",
+    "cocoa",
+    "sweet_berry_bush",
+    "melon_stem",
+    "pumpkin_stem",
+    "torchflower_crop",
+    "pitcher_crop",
+    "chorus_flower",
+    "bamboo",
+];
+/// States a drawing's block keeps, beside `level` on water and light and `lit` on lamps and candles.
+const KEPT_STATES: [&str; 28] = [
     "facing",
     "axis",
     "half",
@@ -503,6 +519,13 @@ const KEPT_STATES: [&str; 21] = [
     "hanging",
     "persistent",
     "waterlogged",
+    "vertical_direction",
+    "thickness",
+    "in_wall",
+    "candles",
+    "pickles",
+    "flower_amount",
+    "bites",
 ];
 /// Most characters of a block's name, most states of it, most characters of a state's key or value.
 const MAX_NAME: usize = 64;
@@ -580,29 +603,64 @@ fn drawing_block<'a>(name: &'a str) -> Result<Option<Drawn<'a>>, String> {
     let flows = base == "water" && state("level").is_some_and(|level| level != "0");
     let acts = ACTING.iter().any(|family| base.contains(family)) || ACTING_NAMED.contains(&base);
     // A state the placer cannot turn with the drawing.
-    if acts || flows || state("orientation").is_some() {
+    if acts || flows || state("orientation").is_some() || AGED.contains(&base) {
         return refused();
+    }
+    let level_ok = state("level").is_none_or(|l| l.parse::<u8>().is_ok_and(|l| l <= 15));
+    if base == "light" && !level_ok {
+        return Err("it names a block in no form this build reads".to_string());
     }
     let table = TABLE.get(base).copied();
     let passed = GAME.contains(base) && !KEEPS_DATA.iter().any(|family| base.contains(family));
     if table.is_none() && !passed {
         return refused();
     }
-    let lights = base.contains("lamp") || base.contains("candle");
-    let kept = |&(k, _): &(&str, &str)| {
-        KEPT_STATES.contains(&k) || (k == "level" && base == "water") || (k == "lit" && lights)
-    };
-    // Nothing arrives under water, and no leaf decays.
-    let dry = |(k, v): (&'a str, &'a str)| match k {
-        "waterlogged" => (k, "false"),
-        "persistent" => (k, "true"),
-        _ => (k, v),
+    let kept = |&(k, _): &(&str, &str)| match base {
+        // An invisible light only shines: its level and nothing else.
+        "light" => k == "level",
+        "water" => k == "level" || KEPT_STATES.contains(&k),
+        _ => KEPT_STATES.contains(&k) || (k == "lit" && lit_as_drawn(base)),
     };
     Ok(Some(Drawn {
         name: base,
         table,
-        states: states.into_iter().filter(kept).map(dry).collect(),
+        states: states.into_iter().filter(kept).collect(),
     }))
+}
+
+/// Whether a block's `lit` is taken as drawn: a lamp or a candle only gives light.
+fn lit_as_drawn(base: &str) -> bool {
+    base.contains("lamp") || base.contains("candle")
+}
+
+/// The states `drawn` arrives with: the table block's own, the drawing's over them, and the safe
+/// value wherever the game's default would act: unlit, dry, and leaves that do not decay.
+fn safe_states(drawn: &Drawn, built_in: Option<Value>) -> HashMap<String, Value> {
+    let mut states = match built_in.filter(|_| drawn.table.is_some()) {
+        Some(Value::Compound(states)) => states,
+        _ => HashMap::new(),
+    };
+    for &(k, v) in &drawn.states {
+        states.insert(k.to_string(), Value::String(v.to_string()));
+    }
+    let base = drawn.name;
+    let set = |states: &mut HashMap<String, Value>, k: &str, v: &str| {
+        states.insert(k.to_string(), Value::String(v.to_string()));
+    };
+    let wet_by_default = base == "sea_pickle" || base.ends_with("coral") || base.contains("coral_");
+    let coral_block = base.ends_with("coral_block");
+    if states.contains_key("waterlogged") || (wet_by_default && !coral_block) {
+        set(&mut states, "waterlogged", "false");
+    }
+    let lit_by_default =
+        base.ends_with("campfire") || (base.starts_with("redstone_") && base.contains("torch"));
+    if !lit_as_drawn(base) && (states.contains_key("lit") || lit_by_default) {
+        set(&mut states, "lit", "false");
+    }
+    if base.ends_with("_leaves") {
+        set(&mut states, "persistent", "true");
+    }
+    states
 }
 
 /// Why a block a drawing's list says it uses keeps the drawing out, if it does; and whether
@@ -624,10 +682,7 @@ fn map_drawing_block(
         None => named(drawn.name)
             .ok_or("it names more kinds of block beyond this build's than a run takes")?,
     };
-    let states = drawn.states.iter();
-    let states: HashMap<String, Value> = states
-        .map(|&(k, v)| (k.to_string(), Value::String(v.to_string())))
-        .collect();
+    let states = safe_states(&drawn, block.properties());
     let states = (!states.is_empty()).then_some(Value::Compound(states));
     Ok(Some(BlockWithProperties::new(block, states)))
 }
@@ -1689,6 +1744,9 @@ mod tests {
             "minecraft:soul_fire",
             "minecraft:oak_hanging_sign[rotation=2]",
             "minecraft:trapped_chest[facing=north]",
+            "minecraft:wheat[age=7]",
+            "minecraft:carrots",
+            "minecraft:bamboo[age=1,leaves=large,stage=0]",
         ] {
             assert!(refused(name).contains("does not place"), "{name}");
         }
@@ -1706,12 +1764,13 @@ mod tests {
             "minecraft:oak_log[axis=w]",
             "minecraft:oak_sign[rotation=16]",
             "minecraft:rail[shape=ascending_up]",
+            "minecraft:light[level=16]",
         ] {
             assert!(refused(name).contains("no form"), "{name}");
         }
     }
 
-    // Shape and direction stay; nothing arrives powered, lit, flooded, decaying or as a light.
+    // Shape and direction stay, over the table's own states; nothing arrives powered, lit or wet.
     #[test]
     fn a_drawings_block_keeps_only_its_shape_and_direction() {
         for (name, kept) in [
@@ -1721,11 +1780,41 @@ mod tests {
             ),
             ("minecraft:observer[facing=up,powered=true]", &["facing=up"]),
             ("minecraft:redstone_lamp[lit=true]", &["lit=true"]),
-            ("minecraft:white_candle[candles=2,lit=true]", &["lit=true"]),
-            ("minecraft:redstone_ore[lit=true]", &[]),
             (
-                "minecraft:light[level=7,waterlogged=false]",
-                &["waterlogged=false"],
+                "minecraft:white_candle[candles=2,lit=true]",
+                &["candles=2", "lit=true"],
+            ),
+            ("minecraft:redstone_ore[lit=true]", &[]),
+            ("minecraft:light[level=7,waterlogged=true]", &["level=7"]),
+            ("minecraft:light", &[]),
+            (
+                "minecraft:campfire[facing=north,lit=false,signal_fire=false]",
+                &["facing=north", "lit=false"],
+            ),
+            (
+                "minecraft:sea_pickle[pickles=3,waterlogged=true]",
+                &["pickles=3", "waterlogged=false"],
+            ),
+            ("minecraft:sea_pickle", &["pickles=2", "waterlogged=false"]),
+            ("minecraft:tube_coral", &["waterlogged=false"]),
+            ("minecraft:dead_brain_coral_fan", &["waterlogged=false"]),
+            ("minecraft:tube_coral_block", &[]),
+            (
+                "minecraft:oak_leaves[waterlogged=false]",
+                &["persistent=true", "waterlogged=false"],
+            ),
+            (
+                "minecraft:pointed_dripstone[thickness=tip,vertical_direction=down]",
+                &["thickness=tip", "vertical_direction=down"],
+            ),
+            (
+                "minecraft:oak_fence_gate[facing=north,in_wall=true,open=false,powered=false]",
+                &["facing=north", "in_wall=true", "open=false"],
+            ),
+            ("minecraft:cake[bites=3]", &["bites=3"]),
+            (
+                "minecraft:pink_petals[facing=east,flower_amount=3]",
+                &["facing=east", "flower_amount=3"],
             ),
             ("minecraft:note_block[instrument=bell,note=3]", &[]),
             ("minecraft:water[level=0]", &["level=0"]),
