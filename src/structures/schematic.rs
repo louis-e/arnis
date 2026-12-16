@@ -420,6 +420,78 @@ fn map_structure_block(name: &str) -> Option<BlockWithProperties> {
     Some(BlockWithProperties::new(block, parse_state(name)))
 }
 
+/// A block of a drawing from outside the build: one of the generator's own table by its own
+/// name, with the state it is drawn in. `Ok(None)` is air; an error names the block not known.
+fn map_drawing_block(name: &str) -> Result<Option<BlockWithProperties>, String> {
+    static TABLE: once_cell::sync::Lazy<HashMap<String, Block>> =
+        once_cell::sync::Lazy::new(|| {
+            let mut table = HashMap::new();
+            for block in (0..4096).map(Block::from_raw_id) {
+                // Ids of one name differ in a state they bring along; the drawing's own applies.
+                if let Some(name) = block.try_name() {
+                    table.entry(name.to_string()).or_insert(block);
+                }
+            }
+            table
+        });
+    let base = name.split('[').next().unwrap_or(name);
+    let base = base.strip_prefix("minecraft:").unwrap_or(base);
+    if matches!(base, "air" | "cave_air" | "void_air") {
+        return Ok(None);
+    }
+    let state = parse_state(name);
+    // A state the placer cannot turn with the drawing.
+    let turns = !matches!(&state, Some(Value::Compound(c)) if c.contains_key("orientation"));
+    match TABLE.get(base) {
+        Some(&block) if turns => Ok(Some(BlockWithProperties::new(block, state))),
+        _ => Err(format!(
+            "it names a block this build does not know ({name})"
+        )),
+    }
+}
+
+/// A gzipped Sponge v3 `.schem` of `size` holding the block states of `cells`, for tests.
+#[cfg(test)]
+pub(crate) fn test_schem(size: [i16; 3], cells: &[([i16; 3], &str)]) -> Vec<u8> {
+    use std::io::Write;
+    let [width, height, length] = size.map(|s| s as usize);
+    let mut names: Vec<&str> = vec!["minecraft:air"];
+    let mut data = vec![0i8; width * height * length];
+    for &([x, y, z], name) in cells {
+        let slot = names.iter().position(|n| *n == name).unwrap_or_else(|| {
+            names.push(name);
+            names.len() - 1
+        });
+        assert!(slot < 128, "one byte an index");
+        data[x as usize + z as usize * width + y as usize * width * length] = slot as i8;
+    }
+    let palette = names.iter().enumerate();
+    let palette: HashMap<String, Value> = palette
+        .map(|(i, n)| (n.to_string(), Value::Int(i as i32)))
+        .collect();
+    let blocks = HashMap::from([
+        ("Palette".to_string(), Value::Compound(palette)),
+        (
+            "Data".to_string(),
+            Value::ByteArray(fastnbt::ByteArray::new(data)),
+        ),
+    ]);
+    let schematic = HashMap::from([
+        ("Version".to_string(), Value::Int(3)),
+        ("Width".to_string(), Value::Short(size[0])),
+        ("Height".to_string(), Value::Short(size[1])),
+        ("Length".to_string(), Value::Short(size[2])),
+        ("Blocks".to_string(), Value::Compound(blocks)),
+    ]);
+    let root = HashMap::from([("Schematic".to_string(), Value::Compound(schematic))]);
+    let nbt = fastnbt::to_bytes(&Value::Compound(root)).unwrap();
+    let mut out = Vec::new();
+    let mut gz = flate2::write::GzEncoder::new(&mut out, flate2::Compression::fast());
+    gz.write_all(&nbt).unwrap();
+    gz.finish().unwrap();
+    out
+}
+
 /// Parse the `[k=v,...]` suffix into an NBT compound (values as strings); None if no state.
 fn parse_state(name: &str) -> Option<Value> {
     let start = name.find('[')?;
@@ -537,12 +609,33 @@ pub fn load_palettized(gz_bytes: &[u8]) -> Result<PalettizedSchematic, String> {
 /// As `load_palettized`, keeping the empty layers below so files drawn in one box stay aligned;
 /// also the box's height.
 pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i32), String> {
+    load_in_box(gz_bytes, u64::MAX, |name| Ok(map_structure_block(name)))
+}
+
+/// A drawing from outside the build, in its own box and with the box's height: no block it
+/// names may be unknown, and it may unpack to `max_unpacked` bytes at most.
+pub fn load_drawing(
+    gz_bytes: &[u8],
+    max_unpacked: u64,
+) -> Result<(PalettizedSchematic, i32), String> {
+    load_in_box(gz_bytes, max_unpacked, map_drawing_block)
+}
+
+fn load_in_box(
+    gz_bytes: &[u8],
+    max_unpacked: u64,
+    block: impl Fn(&str) -> Result<Option<BlockWithProperties>, String>,
+) -> Result<(PalettizedSchematic, i32), String> {
     // Scoped so the decompressed NBT is freed before the voxel list grows.
     let root: Value = {
         let mut raw = Vec::new();
         flate2::read::GzDecoder::new(gz_bytes)
+            .take(max_unpacked.saturating_add(1))
             .read_to_end(&mut raw)
             .map_err(|e| format!("schem: gunzip failed: {e}"))?;
+        if raw.len() as u64 > max_unpacked {
+            return Err("schem: it unpacks to more than its size allows".into());
+        }
         fastnbt::from_bytes(&raw).map_err(|e| format!("schem: nbt parse: {e}"))?
     };
     let root_c = as_compound(&root).ok_or("schem: root not a compound")?;
@@ -574,7 +667,7 @@ pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i
     let mut idx_to_slot: HashMap<i32, u8> = HashMap::new();
     for (name, v) in palette_c {
         if let Value::Int(i) = v {
-            if let Some(bwp) = map_structure_block(name) {
+            if let Some(bwp) = block(name)? {
                 if palette.len() >= 256 {
                     return Err("schem: more than 256 rendered palette entries".into());
                 }
@@ -716,6 +809,15 @@ fn rotate_rail_shape(s: &str, k: u8) -> String {
 
 /// Rotate a block-state compound by `k` quarter-turns: facing, connection sides, rail shape, axis.
 pub(crate) fn rotate_props(props: &Value, k: u8) -> Value {
+    turn_props(props, k, false)
+}
+
+/// As `rotate_props`, and a standing sign's, banner's or head's sixteenths of a turn too.
+pub(crate) fn rotate_drawing_props(props: &Value, k: u8) -> Value {
+    turn_props(props, k, true)
+}
+
+fn turn_props(props: &Value, k: u8, sixteenths: bool) -> Value {
     let Value::Compound(c) = props else {
         return props.clone();
     };
@@ -730,6 +832,12 @@ pub(crate) fn rotate_props(props: &Value, k: u8) -> Value {
             }
             ("shape", Value::String(s)) => {
                 out.insert("shape".into(), Value::String(rotate_rail_shape(s, k)));
+            }
+            ("rotation", Value::String(s))
+                if sixteenths && s.parse::<u8>().is_ok_and(|r| r < 16) =>
+            {
+                let r = (s.parse::<u8>().unwrap_or(0) + 4 * (k & 3)) % 16;
+                out.insert("rotation".into(), Value::String(r.to_string()));
             }
             ("axis", Value::String(s)) if k & 1 == 1 => {
                 let a = match s.as_str() {
