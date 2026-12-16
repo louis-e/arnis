@@ -417,6 +417,7 @@
 }
 
 .setting-grid > .is-wide,
+.setting-grid > .is-lone,
 .setting-grid > .settings-notice {
   grid-column: 1 / -1;
 }

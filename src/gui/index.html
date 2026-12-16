@@ -210,6 +210,19 @@
             </div>
           </div>
         </div>
+        <!-- Live: who is playing, and the host's op, kick and ban (main.js) -->
+        <section id="live-players" class="live-players" aria-labelledby="live-players-title" hidden>
+          <div class="live-players-head">
+            <h2 id="live-players-title" data-localize="live_players_title">Players</h2>
+            <span id="live-players-count" class="live-players-count"></span>
+          </div>
+          <ul id="live-players-list" class="live-players-list"></ul>
+          <p id="live-players-empty" class="live-players-empty" data-localize="live_players_empty">Nobody has joined yet.</p>
+          <div id="live-players-banned" class="live-players-banned" hidden>
+            <h3 data-localize="live_players_banned">Banned</h3>
+            <ul id="live-players-banned-list" class="live-players-list"></ul>
+          </div>
+        </section>
       </section>
     </div>
 
@@ -410,24 +423,6 @@
                 </div>
 
                 <div class="settings-row setting-tile is-wide">
-                  <label class="setting-label">
-                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-layers"></use></svg>
-                    <span class="setting-text">
-                      <span class="setting-heading">
-                        <span data-localize="world_type">World Type</span><span class="tooltip-icon" data-preview-seg="world-type" data-preview-key="worldType" data-preview-group="world-type-group" data-tooltip-key="world_type_tip" data-tooltip="What Minecraft generates past the edge of the area: empty void, so the area is an island, or a flat grass plain. Java only.">?</span>
-                      </span>
-                      <span class="setting-desc" data-localize="world_type_desc">What lies past the edge of the area.</span>
-                    </span>
-                  </label>
-                  <div class="settings-control">
-                    <div class="segmented-control" id="world-type-group">
-                      <!-- data-default marks the shipped default; the active class is moved by JS -->
-                      <button type="button" class="segment active" data-default data-world-type="void" data-localize="world_type_void">Void</button>
-                      <button type="button" class="segment" data-world-type="flat" data-localize="world_type_flat">Flat</button>
-                    </div>
-                  </div>
-                </div>
-                <div class="settings-row setting-tile is-wide">
                   <label for="mc-version-select" class="setting-label">
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-tag"></use></svg>
                     <span class="setting-text">
@@ -462,19 +457,6 @@
                       <button type="button" class="segment" data-mob-spawning="animals" data-localize="mob_spawning_animals">Animals</button>
                       <button type="button" class="segment" data-mob-spawning="all" data-localize="mob_spawning_all">Animals &amp; Monsters</button>
                     </div>
-                  </div>
-                </div>
-
-                <div class="settings-row setting-tile">
-                  <label for="map-item-toggle" class="setting-label">
-                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-map"></use></svg>
-                    <span class="setting-text">
-                      <span class="setting-heading"><span data-localize="map_item">World Map Item</span></span>
-                      <span class="setting-desc" data-localize="map_item_desc">Start with a map of the whole area in your inventory. On Bedrock, the game's own starting map.</span>
-                    </span>
-                  </label>
-                  <div class="settings-control">
-                    <input type="checkbox" class="switch" id="map-item-toggle" name="map-item-toggle" checked>
                   </div>
                 </div>
 
@@ -554,7 +536,7 @@
                       <svg class="icon setting-icon" aria-hidden="true"><use href="#i-users"></use></svg>
                       <span class="setting-text">
                         <span class="setting-heading">
-                          <span data-localize="live_lan">Open to LAN</span><span class="tooltip-icon" data-tooltip-key="live_lan_tip" data-tooltip="Players on the same Wi-Fi or network join at the address Arnis shows while Live runs, or pick it in their Multiplayer screen. They need Minecraft Java in the server's version. Commands stay with players on this computer; share them with /op. If your computer asks about network access for Arnis, allow it.">?</span>
+                          <span data-localize="live_lan">Open to LAN</span><span class="tooltip-icon" data-tooltip-key="live_lan_tip" data-tooltip="Players on the same Wi-Fi or network join at the address Arnis shows while Live runs, or pick it in their Multiplayer screen. They need Minecraft Java in the server's version. Nobody gets commands until you give them with Op in the player list. If your computer asks about network access for Arnis, allow it.">?</span>
                         </span>
                         <span class="setting-desc" data-localize="live_lan_desc">Friends on the same network can join too. Minecraft lists it for them under LAN worlds.</span>
                       </span>
@@ -674,25 +656,6 @@
                   </div>
                 </div>
 
-                <div class="settings-row setting-tile is-wide">
-                  <label class="setting-label">
-                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-signpost"></use></svg>
-                    <span class="setting-text">
-                      <span class="setting-heading">
-                        <span data-localize="signage">Signage</span><span class="tooltip-icon" data-tooltip-key="signage_tip" data-tooltip="Readable image signs. Basic covers street names, traffic signs, transit stops and billboards. Full adds shop names, house numbers and crossing signs. Java only.">?</span>
-                      </span>
-                      <span class="setting-desc" data-localize="signage_desc">Readable street names, traffic signs and shop plates.</span>
-                    </span>
-                  </label>
-                  <div class="settings-control">
-                    <div class="segmented-control" id="signage-group">
-                      <button type="button" class="segment" data-signage="none" data-localize="signage_none">None</button>
-                      <button type="button" class="segment active" data-default data-signage="basic" data-localize="signage_basic">Basic</button>
-                      <button type="button" class="segment" data-signage="full" data-localize="signage_full">Full</button>
-                    </div>
-                  </div>
-                </div>
-
                 <div class="settings-row setting-tile">
                   <label for="winter-toggle" class="setting-label">
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-snowflake"></use></svg>
@@ -738,6 +701,25 @@
                       <button type="button" class="segment active" data-default data-christmas="auto" data-localize="christmas_auto">Auto</button>
                       <button type="button" class="segment" data-christmas="on" data-localize="christmas_on">On</button>
                       <button type="button" class="segment" data-christmas="off" data-localize="christmas_off">Off</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-row setting-tile is-wide">
+                  <label class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-signpost"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading">
+                        <span data-localize="signage">Signage</span><span class="tooltip-icon" data-tooltip-key="signage_tip" data-tooltip="Readable image signs. Basic covers street names, traffic signs, transit stops and billboards. Full adds shop names, house numbers and crossing signs. Java only.">?</span>
+                      </span>
+                      <span class="setting-desc" data-localize="signage_desc">Readable street names, traffic signs and shop plates.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <div class="segmented-control" id="signage-group">
+                      <button type="button" class="segment" data-signage="none" data-localize="signage_none">None</button>
+                      <button type="button" class="segment active" data-default data-signage="basic" data-localize="signage_basic">Basic</button>
+                      <button type="button" class="segment" data-signage="full" data-localize="signage_full">Full</button>
                     </div>
                   </div>
                 </div>
@@ -815,21 +797,6 @@
                   </label>
                   <div class="settings-control">
                     <input type="checkbox" class="switch" id="canopy-height-toggle" name="canopy-height-toggle" checked>
-                  </div>
-                </div>
-
-                <div class="settings-row setting-tile">
-                  <label for="legacy-trees-toggle" class="setting-label">
-                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-tree"></use></svg>
-                    <span class="setting-text">
-                      <span class="setting-heading">
-                        <span data-localize="legacy_trees">Legacy trees</span><span class="tooltip-icon" data-preview-on="legacy-trees-on" data-preview-off="legacy-trees-off" data-tooltip-key="legacy_trees_tip" data-tooltip="Simple procedural trees instead of the bundled tree models. Quicker, blockier.">?</span>
-                      </span>
-                      <span class="setting-desc" data-localize="legacy_trees_desc">Simple procedural trees instead of detailed models.</span>
-                    </span>
-                  </label>
-                  <div class="settings-control">
-                    <input type="checkbox" class="switch" id="legacy-trees-toggle" name="legacy-trees-toggle">
                   </div>
                 </div>
 
@@ -1029,6 +996,20 @@
                     <input type="checkbox" class="switch" id="body-gravity-toggle" name="body-gravity-toggle">
                   </div>
                 </div>
+
+                <div class="settings-row setting-tile">
+                  <label for="map-item-toggle" class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-map"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading"><span data-localize="map_item">World Map Item</span></span>
+                      <span class="setting-desc" data-localize="map_item_desc">Start with a map of the whole area in your inventory. On Bedrock, the game's own starting map.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <input type="checkbox" class="switch" id="map-item-toggle" name="map-item-toggle" checked>
+                  </div>
+                </div>
+
               </div>
             </section>
 
@@ -1126,6 +1107,20 @@
                   </div>
                 </div>
 
+                <!-- Day and Night, shown only for the Globe theme -->
+                <div class="settings-row setting-tile" id="globe-day-night-row">
+                  <label for="globe-day-night-toggle" class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-sun"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading"><span data-localize="globe_day_night">Day and Night</span></span>
+                      <span class="setting-desc" data-localize="globe_day_night_desc">The globe shows where the sun shines right now. Off, it is always day.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <input type="checkbox" class="switch" id="globe-day-night-toggle" name="globe-day-night-toggle" checked>
+                  </div>
+                </div>
+
                 <!-- Custom Map Source, shown only for the Custom theme -->
                 <div class="settings-row setting-tile is-wide" id="custom-tile-row">
                   <label for="custom-tile-url" class="setting-label">
@@ -1187,6 +1182,25 @@
                   </div>
                 </div>
 
+                <div class="settings-row setting-tile is-wide">
+                  <label class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-layers"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading">
+                        <span data-localize="world_type">World Type</span><span class="tooltip-icon" data-preview-seg="world-type" data-preview-key="worldType" data-preview-group="world-type-group" data-tooltip-key="world_type_tip" data-tooltip="What Minecraft generates past the edge of the area: empty void, so the area is an island, or a flat grass plain. Java only.">?</span>
+                      </span>
+                      <span class="setting-desc" data-localize="world_type_desc">What lies past the edge of the area.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <div class="segmented-control" id="world-type-group">
+                      <!-- data-default marks the shipped default; the active class is moved by JS -->
+                      <button type="button" class="segment active" data-default data-world-type="void" data-localize="world_type_void">Void</button>
+                      <button type="button" class="segment" data-world-type="flat" data-localize="world_type_flat">Flat</button>
+                    </div>
+                  </div>
+                </div>
+
                 <div class="settings-row setting-tile">
                   <label for="aws-only-elevation-toggle" class="setting-label">
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-history"></use></svg>
@@ -1199,6 +1213,51 @@
                   </label>
                   <div class="settings-control">
                     <input type="checkbox" class="switch" id="aws-only-elevation-toggle" name="aws-only-elevation-toggle">
+                  </div>
+                </div>
+
+                <div class="settings-row setting-tile">
+                  <label for="legacy-trees-toggle" class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-tree"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading">
+                        <span data-localize="legacy_trees">Legacy trees</span><span class="tooltip-icon" data-preview-on="legacy-trees-on" data-preview-off="legacy-trees-off" data-tooltip-key="legacy_trees_tip" data-tooltip="Simple procedural trees instead of the bundled tree models. Quicker, blockier.">?</span>
+                      </span>
+                      <span class="setting-desc" data-localize="legacy_trees_desc">Simple procedural trees instead of detailed models.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <input type="checkbox" class="switch" id="legacy-trees-toggle" name="legacy-trees-toggle">
+                  </div>
+                </div>
+
+                <div class="settings-row setting-tile">
+                  <label for="enable-luanti-toggle" class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-flask"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading">
+                        <span data-localize="enable_luanti">Luanti</span><span class="tooltip-icon" data-tooltip-key="enable_luanti_tip" data-tooltip="Adds Luanti to the world formats beside Java and Bedrock. Worlds are made for the Mineclonia game and saved to the Luanti Save Path under Application. No One World or extended build height.">?</span>
+                      </span>
+                      <span class="setting-desc" data-localize="enable_luanti_desc">Adds Luanti (Mineclonia) as an output format. Experimental.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <input type="checkbox" class="switch" id="enable-luanti-toggle" name="enable-luanti-toggle">
+                  </div>
+                </div>
+
+                <div class="settings-row setting-tile">
+                  <label for="enable-hytale-toggle" class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-flask"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading">
+                        <span data-localize="enable_hytale">Hytale</span><span class="tooltip-icon" data-tooltip-key="enable_hytale_tip" data-tooltip="Adds Hytale to the world formats beside Java and Bedrock. Worlds are saved to the Hytale Save Path under Application. No One World, extended build height or Advanced features.">?</span>
+                      </span>
+                      <span class="setting-desc" data-localize="enable_hytale_desc">Adds Hytale as an output format. Experimental.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <input type="checkbox" class="switch" id="enable-hytale-toggle" name="enable-hytale-toggle">
                   </div>
                 </div>
 
@@ -1244,36 +1303,6 @@
                   </label>
                   <div class="settings-control">
                     <input type="checkbox" class="switch" id="dh-lod-toggle" name="dh-lod-toggle">
-                  </div>
-                </div>
-
-                <div class="settings-row setting-tile">
-                  <label for="enable-luanti-toggle" class="setting-label">
-                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-flask"></use></svg>
-                    <span class="setting-text">
-                      <span class="setting-heading">
-                        <span data-localize="enable_luanti">Luanti</span><span class="tooltip-icon" data-tooltip-key="enable_luanti_tip" data-tooltip="Adds Luanti to the world formats beside Java and Bedrock. Worlds are made for the Mineclonia game and saved to the Luanti Save Path under Application. No One World or extended build height.">?</span>
-                      </span>
-                      <span class="setting-desc" data-localize="enable_luanti_desc">Adds Luanti (Mineclonia) as an output format. Experimental.</span>
-                    </span>
-                  </label>
-                  <div class="settings-control">
-                    <input type="checkbox" class="switch" id="enable-luanti-toggle" name="enable-luanti-toggle">
-                  </div>
-                </div>
-
-                <div class="settings-row setting-tile">
-                  <label for="enable-hytale-toggle" class="setting-label">
-                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-flask"></use></svg>
-                    <span class="setting-text">
-                      <span class="setting-heading">
-                        <span data-localize="enable_hytale">Hytale</span><span class="tooltip-icon" data-tooltip-key="enable_hytale_tip" data-tooltip="Adds Hytale to the world formats beside Java and Bedrock. Worlds are saved to the Hytale Save Path under Application. No One World, extended build height or Advanced features.">?</span>
-                      </span>
-                      <span class="setting-desc" data-localize="enable_hytale_desc">Adds Hytale as an output format. Experimental.</span>
-                    </span>
-                  </label>
-                  <div class="settings-control">
-                    <input type="checkbox" class="switch" id="enable-hytale-toggle" name="enable-hytale-toggle">
                   </div>
                 </div>
 

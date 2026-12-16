@@ -144,6 +144,7 @@ const SETTINGS = [
   // Map & Input. #bbox-coords is the area selection, not a preference, so it
   // is intentionally absent.
   { id: 'tile-theme-select', kind: 'select', store: EXTERNAL },
+  { id: 'globe-day-night-toggle', kind: 'checkbox', store: OWN },
   { id: 'custom-tile-url', kind: 'text', store: EXTERNAL },
 
   // Application

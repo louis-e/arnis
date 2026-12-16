@@ -509,19 +509,23 @@ $(document).ready(function () {
         mapInsets = next;
     }
 
-    // The Explorer page's credits stay open until the map is first used, then fold into an "i" that
-    // opens when pointed at or clicked (map-controls.css). Classic shows them as before.
+    // The Explorer page's credits stay open for a few seconds or until the map is first used, then
+    // fold into an "i" that opens when pointed at or clicked (map-controls.css). Classic is as before.
     (function () {
         var credits = map.attributionControl && map.attributionControl.getContainer();
         if (!credits) return;
         credits.classList.add('is-open');
         var events = ['pointerdown', 'wheel', 'keydown'];
+        var timer = null;
         var fold = function (e) {
-            if (credits.contains(e.target)) return;
+            if (e && credits.contains(e.target)) return;
             credits.classList.remove('is-open');
+            clearTimeout(timer);
             events.forEach(function (name) { map.getContainer().removeEventListener(name, fold, true); });
         };
         events.forEach(function (name) { map.getContainer().addEventListener(name, fold, true); });
+        // Or on its own, once the opening has had time to be read.
+        timer = setTimeout(fold, 8000);
         credits.addEventListener('click', function (e) {
             if (!e.target.closest('a')) credits.classList.toggle('is-open');
         });
@@ -1019,6 +1023,15 @@ $(document).ready(function () {
         setBody: function (body) { switchBody(body); },
         canTravel: function () { return !liveActive; },
         unavailable: function () { if (currentBody === 'earth') applyBasemap(); },
+        // The parent's Day and Night setting as saved; changes come as a message.
+        dayNight: function () {
+            try {
+                var values = JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {};
+                return values['globe-day-night-toggle'] !== false;
+            } catch (_) {
+                return true;
+            }
+        },
         text: mapText
     }) : null;
 
@@ -1030,6 +1043,10 @@ $(document).ready(function () {
             features.push({ type: 'Feature', properties: { kind: kind }, geometry: { type: 'Polygon', coordinates: [[
                 [sw.lng, sw.lat], [ne.lng, sw.lat], [ne.lng, ne.lat], [sw.lng, ne.lat], [sw.lng, sw.lat]
             ]] } });
+            if (kind === 'area') {
+                features[features.length - 1].properties.kind = 'world';
+                return;
+            }
             if (kind !== 'cell') {
                 var c = b.getCenter();
                 features.push({ type: 'Feature', properties: { kind: 'beacon' }, geometry: { type: 'Point', coordinates: [c.lng, c.lat] } });
@@ -1050,8 +1067,20 @@ $(document).ready(function () {
             pieceLayer.eachLayer(function (l) { if (l instanceof L.Rectangle) box(l.getBounds(), 'cell'); });
         }
         if (worldOverlay && worldOverlayData && map.hasLayer(worldOverlay)) {
+            // A world of many areas (Live adds them as it goes) gets one beacon per neighbourhood
+            // of about 50 km, not one per area piling into a single glare.
+            var groups = {};
             (worldOverlayData.areas || [worldOverlayData]).forEach(function (a) {
-                box(L.latLngBounds([a.min_lat, a.min_lon], [a.max_lat, a.max_lon]), 'world');
+                var b = L.latLngBounds([a.min_lat, a.min_lon], [a.max_lat, a.max_lon]);
+                box(b, 'area');
+                var c = b.getCenter();
+                var key = Math.round(c.lat / 0.5) + ',' + Math.round(c.lng / 0.5);
+                var g = groups[key] || (groups[key] = { lat: 0, lng: 0, n: 0 });
+                g.lat += c.lat; g.lng += c.lng; g.n++;
+            });
+            Object.keys(groups).forEach(function (key) {
+                var g = groups[key];
+                features.push({ type: 'Feature', properties: { kind: 'beacon' }, geometry: { type: 'Point', coordinates: [g.lng / g.n, g.lat / g.n] } });
             });
         }
         return { type: 'FeatureCollection', features: features };
@@ -1093,56 +1122,147 @@ $(document).ready(function () {
     var oneWorldFittedPath = null;
 
     function setWorldOverlayOpacity(value) {
-        if (!worldOverlay) return;
-        if (typeof worldOverlay.setOpacity === 'function') {
-            worldOverlay.setOpacity(value);
-            return;
-        }
-        worldOverlay.eachLayer(function (layer) {
-            if (typeof layer.setOpacity === 'function') {
-                layer.setOpacity(value);
-            } else if (typeof layer.setStyle === 'function') {
-                layer.setStyle({
-                    opacity: Math.min(1, value + 0.3),
-                    fillOpacity: layer.options.arnisFill ? value * 0.15 : 0
-                });
-            }
-        });
+        if (worldOverlay) worldOverlay.setOpacity(value);
     }
+
+    // Each area's preview, decoded once and kept across the refreshes Live sends while it runs.
+    var areaImages = new Map();
+    function areaImageKey(a) {
+        var data = a.image_base64;
+        return [a.min_lat, a.min_lon, a.max_lat, a.max_lon, data.length, data.slice(-24)].join('|');
+    }
+    function areaImage(a) {
+        var key = areaImageKey(a);
+        var img = areaImages.get(key);
+        if (!img) {
+            img = new Image();
+            img.onload = function () { if (worldOverlay && worldOverlay.repaint) worldOverlay.repaint(); };
+            img.src = a.image_base64;
+            areaImages.set(key, img);
+        }
+        return img;
+    }
+
+    // One scratch canvas for the union of tiny areas, cleared for each tile.
+    var unionCanvas = null;
+    function areaUnion(w, h) {
+        if (!unionCanvas) unionCanvas = document.createElement('canvas');
+        if (unionCanvas.width !== w || unionCanvas.height !== h) {
+            unionCanvas.width = w;
+            unionCanvas.height = h;
+        }
+        var c = unionCanvas.getContext('2d');
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.clearRect(0, 0, w, h);
+        c.fillStyle = '#fecc44';
+        return { canvas: unionCanvas, ctx: c };
+    }
+
+    // A One World's areas on canvas tiles: only what touches a tile is drawn there, so thousands of
+    // areas cost no more to pan and zoom than a few. Outlines and previews show once an area is big
+    // enough to read; smaller, the areas are a soft fill that shows how far the world reaches.
+    var AreasLayer = L.GridLayer.extend({
+        initialize: function (areas, opacity, options) {
+            L.GridLayer.prototype.initialize.call(this, options);
+            this._alpha = opacity;
+            this._areas = areas.map(function (a) {
+                return { b: L.latLngBounds([a.min_lat, a.min_lon], [a.max_lat, a.max_lon]), img: a.image_base64 ? areaImage(a) : null };
+            });
+            var keep = {};
+            areas.forEach(function (a) { if (a.image_base64) keep[areaImageKey(a)] = true; });
+            areaImages.forEach(function (_, key) { if (!keep[key]) areaImages.delete(key); });
+        },
+        createTile: function (coords) {
+            var size = this.getTileSize();
+            var dpr = Math.min(2, window.devicePixelRatio || 1);
+            var tile = document.createElement('canvas');
+            tile.width = size.x * dpr;
+            tile.height = size.y * dpr;
+            this._paint(tile, coords);
+            return tile;
+        },
+        _paint: function (tile, coords) {
+            var size = this.getTileSize();
+            var dpr = tile.width / size.x;
+            var ctx = tile.getContext('2d');
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, size.x, size.y);
+            var origin = coords.scaleBy(size);
+            var z = coords.z;
+            var m = this._map;
+            var view = L.latLngBounds(m.unproject(origin.add([0, size.y]), z), m.unproject(origin.add([size.x, 0]), z));
+            var alpha = this._alpha;
+            var line = Math.min(1, alpha + 0.3);
+            ctx.strokeStyle = ctx.fillStyle = '#fecc44';
+            ctx.lineWidth = 1;
+            // Areas too small to show are drawn once as their union, so hundreds in a few pixels
+            // stay as light as one.
+            var union = null;
+            this._areas.forEach(function (a) {
+                if (!view.intersects(a.b)) return;
+                var p1 = m.project(a.b.getNorthWest(), z).subtract(origin);
+                var p2 = m.project(a.b.getSouthEast(), z).subtract(origin);
+                var w = p2.x - p1.x, h = p2.y - p1.y;
+                if (w < 4 || h < 4) {
+                    if (!union) {
+                        union = areaUnion(tile.width, tile.height);
+                        union.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                    }
+                    union.ctx.fillRect(p1.x, p1.y, Math.max(w, 1), Math.max(h, 1));
+                    return;
+                }
+                if (a.img && a.img.complete && a.img.naturalWidth) {
+                    ctx.globalAlpha = alpha;
+                    ctx.drawImage(a.img, p1.x, p1.y, w, h);
+                } else if (!a.img) {
+                    ctx.globalAlpha = alpha * 0.15;
+                    ctx.fillRect(p1.x, p1.y, w, h);
+                }
+                if (w >= 8 && h >= 8) {
+                    ctx.globalAlpha = line;
+                    ctx.strokeRect(Math.round(p1.x) + 0.5, Math.round(p1.y) + 0.5, Math.round(w) - 1, Math.round(h) - 1);
+                }
+            });
+            if (union) {
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.globalAlpha = 0.35 * line;
+                ctx.drawImage(union.canvas, 0, 0);
+            }
+            ctx.globalAlpha = 1;
+        },
+        setOpacity: function (value) {
+            this._alpha = value;
+            this.repaint();
+            return this;
+        },
+        // Once a frame at most: previews arrive one by one and the slider moves continuously.
+        repaint: function () {
+            if (this._queued || !this._map) return;
+            var self = this;
+            this._queued = true;
+            requestAnimationFrame(function () {
+                self._queued = false;
+                if (!self._map) return;
+                Object.keys(self._tiles).forEach(function (key) {
+                    var t = self._tiles[key];
+                    self._paint(t.el, self._wrapCoords(t.coords));
+                });
+            });
+        }
+    });
 
     function buildWorldOverlay(data, opacityValue) {
         if (!data.areas) {
             var bounds = L.latLngBounds([data.min_lat, data.min_lon], [data.max_lat, data.max_lon]);
-            return L.imageOverlay(data.image_base64, bounds, {
+            var single = L.imageOverlay(data.image_base64, bounds, {
                 pane: previewPane(),
                 opacity: opacityValue,
                 interactive: false,
                 zIndex: 500
             });
+            return single;
         }
-        var group = L.layerGroup();
-        data.areas.forEach(function (area, index) {
-            var b = L.latLngBounds([area.min_lat, area.min_lon], [area.max_lat, area.max_lon]);
-            if (area.image_base64) {
-                group.addLayer(L.imageOverlay(area.image_base64, b, {
-                    pane: previewPane(),
-                    opacity: opacityValue,
-                    interactive: false,
-                    zIndex: 500 + index
-                }));
-            }
-            // Filled only where there is no image to show.
-            group.addLayer(L.rectangle(b, {
-                color: '#fecc44',
-                weight: 1,
-                opacity: Math.min(1, opacityValue + 0.3),
-                fillColor: '#fecc44',
-                fillOpacity: area.image_base64 ? 0 : opacityValue * 0.15,
-                arnisFill: !area.image_base64,
-                interactive: false
-            }));
-        });
-        return group;
+        return new AreasLayer(data.areas, opacityValue, { pane: previewPane(), zIndex: 500, updateWhenZooming: false });
     }
 
     function oneWorldBounds(areas) {
@@ -1699,8 +1819,37 @@ $(document).ready(function () {
     var livePlayerLayer = L.layerGroup().addTo(map);
     var livePlayerMarkers = {};
 
+    // While Live runs the selection has done its part (it was the start area), so the tools that
+    // change it rest; right-click teleports instead.
+    var _liveLocked = false;
+    var LIVE_LOCKED_TOOLS = '.leaflet-draw-draw-rectangle, .leaflet-draw-draw-polygon, .leaflet-draw-draw-marker, ' +
+        '.leaflet-draw-draw-polyline, .leaflet-draw-draw-cells, .leaflet-draw-edit-remove';
+    function setLiveLocked(locked) {
+        if (locked === _liveLocked) return;
+        _liveLocked = locked;
+        if (locked && drawControl && drawControl._toolbars.draw._activeMode) {
+            drawControl._toolbars.draw._activeMode.handler.disable();
+        }
+        if (locked && _angleToolActive) stopAngleTool();
+        document.body.classList.toggle('live-locked', locked);
+        document.querySelectorAll(LIVE_LOCKED_TOOLS).forEach(function (btn) {
+            btn.classList.toggle('is-live-locked', locked);
+            if (locked) btn.setAttribute('aria-disabled', 'true');
+            else if (!btn.classList.contains('leaflet-disabled')) btn.setAttribute('aria-disabled', 'false');
+            refreshToolLabel(btn);
+        });
+        refreshBboxHandles();
+    }
+    document.addEventListener('click', function (e) {
+        if (_liveLocked && e.target.closest && e.target.closest('.is-live-locked')) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }
+    }, true);
+
     function setLivePlayers(active, canTeleport, players) {
         liveActive = !!active;
+        setLiveLocked(liveActive);
         if (liveCanTeleport && !canTeleport) hideContextMenu();
         liveCanTeleport = liveActive && !!canTeleport;
         var seen = {};
@@ -2077,6 +2226,11 @@ $(document).ready(function () {
             applyBboxFromParent(event.data.bounds);
         }
 
+        // Day and Night under Map Theme (main.js)
+        if (event.data && event.data.type === 'globeDayNight' && globeView) {
+            globeView.setDayNight(event.data.on !== false);
+        }
+
         // The parts of the map the Explorer page covers (main.js)
         if (event.data && event.data.type === 'mapInsets') {
             setMapInsets(event.data.insets);
@@ -2255,14 +2409,6 @@ $(document).ready(function () {
 
     map.addControl(lsidebar);
 
-    // Add in a crosshair for the map
-    var crosshairIcon = L.icon({
-        iconUrl: 'images/crosshair.png',
-        iconSize: [20, 20], // size of the icon
-        iconAnchor: [10, 10], // point of the icon which will correspond to marker's location
-    });
-    crosshair = new L.marker(map.getCenter(), { icon: crosshairIcon, interactive: false });
-    crosshair.addTo(map);
 
     // Override default tooltips
     L.drawLocal = L.drawLocal || {};
@@ -2545,6 +2691,14 @@ $(document).ready(function () {
     var toolTipFor = null;
 
     function describeTool(btn) {
+        var d = describeToolAlone(btn);
+        if (d && _liveLocked && btn.classList.contains('is-live-locked')) {
+            d.note = mapText('map_tool_live_running', 'Live mode is running. Right-click the map to teleport there.');
+        }
+        return d;
+    }
+
+    function describeToolAlone(btn) {
         var c = btn.classList;
         var addHint = mapText('map_tool_add_hint', 'Hold Shift while drawing to add the shape to the selection.');
         if (c.contains('leaflet-draw-draw-rectangle')) {
@@ -3271,6 +3425,7 @@ $(document).ready(function () {
 
     function refreshBboxHandles() {
         clearBboxHandles();
+        if (_liveLocked) return;
         areaLayers().forEach(function (layer) {
             if (layer instanceof L.Rectangle) addRectHandles(layer);
             else addShapeHandles(layer);
@@ -3514,10 +3669,6 @@ $(document).ready(function () {
     // success and then immediately reverted to "select an area". The hash
     // restore below notifies once there is something real to report.
     renderBounds();
-
-    map.on('move', function (e) {
-        crosshair.setLatLng(map.getCenter());
-    });
 
 
 

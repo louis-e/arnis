@@ -869,6 +869,9 @@ function refreshCustomSourceRow() {
   const row = document.getElementById('custom-tile-row');
   if (!select || !row) return;
   row.style.display = select.value === 'custom' ? '' : 'none';
+  // Day and Night only lights the globe.
+  const dayNight = document.getElementById('globe-day-night-row');
+  if (dayNight) dayNight.style.display = select.value === 'globe' ? '' : 'none';
 }
 
 // The map iframe is addressed by class, never by its src attribute. Manual
@@ -1887,6 +1890,9 @@ function initSettings() {
   tileThemeSelect.value = savedTileTheme;
   // A theme since removed shows as the default.
   if (!tileThemeSelect.value) tileThemeSelect.value = 'globe';
+  document.getElementById('globe-day-night-toggle')?.addEventListener('change', (event) => {
+    postToMap({ type: 'globeDayNight', on: event.target.checked });
+  });
 
   // Handle tile theme change
   tileThemeSelect.addEventListener("change", () => {
@@ -3796,6 +3802,16 @@ function refreshExperimentalFormatAvailability() {
     setSettingsRowAvailable(`enable-${format}-toggle`, !on, 'reason_not_one_world');
     if (on && selectedWorldFormat === format) setWorldFormat('java');
   }
+  refreshBedrockAvailability();
+}
+
+// Live plays a Java server, so Bedrock rests while Live is picked.
+function refreshBedrockAvailability() {
+  const btn = document.getElementById('format-bedrock');
+  if (!btn) return;
+  const live = isLiveMode() || liveActive();
+  btn.disabled = live;
+  btn.title = live ? oneWorldText('format_bedrock_live', 'Live mode plays a Java server. Set One World to On or Off for Bedrock.') : '';
 }
 
 function isOneWorldEnabled() {
@@ -4999,6 +5015,140 @@ async function stopLive() {
   }
 }
 
+// The player list under the main card while Live runs: each player's face and name, and the
+// host's Op (a toggle), Kick and Ban; banned names below with Unban. Nobody has op unless given here.
+const livePlayerPending = new Map();
+let livePlayersShown = '';
+
+function livePlayerButton(name, action, key, fallback, tipKey, tipFallback, extra) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'live-player-action';
+  button.dataset.action = action;
+  button.dataset.name = name;
+  button.textContent = oneWorldText(key, fallback);
+  button.title = oneWorldText(tipKey, tipFallback, { name });
+  if (extra) extra(button);
+  if (livePlayerPending.get(`${name}|${action}`) > Date.now()) button.disabled = true;
+  return button;
+}
+
+function livePlayerFace(head, name) {
+  if (head && /^data:image\/png;base64,/.test(head)) {
+    const img = document.createElement('img');
+    img.className = 'live-player-face';
+    img.alt = '';
+    img.src = head;
+    return img;
+  }
+  const blank = document.createElement('span');
+  blank.className = 'live-player-face is-blank';
+  blank.textContent = name.slice(0, 1).toUpperCase();
+  blank.setAttribute('aria-hidden', 'true');
+  return blank;
+}
+
+function renderLivePlayers() {
+  const card = document.getElementById('live-players');
+  if (!card) return;
+  const running = liveActive() && liveStatus.phase === 'running' && liveStatus.stage !== 'stopping';
+  card.hidden = !running;
+  if (!running) {
+    livePlayersShown = '';
+    return;
+  }
+  const players = liveStatus.players || [];
+  const banned = liveStatus.banned || [];
+  const cheats = !!liveStatus.cheats;
+  const now = Date.now();
+  const key = JSON.stringify([players.map((p) => [p.name, p.op, p.here, !!p.head]), banned, cheats,
+    [...livePlayerPending].filter(([, until]) => until > now).map(([k]) => k), document.documentElement.lang]);
+  if (key === livePlayersShown) return;
+  livePlayersShown = key;
+
+  document.getElementById('live-players-count').textContent = players.length ? String(players.length) : '';
+  document.getElementById('live-players-empty').hidden = players.length > 0;
+  const list = document.getElementById('live-players-list');
+  list.textContent = '';
+  for (const p of players) {
+    const row = document.createElement('li');
+    row.className = 'live-player';
+    row.appendChild(livePlayerFace(p.head, p.name));
+    const who = document.createElement('span');
+    who.className = 'live-player-who';
+    const name = document.createElement('span');
+    name.className = 'live-player-name';
+    name.textContent = p.name;
+    who.appendChild(name);
+    if (p.here) {
+      const tag = document.createElement('span');
+      tag.className = 'live-player-tag';
+      tag.textContent = oneWorldText('live_player_here', 'this computer');
+      who.appendChild(tag);
+    }
+    row.appendChild(who);
+    const actions = document.createElement('span');
+    actions.className = 'live-player-actions';
+    actions.appendChild(livePlayerButton(p.name, p.op ? 'deop' : 'op', 'live_player_op', 'Op',
+      p.op ? 'live_player_deop_tip' : 'live_player_op_tip',
+      p.op ? 'Take the commands back from {name}' : 'Give {name} commands, such as /gamemode and /tp',
+      (b) => {
+        b.setAttribute('aria-pressed', p.op ? 'true' : 'false');
+        b.classList.add('is-toggle');
+        if (!cheats && !p.op) {
+          b.disabled = true;
+          b.title = oneWorldText('live_player_op_cheats', 'Cheats are off in this world, so nobody gets commands.');
+        }
+      }));
+    actions.appendChild(livePlayerButton(p.name, 'kick', 'live_player_kick', 'Kick',
+      'live_player_kick_tip', 'Send {name} off the server. They can join again.'));
+    actions.appendChild(livePlayerButton(p.name, 'ban', 'live_player_ban', 'Ban',
+      'live_player_ban_tip', 'Send {name} off and keep them out until unbanned.', (b) => b.classList.add('is-danger')));
+    row.appendChild(actions);
+    list.appendChild(row);
+  }
+
+  const bannedBox = document.getElementById('live-players-banned');
+  const bannedList = document.getElementById('live-players-banned-list');
+  bannedBox.hidden = banned.length === 0;
+  bannedList.textContent = '';
+  for (const n of banned) {
+    const row = document.createElement('li');
+    row.className = 'live-player is-banned';
+    row.appendChild(livePlayerFace(null, n));
+    const who = document.createElement('span');
+    who.className = 'live-player-who';
+    const name = document.createElement('span');
+    name.className = 'live-player-name';
+    name.textContent = n;
+    who.appendChild(name);
+    row.appendChild(who);
+    const actions = document.createElement('span');
+    actions.className = 'live-player-actions';
+    actions.appendChild(livePlayerButton(n, 'unban', 'live_player_unban', 'Unban',
+      'live_player_unban_tip', 'Let {name} join again.'));
+    row.appendChild(actions);
+    bannedList.appendChild(row);
+  }
+}
+
+function initLivePlayers() {
+  document.getElementById('live-players')?.addEventListener('click', (event) => {
+    const button = event.target.closest('.live-player-action');
+    if (!button || button.disabled) return;
+    const { name, action } = button.dataset;
+    // Until the next report shows the change, or a few seconds if it never comes.
+    livePlayerPending.set(`${name}|${action}`, Date.now() + 4000);
+    button.disabled = true;
+    invoke('gui_live_player', { name, action }).catch((error) => {
+      console.error('Player action failed:', error);
+      livePlayerPending.delete(`${name}|${action}`);
+      livePlayersShown = '';
+      renderLivePlayers();
+    });
+  });
+}
+
 // Everything that shows the session, after each report.
 function onLiveStatus() {
   renderLiveProgress();
@@ -5008,8 +5158,10 @@ function onLiveStatus() {
   refreshLiveRows();
   refreshOneWorldRow();
   redrawProjects();
-  const bedrockBtn = document.getElementById('format-bedrock');
-  if (bedrockBtn) bedrockBtn.disabled = liveActive();
+  refreshBedrockAvailability();
+  // The selection was the start area; while the session runs the card says nothing about it.
+  document.body.classList.toggle('live-running', liveActive());
+  renderLivePlayers();
   renderOneWorldStatus();
   postToMap({
     type: 'livePlayers',
@@ -5020,6 +5172,7 @@ function onLiveStatus() {
 }
 
 function initLive() {
+  initLivePlayers();
   document.getElementById('live-eula-link')?.addEventListener('click', (event) => {
     event.preventDefault();
     openExternal((liveInfo && liveInfo.eula_url) || 'https://aka.ms/MinecraftEULA');

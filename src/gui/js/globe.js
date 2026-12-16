@@ -304,7 +304,7 @@
     };
   }
 
-  // A tile of sky that repeats sideways: faint stars, a few bright ones, and the Milky Way.
+  // A tile of sky that repeats: faint stars, a few bright ones, a handful that bloom.
   function paintStars(w, h, scale) {
     const c = canvas(w, h);
     const g = c.getContext('2d');
@@ -312,46 +312,10 @@
     g.fillStyle = '#010207';
     g.fillRect(0, 0, w, h);
 
-    const bandY = (x) => 0.5 + 0.17 * Math.sin((x / w) * Math.PI * 2 + 0.6);
-    const smooth = (t) => t * t * (3 - 2 * t);
-
-    // The band, worked out at an eighth of the size and scaled up smoothly.
-    const bw = Math.round(w / 8), bh = Math.round(h / 8);
-    const band = canvas(bw, bh);
-    const bg = band.getContext('2d');
-    const img = bg.createImageData(bw, bh);
-    const n1 = noise2(11, 16), n2 = noise2(12, 32), n3 = noise2(13, 64);
-    const density = new Float32Array(bw * bh);
-    for (let y = 0; y < bh; y++) {
-      for (let x = 0; x < bw; x++) {
-        const u = x / bw, v = y / bh;
-        const fbm = 0.5 * n1(u * 16, v * 10) + 0.3 * n2(u * 32, v * 20) + 0.2 * n3(u * 64, v * 40);
-        const width = 0.075 + 0.04 * n1(u * 16 + 7, 3);
-        const dy = (v - bandY(u * w)) / width;
-        const core = Math.exp(-dy * dy);
-        const lane = Math.max(0, 1 - Math.abs(dy + 0.15 * (n2(u * 32, 9) - 0.5)) * 2.5) * smooth(n3(u * 64, v * 40 + 5));
-        const dens = core * (0.35 + 0.65 * fbm) * (1 - 0.75 * lane);
-        density[y * bw + x] = dens;
-        const i = (y * bw + x) * 4;
-        const warm = Math.exp(-dy * dy * 3);
-        img.data[i] = 150 + 90 * warm;
-        img.data[i + 1] = 165 + 60 * warm;
-        img.data[i + 2] = 215 + 10 * warm;
-        img.data[i + 3] = Math.min(255, dens * 62);
-      }
-    }
-    bg.putImageData(img, 0, 0);
-    const soft = blurred(band, 2);
-    g.imageSmoothingQuality = 'high';
-    // Three side by side, so the band runs on across the tile's edges.
-    for (const dx of [-w, 0, w]) g.drawImage(soft, dx, 0, w, h);
-
-    // Mostly faint points, some brighter, a handful that bloom; crowded in the band.
     const count = Math.round((w * h) / 120);
     for (let i = 0; i < count; i++) {
       const x = rnd() * w, y = rnd() * h;
-      const dens = density[Math.min(bh - 1, Math.floor(y / 8)) * bw + Math.min(bw - 1, Math.floor(x / 8))];
-      if (rnd() > 0.3 + dens * 1.5) continue;
+      if (rnd() > 0.4) continue;
       const t = rnd();
       const col = t < 0.12 ? '255,214,180' : t < 0.3 ? '205,220,255' : '255,252,248';
       const k = rnd();
@@ -374,6 +338,54 @@
       }
     }
     return c;
+  }
+
+  // The Milky Way: a straight band, as a great circle looks in a view this narrow, with dust lanes.
+  // Five lengths of a pattern that repeats along it (u), painted as one strip so it has no joins,
+  // and slid along itself as the globe turns.
+  let milkyWay = null;
+  const BAND_REPEATS = 5;
+  function paintBand() {
+    const bw = 256 * BAND_REPEATS, bh = 64;
+    const band = canvas(bw, bh);
+    const bg = band.getContext('2d');
+    const img = bg.createImageData(bw, bh);
+    const n1 = noise2(11, 16), n2 = noise2(12, 32), n3 = noise2(13, 64);
+    const smooth = (t) => t * t * (3 - 2 * t);
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        const u = x / 256, v = y / bh;
+        const fbm = 0.5 * n1(u * 16, v * 4) + 0.3 * n2(u * 32, v * 8) + 0.2 * n3(u * 64, v * 16);
+        const width = 0.15 + 0.06 * n1(u * 16 + 7, 3);
+        const dy = (v - 0.5 - 0.04 * (n2(u * 32, 5) - 0.5)) / width;
+        const core = Math.exp(-dy * dy);
+        const lane = Math.max(0, 1 - Math.abs(dy + 0.15 * (n2(u * 32, 9) - 0.5)) * 2.5) * smooth(n3(u * 64, v * 16 + 5));
+        const dens = core * (0.35 + 0.65 * fbm) * (1 - 0.75 * lane);
+        const i = (y * bw + x) * 4;
+        const warm = Math.exp(-dy * dy * 3);
+        img.data[i] = 150 + 90 * warm;
+        img.data[i + 1] = 165 + 60 * warm;
+        img.data[i + 2] = 215 + 10 * warm;
+        img.data[i + 3] = Math.min(255, dens * 62);
+      }
+    }
+    bg.putImageData(img, 0, 0);
+    return band;
+  }
+
+  function drawMilkyWay(ctx, g, w, h) {
+    if (!milkyWay) milkyWay = paintBand();
+    const c = g.map.getCenter();
+    const t = g.travel ? g.travel.drift : [0, 0];
+    const period = 1800, thick = 520;
+    const along = (((-c.lng * period) / 360) % period + period) % period;
+    ctx.save();
+    ctx.translate(w / 2 + t[0], h / 2 + t[1] + c.lat * 2);
+    ctx.rotate(-0.5);
+    ctx.imageSmoothingQuality = 'high';
+    // Three lengths back from the slide, five long: past the corners of a 4K window either way.
+    ctx.drawImage(milkyWay, along - 3 * period, -thick / 2 + 60, BAND_REPEATS * period, thick);
+    ctx.restore();
   }
 
   // ---------- small bodies drawn in the sky ----------
@@ -657,7 +669,8 @@ void main() {
         const arriving = since(base ? 'day' : earth ? 'lights' : 'surface');
         // Near the hand-over the night lifts, to match the flat map.
         gl.uniform1f(pr.u.u_night, clamp((GLOBE_AT - 0.3 - z) / 1.0, 0, 1));
-        gl.uniform1f(pr.u.u_has_water, tex.water ? 1 : 0);
+        // Always day has its sun behind the viewer, where a glint would sit in the middle of every view.
+        gl.uniform1f(pr.u.u_has_water, tex.water && globe.dayNight ? 1 : 0);
         gl.uniform1f(pr.u.u_ambient, earth ? 0 : BODIES[body].ambient);
         gl.uniform1f(pr.u.u_regolith, earth ? 0 : BODIES[body].regolith);
         gl.uniform1f(pr.u.u_fade, arriving);
@@ -694,7 +707,7 @@ void main() {
     const polygons = ['==', ['geometry-type'], 'Polygon'];
     const outline = [
       { id: 'selection-fill', type: 'fill', source: 'selection', filter: polygons, paint: { 'fill-color': '#fecc44', 'fill-opacity': ['match', ['get', 'kind'], 'cell', 0.06, 'world', 0.22, 0.18] } },
-      { id: 'selection-line', type: 'line', source: 'selection', filter: polygons, paint: { 'line-color': ['match', ['get', 'kind'], 'cell', 'rgba(254,204,68,0.6)', '#fecc44'], 'line-width': ['match', ['get', 'kind'], 'cell', 1, 2] } },
+      { id: 'selection-line', type: 'line', source: 'selection', filter: polygons, paint: { 'line-color': ['match', ['get', 'kind'], 'cell', 'rgba(254,204,68,0.6)', '#fecc44'], 'line-width': ['interpolate', ['linear'], ['zoom'], 1, ['match', ['get', 'kind'], 'cell', 1, 'world', 0.4, 2], 4, ['match', ['get', 'kind'], 'cell', 1, 'world', 1, 2]] } },
     ];
     if (body !== 'earth') {
       return {
@@ -737,12 +750,20 @@ void main() {
 
   // ---------- the globe ----------
 
-  // A globe in `container`. opts: center, zoom, body, date, home, text(key, fallback), onTravel(body, sprite).
+  // Always day: the sun stands a little above and left of whatever the view looks at.
+  function daylightSun(lng, lat) {
+    return { lat: clamp(lat + 12, -80, 80), lng: wrapLng(lng - 12) };
+  }
+
+  // A globe in `container`. opts: center, zoom, body, date, dayNight, home, text(key, fallback),
+  // onTravel(body, sprite).
   function create(container, opts) {
     opts = Object.assign({ text: (key, fallback) => fallback }, opts);
+    const start = opts.center || [10, 30];
     const g = {
       body: opts.body || 'earth',
-      sun: subsolarPoint(opts.date || new Date()),
+      dayNight: opts.dayNight !== false,
+      sun: opts.dayNight === false ? daylightSun(start[0], start[1]) : subsolarPoint(opts.date || new Date()),
       drawn: {},
       arrived: {},
       sprites: [],
@@ -811,7 +832,8 @@ void main() {
     const drift = () => {
       const c = map.getCenter();
       const t = g.travel ? g.travel.drift : [0, 0];
-      container.style.backgroundPosition = `${-c.lng * 2 + t[0]}px ${c.lat * 2 + t[1]}px`;
+      // A whole turn moves the tile by its own width, so crossing the date line does not jump.
+      container.style.backgroundPosition = `${(-c.lng * 1600) / 360 + t[0]}px ${c.lat * 2 + t[1]}px`;
     };
     map.on('move', drift);
     drift();
@@ -832,11 +854,33 @@ void main() {
       if (s && opts.onTravel) opts.onTravel(s.to, s);
     });
 
+    // The atmosphere's glow follows the light; moved only when the sun has, by a few degrees.
+    let litFor = null;
+    const applyLight = (force) => {
+      if (g.body !== 'earth' || !map.isStyleLoaded()) return;
+      if (!force && litFor && Math.abs(litFor.lat - g.sun.lat) + Math.abs(wrapLng(litFor.lng - g.sun.lng)) < 3) return;
+      litFor = { lat: g.sun.lat, lng: g.sun.lng };
+      map.setLight({ anchor: 'map', position: lightPosition(g.sun), intensity: 0.4 });
+    };
+    map.on('move', () => {
+      if (g.dayNight) return;
+      const c = map.getCenter();
+      g.sun = daylightSun(c.lng, c.lat);
+      applyLight(false);
+    });
+    g.setDayNight = (on) => {
+      g.dayNight = on;
+      const c = map.getCenter();
+      g.sun = on ? subsolarPoint(opts.date || new Date()) : daylightSun(c.lng, c.lat);
+      applyLight(true);
+      map.triggerRepaint();
+    };
+
     // The sun moves a degree every four minutes.
     const tick = setInterval(() => {
-      if (opts.date) return;
+      if (opts.date || !g.dayNight) return;
       g.sun = subsolarPoint(new Date());
-      if (g.body === 'earth' && map.isStyleLoaded()) map.setLight({ anchor: 'map', position: lightPosition(g.sun), intensity: 0.4 });
+      applyLight(true);
       map.triggerRepaint();
     }, 60000);
 
@@ -900,6 +944,8 @@ void main() {
     const map = g.map;
     const dpr = window.devicePixelRatio || 1;
     const w = container.clientWidth, h = container.clientHeight;
+    // Hidden (the flat map shows): nothing to draw on.
+    if (!w || !h) return;
     if (sky.width !== Math.round(w * dpr) || sky.height !== Math.round(h * dpr)) {
       sky.width = Math.round(w * dpr);
       sky.height = Math.round(h * dpr);
@@ -908,6 +954,7 @@ void main() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     g.sprites = [];
+    drawMilkyWay(ctx, g, w, h);
 
     const fade = clamp((5.5 - map.getZoom()) / 2, 0, 1);
     const travel = g.travel;
@@ -1050,11 +1097,15 @@ void main() {
     const near = clamp((3.6 - map.getZoom()) / 0.8, 0, 1) * fade;
     if (near <= 0) return;
     const horizon = 1 / g.cameraDistance();
+    // Beacons that land within a few pixels of one another light once, not brighter and wider.
+    const lit = [];
     for (const b of g.beacons) {
       const facing = dot(sphereVector(b.lat, b.lng), view.out);
       if (facing <= horizon) continue;
       const a = near * clamp((facing - horizon) / 0.08, 0, 1);
       const p = map.project([b.lng, b.lat]);
+      if (lit.some((q) => Math.abs(q.x - p.x) < 10 && Math.abs(q.y - p.y) < 10)) continue;
+      lit.push(p);
       const glow = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, 16);
       glow.addColorStop(0, `rgba(254,204,68,${0.75 * a})`);
       glow.addColorStop(0.35, `rgba(254,204,68,${0.22 * a})`);
@@ -1085,7 +1136,18 @@ void main() {
     ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
   }
 
-  function drawHalo(ctx, body, pts, sun, cx, cy, r, alpha) {
+  // Drawn on a scratch canvas: its ring mask (destination-in) would wipe the rest of the sky.
+  let haloScratch = null;
+  function drawHalo(out, body, pts, sun, cx, cy, r, alpha) {
+    if (!haloScratch) haloScratch = canvas(1, 1);
+    if (haloScratch.width !== out.canvas.width || haloScratch.height !== out.canvas.height) {
+      haloScratch.width = out.canvas.width;
+      haloScratch.height = out.canvas.height;
+    }
+    const ctx = haloScratch.getContext('2d');
+    ctx.setTransform(out.getTransform());
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(cx - r * 1.3 - 2, cy - r * 1.3 - 2, r * 2.6 + 4, r * 2.6 + 4);
     let colour;
     if (body === 'earth') {
       colour = (l) => {
@@ -1133,6 +1195,10 @@ void main() {
     ctx.fillStyle = rg;
     ctx.fillRect(cx - r * 1.3, cy - r * 1.3, r * 2.6, r * 2.6);
     ctx.restore();
+    out.save();
+    out.setTransform(1, 0, 0, 1, 0, 0);
+    out.drawImage(haloScratch, 0, 0);
+    out.restore();
   }
 
   // ---------- the Leaflet map hands over to the globe when zoomed out ----------
@@ -1150,6 +1216,8 @@ void main() {
 
     const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const home = homePlace();
+    // Day and night as the sun has them now, or always day (the setting under Map Theme).
+    let dayNight = opts.dayNight ? opts.dayNight() !== false : true;
     let globe = null;
     let active = false;
     let failed = false;
@@ -1208,6 +1276,7 @@ void main() {
           zoom: zoom,
           body: opts.body(),
           home: home || { lat: 30, lng: 10 },
+          dayNight: dayNight,
           text: opts.text,
           onTravel: (to, sprite) => { if (opts.canTravel()) travel(to, sprite); },
         });
@@ -1429,6 +1498,10 @@ void main() {
         });
       },
       // The theme was picked again: give a globe that stuttered before another go.
+      setDayNight(on) {
+        dayNight = on !== false;
+        if (globe) globe.setDayNight(dayNight);
+      },
       retry() {
         forgetSlow();
         failed = false;

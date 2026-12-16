@@ -100,11 +100,13 @@
   color: #1c1c1c;
 }
 
-/* Nothing to act on yet */
+/* Nothing to act on yet, or resting while Live runs (bbox.js) */
 .leaflet-draw .leaflet-bar a.leaflet-disabled,
 .leaflet-draw .leaflet-bar a.disabled,
+.leaflet-draw .leaflet-bar a.is-live-locked,
 .leaflet-draw .leaflet-bar a.leaflet-disabled:hover,
-.leaflet-draw .leaflet-bar a.disabled:hover {
+.leaflet-draw .leaflet-bar a.disabled:hover,
+.leaflet-draw .leaflet-bar a.is-live-locked:hover {
   background-color: transparent;
   color: rgba(236, 236, 236, 0.32);
   cursor: default;
@@ -115,6 +117,16 @@
 .leaflet-draw .leaflet-bar a.map-tool-attention:not(.leaflet-draw-toolbar-button-enabled) {
   box-shadow: inset 0 0 0 1.5px rgba(254, 204, 68, 0.8);
   color: var(--map-accent);
+}
+
+/* While Live runs nothing is drawn, so nothing points at the area tool. */
+.leaflet-draw .leaflet-bar a.is-live-locked.map-tool-attention {
+  box-shadow: none;
+  color: rgba(236, 236, 236, 0.32);
+}
+
+.live-locked .bbox-hint-overlay {
+  display: none !important;
 }
 
 .leaflet-draw-toolbar a.leaflet-draw-draw-rectangle { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='5' width='14' height='14' stroke-width='1.8'/%3E%3Cg fill='black' stroke='none'%3E%3Crect x='2.5' y='2.5' width='5' height='5' rx='1'/%3E%3Crect x='16.5' y='2.5' width='5' height='5' rx='1'/%3E%3Crect x='2.5' y='16.5' width='5' height='5' rx='1'/%3E%3Crect x='16.5' y='16.5' width='5' height='5' rx='1'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E"); }
@@ -588,73 +600,65 @@
   bottom: 44px;
 }
 
-/* The Explorer page's credits: a pill in the controls' style that folds into an "i" once the map is
-   used and opens again when pointed at, focused or clicked (bbox.js). Bottom-right, level with the
-   search bar, it stays clear of the footer in the middle. */
+/* The Explorer page's credits: a box in the controls' style, laid out at full size and clipped
+   down to its "i" while folded, so opening reveals it without the text reflowing. Open at first,
+   it folds after a few seconds or once the map is used, and opens when pointed at, focused or
+   clicked (bbox.js). Bottom-right, level with the search bar, clear of the footer. */
 .map-first.map-first .leaflet-container .leaflet-control-attribution {
   position: relative;
   box-sizing: border-box;
-  max-width: 24px;
+  max-width: min(520px, calc(50vw - 170px));
   min-height: 24px;
   margin: 0 12px 17px 0;
-  padding: 3px 24px 3px 0;
-  overflow: hidden;
-  white-space: nowrap;
+  padding: 3px 28px 3px 10px;
   border: 1px solid var(--map-border);
-  border-radius: 12px;
+  border-radius: 9px;
   background: var(--map-surface);
   -webkit-backdrop-filter: blur(10px) saturate(120%);
   backdrop-filter: blur(10px) saturate(120%);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-  color: transparent;
+  color: var(--map-muted);
   font-family: var(--map-font);
   font-size: 11px;
   line-height: 16px;
   cursor: pointer;
-  transition: max-width 0.25s ease, color 0.2s ease;
+  clip-path: inset(calc(100% - 24px) 0 0 calc(100% - 24px) round 12px);
+  transition: clip-path 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+.map-first .leaflet-control-attribution a {
+  color: var(--map-text);
+}
+
+/* The folded "i": its own ring, centred in the 24 px corner that stays visible. */
 .map-first .leaflet-control-attribution::after {
   content: "i";
   position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 22px;
-  height: 22px;
+  right: -1px;
+  bottom: -1px;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--map-border);
+  border-radius: 50%;
+  background: var(--map-surface);
   color: var(--map-text);
-  font: italic 600 13px/22px Georgia, "Times New Roman", serif;
+  font: 700 12px/22px Georgia, "Times New Roman", serif;
   text-align: center;
-}
-
-.map-first .leaflet-control-attribution a,
-.map-first .leaflet-control-attribution .leaflet-attribution-flag {
-  color: inherit;
-  opacity: 0;
-  transition: opacity 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .map-first.map-first .leaflet-container .leaflet-control-attribution.is-open,
 .map-first.map-first .leaflet-container .leaflet-control-attribution:hover,
 .map-first.map-first .leaflet-container .leaflet-control-attribution:focus-within {
-  max-width: min(520px, calc(50vw - 170px));
-  padding-left: 10px;
-  white-space: normal;
-  border-radius: 9px;
-  color: var(--map-muted);
+  clip-path: inset(0 round 9px);
   cursor: auto;
 }
 
-.map-first .leaflet-control-attribution.is-open a,
-.map-first .leaflet-control-attribution:hover a,
-.map-first .leaflet-control-attribution:focus-within a {
-  color: var(--map-text);
-  opacity: 1;
-}
-
-.map-first .leaflet-control-attribution.is-open .leaflet-attribution-flag,
-.map-first .leaflet-control-attribution:hover .leaflet-attribution-flag,
-.map-first .leaflet-control-attribution:focus-within .leaflet-attribution-flag {
-  opacity: 1;
+.map-first .leaflet-control-attribution.is-open::after,
+.map-first .leaflet-control-attribution:hover::after,
+.map-first .leaflet-control-attribution:focus-within::after {
+  border-color: transparent;
+  background: transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {

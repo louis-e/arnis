@@ -1442,7 +1442,7 @@ body.map-first .controls-content {
   padding: 10px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 10px;
-  background: #2a2a2a; /* opaque: the cell grid and labels must not show through */
+  background: #2e2e2e; /* the tools' grey (map-controls.css), opaque: the cell grid and labels must not show through */
   color: var(--ui-text, #f2f2f2);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
 }
@@ -1497,4 +1497,169 @@ body.map-first .footer:focus-within {
 
 body.map-first .footer a {
   color: #ececec;
+}
+
+/* ---- Live: the player list under the main card (main.js) ---- */
+body.live-running #bbox-selection-info,
+body.live-running #bbox-features-cta {
+  display: none;
+}
+
+.live-players {
+  margin-top: 10px;
+  padding: 10px 10px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: #2e2e2e;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  color: var(--ui-text, #f2f2f2);
+  text-align: left;
+}
+
+.live-players[hidden] {
+  display: none;
+}
+
+/* Classic: the column holds both cards, the main one no longer the whole height. */
+.controls-box:has(> .live-players:not([hidden])) > .controls-content {
+  height: auto;
+  flex: 1 1 auto;
+}
+
+.live-players-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 2px 6px;
+}
+
+.live-players-head h2,
+.live-players-banned h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.live-players-banned h3 {
+  margin: 8px 2px 4px;
+  color: var(--ui-muted, #b5b5b5);
+  font-weight: 500;
+}
+
+.live-players-count {
+  color: var(--ui-muted, #b5b5b5);
+  font-size: 12px;
+}
+
+.live-players-empty {
+  margin: 2px 2px 4px;
+  color: var(--ui-muted, #b5b5b5);
+  font-size: 12.5px;
+}
+
+.live-players-empty[hidden],
+.live-players-banned[hidden] {
+  display: none;
+}
+
+.live-players-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.live-player {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 3px 2px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.live-player:first-child {
+  border-top: none;
+}
+
+.live-player-face {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  image-rendering: pixelated;
+}
+
+.live-player-face.is-blank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ui-muted, #b5b5b5);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.live-player.is-banned .live-player-face {
+  opacity: 0.5;
+}
+
+.live-player-who {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.live-player-name {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-player-tag {
+  color: var(--ui-muted, #b5b5b5);
+  font-size: 11px;
+}
+
+.live-player-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+
+.controls-box .live-player-action {
+  width: auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #ececec;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.controls-box .live-player-action:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* Op on: the accent, like a picked format */
+.controls-box .live-player-action.is-toggle[aria-pressed="true"] {
+  border-color: rgba(254, 204, 68, 0.7);
+  background: rgba(254, 204, 68, 0.16);
+  color: #fecc44;
+}
+
+.controls-box .live-player-action.is-danger:hover:not(:disabled) {
+  border-color: rgba(250, 120, 120, 0.6);
+  background: rgba(250, 120, 120, 0.14);
+  color: #fa7878;
+}
+
+.controls-box .live-player-action:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
