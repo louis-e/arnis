@@ -1306,3 +1306,50 @@ fn a_setback_three_deep_stays_where_it_is() {
     let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
     assert_eq!((t(&p, 110), t(&p, 111)), (100, 97), "{:?}", p.shown());
 }
+
+/// A relief of ten columns, column 4 standing two before the rest from column 5 on.
+fn laid_at_a_step(cells: &[u32]) -> (HashMap<(i32, i32, i32), String>, i32, i32) {
+    let r = Relief::read(&gz(&relief_text_cells(10, 10.0, 10.0, "", cells)), true).unwrap();
+    let (front, nodes, ring) = wall(10.0, 0.0);
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    let (c0, t0) = (p.shown()[0].c, p.shown()[0].t);
+    let shown = (0..10)
+        .map(|u| Shown {
+            c: c0 + u as i32,
+            u,
+            t: t0 - 2 * i32::from(u >= 5),
+        })
+        .collect();
+    (laid(&p.with_shown(shown)), c0 + 4, t0)
+}
+
+#[test]
+fn a_window_behind_a_railing_is_no_way_through_and_a_door_up_a_step_is() {
+    let layers = (D[1] - D[0] + 1) as usize;
+    let at = |u: usize, y: usize, d: i32| ((u + 1) * ROWS + y) * layers + (d - D[0]) as usize;
+    // A ground-floor window behind a railing: thin face, glass a layer back.
+    let mut cells = front_cells(10, 1, AIR_V);
+    for y in 0..4 {
+        cells[at(4, y, 0)] = SLAB;
+        cells[at(4, y, -1)] = GLASS;
+        cells[at(4, y, -2)] = 0;
+    }
+    let (w, c, t) = laid_at_a_step(&cells);
+    for y in 0..4 {
+        assert_eq!(
+            w.get(&(c, 10 + y, t - 2)).map(String::as_str),
+            Some("bricks")
+        );
+    }
+    // A door a layer back, up a full step from the ground.
+    let mut cells = front_cells(10, 1, AIR_V);
+    for y in 1..3 {
+        cells[at(4, y, 0)] = AIR_V;
+        cells[at(4, y, -1)] = DOOR;
+        cells[at(4, y, -2)] = 0;
+    }
+    let (w, c, t) = laid_at_a_step(&cells);
+    for y in 1..3 {
+        assert!(!w.contains_key(&(c, 10 + y, t - 2)), "{y}");
+    }
+}

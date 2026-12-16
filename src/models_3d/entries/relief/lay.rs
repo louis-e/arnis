@@ -1060,9 +1060,13 @@ impl Plan {
                     let name = name_of(relief, relief.at(ap, y, l));
                     name.contains("door") && !name.contains("trapdoor")
                 });
+                // A row is clear where no layer of it holds glass or a full block.
                 let clear = |r: usize| {
-                    let name = name_of(relief, face(r));
-                    !is_full(name) && !["glass", "pane", "bars"].iter().any(|w| name.contains(w))
+                    (relief.d_min..=0).all(|l| {
+                        let name = name_of(relief, relief.at(ap, r, l));
+                        !is_full(name)
+                            && !["glass", "pane", "bars"].iter().any(|w| name.contains(w))
+                    })
                 };
                 door || (0..=y).all(clear)
             };
