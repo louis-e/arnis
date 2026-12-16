@@ -51,6 +51,16 @@ pub struct Drawing {
     pub blocks: Vec<String>,
 }
 
+/// A building's front relief as the list names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReliefRef {
+    pub url: String,
+    pub sha256: String,
+    pub bytes: u64,
+    /// The front's chain of outline nodes, left to right as seen from the street: (lat, lon).
+    pub front: Vec<(f64, f64)>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Credit {
     pub text: String,
@@ -69,6 +79,8 @@ pub struct Entry {
     pub values: Vec<Record>,
     /// None also where the drawing is of a higher level or does not hold.
     pub drawing: Option<Drawing>,
+    /// Likewise the front relief.
+    pub relief: Option<ReliefRef>,
     pub credits: Vec<Credit>,
 }
 
@@ -183,6 +195,60 @@ impl Drawing {
     }
 }
 
+/// Most nodes a relief's front runs through.
+const MAX_FRONT_NODES: usize = 64;
+
+/// Checksum, size and address of a file under `home`'s `files/` with the ending `ext`.
+fn listed_file(
+    v: &Value,
+    home: &str,
+    ext: &str,
+    most: u64,
+) -> Result<(String, String, u64), String> {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    let sha256 = v["sha256"].as_str().unwrap_or_default();
+    if sha256.len() != 64 || !sha256.bytes().all(hex) {
+        return Err("its checksum is malformed".to_string());
+    }
+    let bytes = v["bytes"].as_u64().unwrap_or(0);
+    if bytes == 0 || bytes > most {
+        return Err("its file has no size or is too large".to_string());
+    }
+    let url = v["url"].as_str().unwrap_or_default();
+    if url != format!("{home}{DRAWINGS}{sha256}.{ext}") || !under(home, url) {
+        return Err("its file is not at the list's own address".to_string());
+    }
+    Ok((url.to_string(), sha256.to_string(), bytes))
+}
+
+impl ReliefRef {
+    /// The relief of an entry, `None` when it is of a higher level than this build's.
+    fn read(v: &Value, home: &str) -> Result<Option<ReliefRef>, String> {
+        let level = v["level"].as_u64().ok_or("it has no level")?;
+        if level > LEVEL {
+            return Ok(None);
+        }
+        let (url, sha256, bytes) = listed_file(v, home, "relief", super::relief::MAX_RELIEF_BYTES)?;
+        let points = v["front"].as_array().map_or(&[][..], Vec::as_slice);
+        if !(2..=MAX_FRONT_NODES).contains(&points.len()) {
+            return Err("its front is no chain of nodes".to_string());
+        }
+        let front = points
+            .iter()
+            .map(|p| place(&p[0], &p[1]))
+            .collect::<Result<Vec<_>, _>>()?;
+        if front.windows(2).any(|w| w[0] == w[1]) {
+            return Err("its front is no chain of nodes".to_string());
+        }
+        Ok(Some(ReliefRef {
+            url,
+            sha256,
+            bytes,
+            front,
+        }))
+    }
+}
+
 /// One record of an entry's values, in the form of a building-values file. A field in a form
 /// this build does not read is left out as one it does not know is.
 fn read_values(
@@ -273,6 +339,13 @@ impl Entry {
                 None
             }),
         };
+        let relief = match &v["relief"] {
+            Value::Null => None,
+            relief => ReliefRef::read(relief, home).unwrap_or_else(|why| {
+                notes.push(format!("its relief is left out: {why}"));
+                None
+            }),
+        };
         let mut credits = Vec::new();
         match &v["credits"] {
             Value::Null => {}
@@ -296,7 +369,7 @@ impl Entry {
             _ => notes.push("its credits are left out".to_string()),
         }
         // Left empty it would only keep a later entry off its building.
-        if values.is_empty() && drawing.is_none() {
+        if values.is_empty() && drawing.is_none() && relief.is_none() {
             return Err("it has neither values nor a drawing this build reads".to_string());
         }
         // One line a cause, however often it comes.
@@ -310,6 +383,7 @@ impl Entry {
             lon: anchor.1,
             values,
             drawing,
+            relief,
             credits,
         };
         Ok(Some((entry, notes)))

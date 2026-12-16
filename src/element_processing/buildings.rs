@@ -19010,6 +19010,8 @@ pub fn generate_buildings(
         }
     }
 
+    // An entry's front relief: its eave sets the walls, and it is laid on the front at the end.
+    let relief = crate::models_3d::entries::relief_plan(element.id).filter(|_| scale_factor == 1.0);
     // Calculate building height (tags first, per-type inference as fallback)
     let (building_height, is_tall_building) = calculate_building_height(
         element,
@@ -19570,6 +19572,11 @@ pub fn generate_buildings(
         }
         effective_building_height = walls;
     }
+    // The relief's eave wins over a storey count and a roof's rise alike.
+    if let Some(plan) = &relief {
+        effective_building_height = plan.eave();
+        roof_rise_hint = None;
+    }
 
     // Whether this building will get a sloped roof (drives the attic band).
     let has_sloped_roof = style.generate_roof
@@ -19594,8 +19601,9 @@ pub fn generate_buildings(
         && args.scale >= building_inset::MIN_INSET_SCALE
         && !element.tags.contains_key("building:part")
         && !outline_traces_walls(&element.tags)
-        // A photographed facade is fitted to the mapped wall line.
-        && !crate::mapillary::facades::has_building(element.id);
+        // A photographed facade is fitted to the mapped wall line, and so is a relief.
+        && !crate::mapillary::facades::has_building(element.id)
+        && relief.is_none();
     let residential_land = roof_ctx.residential_land;
     // A detached house with a porch steps that side in two blocks.
     let porch = (may_inset && ctx.inset_plan.get(&element.id).is_none())
@@ -20446,7 +20454,7 @@ pub fn generate_buildings(
         element,
         &config,
         style.roof_type,
-        style.generate_roof && invented_massing,
+        style.generate_roof && invented_massing && relief.is_none(),
         cached_footprint_size,
         &cached_floor_area,
         group_seed,
@@ -20465,7 +20473,7 @@ pub fn generate_buildings(
             element,
             &config,
             style.roof_type,
-            style.generate_roof && invented_massing,
+            style.generate_roof && invented_massing && relief.is_none(),
             &cached_floor_area,
             &roof_ctx,
         )
@@ -20558,6 +20566,18 @@ pub fn generate_buildings(
             },
         ),
         ..config
+    };
+    // The relief's own wall is built plain: no window, frame or cornice of the generator's under it.
+    let config = match &relief {
+        Some(plan) => {
+            let mut shell: FnvHashSet<(i32, i32)> = config.preset_shell.iter().copied().collect();
+            shell.extend(plan.plain().iter().copied());
+            BuildingConfig {
+                preset_shell: Arc::new(shell),
+                ..config
+            }
+        }
+        None => config,
     };
     // Interiors must stop at the podium roof or rooms would float.
     let effective_building_height = match (&podium_tower, tower_crown) {
@@ -21429,11 +21449,47 @@ pub fn generate_buildings(
         );
     }
 
+    if let Some(plan) = &relief {
+        let rim = relief_rim(&element.nodes, &cached_floor_area);
+        let base = config.start_y_offset + config.abs_terrain_offset + 1;
+        // Another building's cells stay its own, whichever of the two is built first.
+        let own_rim: FnvHashSet<(i32, i32)> = rim.iter().copied().collect();
+        let others = |x: i32, z: i32| {
+            ctx.building_footprints.contains(x, z)
+                && !own_fill.contains(&(x, z))
+                && !own_rim.contains(&(x, z))
+                && !group_other_cells.contains(&(x, z))
+        };
+        plan.lay(editor, base, &rim, &others);
+    }
+
     // After every wall and decoration pass, so the seam audit sees the world
     // the player would.
     report_wall_segments(editor, element, &config, effective_passages, &wall_segments);
 
     facade_anchor(element, &facade, &config, &entrance_plans)
+}
+
+/// The building's outer two cells: its wall ring and the cells just inside it.
+fn relief_rim(nodes: &[ProcessedNode], floor: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let mut rim: FnvHashSet<(i32, i32)> = FnvHashSet::default();
+    for w in nodes.windows(2) {
+        for (x, _, z) in bresenham_line(w[0].x, 0, w[0].z, w[1].x, 0, w[1].z) {
+            rim.insert((x, z));
+        }
+    }
+    let ring: Vec<(i32, i32)> = rim.iter().copied().collect();
+    let inside: FnvHashSet<(i32, i32)> = floor.iter().copied().collect();
+    for (x, z) in ring {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            if inside.contains(&(x + dx, z + dz)) {
+                rim.insert((x + dx, z + dz));
+            }
+        }
+    }
+    let mut rim: Vec<(i32, i32)> = rim.into_iter().collect();
+    rim.sort_unstable();
+    rim
 }
 
 /// Sign anchor: the entrance column, else the middle of the front wall.
