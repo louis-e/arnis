@@ -295,6 +295,10 @@ impl Entry {
             }
             _ => notes.push("its credits are left out".to_string()),
         }
+        // Left empty it would only keep a later entry off its building.
+        if values.is_empty() && drawing.is_none() {
+            return Err("it has neither values nor a drawing this build reads".to_string());
+        }
         // One line a cause, however often it comes.
         notes.sort();
         notes.dedup();

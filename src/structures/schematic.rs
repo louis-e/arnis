@@ -715,6 +715,9 @@ fn map_drawing_block(
     Ok(Some(BlockWithProperties::new(block, states)))
 }
 
+/// Most cells a drawing's box spans, and most of them that hold a block.
+const MAX_DRAWN_VOLUME: usize = 1 << 24;
+const MAX_DRAWN_CELLS: usize = 2_000_000;
 /// Most a tag of a drawing's file may nest, most tags it may hold, most bytes a name or text.
 const MAX_NBT_DEPTH: usize = 16;
 const MAX_NBT_TAGS: usize = 65_536;
@@ -1122,6 +1125,9 @@ fn load_in_box(
         return Err("schem: volume exceeds the supported range".into());
     }
     let volume = volume as usize;
+    if strict && volume > MAX_DRAWN_VOLUME {
+        return Err("schem: its box is larger than a drawing's".into());
+    }
 
     let wl = width * length;
     let mut voxels: Vec<(i16, i16, i16, u8)> = Vec::new();
@@ -1135,6 +1141,10 @@ fn load_in_box(
             return Err("schem: a cell holds a block the palette does not list".into());
         }
         if let Some(&slot) = idx_to_slot.get(&idx) {
+            // A solid box would cost gigabytes once the placer maps it.
+            if strict && voxels.len() >= MAX_DRAWN_CELLS {
+                return Err("schem: it holds more blocks than a drawing may".into());
+            }
             let i = i as i32;
             let y = i / wl;
             voxels.push((
@@ -1777,6 +1787,44 @@ mod tests {
             assert!(said.contains(why), "{said}");
             assert!(load_palettized(&file).is_ok());
         }
+    }
+
+    /// A box of `size` filled with stone.
+    fn solid_schem(size: [i16; 3]) -> Vec<u8> {
+        let volume = size.iter().map(|&s| s as usize).product();
+        let palette = [
+            ("minecraft:air", Value::Int(0)),
+            ("minecraft:stone", Value::Int(1)),
+        ];
+        let blocks = HashMap::from([
+            (
+                "Palette".to_string(),
+                Value::Compound(palette.map(|(n, v)| (n.to_string(), v)).into()),
+            ),
+            (
+                "Data".to_string(),
+                Value::ByteArray(fastnbt::ByteArray::new(vec![1; volume])),
+            ),
+        ]);
+        let schematic = HashMap::from([
+            ("Width".to_string(), Value::Short(size[0])),
+            ("Height".to_string(), Value::Short(size[1])),
+            ("Length".to_string(), Value::Short(size[2])),
+            ("Blocks".to_string(), Value::Compound(blocks)),
+        ]);
+        let root = HashMap::from([("Schematic".to_string(), Value::Compound(schematic))]);
+        gz(&fastnbt::to_bytes(&Value::Compound(root)).unwrap())
+    }
+
+    // A small file of a large solid box would cost gigabytes at placing.
+    #[test]
+    fn a_drawing_holds_a_bounded_box_and_count_of_blocks() {
+        let load = |size: [i16; 3]| load_drawing(&solid_schem(size), 32 << 20, false, 0);
+        let why = load([256, 384, 256]).err().unwrap();
+        assert!(why.contains("box is larger"), "{why}");
+        let why = load([200, 60, 200]).err().unwrap();
+        assert!(why.contains("more blocks"), "{why}");
+        assert_eq!(load([100, 60, 100]).unwrap().0.voxels.len(), 600_000);
     }
 
     fn kept_states(name: &str) -> Option<Vec<String>> {

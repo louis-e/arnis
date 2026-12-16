@@ -11,12 +11,16 @@ const DAY: u64 = 24 * 3600;
 const T0: u64 = 1_800_000_000;
 const T1: &str = "2027-01-14T00:00:00.000Z";
 
-/// An entry that holds, for the building `way`, with `extra` fields beside or in place of its own.
+/// An entry that holds for the building `way`; `extra` adds fields, and values where it has none.
 fn entry(id: &str, way: u64, extra: &str) -> String {
+    let values = match extra.contains(r#""values""#) || extra.contains(r#""drawing""#) {
+        true => String::new(),
+        false => format!(r#", "values": [{{"osm": "way/{way}", "levels": 3}}]"#),
+    };
     format!(
         r#"{{"id": "{id}", "name": "House {id}", "level": 1,
         "replaces": [{{"type": "way", "id": {way}}}],
-        "anchor": {{"lat": 55.68, "lon": 12.58}}{extra}}}"#
+        "anchor": {{"lat": 55.68, "lon": 12.58}}{values}{extra}}}"#
     )
 }
 
@@ -136,10 +140,11 @@ fn a_value_this_build_does_not_know_is_ignored() {
     assert_eq!(record.window_surround.as_deref(), Some("awnings"));
     assert_eq!(record.entry.as_deref(), Some("Q1"));
     assert_eq!(record.anchor, Some([55.68, 12.58]), "the entry's anchor");
-    // Values for a building the entry does not replace are left out, the entry stays; one note.
+    // Values for a building the entry does not replace are left out, and with them the entry.
     let other = r#", "values": [{"osm": "way/9", "levels": 5}, {"levels": 2}, 7]"#;
     let list = read(&[entry("Q1", 1, other)]);
-    assert_eq!((list.entries[0].values.len(), list.notes.len()), (0, 1));
+    assert_eq!((list.entries.len(), list.notes.len()), (0, 1));
+    assert!(list.notes[0].contains("neither"), "{:?}", list.notes);
 }
 
 #[test]
@@ -202,7 +207,8 @@ fn an_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
     // A name is the id where none is given, and a relation is replaced as a way is.
     let bare = entry("Q4", 4, "")
         .replace(r#""name": "House Q4", "#, "")
-        .replace(r#""type": "way""#, r#""type": "relation""#);
+        .replace(r#""type": "way""#, r#""type": "relation""#)
+        .replace("way/4", "relation/4");
     let list = read(&[bare]);
     assert_eq!(list.entries[0].name, "Q4");
     assert_eq!(list.entry_for("relation", 4), Some(0));
@@ -252,16 +258,36 @@ fn a_field_that_does_not_hold_is_left_out_and_the_entry_stays() {
             0,
         ),
     ] {
-        let whole = entry("Q9", 9, "").replace(r#""name": "House Q9", "#, "");
-        let list = read(&[whole.replace(r#""level": 1"#, &format!(r#""level": 1{extra}"#))]);
+        // A drawing keeps the entry standing where its values go; later fields win.
+        let base = match extra.contains(r#""drawing""#) {
+            true => String::new(),
+            false => drawing(""),
+        };
+        let list = read(&[entry("Q9", 9, &format!("{base}{extra}"))]);
         let ids: Vec<&str> = list.entries.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["Q9"], "{extra}");
         assert_eq!(list.notes.len(), 1, "{extra}: {:?}", list.notes);
         assert!(list.notes[0].contains(why), "{} for {extra}", list.notes[0]);
         let e = &list.entries[0];
         assert_eq!((e.values.len(), e.credits.len()), (values, kept), "{extra}");
-        assert_eq!(e.name, "Q9");
+        let name = if extra.contains(r#""name""#) {
+            "Q9"
+        } else {
+            "House Q9"
+        };
+        assert_eq!(e.name, name);
     }
+}
+
+// An entry left with neither values nor a drawing would only keep a later one off its building.
+#[test]
+fn an_entry_with_neither_values_nor_a_drawing_is_left_out() {
+    let emptied = entry("Q1", 5, r#", "drawing": {"level": 1}"#);
+    let list = read(&[emptied, entry("Q2", 5, "")]);
+    let ids: Vec<&str> = list.entries.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["Q2"]);
+    assert!(list.notes[0].contains("neither"), "{:?}", list.notes);
+    assert_eq!(list.entry_for("way", 5), Some(0));
 }
 
 // Nothing the list writes is printed as it stands: names and its format are cleaned and cut.
