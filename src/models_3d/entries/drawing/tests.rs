@@ -389,7 +389,7 @@ fn offline_a_drawing_in_the_cache_is_placed_and_one_that_is_not_is_no_miss() {
 #[test]
 fn a_drawing_with_a_block_this_build_does_not_know_is_not_placed_at_all() {
     let _floor = floor();
-    let later = house("minecraft:chain_command_block");
+    let later = house("minecraft:block_of_tomorrow");
     let (home, asked) = serve_files(vec![later.clone()]);
     let listed = entry_json("Q1", 7, &later, &home);
     let list = list_of(std::slice::from_ref(&listed), &home);
@@ -403,7 +403,7 @@ fn a_drawing_with_a_block_this_build_does_not_know_is_not_placed_at_all() {
     assert_eq!((held, asked.load(Ordering::SeqCst)), (vec![7], 1));
     // Where the list names the drawing's blocks, such a drawing is not even asked for.
     let origin = r#""origin": [0, 0, 0]"#;
-    let named = format!(r#"{origin}, "blocks": ["bricks", "chain_command_block"]"#);
+    let named = format!(r#"{origin}, "blocks": ["bricks", "block_of_tomorrow"]"#);
     let list = list_of(&[listed.replace(origin, &named)], &home);
     let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
     assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
@@ -413,10 +413,10 @@ fn a_drawing_with_a_block_this_build_does_not_know_is_not_placed_at_all() {
 #[test]
 fn a_drawing_with_a_block_beyond_the_table_goes_only_into_a_world_that_takes_it() {
     let _floor = floor();
-    let later = house("minecraft:block_of_tomorrow");
+    let later = house("minecraft:bone_block");
     let (home, asked) = serve_files(vec![later.clone()]);
     let origin = r#""origin": [0, 0, 0]"#;
-    let named = format!(r#"{origin}, "blocks": ["bricks", "block_of_tomorrow"]"#);
+    let named = format!(r#"{origin}, "blocks": ["bricks", "bone_block"]"#);
     let listed = entry_json("Q1", 7, &later, &home);
     let job = Decisions::default();
     let mut bedrock = world_turned(TURN);

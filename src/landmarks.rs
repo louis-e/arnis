@@ -4771,6 +4771,7 @@ mod tests {
             ("minecraft:water[level=3]", "water"),
             ("minecraft:oak_wall_sign[facing=north]", "oak_wall_sign"),
             ("minecraft:crafter[orientation=north_up]", "crafter"),
+            ("minecraft:block_of_tomorrow", "block_of_tomorrow"),
             ("othermod:cogwheel", "no form"),
             ("minecraft:Stone", "no form"),
             ("minecraft:stone[facing=north", "no form"),
@@ -4858,13 +4859,13 @@ mod tests {
     fn a_block_beyond_the_table_goes_into_a_java_world_by_its_name() {
         let cells = [
             ([0i16, 0, 0], "minecraft:stone"),
-            ([1, 0, 0], "minecraft:block_of_tomorrow[axis=x,lit=true]"),
+            ([1, 0, 0], "minecraft:purpur_pillar[axis=x,lit=true]"),
             ([2, 0, 0], "minecraft:bone_block"),
         ];
         let schem = crate::structures::schematic::test_schem([3, 1, 1], &cells);
         let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
         let args = world_turned(CHELSEA_BBOX, 61.0);
-        let d = drawing_of(&schem, [3, 1, 1], -29.0, "tomorrow");
+        let d = drawing_of(&schem, [3, 1, 1], -29.0, "purpur");
         let mut landmarks = LandmarkPrescan::default();
         let ready = landmarks.judge_drawing(&d, &[], llbbox, &args, |_, _| 0);
         landmarks.add_drawing(ready.unwrap());
@@ -4880,13 +4881,13 @@ mod tests {
         // A quarter turn on: x runs south.
         let block = editor.get_block_absolute(x0, base, z0 + 1).unwrap();
         assert!(block.beyond_table());
-        assert_eq!(block.name(), "block_of_tomorrow");
+        assert_eq!(block.name(), "purpur_pillar");
         let Some(Value::Compound(props)) = editor.block_properties_absolute(x0, base, z0 + 1)
         else {
             panic!("no state");
         };
         assert_eq!(props.get("axis"), Some(&Value::String("z".into())));
-        assert_eq!(props.get("lit"), Some(&Value::String("true".into())));
+        assert_eq!(props.get("lit"), None, "only a lamp or a candle is lit");
         let bone = editor.get_block_absolute(x0, base, z0 + 2).unwrap();
         assert_eq!(bone.name(), "bone_block");
         assert_eq!(

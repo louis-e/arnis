@@ -420,20 +420,34 @@ fn map_structure_block(name: &str) -> Option<BlockWithProperties> {
     Some(BlockWithProperties::new(block, parse_state(name)))
 }
 
-/// Blocks no drawing may hold, in the table or not: they act on the world or cannot be seen.
-const ACTING: [&str; 5] = ["lava", "fire", "soul_fire", "barrier", "bedrock"];
-/// Parts of the names of blocks beyond the table that a drawing may not hold: they act on the
-/// world or keep data of their own beside their state.
-const NOT_PASSED: [&str; 45] = [
+/// Families of blocks no drawing may hold, in the table or not: they act on the world.
+const ACTING: [&str; 21] = [
+    "lava",
+    "barrier",
+    "bedrock",
+    "tnt",
     "command_block",
     "structure_",
     "jigsaw",
     "spawner",
-    "vault",
-    "tnt",
     "portal",
     "gateway",
     "piston",
+    "infested_",
+    "frogspawn",
+    "turtle_egg",
+    "sniffer_egg",
+    "dried_ghast",
+    "_cauldron",
+    "dragon_egg",
+    "respawn_anchor",
+    "sculk",
+    "vault",
+];
+/// The same, by their whole name.
+const ACTING_NAMED: [&str; 2] = ["fire", "soul_fire"];
+/// Families a drawing may not hold beyond the table: they keep data beside their state.
+const KEEPS_DATA: [&str; 31] = [
     "sign",
     "banner",
     "_bed",
@@ -457,7 +471,6 @@ const NOT_PASSED: [&str; 45] = [
     "conduit",
     "beehive",
     "bee_nest",
-    "sculk",
     "decorated_pot",
     "chiseled_bookshelf",
     "suspicious_",
@@ -465,28 +478,49 @@ const NOT_PASSED: [&str; 45] = [
     "comparator",
     "daylight_detector",
     "creaking_heart",
-    "_shelf",
-    "statue",
     "test_",
-    "respawn_anchor",
-    "dragon_egg",
+];
+/// States a drawing's block keeps, beside `level` on water and `lit` on lamps and candles.
+const KEPT_STATES: [&str; 21] = [
+    "facing",
+    "axis",
+    "half",
+    "type",
+    "shape",
+    "hinge",
+    "open",
+    "part",
+    "rotation",
+    "north",
+    "east",
+    "south",
+    "west",
+    "up",
+    "down",
+    "attachment",
+    "face",
+    "layers",
+    "hanging",
+    "persistent",
+    "waterlogged",
 ];
 /// Most characters of a block's name, most states of it, most characters of a state's key or value.
 const MAX_NAME: usize = 64;
 const MAX_STATES: usize = 16;
 const MAX_STATE_WORD: usize = 32;
+/// The blocks of the oldest game version that takes a block by its name, a line a name.
+const VANILLA: &str = include_str!("../../assets/minecraft/blocks_1_21_4.txt");
 
-/// What a drawing's block is to this build.
-enum Drawn<'a> {
-    Air,
-    /// One of the generator's own table, by its own name.
-    Table(Block),
-    /// A plain block of the game the table lacks, by its name.
-    Beyond(&'a str),
+/// A drawing's block as this build takes it.
+struct Drawn<'a> {
+    name: &'a str,
+    /// The generator's own block of that name, where its table has one.
+    table: Option<Block>,
+    states: Vec<(&'a str, &'a str)>,
 }
 
-/// Reads a drawing's block state `name[k=v,...]`; an error says why none of the drawing goes in.
-fn drawing_block(name: &str) -> Result<Drawn<'_>, String> {
+/// A drawing's block state `name[k=v,...]`: `None` is air, an error keeps the drawing out.
+fn drawing_block<'a>(name: &'a str) -> Result<Option<Drawn<'a>>, String> {
     static TABLE: once_cell::sync::Lazy<HashMap<String, Block>> =
         once_cell::sync::Lazy::new(|| {
             let mut table = HashMap::new();
@@ -498,6 +532,8 @@ fn drawing_block(name: &str) -> Result<Drawn<'_>, String> {
             }
             table
         });
+    static GAME: once_cell::sync::Lazy<std::collections::HashSet<&'static str>> =
+        once_cell::sync::Lazy::new(|| VANILLA.lines().collect());
     let word = |w: &str, most: usize| {
         let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
         (1..=most).contains(&w.len()) && w.bytes().all(plain)
@@ -511,49 +547,84 @@ fn drawing_block(name: &str) -> Result<Drawn<'_>, String> {
         let pairs = s.split(',').filter(|kv| !kv.is_empty());
         pairs.map(|kv| kv.split_once('=')).collect()
     });
+    // A way to face that is none cannot be turned with the drawing.
+    const SIDES: [&str; 4] = ["north", "east", "south", "west"];
+    let faces = |&(k, v): &(&str, &str)| match k {
+        "facing" => SIDES.contains(&v) || v == "up" || v == "down",
+        "axis" => ["x", "y", "z"].contains(&v),
+        "rotation" => v.parse::<u8>().is_ok_and(|r| r < 16),
+        "shape" => v
+            .strip_prefix("ascending_")
+            .is_none_or(|to| SIDES.contains(&to)),
+        _ => true,
+    };
     let well_formed = word(base, MAX_NAME)
         && states.as_ref().is_some_and(|s| {
             let words = |(k, v): &(&str, &str)| word(k, MAX_STATE_WORD) && word(v, MAX_STATE_WORD);
-            s.len() <= MAX_STATES && s.iter().all(words)
+            s.len() <= MAX_STATES && s.iter().all(words) && s.iter().all(faces)
         });
     let Some(states) = states.filter(|_| well_formed) else {
         return Err("it names a block in no form this build reads".to_string());
     };
     if matches!(base, "air" | "cave_air" | "void_air") {
-        return Ok(Drawn::Air);
+        return Ok(None);
     }
     let refused = || {
         Err(format!(
             "it names a block this build does not place ({base})"
         ))
     };
-    // A state the placer cannot turn with the drawing, and water that would flow.
-    let flows = base == "water" && states.iter().any(|&(k, v)| k == "level" && v != "0");
-    if ACTING.contains(&base) || flows || states.iter().any(|&(k, _)| k == "orientation") {
+    let state = |key: &str| states.iter().find(|&&(k, _)| k == key).map(|&(_, v)| v);
+    let flows = base == "water" && state("level").is_some_and(|level| level != "0");
+    let acts = ACTING.iter().any(|family| base.contains(family)) || ACTING_NAMED.contains(&base);
+    // A state the placer cannot turn with the drawing.
+    if acts || flows || state("orientation").is_some() {
         return refused();
     }
-    match TABLE.get(base) {
-        Some(&block) => Ok(Drawn::Table(block)),
-        None if NOT_PASSED.iter().any(|part| base.contains(part)) => refused(),
-        None => Ok(Drawn::Beyond(base)),
+    let table = TABLE.get(base).copied();
+    let passed = GAME.contains(base) && !KEEPS_DATA.iter().any(|family| base.contains(family));
+    if table.is_none() && !passed {
+        return refused();
     }
+    let lights = base.contains("lamp") || base.contains("candle");
+    let kept = |&(k, _): &(&str, &str)| {
+        KEPT_STATES.contains(&k) || (k == "level" && base == "water") || (k == "lit" && lights)
+    };
+    // Nothing arrives under water, and no leaf decays.
+    let dry = |(k, v): (&'a str, &'a str)| match k {
+        "waterlogged" => (k, "false"),
+        "persistent" => (k, "true"),
+        _ => (k, v),
+    };
+    Ok(Some(Drawn {
+        name: base,
+        table,
+        states: states.into_iter().filter(kept).map(dry).collect(),
+    }))
 }
 
 /// Why a block a drawing's list says it uses keeps the drawing out, if it does; and whether
 /// the block lies beyond the table.
 pub fn drawing_block_listed(name: &str) -> Result<bool, String> {
-    drawing_block(name).map(|drawn| matches!(drawn, Drawn::Beyond(_)))
+    drawing_block(name).map(|drawn| drawn.is_some_and(|d| d.table.is_none()))
 }
 
-/// A block of a drawing from outside the build, with the state it is drawn in. `Ok(None)` is air.
+/// A block of a drawing from outside the build, with the states it keeps. `Ok(None)` is air.
 fn map_drawing_block(name: &str) -> Result<Option<BlockWithProperties>, String> {
-    let block = match drawing_block(name)? {
-        Drawn::Air => return Ok(None),
-        Drawn::Table(block) => block,
-        Drawn::Beyond(base) => Block::drawn(base)
+    let Some(drawn) = drawing_block(name)? else {
+        return Ok(None);
+    };
+    let block = match drawn.table {
+        Some(block) => block,
+        None => Block::drawn(drawn.name)
             .ok_or("it names more kinds of block beyond this build's than a run takes")?,
     };
-    Ok(Some(BlockWithProperties::new(block, parse_state(name))))
+    let states = drawn.states.iter();
+    let states: HashMap<String, Value> = states
+        .map(|&(k, v)| (k.to_string(), Value::String(v.to_string())))
+        .collect();
+    let states = (!states.is_empty()).then_some(Value::Compound(states));
+    Ok(Some(BlockWithProperties::new(block, states)))
 }
 
 /// Most a tag of a drawing's file may nest, most tags it may hold, most bytes a name or text.
@@ -1556,6 +1627,118 @@ mod tests {
             let said = load_drawing(&file, 32 << 20).err().unwrap();
             assert!(said.contains(why), "{said}");
             assert!(load_palettized(&file).is_ok());
+        }
+    }
+
+    fn kept_states(name: &str) -> Option<Vec<String>> {
+        let block = map_drawing_block(name).ok()??;
+        let Some(Value::Compound(states)) = block.properties.as_deref() else {
+            return Some(Vec::new());
+        };
+        let mut kept: Vec<String> = states
+            .iter()
+            .map(|(k, v)| match v {
+                Value::String(v) => format!("{k}={v}"),
+                _ => panic!("{k} is no text"),
+            })
+            .collect();
+        kept.sort();
+        Some(kept)
+    }
+
+    #[test]
+    fn a_drawing_names_only_blocks_of_the_game_that_neither_act_nor_keep_data() {
+        let refused = |name: &str| drawing_block(name).err().unwrap_or_default();
+        // Not a block of the oldest version that takes names: a typo, or one too new.
+        for name in [
+            "minecraft:block_of_tomorrow",
+            "minecraft:leaf_litter",
+            "minecraft:stone_brik",
+        ] {
+            assert!(refused(name).contains("does not place"), "{name}");
+        }
+        for name in [
+            "minecraft:infested_stone_bricks",
+            "minecraft:frogspawn",
+            "minecraft:turtle_egg[eggs=2,hatch=0]",
+            "minecraft:sniffer_egg",
+            "minecraft:dried_ghast",
+            "minecraft:water_cauldron[level=3]",
+            "minecraft:lava_cauldron",
+            "minecraft:powder_snow_cauldron[level=1]",
+            "minecraft:trial_spawner",
+            "minecraft:sticky_piston[facing=up]",
+            "minecraft:end_gateway",
+            "minecraft:sculk_shrieker[can_summon=true]",
+            "minecraft:soul_fire",
+            "minecraft:oak_hanging_sign[rotation=2]",
+            "minecraft:trapped_chest[facing=north]",
+        ] {
+            assert!(refused(name).contains("does not place"), "{name}");
+        }
+        for name in [
+            "minecraft:cauldron",
+            "minecraft:fire_coral",
+            "minecraft:bone_block",
+            "minecraft:purpur_pillar[axis=x]",
+        ] {
+            assert!(drawing_block(name).is_ok(), "{name}");
+        }
+        // A way to face that cannot be turned keeps the drawing out.
+        for name in [
+            "minecraft:oak_stairs[facing=sideways]",
+            "minecraft:oak_log[axis=w]",
+            "minecraft:oak_sign[rotation=16]",
+            "minecraft:rail[shape=ascending_up]",
+        ] {
+            assert!(refused(name).contains("no form"), "{name}");
+        }
+    }
+
+    // Shape and direction stay; nothing arrives powered, lit, flooded, decaying or as a light.
+    #[test]
+    fn a_drawings_block_keeps_only_its_shape_and_direction() {
+        for (name, kept) in [
+            (
+                "minecraft:lever[face=wall,facing=north,powered=true]",
+                &["face=wall", "facing=north"][..],
+            ),
+            ("minecraft:observer[facing=up,powered=true]", &["facing=up"]),
+            ("minecraft:redstone_lamp[lit=true]", &["lit=true"]),
+            ("minecraft:white_candle[candles=2,lit=true]", &["lit=true"]),
+            ("minecraft:redstone_ore[lit=true]", &[]),
+            (
+                "minecraft:light[level=7,waterlogged=false]",
+                &["waterlogged=false"],
+            ),
+            ("minecraft:note_block[instrument=bell,note=3]", &[]),
+            ("minecraft:water[level=0]", &["level=0"]),
+            (
+                "minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=true]",
+                &[
+                    "facing=east",
+                    "half=bottom",
+                    "shape=straight",
+                    "waterlogged=false",
+                ],
+            ),
+            (
+                "minecraft:oak_leaves[distance=3,persistent=false]",
+                &["persistent=true"],
+            ),
+            (
+                "minecraft:stone_brick_wall[east=low,north=none,south=tall,up=true,west=none]",
+                &[
+                    "east=low",
+                    "north=none",
+                    "south=tall",
+                    "up=true",
+                    "west=none",
+                ],
+            ),
+        ] {
+            let kept: Vec<String> = kept.iter().map(|s| s.to_string()).collect();
+            assert_eq!(kept_states(name), Some(kept), "{name}");
         }
     }
 
