@@ -1209,3 +1209,33 @@ fn a_wall_column_two_pieces_cover_is_laid_at_the_street_most_face() {
         assert_eq!(s.t, 100, "{s:?}");
     }
 }
+
+#[test]
+fn a_piece_running_back_past_the_one_before_shows_no_relief_column_twice() {
+    // The second piece runs back past the first one's start, where the relief still runs.
+    let front = [(100.6, 100.4), (104.4, 100.4), (96.6, 98.4), (131.6, 98.4)];
+    let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+    let mut ring = nodes.clone();
+    ring.extend([(131, 85), (96, 85), nodes[0]]);
+    let columns = lay::wall_columns(&front, (-1.5, 30.5)) + 3;
+    let along: Vec<String> = (0..columns)
+        .map(|u| format!("{:.2}", u as f64 * 31.0 / (columns - 1) as f64 - 1.0))
+        .collect();
+    let text = relief_text_over(columns, 31.0, 31.0, "");
+    let i = text.find("\"along_m\": [").unwrap();
+    let j = i + text[i..].find(']').unwrap();
+    let text = format!(
+        "{}\"along_m\": [{}{}",
+        &text[..i],
+        along.join(","),
+        &text[j..]
+    );
+    let r = Relief::read(&gz(&text), true).unwrap();
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    assert!(p.shown().iter().any(|s| s.c < 100), "{:?}", p.shown());
+    let mut us: Vec<usize> = p.shown().iter().map(|s| s.u).collect();
+    let n = us.len();
+    us.sort();
+    us.dedup();
+    assert_eq!(us.len(), n, "{:?}", p.shown());
+}
