@@ -661,8 +661,7 @@ fn lit_as_drawn(base: &str) -> bool {
     base.contains("lamp") || base.contains("candle")
 }
 
-/// The states `drawn` arrives with: the table block's own, the drawing's over them, and the safe
-/// value wherever the game's default would act: unlit, dry, and leaves that do not decay.
+/// The table block's states, the drawing's over them, and a safe value where a default would act.
 fn safe_states(drawn: &Drawn, built_in: Option<Value>) -> HashMap<String, Value> {
     let mut states = match built_in.filter(|_| drawn.table.is_some()) {
         Some(Value::Compound(states)) => states,

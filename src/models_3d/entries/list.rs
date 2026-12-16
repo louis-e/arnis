@@ -30,7 +30,7 @@ const MAX_ENTRIES: usize = 100_000;
 const MAX_ID: usize = 64;
 const MAX_REPLACED: usize = 64;
 const MAX_CREDITS: usize = 16;
-/// Largest drawing file taken, and the most blocks one may span along x, y and z.
+/// Largest drawing file taken.
 pub const MAX_DRAWING_BYTES: u64 = 8 * 1024 * 1024;
 /// Most kinds of block a drawing's entry lists; a longer list is not read.
 const MAX_BLOCKS: usize = 1024;

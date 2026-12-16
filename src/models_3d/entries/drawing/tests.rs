@@ -167,8 +167,7 @@ impl Run {
     }
 }
 
-/// The building `way` under the house drawn at the entries' anchor, turned with the world, with
-/// the mark an entry's values leave on it.
+/// The building `way` under the house at the anchor, turned with the world, marked by `entry`.
 fn building(way: u64, args: &Args, entry: Option<&str>) -> ProcessedElement {
     let (x, z) = landmarks::world_anchor(LAT, LON, llbbox(), args).unwrap();
     let quarters = quarter_turns(TURN, args.rotation).unwrap_or(0);
@@ -529,8 +528,7 @@ fn the_pieces_of_a_job_place_a_drawing_or_leave_it_together() {
     assert_eq!(asked.load(Ordering::SeqCst), before);
 }
 
-// A piece of a One World job places what the job placed: the ground and the building were the
-// deciding piece's to judge, or the building would be half drawn and half generated.
+// A piece places what its job placed: the deciding piece judged the ground and the building.
 #[test]
 fn a_piece_places_what_its_job_placed_whatever_its_own_ground() {
     let _floor = floor();

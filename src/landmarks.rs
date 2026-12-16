@@ -2348,8 +2348,7 @@ impl RunDrawing {
     }
 }
 
-/// Where a drawing's cells lie in a world it fits: turned by quarter turns about its origin's
-/// cell, which sits on the anchor's.
+/// A drawing's cells in a world it fits, turned by quarter turns about the origin on the anchor.
 struct Laid {
     quarters: u8,
     origin: [i32; 3],
