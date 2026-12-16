@@ -95,6 +95,8 @@ pub(crate) struct Plan {
     /// The building's other walls, which the relief never clears.
     sides: FnvHashSet<(i32, i32)>,
     pub tally: Tally,
+    /// The run's line for it, said when it is laid.
+    pub line: String,
 }
 
 /// Degrees a line from `a` to `b` runs off the nearer axis of the block grid.
@@ -525,6 +527,31 @@ fn lay_segment(
 }
 
 impl Plan {
+    /// The relief's shell alone, for a piece of a job that holds none of its front.
+    pub fn shell(relief: Arc<Relief>) -> Plan {
+        Plan {
+            relief,
+            frame: Frame {
+                along_x: true,
+                dir: 1,
+                out: 1,
+                q: 0,
+            },
+            shown: Vec::new(),
+            margins: Vec::new(),
+            parts: Vec::new(),
+            plain: FnvHashSet::default(),
+            sides: FnvHashSet::default(),
+            tally: Tally::default(),
+            line: String::new(),
+        }
+    }
+
+    pub fn with_line(mut self, line: String) -> Plan {
+        self.line = line;
+        self
+    }
+
     #[cfg(test)]
     pub fn with_shown(mut self, shown: Vec<Shown>) -> Plan {
         self.shown = shown;
@@ -829,6 +856,7 @@ impl Plan {
             plain,
             sides,
             tally,
+            line: String::new(),
         })
     }
 

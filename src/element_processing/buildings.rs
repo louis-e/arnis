@@ -21450,7 +21450,7 @@ pub fn generate_buildings(
     }
 
     if let Some(plan) = &relief {
-        let rim = relief_rim(&element.nodes, &cached_floor_area);
+        let rim = relief_rim(&element.nodes);
         let base = config.start_y_offset + config.abs_terrain_offset + 1;
         // Another building's cells stay its own, whichever of the two is built first.
         let own_rim: FnvHashSet<(i32, i32)> = rim.iter().copied().collect();
@@ -21460,15 +21460,18 @@ pub fn generate_buildings(
                 && !own_rim.contains(&(x, z))
                 && !group_other_cells.contains(&(x, z))
         };
-        // A fault in the laying leaves the generator's own building standing.
+        // A fault while the cells are worked out writes none: the shell stands, its front plain.
         let laid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             plan.lay(editor, base, &rim, &others)
         }));
-        if laid.is_err() {
-            eprintln!(
+        match laid {
+            Ok(()) => {
+                crate::models_3d::entries::say(plan.line.clone());
+            }
+            Err(_) => eprintln!(
                 "    The front relief of way {} could not be laid",
                 element.id
-            );
+            ),
         }
     }
 
@@ -21479,21 +21482,12 @@ pub fn generate_buildings(
     facade_anchor(element, &facade, &config, &entrance_plans)
 }
 
-/// The building's outer two cells: its wall ring and the cells just inside it.
-fn relief_rim(nodes: &[ProcessedNode], floor: &[(i32, i32)]) -> Vec<(i32, i32)> {
+/// The building's wall ring: what the relief repaints, never the floors and furniture inside it.
+fn relief_rim(nodes: &[ProcessedNode]) -> Vec<(i32, i32)> {
     let mut rim: FnvHashSet<(i32, i32)> = FnvHashSet::default();
     for w in nodes.windows(2) {
         for (x, _, z) in bresenham_line(w[0].x, 0, w[0].z, w[1].x, 0, w[1].z) {
             rim.insert((x, z));
-        }
-    }
-    let ring: Vec<(i32, i32)> = rim.iter().copied().collect();
-    let inside: FnvHashSet<(i32, i32)> = floor.iter().copied().collect();
-    for (x, z) in ring {
-        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            if inside.contains(&(x + dx, z + dz)) {
-                rim.insert((x + dx, z + dz));
-            }
         }
     }
     let mut rim: Vec<(i32, i32)> = rim.into_iter().collect();

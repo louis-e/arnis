@@ -4,6 +4,7 @@ mod drawing;
 mod list;
 mod relief;
 
+pub(crate) use drawing::say;
 pub use drawing::{prescan, prewarm};
 pub(crate) use list::cache_root;
 pub use list::{hold_for_pieces, read_list_meanwhile, HELD_ENV};

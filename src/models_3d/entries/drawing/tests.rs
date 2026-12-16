@@ -1016,3 +1016,45 @@ fn a_piece_that_cannot_lay_the_relief_decides_for_its_job_and_landmarks_off_lay_
     assert!(relief::plan_for(8_843).is_none());
     assert_eq!(asked.load(Ordering::SeqCst), before);
 }
+
+#[test]
+fn every_piece_follows_its_job_drawing_relief_or_shell_and_a_file_counts_once_kept() {
+    let _floor = floor();
+    let relief = front_relief(11.0);
+    let (home, asked) = serve_any(vec![relief.clone()]);
+    let args = world_turned(TURN + 20.0);
+    let tmp = tempfile::tempdir().unwrap();
+    // The job placed the drawing: no piece lays the relief.
+    let job = Decisions::in_dir(&tmp.path().join("a"));
+    job.settle("entry/Q1", true, "placed");
+    let list = list_of(&[relieved_json("Q1", 8_851, None, &relief, &home)], &home);
+    let elements = [outlined(8_851, &args, Some("Q1"))];
+    Run::new().prescan(&list, &job, &args, &elements);
+    assert!(relief::plan_for(8_851).is_none());
+    // The job laid the relief: a piece without its front builds the same shell and says so on laying.
+    let job = Decisions::in_dir(&tmp.path().join("b"));
+    let list = list_of(&[relieved_json("Q1", 8_852, None, &relief, &home)], &home);
+    let elements = [outlined(8_852, &args, Some("Q1"))];
+    Run::new().prescan(&list, &job, &args, &elements);
+    let laid = relief::plan_for(8_852).unwrap();
+    assert!(say(laid.line.clone()), "said before it was laid");
+    let tags = [("building", "yes"), (ENTRY, "Q1")];
+    let away = rect_way(8_853, -400, -400, -390, -390, &tags);
+    let list = list_of(&[relieved_json("Q1", 8_853, None, &relief, &home)], &home);
+    let (_, held) = Run::new().prescan(&list, &job, &args, &[ProcessedElement::Way(away)]);
+    let shell = relief::plan_for(8_853).unwrap();
+    assert_eq!((held, shell.shown().len()), (vec![8_853], 0));
+    assert_eq!(shell.eave(), laid.eave());
+    // A file the cache cannot keep is no file to lay: the job leaves the relief out.
+    use std::os::unix::fs::PermissionsExt;
+    let run = Run::new();
+    std::fs::set_permissions(run.cache.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let job = Decisions::in_dir(&tmp.path().join("c"));
+    let list = list_of(&[relieved_json("Q1", 8_854, None, &relief, &home)], &home);
+    let elements = [outlined(8_854, &args, Some("Q1"))];
+    run.prescan(&list, &job, &args, &elements);
+    std::fs::set_permissions(run.cache.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(job.get("relief/Q1"), Some(false));
+    assert!(relief::plan_for(8_854).is_none());
+    assert!(asked.load(Ordering::SeqCst) >= 2);
+}

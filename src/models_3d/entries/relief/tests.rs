@@ -927,3 +927,40 @@ fn a_deep_step_leaves_a_door_open_and_closes_nothing_past_the_reliefs_depth() {
         }
     }
 }
+
+#[test]
+fn the_relief_repaints_the_wall_ring_and_leaves_floors_and_furniture_inside() {
+    use crate::osm_parser::{ProcessedNode, ProcessedWay};
+    let (front, nodes, ring) = wall(24.0, 0.0);
+    let id = 990_400;
+    let way = ProcessedWay {
+        id,
+        nodes: ring
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: id * 10 + (i % 4) as u64,
+                tags: HashMap::new(),
+                x,
+                z,
+            })
+            .collect(),
+        tags: crate::element_processing::building_test_support::tag_map(&[
+            ("building", "yes"),
+            ("building:levels", "3"),
+        ]),
+    };
+    keep(id, Plan::new(relief(24), &front, &nodes, &ring).unwrap());
+    let cells = building_cells((60, 60, 170, 170), &way);
+    let painted = |x: i32, z: i32| {
+        (-4..48).any(|y| {
+            cells
+                .get(&(x, y, z))
+                .is_some_and(|s| s.starts_with("bricks "))
+        })
+    };
+    // The back wall takes the relief's wall block; the cells just inside it keep the interior's.
+    assert!((102..122).any(|x| painted(x, 88)));
+    let inside: Vec<i32> = (102..122).filter(|&x| painted(x, 89)).collect();
+    assert!(inside.is_empty(), "{inside:?}");
+}

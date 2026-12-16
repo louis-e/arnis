@@ -87,7 +87,12 @@ fn fetch_relief(
         sha256: &relief.sha256,
         bytes: relief.bytes,
     };
-    fetch_file(dir, &file, rules)
+    let bytes = fetch_file(dir, &file, rules)?;
+    // Later pieces of a job read it from the cache, so it counts only once kept there.
+    match held(dir, &file, rules.format) {
+        Some(_) => Ok(bytes),
+        None => Err("it could not be kept in the cache".to_string()),
+    }
 }
 
 fn fetch_file(dir: &Path, file: &Listed, rules: &Rules) -> Result<Vec<u8>, String> {
@@ -243,13 +248,9 @@ fn prescan_with(
             .relief
             .as_ref()
             .map(|r| lay_relief(entry, r, job, fetches.relief, world));
-        if let Some(Ok(laid)) = &relieved {
+        // Its line is said when the generator lays it, not for a building it does not build.
+        if let Some(Ok(())) = &relieved {
             out.held.extend(keys);
-            say(format!(
-                "  Built {} from the values and the front relief of its building entry ({laid}){}",
-                name.bright_white().bold(),
-                credits(entry)
-            ));
             continue;
         }
         let not_laid = match relieved {
@@ -382,8 +383,12 @@ fn lay_relief(
     job: &Decisions,
     fetch: FetchRelief,
     world: &World,
-) -> Result<String, String> {
+) -> Result<(), String> {
     let args = world.args;
+    // Where the job placed the entry's drawing, no piece lays its relief.
+    if job.get(&format!("entry/{}", entry.id)) == Some(true) {
+        return Err("its drawing stands in another piece of this world".to_string());
+    }
     // Before anything is fetched: a world the relief cannot go into asks for nothing.
     if !placed(args) {
         return Err(match args.scale == 1.0 {
@@ -461,7 +466,34 @@ fn lay_relief(
             _ => {}
         }
     }
-    let (ring_id, plan) = ready?;
+    let said = |laid: &str| {
+        format!(
+            "  Built {} from the values and the front relief of its building entry ({laid}){}",
+            shown(&entry.name).bright_white().bold(),
+            credits(entry)
+        )
+    };
+    let (ring_id, plan) = match ready {
+        Ok(ready) => ready,
+        // The job laid it and this piece holds no front of it: the same shell, no front.
+        Err(why) if decided == Some(true) => {
+            let variant = variant.ok_or(why)?;
+            let mut read = Relief::read(
+                &fetch(entry, variant)?,
+                landmarks::takes_blocks_beyond_table(args),
+            )?;
+            if let Some(span) = relief.span {
+                read.span = span;
+            }
+            let read = std::sync::Arc::new(read);
+            for (id, _) in &rings {
+                let line = said("its front in another piece of this world");
+                relief::keep(*id, Plan::shell(read.clone()).with_line(line));
+            }
+            return Ok(());
+        }
+        Err(why) => return Err(why),
+    };
     let t = &plan.tally;
     let laid = match t.exact {
         true => format!("{} columns one to one, {} steps", t.shown, t.steps),
@@ -470,12 +502,12 @@ fn lay_relief(
             t.shown, t.columns, t.steps
         ),
     };
-    relief::keep(ring_id, plan);
-    Ok(laid)
+    relief::keep(ring_id, plan.with_line(said(&laid)));
+    Ok(())
 }
 
 /// Prints `line` once in a run, however often its cause comes up; whether it printed.
-fn say(line: String) -> bool {
+pub(crate) fn say(line: String) -> bool {
     static SAID: std::sync::Mutex<(u64, Vec<String>)> = std::sync::Mutex::new((0, Vec::new()));
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     let run = crate::net::run_number();
