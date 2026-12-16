@@ -392,6 +392,9 @@ fn lay_relief(
         .ok_or("its front is no place in this world")?;
     let floats: Vec<(f64, f64)> = front.iter().map(|p| p.0).collect();
     let nodes: Vec<(i32, i32)> = front.iter().map(|p| p.1).collect();
+    let at = landmarks::world_point(entry.lat, entry.lon, world.llbbox, args)
+        .ok_or("its anchor is no place")?;
+    relief::front_holds(&floats, at.0)?;
     // The width the wall has here, else the nearest wider; never one narrower than the wall.
     let wall = relief.span.map(|span| relief::wall_columns(&floats, span));
     let fits = |v: &&list::Variant| match (v.columns, wall) {
@@ -438,7 +441,9 @@ fn lay_relief(
         if let Some(span) = relief.span {
             read.span = span;
         }
-        let plan = Plan::new(std::sync::Arc::new(read), &floats, &nodes, ring)?;
+        let read = std::sync::Arc::new(read);
+        let plan = std::panic::catch_unwind(|| Plan::new(read, &floats, &nodes, ring))
+            .map_err(|_| "it could not be laid here".to_string())??;
         if let Some(ground) = ground {
             plan.ground_holds(ground)?;
         }

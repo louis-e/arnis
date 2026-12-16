@@ -205,7 +205,10 @@ impl Drawing {
 }
 
 /// Most nodes a relief's front runs through, and most widths it is made in.
-const MAX_FRONT_NODES: usize = 64;
+const MAX_FRONT_NODES: usize = 32;
+/// Farthest a front's node may lie from the entry's anchor, and the longest chain, in metres.
+const MAX_FRONT_REACH_M: f64 = 500.0;
+const MAX_CHAIN_M: f64 = 1100.0;
 const MAX_VARIANTS: usize = 64;
 
 /// Checksum, size and address of a file under `home`'s `files/` with the ending `ext`.
@@ -233,7 +236,7 @@ fn listed_file(
 
 impl ReliefRef {
     /// The relief of an entry, `None` when it is of a higher level than this build's.
-    fn read(v: &Value, home: &str) -> Result<Option<ReliefRef>, String> {
+    fn read(v: &Value, home: &str, anchor: (f64, f64)) -> Result<Option<ReliefRef>, String> {
         let level = v["level"].as_u64().ok_or("it has no level")?;
         if level > LEVEL {
             return Ok(None);
@@ -292,6 +295,18 @@ impl ReliefRef {
             .collect::<Result<Vec<_>, _>>()?;
         if front.windows(2).any(|w| w[0] == w[1]) {
             return Err("its front is no chain of nodes".to_string());
+        }
+        // Metres between two map points, near enough for a building's front.
+        let metres = |a: (f64, f64), b: (f64, f64)| {
+            let k = 111_320.0;
+            ((a.0 - b.0) * k).hypot((a.1 - b.1) * k * a.0.to_radians().cos())
+        };
+        let chain: f64 = front.windows(2).map(|w| metres(w[0], w[1])).sum();
+        let near = front
+            .iter()
+            .all(|&p| p.0.abs() <= 85.0 && metres(p, anchor) <= MAX_FRONT_REACH_M);
+        if !near || chain > MAX_CHAIN_M {
+            return Err("its front is no chain near its anchor".to_string());
         }
         Ok(Some(ReliefRef {
             front,
@@ -393,7 +408,7 @@ impl Entry {
         };
         let relief = match &v["relief"] {
             Value::Null => None,
-            relief => ReliefRef::read(relief, home).unwrap_or_else(|why| {
+            relief => ReliefRef::read(relief, home, anchor).unwrap_or_else(|why| {
                 notes.push(format!("its relief is left out: {why}"));
                 None
             }),

@@ -616,3 +616,24 @@ fn the_wall_counts_its_columns_as_the_relief_is_laid() {
         assert_eq!(exact(angle).shown().len(), n);
     }
 }
+
+#[test]
+fn a_front_beyond_the_world_or_far_from_its_anchor_is_refused_before_anything_is_counted() {
+    let r = relief(10);
+    let far = [(0.0, 0.0), (f64::MAX, 3.0)];
+    let infinite = [(0.0, 0.0), (f64::INFINITY, f64::NEG_INFINITY)];
+    let zigzag: Vec<(f64, f64)> = (0..30)
+        .map(|i| (100.0 + 300.0 * f64::from(i % 2), 100.0))
+        .collect();
+    for front in [&far[..], &infinite[..], &zigzag[..]] {
+        assert_eq!(lay::wall_columns(front, (0.0, 10.0)), 0);
+        let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+        assert!(Plan::new(r.clone(), front, &nodes, &[(0, 0), (i32::MAX, 0), (0, 0)]).is_err());
+    }
+    // Nodes at the ends of the integers are compared without overflow.
+    let ring = [(i32::MIN, 0), (i32::MAX, 0), (i32::MIN, 0)];
+    assert!(!lay::on_ring(&ring, &[(i32::MAX, i32::MIN), (0, 0)]));
+    let (front, _, _) = wall(10.0, 20.0);
+    assert!(lay::front_holds(&front, (105.0, 105.0)).is_ok());
+    assert!(lay::front_holds(&front, (105.0, 900.0)).is_err());
+}

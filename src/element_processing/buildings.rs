@@ -21460,7 +21460,16 @@ pub fn generate_buildings(
                 && !own_rim.contains(&(x, z))
                 && !group_other_cells.contains(&(x, z))
         };
-        plan.lay(editor, base, &rim, &others);
+        // A fault in the laying leaves the generator's own building standing.
+        let laid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            plan.lay(editor, base, &rim, &others)
+        }));
+        if laid.is_err() {
+            eprintln!(
+                "    The front relief of way {} could not be laid",
+                element.id
+            );
+        }
     }
 
     // After every wall and decoration pass, so the seam audit sees the world

@@ -5,7 +5,9 @@
 mod lay;
 
 pub(crate) use lay::Plan;
-pub(super) use lay::{off_grid, on_ring, wall_columns, MAX_ANGLE_DEG, MAX_ANGLE_EXACT_DEG};
+pub(super) use lay::{
+    front_holds, off_grid, on_ring, wall_columns, MAX_ANGLE_DEG, MAX_ANGLE_EXACT_DEG,
+};
 
 use crate::block_definitions::BlockWithProperties;
 use serde::Deserialize;
@@ -31,7 +33,7 @@ const MAX_PART: [usize; 3] = [64, 256, 64];
 const MAX_PART_TOP: usize = 512;
 const MAX_STATES: usize = 256;
 const MAX_OWNED: usize = 2_000_000;
-const MAX_FRONT_M: f64 = 1000.0;
+pub(super) const MAX_FRONT_M: f64 = 1000.0;
 
 #[derive(Deserialize)]
 struct RawPart {

@@ -4,7 +4,7 @@
 //! the columns that do not fit are chosen in one pass over the wall. Everything here is decided
 //! from the wall and the relief alone, so every tile that holds part of the building lays the same.
 
-use super::Relief;
+use super::{Relief, MAX_FRONT_M};
 use crate::block_definitions::{BlockWithProperties, AIR};
 use crate::bresenham::bresenham_line;
 use crate::world_editor::WorldEditor;
@@ -114,7 +114,8 @@ pub(crate) fn off_grid(a: (f64, f64), b: (f64, f64)) -> f64 {
 /// The ring's node nearest `p`, within a block.
 fn node_at(ring: &[(i32, i32)], p: (i32, i32)) -> Option<usize> {
     let near = |&(i, n): &(usize, &(i32, i32))| {
-        let d = (n.0 - p.0).abs().max((n.1 - p.1).abs());
+        let gap = |a: i32, b: i32| (i64::from(a) - i64::from(b)).abs();
+        let d = gap(n.0, p.0).max(gap(n.1, p.1));
         (d <= 1).then_some((d, i))
     };
     ring.iter()
@@ -234,6 +235,9 @@ fn in_span(span: (f64, f64), s: f64) -> bool {
 /// The wall's own column count over `span` (metres along the front from its left end): the
 /// world columns along the nearer axis whose middle, put on the front's line, lies in the span.
 pub(crate) fn wall_columns(front: &[(f64, f64)], span: (f64, f64)) -> usize {
+    if chain_holds(front).is_err() {
+        return 0;
+    }
     let (l, r) = (front[0], front[front.len() - 1]);
     let along_x = (r.0 - l.0).abs() >= (r.1 - l.1).abs();
     let dir = if along_x {
@@ -254,6 +258,34 @@ pub(crate) fn wall_columns(front: &[(f64, f64)], span: (f64, f64)) -> usize {
         }
     }
     cols.len()
+}
+
+/// Farthest a front's point may lie from its entry's anchor, in blocks.
+const MAX_REACH: f64 = 600.0;
+
+/// A chain short enough to walk: finite points, at most 1.1 times the longest front.
+fn chain_holds(front: &[(f64, f64)]) -> Result<(), String> {
+    let finite = front.iter().all(|p| p.0.abs() < 1e7 && p.1.abs() < 1e7);
+    let length: f64 = front
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+        .sum();
+    match finite && front.len() >= 2 && length <= 1.1 * MAX_FRONT_M {
+        true => Ok(()),
+        false => Err("its front is no chain of this world".to_string()),
+    }
+}
+
+/// The front's points in the world, near the entry's anchor `at` and a chain that holds.
+pub(crate) fn front_holds(front: &[(f64, f64)], at: (f64, f64)) -> Result<(), String> {
+    chain_holds(front)?;
+    match front
+        .iter()
+        .all(|p| (p.0 - at.0).hypot(p.1 - at.1) <= MAX_REACH)
+    {
+        true => Ok(()),
+        false => Err("its front lies far from its anchor".to_string()),
+    }
 }
 
 /// Whether the front's nodes lie on `ring` in order.
@@ -501,6 +533,7 @@ impl Plan {
         ring: &[(i32, i32)],
     ) -> Result<Plan, String> {
         let not_found = || "its front is not on the building's outline".to_string();
+        chain_holds(front)?;
         let (l, rr) = (front[0], front[front.len() - 1]);
         let (ex, ez) = (rr.0 - l.0, rr.1 - l.1);
         let length = ex.hypot(ez);

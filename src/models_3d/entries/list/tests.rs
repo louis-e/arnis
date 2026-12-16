@@ -712,3 +712,31 @@ fn a_relief_may_come_in_several_widths_each_of_its_own_column_count() {
         assert!(list.entries[0].relief.is_none(), "case {i}");
     }
 }
+
+#[test]
+fn a_front_far_off_its_anchor_or_the_map_is_left_out() {
+    let front = |points: &str| {
+        format!(
+            r#", "relief": {{"level": 1, "url": "{HOME}files/{SUM}.relief", "sha256": "{SUM}",
+            "bytes": 900, "front": [{points}]}}"#
+        )
+    };
+    let near = "[55.68, 12.58], [55.6801, 12.5803]";
+    let list = read(&[entry("Q1", 1, &front(near))]);
+    assert!(list.entries[0].relief.is_some());
+    let many: Vec<String> = (0..33)
+        .map(|i| format!("[55.68, {}]", 12.58 + 1e-5 * i as f64))
+        .collect();
+    for (i, bad) in [
+        "[-90, 12.58], [55.6801, 12.5803]".to_string(),
+        "[55.68, 12.58], [55.70, 12.58]".to_string(),
+        "[55.678, 12.58], [55.682, 12.58], [55.678, 12.5801], [55.682, 12.5801]".to_string(),
+        many.join(", "),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let list = read(&[entry("Q2", 2, &front(bad))]);
+        assert!(list.entries[0].relief.is_none(), "case {i}");
+    }
+}
