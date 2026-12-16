@@ -3538,6 +3538,7 @@ pub fn generate_world_with_options(
         }
     }
 
+    crate::models_3d::entries::forget_reliefs();
     // Save world, which a Bedrock archive can leave beside the path asked for.
     let output_path = match editor.save() {
         Ok(written) => written,

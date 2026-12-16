@@ -87,6 +87,18 @@ pub(crate) fn relief_text_over(columns: usize, span: f64, front_m: f64, extra: &
 
 /// The same with `behind` in the layer behind the face.
 fn relief_text_behind(columns: usize, span: f64, front_m: f64, extra: &str, behind: u32) -> String {
+    let cells = front_cells(columns, 1, behind);
+    relief_text_cells(columns, span, front_m, extra, &cells)
+}
+
+/// A relief file's text with the strip `cells`, its margin one column.
+fn relief_text_cells(
+    columns: usize,
+    span: f64,
+    front_m: f64,
+    extra: &str,
+    cells: &[u32],
+) -> String {
     let margin = 1;
     let along: Vec<String> = (0..columns)
         .map(|u| format!("{:.2}", (u as f64 + 0.5) * span / columns as f64))
@@ -102,7 +114,7 @@ fn relief_text_behind(columns: usize, span: f64, front_m: f64, extra: &str, behi
         EAVE + 1,
         along.join(","),
         PALETTE,
-        runs_of(&front_cells(columns, margin, behind)),
+        runs_of(cells),
     )
 }
 
@@ -439,6 +451,20 @@ fn a_relief_holds_only_so_much() {
         &format!(r#""parts": [{many}], "cells": ["#),
     );
     assert!(read(&text).is_err());
+    // A part beyond the margins or deeper than the halo allows; empty boxes count whole.
+    assert!(read(&part(&good, "[2, 2, 2]", "[8, 2]").replace(r#""u0": 0"#, r#""u0": 6"#)).is_err());
+    assert!(
+        read(&part(&good, "[2, 2, 2]", "[8, 2]").replace(r#""u0": 0"#, r#""u0": -2"#)).is_err()
+    );
+    assert!(read(&part(&good, "[1, 1, 17]", "[17, 2]")).is_ok());
+    assert!(read(&part(&good, "[1, 1, 18]", "[18, 2]")).is_err());
+    let wide = relief_text(64, 64.0, "");
+    let empty = r#"{"u0": 0, "y0": 0, "d_front": 0, "size": [64, 256, 16], "cells": [262144, 0]}"#;
+    let eight = wide.replace(
+        r#""cells": ["#,
+        &format!(r#""parts": [{}], "cells": ["#, vec![empty; 8].join(",")),
+    );
+    assert!(read(&eight).is_err());
     // More owned cells than a relief may hold, without spending the memory to show it.
     assert!(runs(&[2_000_001, 1], 2_000_001, 1, &mut 0).is_err());
     assert!(runs(&[u32::MAX, 1], 4, 1, &mut 0).is_err());
@@ -456,6 +482,11 @@ fn a_block_beyond_the_table_waits_for_a_world_that_takes_it() {
 fn a_plan_is_kept_for_its_ring_in_this_run_only() {
     keep(990_001, plan(8, 0.0));
     assert!(plan_for(990_001).is_some());
+    assert!(plan_for(990_002).is_none());
+    next_run();
+    assert!(plan_for(990_001).is_none());
+    keep(990_002, plan(8, 0.0));
+    forget();
     assert!(plan_for(990_002).is_none());
 }
 
@@ -703,5 +734,25 @@ fn a_step_of_any_depth_is_closed_and_glass_across_it_follows() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_margin_lays_only_what_stands_before_the_plane() {
+    let mut cells = front_cells(10, 1, WALL);
+    let layers = (D[1] - D[0] + 1) as usize;
+    for a in [0, 11] {
+        for y in 0..EAVE {
+            cells[(a * ROWS + y) * layers + (0 - D[0]) as usize] = WALL;
+        }
+    }
+    let r = Relief::read(&gz(&relief_text_cells(10, 10.0, 10.0, "", &cells)), true).unwrap();
+    let (front, nodes, ring) = wall(10.0, 0.0);
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    let w = laid(&p);
+    let (first, last) = (p.shown()[0], p.shown()[9]);
+    for y in 0..EAVE as i32 {
+        assert!(!w.contains_key(&(first.c - 1, 10 + y, first.t)));
+        assert!(!w.contains_key(&(last.c + 1, 10 + y, last.t)));
     }
 }

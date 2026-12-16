@@ -154,6 +154,7 @@ pub fn prescan(
     landmarks: &mut LandmarkPrescan,
     ground: &dyn Fn(i32, i32) -> i32,
 ) -> Prescan {
+    relief::forget();
     if !super::active(args) || elements.is_empty() {
         return Prescan::default();
     }

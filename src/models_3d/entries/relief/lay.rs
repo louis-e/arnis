@@ -905,8 +905,8 @@ impl Plan {
         let f = self.frame;
         self.rebuild_plain(editor, base, rim);
         let mut laid: Laying = Vec::new();
-        let put = |laid: &mut Laying, c: i32, t: i32, a: usize| {
-            for d in relief.d_min..=relief.d_max {
+        let put = |laid: &mut Laying, c: i32, t: i32, a: usize, from: i32| {
+            for d in from.max(relief.d_min)..=relief.d_max {
                 let (x, z) = f.cell(c, t + d);
                 for y in 0..relief.rows {
                     let v = relief.at(a, y, d);
@@ -917,10 +917,11 @@ impl Plan {
             }
         };
         for s in &self.shown {
-            put(&mut laid, s.c, s.t, s.u + relief.margin);
+            put(&mut laid, s.c, s.t, s.u + relief.margin, relief.d_min);
         }
+        // A margin owns only what stands before the plane: its wall is the generator's.
         for &(c, t, a) in &self.margins {
-            put(&mut laid, c, t, a);
+            put(&mut laid, c, t, a, 1);
         }
         let mine = |laid: &mut Laying| {
             laid.retain(|((x, _, z), b)| {

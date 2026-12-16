@@ -13,7 +13,7 @@ use crate::block_definitions::BlockWithProperties;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The relief file's own shape.
 const FORMAT: u64 = 1;
@@ -31,6 +31,8 @@ const MAX_PARTS: usize = 16;
 const MAX_PART: [usize; 3] = [64, 256, 64];
 /// Most rows over the ground a raised part reaches.
 const MAX_PART_TOP: usize = 512;
+/// Deepest a raised part reaches behind the wall's plane, so every cell stays in a tile's halo.
+const MAX_PART_BEHIND: i32 = 16;
 const MAX_STATES: usize = 256;
 const MAX_OWNED: usize = 2_000_000;
 pub(super) const MAX_FRONT_M: f64 = 1000.0;
@@ -244,16 +246,24 @@ impl Relief {
                 .iter()
                 .zip(MAX_PART)
                 .all(|(s, m)| (1..=m).contains(s));
-            let wide = columns as i32;
-            let placed = (-wide..=2 * wide).contains(&p.u0)
+            let (m, wide) = (raw.margin as i32, columns as i32);
+            let placed = p.u0 >= -m
+                && p.u0 + p.size[0] as i32 <= wide + m
                 && p.y0 >= 0
                 && p.y0 as usize + p.size[1] <= MAX_PART_TOP
-                && DEPTH.contains(&p.d_front);
+                && DEPTH.contains(&p.d_front)
+                && p.d_front - p.size[2] as i32 + 1 >= -MAX_PART_BEHIND;
             if !sized || !placed {
                 return bad("raised parts");
             }
-            let volume = p.size.iter().product();
-            let cells = runs(&p.cells, volume, palette.len(), &mut owned)?;
+            let volume: usize = p.size.iter().product();
+            // A part's box counts whole against the bound, its empty cells too.
+            owned += volume;
+            if owned > MAX_OWNED {
+                return Err("it holds more cells than a relief may".to_string());
+            }
+            let mut none = 0;
+            let cells = runs(&p.cells, volume, palette.len(), &mut none)?;
             parts.push(Part {
                 u0: p.u0,
                 y0: p.y0,
@@ -350,27 +360,64 @@ fn runs(
 
 /// The plans of a run, by the id of the ring the generator builds, and the run's number.
 type Plans = (u64, Option<HashMap<u64, Arc<Plan>>>);
-static PLANS: Mutex<Plans> = Mutex::new((0, None));
+
+#[cfg(not(test))]
+fn with_plans<R>(f: impl FnOnce(&mut Plans) -> R) -> R {
+    static PLANS: std::sync::Mutex<Plans> = std::sync::Mutex::new((0, None));
+    f(&mut PLANS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+#[cfg(not(test))]
+fn current_run() -> u64 {
+    crate::net::run_number()
+}
+
+// Each test thread its own plans and runs, whatever runs other tests begin.
+#[cfg(test)]
+thread_local! {
+    static TEST_PLANS: std::cell::RefCell<Plans> = const { std::cell::RefCell::new((0, None)) };
+    static TEST_RUN: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+#[cfg(test)]
+fn with_plans<R>(f: impl FnOnce(&mut Plans) -> R) -> R {
+    TEST_PLANS.with(|p| f(&mut p.borrow_mut()))
+}
+
+#[cfg(test)]
+fn current_run() -> u64 {
+    TEST_RUN.with(|r| r.get())
+}
+
+#[cfg(test)]
+pub(super) fn next_run() {
+    TEST_RUN.with(|r| r.set(r.get() + 1));
+}
 
 /// The front relief the generator lays on the ring it builds under `way`, if any.
 pub(crate) fn plan_for(way: u64) -> Option<Arc<Plan>> {
-    let plans = PLANS.lock().unwrap_or_else(|e| e.into_inner());
-    if plans.0 != crate::net::run_number() {
-        return None;
-    }
-    plans.1.as_ref()?.get(&way).cloned()
+    with_plans(|plans| match plans.0 == current_run() {
+        true => plans.1.as_ref()?.get(&way).cloned(),
+        false => None,
+    })
 }
 
 pub(super) fn keep(way: u64, plan: Plan) {
-    let mut plans = PLANS.lock().unwrap_or_else(|e| e.into_inner());
-    let run = crate::net::run_number();
-    if plans.0 != run {
-        *plans = (run, None);
-    }
-    plans
-        .1
-        .get_or_insert_with(HashMap::new)
-        .insert(way, Arc::new(plan));
+    with_plans(|plans| {
+        let run = current_run();
+        if plans.0 != run {
+            *plans = (run, None);
+        }
+        plans
+            .1
+            .get_or_insert_with(HashMap::new)
+            .insert(way, Arc::new(plan));
+    })
+}
+
+/// Lets the plans go, at a run's start and end.
+pub(crate) fn forget() {
+    with_plans(|plans| *plans = (0, None));
 }
 
 #[cfg(test)]
