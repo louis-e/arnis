@@ -647,60 +647,64 @@ impl Plan {
         }
         // As wide as the wall: every segment's columns one to one, nothing left out.
         let exact = count == relief.columns;
-        // Every wall column goes to one segment; relief columns are shared out in order: as
-        // wide as the wall one each, else split midway between the segments' own columns.
-        let mut taken = FnvHashSet::default();
+        // A shared wall column goes to the street-most face, each relief column to its nearest.
+        let mut owner: FnvHashMap<i32, (usize, i32)> = FnvHashMap::default();
+        for (si, seg) in with_cols.iter().enumerate() {
+            for j in (0..seg.cols.len()).filter(|&j| in_span(relief.span, seg.s[j])) {
+                match owner.get(&seg.cols[j]) {
+                    Some(&(_, t)) if t >= seg.base[j] => {}
+                    _ => {
+                        owner.insert(seg.cols[j], (si, seg.base[j]));
+                    }
+                }
+            }
+        }
         let keeps: Vec<Vec<usize>> = with_cols
             .iter()
-            .map(|seg| {
+            .enumerate()
+            .map(|(si, seg)| {
                 (0..seg.cols.len())
-                    .filter(|&j| in_span(relief.span, seg.s[j]) && taken.insert(seg.cols[j]))
+                    .filter(|&j| owner.get(&seg.cols[j]).map(|o| o.0) == Some(si))
+                    .filter(|&j| in_span(relief.span, seg.s[j]))
                     .collect()
             })
             .collect();
-        let ends: Vec<Option<(f64, f64)>> = with_cols
+        let placed: Vec<(f64, usize)> = keeps
             .iter()
-            .zip(&keeps)
-            .map(|(seg, keep)| Some((seg.s[*keep.first()?], seg.s[*keep.last()?])))
+            .enumerate()
+            .flat_map(|(si, keep)| keep.iter().map(move |&j| (si, j)))
+            .map(|(si, j)| (with_cols[si].s[j], si))
             .collect();
+        let nearest = |u: usize| {
+            placed
+                .iter()
+                .min_by(|a, b| (a.0 - along[u]).abs().total_cmp(&(b.0 - along[u]).abs()))
+                .map(|p| p.1)
+        };
+        let shares: Vec<Option<usize>> = (0..relief.columns).map(nearest).collect();
         let mut next = 0usize;
         for (si, seg) in with_cols.iter().enumerate() {
             let keep = keeps[si].clone();
+            if keep.is_empty() {
+                continue;
+            }
             let r: Vec<usize> = if exact {
                 let r = (next..next + keep.len()).collect();
                 next += keep.len();
                 r
             } else {
-                let Some((first, last)) = ends[si] else {
-                    continue;
-                };
-                let before = ends[..si]
-                    .iter()
-                    .rev()
-                    .flatten()
-                    .next()
-                    .map(|e| (e.1 + first) / 2.0);
-                let after = ends[si + 1..]
-                    .iter()
-                    .flatten()
-                    .next()
-                    .map(|e| (last + e.0) / 2.0);
-                let (lo, hi) = (
-                    before.unwrap_or(f64::NEG_INFINITY),
-                    after.unwrap_or(f64::INFINITY),
-                );
                 let r: Vec<usize> = (0..relief.columns)
-                    .filter(|&u| lo <= along[u] && along[u] < hi)
+                    .filter(|&u| shares[u] == Some(si))
                     .collect();
                 match r.is_empty() {
                     // Too short for a column of its own: the nearest one, shown twice.
-                    true => (0..relief.columns)
-                        .min_by(|&a, &b| {
-                            let m = (first + last) / 2.0;
-                            (along[a] - m).abs().total_cmp(&(along[b] - m).abs())
-                        })
-                        .into_iter()
-                        .collect(),
+                    true => {
+                        let m = (seg.s[keep[0]] + seg.s[keep[keep.len() - 1]]) / 2.0;
+                        (0..relief.columns)
+                            .min_by(|&a, &b| (along[a] - m).abs().total_cmp(&(along[b] - m).abs()))
+                            .into_iter()
+                            .collect()
+                    }
                     false => r,
                 }
             };
@@ -722,17 +726,7 @@ impl Plan {
                 });
             }
         }
-        // Where two pieces share a world column the one nearer the street is laid.
-        let mut front_most: FnvHashMap<i32, Shown> = FnvHashMap::default();
-        for s in &laid {
-            match front_most.get(&s.c) {
-                Some(o) if s.t <= o.t => {}
-                _ => {
-                    front_most.insert(s.c, *s);
-                }
-            }
-        }
-        let mut shown: Vec<Shown> = front_most.into_values().collect();
+        let mut shown = laid;
         shown.sort_by_key(|s| s.c * frame.dir);
         if shown.is_empty() {
             return Err("no column of it lies on its wall".to_string());
@@ -973,9 +967,11 @@ impl Plan {
         let m = relief.margin;
         let under: FnvHashMap<(i32, i32, i32), bool> =
             front.iter().map(|(p, b)| (*p, b.is_none())).collect();
-        let air_at = |laid: &Laying, x: i32, y: i32, z: i32| {
+        // Where this pass last set each cell, so a look-up is one step however long it grows.
+        let mut set: FnvHashMap<(i32, i32, i32), usize> = FnvHashMap::default();
+        let air_at = |laid: &Laying, set: &FnvHashMap<(i32, i32, i32), usize>, x, y, z| {
             // This pass, then the front not yet written, then the world.
-            match laid.iter().rev().find(|(p, _)| *p == (x, y, z)) {
+            match set.get(&(x, y, z)).map(|&i| &laid[i]) {
                 Some((_, b)) => b.is_none(),
                 None => match under.get(&(x, y, z)) {
                     Some(&air) => air,
@@ -984,6 +980,10 @@ impl Plan {
             }
         };
         let mut out: Laying = Vec::new();
+        let put = |out: &mut Laying, set: &mut FnvHashMap<(i32, i32, i32), usize>, cell, b| {
+            set.insert(cell, out.len());
+            out.push((cell, b));
+        };
         for w in self.shown.windows(2) {
             let (a, b) = (w[0], w[1]);
             let k = (b.t - a.t).abs();
@@ -995,11 +995,17 @@ impl Plan {
             let (ap, aq) = (p.u + m, q.u + m);
             let side = if (q.c - p.c) * f.dir > 0 { 3 } else { 1 };
             let face = |y: usize| relief.at(ap, y, 0);
-            // A door, or an opening up from the ground: a window's recess is no way through.
+            // A door on any layer, or an opening up from the ground; a window is no way through.
             let walk_through = |y: usize| {
-                let name = name_of(relief, face(y));
-                (name.contains("door") && !name.contains("trapdoor"))
-                    || (0..=y).all(|r| is_air(relief, face(r)))
+                let door = (relief.d_min..=0).any(|l| {
+                    let name = name_of(relief, relief.at(ap, y, l));
+                    name.contains("door") && !name.contains("trapdoor")
+                });
+                let clear = |r: usize| {
+                    let name = name_of(relief, face(r));
+                    !is_full(name) && !["glass", "pane", "bars"].iter().any(|w| name.contains(w))
+                };
+                door || (0..=y).all(clear)
             };
             let top = (0..relief.rows)
                 .rev()
@@ -1012,7 +1018,12 @@ impl Plan {
                     .take_while(|&j| !is_full(name_of(relief, relief.at(aq, y, -j))))
                     .count() as i32
             };
-            // Beside the street and beside q's recess, never past the relief's own depth.
+            // Beside the street and q's recess, behind p's own, never past the relief's depth.
+            let own = |y: usize| {
+                (0..=-relief.d_min)
+                    .take_while(|&j| is_air(relief, relief.at(ap, y, -j)))
+                    .count() as i32
+            };
             let deepest = (0..top).map(|y| k + seen(y) - 1).max().unwrap_or(k).max(k);
             for d in 1..=deepest.min(-relief.d_min) {
                 let (x, z) = f.cell(p.c, p.t - d);
@@ -1026,16 +1037,15 @@ impl Plan {
                     let (v, vq) = (face(y), relief.at(aq, y, 0));
                     let wy = base + y as i32;
                     let open = d < k || d - k < seen(y);
-                    if d > k && !open {
+                    if (d > k && !open) || d < own(y) {
                         continue;
                     }
                     if is_full(name_of(relief, v)) {
-                        out.push(((x, wy, z), turned(relief, v, f.q, 0)));
+                        put(&mut out, &mut set, (x, wy, z), turned(relief, v, f.q, 0));
                     } else if walk_through(y) {
                         // Behind a door or an arch the way stays open.
                     } else if open || d >= 2 {
-                        // Closed in glass where a window of either column runs on, else in the
-                        // wall's block, so no recess or window shows the inside of the building.
+                        // In glass where a window runs on, else the wall's block: no inside shows.
                         let set_back = (relief.d_min..0)
                             .rev()
                             .map(|l| (-l, relief.at(ap, y, l)))
@@ -1046,12 +1056,12 @@ impl Plan {
                             .into_iter()
                             .flatten()
                             .find(|&g| glass(g) && !behind);
-                        if air_at(&out, x, wy, z) {
+                        if air_at(&out, &set, x, wy, z) {
                             let block = match pane {
                                 Some(g) => turned(relief, g, f.q, 0),
                                 None => Some(relief.wall.clone()),
                             };
-                            out.push(((x, wy, z), block));
+                            put(&mut out, &mut set, (x, wy, z), block);
                         }
                     }
                 }
@@ -1078,8 +1088,13 @@ impl Plan {
                     for t in q.t + d + 1..=p.t + d {
                         let (x, z) = f.cell(q.c, t);
                         let wy = base + y as i32;
-                        if air_at(&out, x, wy, z) {
-                            out.push(((x, wy, z), turned(relief, vp, f.q, extra)));
+                        if air_at(&out, &set, x, wy, z) {
+                            put(
+                                &mut out,
+                                &mut set,
+                                (x, wy, z),
+                                turned(relief, vp, f.q, extra),
+                            );
                         }
                     }
                 }

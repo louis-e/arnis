@@ -1003,10 +1003,13 @@ fn a_window_recess_at_a_step_is_closed_and_an_arch_from_the_ground_stays_open() 
     for y in 3..7 {
         assert!(w.contains_key(&(c0 + 1, 10 + y, t0 - 2)), "pier {y}");
     }
-    // Beside the further window, seen through it, the recess is closed in the window's glass.
+    // A window's own recess keeps its depth; its glass stays where it was drawn.
     for y in 2..7 {
-        let cell = w.get(&(c0 + 2, 10 + y, t0 - 2)).map(String::as_str);
-        assert_eq!(cell, Some("glass"), "{y}");
+        assert!(!w.contains_key(&(c0 + 2, 10 + y, t0 - 2)), "{y}");
+        assert_eq!(
+            w.get(&(c0 + 2, 10 + y, t0 - 3)).map(String::as_str),
+            Some("glass")
+        );
     }
 }
 
@@ -1108,5 +1111,101 @@ fn a_steps_side_behind_a_windows_glass_is_wall_not_glass() {
     for y in 2..7 {
         let cell = w.get(&(c0 + 2, 10 + y, t0 - 2)).map(String::as_str);
         assert_eq!(cell, Some("bricks"), "{y}");
+    }
+}
+
+#[test]
+fn a_door_set_back_and_an_arch_over_a_threshold_stay_open_at_a_deep_step() {
+    let mut cells = front_cells(10, 1, AIR_V);
+    let layers = (D[1] - D[0] + 1) as usize;
+    let at = |u: usize, y: usize, d: i32| ((u + 1) * ROWS + y) * layers + (d - D[0]) as usize;
+    // Column 1 a door a layer back; column 4 an arch three rows high over a slab threshold.
+    for y in 0..2 {
+        cells[at(1, y, 0)] = AIR_V;
+        cells[at(1, y, -1)] = DOOR;
+    }
+    cells[at(4, 0, 0)] = SLAB;
+    for y in 1..3 {
+        cells[at(4, y, 0)] = AIR_V;
+    }
+    let r = Relief::read(&gz(&relief_text_cells(10, 10.0, 10.0, "", &cells)), true).unwrap();
+    let (front, nodes, ring) = wall(10.0, 0.0);
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    let (c0, t0) = (p.shown()[0].c, p.shown()[0].t);
+    let ts = [0, 0, -2, -2, 0, -2, -2, -2, -2, -2];
+    let shown = (0..10)
+        .map(|u| Shown {
+            c: c0 + u as i32,
+            u,
+            t: t0 + ts[u],
+        })
+        .collect();
+    let w = laid(&p.with_shown(shown));
+    for y in 0..2 {
+        assert!(!w.contains_key(&(c0 + 1, 10 + y, t0 - 2)), "door {y}");
+    }
+    for y in 1..3 {
+        assert!(!w.contains_key(&(c0 + 4, 10 + y, t0 - 2)), "arch {y}");
+    }
+}
+
+#[test]
+fn an_undercut_piece_shows_no_relief_column_twice_and_a_lone_column_takes_its_nearest() {
+    // The chain runs back on itself between its second and third nodes.
+    let front = [(100.6, 100.4), (116.4, 100.4), (112.4, 97.4), (131.6, 97.4)];
+    let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+    let mut ring = nodes.clone();
+    ring.extend([(131, 85), (100, 85), nodes[0]]);
+    let wall = lay::wall_columns(&front, (0.0, 31.0));
+    let r = Relief::read(&gz(&relief_text_over(wall + 3, 31.0, 31.0, "")), true).unwrap();
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    let mut us: Vec<usize> = p.shown().iter().map(|s| s.u).collect();
+    let n = us.len();
+    us.dedup();
+    assert_eq!(us.len(), n, "{us:?}");
+    // Relief columns all at one end: a piece at the other takes the nearest, shown twice.
+    let front = [(100.6, 100.4), (127.8, 100.4), (131.6, 100.4)];
+    let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+    let mut ring = nodes.clone();
+    ring.extend([(131, 85), (100, 85), nodes[0]]);
+    let wall = lay::wall_columns(&front, (0.0, 31.0));
+    let along: Vec<String> = (0..wall + 2)
+        .map(|u| format!("{:.2}", 0.5 + u as f64 * 0.8))
+        .collect();
+    let text = relief_text_over(wall + 2, 31.0, 31.0, "");
+    let i = text.find("\"along_m\": [").unwrap();
+    let j = i + text[i..].find(']').unwrap();
+    let text = format!(
+        "{}\"along_m\": [{}{}",
+        &text[..i],
+        along.join(","),
+        &text[j..]
+    );
+    let mut r = Relief::read(&gz(&text), true).unwrap();
+    r.span = (0.0, 31.0);
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    let cols: Vec<i32> = p.shown().iter().map(|s| s.c).collect();
+    assert_eq!(cols, (101..101 + wall as i32).collect::<Vec<_>>());
+    let late: Vec<usize> = p
+        .shown()
+        .iter()
+        .filter(|s| s.c >= 128)
+        .map(|s| s.u)
+        .collect();
+    assert!(late.windows(2).all(|w| w[0] == w[1]), "{late:?}");
+}
+
+#[test]
+fn a_wall_column_two_pieces_cover_is_laid_at_the_street_most_face() {
+    // The chain steps out past itself: x 112 to 116 lie under both the inner and the outer piece.
+    let front = [(100.6, 97.4), (116.4, 97.4), (112.4, 100.4), (131.6, 100.4)];
+    let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+    let mut ring = nodes.clone();
+    ring.extend([(131, 85), (100, 85), nodes[0]]);
+    let wall = lay::wall_columns(&front, (0.0, 31.0));
+    let r = Relief::read(&gz(&relief_text_over(wall + 3, 31.0, 31.0, "")), true).unwrap();
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    for s in p.shown().iter().filter(|s| (113..=115).contains(&s.c)) {
+        assert_eq!(s.t, 100, "{s:?}");
     }
 }
