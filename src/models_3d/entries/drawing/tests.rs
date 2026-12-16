@@ -140,12 +140,24 @@ impl Run {
         args: &Args,
         elements: &[ProcessedElement],
     ) -> (LandmarkPrescan, Vec<u64>) {
+        self.prescan_on(list, job, args, elements, &|_, _| 0)
+    }
+
+    /// As `prescan`, on the ground `ground`.
+    fn prescan_on(
+        &self,
+        list: &Entries,
+        job: &Decisions,
+        args: &Args,
+        elements: &[ProcessedElement],
+        ground: &dyn Fn(i32, i32) -> i32,
+    ) -> (LandmarkPrescan, Vec<u64>) {
         let fetch = |e: &Entry, d: &list::Drawing| fetch(self.cache.path(), e, d, &self.rules());
         let world = World {
             elements,
             llbbox: llbbox(),
             args,
-            ground: &|_, _| 0,
+            ground,
         };
         let mut landmarks = LandmarkPrescan::default();
         let out = prescan_with(list, job, &fetch, &world, &mut landmarks);
@@ -155,12 +167,16 @@ impl Run {
     }
 }
 
-/// The building `way` at the entries' anchor, with the mark an entry's values leave on it.
+/// The building `way` under the house drawn at the entries' anchor, turned with the world, with
+/// the mark an entry's values leave on it.
 fn building(way: u64, args: &Args, entry: Option<&str>) -> ProcessedElement {
     let (x, z) = landmarks::world_anchor(LAT, LON, llbbox(), args).unwrap();
+    let quarters = quarter_turns(TURN, args.rotation).unwrap_or(0);
+    let (dx, dz) = [(2, 2), (-2, 2), (-2, -2), (2, -2)][usize::from(quarters)];
     let mut tags = vec![("building", "yes")];
     tags.extend(entry.map(|id| (ENTRY, id)));
-    ProcessedElement::Way(rect_way(way, x, z, x + 2, z + 2, &tags))
+    let (x0, z0, x1, z1) = (x.min(x + dx), z.min(z + dz), x.max(x + dx), z.max(z + dz));
+    ProcessedElement::Way(rect_way(way, x0, z0, x1, z1, &tags))
 }
 
 fn replaced(landmarks: &LandmarkPrescan) -> Vec<u64> {
@@ -511,6 +527,72 @@ fn the_pieces_of_a_job_place_a_drawing_or_leave_it_together() {
     let (landmarks, held) = Run::new().prescan(&list, &job, &args, &elements);
     assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
     assert_eq!(asked.load(Ordering::SeqCst), before);
+}
+
+// A piece of a One World job places what the job placed: the ground and the building were the
+// deciding piece's to judge, or the building would be half drawn and half generated.
+#[test]
+fn a_piece_places_what_its_job_placed_whatever_its_own_ground() {
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
+    let args = world_turned(TURN);
+    let elements = [building(7, &args, Some("Q1"))];
+    let (x, z) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+    let slope = move |wx: i32, _: i32| 3 * (wx - x);
+    let run = Run::new();
+    let (alone, held) = run.prescan_on(&list, &Decisions::default(), &args, &elements, &slope);
+    assert_eq!((alone.placement_count(), held), (0, vec![7]), "on its own");
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(tmp.path());
+    assert_eq!(
+        run.prescan(&list, &job, &args, &elements)
+            .0
+            .placement_count(),
+        1
+    );
+    // This piece holds the east of the building, mostly beyond the drawing, on a slope.
+    let east = rect_way(
+        7,
+        x + 2,
+        z,
+        x + 6,
+        z + 2,
+        &[("building", "yes"), (ENTRY, "Q1")],
+    );
+    let east = [ProcessedElement::Way(east)];
+    let (piece, held) = run.prescan_on(&list, &job, &args, &east, &slope);
+    assert_eq!((piece.placement_count(), held), (1, vec![]));
+    let (alone, held) = run.prescan_on(&list, &Decisions::default(), &args, &east, &|_, _| 0);
+    assert_eq!((alone.placement_count(), held), (0, vec![7]), "on its own");
+}
+
+// An anchor off the building leaves the drawing out; the building stands, from its values.
+#[test]
+fn a_drawing_whose_anchor_is_off_its_building_is_left_and_the_values_stand() {
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
+    let args = world_turned(TURN);
+    let (x, z) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+    let away = rect_way(
+        7,
+        x + 30,
+        z,
+        x + 32,
+        z + 2,
+        &[("building", "yes"), (ENTRY, "Q1")],
+    );
+    let (landmarks, held) = Run::new().prescan(
+        &list,
+        &Decisions::default(),
+        &args,
+        &[ProcessedElement::Way(away)],
+    );
+    assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
+    assert!(replaced(&landmarks).is_empty());
 }
 
 #[test]

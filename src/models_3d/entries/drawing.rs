@@ -233,11 +233,12 @@ fn draw(
     }
     let elsewhere = "another piece of this world left it out";
     let key = format!("entry/{}", entry.id);
-    if job.get(&key) == Some(false) {
+    let decided = job.get(&key);
+    if decided == Some(false) {
         return Err(elsewhere.to_string());
     }
     let credits = format!(" from its building entry{}", credits(entry));
-    let judge = |landmarks: &LandmarkPrescan| {
+    let judge = |landmarks: &LandmarkPrescan, ground: Option<&dyn Fn(i32, i32) -> i32>| {
         let schem = fetch(entry, drawing)?;
         let drawing = landmarks::Drawing {
             name: &entry.name,
@@ -251,23 +252,19 @@ fn draw(
             schem: &schem,
             sha256: &drawing.sha256,
         };
-        landmarks.judge_drawing(&drawing, world.elements, world.llbbox, args, world.ground)
+        landmarks.judge_drawing(&drawing, world.elements, world.llbbox, args, ground)
     };
-    let mut ready = judge(landmarks);
-    let why = ready.as_ref().err().map_or("placed", String::as_str);
-    let stands = job.settle(&key, ready.is_ok(), why);
-    if stands && ready.is_err() {
-        // The job places it: the piece that said so has left its file in the cache.
-        ready = judge(landmarks);
-    }
-    match ready {
-        Ok(ready) if stands => {
-            landmarks.add_drawing(ready);
-            Ok(())
+    // Once the job says "placed" every piece places it, or a building would be half generated.
+    let mut ready = judge(landmarks, decided.is_none().then_some(world.ground));
+    if decided.is_none() {
+        let why = ready.as_ref().err().map_or("placed", String::as_str);
+        match (job.settle(&key, ready.is_ok(), why), ready.is_ok()) {
+            (true, false) => ready = judge(landmarks, None),
+            (false, true) => return Err(elsewhere.to_string()),
+            _ => {}
         }
-        Ok(_) => Err(elsewhere.to_string()),
-        Err(why) => Err(why),
     }
+    ready.map(|ready| landmarks.add_drawing(ready))
 }
 
 /// Fetches the drawings a run of this area would ask for, for a run that only fills the caches.

@@ -160,8 +160,9 @@ impl Drawing {
             return Err("its size is not a building's".to_string());
         }
         let origin = whole3(&v["origin"], "origin")?;
-        if !origin.iter().zip(size).all(|(o, s)| (0..s).contains(o)) {
-            return Err("its origin lies outside it".to_string());
+        let cellar = i64::from(crate::landmarks::MAX_CELLAR);
+        if !origin.iter().zip(size).all(|(o, s)| (0..s).contains(o)) || origin[1] > cellar {
+            return Err("its origin lies outside it or too deep in it".to_string());
         }
         let blocks = match &v["blocks"] {
             Value::Array(names) if names.len() <= MAX_BLOCKS => {

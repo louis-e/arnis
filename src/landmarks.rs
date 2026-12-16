@@ -2271,8 +2271,9 @@ pub(crate) fn takes_blocks_beyond_table(args: &Args) -> bool {
 pub(crate) const BEYOND_TABLE: &str =
     "it holds blocks only a Java world for the newest version can take";
 
-/// Most blocks a drawing spans along x, y and z.
+/// Most blocks a drawing spans along x, y and z, and most layers of it under the ground.
 pub(crate) const MAX_DRAWING_SIZE: [i32; 3] = [256, 384, 256];
+pub(crate) const MAX_CELLAR: i32 = 8;
 /// Most a drawing's file unpacks to, whatever its size.
 const MAX_UNPACKED: u64 = 32 * 1024 * 1024;
 /// Most bytes of placed drawings a process keeps; past it no further drawing is placed.
@@ -2358,6 +2359,32 @@ impl Laid {
         let (dx, dz) = (x - self.world.0, z - self.world.1);
         let (dx, dz) = [(dx, dz), (dz, -dx), (-dx, -dz), (-dz, dx)][usize::from(self.quarters)];
         (self.origin[0] + dx, self.origin[2] + dz)
+    }
+
+    /// Whether a drawing of `size` covers the outlines' middle and half their bounding box.
+    fn lies_on(&self, size: [i32; 3], outlines: &[(i32, i32)]) -> bool {
+        let span = |points: &[(i32, i32)]| {
+            let (xs, zs) = (points.iter().map(|p| p.0), points.iter().map(|p| p.1));
+            Some((xs.clone().min()?, xs.max()?, zs.clone().min()?, zs.max()?))
+        };
+        let corners = [(0, 0), (size[0] - 1, size[2] - 1)].map(|(x, z)| self.to_world(x, z));
+        let (Some(building), Some(drawn)) = (span(outlines), span(&corners)) else {
+            return false;
+        };
+        // A closed way lists its first node again.
+        let mut nodes = outlines.to_vec();
+        nodes.sort_unstable();
+        nodes.dedup();
+        let n = nodes.len() as i64;
+        let sum = |at: fn(&(i32, i32)) -> i32| nodes.iter().map(|p| i64::from(at(p))).sum::<i64>();
+        let (mx, mz) = self.to_model((sum(|p| p.0) / n) as i32, (sum(|p| p.1) / n) as i32);
+        let over =
+            |a: (i32, i32), b: (i32, i32)| i64::from((a.1.min(b.1) - a.0.max(b.0) + 1).max(0));
+        let shared = over((building.0, building.1), (drawn.0, drawn.1))
+            * over((building.2, building.3), (drawn.2, drawn.3));
+        let whole = i64::from(building.1 - building.0 + 1) * i64::from(building.3 - building.2 + 1);
+        let on_it = (0..size[0]).contains(&mx) && (0..size[2]).contains(&mz);
+        on_it && 2 * shared >= whole
     }
 }
 
@@ -2461,14 +2488,14 @@ impl Kept {
 }
 
 impl LandmarkPrescan {
-    /// Judges `drawing` for this world, or says why not; `ground` gives a column's level.
+    /// Judges `drawing` for this world, or says why not; no `ground` where another piece did.
     pub(crate) fn judge_drawing(
         &self,
         drawing: &Drawing,
         elements: &[ProcessedElement],
         llbbox: LLBBox,
         args: &Args,
-        ground: impl Fn(i32, i32) -> i32,
+        ground: Option<&dyn Fn(i32, i32) -> i32>,
     ) -> Result<ReadyDrawing, String> {
         let d = drawing;
         if args.scale != 1.0 {
@@ -2479,7 +2506,7 @@ impl LandmarkPrescan {
         };
         let sized = (d.size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| (1..=most).contains(s));
         let inside = (d.origin.iter().zip(&d.size)).all(|(o, s)| (0..*s).contains(o));
-        if !sized || !inside {
+        if !sized || !inside || d.origin[1] > MAX_CELLAR {
             return Err("its size or its origin is not a building's".to_string());
         }
         let run = RunDrawing::read(d.schem, d.size, d.origin[1])?;
@@ -2494,15 +2521,33 @@ impl LandmarkPrescan {
             world,
         };
         let replaced = |e: &&ProcessedElement| d.replaces.contains(&(e.kind(), e.id()));
-        let cells = run.footing.iter();
-        let mut levels: Vec<i32> = cells
-            .map(|&(x, z)| laid.to_world(i32::from(x), i32::from(z)))
-            .map(|(x, z)| ground(x, z))
-            .collect();
-        levels.sort_unstable();
-        let tenth = levels.len() / 10;
-        if levels[levels.len() - 1 - tenth] - levels[tenth] > MAX_GROUND_SPREAD {
-            return Err("the ground under it is too uneven".to_string());
+        if let Some(ground) = ground {
+            let outlines: Vec<(i32, i32)> = elements
+                .iter()
+                .filter(replaced)
+                .flat_map(|e| match e {
+                    ProcessedElement::Node(n) => vec![(n.x, n.z)],
+                    ProcessedElement::Way(w) => w.nodes.iter().map(|n| (n.x, n.z)).collect(),
+                    ProcessedElement::Relation(r) => {
+                        let nodes = r.members.iter().flat_map(|m| m.way.nodes.iter());
+                        nodes.map(|n| (n.x, n.z)).collect()
+                    }
+                })
+                .collect();
+            // A wrong anchor would take the building out and stand the drawing elsewhere.
+            if !laid.lies_on(d.size, &outlines) {
+                return Err("it does not lie on the building it replaces".to_string());
+            }
+            let cells = run.footing.iter();
+            let mut levels: Vec<i32> = cells
+                .map(|&(x, z)| laid.to_world(i32::from(x), i32::from(z)))
+                .map(|(x, z)| ground(x, z))
+                .collect();
+            levels.sort_unstable();
+            let tenth = levels.len() / 10;
+            if levels[levels.len() - 1 - tenth] - levels[tenth] > MAX_GROUND_SPREAD {
+                return Err("the ground under it is too uneven".to_string());
+            }
         }
         // A drawing is cut to its building: only what it lists goes, and parts drawn over.
         let covered = |e: &ProcessedElement| {
@@ -4767,9 +4812,27 @@ mod tests {
         }
     }
 
-    /// `d` judged on flat ground.
+    /// The building way 7 under `d`, turned with the world as the map's outline is.
+    fn building_under(d: &Drawing, args: &Args, llbbox: LLBBox) -> ProcessedElement {
+        let laid = Laid {
+            quarters: quarter_turns(d.turn, args.rotation).unwrap_or(0),
+            origin: d.origin,
+            world: world_anchor(d.lat, d.lon, llbbox, args).unwrap(),
+        };
+        let (a, b) = (
+            laid.to_world(0, 0),
+            laid.to_world(d.size[0] - 1, d.size[2] - 1),
+        );
+        let (x0, x1, z0, z1) = (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1));
+        let way = crate::element_processing::building_test_support::rect_way;
+        ProcessedElement::Way(way(7, x0, z0, x1, z1, &[("building", "yes")]))
+    }
+
+    /// `d` judged on flat ground in a world holding its building.
     fn judged(d: &Drawing, args: &Args, llbbox: LLBBox) -> Result<ReadyDrawing, String> {
-        LandmarkPrescan::default().judge_drawing(d, &[], llbbox, args, |_, _| 0)
+        let building = [building_under(d, args, llbbox)];
+        let flat = |_: i32, _: i32| 0;
+        LandmarkPrescan::default().judge_drawing(d, &building, llbbox, args, Some(&flat))
     }
 
     // At the drawing's own turn and at each quarter turn from it every block lands on its own
@@ -4856,7 +4919,8 @@ mod tests {
         let args = world_turned(CHELSEA_BBOX, -29.0);
         let landmarks = LandmarkPrescan::default();
         let judge = |d: &Drawing, args: &Args, ground: &dyn Fn(i32, i32) -> i32| {
-            let ready = landmarks.judge_drawing(d, &[], llbbox, args, ground);
+            let building = [building_under(d, args, llbbox)];
+            let ready = landmarks.judge_drawing(d, &building, llbbox, args, Some(ground));
             ready.map(|_| ()).unwrap_err()
         };
         let flat = |_: i32, _: i32| 0;
@@ -4911,16 +4975,26 @@ mod tests {
         // A step of two blocks under it is taken, a slope of more is not.
         let x0 = world_anchor(d.lat, d.lon, llbbox, &args).unwrap().0;
         let step = move |x: i32, _: i32| if x > x0 + 2 { 2 } else { 0 };
+        let building = [building_under(&d, &args, llbbox)];
         assert!(landmarks
-            .judge_drawing(&d, &[], llbbox, &args, step)
+            .judge_drawing(&d, &building, llbbox, &args, Some(&step))
             .is_ok());
         let slope = move |x: i32, _: i32| 2 * (x - x0);
         assert_eq!(
             judge(&d, &args, &slope),
             "the ground under it is too uneven"
         );
-        for size in [[257, 2, 3], [5, 385, 3]] {
-            let big = Drawing { size, ..d };
+        // Where another piece of the job judged the ground, it is not judged again.
+        assert!(landmarks
+            .judge_drawing(&d, &building, llbbox, &args, None)
+            .is_ok());
+        // Larger than a building, or more than a cellar's depth under the ground.
+        for (size, origin) in [
+            ([257, 2, 3], [0, 0, 0]),
+            ([5, 385, 3], [0, 0, 0]),
+            ([5, 12, 3], [0, 9, 0]),
+        ] {
+            let big = Drawing { size, origin, ..d };
             assert!(judge(&big, &args, &flat).contains("not a building's"));
         }
     }
@@ -4949,6 +5023,43 @@ mod tests {
         gz.finish().unwrap();
         let d = drawing_of(&full, size, -29.0, "full");
         assert!(judged(&d, &args, llbbox).err().unwrap().contains("unpacks"));
+    }
+
+    // A drawing must cover its building's middle and half the building's box.
+    #[test]
+    fn a_drawing_off_its_building_is_left_and_the_building_stands() {
+        use crate::element_processing::building_test_support::rect_way;
+        let (schem, size, _) = turnable();
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let d = drawing_of(&schem, size, -29.0, "anchored");
+        let (x, z) = world_anchor(d.lat, d.lon, llbbox, &args).unwrap();
+        let flat = |_: i32, _: i32| 0;
+        let landmarks = LandmarkPrescan::default();
+        let judge = |x0, z0, x1, z1| {
+            let building = [ProcessedElement::Way(rect_way(7, x0, z0, x1, z1, &[]))];
+            landmarks.judge_drawing(&d, &building, llbbox, &args, Some(&flat))
+        };
+        // The drawing spans x..x+4 and z..z+2.
+        assert!(judge(x, z, x + 4, z + 2).is_ok());
+        assert!(
+            judge(x, z, x + 5, z + 2).is_ok(),
+            "the building a little larger"
+        );
+        for (x0, z0, x1, z1) in [
+            (x + 40, z, x + 44, z + 2),
+            (x + 3, z, x + 9, z + 2),
+            (x - 6, z - 6, x + 10, z + 8),
+        ] {
+            let why = judge(x0, z0, x1, z1).err().unwrap();
+            assert_eq!(
+                why, "it does not lie on the building it replaces",
+                "{x0} {z0}"
+            );
+        }
+        let elsewhere = [ProcessedElement::Way(rect_way(8, x, z, x + 4, z + 2, &[]))];
+        let why = landmarks.judge_drawing(&d, &elsewhere, llbbox, &args, Some(&flat));
+        assert!(why.is_err(), "its own building is not in the world");
     }
 
     // Only placed drawings are kept, each file once, within a bound.
@@ -5091,7 +5202,7 @@ mod tests {
         ];
         let landmarks = LandmarkPrescan::default();
         let ready = landmarks
-            .judge_drawing(&d, &elements, llbbox, &args, |_, _| 0)
+            .judge_drawing(&d, &elements, llbbox, &args, Some(&|_, _| 0))
             .unwrap();
         let mut ids: Vec<u64> = ready.suppressed.iter().map(|k| k.1).collect();
         ids.sort_unstable();
