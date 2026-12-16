@@ -77,6 +77,14 @@ pub(super) fn placed(args: &Args) -> bool {
     super::active(args) && landmarks::placed(args) && args.scale == 1.0
 }
 
+/// Why a drawing does not go into a world that is no world for it: nothing failed, so a
+/// building without values says nothing of it.
+const UNFIT: [&str; 3] = [
+    "landmarks are off",
+    "the world is not at one block a metre",
+    "it is drawn for another turn of the world",
+];
+
 /// What the entries hold of an area beside the drawings placed.
 #[derive(Default)]
 pub struct Prescan {
@@ -180,7 +188,7 @@ fn prescan_with(
                 why.map_or(String::new(), |why| format!(" (no drawing: {why})")),
                 credits(entry)
             );
-        } else if let Some(why) = why {
+        } else if let Some(why) = why.filter(|why| !UNFIT.contains(&why.as_str())) {
             println!("  Left the drawing of {name} out: {why}");
         }
     }
@@ -208,12 +216,12 @@ fn draw(
     // Before anything is fetched: a world the drawing cannot go into asks for nothing.
     if !placed(args) {
         return Err(match args.scale == 1.0 {
-            true => "landmarks are off".to_string(),
-            false => "the world is not at one block a metre".to_string(),
+            true => UNFIT[0].to_string(),
+            false => UNFIT[1].to_string(),
         });
     }
     if quarter_turns(drawing.turn, args.rotation).is_none() {
-        return Err("it is drawn for another turn of the world".to_string());
+        return Err(UNFIT[2].to_string());
     }
     // What the list says of its blocks spares the download; the file is checked all the same.
     let takes_beyond = landmarks::takes_blocks_beyond_table(args);
