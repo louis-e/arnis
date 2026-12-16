@@ -77,9 +77,14 @@ fn front_cells(columns: usize, margin: usize) -> Vec<u32> {
 
 /// A relief file's text for a front of `columns` columns made for `front_m` metres.
 pub(crate) fn relief_text(columns: usize, front_m: f64, extra: &str) -> String {
+    relief_text_over(columns, columns as f64, front_m, extra)
+}
+
+/// The same front made in `columns` columns over the first `span` metres of its front.
+pub(crate) fn relief_text_over(columns: usize, span: f64, front_m: f64, extra: &str) -> String {
     let margin = 1;
     let along: Vec<String> = (0..columns)
-        .map(|u| format!("{:.2}", u as f64 + 0.5))
+        .map(|u| format!("{:.2}", (u as f64 + 0.5) * span / columns as f64))
         .collect();
     let zeros = vec!["0"; columns].join(",");
     format!(
@@ -522,5 +527,90 @@ fn a_building_cut_by_a_tile_line_lays_the_same_cells_on_either_side() {
     assert_eq!(whole.len(), halves.len());
     for (cell, block) in &whole {
         assert_eq!(halves.get(cell), Some(block), "{cell:?}");
+    }
+}
+
+/// A relief made in as many columns as the wall at `angle` has over its 31 metres.
+fn exact(angle: f64) -> Plan {
+    let (front, nodes, ring) = wall(31.0, angle);
+    let columns = lay::wall_columns(&front, (0.0, 31.0));
+    let file = gz(&relief_text_over(columns, 31.0, 31.0, ""));
+    let mut r = Relief::read(&file, true).unwrap();
+    r.span = (0.0, 31.0);
+    Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap()
+}
+
+#[test]
+fn a_relief_as_wide_as_its_wall_is_laid_one_to_one_at_any_angle() {
+    for angle in [0.0, 10.0, 20.0, 30.0, 40.0, 44.5, -44.5] {
+        let p = exact(angle);
+        let us: Vec<usize> = p.shown().iter().map(|s| s.u).collect();
+        assert!(p.tally.exact, "{angle}");
+        assert_eq!(us, (0..p.tally.columns).collect::<Vec<_>>(), "{angle}");
+        let cols: Vec<i32> = p.shown().iter().map(|s| s.c).collect();
+        assert!(cols.windows(2).all(|w| w[1] == w[0] + 1), "{angle}");
+    }
+}
+
+#[test]
+fn a_wall_wider_than_its_relief_is_not_stretched() {
+    let (front, nodes, ring) = wall(31.0, 10.0);
+    let columns = lay::wall_columns(&front, (0.0, 31.0));
+    let mut r = Relief::read(&gz(&relief_text_over(columns - 1, 31.0, 31.0, "")), true).unwrap();
+    r.span = (0.0, 31.0);
+    let err = Plan::new(Arc::new(r), &front, &nodes, &ring).err().unwrap();
+    assert!(err.contains("fewer than its wall's"), "{err}");
+}
+
+#[test]
+fn where_every_column_is_a_step_courses_and_glass_follow_the_stairs() {
+    let p = exact(44.5);
+    let w = laid(&p);
+    let shown = p.shown();
+    assert!(shown.windows(2).all(|w| (w[1].t - w[0].t).abs() <= 2));
+    let mut across = 0;
+    for pair in shown.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.t == b.t {
+            continue;
+        }
+        let (hi, lo) = if a.t > b.t { (a, b) } else { (b, a) };
+        // The cornice runs on round the step, no deeper than the prouder face's.
+        let cornice = |t: i32| w.get(&(lo.c, 10 + EAVE as i32, t)).map(String::as_str);
+        assert_eq!(cornice(hi.t + 1), Some("stone_brick_slab"), "{lo:?}");
+        assert_eq!(cornice(hi.t + 2), None, "{lo:?}");
+    }
+    // A front all glass cannot keep its steps off it: the glass follows the stairs.
+    let (front, nodes, ring) = wall(31.0, 44.5);
+    let columns = lay::wall_columns(&front, (0.0, 31.0));
+    let text = relief_text_over(columns, 31.0, 31.0, "")
+        .replace("minecraft:stone_bricks", "minecraft:white_stained_glass");
+    let mut r = Relief::read(&gz(&text), true).unwrap();
+    r.span = (0.0, 31.0);
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    let w = laid(&p);
+    for pair in p.shown().windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let (hi, lo) = if a.t > b.t { (a, b) } else { (b, a) };
+        if hi.t - lo.t == 1 {
+            assert!(w[&(hi.c, 14, hi.t - 1)].contains("glass"), "{hi:?}");
+            across += 1;
+        }
+    }
+    assert!(across > 0);
+}
+
+#[test]
+fn the_wall_counts_its_columns_as_the_relief_is_laid() {
+    let (front, _, _) = wall(31.0, 0.0);
+    assert_eq!(lay::wall_columns(&front, (0.0, 31.0)), 31);
+    for angle in [10.0, 30.0, 44.5] {
+        let (front, _, _) = wall(31.0, angle);
+        let n = lay::wall_columns(&front, (0.0, 31.0));
+        assert!(
+            (n as f64 - 31.0 * f64::to_radians(angle).cos()).abs() <= 1.0,
+            "{angle}: {n}"
+        );
+        assert_eq!(exact(angle).shown().len(), n);
     }
 }

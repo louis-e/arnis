@@ -5,7 +5,7 @@
 mod lay;
 
 pub(crate) use lay::Plan;
-pub(super) use lay::{off_grid, on_ring, MAX_ANGLE_DEG};
+pub(super) use lay::{off_grid, on_ring, wall_columns, MAX_ANGLE_DEG, MAX_ANGLE_EXACT_DEG};
 
 use crate::block_definitions::BlockWithProperties;
 use serde::Deserialize;
@@ -109,6 +109,8 @@ pub(crate) struct Relief {
     /// Per column: its place along the front from the left end, its plane against the first
     /// column's at the drawing's turn, its plane against its own line of the outline.
     pub along: Vec<f64>,
+    /// Metres along the front its columns cover, which its wall's columns are counted over.
+    pub span: (f64, f64),
     pub plane: Vec<i32>,
     pub jog: Vec<i32>,
     /// Index 0 is no cell of the relief's; k is `palette[k - 1]`.
@@ -269,6 +271,7 @@ impl Relief {
             band,
             flat: raw.flat,
             front_m,
+            span: (raw.along_m[0] - 0.5, raw.along_m[columns - 1] + 0.5),
             along: raw.along_m,
             plane: raw.plane,
             jog: raw.jog,

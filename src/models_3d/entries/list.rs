@@ -51,14 +51,23 @@ pub struct Drawing {
     pub blocks: Vec<String>,
 }
 
-/// A building's front relief as the list names it.
+/// A building's front relief as the list names it: one file per width it is made in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReliefRef {
+    /// The front's chain of outline nodes, left to right as seen from the street: (lat, lon).
+    pub front: Vec<(f64, f64)>,
+    /// Metres along the front from its left end that the relief's columns cover.
+    pub span: Option<(f64, f64)>,
+    pub variants: Vec<Variant>,
+}
+
+/// One width of a relief: its column count, where the list gives it, and its file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variant {
+    pub columns: Option<usize>,
     pub url: String,
     pub sha256: String,
     pub bytes: u64,
-    /// The front's chain of outline nodes, left to right as seen from the street: (lat, lon).
-    pub front: Vec<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,8 +204,9 @@ impl Drawing {
     }
 }
 
-/// Most nodes a relief's front runs through.
+/// Most nodes a relief's front runs through, and most widths it is made in.
 const MAX_FRONT_NODES: usize = 64;
+const MAX_VARIANTS: usize = 64;
 
 /// Checksum, size and address of a file under `home`'s `files/` with the ending `ext`.
 fn listed_file(
@@ -228,7 +238,50 @@ impl ReliefRef {
         if level > LEVEL {
             return Ok(None);
         }
-        let (url, sha256, bytes) = listed_file(v, home, "relief", super::relief::MAX_RELIEF_BYTES)?;
+        let variant = |v: &Value| -> Result<Variant, String> {
+            let (url, sha256, bytes) =
+                listed_file(v, home, "relief", super::relief::MAX_RELIEF_BYTES)?;
+            let columns = match &v["columns"] {
+                Value::Null => None,
+                n => match n.as_u64() {
+                    Some(n @ 1..=256) => Some(n as usize),
+                    _ => return Err("a width of it is no column count".to_string()),
+                },
+            };
+            Ok(Variant {
+                columns,
+                url,
+                sha256,
+                bytes,
+            })
+        };
+        let variants = match &v["variants"] {
+            Value::Null => vec![variant(v)?],
+            Value::Array(listed) if (1..=MAX_VARIANTS).contains(&listed.len()) => {
+                let variants = listed.iter().map(variant).collect::<Result<Vec<_>, _>>()?;
+                let mut counts: Vec<Option<usize>> = variants.iter().map(|v| v.columns).collect();
+                counts.sort_unstable();
+                counts.dedup();
+                if counts.len() != variants.len() || counts.contains(&None) {
+                    return Err("its widths are not each a column count of their own".to_string());
+                }
+                variants
+            }
+            _ => return Err("its widths are no list".to_string()),
+        };
+        let span = match &v["span"] {
+            Value::Null => None,
+            span => {
+                let (a, b) = (number(&span[0], "span")?, number(&span[1], "span")?);
+                if !(a < b && a >= -1.0 && b - a <= 1000.0) {
+                    return Err("its span is no stretch of its front".to_string());
+                }
+                Some((a, b))
+            }
+        };
+        if variants.len() > 1 && span.is_none() {
+            return Err("it has widths but no span to choose one by".to_string());
+        }
         let points = v["front"].as_array().map_or(&[][..], Vec::as_slice);
         if !(2..=MAX_FRONT_NODES).contains(&points.len()) {
             return Err("its front is no chain of nodes".to_string());
@@ -241,10 +294,9 @@ impl ReliefRef {
             return Err("its front is no chain of nodes".to_string());
         }
         Ok(Some(ReliefRef {
-            url,
-            sha256,
-            bytes,
             front,
+            span,
+            variants,
         }))
     }
 }

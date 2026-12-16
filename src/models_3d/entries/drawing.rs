@@ -78,7 +78,7 @@ fn fetch(
 fn fetch_relief(
     dir: &Path,
     entry: &Entry,
-    relief: &list::ReliefRef,
+    relief: &list::Variant,
     rules: &Rules,
 ) -> Result<Vec<u8>, String> {
     let file = Listed {
@@ -164,7 +164,7 @@ pub fn prescan(
     let dir = list::cache_root();
     let fetch = |e: &Entry, d: &list::Drawing| fetch(&dir, e, d, &run_rules(d.bytes));
     let fetch_relief =
-        |e: &Entry, r: &list::ReliefRef| fetch_relief(&dir, e, r, &file_rules(r.bytes, &RELIEF));
+        |e: &Entry, r: &list::Variant| fetch_relief(&dir, e, r, &file_rules(r.bytes, &RELIEF));
     let world = World {
         elements,
         llbbox,
@@ -198,7 +198,7 @@ struct World<'a> {
 }
 
 type Fetch<'a> = &'a dyn Fn(&Entry, &list::Drawing) -> Result<Vec<u8>, String>;
-type FetchRelief<'a> = &'a dyn Fn(&Entry, &list::ReliefRef) -> Result<Vec<u8>, String>;
+type FetchRelief<'a> = &'a dyn Fn(&Entry, &list::Variant) -> Result<Vec<u8>, String>;
 
 /// Where a run's drawings and reliefs come from.
 struct Fetches<'a> {
@@ -391,10 +391,27 @@ fn lay_relief(
         .collect::<Option<_>>()
         .ok_or("its front is no place in this world")?;
     let (floats, nodes): (Vec<(f64, f64)>, Vec<(i32, i32)>) = front.into_iter().unzip();
+    // The width the wall has here, else the nearest wider; never one narrower than the wall.
+    let wall = relief.span.map(|span| relief::wall_columns(&floats, span));
+    let fits = |v: &&list::Variant| match (v.columns, wall) {
+        (Some(c), Some(n)) => c >= n,
+        _ => true,
+    };
+    let variant = relief
+        .variants
+        .iter()
+        .filter(fits)
+        .min_by_key(|v| v.columns);
+    let exact = variant.is_some_and(|v| v.columns.is_some() && v.columns == wall);
     let off = relief::off_grid(floats[0], floats[floats.len() - 1]);
-    if off > relief::MAX_ANGLE_DEG {
+    let limit = match exact {
+        true => relief::MAX_ANGLE_EXACT_DEG,
+        false => relief::MAX_ANGLE_DEG,
+    };
+    if off > limit {
         return Err(UNFIT[2].to_string());
     }
+    let variant = variant.ok_or("it is made in no width as wide as its wall here")?;
     let rings = rings_of(entry, world);
     let found = rings.iter().find(|(_, ring)| relief::on_ring(ring, &nodes));
     let in_parts = || entry.replaces.iter().any(|k| world.outlines.contains(k));
@@ -411,9 +428,15 @@ fn lay_relief(
         return Err(elsewhere.to_string());
     }
     let judge = |ground: Option<&dyn Fn(i32, i32) -> i32>| -> Result<Plan, String> {
-        let file = fetch(entry, relief)?;
+        let file = fetch(entry, variant)?;
         let named = landmarks::takes_blocks_beyond_table(args);
-        let read = Relief::read(&file, named)?;
+        let mut read = Relief::read(&file, named)?;
+        if variant.columns.is_some_and(|c| c != read.columns) {
+            return Err("its file is not of the width the list gives it".to_string());
+        }
+        if let Some(span) = relief.span {
+            read.span = span;
+        }
         let plan = Plan::new(std::sync::Arc::new(read), &floats, &nodes, ring)?;
         if let Some(ground) = ground {
             plan.ground_holds(ground)?;
@@ -431,10 +454,13 @@ fn lay_relief(
     }
     let plan = ready?;
     let t = &plan.tally;
-    let laid = format!(
-        "{} of {} columns shown, {} steps",
-        t.shown, t.columns, t.steps
-    );
+    let laid = match t.exact {
+        true => format!("{} columns one to one, {} steps", t.shown, t.steps),
+        false => format!(
+            "{} of {} columns shown, {} steps",
+            t.shown, t.columns, t.steps
+        ),
+    };
     relief::keep(ring_id, plan);
     Ok(laid)
 }

@@ -158,7 +158,7 @@ impl Run {
             ..self.rules()
         };
         let fetch_relief =
-            |e: &Entry, r: &list::ReliefRef| fetch_relief(self.cache.path(), e, r, &relief_rules);
+            |e: &Entry, r: &list::Variant| fetch_relief(self.cache.path(), e, r, &relief_rules);
         let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
         let outlines = HashSet::new();
         let world = World {
@@ -879,4 +879,97 @@ fn the_pieces_of_a_job_lay_a_relief_or_leave_it_together() {
         (held, relief::plan_for(8_824).is_some()),
         (vec![8_824], false)
     );
+}
+
+/// The front's points in a world of `args`.
+fn front_in(args: &Args) -> Vec<(f64, f64)> {
+    corners()[..2]
+        .iter()
+        .map(|&(lat, lon)| landmarks::world_point(lat, lon, llbbox(), args).unwrap().0)
+        .collect()
+}
+
+/// An entry for that building with its relief made in several widths.
+fn widths_json(id: &str, way: u64, files: &[(usize, Vec<u8>)], home: &str) -> String {
+    let variants: Vec<String> = files
+        .iter()
+        .map(|(columns, file)| {
+            format!(
+                r#"{{"columns": {columns}, "url": "{home}files/{sum}.relief", "sha256": "{sum}", "bytes": {bytes}}}"#,
+                sum = sha256_hex(file),
+                bytes = file.len()
+            )
+        })
+        .collect();
+    let front: Vec<String> = corners()[..2]
+        .iter()
+        .map(|(lat, lon)| format!("[{lat}, {lon}]"))
+        .collect();
+    format!(
+        r#"{{"id": "{id}", "level": 1, "replaces": [{{"type": "way", "id": {way}}}],
+        "anchor": {{"lat": {LAT}, "lon": {LON}}}, "values": [{{"osm": "way/{way}", "levels": 3}}],
+        "relief": {{"level": 1, "front": [{}], "span": [0, 11], "variants": [{}]}}}}"#,
+        front.join(", "),
+        variants.join(", ")
+    )
+}
+
+#[test]
+fn the_width_the_wall_has_is_fetched_alone_and_laid_one_to_one() {
+    let _floor = floor();
+    let args = world_turned(TURN + 25.0);
+    let wall = relief::wall_columns(&front_in(&args), (0.0, 11.0));
+    assert!(wall < 11);
+    let width = |columns: usize| {
+        let text = super::relief::tests::relief_text_over(columns, 11.0, 11.0, "");
+        (columns, super::relief::tests::gz(&text))
+    };
+    let files = vec![width(wall - 1), width(wall), width(wall + 1)];
+    let (home, asked) = serve_any(files.iter().map(|f| f.1.clone()).collect());
+    let list = list_of(&[widths_json("Q1", 8_831, &files, &home)], &home);
+    let elements = [outlined(8_831, &args, Some("Q1"))];
+    let (_, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    let plan = relief::plan_for(8_831).unwrap();
+    assert_eq!(
+        (held, plan.tally.exact, plan.tally.shown),
+        (vec![8_831], true, wall)
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    // Without the wall's own width the nearest wider one, its columns left out by the rules.
+    let files = vec![width(wall - 1), width(wall + 1), width(wall + 3)];
+    let (home, _) = serve_any(files.iter().map(|f| f.1.clone()).collect());
+    let list = list_of(&[widths_json("Q1", 8_832, &files, &home)], &home);
+    let elements = [outlined(8_832, &args, Some("Q1"))];
+    Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    let plan = relief::plan_for(8_832).unwrap();
+    assert_eq!((plan.tally.exact, plan.tally.columns), (false, wall + 1));
+    assert_eq!(plan.shown().len(), wall);
+    // Only narrower ones: the values, nothing fetched.
+    let files = vec![width(wall - 2), width(wall - 1)];
+    let (home, asked) = serve_any(files.iter().map(|f| f.1.clone()).collect());
+    let list = list_of(&[widths_json("Q1", 8_833, &files, &home)], &home);
+    let elements = [outlined(8_833, &args, Some("Q1"))];
+    let (_, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!(
+        (held, relief::plan_for(8_833).is_some()),
+        (vec![8_833], false)
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    // Past the limit for columns left out only the wall's own width is laid.
+    let args = world_turned(TURN + 44.0);
+    let front = front_in(&args);
+    assert!(relief::off_grid(front[0], front[1]) > relief::MAX_ANGLE_DEG);
+    let wall = relief::wall_columns(&front, (0.0, 11.0));
+    for (way, widths, laid) in [
+        (8_834, [wall, wall + 1], true),
+        (8_835, [wall + 1, wall + 2], false),
+    ] {
+        let files: Vec<_> = widths.iter().map(|&c| width(c)).collect();
+        let (home, asked) = serve_any(files.iter().map(|f| f.1.clone()).collect());
+        let list = list_of(&[widths_json("Q1", way, &files, &home)], &home);
+        let elements = [outlined(way, &args, Some("Q1"))];
+        let (_, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        assert_eq!((held, relief::plan_for(way).is_some()), (vec![way], laid));
+        assert_eq!(asked.load(Ordering::SeqCst), usize::from(laid));
+    }
 }

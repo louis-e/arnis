@@ -624,7 +624,7 @@ fn relief(extra: &str) -> String {
 fn a_relief_is_read_beside_the_values_and_left_out_alone_where_it_does_not_hold() {
     let list = read(&[entry("Q1", 1, &relief(""))]);
     let r = list.entries[0].relief.as_ref().unwrap();
-    assert_eq!((r.bytes, r.front.len()), (1094, 2));
+    assert_eq!((r.variants[0].bytes, r.front.len()), (1094, 2));
     assert_eq!(r.front[1], (55.6801, 12.5803));
     // A relief alone holds its entry: the generator builds the building and lays it.
     let alone = entry("Q2", 2, &format!(r#", "values": "none"{}"#, relief("")));
@@ -665,4 +665,50 @@ fn a_relief_is_read_beside_the_values_and_left_out_alone_where_it_does_not_hold(
         &format!("[{}]", many.join(",")),
     );
     assert!(read(&[entry("Q6", 6, &long)]).entries[0].relief.is_none());
+}
+
+#[test]
+fn a_relief_may_come_in_several_widths_each_of_its_own_column_count() {
+    let one = |columns: &str| {
+        format!(
+            r#"{{"columns": {columns}, "url": "{HOME}files/{SUM}.relief", "sha256": "{SUM}", "bytes": 900}}"#
+        )
+    };
+    let field = |variants: &[String], span: &str| {
+        format!(
+            r#", "relief": {{"level": 1, "front": [[55.68, 12.58], [55.6801, 12.5803]]{span},
+            "variants": [{}]}}"#,
+            variants.join(",")
+        )
+    };
+    let span = r#", "span": [0.4, 29.4]"#;
+    let list = read(&[entry(
+        "Q1",
+        1,
+        &field(&[one("29"), one("27"), one("25")], span),
+    )]);
+    let r = list.entries[0].relief.as_ref().unwrap();
+    assert_eq!(r.span, Some((0.4, 29.4)));
+    let counts: Vec<Option<usize>> = r.variants.iter().map(|v| v.columns).collect();
+    assert_eq!(counts, vec![Some(29), Some(27), Some(25)]);
+    // The single file is one width, its column count told or not.
+    let list = read(&[entry("Q2", 2, &relief(r#", "columns": 29"#))]);
+    assert_eq!(
+        list.entries[0].relief.as_ref().unwrap().variants[0].columns,
+        Some(29)
+    );
+    for (i, bad) in [
+        field(&[one("29"), one("29")], span),
+        field(&[one("29"), one("27")], ""),
+        field(&[one("0")], span),
+        field(&[one("\"29\"")], span),
+        field(&[], span),
+        field(&[one("29")], r#", "span": [5, 2]"#),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let list = read(&[entry("Q3", 3, bad)]);
+        assert!(list.entries[0].relief.is_none(), "case {i}");
+    }
 }

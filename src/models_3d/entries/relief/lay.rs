@@ -12,14 +12,19 @@ use fastnbt::Value;
 use fnv::{FnvHashMap, FnvHashSet};
 use std::sync::Arc;
 
-/// Steepest a front may run off the block grid and still take its relief, in degrees.
-pub(crate) const MAX_ANGLE_DEG: f64 = 30.0;
+/// Steepest a front may run off the block grid and still take its relief, in degrees: past
+/// it a narrow front loses most of its openings to the columns left out.
+pub(crate) const MAX_ANGLE_DEG: f64 = 40.0;
+/// The same where the list offers the relief in the wall's own width, laid one to one.
+pub(crate) const MAX_ANGLE_EXACT_DEG: f64 = 45.0;
 /// A segment of the front further than this cosine off the front's line is a return.
 const FRONT_COS: f64 = 0.8;
 /// What runs this many columns along the wall is carried round a step; a sill or a head is not.
 const WRAP_MIN: usize = 5;
 /// Most relief columns left out between two shown ones.
 const MAX_SKIP: usize = 9;
+/// What leaving out a column with an opening costs against one of plain wall.
+const OPENING_COST: f64 = 2.5;
 /// How far a shown column may stand from its own place along the wall, in metres.
 const MAX_SHIFT_M: f64 = 7.0;
 /// Degrees off the grid from which the face follows the generator's raster of its wall.
@@ -61,15 +66,6 @@ impl Frame {
             (w, c)
         }
     }
-
-    /// A world point as (along the column axis, along the depth axis).
-    fn split(&self, (x, z): (f64, f64)) -> (f64, f64) {
-        if self.along_x {
-            (x, z)
-        } else {
-            (z, x)
-        }
-    }
 }
 
 /// One shown column: its world column, the relief column it shows, its face cell's depth.
@@ -89,6 +85,8 @@ pub(crate) struct Tally {
     pub steps: usize,
     pub steps_of_two: usize,
     pub torn_rows: usize,
+    /// Laid one to one: the relief is as wide as its wall.
+    pub exact: bool,
 }
 
 /// A relief laid out on one building's front, ready for the generator to lay.
@@ -102,6 +100,8 @@ pub(crate) struct Plan {
     parts: Vec<(i32, i32)>,
     /// The front's own wall cells, which the generator builds plain.
     plain: FnvHashSet<(i32, i32)>,
+    /// The building's other walls, which the relief never clears.
+    sides: FnvHashSet<(i32, i32)>,
     pub tally: Tally,
 }
 
@@ -160,6 +160,100 @@ fn front_path(ring: &[(i32, i32)], nodes: &[(i32, i32)]) -> Option<Vec<usize>> {
         .flatten()
         .min_by(|a, b| a.0.total_cmp(&b.0))?;
     Some(best.1)
+}
+
+/// One straight piece of the front's chain: the world columns it spans, left to right, each
+/// with its place along the front and its line's depth; its ends' places.
+struct Piece {
+    front: bool,
+    cols: Vec<i32>,
+    s: Vec<f64>,
+    w: Vec<f64>,
+    s0: f64,
+    s1: f64,
+}
+
+/// The piece of `front` from node `i`, for columns along x (else z) running `dir`.
+fn piece(front: &[(f64, f64)], i: usize, along_x: bool, dir: i32) -> Option<Piece> {
+    let (l, r) = (front[0], front[front.len() - 1]);
+    let length = (r.0 - l.0).hypot(r.1 - l.1);
+    let e = ((r.0 - l.0) / length, (r.1 - l.1) / length);
+    let (p, q) = (front[i], front[i + 1]);
+    let (vx, vz) = (q.0 - p.0, q.1 - p.1);
+    let ln = vx.hypot(vz);
+    if ln < 1e-6 || length < 1e-6 {
+        return None;
+    }
+    let split = |pt: (f64, f64)| if along_x { pt } else { (pt.1, pt.0) };
+    let ((pc, pw), (qc, qw)) = (split(p), split(q));
+    let s_of = |pt: (f64, f64)| (pt.0 - l.0) * e.0 + (pt.1 - l.1) * e.1;
+    let (lo, hi) = (pc.min(qc), pc.max(qc));
+    let mut cols: Vec<i32> = (lo.floor() as i32..hi.ceil() as i32)
+        .filter(|&c| lo <= f64::from(c) + 0.5 && f64::from(c) + 0.5 < hi)
+        .collect();
+    if dir < 0 {
+        cols.reverse();
+    }
+    let (s0, s1) = (s_of(p), s_of(q));
+    if cols.is_empty() || (qc - pc).abs() < 1e-6 {
+        return Some(Piece {
+            front: false,
+            cols: Vec::new(),
+            s: Vec::new(),
+            w: Vec::new(),
+            s0,
+            s1,
+        });
+    }
+    let w: Vec<f64> = cols
+        .iter()
+        .map(|&c| pw + (f64::from(c) + 0.5 - pc) / (qc - pc) * (qw - pw))
+        .collect();
+    let s = cols
+        .iter()
+        .zip(&w)
+        .map(|(&c, &w)| {
+            let a = f64::from(c) + 0.5;
+            s_of(if along_x { (a, w) } else { (w, a) })
+        })
+        .collect();
+    Some(Piece {
+        front: (vx * e.0 + vz * e.1) / ln > FRONT_COS,
+        cols,
+        s,
+        w,
+        s0,
+        s1,
+    })
+}
+
+fn in_span(span: (f64, f64), s: f64) -> bool {
+    span.0 - 1e-3 <= s && s <= span.1 + 1e-3
+}
+
+/// The wall's own column count over `span` (metres along the front from its left end): the
+/// world columns along the nearer axis whose middle, put on the front's line, lies in the span.
+pub(crate) fn wall_columns(front: &[(f64, f64)], span: (f64, f64)) -> usize {
+    let (l, r) = (front[0], front[front.len() - 1]);
+    let along_x = (r.0 - l.0).abs() >= (r.1 - l.1).abs();
+    let dir = if along_x {
+        sign(r.0 - l.0)
+    } else {
+        sign(r.1 - l.1)
+    };
+    let mut cols = FnvHashSet::default();
+    for i in 0..front.len() - 1 {
+        if let Some(p) = piece(front, i, along_x, dir) {
+            cols.extend(
+                p.cols
+                    .iter()
+                    .zip(&p.s)
+                    .filter(|(_, &s)| in_span(span, s))
+                    .map(|(c, _)| *c),
+            );
+        }
+    }
+    cols.len()
 }
 
 /// Whether the front's nodes lie on `ring` in order.
@@ -281,13 +375,15 @@ fn lay_segment(
         let first = r[b];
         if r[b..e].iter().all(|&u| rid[u] == rid[first]) && m < rl[first] {
             let left = rl[first] - m;
+            // Narrowing a pier before a window: every opening the front keeps reads.
             return match (facts.any_open[first], left >= 2) {
-                (true, true) => m as f64,
-                (true, false) => 6.0,
+                (true, true) => OPENING_COST * m as f64,
+                (true, false) => 8.0,
                 (false, true) => 0.3 * m as f64,
-                (false, false) => m as f64,
+                (false, false) => 0.8 * m as f64,
             };
         }
+        let lost = r[b..e].iter().filter(|&&u| facts.any_open[u]).count() as f64;
         let mut mis = 0.0;
         let (b, e, n) = (b as i64, e as i64, n as i64);
         for i in 0..2 {
@@ -299,10 +395,11 @@ fn lay_segment(
                 }
             }
         }
+        let gone = OPENING_COST * lost;
         if mis == 0.0 {
-            1.0 + 0.6 * (e - b) as f64
+            1.0 + 0.6 * (e - b) as f64 + gone
         } else {
-            12.0 + (e - b) as f64 + 2.0 * mis
+            12.0 + (e - b) as f64 + 2.0 * mis + gone
         }
     };
     let step_cost = |ua: usize, ub: usize, dt: i32| -> f64 {
@@ -467,50 +564,29 @@ impl Plan {
         let snap = off_grid(l, rr) > SNAP_DEG;
         let mut segs = Vec::new();
         for i in 0..front.len() - 1 {
-            let (p, qp) = (front[i], front[i + 1]);
-            let (vx, vz) = (qp.0 - p.0, qp.1 - p.1);
-            let ln = vx.hypot(vz);
-            if ln < 1e-6 {
+            let Some(piece) = piece(front, i, frame.along_x, frame.dir) else {
                 continue;
-            }
-            let is_front = (vx * e.0 + vz * e.1) / ln > FRONT_COS;
-            let (pc, pw) = frame.split(p);
-            let (qc, qw) = frame.split(qp);
-            let s_of = |pt: (f64, f64)| (pt.0 - l.0) * e.0 + (pt.1 - l.1) * e.1;
-            let (lo, hi) = (pc.min(qc), pc.max(qc));
-            let mut cols: Vec<i32> = (lo.floor() as i32..hi.ceil() as i32)
-                .filter(|&c| lo <= f64::from(c) + 0.5 && f64::from(c) + 0.5 < hi)
-                .collect();
-            if frame.dir < 0 {
-                cols.reverse();
-            }
-            if cols.is_empty() || (qc - pc).abs() < 1e-6 {
+            };
+            let Piece {
+                front: is_front,
+                cols,
+                s,
+                w,
+                s0,
+                s1,
+            } = piece;
+            if cols.is_empty() {
                 segs.push(Seg {
                     front: false,
-                    cols: Vec::new(),
-                    s: Vec::new(),
+                    cols,
+                    s,
                     base: Vec::new(),
-                    s0: s_of(p),
-                    s1: s_of(qp),
+                    s0,
+                    s1,
                 });
                 continue;
             }
-            let w_at = |c: i32| pw + (f64::from(c) + 0.5 - pc) / (qc - pc) * (qw - pw);
-            let line: Vec<i32> = cols
-                .iter()
-                .map(|&c| frame.out * w_at(c).floor() as i32)
-                .collect();
-            let s: Vec<f64> = cols
-                .iter()
-                .map(|&c| {
-                    let pt = if frame.along_x {
-                        (f64::from(c) + 0.5, w_at(c))
-                    } else {
-                        (w_at(c), f64::from(c) + 0.5)
-                    };
-                    s_of(pt)
-                })
-                .collect();
+            let line: Vec<i32> = w.iter().map(|w| frame.out * w.floor() as i32).collect();
             // The face stands on the generator's wall, as far off it as the outline's line is.
             let wall = wall_of(nodes[i], nodes[i + 1]);
             let mut offs: Vec<i32> = cols
@@ -532,8 +608,8 @@ impl Plan {
                 cols,
                 s,
                 base,
-                s0: s_of(p),
-                s1: s_of(qp),
+                s0,
+                s1,
             });
         }
         let facts = Facts::of(&relief);
@@ -547,7 +623,44 @@ impl Plan {
             columns: relief.columns,
             ..Tally::default()
         };
-        for (si, seg) in with_cols.iter().enumerate() {
+        // The wall's own columns over the relief's span, the front-most of each.
+        let span = relief.span;
+        let mut wall: FnvHashMap<i32, (f64, i32)> = FnvHashMap::default();
+        for seg in &with_cols {
+            for ((&c, &s), &t) in seg.cols.iter().zip(&seg.s).zip(&seg.base) {
+                if in_span(span, s) && wall.get(&c).is_none_or(|o| t > o.1) {
+                    wall.insert(c, (s, t));
+                }
+            }
+        }
+        let mut wall: Vec<(i32, f64, i32)> =
+            wall.into_iter().map(|(c, (s, t))| (c, s, t)).collect();
+        wall.sort_by_key(|w| w.0 * frame.dir);
+        if wall.len() > relief.columns {
+            return Err(format!(
+                "its {} columns are fewer than its wall's {}",
+                relief.columns,
+                wall.len()
+            ));
+        }
+        // As wide as the wall: one to one, nothing left out and nothing doubled.
+        let exact = wall.len() == relief.columns;
+        if exact {
+            let seg = Seg {
+                front: true,
+                cols: wall.iter().map(|w| w.0).collect(),
+                s: wall.iter().map(|w| w.1).collect(),
+                base: wall.iter().map(|w| w.2).collect(),
+                s0: span.0,
+                s1: span.1,
+            };
+            let all: Vec<usize> = (0..relief.columns).collect();
+            let path = lay_segment(&relief, &facts, &seg, &all, &all)?;
+            for (&c, (u, t)) in seg.cols.iter().zip(path) {
+                laid.push(Shown { c, u, t });
+            }
+        }
+        for (si, seg) in with_cols.iter().enumerate().filter(|_| !exact) {
             let (mut lo, mut hi) = (seg.s0.min(seg.s1), seg.s0.max(seg.s1));
             if seg.front {
                 if fronts.first() == Some(&si) {
@@ -604,6 +717,7 @@ impl Plan {
         }
         let used: FnvHashSet<usize> = shown.iter().map(|s| s.u).collect();
         tally.shown = used.len();
+        tally.exact = exact;
         for w in shown.windows(2) {
             let dt = (w[1].t - w[0].t).abs();
             if dt > 0 {
@@ -652,12 +766,25 @@ impl Plan {
             first.c.max(last.c) + m as i32,
         );
         let mut plain = FnvHashSet::default();
+        let mut front_cells = FnvHashSet::default();
         for k in 0..path.len() - 1 {
             let (a, b) = (ring[path[k]], ring[path[k + 1]]);
             for (x, _, z) in bresenham_line(a.0, 0, a.1, b.0, 0, b.1) {
                 let c = if frame.along_x { x } else { z };
+                front_cells.insert((x, z));
                 if (c0..=c1).contains(&c) {
                     plain.insert((x, z));
+                }
+            }
+        }
+        // Off the grid the side walls stay whole where the relief would clear them at a corner.
+        let mut sides = FnvHashSet::default();
+        if snap {
+            for w in ring.windows(2) {
+                for (x, _, z) in bresenham_line(w[0].0, 0, w[0].1, w[1].0, 0, w[1].1) {
+                    if !front_cells.contains(&(x, z)) {
+                        sides.insert((x, z));
+                    }
                 }
             }
         }
@@ -668,6 +795,7 @@ impl Plan {
             margins,
             parts,
             plain,
+            sides,
             tally,
         })
     }
@@ -764,7 +892,11 @@ impl Plan {
         for &(c, t, a) in &self.margins {
             put(&mut laid, c, t, a);
         }
-        let mine = |laid: &mut Laying| laid.retain(|((x, _, z), _)| !others(*x, *z));
+        let mine = |laid: &mut Laying| {
+            laid.retain(|((x, _, z), b)| {
+                !others(*x, *z) && (b.is_some() || !self.sides.contains(&(*x, *z)))
+            })
+        };
         mine(&mut laid);
         write(editor, &laid);
         let mut fills = self.closings(editor, base);
@@ -777,7 +909,7 @@ impl Plan {
         laid.extend(parts);
         let joins = joined(&laid);
         write(editor, &joins);
-        dump(&laid, &joins);
+        dump(&laid, &joins, &self.tally);
     }
 
     /// The shell's outer two cells under the eave (and a flat roof's parapet) in the relief's
@@ -848,10 +980,20 @@ impl Plan {
                 .map_or(0, |y| y + 1);
             for d in 1..=k {
                 let (x, z) = f.cell(p.c, p.t - d);
+                // Over the eave a cell closes the parapet's end; deeper it stood as a strip.
+                let top = if d > 1 {
+                    top.min(relief.eave as usize)
+                } else {
+                    top
+                };
                 for y in 0..top {
                     let v = face(y);
                     let wy = base + y as i32;
+                    let glass = |v: u16| name_of(relief, v).contains("glass");
                     if is_full(name_of(relief, v)) {
+                        out.push(((x, wy, z), turned(relief, v, f.q, 0)));
+                    } else if k == 1 && glass(v) && glass(relief.at(aq, y, 0)) {
+                        // A window across the step: its glass follows the stair.
                         out.push(((x, wy, z), turned(relief, v, f.q, 0)));
                     } else if d >= 2 && air_at(&out, x, wy, z) {
                         out.push(((x, wy, z), Some(relief.wall.clone())));
@@ -996,7 +1138,7 @@ fn state_of(b: &BlockWithProperties) -> String {
 }
 
 /// With `ARNIS_RELIEF_DUMP` set, the cells laid go to that file, a line a building.
-fn dump(laid: &Laying, joins: &Laying) {
+fn dump(laid: &Laying, joins: &Laying, tally: &Tally) {
     let Some(path) = std::env::var_os("ARNIS_RELIEF_DUMP") else {
         return;
     };
@@ -1017,6 +1159,6 @@ fn dump(laid: &Laying, joins: &Laying) {
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "{line}");
+        let _ = writeln!(file, "# {tally:?}\n{line}");
     }
 }
