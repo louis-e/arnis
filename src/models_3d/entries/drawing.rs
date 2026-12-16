@@ -185,11 +185,14 @@ fn prescan_with(
             println!(
                 "  Built {} from the values of its building entry{}{}",
                 name.bright_white().bold(),
-                why.map_or(String::new(), |why| format!(" (no drawing: {why})")),
+                why.map_or(String::new(), |why| format!(
+                    " (no drawing: {})",
+                    shown(&why)
+                )),
                 credits(entry)
             );
         } else if let Some(why) = why.filter(|why| !UNFIT.contains(&why.as_str())) {
-            println!("  Left the drawing of {name} out: {why}");
+            println!("  Left the drawing of {name} out: {}", shown(&why));
         }
     }
     out

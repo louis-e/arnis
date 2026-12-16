@@ -138,6 +138,9 @@ pub struct Record {
     /// and to no other, after the file's records.
     #[serde(skip)]
     pub entry: Option<String>,
+    /// The elements that entry replaces.
+    #[serde(skip)]
+    pub replaces: Vec<(&'static str, u64)>,
 }
 
 impl Record {
@@ -509,7 +512,7 @@ impl BuildingValues {
                         tags.insert(k.to_string(), v.clone());
                     }
                 }
-                leave_out(record, elements);
+                leave_out(record, elements, &outlines[o], &transformer);
                 Some(InMap {
                     key: outlines[o].key,
                     by_id,
@@ -621,28 +624,82 @@ impl BuildingValues {
     }
 }
 
-/// Takes the parts and roofs the record leaves out off the map: they keep their nodes, for
-/// whatever shares them, and lose their tags.
-fn leave_out(record: &Record, elements: &mut [OsmElement]) {
+/// Strips the left-out parts that lie in the record's building or that its entry replaces.
+fn leave_out(
+    record: &Record,
+    elements: &mut [OsmElement],
+    outline: &Outline,
+    transformer: &CoordTransformer,
+) {
     let named = record.leave_out.iter().flatten().take(MAX_LEFT_OUT);
     let gone: FnvHashSet<(Kind, u64)> = named.filter_map(|e| osm_key(e)).collect();
     if gone.is_empty() {
         return;
     }
-    let left_out = |e: &&mut OsmElement| {
+    let key = |e: &OsmElement| {
         let kind = match e.r#type.as_str() {
             "way" => Kind::Way,
             "relation" => Kind::Relation,
-            _ => return false,
+            _ => return None,
         };
         // Only what belongs to a building: a part, or a roof standing before it.
         let part = e.tags.as_ref().is_some_and(|t| {
             t.contains_key("building:part") || t.get("building").is_some_and(|b| b == "roof")
         });
-        part && gone.contains(&(kind, e.id))
+        Some((kind, e.id)).filter(|key| part && gone.contains(key))
     };
-    for e in elements.iter_mut().filter(left_out) {
-        e.tags = None;
+    let ways_of = |e: &OsmElement| -> Vec<u64> {
+        match e.r#type.as_str() {
+            "way" => vec![e.id],
+            _ => {
+                let ways = e.members.iter().filter(|m| m.r#type == "way");
+                ways.map(|m| m.r#ref).collect()
+            }
+        }
+    };
+    let ways: FnvHashSet<u64> = elements
+        .iter()
+        .filter(|e| key(e).is_some())
+        .flat_map(ways_of)
+        .collect();
+    let nodes_of: FnvHashMap<u64, &[u64]> = elements
+        .iter()
+        .filter(|e| e.r#type == "way" && ways.contains(&e.id))
+        .map(|e| (e.id, e.nodes.as_deref().unwrap_or_default()))
+        .collect();
+    let wanted: FnvHashSet<u64> = nodes_of.values().flat_map(|n| n.iter().copied()).collect();
+    let at: FnvHashMap<u64, (f64, f64)> = elements
+        .iter()
+        .filter(|e| e.r#type == "node" && wanted.contains(&e.id))
+        .filter_map(|e| {
+            let p = transformer.transform_point(LLPoint::new(e.lat?, e.lon?).ok()?);
+            Some((e.id, (f64::from(p.x) + 0.5, f64::from(p.z) + 0.5)))
+        })
+        .collect();
+    let inside = |e: &OsmElement| {
+        let ways = ways_of(e);
+        let nodes = ways.iter().filter_map(|w| nodes_of.get(w));
+        let points: Vec<(f64, f64)> = nodes
+            .flat_map(|n| n.iter().filter_map(|id| at.get(id).copied()))
+            .collect();
+        let n = points.len() as f64;
+        let middle = (
+            points.iter().map(|p| p.0).sum::<f64>() / n,
+            points.iter().map(|p| p.1).sum::<f64>() / n,
+        );
+        !points.is_empty() && outline.contains(middle)
+    };
+    let goes: Vec<usize> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            key(e)
+                .is_some_and(|(kind, id)| record.replaces.contains(&(kind.name(), id)) || inside(e))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for i in goes {
+        elements[i].tags = None;
     }
 }
 
@@ -1831,6 +1888,10 @@ mod tests {
                 way(12, &[2, 3, 4, 5, 2], &[("building:part", "yes")]),
                 way(13, &[1, 2, 5, 6, 1], &[("building", "roof")]),
                 way(14, &[2, 3, 4, 5, 2], &[("building", "yes")]),
+                node(7, 0.0050, 0.0050),
+                node(8, 0.0050, 0.0051),
+                node(9, 0.0051, 0.0051),
+                way(15, &[7, 8, 9, 7], &[("building:part", "yes")]),
             ])
         };
         let spec = ProjectionSpec::local(1.0);
@@ -1868,7 +1929,7 @@ mod tests {
         let knows = format!(
             r#"{{{at}, "levels": 4, "eave_m": 13.4, "roof": {{"shape": "mansard"}},
             "ignore": ["building:levels", "height", "roof:shape", "name", "building"],
-            "leave_out": ["way/11", "way/13", "way/14", "way/99", "node/1", "nonsense"]}}"#
+            "leave_out": ["way/11", "way/13", "way/14", "way/15", "way/99", "node/1", "nonsense"]}}"#
         );
         let mut v = values(&knows);
         v.apply_to_map(&mut data);
@@ -1888,6 +1949,13 @@ mod tests {
         assert!(tags(&data, 11).is_empty() && tags(&data, 13).is_empty());
         assert!(tags(&data, 12).contains_key("building:part"));
         assert_eq!(get(&tags(&data, 14), "building"), Some("yes"));
+        // A part of some other building keeps its tags, unless the record's entry replaces it.
+        assert!(tags(&data, 15).contains_key("building:part"));
+        let mut data = map();
+        let mut of_entry = values(&knows);
+        of_entry.records[0].0.replaces = vec![("way", 10), ("way", 15)];
+        of_entry.apply_to_map(&mut data);
+        assert!(tags(&data, 15).is_empty() && tags(&data, 11).is_empty());
         let (_, xzbbox) = spec.transformer(&bbox).unwrap();
         let (mut parsed, ..) = crate::osm_parser::parse_osm_data(data, bbox, false, &spec);
         v.apply_quietly(&mut parsed, &xzbbox, 1.0);

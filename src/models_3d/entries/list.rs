@@ -210,6 +210,7 @@ fn read_values(
     }
     record.anchor = Some([lat, lon]);
     record.entry = Some(entry.to_string());
+    record.replaces = replaces.to_vec();
     Some(record)
 }
 
@@ -225,8 +226,9 @@ impl Entry {
         if !(1..=MAX_ID).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("its id is not 1 to 64 printable characters".to_string());
         }
+        // Cleaned here, so that no line of a run prints what the list wrote as it stands.
         let name = match &v["name"] {
-            Value::String(name) if !name.trim().is_empty() => name.clone(),
+            Value::String(name) if !shown(name).trim().is_empty() => shown(name),
             Value::Null => id.to_string(),
             _ => return Err("its name is no text".to_string()),
         };
@@ -339,7 +341,7 @@ impl Entries {
             }
         };
         if doc["format"].as_u64() != Some(FORMAT) {
-            let format = &doc["format"];
+            let format = shown(&doc["format"].to_string());
             list.fault = Some(format!(
                 "it is format {format}, and this build reads {FORMAT}"
             ));

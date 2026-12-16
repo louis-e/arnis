@@ -227,6 +227,23 @@ fn an_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
     assert_eq!(list.entry_for("relation", 4), Some(0));
 }
 
+// Nothing the list writes is printed as it stands: names and its format are cleaned and cut.
+#[test]
+fn text_from_the_list_is_cleaned_before_it_is_shown() {
+    let loud = format!(
+        r#"Hotel\u001b[2J\u001b[31m d\u202eAngleterre\n{}"#,
+        "x".repeat(300)
+    );
+    let list = read(&[entry("Q1", 1, "").replace("House Q1", &loud)]);
+    let name = &list.entries[0].name;
+    assert!(name.starts_with("Hotel[2J[31m dAngleterre x"), "{name}");
+    assert!(!name.chars().any(|c| c.is_control() || c == '\u{202e}'));
+    assert!(name.chars().count() <= 121, "{name}");
+    let format = list_of(&[]).replace(r#""format": 1"#, r#""format": "\u001b[2J\u0007""#);
+    let fault = Entries::read(&format, HOME).summary().fault.unwrap();
+    assert!(!fault.chars().any(char::is_control), "{fault:?}");
+}
+
 #[test]
 fn a_drawing_that_does_not_hold_is_left_out_and_the_values_stand() {
     let other = SUM.replace("aa", "bb");
