@@ -311,10 +311,6 @@ fn name_of(relief: &Relief, v: u16) -> &str {
     relief.kind(v).map_or("air", |k| k.name.as_str())
 }
 
-fn opening(name: &str) -> bool {
-    name == "air" || OPENING.iter().any(|w| name.contains(w))
-}
-
 fn is_full(name: &str) -> bool {
     name != "air" && !NOT_FULL.iter().any(|w| name.contains(w))
 }
@@ -1031,6 +1027,12 @@ impl Plan {
             let (ap, aq) = (p.u + m, q.u + m);
             let side = if (q.c - p.c) * f.dir > 0 { 3 } else { 1 };
             let face = |y: usize| relief.at(ap, y, 0);
+            // A door, or an opening up from the ground: a window's recess is no way through.
+            let walk_through = |y: usize| {
+                let name = name_of(relief, face(y));
+                (name.contains("door") && !name.contains("trapdoor"))
+                    || (0..=y).all(|r| is_air(relief, face(r)))
+            };
             let top = (0..relief.rows)
                 .rev()
                 .find(|&y| !is_air(relief, face(y)))
@@ -1045,17 +1047,17 @@ impl Plan {
                     top
                 };
                 for y in 0..top {
-                    let v = face(y);
+                    let (v, vq) = (face(y), relief.at(aq, y, 0));
                     let wy = base + y as i32;
                     let glass = |v: u16| name_of(relief, v).contains("glass");
                     if is_full(name_of(relief, v)) {
                         out.push(((x, wy, z), turned(relief, v, f.q, 0)));
-                    } else if glass(v) && (d < k || glass(relief.at(aq, y, 0))) {
+                    } else if glass(v) && (d < k || glass(vq) || is_air(relief, vq)) {
                         // A window across the step or open to its side: its glass follows.
                         out.push(((x, wy, z), turned(relief, v, f.q, 0)));
-                    } else if opening(name_of(relief, v)) {
+                    } else if walk_through(y) {
                         // Behind a door or an arch the way stays open.
-                    } else if (d >= 2 || d < k) && air_at(&out, x, wy, z) {
+                    } else if (d >= 2 || d < k || is_air(relief, vq)) && air_at(&out, x, wy, z) {
                         out.push(((x, wy, z), Some(relief.wall.clone())));
                     }
                 }

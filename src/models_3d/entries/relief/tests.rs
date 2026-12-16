@@ -964,3 +964,42 @@ fn the_relief_repaints_the_wall_ring_and_leaves_floors_and_furniture_inside() {
     let inside: Vec<i32> = (102..122).filter(|&x| painted(x, 89)).collect();
     assert!(inside.is_empty(), "{inside:?}");
 }
+
+#[test]
+fn a_window_recess_at_a_step_is_closed_and_an_arch_from_the_ground_stays_open() {
+    let mut cells = front_cells(10, 1, AIR_V);
+    let layers = (D[1] - D[0] + 1) as usize;
+    let at = |u: usize, y: usize, d: i32| ((u + 1) * ROWS + y) * layers + (d - D[0]) as usize;
+    // Windows set back two layers behind an open recess; an arch three rows high in column 1.
+    for u in (0..10).filter(|u| u % 4 >= 2) {
+        for y in 2..7 {
+            cells[at(u, y, 0)] = AIR_V;
+            cells[at(u, y, -1)] = AIR_V;
+            cells[at(u, y, -2)] = GLASS;
+        }
+    }
+    for y in 0..3 {
+        cells[at(1, y, 0)] = AIR_V;
+    }
+    let r = Relief::read(&gz(&relief_text_cells(10, 10.0, 10.0, "", &cells)), true).unwrap();
+    let (front, nodes, ring) = wall(10.0, 0.0);
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    let (c0, t0) = (p.shown()[0].c, p.shown()[0].t);
+    let ts = [0, 0, -2, -3, -3, -3, -3, -3, -3, -3];
+    let shown = (0..10)
+        .map(|u| Shown {
+            c: c0 + u as i32,
+            u,
+            t: t0 + ts[u],
+        })
+        .collect();
+    let w = laid(&p.with_shown(shown));
+    for y in 0..3 {
+        for d in 1..=2 {
+            assert!(!w.contains_key(&(c0 + 1, 10 + y, t0 - d)), "arch {y} {d}");
+        }
+    }
+    for y in 2..7 {
+        assert!(w.contains_key(&(c0 + 2, 10 + y, t0 - 3)), "recess {y}");
+    }
+}
