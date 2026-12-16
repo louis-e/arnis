@@ -357,6 +357,9 @@ struct Seg {
     /// Per column: its place along the front, its face's depth before any jog.
     s: Vec<f64>,
     base: Vec<i32>,
+    /// Per column: the outline's true line and the generator's wall, if it stands there.
+    w: Vec<f64>,
+    wall: Vec<Option<i32>>,
 }
 
 /// Which columns of `r` the segment shows and where each face stands.
@@ -627,12 +630,20 @@ impl Plan {
                     _ => t,
                 })
                 .collect();
-            segs.push(Seg { cols, s, base });
+            let wall = cols.iter().map(|c| wall.get(c).copied()).collect();
+            segs.push(Seg {
+                cols,
+                s,
+                base,
+                w,
+                wall,
+            });
         }
         let facts = Facts::of(&relief);
         let along = &relief.along;
         let with_cols: Vec<&Seg> = segs.iter().filter(|s| !s.cols.is_empty()).collect();
         let mut laid: Vec<Shown> = Vec::new();
+        let mut lines: FnvHashMap<i32, (f64, Option<i32>)> = FnvHashMap::default();
         let mut tally = Tally {
             columns: relief.columns,
             ..Tally::default()
@@ -719,6 +730,7 @@ impl Plan {
                 .filter(|u| !shown.contains(u) && facts.any_open[**u])
                 .count();
             for (&j, (u, t)) in keep.iter().zip(path) {
+                lines.insert(seg.cols[j], (seg.w[j], seg.wall[j]));
                 laid.push(Shown {
                     c: seg.cols[j],
                     u,
@@ -728,6 +740,50 @@ impl Plan {
         }
         let mut shown = laid;
         shown.sort_by_key(|s| s.c * frame.dir);
+        // Only joins step deeper than one: across an opening such a step is spread out.
+        let splits = |a: Shown, b: Shown| {
+            (a.t - b.t).abs() >= 2
+                && (a.c - b.c).abs() == 1
+                && b.t - a.t != relief.plane[b.u] - relief.plane[a.u]
+                && facts.open[a.u]
+                    .iter()
+                    .zip(&facts.open[b.u])
+                    .any(|(x, y)| *x && *y)
+        };
+        for _ in 0..MAX_STEP {
+            let mut moved = false;
+            for i in 0..shown.len().saturating_sub(1) {
+                if !splits(shown[i], shown[i + 1]) {
+                    continue;
+                }
+                let p = i + usize::from(shown[i].t < shown[i + 1].t);
+                // On or behind the generator's wall first, then nearer the outline's line.
+                let rank = |(k, d): (usize, i32)| {
+                    let (w, wall) = lines.get(&shown[k].c).copied().unwrap_or((0.0, None));
+                    let t = shown[k].t + d;
+                    let ahead = wall.is_some_and(|g| t - relief.jog[shown[k].u] > g);
+                    (ahead, (f64::from(frame.out * t) + 0.5 - w).abs())
+                };
+                let mut ways = [(p, -1), (2 * i + 1 - p, 1)];
+                if rank(ways[1]) < rank(ways[0]) {
+                    ways.swap(0, 1);
+                }
+                // A move must not split an opening on its other side.
+                let holds = |&(k, d): &(usize, i32)| {
+                    let mut s = shown[k];
+                    s.t += d;
+                    let other = if k == i { i.wrapping_sub(1) } else { k + 1 };
+                    shown.get(other).is_none_or(|&o| !splits(o, s))
+                };
+                if let Some(&(k, d)) = ways.iter().find(|w| holds(w)) {
+                    shown[k].t += d;
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
         if shown.is_empty() {
             return Err("no column of it lies on its wall".to_string());
         }

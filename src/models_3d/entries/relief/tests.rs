@@ -1239,3 +1239,45 @@ fn a_piece_running_back_past_the_one_before_shows_no_relief_column_twice() {
     us.dedup();
     assert_eq!(us.len(), n, "{:?}", p.shown());
 }
+
+#[test]
+fn a_window_pair_across_a_two_deep_join_shows_no_backing_and_both_panes() {
+    // The front steps two back between x 109 and 110, inside a pair of windows.
+    let front = [(100.6, 100.4), (110.5, 100.4), (110.5, 98.4), (131.6, 98.4)];
+    let nodes: Vec<(i32, i32)> = front.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
+    let mut ring = nodes.clone();
+    ring.extend([(131, 85), (100, 85), nodes[0]]);
+    let columns = lay::wall_columns(&front, (0.0, 31.0));
+    let mut cells = front_cells(columns, 1, WALL);
+    let layers = (D[1] - D[0] + 1) as usize;
+    let at = |u: usize, y: usize, d: i32| ((u + 1) * ROWS + y) * layers + (d - D[0]) as usize;
+    for u in [8, 9] {
+        for y in 2..7 {
+            cells[at(u, y, 0)] = AIR_V;
+            cells[at(u, y, -1)] = GLASS;
+            cells[at(u, y, -2)] = WALL;
+        }
+    }
+    let text = relief_text_cells(columns, 31.0, 31.0, "", &cells);
+    let r = Relief::read(&gz(&text), true).unwrap();
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    let t = |c: i32| p.shown().iter().find(|s| s.c == c).unwrap().t;
+    assert!((t(109) - t(110)).abs() <= 1, "{:?}", p.shown());
+    let w = laid(&p);
+    for y in 2..7 {
+        // Beside the further window's recess stands the nearer one's glass, not its backing.
+        let (near, far) = if t(109) > t(110) {
+            (109, 110)
+        } else {
+            (110, 109)
+        };
+        let side = w.get(&(near, 10 + y, t(far))).map(String::as_str);
+        assert_eq!(side, Some("glass"), "{y}");
+        for c in [109, 110] {
+            assert_eq!(
+                w.get(&(c, 10 + y, t(c) - 1)).map(String::as_str),
+                Some("glass")
+            );
+        }
+    }
+}
