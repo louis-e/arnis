@@ -382,7 +382,9 @@ pub fn highway_node_sign(tags: &HashMap<String, String>, level: SignageLevel) ->
         "give_way" => TrafficSign::GiveWay,
         "crossing" if level.full() => {
             let kind = tags.get("crossing").map(String::as_str).unwrap_or("");
-            if matches!(kind, "unmarked" | "no" | "traffic_signals") {
+            let unmarked = matches!(kind, "unmarked" | "no")
+                || tags.get("crossing:markings").map(String::as_str) == Some("no");
+            if unmarked || super::traffic_lights::crossing_signalled(tags) {
                 return None;
             }
             TrafficSign::Crossing
@@ -2452,6 +2454,22 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn crossing_signs_read_both_taggings() {
+        use super::super::traffic_lights::is_signal;
+        let sign = |t: &[(&str, &str)]| highway_node_sign(&tags(t), SignageLevel::Full);
+        let old = [("highway", "crossing"), ("crossing", "traffic_signals")];
+        let new = [
+            ("highway", "crossing"),
+            ("crossing:signals", "yes"),
+            ("crossing:markings", "zebra"),
+        ];
+        assert!(is_signal(&tags(&old)) && is_signal(&tags(&new)));
+        assert!(sign(&old).is_none() && sign(&new).is_none());
+        assert!(sign(&[("highway", "crossing"), ("crossing:markings", "no")]).is_none());
+        assert!(sign(&[("highway", "crossing"), ("crossing:markings", "zebra")]).is_some());
     }
 
     #[test]

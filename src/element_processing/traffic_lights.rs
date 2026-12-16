@@ -45,11 +45,13 @@ pub(crate) fn group_of(dir: (f64, f64)) -> char {
 }
 
 pub(crate) fn is_signal(tags: &HashMap<String, String>) -> bool {
-    tags.get("highway").map(String::as_str) == Some("traffic_signals") || is_crossing(tags)
+    tags.get("highway").map(String::as_str) == Some("traffic_signals") || crossing_signalled(tags)
 }
 
-fn is_crossing(tags: &HashMap<String, String>) -> bool {
+/// A crossing with signals, as `crossing=traffic_signals` or `crossing:signals=yes`.
+pub(crate) fn crossing_signalled(tags: &HashMap<String, String>) -> bool {
     tags.get("crossing").map(String::as_str) == Some("traffic_signals")
+        || tags.get("crossing:signals").map(String::as_str) == Some("yes")
 }
 
 fn is_bike_path(highway: &str) -> bool {
@@ -251,7 +253,7 @@ impl Junctions {
         };
         // A crosswalk just past the junction is the junction's own. Further along, people
         // cross on their own green, whichever way cars came.
-        let reach = if is_crossing(&node.tags) {
+        let reach = if crossing_signalled(&node.tags) {
             self.widest(junction) as f64 + self.upstream / 2.0
         } else {
             self.reach(junction)
@@ -338,7 +340,14 @@ fn signal_nodes(elements: &[ProcessedElement], scale: f64) -> FnvHashMap<u64, Si
             Kind::Bike,
             scale,
             None,
-            |n| !nodes.contains_key(&n.id) && if is_crossing(&n.tags) { crossed } else { bike },
+            |n| {
+                !nodes.contains_key(&n.id)
+                    && if crossing_signalled(&n.tags) {
+                        crossed
+                    } else {
+                        bike
+                    }
+            },
         );
     }
     for node in off_road.values_mut().filter(|n| n.crossing) {
@@ -390,7 +399,7 @@ fn add_arms(
         let entry = nodes.entry(node.id).or_insert_with(|| SignalNode {
             x: node.x,
             z: node.z,
-            crossing: is_crossing(&node.tags),
+            crossing: crossing_signalled(&node.tags),
             kind,
             arms: Vec::new(),
         });

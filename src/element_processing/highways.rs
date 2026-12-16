@@ -20,7 +20,7 @@ use crate::element_processing::road_width;
 use crate::element_processing::surfaces::{
     cycleway_palette, get_blocks_for_surface, get_blocks_for_surface_way, semirandom_surface,
 };
-use crate::element_processing::traffic_lights::is_signal;
+use crate::element_processing::traffic_lights::{crossing_signalled, is_signal};
 use crate::element_processing::tunnel_grade::{
     chains, grade_line, pin_area_edges, planning_order, portal_cuttings, walkable, Beside, Bore,
     CUTTING_GAP,
@@ -2231,8 +2231,8 @@ fn generate_highways_internal(
             }
         } else if highway_type == "crossing" || highway_type == "traffic_signals" {
             // Signal heads for signalised crossings and standalone traffic_signals nodes.
-            let signalised = highway_type == "traffic_signals"
-                || element.tags().get("crossing").map(String::as_str) == Some("traffic_signals");
+            let signalised =
+                highway_type == "traffic_signals" || crossing_signalled(element.tags());
             let signals = editor.traffic_signals();
             let placed = match (signalised, element, &signals) {
                 (true, ProcessedElement::Node(node), Some(signals)) => {
