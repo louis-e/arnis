@@ -1659,31 +1659,29 @@ mod tests {
 
     #[test]
     fn a_signalised_crossing_gets_a_pedestrian_head_on_each_kerb() {
-        let crossing = way(
-            1,
-            vec![
-                node(1, -30, 0, &[]),
-                node(
-                    9,
-                    0,
-                    0,
-                    &[("highway", "crossing"), ("crossing", "traffic_signals")],
-                ),
-                node(2, 30, 0, &[]),
-            ],
-            &[("highway", "residential")],
-        );
-        let mask = road_mask((-30..=30).flat_map(|x| (-2..=2).map(move |z| (x, z))));
-        let index = SignalIndex::build(&[crossing], 1.0, false, &mask, true);
-        let peds: Vec<&Head> = index
-            .poles
-            .iter()
-            .flat_map(|p| &p.heads)
-            .filter(|h| h.kind == Kind::Pedestrian)
-            .collect();
-        assert_eq!(peds.len(), 2);
-        // They face across the road, so north and south.
-        assert!(peds.iter().all(|h| h.facing.1.abs() > 0.9));
+        // In either tagging of a signalised crossing.
+        for signals in [("crossing", "traffic_signals"), ("crossing:signals", "yes")] {
+            let crossing = way(
+                1,
+                vec![
+                    node(1, -30, 0, &[]),
+                    node(9, 0, 0, &[("highway", "crossing"), signals]),
+                    node(2, 30, 0, &[]),
+                ],
+                &[("highway", "residential")],
+            );
+            let mask = road_mask((-30..=30).flat_map(|x| (-2..=2).map(move |z| (x, z))));
+            let index = SignalIndex::build(&[crossing], 1.0, false, &mask, true);
+            let peds: Vec<&Head> = index
+                .poles
+                .iter()
+                .flat_map(|p| &p.heads)
+                .filter(|h| h.kind == Kind::Pedestrian)
+                .collect();
+            assert_eq!(peds.len(), 2, "{signals:?}");
+            // They face across the road, so north and south.
+            assert!(peds.iter().all(|h| h.facing.1.abs() > 0.9));
+        }
     }
 
     fn heads_of(index: &SignalIndex, kind: Kind) -> Vec<(&Pole, &Head)> {
