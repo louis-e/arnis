@@ -152,6 +152,19 @@ impl Run {
         elements: &[ProcessedElement],
         ground: &dyn Fn(i32, i32) -> i32,
     ) -> (LandmarkPrescan, Vec<u64>) {
+        self.prescan_parts(list, job, args, elements, ground, &HashSet::new())
+    }
+
+    /// As `prescan_on`, the elements `outlines` built from their parts.
+    fn prescan_parts(
+        &self,
+        list: &Entries,
+        job: &Decisions,
+        args: &Args,
+        elements: &[ProcessedElement],
+        ground: &dyn Fn(i32, i32) -> i32,
+        outlines: &HashSet<ElementKey>,
+    ) -> (LandmarkPrescan, Vec<u64>) {
         let fetch = |e: &Entry, d: &list::Drawing| fetch(self.cache.path(), e, d, &self.rules());
         let relief_rules = Rules {
             format: &RELIEF,
@@ -160,12 +173,11 @@ impl Run {
         let fetch_relief =
             |e: &Entry, r: &list::Variant| fetch_relief(self.cache.path(), e, r, &relief_rules);
         let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
-        let outlines = HashSet::new();
         let world = World {
             elements,
             llbbox: llbbox(),
             xzbbox: &xzbbox,
-            outlines: &outlines,
+            outlines,
             args,
             ground,
         };
@@ -972,4 +984,36 @@ fn the_width_the_wall_has_is_fetched_alone_and_laid_one_to_one() {
         assert_eq!((held, relief::plan_for(way).is_some()), (vec![way], laid));
         assert_eq!(asked.load(Ordering::SeqCst), usize::from(laid));
     }
+}
+
+#[test]
+fn a_piece_that_cannot_lay_the_relief_decides_for_its_job_and_landmarks_off_lay_none() {
+    let _floor = floor();
+    let relief = front_relief(11.0);
+    let (home, asked) = serve_any(vec![relief.clone()]);
+    let args = world_turned(TURN + 20.0);
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(&tmp.path().join("a"));
+    // The first piece holds the building's parts, so its outline is built from them.
+    let list = list_of(&[relieved_json("Q1", 8_841, None, &relief, &home)], &home);
+    let elements = [outlined(8_841, &args, Some("Q1"))];
+    let parts: HashSet<ElementKey> = [("way", 8_841)].into();
+    Run::new().prescan_parts(&list, &job, &args, &elements, &|_, _| 0, &parts);
+    assert_eq!(job.get("relief/Q1"), Some(false));
+    let list = list_of(&[relieved_json("Q1", 8_842, None, &relief, &home)], &home);
+    let elements = [outlined(8_842, &args, Some("Q1"))];
+    let (_, held) = Run::new().prescan(&list, &job, &args, &elements);
+    assert_eq!(
+        (held, relief::plan_for(8_842).is_some()),
+        (vec![8_842], false)
+    );
+    // With landmarks off the relief is neither fetched nor laid.
+    let mut off = world_turned(TURN + 20.0);
+    off.props = Some(crate::structures::PropSet::NONE);
+    let before = asked.load(Ordering::SeqCst);
+    let list = list_of(&[relieved_json("Q1", 8_843, None, &relief, &home)], &home);
+    let elements = [outlined(8_843, &off, Some("Q1"))];
+    Run::new().prescan(&list, &Decisions::default(), &off, &elements);
+    assert!(relief::plan_for(8_843).is_none());
+    assert_eq!(asked.load(Ordering::SeqCst), before);
 }

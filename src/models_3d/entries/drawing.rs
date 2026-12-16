@@ -358,8 +358,10 @@ fn rings_of(entry: &Entry, world: &World) -> Vec<(u64, Vec<(i32, i32)>)> {
         match e {
             ProcessedElement::Way(w) => rings.push((w.id, w.nodes.iter().map(xz).collect())),
             ProcessedElement::Relation(r) => {
-                let outer =
-                    crate::element_processing::buildings::relation_outer_rings(r, world.xzbbox);
+                // Clipped as generation clips them, so the plan's ring is the one it builds.
+                let clip = crate::projection::ProjectionSpec::from_args(world.args)
+                    .clip_bbox(world.xzbbox);
+                let outer = crate::element_processing::buildings::relation_outer_rings(r, &clip);
                 rings.extend(
                     outer
                         .into_iter()
@@ -382,8 +384,11 @@ fn lay_relief(
 ) -> Result<String, String> {
     let args = world.args;
     // Before anything is fetched: a world the relief cannot go into asks for nothing.
-    if args.scale != 1.0 {
-        return Err(UNFIT[1].to_string());
+    if !placed(args) {
+        return Err(match args.scale == 1.0 {
+            true => UNFIT[0].to_string(),
+            false => "it is laid only at one block a metre".to_string(),
+        });
     }
     let points = relief.front.iter();
     let front: Vec<((f64, f64), (i32, i32))> = points
@@ -413,25 +418,27 @@ fn lay_relief(
         false => relief::MAX_ANGLE_DEG,
     };
     if off > limit {
-        return Err(UNFIT[2].to_string());
+        return Err(format!(
+            "its front runs {off:.0} degrees off the block grid"
+        ));
     }
-    let variant = variant.ok_or("it is made in no width as wide as its wall here")?;
-    let rings = rings_of(entry, world);
-    let found = rings.iter().find(|(_, ring)| relief::on_ring(ring, &nodes));
-    let in_parts = || entry.replaces.iter().any(|k| world.outlines.contains(k));
-    let found = match found {
-        Some(found) => found,
-        None if in_parts() => return Err("its outline is built from its parts".to_string()),
-        None => return Err("its front is not on the building's outline".to_string()),
-    };
-    let (ring_id, ring) = (found.0, &found.1);
+    // Past the world's own checks the first piece to judge decides for every piece.
     let elsewhere = "another piece of this world left it out";
     let key = format!("relief/{}", entry.id);
     let decided = job.get(&key);
     if decided == Some(false) {
         return Err(elsewhere.to_string());
     }
-    let judge = |ground: Option<&dyn Fn(i32, i32) -> i32>| -> Result<Plan, String> {
+    let rings = rings_of(entry, world);
+    let judge = |ground: Option<&dyn Fn(i32, i32) -> i32>| -> Result<(u64, Plan), String> {
+        let variant = variant.ok_or("it is made in no width as wide as its wall here")?;
+        let found = rings.iter().find(|(_, ring)| relief::on_ring(ring, &nodes));
+        let in_parts = || entry.replaces.iter().any(|k| world.outlines.contains(k));
+        let (ring_id, ring) = match found {
+            Some(found) => (found.0, &found.1),
+            None if in_parts() => return Err("its outline is built from its parts".to_string()),
+            None => return Err("its front is not on the building's outline".to_string()),
+        };
         let file = fetch(entry, variant)?;
         let named = landmarks::takes_blocks_beyond_table(args);
         let mut read = Relief::read(&file, named)?;
@@ -447,7 +454,7 @@ fn lay_relief(
         if let Some(ground) = ground {
             plan.ground_holds(ground)?;
         }
-        Ok(plan)
+        Ok((ring_id, plan))
     };
     let mut ready = judge(decided.is_none().then_some(world.ground));
     if decided.is_none() {
@@ -458,7 +465,7 @@ fn lay_relief(
             _ => {}
         }
     }
-    let plan = ready?;
+    let (ring_id, plan) = ready?;
     let t = &plan.tally;
     let laid = match t.exact {
         true => format!("{} columns one to one, {} steps", t.shown, t.steps),
