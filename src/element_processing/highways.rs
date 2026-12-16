@@ -3450,8 +3450,8 @@ fn generate_highways_internal(
                                 }
                             }
 
-                            // A refuge island's kerb on the road's middle, a bollard at each
-                            // end; the crossing runs through it at road level.
+                            // A refuge island's kerb on the road's middle; the crossing runs
+                            // through it at road level.
                             for row in markings.islands(way.id).iter().filter(|r| r.t == t) {
                                 let r = row.half + 1;
                                 for dx in -r..=r {
@@ -3462,17 +3462,25 @@ fn generate_highways_internal(
                                             continue;
                                         }
                                         let (sx, sz) = (*x + dx, *z + dz);
-                                        let block = if row.nose && dx == 0 && dz == 0 {
-                                            DIORITE_WALL
-                                        } else {
-                                            SMOOTH_STONE_SLAB
-                                        };
                                         let sy = surface_y(editor, sx, sz) + 1;
                                         if use_absolute_y {
-                                            editor
-                                                .set_block_absolute(block, sx, sy, sz, None, None);
+                                            editor.set_block_absolute(
+                                                SMOOTH_STONE_SLAB,
+                                                sx,
+                                                sy,
+                                                sz,
+                                                None,
+                                                None,
+                                            );
                                         } else {
-                                            editor.set_block(block, sx, sy, sz, None, None);
+                                            editor.set_block(
+                                                SMOOTH_STONE_SLAB,
+                                                sx,
+                                                sy,
+                                                sz,
+                                                None,
+                                                None,
+                                            );
                                         }
                                     }
                                 }
@@ -7477,15 +7485,11 @@ mod tests {
         );
         let mut editor = test_editor(&xzbbox);
         build_marked_ways_at(&mut editor, &[road, crossing], "max");
-        let raised =
-            |x: i32| editor.check_for_block(x, 1, 50, Some(&[SMOOTH_STONE_SLAB, DIORITE_WALL]));
+        let raised = |x: i32| editor.check_for_block(x, 1, 50, Some(&[SMOOTH_STONE_SLAB]));
         let row: Vec<i32> = (85..=115).filter(|&x| raised(x)).collect();
         assert!(!row.is_empty(), "no island");
         assert!(!raised(100), "the crossing runs through at road level");
         assert!(row.iter().any(|&x| x < 100) && row.iter().any(|&x| x > 100));
-        let (lo, hi) = (row[0], row[row.len() - 1]);
-        assert!(editor.check_for_block(lo, 1, 50, Some(&[DIORITE_WALL])));
-        assert!(editor.check_for_block(hi, 1, 50, Some(&[DIORITE_WALL])));
         // Clear of the lanes either side.
         assert!((85..=115).all(|x| !editor.check_for_block(x, 1, 53, Some(&[SMOOTH_STONE_SLAB]))));
     }

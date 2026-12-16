@@ -198,13 +198,12 @@ pub struct RoadMarkingIndex {
 const JUNCTION_GAP: usize = 3;
 
 /// One row of a refuge island in the road's middle: a raised kerb `half` blocks either side
-/// of the centreline, with a bollard on the row at each end.
+/// of the centreline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IslandRow {
     /// Path index along the way, counted like the renderer's `tds`.
     pub t: u32,
     pub half: i32,
-    pub nose: bool,
 }
 
 /// Vehicular carriageway attributes the junction rules need.
@@ -1108,15 +1107,11 @@ impl RoadMarkingIndex {
                         .position(|c| node_at(roads, c).is_some_and(|n| junction(n.id)))
                         .map_or(cells.len() - 1, |k| (k + 1).saturating_sub(JUNCTION_GAP));
                     let last = last.min(cut + nose);
-                    for (k, cell) in cells.iter().enumerate().take(last + 1).skip(cut + 1) {
+                    for cell in cells.iter().take(last + 1).skip(cut + 1) {
                         self.islands
                             .entry(roads[cell.road].way.id)
                             .or_default()
-                            .push(IslandRow {
-                                t: cell.t,
-                                half,
-                                nose: k == last,
-                            });
+                            .push(IslandRow { t: cell.t, half });
                     }
                 }
             }
@@ -1883,12 +1878,10 @@ mod tests {
             &[("crossing:markings", "zebra"), ("crossing:island", "yes")],
             &secondary,
         );
-        let rows: Vec<(u32, bool)> = index.islands(1).iter().map(|r| (r.t, r.nose)).collect();
         // The zebra's three rows stay level; the noses run three rows past them.
-        let mut ts: Vec<u32> = rows.iter().map(|r| r.0).collect();
+        let mut ts: Vec<u32> = index.islands(1).iter().map(|r| r.t).collect();
         ts.sort_unstable();
         assert_eq!(ts, vec![36, 37, 38, 42, 43, 44]);
-        assert!(rows.iter().filter(|r| r.1).all(|r| r.0 == 36 || r.0 == 44));
         // The older tag, and an unmarked crossing, get one too.
         assert!(!road(&[("crossing", "island")], &secondary)
             .islands(1)
@@ -1966,8 +1959,8 @@ mod tests {
                 .all(|r| r.t < 40 || r.t as usize + JUNCTION_GAP <= 45),
             "{rows:?}"
         );
-        // The far side still ends in a bollard.
-        assert!(rows.iter().any(|r| r.t < 40 && r.nose));
+        // The far side keeps its whole nose.
+        assert!(rows.iter().any(|r| r.t == 36));
     }
 
     #[test]
