@@ -103,9 +103,7 @@ fn drawn_name(id: u16) -> Option<&'static str> {
 }
 
 impl Block {
-    /// A block the table lacks, under its name in the game, for a drawing: it is written to a
-    /// Java world as named and no other output knows it. `None` once the process has named
-    /// `MAX_DRAWN` of them.
+    /// A block the table lacks by its name in the game: only a Java world writes it.
     pub(crate) fn drawn(name: &str) -> Option<Block> {
         let mut drawn = DRAWN.write().unwrap_or_else(|e| e.into_inner());
         let at = match drawn.iter().position(|n| *n == name) {
@@ -117,6 +115,12 @@ impl Block {
             None => return None,
         };
         Some(Block::new(FIRST_DRAWN_ID + at as u16))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_drawn(name: &str) -> bool {
+        let drawn = DRAWN.read().unwrap_or_else(|e| e.into_inner());
+        drawn.contains(&name)
     }
 
     /// Whether the block is one a drawing named beyond the table.

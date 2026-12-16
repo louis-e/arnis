@@ -510,6 +510,8 @@ const MAX_STATES: usize = 16;
 const MAX_STATE_WORD: usize = 32;
 /// The blocks of the oldest game version that takes a block by its name, a line a name.
 const VANILLA: &str = include_str!("../../assets/minecraft/blocks_1_21_4.txt");
+/// Stands for a block beyond the table while a drawing is only judged.
+const UNNAMED: Block = Block::from_raw_id(u16::MAX);
 
 /// A drawing's block as this build takes it.
 struct Drawn<'a> {
@@ -609,14 +611,17 @@ pub fn drawing_block_listed(name: &str) -> Result<bool, String> {
     drawing_block(name).map(|drawn| drawn.is_some_and(|d| d.table.is_none()))
 }
 
-/// A block of a drawing from outside the build, with the states it keeps. `Ok(None)` is air.
-fn map_drawing_block(name: &str) -> Result<Option<BlockWithProperties>, String> {
+/// A block of a drawing with the states it keeps; one beyond the table is `named`.
+fn map_drawing_block(
+    name: &str,
+    named: &dyn Fn(&str) -> Option<Block>,
+) -> Result<Option<BlockWithProperties>, String> {
     let Some(drawn) = drawing_block(name)? else {
         return Ok(None);
     };
     let block = match drawn.table {
         Some(block) => block,
-        None => Block::drawn(drawn.name)
+        None => named(drawn.name)
             .ok_or("it names more kinds of block beyond this build's than a run takes")?,
     };
     let states = drawn.states.iter();
@@ -893,13 +898,24 @@ pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i
     })
 }
 
-/// A drawing from outside the build, in its own box and with the box's height: no block it
-/// names may be unknown, and it may unpack to `max_unpacked` bytes at most.
+/// A drawing whole or not at all, its box's height, and whether it names blocks beyond the table.
 pub fn load_drawing(
     gz_bytes: &[u8],
     max_unpacked: u64,
-) -> Result<(PalettizedSchematic, i32), String> {
-    load_in_box(gz_bytes, max_unpacked, true, map_drawing_block)
+    named: bool,
+) -> Result<(PalettizedSchematic, i32, bool), String> {
+    let beyond = std::cell::Cell::new(false);
+    let name = |name: &str| {
+        beyond.set(true);
+        match named {
+            true => Block::drawn(name),
+            false => Some(UNNAMED),
+        }
+    };
+    let (drawing, height) = load_in_box(gz_bytes, max_unpacked, true, |state| {
+        map_drawing_block(state, &name)
+    })?;
+    Ok((drawing, height, beyond.get()))
 }
 
 /// `strict`: the file is from outside the build, and anything amiss in it refuses it whole.
@@ -1563,7 +1579,7 @@ mod tests {
     }
 
     fn refused_unread(raw: &[u8]) -> String {
-        let why = load_drawing(&gz(raw), 32 << 20).err().unwrap();
+        let why = load_drawing(&gz(raw), 32 << 20, false).err().unwrap();
         assert!(nbt_within_bounds(raw).is_err());
         why
     }
@@ -1592,7 +1608,7 @@ mod tests {
         assert!(refused_unread(&root_around(&cut)).contains("no NBT"));
         // A schematic's own shape passes.
         let schem = test_schem([2, 1, 1], &[([0, 0, 0], "minecraft:stone")]);
-        assert!(load_drawing(&schem, 32 << 20).is_ok());
+        assert!(load_drawing(&schem, 32 << 20, false).is_ok());
     }
 
     fn schem_of(palette: &[(&str, Value)], data: Vec<i8>) -> Vec<u8> {
@@ -1624,14 +1640,14 @@ mod tests {
         );
         let unlisted = schem_of(&[stone], vec![1, 2, 1]);
         for (file, why) in [(unindexed, "no index"), (unlisted, "does not list")] {
-            let said = load_drawing(&file, 32 << 20).err().unwrap();
+            let said = load_drawing(&file, 32 << 20, false).err().unwrap();
             assert!(said.contains(why), "{said}");
             assert!(load_palettized(&file).is_ok());
         }
     }
 
     fn kept_states(name: &str) -> Option<Vec<String>> {
-        let block = map_drawing_block(name).ok()??;
+        let block = map_drawing_block(name, &|_| Some(UNNAMED)).ok()??;
         let Some(Value::Compound(states)) = block.properties.as_deref() else {
             return Some(Vec::new());
         };

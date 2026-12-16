@@ -37,10 +37,14 @@ enum Source {
     Terrain(&'static [u8]),
     /// A building's gzipped Sponge `.schem` known only at run time: placed as `Schem` in its own
     /// box, at any quarter turn from its `turn`, on the ground under its `footing` columns.
-    Drawing(&'static RunDrawing),
+    Drawing {
+        run: &'static RunDrawing,
+        /// Said after the line that places it.
+        credits: &'static str,
+    },
 }
 
-/// What a run keeps of a drawing it places.
+/// A drawing's file as a run reads it.
 struct RunDrawing {
     schem: Vec<u8>,
     size: [i32; 3],
@@ -50,8 +54,6 @@ struct RunDrawing {
     columns: Vec<u64>,
     /// Whether it holds a block beyond the generator's table.
     beyond_table: bool,
-    /// Said after the line that places it.
-    credits: String,
 }
 
 /// One bundled landmark model.
@@ -1527,7 +1529,7 @@ impl Landmark {
     /// Whether a world with this rotation suits the model.
     fn fits(&self, rotation: f64) -> bool {
         match (&self.model, self.turn) {
-            (Source::Drawing(_), Some(turn)) => quarter_turns(turn, rotation).is_some(),
+            (Source::Drawing { .. }, Some(turn)) => quarter_turns(turn, rotation).is_some(),
             (_, turn) => turn.is_none_or(|turn| (rotation - turn).abs() <= TURN_TOLERANCE_DEG),
         }
     }
@@ -1536,7 +1538,7 @@ impl Landmark {
     /// the map's cells turn about each other, so a quarter turn takes cells to cells.
     fn anchor_inset(&self) -> f64 {
         match self.model {
-            Source::Drawing(_) => 0.5,
+            Source::Drawing { .. } => 0.5,
             _ => 0.0,
         }
     }
@@ -1544,7 +1546,7 @@ impl Landmark {
     /// Degrees the model turns against the world grid; one with a `turn` stays square to it.
     fn spin(&self, args: &Args) -> f64 {
         match (&self.model, self.turn) {
-            (Source::Drawing(_), Some(turn)) => {
+            (Source::Drawing { .. }, Some(turn)) => {
                 90.0 * f64::from(quarter_turns(turn, args.rotation).unwrap_or(0))
             }
             (_, Some(_)) => 0.0,
@@ -1676,23 +1678,6 @@ fn suppressed_by(
     let landmark = placement.landmark;
     let mut out: HashSet<(&'static str, u64)> = HashSet::new();
 
-    // A drawing is cut to its building: only what it lists goes, and parts drawn over.
-    if let Source::Drawing(drawing) = landmark.model {
-        for element in elements {
-            let key = (element.kind(), element.id());
-            let part = element.tags().contains_key("building:part");
-            let covered = || {
-                let (x, z) = centroid_xz(element)?;
-                let (mx, mz) = to_model_xz(placement, args, f64::from(x) + 0.5, f64::from(z) + 0.5);
-                Some(drawing.covers(mx.floor() as i32, mz.floor() as i32))
-            };
-            if landmark.osm_ids.contains(&key) || (part && covered() == Some(true)) {
-                out.insert(key);
-            }
-        }
-        return out;
-    }
-
     for element in elements {
         let key = (element.kind(), element.id());
         let tags = element.tags();
@@ -1756,7 +1741,7 @@ fn centroid_xz(element: &ProcessedElement) -> Option<(i32, i32)> {
 fn rotation_sin_cos(landmark: &Landmark, args: &Args) -> (f64, f64) {
     let spin = landmark.spin(args);
     // Exact, so a drawing's cells go one to one at a quarter turn.
-    if matches!(landmark.model, Source::Drawing(_)) {
+    if matches!(landmark.model, Source::Drawing { .. }) {
         let quarter = (spin / 90.0).round().rem_euclid(4.0) as usize;
         return [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][quarter];
     }
@@ -1827,8 +1812,8 @@ impl Model {
                 let own = parsed.voxels.len();
                 (parsed, own)
             }
-            (Source::Drawing(drawing), _) => {
-                let parsed = drawing.load()?;
+            (Source::Drawing { run, .. }, _) => {
+                let (parsed, _) = run.load(true)?;
                 let own = parsed.voxels.len();
                 (parsed, own)
             }
@@ -2262,9 +2247,17 @@ pub(crate) struct Drawing<'a> {
     pub sha256: &'a str,
 }
 
-/// A drawing judged to go into this world, and what it replaces there.
+/// A drawing judged to go into this world: nothing of it is kept until it is added.
 pub(crate) struct ReadyDrawing {
-    placement: LandmarkPlacement,
+    run: RunDrawing,
+    sha256: String,
+    name: String,
+    credits: String,
+    replaces: Vec<(&'static str, u64)>,
+    place: (f64, f64),
+    turn: f64,
+    origin: [i32; 3],
+    world: (i32, i32),
     suppressed: HashSet<(&'static str, u64)>,
 }
 
@@ -2282,6 +2275,10 @@ pub(crate) const BEYOND_TABLE: &str =
 pub(crate) const MAX_DRAWING_SIZE: [i32; 3] = [256, 384, 256];
 /// Most a drawing's file unpacks to, whatever its size.
 const MAX_UNPACKED: u64 = 32 * 1024 * 1024;
+/// Most bytes of placed drawings a process keeps; past it no further drawing is placed.
+const MAX_KEPT: usize = 64 * 1024 * 1024;
+/// What a kept landmark costs beside its file and key.
+const KEPT_LANDMARK: usize = 512;
 /// How far apart the ground under a drawing's footing may lie, a tenth of it at either end
 /// left out: more would bury a storey or stand it on stilts.
 const MAX_GROUND_SPREAD: i32 = 2;
@@ -2289,111 +2286,182 @@ const MAX_GROUND_SPREAD: i32 = 2;
 const FOOTING_SAMPLES: usize = 512;
 
 impl RunDrawing {
-    /// What the file may unpack to: its cells as indices, and room for the palette.
-    fn max_unpacked(size: [i32; 3]) -> u64 {
-        let cells: u64 = size.iter().map(|&s| s.max(0) as u64).product();
-        (cells * 3 + (1 << 20)).min(MAX_UNPACKED)
+    /// Reads a drawing's file without naming a block beyond the table; an error refuses it.
+    fn read(schem: &[u8], size: [i32; 3], ground_y: i32) -> Result<RunDrawing, String> {
+        let mut run = RunDrawing {
+            schem: schem.to_vec(),
+            size,
+            footing: Vec::new(),
+            columns: vec![0; (size[0] as usize * size[2] as usize).div_ceil(64)],
+            beyond_table: false,
+        };
+        let (parsed, beyond) = run.load(false)?;
+        run.beyond_table = beyond;
+        let mut lowest: HashMap<(i16, i16), i16> = HashMap::new();
+        for &(x, y, z, _) in &parsed.voxels {
+            let low = lowest.entry((x, z)).or_insert(y);
+            *low = (*low).min(y);
+            let column = i32::from(x) + i32::from(z) * size[0];
+            set_bit(&mut run.columns, column as usize);
+        }
+        let mut footing: Vec<(i16, i16)> = lowest
+            .iter()
+            .filter(|(_, &low)| i32::from(low) <= ground_y)
+            .map(|(&column, _)| column)
+            .collect();
+        if footing.is_empty() {
+            return Err("nothing of it stands on its ground layer".to_string());
+        }
+        footing.sort_unstable();
+        let step = footing.len().div_ceil(FOOTING_SAMPLES);
+        run.footing = footing.into_iter().step_by(step).collect();
+        Ok(run)
     }
 
-    fn load(&self) -> Result<PalettizedSchematic, String> {
-        let (parsed, height) = load_drawing(&self.schem, Self::max_unpacked(self.size))?;
+    /// The file's blocks, and whether any lies beyond the table; `named` gives those their names.
+    fn load(&self, named: bool) -> Result<(PalettizedSchematic, bool), String> {
+        let cells: u64 = self.size.iter().map(|&s| s.max(0) as u64).product();
+        let most = (cells * 3 + (1 << 20)).min(MAX_UNPACKED);
+        let (parsed, height, beyond) = load_drawing(&self.schem, most, named)?;
         if [parsed.width, height, parsed.length] != self.size {
             return Err("it is not of its listed size".to_string());
         }
-        Ok(parsed)
+        Ok((parsed, beyond))
     }
 
     fn covers(&self, x: i32, z: i32) -> bool {
         let inside = (0..self.size[0]).contains(&x) && (0..self.size[2]).contains(&z);
         inside && bit(&self.columns, (x + z * self.size[0]) as usize)
     }
+
+    fn bytes(&self) -> usize {
+        self.schem.len() + 4 * self.footing.len() + 8 * self.columns.len() + 256
+    }
 }
 
-/// The landmark a drawing is in this process, read and checked once.
-fn drawing_landmark(drawing: &Drawing) -> Result<&'static Landmark, String> {
-    static KEPT: std::sync::Mutex<Vec<(String, &'static Landmark)>> =
-        std::sync::Mutex::new(Vec::new());
-    let d = drawing;
-    let key = format!(
-        "{} {:?} {} {} {} {:?} {:?} {:?} {:?}",
-        d.sha256, d.replaces, d.lat, d.lon, d.turn, d.size, d.origin, d.name, d.credits
-    );
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, landmark)) = kept.iter().find(|(k, _)| *k == key) {
-        return Ok(landmark);
+/// Where a drawing's cells lie in a world it fits: turned by quarter turns about its origin's
+/// cell, which sits on the anchor's.
+struct Laid {
+    quarters: u8,
+    origin: [i32; 3],
+    world: (i32, i32),
+}
+
+impl Laid {
+    fn to_world(&self, x: i32, z: i32) -> (i32, i32) {
+        let (dx, dz) = (x - self.origin[0], z - self.origin[2]);
+        let (dx, dz) = [(dx, dz), (-dz, dx), (-dx, -dz), (dz, -dx)][usize::from(self.quarters)];
+        (self.world.0 + dx, self.world.1 + dz)
     }
-    let [ox, oy, oz] = d.origin;
-    let inside = d
-        .origin
-        .iter()
-        .zip(&d.size)
-        .all(|(o, s)| (0..*s).contains(o));
-    if !inside {
-        return Err("its origin lies outside it".to_string());
+
+    fn to_model(&self, x: i32, z: i32) -> (i32, i32) {
+        let (dx, dz) = (x - self.world.0, z - self.world.1);
+        let (dx, dz) = [(dx, dz), (dz, -dx), (-dx, -dz), (-dz, dx)][usize::from(self.quarters)];
+        (self.origin[0] + dx, self.origin[2] + dz)
     }
-    let mut run = RunDrawing {
-        schem: d.schem.to_vec(),
-        size: d.size,
-        footing: Vec::new(),
-        columns: vec![0; (d.size[0] as usize * d.size[2] as usize).div_ceil(64)],
-        beyond_table: false,
-        credits: d.credits.to_string(),
-    };
-    let parsed = run.load()?;
-    run.beyond_table = parsed.palette.iter().any(|b| b.block.beyond_table());
-    let mut lowest: HashMap<(i16, i16), i16> = HashMap::new();
-    for &(x, y, z, _) in &parsed.voxels {
-        let low = lowest.entry((x, z)).or_insert(y);
-        *low = (*low).min(y);
-        set_bit(
-            &mut run.columns,
-            (i32::from(x) + i32::from(z) * d.size[0]) as usize,
-        );
+}
+
+/// The placed drawings a process keeps, files by their checksum.
+#[derive(Default)]
+struct Kept {
+    files: Vec<(String, &'static RunDrawing)>,
+    landmarks: Vec<(String, &'static Landmark)>,
+    bytes: usize,
+}
+
+static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept {
+    files: Vec::new(),
+    landmarks: Vec::new(),
+    bytes: 0,
+});
+
+impl ReadyDrawing {
+    /// Tells one entry's landmark from another's of the same file.
+    fn key(&self) -> String {
+        format!(
+            "{} {:?} {:?} {} {:?} {:?} {:?}",
+            self.sha256, self.replaces, self.place, self.turn, self.origin, self.name, self.credits
+        )
     }
-    let mut footing: Vec<(i16, i16)> = lowest
-        .iter()
-        .filter(|(_, &low)| i32::from(low) <= oy)
-        .map(|(&column, _)| column)
-        .collect();
-    if footing.is_empty() {
-        return Err("nothing of it stands on its ground layer".to_string());
+}
+
+impl Kept {
+    /// Whether keeping `ready` stays within `most` bytes.
+    fn has_room(&self, ready: &ReadyDrawing, most: usize) -> bool {
+        let key = ready.key();
+        let file = match self.files.iter().any(|(sum, _)| *sum == ready.sha256) {
+            true => 0,
+            false => ready.run.bytes(),
+        };
+        let landmark = match self.landmarks.iter().any(|(k, _)| *k == key) {
+            true => 0,
+            false => key.len() + KEPT_LANDMARK,
+        };
+        self.bytes + file + landmark <= most
     }
-    footing.sort_unstable();
-    let step = footing.len().div_ceil(FOOTING_SAMPLES);
-    run.footing = footing.into_iter().step_by(step).collect();
-    let reach = [0, d.size[0]]
-        .iter()
-        .flat_map(|x| [0, d.size[2]].map(|z| f64::from(x - ox).hypot(f64::from(z - oz))))
-        .fold(0.0, f64::max);
-    let landmark: &'static Landmark = Box::leak(Box::new(Landmark {
-        name: Box::leak(d.name.to_string().into_boxed_str()),
-        qid: "",
-        osm_ids: Box::leak(d.replaces.to_vec().into_boxed_slice()),
-        model: Source::Drawing(Box::leak(Box::new(run))),
-        lat: d.lat,
-        lon: d.lon,
-        anchor_x: f64::from(ox),
-        anchor_z: f64::from(oz),
-        ground_y: oy,
-        ground_offset: 0,
-        interior_marker: &[],
-        ground_overlap: 0,
-        suppress_half_x: 0.0,
-        suppress_half_z: 0.0,
-        ground_ring_m: 0.0,
-        reach_m: reach.ceil() as i32,
-        height: d.size[1] - oy,
-        shared_walls: None,
-        turn: Some(d.turn),
-    }));
-    kept.push((key, landmark));
-    Ok(landmark)
+
+    /// The landmark a placed drawing is in this process, kept until it ends.
+    fn keep(&mut self, ready: ReadyDrawing) -> LandmarkPlacement {
+        let key = ready.key();
+        let r = ready;
+        let (world_x, world_z) = r.world;
+        if let Some(&(_, landmark)) = self.landmarks.iter().find(|(k, _)| *k == key) {
+            return LandmarkPlacement {
+                landmark,
+                world_x,
+                world_z,
+            };
+        }
+        let run = match self.files.iter().find(|(sum, _)| *sum == r.sha256) {
+            Some((_, run)) => *run,
+            None => {
+                self.bytes += r.run.bytes();
+                let run: &'static RunDrawing = Box::leak(Box::new(r.run));
+                self.files.push((r.sha256, run));
+                run
+            }
+        };
+        self.bytes += key.len() + KEPT_LANDMARK;
+        let [ox, oy, oz] = r.origin;
+        let reach = [0, run.size[0]]
+            .iter()
+            .flat_map(|x| [0, run.size[2]].map(|z| f64::from(x - ox).hypot(f64::from(z - oz))))
+            .fold(0.0, f64::max);
+        let landmark: &'static Landmark = Box::leak(Box::new(Landmark {
+            name: Box::leak(r.name.into_boxed_str()),
+            qid: "",
+            osm_ids: Box::leak(r.replaces.into_boxed_slice()),
+            model: Source::Drawing {
+                run,
+                credits: Box::leak(r.credits.into_boxed_str()),
+            },
+            lat: r.place.0,
+            lon: r.place.1,
+            anchor_x: f64::from(ox),
+            anchor_z: f64::from(oz),
+            ground_y: oy,
+            ground_offset: 0,
+            interior_marker: &[],
+            ground_overlap: 0,
+            suppress_half_x: 0.0,
+            suppress_half_z: 0.0,
+            ground_ring_m: 0.0,
+            reach_m: reach.ceil() as i32,
+            height: run.size[1] - oy,
+            shared_walls: None,
+            turn: Some(r.turn),
+        }));
+        self.landmarks.push((key, landmark));
+        LandmarkPlacement {
+            landmark,
+            world_x,
+            world_z,
+        }
+    }
 }
 
 impl LandmarkPrescan {
-    /// Judges `drawing` for this world: its turn, the world's scale, every block of it, its
-    /// size and the ground it would stand on (`ground` gives a column's level). An error says
-    /// why it is left out.
+    /// Judges `drawing` for this world, or says why not; `ground` gives a column's level.
     pub(crate) fn judge_drawing(
         &self,
         drawing: &Drawing,
@@ -2402,30 +2470,33 @@ impl LandmarkPrescan {
         args: &Args,
         ground: impl Fn(i32, i32) -> i32,
     ) -> Result<ReadyDrawing, String> {
+        let d = drawing;
         if args.scale != 1.0 {
             return Err("the world is not at one block a metre".to_string());
         }
-        if quarter_turns(drawing.turn, args.rotation).is_none() {
+        let Some(quarters) = quarter_turns(d.turn, args.rotation) else {
             return Err("it is drawn for another turn of the world".to_string());
+        };
+        let sized = (d.size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| (1..=most).contains(s));
+        let inside = (d.origin.iter().zip(&d.size)).all(|(o, s)| (0..*s).contains(o));
+        if !sized || !inside {
+            return Err("its size or its origin is not a building's".to_string());
         }
-        let sized =
-            (drawing.size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| (1..=most).contains(s));
-        if !sized {
-            return Err("its size is not a building's".to_string());
-        }
-        let landmark = drawing_landmark(drawing)?;
-        let beyond = matches!(landmark.model, Source::Drawing(run) if run.beyond_table);
-        if beyond && !takes_blocks_beyond_table(args) {
+        let run = RunDrawing::read(d.schem, d.size, d.origin[1])?;
+        if run.beyond_table && !takes_blocks_beyond_table(args) {
             return Err(BEYOND_TABLE.to_string());
         }
-        let (world_x, world_z) = world_anchor(landmark.lat, landmark.lon, llbbox, args)
+        let world = world_anchor(d.lat, d.lon, llbbox, args)
             .ok_or("its anchor is no place in this world")?;
-        let placement = LandmarkPlacement {
-            landmark,
-            world_x,
-            world_z,
+        let laid = Laid {
+            quarters,
+            origin: d.origin,
+            world,
         };
-        let mut levels: Vec<i32> = ground_samples(&placement, args)
+        let replaced = |e: &&ProcessedElement| d.replaces.contains(&(e.kind(), e.id()));
+        let cells = run.footing.iter();
+        let mut levels: Vec<i32> = cells
+            .map(|&(x, z)| laid.to_world(i32::from(x), i32::from(z)))
             .map(|(x, z)| ground(x, z))
             .collect();
         levels.sort_unstable();
@@ -2433,17 +2504,43 @@ impl LandmarkPrescan {
         if levels[levels.len() - 1 - tenth] - levels[tenth] > MAX_GROUND_SPREAD {
             return Err("the ground under it is too uneven".to_string());
         }
-        let suppressed = suppressed_by(&placement, elements, args);
-        Ok(ReadyDrawing {
-            placement,
+        // A drawing is cut to its building: only what it lists goes, and parts drawn over.
+        let covered = |e: &ProcessedElement| {
+            centroid_xz(e).is_some_and(|(x, z)| {
+                let (mx, mz) = laid.to_model(x, z);
+                run.covers(mx, mz)
+            })
+        };
+        let suppressed = elements
+            .iter()
+            .filter(|e| replaced(e) || (e.tags().contains_key("building:part") && covered(e)))
+            .map(|e| (e.kind(), e.id()))
+            .collect();
+        let ready = ReadyDrawing {
+            run,
+            sha256: d.sha256.to_string(),
+            name: d.name.to_string(),
+            credits: d.credits.to_string(),
+            replaces: d.replaces.to_vec(),
+            place: (d.lat, d.lon),
+            turn: d.turn,
+            origin: d.origin,
+            world,
             suppressed,
-        })
+        };
+        let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if !kept.has_room(&ready, MAX_KEPT) {
+            return Err("this session has placed as many drawings as it keeps".to_string());
+        }
+        Ok(ready)
     }
 
-    /// Places a judged drawing after the landmarks already here.
-    pub(crate) fn add_drawing(&mut self, ready: ReadyDrawing) {
-        self.suppressed.extend(ready.suppressed);
-        self.placements.push(ready.placement);
+    /// Places a judged drawing after the landmarks already here, and keeps it for the process.
+    pub(crate) fn add_drawing(&mut self, mut ready: ReadyDrawing) {
+        self.suppressed
+            .extend(std::mem::take(&mut ready.suppressed));
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        self.placements.push(kept.keep(ready));
     }
 }
 
@@ -2515,7 +2612,7 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
 
     let base_y = base_ground_y(editor, args, placement);
     let rotate_props: fn(&Value, u8) -> Value = match landmark.model {
-        Source::Drawing(_) => rotate_drawing_props,
+        Source::Drawing { .. } => rotate_drawing_props,
         _ => rotate_props,
     };
     // Block states rotate in quarter turns only. Doing it once per palette
@@ -2551,7 +2648,7 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
     // Columns reaching the ground layer carry load; roof spans do not. A drawing is a whole
     // building, so what starts above its ground layer hangs: an awning gets no stilts.
     let bury_below = match landmark.model {
-        Source::Drawing(_) => landmark.ground_y,
+        Source::Drawing { .. } => landmark.ground_y,
         _ => landmark.ground_y + 2,
     };
 
@@ -2728,7 +2825,7 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
 
     if placed > 0 {
         let credits = match landmark.model {
-            Source::Drawing(drawing) => drawing.credits.as_str(),
+            Source::Drawing { credits, .. } => credits,
             _ => "",
         };
         println!(
@@ -3093,7 +3190,7 @@ fn ground_samples<'a>(
     );
     // A drawing stands on the ground under its own footing.
     let (footing, grid) = match landmark.model {
-        Source::Drawing(drawing) => (drawing.footing.as_slice(), 0),
+        Source::Drawing { run, .. } => (run.footing.as_slice(), 0),
         _ => (&[][..], SAMPLES + 1),
     };
     let footing = footing.iter().map(move |&(x, z)| {
@@ -4423,7 +4520,7 @@ mod tests {
         let files = LANDMARKS.iter().flat_map(|l| {
             let model = match l.model {
                 Source::Schem(b) | Source::SchemOnTerrain(b) | Source::Terrain(b) => Some(b),
-                Source::Built(_) | Source::OnTerrain(_) | Source::Drawing(_) => None,
+                Source::Built(_) | Source::OnTerrain(_) | Source::Drawing { .. } => None,
             };
             [model, l.shared_walls]
                 .into_iter()
@@ -4670,6 +4767,11 @@ mod tests {
         }
     }
 
+    /// `d` judged on flat ground.
+    fn judged(d: &Drawing, args: &Args, llbbox: LLBBox) -> Result<ReadyDrawing, String> {
+        LandmarkPrescan::default().judge_drawing(d, &[], llbbox, args, |_, _| 0)
+    }
+
     // At the drawing's own turn and at each quarter turn from it every block lands on its own
     // cell, turned about the origin's cell, with its state turned as far.
     #[test]
@@ -4682,10 +4784,7 @@ mod tests {
             let args = world_turned(CHELSEA_BBOX, rotation);
             let drawing = drawing_of(&schem, size, turn, "turnable");
             let mut landmarks = LandmarkPrescan::default();
-            let ready = landmarks
-                .judge_drawing(&drawing, &[], llbbox, &args, |_, _| 0)
-                .unwrap();
-            landmarks.add_drawing(ready);
+            landmarks.add_drawing(judged(&drawing, &args, llbbox).unwrap());
             let (x0, z0) = (
                 landmarks.placements[0].world_x,
                 landmarks.placements[0].world_z,
@@ -4822,7 +4921,7 @@ mod tests {
         );
         for size in [[257, 2, 3], [5, 385, 3]] {
             let big = Drawing { size, ..d };
-            assert_eq!(judge(&big, &args, &flat), "its size is not a building's");
+            assert!(judge(&big, &args, &flat).contains("not a building's"));
         }
     }
 
@@ -4849,8 +4948,76 @@ mod tests {
         gz.write_all(&nbt).unwrap();
         gz.finish().unwrap();
         let d = drawing_of(&full, size, -29.0, "full");
-        let ready = LandmarkPrescan::default().judge_drawing(&d, &[], llbbox, &args, |_, _| 0);
-        assert!(ready.map(|_| ()).unwrap_err().contains("unpacks"));
+        assert!(judged(&d, &args, llbbox).err().unwrap().contains("unpacks"));
+    }
+
+    // Only placed drawings are kept, each file once, within a bound.
+    #[test]
+    fn placed_drawings_are_kept_by_their_checksum_and_within_a_bound() {
+        let (schem, size, _) = turnable();
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let kept_file = |sum: &str| {
+            let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            kept.files.iter().any(|(s, _)| s == sum)
+        };
+        let judged_only = drawing_of(&schem, size, -29.0, "judged only");
+        assert!(judged(&judged_only, &args, llbbox).is_ok());
+        assert!(!kept_file("judged only"));
+        let mut kept = Kept::default();
+        let one = drawing_of(&schem, size, -29.0, "one file");
+        let other_entry = Drawing {
+            name: "another entry",
+            ..drawing_of(&schem, size, -29.0, "one file")
+        };
+        for d in [&one, &other_entry, &one] {
+            let ready = judged(d, &args, llbbox).unwrap();
+            assert!(kept.has_room(&ready, MAX_KEPT));
+            kept.keep(ready);
+        }
+        assert_eq!((kept.files.len(), kept.landmarks.len()), (1, 2));
+        let third = drawing_of(&schem, size, -29.0, "third file");
+        let ready = judged(&third, &args, llbbox).unwrap();
+        assert!(!kept.has_room(&ready, kept.bytes + 100));
+        assert!(kept.has_room(&ready, kept.bytes + ready.run.bytes() + 4096));
+        let mut landmarks = LandmarkPrescan::default();
+        landmarks.add_drawing(ready);
+        assert!(kept_file("third file"));
+    }
+
+    // A refused drawing leaves no block name behind: names are taken only for one placed.
+    #[test]
+    fn a_refused_drawing_names_no_block() {
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let mut bedrock = world_turned(CHELSEA_BBOX, -29.0);
+        bedrock.bedrock = true;
+        let cells = [
+            ([0i16, 0, 0], "minecraft:stone"),
+            ([1, 0, 0], "minecraft:target"),
+        ];
+        let schem = crate::structures::schematic::test_schem([2, 1, 1], &cells);
+        let d = drawing_of(&schem, [2, 1, 1], -29.0, "target");
+        assert_eq!(
+            judged(&d, &bedrock, llbbox).err().as_deref(),
+            Some(BEYOND_TABLE)
+        );
+        let states: Vec<String> = (0..300)
+            .map(|i| format!("minecraft:oak_sign[rotation={}]", i % 16))
+            .chain((0..300).map(|i| format!("minecraft:stone_brick_wall[east=low,up={i}]")))
+            .collect();
+        let mut cells: Vec<([i16; 3], &str)> = vec![([0, 0, 0], "minecraft:target")];
+        let at = |i: usize| [(i % 200) as i16, 0, (i / 200) as i16];
+        cells.extend(
+            states
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (at(i + 1), s.as_str())),
+        );
+        let wide = crate::structures::schematic::test_schem([200, 1, 4], &cells);
+        let d = drawing_of(&wide, [200, 1, 4], -29.0, "too many states");
+        assert!(judged(&d, &args, llbbox).is_err());
+        assert!(!crate::block_definitions::Block::is_drawn("target"));
     }
 
     // A block of the game the table lacks goes into a Java world for the newest version under
@@ -4867,8 +5034,7 @@ mod tests {
         let args = world_turned(CHELSEA_BBOX, 61.0);
         let d = drawing_of(&schem, [3, 1, 1], -29.0, "purpur");
         let mut landmarks = LandmarkPrescan::default();
-        let ready = landmarks.judge_drawing(&d, &[], llbbox, &args, |_, _| 0);
-        landmarks.add_drawing(ready.unwrap());
+        landmarks.add_drawing(judged(&d, &args, llbbox).unwrap());
         let (x0, z0) = (
             landmarks.placements[0].world_x,
             landmarks.placements[0].world_z,
@@ -4900,7 +5066,7 @@ mod tests {
         let mut bedrock = world_turned(CHELSEA_BBOX, 61.0);
         bedrock.bedrock = true;
         for args in [older, bedrock] {
-            let left = landmarks.judge_drawing(&d, &[], llbbox, &args, |_, _| 0);
+            let left = judged(&d, &args, llbbox);
             assert_eq!(left.err().as_deref(), Some(BEYOND_TABLE));
         }
     }
