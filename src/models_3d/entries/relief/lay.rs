@@ -676,7 +676,6 @@ impl Plan {
             .map(|(si, seg)| {
                 (0..seg.cols.len())
                     .filter(|&j| owner.get(&seg.cols[j]).map(|o| o.0) == Some(si))
-                    .filter(|&j| in_span(relief.span, seg.s[j]))
                     .collect()
             })
             .collect();
@@ -701,7 +700,7 @@ impl Plan {
         };
         let shares: Vec<Option<usize>> = (0..relief.columns).map(nearest).collect();
         for (si, seg) in with_cols.iter().enumerate() {
-            let keep = keeps[si].clone();
+            let keep = &keeps[si];
             if keep.is_empty() {
                 continue;
             }
@@ -723,11 +722,7 @@ impl Plan {
                     false => r,
                 }
             };
-            if keep.is_empty() || r.is_empty() {
-                tally.left_out_open += r.iter().filter(|&&u| facts.any_open[u]).count();
-                continue;
-            }
-            let path = lay_segment(&relief, &facts, seg, &keep, &r)?;
+            let path = lay_segment(&relief, &facts, seg, keep, &r)?;
             let shown: FnvHashSet<usize> = path.iter().map(|p| p.0).collect();
             tally.left_out_open += r
                 .iter()
@@ -1114,7 +1109,7 @@ impl Plan {
                             .rev()
                             .map(|l| (-l, relief.at(ap, y, l)))
                             .find(|&(_, l)| !is_air(relief, l));
-                        // Behind p's own window glass would show the dark inside: wall there.
+                        // Deeper than p's first set-back block any pane, q's too, shows the inside.
                         let behind = set_back.is_some_and(|(g, _)| d > g);
                         let pane = [Some(v), Some(vq), set_back.map(|s| s.1)]
                             .into_iter()
