@@ -11,6 +11,7 @@ use crate::element_processing::highways::{
     sidewalks_run_along, stamp_reach, stamps_square, surface_palette, wall_core,
 };
 use crate::element_processing::raceways::RacewayPaint;
+use crate::element_processing::traffic_lights::crossing_signalled;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 use fnv::{FnvHashMap, FnvHashSet};
 use std::collections::HashMap;
@@ -439,7 +440,7 @@ fn signal_crossings_have_lines(elements: &[ProcessedElement]) -> Option<bool> {
         let tags = element.tags();
         let crossing = tags.get("highway").map(String::as_str) == Some("crossing")
             || tags.get("footway").map(String::as_str) == Some("crossing");
-        if !crossing || !is_signalled(tags) {
+        if !crossing || !crossing_signalled(tags) {
             continue;
         }
         match tags.get("crossing:markings").map(String::as_str) {
@@ -460,13 +461,10 @@ fn is_crossing_way(tags: &HashMap<String, String>) -> bool {
 fn describes_crossing(node: &ProcessedNode) -> bool {
     let highway = node.tags.get("highway").map(String::as_str);
     highway == Some("crossing")
-        || (highway == Some("traffic_signals") && node.tags.contains_key("crossing"))
-}
-
-/// A crossing controlled by signals, in either tagging.
-fn is_signalled(tags: &HashMap<String, String>) -> bool {
-    tags.get("crossing").map(String::as_str) == Some("traffic_signals")
-        || tags.get("crossing:signals").map(String::as_str) == Some("yes")
+        || (highway == Some("traffic_signals")
+            && ["crossing", "crossing:signals", "crossing:markings"]
+                .iter()
+                .any(|k| node.tags.contains_key(*k)))
 }
 
 fn is_signal(node: &ProcessedNode) -> bool {
@@ -561,7 +559,7 @@ impl RoadMarkingIndex {
         }
         match crossing {
             Some("zebra") => Some(Some(CrossingPaint::Zebra)),
-            _ if is_signalled(tags) => Some(Some(if self.signal_crossing_lines {
+            _ if crossing_signalled(tags) => Some(Some(if self.signal_crossing_lines {
                 CrossingPaint::Lines { broken: true }
             } else {
                 CrossingPaint::Zebra
@@ -837,10 +835,10 @@ impl RoadMarkingIndex {
         let mut signal_crossings: Vec<(usize, usize, u32, u64)> = Vec::new();
         for (node_id, crossers) in &crossing_arms {
             let &(ri, ni) = &road_arms[node_id][0];
-            let signalled = is_signalled(&roads[ri].way.nodes[ni].tags)
+            let signalled = crossing_signalled(&roads[ri].way.nodes[ni].tags)
                 || crossers
                     .iter()
-                    .any(|&(ci, _)| is_signalled(&crossing_ways[ci].tags));
+                    .any(|&(ci, _)| crossing_signalled(&crossing_ways[ci].tags));
             if let (true, Some(&reach)) = (signalled, crossing_reach.get(node_id)) {
                 signal_crossings.push((ri, ni, reach, *node_id));
             }
@@ -910,7 +908,7 @@ impl RoadMarkingIndex {
                     }
                 }
                 crossing_reach.insert(node.id, reach);
-                if is_signalled(&node.tags) {
+                if crossing_signalled(&node.tags) {
                     signal_crossings.push((ri, ni, reach, node.id));
                 }
             }
