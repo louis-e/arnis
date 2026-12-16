@@ -1081,10 +1081,11 @@ impl Plan {
                     .take_while(|&j| !is_full(name_of(relief, relief.at(aq, y, -j))))
                     .count() as i32
             };
-            // Beside the street and q's recess, behind p's own, never past the relief's depth.
+            // Beside the street and q's recess, not in p's own drawn recess, never past the depth.
             let own = |y: usize| {
                 (0..=-relief.d_min)
-                    .take_while(|&j| is_air(relief, relief.at(ap, y, -j)))
+                    .map(|j| relief.at(ap, y, -j))
+                    .take_while(|&v| v != 0 && !is_full(name_of(relief, v)) && !glass(v))
                     .count() as i32
             };
             let deepest = (0..top).map(|y| k + seen(y) - 1).max().unwrap_or(k).max(k);

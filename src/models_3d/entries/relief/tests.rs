@@ -1353,3 +1353,32 @@ fn a_window_behind_a_railing_is_no_way_through_and_a_door_up_a_step_is() {
         assert!(!w.contains_key(&(c, 10 + y, t - 2)), "{y}");
     }
 }
+
+#[test]
+fn a_recess_behind_a_thin_face_stays_and_rows_left_to_the_generator_are_closed() {
+    let layers = (D[1] - D[0] + 1) as usize;
+    let at = |u: usize, y: usize, d: i32| ((u + 1) * ROWS + y) * layers + (d - D[0]) as usize;
+    // A slab face, the recess behind it, glass at its back.
+    let mut cells = front_cells(10, 1, AIR_V);
+    for y in 2..6 {
+        cells[at(4, y, 0)] = SLAB;
+        cells[at(4, y, -1)] = AIR_V;
+        cells[at(4, y, -2)] = GLASS;
+    }
+    let (w, c, t) = laid_at_a_step(&cells);
+    for y in 2..6 {
+        assert!(!w.contains_key(&(c, 10 + y, t - 1)), "{y}");
+    }
+    // Rows the relief leaves to the generator, over a full ground row.
+    let mut cells = front_cells(10, 1, AIR_V);
+    for y in 0..6 {
+        for d in D[0]..=0 {
+            cells[at(4, y, d)] = if y < 2 { WALL } else { 0 };
+        }
+    }
+    let (w, c, t) = laid_at_a_step(&cells);
+    for y in 2..6 {
+        assert!(w.contains_key(&(c, 10 + y, t - 1)), "{y}");
+        assert!(w.contains_key(&(c, 10 + y, t - 2)), "{y}");
+    }
+}
