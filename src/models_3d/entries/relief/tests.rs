@@ -1280,6 +1280,16 @@ fn a_window_pair_across_a_two_deep_join_shows_no_backing_and_both_panes() {
             );
         }
     }
+    // Where the drawing's own raster stepped one there, the join's step still spreads.
+    let planes: Vec<&str> = (0..columns)
+        .map(|u| if u < 9 { "0" } else { "1" })
+        .collect();
+    let zeros = format!("\"plane\": [{}]", vec!["0"; columns].join(","));
+    let text = text.replacen(&zeros, &format!("\"plane\": [{}]", planes.join(",")), 1);
+    let r = Relief::read(&gz(&text), true).unwrap();
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    let t = |c: i32| p.shown().iter().find(|s| s.c == c).unwrap().t;
+    assert!((t(109) - t(110)).abs() <= 1, "{:?}", p.shown());
 }
 
 #[test]

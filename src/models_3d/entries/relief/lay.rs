@@ -753,7 +753,7 @@ impl Plan {
             let piece = |s: Shown| lines.get(&s.c).map(|l| l.2);
             if (a.t - b.t).abs() != 2
                 || piece(a) == piece(b)
-                || relief.plane[a.u] != relief.plane[b.u]
+                || b.t - a.t == relief.plane[b.u] - relief.plane[a.u]
                 || relief.jog[a.u] != relief.jog[b.u]
                 || !opening(a, b)
                 || shown[i].t != a.t
@@ -1092,7 +1092,7 @@ impl Plan {
                 } else {
                     top
                 };
-                for y in 0..top {
+                for (y, &walk) in walk_through.iter().enumerate().take(top) {
                     let (v, vq) = (face(y), relief.at(aq, y, 0));
                     let wy = base + y as i32;
                     let open = d < k || d - k < seen(y);
@@ -1101,7 +1101,7 @@ impl Plan {
                     }
                     if is_full(name_of(relief, v)) {
                         put(&mut out, &mut set, (x, wy, z), turned(relief, v, f.q, 0));
-                    } else if walk_through[y] {
+                    } else if walk {
                         // Behind a door or an arch the way stays open.
                     } else if open || d >= 2 {
                         // In glass where a window runs on, else the wall's block: no inside shows.
