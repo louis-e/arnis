@@ -1037,8 +1037,19 @@ impl Plan {
                 .rev()
                 .find(|&y| !is_air(relief, face(y)))
                 .map_or(0, |y| y + 1);
-            // Never past the relief's own depth into the building.
-            for d in 1..=k.min(-relief.d_min) {
+            let glass = |v: u16| name_of(relief, v).contains("glass");
+            // How many layers from q's face back one can see through: its recess or window.
+            let seen = |y: usize| {
+                (0..=-relief.d_min)
+                    .take_while(|&j| {
+                        let v = relief.at(aq, y, -j);
+                        is_air(relief, v) || glass(v)
+                    })
+                    .count() as i32
+            };
+            // Beside the street and beside q's recess, never past the relief's own depth.
+            let deepest = (0..top).map(|y| k + seen(y) - 1).max().unwrap_or(k).max(k);
+            for d in 1..=deepest.min(-relief.d_min) {
                 let (x, z) = f.cell(p.c, p.t - d);
                 // Over the eave a cell closes the parapet's end; deeper it stood as a strip.
                 let top = if d > 1 {
@@ -1049,16 +1060,34 @@ impl Plan {
                 for y in 0..top {
                     let (v, vq) = (face(y), relief.at(aq, y, 0));
                     let wy = base + y as i32;
-                    let glass = |v: u16| name_of(relief, v).contains("glass");
+                    let open = d < k || d - k < seen(y);
+                    if d > k && !open {
+                        continue;
+                    }
                     if is_full(name_of(relief, v)) {
-                        out.push(((x, wy, z), turned(relief, v, f.q, 0)));
-                    } else if glass(v) && (d < k || glass(vq) || is_air(relief, vq)) {
-                        // A window across the step or open to its side: its glass follows.
                         out.push(((x, wy, z), turned(relief, v, f.q, 0)));
                     } else if walk_through(y) {
                         // Behind a door or an arch the way stays open.
-                    } else if (d >= 2 || d < k || is_air(relief, vq)) && air_at(&out, x, wy, z) {
-                        out.push(((x, wy, z), Some(relief.wall.clone())));
+                    } else if open || d >= 2 {
+                        // Closed in glass where a window of either column runs on, else in the
+                        // wall's block, so no recess or window shows the inside of the building.
+                        let set_back = (relief.d_min..0)
+                            .rev()
+                            .map(|l| relief.at(ap, y, l))
+                            .find(|&l| !is_air(relief, l));
+                        let pane = [Some(v), Some(vq), set_back]
+                            .into_iter()
+                            .flatten()
+                            .find(|&g| glass(g));
+                        match pane {
+                            Some(g) if glass(v) || air_at(&out, x, wy, z) => {
+                                out.push(((x, wy, z), turned(relief, g, f.q, 0)));
+                            }
+                            None if air_at(&out, x, wy, z) => {
+                                out.push(((x, wy, z), Some(relief.wall.clone())));
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }

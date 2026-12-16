@@ -985,7 +985,7 @@ fn a_window_recess_at_a_step_is_closed_and_an_arch_from_the_ground_stays_open() 
     let (front, nodes, ring) = wall(10.0, 0.0);
     let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
     let (c0, t0) = (p.shown()[0].c, p.shown()[0].t);
-    let ts = [0, 0, -2, -3, -3, -3, -3, -3, -3, -3];
+    let ts = [0, 0, -1, -2, -2, -2, -2, -2, -2, -2];
     let shown = (0..10)
         .map(|u| Shown {
             c: c0 + u as i32,
@@ -999,7 +999,13 @@ fn a_window_recess_at_a_step_is_closed_and_an_arch_from_the_ground_stays_open() 
             assert!(!w.contains_key(&(c0 + 1, 10 + y, t0 - d)), "arch {y} {d}");
         }
     }
+    // The pier's side beside the recess next to it is closed as deep as the recess goes.
+    for y in 3..7 {
+        assert!(w.contains_key(&(c0 + 1, 10 + y, t0 - 2)), "pier {y}");
+    }
+    // Beside the further window, seen through it, the recess is closed in the window's glass.
     for y in 2..7 {
-        assert!(w.contains_key(&(c0 + 2, 10 + y, t0 - 3)), "recess {y}");
+        let cell = w.get(&(c0 + 2, 10 + y, t0 - 2)).map(String::as_str);
+        assert_eq!(cell, Some("glass"), "{y}");
     }
 }
