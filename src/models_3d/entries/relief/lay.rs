@@ -1006,13 +1006,10 @@ impl Plan {
                 .find(|&y| !is_air(relief, face(y)))
                 .map_or(0, |y| y + 1);
             let glass = |v: u16| name_of(relief, v).contains("glass");
-            // How many layers from q's face back one can see through: its recess or window.
+            // How many layers from q's face back one can see past: a recess, a sill, a window.
             let seen = |y: usize| {
                 (0..=-relief.d_min)
-                    .take_while(|&j| {
-                        let v = relief.at(aq, y, -j);
-                        is_air(relief, v) || glass(v)
-                    })
+                    .take_while(|&j| !is_full(name_of(relief, relief.at(aq, y, -j))))
                     .count() as i32
             };
             // Beside the street and beside q's recess, never past the relief's own depth.

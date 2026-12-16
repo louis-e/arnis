@@ -1046,3 +1046,34 @@ fn a_wider_relief_on_a_front_of_several_nodes_still_lays_every_wall_column() {
         assert!(!p.tally.exact);
     }
 }
+
+#[test]
+fn a_window_set_behind_a_sill_beside_a_step_shows_no_inside() {
+    let mut cells = front_cells(10, 1, AIR_V);
+    let layers = (D[1] - D[0] + 1) as usize;
+    let at = |u: usize, y: usize, d: i32| ((u + 1) * ROWS + y) * layers + (d - D[0]) as usize;
+    // A slab before the glass, the glass a layer back, nothing of the relief's behind it.
+    for u in (0..10).filter(|u| u % 4 >= 2) {
+        for y in 2..7 {
+            cells[at(u, y, 0)] = SLAB;
+            cells[at(u, y, -1)] = GLASS;
+        }
+    }
+    let r = Relief::read(&gz(&relief_text_cells(10, 10.0, 10.0, "", &cells)), true).unwrap();
+    let (front, nodes, ring) = wall(10.0, 0.0);
+    let p = Plan::new(Arc::new(r), &front, &nodes, &ring).unwrap();
+    let (c0, t0) = (p.shown()[0].c, p.shown()[0].t);
+    let ts = [0, 0, -1, -1, -1, -1, -1, -1, -1, -1];
+    let shown = (0..10)
+        .map(|u| Shown {
+            c: c0 + u as i32,
+            u,
+            t: t0 + ts[u],
+        })
+        .collect();
+    let w = laid(&p.with_shown(shown));
+    // Seen through the window's glass, the pier's side is closed as deep as the glass stands.
+    for y in 2..7 {
+        assert!(w.contains_key(&(c0 + 1, 10 + y, t0 - 2)), "{y}");
+    }
+}
