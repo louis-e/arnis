@@ -226,11 +226,15 @@ impl Entry {
         if !(1..=MAX_ID).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("its id is not 1 to 64 printable characters".to_string());
         }
+        let mut notes = Vec::new();
         // Cleaned here, so that no line of a run prints what the list wrote as it stands.
         let name = match &v["name"] {
             Value::String(name) if !shown(name).trim().is_empty() => shown(name),
             Value::Null => id.to_string(),
-            _ => return Err("its name is no text".to_string()),
+            _ => {
+                notes.push("its name is left out".to_string());
+                id.to_string()
+            }
         };
         let listed = v["replaces"].as_array().map_or(&[][..], Vec::as_slice);
         if listed.is_empty() || listed.len() > MAX_REPLACED {
@@ -249,7 +253,6 @@ impl Entry {
             }
         }
         let anchor = place(&v["anchor"]["lat"], &v["anchor"]["lon"])?;
-        let mut notes = Vec::new();
         let mut values = Vec::new();
         match &v["values"] {
             Value::Null => {}
@@ -261,7 +264,7 @@ impl Entry {
                     }
                 }
             }
-            _ => return Err("its values are no list of records".to_string()),
+            _ => notes.push("its values are left out".to_string()),
         }
         let drawing = match &v["drawing"] {
             Value::Null => None,
@@ -277,21 +280,24 @@ impl Entry {
                 for credit in listed {
                     let text = credit["text"].as_str().map(str::trim).unwrap_or_default();
                     let url = match &credit["url"] {
-                        Value::Null => None,
-                        Value::String(url) if web_address(url) => Some(url.clone()),
-                        _ => return Err("a credit of it has no web address".to_string()),
+                        Value::Null => Some(None),
+                        Value::String(url) if web_address(url) => Some(Some(url.clone())),
+                        _ => None,
                     };
-                    if text.is_empty() {
-                        return Err("a credit of it says nothing".to_string());
+                    match url.filter(|_| !text.is_empty()) {
+                        Some(url) => credits.push(Credit {
+                            text: text.to_string(),
+                            url,
+                        }),
+                        None => notes.push("a credit of it is left out".to_string()),
                     }
-                    credits.push(Credit {
-                        text: text.to_string(),
-                        url,
-                    });
                 }
             }
-            _ => return Err("its credits are no list".to_string()),
+            _ => notes.push("its credits are left out".to_string()),
         }
+        // One line a cause, however often it comes.
+        notes.sort();
+        notes.dedup();
         let entry = Entry {
             id: id.to_string(),
             name,
@@ -478,8 +484,12 @@ fn seed() -> Entries {
 }
 
 fn the_api() -> Api {
+    api_of(home())
+}
+
+fn api_of(home: &Home) -> Api {
     Api {
-        url: format!("{}{LIST_NAME}", home().base),
+        url: format!("{}{LIST_NAME}", home.base),
         deadline: DEADLINE,
         known: seed().summary().count,
         kind: &ENTRIES,

@@ -112,9 +112,7 @@ fn present(list: &Entries, elements: &[ProcessedElement]) -> BTreeMap<usize, Vec
     present
 }
 
-/// Places the drawings of the entries whose buildings stand in the area and fit this world,
-/// after the landmarks already in `landmarks`, and says which buildings go by their values.
-/// `ground` gives a column's ground level.
+/// Places the fitting drawings of the area's entries and says which buildings go by their values.
 pub fn prescan(
     elements: &[ProcessedElement],
     llbbox: LLBBox,
@@ -182,7 +180,7 @@ fn prescan_with(
         let name = shown(&entry.name);
         if valued.contains(entry.id.as_str()) {
             out.held.extend(keys);
-            println!(
+            say(format!(
                 "  Built {} from the values of its building entry{}{}",
                 name.bright_white().bold(),
                 why.map_or(String::new(), |why| format!(
@@ -190,9 +188,9 @@ fn prescan_with(
                     shown(&why)
                 )),
                 credits(entry)
-            );
+            ));
         } else if let Some(why) = why.filter(|why| !UNFIT.contains(&why.as_str())) {
-            println!("  Left the drawing of {name} out: {}", shown(&why));
+            say(format!("  Left the drawing of {name} out: {}", shown(&why)));
         }
     }
     out
@@ -268,6 +266,22 @@ fn draw(
         }
     }
     ready.map(|ready| landmarks.add_drawing(ready))
+}
+
+/// Prints `line` once in a run, however often its cause comes up; whether it printed.
+fn say(line: String) -> bool {
+    static SAID: std::sync::Mutex<(u64, Vec<String>)> = std::sync::Mutex::new((0, Vec::new()));
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let run = crate::net::run_number();
+    if said.0 != run {
+        *said = (run, Vec::new());
+    }
+    let new = !said.1.contains(&line);
+    if new {
+        println!("{line}");
+        said.1.push(line);
+    }
+    new
 }
 
 /// Fetches the drawings a run of this area would ask for, for a run that only fills the caches.

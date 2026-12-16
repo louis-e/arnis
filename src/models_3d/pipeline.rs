@@ -16,9 +16,7 @@ pub struct Models3dPipeline {
 }
 
 impl Models3dPipeline {
-    /// `already_suppressed` holds elements a landmark model already claims, `held` those a
-    /// building entry leaves to the generator: no model takes either, and only the first
-    /// are suppressed.
+    /// No model takes what a landmark claims or an entry holds; only the former is suppressed.
     pub fn prescan(
         elements: &[ProcessedElement],
         args: &Args,

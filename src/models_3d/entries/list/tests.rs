@@ -51,7 +51,7 @@ fn the_built_in_list_reads_and_is_asked_for_at_the_projects_address() {
     let seed = seed();
     assert_eq!((seed.fault.as_ref(), seed.notes.len()), (None, 0));
     assert!(seed.time().is_some());
-    let api = the_api();
+    let api = api_of(&home_of(None));
     let url = reqwest::Url::parse(&api.url).unwrap();
     assert_eq!(
         (url.scheme(), url.host_str(), url.path()),
@@ -136,10 +136,10 @@ fn a_value_this_build_does_not_know_is_ignored() {
     assert_eq!(record.window_surround.as_deref(), Some("awnings"));
     assert_eq!(record.entry.as_deref(), Some("Q1"));
     assert_eq!(record.anchor, Some([55.68, 12.58]), "the entry's anchor");
-    // Values for a building the entry does not replace are left out, the entry stays.
+    // Values for a building the entry does not replace are left out, the entry stays; one note.
     let other = r#", "values": [{"osm": "way/9", "levels": 5}, {"levels": 2}, 7]"#;
     let list = read(&[entry("Q1", 1, other)]);
-    assert_eq!((list.entries[0].values.len(), list.notes.len()), (0, 3));
+    assert_eq!((list.entries[0].values.len(), list.notes.len()), (0, 1));
 }
 
 #[test]
@@ -148,7 +148,6 @@ fn an_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
     let many: Vec<String> = (1..=65)
         .map(|i| format!(r#"{{"type": "way", "id": {i}}}"#))
         .collect();
-    let credits: Vec<&str> = vec![r#"{"text": "c"}"#; 17];
     let with = |field: &str, value: &str| {
         let whole = entry("Q9", 9, "");
         let from = whole.find(&format!(r#""{field}""#)).unwrap();
@@ -165,7 +164,6 @@ fn an_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
         (with("id", &format!(r#""{long}""#)), "its id"),
         (with("id", r#""""#), "its id"),
         (with("id", "7"), "its id"),
-        (with("name", "7"), "its name"),
         (with("replaces", "[]"), "it replaces no element"),
         (
             with("replaces", &format!("[{}]", many.join(","))),
@@ -186,23 +184,6 @@ fn an_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
         (with("anchor", r#"{"lat": 91, "lon": 2}"#), "no place"),
         (with("anchor", r#"{"lat": "1", "lon": 2}"#), "no number"),
         (with("anchor", "[1, 2]"), "no number"),
-        (entry("Q9", 9, r#", "values": {"levels": 2}"#), "its values"),
-        (
-            entry("Q9", 9, r#", "credits": [{"text": " "}]"#),
-            "says nothing",
-        ),
-        (
-            entry(
-                "Q9",
-                9,
-                r#", "credits": [{"text": "c", "url": "javascript:alert(1)"}]"#,
-            ),
-            "no web address",
-        ),
-        (
-            entry("Q9", 9, &format!(r#", "credits": [{}]"#, credits.join(","))),
-            "its credits",
-        ),
         (entry("Q1", 9, ""), "listed twice"),
         (entry("Q9", 1, ""), "an earlier entry"),
         ("7".to_string(), "no level"),
@@ -225,6 +206,62 @@ fn an_entry_that_does_not_hold_is_left_out_and_the_rest_is_read() {
     let list = read(&[bare]);
     assert_eq!(list.entries[0].name, "Q4");
     assert_eq!(list.entry_for("relation", 4), Some(0));
+}
+
+// Where the entry is safe without a field, only that field goes, and each cause is noted once.
+#[test]
+fn a_field_that_does_not_hold_is_left_out_and_the_entry_stays() {
+    let good = r#"{"text": "Photo: A. Person (CC BY-SA 4.0)", "url": "https://example.org/p"}"#;
+    let records: Vec<String> = (0..65)
+        .map(|_| r#"{"osm": "way/9", "levels": 2}"#.to_string())
+        .collect();
+    let credits = vec![good; 17].join(",");
+    for (extra, why, values, kept) in [
+        (r#", "name": 7"#.to_string(), "its name", 0, 0),
+        (
+            r#", "values": {"levels": 2}"#.to_string(),
+            "its values",
+            0,
+            0,
+        ),
+        (
+            format!(r#", "values": [{}]"#, records.join(",")),
+            "its values",
+            0,
+            0,
+        ),
+        (
+            r#", "credits": "Photo: A. Person""#.to_string(),
+            "its credits",
+            0,
+            0,
+        ),
+        (format!(r#", "credits": [{credits}]"#), "its credits", 0, 0),
+        (
+            format!(
+                r#", "credits": [{good}, {{"text": " "}}, {{"text": "c", "url": "javascript:x"}}, {{"text": 4}}]"#
+            ),
+            "a credit of it",
+            0,
+            1,
+        ),
+        (
+            r#", "values": [{"osm": "way/9", "levels": 5}], "drawing": 7"#.to_string(),
+            "its drawing",
+            1,
+            0,
+        ),
+    ] {
+        let whole = entry("Q9", 9, "").replace(r#""name": "House Q9", "#, "");
+        let list = read(&[whole.replace(r#""level": 1"#, &format!(r#""level": 1{extra}"#))]);
+        let ids: Vec<&str> = list.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["Q9"], "{extra}");
+        assert_eq!(list.notes.len(), 1, "{extra}: {:?}", list.notes);
+        assert!(list.notes[0].contains(why), "{} for {extra}", list.notes[0]);
+        let e = &list.entries[0];
+        assert_eq!((e.values.len(), e.credits.len()), (values, kept), "{extra}");
+        assert_eq!(e.name, "Q9");
+    }
 }
 
 // Nothing the list writes is printed as it stands: names and its format are cleaned and cut.

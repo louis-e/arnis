@@ -23,10 +23,7 @@
 //! }]}
 //! ```
 //!
-//! `ignore` is how a record that knows better than the map says so: the keys it lists, of those
-//! in [`IGNORABLE`] and the wall's material keys, are taken off the building before anything
-//! is written. `eave_m` is written as the building's `height`, with a mapped `roof:height`
-//! added, and brings the record's `levels` along as mapped tags, ahead of the laser and Overture.
+//! `ignore` takes those mapped tags off first; `eave_m` becomes `height`, ahead of the laser.
 //!
 //! `cls` is an OSM material word or a material class of the detail format
 //! (`stone_ashlar`, `roof_clay_tile`, ...), `rgb` a hex colour or colour name,

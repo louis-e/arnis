@@ -1,7 +1,4 @@
-//! Building entries: how to build single real buildings, from a list the project publishes.
-//! An entry carries values, which the generator builds its building from at any turn of the
-//! world, and may carry a drawing, the whole building as blocks, which is fetched and placed
-//! only where the world's turn fits it. Nothing of it can hold up or fail a run.
+//! Building entries: single real buildings from a published list, by values or by a drawing.
 
 mod drawing;
 mod list;

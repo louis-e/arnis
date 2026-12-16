@@ -596,6 +596,13 @@ fn a_drawing_whose_anchor_is_off_its_building_is_left_and_the_values_stand() {
 }
 
 #[test]
+fn a_line_is_said_once_in_a_run() {
+    let line = "  Left the drawing of a test's own house out: it is said once".to_string();
+    assert!(say(line.clone()));
+    assert!(!say(line));
+}
+
+#[test]
 fn no_test_asks_the_projects_host_and_an_empty_list_does_nothing() {
     let schem = house("minecraft:glass");
     let home = "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/";
