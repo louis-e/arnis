@@ -187,22 +187,34 @@ pub(in crate::models_3d) struct Turns {
     /// Whether a request is under way, and when the last one ended.
     state: Mutex<(bool, Option<Instant>)>,
     freed: Condvar,
+    /// A file by which the processes of this machine keep the gap between them too.
+    across: Option<fn() -> PathBuf>,
 }
 
 static TURNS: Turns = Turns::new();
 
-struct Turn<'a>(&'a Turns);
+pub(in crate::models_3d) struct Turn<'a>(&'a Turns);
 
 impl Turns {
     pub(in crate::models_3d) const fn new() -> Turns {
         Turns {
             state: Mutex::new((false, None)),
             freed: Condvar::new(),
+            across: None,
+        }
+    }
+
+    /// Turns kept a gap apart across the processes of this machine as well, by `file`.
+    pub(in crate::models_3d) const fn across(file: fn() -> PathBuf) -> Turns {
+        Turns {
+            state: Mutex::new((false, None)),
+            freed: Condvar::new(),
+            across: Some(file),
         }
     }
 
     /// The next turn, if it starts before `until`.
-    fn take(&self, gap: Duration, until: Instant) -> Option<Turn<'_>> {
+    pub(in crate::models_3d) fn take(&self, gap: Duration, until: Instant) -> Option<Turn<'_>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         while state.0 {
             let left = until.checked_duration_since(Instant::now())?;
@@ -219,8 +231,56 @@ impl Turns {
         state.0 = true;
         drop(state);
         std::thread::sleep(start.saturating_duration_since(Instant::now()));
-        Some(Turn(self))
+        let turn = Turn(self);
+        match self.across {
+            Some(file) if !paced(&file(), gap, until) => None,
+            _ => Some(turn),
+        }
     }
+}
+
+/// Waits out `gap` after the last request any process noted in `path`, noting this one; false past `until`.
+fn paced(path: &Path, gap: Duration, until: Instant) -> bool {
+    use fs2::FileExt;
+    use std::io::{Read, Seek, Write};
+    let _ = path.parent().map(fs::create_dir_all);
+    let open = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path);
+    // Without the file, or without locks on this disk, only the process's own gap holds.
+    let Ok(mut file) = open else {
+        return true;
+    };
+    loop {
+        match file.try_lock_exclusive() {
+            Ok(()) => break,
+            Err(e) if !crate::models_3d::published::contended(&e) => return true,
+            Err(_) if Instant::now() >= until => return false,
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    let now_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64)
+    };
+    let mut last = String::new();
+    let _ = file.rewind().and_then(|_| file.read_to_string(&mut last));
+    let next = (last.trim().parse::<u64>().unwrap_or(0)).saturating_add(gap.as_millis() as u64);
+    // A clock that went back waits one gap at most.
+    let wait = Duration::from_millis(next.saturating_sub(now_ms())).min(gap);
+    if Instant::now() + wait > until {
+        return false;
+    }
+    std::thread::sleep(wait);
+    let _ = file.set_len(0);
+    let _ = file
+        .rewind()
+        .and_then(|_| file.write_all(now_ms().to_string().as_bytes()));
+    true
 }
 
 impl Drop for Turn<'_> {
@@ -384,6 +444,8 @@ pub(in crate::models_3d) struct Rules<'a> {
     pub end: Option<Instant>,
     /// Whether the catalogue's line of a run counts it.
     pub tallied: bool,
+    /// The User-Agent the host is sent, in place of the client's own.
+    pub agent: Option<&'a str>,
 }
 
 /// A catalogue download's rules but for `host`, `budget` and `end`.
@@ -399,6 +461,7 @@ fn catalogue_rules(host: &Host, budget: Duration, end: Option<Instant>) -> Rules
         gap: GAP,
         end,
         tallied: true,
+        agent: None,
     }
 }
 
@@ -540,6 +603,9 @@ fn download(entry: &Listed, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>
     };
     let deadline = Instant::now() + rules.budget;
     let mut request = client.get(entry.url);
+    if let Some(agent) = rules.agent {
+        request = request.header(reqwest::header::USER_AGENT, agent);
+    }
     if let Some(head) = rules.head {
         request = request.timeout(head);
     }
@@ -618,6 +684,11 @@ pub(in crate::models_3d) mod tests {
     /// Hands each connection on a local port, with the path it asks for, to `answer`; the
     /// base URL.
     pub fn serve_with(answer: impl Fn(&str, &mut TcpStream) + Send + 'static) -> String {
+        serve_heads(move |path, _, s| answer(path, s))
+    }
+
+    /// `serve_with`, the request's head handed on too.
+    pub fn serve_heads(answer: impl Fn(&str, &str, &mut TcpStream) + Send + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         std::thread::spawn(move || {
@@ -627,7 +698,7 @@ pub(in crate::models_3d) mod tests {
                 let n = s.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
-                answer(&path, &mut s);
+                answer(&path, &req, &mut s);
             }
         });
         base
@@ -1160,5 +1231,35 @@ pub(in crate::models_3d) mod tests {
     fn cache_keys_are_file_names() {
         assert_eq!(cache_key("0aF9"), "0aF9");
         assert_eq!(cache_key("../a b"), "___a_b");
+    }
+
+    #[test]
+    fn requests_paced_by_one_file_start_a_gap_apart_whichever_process_makes_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("pace");
+        let gap = Duration::from_millis(120);
+        let until = Instant::now() + Duration::from_secs(10);
+        let starts = Arc::new(Mutex::new(Vec::new()));
+        let takers: Vec<_> = (0..4)
+            .map(|_| {
+                let (file, starts) = (file.clone(), starts.clone());
+                std::thread::spawn(move || {
+                    assert!(paced(&file, gap, until));
+                    starts.lock().unwrap().push(Instant::now());
+                })
+            })
+            .collect();
+        takers.into_iter().for_each(|t| t.join().unwrap());
+        let mut starts = starts.lock().unwrap().clone();
+        starts.sort();
+        for pair in starts.windows(2) {
+            assert!(
+                pair[1] - pair[0] >= gap - Duration::from_millis(15),
+                "{starts:?}"
+            );
+        }
+        // No turn is given past the deadline.
+        let soon = Instant::now() + Duration::from_secs(1);
+        assert!(!paced(&file, Duration::from_secs(30), soon));
     }
 }

@@ -1,31 +1,34 @@
-//! The list of building entries: published as one file, baked in as a seed, looked for anew at
-//! most once a day, and read so that a newer list never breaks this build.
+//! The building entries: published by square of the map and read so that a newer entry never breaks this build.
 
+use super::squares;
 use crate::building_values::Record;
-use crate::elevation::cache::write_atomic;
+use crate::coordinate_system::geographic::LLBBox;
+use crate::models_3d::catalogue::client::Turns;
 use crate::models_3d::catalogue::index::{shown, static_kind};
-use crate::models_3d::published::DEADLINE;
-use crate::models_3d::published::{current, now_secs, time_of, untimely, Api, Kind, Summary};
+use crate::models_3d::published::{now_secs, untimely};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
-/// What of the list this build may use: an entry or a drawing of a higher level is left alone.
+/// What of the entries this build may use: an entry or a drawing of a higher level is left alone.
 pub const LEVEL: u64 = 1;
-/// The list's own shape; another shape is published under another name.
+/// A square's own shape; another shape is published under another name.
 const FORMAT: u64 = 1;
-const SEED: &str = include_str!("../../../assets/building_entries.json");
-/// Where the list and its drawings are published: a branch of the repository.
-const HOME: &str = "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/";
-const LIST_NAME: &str = "building_entries.json";
+// This data is under its own terms, not the code's licence; full text: TERMS.txt at this address.
+pub(super) const HOME: &str = "https://tiles.arnisproject.com/entries/v1/";
+const TERMS: &str = "TERMS.txt";
 const DRAWINGS: &str = "files/";
-/// For whoever writes the data: another home to read the list and its drawings from, to try
+/// For whoever writes the data: another home to read the squares and their files from, to try
 /// them before they are published. Over TLS, or on this machine.
 const DEV_HOME_ENV: &str = "ARNIS_BUILDING_ENTRIES_AT";
-/// Names the list a job's coordinator took, for its pieces to read in place of their own.
+/// Names the folder where a job pins the squares its pieces read.
 pub const HELD_ENV: &str = "ARNIS_BUILDING_ENTRIES";
-const MAX_LIST_BYTES: u64 = 32 * 1024 * 1024;
+/// That folder, in the job's own.
+const PINS: &str = "building_entries";
+/// Entries are 2 to 6 KB: room for 1,400 to 4,000 buildings in one square; the bake refuses more.
+pub(super) const MAX_SQUARE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_ID: usize = 64;
 const MAX_REPLACED: usize = 64;
@@ -37,7 +40,7 @@ const MAX_BLOCKS: usize = 1024;
 
 type ElementKey = (&'static str, u64);
 
-/// A building's drawing as the list names it.
+/// A building's drawing as its entry names it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drawing {
     /// The `--rotation` of the world it was made in.
@@ -47,11 +50,11 @@ pub struct Drawing {
     pub bytes: u64,
     pub size: [i32; 3],
     pub origin: [i32; 3],
-    /// The kinds of block the list says it uses, where it says so; the file itself is checked.
+    /// The kinds of block the entry says it uses, where it says so; the file itself is checked.
     pub blocks: Vec<String>,
 }
 
-/// A building's front relief as the list names it: one file per width it is made in.
+/// A building's front relief as its entry names it: one file per width it is made in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReliefRef {
     /// The front's chain of outline nodes, left to right as seen from the street: (lat, lon).
@@ -61,7 +64,7 @@ pub struct ReliefRef {
     pub variants: Vec<Variant>,
 }
 
-/// One width of a relief: its column count, where the list gives it, and its file.
+/// One width of a relief: its column count, where the entry gives it, and its file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Variant {
     pub columns: Option<usize>,
@@ -108,19 +111,18 @@ impl Entry {
     }
 }
 
-/// A list as read: the entries this build may use, and what was left out.
+/// Entries as read: those this build may use, and what was left out.
 #[derive(Default)]
 pub struct Entries {
     pub as_of: String,
     pub entries: Vec<Entry>,
-    /// Entries of a higher level than this build's.
-    pub above: usize,
-    /// What was left out in reading it.
+    /// What was left out in reading them.
     pub notes: Vec<String>,
     /// Why it is no list, if it is none.
     fault: Option<String>,
     by_element: HashMap<ElementKey, usize>,
-    text: Option<String>,
+    /// Ids found in more than one square, a fault of the data: the first square's copy is read.
+    doubled: Vec<String>,
 }
 
 fn number(v: &Value, what: &str) -> Result<f64, String> {
@@ -507,7 +509,7 @@ impl Entries {
         for item in items {
             let id = shown(item["id"].as_str().unwrap_or("an entry"));
             match Entry::read(item, home) {
-                Ok(None) => list.above += 1,
+                Ok(None) => {}
                 Ok(Some((entry, _))) if !ids.insert(entry.id.clone()) => {
                     list.notes.push(format!("{id}: its id is listed twice"));
                 }
@@ -532,25 +534,72 @@ impl Entries {
                 Err(why) => list.notes.push(format!("{id}: {why}")),
             }
         }
-        list.text = Some(raw.to_string());
         list
+    }
+
+    /// A square's entries as read at `now`, or why none of it is taken.
+    pub(super) fn square(raw: &str, home: &str, now: u64) -> Result<Entries, String> {
+        let list = Entries::read(raw, home);
+        match list.fault.clone() {
+            Some(why) => Err(why),
+            None => match untimely(&list.as_of, now) {
+                Some(why) => Err(why.to_string()),
+                None => Ok(list),
+            },
+        }
+    }
+
+    /// Several squares' entries as one list, at most `MAX_ENTRIES`; each entry has one square.
+    pub(super) fn merged(squares: Vec<Entries>) -> Entries {
+        let mut list = Entries::default();
+        let mut ids: HashSet<String> = HashSet::new();
+        for square in squares {
+            list.as_of = list.as_of.max(square.as_of);
+            list.notes.extend(square.notes);
+            for entry in square.entries {
+                if !ids.insert(entry.id.clone()) {
+                    list.doubled.push(entry.id);
+                    continue;
+                }
+                if entry
+                    .replaces
+                    .iter()
+                    .any(|k| list.by_element.contains_key(k))
+                {
+                    list.notes.push(format!(
+                        "{}: an earlier entry replaces an element of it",
+                        entry.id
+                    ));
+                    continue;
+                }
+                if list.entries.len() == MAX_ENTRIES {
+                    list.notes
+                        .push("more entries than a run reads: the rest are left out".to_string());
+                    break;
+                }
+                for key in &entry.replaces {
+                    list.by_element.insert(*key, list.entries.len());
+                }
+                list.entries.push(entry);
+            }
+        }
+        let mut said = HashSet::new();
+        list.notes.retain(|note| said.insert(note.clone()));
+        list
+    }
+
+    /// The one line a run says about ids in more than one square, if any.
+    fn doubled_said(&self) -> Option<String> {
+        let first = self.doubled.first()?;
+        let n = self.doubled.len();
+        Some(format!(
+            "Building entries: {n} in more than one square, the first {first}; each is read from the first square"
+        ))
     }
 
     /// The entry that replaces this element.
     pub fn entry_for(&self, kind: &str, id: u64) -> Option<usize> {
         self.by_element.get(&(static_kind(kind)?, id)).copied()
-    }
-
-    fn time(&self) -> Option<u64> {
-        time_of(&self.as_of)
-    }
-
-    fn summary(&self) -> Summary {
-        Summary {
-            as_of: self.as_of.clone(),
-            count: self.entries.len() + self.above,
-            fault: self.fault.clone(),
-        }
     }
 
     /// The one line a run says about what `read` left out, if anything.
@@ -561,7 +610,7 @@ impl Entries {
     }
 }
 
-/// Where the list and its drawings are read from, and whether that is a developer's own home.
+/// Where the squares and their files are read from, and whether that is a developer's own home.
 struct Home {
     base: String,
     dev: bool,
@@ -573,7 +622,7 @@ fn home_of(dev: Option<String>) -> Home {
         false => format!("{base}/"),
     });
     match dev {
-        Some(base) if under(&base, &format!("{base}{LIST_NAME}")) => Home { base, dev: true },
+        Some(base) if under(&base, &format!("{base}{TERMS}")) => Home { base, dev: true },
         Some(base) => {
             eprintln!("{DEV_HOME_ENV}={base} is no address over TLS or on this machine: not used");
             home_of(None)
@@ -587,7 +636,21 @@ fn home_of(dev: Option<String>) -> Home {
 
 fn home() -> &'static Home {
     static AT: OnceLock<Home> = OnceLock::new();
-    AT.get_or_init(|| home_of(std::env::var(DEV_HOME_ENV).ok().filter(|v| !v.is_empty())))
+    AT.get_or_init(|| {
+        let home = home_of(std::env::var(DEV_HOME_ENV).ok().filter(|v| !v.is_empty()));
+        if let Some(line) = home.said() {
+            println!("    {line}");
+        }
+        home
+    })
+}
+
+impl Home {
+    /// The line a run says when it reads a developer's home.
+    fn said(&self) -> Option<String> {
+        self.dev
+            .then(|| format!("Building entries from {} ({DEV_HOME_ENV})", self.base))
+    }
 }
 
 /// Whether a drawing may be asked for at `url`.
@@ -600,7 +663,7 @@ pub(super) fn published(url: &str) -> bool {
     under(HOME, url)
 }
 
-/// The cache folder: the list, the note about asking for it, and the drawings by checksum.
+/// The cache folder: the squares and the notes about asking for them, and the files by checksum.
 pub(crate) fn cache_root() -> PathBuf {
     let name = match home().dev {
         true => "arnis/building_entries_dev",
@@ -611,67 +674,38 @@ pub(crate) fn cache_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("./.arnis_building_entries_cache"))
 }
 
-/// The entries' list among the published lists.
-pub(super) static ENTRIES: Kind = Kind {
-    name: "Building entries",
-    holds: "entries",
-    file: "list.json",
-    note: "list.asked.json",
-    lock: "list.lock",
-    max_bytes: MAX_LIST_BYTES,
-    may_be_empty: true,
-    read: |raw| Entries::read(raw, &home().base).summary(),
-};
+/// Least pause between two requests to the entries' host, from any process of this machine.
+pub(super) const GAP: Duration = Duration::from_millis(300);
+pub(super) static TURNS: Turns = Turns::across(pace_file);
 
-/// The list baked into this build.
-fn seed() -> Entries {
-    Entries::read(SEED, HOME)
+fn pace_file() -> PathBuf {
+    cache_root().join("pace")
 }
 
-fn the_api() -> Api {
-    api_of(home())
+/// The User-Agent of every request to the entries' host, which turns away any other.
+pub(super) fn agent() -> &'static str {
+    static AGENT: OnceLock<String> = OnceLock::new();
+    AGENT.get_or_init(crate::retrieve_data::osm_user_agent)
 }
 
-fn api_of(home: &Home) -> Api {
-    Api {
-        url: format!("{}{LIST_NAME}", home.base),
-        deadline: DEADLINE,
-        known: seed().summary().count,
-        kind: &ENTRIES,
+/// How this run asks for squares.
+fn asker<'a>(cache: &'a Path, home: &'a str) -> squares::Asker<'a> {
+    squares::Asker {
+        home,
+        cache,
+        turns: &TURNS,
+        gap: GAP,
+        deadline: crate::models_3d::published::DEADLINE,
+        step: squares::STEP_TIMEOUT,
+        now: now_secs(),
+        online: !crate::net::offline_mode(),
     }
 }
 
-/// The newer of the list on disk and the built-in one, which a later release brings.
-pub(super) fn newest(disk: Option<String>, seed: Entries, home: &str, now: u64) -> Entries {
-    let timely = |list: &Entries| {
-        list.fault.is_none() && untimely(&list.as_of, now).is_none() && list.time() >= seed.time()
-    };
-    match disk.map(|text| Entries::read(&text, home)) {
-        Some(list) if timely(&list) => {
-            if let Some(line) = list.said() {
-                println!("    {line}");
-            }
-            list
-        }
-        _ => seed,
-    }
-}
+/// The area whose entries a run reads, by run.
+static AREA: Mutex<Option<(u64, LLBBox)>> = Mutex::new(None);
 
-fn read_held(path: &Path) -> Entries {
-    let text = std::fs::read(path)
-        .ok()
-        .and_then(|raw| String::from_utf8(raw).ok());
-    // The coordinator chose between its list and the built-in one; a piece takes what it holds.
-    match text.map(|text| Entries::read(&text, &home().base)) {
-        Some(list) if list.fault.is_none() => list,
-        _ => {
-            println!("    The job's building entries could not be read: using the built-in list");
-            seed()
-        }
-    }
-}
-
-/// The list of this run: read once, at the first call, and the same to the run's end.
+/// The entries of this run: read once, at the first call, and the same to the run's end.
 pub fn snapshot() -> Arc<Entries> {
     static TAKEN: Mutex<Option<(u64, Arc<Entries>)>> = Mutex::new(None);
     let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -679,40 +713,73 @@ pub fn snapshot() -> Arc<Entries> {
     if let Some((_, list)) = taken.as_ref().filter(|(of, _)| *of == run) {
         return list.clone();
     }
-    let held = std::env::var_os(HELD_ENV).filter(|v| !v.is_empty());
-    let list = Arc::new(match held {
-        Some(path) => read_held(Path::new(&path)),
-        // No test asks for the list or reads this machine's cache.
-        None if cfg!(test) => seed(),
-        None => {
-            let (online, now) = (!crate::net::offline_mode(), now_secs());
-            let (disk, line) = current(&cache_root(), &the_api(), now, online);
-            if let Some(line) = line {
-                println!("    {line}");
-            }
-            newest(disk, seed(), &home().base, now)
-        }
-    });
+    let area = *AREA.lock().unwrap_or_else(|e| e.into_inner());
+    let area = area.filter(|(of, _)| *of == run).map(|(_, area)| area);
+    let list = Arc::new(area.map(|area| of_area(&area)).unwrap_or_default());
     *taken = Some((run, list.clone()));
     list
 }
 
-/// Takes this run's list on a thread of its own, while the map data downloads.
-pub fn read_list_meanwhile() {
+/// The entries of `area`, square by square; a piece of a job reads the squares the job pinned.
+fn of_area(area: &LLBBox) -> Entries {
+    let squares = match squares::of(area) {
+        Ok(squares) => squares,
+        Err(line) => {
+            println!("    {line}");
+            return Entries::default();
+        }
+    };
+    let pins = std::env::var_os(HELD_ENV).filter(|v| !v.is_empty());
+    // No test asks the host or reads this machine's cache.
+    if cfg!(test) && pins.is_none() {
+        return Entries::default();
+    }
+    let cache = cache_root();
+    let pins = pins.map(PathBuf::from);
+    let pins = match &pins {
+        Some(dir) => squares::Pins::Piece(dir),
+        None => squares::Pins::Off,
+    };
+    let taken = squares::take(&asker(&cache, &home().base), pins, &squares);
+    let mut lines = taken.said();
+    let list = taken.list;
+    lines.extend(list.doubled_said().into_iter().chain(list.said()));
+    for line in lines {
+        println!("    {line}");
+    }
+    list
+}
+
+/// Takes this run's entries of `area` on a thread of its own, while the map data downloads.
+pub fn read_list_meanwhile(area: LLBBox) {
+    *AREA.lock().unwrap_or_else(|e| e.into_inner()) = Some((crate::net::run_number(), area));
     std::thread::spawn(snapshot);
 }
 
-/// Writes this run's list into `job_dir` once for the job's pieces; the variable to hand them.
-pub fn hold_for_pieces(job_dir: &Path) -> Option<(&'static str, String)> {
-    let path = job_dir.join(LIST_NAME);
-    if !path.exists() && !hold(&snapshot(), &path) {
-        return None;
-    }
-    Some((HELD_ENV, path.to_string_lossy().into_owned()))
+/// Makes the job's folder of pins and pins the squares of `area` known now; the variable to hand the pieces.
+pub fn hold_for_pieces(job_dir: &Path, area: &LLBBox) -> Option<(&'static str, String)> {
+    let cache = cache_root();
+    // No test asks the host or reads this machine's cache.
+    let at = (!cfg!(test)).then(|| asker(&cache, &home().base));
+    hold(job_dir, area, at.as_ref())
 }
 
-pub(super) fn hold(list: &Entries, path: &Path) -> bool {
-    write_atomic(path, list.text.as_deref().unwrap_or(SEED).as_bytes())
+/// `hold_for_pieces`, asking by `at`, if given.
+pub(super) fn hold(
+    job_dir: &Path,
+    area: &LLBBox,
+    at: Option<&squares::Asker>,
+) -> Option<(&'static str, String)> {
+    let pins = job_dir.join(PINS);
+    std::fs::create_dir_all(&pins).ok()?;
+    // Where the job spans too many squares, each piece pins its own.
+    if let (Some(at), Ok(squares)) = (at, squares::of(area)) {
+        let taken = squares::take(at, squares::Pins::Start(&pins), &squares);
+        for line in taken.said() {
+            println!("    {line}");
+        }
+    }
+    Some((HELD_ENV, pins.to_string_lossy().into_owned()))
 }
 
 #[cfg(test)]

@@ -940,7 +940,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         models_3d::catalogue::read_list_meanwhile();
     }
     if models_3d::entries::active(&args) {
-        models_3d::entries::read_list_meanwhile();
+        models_3d::entries::read_list_meanwhile(effective_bbox);
     }
     let (peak_tx, peaks) = crate::elevation::PeakSource::channel();
     let (raw_data, overture_data, mut ground) = std::thread::scope(|s| {

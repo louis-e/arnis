@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(super) const NOTE_VERSION: u32 = 2;
 /// How long a list is used before it is looked for again, and how long after a failed try.
-const FRESH_SECS: u64 = 24 * 3600;
+pub(super) const FRESH_SECS: u64 = 24 * 3600;
 pub(super) const RETRY_SECS: u64 = 6 * 3600;
 /// How far ahead of this machine's clock a list's time may lie.
 const AHEAD_SECS: u64 = 24 * 3600;
@@ -134,24 +134,41 @@ pub(super) struct Api {
 
 /// Held while one process asks for the list, so that several started together ask once.
 fn asking(dir: &Path, kind: &Kind, until: Instant) -> Option<std::fs::File> {
-    use fs2::FileExt;
     std::fs::create_dir_all(dir).ok()?;
+    locked(&dir.join(kind.lock), until).ok()
+}
+
+/// Why a lock file was not taken.
+pub(super) enum LockFault {
+    /// It cannot be opened: the folder cannot be written.
+    NoFile,
+    /// Another process held it past the deadline.
+    Busy,
+}
+
+/// The lock file at `path`, taken before `until`; on a disk without locks, held without one.
+pub(super) fn locked(path: &Path, until: Instant) -> Result<std::fs::File, LockFault> {
+    use fs2::FileExt;
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(dir.join(kind.lock))
-        .ok()?;
+        .open(path)
+        .map_err(|_| LockFault::NoFile)?;
     loop {
-        if lock.try_lock_exclusive().is_ok() {
-            return Some(lock);
+        match lock.try_lock_exclusive() {
+            Ok(()) => return Ok(lock),
+            Err(e) if !contended(&e) => return Ok(lock),
+            Err(_) if Instant::now() >= until => return Err(LockFault::Busy),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
-        if Instant::now() >= until {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Whether a lock error is another holder's, the only one worth waiting for; on any other, go on without.
+pub(super) fn contended(e: &std::io::Error) -> bool {
+    e.raw_os_error() == fs2::lock_contended_error().raw_os_error()
 }
 
 /// One conditional request for the list: what it brought, kept in `dir` when it is a list.
@@ -269,4 +286,31 @@ pub(super) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_is_waited_for_only_while_another_holds_it() {
+        use fs2::FileExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("asking.lock");
+        let other = std::fs::File::create(&path).unwrap();
+        other.lock_exclusive().unwrap();
+        let started = Instant::now();
+        let soon = started + Duration::from_millis(150);
+        assert!(matches!(locked(&path, soon), Err(LockFault::Busy)));
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        drop(other);
+        assert!(locked(&path, soon).is_ok());
+        let nowhere = tmp.path().join("gone").join("asking.lock");
+        assert!(matches!(locked(&nowhere, soon), Err(LockFault::NoFile)));
+        // A disk without locks answers otherwise: that is gone on without a lock.
+        assert!(contended(&fs2::lock_contended_error()));
+        let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        assert!(!contended(&unsupported));
+        assert!(!contended(&std::io::Error::from_raw_os_error(45)));
+    }
 }

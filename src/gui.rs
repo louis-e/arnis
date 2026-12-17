@@ -3897,7 +3897,7 @@ fn gui_start_generation(
                 crate::models_3d::catalogue::read_list_meanwhile();
             }
             if crate::models_3d::entries::active(&args) {
-                crate::models_3d::entries::read_list_meanwhile();
+                crate::models_3d::entries::read_list_meanwhile(bbox);
             }
             let (fetch_result, overture_data, ground) = off_worker(fetch_all);
 
