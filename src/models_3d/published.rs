@@ -156,15 +156,19 @@ pub(super) fn locked(path: &Path, until: Instant) -> Result<std::fs::File, LockF
         .write(true)
         .open(path)
         .map_err(|_| LockFault::NoFile)?;
-    let busy = fs2::lock_contended_error().raw_os_error();
     loop {
         match lock.try_lock_exclusive() {
             Ok(()) => return Ok(lock),
-            Err(e) if e.raw_os_error() != busy => return Ok(lock),
+            Err(e) if !contended(&e) => return Ok(lock),
             Err(_) if Instant::now() >= until => return Err(LockFault::Busy),
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+}
+
+/// Whether a lock error is another holder's, the only one worth waiting for; on any other, go on without.
+pub(super) fn contended(e: &std::io::Error) -> bool {
+    e.raw_os_error() == fs2::lock_contended_error().raw_os_error()
 }
 
 /// One conditional request for the list: what it brought, kept in `dir` when it is a list.
@@ -282,4 +286,31 @@ pub(super) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_is_waited_for_only_while_another_holds_it() {
+        use fs2::FileExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("asking.lock");
+        let other = std::fs::File::create(&path).unwrap();
+        other.lock_exclusive().unwrap();
+        let started = Instant::now();
+        let soon = started + Duration::from_millis(150);
+        assert!(matches!(locked(&path, soon), Err(LockFault::Busy)));
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        drop(other);
+        assert!(locked(&path, soon).is_ok());
+        let nowhere = tmp.path().join("gone").join("asking.lock");
+        assert!(matches!(locked(&nowhere, soon), Err(LockFault::NoFile)));
+        // A disk without locks answers otherwise: that is gone on without a lock.
+        assert!(contended(&fs2::lock_contended_error()));
+        let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        assert!(!contended(&unsupported));
+        assert!(!contended(&std::io::Error::from_raw_os_error(45)));
+    }
 }

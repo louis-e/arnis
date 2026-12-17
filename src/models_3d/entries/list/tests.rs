@@ -441,6 +441,12 @@ fn a_drawing_is_asked_for_only_under_the_lists_own_home() {
     let refused = home_of(Some("http://example.org/try/".to_string()));
     assert_eq!((refused.base.as_str(), refused.dev), (HOME, false));
     assert_eq!(home_of(None).base, HOME);
+    // A run on a developer's home says so, a run on the project's own says nothing.
+    assert_eq!(
+        dev.said().as_deref(),
+        Some("Building entries from http://localhost:9000/try/ (ARNIS_BUILDING_ENTRIES_AT)")
+    );
+    assert_eq!(home_of(None).said(), None);
 }
 
 #[test]

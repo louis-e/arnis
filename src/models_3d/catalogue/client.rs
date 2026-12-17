@@ -254,11 +254,10 @@ fn paced(path: &Path, gap: Duration, until: Instant) -> bool {
     let Ok(mut file) = open else {
         return true;
     };
-    let busy = fs2::lock_contended_error().raw_os_error();
     loop {
         match file.try_lock_exclusive() {
             Ok(()) => break,
-            Err(e) if e.raw_os_error() != busy => return true,
+            Err(e) if !crate::models_3d::published::contended(&e) => return true,
             Err(_) if Instant::now() >= until => return false,
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }

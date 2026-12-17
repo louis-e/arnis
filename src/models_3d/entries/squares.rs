@@ -6,11 +6,11 @@ use crate::elevation::cache::write_atomic;
 use crate::models_3d::catalogue::client::Turns;
 use crate::models_3d::catalogue::index::shown;
 use crate::models_3d::published::{locked, time_of, LockFault, FRESH_SECS, RETRY_SECS};
-use crate::models_3d::{read_body, Body};
-use reqwest::blocking::Client;
+use crate::models_3d::Body;
+use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const ZOOM: u8 = 8;
@@ -18,13 +18,18 @@ pub const ZOOM: u8 = 8;
 pub const MAX_SQUARES: usize = 32;
 /// How far around its area a run reads: a building's anchor lies within this of any part of it.
 const REACH_M: f64 = 1000.0;
-/// What each square to ask for adds to the time a run gives its squares.
+/// What each square to ask for adds to the time a run has to start asking for its squares.
 const PER_SQUARE: Duration = Duration::from_millis(500);
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// After its first step a square's body must keep coming at this rate: 8 MiB in 16 s more.
+const SLOWEST_BYTES_PER_SEC: f64 = 512.0 * 1024.0;
 const NOTE_VERSION: u32 = 1;
 /// What a job pins for a square without entries.
 const NONE: &[u8] = b"none";
-/// How long a pin may stay unreadable before it stands as none there: its writer is gone.
+/// What a pin's end file says: written whole, or given up on by a reader.
+const DONE: &[u8] = b"done";
+const STALE: &[u8] = b"stale";
+/// How long, by its own clock, a reader waits for a pin's end file before it decides the pin stale.
 const STALE_PIN: Duration = Duration::from_secs(30);
 const READ_GAP: Duration = Duration::from_millis(10);
 
@@ -33,9 +38,11 @@ pub type Square = (u32, u32);
 
 /// `area` with `REACH_M` around it, within the map.
 fn widened(area: &LLBBox) -> LLBBox {
+    // Metres a degree of latitude at the equator, where it is shortest, and of longitude there.
+    const M_PER_DEG_LAT: f64 = 110_574.0;
     const M_PER_DEG: f64 = 111_320.0;
     let (lo, hi) = (area.min(), area.max());
-    let dlat = REACH_M / M_PER_DEG;
+    let dlat = REACH_M / M_PER_DEG_LAT;
     let (s, n) = ((lo.lat() - dlat).max(-90.0), (hi.lat() + dlat).min(90.0));
     // Degrees of longitude are shortest at the edge nearest a pole, but no shorter than the map's last row.
     let cos = s.abs().max(n.abs()).min(85.06).to_radians().cos();
@@ -65,8 +72,10 @@ pub(super) struct Asker<'a> {
     pub cache: &'a Path,
     pub turns: &'a Turns,
     pub gap: Duration,
-    /// The time asking may take, waiting for another process included, before `PER_SQUARE`.
+    /// The time a run has to start asking, waiting for another process included, before `PER_SQUARE`.
     pub deadline: Duration,
+    /// Longest wait to connect, for an answer's head, and for any one read of its body.
+    pub step: Duration,
     pub now: u64,
     pub online: bool,
 }
@@ -102,6 +111,8 @@ struct Note {
     failed: bool,
     /// The host has no file for it: no entries there.
     none: bool,
+    /// The tag of an answer refused as older than the square on disk, sent back so it is not sent again.
+    refused: String,
 }
 
 impl Note {
@@ -169,31 +180,36 @@ impl Taken {
                 ),
             });
         }
-        if self.hidden > 0 {
-            lines.push(format!(
-                "Building entries: {} squares could not be read, so this job builds them without entries",
-                self.hidden
-            ));
+        match self.hidden {
+            0 => {}
+            1 => lines.push(
+                "Building entries: 1 square could not be read, so this job builds it without entries"
+                    .to_string(),
+            ),
+            n => lines.push(format!(
+                "Building entries: {n} squares could not be read, so this job builds them without entries"
+            )),
         }
         lines
     }
 }
 
-/// The client of the entries' host: no redirect is followed and every request says it is Arnis.
-fn client() -> Result<&'static Client, String> {
-    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            Client::builder()
-                .timeout(STEP_TIMEOUT)
-                .connect_timeout(STEP_TIMEOUT)
-                .user_agent(list::agent())
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+/// The entries' host's client for a step, per read: no redirect is followed and every request says it is Arnis.
+fn client(step: Duration) -> Result<Client, String> {
+    static CLIENTS: Mutex<Vec<(Duration, Client)>> = Mutex::new(Vec::new());
+    let mut clients = CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, client)) = clients.iter().find(|(s, _)| *s == step) {
+        return Ok(client.clone());
+    }
+    let client = Client::builder()
+        .timeout(step)
+        .connect_timeout(step)
+        .user_agent(list::agent())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    clients.push((step, client.clone()));
+    Ok(client)
 }
 
 impl Asker<'_> {
@@ -230,30 +246,35 @@ impl Asker<'_> {
         if self.note(square).none {
             return Some(None);
         }
-        let text = String::from_utf8(std::fs::read(self.file(square)).ok()?).ok()?;
+        let file = self.file(square);
+        if !small(&file) {
+            return None;
+        }
+        let text = String::from_utf8(std::fs::read(file).ok()?).ok()?;
         self.read(&text).map(|_| Some(text))
     }
 
-    /// One conditional request for a square.
-    fn ask(&self, square: Square, etag: &str, deadline: Instant) -> Result<Answer, Fault> {
+    /// One conditional request for a square, started before `start_by`.
+    fn ask(&self, square: Square, etag: &str, start_by: Instant) -> Result<Answer, Fault> {
         let url = self.url(square);
         // No test asks the project's host.
         if cfg!(test) && list::published(&url) {
             return Err(Fault::Local("not asked for in a test".into()));
         }
-        let client = client().map_err(Fault::Local)?;
-        let left = || deadline.saturating_duration_since(Instant::now());
+        let client = client(self.step).map_err(Fault::Local)?;
+        let left = || start_by.saturating_duration_since(Instant::now());
         let out_of_time = || Fault::Local("out of time".into());
         let _turn = self
             .turns
-            .take(self.gap, deadline)
+            .take(self.gap, start_by)
             .ok_or_else(out_of_time)?;
         let _permit = crate::net::request_permit_within(left())
             .ok_or_else(|| Fault::Local("no free request slot".into()))?;
         if left().is_zero() {
             return Err(out_of_time());
         }
-        let mut request = client.get(&url).timeout(left());
+        // Once sent, a request has its own step per read and least rate, never what is left of the run's.
+        let mut request = client.get(&url);
         if !etag.is_empty() {
             request = request.header(reqwest::header::IF_NONE_MATCH, etag);
         }
@@ -270,14 +291,13 @@ impl Asker<'_> {
         let tag = resp.headers().get(reqwest::header::ETAG);
         let etag = tag.and_then(|v| v.to_str().ok()).unwrap_or_default();
         let etag = etag.to_string();
-        match read_body(resp, MAX_SQUARE_BYTES, Some(deadline)) {
+        match body(resp, MAX_SQUARE_BYTES, self.step) {
             Ok(Body::Whole(bytes)) => Ok(match String::from_utf8(bytes) {
                 Ok(text) => Answer::New { text, etag },
                 Err(_) => Answer::Unfit("not text".into()),
             }),
             Ok(Body::TooLong) => Ok(Answer::Unfit("too long".into())),
             Ok(Body::TooSlow) => Err(host("too slow".into())),
-            Err(_) if left().is_zero() => Err(host("too slow".into())),
             Err(_) => Err(host("broken off".into())),
         }
     }
@@ -307,9 +327,10 @@ impl Asker<'_> {
             let held = self.file(square);
             let cached = self.held(square).flatten();
             // A tag is sent only for a square on disk that reads, else a 304 would keep a broken one.
-            let etag = match cached.is_some() {
-                true => note.etag.clone(),
-                false => String::new(),
+            let etag = match (cached.is_some(), note.refused.is_empty()) {
+                (true, false) => note.refused.clone(),
+                (true, true) => note.etag.clone(),
+                (false, _) => String::new(),
             };
             let answer = match self.ask(square, &etag, deadline) {
                 Ok(answer) => answer,
@@ -327,7 +348,7 @@ impl Asker<'_> {
                 Answer::Same => None,
                 Answer::Gone => {
                     let _ = std::fs::remove_file(&held);
-                    (note.none, note.etag) = (true, String::new());
+                    (note.none, note.etag, note.refused) = (true, String::new(), String::new());
                     None
                 }
                 Answer::New { text, etag } => {
@@ -338,12 +359,15 @@ impl Asker<'_> {
                     };
                     match Entries::square(&text, self.home, self.now) {
                         Err(why) => Some(why),
-                        Ok(new) if older(&new) => Some("it is older than the one cached".into()),
+                        Ok(new) if older(&new) => {
+                            note.refused = etag;
+                            Some("it is older than the one cached".into())
+                        }
                         Ok(_) if !write_atomic(&held, text.as_bytes()) => {
                             Some("it could not be kept".into())
                         }
                         Ok(_) => {
-                            (note.none, note.etag) = (false, etag);
+                            (note.none, note.etag, note.refused) = (false, etag, String::new());
                             None
                         }
                     }
@@ -385,11 +409,12 @@ pub(super) fn take(at: &Asker, pins: Pins, squares: &[Square]) -> Taken {
                 match (pins, held) {
                     (Pins::Off, held) | (Pins::Start(_), held @ None) => held.flatten(),
                     (Pins::Start(d) | Pins::Piece(d), held) => {
-                        let unknown = held.is_none();
+                        let none_there = held == Some(None);
                         let held = held.flatten();
                         match pin(d, square, held.as_deref()) {
+                            // Unknown, or written and not stood: the job builds it without entries.
                             Some((stands, true)) => {
-                                hidden += usize::from(unknown);
+                                hidden += usize::from(stands.is_none() && !none_there);
                                 stands
                             }
                             Some((stands, false)) => stands,
@@ -410,61 +435,133 @@ pub(super) fn take(at: &Asker, pins: Pins, squares: &[Square]) -> Taken {
     }
 }
 
+/// The body up to `cap`, given up when it comes slower than `SLOWEST_BYTES_PER_SEC` after `step`.
+fn body(mut resp: Response, cap: u64, step: Duration) -> Result<Body, String> {
+    use std::io::Read;
+    let started = Instant::now();
+    let (mut buf, mut chunk) = (Vec::new(), [0u8; 64 * 1024]);
+    loop {
+        let n = resp.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(Body::Whole(buf));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() as u64 > cap {
+            return Ok(Body::TooLong);
+        }
+        let past = started.elapsed().saturating_sub(step).as_secs_f64();
+        if (buf.len() as f64) < past * SLOWEST_BYTES_PER_SEC {
+            return Ok(Body::TooSlow);
+        }
+    }
+}
+
+/// Whether a file on disk is no larger than a square may be.
+fn small(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_SQUARE_BYTES)
+}
+
 fn pin_path(pins: &Path, (x, y): Square) -> PathBuf {
     pins.join(format!("{ZOOM}_{x}_{y}.json"))
 }
 
-/// The square as the job pinned it, if a piece has: its text, or none there.
-fn pinned(pins: &Path, square: Square) -> Option<Option<String>> {
-    let path = pin_path(pins, square);
+/// Makes a pin's end file saying `done` or stale, unless one is there; `None` if one was, else what stands.
+fn make_end(pin: &Path, done: bool) -> Option<bool> {
+    use std::io::Write;
+    let mut new = std::fs::OpenOptions::new();
+    let mut file = new
+        .write(true)
+        .create_new(true)
+        .open(pin.with_extension("end"))
+        .ok()?;
+    let said = file.write_all(if done { DONE } else { STALE }).is_ok();
+    Some(done && said)
+}
+
+/// Whether a pin stands as written, by its end file; a reader that waits `wait` in vain decides it stale.
+fn stands(pin: &Path, wait: Duration) -> bool {
+    let end = pin.with_extension("end");
     let started = Instant::now();
     loop {
-        let raw = std::fs::read(&path).ok()?;
-        if raw == NONE {
-            return Some(None);
+        let late = started.elapsed() >= wait;
+        match std::fs::read(&end) {
+            Ok(raw) if raw == DONE => return true,
+            Ok(raw) if raw == STALE => return false,
+            // An end file made and never written stands as stale, as one never made does.
+            Ok(_) if late => return false,
+            Err(_) if late => match make_end(pin, false) {
+                Some(_) => return false,
+                None => continue,
+            },
+            _ => std::thread::sleep(READ_GAP),
         }
-        if let Ok(text) = String::from_utf8(raw) {
-            if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_ok() {
-                return Some(Some(text));
-            }
-        }
-        // A pin a gone writer left half written stands as none there, for every piece alike.
-        let modified = std::fs::metadata(&path).and_then(|m| m.modified());
-        let age = modified.ok().and_then(|t| t.elapsed().ok());
-        if age.is_some_and(|a| a >= STALE_PIN) || started.elapsed() >= STALE_PIN {
-            return Some(None);
-        }
-        std::thread::sleep(READ_GAP);
     }
+}
+
+/// The square as the job pinned it, if a piece has: its text, or none there.
+fn pinned(pins: &Path, square: Square) -> Option<Option<String>> {
+    pinned_within(pins, square, STALE_PIN)
+}
+
+fn pinned_within(pins: &Path, square: Square, wait: Duration) -> Option<Option<String>> {
+    let path = pin_path(pins, square);
+    if !path.exists() {
+        return None;
+    }
+    // One that does not stand, is too large or not text is none there, for every piece alike.
+    if !stands(&path, wait) || !small(&path) {
+        return Some(None);
+    }
+    let Ok(raw) = std::fs::read(&path) else {
+        return Some(None);
+    };
+    Some((raw != NONE).then(|| String::from_utf8(raw).ok()).flatten())
 }
 
 /// Pins `text` (`None`: none there) unless a piece pinned the square first; what stands, and if ours.
 fn pin(pins: &Path, square: Square, text: Option<&str>) -> Option<(Option<String>, bool)> {
+    pin_by(pins, square, text, true)
+}
+
+/// `pin`, by a hard link where `links`: a disk may have none.
+fn pin_by(
+    pins: &Path,
+    square: Square,
+    text: Option<&str>,
+    links: bool,
+) -> Option<(Option<String>, bool)> {
     use std::io::{ErrorKind, Write};
     let path = pin_path(pins, square);
     let raw = text.map_or(NONE, str::as_bytes);
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let written = std::fs::create_dir_all(pins).is_ok() && std::fs::write(&temp, raw).is_ok();
-    // A link is made whole or not at all, and never over a pin that is there.
-    let linked = match written {
-        true => std::fs::hard_link(&temp, &path).map_err(|e| e.kind()),
-        false => Err(ErrorKind::Unsupported),
+    // Ours: what stands is the end file's word, which a reader that gave up may have had first.
+    let ours = |written: bool| {
+        let stood = make_end(&path, written).unwrap_or_else(|| stands(&path, STALE_PIN));
+        Some((text.filter(|_| stood).map(str::to_string), true))
     };
-    let _ = std::fs::remove_file(&temp);
-    match linked {
-        Ok(()) => Some((text.map(str::to_string), true)),
-        Err(ErrorKind::AlreadyExists) => pinned(pins, square).map(|stands| (stands, false)),
-        // No links on this disk: the first to create the file pins; one it leaves half written reads as none.
-        Err(_) => {
-            let mut new = std::fs::OpenOptions::new();
-            match new.write(true).create_new(true).open(&path) {
-                Ok(mut f) => match f.write_all(raw) {
-                    Ok(()) => Some((text.map(str::to_string), true)),
-                    Err(_) => Some((None, true)),
-                },
-                Err(_) => pinned(pins, square).map(|stands| (stands, false)),
-            }
+    let theirs = || pinned(pins, square).map(|stands| (stands, false));
+    if std::fs::create_dir_all(pins).is_err() {
+        return None;
+    }
+    if links {
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        // A link is made whole or not at all, and never over a pin that is there.
+        let linked = match std::fs::write(&temp, raw) {
+            Ok(()) => std::fs::hard_link(&temp, &path).map_err(|e| e.kind()),
+            Err(e) => Err(e.kind()),
+        };
+        let _ = std::fs::remove_file(&temp);
+        match linked {
+            Ok(()) => return ours(true),
+            Err(ErrorKind::AlreadyExists) => return theirs(),
+            Err(_) => {}
         }
+    }
+    // No links: the first to create the pin writes it in place.
+    let mut new = std::fs::OpenOptions::new();
+    match new.write(true).create_new(true).open(&path) {
+        Ok(mut file) => ours(file.write_all(raw).is_ok()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => theirs(),
+        Err(_) => None,
     }
 }
 

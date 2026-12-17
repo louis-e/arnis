@@ -638,11 +638,19 @@ fn home() -> &'static Home {
     static AT: OnceLock<Home> = OnceLock::new();
     AT.get_or_init(|| {
         let home = home_of(std::env::var(DEV_HOME_ENV).ok().filter(|v| !v.is_empty()));
-        if home.dev {
-            println!("    Building entries from {} ({DEV_HOME_ENV})", home.base);
+        if let Some(line) = home.said() {
+            println!("    {line}");
         }
         home
     })
+}
+
+impl Home {
+    /// The line a run says when it reads a developer's home.
+    fn said(&self) -> Option<String> {
+        self.dev
+            .then(|| format!("Building entries from {} ({DEV_HOME_ENV})", self.base))
+    }
 }
 
 /// Whether a drawing may be asked for at `url`.
@@ -688,6 +696,7 @@ fn asker<'a>(cache: &'a Path, home: &'a str) -> squares::Asker<'a> {
         turns: &TURNS,
         gap: GAP,
         deadline: crate::models_3d::published::DEADLINE,
+        step: squares::STEP_TIMEOUT,
         now: now_secs(),
         online: !crate::net::offline_mode(),
     }

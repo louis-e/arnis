@@ -96,6 +96,7 @@ fn at<'a>(home: &'a str, cache: &'a Path, turns: &'a Turns, now: u64) -> Asker<'
         turns,
         gap: Duration::ZERO,
         deadline: Duration::from_millis(1500),
+        step: Duration::from_secs(1),
         now,
         online: true,
     }
@@ -369,8 +370,11 @@ fn a_host_that_refuses_limits_fails_or_stalls_leaves_what_is_cached() {
         };
         let next = take(&later, Pins::Off, &[(1, 2), (1, 3)]);
         assert_eq!(ids(&next), ["Q1"], "{why}");
-        assert_eq!(host.asked(), 2, "{why}");
-        assert!(host.head(1).contains("/squares/8/1/3.json"), "{why}");
+        assert_eq!(
+            (at.note((1, 2)).tried_at, at.note((1, 3)).tried_at),
+            (T0, later.now),
+            "{why}"
+        );
         // With nothing cached the run has no entries there, and says so.
         let bare = tempfile::tempdir().unwrap();
         let taken = take(
@@ -390,13 +394,16 @@ fn a_host_that_refuses_limits_fails_or_stalls_leaves_what_is_cached() {
 fn an_answer_that_is_no_square_too_long_or_older_is_not_kept() {
     let _floor = floor();
     let older = square_of(&[("Q9", 9)], "", "2027-01-13T00:00:00.000Z");
-    let host = Host::new(move |path, _| match path {
+    let host = Host::new(move |path, head| match path {
         "/squares/8/1/2.json" => ok_body(b"<html>maintenance</html>"),
         "/squares/8/1/4.json" => {
             let long = format!("{}{}", square(&[("Q4", 4)]), " ".repeat(8 << 20));
             ok_body(long.as_bytes())
         }
-        "/squares/8/1/5.json" => ok_body(older.as_bytes()),
+        "/squares/8/1/5.json" if head.contains("if-none-match: \"old\"") => {
+            status("304 Not Modified")
+        }
+        "/squares/8/1/5.json" => tagged(&older, "\"old\""),
         _ => ok_body(square(&[("Q3", 3)]).as_bytes()),
     });
     let (cache, turns) = (tempfile::tempdir().unwrap(), Turns::new());
@@ -414,6 +421,57 @@ fn an_answer_that_is_no_square_too_long_or_older_is_not_kept() {
     let taken = take(&at, Pins::Off, &[(1, 5)]);
     assert_eq!(ids(&taken), ["Q5"]);
     assert!(taken.said()[0].contains("older than the one cached"));
+    // Its tag is kept as refused: next time the host answers 304 and the refusal is not said again.
+    assert_eq!(at.note((1, 5)).refused, "\"old\"");
+    let later = Asker {
+        now: T0 + RETRY_SECS,
+        ..at
+    };
+    let again = take(&later, Pins::Off, &[(1, 5)]);
+    assert_eq!((ids(&again), host.asked()), (vec!["Q5"], 5));
+    assert_eq!(
+        again.said(),
+        [format!("Building entries read: 1 in this area as of {T1}")]
+    );
+    assert!(host.head(4).contains("if-none-match: \"old\""));
+}
+
+#[test]
+fn a_request_has_its_own_time_once_sent_and_a_trickle_is_the_hosts() {
+    let _floor = floor();
+    let body = square(&[("Q1", 1)]);
+    let base = serve_heads(move |path, _, s| {
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+        match path {
+            // Slower than the run's time to start asking, well within the request's own.
+            "/squares/8/1/2.json" => {
+                std::thread::sleep(Duration::from_millis(700));
+                let _ = s.write_all(body.as_bytes());
+            }
+            _ => {
+                for b in body.bytes().take(30) {
+                    if s.write_all(&[b]).and_then(|_| s.flush()).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    });
+    let home = format!("{base}/");
+    let (cache, turns) = (tempfile::tempdir().unwrap(), Turns::new());
+    let hurried = Asker {
+        deadline: Duration::ZERO,
+        ..at(&home, cache.path(), &turns, T0)
+    };
+    let taken = take(&hurried, Pins::Off, &[(1, 2)]);
+    assert_eq!((ids(&taken), taken.failed.as_deref()), (vec!["Q1"], None));
+    // A body that comes slower than the least rate is the host's failing: noted, asked again in hours.
+    let started = Instant::now();
+    let taken = take(&hurried, Pins::Off, &[(1, 3)]);
+    assert_eq!(taken.failed.as_deref(), Some("too slow"));
+    assert!(hurried.note((1, 3)).failed);
+    assert!(started.elapsed() < Duration::from_secs(2));
 }
 
 #[test]
@@ -461,39 +519,87 @@ fn the_pieces_of_a_job_read_each_square_as_the_first_to_read_it() {
     let third = take(&at_two, piece, &[(1, 4)]);
     assert!(third.list.entries.is_empty() && third.failed.is_some());
     assert_eq!((pinned(&pins, (1, 4)), host.asked()), (Some(None), 4));
-    assert!(third.said()[1].contains("1 squares could not be read"));
+    assert!(third.said()[1].contains("1 square could not be read"));
     let later = at(&host.home, one.path(), &turns, T0 + 9 * DAY);
     let fourth = take(&later, piece, &[(1, 4)]);
     assert!(fourth.list.entries.is_empty() && fourth.said().is_empty());
     assert_eq!(host.asked(), 4);
-    // A pin being written is waited for; one its writer left half written is none there.
+    // A pin being written is waited for until its writer says it is whole.
     std::fs::write(pin_path(&pins, (1, 5)), b"{\"form").unwrap();
     let filling = std::thread::spawn({
         let path = pin_path(&pins, (1, 5));
         move || {
             std::thread::sleep(READ_GAP * 3);
-            std::fs::write(path, square(&[("Q5", 5)])).unwrap();
+            std::fs::write(&path, square(&[("Q5", 5)])).unwrap();
+            assert_eq!(make_end(&path, true), Some(true));
         }
     });
     let fifth = take(&at_two, piece, &[(1, 5)]);
     filling.join().unwrap();
     assert_eq!(ids(&fifth), ["Q5"]);
-    std::fs::write(pin_path(&pins, (1, 6)), b"{\"form").unwrap();
-    let old = std::time::SystemTime::now() - STALE_PIN * 2;
-    let file = std::fs::File::options()
-        .write(true)
-        .open(pin_path(&pins, (1, 6)))
-        .unwrap();
-    file.set_modified(old).unwrap();
-    let started = Instant::now();
-    assert_eq!(pinned(&pins, (1, 6)), Some(None));
-    assert!(started.elapsed() < Duration::from_secs(1));
-    // Nothing is left beside the pins.
+    // A square whose pin a reader gave up on is built without entries, by the piece that had it too.
+    assert_eq!(make_end(&pin_path(&pins, (1, 6)), false), Some(false));
+    let host_six = Host::new(|_, _| ok_body(square(&[("Q6", 6)]).as_bytes()));
+    let three = tempfile::tempdir().unwrap();
+    let sixth = take(
+        &at(&host_six.home, three.path(), &turns, T0),
+        piece,
+        &[(1, 6)],
+    );
+    assert!(sixth.list.entries.is_empty());
+    assert!(sixth.said()[1].contains("1 square could not be read, so this job builds it"));
+    // Every pin has its end file and nothing else is left beside them.
     let names: Vec<String> = std::fs::read_dir(&pins)
         .unwrap()
         .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names.len(), 5, "{names:?}");
+    assert_eq!(names.len(), 10, "{names:?}");
+    assert!(names
+        .iter()
+        .all(|n| n.ends_with(".json") || n.ends_with(".end")));
+}
+
+// Where the disk has no hard links the first piece writes its pin in place, and its end file decides.
+#[test]
+fn without_hard_links_the_end_file_decides_for_writer_and_readers_alike() {
+    let job = tempfile::tempdir().unwrap();
+    let pins = job.path();
+    let q1 = square(&[("Q1", 1)]);
+    // The writer finishes first: its square stands for every piece.
+    assert_eq!(
+        pin_by(pins, (1, 2), Some(&q1), false),
+        Some((Some(q1.clone()), true))
+    );
+    assert_eq!(
+        std::fs::read(pin_path(pins, (1, 2)).with_extension("end")).unwrap(),
+        DONE
+    );
+    assert_eq!(
+        pin_by(pins, (1, 2), Some("{}"), false),
+        Some((Some(q1.clone()), false))
+    );
+    // A reader gives up first, by its own clock: the square is none there, for the writer too.
+    let half = pin_path(pins, (1, 3));
+    std::fs::write(&half, &q1.as_bytes()[..20]).unwrap();
+    let started = Instant::now();
+    assert_eq!(pinned_within(pins, (1, 3), READ_GAP * 5), Some(None));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(make_end(&half, true), None);
+    assert!(!stands(&half, READ_GAP));
+    std::fs::write(&half, &q1).unwrap();
+    assert_eq!(pinned(pins, (1, 3)), Some(None));
+    // An end file made and never written stands as stale once waited for.
+    std::fs::write(pin_path(pins, (1, 4)), &q1).unwrap();
+    std::fs::write(pin_path(pins, (1, 4)).with_extension("end"), b"").unwrap();
+    assert_eq!(pinned_within(pins, (1, 4), READ_GAP * 5), Some(None));
+    // A pin larger than a square may be is none there.
+    let big = pin_path(pins, (1, 5));
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(MAX_SQUARE_BYTES + 1)
+        .unwrap();
+    assert_eq!(make_end(&big, true), Some(true));
+    assert_eq!(pinned(pins, (1, 5)), Some(None));
 }
 
 #[test]
