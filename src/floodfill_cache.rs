@@ -372,6 +372,52 @@ impl CoordinateBitmap {
     }
 }
 
+/// Bitmaps over small boxes of their own, found through the chunks each one covers.
+pub struct HeldColumns {
+    masks: Vec<CoordinateBitmap>,
+    /// The masks' boxes together: min x, min z, max x, max z.
+    bounds: (i32, i32, i32, i32),
+    chunks: FnvHashMap<(i32, i32), Vec<u32>>,
+}
+
+impl HeldColumns {
+    /// None without a mask, so a world without any pays nothing.
+    pub fn new(masks: Vec<CoordinateBitmap>) -> Option<Self> {
+        let masks: Vec<CoordinateBitmap> = masks.into_iter().filter(|m| m.count > 0).collect();
+        let mut bounds = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        let mut chunks: FnvHashMap<(i32, i32), Vec<u32>> = FnvHashMap::default();
+        for (i, m) in masks.iter().enumerate() {
+            let (x0, z0) = (m.min_x, m.min_z);
+            let (x1, z1) = (x0 + m.width as i32 - 1, z0 + m.height as i32 - 1);
+            bounds = (
+                bounds.0.min(x0),
+                bounds.1.min(z0),
+                bounds.2.max(x1),
+                bounds.3.max(z1),
+            );
+            for cx in (x0 >> 4)..=(x1 >> 4) {
+                for cz in (z0 >> 4)..=(z1 >> 4) {
+                    chunks.entry((cx, cz)).or_default().push(i as u32);
+                }
+            }
+        }
+        (!masks.is_empty()).then_some(HeldColumns {
+            masks,
+            bounds,
+            chunks,
+        })
+    }
+
+    pub fn contains(&self, x: i32, z: i32) -> bool {
+        let (x0, z0, x1, z1) = self.bounds;
+        if x < x0 || x > x1 || z < z0 || z > z1 {
+            return false;
+        }
+        let on = self.chunks.get(&(x >> 4, z >> 4));
+        on.is_some_and(|on| on.iter().any(|&i| self.masks[i as usize].contains(x, z)))
+    }
+}
+
 /// Type alias for building footprint bitmap (for backwards compatibility).
 pub type BuildingFootprintBitmap = CoordinateBitmap;
 
@@ -1793,6 +1839,44 @@ mod tests {
     use super::*;
     use crate::osm_parser::ProcessedNode;
     use std::collections::HashMap;
+
+    // Found through its chunks, a column is held exactly when some mask holds it.
+    #[test]
+    fn held_columns_answer_as_their_masks_do() {
+        let mask = |x0: i32, z0: i32, x1: i32, z1: i32, step: i32| {
+            let mut m = CoordinateBitmap::new(&XZBBox::rect_from_min_max(x0, z0, x1, z1).unwrap());
+            for x in (x0..=x1).step_by(step as usize) {
+                for z in z0..=z1 {
+                    m.set(x, z);
+                }
+            }
+            m
+        };
+        let masks = vec![
+            mask(-40, -7, -3, 30, 2),
+            mask(-20, 10, 15, 12, 1),
+            mask(100, 100, 101, 140, 1),
+            CoordinateBitmap::new(&XZBBox::rect_from_min_max(0, 0, 3, 3).unwrap()),
+        ];
+        let brute: Vec<CoordinateBitmap> = masks
+            .iter()
+            .map(|m| CoordinateBitmap {
+                bits: m.bits.clone(),
+                ..*m
+            })
+            .collect();
+        let held = HeldColumns::new(masks).unwrap();
+        for x in -60..160 {
+            for z in -30..160 {
+                assert_eq!(
+                    held.contains(x, z),
+                    brute.iter().any(|m| m.contains(x, z)),
+                    "{x} {z}"
+                );
+            }
+        }
+        assert!(HeldColumns::new(Vec::new()).is_none());
+    }
 
     /// A row read at once gives what `contains` gives cell by cell, past the edges too.
     #[test]

@@ -23,6 +23,10 @@ fn disc(c: (i32, i32), r: i32) -> impl Iterator<Item = (i32, i32)> {
 /// A tall decorated spruce: tiered boughs, a spiral of lights, baubles, a star, gifts below.
 pub(super) fn draw_tree(ed: &mut WorldEditor, at: (i32, i32), height: i32, seed: u64) {
     let r = tree_radius(height);
+    // A drawing or relief keeps its front clear.
+    if disc(at, r + 1).any(|(x, z)| ed.in_drawn(x, z)) {
+        return;
+    }
     let base = floor_level(ed, disc(at, 1));
     let mut c = Canvas::new(ed, at, (1, 0), (0, 1), base);
     let low = 2;
@@ -556,5 +560,29 @@ pub(super) fn draw_small(
             c.lantern(-3, -2, 2, false);
             c.lantern(3, -2, 2, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordinate_system::cartesian::XZBBox;
+
+    // A tree whose boughs would reach a drawing or relief is left out; one further off stands.
+    #[test]
+    fn a_christmas_tree_keeps_off_a_drawing() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let mut ed = crate::element_processing::building_test_support::test_editor(&xzbbox);
+        let mut held = crate::floodfill_cache::CoordinateBitmap::new(&xzbbox);
+        (30..=40).for_each(|x| (30..=40).for_each(|z| held.set(x, z)));
+        let held = crate::floodfill_cache::HeldColumns::new(vec![held]).unwrap();
+        ed.set_drawn(std::sync::Arc::new(held));
+        let trunk = |ed: &WorldEditor, x: i32, z: i32| {
+            (0..30).any(|y| ed.get_block_absolute(x, y, z) == Some(SPRUCE_LOG))
+        };
+        draw_tree(&mut ed, (35, 28), 12, 1);
+        assert!(!trunk(&ed, 35, 28));
+        draw_tree(&mut ed, (10, 10), 12, 1);
+        assert!(trunk(&ed, 10, 10));
     }
 }

@@ -420,6 +420,18 @@ pub(super) fn keep(way: u64, plan: Plan) {
     })
 }
 
+/// Per front relief of this run, the columns it lays and the block round them.
+pub(crate) fn held_masks() -> Vec<crate::floodfill_cache::CoordinateBitmap> {
+    let plans: Vec<Arc<Plan>> = with_plans(|plans| match plans.0 == current_run() {
+        true => plans.1.iter().flat_map(|p| p.values().cloned()).collect(),
+        false => Vec::new(),
+    });
+    let cells = plans.iter().map(|p| p.columns());
+    cells
+        .filter_map(|c| crate::landmarks::held_round(&c))
+        .collect()
+}
+
 /// Lets the plans go, at a run's start and end.
 pub(crate) fn forget() {
     with_plans(|plans| *plans = (0, None));

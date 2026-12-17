@@ -1,15 +1,18 @@
-//! Building entries: single real buildings from a published list, by values or by a drawing.
+//! Building entries: single real buildings the project publishes, by values or by a drawing.
 
 mod drawing;
 mod list;
 mod relief;
+mod squares;
 mod whole;
 
 pub(crate) use drawing::say;
 pub use drawing::{prescan, prewarm};
 pub(crate) use list::cache_root;
 pub use list::{hold_for_pieces, read_list_meanwhile, HELD_ENV};
-pub(crate) use relief::{forget as forget_reliefs, plan_for as relief_plan};
+pub(crate) use relief::{
+    forget as forget_reliefs, held_masks as relief_masks, plan_for as relief_plan,
+};
 pub(crate) use whole::{keep as keep_whole, listed_in_piece};
 
 use crate::args::Args;
@@ -17,9 +20,9 @@ use crate::building_values::Record;
 use crate::osm_parser::OsmData;
 use std::collections::BTreeSet;
 
-/// Whether this run reads the entries: with 3D models on, where it builds buildings.
+/// Whether this run reads the entries: with 3D models on, where it builds buildings on Earth.
 pub fn active(args: &Args) -> bool {
-    args.use_3d && !args.skip_objects() && args.buildings
+    args.use_3d && !args.skip_objects() && args.buildings && args.body.is_earth()
 }
 
 /// The entries that replace an element of `data`, in the list's order.

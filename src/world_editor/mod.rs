@@ -349,6 +349,8 @@ pub struct WorldEditor<'a> {
     pistes: Option<Arc<crate::element_processing::pistes::PisteIndex>>,
     /// Mapped water the measured trees keep clear of (see `tree_keep_clear`).
     tree_keep_clear: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
+    /// Columns a placed drawing or laid relief holds and the block round them, which trees keep out of.
+    drawn: Option<Arc<crate::floodfill_cache::HeldColumns>>,
     /// The bed of track laid at grade, ballast on either side of the rails.
     rail_bed: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
     /// Stations laid out for the whole area, shared with the tile editors.
@@ -516,6 +518,7 @@ impl<'a> WorldEditor<'a> {
             clear_corridors: None,
             pistes: None,
             tree_keep_clear: None,
+            drawn: None,
             rail_bed: None,
             stations: None,
             laid_rails: Vec::new(),
@@ -620,6 +623,7 @@ impl<'a> WorldEditor<'a> {
             clear_corridors: None,
             pistes: None,
             tree_keep_clear: None,
+            drawn: None,
             rail_bed: None,
             stations: None,
             laid_rails: Vec::new(),
@@ -724,6 +728,7 @@ impl<'a> WorldEditor<'a> {
             clear_corridors: None,
             pistes: None,
             tree_keep_clear: None,
+            drawn: None,
             rail_bed: None,
             stations: None,
             laid_rails: Vec::new(),
@@ -1157,6 +1162,16 @@ impl<'a> WorldEditor<'a> {
     /// and tile editors); only a run with measured trees sets it.
     pub fn set_tree_keep_clear(&mut self, map: Arc<crate::floodfill_cache::CoordinateBitmap>) {
         self.tree_keep_clear = Some(map);
+    }
+
+    /// Sets the columns drawings and reliefs hold (shared across the main and tile editors).
+    pub fn set_drawn(&mut self, map: Arc<crate::floodfill_cache::HeldColumns>) {
+        self.drawn = Some(map);
+    }
+
+    /// Whether a drawing or relief, or the block round it, holds column (x, z).
+    pub fn in_drawn(&self, x: i32, z: i32) -> bool {
+        self.drawn.as_ref().is_some_and(|d| d.contains(x, z))
     }
 
     /// Sets the bed of track laid at grade (shared across the main and tile

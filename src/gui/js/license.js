@@ -175,7 +175,7 @@ Aeroplanes and jet bridge by French_Prod</p>
 </div>
 <div class="credit">
 <h4>Building Entries</h4>
-<p>For some notable buildings Arnis reads how to build them from a list the Arnis project publishes: facts about the building such as its storeys, wall and roof, and for some of them the whole building drawn block by block. The entries are made by the project from OpenStreetMap data and from photographs under free licences; every entry names its sources, and the generation log prints them for each entry a world uses. With 3D models on, Arnis looks for the list at most once a day and downloads a drawing only for an area that holds its building, in a world turned as the drawing is.</p>
+<p>For some notable buildings Arnis reads how to build them from a list the Arnis project publishes: facts about the building such as its storeys, wall and roof, and for some of them the whole building drawn block by block. The entries are made by the project from OpenStreetMap data and from photographs under free licences; every entry names its sources, and the generation log prints them for each entry a world uses. With 3D models on, Arnis asks only for the entries of the area it generates, each part at most once a day, and downloads a drawing only for an area that holds its building, in a world turned as the drawing is.</p>
 </div>
 <div id="license-runtime-credits" class="credits-runtime"></div>
 </div>
@@ -252,6 +252,11 @@ Aeroplanes and jet bridge by French_Prod</p>
 <p>© jQuery Foundation and contributors. MIT.</p>
 </div>
 </div>
+</section>
+
+<section class="credits-section">
+<h3>Building Data</h3>
+<p class="credits-intro">The data Arnis fetches for detailed buildings is published by the Arnis project under its own terms, not under the license of the source code. You are free to use it through Arnis and its forks, and for videos and non-commercial projects, but not for commercial services. Full terms: <a href="https://tiles.arnisproject.com/entries/v1/TERMS.txt" target="_blank" rel="noopener noreferrer">tiles.arnisproject.com/entries/v1/TERMS.txt</a>.</p>
 </section>
 
 <section class="credits-section">

@@ -14,6 +14,7 @@ use crate::block_definitions::{
 };
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::coordinate_system::geographic::{LLBBox, LLPoint};
+use crate::floodfill_cache::CoordinateBitmap;
 use crate::osm_parser::ProcessedElement;
 use crate::structures::schematic::{
     load_drawing, load_palettized, load_palettized_in_box, rotate_drawing_props, rotate_props,
@@ -2249,6 +2250,26 @@ impl LandmarkPrescan {
         self.placements.iter().map(|p| p.base_y).collect()
     }
 
+    /// Per placed drawing, every column holding a block of it and the block round them.
+    pub fn drawn_masks(&self, args: &Args) -> Vec<CoordinateBitmap> {
+        let mut masks = Vec::new();
+        for p in &self.placements {
+            let Source::Drawing { run, .. } = p.landmark.model else {
+                continue;
+            };
+            let cells: Vec<(i32, i32)> = (0..run.size[2])
+                .flat_map(|z| (0..run.size[0]).map(move |x| (x, z)))
+                .filter(|&(x, z)| run.covers(x, z))
+                .map(|(x, z)| {
+                    let (wx, wz) = to_world_xz(p, args, f64::from(x) + 0.5, f64::from(z) + 0.5);
+                    (wx.floor() as i32, wz.floor() as i32)
+                })
+                .collect();
+            masks.extend(held_round(&cells));
+        }
+        masks
+    }
+
     /// Stamp `indices` (ascending), after ground generation so terrain Y is final.
     pub fn place(&self, editor: &mut WorldEditor, args: &Args, indices: &[usize]) {
         if indices.is_empty() || !editor.place_prop(crate::structures::Prop::Landmark) {
@@ -2258,6 +2279,23 @@ impl LandmarkPrescan {
             place_one(editor, args, &self.placements[i]);
         }
     }
+}
+
+/// `cells` and the block round them, in a bitmap sized to them alone so a large world pays nothing.
+pub(crate) fn held_round(cells: &[(i32, i32)]) -> Option<CoordinateBitmap> {
+    let span = |at: fn(&(i32, i32)) -> i32| {
+        let values = cells.iter().map(at);
+        Some((values.clone().min()?, values.max()?))
+    };
+    let ((x0, x1), (z0, z1)) = (span(|c| c.0)?, span(|c| c.1)?);
+    let bbox = XZBBox::rect_from_min_max(x0 - 1, z0 - 1, x1 + 1, z1 + 1).ok()?;
+    let mut mask = CoordinateBitmap::new(&bbox);
+    for &(x, z) in cells {
+        for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+            mask.set(x + dx, z + dz);
+        }
+    }
+    Some(mask)
 }
 
 /// A building's drawing as its entry lists it.

@@ -1,8 +1,8 @@
 use super::*;
 use crate::building_values::ENTRY;
 use crate::element_processing::building_test_support::rect_way;
-use crate::models_3d::catalogue::client::sha256_hex;
 use crate::models_3d::catalogue::client::tests::{ok_body, serve_with};
+use crate::models_3d::catalogue::client::{sha256_hex, Turns};
 use crate::osm_parser::ProcessedWay;
 use crate::structures::schematic::test_schem;
 use clap::Parser;
@@ -10,7 +10,7 @@ use std::io::Write;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const BBOX: &str = "40.7432,-73.9983,40.7454,-73.9953";
 const TURN: f64 = -29.0;
@@ -283,6 +283,84 @@ fn a_drawing_is_fetched_once_and_placed_where_the_worlds_turn_fits() {
     }
 }
 
+// Every column of a long drawing with an off-centre hole, and the block round it, at each quarter turn.
+#[test]
+fn a_placed_drawing_holds_its_columns_and_the_block_round_them() {
+    let _floor = floor();
+    let hole = |x: i16, z: i16| (4..=6).contains(&x) && (1..=3).contains(&z);
+    let drawn: Vec<(i16, i16)> = (0..8)
+        .flat_map(|x| (0..5).map(move |z| (x, z)))
+        .filter(|&(x, z)| !hole(x, z))
+        .collect();
+    let cells: Vec<([i16; 3], &str)> = drawn
+        .iter()
+        .map(|&(x, z)| ([x, 0, z], "minecraft:bricks"))
+        .collect();
+    let schem = test_schem([8, 1, 5], &cells);
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let entry = entry_json("Q1", 7, &schem, &home).replace("[3, 2, 3]", "[8, 1, 5]");
+    let list = list_of(&[entry], &home);
+    for rotation in [TURN, TURN + 90.0, TURN + 180.0, TURN - 90.0, 0.0] {
+        let args = world_turned(rotation);
+        let elements = [building(7, &args, Some("Q1"))];
+        let (landmarks, _) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        let masks = landmarks.drawn_masks(&args);
+        let Some(quarters) = quarter_turns(TURN, rotation) else {
+            assert!(masks.is_empty());
+            continue;
+        };
+        assert_eq!(masks.len(), 1, "{rotation}");
+        let (x, z) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+        let turned = |mx: i16, mz: i16| {
+            let (mx, mz) = (i32::from(mx), i32::from(mz));
+            let (dx, dz) = [(mx, mz), (-mz, mx), (-mx, -mz), (mz, -mx)][usize::from(quarters)];
+            (x + dx, z + dz)
+        };
+        let world: Vec<(i32, i32)> = drawn.iter().map(|&(mx, mz)| turned(mx, mz)).collect();
+        let near = |wx: i32, wz: i32| {
+            world
+                .iter()
+                .any(|&(x, z)| (x - wx).abs().max((z - wz).abs()) <= 1)
+        };
+        for wx in x - 11..=x + 11 {
+            for wz in z - 11..=z + 11 {
+                assert_eq!(
+                    masks[0].contains(wx, wz),
+                    near(wx, wz),
+                    "{rotation}: {wx} {wz}"
+                );
+            }
+        }
+        let middle = turned(5, 2);
+        assert!(
+            !masks[0].contains(middle.0, middle.1),
+            "{rotation}: the hole"
+        );
+    }
+}
+
+#[test]
+fn every_file_is_asked_for_by_arnis() {
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = heads.clone();
+    let file = schem.clone();
+    let base = crate::models_3d::catalogue::client::tests::serve_heads(move |_, head, s| {
+        kept.lock().unwrap().push(head.to_lowercase());
+        let _ = s.write_all(&ok_body(&file));
+    });
+    let home = format!("{base}/");
+    let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
+    let (entry, run) = (&list.entries[0], Run::new());
+    let drawing = entry.drawing.as_ref().unwrap();
+    assert!(fetch(run.cache.path(), entry, drawing, &run.rules()).is_ok());
+    let agent = format!("user-agent: {}", list::agent()).to_lowercase();
+    let heads = heads.lock().unwrap();
+    assert_eq!(heads.len(), 1);
+    assert!(heads[0].contains(&agent), "{}", heads[0]);
+}
+
 #[test]
 fn a_world_a_drawing_cannot_go_into_asks_for_nothing() {
     let _floor = floor();
@@ -419,6 +497,21 @@ fn a_failed_host_is_left_alone_for_the_run_and_no_download_starts_late() {
         1,
         "the second drawing was not asked for"
     );
+    // So too a host that limits or turns away this machine.
+    for status in ["429 Too Many Requests", "403 Forbidden"] {
+        let (home, asked) = serve(move |_, s| {
+            let reply = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+            let _ = s.write_all(reply.as_bytes());
+        });
+        let entries = [
+            entry_json("Q1", 7, &a, &home),
+            entry_json("Q2", 8, &b, &home),
+        ];
+        let list = list_of(&entries, &home);
+        let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        assert_eq!((landmarks.placement_count(), held), (0, vec![7, 8]));
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "{status}");
+    }
     // A run whose time for downloads is spent starts none.
     let (home, asked) = serve_files(vec![a.clone()]);
     let list = list_of(&[entry_json("Q1", 7, &a, &home)], &home);
@@ -660,13 +753,13 @@ fn a_line_is_said_once_in_a_run() {
 #[test]
 fn no_test_asks_the_projects_host_and_an_empty_list_does_nothing() {
     let schem = house("minecraft:glass");
-    let home = "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/";
+    let home = list::HOME;
     let list = list_of(&[entry_json("Q1", 7, &schem, home)], home);
     let (run, entry) = (Run::new(), &list.entries[0]);
     let drawing = entry.drawing.as_ref().unwrap();
     let said = fetch(run.cache.path(), entry, drawing, &run_rules(drawing.bytes));
     assert_eq!(said.unwrap_err(), "not asked for in a test");
-    // The built-in list: no element is looked at and nothing is held.
+    // A run without entries: no element is looked at and nothing is held.
     let args = world_turned(TURN);
     let mut landmarks = LandmarkPrescan::default();
     let elements = [building(7, &args, Some("Q1"))];
