@@ -2471,12 +2471,11 @@ impl ReadyDrawing {
             world: self.world,
         };
         let cells = self.run.footing.iter();
-        let mut levels: Vec<i32> = cells
+        let levels = cells
             .map(|&(x, z)| laid.to_world(i32::from(x), i32::from(z)))
             .map(|(x, z)| ground(x, z))
             .collect();
-        levels.sort_unstable();
-        (levels[levels.len() / 2] + 1).max(crate::world_editor::min_y() + 2)
+        base_of(levels, 0)
     }
 
     /// A file as read for its origin: the footing hangs on the layer on the ground.
@@ -3353,12 +3352,16 @@ const MAX_FOUNDATION_DEPTH: i32 = 64;
 /// Median terrain over the replaced area plus the offset, so a slope cannot drag
 /// the build. Only the ground layer is held above bedrock; buried courses drop.
 fn base_ground_y(editor: &WorldEditor, args: &Args, placement: &LandmarkPlacement) -> i32 {
-    let landmark = placement.landmark;
-    let mut levels: Vec<i32> = ground_samples(placement, args)
+    let levels = ground_samples(placement, args)
         .map(|(x, z)| editor.get_ground_level(x, z))
         .collect();
+    base_of(levels, scaled_offset(placement.landmark, args))
+}
+
+/// The layer over the median of `levels`, raised by `offset`.
+fn base_of(mut levels: Vec<i32>, offset: i32) -> i32 {
     levels.sort_unstable();
-    let base = levels[levels.len() / 2] + 1 + scaled_offset(landmark, args);
+    let base = levels[levels.len() / 2] + 1 + offset;
     // One course above the lowest writable layer so the ground layer exists.
     base.max(crate::world_editor::min_y() + 2)
 }

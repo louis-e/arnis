@@ -12,10 +12,14 @@ use std::sync::Arc;
 
 type ElementKey = (&'static str, u64);
 
-/// Past its own blocks (28) for trees kept off them; a piece this far still has their ground.
-const ENTRY_REACH: i32 = 64;
+/// Past its own blocks (32) for trees kept off them; a piece this far still has their ground.
+pub(super) const ENTRY_REACH: i32 = 64;
+/// Within it a piece can write an entry's blocks, so only there it decides the entry for its job.
+pub(super) const ENTRY_BLOCKS: i32 = crate::one_world::PIECE_HALO_BLOCKS;
 const _: () = assert!(
-    ENTRY_REACH >= crate::landmarks::FAR_FROM_BUILDING && ENTRY_REACH >= super::relief::REACH
+    ENTRY_BLOCKS >= crate::landmarks::FAR_FROM_BUILDING
+        && ENTRY_BLOCKS >= super::relief::REACH
+        && ENTRY_REACH >= ENTRY_BLOCKS
 );
 
 /// Whether the list replaces an element, in a piece of a job whose coordinator held the list.
@@ -46,7 +50,8 @@ fn current_run() -> u64 {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_LIST: std::cell::RefCell<Option<Arc<Entries>>> = const { std::cell::RefCell::new(None) };
+    static TEST_LIST: std::cell::RefCell<Option<Arc<Entries>>> =
+        const { std::cell::RefCell::new(None) };
     static TEST_KEPT: std::cell::RefCell<Kept> = const { std::cell::RefCell::new((0, None)) };
 }
 
@@ -121,8 +126,8 @@ impl Job {
         }
     }
 
-    /// Whether an entry on `replaced` lies within `ENTRY_REACH` of the piece's own rect.
-    pub fn reaches(&self, replaced: &[&ProcessedElement]) -> bool {
+    /// Whether an entry on `replaced` lies within `blocks` of the piece's own rect.
+    pub fn near(&self, replaced: &[&ProcessedElement], blocks: i32) -> bool {
         let mut points = replaced.iter().flat_map(|e| match e {
             ProcessedElement::Node(n) => vec![(n.x, n.z)],
             ProcessedElement::Way(w) => w.nodes.iter().map(|n| (n.x, n.z)).collect(),
@@ -137,8 +142,7 @@ impl Job {
         let (x0, x1, z0, z1) = points.fold((x, x, z, z), |b, (x, z)| {
             (b.0.min(x), b.1.max(x), b.2.min(z), b.3.max(z))
         });
-        let h = ENTRY_REACH;
-        let own = &self.own;
+        let (h, own) = (blocks, &self.own);
         x1 + h >= own.min_x()
             && x0 - h <= own.max_x()
             && z1 + h >= own.min_z()

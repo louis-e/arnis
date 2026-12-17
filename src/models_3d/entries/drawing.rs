@@ -236,6 +236,8 @@ type FetchRelief<'a> = &'a dyn Fn(&Entry, &list::Variant) -> Result<Vec<u8>, Str
 struct Replaced<'a> {
     all: Vec<&'a ProcessedElement>,
     own: &'a [&'a ProcessedElement],
+    /// Whether this run decides it for its job: it can write the entry's blocks.
+    decides: bool,
 }
 
 /// Where a run's drawings and reliefs come from.
@@ -275,15 +277,23 @@ fn prescan_with(
         if keys.iter().any(|k| landmarks.suppressed().contains(k)) {
             continue;
         }
-        let on = Replaced {
-            all: replaced_by(entry, &own, world),
-            own: &own,
-        };
-        // A piece that writes none of it neither judges it nor decides it for the job.
-        if world.job.is_some_and(|job| !job.reaches(&on.all)) {
+        let all = replaced_by(entry, &own, world);
+        if world
+            .job
+            .is_some_and(|job| !job.near(&all, whole::ENTRY_REACH))
+        {
             out.held.extend(keys);
             continue;
         }
+        // One nearby that writes none of its blocks follows the job, or judges it for itself alone.
+        let decides = world
+            .job
+            .is_none_or(|job| job.near(&all, whole::ENTRY_BLOCKS));
+        let on = Replaced {
+            all,
+            own: &own,
+            decides,
+        };
         let drawn = entry
             .drawing
             .as_ref()
@@ -397,7 +407,10 @@ fn draw(
     if decided.is_none() {
         let why = ready.as_ref().err().map_or("placed", String::as_str);
         let own = ready.as_ref().ok().map(|r| r.base_on(world.ground, args));
-        let (placed, stood) = job.settle_with_base(&key, ready.is_ok(), why, own);
+        let (placed, stood) = match on.decides {
+            true => job.settle_with_base(&key, ready.is_ok(), why, own),
+            false => (ready.is_ok(), own),
+        };
         base = stood;
         match (placed, ready.is_ok()) {
             (true, false) => ready = judge(landmarks, None),
@@ -437,26 +450,45 @@ fn rings_of(on: &Replaced, world: &World) -> Vec<Ring> {
                     );
                     continue;
                 };
-                // The id of the piece's own ring sharing most nodes, which its generator builds.
+                // Keyed by the piece's ring sharing most cut corners, each the other's best.
                 let own = on.own.iter().find_map(|e| match e {
                     ProcessedElement::Relation(own) if own.id == r.id => Some(own),
                     _ => None,
                 });
                 let here = own.map_or_else(Vec::new, |own| relation_outer_rings(own, &clip));
-                for (_, ring) in relation_outer_rings(r, &job.clip) {
-                    let nodes: HashSet<u64> = ring.iter().map(|n| n.id).collect();
-                    let shared = |own: &[crate::osm_parser::ProcessedNode]| {
-                        own.iter().filter(|n| nodes.contains(&n.id)).count()
-                    };
-                    let best = here.iter().map(|(id, own)| (shared(own), *id)).max();
-                    let id = best.filter(|b| b.0 > 0).map(|b| b.1);
-                    rings.push((id, ring.iter().map(xz).collect()));
+                let corners = |ring: &[crate::osm_parser::ProcessedNode]| -> HashSet<(i32, i32)> {
+                    ring.iter().map(xz).collect()
+                };
+                let theirs: Vec<_> = here.iter().map(|(_, ring)| corners(ring)).collect();
+                let job_rings = relation_outer_rings(r, &job.clip);
+                let cut = |ring| corners(&crate::clipping::clip_way_to_bbox(ring, &clip));
+                let mine: Vec<_> = job_rings.iter().map(|(_, ring)| cut(ring)).collect();
+                let shared = |j: usize, i: usize| mine[j].intersection(&theirs[i]).count();
+                for (j, (_, ring)) in job_rings.iter().enumerate() {
+                    let i = best_of((0..theirs.len()).map(|i| shared(j, i)));
+                    let i =
+                        i.filter(|&i| best_of((0..mine.len()).map(|k| shared(k, i))) == Some(j));
+                    rings.push((i.map(|i| here[i].0), ring.iter().map(xz).collect()));
                 }
             }
             ProcessedElement::Node(_) => {}
         }
     }
     rings
+}
+
+/// The place of the one largest count above none, if one is largest.
+fn best_of(counts: impl Iterator<Item = usize>) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    let mut tied = false;
+    for (i, n) in counts.enumerate().filter(|c| c.1 > 0) {
+        match best {
+            Some((_, b)) if n < b => {}
+            Some((_, b)) if n == b => tied = true,
+            _ => (best, tied) = (Some((i, n)), false),
+        }
+    }
+    best.filter(|_| !tied).map(|b| b.0)
 }
 
 /// Judges `relief` for this world and, if the job agrees, keeps its plan for the generator.
@@ -545,7 +577,11 @@ fn lay_relief(
     let mut laid_by_job = decided == Some(true);
     if decided.is_none() {
         let why = ready.as_ref().err().map_or("placed", String::as_str);
-        match (job.settle(&key, ready.is_ok(), why), ready.is_ok()) {
+        let placed = match on.decides {
+            true => job.settle(&key, ready.is_ok(), why),
+            false => ready.is_ok(),
+        };
+        match (placed, ready.is_ok()) {
             (true, false) => {
                 laid_by_job = true;
                 ready = judge(None);

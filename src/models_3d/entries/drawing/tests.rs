@@ -1396,7 +1396,7 @@ fn a_drawing_over_three_ways_one_beyond_a_pieces_build_rect_is_placed_alike_in_e
     let ways = [
         rect_way(9_131, ax - 20, az, ax, az + 7, &tags),
         rect_way(9_132, ax - 20, az + 8, ax, az + 15, &tags),
-        // Beyond the west piece's build rect, which ends at ax - 9: its map data holds it all the same.
+        // Beyond the west piece's build rect (ends at ax - 9); its map data holds it all the same.
         rect_way(9_133, ax + 40, az, ax + 60, az + 15, &tags),
     ];
     let keys = ways.each_ref().map(|w| ("way", w.id));
@@ -1568,8 +1568,7 @@ fn a_pieces_views_are_its_single_runs_parse_and_its_rings_go_by_its_generators_i
     // A multipolygon past the job's clip box, which ends at x 1151.
     let m = [(900, 100), (1300, 100), (1300, 160), (900, 160)];
     let m: Vec<u64> = (0..4).map(|i| node(100 + i, m[i as usize])).collect();
-    // A building relation: one ring of two open ways running 300 past the piece's clip box,
-    // which ends at x 671, and one closed ring inside it.
+    // A building relation: two open ways 300 past the piece's clip box (x 671), one closed way.
     let a = [(400, 300), (980, 300), (980, 340), (400, 340)];
     let a: Vec<u64> = (0..4).map(|i| node(200 + i, a[i as usize])).collect();
     let c = [(100, 300), (140, 300), (140, 340), (100, 340)];
@@ -1659,7 +1658,7 @@ fn a_pieces_views_are_its_single_runs_parse_and_its_rings_go_by_its_generators_i
         assert_eq!(rings(&view), rings(&run), "relation {id}");
     }
     assert_eq!(rings(&relation(&single, 7002)).len(), 2);
-    // The piece builds the inner ring alone, under its own id: the plan for it goes by that id.
+    // The piece builds the closed member's ring alone, under its own id: its plan goes by that id.
     let clip = padded(&build);
     let built = relation_outer_rings(&relation(&piece, 7002), &clip);
     assert_eq!(built.len(), 1);
@@ -1682,6 +1681,7 @@ fn a_pieces_views_are_its_single_runs_parse_and_its_rings_go_by_its_generators_i
     let on = Replaced {
         all: replaced_by(entry, &own, &world),
         own: &own,
+        decides: true,
     };
     let rings = rings_of(&on, &world);
     let keyed: Vec<(u64, Vec<(i32, i32)>)> = rings
@@ -1690,4 +1690,153 @@ fn a_pieces_views_are_its_single_runs_parse_and_its_rings_go_by_its_generators_i
         .collect();
     let inner: Vec<(i32, i32)> = built[0].1.iter().map(|n| (n.x, n.z)).collect();
     assert_eq!((rings.len(), keyed), (2, vec![(built[0].0, inner)]));
+}
+
+#[test]
+fn a_relations_rings_go_by_the_corners_the_piece_builds_of_them() {
+    use crate::element_processing::buildings::relation_outer_rings;
+    use crate::osm_parser::{
+        ProcessedMember, ProcessedMemberRole, ProcessedNode, ProcessedRelation,
+    };
+    let way = |id: u64, nodes: &[(u64, i32, i32)]| {
+        let nodes = nodes.iter().map(|&(id, x, z)| ProcessedNode {
+            id,
+            tags: Default::default(),
+            x,
+            z,
+        });
+        let way = ProcessedWay {
+            id,
+            tags: Default::default(),
+            nodes: nodes.collect(),
+        };
+        ProcessedMember {
+            role: ProcessedMemberRole::Outer,
+            way: Arc::new(way),
+        }
+    };
+    let relation = |id: u64, members: Vec<ProcessedMember>| {
+        let tags = [("type", "multipolygon"), ("building", "yes")];
+        ProcessedElement::Relation(ProcessedRelation {
+            id,
+            tags: crate::element_processing::building_test_support::tag_map(&tags),
+            members,
+        })
+    };
+    // Ring A ends where ring B starts, at node 1; the piece's clip box (x up to 400) holds all of A
+    // and of B only that node. A long ring of the second relation has no corner in the box.
+    let a = way(
+        11,
+        &[
+            (1, 380, 40),
+            (2, 340, 40),
+            (3, 340, 0),
+            (4, 380, 0),
+            (1, 380, 40),
+        ],
+    );
+    let b = way(
+        12,
+        &[(1, 380, 40), (5, 500, 60), (6, 500, 100), (1, 380, 40)],
+    );
+    let long = way(
+        13,
+        &[
+            (7, -50, 100),
+            (8, 450, 100),
+            (9, 450, 110),
+            (10, -50, 110),
+            (7, -50, 100),
+        ],
+    );
+    let whole = [relation(9_181, vec![a, b]), relation(9_182, vec![long])];
+    let clip = XZBBox::rect_from_min_max(0, -200, 400, 200).unwrap();
+    let job = XZBBox::rect_from_min_max(-872, -872, 1272, 872).unwrap();
+    let views = Job::within(whole.to_vec(), &job, padded(&job));
+    let args = world_turned(TURN);
+    let world = World {
+        elements: &whole,
+        llbbox: llbbox(),
+        xzbbox: &clip,
+        outlines: &HashSet::new(),
+        args: &args,
+        ground: &|_, _| 0,
+        job: Some(&views),
+    };
+    let corners = |ring: &[(i32, i32)]| -> std::collections::BTreeSet<(i32, i32)> {
+        ring.iter().copied().collect()
+    };
+    for (i, own) in whole.iter().enumerate() {
+        let on = Replaced {
+            all: vec![&views.views[i]],
+            own: &[own],
+            decides: true,
+        };
+        let ProcessedElement::Relation(r) = own else {
+            unreachable!()
+        };
+        let built = relation_outer_rings(r, &clip);
+        let cut = |ring: &[(i32, i32)]| {
+            let nodes: Vec<ProcessedNode> = ring
+                .iter()
+                .map(|&(x, z)| ProcessedNode {
+                    id: 0,
+                    tags: Default::default(),
+                    x,
+                    z,
+                })
+                .collect();
+            let cut = crate::clipping::clip_way_to_bbox(&nodes, &clip);
+            corners(&cut.iter().map(|n| (n.x, n.z)).collect::<Vec<_>>())
+        };
+        let rings = rings_of(&on, &world);
+        assert_eq!(rings.len(), built.len(), "relation {}", r.id);
+        // Each job ring is keyed by the ring the piece builds with the same corners.
+        for (id, ring) in &rings {
+            let here = built.iter().find(|(_, b)| {
+                corners(&b.iter().map(|n| (n.x, n.z)).collect::<Vec<_>>()) == cut(ring)
+            });
+            assert_eq!(*id, here.map(|h| h.0), "relation {}", r.id);
+            assert!(id.is_some(), "relation {}", r.id);
+        }
+    }
+}
+
+#[test]
+fn a_piece_near_an_entry_whose_blocks_it_cannot_write_follows_its_job_and_never_decides_it() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let size = [221, 2, 8];
+    let schem = floor_of(size, (0..221).flat_map(|x| (0..8).map(move |z| (x, z))));
+    let (home, _) = serve_any(vec![schem.clone()]);
+    let tags = [("building", "yes")];
+    let w1 = ProcessedElement::Way(rect_way(9_191, ax, az, ax + 50, az + 7, &tags));
+    let w2 = ProcessedElement::Way(rect_way(9_192, ax + 150, az, ax + 220, az + 7, &tags));
+    let drawing = (&schem[..], size, [0, 0, 0]);
+    let keys = [("way", 9_191), ("way", 9_192)];
+    let list = list_of(&[entry_with(&keys, Some(drawing), None, &home)], &home);
+    let rect = |x0, x1| XZBBox::rect_from_min_max(x0, az - 300, x1, az + 300).unwrap();
+    let job = rect(ax - 600, ax + 600);
+    let area = |own: XZBBox, held: Vec<ProcessedElement>| {
+        let build = crate::one_world::piece_build_rect(&own, &job);
+        let clip = padded(&build);
+        Area {
+            elements: Job::within(held.clone(), &build, clip.clone()).views,
+            clip,
+            job: Some(Job {
+                own,
+                ..Job::within(held, &job, padded(&job))
+            }),
+            ground: |_, _| 0,
+        }
+    };
+    // 64 from the building, with only its west way in its map data; the other piece holds both.
+    let band = area(rect(ax - 600, ax - 64), vec![w1.clone()]);
+    let near = area(rect(ax - 63, ax + 600), vec![w1, w2]);
+    let tmp = tempfile::tempdir().unwrap();
+    let (run, decisions) = (Run::new(), Decisions::in_dir(tmp.path()));
+    let placed = |area: &Area| outcome(&run, &list, &decisions, area, 0).0;
+    assert_eq!((placed(&band), decisions.get("entry/Q1")), (0, None));
+    assert_eq!((placed(&near), decisions.get("entry/Q1")), (1, Some(true)));
+    assert_eq!(placed(&band), 1, "it follows the job");
 }
