@@ -2,7 +2,9 @@
 //! where the world fits it, else its building left to the generator and its values.
 
 use super::list::{self, Entries, Entry, MAX_DRAWING_BYTES};
+use super::relief::{self, Plan, Relief};
 use crate::args::Args;
+use crate::coordinate_system::cartesian::XZBBox;
 use crate::coordinate_system::geographic::LLBBox;
 use crate::landmarks::{self, quarter_turns, LandmarkPrescan};
 use crate::models_3d::catalogue::client::{
@@ -28,14 +30,24 @@ const SCHEM: Format = Format {
     is: |bytes| bytes.len() > 18 && bytes[..2] == [0x1f, 0x8b],
     max_bytes: MAX_DRAWING_BYTES,
 };
+const RELIEF: Format = Format {
+    ext: "relief",
+    name: "relief",
+    is: |bytes| bytes.len() > 18 && bytes[..2] == [0x1f, 0x8b],
+    max_bytes: relief::MAX_RELIEF_BYTES,
+};
 
 /// How a run downloads a drawing of `bytes`.
 fn run_rules(bytes: u64) -> Rules<'static> {
+    file_rules(bytes, &SCHEM)
+}
+
+fn file_rules(bytes: u64, format: &'static Format) -> Rules<'static> {
     Rules {
         host: &HOST,
         turns: &TURNS,
         source: "the entries' host",
-        format: &SCHEM,
+        format,
         allowed: list::at_home,
         budget: budget_for(bytes),
         head: None,
@@ -59,11 +71,36 @@ fn fetch(
         sha256: &drawing.sha256,
         bytes: drawing.bytes,
     };
+    fetch_file(dir, &file, rules)
+}
+
+/// The relief's file from the cache or its address, or why it is not to be had.
+fn fetch_relief(
+    dir: &Path,
+    entry: &Entry,
+    relief: &list::Variant,
+    rules: &Rules,
+) -> Result<Vec<u8>, String> {
+    let file = Listed {
+        what: format!("relief of {}", shown(&entry.name)),
+        url: &relief.url,
+        sha256: &relief.sha256,
+        bytes: relief.bytes,
+    };
+    let bytes = fetch_file(dir, &file, rules)?;
+    // Later pieces of a job read it from the cache, so it counts only once kept there.
+    match held(dir, &file, rules.format) {
+        Some(_) => Ok(bytes),
+        None => Err("it could not be kept in the cache".to_string()),
+    }
+}
+
+fn fetch_file(dir: &Path, file: &Listed, rules: &Rules) -> Result<Vec<u8>, String> {
     // No test asks the project's host.
-    if cfg!(test) && list::published(&drawing.url) && held(dir, &file, rules.format).is_none() {
+    if cfg!(test) && list::published(file.url) && held(dir, file, rules.format).is_none() {
         return Err("not asked for in a test".to_string());
     }
-    fetch_listed(dir, &file, rules).map_err(|miss| match miss {
+    fetch_listed(dir, file, rules).map_err(|miss| match miss {
         Miss::Offline => "it is not in the cache and the run is offline".to_string(),
         Miss::HostDown => "the entries' host failed earlier in this run".to_string(),
         Miss::Changed => "the file at its address is not the one listed".to_string(),
@@ -116,10 +153,13 @@ fn present(list: &Entries, elements: &[ProcessedElement]) -> BTreeMap<usize, Vec
 pub fn prescan(
     elements: &[ProcessedElement],
     llbbox: LLBBox,
+    xzbbox: &XZBBox,
+    outlines: &HashSet<ElementKey>,
     args: &Args,
     landmarks: &mut LandmarkPrescan,
     ground: &dyn Fn(i32, i32) -> i32,
 ) -> Prescan {
+    relief::forget();
     if !super::active(args) || elements.is_empty() {
         return Prescan::default();
     }
@@ -129,32 +169,57 @@ pub fn prescan(
     }
     let dir = list::cache_root();
     let fetch = |e: &Entry, d: &list::Drawing| fetch(&dir, e, d, &run_rules(d.bytes));
+    let fetch_relief =
+        |e: &Entry, r: &list::Variant| fetch_relief(&dir, e, r, &file_rules(r.bytes, &RELIEF));
     let world = World {
         elements,
         llbbox,
+        xzbbox,
+        outlines,
         args,
         ground,
     };
-    prescan_with(&list, &Decisions::of_this_run(), &fetch, &world, landmarks)
+    let fetches = Fetches {
+        drawing: &fetch,
+        relief: &fetch_relief,
+    };
+    prescan_with(
+        &list,
+        &Decisions::of_this_run(),
+        &fetches,
+        &world,
+        landmarks,
+    )
 }
 
 /// What a drawing is judged against.
 struct World<'a> {
     elements: &'a [ProcessedElement],
     llbbox: LLBBox,
+    xzbbox: &'a XZBBox,
+    /// Outlines built from their parts, not as one building.
+    outlines: &'a HashSet<ElementKey>,
     args: &'a Args,
     ground: &'a dyn Fn(i32, i32) -> i32,
 }
 
 type Fetch<'a> = &'a dyn Fn(&Entry, &list::Drawing) -> Result<Vec<u8>, String>;
+type FetchRelief<'a> = &'a dyn Fn(&Entry, &list::Variant) -> Result<Vec<u8>, String>;
+
+/// Where a run's drawings and reliefs come from.
+struct Fetches<'a> {
+    drawing: Fetch<'a>,
+    relief: FetchRelief<'a>,
+}
 
 fn prescan_with(
     list: &Entries,
     job: &Decisions,
-    fetch: Fetch,
+    fetches: &Fetches,
     world: &World,
     landmarks: &mut LandmarkPrescan,
 ) -> Prescan {
+    let fetch = fetches.drawing;
     let valued: HashSet<&str> = world
         .elements
         .iter()
@@ -178,15 +243,32 @@ fn prescan_with(
             None => None,
         };
         let name = shown(&entry.name);
+        // Never a drawing and a relief at once: the relief only where the drawing is not placed.
+        let relieved = entry
+            .relief
+            .as_ref()
+            .map(|r| lay_relief(entry, r, job, fetches.relief, world));
+        // Its line is said when the generator lays it, not for a building it does not build.
+        if let Some(Ok(())) = &relieved {
+            out.held.extend(keys);
+            continue;
+        }
+        let not_laid = match relieved {
+            Some(Err(why)) if !UNFIT.contains(&why.as_str()) => {
+                format!("; no front relief: {}", shown(&why))
+            }
+            _ => String::new(),
+        };
         if valued.contains(entry.id.as_str()) {
             out.held.extend(keys);
             say(format!(
                 "  Built {} from the values of its building entry{}{}",
                 name.bright_white().bold(),
-                why.map_or(String::new(), |why| format!(
-                    " (no drawing: {})",
-                    shown(&why)
-                )),
+                match why {
+                    Some(why) => format!(" (no drawing: {}{not_laid})", shown(&why)),
+                    None if !not_laid.is_empty() => format!(" ({})", &not_laid[2..]),
+                    None => String::new(),
+                },
                 credits(entry)
             ));
         } else if let Some(why) = why.filter(|why| !UNFIT.contains(&why.as_str())) {
@@ -268,8 +350,164 @@ fn draw(
     ready.map(|ready| landmarks.add_drawing(ready))
 }
 
+/// The rings the generator builds the replaced elements from, each under its id.
+fn rings_of(entry: &Entry, world: &World) -> Vec<(u64, Vec<(i32, i32)>)> {
+    let replaced = |e: &&ProcessedElement| entry.replaces.contains(&(e.kind(), e.id()));
+    let xz = |n: &crate::osm_parser::ProcessedNode| (n.x, n.z);
+    let mut rings = Vec::new();
+    let built = |e: &&ProcessedElement| !world.outlines.contains(&(e.kind(), e.id()));
+    for e in world.elements.iter().filter(replaced).filter(built) {
+        match e {
+            ProcessedElement::Way(w) => rings.push((w.id, w.nodes.iter().map(xz).collect())),
+            ProcessedElement::Relation(r) => {
+                // Clipped as generation clips them, so the plan's ring is the one it builds.
+                let clip = crate::projection::ProjectionSpec::from_args(world.args)
+                    .clip_bbox(world.xzbbox);
+                let outer = crate::element_processing::buildings::relation_outer_rings(r, &clip);
+                rings.extend(
+                    outer
+                        .into_iter()
+                        .map(|(id, ring)| (id, ring.iter().map(xz).collect())),
+                );
+            }
+            ProcessedElement::Node(_) => {}
+        }
+    }
+    rings
+}
+
+/// Judges `relief` for this world and, if the job agrees, keeps its plan for the generator.
+fn lay_relief(
+    entry: &Entry,
+    relief: &list::ReliefRef,
+    job: &Decisions,
+    fetch: FetchRelief,
+    world: &World,
+) -> Result<(), String> {
+    let args = world.args;
+    // Where the job placed the entry's drawing, no piece lays its relief.
+    if job.get(&format!("entry/{}", entry.id)) == Some(true) {
+        return Err("its drawing stands in another piece of this world".to_string());
+    }
+    // Before anything is fetched: a world the relief cannot go into asks for nothing.
+    if !placed(args) {
+        return Err(match args.scale == 1.0 {
+            true => UNFIT[0].to_string(),
+            false => "it is laid only at one block a metre".to_string(),
+        });
+    }
+    let points = relief.front.iter();
+    let front: Vec<((f64, f64), (i32, i32))> = points
+        .map(|&(lat, lon)| landmarks::world_point(lat, lon, world.llbbox, args))
+        .collect::<Option<_>>()
+        .ok_or("its front is no place in this world")?;
+    let floats: Vec<(f64, f64)> = front.iter().map(|p| p.0).collect();
+    let nodes: Vec<(i32, i32)> = front.iter().map(|p| p.1).collect();
+    let at = landmarks::world_point(entry.lat, entry.lon, world.llbbox, args)
+        .ok_or("its anchor is no place")?;
+    relief::front_holds(&floats, at.0)?;
+    // The width the wall has here, else the nearest wider; never one narrower than the wall.
+    let wall = relief.span.map(|span| relief::wall_columns(&floats, span));
+    let fits = |v: &&list::Variant| match (v.columns, wall) {
+        (Some(c), Some(n)) => c >= n,
+        _ => true,
+    };
+    let variant = relief
+        .variants
+        .iter()
+        .filter(fits)
+        .min_by_key(|v| v.columns);
+    let off = relief::off_grid(floats[0], floats[floats.len() - 1]);
+    if off > relief::MAX_ANGLE_DEG {
+        return Err(format!(
+            "its front runs {off:.0} degrees off the block grid"
+        ));
+    }
+    // Past the world's own checks the first piece to judge decides for every piece.
+    let elsewhere = "another piece of this world left it out";
+    let key = format!("relief/{}", entry.id);
+    let decided = job.get(&key);
+    if decided == Some(false) {
+        return Err(elsewhere.to_string());
+    }
+    let rings = rings_of(entry, world);
+    let judge = |ground: Option<&dyn Fn(i32, i32) -> i32>| -> Result<(u64, Plan), String> {
+        let variant = variant.ok_or("it is made in no width as wide as its wall here")?;
+        let found = rings.iter().find(|(_, ring)| relief::on_ring(ring, &nodes));
+        let in_parts = || entry.replaces.iter().any(|k| world.outlines.contains(k));
+        let (ring_id, ring) = match found {
+            Some(found) => (found.0, &found.1),
+            None if in_parts() => return Err("its outline is built from its parts".to_string()),
+            None => return Err("its front is not on the building's outline".to_string()),
+        };
+        let file = fetch(entry, variant)?;
+        let named = landmarks::takes_blocks_beyond_table(args);
+        let mut read = Relief::read(&file, named)?;
+        if variant.columns.is_some_and(|c| c != read.columns) {
+            return Err("its file is not of the width the list gives it".to_string());
+        }
+        if let Some(span) = relief.span {
+            read.span = span;
+        }
+        let read = std::sync::Arc::new(read);
+        let plan = std::panic::catch_unwind(|| Plan::new(read, &floats, &nodes, ring))
+            .map_err(|_| "it could not be laid here".to_string())??;
+        if let Some(ground) = ground {
+            plan.ground_holds(ground)?;
+        }
+        Ok((ring_id, plan))
+    };
+    let mut ready = judge(decided.is_none().then_some(world.ground));
+    if decided.is_none() {
+        let why = ready.as_ref().err().map_or("placed", String::as_str);
+        match (job.settle(&key, ready.is_ok(), why), ready.is_ok()) {
+            (true, false) => ready = judge(None),
+            (false, true) => return Err(elsewhere.to_string()),
+            _ => {}
+        }
+    }
+    let said = |laid: &str| {
+        format!(
+            "  Built {} from the values and the front relief of its building entry ({laid}){}",
+            shown(&entry.name).bright_white().bold(),
+            credits(entry)
+        )
+    };
+    let (ring_id, plan) = match ready {
+        Ok(ready) => ready,
+        // The job laid it and this piece holds no front of it: the same shell, no front.
+        Err(why) if decided == Some(true) => {
+            let variant = variant.ok_or(why)?;
+            let mut read = Relief::read(
+                &fetch(entry, variant)?,
+                landmarks::takes_blocks_beyond_table(args),
+            )?;
+            if let Some(span) = relief.span {
+                read.span = span;
+            }
+            let read = std::sync::Arc::new(read);
+            for (id, _) in &rings {
+                let line = said("its front in another piece of this world");
+                relief::keep(*id, Plan::shell(read.clone()).with_line(line));
+            }
+            return Ok(());
+        }
+        Err(why) => return Err(why),
+    };
+    let t = &plan.tally;
+    let laid = match t.exact {
+        true => format!("{} columns one to one, {} steps", t.shown, t.steps),
+        false => format!(
+            "{} of {} columns shown, {} steps",
+            t.shown, t.columns, t.steps
+        ),
+    };
+    relief::keep(ring_id, plan.with_line(said(&laid)));
+    Ok(())
+}
+
 /// Prints `line` once in a run, however often its cause comes up; whether it printed.
-fn say(line: String) -> bool {
+pub(crate) fn say(line: String) -> bool {
     static SAID: std::sync::Mutex<(u64, Vec<String>)> = std::sync::Mutex::new((0, Vec::new()));
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     let run = crate::net::run_number();

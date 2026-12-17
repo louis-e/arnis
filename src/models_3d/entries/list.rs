@@ -51,6 +51,25 @@ pub struct Drawing {
     pub blocks: Vec<String>,
 }
 
+/// A building's front relief as the list names it: one file per width it is made in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReliefRef {
+    /// The front's chain of outline nodes, left to right as seen from the street: (lat, lon).
+    pub front: Vec<(f64, f64)>,
+    /// Metres along the front from its left end that the relief's columns cover.
+    pub span: Option<(f64, f64)>,
+    pub variants: Vec<Variant>,
+}
+
+/// One width of a relief: its column count, where the list gives it, and its file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variant {
+    pub columns: Option<usize>,
+    pub url: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Credit {
     pub text: String,
@@ -69,6 +88,8 @@ pub struct Entry {
     pub values: Vec<Record>,
     /// None also where the drawing is of a higher level or does not hold.
     pub drawing: Option<Drawing>,
+    /// Likewise the front relief.
+    pub relief: Option<ReliefRef>,
     pub credits: Vec<Credit>,
 }
 
@@ -183,6 +204,118 @@ impl Drawing {
     }
 }
 
+/// Most nodes a relief's front runs through, and most widths it is made in.
+const MAX_FRONT_NODES: usize = 32;
+/// Farthest a front's node may lie from the entry's anchor, and the longest chain, in metres.
+const MAX_FRONT_REACH_M: f64 = 500.0;
+const MAX_CHAIN_M: f64 = 1100.0;
+const MAX_VARIANTS: usize = 64;
+
+/// Checksum, size and address of a file under `home`'s `files/` with the ending `ext`.
+fn listed_file(
+    v: &Value,
+    home: &str,
+    ext: &str,
+    most: u64,
+) -> Result<(String, String, u64), String> {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    let sha256 = v["sha256"].as_str().unwrap_or_default();
+    if sha256.len() != 64 || !sha256.bytes().all(hex) {
+        return Err("its checksum is malformed".to_string());
+    }
+    let bytes = v["bytes"].as_u64().unwrap_or(0);
+    if bytes == 0 || bytes > most {
+        return Err("its file has no size or is too large".to_string());
+    }
+    let url = v["url"].as_str().unwrap_or_default();
+    if url != format!("{home}{DRAWINGS}{sha256}.{ext}") || !under(home, url) {
+        return Err("its file is not at the list's own address".to_string());
+    }
+    Ok((url.to_string(), sha256.to_string(), bytes))
+}
+
+impl ReliefRef {
+    /// The relief of an entry, `None` when it is of a higher level than this build's.
+    fn read(v: &Value, home: &str, anchor: (f64, f64)) -> Result<Option<ReliefRef>, String> {
+        let level = v["level"].as_u64().ok_or("it has no level")?;
+        if level > LEVEL {
+            return Ok(None);
+        }
+        let variant = |v: &Value| -> Result<Variant, String> {
+            let (url, sha256, bytes) =
+                listed_file(v, home, "relief", super::relief::MAX_RELIEF_BYTES)?;
+            let columns = match &v["columns"] {
+                Value::Null => None,
+                n => match n.as_u64() {
+                    Some(n @ 1..=256) => Some(n as usize),
+                    _ => return Err("a width of it is no column count".to_string()),
+                },
+            };
+            Ok(Variant {
+                columns,
+                url,
+                sha256,
+                bytes,
+            })
+        };
+        let variants = match &v["variants"] {
+            Value::Null => vec![variant(v)?],
+            Value::Array(listed) if (1..=MAX_VARIANTS).contains(&listed.len()) => {
+                let variants = listed.iter().map(variant).collect::<Result<Vec<_>, _>>()?;
+                let mut counts: Vec<Option<usize>> = variants.iter().map(|v| v.columns).collect();
+                counts.sort_unstable();
+                counts.dedup();
+                if counts.len() != variants.len() || counts.contains(&None) {
+                    return Err("its widths are not each a column count of their own".to_string());
+                }
+                variants
+            }
+            _ => return Err("its widths are no list".to_string()),
+        };
+        let span = match &v["span"] {
+            Value::Null => None,
+            span => {
+                let (a, b) = (number(&span[0], "span")?, number(&span[1], "span")?);
+                if !(a < b && a >= -1.0 && b - a <= 1000.0) {
+                    return Err("its span is no stretch of its front".to_string());
+                }
+                Some((a, b))
+            }
+        };
+        if variants.len() > 1 && span.is_none() {
+            return Err("it has widths but no span to choose one by".to_string());
+        }
+        let points = v["front"].as_array().map_or(&[][..], Vec::as_slice);
+        if !(2..=MAX_FRONT_NODES).contains(&points.len()) {
+            return Err("its front is no chain of nodes".to_string());
+        }
+        let front = points
+            .iter()
+            .map(|p| place(&p[0], &p[1]))
+            .collect::<Result<Vec<_>, _>>()?;
+        if front.windows(2).any(|w| w[0] == w[1]) {
+            return Err("its front is no chain of nodes".to_string());
+        }
+        // Metres between two map points, near enough for a building's front.
+        let metres = |a: (f64, f64), b: (f64, f64)| {
+            let k = 111_320.0;
+            ((a.0 - b.0) * k).hypot((a.1 - b.1) * k * a.0.to_radians().cos())
+        };
+        let chain: f64 = front.windows(2).map(|w| metres(w[0], w[1])).sum();
+        let near = front
+            .iter()
+            .all(|&p| p.0.abs() <= 85.0 && metres(p, anchor) <= MAX_FRONT_REACH_M);
+        if !near || chain > MAX_CHAIN_M {
+            return Err("its front is no chain near its anchor".to_string());
+        }
+        Ok(Some(ReliefRef {
+            front,
+            span,
+            variants,
+        }))
+    }
+}
+
 /// One record of an entry's values, in the form of a building-values file. A field in a form
 /// this build does not read is left out as one it does not know is.
 fn read_values(
@@ -273,6 +406,13 @@ impl Entry {
                 None
             }),
         };
+        let relief = match &v["relief"] {
+            Value::Null => None,
+            relief => ReliefRef::read(relief, home, anchor).unwrap_or_else(|why| {
+                notes.push(format!("its relief is left out: {why}"));
+                None
+            }),
+        };
         let mut credits = Vec::new();
         match &v["credits"] {
             Value::Null => {}
@@ -296,7 +436,7 @@ impl Entry {
             _ => notes.push("its credits are left out".to_string()),
         }
         // Left empty it would only keep a later entry off its building.
-        if values.is_empty() && drawing.is_none() {
+        if values.is_empty() && drawing.is_none() && relief.is_none() {
             return Err("it has neither values nor a drawing this build reads".to_string());
         }
         // One line a cause, however often it comes.
@@ -310,6 +450,7 @@ impl Entry {
             lon: anchor.1,
             values,
             drawing,
+            relief,
             credits,
         };
         Ok(Some((entry, notes)))

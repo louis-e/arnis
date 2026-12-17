@@ -2,10 +2,13 @@
 
 mod drawing;
 mod list;
+mod relief;
 
+pub(crate) use drawing::say;
 pub use drawing::{prescan, prewarm};
 pub(crate) use list::cache_root;
 pub use list::{hold_for_pieces, read_list_meanwhile, HELD_ENV};
+pub(crate) use relief::{forget as forget_reliefs, plan_for as relief_plan};
 
 use crate::args::Args;
 use crate::building_values::Record;

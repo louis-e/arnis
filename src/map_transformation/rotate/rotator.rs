@@ -293,6 +293,17 @@ pub fn rotate_xz_point(x: i32, z: i32, angle_degrees: f64, xzbbox: &XZBBox) -> (
     (rx.round() as i32, rz.round() as i32)
 }
 
+/// `rotate_xz_point` before rounding.
+pub fn rotate_xz_f64(x: f64, z: f64, angle_degrees: f64, xzbbox: &XZBBox) -> (f64, f64) {
+    if angle_degrees.abs() < f64::EPSILON {
+        return (x, z);
+    }
+    let rad = (-angle_degrees).to_radians();
+    let cx = (xzbbox.min_x() + xzbbox.max_x()) as f64 / 2.0;
+    let cz = (xzbbox.min_z() + xzbbox.max_z()) as f64 / 2.0;
+    rotate_point(x, z, cx, cz, rad.sin(), rad.cos())
+}
+
 /// Rotate elevation grid and land-cover data, applying Laplacian smoothing to
 /// reduce jagged edges from coordinate discretization during rotation.
 #[allow(clippy::too_many_arguments)]
