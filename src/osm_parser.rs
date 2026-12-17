@@ -1206,7 +1206,7 @@ pub fn arch_era_from_hint(hint: StyleHint) -> ArchEra {
     }
 }
 
-fn way_touches_rect(nodes: &[ProcessedNode], rect: &XZBBox) -> bool {
+pub(crate) fn way_touches_rect(nodes: &[ProcessedNode], rect: &XZBBox) -> bool {
     let mut min_x = i32::MAX;
     let mut max_x = i32::MIN;
     let mut min_z = i32::MAX;
@@ -1298,6 +1298,11 @@ pub fn parse_osm_data(
     let mut repeated_outers: FnvHashSet<u64> = FnvHashSet::default();
 
     let mut processed_elements: Vec<ProcessedElement> = Vec::new();
+    // In a piece of a job, what building entries replace as the map data holds it, uncut, so
+    // every piece judges an entry on what the job's single run sees.
+    let listed = crate::models_3d::entries::listed_in_piece();
+    let is_listed = |kind: &str, id: u64| listed.as_ref().is_some_and(|l| l(kind, id));
+    let mut whole_listed: Vec<ProcessedElement> = Vec::new();
 
     // First pass: store all nodes with Minecraft coordinates and process nodes with tags
     for element in data.nodes {
@@ -1321,6 +1326,9 @@ pub fn parse_osm_data(
             };
 
             nodes_map.insert(element.id, processed.clone());
+            if !processed.tags.is_empty() && is_listed("node", element.id) {
+                whole_listed.push(ProcessedElement::Node(processed.clone()));
+            }
 
             // Only add tagged nodes to processed_elements if they're within or near the bbox
             // This significantly improves performance by filtering out distant nodes
@@ -1416,6 +1424,14 @@ pub fn parse_osm_data(
         let (piste_kept, piste_along) =
             crate::element_processing::pistes::keep_line(&tags, &nodes, &clip_bbox, &xzbbox)
                 .map_or((None, None), |(kept, along)| (Some(kept), along));
+
+        if is_listed("way", element.id) {
+            whole_listed.push(ProcessedElement::Way(ProcessedWay {
+                id: element.id,
+                tags: tags.clone(),
+                nodes: nodes.clone(),
+            }));
+        }
 
         // Store unclipped way for relation assembly (clipping happens after ring merging)
         let (tags, mut clipped_nodes) = if relation_way_ids.contains(&element.id) {
@@ -1583,6 +1599,25 @@ pub fn parse_osm_data(
             continue;
         }
 
+        if is_listed("relation", element.id) {
+            let members = element
+                .members
+                .iter()
+                .zip(&roles)
+                .filter_map(|(mem, role)| {
+                    let way = ways_map.get(&mem.r#ref).filter(|_| mem.r#type == "way")?;
+                    Some(ProcessedMember {
+                        role: role.clone()?,
+                        way: Arc::clone(way),
+                    })
+                });
+            whole_listed.push(ProcessedElement::Relation(ProcessedRelation {
+                id: element.id,
+                members: members.collect(),
+                tags: tags.clone(),
+            }));
+        }
+
         let members: Vec<ProcessedMember> = element
             .members
             .iter()
@@ -1664,6 +1699,12 @@ pub fn parse_osm_data(
         processed_elements.retain(
             |e| !matches!(e, ProcessedElement::Way(way) if repeated_outers.contains(&way.id)),
         );
+        whole_listed.retain(
+            |e| !matches!(e, ProcessedElement::Way(way) if repeated_outers.contains(&way.id)),
+        );
+    }
+    if listed.is_some() {
+        crate::models_3d::entries::keep_whole(whole_listed);
     }
 
     if !lot_ways.is_empty()

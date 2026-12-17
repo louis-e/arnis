@@ -2257,6 +2257,8 @@ pub(crate) struct Drawing<'a> {
     /// Said after the line that places it.
     pub credits: &'a str,
     pub replaces: &'a [(&'static str, u64)],
+    /// In a piece of a job, the replaced elements as the job's single run holds them.
+    pub outlines: Option<&'a [&'a ProcessedElement]>,
     pub lat: f64,
     pub lon: f64,
     /// The `--rotation` of the world it was drawn in.
@@ -2574,18 +2576,20 @@ impl LandmarkPrescan {
         };
         let replaced = |e: &&ProcessedElement| d.replaces.contains(&(e.kind(), e.id()));
         if let Some(ground) = ground {
-            let outlines: Vec<(i32, i32)> = elements
-                .iter()
-                .filter(replaced)
-                .flat_map(|e| match e {
+            let points = |e: &ProcessedElement| -> Vec<(i32, i32)> {
+                match e {
                     ProcessedElement::Node(n) => vec![(n.x, n.z)],
                     ProcessedElement::Way(w) => w.nodes.iter().map(|n| (n.x, n.z)).collect(),
                     ProcessedElement::Relation(r) => {
                         let nodes = r.members.iter().flat_map(|m| m.way.nodes.iter());
                         nodes.map(|n| (n.x, n.z)).collect()
                     }
-                })
-                .collect();
+                }
+            };
+            let outlines: Vec<(i32, i32)> = match d.outlines {
+                Some(on) => on.iter().flat_map(|e| points(e)).collect(),
+                None => elements.iter().filter(replaced).flat_map(points).collect(),
+            };
             // A wrong anchor would take the building out and stand the drawing elsewhere.
             if !laid.lies_on(&run, &outlines) {
                 return Err("it does not lie on the building it replaces".to_string());
@@ -4854,6 +4858,7 @@ mod tests {
             name,
             credits: "",
             replaces: &[("way", 7)],
+            outlines: None,
             lat: 40.7443,
             lon: -73.9968,
             turn,
