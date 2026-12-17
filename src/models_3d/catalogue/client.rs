@@ -239,8 +239,7 @@ impl Turns {
     }
 }
 
-/// Waits out `gap` after the last request any process noted in `path` and notes this one;
-/// false when that is past `until`. Without the file only the process's own gap holds.
+/// Waits out `gap` after the last request any process noted in `path`, noting this one; false past `until`.
 fn paced(path: &Path, gap: Duration, until: Instant) -> bool {
     use fs2::FileExt;
     use std::io::{Read, Seek, Write};
@@ -251,14 +250,18 @@ fn paced(path: &Path, gap: Duration, until: Instant) -> bool {
         .read(true)
         .write(true)
         .open(path);
+    // Without the file, or without locks on this disk, only the process's own gap holds.
     let Ok(mut file) = open else {
         return true;
     };
-    while file.try_lock_exclusive().is_err() {
-        if Instant::now() >= until {
-            return false;
+    let busy = fs2::lock_contended_error().raw_os_error();
+    loop {
+        match file.try_lock_exclusive() {
+            Ok(()) => break,
+            Err(e) if e.raw_os_error() != busy => return true,
+            Err(_) if Instant::now() >= until => return false,
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
     let now_ms = || {
         std::time::SystemTime::now()
@@ -267,7 +270,7 @@ fn paced(path: &Path, gap: Duration, until: Instant) -> bool {
     };
     let mut last = String::new();
     let _ = file.rewind().and_then(|_| file.read_to_string(&mut last));
-    let next = last.trim().parse::<u64>().unwrap_or(0) + gap.as_millis() as u64;
+    let next = (last.trim().parse::<u64>().unwrap_or(0)).saturating_add(gap.as_millis() as u64);
     // A clock that went back waits one gap at most.
     let wait = Duration::from_millis(next.saturating_sub(now_ms())).min(gap);
     if Instant::now() + wait > until {

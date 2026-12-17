@@ -135,11 +135,19 @@ pub(super) struct Api {
 /// Held while one process asks for the list, so that several started together ask once.
 fn asking(dir: &Path, kind: &Kind, until: Instant) -> Option<std::fs::File> {
     std::fs::create_dir_all(dir).ok()?;
-    locked(&dir.join(kind.lock), until)
+    locked(&dir.join(kind.lock), until).ok()
 }
 
-/// The lock file at `path`, if it is free before `until`.
-pub(super) fn locked(path: &Path, until: Instant) -> Option<std::fs::File> {
+/// Why a lock file was not taken.
+pub(super) enum LockFault {
+    /// It cannot be opened: the folder cannot be written.
+    NoFile,
+    /// Another process held it past the deadline.
+    Busy,
+}
+
+/// The lock file at `path`, taken before `until`; on a disk without locks, held without one.
+pub(super) fn locked(path: &Path, until: Instant) -> Result<std::fs::File, LockFault> {
     use fs2::FileExt;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -147,15 +155,15 @@ pub(super) fn locked(path: &Path, until: Instant) -> Option<std::fs::File> {
         .read(true)
         .write(true)
         .open(path)
-        .ok()?;
+        .map_err(|_| LockFault::NoFile)?;
+    let busy = fs2::lock_contended_error().raw_os_error();
     loop {
-        if lock.try_lock_exclusive().is_ok() {
-            return Some(lock);
+        match lock.try_lock_exclusive() {
+            Ok(()) => return Ok(lock),
+            Err(e) if e.raw_os_error() != busy => return Ok(lock),
+            Err(_) if Instant::now() >= until => return Err(LockFault::Busy),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
-        if Instant::now() >= until {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

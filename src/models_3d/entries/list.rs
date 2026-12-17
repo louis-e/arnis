@@ -1,5 +1,4 @@
-//! The building entries: published by square of the map, read only for the squares a run
-//! covers, and read so that a newer entry never breaks this build.
+//! The building entries: published by square of the map and read so that a newer entry never breaks this build.
 
 use super::squares;
 use crate::building_values::Record;
@@ -28,7 +27,8 @@ const DEV_HOME_ENV: &str = "ARNIS_BUILDING_ENTRIES_AT";
 pub const HELD_ENV: &str = "ARNIS_BUILDING_ENTRIES";
 /// That folder, in the job's own.
 const PINS: &str = "building_entries";
-pub(super) const MAX_SQUARE_BYTES: u64 = 16 * 1024 * 1024;
+/// Entries are 2 to 6 KB: room for 1,400 to 4,000 buildings in one square; the bake refuses more.
+pub(super) const MAX_SQUARE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_ID: usize = 64;
 const MAX_REPLACED: usize = 64;
@@ -121,6 +121,8 @@ pub struct Entries {
     /// Why it is no list, if it is none.
     fault: Option<String>,
     by_element: HashMap<ElementKey, usize>,
+    /// Ids found in more than one square, a fault of the data: the first square's copy is read.
+    doubled: Vec<String>,
 }
 
 fn number(v: &Value, what: &str) -> Result<f64, String> {
@@ -547,7 +549,7 @@ impl Entries {
         }
     }
 
-    /// Several squares' entries as one list: an entry in several squares is read from the first.
+    /// Several squares' entries as one list, at most `MAX_ENTRIES`; each entry has one square.
     pub(super) fn merged(squares: Vec<Entries>) -> Entries {
         let mut list = Entries::default();
         let mut ids: HashSet<String> = HashSet::new();
@@ -556,6 +558,7 @@ impl Entries {
             list.notes.extend(square.notes);
             for entry in square.entries {
                 if !ids.insert(entry.id.clone()) {
+                    list.doubled.push(entry.id);
                     continue;
                 }
                 if entry
@@ -569,6 +572,11 @@ impl Entries {
                     ));
                     continue;
                 }
+                if list.entries.len() == MAX_ENTRIES {
+                    list.notes
+                        .push("more entries than a run reads: the rest are left out".to_string());
+                    break;
+                }
                 for key in &entry.replaces {
                     list.by_element.insert(*key, list.entries.len());
                 }
@@ -578,6 +586,15 @@ impl Entries {
         let mut said = HashSet::new();
         list.notes.retain(|note| said.insert(note.clone()));
         list
+    }
+
+    /// The one line a run says about ids in more than one square, if any.
+    fn doubled_said(&self) -> Option<String> {
+        let first = self.doubled.first()?;
+        let n = self.doubled.len();
+        Some(format!(
+            "Building entries: {n} in more than one square, the first {first}; each is read from the first square"
+        ))
     }
 
     /// The entry that replaces this element.
@@ -619,7 +636,13 @@ fn home_of(dev: Option<String>) -> Home {
 
 fn home() -> &'static Home {
     static AT: OnceLock<Home> = OnceLock::new();
-    AT.get_or_init(|| home_of(std::env::var(DEV_HOME_ENV).ok().filter(|v| !v.is_empty())))
+    AT.get_or_init(|| {
+        let home = home_of(std::env::var(DEV_HOME_ENV).ok().filter(|v| !v.is_empty()));
+        if home.dev {
+            println!("    Building entries from {} ({DEV_HOME_ENV})", home.base);
+        }
+        home
+    })
 }
 
 /// Whether a drawing may be asked for at `url`.
@@ -690,12 +713,12 @@ pub fn snapshot() -> Arc<Entries> {
 
 /// The entries of `area`, square by square; a piece of a job reads the squares the job pinned.
 fn of_area(area: &LLBBox) -> Entries {
-    let Some(squares) = squares::of(area) else {
-        println!(
-            "    Building entries: the area spans more than {} squares of the map, so none are read",
-            squares::MAX_SQUARES
-        );
-        return Entries::default();
+    let squares = match squares::of(area) {
+        Ok(squares) => squares,
+        Err(line) => {
+            println!("    {line}");
+            return Entries::default();
+        }
     };
     let pins = std::env::var_os(HELD_ENV).filter(|v| !v.is_empty());
     // No test asks the host or reads this machine's cache.
@@ -704,12 +727,15 @@ fn of_area(area: &LLBBox) -> Entries {
     }
     let cache = cache_root();
     let pins = pins.map(PathBuf::from);
-    let taken = squares::take(&asker(&cache, &home().base), pins.as_deref(), &squares);
-    if let Some(line) = taken.said() {
-        println!("    {line}");
-    }
+    let pins = match &pins {
+        Some(dir) => squares::Pins::Piece(dir),
+        None => squares::Pins::Off,
+    };
+    let taken = squares::take(&asker(&cache, &home().base), pins, &squares);
+    let mut lines = taken.said();
     let list = taken.list;
-    if let Some(line) = list.said() {
+    lines.extend(list.doubled_said().into_iter().chain(list.said()));
+    for line in lines {
         println!("    {line}");
     }
     list
@@ -721,16 +747,26 @@ pub fn read_list_meanwhile(area: LLBBox) {
     std::thread::spawn(snapshot);
 }
 
-/// Makes the folder in `job_dir` where the job pins the squares its pieces read, and pins those
-/// of `area` now, so that the pieces read one publication; the variable to hand them.
+/// Makes the job's folder of pins and pins the squares of `area` known now; the variable to hand the pieces.
 pub fn hold_for_pieces(job_dir: &Path, area: &LLBBox) -> Option<(&'static str, String)> {
+    let cache = cache_root();
+    // No test asks the host or reads this machine's cache.
+    let at = (!cfg!(test)).then(|| asker(&cache, &home().base));
+    hold(job_dir, area, at.as_ref())
+}
+
+/// `hold_for_pieces`, asking by `at`, if given.
+pub(super) fn hold(
+    job_dir: &Path,
+    area: &LLBBox,
+    at: Option<&squares::Asker>,
+) -> Option<(&'static str, String)> {
     let pins = job_dir.join(PINS);
     std::fs::create_dir_all(&pins).ok()?;
     // Where the job spans too many squares, each piece pins its own.
-    if let Some(squares) = squares::of(area).filter(|_| !cfg!(test)) {
-        let cache = cache_root();
-        let taken = squares::take(&asker(&cache, &home().base), Some(&pins), &squares);
-        if let Some(line) = taken.said() {
+    if let (Some(at), Ok(squares)) = (at, squares::of(area)) {
+        let taken = squares::take(at, squares::Pins::Start(&pins), &squares);
+        for line in taken.said() {
             println!("    {line}");
         }
     }

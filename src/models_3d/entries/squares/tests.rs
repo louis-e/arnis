@@ -21,8 +21,8 @@ fn area(min_lat: f64, min_lng: f64, max_lat: f64, max_lng: f64) -> LLBBox {
     LLBBox::new(min_lat, min_lng, max_lat, max_lng).unwrap()
 }
 
-/// A square holding an entry for each `(id, way)`; `extra` adds fields to each.
-fn square_with(entries: &[(&str, u64)], extra: &str) -> String {
+/// A square of the time `as_of` holding an entry for each `(id, way)`; `extra` adds fields to each.
+fn square_of(entries: &[(&str, u64)], extra: &str, as_of: &str) -> String {
     let entries: Vec<String> = entries
         .iter()
         .map(|(id, way)| {
@@ -34,14 +34,14 @@ fn square_with(entries: &[(&str, u64)], extra: &str) -> String {
         })
         .collect();
     format!(
-        r#"{{"format": 1, "as_of": "{T1}", "terms": "{}TERMS.txt", "entries": [{}]}}"#,
+        r#"{{"format": 1, "as_of": "{as_of}", "terms": "{}TERMS.txt", "entries": [{}]}}"#,
         list::HOME,
         entries.join(",")
     )
 }
 
 fn square(entries: &[(&str, u64)]) -> String {
-    square_with(entries, "")
+    square_of(entries, "", T1)
 }
 
 /// A local host of squares that keeps the head of every request it is sent, in lower case.
@@ -105,27 +105,45 @@ fn ids(taken: &Taken) -> Vec<&str> {
     taken.list.entries.iter().map(|e| e.id.as_str()).collect()
 }
 
+/// An area of a few hundred metres about the middle of a square.
+fn inside((x, y): Square) -> LLBBox {
+    let lon = crate::overture::pmtiles::tile_x_to_lon(ZOOM, x, 0.5);
+    let lat = crate::overture::pmtiles::tile_y_to_lat(ZOOM, y, 0.5);
+    area(lat - 0.001, lon - 0.001, lat + 0.001, lon + 0.001)
+}
+
 #[test]
-fn an_area_reads_the_squares_of_the_web_map_at_zoom_8_that_it_touches() {
-    assert_eq!(of(&area(55.67, 12.57, 55.69, 12.59)), Some(vec![(136, 80)]));
+fn an_area_reads_the_squares_within_a_kilometre_of_it() {
+    assert_eq!(of(&area(55.67, 12.57, 55.69, 12.59)), Ok(vec![(136, 80)]));
     // Across the equator and the prime meridian, column by column.
     assert_eq!(
         of(&area(-0.01, -0.01, 0.01, 0.01)),
-        Some(vec![(127, 127), (127, 128), (128, 127), (128, 128)])
+        Ok(vec![(127, 127), (127, 128), (128, 127), (128, 128)])
     );
+    // A square's edge within a kilometre brings its neighbour, one further off does not.
+    let edge = crate::overture::pmtiles::tile_x_to_lon(ZOOM, 137, 0.0);
+    let metre = 1.0 / (111_320.0 * 55.7_f64.to_radians().cos());
+    let near = area(55.6, edge + 600.0 * metre, 55.61, edge + 900.0 * metre);
+    assert_eq!(of(&near), Ok(vec![(136, 80), (137, 80)]));
+    let off = area(55.6, edge + 1100.0 * metre, 55.61, edge + 1400.0 * metre);
+    assert_eq!(of(&off), Ok(vec![(137, 80)]));
     // The antimeridian is the last column on one side and the first on the other.
-    assert_eq!(of(&area(65.0, 179.9, 65.1, 180.0)), Some(vec![(255, 66)]));
-    assert_eq!(of(&area(65.0, -180.0, 65.1, -179.9)), Some(vec![(0, 66)]));
+    assert_eq!(of(&area(65.0, 179.9, 65.1, 180.0)), Ok(vec![(255, 66)]));
+    assert_eq!(of(&area(65.0, -180.0, 65.1, -179.9)), Ok(vec![(0, 66)]));
     // Past the map's last latitude the first or last row.
-    assert_eq!(of(&area(85.0, 10.0, 89.9, 10.1)), Some(vec![(135, 0)]));
-    assert_eq!(of(&area(-89.9, 10.0, -85.0, 10.1)), Some(vec![(135, 255)]));
-    // Up to the bound; an area that spans more reads none.
+    assert_eq!(of(&area(85.0, 10.0, 89.9, 10.1)), Ok(vec![(135, 0)]));
+    assert_eq!(of(&area(-89.9, 10.0, -85.0, 10.1)), Ok(vec![(135, 255)]));
+    // Up to the bound; an area that spans more reads none, and says so.
     let lon = |x: u32| crate::overture::pmtiles::tile_x_to_lon(ZOOM, x, 0.5);
     let lat = |y: u32| crate::overture::pmtiles::tile_y_to_lat(ZOOM, y, 0.5);
     let most = of(&area(lat(97), lon(100), lat(90), lon(103))).unwrap();
     assert_eq!((most.len(), most[0], most[31]), (32, (100, 90), (103, 97)));
-    assert_eq!(of(&area(lat(98), lon(100), lat(90), lon(103))), None);
-    assert_eq!(of(&area(-80.0, -170.0, 80.0, 170.0)), None);
+    let line = of(&area(lat(98), lon(100), lat(90), lon(103))).unwrap_err();
+    assert!(
+        line.contains("36 squares") && line.contains("more than 32"),
+        "{line}"
+    );
+    assert!(of(&area(-80.0, -170.0, 80.0, 170.0)).is_err());
 }
 
 #[test]
@@ -140,40 +158,82 @@ fn a_square_and_none_there_are_kept_a_day_and_then_asked_for_with_the_tag() {
     });
     let (cache, turns) = (tempfile::tempdir().unwrap(), Turns::new());
     let squares = [(1, 2), (1, 3)];
-    let taken = take(&at(&host.home, cache.path(), &turns, T0), None, &squares);
+    let taken = take(
+        &at(&host.home, cache.path(), &turns, T0),
+        Pins::Off,
+        &squares,
+    );
     assert_eq!((ids(&taken), taken.asked, host.asked()), (vec!["Q1"], 2, 2));
     assert_eq!(
-        taken.said().unwrap(),
-        format!("Building entries read: 1 in this area as of {T1}")
+        taken.said(),
+        [format!("Building entries read: 1 in this area as of {T1}")]
     );
     let held = at(&host.home, cache.path(), &turns, T0);
     assert_eq!(held.held((1, 3)), Some(None), "none there, remembered");
     // The same day nothing is asked, in this run or another; offline never.
-    let taken = take(
-        &at(&host.home, cache.path(), &turns, T0 + DAY - 1),
-        None,
-        &squares,
-    );
+    let same_day = at(&host.home, cache.path(), &turns, T0 + DAY - 1);
+    let taken = take(&same_day, Pins::Off, &squares);
     assert_eq!(
-        (ids(&taken), taken.said(), host.asked()),
-        (vec!["Q1"], None, 2)
+        (ids(&taken), taken.said().len(), host.asked()),
+        (vec!["Q1"], 0, 2)
     );
     let offline = Asker {
         online: false,
         ..at(&host.home, cache.path(), &turns, T0 + 9 * DAY)
     };
-    assert_eq!(ids(&take(&offline, None, &squares)), ["Q1"]);
+    assert_eq!(ids(&take(&offline, Pins::Off, &squares)), ["Q1"]);
     assert_eq!(host.asked(), 2);
-    // A day later the square is asked for with its tag and stands unchanged; none there is asked anew.
-    let taken = take(
-        &at(&host.home, cache.path(), &turns, T0 + DAY),
-        None,
-        &squares,
-    );
+    // A day later the square is asked for with its tag and stands; none there is asked anew.
+    let next_day = at(&host.home, cache.path(), &turns, T0 + DAY);
+    let taken = take(&next_day, Pins::Off, &squares);
     assert_eq!((ids(&taken), host.asked()), (vec!["Q1"], 4));
     let heads: Vec<String> = (2..4).map(|i| host.head(i)).collect();
     assert!(heads[0].contains("/squares/8/1/2.json") && heads[0].contains("if-none-match: \"v1\""));
     assert!(heads[1].contains("/squares/8/1/3.json") && !heads[1].contains("if-none-match"));
+    // A clock that went back asks again.
+    let back = at(&host.home, cache.path(), &turns, T0 - 3600);
+    take(&back, Pins::Off, &[(1, 2)]);
+    assert_eq!(host.asked(), 5);
+}
+
+#[test]
+fn a_square_gone_from_the_host_or_broken_on_disk_is_not_kept() {
+    let _floor = floor();
+    let asked = Arc::new(Mutex::new(0));
+    let count = asked.clone();
+    let host = Host::new(move |_, _| {
+        let mut n = count.lock().unwrap();
+        *n += 1;
+        match *n {
+            1 | 3 => tagged(&square(&[("Q1", 1)]), "\"v1\""),
+            _ => status("404 Not Found"),
+        }
+    });
+    let (cache, turns) = (tempfile::tempdir().unwrap(), Turns::new());
+    let first = take(
+        &at(&host.home, cache.path(), &turns, T0),
+        Pins::Off,
+        &[(1, 2)],
+    );
+    assert_eq!(ids(&first), ["Q1"]);
+    // Gone the next day: the cached file goes with it, and none there is remembered.
+    let at_two = at(&host.home, cache.path(), &turns, T0 + DAY);
+    let gone = take(&at_two, Pins::Off, &[(1, 2)]);
+    assert!(gone.list.entries.is_empty() && gone.failed.is_none());
+    assert!(!at_two.file((1, 2)).exists());
+    assert_eq!(at_two.held((1, 2)), Some(None));
+    // A cached file that no longer reads is asked for without its tag.
+    let at_three = at(&host.home, cache.path(), &turns, T0 + 2 * DAY);
+    assert!(write_atomic(
+        &at_three.file((1, 2)),
+        b"{\"format\": 1, \"as_"
+    ));
+    let mut note = at_three.note((1, 2));
+    (note.none, note.etag) = (false, "\"v1\"".into());
+    at_three.keep((1, 2), &note);
+    let again = take(&at_three, Pins::Off, &[(1, 2)]);
+    assert_eq!(ids(&again), ["Q1"]);
+    assert!(!host.head(2).contains("if-none-match"), "{}", host.head(2));
 }
 
 #[test]
@@ -183,7 +243,7 @@ fn every_square_is_asked_for_by_arnis_at_the_runs_home() {
     let (cache, turns) = (tempfile::tempdir().unwrap(), Turns::new());
     take(
         &at(&host.home, cache.path(), &turns, T0),
-        None,
+        Pins::Off,
         &[(5, 6), (5, 7)],
     );
     let agent = format!("user-agent: {}", list::agent()).to_lowercase();
@@ -199,10 +259,40 @@ fn every_square_is_asked_for_by_arnis_at_the_runs_home() {
             "{head}"
         );
     }
-    // No test asks the project's own host.
-    let cache = tempfile::tempdir().unwrap();
-    let taken = take(&at(list::HOME, cache.path(), &turns, T0), None, &[(5, 6)]);
+}
+
+#[test]
+fn a_shortage_on_this_machine_is_no_answer_and_leaves_no_note() {
+    let _floor = floor();
+    let (cache, turns) = (tempfile::tempdir().unwrap(), Turns::new());
+    // No test asks the project's own host: nothing goes out, nothing is noted.
+    let at_home = at(list::HOME, cache.path(), &turns, T0);
+    let taken = take(&at_home, Pins::Off, &[(5, 6)]);
     assert_eq!(taken.failed.as_deref(), Some("not asked for in a test"));
+    assert_eq!((taken.asked, at_home.note((5, 6)).version), (0, 0));
+    assert_eq!(
+        taken.said(),
+        ["Building entries not refreshed (not asked for in a test): none is cached"]
+    );
+    // A turn that does not come in time.
+    let host = Host::new(|_, _| ok_body(square(&[("Q1", 1)]).as_bytes()));
+    let far = Instant::now() + Duration::from_secs(60);
+    let busy = turns.take(Duration::ZERO, far).unwrap();
+    let hurried = Asker {
+        deadline: Duration::ZERO,
+        ..at(&host.home, cache.path(), &turns, T0)
+    };
+    let taken = take(&hurried, Pins::Off, &[(5, 6)]);
+    drop(busy);
+    assert_eq!(taken.failed.as_deref(), Some("out of time"));
+    assert_eq!((taken.asked, host.asked()), (0, 0));
+    assert!(hurried.note((5, 6)).due(T0 + 1), "asked at the next run");
+    let next = take(
+        &at(&host.home, cache.path(), &turns, T0 + 1),
+        Pins::Off,
+        &[(5, 6)],
+    );
+    assert_eq!((ids(&next), host.asked()), (vec!["Q1"], 1));
 }
 
 #[test]
@@ -215,14 +305,18 @@ fn a_file_a_square_names_off_its_home_is_left_out() {
             "sha256": "{sum}", "bytes": 10, "size": [3, 2, 3], "origin": [0, 0, 0]}}"#
         )
     };
-    let elsewhere = square_with(&[("Q1", 1)], &drawing(list::HOME));
+    let elsewhere = square_of(&[("Q1", 1)], &drawing(list::HOME), T1);
     let host = Host::new(move |path, _| match path {
         "/squares/8/1/2.json" => ok_body(elsewhere.as_bytes()),
         _ => status("404 Not Found"),
     });
-    let at_home = square_with(&[("Q2", 2)], &drawing(&host.home));
+    let at_home = square_of(&[("Q2", 2)], &drawing(&host.home), T1);
     let (cache, turns) = (tempfile::tempdir().unwrap(), Turns::new());
-    let taken = take(&at(&host.home, cache.path(), &turns, T0), None, &[(1, 2)]);
+    let taken = take(
+        &at(&host.home, cache.path(), &turns, T0),
+        Pins::Off,
+        &[(1, 2)],
+    );
     let e = &taken.list.entries[0];
     assert_eq!((e.id.as_str(), e.drawing.as_ref()), ("Q1", None));
     assert!(
@@ -257,48 +351,69 @@ fn a_host_that_refuses_limits_fails_or_stalls_leaves_what_is_cached() {
         let at = at(&host.home, cache.path(), &turns, T0);
         assert!(write_atomic(&at.file((1, 2)), cached.as_bytes()));
         let started = Instant::now();
-        let taken = take(&at, None, &[(1, 2), (1, 3)]);
+        let taken = take(&at, Pins::Off, &[(1, 2), (1, 3)]);
         assert!(started.elapsed() < Duration::from_secs(4), "{why}");
         // One request, then the run goes on with what it holds.
         assert_eq!((ids(&taken), host.asked()), (vec!["Q1"], 1), "{why}");
-        let line = taken.said().unwrap();
+        let said = taken.said();
         assert!(
-            line.starts_with("Building entries not refreshed ("),
-            "{line}"
+            said[0].starts_with("Building entries not refreshed (")
+                && said[0].contains(why)
+                && said[0].ends_with("using what is cached"),
+            "{said:?}"
         );
-        assert!(line.contains(why), "{line}");
         // The square that failed waits hours; the one never asked is asked by the next run.
-        let later = at.now + RETRY_SECS - 1;
-        let next = take(&Asker { now: later, ..at }, None, &[(1, 2)]);
-        assert_eq!((ids(&next), host.asked()), (vec!["Q1"], 1), "{why}");
-        // With nothing cached the run has no entries there.
+        let later = Asker {
+            now: at.now + RETRY_SECS - 1,
+            ..at
+        };
+        let next = take(&later, Pins::Off, &[(1, 2), (1, 3)]);
+        assert_eq!(ids(&next), ["Q1"], "{why}");
+        assert_eq!(host.asked(), 2, "{why}");
+        assert!(host.head(1).contains("/squares/8/1/3.json"), "{why}");
+        // With nothing cached the run has no entries there, and says so.
         let bare = tempfile::tempdir().unwrap();
         let taken = take(
             &Asker {
                 cache: bare.path(),
                 ..at
             },
-            None,
+            Pins::Off,
             &[(1, 2)],
         );
-        assert!(
-            taken.list.entries.is_empty() && taken.failed.is_some(),
-            "{why}"
-        );
+        assert!(taken.list.entries.is_empty(), "{why}");
+        assert!(taken.said()[0].ends_with("none is cached"), "{why}");
     }
-    // An answer that is no square is not kept, and the other squares are still asked for.
-    let host = Host::new(|path, _| match path {
+}
+
+#[test]
+fn an_answer_that_is_no_square_too_long_or_older_is_not_kept() {
+    let _floor = floor();
+    let older = square_of(&[("Q9", 9)], "", "2027-01-13T00:00:00.000Z");
+    let host = Host::new(move |path, _| match path {
         "/squares/8/1/2.json" => ok_body(b"<html>maintenance</html>"),
+        "/squares/8/1/4.json" => {
+            let long = format!("{}{}", square(&[("Q4", 4)]), " ".repeat(8 << 20));
+            ok_body(long.as_bytes())
+        }
+        "/squares/8/1/5.json" => ok_body(older.as_bytes()),
         _ => ok_body(square(&[("Q3", 3)]).as_bytes()),
     });
     let (cache, turns) = (tempfile::tempdir().unwrap(), Turns::new());
-    let taken = take(
-        &at(&host.home, cache.path(), &turns, T0),
-        None,
-        &[(1, 2), (1, 3)],
-    );
-    assert_eq!((ids(&taken), host.asked()), (vec!["Q3"], 2));
+    let at = at(&host.home, cache.path(), &turns, T0);
+    let taken = take(&at, Pins::Off, &[(1, 2), (1, 3), (1, 4)]);
+    // Each is refused alone; the other squares are still asked for.
+    assert_eq!((ids(&taken), host.asked()), (vec!["Q3"], 3));
     assert!(taken.failed.unwrap().contains("not a list"));
+    assert!(!at.file((1, 4)).exists() && at.note((1, 4)).failed);
+    // A square older than the one cached is a stale copy: the cached one stays.
+    assert!(write_atomic(
+        &at.file((1, 5)),
+        square(&[("Q5", 5)]).as_bytes()
+    ));
+    let taken = take(&at, Pins::Off, &[(1, 5)]);
+    assert_eq!(ids(&taken), ["Q5"]);
+    assert!(taken.said()[0].contains("older than the one cached"));
 }
 
 #[test]
@@ -319,38 +434,39 @@ fn the_pieces_of_a_job_read_each_square_as_the_first_to_read_it() {
         _ => status("404 Not Found"),
     });
     let job = tempfile::tempdir().unwrap();
-    let (env, held) = list::hold_for_pieces(job.path(), &area(1.0, 1.0, 1.1, 1.1)).unwrap();
+    let (env, held) = list::hold_for_pieces(job.path(), &inside((1, 2))).unwrap();
     let pins = PathBuf::from(&held);
     assert_eq!(env, list::HELD_ENV);
     // The job's decisions are kept beside the pins.
     assert_eq!(pins.parent(), Some(job.path()));
     let turns = Turns::new();
     let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let piece = Pins::Piece(&pins);
     let first = take(
         &at(&host.home, one.path(), &turns, T0),
-        Some(&pins),
+        piece,
         &[(1, 2), (1, 3)],
     );
     assert_eq!(ids(&first), ["Q1"]);
     // A later piece, with a cache of its own, reads the pins and asks for nothing.
     let at_two = at(&host.home, two.path(), &turns, T0 + DAY);
-    let second = take(&at_two, Some(&pins), &[(1, 2), (1, 3)]);
+    let second = take(&at_two, piece, &[(1, 2), (1, 3)]);
     assert_eq!((ids(&second), host.asked()), (vec!["Q1"], 2));
     // Outside a job the square is the newer one; a pin once made stands.
-    assert_eq!(ids(&take(&at_two, None, &[(1, 2)])), ["Q2"]);
-    assert_eq!(
-        pin(&pins, (1, 2), Some("{}")),
-        Some(Some(square(&[("Q1", 1)])))
-    );
-    assert_eq!(pin(&pins, (1, 3), Some("{}")), Some(None));
-    // A square the first piece to read it could not get is none there for the whole job.
-    let third = take(&at_two, Some(&pins), &[(1, 4)]);
+    assert_eq!(ids(&take(&at_two, Pins::Off, &[(1, 2)])), ["Q2"]);
+    let q1 = Some(square(&[("Q1", 1)]));
+    assert_eq!(pin(&pins, (1, 2), Some("{}")), Some((q1, false)));
+    assert_eq!(pin(&pins, (1, 3), Some("{}")), Some((None, false)));
+    // A square the first piece to read it could not get is none there for the whole job, said once.
+    let third = take(&at_two, piece, &[(1, 4)]);
     assert!(third.list.entries.is_empty() && third.failed.is_some());
     assert_eq!((pinned(&pins, (1, 4)), host.asked()), (Some(None), 4));
+    assert!(third.said()[1].contains("1 squares could not be read"));
     let later = at(&host.home, one.path(), &turns, T0 + 9 * DAY);
-    assert!(take(&later, Some(&pins), &[(1, 4)]).list.entries.is_empty());
+    let fourth = take(&later, piece, &[(1, 4)]);
+    assert!(fourth.list.entries.is_empty() && fourth.said().is_empty());
     assert_eq!(host.asked(), 4);
-    // A pin being written is waited for.
+    // A pin being written is waited for; one its writer left half written is none there.
     std::fs::write(pin_path(&pins, (1, 5)), b"{\"form").unwrap();
     let filling = std::thread::spawn({
         let path = pin_path(&pins, (1, 5));
@@ -359,13 +475,49 @@ fn the_pieces_of_a_job_read_each_square_as_the_first_to_read_it() {
             std::fs::write(path, square(&[("Q5", 5)])).unwrap();
         }
     });
-    let fifth = take(&at_two, Some(&pins), &[(1, 5)]);
+    let fifth = take(&at_two, piece, &[(1, 5)]);
     filling.join().unwrap();
     assert_eq!(ids(&fifth), ["Q5"]);
+    std::fs::write(pin_path(&pins, (1, 6)), b"{\"form").unwrap();
+    let old = std::time::SystemTime::now() - STALE_PIN * 2;
+    let file = std::fs::File::options()
+        .write(true)
+        .open(pin_path(&pins, (1, 6)))
+        .unwrap();
+    file.set_modified(old).unwrap();
+    let started = Instant::now();
+    assert_eq!(pinned(&pins, (1, 6)), Some(None));
+    assert!(started.elapsed() < Duration::from_secs(1));
     // Nothing is left beside the pins.
     let names: Vec<String> = std::fs::read_dir(&pins)
         .unwrap()
         .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names.len(), 4, "{names:?}");
+    assert_eq!(names.len(), 5, "{names:?}");
+}
+
+#[test]
+fn a_jobs_coordinator_pins_only_the_squares_it_knows() {
+    let _floor = floor();
+    let host = Host::new(|_, _| status("429 Too Many Requests"));
+    let (cache, turns) = (tempfile::tempdir().unwrap(), Turns::new());
+    let job = tempfile::tempdir().unwrap();
+    let at = at(&host.home, cache.path(), &turns, T0);
+    // Known at the start: a cached square with entries, and one remembered as none there.
+    assert!(write_atomic(
+        &at.file((1, 2)),
+        square(&[("Q1", 1)]).as_bytes()
+    ));
+    let mut none = at.note((1, 3));
+    (none.version, none.tried_at, none.none) = (NOTE_VERSION, T0, true);
+    at.keep((1, 3), &none);
+    for square in [(1, 2), (1, 3), (1, 4)] {
+        list::hold(job.path(), &inside(square), Some(&at)).unwrap();
+    }
+    let pins = job.path().join("building_entries");
+    assert_eq!(pinned(&pins, (1, 2)), Some(Some(square(&[("Q1", 1)]))));
+    assert_eq!(pinned(&pins, (1, 3)), Some(None));
+    // Unknown at the start, it is left to the first piece.
+    assert_eq!(pinned(&pins, (1, 4)), None);
+    assert_eq!(host.asked(), 2);
 }

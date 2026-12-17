@@ -444,15 +444,15 @@ fn a_drawing_is_asked_for_only_under_the_lists_own_home() {
 }
 
 #[test]
-fn the_entries_of_several_squares_are_one_list_and_an_entry_in_two_is_read_once() {
+fn the_entries_of_several_squares_are_one_list() {
     let west = Entries::square(
         &list_of(&[entry("Q1", 1, ""), entry("Q3", 3, "")]),
         HOME,
         T0,
     )
     .unwrap();
-    let later = list_of(&[entry("Q1", 1, ""), entry("Q2", 2, ""), entry("Q4", 3, "")])
-        .replace(T1, "2027-01-14T06:00:00.000Z");
+    let later =
+        list_of(&[entry("Q2", 2, ""), entry("Q4", 3, "")]).replace(T1, "2027-01-14T06:00:00.000Z");
     let east = Entries::square(&later, HOME, T0).unwrap();
     let list = Entries::merged(vec![west, east]);
     let ids: Vec<&str> = list.entries.iter().map(|e| e.id.as_str()).collect();
@@ -465,6 +465,7 @@ fn the_entries_of_several_squares_are_one_list_and_an_entry_in_two_is_read_once(
         (Some(1), Some(2))
     );
     assert_eq!(list.as_of, "2027-01-14T06:00:00.000Z");
+    assert_eq!(list.doubled_said(), None);
     // A note made in each square is said once.
     let broken = r#"{"id": "Q6", "level": 1}"#.to_string();
     let one = || {
@@ -472,8 +473,51 @@ fn the_entries_of_several_squares_are_one_list_and_an_entry_in_two_is_read_once(
         Entries::square(&raw, HOME, T0).unwrap()
     };
     let list = Entries::merged(vec![one(), one()]);
-    assert_eq!((list.entries.len(), list.notes.len()), (1, 1));
+    assert_eq!(list.notes.len(), 1);
     assert!(Entries::merged(Vec::new()).entries.is_empty());
+}
+
+// Each entry is published in its anchor's square only: an id in two squares is a fault of the data.
+#[test]
+fn an_id_in_two_squares_is_said_and_read_from_the_first_square() {
+    let first = Entries::square(&list_of(&[entry("Q1", 1, "")]), HOME, T0).unwrap();
+    let other = list_of(&[entry("Q1", 5, ""), entry("Q2", 2, "")]);
+    let second = Entries::square(&other, HOME, T0).unwrap();
+    let list = Entries::merged(vec![first, second]);
+    let read: Vec<(&str, u64)> = list
+        .entries
+        .iter()
+        .map(|e| (e.id.as_str(), e.replaces[0].1))
+        .collect();
+    assert_eq!(read, [("Q1", 1), ("Q2", 2)]);
+    assert_eq!(list.entry_for("way", 5), None);
+    let line = list.doubled_said().unwrap();
+    assert!(
+        line.contains("1 in more than one square, the first Q1"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_run_reads_no_more_than_max_entries() {
+    let one = read(&[entry("Q1", 1, "")]).entries.remove(0);
+    let square = |from: u64| Entries {
+        entries: (from..from + 60_000)
+            .map(|i| Entry {
+                id: format!("Q{i}"),
+                replaces: vec![("way", i)],
+                values: Vec::new(),
+                ..one.clone()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let list = Entries::merged(vec![square(1), square(100_000)]);
+    assert_eq!(list.entries.len(), MAX_ENTRIES);
+    assert!(list
+        .notes
+        .iter()
+        .any(|n| n.contains("more entries than a run reads")));
 }
 
 /// A relief that holds, as a field of an entry.

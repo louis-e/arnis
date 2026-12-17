@@ -672,7 +672,7 @@ fn no_test_asks_the_projects_host_and_an_empty_list_does_nothing() {
     let drawing = entry.drawing.as_ref().unwrap();
     let said = fetch(run.cache.path(), entry, drawing, &run_rules(drawing.bytes));
     assert_eq!(said.unwrap_err(), "not asked for in a test");
-    // The built-in list: no element is looked at and nothing is held.
+    // A run without entries: no element is looked at and nothing is held.
     let args = world_turned(TURN);
     let mut landmarks = LandmarkPrescan::default();
     let elements = [building(7, &args, Some("Q1"))];
