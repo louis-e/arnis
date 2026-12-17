@@ -482,6 +482,34 @@ fn a_plan_is_kept_for_its_ring_in_this_run_only() {
     assert!(plan_for(990_002).is_none());
 }
 
+// Trees keep off what a kept relief lays, its raised parts too, and the block round it.
+#[test]
+fn a_kept_relief_holds_the_columns_it_lays_and_the_block_round_them() {
+    let part = r#", "parts": [{"kind": "tower", "u0": 4, "y0": 9, "d_front": 8, "size": [3, 2, 2],
+        "cells": [12, 2]}]"#;
+    let r = Arc::new(Relief::read(&gz(&relief_text(15, 15.0, part)), true).unwrap());
+    let d_max = r.d_max;
+    let (front, nodes, ring) = wall(15.0, 0.0);
+    let p = Plan::new(r, &front, &nodes, &ring).unwrap();
+    let w = laid(&p);
+    let (face, c) = (p.shown()[0].t, p.shown()[0].c);
+    assert!(
+        w.keys().any(|&(_, _, z)| z > face + d_max + 1),
+        "the part stands out"
+    );
+    keep(990_003, p);
+    let masks = held_masks();
+    assert_eq!(masks.len(), 1);
+    let held = |x: i32, z: i32| masks[0].contains(x, z);
+    for &(x, _, z) in w.keys() {
+        let round = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (x + dx, z + dz)));
+        assert!(round.into_iter().all(|(x, z)| held(x, z)), "{x} {z}");
+    }
+    assert!(held(c, face + d_max + 1) && !held(c, face + d_max + 2));
+    next_run();
+    assert!(held_masks().is_empty());
+}
+
 /// Every cell a building with a relief lays into an editor over `area`, with its states.
 fn building_cells(
     area: (i32, i32, i32, i32),

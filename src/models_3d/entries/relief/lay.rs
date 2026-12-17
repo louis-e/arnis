@@ -953,6 +953,19 @@ impl Plan {
         }
     }
 
+    /// The columns the relief lays, as `lay` writes them.
+    pub fn columns(&self) -> Vec<(i32, i32)> {
+        let (r, f) = (&*self.relief, self.frame);
+        let shown = self.shown.iter().map(|s| (s.c, s.t, r.d_min));
+        let margins = self.margins.iter().map(|&(c, t, _)| (c, t, 1));
+        let laid = shown.chain(margins);
+        let strip = laid
+            .flat_map(|(c, t, from)| (from.max(r.d_min)..=r.d_max).map(move |d| f.cell(c, t + d)));
+        // A raised part stands out to its own front, past the strip.
+        let raised = self.raised(0).into_iter().map(|((x, _, z), _)| (x, z));
+        strip.chain(raised).collect()
+    }
+
     /// The face cell of every shown column, where the ground under the front is read.
     pub fn face_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         self.shown.iter().map(|s| self.frame.cell(s.c, s.t))
