@@ -264,6 +264,8 @@ function rectOf(spec) {
 const STEPS = [
   { target: { frame: '#search-box' }, key: 'tour_search', fallback: 'Find a place: search for your town, or drag the globe and scroll to zoom in.' },
   { target: { frame: '.leaflet-draw-draw-rectangle' }, key: 'tour_area', fallback: 'Pick this tool and drag a box over the map. Everything inside the box becomes your Minecraft world.' },
+  { target: { frame: '.leaflet-draw-draw-polyline' }, key: 'tour_turn', fallback: 'The compass switches on Align to Streets: it turns your world so most buildings line up with the blocks, with straight walls instead of jagged ones.' },
+  { target: { frame: '.leaflet-draw-draw-marker' }, key: 'tour_spawn', fallback: 'Pick the pin, then click where in your area you want to start playing. Without one, you start at the edge of the area.' },
   { target: { page: '.controls-box .button-block' }, key: 'tour_start', fallback: 'Choose Java or Bedrock, then press Start Generation. The finished world lands in your Minecraft saves.' },
   { target: { page: '.card-side' }, key: 'tour_settings', fallback: 'Buildings, trees and game rules are in the settings. The arrow under the gear starts Live mode: a world that grows around you as you play.' },
 ];
@@ -347,8 +349,8 @@ export function createTour({ text, onEnd, onChange, returning = false }) {
       title.textContent = t('tour_hi_title', "Hi, I'm Pip!");
       const line = document.createElement('p');
       line.textContent = returning
-        ? t('tour_hi_back', 'Arnis has a new look. Want me to show you around? Four quick steps.')
-        : t('tour_hi', 'New to Arnis? I can show you around in four quick steps.');
+        ? t('tour_hi_back', 'Arnis has a new look. Want me to show you around? Six quick steps.')
+        : t('tour_hi', 'New to Arnis? I can show you around in six quick steps.');
       body.append(title, line);
       actions.append(
         button(t('tour_no', 'No thanks'), 'tour-link', () => end('declined')),
