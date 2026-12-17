@@ -366,6 +366,9 @@ fn convert(name: &str, p: &Props) -> BedrockBlock {
             with(vec![("pillar_axis", s("y"))])
         }
         n if n.ends_with("_coral_fan") => with(vec![("coral_fan_direction", Int(0))]),
+        n if n.ends_with("_glazed_terracotta") => {
+            with(vec![("facing_direction", Int(facing_direction(facing)))])
+        }
         // The plant lives in the FlowerPot block entity.
         n if n == "flower_pot" || n.starts_with("potted_") => {
             BedrockBlock::with_states("flower_pot", vec![("update_bit", Bool(false))])
@@ -971,6 +974,13 @@ mod tests {
     }
 
     #[test]
+    fn glazed_terracotta_keeps_its_facing() {
+        let glazed = convert_with(BROWN_GLAZED_TERRACOTTA, &[("facing", "east")]);
+        assert_eq!(glazed.name, "minecraft:brown_glazed_terracotta");
+        assert_eq!(state(&glazed, "facing_direction"), Some(Int(5)));
+    }
+
+    #[test]
     fn slabs_keep_their_half_and_double_slabs_their_own_id() {
         let top = convert_with(ANDESITE_SLAB, &[("type", "top")]);
         assert_eq!(top.name, "minecraft:andesite_slab");
@@ -1062,6 +1072,10 @@ mod tests {
         assert_eq!(
             potted_plant(POTTED_RED_TULIP).unwrap().name,
             "minecraft:red_tulip"
+        );
+        assert_eq!(
+            potted_plant(POTTED_ALLIUM).unwrap().name,
+            "minecraft:allium"
         );
         assert!(potted_plant(STONE).is_none());
     }
