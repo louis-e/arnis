@@ -44,6 +44,16 @@
   const RAD = Math.PI / 180;
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+  // The zoom at which the globe's outline on screen has radius r, seen over latitude lat: the
+  // camera sees less than half the sphere, and the globe grows away from the equator.
+  function zoomForDisc(map, r, lat) {
+    const h = map.getCanvas().clientHeight || 600;
+    const camPx = (0.5 * h) / Math.tan((map.transform.fov * RAD) / 2);
+    const s = Math.sin(Math.atan(r / camPx));
+    const radiusPx = (camPx * s) / (1 - s);
+    return Math.log2((radiusPx * 2 * Math.PI * Math.max(0.05, Math.cos(lat * RAD))) / 512);
+  }
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const log = (level, msg) => { if (typeof window.arnisLog === 'function') window.arnisLog(level, msg); };
 
@@ -960,6 +970,7 @@ void main() {
     const travel = g.travel;
     const leaving = travel ? clamp(1 - travel.out * 3, 0, 1) : 1;
     const { cx, cy, r, pts } = limbCircle(g);
+    g.disc = { cx, cy, r };
     const view = g.view();
     const earth = g.body === 'earth';
     const sun = earth ? sphereVector(g.sun.lat, g.sun.lng) : studioSun(view);
@@ -979,18 +990,22 @@ void main() {
           if (Math.hypot(sx, sy) < 0.05) { sx = 0.7; sy = 0.7; }
           reach = Math.max(reach, r + mr * 2.5);
         }
-        const len = Math.hypot(sx, sy) || 1;
-        const mx = cx + (sx / len) * reach, my = cy - (sy / len) * reach;
+        // Close behind the Earth it stays where it is, half hidden; elsewhere it stays in view.
+        const spot = dot(m, view.out) <= 0 && reach < r + mr * 2
+          ? { x: cx + (sx / (Math.hypot(sx, sy) || 1)) * reach, y: cy - (sy / (Math.hypot(sx, sy) || 1)) * reach }
+          : beside(w, h, cx, cy, r, Math.atan2(-sy, sx), reach, mr, opts.insets && opts.insets());
+        const mx = spot.x, my = spot.y;
         const out = -dot(sun, m);
         const across = Math.hypot(dot(sun, view.right), dot(sun, view.up)) || 1;
         const k = Math.sqrt(Math.max(0, 1 - out * out)) / across;
         const sunView = [dot(sun, view.right) * k, dot(sun, view.up) * k, out];
         drawBody(ctx, g, cache, 'moon', mx, my, mr, sunView, 0, 0, fade * leaving, opts.text('globe_fly_moon', 'Fly to the Moon'), cx, cy, r);
       } else if (g.body === 'moon') {
-        // Earth beside the Moon, on the left, clear of the page's cards on the right.
+        // Earth beside the Moon, up on the left, clear of the page's cards on the right.
         const er = clamp(r * 0.36, 12, 90);
         const home = opts.home || { lat: 30, lng: 10 };
-        drawBody(ctx, g, cache, 'earth', cx - r * 1.55, cy - r * 0.45, er, [-0.48, 0.42, 0.8], home.lat, home.lng, fade * leaving, opts.text('globe_fly_earth', 'Back to Earth'), cx, cy, r);
+        const spot = beside(w, h, cx, cy, r, Math.atan2(-0.45, -1.55), r * 1.62, er, opts.insets && opts.insets());
+        drawBody(ctx, g, cache, 'earth', spot.x, spot.y, er, [-0.48, 0.42, 0.8], home.lat, home.lng, fade * leaving, opts.text('globe_fly_earth', 'Back to Earth'), cx, cy, r);
       }
     }
 
@@ -1004,8 +1019,8 @@ void main() {
     if (travel && travel.sprite) {
       const s = travel.sprite;
       const t = travel.out;
-      const x = s.x0 + (w / 2 - s.x0) * t;
-      const y = s.y0 + (h / 2 - s.y0) * t;
+      const x = s.x0 + (s.x1 - s.x0) * t;
+      const y = s.y0 + (s.y1 - s.y0) * t;
       const rr = s.r0 + (s.r1 - s.r0) * Math.pow(t, 1.6);
       fctx.globalAlpha = travel.spriteAlpha;
       fctx.drawImage(spriteImage(g, cache, s.body, s.sunView, s.lat, s.lng, 400), x - rr, y - rr, rr * 2, rr * 2);
@@ -1033,6 +1048,33 @@ void main() {
     const regolith = body === 'earth' ? 0 : BODIES[body].regolith;
     cache[key] = renderSphere(tex, kind, lat, lng, sunView, size, regolith, body === 'moon' ? 0.16 : 0);
     return cache[key];
+  }
+
+  // Where a body beside the globe goes: at angle a (screen, y down) and distance reach from its
+  // middle if that is on screen and clear of the page's logo, tools, card and footer, else the
+  // nearest angle and distance that are. Room is kept below it for its label.
+  function beside(w, h, cx, cy, r, a, reach, br, ins) {
+    const boxes = [];
+    if (ins) {
+      boxes.push(...(ins.avoid || []));
+      if (ins.tools) boxes.push(ins.tools);
+      if (ins.top) boxes.push({ left: w / 2 - 100, top: 0, right: w / 2 + 100, bottom: ins.top });
+      if (ins.bottom) boxes.push({ left: 0, top: h - ins.bottom, right: w, bottom: h });
+    }
+    const fits = (x, y) => x - br >= 10 && x + br <= w - 10 && y - br >= 10 && y + br + 34 <= h - 10 &&
+      !boxes.some((b) => x + br + 8 > b.left && x - br - 8 < b.right && y + br + 34 > b.top && y - br - 8 < b.bottom);
+    const near = r + br * 2;
+    for (let i = 0; i <= 18; i++) {
+      for (const turn of i ? [i, -i] : [0]) {
+        const t = a + turn * 10 * RAD;
+        // Out as far as wanted, or as far as the window allows.
+        for (let d = Math.max(reach, near); d >= near; d -= 12) {
+          const x = cx + Math.cos(t) * d, y = cy + Math.sin(t) * d;
+          if (fits(x, y)) return { x, y };
+        }
+      }
+    }
+    return { x: cx + Math.cos(a) * reach, y: cy + Math.sin(a) * reach };
   }
 
   function drawBody(ctx, g, cache, body, x, y, r, sunView, lat, lng, alpha, label, cx, cy, rGlobe) {
@@ -1224,8 +1266,67 @@ void main() {
     let busy = false;
     let pending = false;
     let leaving = null;
+    // At the opening view, untouched: a resize frames it again.
+    let atRest = false;
 
     const enabled = () => !failed && opts.wanted() && support().ok;
+
+    // Where the whole globe rests: just under the logo, above the footer, clear of the card.
+    function restFrame() {
+      const w = el.clientWidth, h = el.clientHeight;
+      const ins = (opts.insets && opts.insets()) || {};
+      const top = Math.max(ins.top || 0, 18) + 6;
+      const bottom = h - Math.max(ins.bottom || 0, 18) - 6;
+      const left = Math.max(ins.left || 0, 18);
+      const avoid = ins.avoid || [];
+      const fit = (from) => {
+        let r = Math.max(60, (bottom - from) / 2);
+        let cx = w / 2;
+        const clear = (x, rr) => avoid.every((b) => {
+          const y = from + rr;
+          const dx = Math.max(b.left - x, 0, x - b.right);
+          const dy = Math.max(b.top - y, 0, y - b.bottom);
+          return Math.hypot(dx, dy) >= rr + 14;
+        });
+        // Narrow windows: left of the card as far as the tools allow, then smaller.
+        while (!clear(cx, r) && cx - r > left) cx -= 2;
+        while (!clear(cx, r) && r > 60) r -= 2;
+        return { cx, cy: from + r, r };
+      };
+      // Beside what covers the top, or under it (Classic's search), whichever leaves more globe.
+      let best = fit(top);
+      const under = Math.max(top, ...avoid.filter((b) => b.top < h / 3).map((b) => b.bottom + 10));
+      if (under > top) {
+        const alt = fit(under);
+        if (alt.r > best.r) best = alt;
+      }
+      return best;
+    }
+
+    // Camera padding that puts the globe's middle at the frame's.
+    function padFor(f) {
+      const dx = 2 * f.cx - el.clientWidth, dy = 2 * f.cy - el.clientHeight;
+      return { left: Math.max(0, dx), right: Math.max(0, -dx), top: Math.max(0, dy), bottom: Math.max(0, -dy) };
+    }
+
+    // The place in the middle of the view, where the flat map takes over.
+    function middle() {
+      const m = globe.map;
+      let c = null;
+      try { c = m.unproject([el.clientWidth / 2, el.clientHeight / 2]); } catch (_) { /* off the globe */ }
+      if (!c || !isFinite(c.lat) || !isFinite(c.lng)) c = m.getCenter();
+      return [c.lat, c.lng];
+    }
+
+    let reframing = 0;
+    window.addEventListener('resize', () => {
+      clearTimeout(reframing);
+      reframing = setTimeout(() => {
+        if (!active || !globe || busy || !atRest) return;
+        const f = restFrame();
+        globe.map.jumpTo({ zoom: zoomForDisc(globe.map, f.r, globe.map.getCenter().lat), padding: padFor(f) });
+      }, 160);
+    });
 
     let credited = null;
     function credit(body) {
@@ -1279,6 +1380,7 @@ void main() {
           home: home || { lat: 30, lng: 10 },
           dayNight: dayNight,
           text: opts.text,
+          insets: opts.insets,
           onTravel: (to, sprite) => { if (opts.canTravel()) travel(to, sprite); },
         });
       } catch (e) {
@@ -1292,22 +1394,25 @@ void main() {
         // Zooming in past the hand-over gives the flat map back, at the same place.
         if (!active || busy || !e.originalEvent) return;
         if (globe.map.getZoom() > GLOBE_AT) {
-          const c = globe.map.getCenter();
+          const c = middle();
           globe.map.stop();
           globe.map.jumpTo({ zoom: GLOBE_AT });
-          hide([c.lat, c.lng], LEAFLET_GLOBE_AT + 1);
+          hide(c, LEAFLET_GLOBE_AT + 1);
         }
       });
+      globe.map.on('movestart', (e) => { if (e.originalEvent) atRest = false; });
       watchFrames();
       return true;
     }
 
-    function show(intro) {
+    // opening: 'intro' flies in from deep space, 'still' starts there (reduced motion).
+    function show(opening) {
       if (active || !enabled()) return;
+      const intro = opening === 'intro';
       // Another body only once its picture is here: offline, Mars stays on the flat map.
       const pic = spriteTex(opts.body());
       if (opts.body() !== 'earth' && loaded[pic] !== true) {
-        asset(pic).then((p) => { if (p && lmap.getZoom() <= LEAFLET_GLOBE_AT) show(intro); });
+        asset(pic).then((p) => { if (p && lmap.getZoom() <= LEAFLET_GLOBE_AT) show(opening); });
         return;
       }
       const c = lmap.getCenter().wrap();
@@ -1318,6 +1423,11 @@ void main() {
       el.style.display = 'block';
       if (!globe) {
         if (!make(intro ? [center[0] + 70, center[1] * 0.3] : center, intro ? -0.3 : z + 0.25)) return;
+        if (opening) {
+          const f = restFrame();
+          globe.map.jumpTo(intro ? { padding: padFor(f) } : { center: center, zoom: zoomForDisc(globe.map, f.r, center[1]), padding: padFor(f) });
+          atRest = !intro;
+        }
       } else {
         globe.setBody(opts.body());
         globe.map.resize();
@@ -1330,17 +1440,16 @@ void main() {
       el.classList.toggle('is-intro', !!intro);
       requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('is-on')));
       if (intro) {
-        // From deep space to where the computer is.
+        // From deep space to the whole Earth under the logo, the computer's part of it in front.
         const go = () => {
           if (!active || !globe) return;
           busy = true;
-          // Close enough that the region fills the view, far enough to see it is a planet.
-          const fit = Math.log2((0.62 * Math.min(el.clientWidth, el.clientHeight) * 2 * Math.PI) / 512);
-          globe.map.easeTo({ center: center, zoom: Math.min(z, fit), duration: 4200, easing: ease });
-          globe.map.once('moveend', () => { busy = false; });
+          const f = restFrame();
+          globe.map.easeTo({ center: center, zoom: zoomForDisc(globe.map, f.r, center[1]), padding: padFor(f), duration: 4200, easing: ease });
+          globe.map.once('moveend', () => { busy = false; atRest = true; });
         };
         if (globe.map.loaded()) setTimeout(go, 500); else globe.map.once('load', () => setTimeout(go, 500));
-      } else {
+      } else if (!opening) {
         // A short pull back into space while it fades in.
         globe.map.easeTo({ zoom: z, duration: reduced ? 0 : 700, easing: ease });
       }
@@ -1377,7 +1486,10 @@ void main() {
       const map = globe.map;
       const canvasEl = map.getCanvas();
       const w = el.clientWidth, h = el.clientHeight;
-      const finalR = Math.min(w, h) * 0.3;
+      atRest = false;
+      // It arrives a little smaller than it rests, then settles in.
+      const rest = restFrame();
+      const finalR = rest.r * 0.82;
       const dest = to === 'earth' && home ? [home.lng, home.lat] : (BODIES[to].center || [10, 30]);
       const sunView = sprite ? sprite.sunView : [-0.48, 0.42, 0.8];
       const t = {
@@ -1387,6 +1499,7 @@ void main() {
         sprite: {
           body: to, sunView: sunView, lat: sprite ? sprite.lat : dest[1], lng: sprite ? sprite.lng : dest[0],
           x0: sprite ? sprite.x : w / 2, y0: sprite ? sprite.y : h / 2, r0: sprite ? sprite.r : 6, r1: finalR,
+          x1: rest.cx, y1: rest.cy,
         },
       };
       globe.prepare(to, sunView, t.sprite.lat, t.sprite.lng);
@@ -1413,8 +1526,8 @@ void main() {
         globe.drawn[to] = false;
         globe.setBody(to);
         credit(to);
-        const radiusZoom = Math.log2((finalR * 2 * Math.PI) / 512);
-        map.jumpTo({ center: dest, zoom: radiusZoom });
+        // The same size and place the picture had, so the hand-over does not show.
+        map.jumpTo({ center: dest, zoom: zoomForDisc(map, finalR, dest[1]), padding: padFor(rest) });
         canvasEl.style.transform = '';
         const start = performance.now();
         const wait = () => {
@@ -1431,7 +1544,8 @@ void main() {
             canvasEl.style.opacity = '';
             lmap.setView([dest[1], dest[0]], LEAFLET_GLOBE_AT, { animate: false });
             busy = false;
-            map.easeTo({ zoom: radiusZoom + 0.35, duration: reduced ? 0 : 1400, easing: ease });
+            map.easeTo({ zoom: zoomForDisc(map, rest.r, dest[1]), duration: reduced ? 0 : 1400, easing: ease });
+            map.once('moveend', () => { atRest = true; });
             // A body picked while this flight was under way.
             if (pending) { pending = false; api.refresh(); }
           };
@@ -1460,15 +1574,14 @@ void main() {
     // Drawing happens on the flat map.
     lmap.on('draw:drawstart', () => {
       if (!active) return;
-      const c = globe.map.getCenter();
-      hide([c.lat, c.lng], LEAFLET_GLOBE_AT + 1);
+      hide(middle(), LEAFLET_GLOBE_AT + 1);
     });
 
     // The opening: from space down to the computer's part of the world (the flat map starts there too).
     if (home && opts.body() === 'earth' && lmap.getZoom() <= LEAFLET_GLOBE_AT) {
       lmap.setView([home.lat, home.lng], LEAFLET_GLOBE_AT, { animate: false });
     }
-    if (enabled() && lmap.getZoom() <= LEAFLET_GLOBE_AT) show(!reduced);
+    if (enabled() && lmap.getZoom() <= LEAFLET_GLOBE_AT) show(reduced ? 'still' : 'intro');
     // maps.html starts in space so the flat map never flashes before the globe; it shows from
     // here once the globe is fully up, or at once without one.
     const boot = () => document.documentElement.classList.remove('globe-boot');
@@ -1496,6 +1609,7 @@ void main() {
         const land = () => landOn(reduced ? 0 : 1.3);
         if (!active || !globe) { land(); return; }
         busy = true;
+        atRest = false;
         globe.map.flyTo({ center: [center[1], center[0]], zoom: GLOBE_AT, duration: reduced ? 0 : 1800, essential: true });
         globe.map.once('moveend', () => {
           busy = false;

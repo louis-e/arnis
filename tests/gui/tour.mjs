@@ -1,4 +1,4 @@
-// The first-start tour (src/gui/js/tour.js): who is new to Arnis, and Pip's frames.
+// The first-start tour (src/gui/js/tour.js): who gets it, who counts as new (first-start.js), and Pip's frames.
 import assert from 'node:assert';
 
 const fakeStorage = (entries) => {
@@ -16,13 +16,17 @@ const load = async (entries) => {
   globalThis.localStorage = fakeStorage(entries);
   return import(`../../src/gui/js/tour.js?case=${++n}`);
 };
+const { neverRanBefore } = await import('../../src/gui/js/first-start.js');
 
-assert.strictEqual((await load({})).wantsTour(false), true, 'a computer that never ran Arnis gets the tour');
-assert.strictEqual((await load({ 'telemetry-consent': 'false' })).wantsTour(false), false, 'a telemetry answer means Arnis ran before');
-assert.strictEqual((await load({ 'arnis-new-mc-version': '{"starts":2}' })).wantsTour(false), false, 'a NEW badge record means Arnis ran before');
-assert.strictEqual((await load({ 'arnis-tour': 'declined' })).wantsTour(false), false, 'the tour is offered once');
-assert.strictEqual((await load({ 'arnis-tour': 'declined' })).wantsTour(true), true, 'ARNIS_FRESH_START shows it again');
-assert.strictEqual((await load({ selectedTileTheme: 'globe' })).wantsTour(false), true, 'the map frame writing its theme first does not count');
+assert.strictEqual(neverRanBefore(fakeStorage({})), true, 'a computer that never ran Arnis');
+assert.strictEqual(neverRanBefore(fakeStorage({ 'telemetry-consent': 'false' })), false, 'a telemetry answer means Arnis ran before');
+assert.strictEqual(neverRanBefore(fakeStorage({ 'arnis-new-mc-version': '{"starts":2}' })), false, 'a NEW badge record means Arnis ran before');
+assert.strictEqual(neverRanBefore(fakeStorage({ selectedTileTheme: 'globe' })), true, 'the map frame writing its theme first does not count');
+
+const tourMod = await load({});
+assert.strictEqual(tourMod.wantsTour(fakeStorage({})), true, 'offered on a new computer');
+assert.strictEqual(tourMod.wantsTour(fakeStorage({ 'telemetry-consent': 'true', 'arnis-settings': '{}' })), true, 'and once to everyone who used Arnis before');
+assert.strictEqual(tourMod.wantsTour(fakeStorage({ 'arnis-tour': 'declined' })), false, 'but only once');
 
 const { pipSprite } = await load({});
 const sizes = new Set();

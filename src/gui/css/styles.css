@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
   font-size: 16px;
   line-height: 24px;
@@ -573,6 +574,12 @@ button:hover {
   text-align: center;
   font-size: 0.9em;
   flex-shrink: 0;
+  transition: opacity 0.3s ease;
+}
+
+/* Until main.js has put the year and version in, rather than "{year}" and "{version}". */
+.footer:not(.is-filled) {
+  opacity: 0;
 }
 
 .footer-link {
@@ -584,7 +591,8 @@ button:hover {
   color: #b3b3b3;
 }
 
-@media (prefers-color-scheme: dark) {
+/* Arnis is dark in either system theme: the light defaults left white text on a white page. */
+@media all {
   :root {
     color: #f6f6f6;
     background-color: #333333;
@@ -853,7 +861,7 @@ input[type="range"] {
   transition: background-color 0.3s;
 }
 
-@media (prefers-color-scheme: dark) {
+@media all {
   .start-button-wrap {
     background-color: #0f0f0f98;
   }
@@ -907,6 +915,172 @@ input[type="range"] {
   min-height: 22px;
 }
 
+/* The card's menu button: a slim chevron between Start and the gear (main.js initCardMenu). */
+.controls-box .card-menu-button {
+  width: 26px;
+  min-width: 26px;
+  align-self: stretch;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 0;
+  box-shadow: none;
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.controls-box .card-menu-button:hover,
+.controls-box .card-menu-button[aria-expanded="true"] {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.card-menu-button svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.2s ease;
+}
+
+.card-menu-button[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.card-menu-button:focus-visible {
+  outline: 2px solid #fecc44;
+  outline-offset: -2px;
+}
+
+.card-menu {
+  position: fixed;
+  z-index: 20000;
+  box-sizing: border-box;
+  width: 280px;
+  padding: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: #2e2e2e;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  animation: card-menu-in 0.14s ease-out;
+}
+
+.card-menu[hidden] {
+  display: none;
+}
+
+@keyframes card-menu-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.card-menu .card-menu-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: #f2f2f2;
+  font: inherit;
+  text-align: left;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.card-menu .card-menu-item[hidden] {
+  display: none;
+}
+
+.card-menu .card-menu-item:hover:not(:disabled),
+.card-menu .card-menu-item:focus-visible {
+  background: rgba(255, 255, 255, 0.07);
+  outline: none;
+}
+
+.card-menu .card-menu-item:disabled {
+  cursor: default;
+}
+
+.card-menu .card-menu-item:disabled .card-menu-label,
+.card-menu .card-menu-item:disabled .card-menu-icon {
+  opacity: 0.45;
+}
+
+.card-menu-icon {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: 0 0 18px;
+  height: 20px;
+}
+
+.card-menu-icon .icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: #d8d8d8;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.card-menu-icon .live-dot {
+  margin: 0;
+}
+
+.card-menu-item.is-live .live-dot {
+  background: #9a9a9a;
+  box-shadow: none;
+}
+
+.card-menu-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.card-menu-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.card-menu-desc {
+  overflow: hidden;
+  color: #a8a8a8;
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-menu {
+    animation: none;
+  }
+}
+
+/* The pencil under Start shows when the card is pointed at or it has focus, not all the time. */
+.start-button-wrap .world-name-edit-button {
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.start-button-wrap:hover .world-name-edit-button,
+.world-name-edit-button:focus-visible {
+  opacity: 1;
+}
+
 /* Logo Animation */
 #arnis-logo {
   width: 30%;
@@ -947,7 +1121,7 @@ input[type="range"] {
   background-color: #ffffff;
 }
 
-@media (prefers-color-scheme: dark) {
+@media all {
   .start-button-wrap.is-stopping:hover {
     background-color: #0f0f0f98;
   }

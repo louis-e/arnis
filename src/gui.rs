@@ -281,8 +281,7 @@ pub fn run_gui() -> Result<(), String> {
             gui_live_status,
             gui_live_eula_accepted,
             gui_live_teleport,
-            gui_live_player,
-            gui_fresh_start
+            gui_live_player
         ])
         .setup(|app| {
             let app_handle = app.handle();
@@ -604,13 +603,6 @@ fn gui_live_player(name: String, action: String) -> Result<(), String> {
         }
         _ => Err("Live mode is not running.".to_string()),
     }
-}
-
-/// ARNIS_FRESH_START=1 opens the app as on a computer that never ran it: the tour and the
-/// telemetry question show again, for testing them.
-#[tauri::command]
-fn gui_fresh_start() -> bool {
-    std::env::var_os("ARNIS_FRESH_START").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// Whether Mojang's EULA is accepted, without the version list's network round trip.

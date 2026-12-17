@@ -484,6 +484,7 @@ $(document).ready(function () {
     // What the Explorer page lays over the map (the parent's card, logo and footer, and this page's
     // tools), so a place that is framed lands in the part left free. All zero on the Classic page.
     var mapInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+    var cardRect = null;
     function framing(pad) {
         pad = pad || 0;
         return {
@@ -507,6 +508,8 @@ $(document).ready(function () {
         var tools = any && document.querySelector('.leaflet-top.leaflet-left');
         if (tools) next.left = Math.max(next.left, Math.round(tools.getBoundingClientRect().right) + 12);
         mapInsets = next;
+        var c = sent && sent.card;
+        cardRect = c && [c.left, c.top, c.right, c.bottom].every(isFinite) ? { left: c.left, top: c.top, right: c.right, bottom: c.bottom } : null;
     }
 
     // The Explorer page's credits stay open for a few seconds or until the map is first used, then
@@ -514,7 +517,10 @@ $(document).ready(function () {
     (function () {
         var credits = map.attributionControl && map.attributionControl.getContainer();
         if (!credits) return;
+        // Open from the first frame, not unfolding as the page appears.
+        credits.style.transition = 'none';
         credits.classList.add('is-open');
+        requestAnimationFrame(function () { requestAnimationFrame(function () { credits.style.transition = ''; }); });
         var events = ['pointerdown', 'wheel', 'keydown'];
         var timer = null;
         var fold = function (e) {
@@ -1033,7 +1039,24 @@ $(document).ready(function () {
                 return true;
             }
         },
-        text: mapText
+        text: mapText,
+        // What lies over the map: the page's logo, footer and card, and this page's tools and search.
+        insets: function () {
+            var rect = function (sel) {
+                var el = document.querySelector(sel);
+                var r = el && el.getBoundingClientRect();
+                return r && r.width && r.height ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null;
+            };
+            var tools = rect('.leaflet-top.leaflet-left');
+            var avoid = [cardRect, rect('#search-container')].filter(Boolean);
+            return {
+                top: mapInsets.top,
+                bottom: mapInsets.bottom,
+                left: Math.max(mapInsets.left, tools ? Math.round(tools.right) + 12 : 0),
+                tools: tools,
+                avoid: avoid
+            };
+        }
     }) : null;
 
     // The selection, build cells and overlaid worlds for the globe, with a beacon at each centre.
@@ -2235,6 +2258,11 @@ $(document).ready(function () {
         // The parts of the map the Explorer page covers (main.js)
         if (event.data && event.data.type === 'mapInsets') {
             setMapInsets(event.data.insets);
+        }
+
+        // The page's tour talks about the tools itself; the area hint waits until it is over.
+        if (event.data && event.data.type === 'tour') {
+            document.documentElement.classList.toggle('tour-held', Boolean(event.data.on));
         }
 
         // Earth / Moon / Mars picked in the settings modal

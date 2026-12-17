@@ -272,8 +272,9 @@
   }
 }
 
-/* The telemetry question: a small card at the bottom left, never over the work (main.js). */
-.consent-card {
+/* The telemetry question and the Discord invite: a small card at the bottom left, under any dialog
+   or the settings, never over the work (main.js). */
+.prompt-card {
   position: fixed;
   left: 12px;
   bottom: 60px;
@@ -290,39 +291,55 @@
   font-size: 13px;
   line-height: 1.45;
   text-align: left;
-  animation: consent-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: prompt-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.consent-card[hidden] {
+.prompt-card[hidden] {
   display: none;
 }
 
-.consent-card h2 {
+.prompt-card h2 {
   margin: 0 0 3px;
   font-size: 14px;
   font-weight: 600;
 }
 
-.consent-card p {
+.prompt-card p {
   margin: 0;
   color: #d6d6d6;
 }
 
-.consent-card a {
+.prompt-card a {
   color: #ececec;
 }
 
-.consent-card .tour-actions {
+.prompt-card .tour-actions {
   margin-top: 10px;
 }
 
-@keyframes consent-in {
+@keyframes prompt-in {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .consent-card {
+  .prompt-card {
     animation: none;
   }
+}
+
+.prompt-card .tour-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prompt-card .tour-primary .icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }

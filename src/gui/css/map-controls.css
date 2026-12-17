@@ -125,7 +125,8 @@
   color: rgba(236, 236, 236, 0.32);
 }
 
-.live-locked .bbox-hint-overlay {
+.live-locked .bbox-hint-overlay,
+.tour-held .bbox-hint-overlay {
   display: none !important;
 }
 

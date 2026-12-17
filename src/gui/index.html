@@ -26,6 +26,13 @@
 </head>
 
 <body class="meld-off">
+  <script>
+    // The page's layout before its first paint, so Classic never shows for a moment (main.js applyStoredLayout).
+    (function () { try {
+      var layout = (JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {})['layout-select'];
+      if (layout !== 'classic') document.body.classList.add('map-first');
+    } catch (e) { /* main.js sets it */ } })();
+  </script>
   <!-- Icon sprite for the settings page and the dialogs, drawn in the same
        24px stroke style as the gear and map toolbar icons. Referenced with
        <svg class="icon"><use href="#i-..."></use></svg>; stroke and colour
@@ -79,6 +86,7 @@
     <symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></symbol>
+    <symbol id="i-bird" viewBox="0 0 24 24"><path d="M16 7h.01"/><path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"/><path d="m20 7 2 .5-2 .5"/><path d="M10 18v3"/><path d="M14 17.75V21"/><path d="M7 18a6 6 0 0 0 3.84-10.61"/></symbol>
     <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
     <symbol id="i-frame" viewBox="0 0 24 24"><path d="M5 3a2 2 0 0 0-2 2"/><path d="M19 3a2 2 0 0 1 2 2"/><path d="M21 19a2 2 0 0 1-2 2"/><path d="M5 21a2 2 0 0 1-2-2"/><path d="M9 3h1"/><path d="M9 21h1"/><path d="M14 3h1"/><path d="M14 21h1"/><path d="M3 9v1"/><path d="M21 9v1"/><path d="M3 14v1"/><path d="M21 14v1"/></symbol>
@@ -149,6 +157,10 @@
                     </button>
                   </div>
                 </div>
+                <!-- More for the world under Start: Live, its name (main.js initCardMenu) -->
+                <button type="button" id="card-menu-button" class="card-menu-button" aria-haspopup="menu" aria-expanded="false" aria-controls="card-menu" aria-label="More" title="More" data-localize-aria-label="card_menu" data-localize-title="card_menu">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
                 <button type="button" class="settings-button" onclick="openSettings()" aria-label="Settings" data-localize-aria-label="customization_settings">
                     <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                 </button>
@@ -465,21 +477,6 @@
                       <button type="button" class="segment" data-mob-spawning="animals" data-localize="mob_spawning_animals">Animals</button>
                       <button type="button" class="segment" data-mob-spawning="all" data-localize="mob_spawning_all">Animals &amp; Monsters</button>
                     </div>
-                  </div>
-                </div>
-
-                <div class="settings-row setting-tile">
-                  <label for="custom-world-name-toggle" class="setting-label">
-                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-pencil"></use></svg>
-                    <span class="setting-text">
-                      <span class="setting-heading">
-                        <span data-localize="custom_world_name">Custom World Name</span><span class="tooltip-icon" data-tooltip-key="custom_world_name_tip" data-tooltip="Adds a pencil icon to the Start button so you can name each new world yourself instead of 'Arnis World N'. Java only.">?</span>
-                      </span>
-                      <span class="setting-desc" data-localize="custom_world_name_desc">Name new worlds yourself instead of "Arnis World N".</span>
-                    </span>
-                  </label>
-                  <div class="settings-control">
-                    <input type="checkbox" class="switch" id="custom-world-name-toggle" name="custom-world-name-toggle">
                   </div>
                 </div>
 
@@ -2210,7 +2207,7 @@
                   <label for="layout-select" class="setting-label">
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-layout"></use></svg>
                     <span class="setting-text">
-                      <span class="setting-heading"><span data-localize="layout_mode">Main Page Layout</span><img class="new-badge" src="images/new-badge.png" alt="New" data-localize-alt="new_badge" data-new="layout-map-first" data-new-when="#layout-select option:checked:not([value=&quot;map&quot;])"></span>
+                      <span class="setting-heading"><span data-localize="layout_mode">Main Page Layout</span></span>
                       <span class="setting-desc" data-localize="layout_mode_desc">Explorer fills the window with the map; Classic is the earlier page.</span>
                     </span>
                   </label>
@@ -2359,7 +2356,7 @@
                     <span data-localize="version_info">Version Info</span>
                   </button>
                   <button type="button" id="tour-replay-button" class="settings-action-button">
-                    <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>
+                    <svg class="icon" aria-hidden="true"><use href="#i-bird"></use></svg>
                     <span data-localize="tour_replay">Show the tour again</span>
                   </button>
                 </div>
@@ -2386,8 +2383,24 @@
     <!-- Dialogs share one shell (css/dialogs.css): .modal is the backdrop,
          .dialog the window with a title bar, a scrolling body and a footer. -->
 
+    <!-- The card's menu, outside the card so its scrolling never clips it -->
+    <div id="card-menu" class="card-menu" role="menu" aria-labelledby="card-menu-button" hidden>
+      <button type="button" role="menuitem" id="card-menu-live" class="card-menu-item">
+        <span class="card-menu-icon"><span class="live-dot" aria-hidden="true"></span></span>
+        <span class="card-menu-text"><span class="card-menu-label"></span><span class="card-menu-desc"></span></span>
+      </button>
+      <button type="button" role="menuitem" id="card-menu-rename" class="card-menu-item" hidden>
+        <span class="card-menu-icon"><svg class="icon" aria-hidden="true"><use href="#i-tag"></use></svg></span>
+        <span class="card-menu-text"><span class="card-menu-label"></span><span class="card-menu-desc"></span></span>
+      </button>
+      <button type="button" role="menuitem" id="card-menu-name" class="card-menu-item">
+        <span class="card-menu-icon"><svg class="icon" aria-hidden="true"><use href="#i-pencil"></use></svg></span>
+        <span class="card-menu-text"><span class="card-menu-label"></span><span class="card-menu-desc"></span></span>
+      </button>
+    </div>
+
     <!-- Telemetry consent: a small card once nothing else is on screen (main.js schedulePrompts) -->
-    <section id="telemetry-card" class="consent-card" role="dialog" aria-labelledby="telemetry-title" hidden>
+    <section id="telemetry-card" class="prompt-card" role="dialog" aria-labelledby="telemetry-title" hidden>
       <h2 id="telemetry-title" data-localize="telemetry_title">Help improve Arnis</h2>
       <p>
         <span data-localize="telemetry_body">We’d like to collect anonymous usage data like crashes and performance to make Arnis more stable and faster.</span>
@@ -2399,29 +2412,18 @@
       </div>
     </section>
 
-    <!-- Discord invite: shown once ever, after the second world of a session -->
-    <div id="discord-modal" class="modal" style="display: none;">
-      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="discord-modal-title" tabindex="-1">
-        <header class="dialog-header">
-          <div class="dialog-heading">
-            <h2 id="discord-modal-title" data-localize="discord_modal_title">Join the Arnis Discord</h2>
-          </div>
-          <button type="button" class="dialog-close" onclick="closeDiscordModal()" aria-label="Close" title="Close (Esc)" data-localize-aria-label="close_label" data-localize-title="close_esc">
-            <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
-          </button>
-        </header>
-        <div class="dialog-body">
-          <p data-localize="discord_modal_text">Enjoying Arnis? Join our Discord to show off your worlds, get help and see what's coming next.</p>
-        </div>
-        <footer class="dialog-footer">
-          <button type="button" class="dialog-button" onclick="closeDiscordModal()" data-localize="discord_modal_dismiss">No thanks</button>
-          <button type="button" class="dialog-button is-primary" onclick="joinDiscord()">
-            <svg class="icon" aria-hidden="true"><use href="#i-external"></use></svg>
-            <span data-localize="discord_modal_join">Join Discord</span>
-          </button>
-        </footer>
+    <!-- Discord invite: once ever, after the second world of a session, like the telemetry card -->
+    <section id="discord-card" class="prompt-card" role="dialog" aria-labelledby="discord-card-title" hidden>
+      <h2 id="discord-card-title" data-localize="discord_modal_title">Join the Arnis Discord</h2>
+      <p data-localize="discord_modal_text">Enjoying Arnis? Join our Discord to show off your worlds, get help and see what's coming next.</p>
+      <div class="tour-actions">
+        <button type="button" class="tour-link" onclick="closeDiscordModal()" data-localize="discord_modal_dismiss">No thanks</button>
+        <button type="button" class="tour-primary" onclick="joinDiscord()">
+          <svg class="icon" aria-hidden="true"><use href="#i-external"></use></svg>
+          <span data-localize="discord_modal_join">Join Discord</span>
+        </button>
       </div>
-    </div>
+    </section>
 
     <!-- One World: asks before chunks already in the world are generated again -->
     <div id="one-world-confirm-modal" class="modal" style="display: none;">

@@ -1,6 +1,7 @@
 // "New!" on what came with this release: a badge (data-new, its key) shows on the first three starts
 // and goes for good once data-new-when matches. A sidebar section carries one while it holds one.
-export function initNewBadges(doc = document, store = localStorage) {
+// On a computer that never ran Arnis (firstStart) nothing is new, so every badge is spent at once.
+export function initNewBadges(doc = document, store = localStorage, { firstStart = false } = {}) {
   const all = Array.from(doc.querySelectorAll('.new-badge[data-new]'));
   if (!all.length) return;
   const template = all[0].cloneNode();
@@ -30,7 +31,7 @@ export function initNewBadges(doc = document, store = localStorage) {
   for (const key of new Set(all.map((b) => b.dataset.new))) {
     const when = all.find((b) => b.dataset.new === key && b.dataset.newWhen)?.dataset.newWhen || '';
     const seen = read(key);
-    if (when && doc.querySelector(when)) seen.used = true;
+    if (firstStart || (when && doc.querySelector(when))) seen.used = true;
     if (seen.used || seen.starts >= 3) {
       write(key, seen);
       drop(key);

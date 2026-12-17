@@ -1,24 +1,8 @@
-// The first-start tour: Pip, a small pixel parrot, offers to show a new user around and then
-// points at the four things that make a world. Shown only to someone who never ran Arnis before,
-// once; Settings > About replays it, and ARNIS_FRESH_START=1 starts the app as if new.
+// The first-start tour: Pip, a small pixel parrot, offers to show the way around and then points
+// at the four things that make a world. Offered once, on the first start of a version that has it;
+// Settings > About replays it.
 
 const TOUR_KEY = 'arnis-tour';
-
-// Read before anything this start writes: a user who ran Arnis before left some of these.
-const usedBefore = (() => {
-  try {
-    if (localStorage.getItem(TOUR_KEY)) return true;
-    for (const key of ['telemetry-consent', 'arnis-settings', 'discord-prompt-shown', 'arnis-world-format']) {
-      if (localStorage.getItem(key) !== null) return true;
-    }
-    for (let i = 0; i < localStorage.length; i++) {
-      if ((localStorage.key(i) || '').startsWith('arnis-new-')) return true;
-    }
-    return false;
-  } catch (_) {
-    return true;
-  }
-})();
 
 // ---------- Pip ----------
 
@@ -164,8 +148,8 @@ class Pip {
     if (f) {
       const k = Math.min(1, (now - f.start) / f.duration);
       const e = ease(k);
-      const x = f.x0 + (f.x1 - f.x0) * e;
-      const y = f.y0 + (f.y1 - f.y0) * e - Math.sin(Math.PI * e) * f.arc;
+      const x = f.x0 + (f.x1 - f.x0) * e + f.nx * Math.sin(Math.PI * e) * f.arc;
+      const y = f.y0 + (f.y1 - f.y0) * e + f.ny * Math.sin(Math.PI * e) * f.arc;
       // Leaning into the flight, level again as it lands.
       const tilt = Math.sin(Math.PI * k) * (f.x1 < f.x0 ? 10 : -10);
       this.place(x, y, tilt, f.x1 < f.x0 && k < 0.92);
@@ -205,11 +189,30 @@ class Pip {
         done();
         return;
       }
+      const x0 = this.x, y0 = this.y;
+      // The arc bows across the line of flight: upwards, or towards the middle on a steep one.
+      let nx = (y - y0) / dist, ny = -(x - x0) / dist;
+      const vw = window.innerWidth, vh = window.innerHeight;
+      if (Math.abs(ny) > 0.35 ? ny > 0 : nx * ((x0 + x) / 2 - vw / 2) > 0) { nx = -nx; ny = -ny; }
+      // As high as looks right, but never out of the window (only arriving and leaving start or
+      // end outside it).
+      const lo = [Math.min(8, x0, x), Math.min(8, y0, y)];
+      const hi = [Math.max(vw - SIZE - 8, x0, x), Math.max(vh - SIZE - 8, y0, y)];
+      const inside = (a) => {
+        for (let i = 1; i < 16; i++) {
+          const e = i / 16, b = Math.sin(Math.PI * e) * a;
+          const px = x0 + (x - x0) * e + nx * b, py = y0 + (y - y0) * e + ny * b;
+          if (px < lo[0] || py < lo[1] || px > hi[0] || py > hi[1]) return false;
+        }
+        return true;
+      };
+      let arc = Math.min(140, 40 + dist * 0.22);
+      while (arc > 0 && !inside(arc)) arc -= 6;
       this.flight = {
-        x0: this.x, y0: this.y, x1: x, y1: y, done,
+        x0, y0, x1: x, y1: y, nx, ny, done,
         start: performance.now(),
         duration: Math.min(1100, 520 + dist * 0.55),
-        arc: Math.min(140, 40 + dist * 0.22),
+        arc: Math.max(0, arc),
       };
     });
   }
@@ -262,7 +265,9 @@ const STEPS = [
 const MARGIN = 14;
 const GAP = 16;
 
-export function createTour({ text, onEnd }) {
+// returning: Arnis ran here before, so the offer greets the new look rather than a newcomer.
+// onChange(open) follows the tour coming and going, for the map's hint under it.
+export function createTour({ text, onEnd, onChange, returning = false }) {
   let root = null, block = null, spot = null, bubble = null, pip = null;
   let step = -1;
   let busy = false;
@@ -332,7 +337,9 @@ export function createTour({ text, onEnd }) {
       const title = document.createElement('strong');
       title.textContent = t('tour_hi_title', "Hi, I'm Pip!");
       const line = document.createElement('p');
-      line.textContent = t('tour_hi', 'New to Arnis? I can show you around in four quick steps.');
+      line.textContent = returning
+        ? t('tour_hi_back', 'Arnis has a new look. Want me to show you around? Four quick steps.')
+        : t('tour_hi', 'New to Arnis? I can show you around in four quick steps.');
       body.append(title, line);
       actions.append(
         button(t('tour_no', 'No thanks'), 'tour-link', () => end('declined')),
@@ -450,6 +457,7 @@ export function createTour({ text, onEnd }) {
       pip.remove();
       root.remove();
       root = null;
+      if (onChange) onChange(false);
       if (onEnd) onEnd(how);
     });
   }
@@ -461,6 +469,7 @@ export function createTour({ text, onEnd }) {
       build();
       open = true;
       busy = false;
+      if (onChange) onChange(true);
       step = welcome ? -1 : 0;
       remember(welcome ? 'offered' : 'started');
       fill();
@@ -485,9 +494,13 @@ export function createTour({ text, onEnd }) {
   };
 }
 
-// Whether this start should offer the tour: a computer that never ran Arnis, or a forced fresh start.
-export function wantsTour(freshStart) {
-  return freshStart || !usedBefore;
+// Whether this start should offer the tour: it was never offered on this computer.
+export function wantsTour(store = localStorage) {
+  try {
+    return !store.getItem(TOUR_KEY);
+  } catch (_) {
+    return false;
+  }
 }
 
 // For tests/gui/tour.mjs: the frames and the colours they may use.
