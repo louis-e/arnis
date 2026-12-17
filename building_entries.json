@@ -117,40 +117,76 @@
     ],
     "variants": [
      {
+      "columns": 19,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f336f2d7a889c29cab87e3ce8a89e094d9d045ed795443a177740186082e580f.relief",
+      "sha256": "f336f2d7a889c29cab87e3ce8a89e094d9d045ed795443a177740186082e580f",
+      "bytes": 1135
+     },
+     {
+      "columns": 20,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c421d6fa713e54c3fa3c4b409f30cea2d320147e6b7b9851afc6160fe5da05f7.relief",
+      "sha256": "c421d6fa713e54c3fa3c4b409f30cea2d320147e6b7b9851afc6160fe5da05f7",
+      "bytes": 1119
+     },
+     {
+      "columns": 21,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/40e32f0e859ecf091ee1b3202f5b3a85558b599623affd0f0659050cae05b844.relief",
+      "sha256": "40e32f0e859ecf091ee1b3202f5b3a85558b599623affd0f0659050cae05b844",
+      "bytes": 1141
+     },
+     {
+      "columns": 22,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/60c823dac3ee06fd86d8430ae4fcec37de40aa901cab922606be6de8eb850f63.relief",
+      "sha256": "60c823dac3ee06fd86d8430ae4fcec37de40aa901cab922606be6de8eb850f63",
+      "bytes": 1150
+     },
+     {
       "columns": 23,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cb829cbf1d1ccbb9efc6fff875c032b1daf1f18b943184e0c0ba9f686385e0ac.relief",
-      "sha256": "cb829cbf1d1ccbb9efc6fff875c032b1daf1f18b943184e0c0ba9f686385e0ac",
-      "bytes": 1183
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/736b3c903cc3441832ea38cac9731b24d1d5e32ce59edd0257ccc27c0f7ed86f.relief",
+      "sha256": "736b3c903cc3441832ea38cac9731b24d1d5e32ce59edd0257ccc27c0f7ed86f",
+      "bytes": 1176
+     },
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/981339e28d0e88522b2d1a278aa296351cac9c93aad579a03b395407c4bfb1d3.relief",
+      "sha256": "981339e28d0e88522b2d1a278aa296351cac9c93aad579a03b395407c4bfb1d3",
+      "bytes": 1197
      },
      {
       "columns": 25,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/76a3a7ea782ff9a148bff5200257182453ed66010c4143f8b1afa4d031a329fc.relief",
-      "sha256": "76a3a7ea782ff9a148bff5200257182453ed66010c4143f8b1afa4d031a329fc",
-      "bytes": 1154
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/eba4d10fbc47979acae02a99d01f59eca2ce345db21ccc0bd2b0d6bea983eed2.relief",
+      "sha256": "eba4d10fbc47979acae02a99d01f59eca2ce345db21ccc0bd2b0d6bea983eed2",
+      "bytes": 1166
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7c403c4018e9ccb3aae583d00cabf52db864517cb96404f5bc9f6da4ee125c1c.relief",
+      "sha256": "7c403c4018e9ccb3aae583d00cabf52db864517cb96404f5bc9f6da4ee125c1c",
+      "bytes": 1190
      },
      {
       "columns": 27,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/035b709a3c9d3ab4cd13fcb9beaadbdb46415fe0bf54de967088ce4651c5f626.relief",
-      "sha256": "035b709a3c9d3ab4cd13fcb9beaadbdb46415fe0bf54de967088ce4651c5f626",
-      "bytes": 1222
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/915769c2d601e2f7657eaad7f3a876399cb3ddb4b435b05eb433b89225c829a0.relief",
+      "sha256": "915769c2d601e2f7657eaad7f3a876399cb3ddb4b435b05eb433b89225c829a0",
+      "bytes": 1228
      },
      {
       "columns": 28,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b3810d3f5d0e257f006fc4fc22e801d1dbebd00d133a282437bdeaaf166c2fef.relief",
-      "sha256": "b3810d3f5d0e257f006fc4fc22e801d1dbebd00d133a282437bdeaaf166c2fef",
-      "bytes": 1245
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/aa6a8847c7e9d7378682f3efe23f46a332e448bad2847ea86ea097bfdde103ee.relief",
+      "sha256": "aa6a8847c7e9d7378682f3efe23f46a332e448bad2847ea86ea097bfdde103ee",
+      "bytes": 1265
      },
      {
       "columns": 29,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/74325951b2423ae0bbf2086e3442354a68b16336a75fcd5953735528cfb5995b.relief",
-      "sha256": "74325951b2423ae0bbf2086e3442354a68b16336a75fcd5953735528cfb5995b",
-      "bytes": 1167
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1951b805c0db047e6c3a72e906c0e61662495403b2fb8d48e0cc0f76a8bbb50b.relief",
+      "sha256": "1951b805c0db047e6c3a72e906c0e61662495403b2fb8d48e0cc0f76a8bbb50b",
+      "bytes": 1186
      },
      {
       "columns": 30,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/95c7f6bf45461def40ae72c167dc98f2227ee20e9ddbf0e3c13655ef46e5ee64.relief",
-      "sha256": "95c7f6bf45461def40ae72c167dc98f2227ee20e9ddbf0e3c13655ef46e5ee64",
-      "bytes": 1236
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8e055a00c869589ba4a35c61aee2b6c93a39e8a9e52bc40d48dcce6ef7b7cbd6.relief",
+      "sha256": "8e055a00c869589ba4a35c61aee2b6c93a39e8a9e52bc40d48dcce6ef7b7cbd6",
+      "bytes": 1256
      }
     ]
    },
@@ -276,21 +312,21 @@
     "variants": [
      {
       "columns": 11,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/686c5d081dd16a9ade9146b7c87faac508e13e6fb00355533178c723b118267f.relief",
-      "sha256": "686c5d081dd16a9ade9146b7c87faac508e13e6fb00355533178c723b118267f",
-      "bytes": 816
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d3e8d790da71a6887e77398fd79d7d6ab89faa1d5ca2d3e3695bdc85e06a2ba4.relief",
+      "sha256": "d3e8d790da71a6887e77398fd79d7d6ab89faa1d5ca2d3e3695bdc85e06a2ba4",
+      "bytes": 815
      },
      {
       "columns": 15,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6f08c3cbbed2cd2fba80866112c8e5287f101e835fef6af78998a8f41e36f3b0.relief",
-      "sha256": "6f08c3cbbed2cd2fba80866112c8e5287f101e835fef6af78998a8f41e36f3b0",
-      "bytes": 833
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/033041a936d949c670cff19ef940006bb73f303d834aa4af289802254191af48.relief",
+      "sha256": "033041a936d949c670cff19ef940006bb73f303d834aa4af289802254191af48",
+      "bytes": 826
      },
      {
       "columns": 17,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2745d8cedf696acedd434eaca77e3b47e94fb4e2d8dd4ada55e3c1efa427bd34.relief",
-      "sha256": "2745d8cedf696acedd434eaca77e3b47e94fb4e2d8dd4ada55e3c1efa427bd34",
-      "bytes": 818
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/813da07b45ec7f068276d327410bdfd02af90d83e77825d1f2949aee7200630d.relief",
+      "sha256": "813da07b45ec7f068276d327410bdfd02af90d83e77825d1f2949aee7200630d",
+      "bytes": 837
      }
     ]
    },
@@ -412,45 +448,45 @@
     "variants": [
      {
       "columns": 12,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/43f17c21eff59e536018bbe33c1329ad932b3ce9628fe5530ff6e11bf00d7856.relief",
-      "sha256": "43f17c21eff59e536018bbe33c1329ad932b3ce9628fe5530ff6e11bf00d7856",
-      "bytes": 1114
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c9e74927845655a719aa26feb6f1fc8565c6334b8e60381b842a4e1d9e77064a.relief",
+      "sha256": "c9e74927845655a719aa26feb6f1fc8565c6334b8e60381b842a4e1d9e77064a",
+      "bytes": 1040
      },
      {
       "columns": 13,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d69301eec6c35110af121cb2bed878848930adada7d48cdb04f05e2b0446c6ab.relief",
-      "sha256": "d69301eec6c35110af121cb2bed878848930adada7d48cdb04f05e2b0446c6ab",
-      "bytes": 1126
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3b26a88776e94085afdb4cf2f5188b6b7e595c47ecca5520c0360c75e80e4a5f.relief",
+      "sha256": "3b26a88776e94085afdb4cf2f5188b6b7e595c47ecca5520c0360c75e80e4a5f",
+      "bytes": 1060
      },
      {
       "columns": 14,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7f2e7ad429d89768291830748a9b4dad8ab40f2e81126f16634a3cbc5464dfb2.relief",
-      "sha256": "7f2e7ad429d89768291830748a9b4dad8ab40f2e81126f16634a3cbc5464dfb2",
-      "bytes": 1137
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2ae66db39918a4d730f8f98f414a4f8683788d6787cfb9a2949e19d2c66fe3ef.relief",
+      "sha256": "2ae66db39918a4d730f8f98f414a4f8683788d6787cfb9a2949e19d2c66fe3ef",
+      "bytes": 1062
      },
      {
       "columns": 15,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/fb1b7e606b07470a20d40f8c25723bd67c0cb52b701c41ca3e5376c5dd14036c.relief",
-      "sha256": "fb1b7e606b07470a20d40f8c25723bd67c0cb52b701c41ca3e5376c5dd14036c",
-      "bytes": 1120
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/32f902cd84fa9a199858d179a93bfbd6faad468b4c41217f418aaa7999f10e1a.relief",
+      "sha256": "32f902cd84fa9a199858d179a93bfbd6faad468b4c41217f418aaa7999f10e1a",
+      "bytes": 1080
      },
      {
       "columns": 16,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4e6be6b58d0fef44b6f604e7d34f5e8ae778879664973588d0ba88c18ec9eb23.relief",
-      "sha256": "4e6be6b58d0fef44b6f604e7d34f5e8ae778879664973588d0ba88c18ec9eb23",
-      "bytes": 1164
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7fda2e0c743368be0a4840022ac4c742cbe0ab0a353b8a13373af5f54d456f75.relief",
+      "sha256": "7fda2e0c743368be0a4840022ac4c742cbe0ab0a353b8a13373af5f54d456f75",
+      "bytes": 1077
      },
      {
       "columns": 17,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6d9becc4d52dfac1dcdae70b86f50c527dbd276599ae8e69ec66391870a87871.relief",
-      "sha256": "6d9becc4d52dfac1dcdae70b86f50c527dbd276599ae8e69ec66391870a87871",
-      "bytes": 1181
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/70e958e664030f5a86eed7b09697f99da8b23f4c85e0256fd49d59042662001f.relief",
+      "sha256": "70e958e664030f5a86eed7b09697f99da8b23f4c85e0256fd49d59042662001f",
+      "bytes": 1100
      },
      {
       "columns": 19,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3c055f6ce7959ec34688a6072db0aa4e2c5af4d652defc99f76c1b17488fdbb0.relief",
-      "sha256": "3c055f6ce7959ec34688a6072db0aa4e2c5af4d652defc99f76c1b17488fdbb0",
-      "bytes": 1166
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/494d917ca4838d2276ec4b09872b62ec3cc12c0f612eb3ff87624d1491bd53f1.relief",
+      "sha256": "494d917ca4838d2276ec4b09872b62ec3cc12c0f612eb3ff87624d1491bd53f1",
+      "bytes": 1186
      }
     ]
    },
@@ -599,9 +635,9 @@
     "variants": [
      {
       "columns": 37,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f8921d2a163173e276e763ccadf71b40950e66787969a5bd6de6a1f917258316.relief",
-      "sha256": "f8921d2a163173e276e763ccadf71b40950e66787969a5bd6de6a1f917258316",
-      "bytes": 829
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/07c503f5a939c651fd427aed3e67ab605155526e11eae0ce10a6e6ac89baa048.relief",
+      "sha256": "07c503f5a939c651fd427aed3e67ab605155526e11eae0ce10a6e6ac89baa048",
+      "bytes": 847
      }
     ]
    },
@@ -726,81 +762,81 @@
     "variants": [
      {
       "columns": 22,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8bb236d766ee6d6b12d35f497b91312b5e7832f86d1bd05e905499f8c6fbfc9c.relief",
-      "sha256": "8bb236d766ee6d6b12d35f497b91312b5e7832f86d1bd05e905499f8c6fbfc9c",
-      "bytes": 816
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d2c27cd3e505f1967822e9d1e26dcc8d6624a8b56a9a2b2a6afa217cf63496d3.relief",
+      "sha256": "d2c27cd3e505f1967822e9d1e26dcc8d6624a8b56a9a2b2a6afa217cf63496d3",
+      "bytes": 774
      },
      {
       "columns": 23,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f0990ebe55baedbe35342714a75291393ac4a78926afb4ef0a7236a9f2034898.relief",
-      "sha256": "f0990ebe55baedbe35342714a75291393ac4a78926afb4ef0a7236a9f2034898",
-      "bytes": 872
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/234d569f16a8bb8e3655c1c567165dd11ce731c71846532909d121c0bd2cba27.relief",
+      "sha256": "234d569f16a8bb8e3655c1c567165dd11ce731c71846532909d121c0bd2cba27",
+      "bytes": 837
      },
      {
       "columns": 24,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/86ae7c9b945bf05a35abe5a7c99c00b108dc310c2c40066582a19256c1969b8a.relief",
-      "sha256": "86ae7c9b945bf05a35abe5a7c99c00b108dc310c2c40066582a19256c1969b8a",
-      "bytes": 855
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/37cb39a50ceb26408855f4ffe4ca018fa6cac3e8a65234bef054349111f21a5c.relief",
+      "sha256": "37cb39a50ceb26408855f4ffe4ca018fa6cac3e8a65234bef054349111f21a5c",
+      "bytes": 812
      },
      {
       "columns": 25,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7f1da957a7fdca8a2c1d7227f04d5311e7c3c96a71309fb6ea75ff20d36ee88f.relief",
-      "sha256": "7f1da957a7fdca8a2c1d7227f04d5311e7c3c96a71309fb6ea75ff20d36ee88f",
-      "bytes": 871
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e2cd83f442be6c26dae4f708170da053c8c516ae27572f1c5e7a72fea72d8199.relief",
+      "sha256": "e2cd83f442be6c26dae4f708170da053c8c516ae27572f1c5e7a72fea72d8199",
+      "bytes": 834
      },
      {
       "columns": 26,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a239c9111633a4439e744ca500e836c1f2a581aa47788c02601d3e7593f270ca.relief",
-      "sha256": "a239c9111633a4439e744ca500e836c1f2a581aa47788c02601d3e7593f270ca",
-      "bytes": 886
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/894a4c441698596370faf5c016bd27fdfd806055706c33b9806db38778a7be76.relief",
+      "sha256": "894a4c441698596370faf5c016bd27fdfd806055706c33b9806db38778a7be76",
+      "bytes": 852
      },
      {
       "columns": 27,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2346516214b89144bdcb1b8f1eaa98da480afe4f98c106088e8547a3fbde45f0.relief",
-      "sha256": "2346516214b89144bdcb1b8f1eaa98da480afe4f98c106088e8547a3fbde45f0",
-      "bytes": 903
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1d97714db6e4481890575b11c7635335b41addf8f1951ca98149f358bbb5a301.relief",
+      "sha256": "1d97714db6e4481890575b11c7635335b41addf8f1951ca98149f358bbb5a301",
+      "bytes": 863
      },
      {
       "columns": 28,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4251e40417d28a9f855ac44136359fe971df3b5c58e60c8b4087ce96def55352.relief",
-      "sha256": "4251e40417d28a9f855ac44136359fe971df3b5c58e60c8b4087ce96def55352",
-      "bytes": 921
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b6f38d72da0813d4a79e2b2472a99b86d31d24c487cafb640b5671c8b51b8015.relief",
+      "sha256": "b6f38d72da0813d4a79e2b2472a99b86d31d24c487cafb640b5671c8b51b8015",
+      "bytes": 914
      },
      {
       "columns": 29,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/839292f3dd6731d56059b95c9a17c25be0b82029bb2daf891b207b3359be3ce0.relief",
-      "sha256": "839292f3dd6731d56059b95c9a17c25be0b82029bb2daf891b207b3359be3ce0",
-      "bytes": 941
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bc6e9e56a75943cfe740af8d3adb984ef0f66e65027f459bb3a6310d0d2e688d.relief",
+      "sha256": "bc6e9e56a75943cfe740af8d3adb984ef0f66e65027f459bb3a6310d0d2e688d",
+      "bytes": 935
      },
      {
       "columns": 30,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2210034ac61205ea840d33ec25203112c567265e96e63193afc2c6329c9fa3e1.relief",
-      "sha256": "2210034ac61205ea840d33ec25203112c567265e96e63193afc2c6329c9fa3e1",
-      "bytes": 909
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d4b155dde1f384c28fd84220565d54840d609a1318966b0b83737b508055d6d4.relief",
+      "sha256": "d4b155dde1f384c28fd84220565d54840d609a1318966b0b83737b508055d6d4",
+      "bytes": 894
      },
      {
       "columns": 31,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/197a17644b320a3d91a9aef7b9f2f693706be9407727f46c5adb06619caecefd.relief",
-      "sha256": "197a17644b320a3d91a9aef7b9f2f693706be9407727f46c5adb06619caecefd",
-      "bytes": 953
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/56a0e03afc38d5f68101a653ee93984cdbe93d6ccd1aa59219ada081e3dce265.relief",
+      "sha256": "56a0e03afc38d5f68101a653ee93984cdbe93d6ccd1aa59219ada081e3dce265",
+      "bytes": 938
      },
      {
       "columns": 32,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/43841351ac0a96bc877c88bb082186e9bf3f16184dbcd8aa4ea6d18c26dfe82f.relief",
-      "sha256": "43841351ac0a96bc877c88bb082186e9bf3f16184dbcd8aa4ea6d18c26dfe82f",
-      "bytes": 957
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/de2bd9c8ca1390b0b5aa007f4715a19a008ae407627fa31a619bbeb8c3ab1643.relief",
+      "sha256": "de2bd9c8ca1390b0b5aa007f4715a19a008ae407627fa31a619bbeb8c3ab1643",
+      "bytes": 975
      },
      {
       "columns": 33,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/80b7ed455f42e06e3d2999e6877c64444b94c3878b5b07ee169373531391772c.relief",
-      "sha256": "80b7ed455f42e06e3d2999e6877c64444b94c3878b5b07ee169373531391772c",
-      "bytes": 916
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bf62c5df614d10592383fbb93a623066ca74d38f2806cdd2ae9056b9f6a051d0.relief",
+      "sha256": "bf62c5df614d10592383fbb93a623066ca74d38f2806cdd2ae9056b9f6a051d0",
+      "bytes": 935
      },
      {
       "columns": 34,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8574cd09854ce7e6b94460c3cff17f7a255e888169bff6c9abb7374765e4c7c3.relief",
-      "sha256": "8574cd09854ce7e6b94460c3cff17f7a255e888169bff6c9abb7374765e4c7c3",
-      "bytes": 967
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/75a4e919d89a2b6d7bc479c863fe0bf04da83837c38956a8560d681d370c6d73.relief",
+      "sha256": "75a4e919d89a2b6d7bc479c863fe0bf04da83837c38956a8560d681d370c6d73",
+      "bytes": 985
      }
     ]
    },
@@ -920,9 +956,9 @@
     "variants": [
      {
       "columns": 25,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/547fa2a21ef788e3dde619cbc440e16a7a1f149b75be09c55c0c3619b8ce122c.relief",
-      "sha256": "547fa2a21ef788e3dde619cbc440e16a7a1f149b75be09c55c0c3619b8ce122c",
-      "bytes": 849
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8187fcfd512fc571cb3cda96ed0bf8a9d3d5bdb538342b144a4919a1768173dd.relief",
+      "sha256": "8187fcfd512fc571cb3cda96ed0bf8a9d3d5bdb538342b144a4919a1768173dd",
+      "bytes": 868
      }
     ]
    },
@@ -1045,63 +1081,63 @@
     "variants": [
      {
       "columns": 15,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/615677255b43615f38af69510832fa9ab28af7277eddff26f836e066b3030e6f.relief",
-      "sha256": "615677255b43615f38af69510832fa9ab28af7277eddff26f836e066b3030e6f",
-      "bytes": 834
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/29e9b591425bd5a62a3389c0115f833c28295087b10fb57589a2b4e3105804d9.relief",
+      "sha256": "29e9b591425bd5a62a3389c0115f833c28295087b10fb57589a2b4e3105804d9",
+      "bytes": 857
      },
      {
       "columns": 16,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a532248cfaf72ee3d859d734e9b3e8236a371ab7dbcd85940d90d8a8a28d6deb.relief",
-      "sha256": "a532248cfaf72ee3d859d734e9b3e8236a371ab7dbcd85940d90d8a8a28d6deb",
-      "bytes": 856
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/819ea9730788d3fa8a77c2b276b34a6024e33f8cf271843764a7c35ea86d51c6.relief",
+      "sha256": "819ea9730788d3fa8a77c2b276b34a6024e33f8cf271843764a7c35ea86d51c6",
+      "bytes": 868
      },
      {
       "columns": 17,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8ec640a70d7b160ef6d14a0c0e65975186462b78839145b749329b884346b092.relief",
-      "sha256": "8ec640a70d7b160ef6d14a0c0e65975186462b78839145b749329b884346b092",
-      "bytes": 862
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5624c653a97fa7b4ccfd976443a111eb000c4847117fdf8c7d5ac572764caa27.relief",
+      "sha256": "5624c653a97fa7b4ccfd976443a111eb000c4847117fdf8c7d5ac572764caa27",
+      "bytes": 880
      },
      {
       "columns": 18,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/87fc627e387532729c06bfa4439117f874ab15be7300788e85ba5a9916c61646.relief",
-      "sha256": "87fc627e387532729c06bfa4439117f874ab15be7300788e85ba5a9916c61646",
-      "bytes": 875
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ee869c0340001261dfc9b34ad458ccabb77f2e46e5b6a039c94ad4b375543a6b.relief",
+      "sha256": "ee869c0340001261dfc9b34ad458ccabb77f2e46e5b6a039c94ad4b375543a6b",
+      "bytes": 863
      },
      {
       "columns": 19,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/efa77ab49e600692dc0b86bb1b24aea72906eb03112c7cc2f192a858eb01501f.relief",
-      "sha256": "efa77ab49e600692dc0b86bb1b24aea72906eb03112c7cc2f192a858eb01501f",
-      "bytes": 875
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ff548654a9548f4d6c30744bfab4ce4b83a5bcd82ba0125ec12cb5460ea4c41f.relief",
+      "sha256": "ff548654a9548f4d6c30744bfab4ce4b83a5bcd82ba0125ec12cb5460ea4c41f",
+      "bytes": 888
      },
      {
       "columns": 20,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ee8b163e54b3eb1a86063614182de34a8d2e5d7d70664e0d6126397038db31a3.relief",
-      "sha256": "ee8b163e54b3eb1a86063614182de34a8d2e5d7d70664e0d6126397038db31a3",
-      "bytes": 882
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1aa83fc164156e4f6e48626748217b5258f736f5dfdbe96568fc1506bc7eb23b.relief",
+      "sha256": "1aa83fc164156e4f6e48626748217b5258f736f5dfdbe96568fc1506bc7eb23b",
+      "bytes": 866
      },
      {
       "columns": 21,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/18ac6296c9c2f769ac416d59e9bee74d2946b3ecc82a4c508e9c97c5c4113bfc.relief",
-      "sha256": "18ac6296c9c2f769ac416d59e9bee74d2946b3ecc82a4c508e9c97c5c4113bfc",
-      "bytes": 908
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/874d758f9758d74f417661e062d5561d84da564ac654d58b477c34d4666a0c71.relief",
+      "sha256": "874d758f9758d74f417661e062d5561d84da564ac654d58b477c34d4666a0c71",
+      "bytes": 894
      },
      {
       "columns": 22,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/10ed00dda2316b84c076f11995aaa47753717be5dafcb22a129220bc7840776b.relief",
-      "sha256": "10ed00dda2316b84c076f11995aaa47753717be5dafcb22a129220bc7840776b",
-      "bytes": 920
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6495c15f7e49e4be195075a459e9e5e4b757802b934069c7c6bad180f8002e68.relief",
+      "sha256": "6495c15f7e49e4be195075a459e9e5e4b757802b934069c7c6bad180f8002e68",
+      "bytes": 938
      },
      {
       "columns": 23,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b91b5e1e26b44e5bd86a69ad049a19060a4ce17af7cb367cd991245cf0d9e2e3.relief",
-      "sha256": "b91b5e1e26b44e5bd86a69ad049a19060a4ce17af7cb367cd991245cf0d9e2e3",
-      "bytes": 874
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/355bb00920d57414f051978cb3b537511582955e6a1a9f854217a41285a9c011.relief",
+      "sha256": "355bb00920d57414f051978cb3b537511582955e6a1a9f854217a41285a9c011",
+      "bytes": 892
      },
      {
       "columns": 24,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a5b3097c57c48eef047402546a836a82ce0799b945517fea5acff595ed1cba06.relief",
-      "sha256": "a5b3097c57c48eef047402546a836a82ce0799b945517fea5acff595ed1cba06",
-      "bytes": 934
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/20e402b87aad4d8145e427a25dbd648f8e9f256ba6af6434328b8a3a397a35dc.relief",
+      "sha256": "20e402b87aad4d8145e427a25dbd648f8e9f256ba6af6434328b8a3a397a35dc",
+      "bytes": 952
      }
     ]
    },
@@ -1231,111 +1267,111 @@
     "variants": [
      {
       "columns": 34,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/757a9ad91f7f41cea579d1b9fba61df76706de5863a3e6211c92a0f9c25ff5ae.relief",
-      "sha256": "757a9ad91f7f41cea579d1b9fba61df76706de5863a3e6211c92a0f9c25ff5ae",
-      "bytes": 849
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/df297f809c52d56376d386aa2e8a9a2ad5f43c4fc34e20250040ab1f48eca100.relief",
+      "sha256": "df297f809c52d56376d386aa2e8a9a2ad5f43c4fc34e20250040ab1f48eca100",
+      "bytes": 812
      },
      {
       "columns": 35,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ea70850f509d639f0fa7bb334aa935cd42a6dada59a050689cacf0c611e24723.relief",
-      "sha256": "ea70850f509d639f0fa7bb334aa935cd42a6dada59a050689cacf0c611e24723",
-      "bytes": 815
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0f3a269a836914abd3afbd2a5495ddb6d1209c0cc7abc5ffa1fe23371c9180c2.relief",
+      "sha256": "0f3a269a836914abd3afbd2a5495ddb6d1209c0cc7abc5ffa1fe23371c9180c2",
+      "bytes": 778
      },
      {
       "columns": 36,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1b8d70c5f16d249824a64175eb711099268958408a211172c0b27afd9393821c.relief",
-      "sha256": "1b8d70c5f16d249824a64175eb711099268958408a211172c0b27afd9393821c",
-      "bytes": 874
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/893ae8da5b85228ccf5f103fa11fd78e70a2b5adf37cbb86e670f994b38c6658.relief",
+      "sha256": "893ae8da5b85228ccf5f103fa11fd78e70a2b5adf37cbb86e670f994b38c6658",
+      "bytes": 824
      },
      {
       "columns": 37,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2744a489d9539d25ca6dae12f37c8b55fdaebe59bc41cb7eb6bf14a90712d451.relief",
-      "sha256": "2744a489d9539d25ca6dae12f37c8b55fdaebe59bc41cb7eb6bf14a90712d451",
-      "bytes": 891
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/69b2a472323f98d43a7668394fc1798ed4be23eb63f43a2366a4fdb79f5dc58d.relief",
+      "sha256": "69b2a472323f98d43a7668394fc1798ed4be23eb63f43a2366a4fdb79f5dc58d",
+      "bytes": 853
      },
      {
       "columns": 38,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1579ab2d4ae49253eafd1aebfd197789e7a986d0b0a0de764778f4c662399212.relief",
-      "sha256": "1579ab2d4ae49253eafd1aebfd197789e7a986d0b0a0de764778f4c662399212",
-      "bytes": 892
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/612dd968bd92573d8e56e7377577c400056b70553bf0d92863d6f0b5b0d4e175.relief",
+      "sha256": "612dd968bd92573d8e56e7377577c400056b70553bf0d92863d6f0b5b0d4e175",
+      "bytes": 842
      },
      {
       "columns": 39,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6d82600e1ea1d4b9cac568c63b1074f263204d857b7701ca9abbc03d87db629e.relief",
-      "sha256": "6d82600e1ea1d4b9cac568c63b1074f263204d857b7701ca9abbc03d87db629e",
-      "bytes": 907
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/df003613d23700b2fd435e0cfb6ced05465d1a44deffe97a4d8efbd36bcf07bb.relief",
+      "sha256": "df003613d23700b2fd435e0cfb6ced05465d1a44deffe97a4d8efbd36bcf07bb",
+      "bytes": 866
      },
      {
       "columns": 40,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2e88608507dc06f79080097a1042f963727a0c1f89ce53eae5076ef5c75d1d58.relief",
-      "sha256": "2e88608507dc06f79080097a1042f963727a0c1f89ce53eae5076ef5c75d1d58",
-      "bytes": 846
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/802f44044afd0050fb6015b3ae05d10dfe21e8b4e8d9cd8f0e00a40f53786f64.relief",
+      "sha256": "802f44044afd0050fb6015b3ae05d10dfe21e8b4e8d9cd8f0e00a40f53786f64",
+      "bytes": 791
      },
      {
       "columns": 41,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e8de4db961237fde223a9ed4a179a55474cf03058dbdac4ef3fec7ddeb835b1b.relief",
-      "sha256": "e8de4db961237fde223a9ed4a179a55474cf03058dbdac4ef3fec7ddeb835b1b",
-      "bytes": 917
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ed762a83a757cad258883631758510a9a9c97d9e2f8b3ea53eccacf68f6ed44a.relief",
+      "sha256": "ed762a83a757cad258883631758510a9a9c97d9e2f8b3ea53eccacf68f6ed44a",
+      "bytes": 873
      },
      {
       "columns": 42,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3177511d0c04330a8c6d0652685fa2f606e545cebe5ab19da58da23743abe6f3.relief",
-      "sha256": "3177511d0c04330a8c6d0652685fa2f606e545cebe5ab19da58da23743abe6f3",
-      "bytes": 913
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b769a54a9cf55a49176479d520dab9069b3af719081b835be45b42c7d5454e46.relief",
+      "sha256": "b769a54a9cf55a49176479d520dab9069b3af719081b835be45b42c7d5454e46",
+      "bytes": 896
      },
      {
       "columns": 43,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0219d83739932b848ab6e013800cc67c2f802b73186f38f83d40a1e829cd42c3.relief",
-      "sha256": "0219d83739932b848ab6e013800cc67c2f802b73186f38f83d40a1e829cd42c3",
-      "bytes": 937
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/47da8ff804af3888595bf9379832a7dff4f0c8a5fbd6368376d517975394014b.relief",
+      "sha256": "47da8ff804af3888595bf9379832a7dff4f0c8a5fbd6368376d517975394014b",
+      "bytes": 931
      },
      {
       "columns": 44,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d4d0e09a0db7f7f6af588832d27d237387bbccbc59c97921f7a6ebc0d339bd4d.relief",
-      "sha256": "d4d0e09a0db7f7f6af588832d27d237387bbccbc59c97921f7a6ebc0d339bd4d",
-      "bytes": 929
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1a504d9a00f521909b85a42a08b9e75d5c1acbcab0c672e6d3f9316beed00d56.relief",
+      "sha256": "1a504d9a00f521909b85a42a08b9e75d5c1acbcab0c672e6d3f9316beed00d56",
+      "bytes": 909
      },
      {
       "columns": 45,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/40cede207319eb7887ce2db060a89ef7131fbd106a77c10a447385f8fb89c53f.relief",
-      "sha256": "40cede207319eb7887ce2db060a89ef7131fbd106a77c10a447385f8fb89c53f",
-      "bytes": 869
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/fcf339100f860b6625ef3897392459ab8c23adb88c45867cad7dac9088c552e5.relief",
+      "sha256": "fcf339100f860b6625ef3897392459ab8c23adb88c45867cad7dac9088c552e5",
+      "bytes": 865
      },
      {
       "columns": 46,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/dc0e5432bf3a5d9711e808e90457f2930874844e409eb30c8184aed97c57ed72.relief",
-      "sha256": "dc0e5432bf3a5d9711e808e90457f2930874844e409eb30c8184aed97c57ed72",
-      "bytes": 939
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e69615e10e8f046cf3bc22c0ff5085b623b468354ef119b3d1996461b41b0f80.relief",
+      "sha256": "e69615e10e8f046cf3bc22c0ff5085b623b468354ef119b3d1996461b41b0f80",
+      "bytes": 922
      },
      {
       "columns": 47,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c2306d3363dc8e643943f75e0a1bd117df6368661f765448ad997693e3a022ff.relief",
-      "sha256": "c2306d3363dc8e643943f75e0a1bd117df6368661f765448ad997693e3a022ff",
-      "bytes": 960
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a26761eb49096448c40460e5475348e32bed74542d8e6687f370a66e5e878587.relief",
+      "sha256": "a26761eb49096448c40460e5475348e32bed74542d8e6687f370a66e5e878587",
+      "bytes": 957
      },
      {
       "columns": 48,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5d8b390855eea3fbe1d539ba4a7e6c9c62cf0e41351e1bc01c32fce2d351c311.relief",
-      "sha256": "5d8b390855eea3fbe1d539ba4a7e6c9c62cf0e41351e1bc01c32fce2d351c311",
-      "bytes": 956
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/23196357485d8f8a1aab496187259dcea65fe2195a6da58c69abccb1af014597.relief",
+      "sha256": "23196357485d8f8a1aab496187259dcea65fe2195a6da58c69abccb1af014597",
+      "bytes": 975
      },
      {
       "columns": 49,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/092e9e696e6dbcc0f805e7a9483d42601dd6854650055c1f50175d4d8d07b307.relief",
-      "sha256": "092e9e696e6dbcc0f805e7a9483d42601dd6854650055c1f50175d4d8d07b307",
-      "bytes": 982
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2d0402c7757ee7b66ccc38b8a121d8fbd2b15ba6535bfe03fea34a4963db95f7.relief",
+      "sha256": "2d0402c7757ee7b66ccc38b8a121d8fbd2b15ba6535bfe03fea34a4963db95f7",
+      "bytes": 1001
      },
      {
       "columns": 50,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d385180e8e8ed05befef9dce0cea52e8595c07251302f53dd3740835b3297fc0.relief",
-      "sha256": "d385180e8e8ed05befef9dce0cea52e8595c07251302f53dd3740835b3297fc0",
-      "bytes": 888
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1173310ab1c9ab467f3b2a37d5950a4ea9e5dff1f200c529c133f4c5ccd40852.relief",
+      "sha256": "1173310ab1c9ab467f3b2a37d5950a4ea9e5dff1f200c529c133f4c5ccd40852",
+      "bytes": 906
      },
      {
       "columns": 51,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cbb273226542eace06d0e36998ce1f4a3cae6ecf33ea88119bd3f1d259666a5c.relief",
-      "sha256": "cbb273226542eace06d0e36998ce1f4a3cae6ecf33ea88119bd3f1d259666a5c",
-      "bytes": 990
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1cb27021ecb058f9b299aff974a3732cd75e5dd4c895aca3851ad39c8b7f0365.relief",
+      "sha256": "1cb27021ecb058f9b299aff974a3732cd75e5dd4c895aca3851ad39c8b7f0365",
+      "bytes": 1009
      }
     ]
    },
@@ -1461,87 +1497,87 @@
     "variants": [
      {
       "columns": 30,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/627f86593eb1d5bbc5c58eeaabd32f4f090ed94cf17e4a7bf2ddf96b501accdb.relief",
-      "sha256": "627f86593eb1d5bbc5c58eeaabd32f4f090ed94cf17e4a7bf2ddf96b501accdb",
-      "bytes": 826
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1f6398eea0a79c535e320853a269068ab426025255f335d038042082c655a093.relief",
+      "sha256": "1f6398eea0a79c535e320853a269068ab426025255f335d038042082c655a093",
+      "bytes": 722
      },
      {
       "columns": 32,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f2f4a2cc019a7af8f706ae00fc7974a0293dc5c155e83292d13834510a0a4d4a.relief",
-      "sha256": "f2f4a2cc019a7af8f706ae00fc7974a0293dc5c155e83292d13834510a0a4d4a",
-      "bytes": 843
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d097117ec7ffffaa7a446464a2b5a84f72ed93c4153bd5a69744e6b32b122a67.relief",
+      "sha256": "d097117ec7ffffaa7a446464a2b5a84f72ed93c4153bd5a69744e6b32b122a67",
+      "bytes": 745
      },
      {
       "columns": 34,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/80123dadff2697e1ade8870e4981e66ca78e5e0f363fe4528d4fde1608d07071.relief",
-      "sha256": "80123dadff2697e1ade8870e4981e66ca78e5e0f363fe4528d4fde1608d07071",
-      "bytes": 891
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/694c2590f03b8f20d403a1c1e17272656563b57fe549a3c866b69701d4846e4b.relief",
+      "sha256": "694c2590f03b8f20d403a1c1e17272656563b57fe549a3c866b69701d4846e4b",
+      "bytes": 776
      },
      {
       "columns": 35,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6e76c73f0492737f95efa9b0eb2eb741beaf4337d1124693c3daba15e116c9d2.relief",
-      "sha256": "6e76c73f0492737f95efa9b0eb2eb741beaf4337d1124693c3daba15e116c9d2",
-      "bytes": 876
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0ef649bdcfe8f59b8f44c9f209d5bc834dab73432271abd079ae322283f76ed7.relief",
+      "sha256": "0ef649bdcfe8f59b8f44c9f209d5bc834dab73432271abd079ae322283f76ed7",
+      "bytes": 776
      },
      {
       "columns": 36,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/795819633bc07ff69e26ed7ba4548af52415109bb5148288e26c1826f0be728d.relief",
-      "sha256": "795819633bc07ff69e26ed7ba4548af52415109bb5148288e26c1826f0be728d",
-      "bytes": 864
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/00c96c9a5a71acb7bdc1f91dddc079e8f0c0a0fdd4772aa4073f7dd1f4363fcc.relief",
+      "sha256": "00c96c9a5a71acb7bdc1f91dddc079e8f0c0a0fdd4772aa4073f7dd1f4363fcc",
+      "bytes": 756
      },
      {
       "columns": 37,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f99d1611ac7930a48fb7903bfef34c13ea7e8a803f348142e10347a8106d1cb6.relief",
-      "sha256": "f99d1611ac7930a48fb7903bfef34c13ea7e8a803f348142e10347a8106d1cb6",
-      "bytes": 915
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7b1e9a91f0b709f8bd110359e8c6494c74a62de0b0eb6dc8b8087af68915bcf9.relief",
+      "sha256": "7b1e9a91f0b709f8bd110359e8c6494c74a62de0b0eb6dc8b8087af68915bcf9",
+      "bytes": 845
      },
      {
       "columns": 38,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/75e0ee0089e13bc4bc1832b5c7625ce353001bf3bb110eb97e9ce821c98a5157.relief",
-      "sha256": "75e0ee0089e13bc4bc1832b5c7625ce353001bf3bb110eb97e9ce821c98a5157",
-      "bytes": 899
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/dd3d84999f03335c55832ce42a52dc1ffbf37b2e3d01f668b38ccd7e5d909768.relief",
+      "sha256": "dd3d84999f03335c55832ce42a52dc1ffbf37b2e3d01f668b38ccd7e5d909768",
+      "bytes": 815
      },
      {
       "columns": 39,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8a7f93d8394d3dc4b96be6f1cdd50089f9e2034c9216283d94285facaa189924.relief",
-      "sha256": "8a7f93d8394d3dc4b96be6f1cdd50089f9e2034c9216283d94285facaa189924",
-      "bytes": 927
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/142418441af2cad3082235d40fea213812756971ea8ce9a096744e7be3d401a9.relief",
+      "sha256": "142418441af2cad3082235d40fea213812756971ea8ce9a096744e7be3d401a9",
+      "bytes": 860
      },
      {
       "columns": 40,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8ba617eb1d6727b731ce79f8d7ce2228af915da762ee544c57d41fae76afe50b.relief",
-      "sha256": "8ba617eb1d6727b731ce79f8d7ce2228af915da762ee544c57d41fae76afe50b",
-      "bytes": 885
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8fb3ab9012fe89dccdafc61a84fcd92e2a8eae7afc4a049b91fe91d90ebc3ea0.relief",
+      "sha256": "8fb3ab9012fe89dccdafc61a84fcd92e2a8eae7afc4a049b91fe91d90ebc3ea0",
+      "bytes": 801
      },
      {
       "columns": 41,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0a3acfdca4a8add4048dfaedfd69f4284761fde9a1606940f14eb1f6e5c1d0f2.relief",
-      "sha256": "0a3acfdca4a8add4048dfaedfd69f4284761fde9a1606940f14eb1f6e5c1d0f2",
-      "bytes": 941
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/caf57b5f7397f22de4f68fdd9ac46f7e3a9d49a802706ae480051c8acb2a69ad.relief",
+      "sha256": "caf57b5f7397f22de4f68fdd9ac46f7e3a9d49a802706ae480051c8acb2a69ad",
+      "bytes": 876
      },
      {
       "columns": 42,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7da611282832b179f418a4f9a8962ce3b5af6ea7ae0efed9c81034f311aee4cc.relief",
-      "sha256": "7da611282832b179f418a4f9a8962ce3b5af6ea7ae0efed9c81034f311aee4cc",
-      "bytes": 927
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2cbe845d8eb051174998906d2497256c08a4d13ebe328d118685917f283ea237.relief",
+      "sha256": "2cbe845d8eb051174998906d2497256c08a4d13ebe328d118685917f283ea237",
+      "bytes": 945
      },
      {
       "columns": 43,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/079a21216d9be295a89aad4ff5a6852cb7d4b9181ab20261dc5b2b576484fb61.relief",
-      "sha256": "079a21216d9be295a89aad4ff5a6852cb7d4b9181ab20261dc5b2b576484fb61",
-      "bytes": 970
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2306b5b1c21a5e44554fe6fa646096d9f0746062871b6ee391f16f9d7cb908eb.relief",
+      "sha256": "2306b5b1c21a5e44554fe6fa646096d9f0746062871b6ee391f16f9d7cb908eb",
+      "bytes": 989
      },
      {
       "columns": 44,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c4895f195a25e80b13601d90add7598e22f42a8ea40070d94e6e84ec1cc281da.relief",
-      "sha256": "c4895f195a25e80b13601d90add7598e22f42a8ea40070d94e6e84ec1cc281da",
-      "bytes": 882
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/03907987181e03fe69b30c28d1169bc4a0ce67f85f0f53ab2f11eaa36eab6dc6.relief",
+      "sha256": "03907987181e03fe69b30c28d1169bc4a0ce67f85f0f53ab2f11eaa36eab6dc6",
+      "bytes": 901
      },
      {
       "columns": 45,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a5ea13569507d2af83d0fe377534c3e74b10c9556777ad8ef1e0b36703e28106.relief",
-      "sha256": "a5ea13569507d2af83d0fe377534c3e74b10c9556777ad8ef1e0b36703e28106",
-      "bytes": 985
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/df87b7a5cb431e1865b2306118c3ed51b7bf896e76298d93d1ddef697dc75b5b.relief",
+      "sha256": "df87b7a5cb431e1865b2306118c3ed51b7bf896e76298d93d1ddef697dc75b5b",
+      "bytes": 1004
      }
     ]
    },
@@ -1662,81 +1698,81 @@
     "variants": [
      {
       "columns": 24,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d6d6a2b8d4ad3e304f8940e1b5c647fa8822d7e2521d8c8c0152415b2f82b71a.relief",
-      "sha256": "d6d6a2b8d4ad3e304f8940e1b5c647fa8822d7e2521d8c8c0152415b2f82b71a",
-      "bytes": 728
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/dda336a4b96ecd5e33a94278dfb5ddbd85a658f1816f812c2351f024f555f46b.relief",
+      "sha256": "dda336a4b96ecd5e33a94278dfb5ddbd85a658f1816f812c2351f024f555f46b",
+      "bytes": 693
      },
      {
       "columns": 25,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c97b814b085649863e1492327d712a3f779d5421e656f4b112d3fff3a5714edd.relief",
-      "sha256": "c97b814b085649863e1492327d712a3f779d5421e656f4b112d3fff3a5714edd",
-      "bytes": 698
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3287a797149446911bd557517a993ec02060e3c3a13ef86ca7a05f80f03fbd80.relief",
+      "sha256": "3287a797149446911bd557517a993ec02060e3c3a13ef86ca7a05f80f03fbd80",
+      "bytes": 659
      },
      {
       "columns": 26,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b2c8122befcae347d5e9656063c32b1994e6d3a3fbd772de39c6dd1d17cf15e3.relief",
-      "sha256": "b2c8122befcae347d5e9656063c32b1994e6d3a3fbd772de39c6dd1d17cf15e3",
-      "bytes": 738
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/24f3c24e3315686104b55196160fe3aa29d42ba34b73bb90479928c0ffbe138c.relief",
+      "sha256": "24f3c24e3315686104b55196160fe3aa29d42ba34b73bb90479928c0ffbe138c",
+      "bytes": 702
      },
      {
       "columns": 27,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bf8bffc16f7b351cd9a948a2492697692b5cab81a24bbfecdfdd5905890a8db7.relief",
-      "sha256": "bf8bffc16f7b351cd9a948a2492697692b5cab81a24bbfecdfdd5905890a8db7",
-      "bytes": 755
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/47a216f924c86abf1f03ad27d3a67a540a77510a7c4e3f6086f3b62aa9802987.relief",
+      "sha256": "47a216f924c86abf1f03ad27d3a67a540a77510a7c4e3f6086f3b62aa9802987",
+      "bytes": 717
      },
      {
       "columns": 28,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d62704552c9bf62b3ced95ba616dcf7fb5233547e291c0b33d2527fe18325878.relief",
-      "sha256": "d62704552c9bf62b3ced95ba616dcf7fb5233547e291c0b33d2527fe18325878",
-      "bytes": 706
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/17c0c094880d3f8707713c117d58b27482060276210d4fb01da98a3872f29348.relief",
+      "sha256": "17c0c094880d3f8707713c117d58b27482060276210d4fb01da98a3872f29348",
+      "bytes": 669
      },
      {
       "columns": 29,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e7e17a7b25301e3f5c8e5d5087325c0e0c58eb55eb83dbb7fec2d155f7fb4dfe.relief",
-      "sha256": "e7e17a7b25301e3f5c8e5d5087325c0e0c58eb55eb83dbb7fec2d155f7fb4dfe",
-      "bytes": 764
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c09c35704c1672afe8d1411b0e30c649308d33a896fdcca5c83edc75887b2fcd.relief",
+      "sha256": "c09c35704c1672afe8d1411b0e30c649308d33a896fdcca5c83edc75887b2fcd",
+      "bytes": 727
      },
      {
       "columns": 30,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/234f1f0237b3e0c7ef79a304027f4ff0ec5883f56721e1465c2922a57f5abf05.relief",
-      "sha256": "234f1f0237b3e0c7ef79a304027f4ff0ec5883f56721e1465c2922a57f5abf05",
-      "bytes": 733
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2bd001b091c158d4fa3deba59ddcf4ac9205441dcff1e51bcbf509343ae08ede.relief",
+      "sha256": "2bd001b091c158d4fa3deba59ddcf4ac9205441dcff1e51bcbf509343ae08ede",
+      "bytes": 727
      },
      {
       "columns": 31,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/59320c220cd501b24c7e3e95124830dcccbe8d849f9c512cc50dfe549b88e06d.relief",
-      "sha256": "59320c220cd501b24c7e3e95124830dcccbe8d849f9c512cc50dfe549b88e06d",
-      "bytes": 785
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6e53041816c92d68395133de1aadc8b61a63da8cf6b8c95881e16132b7eb4ce8.relief",
+      "sha256": "6e53041816c92d68395133de1aadc8b61a63da8cf6b8c95881e16132b7eb4ce8",
+      "bytes": 778
      },
      {
       "columns": 32,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bd10e3c8a3d6bfcfc2c467929a49ff0b8f8e0650aa94df054050c3ef2d488ec7.relief",
-      "sha256": "bd10e3c8a3d6bfcfc2c467929a49ff0b8f8e0650aa94df054050c3ef2d488ec7",
-      "bytes": 804
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0d71657a64e92ec1e1f473e601f6001fafa355550a1b2b74c1d2578a7d7ab68c.relief",
+      "sha256": "0d71657a64e92ec1e1f473e601f6001fafa355550a1b2b74c1d2578a7d7ab68c",
+      "bytes": 791
      },
      {
       "columns": 33,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d5032701d7684cfee0dd4bf32f2939d3cdffb2747e76a634d573a7faea5e2712.relief",
-      "sha256": "d5032701d7684cfee0dd4bf32f2939d3cdffb2747e76a634d573a7faea5e2712",
-      "bytes": 800
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7ebb7e39aeecd294edf36a701c3a0ccc62361ad33fa11d34963f63f4c8d4d9eb.relief",
+      "sha256": "7ebb7e39aeecd294edf36a701c3a0ccc62361ad33fa11d34963f63f4c8d4d9eb",
+      "bytes": 790
      },
      {
       "columns": 34,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/566f9231fc0e1691c9c81426199f1513d96861b991760a2128850489a726eb75.relief",
-      "sha256": "566f9231fc0e1691c9c81426199f1513d96861b991760a2128850489a726eb75",
-      "bytes": 809
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5cb7b7780af9e2796992e2737343eb4114add69e022a1dc8425edc1c696a9cd4.relief",
+      "sha256": "5cb7b7780af9e2796992e2737343eb4114add69e022a1dc8425edc1c696a9cd4",
+      "bytes": 827
      },
      {
       "columns": 35,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6b14ee99c5431a290f03752262baeda5679326277173adeb6467b7c50a087868.relief",
-      "sha256": "6b14ee99c5431a290f03752262baeda5679326277173adeb6467b7c50a087868",
-      "bytes": 749
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/525989814f88f426a182457bf4f6ddfb7b57c6d7f5661d9447009b78e77f55c8.relief",
+      "sha256": "525989814f88f426a182457bf4f6ddfb7b57c6d7f5661d9447009b78e77f55c8",
+      "bytes": 766
      },
      {
       "columns": 36,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/57f27c5f74d531dbf413131526ef19347850000bd52ab5ac48264b0fd044b0b9.relief",
-      "sha256": "57f27c5f74d531dbf413131526ef19347850000bd52ab5ac48264b0fd044b0b9",
-      "bytes": 825
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/574cb1accbbeae58f9fa602fd653e6e52e8fca2b8e1b3a57e11e79648c89e973.relief",
+      "sha256": "574cb1accbbeae58f9fa602fd653e6e52e8fca2b8e1b3a57e11e79648c89e973",
+      "bytes": 844
      }
     ]
    },
@@ -1873,40 +1909,58 @@
     ],
     "variants": [
      {
+      "columns": 19,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e7f7482cf7381e2c01906b5270d0d7f6f1e701c2cd18f05717c193bd7ab2a813.relief",
+      "sha256": "e7f7482cf7381e2c01906b5270d0d7f6f1e701c2cd18f05717c193bd7ab2a813",
+      "bytes": 1378
+     },
+     {
       "columns": 23,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/efaedc66dc9fc710da7d9dc77f53d9058ddaec5de612e5167269a74a9e0474c0.relief",
-      "sha256": "efaedc66dc9fc710da7d9dc77f53d9058ddaec5de612e5167269a74a9e0474c0",
-      "bytes": 1414
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/396ed953049d54d58c052f9da6e201826821eec14ca4971e6142490d2b7991f0.relief",
+      "sha256": "396ed953049d54d58c052f9da6e201826821eec14ca4971e6142490d2b7991f0",
+      "bytes": 1381
+     },
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/685cf946293d34cd8bcf29883a19ae2d9f2bedf181e08958416ca738b99fb6aa.relief",
+      "sha256": "685cf946293d34cd8bcf29883a19ae2d9f2bedf181e08958416ca738b99fb6aa",
+      "bytes": 1413
      },
      {
       "columns": 25,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8feaee4279bb1040d2b5ee726e30bc64bcc13de2fd13450fec936d0fd06bb2b8.relief",
-      "sha256": "8feaee4279bb1040d2b5ee726e30bc64bcc13de2fd13450fec936d0fd06bb2b8",
-      "bytes": 1472
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7d42c520962989781e169267e9b9f1dc9003d751388ed6e055c63689a069c59b.relief",
+      "sha256": "7d42c520962989781e169267e9b9f1dc9003d751388ed6e055c63689a069c59b",
+      "bytes": 1460
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5f9fac73313addccb87c190d42cc902da5ce049d86aa2e1626f15f7da7994719.relief",
+      "sha256": "5f9fac73313addccb87c190d42cc902da5ce049d86aa2e1626f15f7da7994719",
+      "bytes": 1477
      },
      {
       "columns": 27,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/df0a5da9d34cb11f4ce5b25e6b734dfc539eb4e3dfdac01bc25079ac69843aa4.relief",
-      "sha256": "df0a5da9d34cb11f4ce5b25e6b734dfc539eb4e3dfdac01bc25079ac69843aa4",
-      "bytes": 1471
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/55aead7c5fa04d843d3ca11d073a6c05f7ac4745e4be2f864dbd04ed97d6ac98.relief",
+      "sha256": "55aead7c5fa04d843d3ca11d073a6c05f7ac4745e4be2f864dbd04ed97d6ac98",
+      "bytes": 1468
      },
      {
       "columns": 28,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ea78170a03fe4dee73a14e1d52379fa8ecefe73b7cfda922a43079b45dc46dfe.relief",
-      "sha256": "ea78170a03fe4dee73a14e1d52379fa8ecefe73b7cfda922a43079b45dc46dfe",
-      "bytes": 1501
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/13f8cbdaf4f84dd902bdce16b243d77bb278b90b130cee07ecbebdcb4760bf76.relief",
+      "sha256": "13f8cbdaf4f84dd902bdce16b243d77bb278b90b130cee07ecbebdcb4760bf76",
+      "bytes": 1521
      },
      {
       "columns": 29,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/32a287dc871503d3da0454c75c32cba2bac97f44134138eaf3dcc7a5c6439bae.relief",
-      "sha256": "32a287dc871503d3da0454c75c32cba2bac97f44134138eaf3dcc7a5c6439bae",
-      "bytes": 1455
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/168652757f5aef05a5eeccca128fe5e852564588c7fb5d7565f7fcf164c16eea.relief",
+      "sha256": "168652757f5aef05a5eeccca128fe5e852564588c7fb5d7565f7fcf164c16eea",
+      "bytes": 1475
      },
      {
       "columns": 30,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/11f8cdf7e9044254bda72f3e1224828d3210e387e842162d87fd7e7d3065db74.relief",
-      "sha256": "11f8cdf7e9044254bda72f3e1224828d3210e387e842162d87fd7e7d3065db74",
-      "bytes": 1515
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f11b774d44ea968f20b50cfc36e437415063c4a8ce59e56831748376b413b5b2.relief",
+      "sha256": "f11b774d44ea968f20b50cfc36e437415063c4a8ce59e56831748376b413b5b2",
+      "bytes": 1536
      }
     ]
    },
@@ -2024,22 +2078,82 @@
     ],
     "variants": [
      {
+      "columns": 20,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8e6e02d87cd4e8fef6d019a73a0e3fcf183b4a54cf320f6b05fc73c2510ab6dd.relief",
+      "sha256": "8e6e02d87cd4e8fef6d019a73a0e3fcf183b4a54cf320f6b05fc73c2510ab6dd",
+      "bytes": 1019
+     },
+     {
+      "columns": 21,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3b43242129b00b63ea1eb0622b03a93b133a416615cd22420f1ef5449738070e.relief",
+      "sha256": "3b43242129b00b63ea1eb0622b03a93b133a416615cd22420f1ef5449738070e",
+      "bytes": 1028
+     },
+     {
+      "columns": 22,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/48ab0e6b1647ba8b3d4aa76f9de9e645f68953c5f9d50e0261138991e91a26b2.relief",
+      "sha256": "48ab0e6b1647ba8b3d4aa76f9de9e645f68953c5f9d50e0261138991e91a26b2",
+      "bytes": 1034
+     },
+     {
+      "columns": 23,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/28e44786ce579264f6ea5c95ccd68363721c85b5313d22940902fcd427943124.relief",
+      "sha256": "28e44786ce579264f6ea5c95ccd68363721c85b5313d22940902fcd427943124",
+      "bytes": 1046
+     },
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/380479749e9039d17d4eeec541c49d740f4216db987c75d26ee8cbf6ec3ed8e0.relief",
+      "sha256": "380479749e9039d17d4eeec541c49d740f4216db987c75d26ee8cbf6ec3ed8e0",
+      "bytes": 1054
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/462fbf77076f2659e446fccfdf2e86f55085db6209e6e71de9753abbc64d0385.relief",
+      "sha256": "462fbf77076f2659e446fccfdf2e86f55085db6209e6e71de9753abbc64d0385",
+      "bytes": 1029
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6787d98d544c4aee8365de4be40166a85e9ad26fca078c658cd823fed0b29f41.relief",
+      "sha256": "6787d98d544c4aee8365de4be40166a85e9ad26fca078c658cd823fed0b29f41",
+      "bytes": 1063
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7a85ff61040a4d9a888aae416a860ff0410c04c9d2a7d96ab27c823cd487d338.relief",
+      "sha256": "7a85ff61040a4d9a888aae416a860ff0410c04c9d2a7d96ab27c823cd487d338",
+      "bytes": 1072
+     },
+     {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c61bf2386b986f42a7ed3a61807504e7cded46fd44fa6dec4d6eea5b5e13d84c.relief",
+      "sha256": "c61bf2386b986f42a7ed3a61807504e7cded46fd44fa6dec4d6eea5b5e13d84c",
+      "bytes": 1080
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1b70a349c419a6f9c2750a594d9be5dfbd2872f0d11705c7a4630e6b9c75a9df.relief",
+      "sha256": "1b70a349c419a6f9c2750a594d9be5dfbd2872f0d11705c7a4630e6b9c75a9df",
+      "bytes": 1088
+     },
+     {
       "columns": 30,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d92670612a0690438b9f1d9f468b09126da4acd6e44af32b1eabd22b553fdea2.relief",
-      "sha256": "d92670612a0690438b9f1d9f468b09126da4acd6e44af32b1eabd22b553fdea2",
-      "bytes": 1123
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/937871a962f390f0021dd00aaefdeb032aaa819b7665a7c156daf2386dc7edeb.relief",
+      "sha256": "937871a962f390f0021dd00aaefdeb032aaa819b7665a7c156daf2386dc7edeb",
+      "bytes": 1143
      },
      {
       "columns": 31,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f02e8886095991adda6e0c58529ffb976663033e592f7eb6ee78198edfd5a771.relief",
-      "sha256": "f02e8886095991adda6e0c58529ffb976663033e592f7eb6ee78198edfd5a771",
-      "bytes": 1090
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/515bd81dab143c38ebd15eaa0ad8e53616c9de94ea10dd4bf1dc864d36cab103.relief",
+      "sha256": "515bd81dab143c38ebd15eaa0ad8e53616c9de94ea10dd4bf1dc864d36cab103",
+      "bytes": 1109
      },
      {
       "columns": 32,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8f1728655f274118352f8b6afef04c69f7504400c33699bbd1ced260a41d422c.relief",
-      "sha256": "8f1728655f274118352f8b6afef04c69f7504400c33699bbd1ced260a41d422c",
-      "bytes": 1168
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1b0764e7d9302a897d5524b483be86299e2bddcc1d3883724674607b9b6f0fbd.relief",
+      "sha256": "1b0764e7d9302a897d5524b483be86299e2bddcc1d3883724674607b9b6f0fbd",
+      "bytes": 1188
      }
     ]
    },
@@ -2183,16 +2297,88 @@
     ],
     "variants": [
      {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7722b50d28357c301538037e22de58ce8d5942279d012083be14119ac38a55c4.relief",
+      "sha256": "7722b50d28357c301538037e22de58ce8d5942279d012083be14119ac38a55c4",
+      "bytes": 1031
+     },
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/676d31958ad501333510431c763e6ab934a87c7a99131dc0f07648147451731b.relief",
+      "sha256": "676d31958ad501333510431c763e6ab934a87c7a99131dc0f07648147451731b",
+      "bytes": 1082
+     },
+     {
+      "columns": 38,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c246d0e50a0cc8fcb990668fc9cda990672911deebc211472d26d0edf677b9a1.relief",
+      "sha256": "c246d0e50a0cc8fcb990668fc9cda990672911deebc211472d26d0edf677b9a1",
+      "bytes": 1077
+     },
+     {
+      "columns": 39,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/daeadeeb7252d9dc1e7acdbd60b0b1fb87fb9dcc68f7b8c2f27613dffe49946a.relief",
+      "sha256": "daeadeeb7252d9dc1e7acdbd60b0b1fb87fb9dcc68f7b8c2f27613dffe49946a",
+      "bytes": 1038
+     },
+     {
+      "columns": 40,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0b3ddfcf8a7ce4f8cd24267a8858fed1131c82be553736b4fb4706476fa25e5e.relief",
+      "sha256": "0b3ddfcf8a7ce4f8cd24267a8858fed1131c82be553736b4fb4706476fa25e5e",
+      "bytes": 1058
+     },
+     {
+      "columns": 41,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d008ac7e12ceebc58c0460c004621a53800e37a275f9595f83a12c664ebfc61f.relief",
+      "sha256": "d008ac7e12ceebc58c0460c004621a53800e37a275f9595f83a12c664ebfc61f",
+      "bytes": 1089
+     },
+     {
+      "columns": 43,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1461c08b0864f6317eef153d4c033cbdc9d158a606c0f1e8fb98b9cd261827a2.relief",
+      "sha256": "1461c08b0864f6317eef153d4c033cbdc9d158a606c0f1e8fb98b9cd261827a2",
+      "bytes": 1134
+     },
+     {
+      "columns": 45,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e482b28c98da8847ecace1664aa48a29b9b0e5f6febed52edb55ea4861143e3f.relief",
+      "sha256": "e482b28c98da8847ecace1664aa48a29b9b0e5f6febed52edb55ea4861143e3f",
+      "bytes": 1096
+     },
+     {
+      "columns": 46,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3bd7244eb541bd8eb86fa908240974219470663635b425d0e4d3f1fc959da269.relief",
+      "sha256": "3bd7244eb541bd8eb86fa908240974219470663635b425d0e4d3f1fc959da269",
+      "bytes": 1117
+     },
+     {
       "columns": 47,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f0128607c4754935b6ede61d65ccd606a4e8f05638bf6e6be8b51410792e221c.relief",
-      "sha256": "f0128607c4754935b6ede61d65ccd606a4e8f05638bf6e6be8b51410792e221c",
-      "bytes": 1178
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b2c9c7a75b7ab44969cfdf4412ee068269711f48035afe6bd25f4253823355eb.relief",
+      "sha256": "b2c9c7a75b7ab44969cfdf4412ee068269711f48035afe6bd25f4253823355eb",
+      "bytes": 1145
+     },
+     {
+      "columns": 48,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e7de0496d1d9a224ffcf4d831d609a9eabd78265270be2bbff5a8c581222e48d.relief",
+      "sha256": "e7de0496d1d9a224ffcf4d831d609a9eabd78265270be2bbff5a8c581222e48d",
+      "bytes": 1112
+     },
+     {
+      "columns": 49,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ddf25456d6d3411b26a34c1e586e9817e8526f0a9f10b84edbf2f2829671dccb.relief",
+      "sha256": "ddf25456d6d3411b26a34c1e586e9817e8526f0a9f10b84edbf2f2829671dccb",
+      "bytes": 1237
      },
      {
       "columns": 51,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/53517bd79212ea820737aeb0b36a8bc263382f7f86ab9de19b3f9fed8e7bec23.relief",
-      "sha256": "53517bd79212ea820737aeb0b36a8bc263382f7f86ab9de19b3f9fed8e7bec23",
-      "bytes": 1145
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/15b399e5a47b9afc92357907f8824c0241158bfeeccf96fb95c2efde8f706245.relief",
+      "sha256": "15b399e5a47b9afc92357907f8824c0241158bfeeccf96fb95c2efde8f706245",
+      "bytes": 1164
+     },
+     {
+      "columns": 52,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ad5ca330118240aec895835bf6d10fabc6081bfa39916cb148c0edb18720a772.relief",
+      "sha256": "ad5ca330118240aec895835bf6d10fabc6081bfa39916cb148c0edb18720a772",
+      "bytes": 1255
      }
     ]
    },
@@ -2334,15 +2520,15 @@
     "variants": [
      {
       "columns": 13,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/08f78e16c6150ce2ac2937c5819d38d6c0f31507458848a3a7666da982174b97.relief",
-      "sha256": "08f78e16c6150ce2ac2937c5819d38d6c0f31507458848a3a7666da982174b97",
-      "bytes": 1110
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a2c698495bcfd3e43c9467cfa175ce4f2fe8ab141bee11e23b5847ed73290161.relief",
+      "sha256": "a2c698495bcfd3e43c9467cfa175ce4f2fe8ab141bee11e23b5847ed73290161",
+      "bytes": 1130
      },
      {
       "columns": 14,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e18693f19b7a996974c5d78eb29ab3dbfbb65d3bc637e04ce1a5057fdc200735.relief",
-      "sha256": "e18693f19b7a996974c5d78eb29ab3dbfbb65d3bc637e04ce1a5057fdc200735",
-      "bytes": 1155
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f2a4f9df0c432ec42f89711733ade88598107816fd2cdeb7ccfe647a8ec8c248.relief",
+      "sha256": "f2a4f9df0c432ec42f89711733ade88598107816fd2cdeb7ccfe647a8ec8c248",
+      "bytes": 1175
      }
     ]
    },
@@ -2501,40 +2687,106 @@
     ],
     "variants": [
      {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/eacbf05b844d15c18e1122a028e10d11bb6546126efaee01069d3a46fafc93d5.relief",
+      "sha256": "eacbf05b844d15c18e1122a028e10d11bb6546126efaee01069d3a46fafc93d5",
+      "bytes": 1366
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/33a2fe5bf0a3bba10b70bbc042df686a5e663eab9da60fdde3594050684f2664.relief",
+      "sha256": "33a2fe5bf0a3bba10b70bbc042df686a5e663eab9da60fdde3594050684f2664",
+      "bytes": 1352
+     },
+     {
+      "columns": 33,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2b132255d8cc1af7113a104fd1e0e593e9bfaed44a7776cbafd1aa259ea91083.relief",
+      "sha256": "2b132255d8cc1af7113a104fd1e0e593e9bfaed44a7776cbafd1aa259ea91083",
+      "bytes": 1383
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1df68fbbad01867e38dd6441d9aa44901722909f9117b817cba0e55579f15bda.relief",
+      "sha256": "1df68fbbad01867e38dd6441d9aa44901722909f9117b817cba0e55579f15bda",
+      "bytes": 1372
+     },
+     {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/74af328ef43c6f6b8942d60225c9caf0866a6583faefba5b7e7d97c670b48e4d.relief",
+      "sha256": "74af328ef43c6f6b8942d60225c9caf0866a6583faefba5b7e7d97c670b48e4d",
+      "bytes": 1390
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e998da0e41ea03b0efb4b261c51b36ffe5e622bd27519bf441dd87c646e31fe6.relief",
+      "sha256": "e998da0e41ea03b0efb4b261c51b36ffe5e622bd27519bf441dd87c646e31fe6",
+      "bytes": 1386
+     },
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cd4cb7a30ba8a9bec26c4c7174e1446993d55068ee32b80cc57fd13e9a3224a6.relief",
+      "sha256": "cd4cb7a30ba8a9bec26c4c7174e1446993d55068ee32b80cc57fd13e9a3224a6",
+      "bytes": 1421
+     },
+     {
+      "columns": 38,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d0c9f620a3e2419ee39e3f9870befd60d98273784c925a3970c7b0f8bbeefe44.relief",
+      "sha256": "d0c9f620a3e2419ee39e3f9870befd60d98273784c925a3970c7b0f8bbeefe44",
+      "bytes": 1390
+     },
+     {
+      "columns": 39,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2de639096b32bf1c434d9c30a2e2e291647d3b92bc550ec9fcca3ebaf44cb458.relief",
+      "sha256": "2de639096b32bf1c434d9c30a2e2e291647d3b92bc550ec9fcca3ebaf44cb458",
+      "bytes": 1427
+     },
+     {
       "columns": 40,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/025c50f858442c938a9da19926ea7a831770bc5cf20cda2a2131fec8feb079c9.relief",
-      "sha256": "025c50f858442c938a9da19926ea7a831770bc5cf20cda2a2131fec8feb079c9",
-      "bytes": 1381
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/be4e6b08cf977bc06b3fc2d47b5bba61b6ac295974de436edc76c7342e4bebcc.relief",
+      "sha256": "be4e6b08cf977bc06b3fc2d47b5bba61b6ac295974de436edc76c7342e4bebcc",
+      "bytes": 1401
+     },
+     {
+      "columns": 41,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4c560740c9728e27ff1b7589b57e60724b2b6ab709d510d3238b29c4adb72af3.relief",
+      "sha256": "4c560740c9728e27ff1b7589b57e60724b2b6ab709d510d3238b29c4adb72af3",
+      "bytes": 1455
      },
      {
       "columns": 42,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f63ef7f7606ed92044f033e56b32f799a180c333fd9335d19a56602be3cdc186.relief",
-      "sha256": "f63ef7f7606ed92044f033e56b32f799a180c333fd9335d19a56602be3cdc186",
-      "bytes": 1414
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/15f7a5c9409d082ce2604b19a1699ae3a5d9030962fc055b42afedc58ed999c6.relief",
+      "sha256": "15f7a5c9409d082ce2604b19a1699ae3a5d9030962fc055b42afedc58ed999c6",
+      "bytes": 1435
+     },
+     {
+      "columns": 43,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/270a2917470dbe963a8d1ed168639994aedf37d83eaea1658d9619424f46653a.relief",
+      "sha256": "270a2917470dbe963a8d1ed168639994aedf37d83eaea1658d9619424f46653a",
+      "bytes": 1467
      },
      {
       "columns": 44,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/dabe9ede0b70cf35af955ba17e425114bce32e4b66a5e3aac96ce95f81b1933d.relief",
-      "sha256": "dabe9ede0b70cf35af955ba17e425114bce32e4b66a5e3aac96ce95f81b1933d",
-      "bytes": 1446
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bee4c2c97ef5a8e17f36bf6c58f4f5be12e955c9181f431d7a661743a7d9a044.relief",
+      "sha256": "bee4c2c97ef5a8e17f36bf6c58f4f5be12e955c9181f431d7a661743a7d9a044",
+      "bytes": 1467
      },
      {
       "columns": 45,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2b900731dd795eefb3bdb2bb867bb1cc53267a8ceb32b1a2f51ebddcf5df431a.relief",
-      "sha256": "2b900731dd795eefb3bdb2bb867bb1cc53267a8ceb32b1a2f51ebddcf5df431a",
-      "bytes": 1451
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b7fae02ad4a05effe4dacfe18fa7b8f97f8015bb58d096348c193e02080e353c.relief",
+      "sha256": "b7fae02ad4a05effe4dacfe18fa7b8f97f8015bb58d096348c193e02080e353c",
+      "bytes": 1471
      },
      {
       "columns": 46,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/613217900f19afc2d5e3e066853e08e13c93743e6f7a5272d7003dc31924b504.relief",
-      "sha256": "613217900f19afc2d5e3e066853e08e13c93743e6f7a5272d7003dc31924b504",
-      "bytes": 1368
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4925d3843648b08d248a95328d18d3835ca1022a9e214040ae668e3f74b75940.relief",
+      "sha256": "4925d3843648b08d248a95328d18d3835ca1022a9e214040ae668e3f74b75940",
+      "bytes": 1388
      },
      {
       "columns": 47,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/25961a56a730d5974a901592e8c56004d0bb5e8cd546c44e14f4b3042e66e6f4.relief",
-      "sha256": "25961a56a730d5974a901592e8c56004d0bb5e8cd546c44e14f4b3042e66e6f4",
-      "bytes": 1491
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/729645d8965cdd65ea0df028ec7af8cb48a9dda32b76b3d04ed4ebf709c7abb0.relief",
+      "sha256": "729645d8965cdd65ea0df028ec7af8cb48a9dda32b76b3d04ed4ebf709c7abb0",
+      "bytes": 1512
      }
     ]
    },
@@ -2724,28 +2976,100 @@
     ],
     "variants": [
      {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b8e5bb9baf4c3163c27952203c473b7d61b10a68f8dfc6b8458a7398c6953ac3.relief",
+      "sha256": "b8e5bb9baf4c3163c27952203c473b7d61b10a68f8dfc6b8458a7398c6953ac3",
+      "bytes": 1402
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b573d63a3a86bb28804be146d283529903e3c91a53faf7ee17de311ee8e26076.relief",
+      "sha256": "b573d63a3a86bb28804be146d283529903e3c91a53faf7ee17de311ee8e26076",
+      "bytes": 1384
+     },
+     {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5b832eabc3e5055cad7f1b7b9268a15c702a447f1a95f7bdcfdd4908b3b3afbf.relief",
+      "sha256": "5b832eabc3e5055cad7f1b7b9268a15c702a447f1a95f7bdcfdd4908b3b3afbf",
+      "bytes": 1429
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/972b38377b6720baa6d986753079b820eb4902268a18b93ee4840b4cb67621cc.relief",
+      "sha256": "972b38377b6720baa6d986753079b820eb4902268a18b93ee4840b4cb67621cc",
+      "bytes": 1439
+     },
+     {
+      "columns": 33,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/de3d42d27d53d7ccf6d03ed4cee7a98dd2fe5583e2f1e1d7f727cbe0d82a7218.relief",
+      "sha256": "de3d42d27d53d7ccf6d03ed4cee7a98dd2fe5583e2f1e1d7f727cbe0d82a7218",
+      "bytes": 1444
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ccd69fca45c7bbbc6b5d13d42dc3c1efd83abb07cd3c967c60bcee5984bd98a5.relief",
+      "sha256": "ccd69fca45c7bbbc6b5d13d42dc3c1efd83abb07cd3c967c60bcee5984bd98a5",
+      "bytes": 1450
+     },
+     {
+      "columns": 35,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c6944d89450f18b3c2ddc3656c7bafd0d7e70d2b04c580bdc48720a3da15efc3.relief",
+      "sha256": "c6944d89450f18b3c2ddc3656c7bafd0d7e70d2b04c580bdc48720a3da15efc3",
+      "bytes": 1456
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/343a172cb2c4124fd4fa63052e7d0d7cb0d0cf65020f91827a12dd8242893e61.relief",
+      "sha256": "343a172cb2c4124fd4fa63052e7d0d7cb0d0cf65020f91827a12dd8242893e61",
+      "bytes": 1482
+     },
+     {
+      "columns": 37,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/fe1d28f3f4d859cad62bbdc6ef514fe8f23e85c57a7c05998cdc72d5a12062d9.relief",
+      "sha256": "fe1d28f3f4d859cad62bbdc6ef514fe8f23e85c57a7c05998cdc72d5a12062d9",
+      "bytes": 1510
+     },
+     {
+      "columns": 38,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d162905b2e32eda40f8cddacab43f5232949f7c4f13db13dbd6840608452af8c.relief",
+      "sha256": "d162905b2e32eda40f8cddacab43f5232949f7c4f13db13dbd6840608452af8c",
+      "bytes": 1510
+     },
+     {
+      "columns": 39,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/9964eb024f40c7879ee0cc92488bbe2d221b8c9ce1fbbaf986afff333279088e.relief",
+      "sha256": "9964eb024f40c7879ee0cc92488bbe2d221b8c9ce1fbbaf986afff333279088e",
+      "bytes": 1532
+     },
+     {
+      "columns": 40,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/22892d1a7c6e322e68b33e3d77312818574359cc934a3ea528e8cb82c431d3a0.relief",
+      "sha256": "22892d1a7c6e322e68b33e3d77312818574359cc934a3ea528e8cb82c431d3a0",
+      "bytes": 1521
+     },
+     {
       "columns": 41,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/acbadb430e6e5894293cd2a12d5a3676a5da874ce39bafebfac40a29ca0975a7.relief",
-      "sha256": "acbadb430e6e5894293cd2a12d5a3676a5da874ce39bafebfac40a29ca0975a7",
-      "bytes": 1534
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3db8032669ac331107cfdebaee9c88fce9f183df5bfdac99920d12814f2610fd.relief",
+      "sha256": "3db8032669ac331107cfdebaee9c88fce9f183df5bfdac99920d12814f2610fd",
+      "bytes": 1556
      },
      {
       "columns": 42,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/61a8792302d2d98aa4fd5bb2d3eb300cbd0c255d353077237c2811f9e5e5b169.relief",
-      "sha256": "61a8792302d2d98aa4fd5bb2d3eb300cbd0c255d353077237c2811f9e5e5b169",
-      "bytes": 1542
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/72d5abb07edc70e1284bbadf49ab5eda325971e8c8ec44775ccace05ab641f02.relief",
+      "sha256": "72d5abb07edc70e1284bbadf49ab5eda325971e8c8ec44775ccace05ab641f02",
+      "bytes": 1563
      },
      {
       "columns": 43,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5e433d84d05a8fff5b50d9c3a32f8097948ab74fa2df8b9c7f72945a296d810c.relief",
-      "sha256": "5e433d84d05a8fff5b50d9c3a32f8097948ab74fa2df8b9c7f72945a296d810c",
-      "bytes": 1594
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b99269d49693e116160cc933e4c7d12d7b365efcb291d53b021b6bd1465ecd80.relief",
+      "sha256": "b99269d49693e116160cc933e4c7d12d7b365efcb291d53b021b6bd1465ecd80",
+      "bytes": 1616
      },
      {
       "columns": 44,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/17dad43758a24010892422b548d61ea4c348715839ca505e8a68067409087af3.relief",
-      "sha256": "17dad43758a24010892422b548d61ea4c348715839ca505e8a68067409087af3",
-      "bytes": 1562
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a2476c7e0f2229136859554fc223d1d2d1dd31e7ba6377ea111ef5f6124102b6.relief",
+      "sha256": "a2476c7e0f2229136859554fc223d1d2d1dd31e7ba6377ea111ef5f6124102b6",
+      "bytes": 1582
      }
     ]
    },
@@ -2916,9 +3240,9 @@
     "variants": [
      {
       "columns": 67,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/80b41782fdd1cb7a363ef0f364bc01cb372d31bf0ee189f43cc1b3fb041eda2b.relief",
-      "sha256": "80b41782fdd1cb7a363ef0f364bc01cb372d31bf0ee189f43cc1b3fb041eda2b",
-      "bytes": 1735
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/9e93057b2b74cc495fbf40502719811844f6f62e0de98a7c164ba968f2f2d783.relief",
+      "sha256": "9e93057b2b74cc495fbf40502719811844f6f62e0de98a7c164ba968f2f2d783",
+      "bytes": 1756
      }
     ]
    },
@@ -3042,27 +3366,27 @@
     "variants": [
      {
       "columns": 15,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d4086d345fc05d11d5f285451baf946c92471d05a4253fc6589130b3f4a1f47d.relief",
-      "sha256": "d4086d345fc05d11d5f285451baf946c92471d05a4253fc6589130b3f4a1f47d",
-      "bytes": 753
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7f74ba9f3f46201ed28d760bd15b75a256f9e99b1d006220d696da5fb72a3c1a.relief",
+      "sha256": "7f74ba9f3f46201ed28d760bd15b75a256f9e99b1d006220d696da5fb72a3c1a",
+      "bytes": 740
      },
      {
       "columns": 16,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/614717016b795987c073d8e6c89db16e04a654b5bc0cf8a128daaef0c0367867.relief",
-      "sha256": "614717016b795987c073d8e6c89db16e04a654b5bc0cf8a128daaef0c0367867",
-      "bytes": 784
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/940d94e7a2aea61231415d9f9925ea003e87203da7347ffc38a8e7eb3539c599.relief",
+      "sha256": "940d94e7a2aea61231415d9f9925ea003e87203da7347ffc38a8e7eb3539c599",
+      "bytes": 766
      },
      {
       "columns": 17,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cb18266bee689ef622f0c5da3defb6b9f7fc12abc30a300eefaed5df396c9f5f.relief",
-      "sha256": "cb18266bee689ef622f0c5da3defb6b9f7fc12abc30a300eefaed5df396c9f5f",
-      "bytes": 751
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/925ae5c23c5b8b7698cd491bb46a503ceaaa5127b4a9c16e6ec711fd393a22bb.relief",
+      "sha256": "925ae5c23c5b8b7698cd491bb46a503ceaaa5127b4a9c16e6ec711fd393a22bb",
+      "bytes": 768
      },
      {
       "columns": 18,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c30566dd722883ca86df311aa6b8958b9bb66c91d37ecb5f7dab179f209b18de.relief",
-      "sha256": "c30566dd722883ca86df311aa6b8958b9bb66c91d37ecb5f7dab179f209b18de",
-      "bytes": 812
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7961f865fff9cfceeffefec09d0c3f437e6b1a6f6e2c665d55f88f2d8c4aff2d.relief",
+      "sha256": "7961f865fff9cfceeffefec09d0c3f437e6b1a6f6e2c665d55f88f2d8c4aff2d",
+      "bytes": 830
      }
     ]
    },
@@ -3189,34 +3513,58 @@
     ],
     "variants": [
      {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/16ebe9878454340a574df169162aaf1b6a9452a56c1e2d54c5ef79f97878cd1c.relief",
+      "sha256": "16ebe9878454340a574df169162aaf1b6a9452a56c1e2d54c5ef79f97878cd1c",
+      "bytes": 1196
+     },
+     {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/14ad711258bace64a9341d965da819e8064eda8a69a55d229762232ac6ab297d.relief",
+      "sha256": "14ad711258bace64a9341d965da819e8064eda8a69a55d229762232ac6ab297d",
+      "bytes": 1235
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/341f5de7a4d14c09adfa2d1ccc531e92ffc76a0c44b8823e73edc951cc094923.relief",
+      "sha256": "341f5de7a4d14c09adfa2d1ccc531e92ffc76a0c44b8823e73edc951cc094923",
+      "bytes": 1251
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1a6a6b9ca686583f8f45e16b731a49a4bbd4ee2a7234f7a7523a6691c3fd630a.relief",
+      "sha256": "1a6a6b9ca686583f8f45e16b731a49a4bbd4ee2a7234f7a7523a6691c3fd630a",
+      "bytes": 1247
+     },
+     {
       "columns": 32,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c772e9400374d67c529033a88a8b533a01a025fe4c146db7bf5bf8c5b7565f20.relief",
-      "sha256": "c772e9400374d67c529033a88a8b533a01a025fe4c146db7bf5bf8c5b7565f20",
-      "bytes": 1312
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/11ef9ba4099ada25082ace8dfe715073d346a452550fc1cd9003dbfe96c582bc.relief",
+      "sha256": "11ef9ba4099ada25082ace8dfe715073d346a452550fc1cd9003dbfe96c582bc",
+      "bytes": 1301
      },
      {
       "columns": 34,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/006100ad1b1130080cef39caf26533eab927e2ff3a40312e3d5ad9d957034b52.relief",
-      "sha256": "006100ad1b1130080cef39caf26533eab927e2ff3a40312e3d5ad9d957034b52",
-      "bytes": 1345
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b17d2a15ee9eeb4e55f537499c6e4e8832b4c1d9d3d6fc6427678bbf86d64fd2.relief",
+      "sha256": "b17d2a15ee9eeb4e55f537499c6e4e8832b4c1d9d3d6fc6427678bbf86d64fd2",
+      "bytes": 1296
      },
      {
       "columns": 36,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b075096916101c824a4fe6e821695beccfc1b3bbad1e24db85522a33022740c9.relief",
-      "sha256": "b075096916101c824a4fe6e821695beccfc1b3bbad1e24db85522a33022740c9",
-      "bytes": 1425
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1ede57f4d47307094e116e7771589259fb30c9ce113681e27cfcb71f09e9a027.relief",
+      "sha256": "1ede57f4d47307094e116e7771589259fb30c9ce113681e27cfcb71f09e9a027",
+      "bytes": 1445
      },
      {
       "columns": 37,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/535dccca7920cecfa6924359afd9d962f2b230d366c779a6a7bbd68b23497964.relief",
-      "sha256": "535dccca7920cecfa6924359afd9d962f2b230d366c779a6a7bbd68b23497964",
-      "bytes": 1382
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/433b4472dc2ecf358cdda75fe8868b58a188550726c17c5dacd05f795d81120d.relief",
+      "sha256": "433b4472dc2ecf358cdda75fe8868b58a188550726c17c5dacd05f795d81120d",
+      "bytes": 1403
      },
      {
       "columns": 38,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/994f7a42aef38c25f43abaa5ddbe34597d015070a9e5a1277de947072a8536c4.relief",
-      "sha256": "994f7a42aef38c25f43abaa5ddbe34597d015070a9e5a1277de947072a8536c4",
-      "bytes": 1477
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/9f55275674946f4a4437dbed75d2dafc6f53f888ae4eae36922439744ea0c6c9.relief",
+      "sha256": "9f55275674946f4a4437dbed75d2dafc6f53f888ae4eae36922439744ea0c6c9",
+      "bytes": 1497
      }
     ]
    },
@@ -3339,51 +3687,51 @@
     "variants": [
      {
       "columns": 23,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bc3facb9e9b4be57dfee11b370d566e07b4c662f9559f288c16e00f4b3835dc4.relief",
-      "sha256": "bc3facb9e9b4be57dfee11b370d566e07b4c662f9559f288c16e00f4b3835dc4",
-      "bytes": 1109
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/04b06298637c3a084c4e8c392ba8c07249e1a69f89b4f56e04a8924698181073.relief",
+      "sha256": "04b06298637c3a084c4e8c392ba8c07249e1a69f89b4f56e04a8924698181073",
+      "bytes": 1085
      },
      {
       "columns": 24,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8cae923a4c42d2c4762dafc1e18ec8f537d90cb4dc087aa144a4d589f8fce67b.relief",
-      "sha256": "8cae923a4c42d2c4762dafc1e18ec8f537d90cb4dc087aa144a4d589f8fce67b",
-      "bytes": 1152
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f6e1c8837e3b33b2fb0bcf32d9f48a2600d67d4d9ba765891076907080d40a3d.relief",
+      "sha256": "f6e1c8837e3b33b2fb0bcf32d9f48a2600d67d4d9ba765891076907080d40a3d",
+      "bytes": 1097
      },
      {
       "columns": 25,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d4b57f4332bd0904e3f772855bb0247b3fb4dee5729b97b10fb751d79624e609.relief",
-      "sha256": "d4b57f4332bd0904e3f772855bb0247b3fb4dee5729b97b10fb751d79624e609",
-      "bytes": 1109
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/46cd94453c5ab9c767ecddda37168cff150c006615fe60e4ee0f67dc5b405ac3.relief",
+      "sha256": "46cd94453c5ab9c767ecddda37168cff150c006615fe60e4ee0f67dc5b405ac3",
+      "bytes": 1111
      },
      {
       "columns": 26,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/19cfb2f3e1778ab05b3e1a9842107a6be31c18425b26a1d0f4142c1902d7ab8a.relief",
-      "sha256": "19cfb2f3e1778ab05b3e1a9842107a6be31c18425b26a1d0f4142c1902d7ab8a",
-      "bytes": 1138
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/44d870228b4fb3ab7b87aa3fb03fbac96e08a6efce73460bbb89d6e2aed9bef8.relief",
+      "sha256": "44d870228b4fb3ab7b87aa3fb03fbac96e08a6efce73460bbb89d6e2aed9bef8",
+      "bytes": 1134
      },
      {
       "columns": 27,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b11626328adbe6099357c58eb1e4146c981df3c6859ec98929eeb232b2d455a9.relief",
-      "sha256": "b11626328adbe6099357c58eb1e4146c981df3c6859ec98929eeb232b2d455a9",
-      "bytes": 1150
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/86d3bb4484abb4f1f1aecc10880725b705d83d0ebb22652a776355670ee92b52.relief",
+      "sha256": "86d3bb4484abb4f1f1aecc10880725b705d83d0ebb22652a776355670ee92b52",
+      "bytes": 1146
      },
      {
       "columns": 28,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f621f0789fdc0874d41a94122827faf99a452ae066b8e8fa246ae55d2acb13d7.relief",
-      "sha256": "f621f0789fdc0874d41a94122827faf99a452ae066b8e8fa246ae55d2acb13d7",
-      "bytes": 1161
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f817f978b142727d425dc332bdf5f677738dff822be424d7de422630c152344e.relief",
+      "sha256": "f817f978b142727d425dc332bdf5f677738dff822be424d7de422630c152344e",
+      "bytes": 1181
      },
      {
       "columns": 29,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cf57ff830919489aa4e9908a980e3f1257887a9fb178ab1b863d0ec20cccc4df.relief",
-      "sha256": "cf57ff830919489aa4e9908a980e3f1257887a9fb178ab1b863d0ec20cccc4df",
-      "bytes": 1115
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5bbd9015db00d55af454d1eea32cdcde972ab84ed159712e7eb64bc418912768.relief",
+      "sha256": "5bbd9015db00d55af454d1eea32cdcde972ab84ed159712e7eb64bc418912768",
+      "bytes": 1134
      },
      {
       "columns": 30,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/9ab05b4358b07fcba81132b6947259ae034707fe6e9c19f2fa5b7113f0a29b25.relief",
-      "sha256": "9ab05b4358b07fcba81132b6947259ae034707fe6e9c19f2fa5b7113f0a29b25",
-      "bytes": 1170
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7eeab8013233439244d67d11e9429ab80a5858cdcaaff3f137bc49259792bb5e.relief",
+      "sha256": "7eeab8013233439244d67d11e9429ab80a5858cdcaaff3f137bc49259792bb5e",
+      "bytes": 1189
      }
     ]
    },
@@ -3516,22 +3864,70 @@
     ],
     "variants": [
      {
+      "columns": 17,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a25217401075b701726903aab7dba75e90761f6db91ce14f30215a158c8ae840.relief",
+      "sha256": "a25217401075b701726903aab7dba75e90761f6db91ce14f30215a158c8ae840",
+      "bytes": 1075
+     },
+     {
+      "columns": 18,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e7507e9f11ad29d88798f1bfb9d00153a4bfad7f83aa974243bb659490e983c9.relief",
+      "sha256": "e7507e9f11ad29d88798f1bfb9d00153a4bfad7f83aa974243bb659490e983c9",
+      "bytes": 1146
+     },
+     {
+      "columns": 19,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/9d5d9ebc47d915d3947ce42e9238bff89068eec9d3af33e8162f16e3b7709663.relief",
+      "sha256": "9d5d9ebc47d915d3947ce42e9238bff89068eec9d3af33e8162f16e3b7709663",
+      "bytes": 1207
+     },
+     {
+      "columns": 20,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4e00acaf81ac3c813b9b1fa41876ffd77e66cefa31e5688e579af09637ee4ee8.relief",
+      "sha256": "4e00acaf81ac3c813b9b1fa41876ffd77e66cefa31e5688e579af09637ee4ee8",
+      "bytes": 1160
+     },
+     {
+      "columns": 21,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7185eea988bdfb78148dac738775df7225b33cd9966b7524921760e7efa1c035.relief",
+      "sha256": "7185eea988bdfb78148dac738775df7225b33cd9966b7524921760e7efa1c035",
+      "bytes": 1196
+     },
+     {
       "columns": 22,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/118d07848b008e899121a0d1ec8f0e8e89692c5dee19c1dcbdde5bca5ed0a950.relief",
-      "sha256": "118d07848b008e899121a0d1ec8f0e8e89692c5dee19c1dcbdde5bca5ed0a950",
-      "bytes": 1165
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/803d21cbbc69f7234744d89b7a273c487358750a485df2b81cf7f341ecc22f01.relief",
+      "sha256": "803d21cbbc69f7234744d89b7a273c487358750a485df2b81cf7f341ecc22f01",
+      "bytes": 1119
+     },
+     {
+      "columns": 23,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/104b95cc2389cfc55370dc9d266062debc2fe16a626cdce9b7538efcd808f6e8.relief",
+      "sha256": "104b95cc2389cfc55370dc9d266062debc2fe16a626cdce9b7538efcd808f6e8",
+      "bytes": 1259
      },
      {
       "columns": 24,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8020a281a3d996e92acf9fb84e02b9983d89125e08746ac2fd5d3cd63b723087.relief",
-      "sha256": "8020a281a3d996e92acf9fb84e02b9983d89125e08746ac2fd5d3cd63b723087",
-      "bytes": 1220
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e9ddd2ab02015c755e1ca8114938773c2ad6add524b12ddb00bbd1611323e4e8.relief",
+      "sha256": "e9ddd2ab02015c755e1ca8114938773c2ad6add524b12ddb00bbd1611323e4e8",
+      "bytes": 1191
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8a5a0295e1a574ccf3ae400cd89935fcf2ba03fc200e79fedc7f5a5422ae7e92.relief",
+      "sha256": "8a5a0295e1a574ccf3ae400cd89935fcf2ba03fc200e79fedc7f5a5422ae7e92",
+      "bytes": 1309
      },
      {
       "columns": 26,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/509476e5c040d82cd51271d84975a470f08bfff07c41df00db8aaa37ac04a479.relief",
-      "sha256": "509476e5c040d82cd51271d84975a470f08bfff07c41df00db8aaa37ac04a479",
-      "bytes": 1209
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/abe2fa79ef5f5aff1630f3cf5edf7b1652ded6bb9248b032f5d176c116c51fc3.relief",
+      "sha256": "abe2fa79ef5f5aff1630f3cf5edf7b1652ded6bb9248b032f5d176c116c51fc3",
+      "bytes": 1229
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/01bf1cf8319280bd29a986fabc8baaf23510afd4b1499e409881b5e9a202737e.relief",
+      "sha256": "01bf1cf8319280bd29a986fabc8baaf23510afd4b1499e409881b5e9a202737e",
+      "bytes": 1340
      }
     ]
    },
@@ -3710,40 +4106,88 @@
     ],
     "variants": [
      {
+      "columns": 23,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/70edfd4f0d36462648c21833b46bf553a5d2fe05d280e7101f7c525030d86b3a.relief",
+      "sha256": "70edfd4f0d36462648c21833b46bf553a5d2fe05d280e7101f7c525030d86b3a",
+      "bytes": 1513
+     },
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d5654c7216b1fa6e211de40092282533ee29cf42e39113ea57afd089da3350d2.relief",
+      "sha256": "d5654c7216b1fa6e211de40092282533ee29cf42e39113ea57afd089da3350d2",
+      "bytes": 1521
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/9573a657fd12d8cb28a7e24015c670b1d2c6e08d86716c72e983f34a71046783.relief",
+      "sha256": "9573a657fd12d8cb28a7e24015c670b1d2c6e08d86716c72e983f34a71046783",
+      "bytes": 1508
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/506c4823b2335e55188c6a5f08aed39e238d9cec9719fa31ebfe9feafd7ed301.relief",
+      "sha256": "506c4823b2335e55188c6a5f08aed39e238d9cec9719fa31ebfe9feafd7ed301",
+      "bytes": 1538
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/740d5cc6026ed0aa9cb941feda153c30eb959d15d94a0d8cd82b655fbca9e402.relief",
+      "sha256": "740d5cc6026ed0aa9cb941feda153c30eb959d15d94a0d8cd82b655fbca9e402",
+      "bytes": 1567
+     },
+     {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7ddb45c8d8aaf94f5047b02870149c2eec0443be103b6d89711879277ffb0bac.relief",
+      "sha256": "7ddb45c8d8aaf94f5047b02870149c2eec0443be103b6d89711879277ffb0bac",
+      "bytes": 1508
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/307823423c246bc5800a02229f1685b9f7dfdf36e6e6fd2f463cf33a51533e75.relief",
+      "sha256": "307823423c246bc5800a02229f1685b9f7dfdf36e6e6fd2f463cf33a51533e75",
+      "bytes": 1581
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c70c1442621129f942c8bd845f05c91b54eb3d9e421b44a2a0d5ccc31d56838d.relief",
+      "sha256": "c70c1442621129f942c8bd845f05c91b54eb3d9e421b44a2a0d5ccc31d56838d",
+      "bytes": 1558
+     },
+     {
       "columns": 31,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4100f1fdd22b0e7f6615e3ae171f05de1f12eef759232e48ff8ead327aa18189.relief",
-      "sha256": "4100f1fdd22b0e7f6615e3ae171f05de1f12eef759232e48ff8ead327aa18189",
-      "bytes": 1625
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3c395f61268b102b94bf60918f208ceed9de4351d10dd70dd6087d0f7c502755.relief",
+      "sha256": "3c395f61268b102b94bf60918f208ceed9de4351d10dd70dd6087d0f7c502755",
+      "bytes": 1619
      },
      {
       "columns": 32,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ed65087e1e8e700e58e3fe02ee4996664dfb348e1f1f852ce834b6d2081c55db.relief",
-      "sha256": "ed65087e1e8e700e58e3fe02ee4996664dfb348e1f1f852ce834b6d2081c55db",
-      "bytes": 1645
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/04cfbdd4d8ac1eb34ffdb3b91678cd9f688fbc92b8a9541fbf20c4fbe09760e1.relief",
+      "sha256": "04cfbdd4d8ac1eb34ffdb3b91678cd9f688fbc92b8a9541fbf20c4fbe09760e1",
+      "bytes": 1640
      },
      {
       "columns": 33,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/449caeb605b27e93aa602950406320a4af5d8c097702069b5bdcffcb8db0ea4d.relief",
-      "sha256": "449caeb605b27e93aa602950406320a4af5d8c097702069b5bdcffcb8db0ea4d",
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/9f88bf6d7682a4900ca19e84ca4f13b4b3df1a4beb967448f325c8b360b96c74.relief",
+      "sha256": "9f88bf6d7682a4900ca19e84ca4f13b4b3df1a4beb967448f325c8b360b96c74",
       "bytes": 1643
      },
      {
       "columns": 34,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f5fb5e3bab4614582fd4398a440f5d2693e7f6385c405c0c45c57ef0b9029d4a.relief",
-      "sha256": "f5fb5e3bab4614582fd4398a440f5d2693e7f6385c405c0c45c57ef0b9029d4a",
-      "bytes": 1653
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/20653120f989c2cd90208f256dec8b0103dae76c6bdbc3f4df33271672f743d0.relief",
+      "sha256": "20653120f989c2cd90208f256dec8b0103dae76c6bdbc3f4df33271672f743d0",
+      "bytes": 1674
      },
      {
       "columns": 35,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d0ee3c2a19b61d6ace7de26dc46529ff1ed61c69a4529adbe9a016a6474df044.relief",
-      "sha256": "d0ee3c2a19b61d6ace7de26dc46529ff1ed61c69a4529adbe9a016a6474df044",
-      "bytes": 1708
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2fdd888405fa8e18b4873fe755bfa0387d864fa179a66ea8f8cda3e8f09f165a.relief",
+      "sha256": "2fdd888405fa8e18b4873fe755bfa0387d864fa179a66ea8f8cda3e8f09f165a",
+      "bytes": 1728
      },
      {
       "columns": 36,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2429165da9d427110fdd7390cefe6191a70a384530fe7da1a2865c0d8770c7bf.relief",
-      "sha256": "2429165da9d427110fdd7390cefe6191a70a384530fe7da1a2865c0d8770c7bf",
-      "bytes": 1677
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/618b312f777164b1d2ef1fb4c43911854ded991f7cde623c67d5b57ad42c90ed.relief",
+      "sha256": "618b312f777164b1d2ef1fb4c43911854ded991f7cde623c67d5b57ad42c90ed",
+      "bytes": 1697
      }
     ]
    },
@@ -3840,16 +4284,82 @@
     ],
     "variants": [
      {
+      "columns": 22,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/61bf05374a0f2a680e3dfa3935c66f76c2a625cf52dd3576ff52572f3b6167d3.relief",
+      "sha256": "61bf05374a0f2a680e3dfa3935c66f76c2a625cf52dd3576ff52572f3b6167d3",
+      "bytes": 567
+     },
+     {
+      "columns": 23,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bd7513d77e876c48ba99e6c65c6774d1db0cb583d901a05f8042624d0f06da69.relief",
+      "sha256": "bd7513d77e876c48ba99e6c65c6774d1db0cb583d901a05f8042624d0f06da69",
+      "bytes": 605
+     },
+     {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/072c9f8e44109f6c77954b1203c24f3223bf9d9bb9e46ca479e48ef3b2166ea3.relief",
+      "sha256": "072c9f8e44109f6c77954b1203c24f3223bf9d9bb9e46ca479e48ef3b2166ea3",
+      "bytes": 605
+     },
+     {
+      "columns": 25,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/06811ba8376bd211f8dba91a66da66a9a80dbab09b39e7f1dab75827c3e14e6b.relief",
+      "sha256": "06811ba8376bd211f8dba91a66da66a9a80dbab09b39e7f1dab75827c3e14e6b",
+      "bytes": 611
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c6b2da627e446f7891e44b82d07552eb4dab1be055100a715e277f70f36ea7b1.relief",
+      "sha256": "c6b2da627e446f7891e44b82d07552eb4dab1be055100a715e277f70f36ea7b1",
+      "bytes": 633
+     },
+     {
+      "columns": 27,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/376de12d6e773fe9a01afb28052ec1aca3c504580f20a3ee740d022070657839.relief",
+      "sha256": "376de12d6e773fe9a01afb28052ec1aca3c504580f20a3ee740d022070657839",
+      "bytes": 613
+     },
+     {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/de0f618618e00681045110e653190b7b330abb887eb0d6beee3a3d122cfff1e8.relief",
+      "sha256": "de0f618618e00681045110e653190b7b330abb887eb0d6beee3a3d122cfff1e8",
+      "bytes": 647
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d189ff394092662408a05733567235cd4d4959f21d07b0ee05c8a2c288e88ea8.relief",
+      "sha256": "d189ff394092662408a05733567235cd4d4959f21d07b0ee05c8a2c288e88ea8",
+      "bytes": 653
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8b38704ed1e18debdba828401b6554cdb7ed7ea74715036ed4c3e74abd44a060.relief",
+      "sha256": "8b38704ed1e18debdba828401b6554cdb7ed7ea74715036ed4c3e74abd44a060",
+      "bytes": 627
+     },
+     {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e3b4ee7c8da7839003ab985c320a7e43648bfc5d9b12e96ea9611a61a0a638f2.relief",
+      "sha256": "e3b4ee7c8da7839003ab985c320a7e43648bfc5d9b12e96ea9611a61a0a638f2",
+      "bytes": 672
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f95d44c28862f3519823884dcc6ec005db2057ac8c622b60d1bc0c5f99557c6b.relief",
+      "sha256": "f95d44c28862f3519823884dcc6ec005db2057ac8c622b60d1bc0c5f99557c6b",
+      "bytes": 672
+     },
+     {
       "columns": 33,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/954329303b01e6d8579d5b7173e3be6be39d864dfdaaa2533a89e80d182adfe8.relief",
-      "sha256": "954329303b01e6d8579d5b7173e3be6be39d864dfdaaa2533a89e80d182adfe8",
-      "bytes": 591
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/694ab03757da24ee7015ea92dee34c5f4a6ba1b355de3a574fda897b5641e9df.relief",
+      "sha256": "694ab03757da24ee7015ea92dee34c5f4a6ba1b355de3a574fda897b5641e9df",
+      "bytes": 608
      },
      {
       "columns": 34,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8c9aa90fedc3ca1a6544783aad4e8c72ddf6597ffc77dd0d481eb4801cccf3f0.relief",
-      "sha256": "8c9aa90fedc3ca1a6544783aad4e8c72ddf6597ffc77dd0d481eb4801cccf3f0",
-      "bytes": 663
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d323cd4cd16a06ba1ede73f757c3028337d4a19394bbb1d0dc62d825a487f391.relief",
+      "sha256": "d323cd4cd16a06ba1ede73f757c3028337d4a19394bbb1d0dc62d825a487f391",
+      "bytes": 682
      }
     ]
    },
@@ -3976,34 +4486,46 @@
     ],
     "variants": [
      {
+      "columns": 24,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/97e1df7714fb58d2dba0b049564a0aa3c281bfdb2af98db24f2bb6f5468ce47b.relief",
+      "sha256": "97e1df7714fb58d2dba0b049564a0aa3c281bfdb2af98db24f2bb6f5468ce47b",
+      "bytes": 746
+     },
+     {
+      "columns": 26,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7c2d647243ea02ee7f89eb963307804d154445c3319c48a4598bf97c0cf87057.relief",
+      "sha256": "7c2d647243ea02ee7f89eb963307804d154445c3319c48a4598bf97c0cf87057",
+      "bytes": 767
+     },
+     {
       "columns": 28,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7a131e366fd198bb93b53589fe7185e57ed13611fc4e02417f28e1bd2ada62d4.relief",
-      "sha256": "7a131e366fd198bb93b53589fe7185e57ed13611fc4e02417f28e1bd2ada62d4",
-      "bytes": 814
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6b63ab56375e73f58a6ce16c638cda41e42fd33f9fd24b86c318adb71da09d30.relief",
+      "sha256": "6b63ab56375e73f58a6ce16c638cda41e42fd33f9fd24b86c318adb71da09d30",
+      "bytes": 783
      },
      {
       "columns": 30,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c7f68345d66f5967fee24ad34685a2c504961ca7307a45379db796b599eb38bc.relief",
-      "sha256": "c7f68345d66f5967fee24ad34685a2c504961ca7307a45379db796b599eb38bc",
-      "bytes": 833
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/67f870ba81ac5fc67691dc4e7c79b3264e2ca8f3fa1e6732d472ee46a61415be.relief",
+      "sha256": "67f870ba81ac5fc67691dc4e7c79b3264e2ca8f3fa1e6732d472ee46a61415be",
+      "bytes": 794
      },
      {
       "columns": 32,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8d61e4d9b833b0991e1c5ce5e7d3818de484685fb7647615631c797f28d4e3d1.relief",
-      "sha256": "8d61e4d9b833b0991e1c5ce5e7d3818de484685fb7647615631c797f28d4e3d1",
-      "bytes": 855
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/15bffdb954f04826024940675d332bff236a31d86f9de6a774bebbef9751320a.relief",
+      "sha256": "15bffdb954f04826024940675d332bff236a31d86f9de6a774bebbef9751320a",
+      "bytes": 822
      },
      {
       "columns": 34,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/72e34df673d396303443f533844323833bff1ceebec67338c613075b4006c9c3.relief",
-      "sha256": "72e34df673d396303443f533844323833bff1ceebec67338c613075b4006c9c3",
-      "bytes": 882
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5d17f28d610ffcedd8593af97eb6a0a08eb26d9ffe97ef5cbccdbeff324f64c1.relief",
+      "sha256": "5d17f28d610ffcedd8593af97eb6a0a08eb26d9ffe97ef5cbccdbeff324f64c1",
+      "bytes": 851
      },
      {
       "columns": 36,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/39d12e8c7477c2fe3bf7d53c84d78c6ca2c2fc53fb4becc9d7c51e6d45b51275.relief",
-      "sha256": "39d12e8c7477c2fe3bf7d53c84d78c6ca2c2fc53fb4becc9d7c51e6d45b51275",
-      "bytes": 859
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/9643c012d5724b0650034a3f4248a655eaeb701ce8e01aa14ac5bb71ec10f754.relief",
+      "sha256": "9643c012d5724b0650034a3f4248a655eaeb701ce8e01aa14ac5bb71ec10f754",
+      "bytes": 878
      }
     ]
    },
@@ -4124,27 +4646,27 @@
     "variants": [
      {
       "columns": 15,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/867a1cb6056162e882f12d83a93b9bd6017351355051049eb048d3613326ef52.relief",
-      "sha256": "867a1cb6056162e882f12d83a93b9bd6017351355051049eb048d3613326ef52",
-      "bytes": 660
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c4bcc1759dcd1407405569df123e900c948d81132976f8a88c3e37c79cf17267.relief",
+      "sha256": "c4bcc1759dcd1407405569df123e900c948d81132976f8a88c3e37c79cf17267",
+      "bytes": 661
      },
      {
       "columns": 16,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2d0185811d913b99ce1960b642537feea4601478162d3dc9eb6f61058b69b74f.relief",
-      "sha256": "2d0185811d913b99ce1960b642537feea4601478162d3dc9eb6f61058b69b74f",
-      "bytes": 687
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/403b93757fbd3f28dcf151ae8434d80f875c79796e1fdd4cfe7b3eac7768871a.relief",
+      "sha256": "403b93757fbd3f28dcf151ae8434d80f875c79796e1fdd4cfe7b3eac7768871a",
+      "bytes": 678
      },
      {
       "columns": 17,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f7dfcc6133362f38901385b7f2b1e04c4b7491925ccdb9a12595b8b60de19468.relief",
-      "sha256": "f7dfcc6133362f38901385b7f2b1e04c4b7491925ccdb9a12595b8b60de19468",
-      "bytes": 642
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d749aef235c738827d5e38cef56cd77e8e9293dba7798e200fe16a40820ca46d.relief",
+      "sha256": "d749aef235c738827d5e38cef56cd77e8e9293dba7798e200fe16a40820ca46d",
+      "bytes": 659
      },
      {
       "columns": 18,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6efc8b3e75320f56e5a35c5018c58740eb52180347027f23560ae2172e66e3ca.relief",
-      "sha256": "6efc8b3e75320f56e5a35c5018c58740eb52180347027f23560ae2172e66e3ca",
-      "bytes": 698
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e0be89d5a337dc03531d81d31a168643ecad5717f0b0dcfe81dcf28acbd6f33f.relief",
+      "sha256": "e0be89d5a337dc03531d81d31a168643ecad5717f0b0dcfe81dcf28acbd6f33f",
+      "bytes": 716
      }
     ]
    },
@@ -4292,9 +4814,9 @@
     "variants": [
      {
       "columns": 24,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c3c202086c353202174dbe0cf309064a360d3b147897285e4a59b5d8f1a6d9f2.relief",
-      "sha256": "c3c202086c353202174dbe0cf309064a360d3b147897285e4a59b5d8f1a6d9f2",
-      "bytes": 927
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bd236c7747ea431b73d39d5243d852eedd0b526b1a541e2865c0d41e08a80c25.relief",
+      "sha256": "bd236c7747ea431b73d39d5243d852eedd0b526b1a541e2865c0d41e08a80c25",
+      "bytes": 950
      }
     ]
    },
@@ -4549,51 +5071,51 @@
     "variants": [
      {
       "columns": 29,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7cac6f543e1ade832b90f783c0acbd6a751841d4802db4ae1b099813b399363c.relief",
-      "sha256": "7cac6f543e1ade832b90f783c0acbd6a751841d4802db4ae1b099813b399363c",
-      "bytes": 1333
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/eef17af28e86f37236e1e9fe4a3a5b3807d621d2d856024fee0f333783db8bdf.relief",
+      "sha256": "eef17af28e86f37236e1e9fe4a3a5b3807d621d2d856024fee0f333783db8bdf",
+      "bytes": 1298
      },
      {
       "columns": 31,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/64a57f05f7962d2003b426641d250e1e28a54dddddffbaeb3675bfad4d9e2ab4.relief",
-      "sha256": "64a57f05f7962d2003b426641d250e1e28a54dddddffbaeb3675bfad4d9e2ab4",
-      "bytes": 1365
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/89d558d648b6b443f3bd59765a80d94f61e665073843c2746dbcdbe836c192b6.relief",
+      "sha256": "89d558d648b6b443f3bd59765a80d94f61e665073843c2746dbcdbe836c192b6",
+      "bytes": 1318
      },
      {
       "columns": 33,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/07085289db532ed3eec99fe30bb09715fdc518c2dc46e0f41e53af21de8fae12.relief",
-      "sha256": "07085289db532ed3eec99fe30bb09715fdc518c2dc46e0f41e53af21de8fae12",
-      "bytes": 1362
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b7a77f6f651da02346ec1309c25838a438e9e2fad7c6d4154d6ef7a4a2ce1a64.relief",
+      "sha256": "b7a77f6f651da02346ec1309c25838a438e9e2fad7c6d4154d6ef7a4a2ce1a64",
+      "bytes": 1338
      },
      {
       "columns": 35,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e177915682c460f4c667fca8c79d0c3b87dc9d9b9c25e1b04175dcb22373c829.relief",
-      "sha256": "e177915682c460f4c667fca8c79d0c3b87dc9d9b9c25e1b04175dcb22373c829",
-      "bytes": 1377
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ce12ceb8fd24b18185e5b56fd62d0196ff2fb8b211c82ef085003d9dc76c3b19.relief",
+      "sha256": "ce12ceb8fd24b18185e5b56fd62d0196ff2fb8b211c82ef085003d9dc76c3b19",
+      "bytes": 1351
      },
      {
       "columns": 37,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/014a8efd313f44f7c39968120d2116d5e9689bafa059c5044b71be860c85676b.relief",
-      "sha256": "014a8efd313f44f7c39968120d2116d5e9689bafa059c5044b71be860c85676b",
-      "bytes": 1394
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/47dfeb2ed23ff3a85a4389f574c06526ac6ed5ab4bcb055905668f83608bafa5.relief",
+      "sha256": "47dfeb2ed23ff3a85a4389f574c06526ac6ed5ab4bcb055905668f83608bafa5",
+      "bytes": 1381
      },
      {
       "columns": 39,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4fd0bfe1747847dbe2e948a9be15e22118ab0bd38b40e39eb8f4e30cc13be0d9.relief",
-      "sha256": "4fd0bfe1747847dbe2e948a9be15e22118ab0bd38b40e39eb8f4e30cc13be0d9",
-      "bytes": 1423
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ef5932394cee7c263465a04961e7331c54db8835aff1fdc762a638c6e1493bd9.relief",
+      "sha256": "ef5932394cee7c263465a04961e7331c54db8835aff1fdc762a638c6e1493bd9",
+      "bytes": 1389
      },
      {
       "columns": 41,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cf99e52e27796c7249d9eab9f9ea879f1bc08539b94c44b714b0d0aab3b02599.relief",
-      "sha256": "cf99e52e27796c7249d9eab9f9ea879f1bc08539b94c44b714b0d0aab3b02599",
-      "bytes": 1430
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/931b5bbb1ec72fdbe7f4148aad8f69f282108c08a229ca4b80a8f18cc23773c2.relief",
+      "sha256": "931b5bbb1ec72fdbe7f4148aad8f69f282108c08a229ca4b80a8f18cc23773c2",
+      "bytes": 1450
      },
      {
       "columns": 43,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7d4d02b9bda3a417f90ceb9e07f43f31154ca385d064dfce50a02144a1702c9f.relief",
-      "sha256": "7d4d02b9bda3a417f90ceb9e07f43f31154ca385d064dfce50a02144a1702c9f",
-      "bytes": 1347
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/37964efaa77632c959d38ad167809c795405d56f22938418ff398e92b92c3d5c.relief",
+      "sha256": "37964efaa77632c959d38ad167809c795405d56f22938418ff398e92b92c3d5c",
+      "bytes": 1367
      }
     ]
    },
@@ -4722,58 +5244,94 @@
     ],
     "variants": [
      {
+      "columns": 28,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/592b18cbe39ffdc631e309d3ae2a1c68f7fb4243b3e93e9d4c80e04b7153facf.relief",
+      "sha256": "592b18cbe39ffdc631e309d3ae2a1c68f7fb4243b3e93e9d4c80e04b7153facf",
+      "bytes": 802
+     },
+     {
+      "columns": 29,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/63ec91abc6351bf9dc0f4fa7480db566a20e396d6d66bcef9e6566cfdfe4df92.relief",
+      "sha256": "63ec91abc6351bf9dc0f4fa7480db566a20e396d6d66bcef9e6566cfdfe4df92",
+      "bytes": 876
+     },
+     {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/10d305108efe4af8f35574736c08efabee229e071cf735cb9eac36e1b9274111.relief",
+      "sha256": "10d305108efe4af8f35574736c08efabee229e071cf735cb9eac36e1b9274111",
+      "bytes": 830
+     },
+     {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0445e864f1a72a7d8a54c8143e5f82cd16ca3c18d3bf9449d7d0e8a989fbf21f.relief",
+      "sha256": "0445e864f1a72a7d8a54c8143e5f82cd16ca3c18d3bf9449d7d0e8a989fbf21f",
+      "bytes": 894
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/65ea1a000a3804c951181fbbb60e99320d68be540cea2c976023a4e128acf59d.relief",
+      "sha256": "65ea1a000a3804c951181fbbb60e99320d68be540cea2c976023a4e128acf59d",
+      "bytes": 879
+     },
+     {
+      "columns": 33,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/25844290413545249b68482d5dbbb70483b824a27f817c5c3d52e1a0d35bdc60.relief",
+      "sha256": "25844290413545249b68482d5dbbb70483b824a27f817c5c3d52e1a0d35bdc60",
+      "bytes": 878
+     },
+     {
       "columns": 34,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ebef978a12c4922feeef782ae356e0f2611671377b107ef2c25c0013008b006f.relief",
-      "sha256": "ebef978a12c4922feeef782ae356e0f2611671377b107ef2c25c0013008b006f",
-      "bytes": 1015
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/eea2d40b90b5db190a8ccfb4dd07007dee0929aadcbd3de4bfa6fae22f742964.relief",
+      "sha256": "eea2d40b90b5db190a8ccfb4dd07007dee0929aadcbd3de4bfa6fae22f742964",
+      "bytes": 894
      },
      {
       "columns": 35,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f6d8a6bbfe513eccc1762747aafb45a099bedc9143cf3631c2a4d1153589fafe.relief",
-      "sha256": "f6d8a6bbfe513eccc1762747aafb45a099bedc9143cf3631c2a4d1153589fafe",
-      "bytes": 964
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/eb71989acbb843ccdd6a9515ca351ca66175361ff39b6ac78ee1775e40e05271.relief",
+      "sha256": "eb71989acbb843ccdd6a9515ca351ca66175361ff39b6ac78ee1775e40e05271",
+      "bytes": 897
      },
      {
       "columns": 36,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b9756b99c3068a0e27654e9d518e77ad597f00140212c7bc41c2bae43f26d946.relief",
-      "sha256": "b9756b99c3068a0e27654e9d518e77ad597f00140212c7bc41c2bae43f26d946",
-      "bytes": 987
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a35c0f2e1199575e17d95e018575691817d10108d7b8039d80e2e5ccc2a14ec9.relief",
+      "sha256": "a35c0f2e1199575e17d95e018575691817d10108d7b8039d80e2e5ccc2a14ec9",
+      "bytes": 903
      },
      {
       "columns": 37,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2946ffc42f2552725db8b6bed7662601e5ed87546254f8ed280ef6310cf4d316.relief",
-      "sha256": "2946ffc42f2552725db8b6bed7662601e5ed87546254f8ed280ef6310cf4d316",
-      "bytes": 1041
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7a21f8cfab1ec999daa1cefb663700ce6f94b982801aab1b3c8dbff51565be41.relief",
+      "sha256": "7a21f8cfab1ec999daa1cefb663700ce6f94b982801aab1b3c8dbff51565be41",
+      "bytes": 973
      },
      {
       "columns": 38,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2c28dc79a71e7bffb7adf7e0c43d2f6c4ae7066744b19a235962acab01faf4ef.relief",
-      "sha256": "2c28dc79a71e7bffb7adf7e0c43d2f6c4ae7066744b19a235962acab01faf4ef",
-      "bytes": 1029
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d6ae71886fb0f018359be382854bcacb35a9003d83fc890c0157b8b7d81a1cb3.relief",
+      "sha256": "d6ae71886fb0f018359be382854bcacb35a9003d83fc890c0157b8b7d81a1cb3",
+      "bytes": 952
      },
      {
       "columns": 39,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f9af0281101d431b7c72488d7250d8be4e7a430a6214112a988eb6feb457b3d1.relief",
-      "sha256": "f9af0281101d431b7c72488d7250d8be4e7a430a6214112a988eb6feb457b3d1",
-      "bytes": 1043
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0541210014a7c0826d8b0a127c8dedafcb5430878185453a30bca256b2f20b91.relief",
+      "sha256": "0541210014a7c0826d8b0a127c8dedafcb5430878185453a30bca256b2f20b91",
+      "bytes": 959
      },
      {
       "columns": 41,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3d6e272b078c20e2411b1c821e1349ea1aed55bd8acddbed8949f5851e244961.relief",
-      "sha256": "3d6e272b078c20e2411b1c821e1349ea1aed55bd8acddbed8949f5851e244961",
-      "bytes": 1095
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e04e2683e2a860fc29d0b324a9ba2ab22955c90575e7f8b8db1bb851e733316f.relief",
+      "sha256": "e04e2683e2a860fc29d0b324a9ba2ab22955c90575e7f8b8db1bb851e733316f",
+      "bytes": 1115
      },
      {
       "columns": 42,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3a072aa976c2604dcabe41255ffb5ef9f9f0176287ef4be6677e5822438ac180.relief",
-      "sha256": "3a072aa976c2604dcabe41255ffb5ef9f9f0176287ef4be6677e5822438ac180",
-      "bytes": 1028
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c249027f9feaa4368c275040392f1291f3dacbc580c9b37d9c1db197f9549aec.relief",
+      "sha256": "c249027f9feaa4368c275040392f1291f3dacbc580c9b37d9c1db197f9549aec",
+      "bytes": 1048
      },
      {
       "columns": 43,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c3b4f8891a3b1349661f220e858da79e10b63a1a9324278fe14424cfe3836d2f.relief",
-      "sha256": "c3b4f8891a3b1349661f220e858da79e10b63a1a9324278fe14424cfe3836d2f",
-      "bytes": 1116
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3965c3e4b9e6cda290cbf00de00c696374ec6ca40d2a16bf59929db4b423f323.relief",
+      "sha256": "3965c3e4b9e6cda290cbf00de00c696374ec6ca40d2a16bf59929db4b423f323",
+      "bytes": 1136
      }
     ]
    },
@@ -4888,57 +5446,57 @@
     "variants": [
      {
       "columns": 17,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4691381aa1778e47d3121eb14612f21a17a155207eafdf85364079de904cad37.relief",
-      "sha256": "4691381aa1778e47d3121eb14612f21a17a155207eafdf85364079de904cad37",
-      "bytes": 669
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c1f562d6958dca0630a360d8cb8f4405a88719cccd8ca6c5665703d1824d9ff1.relief",
+      "sha256": "c1f562d6958dca0630a360d8cb8f4405a88719cccd8ca6c5665703d1824d9ff1",
+      "bytes": 629
      },
      {
       "columns": 19,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8b0d913d1d39c8a9dfaf954fcbd39c7d69219e2ecb985e51c7add970d9a166eb.relief",
-      "sha256": "8b0d913d1d39c8a9dfaf954fcbd39c7d69219e2ecb985e51c7add970d9a166eb",
-      "bytes": 682
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8c93161098175d6b7bc96afff335ec57cc861a79be16cc3faa138880fa256b95.relief",
+      "sha256": "8c93161098175d6b7bc96afff335ec57cc861a79be16cc3faa138880fa256b95",
+      "bytes": 648
      },
      {
       "columns": 21,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1cb7700251f35dfff6041d9f3c3d74e34a011822233a38e6b03d75bcda0c56e0.relief",
-      "sha256": "1cb7700251f35dfff6041d9f3c3d74e34a011822233a38e6b03d75bcda0c56e0",
-      "bytes": 706
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/d25f5f3f83ca13247859e0d14a8f6c8d9d18c1d6424866c877c975003c7aa599.relief",
+      "sha256": "d25f5f3f83ca13247859e0d14a8f6c8d9d18c1d6424866c877c975003c7aa599",
+      "bytes": 663
      },
      {
       "columns": 22,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/54e8f431d41de6bfe662bde0c1b1ef844891c34efa56c9b5957c1af0697ab65e.relief",
-      "sha256": "54e8f431d41de6bfe662bde0c1b1ef844891c34efa56c9b5957c1af0697ab65e",
-      "bytes": 701
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/464556c8b8183cb3e5f8e098e3ea71eb4975bb6a965cf57ae397e693134770d5.relief",
+      "sha256": "464556c8b8183cb3e5f8e098e3ea71eb4975bb6a965cf57ae397e693134770d5",
+      "bytes": 684
      },
      {
       "columns": 23,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/42084880892e141431184917edbcb28992b26c1bb1b6d5a45ab025ffc2ab85d1.relief",
-      "sha256": "42084880892e141431184917edbcb28992b26c1bb1b6d5a45ab025ffc2ab85d1",
-      "bytes": 719
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/94f4b4639a6e357fd08b1741a18f77e3aded52ef2e3c741aa15b9e75ecd67b5e.relief",
+      "sha256": "94f4b4639a6e357fd08b1741a18f77e3aded52ef2e3c741aa15b9e75ecd67b5e",
+      "bytes": 703
      },
      {
       "columns": 24,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/69cbfe1d6802d694812aa9a68406b68cfb2b1572f940a5805db2df30ca054a5d.relief",
-      "sha256": "69cbfe1d6802d694812aa9a68406b68cfb2b1572f940a5805db2df30ca054a5d",
-      "bytes": 711
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b30cf108be83af74ce11004abe735d221789a47c1a7ff2a583a3d76f5e289fce.relief",
+      "sha256": "b30cf108be83af74ce11004abe735d221789a47c1a7ff2a583a3d76f5e289fce",
+      "bytes": 701
      },
      {
       "columns": 25,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/85e33b9c295ec424b427bf29ef125d6cbdc82ac8a5e8c572892c5c7cf9cd427c.relief",
-      "sha256": "85e33b9c295ec424b427bf29ef125d6cbdc82ac8a5e8c572892c5c7cf9cd427c",
-      "bytes": 704
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/988112a7afb819b14e74d3501324713c29f1b64f7f6234218b5dd707da0a71d0.relief",
+      "sha256": "988112a7afb819b14e74d3501324713c29f1b64f7f6234218b5dd707da0a71d0",
+      "bytes": 724
      },
      {
       "columns": 26,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6e4e0112885609671a274a969dcd26edba08d3a78d1d8c1643452b3de935cdba.relief",
-      "sha256": "6e4e0112885609671a274a969dcd26edba08d3a78d1d8c1643452b3de935cdba",
-      "bytes": 685
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c211e3695bb51232fe774681bcb2230012e9d479109c3980729aecc464758aea.relief",
+      "sha256": "c211e3695bb51232fe774681bcb2230012e9d479109c3980729aecc464758aea",
+      "bytes": 704
      },
      {
       "columns": 27,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/646c06956302203090fcfb185cb3f2b8183eac7aba15d0b95ee2bdad96890ab9.relief",
-      "sha256": "646c06956302203090fcfb185cb3f2b8183eac7aba15d0b95ee2bdad96890ab9",
-      "bytes": 761
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4651c1f89d0122c06dc24c701f8d30f28359208025d5de946c6f4dc534a8472c.relief",
+      "sha256": "4651c1f89d0122c06dc24c701f8d30f28359208025d5de946c6f4dc534a8472c",
+      "bytes": 779
      }
     ]
    },
@@ -5128,75 +5686,75 @@
     "variants": [
      {
       "columns": 24,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2df850367d9b20ab8f345324f44118b2a121bdaf86f3ac60a4e6ae02a6a37489.relief",
-      "sha256": "2df850367d9b20ab8f345324f44118b2a121bdaf86f3ac60a4e6ae02a6a37489",
-      "bytes": 776
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/fd676cab1e4e214b7165b048849f5cb51d63cd2a622d46e6f650092746ecd212.relief",
+      "sha256": "fd676cab1e4e214b7165b048849f5cb51d63cd2a622d46e6f650092746ecd212",
+      "bytes": 794
      },
      {
       "columns": 25,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/09a0bcb899cee536c4c6dc93c6145973d1dbe603a08209d8ba00aac005f1e1b7.relief",
-      "sha256": "09a0bcb899cee536c4c6dc93c6145973d1dbe603a08209d8ba00aac005f1e1b7",
-      "bytes": 819
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/de1861947291dcc652755a0908d5e91a808990b855b54729b364c0baf5717efd.relief",
+      "sha256": "de1861947291dcc652755a0908d5e91a808990b855b54729b364c0baf5717efd",
+      "bytes": 792
      },
      {
       "columns": 27,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8b6b9f7f4981ff8eb1b5fe99193632a1790d5c5db10f813333ba5151a6f6cefe.relief",
-      "sha256": "8b6b9f7f4981ff8eb1b5fe99193632a1790d5c5db10f813333ba5151a6f6cefe",
-      "bytes": 793
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0319733ac654001112773ddfc3f89022156856820a7206269cf79dd4d85d6834.relief",
+      "sha256": "0319733ac654001112773ddfc3f89022156856820a7206269cf79dd4d85d6834",
+      "bytes": 773
      },
      {
       "columns": 29,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/da8482ed581cda596c055e1ab46d530ffcc2fd5f82423f58bd1630ba0b6f0cf7.relief",
-      "sha256": "da8482ed581cda596c055e1ab46d530ffcc2fd5f82423f58bd1630ba0b6f0cf7",
-      "bytes": 853
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/76343d111d8b38effc1f16e7f9d76a766e29fcf2d2caa55a68f5f3db9da158dc.relief",
+      "sha256": "76343d111d8b38effc1f16e7f9d76a766e29fcf2d2caa55a68f5f3db9da158dc",
+      "bytes": 835
      },
      {
       "columns": 30,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b66392c24e515bd5338c158c061ba45a0d4e7be7980b99b95e97e3353787e738.relief",
-      "sha256": "b66392c24e515bd5338c158c061ba45a0d4e7be7980b99b95e97e3353787e738",
-      "bytes": 832
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4bf0353e90bd4cbd666cb104fa4bf7e649064d427c6f023380582603d10d990b.relief",
+      "sha256": "4bf0353e90bd4cbd666cb104fa4bf7e649064d427c6f023380582603d10d990b",
+      "bytes": 810
      },
      {
       "columns": 31,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/237f17e3be27ade4f21ac8d9319977fa8dc0e7a66864a8151fd1f5066171b35e.relief",
-      "sha256": "237f17e3be27ade4f21ac8d9319977fa8dc0e7a66864a8151fd1f5066171b35e",
-      "bytes": 886
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/fb069f2b696c6eb2628d519d5f25860faec13947efe2c7757f9752db671a5f62.relief",
+      "sha256": "fb069f2b696c6eb2628d519d5f25860faec13947efe2c7757f9752db671a5f62",
+      "bytes": 868
      },
      {
       "columns": 32,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/67481f45d2c7f0738ee9d106bb963fc3a9621887ced218d57a98bca98ea8298f.relief",
-      "sha256": "67481f45d2c7f0738ee9d106bb963fc3a9621887ced218d57a98bca98ea8298f",
-      "bytes": 870
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e591c61b4df66cdcf0a728cd1531c279012a6caad3a338ad76390dabded1e539.relief",
+      "sha256": "e591c61b4df66cdcf0a728cd1531c279012a6caad3a338ad76390dabded1e539",
+      "bytes": 844
      },
      {
       "columns": 33,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c426cd9b14efca1a9d42a6849001507efb676d8d376c1f4355f1bc7acbf21010.relief",
-      "sha256": "c426cd9b14efca1a9d42a6849001507efb676d8d376c1f4355f1bc7acbf21010",
-      "bytes": 873
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/776a4011b4309d23791ee44f7d1fc4b9da866ba39eb45243d9a8cd273277c32f.relief",
+      "sha256": "776a4011b4309d23791ee44f7d1fc4b9da866ba39eb45243d9a8cd273277c32f",
+      "bytes": 851
      },
      {
       "columns": 34,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/0c9047c015dae09952ddc8bd6c5086ba50015998fa92b486d9d5f21a6db28ca9.relief",
-      "sha256": "0c9047c015dae09952ddc8bd6c5086ba50015998fa92b486d9d5f21a6db28ca9",
-      "bytes": 900
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cf58ba12c1b7a8f946c82a8cd9aab48a3d0a3eccea22735c950cb953ebb9a426.relief",
+      "sha256": "cf58ba12c1b7a8f946c82a8cd9aab48a3d0a3eccea22735c950cb953ebb9a426",
+      "bytes": 867
      },
      {
       "columns": 35,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/dd17fa113554c543257f29074d0ec1dd93cfdb6e3d02a448f90aad76a4cb055b.relief",
-      "sha256": "dd17fa113554c543257f29074d0ec1dd93cfdb6e3d02a448f90aad76a4cb055b",
-      "bytes": 903
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3f930cbf2606b5bbf6ccaf1d906ce6fb3c168cdcfd105e7e0d9eebb1a3fe8cd4.relief",
+      "sha256": "3f930cbf2606b5bbf6ccaf1d906ce6fb3c168cdcfd105e7e0d9eebb1a3fe8cd4",
+      "bytes": 923
      },
      {
       "columns": 36,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f26c1f222ef74591334a9d80efb26a5441d6e48398ebb7e89a902830ad77d05d.relief",
-      "sha256": "f26c1f222ef74591334a9d80efb26a5441d6e48398ebb7e89a902830ad77d05d",
-      "bytes": 848
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cb507eed0bea53213ce0dc47d6ef7d0db92e043bd7c19c88e40c2122527d48bb.relief",
+      "sha256": "cb507eed0bea53213ce0dc47d6ef7d0db92e043bd7c19c88e40c2122527d48bb",
+      "bytes": 866
      },
      {
       "columns": 37,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/c454d277a79e021f527b600cb6bb49cc1042e2f690904d8e348eee48bbe59158.relief",
-      "sha256": "c454d277a79e021f527b600cb6bb49cc1042e2f690904d8e348eee48bbe59158",
-      "bytes": 928
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3bd67fd1230ebab708be309b2c912ea37640a693b7cf48ed9172b4031728c639.relief",
+      "sha256": "3bd67fd1230ebab708be309b2c912ea37640a693b7cf48ed9172b4031728c639",
+      "bytes": 948
      }
     ]
    },
@@ -5310,70 +5868,106 @@
     ],
     "variants": [
      {
+      "columns": 30,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/67c2ea23c69e42e3a0a9b30183eaeba94e12c3072c7bcf97d305cfc19d3892fb.relief",
+      "sha256": "67c2ea23c69e42e3a0a9b30183eaeba94e12c3072c7bcf97d305cfc19d3892fb",
+      "bytes": 1089
+     },
+     {
+      "columns": 31,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/b4b66245e983a3a0f304e98a7823cfce6114e4a16c409152e4381c6eef1118c8.relief",
+      "sha256": "b4b66245e983a3a0f304e98a7823cfce6114e4a16c409152e4381c6eef1118c8",
+      "bytes": 1215
+     },
+     {
+      "columns": 32,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ddfffec7fff331d39cef6c68d08a32d96aa228cfe788484fad1dc0c1abd3b345.relief",
+      "sha256": "ddfffec7fff331d39cef6c68d08a32d96aa228cfe788484fad1dc0c1abd3b345",
+      "bytes": 1201
+     },
+     {
+      "columns": 33,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/565832dca74f432ef01c6b90e474da455c0d9e423dda8a2bacac215ef5415d81.relief",
+      "sha256": "565832dca74f432ef01c6b90e474da455c0d9e423dda8a2bacac215ef5415d81",
+      "bytes": 1179
+     },
+     {
+      "columns": 34,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a8b1a54f04772be6e51ca2562d739dcadd1d0d10fb16a5d365568e1aebaf367b.relief",
+      "sha256": "a8b1a54f04772be6e51ca2562d739dcadd1d0d10fb16a5d365568e1aebaf367b",
+      "bytes": 1210
+     },
+     {
       "columns": 35,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/8a72dc067bc3cd17960955b0025545bddb8623bc5fcca926ccdb794910835c2c.relief",
-      "sha256": "8a72dc067bc3cd17960955b0025545bddb8623bc5fcca926ccdb794910835c2c",
-      "bytes": 1206
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/5c1a9252cb0ebe1319a105440ff355cb3e7a26a81ea678095bc11b76ba37a415.relief",
+      "sha256": "5c1a9252cb0ebe1319a105440ff355cb3e7a26a81ea678095bc11b76ba37a415",
+      "bytes": 1195
+     },
+     {
+      "columns": 36,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/852dee55e29fd9af50b166925c527435287c6e9a3883d28bd1f9929192f137ed.relief",
+      "sha256": "852dee55e29fd9af50b166925c527435287c6e9a3883d28bd1f9929192f137ed",
+      "bytes": 1149
      },
      {
       "columns": 37,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/624fd61af299d5462d3aa0c28f9fd3d63a73098649be49a544d532a8dfe80df8.relief",
-      "sha256": "624fd61af299d5462d3aa0c28f9fd3d63a73098649be49a544d532a8dfe80df8",
-      "bytes": 1273
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/26c714a922535aa31f863c6116ea7865d02f2e17cace8ce8440d78bc72ce3904.relief",
+      "sha256": "26c714a922535aa31f863c6116ea7865d02f2e17cace8ce8440d78bc72ce3904",
+      "bytes": 1263
      },
      {
       "columns": 38,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/a92a144816b1c2cb9e60e31a116c7148941b2ff9699c65cad6a0da12804ccd93.relief",
-      "sha256": "a92a144816b1c2cb9e60e31a116c7148941b2ff9699c65cad6a0da12804ccd93",
-      "bytes": 1357
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/be603f96a6da7be0baeb230ee4fff5937e5cd037e917743c961c74c3267cfa36.relief",
+      "sha256": "be603f96a6da7be0baeb230ee4fff5937e5cd037e917743c961c74c3267cfa36",
+      "bytes": 1312
      },
      {
       "columns": 39,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/fbbff84541347363646427e09a3c60d1307486d378ab7d4e8f9171e95ab16d0d.relief",
-      "sha256": "fbbff84541347363646427e09a3c60d1307486d378ab7d4e8f9171e95ab16d0d",
-      "bytes": 1315
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/592755622d6b5302d095004deb6a3fe19376d51265ceb1e9527cbfe819ec68ba.relief",
+      "sha256": "592755622d6b5302d095004deb6a3fe19376d51265ceb1e9527cbfe819ec68ba",
+      "bytes": 1286
      },
      {
       "columns": 40,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7a7e871f5118a9fec927751b170af9abf84819cb615ecf0eec7559f515651a78.relief",
-      "sha256": "7a7e871f5118a9fec927751b170af9abf84819cb615ecf0eec7559f515651a78",
-      "bytes": 1332
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/59c57c02baad810e38cd3c79aa83924d69e809fb8fea1ab700f1658132296f01.relief",
+      "sha256": "59c57c02baad810e38cd3c79aa83924d69e809fb8fea1ab700f1658132296f01",
+      "bytes": 1297
      },
      {
       "columns": 41,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/648727351623345ba8bafec73d6219ac88c768197b1d84d5a0ff61b82e5eeaae.relief",
-      "sha256": "648727351623345ba8bafec73d6219ac88c768197b1d84d5a0ff61b82e5eeaae",
-      "bytes": 1353
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/28c3b17b7efe087c5864ae05e1146d47d9d4aacc0afda3eea4c3704a07b06467.relief",
+      "sha256": "28c3b17b7efe087c5864ae05e1146d47d9d4aacc0afda3eea4c3704a07b06467",
+      "bytes": 1330
      },
      {
       "columns": 42,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1bd034b528d160b65e6bb7fb333d8a726c7a7e4047c6e5c05897855cba52febd.relief",
-      "sha256": "1bd034b528d160b65e6bb7fb333d8a726c7a7e4047c6e5c05897855cba52febd",
-      "bytes": 1319
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/70d69514fd14db34b2aaf4ae2556205a188fd7a627abdde7c3aa472d7d32b977.relief",
+      "sha256": "70d69514fd14db34b2aaf4ae2556205a188fd7a627abdde7c3aa472d7d32b977",
+      "bytes": 1293
      },
      {
       "columns": 43,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/604bc766e200ab559aa166ada9a166d5b7bc6d806e33e0668f0a35e10709a76f.relief",
-      "sha256": "604bc766e200ab559aa166ada9a166d5b7bc6d806e33e0668f0a35e10709a76f",
-      "bytes": 1394
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/66891a4dc35ab299e28adf63e2ed7892343428000dd218a828b4a4458074dff2.relief",
+      "sha256": "66891a4dc35ab299e28adf63e2ed7892343428000dd218a828b4a4458074dff2",
+      "bytes": 1415
      },
      {
       "columns": 44,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/cf1ec3a69a0bd7aa29593655fab386d6a8f05cbf697ff8bb59f996024cd2bbb9.relief",
-      "sha256": "cf1ec3a69a0bd7aa29593655fab386d6a8f05cbf697ff8bb59f996024cd2bbb9",
-      "bytes": 1370
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/40b52564de091a5eeb5b1ce730b4ca23fa8ae05c76643462c9cfd3cbe5c34a45.relief",
+      "sha256": "40b52564de091a5eeb5b1ce730b4ca23fa8ae05c76643462c9cfd3cbe5c34a45",
+      "bytes": 1390
      },
      {
       "columns": 45,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/227c79773938ad84b616e4d2b76f3c04bd38793a5a298c6d5318e3771fc0c81f.relief",
-      "sha256": "227c79773938ad84b616e4d2b76f3c04bd38793a5a298c6d5318e3771fc0c81f",
-      "bytes": 1348
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/44af13a54ade20c3459804c671e96a48559fc7272acce342afd0711e7b0a1c81.relief",
+      "sha256": "44af13a54ade20c3459804c671e96a48559fc7272acce342afd0711e7b0a1c81",
+      "bytes": 1368
      },
      {
       "columns": 46,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/10ece747628f0a14391326e38bdc8c660dd0553ffce8fdd1525bec58e55598df.relief",
-      "sha256": "10ece747628f0a14391326e38bdc8c660dd0553ffce8fdd1525bec58e55598df",
-      "bytes": 1463
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1b97a4296b99c36e6898b878ed3bd9e033e0956700510f2fce99f8ea41367ac5.relief",
+      "sha256": "1b97a4296b99c36e6898b878ed3bd9e033e0956700510f2fce99f8ea41367ac5",
+      "bytes": 1484
      }
     ]
    },
@@ -5498,57 +6092,57 @@
     "variants": [
      {
       "columns": 13,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/2dac0cd55af8370a9d94ca758839c624833fedb75336ed2d4cd806ca4a855d0f.relief",
-      "sha256": "2dac0cd55af8370a9d94ca758839c624833fedb75336ed2d4cd806ca4a855d0f",
-      "bytes": 641
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/9e0957797edc0a4ca6b9f9712593553fc72a33f15e6341c9619fd9d15d434bf3.relief",
+      "sha256": "9e0957797edc0a4ca6b9f9712593553fc72a33f15e6341c9619fd9d15d434bf3",
+      "bytes": 628
      },
      {
       "columns": 14,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/25af84bcba48eadbdb7a772d8f7415451d90a65071860b2a96fed5c4534312a4.relief",
-      "sha256": "25af84bcba48eadbdb7a772d8f7415451d90a65071860b2a96fed5c4534312a4",
-      "bytes": 635
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/46d0637206b4040275586150e69d237aac4b479e70a877d3303e6861451a4b83.relief",
+      "sha256": "46d0637206b4040275586150e69d237aac4b479e70a877d3303e6861451a4b83",
+      "bytes": 620
      },
      {
       "columns": 15,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/74f9cbc113235117e67e562a39657eb922d0a87b80971a7361d248d7062b88f9.relief",
-      "sha256": "74f9cbc113235117e67e562a39657eb922d0a87b80971a7361d248d7062b88f9",
-      "bytes": 641
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/6ad1c61ddf55bb6f63ac38b1c8d7b724dd81fd7bba4765b80446c1f58d521d34.relief",
+      "sha256": "6ad1c61ddf55bb6f63ac38b1c8d7b724dd81fd7bba4765b80446c1f58d521d34",
+      "bytes": 630
      },
      {
       "columns": 16,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ada9087f915dc2e04833842f89f653cfdea9a481b57e28255b75af9e6b7f03e3.relief",
-      "sha256": "ada9087f915dc2e04833842f89f653cfdea9a481b57e28255b75af9e6b7f03e3",
-      "bytes": 635
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e10795de1247be220b47376123af59baa69c54acadaa336533ff3af9f732abd1.relief",
+      "sha256": "e10795de1247be220b47376123af59baa69c54acadaa336533ff3af9f732abd1",
+      "bytes": 621
      },
      {
       "columns": 17,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/4415c186d0cd19f453f3bb7536dc6a0540aac69fccfbfb0567bd0c9f154c3ef2.relief",
-      "sha256": "4415c186d0cd19f453f3bb7536dc6a0540aac69fccfbfb0567bd0c9f154c3ef2",
-      "bytes": 687
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/513961506de1bb10c2f9f3000ee8ab1450b61bb14761261e8880b9765bcbfc0a.relief",
+      "sha256": "513961506de1bb10c2f9f3000ee8ab1450b61bb14761261e8880b9765bcbfc0a",
+      "bytes": 694
      },
      {
       "columns": 18,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7ea79d51826d13a6a0200a2d6265b40de0cd79cad01f33f1cd4308bcb7437da4.relief",
-      "sha256": "7ea79d51826d13a6a0200a2d6265b40de0cd79cad01f33f1cd4308bcb7437da4",
-      "bytes": 669
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7f2df93656c7367c226cb25eef5f7a2f4df3c92bbb0b320980d85574495282ff.relief",
+      "sha256": "7f2df93656c7367c226cb25eef5f7a2f4df3c92bbb0b320980d85574495282ff",
+      "bytes": 660
      },
      {
       "columns": 19,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7809c00e9440aac1d4fb617bbc401f21e9f635f5fdfa8e4974b3cc58d2d5a0c6.relief",
-      "sha256": "7809c00e9440aac1d4fb617bbc401f21e9f635f5fdfa8e4974b3cc58d2d5a0c6",
-      "bytes": 681
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/1a5699ae89c94b55cc7b62a10a963106e1006ec8a6391575f24860f5c9549cbd.relief",
+      "sha256": "1a5699ae89c94b55cc7b62a10a963106e1006ec8a6391575f24860f5c9549cbd",
+      "bytes": 699
      },
      {
       "columns": 20,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/80d8ea3e675b1fdeed7e3298447540fce2744970994fd0e193e8715a1775a2a3.relief",
-      "sha256": "80d8ea3e675b1fdeed7e3298447540fce2744970994fd0e193e8715a1775a2a3",
-      "bytes": 662
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/96944dccdaa954aa9be5d048754eb1422afd51f6c618285a399b640b507a7382.relief",
+      "sha256": "96944dccdaa954aa9be5d048754eb1422afd51f6c618285a399b640b507a7382",
+      "bytes": 680
      },
      {
       "columns": 21,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/73855cd2eebd105e7cee12bb48aa4fc5e1445ac8b3b34db8d93a31c400a7b471.relief",
-      "sha256": "73855cd2eebd105e7cee12bb48aa4fc5e1445ac8b3b34db8d93a31c400a7b471",
-      "bytes": 711
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f6dea3ec1e693a6ca09740b11972786cd392b21c30f70898a1bf7122901ea1b8.relief",
+      "sha256": "f6dea3ec1e693a6ca09740b11972786cd392b21c30f70898a1bf7122901ea1b8",
+      "bytes": 727
      }
     ]
    },
@@ -5669,28 +6263,52 @@
     ],
     "variants": [
      {
+      "columns": 13,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e977f429585bbb10c0cc8f1db0e60925d04d498dc2ce90c291b17517eb1af1f6.relief",
+      "sha256": "e977f429585bbb10c0cc8f1db0e60925d04d498dc2ce90c291b17517eb1af1f6",
+      "bytes": 657
+     },
+     {
+      "columns": 14,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/7ae49aff9614735410c17c6a28def4a8481c6f5b9af59e9876b08c5c72ebea0a.relief",
+      "sha256": "7ae49aff9614735410c17c6a28def4a8481c6f5b9af59e9876b08c5c72ebea0a",
+      "bytes": 651
+     },
+     {
+      "columns": 15,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/da557bf056f538b553919a9031bd05a95d28bf068302763c120ee070b1676478.relief",
+      "sha256": "da557bf056f538b553919a9031bd05a95d28bf068302763c120ee070b1676478",
+      "bytes": 660
+     },
+     {
+      "columns": 16,
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/3aa0c35d6c093ff30f22bb92f6f4bd0e6ba29e4ea9221c3ee0250e4483bd4ce8.relief",
+      "sha256": "3aa0c35d6c093ff30f22bb92f6f4bd0e6ba29e4ea9221c3ee0250e4483bd4ce8",
+      "bytes": 693
+     },
+     {
       "columns": 17,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e31319908a471435e7a229878fd374b963ddab1c73cb7e592bc6df5321308d07.relief",
-      "sha256": "e31319908a471435e7a229878fd374b963ddab1c73cb7e592bc6df5321308d07",
-      "bytes": 683
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f26c236a4541feccab53bb2d812042799c30c1d88b7de25856d58541c7a67ae5.relief",
+      "sha256": "f26c236a4541feccab53bb2d812042799c30c1d88b7de25856d58541c7a67ae5",
+      "bytes": 702
      },
      {
       "columns": 18,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/bde6246e762f0e21039e438c8a10a14596b1f90cba031ca4396235e55fc5a054.relief",
-      "sha256": "bde6246e762f0e21039e438c8a10a14596b1f90cba031ca4396235e55fc5a054",
-      "bytes": 712
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ab5e63e1890f43326aca7f93ad7888e0bac68c04d339be20db2ab68ee6d0272e.relief",
+      "sha256": "ab5e63e1890f43326aca7f93ad7888e0bac68c04d339be20db2ab68ee6d0272e",
+      "bytes": 732
      },
      {
       "columns": 19,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/db226f1d2de9dcb2991b89a9176c0b3e406a3f08509812a6a923423fe59575ff.relief",
-      "sha256": "db226f1d2de9dcb2991b89a9176c0b3e406a3f08509812a6a923423fe59575ff",
-      "bytes": 714
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/ba7918df97effc39a4133808574f8b0cef272aae467bf4518f4568b10f5c920e.relief",
+      "sha256": "ba7918df97effc39a4133808574f8b0cef272aae467bf4518f4568b10f5c920e",
+      "bytes": 732
      },
      {
       "columns": 20,
-      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/e21f506da575dc3493aabccc42d896e61ffdd1ff69265c46935b55014d16ebdf.relief",
-      "sha256": "e21f506da575dc3493aabccc42d896e61ffdd1ff69265c46935b55014d16ebdf",
-      "bytes": 733
+      "url": "https://raw.githubusercontent.com/louis-e/arnis/building-entries-data/files/f1df8ea93d9540143c005578d31e75f78a0e6ad2c271c2a6949d0ee244c3370e.relief",
+      "sha256": "f1df8ea93d9540143c005578d31e75f78a0e6ad2c271c2a6949d0ee244c3370e",
+      "bytes": 752
      }
     ]
    },
