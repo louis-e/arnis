@@ -1,5 +1,4 @@
-//! In a piece of a job, the elements its entries replace as the job's single run holds them, so
-//! every piece judges an entry alike whichever builds first.
+//! A piece's view of what its entries replace: the job's single run's, the same in every piece.
 
 use super::list::Entries;
 use crate::args::Args;
@@ -12,6 +11,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 type ElementKey = (&'static str, u64);
+
+/// Past its own blocks (28) for trees kept off them; a piece this far still has their ground.
+const ENTRY_REACH: i32 = 64;
+const _: () = assert!(
+    ENTRY_REACH >= crate::landmarks::FAR_FROM_BUILDING && ENTRY_REACH >= super::relief::REACH
+);
 
 /// Whether the list replaces an element, in a piece of a job whose coordinator held the list.
 pub fn listed_in_piece() -> Option<impl Fn(&str, u64) -> bool> {
@@ -116,8 +121,7 @@ impl Job {
         }
     }
 
-    /// Whether an entry on `replaced` can put a block in the piece's own rect: none lies farther
-    /// from its outlines' box than a piece builds past its rect.
+    /// Whether an entry on `replaced` lies within `ENTRY_REACH` of the piece's own rect.
     pub fn reaches(&self, replaced: &[&ProcessedElement]) -> bool {
         let mut points = replaced.iter().flat_map(|e| match e {
             ProcessedElement::Node(n) => vec![(n.x, n.z)],
@@ -133,7 +137,7 @@ impl Job {
         let (x0, x1, z0, z1) = points.fold((x, x, z, z), |b, (x, z)| {
             (b.0.min(x), b.1.max(x), b.2.min(z), b.3.max(z))
         });
-        let h = crate::one_world::PIECE_HALO_BLOCKS;
+        let h = ENTRY_REACH;
         let own = &self.own;
         x1 + h >= own.min_x()
             && x0 - h <= own.max_x()

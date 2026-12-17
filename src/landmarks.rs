@@ -1429,6 +1429,8 @@ pub struct LandmarkPlacement {
     /// World XZ the model anchor is pinned to.
     world_x: i32,
     world_z: i32,
+    /// The layer it stands on where its job settled one, else read from the ground here.
+    base_y: Option<i32>,
 }
 
 #[derive(Default)]
@@ -1617,6 +1619,7 @@ pub fn prescan(
             landmark,
             world_x,
             world_z,
+            base_y: None,
         };
         suppressed.extend(suppressed_by(&placement, elements, args));
         placements.push(placement);
@@ -2240,6 +2243,12 @@ impl LandmarkPrescan {
         self.placements.len()
     }
 
+    /// The layer each placement stands on where its job settled one.
+    #[cfg(test)]
+    pub(crate) fn bases(&self) -> Vec<Option<i32>> {
+        self.placements.iter().map(|p| p.base_y).collect()
+    }
+
     /// Stamp `indices` (ascending), after ground generation so terrain Y is final.
     pub fn place(&self, editor: &mut WorldEditor, args: &Args, indices: &[usize]) {
         if indices.is_empty() || !editor.place_prop(crate::structures::Prop::Landmark) {
@@ -2284,6 +2293,8 @@ pub(crate) struct ReadyDrawing {
     origin: [i32; 3],
     world: (i32, i32),
     suppressed: HashSet<(&'static str, u64)>,
+    /// The layer it stands on, where its job settled one.
+    pub base: Option<i32>,
 }
 
 /// Whether this run's world can hold a block the generator's table lacks: a Java world for
@@ -2314,7 +2325,7 @@ const FOOTING_SAMPLES: usize = 512;
 const MOST_BEYOND_PERCENT: usize = 15;
 const NEAR_BUILDING: i32 = 6;
 /// No drawn column lies farther from the building's box.
-const FAR_FROM_BUILDING: i32 = 24;
+pub(crate) const FAR_FROM_BUILDING: i32 = 24;
 
 impl RunDrawing {
     /// Reads a drawing's file without naming a block beyond the table; an error refuses it.
@@ -2452,6 +2463,22 @@ static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept {
 });
 
 impl ReadyDrawing {
+    /// The layer it stands on over `ground`, read as `base_ground_y` reads it on placing.
+    pub(crate) fn base_on(&self, ground: &dyn Fn(i32, i32) -> i32, args: &Args) -> i32 {
+        let laid = Laid {
+            quarters: quarter_turns(self.turn, args.rotation).unwrap_or(0),
+            origin: self.origin,
+            world: self.world,
+        };
+        let cells = self.run.footing.iter();
+        let mut levels: Vec<i32> = cells
+            .map(|&(x, z)| laid.to_world(i32::from(x), i32::from(z)))
+            .map(|(x, z)| ground(x, z))
+            .collect();
+        levels.sort_unstable();
+        (levels[levels.len() / 2] + 1).max(crate::world_editor::min_y() + 2)
+    }
+
     /// A file as read for its origin: the footing hangs on the layer on the ground.
     fn file_key(&self) -> String {
         format!("{} {:?}", self.sha256, self.origin)
@@ -2486,11 +2513,13 @@ impl Kept {
         let (key, file_key) = (ready.key(), ready.file_key());
         let r = ready;
         let (world_x, world_z) = r.world;
+        let base_y = r.base;
         if let Some(&(_, landmark)) = self.landmarks.iter().find(|(k, _)| *k == key) {
             return LandmarkPlacement {
                 landmark,
                 world_x,
                 world_z,
+                base_y,
             };
         }
         let run = match self.files.iter().find(|(k, _)| *k == file_key) {
@@ -2537,6 +2566,7 @@ impl Kept {
             landmark,
             world_x,
             world_z,
+            base_y,
         }
     }
 }
@@ -2628,6 +2658,7 @@ impl LandmarkPrescan {
             origin: d.origin,
             world,
             suppressed,
+            base: None,
         };
         let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         if !kept.has_room(&ready, MAX_KEPT) {
@@ -2711,7 +2742,9 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
         }
     };
 
-    let base_y = base_ground_y(editor, args, placement);
+    let base_y = placement
+        .base_y
+        .unwrap_or_else(|| base_ground_y(editor, args, placement));
     let rotate_props: fn(&Value, u8) -> Value = match landmark.model {
         Source::Drawing { .. } => rotate_drawing_props,
         _ => rotate_props,
@@ -3688,6 +3721,7 @@ mod tests {
             landmark: pool,
             world_x: 0,
             world_z: 0,
+            base_y: None,
         };
         let samples: Vec<(i32, i32)> = ground_samples(&placement, &args).collect();
         assert!(!samples.is_empty());
@@ -3705,6 +3739,7 @@ mod tests {
             landmark: plain,
             world_x: 0,
             world_z: 0,
+            base_y: None,
         };
         assert_eq!(ground_samples(&placement, &args).count(), 17 * 17);
     }
@@ -3732,6 +3767,7 @@ mod tests {
                 landmark: l,
                 world_x: 100,
                 world_z: -40,
+                base_y: None,
             };
             let turn = l.turn.unwrap_or_default();
             for rotation in [turn, turn + 2.9, turn - 3.0] {
@@ -3939,6 +3975,7 @@ mod tests {
                     landmark: l,
                     world_x,
                     world_z,
+                    base_y: None,
                 };
                 let (wx, wz) =
                     to_world_xz(&placement, &args, f64::from(mx) + 0.5, f64::from(mz) + 0.5);
@@ -4198,6 +4235,7 @@ mod tests {
                         landmark: l,
                         world_x: 1030,
                         world_z: 1020,
+                        base_y: None,
                     };
                     let regions = held_regions(&placement, &args, &model);
                     let held = |x: i32, z: i32| regions.contains(&(x >> 9, z >> 9));
@@ -4251,6 +4289,7 @@ mod tests {
                 landmark: l,
                 world_x,
                 world_z,
+                base_y: None,
             };
             let ground: HashSet<(i32, i32)> = model
                 .voxels
@@ -4300,6 +4339,7 @@ mod tests {
             landmark: l,
             world_x: 100,
             world_z: 100,
+            base_y: None,
         };
         let bbox = XZBBox::rect_from_min_max(0, 0, 200, 200).unwrap();
         let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
@@ -4387,6 +4427,7 @@ mod tests {
                 landmark: l,
                 world_x: 0,
                 world_z: 0,
+                base_y: None,
             };
             let mut editor =
                 WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
@@ -4442,6 +4483,7 @@ mod tests {
                 landmark: l,
                 world_x: 0,
                 world_z: 0,
+                base_y: None,
             };
             let mut editor =
                 WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
@@ -4533,6 +4575,7 @@ mod tests {
                 landmark: l,
                 world_x: 0,
                 world_z: 0,
+                base_y: None,
             };
             for scale in [1.0, 2.0] {
                 let args = Args::parse_from([

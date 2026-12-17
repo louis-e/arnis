@@ -23,6 +23,9 @@ const DEPTH: std::ops::RangeInclusive<i32> = -8..=12;
 const MAX_MARGIN: usize = 4;
 /// Most a column's plane may stand off its line, in cells.
 const MAX_JOG: i32 = 8;
+/// Farthest a relief's block stands out from its wall's line: its outermost layer, plane and jog.
+pub(super) const REACH: i32 = *DEPTH.end() + 2 * MAX_JOG;
+const _: () = assert!(REACH >= MAX_MARGIN as i32);
 const MAX_PARTS: usize = 16;
 const MAX_PART: [usize; 3] = [64, 256, 64];
 /// Most rows over the ground a raised part reaches.

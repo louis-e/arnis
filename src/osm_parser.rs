@@ -1298,8 +1298,7 @@ pub fn parse_osm_data(
     let mut repeated_outers: FnvHashSet<u64> = FnvHashSet::default();
 
     let mut processed_elements: Vec<ProcessedElement> = Vec::new();
-    // In a piece of a job, what building entries replace as the map data holds it, uncut, so
-    // every piece judges an entry on what the job's single run sees.
+    // In a piece, what building entries replace, uncut, for the job's single-run view of it.
     let listed = crate::models_3d::entries::listed_in_piece();
     let is_listed = |kind: &str, id: u64| listed.as_ref().is_some_and(|l| l(kind, id));
     let mut whole_listed: Vec<ProcessedElement> = Vec::new();

@@ -1062,7 +1062,7 @@ fn every_piece_follows_its_job_drawing_relief_or_shell_and_a_file_counts_once_ke
     let elements = [outlined(8_851, &args, Some("Q1"))];
     Run::new().prescan(&list, &job, &args, &elements);
     assert!(relief::plan_for(8_851).is_none());
-    // The job laid the relief: a piece without its front builds the same shell and says so on laying.
+    // The job laid the relief: it is said on laying, and a ring that holds no front takes none.
     let job = Decisions::in_dir(&tmp.path().join("b"));
     let list = list_of(&[relieved_json("Q1", 8_852, None, &relief, &home)], &home);
     let elements = [outlined(8_852, &args, Some("Q1"))];
@@ -1073,9 +1073,10 @@ fn every_piece_follows_its_job_drawing_relief_or_shell_and_a_file_counts_once_ke
     let away = rect_way(8_853, -400, -400, -390, -390, &tags);
     let list = list_of(&[relieved_json("Q1", 8_853, None, &relief, &home)], &home);
     let (_, held) = Run::new().prescan(&list, &job, &args, &[ProcessedElement::Way(away)]);
-    let shell = relief::plan_for(8_853).unwrap();
-    assert_eq!((held, shell.shown().len()), (vec![8_853], 0));
-    assert_eq!(shell.eave(), laid.eave());
+    assert_eq!(
+        (held, relief::plan_for(8_853).is_none()),
+        (vec![8_853], true)
+    );
     // A file the cache cannot keep is no file to lay: the job leaves the relief out.
     use std::os::unix::fs::PermissionsExt;
     let run = Run::new();
@@ -1494,4 +1495,199 @@ fn a_piece_out_of_reach_of_a_relation_it_holds_neither_judges_nor_decides_it() {
             }
         }
     }
+}
+
+#[test]
+fn every_piece_stands_a_drawing_on_the_layer_its_job_settled_whatever_its_own_ground() {
+    let _floor = floor();
+    let (ax, _) = anchor();
+    let size = [221, 2, 8];
+    let schem = floor_of(size, (0..221).flat_map(|x| (0..8).map(move |z| (x, z))));
+    let (home, _) = serve_any(vec![schem.clone()]);
+    let way = long_building(9_161, ax - 10);
+    let drawing = (&schem[..], size, [10, 0, 0]);
+    let list = list_of(
+        &[entry_with(&[("way", 9_161)], Some(drawing), None, &home)],
+        &home,
+    );
+    let mut areas = job_areas(&[ProcessedElement::Way(way)], ax + 10);
+    // The east piece's ground rises a block every 100: on its own it stands the drawing higher.
+    areas[2].ground = |x, _| x.div_euclid(100);
+    let args = world_turned(TURN);
+    let alone = |i: usize| Run::new().prescan_area(&list, &Decisions::default(), &args, &areas[i]);
+    assert_eq!(
+        alone(0).0.bases(),
+        [None],
+        "a single run reads its ground on placing"
+    );
+    for order in [[1, 2], [2, 1]] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (run, job) = (Run::new(), Decisions::in_dir(tmp.path()));
+        let bases: Vec<Vec<Option<i32>>> = order
+            .iter()
+            .map(|&i| run.prescan_area(&list, &job, &args, &areas[i]).0.bases())
+            .collect();
+        assert_eq!(bases[0], bases[1], "{order:?}");
+        match order[0] {
+            1 => assert_eq!(bases[0], [Some(1)]),
+            _ => assert!(bases[0][0].is_some_and(|b| b > 1), "{bases:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_pieces_views_are_its_single_runs_parse_and_its_rings_go_by_its_generators_ids() {
+    use crate::element_processing::buildings::relation_outer_rings;
+    use crate::osm_parser::{parse_osm_data, OsmData, ProcessedMember, ProcessedRelation};
+    let spec = crate::projection::ProjectionSpec {
+        kind: crate::projection::ProjectionKind::WebMercator,
+        origin: Some((48.0, 11.0)),
+        scale: 1.0,
+        clip_pad: crate::one_world::CLIP_PAD_BLOCKS,
+        model_footprints: true,
+    };
+    let proj = spec.mercator(&llbbox());
+    let mut raw: Vec<String> = Vec::new();
+    let mut node = |id: u64, (x, z): (i32, i32)| {
+        let (lat, lon) = (
+            proj.lat_for_z(f64::from(z) + 0.5),
+            proj.lon_for_x(f64::from(x) + 0.5),
+        );
+        raw.push(format!(
+            r#"{{"type": "node", "id": {id}, "lat": {lat}, "lon": {lon}}}"#
+        ));
+        id
+    };
+    let ids = |nodes: &[u64]| {
+        nodes
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // A multipolygon past the job's clip box, which ends at x 1151.
+    let m = [(900, 100), (1300, 100), (1300, 160), (900, 160)];
+    let m: Vec<u64> = (0..4).map(|i| node(100 + i, m[i as usize])).collect();
+    // A building relation: one ring of two open ways running 300 past the piece's clip box,
+    // which ends at x 671, and one closed ring inside it.
+    let a = [(400, 300), (980, 300), (980, 340), (400, 340)];
+    let a: Vec<u64> = (0..4).map(|i| node(200 + i, a[i as usize])).collect();
+    let c = [(100, 300), (140, 300), (140, 340), (100, 340)];
+    let c: Vec<u64> = (0..4).map(|i| node(300 + i, c[i as usize])).collect();
+    let ways = [
+        (10, vec![m[0], m[1], m[2], m[3], m[0]]),
+        (21, vec![a[0], a[1], a[2]]),
+        (22, vec![a[2], a[3], a[0]]),
+        (23, vec![c[0], c[1], c[2], c[3], c[0]]),
+    ];
+    for (id, nodes) in &ways {
+        raw.push(format!(
+            r#"{{"type": "way", "id": {id}, "nodes": [{}]}}"#,
+            ids(nodes)
+        ));
+    }
+    let member = |id: u64| format!(r#"{{"type": "way", "ref": {id}, "role": "outer"}}"#);
+    raw.push(format!(
+        r#"{{"type": "relation", "id": 7001, "members": [{}],
+        "tags": {{"type": "multipolygon", "building": "yes"}}}}"#,
+        member(10)
+    ));
+    raw.push(format!(
+        r#"{{"type": "relation", "id": 7002, "members": [{}, {}, {}],
+        "tags": {{"type": "building", "building": "yes"}}}}"#,
+        member(21),
+        member(22),
+        member(23)
+    ));
+    let raw = format!(r#"{{"elements": [{}]}}"#, raw.join(", "));
+    let data = || serde_json::from_str::<OsmData>(&raw).unwrap();
+    let entries = || {
+        let entry = |id: u64| {
+            format!(
+                r#"{{"id": "Q{id}", "level": 1, "replaces": [{{"type": "relation", "id": {id}}}],
+                "anchor": {{"lat": 48.0, "lon": 11.0}},
+                "values": [{{"osm": "relation/{id}", "levels": 3}}]}}"#
+            )
+        };
+        list_of(&[entry(7001), entry(7002)], "https://example.org/")
+    };
+    let job = XZBBox::rect_from_min_max(0, 0, 1023, 511).unwrap();
+    let own = XZBBox::rect_from_min_max(0, 0, 511, 511).unwrap();
+    let build = crate::one_world::piece_build_rect(&own, &job);
+    let parse = |rect: &XZBBox| {
+        let bbox = crate::projection::llbbox_for_rect(&proj, rect).unwrap();
+        let (elements, xzbbox, ..) = parse_osm_data(data(), bbox, false, &spec);
+        assert_eq!(
+            [
+                xzbbox.min_x(),
+                xzbbox.min_z(),
+                xzbbox.max_x(),
+                xzbbox.max_z()
+            ],
+            [rect.min_x(), rect.min_z(), rect.max_x(), rect.max_z()]
+        );
+        elements
+    };
+    let single = parse(&job);
+    whole::set_piece_list(Some(entries()));
+    let piece = parse(&build);
+    whole::set_piece_list(None);
+    let views = Job {
+        own: own.clone(),
+        ..Job::within(whole::take().unwrap(), &job, padded(&job))
+    };
+    let relation = |elements: &[ProcessedElement], id: u64| -> ProcessedRelation {
+        let found = elements.iter().find_map(|e| match e {
+            ProcessedElement::Relation(r) if r.id == id => Some(r.clone()),
+            _ => None,
+        });
+        found.unwrap()
+    };
+    let shape = |r: &ProcessedRelation| -> Vec<_> {
+        let nodes = |m: &ProcessedMember| -> Vec<(u64, i32, i32)> {
+            m.way.nodes.iter().map(|n| (n.id, n.x, n.z)).collect()
+        };
+        r.members
+            .iter()
+            .map(|m| (m.role.clone(), nodes(m)))
+            .collect()
+    };
+    let rings = |r: &ProcessedRelation| relation_outer_rings(r, &padded(&job));
+    for id in [7001, 7002] {
+        let (view, run) = (relation(&views.views, id), relation(&single, id));
+        assert_eq!(shape(&view), shape(&run), "relation {id}");
+        assert_eq!(rings(&view), rings(&run), "relation {id}");
+    }
+    assert_eq!(rings(&relation(&single, 7002)).len(), 2);
+    // The piece builds the inner ring alone, under its own id: the plan for it goes by that id.
+    let clip = padded(&build);
+    let built = relation_outer_rings(&relation(&piece, 7002), &clip);
+    assert_eq!(built.len(), 1);
+    let list = entries();
+    let entry = &list.entries[list.entry_for("relation", 7002).unwrap()];
+    let args = world_turned(TURN);
+    let world = World {
+        elements: &piece,
+        llbbox: llbbox(),
+        xzbbox: &clip,
+        outlines: &HashSet::new(),
+        args: &args,
+        ground: &|_, _| 0,
+        job: Some(&views),
+    };
+    let own: Vec<&ProcessedElement> = piece
+        .iter()
+        .filter(|e| entry.replaces.contains(&(e.kind(), e.id())))
+        .collect();
+    let on = Replaced {
+        all: replaced_by(entry, &own, &world),
+        own: &own,
+    };
+    let rings = rings_of(&on, &world);
+    let keyed: Vec<(u64, Vec<(i32, i32)>)> = rings
+        .iter()
+        .filter_map(|(id, ring)| id.map(|id| (id, ring.clone())))
+        .collect();
+    let inner: Vec<(i32, i32)> = built[0].1.iter().map(|n| (n.x, n.z)).collect();
+    assert_eq!((rings.len(), keyed), (2, vec![(built[0].0, inner)]));
 }

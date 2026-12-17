@@ -15,6 +15,9 @@ struct Decision {
     id: String,
     placed: bool,
     why: String,
+    /// The layer a building entry's drawing stands on, so every piece places it alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<i32>,
 }
 
 /// The decisions of the job this run is a piece of; of none, when it is no piece.
@@ -57,12 +60,21 @@ impl Decisions {
 
     /// Whether the job places the model, if a piece has decided.
     pub fn get(&self, id: &str) -> Option<bool> {
+        self.read(id).map(|d| d.placed)
+    }
+
+    /// `get`, with the layer the job places it on where the deciding piece gave one.
+    pub fn get_with_base(&self, id: &str) -> Option<(bool, Option<i32>)> {
+        self.read(id).map(|d| (d.placed, d.base))
+    }
+
+    fn read(&self, id: &str) -> Option<Decision> {
         let path = self.path(id)?;
         // A file not yet whole is a decision being written where there are no links.
         for _ in 0..READS {
             let raw = std::fs::read(&path).ok()?;
             if let Ok(d) = serde_json::from_slice::<Decision>(&raw) {
-                return (d.id == id).then_some(d.placed);
+                return (d.id == id).then_some(d);
             }
             std::thread::sleep(READ_GAP);
         }
@@ -74,16 +86,39 @@ impl Decisions {
         self.settle_by(id, placed, why, true)
     }
 
+    /// `settle` with the layer it is placed on; returns the decision and layer that stand.
+    pub fn settle_with_base(
+        &self,
+        id: &str,
+        placed: bool,
+        why: &str,
+        base: Option<i32>,
+    ) -> (bool, Option<i32>) {
+        self.settle_full(id, placed, why, base, true)
+    }
+
     /// `settle`, by a hard link when `links`: the disk may have none.
     fn settle_by(&self, id: &str, placed: bool, why: &str, links: bool) -> bool {
+        self.settle_full(id, placed, why, None, links).0
+    }
+
+    fn settle_full(
+        &self,
+        id: &str,
+        placed: bool,
+        why: &str,
+        base: Option<i32>,
+        links: bool,
+    ) -> (bool, Option<i32>) {
         use std::io::{ErrorKind, Write};
         let Some(path) = self.path(id) else {
-            return placed;
+            return (placed, base);
         };
         let decision = Decision {
             id: id.to_string(),
             placed,
             why: why.to_string(),
+            base,
         };
         let raw = serde_json::to_vec(&decision).unwrap_or_default();
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -108,9 +143,9 @@ impl Decisions {
             }
         };
         if first {
-            placed
+            (placed, base)
         } else {
-            self.get(id).unwrap_or(placed)
+            self.get_with_base(id).unwrap_or((placed, base))
         }
     }
 }
@@ -175,6 +210,27 @@ mod tests {
         assert_eq!(job.get("15/1/2/d"), None);
         assert!(!settle("15/1/2/d", false, "cut"));
         assert!(asked.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_first_decisions_layer_stands_and_one_written_without_it_has_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let job = Decisions::in_dir(tmp.path());
+        let settle = |id, base| job.settle_with_base(id, true, "placed", base);
+        assert_eq!(settle("entry/Q1", Some(12)), (true, Some(12)));
+        assert_eq!(
+            settle("entry/Q1", Some(14)),
+            (true, Some(12)),
+            "the first stands"
+        );
+        assert_eq!(job.get_with_base("entry/Q1"), Some((true, Some(12))));
+        let older = r#"{"id": "entry/Q2", "placed": true, "why": "placed"}"#;
+        std::fs::write(job.path("entry/Q2").unwrap(), older).unwrap();
+        assert_eq!(settle("entry/Q2", Some(14)), (true, None));
+        // A decision without a layer is written as before.
+        job.settle("15/1/2/a", true, "placed");
+        let raw = std::fs::read_to_string(job.path("15/1/2/a").unwrap()).unwrap();
+        assert!(!raw.contains("base"), "{raw}");
     }
 
     #[test]

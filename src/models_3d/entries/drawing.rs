@@ -17,6 +17,7 @@ use crate::osm_parser::ProcessedElement;
 use colored::Colorize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 type ElementKey = (&'static str, u64);
@@ -137,14 +138,14 @@ impl Prescan {
 }
 
 /// The entries with an element among `elements`, in the list's order, each with those elements.
-fn present(list: &Entries, elements: &[ProcessedElement]) -> BTreeMap<usize, Vec<ElementKey>> {
-    let mut present: BTreeMap<usize, Vec<ElementKey>> = BTreeMap::new();
+fn present<'a>(
+    list: &Entries,
+    elements: &'a [ProcessedElement],
+) -> BTreeMap<usize, Vec<&'a ProcessedElement>> {
+    let mut present: BTreeMap<usize, Vec<&ProcessedElement>> = BTreeMap::new();
     for e in elements {
         if let Some(i) = list.entry_for(e.kind(), e.id()) {
-            let keys = present.entry(i).or_default();
-            if !keys.contains(&(e.kind(), e.id())) {
-                keys.push((e.kind(), e.id()));
-            }
+            present.entry(i).or_default().push(e);
         }
     }
     present
@@ -209,18 +210,33 @@ struct World<'a> {
 }
 
 /// The elements `entry` replaces, in a piece as its job's single run holds them.
-fn replaced_by<'a>(entry: &Entry, world: &World<'a>) -> Vec<&'a ProcessedElement> {
-    let replaced = |e: &&ProcessedElement| entry.replaces.contains(&(e.kind(), e.id()));
-    let own = world.elements.iter().filter(replaced);
+fn replaced_by<'a>(
+    entry: &Entry,
+    own: &[&'a ProcessedElement],
+    world: &World<'a>,
+) -> Vec<&'a ProcessedElement> {
     let Some(job) = world.job else {
-        return own.collect();
+        return own.to_vec();
     };
-    let unheld = own.filter(|e| !job.held.contains(&(e.kind(), e.id())));
-    job.views.iter().filter(replaced).chain(unheld).collect()
+    let replaced = |e: &&ProcessedElement| entry.replaces.contains(&(e.kind(), e.id()));
+    let unheld = own
+        .iter()
+        .filter(|e| !job.held.contains(&(e.kind(), e.id())));
+    job.views
+        .iter()
+        .filter(replaced)
+        .chain(unheld.copied())
+        .collect()
 }
 
 type Fetch<'a> = &'a dyn Fn(&Entry, &list::Drawing) -> Result<Vec<u8>, String>;
 type FetchRelief<'a> = &'a dyn Fn(&Entry, &list::Variant) -> Result<Vec<u8>, String>;
+
+/// The elements an entry replaces as this run judges it, and those of this run's own.
+struct Replaced<'a> {
+    all: Vec<&'a ProcessedElement>,
+    own: &'a [&'a ProcessedElement],
+}
 
 /// Where a run's drawings and reliefs come from.
 struct Fetches<'a> {
@@ -250,24 +266,28 @@ fn prescan_with(
             present.entry(i).or_default();
         }
     }
-    for (i, keys) in present {
+    for (i, own) in present {
         let entry = &list.entries[i];
+        let mut keys: Vec<ElementKey> = own.iter().map(|e| (e.kind(), e.id())).collect();
+        keys.sort_unstable();
+        keys.dedup();
         // A landmark of this run has the building.
         if keys.iter().any(|k| landmarks.suppressed().contains(k)) {
             continue;
         }
+        let on = Replaced {
+            all: replaced_by(entry, &own, world),
+            own: &own,
+        };
         // A piece that writes none of it neither judges it nor decides it for the job.
-        if world
-            .job
-            .is_some_and(|job| !job.reaches(&replaced_by(entry, world)))
-        {
+        if world.job.is_some_and(|job| !job.reaches(&on.all)) {
             out.held.extend(keys);
             continue;
         }
         let drawn = entry
             .drawing
             .as_ref()
-            .map(|d| draw(entry, d, job, fetch, world, landmarks));
+            .map(|d| draw(entry, d, job, fetch, world, &on, landmarks));
         let why = match drawn {
             Some(Ok(())) => continue,
             Some(Err(why)) => Some(why),
@@ -278,7 +298,7 @@ fn prescan_with(
         let relieved = entry
             .relief
             .as_ref()
-            .map(|r| lay_relief(entry, r, job, fetches.relief, world));
+            .map(|r| lay_relief(entry, r, job, fetches.relief, world, &on));
         // Its line is said when the generator lays it, not for a building it does not build.
         if let Some(Ok(())) = &relieved {
             out.held.extend(keys);
@@ -324,6 +344,7 @@ fn draw(
     job: &Decisions,
     fetch: Fetch,
     world: &World,
+    on: &Replaced,
     landmarks: &mut LandmarkPrescan,
 ) -> Result<(), String> {
     let args = world.args;
@@ -347,19 +368,19 @@ fn draw(
     }
     let elsewhere = "another piece of this world left it out";
     let key = format!("entry/{}", entry.id);
-    let decided = job.get(&key);
-    if decided == Some(false) {
+    let decided = job.get_with_base(&key);
+    if decided.is_some_and(|d| !d.0) {
         return Err(elsewhere.to_string());
     }
     let credits = format!(" from its building entry{}", credits(entry));
-    let on = world.job.map(|_| replaced_by(entry, world));
+    let outlines = world.job.map(|_| &on.all[..]);
     let judge = |landmarks: &LandmarkPrescan, ground: Option<&dyn Fn(i32, i32) -> i32>| {
         let schem = fetch(entry, drawing)?;
         let drawing = landmarks::Drawing {
             name: &entry.name,
             credits: &credits,
             replaces: &entry.replaces,
-            outlines: on.as_deref(),
+            outlines,
             lat: entry.lat,
             lon: entry.lon,
             turn: drawing.turn,
@@ -372,27 +393,35 @@ fn draw(
     };
     // Once the job says "placed" every piece places it, or a building would be half generated.
     let mut ready = judge(landmarks, decided.is_none().then_some(world.ground));
+    let mut base = decided.and_then(|d| d.1);
     if decided.is_none() {
         let why = ready.as_ref().err().map_or("placed", String::as_str);
-        match (job.settle(&key, ready.is_ok(), why), ready.is_ok()) {
+        let own = ready.as_ref().ok().map(|r| r.base_on(world.ground, args));
+        let (placed, stood) = job.settle_with_base(&key, ready.is_ok(), why, own);
+        base = stood;
+        match (placed, ready.is_ok()) {
             (true, false) => ready = judge(landmarks, None),
             (false, true) => return Err(elsewhere.to_string()),
             _ => {}
         }
     }
-    ready.map(|ready| landmarks.add_drawing(ready))
+    // Every piece of a job stands it on the layer the deciding piece read, or a seam would step.
+    ready.map(|mut ready| {
+        ready.base = base.filter(|_| world.job.is_some());
+        landmarks.add_drawing(ready)
+    })
 }
 
 /// A ring the generator builds, under its id; none where a piece builds nothing of it.
 type Ring = (Option<u64>, Vec<(i32, i32)>);
 
 /// The rings the generator builds the replaced elements from; in a piece, the job's rings.
-fn rings_of(entry: &Entry, world: &World) -> Vec<Ring> {
-    use crate::element_processing::buildings::{relation_outer_rings, relation_ring_id};
+fn rings_of(on: &Replaced, world: &World) -> Vec<Ring> {
+    use crate::element_processing::buildings::relation_outer_rings;
     let xz = |n: &crate::osm_parser::ProcessedNode| (n.x, n.z);
     let mut rings = Vec::new();
-    let built = |e: &&ProcessedElement| !world.outlines.contains(&(e.kind(), e.id()));
-    for e in replaced_by(entry, world).into_iter().filter(built) {
+    let built = |e: &&&ProcessedElement| !world.outlines.contains(&(e.kind(), e.id()));
+    for e in on.all.iter().filter(built) {
         match e {
             ProcessedElement::Way(w) => rings.push((Some(w.id), w.nodes.iter().map(xz).collect())),
             ProcessedElement::Relation(r) => {
@@ -408,15 +437,20 @@ fn rings_of(entry: &Entry, world: &World) -> Vec<Ring> {
                     );
                     continue;
                 };
-                // The generator numbers only the rings its own clip box keeps.
-                let mut here = 0;
+                // The id of the piece's own ring sharing most nodes, which its generator builds.
+                let own = on.own.iter().find_map(|e| match e {
+                    ProcessedElement::Relation(own) if own.id == r.id => Some(own),
+                    _ => None,
+                });
+                let here = own.map_or_else(Vec::new, |own| relation_outer_rings(own, &clip));
                 for (_, ring) in relation_outer_rings(r, &job.clip) {
-                    let kept = crate::clipping::clip_way_to_bbox(&ring, &clip).len() >= 4;
-                    rings.push((
-                        kept.then(|| relation_ring_id(r.id, here)),
-                        ring.iter().map(xz).collect(),
-                    ));
-                    here += usize::from(kept);
+                    let nodes: HashSet<u64> = ring.iter().map(|n| n.id).collect();
+                    let shared = |own: &[crate::osm_parser::ProcessedNode]| {
+                        own.iter().filter(|n| nodes.contains(&n.id)).count()
+                    };
+                    let best = here.iter().map(|(id, own)| (shared(own), *id)).max();
+                    let id = best.filter(|b| b.0 > 0).map(|b| b.1);
+                    rings.push((id, ring.iter().map(xz).collect()));
                 }
             }
             ProcessedElement::Node(_) => {}
@@ -432,6 +466,7 @@ fn lay_relief(
     job: &Decisions,
     fetch: FetchRelief,
     world: &World,
+    on: &Replaced,
 ) -> Result<(), String> {
     let args = world.args;
     // Where the job placed the entry's drawing, no piece lays its relief.
@@ -479,7 +514,7 @@ fn lay_relief(
     if decided == Some(false) {
         return Err(elsewhere.to_string());
     }
-    let rings = rings_of(entry, world);
+    let rings = rings_of(on, world);
     let judge = |ground: Option<&dyn Fn(i32, i32) -> i32>| -> Result<(Option<u64>, Plan), String> {
         let variant = variant.ok_or("it is made in no width as wide as its wall here")?;
         let found = rings.iter().find(|(_, ring)| relief::on_ring(ring, &nodes));
@@ -538,10 +573,10 @@ fn lay_relief(
             if let Some(span) = relief.span {
                 read.span = span;
             }
-            let read = std::sync::Arc::new(read);
-            for id in rings.iter().filter_map(|r| r.0) {
+            let found = rings.iter().find(|(_, ring)| relief::on_ring(ring, &nodes));
+            if let Some(id) = found.and_then(|r| r.0) {
                 let line = said("its front in another piece of this world");
-                relief::keep(id, Plan::shell(read.clone()).with_line(line));
+                relief::keep(id, Plan::shell(Arc::new(read)).with_line(line));
             }
             return Ok(());
         }
