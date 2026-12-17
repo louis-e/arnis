@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(super) const NOTE_VERSION: u32 = 2;
 /// How long a list is used before it is looked for again, and how long after a failed try.
-const FRESH_SECS: u64 = 24 * 3600;
+pub(super) const FRESH_SECS: u64 = 24 * 3600;
 pub(super) const RETRY_SECS: u64 = 6 * 3600;
 /// How far ahead of this machine's clock a list's time may lie.
 const AHEAD_SECS: u64 = 24 * 3600;
@@ -134,14 +134,19 @@ pub(super) struct Api {
 
 /// Held while one process asks for the list, so that several started together ask once.
 fn asking(dir: &Path, kind: &Kind, until: Instant) -> Option<std::fs::File> {
-    use fs2::FileExt;
     std::fs::create_dir_all(dir).ok()?;
+    locked(&dir.join(kind.lock), until)
+}
+
+/// The lock file at `path`, if it is free before `until`.
+pub(super) fn locked(path: &Path, until: Instant) -> Option<std::fs::File> {
+    use fs2::FileExt;
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(dir.join(kind.lock))
+        .open(path)
         .ok()?;
     loop {
         if lock.try_lock_exclusive().is_ok() {

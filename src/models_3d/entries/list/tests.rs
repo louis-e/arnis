@@ -1,13 +1,7 @@
 use super::*;
-use crate::models_3d::catalogue::client::tests::{ok_body, serve_with};
-use crate::models_3d::published::RETRY_SECS;
-use std::io::Write;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
 const SUM: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
-const DAY: u64 = 24 * 3600;
-/// 15 January 2027, 08:00; the lists of the tests are of the day before.
+/// 15 January 2027, 08:00; the squares of the tests are of the day before.
 const T0: u64 = 1_800_000_000;
 const T1: &str = "2027-01-14T00:00:00.000Z";
 
@@ -41,31 +35,16 @@ fn read(entries: &[String]) -> Entries {
     Entries::read(&list_of(entries), HOME)
 }
 
-/// Held by a test that asks a host: it takes request permits and may set the run offline.
-fn floor() -> [std::sync::MutexGuard<'static, ()>; 2] {
-    let lock = |m: &'static std::sync::Mutex<()>| m.lock().unwrap_or_else(|e| e.into_inner());
-    [
-        lock(&crate::net::PERMIT_TEST_LOCK),
-        lock(&crate::world_editor::FLOOR_TEST_LOCK),
-    ]
-}
-
 #[test]
-fn the_built_in_list_reads_and_is_asked_for_at_the_projects_address() {
-    let seed = seed();
-    assert_eq!((seed.fault.as_ref(), seed.notes.len()), (None, 0));
-    assert!(seed.time().is_some());
-    let api = api_of(&home_of(None));
-    let url = reqwest::Url::parse(&api.url).unwrap();
+fn the_entries_are_read_from_the_projects_own_host() {
+    let url = reqwest::Url::parse(HOME).unwrap();
     assert_eq!(
         (url.scheme(), url.host_str(), url.path()),
-        (
-            "https",
-            Some("raw.githubusercontent.com"),
-            "/louis-e/arnis/building-entries-data/building_entries.json"
-        )
+        ("https", Some("tiles.arnisproject.com"), "/entries/v1/")
     );
     assert!(published(&format!("{HOME}files/{SUM}.schem")));
+    assert!(published(&format!("{HOME}{TERMS}")));
+    assert!(agent().starts_with(concat!("Arnis/", env!("CARGO_PKG_VERSION"))));
 }
 
 #[test]
@@ -103,10 +82,9 @@ fn an_entry_above_this_builds_level_is_left_alone() {
     // Whatever a later level makes of an entry, this build does not read it.
     let later = r#"{"id": "Q2", "level": 2, "replaces": "the whole block", "anchor": 7}"#;
     let list = read(&[later.to_string(), entry("Q1", 1, "")]);
-    assert_eq!((list.entries.len(), list.above), (1, 1));
+    assert_eq!(list.entries.len(), 1);
     assert!(list.notes.is_empty(), "{:?}", list.notes);
     assert_eq!(list.entries[0].id, "Q1");
-    assert_eq!(list.summary().count, 2);
     assert_eq!(list.entry_for("way", 2), None);
     // An entry without a level is not one of this level.
     let unlevelled = entry("Q3", 3, "").replace(r#""level": 1,"#, "");
@@ -303,7 +281,7 @@ fn text_from_the_list_is_cleaned_before_it_is_shown() {
     assert!(!name.chars().any(|c| c.is_control() || c == '\u{202e}'));
     assert!(name.chars().count() <= 121, "{name}");
     let format = list_of(&[]).replace(r#""format": 1"#, r#""format": "\u001b[2J\u0007""#);
-    let fault = Entries::read(&format, HOME).summary().fault.unwrap();
+    let fault = Entries::read(&format, HOME).fault.unwrap();
     assert!(!fault.chars().any(char::is_control), "{fault:?}");
 }
 
@@ -373,7 +351,7 @@ fn a_drawing_that_does_not_hold_is_left_out_and_the_values_stand() {
 }
 
 #[test]
-fn a_list_of_another_format_or_no_list_reads_as_none() {
+fn a_square_of_another_format_of_no_time_or_no_square_reads_as_none() {
     for (raw, why) in [
         (
             list_of(&[]).replace(r#""format": 1"#, r#""format": 2"#),
@@ -386,15 +364,24 @@ fn a_list_of_another_format_or_no_list_reads_as_none() {
         (r#"{"format": 1, "entries": {}}"#.to_string(), "no entries"),
         ("<html>".to_string(), "not a list"),
         (String::new(), "not a list"),
+        (list_of(&[]).replace(T1, "yesterday"), "no time"),
+        (
+            list_of(&[]).replace(T1, "2031-01-01T00:00:00Z"),
+            "yet to come",
+        ),
     ] {
-        let list = Entries::read(&raw, HOME);
-        let fault = list.summary().fault.unwrap();
+        let fault = Entries::square(&raw, HOME, T0).err().unwrap();
         assert!(fault.contains(why), "{fault}");
-        assert!(list.entries.is_empty());
-        assert!((ENTRIES.read)(&raw).fault.is_some());
     }
-    let empty = Entries::read(&list_of(&[]), HOME);
-    assert_eq!((empty.summary().fault, empty.summary().count), (None, 0));
+    let empty = Entries::square(&list_of(&[]), HOME, T0).unwrap();
+    assert!(empty.entries.is_empty());
+    // Read beside the entries and of no matter to this build: the terms the data is under.
+    let terms = list_of(&[entry("Q1", 1, "")]).replace(
+        r#""entries""#,
+        &format!(r#""terms": "{HOME}{TERMS}", "entries""#),
+    );
+    let square = Entries::square(&terms, HOME, T0).unwrap();
+    assert_eq!((square.entries.len(), square.notes.len()), (1, 0));
 }
 
 #[test]
@@ -409,24 +396,20 @@ fn a_drawing_is_asked_for_only_under_the_lists_own_home() {
         ),
         (
             HOME,
-            "https://raw.githubusercontent.com/other/repo/files/a.schem".into(),
+            "https://tiles.arnisproject.com/v1/files/a.schem".into(),
             false,
         ),
         (
             HOME,
-            "https://raw.githubusercontent.com:8443/louis-e/arnis/building-entries-data/a".into(),
+            "https://tiles.arnisproject.com:8443/entries/v1/files/a".into(),
             false,
         ),
         (
             HOME,
-            "https://user@raw.githubusercontent.com/louis-e/arnis/building-entries-data/a".into(),
+            "https://user@tiles.arnisproject.com/entries/v1/files/a".into(),
             false,
         ),
-        (
-            HOME,
-            "https://example.org/louis-e/arnis/building-entries-data/a".into(),
-            false,
-        ),
+        (HOME, "https://example.org/entries/v1/files/a".into(), false),
         (HOME, format!("{HOME}files/a.schem#x"), false),
         (HOME, "files/a.schem".into(), false),
         (local, format!("{local}files/a.schem"), true),
@@ -460,156 +443,37 @@ fn a_drawing_is_asked_for_only_under_the_lists_own_home() {
     assert_eq!(home_of(None).base, HOME);
 }
 
-fn api_at(base: &str) -> Api {
-    Api {
-        url: format!("{base}/{LIST_NAME}"),
-        deadline: Duration::from_millis(1500),
-        known: 0,
-        kind: &ENTRIES,
-    }
-}
-
-fn ids(text: &Option<String>) -> Vec<String> {
-    let list = text.as_deref().map(|t| Entries::read(t, HOME));
-    list.map_or(Vec::new(), |l| {
-        l.entries.into_iter().map(|e| e.id).collect()
-    })
-}
-
 #[test]
-fn the_list_is_asked_for_once_a_day_and_an_empty_one_is_a_list() {
-    let _floor = floor();
-    let asked = Arc::new(AtomicUsize::new(0));
-    let count = asked.clone();
-    let base = serve_with(move |_, s| {
-        let body = match count.fetch_add(1, Ordering::SeqCst) {
-            0 => list_of(&[entry("Q1", 1, ""), entry("Q2", 2, &drawing(""))]),
-            _ => list_of(&[]),
-        };
-        let _ = s.write_all(&ok_body(body.as_bytes()));
-    });
-    let (api, tmp) = (api_at(&base), tempfile::tempdir().unwrap());
-    let (text, line) = current(tmp.path(), &api, T0, true);
-    assert_eq!(ids(&text), ["Q1", "Q2"]);
-    assert_eq!(
-        line.unwrap(),
-        format!("Building entries read: 2 entries as of {T1}")
-    );
-    // The same day nothing is asked, in this run or another; offline never.
-    let (text, line) = current(tmp.path(), &api, T0 + DAY - 1, true);
-    assert_eq!((ids(&text).len(), line), (2, None));
-    let (_, line) = current(tmp.path(), &api, T0 + 9 * DAY, false);
-    assert_eq!((line, asked.load(Ordering::SeqCst)), (None, 1));
-    // A day later the list that holds nothing takes its place.
-    let (text, line) = current(tmp.path(), &api, T0 + DAY, true);
-    assert!(text.is_some() && ids(&text).is_empty());
-    assert!(line.unwrap().contains("read: 0 entries"));
-    assert_eq!(asked.load(Ordering::SeqCst), 2);
-}
-
-/// A try against `api` fails with `why`, inside the deadline, and leaves the list at hand.
-fn fails(api: &Api, why: &str) {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        tmp.path().join(ENTRIES.file),
-        list_of(&[entry("Q1", 1, "")]),
+fn the_entries_of_several_squares_are_one_list_and_an_entry_in_two_is_read_once() {
+    let west = Entries::square(
+        &list_of(&[entry("Q1", 1, ""), entry("Q3", 3, "")]),
+        HOME,
+        T0,
     )
     .unwrap();
-    let started = Instant::now();
-    let (text, line) = current(tmp.path(), api, T0, true);
-    assert!(started.elapsed() < Duration::from_secs(4), "{why}");
-    assert_eq!(ids(&text), ["Q1"], "{why}");
-    let line = line.unwrap();
-    assert!(line.starts_with("Building entries not refreshed"), "{line}");
-    assert!(line.contains(why), "{line}");
-    // Not asked again for six hours.
-    assert_eq!(current(tmp.path(), api, T0 + RETRY_SECS - 1, true).1, None);
-    // With no list at hand the built-in one stands.
-    let bare = tempfile::tempdir().unwrap();
-    let (text, _) = current(bare.path(), api, T0, true);
-    assert_eq!(text, None, "{why}");
-    assert!(newest(text, seed(), HOME, T0).fault.is_none());
-}
-
-#[test]
-fn a_host_that_fails_in_any_way_leaves_the_list_at_hand() {
-    let _floor = floor();
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    fails(&api_at(&format!("http://127.0.0.1:{port}")), "");
-    let status = |s: &'static str| {
-        serve_with(move |_, stream| {
-            let _ =
-                stream.write_all(format!("HTTP/1.1 {s}\r\nContent-Length: 0\r\n\r\n").as_bytes());
-        })
-    };
-    fails(&api_at(&status("503 Service Unavailable")), "HTTP 503");
-    fails(&api_at(&status("404 Not Found")), "HTTP 404");
-    let body = |b: String| {
-        serve_with(move |_, stream| {
-            let _ = stream.write_all(&ok_body(b.as_bytes()));
-        })
-    };
-    fails(
-        &api_at(&body("<html>maintenance</html>".into())),
-        "not a list",
-    );
-    let later = list_of(&[]).replace(r#""format": 1"#, r#""format": 2"#);
-    fails(&api_at(&body(later)), "format 2");
-    let timeless = list_of(&[]).replace(T1, "yesterday");
-    fails(&api_at(&body(timeless)), "no time");
-    let ahead = list_of(&[]).replace(T1, "2031-01-01T00:00:00Z");
-    fails(&api_at(&body(ahead)), "yet to come");
-    // A host that accepts and says nothing, and one that trickles.
-    let stalls = serve_with(|_, _| std::thread::sleep(Duration::from_secs(3)));
-    fails(&api_at(&stalls), "");
-    let trickles = serve_with(|_, s| {
-        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 400\r\n\r\n");
-        for _ in 0..40 {
-            if s.write_all(b" ").and_then(|_| s.flush()).is_err() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    });
-    fails(&api_at(&trickles), "too slow");
-}
-
-#[test]
-fn a_jobs_pieces_read_the_list_their_coordinator_took() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join(LIST_NAME);
-    let taken = newest(Some(list_of(&[entry("Q1", 1, "")])), seed(), HOME, T0);
-    assert_eq!(taken.entries.len(), 1);
-    assert!(hold(&taken, &path));
-    let read = read_held(&path);
-    assert_eq!(read.entries, taken.entries);
-    // The built-in list is held as itself, and a list that is gone reads as it.
-    assert!(hold(&seed(), &path));
-    assert!(read_held(&path).fault.is_none());
-    let missing = read_held(&tmp.path().join("gone.json"));
+    let later = list_of(&[entry("Q1", 1, ""), entry("Q2", 2, ""), entry("Q4", 3, "")])
+        .replace(T1, "2027-01-14T06:00:00.000Z");
+    let east = Entries::square(&later, HOME, T0).unwrap();
+    let list = Entries::merged(vec![west, east]);
+    let ids: Vec<&str> = list.entries.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["Q1", "Q3", "Q2"]);
+    // The first square to list an element keeps it.
+    assert_eq!(list.notes.len(), 1, "{:?}", list.notes);
+    assert!(list.notes[0].starts_with("Q4: an earlier entry"));
     assert_eq!(
-        (missing.fault, missing.entries.len()),
-        (None, seed().entries.len())
+        (list.entry_for("way", 3), list.entry_for("way", 2)),
+        (Some(1), Some(2))
     );
-}
-
-#[test]
-fn a_list_older_than_the_built_in_one_or_out_of_time_is_not_used() {
-    let of = |as_of: &str| Some(list_of(&[entry("Q1", 1, "")]).replace(T1, as_of));
-    let used = |disk: Option<String>| newest(disk, seed(), HOME, T0).entries.len();
-    assert_eq!(used(of(T1)), 1);
-    assert_eq!(
-        used(of("2020-01-01T00:00:00Z")),
-        0,
-        "older than the built-in list"
-    );
-    assert_eq!(used(of("2031-01-01T00:00:00Z")), 0, "yet to come");
-    assert_eq!(used(of("soon")), 0);
-    assert_eq!(used(Some("<html>".into())), 0);
-    assert_eq!(used(None), 0);
+    assert_eq!(list.as_of, "2027-01-14T06:00:00.000Z");
+    // A note made in each square is said once.
+    let broken = r#"{"id": "Q6", "level": 1}"#.to_string();
+    let one = || {
+        let raw = list_of(&[broken.clone(), entry("Q7", 7, "")]);
+        Entries::square(&raw, HOME, T0).unwrap()
+    };
+    let list = Entries::merged(vec![one(), one()]);
+    assert_eq!((list.entries.len(), list.notes.len()), (1, 1));
+    assert!(Entries::merged(Vec::new()).entries.is_empty());
 }
 
 /// A relief that holds, as a field of an entry.

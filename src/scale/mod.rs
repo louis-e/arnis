@@ -976,10 +976,10 @@ pub fn run_with(
                 .then(|| crate::models_3d::catalogue::hold_for_pieces(&job.dir))
                 .flatten(),
         )
-        // And one list of building entries.
+        // And one folder of the building entries' squares, pinned as the pieces read them.
         .chain(
             crate::models_3d::entries::active(args)
-                .then(|| crate::models_3d::entries::hold_for_pieces(&job.dir))
+                .then(|| crate::models_3d::entries::hold_for_pieces(&job.dir, &bake_area))
                 .flatten(),
         )
         .collect();

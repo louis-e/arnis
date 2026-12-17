@@ -8,7 +8,7 @@ use crate::coordinate_system::cartesian::XZBBox;
 use crate::coordinate_system::geographic::LLBBox;
 use crate::landmarks::{self, quarter_turns, LandmarkPrescan};
 use crate::models_3d::catalogue::client::{
-    budget_for, fetch_listed, held, Format, Host, Listed, Miss, Rules, Turns,
+    budget_for, fetch_listed, held, Format, Host, Listed, Miss, Rules,
 };
 use crate::models_3d::catalogue::decisions::Decisions;
 use crate::models_3d::catalogue::index::shown;
@@ -16,14 +16,10 @@ use crate::osm_parser::ProcessedElement;
 use colored::Colorize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::time::Duration;
 
 type ElementKey = (&'static str, u64);
 
 static HOST: Host = Host::new();
-static TURNS: Turns = Turns::new();
-/// Least pause between two requests for a drawing.
-const GAP: Duration = Duration::from_millis(100);
 const SCHEM: Format = Format {
     ext: "schem",
     name: "drawing",
@@ -45,15 +41,16 @@ fn run_rules(bytes: u64) -> Rules<'static> {
 fn file_rules(bytes: u64, format: &'static Format) -> Rules<'static> {
     Rules {
         host: &HOST,
-        turns: &TURNS,
+        turns: &list::TURNS,
         source: "the entries' host",
         format,
         allowed: list::at_home,
         budget: budget_for(bytes),
         head: None,
-        gap: GAP,
+        gap: list::GAP,
         end: None,
         tallied: false,
+        agent: Some(list::agent()),
     }
 }
 
