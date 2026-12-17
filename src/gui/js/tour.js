@@ -259,7 +259,7 @@ const STEPS = [
   { target: { frame: '#search-box' }, key: 'tour_search', fallback: 'Find a place: search for your town, or drag the globe and scroll to zoom in.' },
   { target: { frame: '.leaflet-draw-draw-rectangle' }, key: 'tour_area', fallback: 'Pick this tool and drag a box over the map. Everything inside the box becomes your Minecraft world.' },
   { target: { page: '.controls-box .button-block' }, key: 'tour_start', fallback: 'Choose Java or Bedrock, then press Start Generation. The finished world lands in your Minecraft saves.' },
-  { target: { page: '.settings-button' }, key: 'tour_settings', fallback: 'Buildings, trees, game rules and Live mode, a world that grows around you as you play, are all in the settings.' },
+  { target: { page: '.card-side' }, key: 'tour_settings', fallback: 'Buildings, trees and game rules are in the settings. The arrow under the gear starts Live mode: a world that grows around you as you play.' },
 ];
 
 const MARGIN = 14;

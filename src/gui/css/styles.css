@@ -401,67 +401,6 @@ a:hover {
   }
 }
 
-/* Pencil icon toggled on via Settings > Custom World Name. Mirrors
-   .setting-revert's colors (the settings modal's per-row "Reset to
-   default" icon button) so it reads as the same family of small,
-   golden-accented icon actions. A real <button> (valid here since it's
-   nested in .world-name-row, a <div>, not in #start-button), so the
-   generic `button` rule's chrome must be reset first. The selector is
-   descendant-qualified so `width` outranks `.controls-box button`'s
-   `width: 100%`, which would otherwise stretch the icon across the whole
-   row (the same clash .settings-button solves with !important). */
-.world-name-row .world-name-edit-button {
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: 50%;
-  padding: 0;
-  margin: 0;
-  box-shadow: none;
-  background: transparent;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-
-.world-name-edit-button:hover,
-.world-name-edit-button:focus-visible {
-  background: rgba(254, 204, 68, 0.3);
-  border-color: transparent;
-}
-
-.world-name-edit-button:focus-visible {
-  outline: 1px solid #fecc44;
-  outline-offset: 1px;
-}
-
-.world-name-edit-button svg {
-  width: 12px;
-  height: 12px;
-  fill: rgba(254, 204, 68, 0.75);
-  display: block;
-  transition: fill 0.15s ease;
-  pointer-events: none;
-}
-
-.world-name-edit-button:hover svg,
-.world-name-edit-button:focus-visible svg {
-  fill: #fecc44;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .world-name-edit-button {
-    transition: none;
-  }
-  .world-name-edit-button svg {
-    transition: none;
-  }
-}
-
 .map-container {
   border: none;
   border-radius: 8px;
@@ -915,19 +854,34 @@ input[type="range"] {
   min-height: 22px;
 }
 
-/* The card's menu button: a slim chevron between Start and the gear (main.js initCardMenu). */
+/* The gear's tile: settings above, the card's menu under it as a slim strip (main.js initCardMenu). */
+.card-side {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 44px;
+  border-left: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 0 8px 0 0;
+}
+
+.card-side .settings-button {
+  flex: 1 1 auto;
+  border-left: none;
+  border-radius: 0 8px 0 0;
+}
+
 .controls-box .card-menu-button {
-  width: 26px;
-  min-width: 26px;
-  align-self: stretch;
+  flex: 0 0 18px;
+  width: 44px;
+  height: 18px;
+  min-width: 0;
   display: flex;
   justify-content: center;
   align-items: center;
-  flex-shrink: 0;
   margin: 0;
   padding: 0;
   border: none;
-  border-left: 1px solid rgba(255, 255, 255, 0.15);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 0;
   box-shadow: none;
   cursor: pointer;
@@ -936,15 +890,15 @@ input[type="range"] {
 
 .controls-box .card-menu-button:hover,
 .controls-box .card-menu-button[aria-expanded="true"] {
-  background-color: rgba(255, 255, 255, 0.08);
+  background-color: rgba(255, 255, 255, 0.1);
 }
 
 .card-menu-button svg {
-  width: 15px;
-  height: 15px;
+  width: 13px;
+  height: 13px;
   fill: none;
   stroke: #ffffff;
-  stroke-width: 2.2;
+  stroke-width: 2.4;
   stroke-linecap: round;
   stroke-linejoin: round;
   transition: transform 0.2s ease;
@@ -1068,17 +1022,6 @@ input[type="range"] {
   .card-menu {
     animation: none;
   }
-}
-
-/* The pencil under Start shows when the card is pointed at or it has focus, not all the time. */
-.start-button-wrap .world-name-edit-button {
-  opacity: 0;
-  transition: opacity 0.15s ease, background 0.15s ease;
-}
-
-.start-button-wrap:hover .world-name-edit-button,
-.world-name-edit-button:focus-visible {
-  opacity: 1;
 }
 
 /* Logo Animation */

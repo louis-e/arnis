@@ -310,6 +310,8 @@ async function applyLocalization(localization) {
 
   // Update error messages
   window.localization = localization;
+  // The map's turn button says why it is unavailable in this language too.
+  postTurnState();
   if (bboxSelectionInfo) showSizeEstimate(bboxSelectionInfo);
   renderOneWorldStatus();
   refreshStartButton();
@@ -996,6 +998,19 @@ function registerMessageEvent() {
     // World toggled on the map toolbar
     if (event.data && event.data.type === 'bodyChanged') {
       setCelestialBody(event.data.body);
+    }
+
+    // The map's turn button: Align to Streets on or off, or the drawn angle back to 0.
+    if (event.data && event.data.type === 'alignStreets' && event.source === getMapFrame()?.contentWindow) {
+      const toggle = document.getElementById('align-streets-toggle');
+      if (toggle && !toggle.disabled && toggle.checked !== Boolean(event.data.on)) {
+        toggle.checked = Boolean(event.data.on);
+        toggle.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      postTurnState();
+    }
+    if (event.data && event.data.type === 'resetRotation' && event.source === getMapFrame()?.contentWindow) {
+      if (window.updateRotation) window.updateRotation(0);
     }
 
     // Handle angle measurement from the map polyline tool
@@ -1822,6 +1837,7 @@ function initSettings() {
       }, '*');
     }
     refreshTurnPreview();
+    postTurnState();
   }
   rotationInput.addEventListener("input", () => {
     updateRotation(parseFloat(rotationInput.value));
@@ -1844,7 +1860,7 @@ function initSettings() {
   // World format toggle (Java/Bedrock/Luanti)
   initWorldFormatToggle();
 
-  // World names (Java only): the pencil under Start and the card's menu
+  // World names (Java only): the editor under Start, opened from the card's menu
   initWorldNameEditor();
   initCardMenu();
 
@@ -2472,8 +2488,8 @@ function updateFormatToggleUI(format) {
   // format. Called from here so a format picked before the settings modal is
   // ever opened still leaves it consistent.
   refreshFacadeRows();
-  // Custom names are Java-only; hide/show the pencil and re-derive the
-  // label preview whenever the active format changes.
+  // Custom names are Java-only; end an edit and re-derive the label
+  // preview whenever the active format changes.
   refreshWorldNameEditUI();
   // One World is Java-only too: its status and pins follow the format.
   refreshOneWorldState();
@@ -2592,6 +2608,7 @@ function initTour() {
     setTimeout(() => tour.start({ welcome: false }), 350);
   });
   getMapFrame()?.addEventListener('load', postTourState);
+  getMapFrame()?.addEventListener('load', postTurnState);
   if (!wantsTour()) {
     postTourState();
     schedulePrompts(3500);
@@ -3606,8 +3623,6 @@ function startWorldRename(event) {
   renamingWorld = from;
   input.value = from;
   label.style.display = 'none';
-  const editButton = document.getElementById('world-name-edit-button');
-  if (editButton) editButton.style.display = 'none';
   input.style.display = '';
   updateWorldNameLimitState();
   input.focus();
@@ -3630,9 +3645,9 @@ async function commitWorldRename(input) {
   }
 }
 
-/* World names (Java only: the pencil under Start, or the card's menu) */
+/* World names (Java only: the editor under Start, opened from the card's menu) */
 
-// Name for the next Java world, "" for the default "Arnis World N". The pencil
+// Name for the next Java world, "" for the default "Arnis World N". The editor
 // only ever names the world the next Start creates, never one already on disk,
 // and that world uses the name up. The backend sanitizes it and appends " (2)"
 // if the folder is taken.
@@ -3665,20 +3680,10 @@ function updateWorldNamePreviewLabel() {
   renderWorldNameLabel();
 }
 
-// Cancels any in-progress edit and shows/hides the pencil to match the
-// current setting + world format. Safe to call anytime state that affects
-// availability changes (toggle flipped, format switched, language changed).
+// Cancels any in-progress edit and shows what the next Start makes. Safe to call anytime state
+// that affects naming changes (format switched, a run started or ended, language changed).
 function refreshWorldNameEditUI() {
   endWorldNameEdit();
-  const editButton = document.getElementById('world-name-edit-button');
-  if (editButton) {
-    editButton.style.display = canEditCustomWorldName() ? '' : 'none';
-    const title = isOneWorldEnabled()
-      ? oneWorldText('world_name_edit_one_world', 'Choose the One World to extend or create')
-      : oneWorldText('world_name_edit_title', 'Name the next world');
-    editButton.title = title;
-    editButton.setAttribute('aria-label', title);
-  }
   updateWorldNamePreviewLabel();
 }
 
@@ -3706,21 +3711,19 @@ function startWorldNameEdit(event) {
 
   const label = document.getElementById('world-name-label');
   const input = document.getElementById('world-name-input');
-  const editButton = document.getElementById('world-name-edit-button');
   if (!label || !input) return;
 
   // Starts from the pending name, never from the last world's: that world
   // keeps its name, and asking for it again would only get "Name (2)".
   input.value = isOneWorldEnabled() ? oneWorldFolderName() : customWorldName;
   label.style.display = 'none';
-  if (editButton) editButton.style.display = 'none';
   input.style.display = '';
   updateWorldNameLimitState();
   input.focus();
   input.select();
 }
 
-// Commits the pencil editor: remembers the name for the next generation, or
+// Commits the name editor: remembers the name for the next generation, or
 // clears it when left blank. Nothing on disk changes.
 function commitWorldNameEdit() {
   const input = document.getElementById('world-name-input');
@@ -3754,12 +3757,10 @@ function commitWorldNameEdit() {
 let suppressNextWorldNameBlur = false;
 
 // Shared teardown for both commit and cancel: hides the input, restores the
-// label (and the pencil, if the feature is still enabled), and refreshes
-// what the label shows.
+// label, and refreshes what the label shows.
 function endWorldNameEdit() {
   const label = document.getElementById('world-name-label');
   const input = document.getElementById('world-name-input');
-  const editButton = document.getElementById('world-name-edit-button');
   renamingWorld = "";
   if (!input || input.style.display === 'none') return;
   // Only when the input still holds focus: a teardown reached *from* the blur
@@ -3767,22 +3768,15 @@ function endWorldNameEdit() {
   if (document.activeElement === input) suppressNextWorldNameBlur = true;
   input.style.display = 'none';
   if (label) label.style.display = '';
-  if (editButton && canEditCustomWorldName()) editButton.style.display = '';
   updateWorldNamePreviewLabel();
 }
 
 function initWorldNameEditor() {
-  const editButton = document.getElementById('world-name-edit-button');
   const input = document.getElementById('world-name-input');
 
   document.getElementById('world-name-label')?.addEventListener('click', (event) => {
     if (document.getElementById('world-name-label').hasAttribute('data-renamable')) startWorldRename(event);
   });
-
-  if (editButton) {
-    editButton.addEventListener('click', startWorldNameEdit);
-    editButton.addEventListener('mousedown', (event) => event.stopPropagation());
-  }
 
   if (input) {
     // The input lives inside .world-name-row, a sibling of #start-button
@@ -3840,7 +3834,7 @@ function initCardMenu() {
     if (liveActive()) set(liveItem, t('card_menu_live_off', 'Back to normal worlds'), t('reason_live_running', 'Stop Live Mode first.'), true);
     else if (live) set(liveItem, t('card_menu_live_off', 'Back to normal worlds'), t('one_world_desc_off', 'Every area becomes a world of its own.'), false);
     else if (selectedCelestialBody !== 'earth') set(liveItem, t('card_menu_live', 'Play Live'), t('reason_earth', 'Switch the map to Earth.'), true);
-    else set(liveItem, t('card_menu_live', 'Play Live'), t('card_menu_live_desc', 'A world that grows around you as you play.'), false);
+    else set(liveItem, t('card_menu_live', 'Play Live'), t('card_menu_live_desc', 'A world that grows as you play.'), false);
 
     const renamable = renamableWorld();
     renameItem.hidden = !(renamable && worldLabelName);
@@ -3850,7 +3844,7 @@ function initCardMenu() {
     if (isOneWorldEnabled()) {
       set(nameItem, t('card_menu_one_world', 'Choose the One World…'), why || oneWorldFolderName(), !canEditCustomWorldName());
     } else {
-      set(nameItem, t('card_menu_name', 'Name the next world…'), why || customWorldName || t('card_menu_name_desc', 'Instead of "Arnis World N"'), !canEditCustomWorldName());
+      set(nameItem, t('card_menu_name', 'Name the next world…'), why || customWorldName || t('card_menu_name_desc', 'Instead of "Arnis World"'), !canEditCustomWorldName());
     }
   };
 
@@ -4680,6 +4674,14 @@ function currentTurn() {
   });
 }
 
+// What the map's turn button shows: Align to Streets on, a drawn angle, or why neither can be had.
+function postTurnState() {
+  const blocks = currentTurnBlocks();
+  const { align, angle } = currentTurn();
+  const why = (key) => (key && ROW_REASONS[key] ? oneWorldText(key, ROW_REASONS[key][0]) : '');
+  postToMap({ type: 'turnState', align, angle, alignBlocked: why(blocks.align), rotationBlocked: why(blocks.rotation) });
+}
+
 // Greys the typed angle and Align to Streets where a setting rules a turn out; the angle waits while Align measures it.
 function refreshTurnRows() {
   const blocks = currentTurnBlocks();
@@ -4692,6 +4694,7 @@ function refreshTurnRows() {
     input.disabled = true;
   }
   refreshTurnPreview();
+  postTurnState();
 }
 
 let turnRequest = null;   // the request the map should show
@@ -5456,9 +5459,9 @@ let generationButtonEnabled = true;
 // A Download & Bake is under way (Data Sources): Start waits for it.
 let bakeRunning = false;
 
-// Central setter so every place that toggles generation state also
-// refreshes the world-name pencil (hidden/blocked while a generation, or a
-// rename, is in flight - see canEditCustomWorldName()).
+// Central setter so every place that toggles generation state also ends a
+// world-name edit (blocked while a generation is in flight - see
+// canEditCustomWorldName()).
 function setGenerationButtonEnabled(enabled) {
   generationButtonEnabled = enabled;
   if (!enabled) document.getElementById('run-confirm').hidden = true;
@@ -5652,7 +5655,7 @@ async function startGeneration(confirmed = false, prewarm = false) {
         if (worldName) {
           worldPath = worldName;
           // Used up: the world after this one gets the default name again
-          // unless the pencil names it too.
+          // unless it is named too.
           if (requestedName) customWorldName = "";
           setWorldNameLabel(basenameFromPath(worldName));
         }

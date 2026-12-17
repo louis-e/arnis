@@ -1057,6 +1057,7 @@ void main() {
     const boxes = [];
     if (ins) {
       boxes.push(...(ins.avoid || []));
+      if (ins.card) boxes.push(ins.card);
       if (ins.tools) boxes.push(ins.tools);
       if (ins.top) boxes.push({ left: w / 2 - 100, top: 0, right: w / 2 + 100, bottom: ins.top });
       if (ins.bottom) boxes.push({ left: 0, top: h - ins.bottom, right: w, bottom: h });
@@ -1271,29 +1272,27 @@ void main() {
 
     const enabled = () => !failed && opts.wanted() && support().ok;
 
-    // Where the whole globe rests: just under the logo, above the footer, clear of the card.
+    // Where the whole globe rests: centred, just under the logo and above the footer. The card
+    // may cover a corner of it on a narrow window; a selection is framed beside the card instead.
     function restFrame() {
       const w = el.clientWidth, h = el.clientHeight;
       const ins = (opts.insets && opts.insets()) || {};
       const top = Math.max(ins.top || 0, 18) + 6;
       const bottom = h - Math.max(ins.bottom || 0, 18) - 6;
-      const left = Math.max(ins.left || 0, 18);
       const avoid = ins.avoid || [];
+      const cx = w / 2;
       const fit = (from) => {
         let r = Math.max(60, (bottom - from) / 2);
-        let cx = w / 2;
-        const clear = (x, rr) => avoid.every((b) => {
+        const clear = (rr) => avoid.every((b) => {
           const y = from + rr;
-          const dx = Math.max(b.left - x, 0, x - b.right);
+          const dx = Math.max(b.left - cx, 0, cx - b.right);
           const dy = Math.max(b.top - y, 0, y - b.bottom);
           return Math.hypot(dx, dy) >= rr + 14;
         });
-        // Narrow windows: left of the card as far as the tools allow, then smaller.
-        while (!clear(cx, r) && cx - r > left) cx -= 2;
-        while (!clear(cx, r) && r > 60) r -= 2;
+        while (!clear(r) && r > 60) r -= 2;
         return { cx, cy: from + r, r };
       };
-      // Beside what covers the top, or under it (Classic's search), whichever leaves more globe.
+      // Under what covers the top (Classic's search) when that leaves more globe than shrinking.
       let best = fit(top);
       const under = Math.max(top, ...avoid.filter((b) => b.top < h / 3).map((b) => b.bottom + 10));
       if (under > top) {
@@ -1627,6 +1626,8 @@ void main() {
         failed = false;
       },
       active: () => active,
+      // The flat map's zoom at or below which the globe takes over, when it would (bbox.js wheel glide).
+      takesOverAt: () => (enabled() ? LEAFLET_GLOBE_AT : -Infinity),
     };
     return api;
   }

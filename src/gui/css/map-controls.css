@@ -132,7 +132,8 @@
 
 .leaflet-draw-toolbar a.leaflet-draw-draw-rectangle { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='5' width='14' height='14' stroke-width='1.8'/%3E%3Cg fill='black' stroke='none'%3E%3Crect x='2.5' y='2.5' width='5' height='5' rx='1'/%3E%3Crect x='16.5' y='2.5' width='5' height='5' rx='1'/%3E%3Crect x='2.5' y='16.5' width='5' height='5' rx='1'/%3E%3Crect x='16.5' y='16.5' width='5' height='5' rx='1'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E"); }
 .leaflet-draw-toolbar a.leaflet-draw-draw-polygon { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 7 14 4.5 19.5 11 15.5 19.5 5.5 17Z' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cg fill='black'%3E%3Ccircle cx='5' cy='7' r='2.4'/%3E%3Ccircle cx='14' cy='4.5' r='2.4'/%3E%3Ccircle cx='19.5' cy='11' r='2.4'/%3E%3Ccircle cx='15.5' cy='19.5' r='2.4'/%3E%3Ccircle cx='5.5' cy='17' r='2.4'/%3E%3C/g%3E%3C/svg%3E"); }
-.leaflet-draw-toolbar a.leaflet-draw-draw-polyline { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 19h16'/%3E%3Cpath d='M4 19 15 6'/%3E%3Cpath d='M10.5 19A6.5 6.5 0 0 0 8.2 14.04'/%3E%3C/g%3E%3C/svg%3E"); }
+/* The turn button: Align to Streets, the compass of its setting (bbox.js describeTurnTool). */
+.leaflet-draw-toolbar a.leaflet-draw-draw-polyline { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='m15.8 8.2-1.6 4.8a2 2 0 0 1-1.2 1.2l-4.8 1.6 1.6-4.8a2 2 0 0 1 1.2-1.2z'/%3E%3C/g%3E%3C/svg%3E"); }
 .leaflet-draw-toolbar a.leaflet-draw-draw-cells { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='8' height='8'/%3E%3Crect x='13' y='3' width='8' height='8'/%3E%3Crect x='3' y='13' width='8' height='8'/%3E%3C/g%3E%3Crect x='13' y='13' width='8' height='8' fill='black'/%3E%3C/svg%3E"); }
 .leaflet-draw-toolbar a.leaflet-draw-draw-marker { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3C/g%3E%3C/svg%3E"); }
 .leaflet-draw-toolbar a.leaflet-draw-edit-remove { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18'/%3E%3Cpath d='M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6'/%3E%3Cpath d='M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2'/%3E%3Cpath d='M10 11v6'/%3E%3Cpath d='M14 11v6'/%3E%3C/g%3E%3C/svg%3E"); }
@@ -183,6 +184,77 @@
   margin-top: 3px;
   color: #f2cf73;
 }
+
+/* A turn is set: the button lit, a drawn angle written on it. */
+.leaflet-draw .leaflet-bar a.is-turning:not(.leaflet-draw-toolbar-button-enabled) {
+  box-shadow: inset 0 0 0 1.5px rgba(254, 204, 68, 0.6);
+  color: var(--map-accent);
+}
+
+.leaflet-draw .leaflet-bar a[data-angle]:not([data-angle=""])::after {
+  content: attr(data-angle);
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  padding: 0 3px;
+  border-radius: 6px;
+  background: var(--map-accent);
+  color: #1c1c1c;
+  font: 700 9px/13px var(--map-font);
+  pointer-events: none;
+}
+
+/* Actions in a tooltip (the turn button's): it takes the pointer while they show. */
+.map-tool-tip.has-actions {
+  pointer-events: auto;
+}
+
+.map-tool-tip-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 6px -6px -3px;
+  padding-top: 5px;
+  border-top: 1px solid var(--map-border);
+}
+
+.map-tool-tip-action {
+  position: relative;
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 4px 6px 4px 26px;
+  border: none;
+  border-radius: 5px;
+  background: none;
+  color: #ececec;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.map-tool-tip-action:hover,
+.map-tool-tip-action:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+  outline: none;
+}
+
+.map-tool-tip-action::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin-top: -7px;
+  background-color: currentColor;
+  -webkit-mask: var(--action-icon) center / contain no-repeat;
+  mask: var(--action-icon) center / contain no-repeat;
+}
+
+.map-tool-tip-action.is-line { --action-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 19h16'/%3E%3Cpath d='M4 19 15 6'/%3E%3Cpath d='M10.5 19A6.5 6.5 0 0 0 8.2 14.04'/%3E%3C/g%3E%3C/svg%3E"); }
+.map-tool-tip-action.is-reset { --action-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/%3E%3Cpath d='M3 3v5h5'/%3E%3C/g%3E%3C/svg%3E"); }
 
 /* Drawing actions (Cancel) beside the tool in use */
 

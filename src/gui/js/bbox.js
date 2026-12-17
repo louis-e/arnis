@@ -479,7 +479,8 @@ $(document).ready(function () {
     $("#projection").val(currentproj);
 
     // Initialize map
-    map = L.map('map', { zoomControl: false }).setView([50.114768, 8.687322], 4);
+    // Quarter levels: the wheel glide below rests on one, and a framed place fits closer.
+    map = L.map('map', { zoomControl: false, zoomSnap: 0.25, scrollWheelZoom: false }).setView([50.114768, 8.687322], 4);
 
     // What the Explorer page lays over the map (the parent's card, logo and footer, and this page's
     // tools), so a place that is framed lands in the part left free. All zero on the Classic page.
@@ -1048,16 +1049,78 @@ $(document).ready(function () {
                 return r && r.width && r.height ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null;
             };
             var tools = rect('.leaflet-top.leaflet-left');
-            var avoid = [cardRect, rect('#search-container')].filter(Boolean);
+            var search = rect('#search-container');
             return {
                 top: mapInsets.top,
                 bottom: mapInsets.bottom,
                 left: Math.max(mapInsets.left, tools ? Math.round(tools.right) + 12 : 0),
                 tools: tools,
-                avoid: avoid
+                card: cardRect,
+                avoid: search ? [search] : []
             };
         }
     }) : null;
+
+    // Wheel, trackpad and pinch zoom glide toward the pointer, as on the globe, instead of stepping
+    // a whole level at a time. Once the wheel rests the zoom settles on the nearest quarter level,
+    // where the map's tiles stay sharp. Zooming out hands over to the globe as soon as it would.
+    (function wheelGlide() {
+        var box = map.getContainer();
+        var goal = null;
+        var at = null;
+        var raf = 0;
+        var lastWheel = 0;
+        var settle = function (z) { return Math.round(z * 4) / 4; };
+        var finish = function () {
+            goal = null;
+            if (raf) cancelAnimationFrame(raf);
+            raf = 0;
+            map._moveEnd(true);
+        };
+        var moveTo = function (zoom, from) {
+            var scale = map.getZoomScale(zoom, from);
+            var half = map.getSize().divideBy(2);
+            var center = map.containerPointToLatLng(half.add(at.subtract(half).multiplyBy(1 - 1 / scale)));
+            map._move(center, zoom);
+        };
+        var frame = function () {
+            raf = 0;
+            if (goal === null) return;
+            var z = map.getZoom();
+            var resting = performance.now() - lastWheel > 140;
+            var want = resting ? settle(goal) : goal;
+            var next = z + (want - z) * 0.3;
+            if (Math.abs(want - next) < 0.004) next = want;
+            var handOver = globeView ? globeView.takesOverAt() : -Infinity;
+            if (z > handOver && next <= handOver) {
+                moveTo(handOver, z);
+                finish();
+                return;
+            }
+            if (next !== z) moveTo(next, z);
+            if (next === want && resting) {
+                finish();
+                return;
+            }
+            raf = requestAnimationFrame(frame);
+        };
+        box.addEventListener('wheel', function (e) {
+            if (!e.deltaY) return;
+            e.preventDefault();
+            var delta = e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1);
+            // A pinch comes as small steps with Ctrl held; a wheel notch as about 100.
+            var rate = e.ctrlKey ? 1 / 70 : 1 / 180;
+            if (goal === null) {
+                map._stop();
+                map._moveStart(true, false);
+                goal = map.getZoom();
+            }
+            goal = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), goal - delta * rate));
+            at = map.mouseEventToContainerPoint(e);
+            lastWheel = performance.now();
+            if (!raf) raf = requestAnimationFrame(frame);
+        }, { passive: false });
+    })();
 
     // The selection, build cells and overlaid worlds for the globe, with a beacon at each centre.
     function globeShapes() {
@@ -2380,6 +2443,15 @@ $(document).ready(function () {
         }
 
         // One World keeps rotation at 0.
+        if (event.data && event.data.type === 'turnState') {
+            _turn = {
+                align: !!event.data.align,
+                angle: Number(event.data.angle) || 0,
+                alignBlocked: event.data.alignBlocked || '',
+                rotationBlocked: event.data.rotationBlocked || ''
+            };
+            refreshTurnButton();
+        }
         if (event.data && event.data.type === 'setRotationLocked') {
             setRotationLocked(!!event.data.locked);
         }
@@ -2746,13 +2818,7 @@ $(document).ready(function () {
                     : _shapesMode === 'rect' ? mapText('map_tool_shape_one_world', 'One World builds the rectangle around the shape. Building in cells keeps the shape itself.') : ''
             };
         }
-        if (c.contains('leaflet-draw-draw-polyline')) {
-            return {
-                name: mapText('map_tool_rotation', 'Rotation angle'),
-                desc: mapText('map_tool_rotation_desc', 'Draw a line along a street to line the world up with it.'),
-                note: _rotationLocked ? mapText('map_tool_rotation_one_world', 'Off in One World mode.') : ''
-            };
-        }
+        if (c.contains('leaflet-draw-draw-polyline')) return describeTurnTool();
         if (c.contains('leaflet-draw-draw-cells')) {
             return {
                 name: mapText('map_tool_cells', 'Select cells'),
@@ -2802,6 +2868,7 @@ $(document).ready(function () {
             hideToolTip();
             return;
         }
+        clearTimeout(toolTipLeaving);
         toolTip.textContent = '';
         var name = document.createElement('strong');
         name.textContent = d.name;
@@ -2814,6 +2881,27 @@ $(document).ready(function () {
             note.className = 'map-tool-tip-note';
             note.textContent = d.note;
             toolTip.appendChild(note);
+        }
+        // The turn tool's second ways, in reach of the pointer (describeTurnTool).
+        var actions = (d.actions || []).filter(Boolean);
+        toolTip.classList.toggle('has-actions', actions.length > 0);
+        if (actions.length) {
+            var row = document.createElement('div');
+            row.className = 'map-tool-tip-actions';
+            actions.forEach(function (a) {
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'map-tool-tip-action is-' + a.icon;
+                b.textContent = a.label;
+                b.addEventListener('click', function (e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    hideToolTip();
+                    a.run();
+                });
+                row.appendChild(b);
+            });
+            toolTip.appendChild(row);
         }
         var mapRect = map.getContainer().getBoundingClientRect();
         var r = btn.getBoundingClientRect();
@@ -2829,9 +2917,28 @@ $(document).ready(function () {
     }
 
     function hideToolTip() {
-        toolTip.classList.remove('is-visible');
+        clearTimeout(toolTipLeaving);
+        toolTip.classList.remove('is-visible', 'has-actions');
         toolTipFor = null;
     }
+
+    // A tooltip with actions waits a moment for the pointer to cross over to it.
+    var toolTipLeaving = 0;
+    function leaveToolTip() {
+        clearTimeout(toolTipLeaving);
+        if (!toolTip.classList.contains('has-actions')) {
+            hideToolTip();
+            return;
+        }
+        toolTipLeaving = setTimeout(hideToolTip, 350);
+    }
+    toolTip.addEventListener('mouseenter', function () { clearTimeout(toolTipLeaving); });
+    toolTip.addEventListener('mouseleave', function (e) {
+        if (toolTipFor && e.relatedTarget && toolTipFor.contains(e.relatedTarget)) return;
+        leaveToolTip();
+    });
+    L.DomEvent.disableClickPropagation(toolTip);
+    L.DomEvent.disableScrollPropagation(toolTip);
 
     // The accessible name follows the same description, and an open tooltip
     // follows a state change under the pointer (e.g. the selection cleared).
@@ -2895,16 +3002,21 @@ $(document).ready(function () {
         });
         drawRoot.addEventListener('mouseout', function (e) {
             var btn = buttonOf(e.target);
-            if (btn && !(e.relatedTarget && btn.contains(e.relatedTarget))) hideToolTip();
+            if (btn && !(e.relatedTarget && (btn.contains(e.relatedTarget) || toolTip.contains(e.relatedTarget)))) leaveToolTip();
         });
         drawRoot.addEventListener('focusin', function (e) {
             var btn = buttonOf(e.target);
             if (btn) showToolTip(btn);
         });
-        drawRoot.addEventListener('focusout', hideToolTip);
+        drawRoot.addEventListener('focusout', function (e) {
+            if (!(e.relatedTarget && toolTip.contains(e.relatedTarget))) hideToolTip();
+        });
         // Out of the way once a tool is picked, so it does not cover the map
-        // about to be drawn on.
-        drawRoot.addEventListener('mousedown', hideToolTip);
+        // about to be drawn on. The turn button only switches, so its card stays and updates.
+        drawRoot.addEventListener('mousedown', function (e) {
+            var btn = buttonOf(e.target);
+            if (!(btn && btn === _angleToolBtn && !_turn.alignBlocked)) hideToolTip();
+        });
     })();
 
     // ========== Custom Angle Line Tool ==========
@@ -2992,7 +3104,7 @@ $(document).ready(function () {
                 angle: rotationValue
             }, '*');
 
-            showRotationToast('Rotation angle set to ' + rotationValue + '\u00B0 (see settings)');
+            showRotationToast(mapText('map_turn_line_set', 'Turned by {angle}° to line up with your line.').replace('{angle}', formatTurn(rotationValue)));
 
             // Keep the line visible briefly, then remove
             var lineRef = _angleLine;
@@ -3012,6 +3124,72 @@ $(document).ready(function () {
     }
 
     var _rotationLocked = false;
+    // What the page says about turning: Align to Streets on, a drawn angle, and why either is out (main.js).
+    var _turn = { align: false, angle: 0, alignBlocked: '', rotationBlocked: '' };
+
+    function formatTurn(angle) {
+        return String(Math.round(Math.abs(angle) * 10) / 10 * (angle < 0 ? -1 : 1));
+    }
+
+    function turnLocked() {
+        return _rotationLocked || !!_turn.rotationBlocked;
+    }
+
+    // The turn button: a click switches Align to Streets; its card offers a line drawn by hand
+    // instead, and a drawn angle back to 0. Where Align cannot measure (off Earth) it draws the line.
+    function describeTurnTool() {
+        var angled = Math.abs(_turn.angle) >= 0.01;
+        var turned = mapText('map_turn_angle', 'Turned by {angle}° along the line you drew.').replace('{angle}', formatTurn(_turn.angle));
+        var draw = { icon: 'line', label: mapText('map_turn_draw', 'Draw a line instead…'), run: startLineFromButton };
+        var reset = angled ? { icon: 'reset', label: mapText('map_turn_reset', 'Back to 0°'), run: resetTurn } : null;
+        if (turnLocked()) {
+            return {
+                name: mapText('align_streets', 'Align to Streets'),
+                desc: mapText('align_streets_desc', 'Turns the world so most buildings line up with the block grid.'),
+                note: _rotationLocked ? mapText('map_tool_rotation_one_world', 'Off in One World mode.') : _turn.rotationBlocked
+            };
+        }
+        if (_turn.alignBlocked) {
+            return {
+                name: mapText('map_tool_rotation', 'Rotation angle'),
+                desc: mapText('map_tool_rotation_desc', 'Draw a line along a street to line the world up with it.'),
+                note: angled ? turned : '',
+                actions: [reset]
+            };
+        }
+        return {
+            name: mapText('align_streets', 'Align to Streets'),
+            desc: mapText('align_streets_desc', 'Turns the world so most buildings line up with the block grid.'),
+            note: _turn.align ? mapText('map_turn_on', 'On. Click to turn it off.')
+                : angled ? turned + ' ' + mapText('map_turn_instead', 'Click for Align to Streets instead.')
+                : mapText('map_turn_off', 'Off. Click to turn it on.'),
+            actions: [draw, reset]
+        };
+    }
+
+    function refreshTurnButton() {
+        var btn = _angleToolBtn;
+        if (!btn) return;
+        var locked = turnLocked();
+        var angled = Math.abs(_turn.angle) >= 0.01;
+        if (locked && _angleToolActive) stopAngleTool();
+        btn.classList.toggle('leaflet-disabled', locked);
+        btn.setAttribute('aria-disabled', locked ? 'true' : 'false');
+        btn.classList.toggle('is-turning', !locked && (_turn.align || angled));
+        btn.setAttribute('aria-pressed', !locked && _turn.align ? 'true' : 'false');
+        btn.dataset.angle = !locked && angled && !_turn.align ? Math.round(_turn.angle) + '\u00B0' : '';
+        refreshToolLabel(btn);
+    }
+
+    function startLineFromButton() {
+        if (turnLocked()) return;
+        startAngleTool();
+        if (_angleToolBtn) L.DomUtil.addClass(_angleToolBtn, 'leaflet-draw-toolbar-button-enabled');
+    }
+
+    function resetTurn() {
+        window.parent.postMessage({ type: 'resetRotation' }, '*');
+    }
 
     function setShapesLocked(locked) {
         _shapesLocked = locked;
@@ -3041,12 +3219,7 @@ $(document).ready(function () {
 
     function setRotationLocked(locked) {
         _rotationLocked = locked;
-        if (locked && _angleToolActive) stopAngleTool();
-        if (_angleToolBtn) {
-            _angleToolBtn.classList.toggle('leaflet-disabled', locked);
-            _angleToolBtn.setAttribute('aria-disabled', locked ? 'true' : 'false');
-            refreshToolLabel(_angleToolBtn);
-        }
+        refreshTurnButton();
     }
 
     // Inject the angle tool button into the top draw toolbar (alongside rectangle & marker)
@@ -3063,17 +3236,29 @@ $(document).ready(function () {
             .on(btn, 'dblclick', L.DomEvent.stopPropagation)
             .on(btn, 'click', L.DomEvent.preventDefault)
             .on(btn, 'click', function() {
-                if (_rotationLocked) return;
+                if (turnLocked()) return;
                 if (_angleToolActive) {
                     stopAngleTool();
-                } else {
-                    startAngleTool();
-                    L.DomUtil.addClass(btn, 'leaflet-draw-toolbar-button-enabled');
+                    return;
                 }
+                // Off Earth there is nothing to measure: the button draws the line.
+                if (_turn.alignBlocked) {
+                    startLineFromButton();
+                    return;
+                }
+                var on = !_turn.align;
+                _turn.align = on;
+                if (on) _turn.angle = 0;
+                window.parent.postMessage({ type: 'alignStreets', on: on }, '*');
+                showRotationToast(on
+                    ? mapText('map_turn_on_toast', 'Align to Streets is on: the world turns so most buildings line up with the blocks.')
+                    : mapText('map_turn_off_toast', 'Align to Streets is off.'));
+                refreshTurnButton();
             });
+        btn.setAttribute('role', 'button');
 
         _angleToolBtn = btn;
-        if (_rotationLocked) setRotationLocked(true);
+        refreshTurnButton();
 
         // Insert before the marker (spawn) button so it's: rectangle | angle | marker
         var markerBtn = drawToolbar.querySelector('.leaflet-draw-draw-marker');
