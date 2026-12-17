@@ -1,3 +1,5 @@
+// First, so it reads the storage before anything this start writes there.
+import { firstStart } from './first-start.js';
 import { licenseText } from './license.js';
 import { fetchLanguage, interfaceLocale, invalidJSON, matchLanguage } from './language.js';
 import { renderMarkdown, pickAssetForPlatform } from './update.js';
@@ -14,13 +16,14 @@ import { initSettingsLayout, syncSettingsLayout } from './settings-layout.js';
 import { initNewBadges } from './new-badges.js';
 import {
   t as oneWorldText,
-  initMeldFeatures, refreshLayout, meldFlags, cellsKey, generationTarget, generationShapes, progressText, holdsNotice,
+  initMeldFeatures, meldFlags, cellsKey, generationTarget, generationShapes, progressText, holdsNotice,
   initRunControls, initCellMenu, notePiece, clearPieces, dropStalePieces, resetPieces, showRunControls,
   initJobPlan, schedulePlan, planPieces, planPending, isPiecesJob, selectWithRing,
   setPlanMask, hasPlanMask, refreshStretch,
   initDataPanel, refreshDataPlan, initProjects, resumeJob, placeForRun, groundLevelFor, turnBlocks, turnChoice,
 } from './meld-features.js';
 import { sizeRequest, formatSizeRange, ringsKm2 } from './world-size.js';
+import { createTour, wantsTour, pipCameo } from './tour.js';
 
 let invoke;
 if (window.__TAURI__) {
@@ -167,7 +170,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initSettingsStore({ resetWorldFormat: () => setWorldFormat('java') });
   // The restore may have switched Advanced features back on under a saved Hytale format.
   refreshAdvancedFeaturesForFormat(selectedWorldFormat);
-  initNewBadges();
+  initNewBadges(document, localStorage, { firstStart });
   syncDiscordStatus();
   initOfflineModeSync();
   // The store's restore fired the toggle's change event before the save path
@@ -183,6 +186,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   const localization = await getLocalization();
   await applyLocalization(localization);
   updateFormatToggleUI(selectedWorldFormat);
+  initTour();
   initEasterEggs();
   checkForUpdates();
 });
@@ -192,10 +196,8 @@ window.addEventListener("DOMContentLoaded", async () => {
 function applyStoredLayout() {
   try {
     const values = JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {};
-    // Auto is the default, so it is not stored; it shows the map first for a build in cells.
-    const mode = values['layout-select'] || 'auto';
-    const cells = values['advanced-meld-features-toggle'] === true && values['one-world-group'] === 'on' && !!values['meld-workers-select'];
-    document.body.classList.toggle('map-first', mode === 'map' || (mode === 'auto' && cells));
+    // Map first is the default, so it is not stored; only Classic is.
+    document.body.classList.toggle('map-first', values['layout-select'] !== 'classic');
   } catch (_) { /* the store's own restore sets it */ }
 }
 
@@ -273,7 +275,7 @@ async function applyLocalization(localization) {
   // several appear more than once (a section name is in the sidebar and on the
   // section itself), so they are localized in one pass rather than selector by
   // selector.
-  document.querySelectorAll("#settings-modal [data-localize], .dialog [data-localize], #run-controls [data-localize], #run-confirm [data-localize], #cells-confirm [data-localize]").forEach((element) => {
+  document.querySelectorAll("#settings-modal [data-localize], .dialog [data-localize], .prompt-card [data-localize], #run-controls [data-localize], #run-confirm [data-localize], #cells-confirm [data-localize]").forEach((element) => {
     localizeElement(localization, { element }, element.dataset.localize);
   });
 
@@ -308,6 +310,8 @@ async function applyLocalization(localization) {
 
   // Update error messages
   window.localization = localization;
+  // The map's turn button says why it is unavailable in this language too.
+  postTurnState();
   if (bboxSelectionInfo) showSizeEstimate(bboxSelectionInfo);
   renderOneWorldStatus();
   refreshStartButton();
@@ -343,15 +347,20 @@ async function applyLocalization(localization) {
 }
 
 // Function to initialize the footer with the current year and version
+// Asked once; later passes fill the line in the same task, so the template never shows.
+let appVersion = null;
+
 async function initFooter() {
   const currentYear = new Date().getFullYear();
-  let version = "x.x.x";
-
-  try {
-    version = await invoke('gui_get_version');
-  } catch (error) {
-    console.error("Failed to fetch version:", error);
+  if (appVersion === null) {
+    try {
+      appVersion = (await invoke('gui_get_version')) || "x.x.x";
+    } catch (error) {
+      console.error("Failed to fetch version:", error);
+      appVersion = "x.x.x";
+    }
   }
+  const version = appVersion;
 
   const footerElement = document.querySelector(".footer-link");
   if (footerElement) {
@@ -368,11 +377,10 @@ async function initFooter() {
       .replace("{year}", currentYear)
       .replace("{version}", version);
 
-    // The map-first page shows the version under the logo on hover.
-    document.getElementById("arnis-logo")?.closest("a")?.setAttribute("data-version", `v${version}`);
     // The About section of the settings page repeats the same line.
     const aboutVersion = document.getElementById("about-version");
     if (aboutVersion) aboutVersion.textContent = footerElement.textContent;
+    footerElement.closest('.footer')?.classList.add('is-filled');
   }
 }
 
@@ -606,37 +614,33 @@ function closeOnBackdrop(modal, close) {
 function initDialogs() {
   const license = document.getElementById("license-modal");
   const update = document.getElementById("update-modal");
-  const discord = document.getElementById("discord-modal");
   if (license) closeOnBackdrop(license, () => window.closeLicense());
   if (update) closeOnBackdrop(update, closeUpdateModal);
-  if (discord) closeOnBackdrop(discord, closeDiscordModal);
 }
 
 const DISCORD_INVITE_URL = "https://discord.gg/Tba5NKzKjT";
 const DISCORD_PROMPT_KEY = "discord-prompt-shown";
 let sessionGenerations = 0;
 
-// Invites once ever, after the second finished world of a session. If another
-// dialog is up at that moment, it waits for the next one.
+// Invites once ever, after the second finished world of a session, with a card like the
+// telemetry one. If something else is up at that moment, it waits for the next world.
 function noteGenerationDone() {
   sessionGenerations++;
   if (sessionGenerations < 2) return;
   // A beat later, so the green "Done!" registers before the dialog covers it.
   setTimeout(() => {
     if (localStorage.getItem(DISCORD_PROMPT_KEY)) return;
-    const modal = document.getElementById("discord-modal");
-    const busy = [...document.querySelectorAll(".modal, #settings-modal")]
-      .some((m) => m.style.display === "flex");
-    if (!modal || busy) return;
+    const card = document.getElementById("discord-card");
+    if (!card || somethingOnScreen()) return;
     // Marked on show, so closing Arnis without answering also counts.
     localStorage.setItem(DISCORD_PROMPT_KEY, "true");
-    showModal(modal);
+    card.hidden = false;
   }, 1000);
 }
 
 function closeDiscordModal() {
-  const modal = document.getElementById("discord-modal");
-  if (modal) hideModal(modal);
+  const card = document.getElementById("discord-card");
+  if (card) card.hidden = true;
 }
 
 function joinDiscord() {
@@ -873,6 +877,9 @@ function refreshCustomSourceRow() {
   const row = document.getElementById('custom-tile-row');
   if (!select || !row) return;
   row.style.display = select.value === 'custom' ? '' : 'none';
+  // Day and Night only lights the globe.
+  const dayNight = document.getElementById('globe-day-night-row');
+  if (dayNight) dayNight.style.display = select.value === 'globe' ? '' : 'none';
 }
 
 // The map iframe is addressed by class, never by its src attribute. Manual
@@ -991,6 +998,25 @@ function registerMessageEvent() {
     // World toggled on the map toolbar
     if (event.data && event.data.type === 'bodyChanged') {
       setCelestialBody(event.data.body);
+    }
+
+    // Found on the globe (globe.js): Pip comes out of the sun for a moment.
+    if (event.data && event.data.type === 'sunFound' && event.source === getMapFrame()?.contentWindow) {
+      const frame = getMapFrame().getBoundingClientRect();
+      if (!(tour && tour.active())) pipCameo(frame.left + Number(event.data.x), frame.top + Number(event.data.y));
+    }
+
+    // The map's turn button: Align to Streets on or off, or the drawn angle back to 0.
+    if (event.data && event.data.type === 'alignStreets' && event.source === getMapFrame()?.contentWindow) {
+      const toggle = document.getElementById('align-streets-toggle');
+      if (toggle && !toggle.disabled && toggle.checked !== Boolean(event.data.on)) {
+        toggle.checked = Boolean(event.data.on);
+        toggle.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      postTurnState();
+    }
+    if (event.data && event.data.type === 'resetRotation' && event.source === getMapFrame()?.contentWindow) {
+      if (window.updateRotation) window.updateRotation(0);
     }
 
     // Handle angle measurement from the map polyline tool
@@ -1491,10 +1517,10 @@ function initSettings() {
 
     const licenseModal = document.getElementById("license-modal");
     const updateModal = document.getElementById("update-modal");
-    const discordModal = document.getElementById("discord-modal");
+    const discordCard = document.getElementById("discord-card");
     const licenseOpen = licenseModal && licenseModal.style.display === "flex";
     const updateOpen = updateModal && updateModal.style.display === "flex";
-    const discordOpen = discordModal && discordModal.style.display === "flex";
+    const discordOpen = discordCard && !discordCard.hidden && settingsModal.style.display !== "flex";
 
     if (licenseOpen) closeLicense();
     if (updateOpen) closeUpdateModal();
@@ -1554,9 +1580,7 @@ function initSettings() {
     });
   });
 
-  initMeldFeatures({
-    buildsInCells: () => isOneWorldEnabled() && !isLiveMode() && !!document.getElementById('meld-workers-select')?.value,
-  });
+  initMeldFeatures();
   initRunControls({
     invoke,
     post: (message) => getMapFrame()?.contentWindow?.postMessage(message, '*'),
@@ -1624,6 +1648,34 @@ function initSettings() {
   document.getElementById('meld-snap-group')?.addEventListener('click', () => setTimeout(pushMeldToMap));
   getMapFrame()?.addEventListener('load', pushMeldToMap);
   pushMeldToMap();
+
+  // What the Explorer page lays over the map (card, logo, footer), so the map frames places in the part left free.
+  const pushInsetsToMap = () => {
+    const frame = getMapFrame();
+    if (!frame) return;
+    const insets = { top: 0, right: 0, bottom: 0, left: 0 };
+    if (document.body.classList.contains('map-first')) {
+      const f = frame.getBoundingClientRect();
+      const rect = (selector) => { const r = document.querySelector(selector)?.getBoundingClientRect(); return r && r.width && r.height ? r : null; };
+      const card = rect('.controls-box');
+      const logo = rect('.row');
+      const footer = rect('.footer');
+      if (card) {
+        insets.right = f.right - card.left + 16;
+        // The globe rests beside it, not under it (globe.js).
+        insets.card = { left: card.left - f.left, top: card.top - f.top, right: card.right - f.left, bottom: card.bottom - f.top };
+      }
+      if (logo) insets.top = logo.bottom - f.top + 8;
+      if (footer) insets.bottom = f.bottom - footer.top + 8;
+    }
+    postToMap({ type: 'mapInsets', insets });
+  };
+  document.addEventListener('change', () => setTimeout(pushInsetsToMap));
+  window.addEventListener('resize', pushInsetsToMap);
+  getMapFrame()?.addEventListener('load', pushInsetsToMap);
+  const controlsBox = document.querySelector('.controls-box');
+  if (controlsBox && window.ResizeObserver) new ResizeObserver(pushInsetsToMap).observe(controlsBox);
+  pushInsetsToMap();
   // A One World's built land, and a ring of regions around it to build next.
   document.getElementById('plan-expand-button').addEventListener('click', () => {
     if (!builtAreas.length) return;
@@ -1791,6 +1843,7 @@ function initSettings() {
       }, '*');
     }
     refreshTurnPreview();
+    postTurnState();
   }
   rotationInput.addEventListener("input", () => {
     updateRotation(parseFloat(rotationInput.value));
@@ -1813,8 +1866,9 @@ function initSettings() {
   // World format toggle (Java/Bedrock/Luanti)
   initWorldFormatToggle();
 
-  // Custom world name editor (Java only), gated by its Settings toggle
-  initCustomWorldNameToggle();
+  // World names (Java only): the editor under Start, opened from the card's menu
+  initWorldNameEditor();
+  initCardMenu();
 
   // One World: a persistent world every area extends (Java only)
   initOneWorld();
@@ -1863,8 +1917,15 @@ function initSettings() {
   const tileThemeSelect = document.getElementById("tile-theme-select");
 
   // Load saved tile theme preference
-  const savedTileTheme = localStorage.getItem('selectedTileTheme') || 'osm';
+  // Stadia serves keyless only to http(s) pages: the Windows app, not the tauri:// one on macOS and Linux.
+  if (!/^https?:$/.test(location.protocol)) tileThemeSelect.querySelectorAll('option[value^="stadia-"]').forEach((o) => o.remove());
+  const savedTileTheme = localStorage.getItem('selectedTileTheme') || 'globe';
   tileThemeSelect.value = savedTileTheme;
+  // A theme since removed shows as the default.
+  if (!tileThemeSelect.value) tileThemeSelect.value = 'globe';
+  document.getElementById('globe-day-night-toggle')?.addEventListener('change', (event) => {
+    postToMap({ type: 'globeDayNight', on: event.target.checked });
+  });
 
   // Handle tile theme change
   tileThemeSelect.addEventListener("change", () => {
@@ -2433,8 +2494,8 @@ function updateFormatToggleUI(format) {
   // format. Called from here so a format picked before the settings modal is
   // ever opened still leaves it consistent.
   refreshFacadeRows();
-  // Custom names are Java-only; hide/show the pencil and re-derive the
-  // label preview whenever the active format changes.
+  // Custom names are Java-only; end an edit and re-derive the label
+  // preview whenever the active format changes.
   refreshWorldNameEditUI();
   // One World is Java-only too: its status and pins follow the format.
   refreshOneWorldState();
@@ -2502,23 +2563,89 @@ function syncTelemetryConsent() {
 }
 
 // Telemetry consent (first run only)
+// What asks the user something on its own (the tour, the telemetry card, the Discord invite) asks
+// one at a time, and never over a dialog or the settings.
+let tour = null;
+let consentOpen = false;
+let promptTimer = 0;
+
+function somethingOnScreen() {
+  const cards = [...document.querySelectorAll('.prompt-card')];
+  return (tour && tour.active()) || cards.some((c) => !c.hidden) ||
+    [...document.querySelectorAll('.modal, #settings-modal')].some((m) => m.style.display === 'flex');
+}
+
+function hideConsent() {
+  consentOpen = false;
+  const card = document.getElementById('telemetry-card');
+  if (card) card.hidden = true;
+}
+
+function schedulePrompts(delay = 0) {
+  clearTimeout(promptTimer);
+  promptTimer = setTimeout(() => {
+    if (!consentOpen) return;
+    if (somethingOnScreen()) {
+      schedulePrompts(2500);
+      return;
+    }
+    const card = document.getElementById('telemetry-card');
+    if (card) card.hidden = false;
+  }, delay);
+}
+
+// The first-start tour (tour.js): offered once the globe has landed, to someone new to Arnis.
+// The tour (tour.js): offered once on each computer, after the opening flight. The map holds its
+// area hint while the tour runs or is about to (bbox.js), so the two never talk at once.
+let tourHeld = false;
+function postTourState() {
+  postToMap({ type: 'tour', on: tourHeld });
+}
+
+function initTour() {
+  tour = createTour({
+    text: oneWorldText,
+    returning: !firstStart,
+    onChange: (on) => { tourHeld = on; postTourState(); },
+    onEnd: () => schedulePrompts(1500),
+  });
+  document.getElementById('tour-replay-button')?.addEventListener('click', () => {
+    window.closeSettings?.();
+    setTimeout(() => tour.start({ welcome: false }), 350);
+  });
+  getMapFrame()?.addEventListener('load', postTourState);
+  getMapFrame()?.addEventListener('load', postTurnState);
+  if (!wantsTour()) {
+    postTourState();
+    schedulePrompts(3500);
+    return;
+  }
+  tourHeld = true;
+  postTourState();
+  // After the opening flight, and only if nothing else claimed the screen meanwhile.
+  setTimeout(() => {
+    if (somethingOnScreen() || !generationButtonEnabled || liveActive()) {
+      tourHeld = false;
+      postTourState();
+      schedulePrompts(1500);
+    } else tour.start();
+  }, 5200);
+}
+
 function initTelemetryConsent() {
   const key = 'telemetry-consent'; // values: 'true' | 'false'
   const existing = localStorage.getItem(key);
 
-  const modal = document.getElementById('telemetry-modal');
-  if (!modal) return;
-
-  if (existing === null) {
-    // First run: ask for consent
-    showModal(modal);
-  }
+  const card = document.getElementById('telemetry-card');
+  if (!card) return;
+  // Asked by a small card once nothing else is on screen (schedulePrompts), not over the first start.
+  consentOpen = existing === null;
   syncTelemetryConsent();
 
   // Expose handlers
   window.acceptTelemetry = () => {
     localStorage.setItem(key, 'true');
-    hideModal(modal);
+    hideConsent();
     syncTelemetryConsent();
     // Update settings toggle to reflect the consent
     const telemetryToggle = document.getElementById('telemetry-toggle');
@@ -2531,7 +2658,7 @@ function initTelemetryConsent() {
 
   window.rejectTelemetry = () => {
     localStorage.setItem(key, 'false');
-    hideModal(modal);
+    hideConsent();
     syncTelemetryConsent();
     // Update settings toggle to reflect the consent
     const telemetryToggle = document.getElementById('telemetry-toggle');
@@ -3492,16 +3619,16 @@ let renamingWorld = "";
 function startWorldRename(event) {
   const from = renamableWorld();
   if (!from || !worldLabelName) return;
-  event.preventDefault();
-  event.stopPropagation();
+  if (event) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
   const label = document.getElementById('world-name-label');
   const input = document.getElementById('world-name-input');
   if (!label || !input) return;
   renamingWorld = from;
   input.value = from;
   label.style.display = 'none';
-  const editButton = document.getElementById('world-name-edit-button');
-  if (editButton) editButton.style.display = 'none';
   input.style.display = '';
   updateWorldNameLimitState();
   input.focus();
@@ -3524,25 +3651,23 @@ async function commitWorldRename(input) {
   }
 }
 
-/* Custom world name (Java only, opt-in via Settings > Custom World Name) */
+/* World names (Java only: the editor under Start, opened from the card's menu) */
 
-// Name for the next Java world, "" for the default "Arnis World N". The pencil
+// Name for the next Java world, "" for the default "Arnis World N". The editor
 // only ever names the world the next Start creates, never one already on disk,
-// and that world uses the name up. Only sent while the setting is on; the
-// backend sanitizes it and appends " (2)" if the folder is taken.
+// and that world uses the name up. The backend sanitizes it and appends " (2)"
+// if the folder is taken.
 let customWorldName = "";
 
-function isCustomWorldNameFeatureEnabled() {
-  const toggle = document.getElementById('custom-world-name-toggle');
-  // Custom names are Java-only: creating a Bedrock/Luanti world never calls
-  // gui_create_world, so offering the feature there would silently do
-  // nothing.
-  return !!(toggle && toggle.checked) && selectedWorldFormat === 'java';
+// Custom names are Java-only: creating a Bedrock/Luanti world never calls
+// gui_create_world, so offering them there would silently do nothing.
+function worldNamesApply() {
+  return selectedWorldFormat === 'java';
 }
 
 // The name the next Start will ask for, if any.
 function pendingWorldName() {
-  if (isOneWorldEnabled() || !isCustomWorldNameFeatureEnabled()) return "";
+  if (isOneWorldEnabled() || !worldNamesApply()) return "";
   return customWorldName;
 }
 
@@ -3550,7 +3675,7 @@ function canEditCustomWorldName() {
   // While a generation is in flight the next world's name is already taken
   // from here, so an edit would only look like it applied to the running one.
   // A live session plays the world under this name.
-  return isCustomWorldNameFeatureEnabled() && generationButtonEnabled && !liveActive();
+  return worldNamesApply() && generationButtonEnabled && !liveActive();
 }
 
 function updateWorldNamePreviewLabel() {
@@ -3561,20 +3686,10 @@ function updateWorldNamePreviewLabel() {
   renderWorldNameLabel();
 }
 
-// Cancels any in-progress edit and shows/hides the pencil to match the
-// current setting + world format. Safe to call anytime state that affects
-// availability changes (toggle flipped, format switched, language changed).
+// Cancels any in-progress edit and shows what the next Start makes. Safe to call anytime state
+// that affects naming changes (format switched, a run started or ended, language changed).
 function refreshWorldNameEditUI() {
   endWorldNameEdit();
-  const editButton = document.getElementById('world-name-edit-button');
-  if (editButton) {
-    editButton.style.display = canEditCustomWorldName() ? '' : 'none';
-    const title = isOneWorldEnabled()
-      ? oneWorldText('world_name_edit_one_world', 'Choose the One World to extend or create')
-      : oneWorldText('world_name_edit_title', 'Name the next world');
-    editButton.title = title;
-    editButton.setAttribute('aria-label', title);
-  }
   updateWorldNamePreviewLabel();
 }
 
@@ -3602,21 +3717,19 @@ function startWorldNameEdit(event) {
 
   const label = document.getElementById('world-name-label');
   const input = document.getElementById('world-name-input');
-  const editButton = document.getElementById('world-name-edit-button');
   if (!label || !input) return;
 
   // Starts from the pending name, never from the last world's: that world
   // keeps its name, and asking for it again would only get "Name (2)".
   input.value = isOneWorldEnabled() ? oneWorldFolderName() : customWorldName;
   label.style.display = 'none';
-  if (editButton) editButton.style.display = 'none';
   input.style.display = '';
   updateWorldNameLimitState();
   input.focus();
   input.select();
 }
 
-// Commits the pencil editor: remembers the name for the next generation, or
+// Commits the name editor: remembers the name for the next generation, or
 // clears it when left blank. Nothing on disk changes.
 function commitWorldNameEdit() {
   const input = document.getElementById('world-name-input');
@@ -3650,12 +3763,10 @@ function commitWorldNameEdit() {
 let suppressNextWorldNameBlur = false;
 
 // Shared teardown for both commit and cancel: hides the input, restores the
-// label (and the pencil, if the feature is still enabled), and refreshes
-// what the label shows.
+// label, and refreshes what the label shows.
 function endWorldNameEdit() {
   const label = document.getElementById('world-name-label');
   const input = document.getElementById('world-name-input');
-  const editButton = document.getElementById('world-name-edit-button');
   renamingWorld = "";
   if (!input || input.style.display === 'none') return;
   // Only when the input still holds focus: a teardown reached *from* the blur
@@ -3663,29 +3774,15 @@ function endWorldNameEdit() {
   if (document.activeElement === input) suppressNextWorldNameBlur = true;
   input.style.display = 'none';
   if (label) label.style.display = '';
-  if (editButton && canEditCustomWorldName()) editButton.style.display = '';
   updateWorldNamePreviewLabel();
 }
 
-function initCustomWorldNameToggle() {
-  const toggle = document.getElementById('custom-world-name-toggle');
-  const editButton = document.getElementById('world-name-edit-button');
+function initWorldNameEditor() {
   const input = document.getElementById('world-name-input');
-  if (!toggle) return;
-
-  // Covers manual clicks and settings-store restoring/reverting the value
-  // (both dispatch a real "change" event), as long as this listener is
-  // attached before initSettingsStore() runs its restore().
-  toggle.addEventListener('change', refreshWorldNameEditUI);
 
   document.getElementById('world-name-label')?.addEventListener('click', (event) => {
     if (document.getElementById('world-name-label').hasAttribute('data-renamable')) startWorldRename(event);
   });
-
-  if (editButton) {
-    editButton.addEventListener('click', startWorldNameEdit);
-    editButton.addEventListener('mousedown', (event) => event.stopPropagation());
-  }
 
   if (input) {
     // The input lives inside .world-name-row, a sibling of #start-button
@@ -3720,6 +3817,112 @@ function initCustomWorldNameToggle() {
   refreshWorldNameEditUI();
 }
 
+// The card's menu, on the chevron beside the gear: Live on or off, and the world's name. Each item
+// says why when it cannot be used.
+function initCardMenu() {
+  const button = document.getElementById('card-menu-button');
+  const menu = document.getElementById('card-menu');
+  if (!button || !menu) return;
+  const liveItem = document.getElementById('card-menu-live');
+  const nameItem = document.getElementById('card-menu-name');
+  const renameItem = document.getElementById('card-menu-rename');
+  const t = oneWorldText;
+  const set = (item, label, desc, disabled) => {
+    item.querySelector('.card-menu-label').textContent = label;
+    item.querySelector('.card-menu-desc').textContent = desc;
+    item.disabled = Boolean(disabled);
+  };
+  const segment = (mode) => document.querySelector(`#one-world-group .segment[data-one-world="${mode}"]`);
+
+  const fill = () => {
+    const live = oneWorldMode() === 'live';
+    liveItem.classList.toggle('is-live', live);
+    if (liveActive()) set(liveItem, t('card_menu_live_off', 'Back to normal worlds'), t('reason_live_running', 'Stop Live Mode first.'), true);
+    else if (live) set(liveItem, t('card_menu_live_off', 'Back to normal worlds'), t('one_world_desc_off', 'Every area becomes a world of its own.'), false);
+    else if (selectedCelestialBody !== 'earth') set(liveItem, t('card_menu_live', 'Play Live'), t('reason_earth', 'Switch the map to Earth.'), true);
+    else set(liveItem, t('card_menu_live', 'Play Live'), t('card_menu_live_desc', 'A world that grows as you play.'), false);
+
+    const renamable = renamableWorld();
+    renameItem.hidden = !(renamable && worldLabelName);
+    if (!renameItem.hidden) set(renameItem, t('card_menu_rename', 'Rename this world…'), renamable, false);
+    const why = !worldNamesApply() ? t('reason_java', 'Switch the world format to Java.')
+      : liveActive() ? t('reason_live_running', 'Stop Live Mode first.') : '';
+    if (isOneWorldEnabled()) {
+      set(nameItem, t('card_menu_one_world', 'Choose the One World…'), why || oneWorldFolderName(), !canEditCustomWorldName());
+    } else {
+      set(nameItem, t('card_menu_name', 'Name the next world…'), why || customWorldName || t('card_menu_name_desc', 'Instead of "Arnis World"'), !canEditCustomWorldName());
+    }
+  };
+
+  const items = () => [...menu.querySelectorAll('.card-menu-item')].filter((i) => !i.hidden && !i.disabled);
+  const place = () => {
+    const r = button.getBoundingClientRect();
+    const block = button.closest('.button-block')?.getBoundingClientRect() || r;
+    const w = menu.offsetWidth;
+    menu.style.top = `${Math.round(r.bottom + 6)}px`;
+    menu.style.left = `${Math.round(Math.max(8, Math.min(block.right - w, window.innerWidth - w - 8)))}px`;
+  };
+  const open = (fromKeys) => {
+    fill();
+    menu.hidden = false;
+    place();
+    button.setAttribute('aria-expanded', 'true');
+    if (fromKeys) items()[0]?.focus();
+  };
+  const close = (backToButton) => {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    if (backToButton) button.focus();
+  };
+
+  button.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (menu.hidden) open(e.detail === 0);
+    else close();
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!menu.hidden && !menu.contains(e.target) && !button.contains(e.target)) close();
+  }, true);
+  // A click into the map frame leaves this window.
+  window.addEventListener('blur', () => close());
+  window.addEventListener('resize', () => close());
+  menu.addEventListener('keydown', (e) => {
+    const list = items();
+    const at = list.indexOf(document.activeElement);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = (at + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length;
+      list[next]?.focus();
+    } else if (e.key === 'Tab') {
+      close();
+    }
+  });
+
+  liveItem.addEventListener('click', () => {
+    close();
+    if (oneWorldMode() === 'live') {
+      segment('off')?.click();
+      return;
+    }
+    // Live plays a Java server.
+    if (selectedWorldFormat !== 'java') setWorldFormat('java');
+    segment('live')?.click();
+  });
+  nameItem.addEventListener('click', () => {
+    close();
+    startWorldNameEdit();
+  });
+  renameItem.addEventListener('click', () => {
+    close();
+    startWorldRename();
+  });
+}
+
 /* One World (Java only, opt-in via Settings > One World) */
 
 const ONE_WORLD_DEFAULT_NAME = "Arnis One World";
@@ -3736,8 +3939,20 @@ let oneWorldOverlayKey = null;
 let lastRunOneWorld = false;
 // Whether it only filled the caches (Download now).
 let lastRunPrewarm = false;
+// Until this version a typed One World name counted only with Custom World Name on, or for a
+// world picked in Projects. Names are always on now, so once, a name that did not count then
+// is let go rather than suddenly picking another world than the one being grown.
+(function keepOneWorldAsItWas() {
+  try {
+    if (localStorage.getItem('arnis-names-always')) return;
+    localStorage.setItem('arnis-names-always', '1');
+    const values = JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {};
+    const picked = ['1', 'new'].includes(localStorage.getItem('arnis-one-world-picked'));
+    if (values['custom-world-name-toggle'] !== true && !picked) localStorage.removeItem(ONE_WORLD_NAME_KEY);
+  } catch (_) { /* the name stays */ }
+})();
 let oneWorldName = localStorage.getItem(ONE_WORLD_NAME_KEY) || '';
-// Set by Settings > Projects > Open: the name above is then used with or without Custom World Name.
+// Set by Settings > Projects > Open.
 let oneWorldPicked = ['1', 'new'].includes(localStorage.getItem('arnis-one-world-picked'));
 // Picked as a new One World in Projects: its folder is not there until the first Start.
 let oneWorldNew = localStorage.getItem('arnis-one-world-picked') === 'new';
@@ -3774,6 +3989,16 @@ function refreshExperimentalFormatAvailability() {
     setSettingsRowAvailable(`enable-${format}-toggle`, !on, 'reason_not_one_world');
     if (on && selectedWorldFormat === format) setWorldFormat('java');
   }
+  refreshBedrockAvailability();
+}
+
+// Live plays a Java server, so Bedrock rests while Live is picked.
+function refreshBedrockAvailability() {
+  const btn = document.getElementById('format-bedrock');
+  if (!btn) return;
+  const live = isLiveMode() || liveActive();
+  btn.disabled = live;
+  btn.title = live ? oneWorldText('format_bedrock_live', 'Live mode plays a Java server. Set One World to On or Off for Bedrock.') : '';
 }
 
 function isOneWorldEnabled() {
@@ -3813,7 +4038,7 @@ function refreshWorldRulesRows() {
 
 // The name picks the world; it never renames one on disk.
 function oneWorldFolderName() {
-  if (oneWorldName && (isCustomWorldNameFeatureEnabled() || (oneWorldPicked && !document.body.classList.contains('meld-off')))) return oneWorldName;
+  if (oneWorldName && worldNamesApply()) return oneWorldName;
   return ONE_WORLD_DEFAULT_NAME;
 }
 
@@ -4088,8 +4313,6 @@ function refreshAdvancedRows() {
   for (const id of ['meld-road-detail-group', 'meld-props-group', 'meld-river-bed-group', 'meld-water-detail-group',
     'meld-climate-mode-group', 'meld-osm-source-group']) group(id, true);
   refreshTurnRows();
-  // Auto's page follows One World and Parallel cells, which these same changes move.
-  refreshLayout();
 }
 
 // Ground Level for a run into the One World if `oneWorld`, else into a world of its own.
@@ -4179,7 +4402,6 @@ function refreshJavaOnlyRows(format) {
   setSettingsRowAvailable('bake-lighting-toggle', java, 'reason_java');
   const signWhy = why([java, 'reason_java'], [selectedCelestialBody === 'earth', 'reason_earth']);
   setSegmentedRowAvailable('signage-group', !signWhy, signWhy);
-  refreshWorldNameRow(format);
 }
 
 // The LOD caches: Java only. A One World rebuilds them over every area after each run; Live tiles
@@ -4193,11 +4415,6 @@ function refreshLodRows(format) {
   const reason = why([(format || selectedWorldFormat) === 'java', 'reason_java'], [!isLiveMode(), 'reason_live']);
   setSettingsRowAvailable('voxy-lod-toggle', !reason, reason);
   setSettingsRowAvailable('dh-lod-toggle', !reason, reason);
-}
-
-function refreshWorldNameRow(format) {
-  const reason = why([(format || selectedWorldFormat) === 'java', 'reason_java'], [!liveActive(), 'reason_live_running']);
-  setSettingsRowAvailable('custom-world-name-toggle', !reason, reason);
 }
 
 function restoreNaturalRows() {
@@ -4293,7 +4510,6 @@ let oneWorldRefit = false;
 let redrawProjects = () => {};
 async function refreshOneWorldState() {
   const seq = ++oneWorldRefreshSeq;
-  refreshLayout();
   // An outline picked while One World was off is written once it is on.
   if (outline && isOneWorldEnabled() !== outlineWritten) noteOutline(outline);
   if (!outline && selectedShapes && wantsShapesMask() !== shapesWritten) writeShapesMask();
@@ -4476,6 +4692,14 @@ function currentTurn() {
   });
 }
 
+// What the map's turn button shows: Align to Streets on, a drawn angle, or why neither can be had.
+function postTurnState() {
+  const blocks = currentTurnBlocks();
+  const { align, angle } = currentTurn();
+  const why = (key) => (key && ROW_REASONS[key] ? oneWorldText(key, ROW_REASONS[key][0]) : '');
+  postToMap({ type: 'turnState', align, angle, alignBlocked: why(blocks.align), rotationBlocked: why(blocks.rotation) });
+}
+
 // Greys the typed angle and Align to Streets where a setting rules a turn out; the angle waits while Align measures it.
 function refreshTurnRows() {
   const blocks = currentTurnBlocks();
@@ -4488,6 +4712,7 @@ function refreshTurnRows() {
     input.disabled = true;
   }
   refreshTurnPreview();
+  postTurnState();
 }
 
 let turnRequest = null;   // the request the map should show
@@ -4646,7 +4871,7 @@ function refreshLiveRows() {
   setSettingsRowAvailable('live-lan-toggle', !liveActive(), 'reason_live_running');
   // The world the session plays is fixed until it ends.
   setSettingsRowAvailable('save-path-input', !liveActive(), 'reason_live_running');
-  refreshWorldNameRow();
+  if (!isWorldNameEditing()) refreshWorldNameEditUI();
   if (liveInfo && liveInfoKey !== (savePath || '') + '|' + oneWorldFolderName()) liveInfo = null;
   if (live && !liveInfo) loadLiveInfo();
 }
@@ -4980,6 +5205,140 @@ async function stopLive() {
   }
 }
 
+// The player list under the main card while Live runs: each player's face and name, and the
+// host's Op (a toggle), Kick and Ban; banned names below with Unban. Nobody has op unless given here.
+const livePlayerPending = new Map();
+let livePlayersShown = '';
+
+function livePlayerButton(name, action, key, fallback, tipKey, tipFallback, extra) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'live-player-action';
+  button.dataset.action = action;
+  button.dataset.name = name;
+  button.textContent = oneWorldText(key, fallback);
+  button.title = oneWorldText(tipKey, tipFallback, { name });
+  if (extra) extra(button);
+  if (livePlayerPending.get(`${name}|${action}`) > Date.now()) button.disabled = true;
+  return button;
+}
+
+function livePlayerFace(head, name) {
+  if (head && /^data:image\/png;base64,/.test(head)) {
+    const img = document.createElement('img');
+    img.className = 'live-player-face';
+    img.alt = '';
+    img.src = head;
+    return img;
+  }
+  const blank = document.createElement('span');
+  blank.className = 'live-player-face is-blank';
+  blank.textContent = name.slice(0, 1).toUpperCase();
+  blank.setAttribute('aria-hidden', 'true');
+  return blank;
+}
+
+function renderLivePlayers() {
+  const card = document.getElementById('live-players');
+  if (!card) return;
+  const running = liveActive() && liveStatus.phase === 'running' && liveStatus.stage !== 'stopping';
+  card.hidden = !running;
+  if (!running) {
+    livePlayersShown = '';
+    return;
+  }
+  const players = liveStatus.players || [];
+  const banned = liveStatus.banned || [];
+  const cheats = !!liveStatus.cheats;
+  const now = Date.now();
+  const key = JSON.stringify([players.map((p) => [p.name, p.op, p.here, !!p.head]), banned, cheats,
+    [...livePlayerPending].filter(([, until]) => until > now).map(([k]) => k), document.documentElement.lang]);
+  if (key === livePlayersShown) return;
+  livePlayersShown = key;
+
+  document.getElementById('live-players-count').textContent = players.length ? String(players.length) : '';
+  document.getElementById('live-players-empty').hidden = players.length > 0;
+  const list = document.getElementById('live-players-list');
+  list.textContent = '';
+  for (const p of players) {
+    const row = document.createElement('li');
+    row.className = 'live-player';
+    row.appendChild(livePlayerFace(p.head, p.name));
+    const who = document.createElement('span');
+    who.className = 'live-player-who';
+    const name = document.createElement('span');
+    name.className = 'live-player-name';
+    name.textContent = p.name;
+    who.appendChild(name);
+    if (p.here) {
+      const tag = document.createElement('span');
+      tag.className = 'live-player-tag';
+      tag.textContent = oneWorldText('live_player_here', 'this computer');
+      who.appendChild(tag);
+    }
+    row.appendChild(who);
+    const actions = document.createElement('span');
+    actions.className = 'live-player-actions';
+    actions.appendChild(livePlayerButton(p.name, p.op ? 'deop' : 'op', 'live_player_op', 'Op',
+      p.op ? 'live_player_deop_tip' : 'live_player_op_tip',
+      p.op ? 'Take the commands back from {name}' : 'Give {name} commands, such as /gamemode and /tp',
+      (b) => {
+        b.setAttribute('aria-pressed', p.op ? 'true' : 'false');
+        b.classList.add('is-toggle');
+        if (!cheats && !p.op) {
+          b.disabled = true;
+          b.title = oneWorldText('live_player_op_cheats', 'Cheats are off in this world, so nobody gets commands.');
+        }
+      }));
+    actions.appendChild(livePlayerButton(p.name, 'kick', 'live_player_kick', 'Kick',
+      'live_player_kick_tip', 'Send {name} off the server. They can join again.'));
+    actions.appendChild(livePlayerButton(p.name, 'ban', 'live_player_ban', 'Ban',
+      'live_player_ban_tip', 'Send {name} off and keep them out until unbanned.', (b) => b.classList.add('is-danger')));
+    row.appendChild(actions);
+    list.appendChild(row);
+  }
+
+  const bannedBox = document.getElementById('live-players-banned');
+  const bannedList = document.getElementById('live-players-banned-list');
+  bannedBox.hidden = banned.length === 0;
+  bannedList.textContent = '';
+  for (const n of banned) {
+    const row = document.createElement('li');
+    row.className = 'live-player is-banned';
+    row.appendChild(livePlayerFace(null, n));
+    const who = document.createElement('span');
+    who.className = 'live-player-who';
+    const name = document.createElement('span');
+    name.className = 'live-player-name';
+    name.textContent = n;
+    who.appendChild(name);
+    row.appendChild(who);
+    const actions = document.createElement('span');
+    actions.className = 'live-player-actions';
+    actions.appendChild(livePlayerButton(n, 'unban', 'live_player_unban', 'Unban',
+      'live_player_unban_tip', 'Let {name} join again.'));
+    row.appendChild(actions);
+    bannedList.appendChild(row);
+  }
+}
+
+function initLivePlayers() {
+  document.getElementById('live-players')?.addEventListener('click', (event) => {
+    const button = event.target.closest('.live-player-action');
+    if (!button || button.disabled) return;
+    const { name, action } = button.dataset;
+    // Until the next report shows the change, or a few seconds if it never comes.
+    livePlayerPending.set(`${name}|${action}`, Date.now() + 4000);
+    button.disabled = true;
+    invoke('gui_live_player', { name, action }).catch((error) => {
+      console.error('Player action failed:', error);
+      livePlayerPending.delete(`${name}|${action}`);
+      livePlayersShown = '';
+      renderLivePlayers();
+    });
+  });
+}
+
 // Everything that shows the session, after each report.
 function onLiveStatus() {
   renderLiveProgress();
@@ -4989,8 +5348,10 @@ function onLiveStatus() {
   refreshLiveRows();
   refreshOneWorldRow();
   redrawProjects();
-  const bedrockBtn = document.getElementById('format-bedrock');
-  if (bedrockBtn) bedrockBtn.disabled = liveActive();
+  refreshBedrockAvailability();
+  // The selection was the start area; while the session runs the card says nothing about it.
+  document.body.classList.toggle('live-running', liveActive());
+  renderLivePlayers();
   renderOneWorldStatus();
   postToMap({
     type: 'livePlayers',
@@ -5001,6 +5362,7 @@ function onLiveStatus() {
 }
 
 function initLive() {
+  initLivePlayers();
   document.getElementById('live-eula-link')?.addEventListener('click', (event) => {
     event.preventDefault();
     openExternal((liveInfo && liveInfo.eula_url) || 'https://aka.ms/MinecraftEULA');
@@ -5076,8 +5438,6 @@ function initOneWorld() {
   refreshOneWorldDesc();
   const mode = document.getElementById('generation-mode-select');
   if (mode) mode.addEventListener('change', renderOneWorldStatus);
-  const nameToggle = document.getElementById('custom-world-name-toggle');
-  if (nameToggle) nameToggle.addEventListener('change', () => { if (isOneWorldEnabled()) refreshOneWorldState(); });
   // Minecraft may have opened or closed the world meanwhile.
   window.addEventListener('focus', () => {
     if (isOneWorldEnabled() && generationButtonEnabled) refreshOneWorldState();
@@ -5117,9 +5477,9 @@ let generationButtonEnabled = true;
 // A Download & Bake is under way (Data Sources): Start waits for it.
 let bakeRunning = false;
 
-// Central setter so every place that toggles generation state also
-// refreshes the world-name pencil (hidden/blocked while a generation, or a
-// rename, is in flight - see canEditCustomWorldName()).
+// Central setter so every place that toggles generation state also ends a
+// world-name edit (blocked while a generation is in flight - see
+// canEditCustomWorldName()).
 function setGenerationButtonEnabled(enabled) {
   generationButtonEnabled = enabled;
   if (!enabled) document.getElementById('run-confirm').hidden = true;
@@ -5223,6 +5583,8 @@ function holdToConfirm(button, done) {
 // `prewarm`: Download Plan's "Download now", a run that only fills the caches.
 // Returns whether a run started.
 async function startGeneration(confirmed = false, prewarm = false) {
+  // Starting a world answers the tour's offer.
+  if (tour) tour.dismiss();
   // In Live the button starts and stops the session instead; a prewarm is never a Live session.
   if (!prewarm && liveActive()) {
     stopLive();
@@ -5311,7 +5673,7 @@ async function startGeneration(confirmed = false, prewarm = false) {
         if (worldName) {
           worldPath = worldName;
           // Used up: the world after this one gets the default name again
-          // unless the pencil names it too.
+          // unless it is named too.
           if (requestedName) customWorldName = "";
           setWorldNameLabel(basenameFromPath(worldName));
         }

@@ -98,6 +98,10 @@ pub struct Status {
     pub version: Option<String>,
     pub world: String,
     pub players: Vec<PlayerSpot>,
+    /// Names on the server's ban list, to unban from the player list.
+    pub banned: Vec<String>,
+    /// Whether the world allows cheats; ops have commands only then.
+    pub cheats: bool,
     pub tiles_done: u32,
     pub tiles_running: u32,
     pub tiles_waiting: u32,
@@ -125,6 +129,32 @@ pub struct PlayerSpot {
     pub lon: Option<f64>,
     /// The player's face as a PNG data URL, once Mojang sent the skin.
     pub head: Option<String>,
+    pub op: bool,
+    /// Joined from this computer; known only while open to LAN, where the relay sees it.
+    pub here: Option<bool>,
+}
+
+/// What the host can do to a player from the player list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerAction {
+    Op,
+    Deop,
+    Kick,
+    Ban,
+    Unban,
+}
+
+impl PlayerAction {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "op" => Self::Op,
+            "deop" => Self::Deop,
+            "kick" => Self::Kick,
+            "ban" => Self::Ban,
+            "unban" => Self::Unban,
+            _ => return None,
+        })
+    }
 }
 
 /// What the session is asked to do from outside its thread.
@@ -132,6 +162,7 @@ pub struct PlayerSpot {
 struct Controls {
     stop: AtomicBool,
     teleport: Mutex<Option<(f64, f64)>>,
+    players: Mutex<Vec<(String, PlayerAction)>>,
 }
 
 impl Controls {
@@ -253,6 +284,15 @@ impl Session {
             .teleport
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some((lat, lon));
+    }
+
+    /// Ops, deops, kicks, bans or unbans `name` on the next turn of the session.
+    pub fn player_action(&self, name: &str, action: PlayerAction) {
+        self.controls
+            .players
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((name.to_string(), action));
     }
 
     pub fn status(&self) -> Status {
@@ -1609,7 +1649,7 @@ fn play(
         }
         reporter.update(|s| s.lan = true);
     }
-    let mut ops = Ops::watch(&world_dir, &dir, &saved_ops, &cfg.saves_dir);
+    let mut ops = Ops::watch(&world_dir, &dir, &saved_ops);
     let result = session_loop(
         live,
         &mut server,
@@ -1709,14 +1749,12 @@ const TELEPORT_PATIENCE: Duration = Duration::from_secs(300);
 
 /// Moves the border to `sq`, through the live pack's function where it loaded.
 /// The world's ops, kept in the world between sessions since the server's folder is shared.
+/// Nobody gets op on their own: the host gives it in Arnis' player list.
 struct Ops {
     world_file: PathBuf,
     server_file: PathBuf,
     saved: String,
-    any: bool,
     checked: Instant,
-    /// The accounts the game beside these saves played as, from its own logs.
-    hosts: HashSet<String>,
 }
 
 impl Ops {
@@ -1732,46 +1770,13 @@ impl Ops {
             .unwrap_or_else(|| "[]".to_string())
     }
 
-    fn watch(world_dir: &Path, server_dir: &Path, saved: &str, saves_dir: &Path) -> Self {
-        // A name proves nothing on a server that does not check accounts.
-        let online = fs::read_to_string(server_dir.join("server.properties")).map_or(true, |t| {
-            !t.lines().any(|l| l.trim() == "online-mode=false")
-        });
-        let mut dirs: Vec<PathBuf> = saves_dir
-            .parent()
-            .map(Path::to_path_buf)
-            .into_iter()
-            .collect();
-        dirs.extend(mojang::game_dir(saves_dir));
-        dirs.dedup();
+    fn watch(world_dir: &Path, server_dir: &Path, saved: &str) -> Self {
         Self {
             world_file: Self::path(world_dir),
             server_file: server_dir.join("ops.json"),
             saved: saved.to_string(),
-            any: ops_count(saved) > 0,
             checked: Instant::now(),
-            hosts: if online {
-                dirs.iter()
-                    .flat_map(|d| logged_in_users(&d.join("logs")))
-                    .collect()
-            } else {
-                HashSet::new()
-            },
         }
-    }
-
-    /// Whether `name` gets op on joining: an account of this computer's game, or where none is
-    /// known, the first player in a world without ops.
-    fn is_host(&self, name: &str) -> bool {
-        if self.hosts.is_empty() {
-            !self.any
-        } else {
-            self.hosts.contains(name)
-        }
-    }
-
-    fn claimed(&mut self) {
-        self.any = true;
     }
 
     /// Copies the server's ops.json into the world when it changed, at most every few seconds.
@@ -1795,52 +1800,25 @@ impl Ops {
             let _ = fs::create_dir_all(dir);
         }
         if crate::world_utils::replace_file_atomically(&self.world_file, now.as_bytes()).is_ok() {
-            self.any = ops_count(&now) > 0 || self.any;
             self.saved = now;
         }
     }
 }
 
-/// The names the game logged in as, from `latest.log` and the newest older logs in `logs`.
-fn logged_in_users(logs: &Path) -> HashSet<String> {
-    const OLDER_LOGS: usize = 20;
-    let mut names = HashSet::new();
-    let mut read = |text: &str| {
-        for line in text.lines() {
-            if let Some((_, name)) = line.split_once("Setting user: ") {
-                let name = name.trim();
-                if !name.is_empty() && name.len() <= 16 {
-                    names.insert(name.to_string());
-                }
-            }
-        }
-    };
-    if let Ok(text) = fs::read_to_string(logs.join("latest.log")) {
-        read(&text);
-    }
-    let mut older: Vec<PathBuf> = fs::read_dir(logs)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().ends_with(".log.gz"))
-        .collect();
-    older.sort();
-    for path in older.iter().rev().take(OLDER_LOGS) {
-        let Ok(file) = fs::File::open(path) else {
-            continue;
-        };
-        let mut text = String::new();
-        let mut gz = std::io::Read::take(flate2::read::GzDecoder::new(file), 4 << 20);
-        if std::io::Read::read_to_string(&mut gz, &mut text).is_ok() {
-            read(&text);
-        }
-    }
-    names
+/// The lowercased names in one of the server's player lists (ops.json, banned-players.json).
+fn listed_names(file: &Path) -> Vec<String> {
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e.get("name").and_then(|n| n.as_str()).map(str::to_string))
+        .collect()
 }
 
-fn ops_count(json: &str) -> usize {
-    serde_json::from_str::<Vec<serde_json::Value>>(json).map_or(0, |v| v.len())
+/// A Java player name, so nothing else can ride along into a command.
+fn valid_name(name: &str) -> bool {
+    (1..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn set_border(
@@ -1907,7 +1885,6 @@ fn session_loop(
     let mut players: HashMap<String, Player> = HashMap::new();
     let mut names: Vec<String> = Vec::new();
     let mut joined: HashSet<String> = HashSet::new();
-    let mut opped: HashSet<String> = HashSet::new();
     let heads: Arc<Mutex<HashMap<String, Option<String>>>> = Arc::default();
     let mut border: Option<plan::Square> = None;
     let mut border_open = false;
@@ -1955,18 +1932,6 @@ fn session_loop(
             last_list = tick;
             names = rcon::parse_list(&rcon.cmd("list")?);
             for name in &names {
-                // Commands stay with the host. Through the LAN relay that is anyone logging in
-                // from this computer; on loopback alone, where a tunnel looks local too, an
-                // account this game folder played as. Others get them by /op, which is kept.
-                let host = match lan {
-                    Some(l) => l.logged_in_here(name),
-                    None => ops.is_host(name),
-                };
-                if cheats && !opped.contains(name) && host {
-                    let _ = rcon.cmd(&format!("op {name}"));
-                    opped.insert(name.clone());
-                    ops.claimed();
-                }
                 if joined.insert(name.clone()) {
                     {
                         let (heads, name) = (heads.clone(), name.clone());
@@ -1992,6 +1957,26 @@ fn session_loop(
             }
         }
 
+        // Op, deop, kick, ban and unban from the player list in Arnis.
+        let asked: Vec<(String, PlayerAction)> =
+            std::mem::take(&mut *controls.players.lock().unwrap_or_else(|e| e.into_inner()));
+        for (name, action) in asked {
+            if !valid_name(&name) {
+                continue;
+            }
+            let cmd = match action {
+                PlayerAction::Op if cheats => format!("op {name}"),
+                PlayerAction::Op => continue,
+                PlayerAction::Deop => format!("deop {name}"),
+                PlayerAction::Kick => format!("kick {name}"),
+                PlayerAction::Ban => format!("ban {name}"),
+                PlayerAction::Unban => format!("pardon {name}"),
+            };
+            let _ = rcon.cmd(&cmd);
+            if cheats && matches!(action, PlayerAction::Op | PlayerAction::Deop) {
+                ops.flush();
+            }
+        }
         if cheats {
             ops.keep();
         }
@@ -2284,12 +2269,19 @@ fn session_loop(
         if now.duration_since(last_status) >= Duration::from_millis(500) {
             last_status = now;
             let failed = live.failed;
+            let opped: HashSet<String> = listed_names(&ops.server_file)
+                .into_iter()
+                .map(|n| n.to_lowercase())
+                .collect();
+            let banned = listed_names(&ops.server_file.with_file_name("banned-players.json"));
             let spots: Vec<PlayerSpot> = names
                 .iter()
                 .map(|name| {
                     let at = players.get(name);
                     PlayerSpot {
                         name: name.clone(),
+                        op: opped.contains(&name.to_lowercase()),
+                        here: lan.map(|l| l.logged_in_here(name)),
                         lat: at.map(|p| live.proj.lat_for_z(p.z)),
                         lon: at.map(|p| live.proj.lon_for_x(p.x)),
                         head: heads
@@ -2307,6 +2299,8 @@ fn session_loop(
                 s.tiles_waiting = waiting as u32;
                 s.tiles_failed = failed;
                 s.players = spots;
+                s.banned = banned;
+                s.cheats = cheats;
             });
         }
         let spent = tick.elapsed();
@@ -2397,64 +2391,23 @@ mod tests {
         let world = tempfile::tempdir().unwrap();
         let server = tempfile::tempdir().unwrap();
         assert_eq!(Ops::load(world.path()), "[]");
-        let saves = world.path().join("saves");
-        let mut ops = Ops::watch(world.path(), server.path(), "[]", &saves);
-        assert!(!ops.any);
-        let op = r#"[{"uuid":"0","name":"host","level":4,"bypassesPlayerLimit":false}]"#;
+        let mut ops = Ops::watch(world.path(), server.path(), "[]");
+        let op = r#"[{"uuid":"0","name":"Host","level":4,"bypassesPlayerLimit":false}]"#;
         fs::write(server.path().join("ops.json"), op).unwrap();
         ops.checked = Instant::now() - Duration::from_secs(10);
         ops.keep();
-        assert!(ops.any);
         assert_eq!(Ops::load(world.path()), op);
-        let next = Ops::watch(
-            world.path(),
-            server.path(),
-            &Ops::load(world.path()),
-            &saves,
-        );
-        assert!(next.any);
+        assert_eq!(listed_names(&server.path().join("ops.json")), vec!["Host"]);
+        assert!(listed_names(&server.path().join("banned-players.json")).is_empty());
     }
 
     #[test]
-    fn the_host_is_an_account_the_game_played_as() {
-        let game = tempfile::tempdir().unwrap();
-        let logs = game.path().join("logs");
-        fs::create_dir_all(&logs).unwrap();
-        fs::write(
-            logs.join("latest.log"),
-            "[12:00:00] [Render thread/INFO]: Setting user: Host\n[12:00:01] [Render thread/INFO]: Backend library: LWJGL\n",
-        )
-        .unwrap();
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        std::io::Write::write_all(&mut gz, b"[09:00:00] [main/INFO]: Setting user: HostAlt\n")
-            .unwrap();
-        fs::write(logs.join("2026-12-01-1.log.gz"), gz.finish().unwrap()).unwrap();
-        let names = logged_in_users(&logs);
-        assert!(names.contains("Host") && names.contains("HostAlt") && names.len() == 2);
-
-        let server = tempfile::tempdir().unwrap();
-        let world = tempfile::tempdir().unwrap();
-        let ops = Ops::watch(
-            world.path(),
-            server.path(),
-            "[]",
-            &game.path().join("saves"),
-        );
-        assert!(ops.is_host("Host") && ops.is_host("HostAlt") && !ops.is_host("Guest"));
-
-        fs::write(
-            server.path().join("server.properties"),
-            "online-mode=false\n",
-        )
-        .unwrap();
-        let offline = Ops::watch(
-            world.path(),
-            server.path(),
-            "[]",
-            &game.path().join("saves"),
-        );
-        // Without account checks only the first player of a world without ops is trusted.
-        assert!(offline.is_host("Guest"));
+    fn only_player_names_reach_a_command() {
+        assert!(valid_name("Steve") && valid_name("a_b_9"));
+        assert!(!valid_name("") && !valid_name("seventeen_chars_x"));
+        assert!(!valid_name("x @a") && !valid_name("x\nstop") && !valid_name("é"));
+        assert_eq!(PlayerAction::parse("ban"), Some(PlayerAction::Ban));
+        assert_eq!(PlayerAction::parse("stop"), None);
     }
 
     #[test]

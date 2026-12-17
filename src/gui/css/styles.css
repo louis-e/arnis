@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
   font-size: 16px;
   line-height: 24px;
@@ -400,67 +401,6 @@ a:hover {
   }
 }
 
-/* Pencil icon toggled on via Settings > Custom World Name. Mirrors
-   .setting-revert's colors (the settings modal's per-row "Reset to
-   default" icon button) so it reads as the same family of small,
-   golden-accented icon actions. A real <button> (valid here since it's
-   nested in .world-name-row, a <div>, not in #start-button), so the
-   generic `button` rule's chrome must be reset first. The selector is
-   descendant-qualified so `width` outranks `.controls-box button`'s
-   `width: 100%`, which would otherwise stretch the icon across the whole
-   row (the same clash .settings-button solves with !important). */
-.world-name-row .world-name-edit-button {
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: 50%;
-  padding: 0;
-  margin: 0;
-  box-shadow: none;
-  background: transparent;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-
-.world-name-edit-button:hover,
-.world-name-edit-button:focus-visible {
-  background: rgba(254, 204, 68, 0.3);
-  border-color: transparent;
-}
-
-.world-name-edit-button:focus-visible {
-  outline: 1px solid #fecc44;
-  outline-offset: 1px;
-}
-
-.world-name-edit-button svg {
-  width: 12px;
-  height: 12px;
-  fill: rgba(254, 204, 68, 0.75);
-  display: block;
-  transition: fill 0.15s ease;
-  pointer-events: none;
-}
-
-.world-name-edit-button:hover svg,
-.world-name-edit-button:focus-visible svg {
-  fill: #fecc44;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .world-name-edit-button {
-    transition: none;
-  }
-  .world-name-edit-button svg {
-    transition: none;
-  }
-}
-
 .map-container {
   border: none;
   border-radius: 8px;
@@ -573,6 +513,12 @@ button:hover {
   text-align: center;
   font-size: 0.9em;
   flex-shrink: 0;
+  transition: opacity 0.3s ease;
+}
+
+/* Until main.js has put the year and version in, rather than "{year}" and "{version}". */
+.footer:not(.is-filled) {
+  opacity: 0;
 }
 
 .footer-link {
@@ -584,7 +530,8 @@ button:hover {
   color: #b3b3b3;
 }
 
-@media (prefers-color-scheme: dark) {
+/* Arnis is dark in either system theme: the light defaults left white text on a white page. */
+@media all {
   :root {
     color: #f6f6f6;
     background-color: #333333;
@@ -853,7 +800,7 @@ input[type="range"] {
   transition: background-color 0.3s;
 }
 
-@media (prefers-color-scheme: dark) {
+@media all {
   .start-button-wrap {
     background-color: #0f0f0f98;
   }
@@ -907,6 +854,176 @@ input[type="range"] {
   min-height: 22px;
 }
 
+/* The gear's tile: settings above, the card's menu under it as a slim strip (main.js initCardMenu). */
+.card-side {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 44px;
+  border-left: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 0 8px 0 0;
+}
+
+.card-side .settings-button {
+  flex: 1 1 auto;
+  border-left: none;
+  border-radius: 0 8px 0 0;
+}
+
+.controls-box .card-menu-button {
+  flex: 0 0 18px;
+  width: 44px;
+  height: 18px;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0;
+  box-shadow: none;
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.controls-box .card-menu-button:hover,
+.controls-box .card-menu-button[aria-expanded="true"] {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.card-menu-button svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.2s ease;
+}
+
+.card-menu-button[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.card-menu-button:focus-visible {
+  outline: 2px solid #fecc44;
+  outline-offset: -2px;
+}
+
+.card-menu {
+  position: fixed;
+  z-index: 20000;
+  box-sizing: border-box;
+  width: 280px;
+  padding: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: #2e2e2e;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  animation: card-menu-in 0.14s ease-out;
+}
+
+.card-menu[hidden] {
+  display: none;
+}
+
+@keyframes card-menu-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.card-menu .card-menu-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: #f2f2f2;
+  font: inherit;
+  text-align: left;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.card-menu .card-menu-item[hidden] {
+  display: none;
+}
+
+.card-menu .card-menu-item:hover:not(:disabled),
+.card-menu .card-menu-item:focus-visible {
+  background: rgba(255, 255, 255, 0.07);
+  outline: none;
+}
+
+.card-menu .card-menu-item:disabled {
+  cursor: default;
+}
+
+.card-menu .card-menu-item:disabled .card-menu-label,
+.card-menu .card-menu-item:disabled .card-menu-icon {
+  opacity: 0.45;
+}
+
+.card-menu-icon {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: 0 0 18px;
+  height: 20px;
+}
+
+.card-menu-icon .icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: #d8d8d8;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.card-menu-icon .live-dot {
+  margin: 0;
+}
+
+.card-menu-item.is-live .live-dot {
+  background: #9a9a9a;
+  box-shadow: none;
+}
+
+.card-menu-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.card-menu-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.card-menu-desc {
+  overflow: hidden;
+  color: #a8a8a8;
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-menu {
+    animation: none;
+  }
+}
+
 /* Logo Animation */
 #arnis-logo {
   width: 30%;
@@ -947,7 +1064,7 @@ input[type="range"] {
   background-color: #ffffff;
 }
 
-@media (prefers-color-scheme: dark) {
+@media all {
   .start-button-wrap.is-stopping:hover {
     background-color: #0f0f0f98;
   }
@@ -1366,9 +1483,10 @@ body.map-first .container {
   padding: 0;
 }
 
+/* The map fills the window edge to edge. */
 body.map-first .flex-container {
   position: absolute;
-  inset: 6px;
+  inset: 0;
   margin: 0;
   min-height: 0;
   display: block;
@@ -1379,14 +1497,24 @@ body.map-first .map-box {
   inset: 0;
   width: auto;
   min-height: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+body.map-first .map-container {
+  border-radius: 0;
+}
+
+/* The Globe theme starts in space (index.html), so no grey shows before the map's frame paints. */
+.globe-boot .map-box {
+  background: #010208;
 }
 
 /* The logo is the title: centred on the window at the top, level with the control card, no box
-   behind it. A click opens the Arnis site (its link); on hover the version shows under it
-   (main.js sets data-version). */
+   behind it. A click opens the Arnis site (its link); pointed at, it lifts a little. */
 body.map-first .row {
   position: absolute;
-  top: 18px;
+  top: 12px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 5;
@@ -1404,28 +1532,19 @@ body.map-first #arnis-logo {
   padding: 0;
   image-rendering: pixelated;
   filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.7));
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.25s ease;
 }
 
-body.map-first .row a::after {
-  content: attr(data-version);
-  position: absolute;
-  top: 100%;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 1px 8px;
-  border-radius: 4px;
-  background: rgba(30, 30, 30, 0.9);
-  color: #f2f2f2;
-  font-size: 11px;
-  line-height: 16px;
-  white-space: nowrap;
-  opacity: 0;
-  transition: opacity 0.15s;
-  pointer-events: none;
+body.map-first .row a:hover #arnis-logo,
+body.map-first .row a:focus-visible #arnis-logo {
+  transform: translateY(-2px) scale(1.04);
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.6));
 }
 
-body.map-first .row a:hover::after {
-  opacity: 1;
+@media (prefers-reduced-motion: reduce) {
+  body.map-first #arnis-logo {
+    transition: none;
+  }
 }
 
 /* The controls: one stack of cards on the map's right, under the city search */
@@ -1439,11 +1558,13 @@ body.map-first .controls-box {
   overflow-y: auto;
 }
 
+/* The map's tools and search wear the same outline (map-controls.css --map-border). */
 body.map-first .controls-content {
   height: auto;
   padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 10px;
-  background: #2a2a2a; /* opaque: the cell grid and labels must not show through */
+  background: #2e2e2e; /* the tools' grey (map-controls.css), opaque: the cell grid and labels must not show through */
   color: var(--ui-text, #f2f2f2);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
 }
@@ -1465,13 +1586,12 @@ body.map-first .one-world-status:not(.is-warn):not(.is-error) {
 }
 
 /* The footer: the search bar's box (same height, row, fill, radius and font size; map-controls.css) but
-   narrow and centred in the window, quiet until pointed at. Bottom is the search bar's: its 12 px
-   inside the 6 px map inset. */
+   narrow and centred in the window, quiet until pointed at. Bottom is the search bar's 12 px. */
 body.map-first .footer {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: 18px;
+  bottom: 12px;
   z-index: 5;
   box-sizing: border-box;
   display: flex;
@@ -1499,4 +1619,169 @@ body.map-first .footer:focus-within {
 
 body.map-first .footer a {
   color: #ececec;
+}
+
+/* ---- Live: the player list under the main card (main.js) ---- */
+body.live-running #bbox-selection-info,
+body.live-running #bbox-features-cta {
+  display: none;
+}
+
+.live-players {
+  margin-top: 10px;
+  padding: 10px 10px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: #2e2e2e;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  color: var(--ui-text, #f2f2f2);
+  text-align: left;
+}
+
+.live-players[hidden] {
+  display: none;
+}
+
+/* Classic: the column holds both cards, the main one no longer the whole height. */
+.controls-box:has(> .live-players:not([hidden])) > .controls-content {
+  height: auto;
+  flex: 1 1 auto;
+}
+
+.live-players-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 2px 6px;
+}
+
+.live-players-head h2,
+.live-players-banned h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.live-players-banned h3 {
+  margin: 8px 2px 4px;
+  color: var(--ui-muted, #b5b5b5);
+  font-weight: 500;
+}
+
+.live-players-count {
+  color: var(--ui-muted, #b5b5b5);
+  font-size: 12px;
+}
+
+.live-players-empty {
+  margin: 2px 2px 4px;
+  color: var(--ui-muted, #b5b5b5);
+  font-size: 12.5px;
+}
+
+.live-players-empty[hidden],
+.live-players-banned[hidden] {
+  display: none;
+}
+
+.live-players-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.live-player {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 3px 2px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.live-player:first-child {
+  border-top: none;
+}
+
+.live-player-face {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  image-rendering: pixelated;
+}
+
+.live-player-face.is-blank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ui-muted, #b5b5b5);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.live-player.is-banned .live-player-face {
+  opacity: 0.5;
+}
+
+.live-player-who {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.live-player-name {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-player-tag {
+  color: var(--ui-muted, #b5b5b5);
+  font-size: 11px;
+}
+
+.live-player-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+
+.controls-box .live-player-action {
+  width: auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #ececec;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.controls-box .live-player-action:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* Op on: the accent, like a picked format */
+.controls-box .live-player-action.is-toggle[aria-pressed="true"] {
+  border-color: rgba(254, 204, 68, 0.7);
+  background: rgba(254, 204, 68, 0.16);
+  color: #fecc44;
+}
+
+.controls-box .live-player-action.is-danger:hover:not(:disabled) {
+  border-color: rgba(250, 120, 120, 0.6);
+  background: rgba(250, 120, 120, 0.14);
+  color: #fa7878;
+}
+
+.controls-box .live-player-action:disabled {
+  opacity: 0.45;
+  cursor: default;
 }

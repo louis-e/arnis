@@ -14,6 +14,8 @@ globalThis.arnisPieceStyle = {
     // The selection, while it is drawn (dashed) and once it is placed.
     selection: '#fecc44',
     selectionDash: '10, 10',
+    // A placed area's fill, rectangle or shape alike.
+    selectionFill: 0.26,
     // The outline of a drawn shape that cuts the plan.
     mask: '#ffea00'
 };

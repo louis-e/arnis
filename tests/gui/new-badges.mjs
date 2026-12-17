@@ -110,6 +110,21 @@ p = page({});
 initNewBadges(p.doc, { getItem: () => '{oops', setItem: () => { throw new Error('full'); } });
 assert.ok(!p.badges[0].gone);
 
+// A computer that never ran Arnis: nothing is new to it, so no badge shows, now or later.
+{
+  const fresh = new Map();
+  const freshStore = { getItem: (k) => fresh.get(k) ?? null, setItem: (k, v) => fresh.set(k, v) };
+  const q = page({});
+  initNewBadges(q.doc, freshStore, { firstStart: true });
+  assert.ok(q.badges.every((b) => b.gone), 'no badge on the first start ever');
+  assert.deepStrictEqual(q.marks(), [0, 0, 0], 'and no section mark');
+  assert.ok(!q.rows.pedestrians.classList.has('has-new-badge'));
+  assert.strictEqual(JSON.parse(fresh.get('arnis-new-pedestrians')).used, true, 'spent for good');
+  const later = page({});
+  initNewBadges(later.doc, freshStore);
+  assert.ok(later.badges.every((b) => b.gone), 'nor on the next start');
+}
+
 // The markup and the styles the module relies on.
 const html = fs.readFileSync(new URL('../../src/gui/index.html', import.meta.url), 'utf8');
 const css = fs.readFileSync(new URL('../../src/gui/css/settings.css', import.meta.url), 'utf8');

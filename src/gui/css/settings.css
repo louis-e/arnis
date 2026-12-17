@@ -417,6 +417,7 @@
 }
 
 .setting-grid > .is-wide,
+.setting-grid > .is-lone,
 .setting-grid > .settings-notice {
   grid-column: 1 / -1;
 }
@@ -685,6 +686,15 @@ button.setting-reason:focus-visible {
 
 .settings-row.has-new-badge:not(.is-modified) .setting-heading > [data-localize]:has(+ .tooltip-icon) + .tooltip-icon {
   margin-left: -64px;
+}
+
+/* Without a tooltip the room holds the badge alone. */
+.settings-row.has-new-badge:not(.is-modified) .setting-heading > [data-localize]:has(+ .setting-revert + .new-badge) {
+  padding-right: 48px;
+}
+
+.settings-row.has-new-badge:not(.is-modified) .setting-heading > [data-localize]:has(+ .setting-revert + .new-badge) + .setting-revert + .new-badge {
+  margin-left: -42px;
 }
 
 /* Clear of the modified dot in the item's corner */
@@ -1573,4 +1583,33 @@ body.meld-off .meld-only {
 
 .settings-page .projects-empty {
   opacity: 0.75;
+}
+
+/* Live in One World: an on-air dot, so the mode that plays as you go stands out a little. */
+.live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #4fcf6a;
+  box-shadow: 0 0 6px rgba(79, 207, 106, 0.7);
+  vertical-align: 1px;
+}
+
+.segment.active .live-dot {
+  background: #1f9e3c;
+  box-shadow: none;
+  animation: live-dot 1.6s ease-in-out infinite;
+}
+
+@keyframes live-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .segment.active .live-dot {
+    animation: none;
+  }
 }

@@ -1,0 +1,356 @@
+/* The first-start tour (tour.js): Pip, a bubble in the cards' style, and a spotlight. */
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* The welcome leaves the page usable; the steps hold it while they point at things. */
+.tour-block {
+  position: absolute;
+  inset: 0;
+}
+
+.tour.is-spot .tour-block {
+  pointer-events: auto;
+}
+
+.tour-spot {
+  position: absolute;
+  border-radius: 12px;
+  opacity: 0;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0);
+  transition: left 0.5s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.5s cubic-bezier(0.2, 0.8, 0.2, 1),
+    width 0.5s cubic-bezier(0.2, 0.8, 0.2, 1), height 0.5s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.3s ease, box-shadow 0.4s ease;
+}
+
+.tour.is-spot .tour-spot {
+  opacity: 1;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.5), 0 0 0 2px rgba(254, 204, 68, 0.9);
+}
+
+/* A slow pulse around what the step is about. */
+.tour-spot::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  box-shadow: 0 0 0 2px rgba(254, 204, 68, 0.6);
+  animation: tour-pulse 1.8s ease-out infinite;
+}
+
+@keyframes tour-pulse {
+  0% { opacity: 0.9; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.06); }
+}
+
+.tour-bubble {
+  position: absolute;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(330px, calc(100vw - 28px));
+  min-width: 240px;
+  padding: 12px 14px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: #2e2e2e;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  color: #f2f2f2;
+  font-size: 13.5px;
+  line-height: 1.45;
+  text-align: left;
+  pointer-events: auto;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(6px) scale(0.97);
+  transform-origin: 30px 0;
+  transition: opacity 0.22s ease, transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 0.26s;
+}
+
+.tour-bubble.is-on {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition: opacity 0.22s ease, transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s;
+}
+
+/* The tail, on the side that faces what the step points at. */
+.tour-bubble::before {
+  content: "";
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #2e2e2e;
+  transform: rotate(45deg);
+  display: none;
+}
+
+.tour-bubble[data-side="right"]::before { display: block; left: -7px; top: calc(var(--tail) - 6px); border-top-color: transparent; border-right-color: transparent; }
+.tour-bubble[data-side="left"]::before { display: block; right: -7px; top: calc(var(--tail) - 6px); border-bottom-color: transparent; border-left-color: transparent; }
+.tour-bubble[data-side="above"]::before { display: block; bottom: -7px; left: calc(var(--tail) - 6px); border-top-color: transparent; border-left-color: transparent; }
+.tour-bubble[data-side="below"]::before { display: block; top: -7px; left: calc(var(--tail) - 6px); border-bottom-color: transparent; border-right-color: transparent; }
+
+/* Skip: a quiet cross in the corner, so the row below holds only the way on. */
+.tour-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: #9a9a9a;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.tour-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ececec;
+}
+
+.tour-close:focus-visible {
+  outline: 2px solid #fecc44;
+  outline-offset: 1px;
+}
+
+.tour-close svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.tour-bubble:has(.tour-close) .tour-text {
+  padding-right: 18px;
+}
+
+.tour-text strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.tour-text p {
+  margin: 0;
+}
+
+.tour-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 6px;
+  margin-top: 10px;
+}
+
+.tour-dots {
+  display: inline-flex;
+  gap: 5px;
+  margin-right: auto;
+  padding-right: 6px;
+}
+
+.tour-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+  transition: background-color 0.2s ease, transform 0.2s ease;
+}
+
+.tour-dots i.is-done {
+  background: rgba(254, 204, 68, 0.45);
+}
+
+.tour-dots i.is-on {
+  background: #fecc44;
+  transform: scale(1.25);
+}
+
+.tour-actions button {
+  white-space: nowrap;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.tour-primary {
+  border: 1px solid #fecc44;
+  background: #fecc44;
+  color: #1c1c1c;
+  font-weight: 600 !important;
+}
+
+.tour-primary:hover {
+  background: #ffd866;
+}
+
+.tour-secondary {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: #ececec;
+}
+
+.tour-secondary:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.tour-link {
+  border: 1px solid transparent;
+  background: none;
+  color: #b8b8b8;
+}
+
+.tour-link:hover {
+  color: #ececec;
+}
+
+.tour-actions button:focus-visible {
+  outline: 2px solid #fecc44;
+  outline-offset: 2px;
+}
+
+/* Pip: drawn on a canvas at whole pixels, moved by tour.js; it breathes while it waits. */
+.tour-pip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 66px;
+  height: 66px;
+  pointer-events: none;
+  will-change: transform;
+  filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.45));
+}
+
+.tour-pip canvas {
+  display: block;
+  width: 66px;
+  height: 66px;
+  image-rendering: pixelated;
+}
+
+.tour-pip.is-perched .tour-pip-body {
+  animation: pip-breathe 1.9s ease-in-out infinite;
+}
+
+/* Out of the sun (tour.js pipCameo): small and bright first. */
+.tour-pip.is-hatching .tour-pip-body {
+  animation: pip-hatch 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes pip-hatch {
+  from { transform: scale(0.2); filter: brightness(2.2); opacity: 0; }
+  to { transform: none; filter: none; opacity: 1; }
+}
+
+@keyframes pip-breathe {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+.tour.is-leaving .tour-spot {
+  opacity: 0;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tour-spot,
+  .tour-bubble,
+  .tour-bubble.is-on {
+    transition: none;
+  }
+  .tour-spot::after,
+  .tour-pip.is-perched .tour-pip-body,
+  .tour-pip.is-hatching .tour-pip-body {
+    animation: none;
+  }
+}
+
+/* The telemetry question and the Discord invite: a small card at the bottom left, under any dialog
+   or the settings, never over the work (main.js). */
+.prompt-card {
+  position: fixed;
+  left: 12px;
+  bottom: 60px;
+  z-index: 2500;
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 24px));
+  padding: 12px 14px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: #2e2e2e;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  color: #f2f2f2;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  animation: prompt-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.prompt-card[hidden] {
+  display: none;
+}
+
+.prompt-card h2 {
+  margin: 0 0 3px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.prompt-card p {
+  margin: 0;
+  color: #d6d6d6;
+}
+
+.prompt-card a {
+  color: #ececec;
+}
+
+.prompt-card .tour-actions {
+  margin-top: 10px;
+}
+
+@keyframes prompt-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prompt-card {
+    animation: none;
+  }
+}
+
+.prompt-card .tour-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prompt-card .tour-primary .icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

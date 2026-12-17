@@ -280,7 +280,8 @@ pub fn run_gui() -> Result<(), String> {
             gui_live_stop,
             gui_live_status,
             gui_live_eula_accepted,
-            gui_live_teleport
+            gui_live_teleport,
+            gui_live_player
         ])
         .setup(|app| {
             let app_handle = app.handle();
@@ -581,6 +582,23 @@ fn gui_live_teleport(lat: f64, lng: f64) -> Result<(), String> {
     {
         Some(s) if !s.is_finished() => {
             s.teleport(lat, lng);
+            Ok(())
+        }
+        _ => Err("Live mode is not running.".to_string()),
+    }
+}
+
+/// Ops, deops, kicks, bans or unbans a player from the player list.
+#[tauri::command]
+fn gui_live_player(name: String, action: String) -> Result<(), String> {
+    let action = crate::live::PlayerAction::parse(&action).ok_or("Unknown action")?;
+    match LIVE_SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        Some(s) if !s.is_finished() => {
+            s.player_action(&name, action);
             Ok(())
         }
         _ => Err("Live mode is not running.".to_string()),

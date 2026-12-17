@@ -479,11 +479,76 @@ $(document).ready(function () {
     $("#projection").val(currentproj);
 
     // Initialize map
-    map = L.map('map', { zoomControl: false }).setView([50.114768, 8.687322], 4);
+    // Quarter levels: the wheel glide below rests on one, and a framed place fits closer.
+    map = L.map('map', { zoomControl: false, zoomSnap: 0.25, scrollWheelZoom: false }).setView([50.114768, 8.687322], 4);
+
+    // What the Explorer page lays over the map (the parent's card, logo and footer, and this page's
+    // tools), so a place that is framed lands in the part left free. All zero on the Classic page.
+    var mapInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+    var cardRect = null;
+    function framing(pad) {
+        pad = pad || 0;
+        return {
+            paddingTopLeft: [mapInsets.left + pad, mapInsets.top + pad],
+            paddingBottomRight: [mapInsets.right + pad, mapInsets.bottom + pad]
+        };
+    }
+    // The map centre that puts `latlng` in the middle of the free part at `zoom`.
+    function framedCenter(latlng, zoom) {
+        var shift = L.point((mapInsets.right - mapInsets.left) / 2, (mapInsets.bottom - mapInsets.top) / 2);
+        return map.unproject(map.project(latlng, zoom).add(shift), zoom);
+    }
+    function setMapInsets(sent) {
+        var next = { top: 0, right: 0, bottom: 0, left: 0 };
+        var any = false;
+        Object.keys(next).forEach(function (side) {
+            var v = sent && Number(sent[side]);
+            if (isFinite(v) && v > 0) { next[side] = Math.round(v); any = true; }
+        });
+        // The tools on the left are this page's own.
+        var tools = any && document.querySelector('.leaflet-top.leaflet-left');
+        if (tools) next.left = Math.max(next.left, Math.round(tools.getBoundingClientRect().right) + 12);
+        mapInsets = next;
+        var c = sent && sent.card;
+        cardRect = c && [c.left, c.top, c.right, c.bottom].every(isFinite) ? { left: c.left, top: c.top, right: c.right, bottom: c.bottom } : null;
+    }
+
+    // The Explorer page's credits stay open for a few seconds or until the map is first used, then
+    // fold into an "i" that opens when pointed at or clicked (map-controls.css). Classic is as before.
+    (function () {
+        var credits = map.attributionControl && map.attributionControl.getContainer();
+        if (!credits) return;
+        // Open from the first frame, not unfolding as the page appears.
+        credits.style.transition = 'none';
+        credits.classList.add('is-open');
+        requestAnimationFrame(function () { requestAnimationFrame(function () { credits.style.transition = ''; }); });
+        var events = ['pointerdown', 'wheel', 'keydown'];
+        var timer = null;
+        var fold = function (e) {
+            if (e && credits.contains(e.target)) return;
+            credits.classList.remove('is-open');
+            clearTimeout(timer);
+            events.forEach(function (name) { map.getContainer().removeEventListener(name, fold, true); });
+        };
+        events.forEach(function (name) { map.getContainer().addEventListener(name, fold, true); });
+        // Or on its own, once the opening has had time to be read.
+        timer = setTimeout(fold, 8000);
+        credits.addEventListener('click', function (e) {
+            if (!e.target.closest('a')) credits.classList.toggle('is-open');
+        });
+    })();
 
     // Define available tile themes
     var tileThemes = {
         'osm': {
+            url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+            options: {
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+                maxZoom: 19
+            }
+        },
+        // Zoomed out a 3D globe (globe.js), zoomed in the standard map.
+        'globe': {
             url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
             options: {
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -583,13 +648,19 @@ $(document).ready(function () {
     **  replaced.
     **
     */
+    // Stadia serves keyless only to http(s) pages: the Windows app, not the tauri:// one on macOS and Linux.
+    if (!/^https?:$/.test(location.protocol)) {
+        delete tileThemes['stadia-bright'];
+        delete tileThemes['stadia-dark'];
+    }
+
     var BASEMAP_FALLBACK_CHAIN = [
         'osm',
         'esri-imagery',
         'opentopomap',
         'stadia-bright',
         'openfreemap-liberty'
-    ];
+    ].filter(function (key) { return tileThemes[key]; });
 
     // Enough failures to rule out a couple of unlucky tiles, low enough to
     // recover well inside the watchdog when the host fails fast (DNS, TLS, 4xx).
@@ -684,7 +755,10 @@ $(document).ready(function () {
         if (themeKey !== 'custom' && !tileThemes[themeKey]) return;
         selectedEarthTheme = themeKey;
         localStorage.setItem('selectedTileTheme', themeKey);
+        // Picking the globe again gives it another go on a computer it stuttered on.
+        if (themeKey === 'globe' && globeView) globeView.retry();
         if (currentBody === 'earth') applyBasemap();
+        if (globeView) globeView.refresh();
     }
 
     function detachBasemap() {
@@ -876,11 +950,16 @@ $(document).ready(function () {
             return;
         }
 
-        showEarthTheme(selectedEarthTheme);
+        // A computer that cannot draw the globe gets the standard map, as before.
+        var theme = selectedEarthTheme === 'globe' && !(window.ArnisGlobe && window.ArnisGlobe.supported())
+            ? 'osm' : selectedEarthTheme;
+        showEarthTheme(theme);
     }
 
-    // Load saved theme or default to OSM
-    var savedTheme = localStorage.getItem('selectedTileTheme') || 'osm';
+    // Load saved theme or default to the globe
+    var savedTheme = localStorage.getItem('selectedTileTheme') || 'globe';
+    // A theme this app cannot show (Smooth Bright and Dark off http) falls back to the default.
+    if (savedTheme !== 'custom' && !tileThemes[savedTheme]) savedTheme = 'globe';
     var selectedEarthTheme = savedTheme;
 
     var BODY_CYCLE = ['earth', 'moon', 'mars'];
@@ -896,11 +975,20 @@ $(document).ready(function () {
         refreshToolLabel(_bodyToggleBtn);
     }
 
+    // The world toggle and the bodies in the globe's sky both come through here.
+    function switchBody(body) {
+        changeBody(body);
+        // The parent gates Earth-only settings off this.
+        window.parent.postMessage({ type: 'bodyChanged', body: currentBody }, '*');
+    }
+
     // Driven by the world toggle in the map toolbar. Earth is restored on every
     // start, so a Moon world stays a deliberate choice.
     function changeBody(body) {
         if (body === currentBody) return;
         currentBody = bodyBasemaps[body] ? body : 'earth';
+        // The globe flies to the new body before the flat map below moves.
+        if (globeView) globeView.refresh();
 
         // A bbox from another body is meaningless. The existing delete path also
         // resets bounds to the 0,0,0,0 sentinel the parent watches for.
@@ -934,6 +1022,181 @@ $(document).ready(function () {
 
     applyBasemap();
 
+    // Zoomed out, the map becomes a globe of the body it shows (globe.js).
+    if (!window.ArnisGlobe) document.documentElement.classList.remove('globe-boot');
+    var globeView = window.ArnisGlobe ? window.ArnisGlobe.attach(map, {
+        body: function () { return currentBody; },
+        wanted: function () { return selectedEarthTheme === 'globe'; },
+        shapes: globeShapes,
+        setBody: function (body) { switchBody(body); },
+        canTravel: function () { return !liveActive; },
+        unavailable: function () { if (currentBody === 'earth') applyBasemap(); },
+        // The parent's Day and Night setting as saved; changes come as a message.
+        dayNight: function () {
+            try {
+                var values = JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {};
+                return values['globe-day-night-toggle'] !== false;
+            } catch (_) {
+                return true;
+            }
+        },
+        text: mapText,
+        // A double-click on the sun: the page knows who lives there.
+        onSun: function (spot) {
+            window.parent.postMessage({ type: 'sunFound', x: spot.x, y: spot.y }, '*');
+        },
+        // What lies over the map: the page's logo, footer and card, and this page's tools and search.
+        insets: function () {
+            var rect = function (sel) {
+                var el = document.querySelector(sel);
+                var r = el && el.getBoundingClientRect();
+                return r && r.width && r.height ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null;
+            };
+            var tools = rect('.leaflet-top.leaflet-left');
+            var search = rect('#search-container');
+            return {
+                top: mapInsets.top,
+                bottom: mapInsets.bottom,
+                left: Math.max(mapInsets.left, tools ? Math.round(tools.right) + 12 : 0),
+                tools: tools,
+                card: cardRect,
+                avoid: search ? [search] : []
+            };
+        }
+    }) : null;
+
+    // Wheel, trackpad and pinch zoom glide toward the pointer, as on the globe, instead of stepping
+    // a whole level at a time. Once the wheel rests the zoom settles on the nearest quarter level,
+    // where the map's tiles stay sharp. Zooming out hands over to the globe as soon as it would.
+    (function wheelGlide() {
+        var box = map.getContainer();
+        var goal = null;
+        // The zoom the outlines were last drawn at: during the glide Leaflet only stretches them.
+        var drawnAt = null;
+        var at = null;
+        var raf = 0;
+        var lastWheel = 0;
+        var settle = function (z) { return Math.round(z * 4) / 4; };
+        var finish = function () {
+            goal = null;
+            if (raf) cancelAnimationFrame(raf);
+            raf = 0;
+            map._moveEnd(true);
+        };
+        var moveTo = function (zoom, from) {
+            var scale = map.getZoomScale(zoom, from);
+            var half = map.getSize().divideBy(2);
+            var center = map.containerPointToLatLng(half.add(at.subtract(half).multiplyBy(1 - 1 / scale)));
+            map._move(center, zoom);
+        };
+        var frame = function () {
+            raf = 0;
+            if (goal === null) return;
+            var z = map.getZoom();
+            var resting = performance.now() - lastWheel > 140;
+            var want = resting ? settle(goal) : goal;
+            var next = z + (want - z) * 0.3;
+            if (Math.abs(want - next) < 0.004) next = want;
+            var handOver = globeView ? globeView.takesOverAt() : -Infinity;
+            if (z > handOver && next <= handOver) {
+                moveTo(handOver, z);
+                finish();
+                return;
+            }
+            if (next !== z) moveTo(next, z);
+            // Every half level the outlines and markers are drawn again, or a long glide would
+            // stretch them several times over (thick, blurred lines and dots).
+            if (Math.abs(next - drawnAt) >= 0.5) {
+                map._moveEnd(true);
+                map._moveStart(true, false);
+                drawnAt = next;
+            }
+            if (next === want && resting) {
+                finish();
+                return;
+            }
+            raf = requestAnimationFrame(frame);
+        };
+        box.addEventListener('wheel', function (e) {
+            if (!e.deltaY) return;
+            e.preventDefault();
+            var delta = e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1);
+            // A pinch comes as small steps with Ctrl held; a wheel notch as about 100.
+            var rate = e.ctrlKey ? 1 / 70 : 1 / 180;
+            if (goal === null) {
+                map._stop();
+                map._moveStart(true, false);
+                goal = map.getZoom();
+                drawnAt = goal;
+            }
+            goal = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), goal - delta * rate));
+            at = map.mouseEventToContainerPoint(e);
+            lastWheel = performance.now();
+            if (!raf) raf = requestAnimationFrame(frame);
+        }, { passive: false });
+    })();
+
+    // The selection, build cells and overlaid worlds for the globe, with a beacon at each centre.
+    function globeShapes() {
+        var features = [];
+        function box(b, kind) {
+            var sw = b.getSouthWest(), ne = b.getNorthEast();
+            features.push({ type: 'Feature', properties: { kind: kind }, geometry: { type: 'Polygon', coordinates: [[
+                [sw.lng, sw.lat], [ne.lng, sw.lat], [ne.lng, ne.lat], [sw.lng, ne.lat], [sw.lng, sw.lat]
+            ]] } });
+            if (kind === 'area') {
+                features[features.length - 1].properties.kind = 'world';
+                return;
+            }
+            if (kind !== 'cell') {
+                var c = b.getCenter();
+                features.push({ type: 'Feature', properties: { kind: 'beacon' }, geometry: { type: 'Point', coordinates: [c.lng, c.lat] } });
+            }
+        }
+        if (drawnItems) {
+            drawnItems.eachLayer(function (l) {
+                if (l.getBounds) {
+                    var f = l.toGeoJSON();
+                    f.properties = { kind: 'selection' };
+                    features.push(f);
+                    var c = l.getBounds().getCenter();
+                    features.push({ type: 'Feature', properties: { kind: 'beacon' }, geometry: { type: 'Point', coordinates: [c.lng, c.lat] } });
+                }
+            });
+        }
+        if (typeof pieceLayer !== 'undefined' && pieceLayer) {
+            pieceLayer.eachLayer(function (l) { if (l instanceof L.Rectangle) box(l.getBounds(), 'cell'); });
+        }
+        if (worldOverlay && worldOverlayData && map.hasLayer(worldOverlay)) {
+            // A world of many areas (Live adds them as it goes) gets one beacon per neighbourhood
+            // of about 50 km, not one per area piling into a single glare.
+            var groups = {};
+            (worldOverlayData.areas || [worldOverlayData]).forEach(function (a) {
+                var b = L.latLngBounds([a.min_lat, a.min_lon], [a.max_lat, a.max_lon]);
+                box(b, 'area');
+                var c = b.getCenter();
+                var key = Math.round(c.lat / 0.5) + ',' + Math.round(c.lng / 0.5);
+                var g = groups[key] || (groups[key] = { lat: 0, lng: 0, n: 0 });
+                g.lat += c.lat; g.lng += c.lng; g.n++;
+            });
+            Object.keys(groups).forEach(function (key) {
+                var g = groups[key];
+                features.push({ type: 'Feature', properties: { kind: 'beacon' }, geometry: { type: 'Point', coordinates: [g.lng / g.n, g.lat / g.n] } });
+            });
+        }
+        return { type: 'FeatureCollection', features: features };
+    }
+
+    // Flies to { lat, lng, zoom } or { bounds }, across the globe when it shows.
+    window.arnisFlyTo = function (target) {
+        var land = function (duration) {
+            if (target.bounds) map.flyToBounds(target.bounds, L.extend({ duration: duration }, framing()));
+            else map.flyTo(framedCenter(L.latLng(target.lat, target.lng), target.zoom), target.zoom, { duration: duration });
+        };
+        if (globeView) globeView.flyTo(target, land);
+        else land(1.3);
+    };
+
     // World overlay state. For a One World the data carries `areas` and the
     // overlay is a layer group.
     var worldOverlay = null;
@@ -960,56 +1223,147 @@ $(document).ready(function () {
     var oneWorldFittedPath = null;
 
     function setWorldOverlayOpacity(value) {
-        if (!worldOverlay) return;
-        if (typeof worldOverlay.setOpacity === 'function') {
-            worldOverlay.setOpacity(value);
-            return;
-        }
-        worldOverlay.eachLayer(function (layer) {
-            if (typeof layer.setOpacity === 'function') {
-                layer.setOpacity(value);
-            } else if (typeof layer.setStyle === 'function') {
-                layer.setStyle({
-                    opacity: Math.min(1, value + 0.3),
-                    fillOpacity: layer.options.arnisFill ? value * 0.15 : 0
-                });
-            }
-        });
+        if (worldOverlay) worldOverlay.setOpacity(value);
     }
+
+    // Each area's preview, decoded once and kept across the refreshes Live sends while it runs.
+    var areaImages = new Map();
+    function areaImageKey(a) {
+        var data = a.image_base64;
+        return [a.min_lat, a.min_lon, a.max_lat, a.max_lon, data.length, data.slice(-24)].join('|');
+    }
+    function areaImage(a) {
+        var key = areaImageKey(a);
+        var img = areaImages.get(key);
+        if (!img) {
+            img = new Image();
+            img.onload = function () { if (worldOverlay && worldOverlay.repaint) worldOverlay.repaint(); };
+            img.src = a.image_base64;
+            areaImages.set(key, img);
+        }
+        return img;
+    }
+
+    // One scratch canvas for the union of tiny areas, cleared for each tile.
+    var unionCanvas = null;
+    function areaUnion(w, h) {
+        if (!unionCanvas) unionCanvas = document.createElement('canvas');
+        if (unionCanvas.width !== w || unionCanvas.height !== h) {
+            unionCanvas.width = w;
+            unionCanvas.height = h;
+        }
+        var c = unionCanvas.getContext('2d');
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.clearRect(0, 0, w, h);
+        c.fillStyle = '#fecc44';
+        return { canvas: unionCanvas, ctx: c };
+    }
+
+    // A One World's areas on canvas tiles: only what touches a tile is drawn there, so thousands of
+    // areas cost no more to pan and zoom than a few. Outlines and previews show once an area is big
+    // enough to read; smaller, the areas are a soft fill that shows how far the world reaches.
+    var AreasLayer = L.GridLayer.extend({
+        initialize: function (areas, opacity, options) {
+            L.GridLayer.prototype.initialize.call(this, options);
+            this._alpha = opacity;
+            this._areas = areas.map(function (a) {
+                return { b: L.latLngBounds([a.min_lat, a.min_lon], [a.max_lat, a.max_lon]), img: a.image_base64 ? areaImage(a) : null };
+            });
+            var keep = {};
+            areas.forEach(function (a) { if (a.image_base64) keep[areaImageKey(a)] = true; });
+            areaImages.forEach(function (_, key) { if (!keep[key]) areaImages.delete(key); });
+        },
+        createTile: function (coords) {
+            var size = this.getTileSize();
+            var dpr = Math.min(2, window.devicePixelRatio || 1);
+            var tile = document.createElement('canvas');
+            tile.width = size.x * dpr;
+            tile.height = size.y * dpr;
+            this._paint(tile, coords);
+            return tile;
+        },
+        _paint: function (tile, coords) {
+            var size = this.getTileSize();
+            var dpr = tile.width / size.x;
+            var ctx = tile.getContext('2d');
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, size.x, size.y);
+            var origin = coords.scaleBy(size);
+            var z = coords.z;
+            var m = this._map;
+            var view = L.latLngBounds(m.unproject(origin.add([0, size.y]), z), m.unproject(origin.add([size.x, 0]), z));
+            var alpha = this._alpha;
+            var line = Math.min(1, alpha + 0.3);
+            ctx.strokeStyle = ctx.fillStyle = '#fecc44';
+            ctx.lineWidth = 1;
+            // Areas too small to show are drawn once as their union, so hundreds in a few pixels
+            // stay as light as one.
+            var union = null;
+            this._areas.forEach(function (a) {
+                if (!view.intersects(a.b)) return;
+                var p1 = m.project(a.b.getNorthWest(), z).subtract(origin);
+                var p2 = m.project(a.b.getSouthEast(), z).subtract(origin);
+                var w = p2.x - p1.x, h = p2.y - p1.y;
+                if (w < 4 || h < 4) {
+                    if (!union) {
+                        union = areaUnion(tile.width, tile.height);
+                        union.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                    }
+                    union.ctx.fillRect(p1.x, p1.y, Math.max(w, 1), Math.max(h, 1));
+                    return;
+                }
+                if (a.img && a.img.complete && a.img.naturalWidth) {
+                    ctx.globalAlpha = alpha;
+                    ctx.drawImage(a.img, p1.x, p1.y, w, h);
+                } else if (!a.img) {
+                    ctx.globalAlpha = alpha * 0.15;
+                    ctx.fillRect(p1.x, p1.y, w, h);
+                }
+                if (w >= 8 && h >= 8) {
+                    ctx.globalAlpha = line;
+                    ctx.strokeRect(Math.round(p1.x) + 0.5, Math.round(p1.y) + 0.5, Math.round(w) - 1, Math.round(h) - 1);
+                }
+            });
+            if (union) {
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.globalAlpha = 0.35 * line;
+                ctx.drawImage(union.canvas, 0, 0);
+            }
+            ctx.globalAlpha = 1;
+        },
+        setOpacity: function (value) {
+            this._alpha = value;
+            this.repaint();
+            return this;
+        },
+        // Once a frame at most: previews arrive one by one and the slider moves continuously.
+        repaint: function () {
+            if (this._queued || !this._map) return;
+            var self = this;
+            this._queued = true;
+            requestAnimationFrame(function () {
+                self._queued = false;
+                if (!self._map) return;
+                Object.keys(self._tiles).forEach(function (key) {
+                    var t = self._tiles[key];
+                    self._paint(t.el, self._wrapCoords(t.coords));
+                });
+            });
+        }
+    });
 
     function buildWorldOverlay(data, opacityValue) {
         if (!data.areas) {
             var bounds = L.latLngBounds([data.min_lat, data.min_lon], [data.max_lat, data.max_lon]);
-            return L.imageOverlay(data.image_base64, bounds, {
+            var single = L.imageOverlay(data.image_base64, bounds, {
                 pane: previewPane(),
                 opacity: opacityValue,
                 interactive: false,
                 zIndex: 500
             });
+            return single;
         }
-        var group = L.layerGroup();
-        data.areas.forEach(function (area, index) {
-            var b = L.latLngBounds([area.min_lat, area.min_lon], [area.max_lat, area.max_lon]);
-            if (area.image_base64) {
-                group.addLayer(L.imageOverlay(area.image_base64, b, {
-                    pane: previewPane(),
-                    opacity: opacityValue,
-                    interactive: false,
-                    zIndex: 500 + index
-                }));
-            }
-            // Filled only where there is no image to show.
-            group.addLayer(L.rectangle(b, {
-                color: '#fecc44',
-                weight: 1,
-                opacity: Math.min(1, opacityValue + 0.3),
-                fillColor: '#fecc44',
-                fillOpacity: area.image_base64 ? 0 : opacityValue * 0.15,
-                arnisFill: !area.image_base64,
-                interactive: false
-            }));
-        });
-        return group;
+        return new AreasLayer(data.areas, opacityValue, { pane: previewPane(), zIndex: 500, updateWhenZooming: false });
     }
 
     function oneWorldBounds(areas) {
@@ -1566,8 +1920,37 @@ $(document).ready(function () {
     var livePlayerLayer = L.layerGroup().addTo(map);
     var livePlayerMarkers = {};
 
+    // While Live runs the selection has done its part (it was the start area), so the tools that
+    // change it rest; right-click teleports instead.
+    var _liveLocked = false;
+    var LIVE_LOCKED_TOOLS = '.leaflet-draw-draw-rectangle, .leaflet-draw-draw-polygon, .leaflet-draw-draw-marker, ' +
+        '.leaflet-draw-draw-polyline, .leaflet-draw-draw-cells, .leaflet-draw-edit-remove';
+    function setLiveLocked(locked) {
+        if (locked === _liveLocked) return;
+        _liveLocked = locked;
+        if (locked && drawControl && drawControl._toolbars.draw._activeMode) {
+            drawControl._toolbars.draw._activeMode.handler.disable();
+        }
+        if (locked && _angleToolActive) stopAngleTool();
+        document.body.classList.toggle('live-locked', locked);
+        document.querySelectorAll(LIVE_LOCKED_TOOLS).forEach(function (btn) {
+            btn.classList.toggle('is-live-locked', locked);
+            if (locked) btn.setAttribute('aria-disabled', 'true');
+            else if (!btn.classList.contains('leaflet-disabled')) btn.setAttribute('aria-disabled', 'false');
+            refreshToolLabel(btn);
+        });
+        refreshBboxHandles();
+    }
+    document.addEventListener('click', function (e) {
+        if (_liveLocked && e.target.closest && e.target.closest('.is-live-locked')) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }
+    }, true);
+
     function setLivePlayers(active, canTeleport, players) {
         liveActive = !!active;
+        setLiveLocked(liveActive);
         if (liveCanTeleport && !canTeleport) hideContextMenu();
         liveCanTeleport = liveActive && !!canTeleport;
         var seen = {};
@@ -1944,6 +2327,21 @@ $(document).ready(function () {
             applyBboxFromParent(event.data.bounds);
         }
 
+        // Day and Night under Map Theme (main.js)
+        if (event.data && event.data.type === 'globeDayNight' && globeView) {
+            globeView.setDayNight(event.data.on !== false);
+        }
+
+        // The parts of the map the Explorer page covers (main.js)
+        if (event.data && event.data.type === 'mapInsets') {
+            setMapInsets(event.data.insets);
+        }
+
+        // The page's tour talks about the tools itself; the area hint waits until it is over.
+        if (event.data && event.data.type === 'tour') {
+            document.documentElement.classList.toggle('tour-held', Boolean(event.data.on));
+        }
+
         // Earth / Moon / Mars picked in the settings modal
         if (event.data && event.data.type === 'changeBody') {
             changeBody(event.data.body);
@@ -1969,7 +2367,7 @@ $(document).ready(function () {
                 [data.min_lat, data.min_lon],
                 [data.max_lat, data.max_lon]
             );
-            map.fitBounds(bounds, { padding: [50, 50] });
+            map.fitBounds(bounds, framing(50));
 
             // Auto-enable the overlay
             if (!worldOverlayEnabled) {
@@ -2032,7 +2430,7 @@ $(document).ready(function () {
                 }
                 if (globalThis.arnisShouldFit(worldPath, oneWorldFittedPath, event.data.refit)) {
                     var bounds = oneWorldBounds(areas);
-                    if (bounds) map.fitBounds(bounds, { padding: [50, 50] });
+                    if (bounds) map.fitBounds(bounds, framing(50));
                 }
             }
             oneWorldFittedPath = areas.length > 0 ? worldPath : null;
@@ -2059,6 +2457,15 @@ $(document).ready(function () {
         }
 
         // One World keeps rotation at 0.
+        if (event.data && event.data.type === 'turnState') {
+            _turn = {
+                align: !!event.data.align,
+                angle: Number(event.data.angle) || 0,
+                alignBlocked: event.data.alignBlocked || '',
+                rotationBlocked: event.data.rotationBlocked || ''
+            };
+            refreshTurnButton();
+        }
         if (event.data && event.data.type === 'setRotationLocked') {
             setRotationLocked(!!event.data.locked);
         }
@@ -2117,14 +2524,6 @@ $(document).ready(function () {
 
     map.addControl(lsidebar);
 
-    // Add in a crosshair for the map
-    var crosshairIcon = L.icon({
-        iconUrl: 'images/crosshair.png',
-        iconSize: [20, 20], // size of the icon
-        iconAnchor: [10, 10], // point of the icon which will correspond to marker's location
-    });
-    crosshair = new L.marker(map.getCenter(), { icon: crosshairIcon, interactive: false });
-    crosshair.addTo(map);
 
     // Override default tooltips
     L.drawLocal = L.drawLocal || {};
@@ -2140,12 +2539,17 @@ $(document).ready(function () {
 
     // ========== Area shapes ==========
     // The selection: one or more rectangles and drawn shapes (L.Rectangle is an L.Polygon too).
+    // Placed, each is solid with the same fill, a shape as clear as a rectangle; only while it is
+    // being drawn is it dashed (the draw options). bbox.css fades it while pieces build.
     var AREA_STYLE = {
+        className: 'bbox-selection',
         color: '#fecc44',
         opacity: 1.0,
         weight: 3,
-        fill: '#fecc44',
-        fillOpacity: 0.08,
+        dashArray: null,
+        fill: true,
+        fillColor: '#fecc44',
+        fillOpacity: window.arnisPieceStyle.selectionFill,
         lineCap: 'round',
         lineJoin: 'round'
     };
@@ -2407,6 +2811,14 @@ $(document).ready(function () {
     var toolTipFor = null;
 
     function describeTool(btn) {
+        var d = describeToolAlone(btn);
+        if (d && _liveLocked && btn.classList.contains('is-live-locked')) {
+            d.note = mapText('map_tool_live_running', 'Live mode is running. Right-click the map to teleport there.');
+        }
+        return d;
+    }
+
+    function describeToolAlone(btn) {
         var c = btn.classList;
         var addHint = mapText('map_tool_add_hint', 'Hold Shift while drawing to add the shape to the selection.');
         if (c.contains('leaflet-draw-draw-rectangle')) {
@@ -2425,13 +2837,7 @@ $(document).ready(function () {
                     : _shapesMode === 'rect' ? mapText('map_tool_shape_one_world', 'One World builds the rectangle around the shape. Building in cells keeps the shape itself.') : ''
             };
         }
-        if (c.contains('leaflet-draw-draw-polyline')) {
-            return {
-                name: mapText('map_tool_rotation', 'Rotation angle'),
-                desc: mapText('map_tool_rotation_desc', 'Draw a line along a street to line the world up with it.'),
-                note: _rotationLocked ? mapText('map_tool_rotation_one_world', 'Off in One World mode.') : ''
-            };
-        }
+        if (c.contains('leaflet-draw-draw-polyline')) return describeTurnTool();
         if (c.contains('leaflet-draw-draw-cells')) {
             return {
                 name: mapText('map_tool_cells', 'Select cells'),
@@ -2481,6 +2887,7 @@ $(document).ready(function () {
             hideToolTip();
             return;
         }
+        clearTimeout(toolTipLeaving);
         toolTip.textContent = '';
         var name = document.createElement('strong');
         name.textContent = d.name;
@@ -2493,6 +2900,27 @@ $(document).ready(function () {
             note.className = 'map-tool-tip-note';
             note.textContent = d.note;
             toolTip.appendChild(note);
+        }
+        // The turn tool's second ways, in reach of the pointer (describeTurnTool).
+        var actions = (d.actions || []).filter(Boolean);
+        toolTip.classList.toggle('has-actions', actions.length > 0);
+        if (actions.length) {
+            var row = document.createElement('div');
+            row.className = 'map-tool-tip-actions';
+            actions.forEach(function (a) {
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'map-tool-tip-action is-' + a.icon;
+                b.textContent = a.label;
+                b.addEventListener('click', function (e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    hideToolTip();
+                    a.run();
+                });
+                row.appendChild(b);
+            });
+            toolTip.appendChild(row);
         }
         var mapRect = map.getContainer().getBoundingClientRect();
         var r = btn.getBoundingClientRect();
@@ -2508,9 +2936,28 @@ $(document).ready(function () {
     }
 
     function hideToolTip() {
-        toolTip.classList.remove('is-visible');
+        clearTimeout(toolTipLeaving);
+        toolTip.classList.remove('is-visible', 'has-actions');
         toolTipFor = null;
     }
+
+    // A tooltip with actions waits a moment for the pointer to cross over to it.
+    var toolTipLeaving = 0;
+    function leaveToolTip() {
+        clearTimeout(toolTipLeaving);
+        if (!toolTip.classList.contains('has-actions')) {
+            hideToolTip();
+            return;
+        }
+        toolTipLeaving = setTimeout(hideToolTip, 350);
+    }
+    toolTip.addEventListener('mouseenter', function () { clearTimeout(toolTipLeaving); });
+    toolTip.addEventListener('mouseleave', function (e) {
+        if (toolTipFor && e.relatedTarget && toolTipFor.contains(e.relatedTarget)) return;
+        leaveToolTip();
+    });
+    L.DomEvent.disableClickPropagation(toolTip);
+    L.DomEvent.disableScrollPropagation(toolTip);
 
     // The accessible name follows the same description, and an open tooltip
     // follows a state change under the pointer (e.g. the selection cleared).
@@ -2574,16 +3021,21 @@ $(document).ready(function () {
         });
         drawRoot.addEventListener('mouseout', function (e) {
             var btn = buttonOf(e.target);
-            if (btn && !(e.relatedTarget && btn.contains(e.relatedTarget))) hideToolTip();
+            if (btn && !(e.relatedTarget && (btn.contains(e.relatedTarget) || toolTip.contains(e.relatedTarget)))) leaveToolTip();
         });
         drawRoot.addEventListener('focusin', function (e) {
             var btn = buttonOf(e.target);
             if (btn) showToolTip(btn);
         });
-        drawRoot.addEventListener('focusout', hideToolTip);
+        drawRoot.addEventListener('focusout', function (e) {
+            if (!(e.relatedTarget && toolTip.contains(e.relatedTarget))) hideToolTip();
+        });
         // Out of the way once a tool is picked, so it does not cover the map
-        // about to be drawn on.
-        drawRoot.addEventListener('mousedown', hideToolTip);
+        // about to be drawn on. The turn button only switches, so its card stays and updates.
+        drawRoot.addEventListener('mousedown', function (e) {
+            var btn = buttonOf(e.target);
+            if (!(btn && btn === _angleToolBtn && !_turn.alignBlocked)) hideToolTip();
+        });
     })();
 
     // ========== Custom Angle Line Tool ==========
@@ -2671,7 +3123,7 @@ $(document).ready(function () {
                 angle: rotationValue
             }, '*');
 
-            showRotationToast('Rotation angle set to ' + rotationValue + '\u00B0 (see settings)');
+            showRotationToast(mapText('map_turn_line_set', 'Turned by {angle}° to line up with your line.').replace('{angle}', formatTurn(rotationValue)));
 
             // Keep the line visible briefly, then remove
             var lineRef = _angleLine;
@@ -2691,6 +3143,72 @@ $(document).ready(function () {
     }
 
     var _rotationLocked = false;
+    // What the page says about turning: Align to Streets on, a drawn angle, and why either is out (main.js).
+    var _turn = { align: false, angle: 0, alignBlocked: '', rotationBlocked: '' };
+
+    function formatTurn(angle) {
+        return String(Math.round(Math.abs(angle) * 10) / 10 * (angle < 0 ? -1 : 1));
+    }
+
+    function turnLocked() {
+        return _rotationLocked || !!_turn.rotationBlocked;
+    }
+
+    // The turn button: a click switches Align to Streets; its card offers a line drawn by hand
+    // instead, and a drawn angle back to 0. Where Align cannot measure (off Earth) it draws the line.
+    function describeTurnTool() {
+        var angled = Math.abs(_turn.angle) >= 0.01;
+        var turned = mapText('map_turn_angle', 'Turned by {angle}° along the line you drew.').replace('{angle}', formatTurn(_turn.angle));
+        var draw = { icon: 'line', label: mapText('map_turn_draw', 'Draw a line instead…'), run: startLineFromButton };
+        var reset = angled ? { icon: 'reset', label: mapText('map_turn_reset', 'Back to 0°'), run: resetTurn } : null;
+        if (turnLocked()) {
+            return {
+                name: mapText('align_streets', 'Align to Streets'),
+                desc: mapText('align_streets_desc', 'Turns the world so most buildings line up with the block grid.'),
+                note: _rotationLocked ? mapText('map_tool_rotation_one_world', 'Off in One World mode.') : _turn.rotationBlocked
+            };
+        }
+        if (_turn.alignBlocked) {
+            return {
+                name: mapText('map_tool_rotation', 'Rotation angle'),
+                desc: mapText('map_tool_rotation_desc', 'Draw a line along a street to line the world up with it.'),
+                note: angled ? turned : '',
+                actions: [reset]
+            };
+        }
+        return {
+            name: mapText('align_streets', 'Align to Streets'),
+            desc: mapText('align_streets_desc', 'Turns the world so most buildings line up with the block grid.'),
+            note: _turn.align ? mapText('map_turn_on', 'On. Click to turn it off.')
+                : angled ? turned + ' ' + mapText('map_turn_instead', 'Click for Align to Streets instead.')
+                : mapText('map_turn_off', 'Off. Click to turn it on.'),
+            actions: [draw, reset]
+        };
+    }
+
+    function refreshTurnButton() {
+        var btn = _angleToolBtn;
+        if (!btn) return;
+        var locked = turnLocked();
+        var angled = Math.abs(_turn.angle) >= 0.01;
+        if (locked && _angleToolActive) stopAngleTool();
+        btn.classList.toggle('leaflet-disabled', locked);
+        btn.setAttribute('aria-disabled', locked ? 'true' : 'false');
+        btn.classList.toggle('is-turning', !locked && (_turn.align || angled));
+        btn.setAttribute('aria-pressed', !locked && _turn.align ? 'true' : 'false');
+        btn.dataset.angle = !locked && angled && !_turn.align ? Math.round(_turn.angle) + '\u00B0' : '';
+        refreshToolLabel(btn);
+    }
+
+    function startLineFromButton() {
+        if (turnLocked()) return;
+        startAngleTool();
+        if (_angleToolBtn) L.DomUtil.addClass(_angleToolBtn, 'leaflet-draw-toolbar-button-enabled');
+    }
+
+    function resetTurn() {
+        window.parent.postMessage({ type: 'resetRotation' }, '*');
+    }
 
     function setShapesLocked(locked) {
         _shapesLocked = locked;
@@ -2720,12 +3238,7 @@ $(document).ready(function () {
 
     function setRotationLocked(locked) {
         _rotationLocked = locked;
-        if (locked && _angleToolActive) stopAngleTool();
-        if (_angleToolBtn) {
-            _angleToolBtn.classList.toggle('leaflet-disabled', locked);
-            _angleToolBtn.setAttribute('aria-disabled', locked ? 'true' : 'false');
-            refreshToolLabel(_angleToolBtn);
-        }
+        refreshTurnButton();
     }
 
     // Inject the angle tool button into the top draw toolbar (alongside rectangle & marker)
@@ -2742,17 +3255,29 @@ $(document).ready(function () {
             .on(btn, 'dblclick', L.DomEvent.stopPropagation)
             .on(btn, 'click', L.DomEvent.preventDefault)
             .on(btn, 'click', function() {
-                if (_rotationLocked) return;
+                if (turnLocked()) return;
                 if (_angleToolActive) {
                     stopAngleTool();
-                } else {
-                    startAngleTool();
-                    L.DomUtil.addClass(btn, 'leaflet-draw-toolbar-button-enabled');
+                    return;
                 }
+                // Off Earth there is nothing to measure: the button draws the line.
+                if (_turn.alignBlocked) {
+                    startLineFromButton();
+                    return;
+                }
+                var on = !_turn.align;
+                _turn.align = on;
+                if (on) _turn.angle = 0;
+                window.parent.postMessage({ type: 'alignStreets', on: on }, '*');
+                showRotationToast(on
+                    ? mapText('map_turn_on_toast', 'Align to Streets is on.')
+                    : mapText('map_turn_off_toast', 'Align to Streets is off.'));
+                refreshTurnButton();
             });
+        btn.setAttribute('role', 'button');
 
         _angleToolBtn = btn;
-        if (_rotationLocked) setRotationLocked(true);
+        refreshTurnButton();
 
         // Insert before the marker (spawn) button so it's: rectangle | angle | marker
         var markerBtn = drawToolbar.querySelector('.leaflet-draw-draw-marker');
@@ -2926,9 +3451,7 @@ $(document).ready(function () {
                 // A live session plays Earth until it ends.
                 if (liveActive) return;
                 var i = BODY_CYCLE.indexOf(currentBody);
-                changeBody(BODY_CYCLE[(i + 1) % BODY_CYCLE.length]);
-                // The parent gates Earth-only settings off this.
-                window.parent.postMessage({ type: 'bodyChanged', body: currentBody }, '*');
+                switchBody(BODY_CYCLE[(i + 1) % BODY_CYCLE.length]);
             });
 
         _bodyToggleBtn = btn;
@@ -2981,10 +3504,11 @@ $(document).ready(function () {
     // Rectangles get corner handles, shapes Leaflet.draw's vertex editing; both a centre move handle.
     var _bboxHandles = [];
 
-    // The bounds frame shows over a single rectangle only; with shapes it would look like an area.
+    // The bounds frame is never seen (the areas draw themselves); over a single rectangle it still
+    // takes the pointer, with shapes it must not.
     function styleBoundsFrame(areas) {
         var plain = areas.length === 1 && areas[0] instanceof L.Rectangle;
-        bounds.setStyle(plain ? { opacity: 1.0, fillOpacity: 0.2 } : { opacity: 0, fillOpacity: 0 });
+        bounds.setStyle({ opacity: 0, fillOpacity: 0 });
         // Invisible, it must not take the pointer from the shapes under it either.
         if (bounds._path) L.DomUtil[plain ? 'addClass' : 'removeClass'](bounds._path, 'leaflet-interactive');
     }
@@ -3135,6 +3659,7 @@ $(document).ready(function () {
 
     function refreshBboxHandles() {
         clearBboxHandles();
+        if (_liveLocked) return;
         areaLayers().forEach(function (layer) {
             if (layer instanceof L.Rectangle) addRectHandles(layer);
             else addShapeHandles(layer);
@@ -3260,11 +3785,17 @@ $(document).ready(function () {
         var toast = document.createElement('div');
         toast.className = 'rotation-toast';
         toast.textContent = message;
-        map.getContainer().appendChild(toast);
+        var box = map.getContainer();
+        box.appendChild(toast);
+        // The area hint sits in the same spot: it steps aside while the note shows.
+        box.classList.add('has-toast');
 
         setTimeout(function() {
             toast.classList.add('fade-out');
-            setTimeout(function() { toast.remove(); }, 600);
+            setTimeout(function() {
+                toast.remove();
+                if (!box.querySelector('.rotation-toast')) box.classList.remove('has-toast');
+            }, 600);
         }, 6000);
     }
 
@@ -3325,9 +3856,9 @@ $(document).ready(function () {
 
         var onlyMarker = drawnItems.getLayers().length == 1 && drawnItems.getLayers()[0] instanceof L.Marker;
         if (!e.geojson && !onlyMarker) {
-            map.fitBounds(bounds.getBounds());
+            map.fitBounds(bounds.getBounds(), framing());
         } else if (onlyMarker) {
-            map.panTo(drawnItems.getLayers()[0].getLatLng());
+            map.panTo(framedCenter(drawnItems.getLayers()[0].getLatLng(), map.getZoom()));
         }
 
         refreshBboxHandles();
@@ -3348,9 +3879,9 @@ $(document).ready(function () {
 
         syncSelection();
         if (areas.length) {
-            map.fitBounds(bounds.getBounds());
+            map.fitBounds(bounds.getBounds(), framing());
         } else if (drawnItems.getLayers().length == 1) {
-            map.panTo(drawnItems.getLayers()[0].getLatLng());
+            map.panTo(framedCenter(drawnItems.getLayers()[0].getLatLng(), map.getZoom()));
         }
 
         refreshBboxHandles();
@@ -3358,7 +3889,7 @@ $(document).ready(function () {
 
     map.on('draw:edited', function (e) {
         syncSelection();
-        map.fitBounds(bounds.getBounds());
+        map.fitBounds(bounds.getBounds(), framing());
     });
 
     // Note: leaflet.draw's edit and delete modes are both disabled (always-on
@@ -3379,10 +3910,6 @@ $(document).ready(function () {
     // restore below notifies once there is something real to report.
     renderBounds();
 
-    map.on('move', function (e) {
-        crosshair.setLatLng(map.getCenter());
-    });
-
 
 
     $('button#add').on('click', function (evt) {
@@ -3391,7 +3918,7 @@ $(document).ready(function () {
         if (is_valid) {
             rsidebar.hide();
             $('#create-geojson a').toggleClass('enabled');
-            map.fitBounds(bounds.getBounds());
+            map.fitBounds(bounds.getBounds(), framing());
         }
     });
     $('button#clear').on('click', function (evt) {
@@ -3467,7 +3994,7 @@ var turnLayer = null;
 function fadeSelection(faded) {
     var areas = typeof window.arnisAreaLayers === 'function' ? window.arnisAreaLayers() : [];
     areas.forEach(function (l) {
-        if (l.setStyle) l.setStyle(faded ? { opacity: 0.35, fillOpacity: 0 } : { opacity: 0.8, fillOpacity: 0.1 });
+        if (l.setStyle) l.setStyle(faded ? { opacity: 0.35, fillOpacity: 0 } : { opacity: 1, fillOpacity: window.arnisPieceStyle.selectionFill });
     });
 }
 function showTurnPreview(msg) {

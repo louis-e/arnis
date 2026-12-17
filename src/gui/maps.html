@@ -10,6 +10,17 @@
     <link rel="stylesheet" href="css/bbox.css" />
     <link rel="stylesheet" href="css/search.css" />
     <link rel="stylesheet" href="css/map-controls.css" />
+    <link rel="stylesheet" href="css/globe.css" />
+    <script>
+      // The Globe theme starts in space, so the flat map does not flash before the globe (globe.js).
+      try {
+        var theme = localStorage.getItem('selectedTileTheme');
+        if ((!theme || theme === 'globe') && !localStorage.getItem('arnis-globe-slow')) {
+          document.documentElement.classList.add('globe-boot');
+          setTimeout(function () { document.documentElement.classList.remove('globe-boot'); }, 8000);
+        }
+      } catch (e) { /* the flat map shows as before */ }
+    </script>
 
     <script src="js/logging.js"></script>
     <script src="js/libs/jquery-1.9.1.min.js"></script>
@@ -19,6 +30,8 @@
     <script src="js/maps/leaflet.sidebar.js"></script>
     <script src="js/maps/maplibre-gl.js"></script>
     <script src="js/maps/leaflet-maplibre-gl.js"></script>
+    <script src="js/tz-places.js"></script>
+    <script src="js/globe.js"></script>
     <script src="js/maps/wkt.parser.js"></script>
     <script src="js/maps/proj4-src.js"></script>
     <script src="js/maps/proj4leaflet.js"></script>
@@ -27,7 +40,18 @@
     <script src="js/bbox.js"></script>
    
 </head>
-<body>    
+<body>
+    <script>
+      // The page's layout before the first paint, so the map's controls never show Classic's look
+      // for a moment (the page's meldFeatures message keeps it in step afterwards).
+      (function () { try {
+        var layout = (JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {})['layout-select'];
+        window.arnisMapFirst = layout !== 'classic';
+        document.body.classList.toggle('map-first', window.arnisMapFirst);
+        // The tour is still to be offered: the area hint waits for it (the page's tour message).
+        if (!localStorage.getItem('arnis-tour')) document.documentElement.classList.add('tour-held');
+      } catch (e) { /* the message sets it */ } })();
+    </script>
     <!-- City Search Box -->
     <div id="search-container">
         <div id="search-box">

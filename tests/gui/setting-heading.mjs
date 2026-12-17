@@ -29,10 +29,10 @@ for (const [first, last, icons] of [['.tooltip-icon', '.tooltip-icon', 1], ['.to
   assert.strictEqual(pull + icons * icon + (icons - 1) * gap, 0, `${has}: the icons end where the room does`);
 }
 
-// A "New!" badge in a heading follows its tooltip with no space, and while it shows the room holds both.
+// A "New!" badge in a heading follows its tooltip (or the name, without one) with no space, and while it shows the room holds both.
 const headings = html.match(/<span class="setting-heading">[\s\S]*?<\/span>\s*(?:<span class="setting-desc|<\/label>)/g);
 for (const h of headings.filter((x) => x.includes('new-badge'))) {
-  assert.match(h, /\?<\/span><img class="new-badge"/, h.slice(0, 120));
+  assert.match(h, h.includes('tooltip-icon') ? /\?<\/span><img class="new-badge"/ : /^<span class="setting-heading"><span data-localize="[^"]+">[^<]*<\/span><img class="new-badge"/, h.slice(0, 120));
 }
 const badge = px('.setting-heading > .new-badge', 'width');
 const shown = `.settings-row.has-new-badge:not(.is-modified) ${name}:has(+ .tooltip-icon)`;
@@ -40,6 +40,11 @@ const room = px(shown, 'padding-right');
 const pull = px(`${shown} + .tooltip-icon`, 'margin-left');
 assert.strictEqual(room + pull, gap, 'with a badge the tooltip still sits one gap after the name');
 assert.strictEqual(pull + icon + gap + badge, 0, 'the badge ends where the room does');
+const alone = `.settings-row.has-new-badge:not(.is-modified) ${name}:has(+ .setting-revert + .new-badge)`;
+const aloneRoom = px(alone, 'padding-right');
+const alonePull = px(`${alone} + .setting-revert + .new-badge`, 'margin-left');
+assert.strictEqual(aloneRoom + alonePull, gap, 'without a tooltip the badge sits one gap after the name');
+assert.strictEqual(alonePull + badge, 0, 'and ends where the room does');
 
 // Headings fill their row, so display scaling can't break a short name.
 const rule = (sel) => {

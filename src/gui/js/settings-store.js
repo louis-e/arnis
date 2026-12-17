@@ -50,7 +50,6 @@ const SETTINGS = [
   { id: 'mc-version-select', kind: 'select', store: OWN },
   { id: 'mob-spawning-group', kind: 'segmented', store: OWN, valueAttr: 'data-mob-spawning' },
   { id: 'map-item-toggle', kind: 'checkbox', store: OWN },
-  { id: 'custom-world-name-toggle', kind: 'checkbox', store: OWN },
   // Turning One World off writes its pinned values back, so a reset does it first.
   { id: 'one-world-group', kind: 'segmented', store: OWN, valueAttr: 'data-one-world', resetFirst: true },
   // The version list comes from Mojang after start-up, so the choice keeps a key of its own.
@@ -144,6 +143,7 @@ const SETTINGS = [
   // Map & Input. #bbox-coords is the area selection, not a preference, so it
   // is intentionally absent.
   { id: 'tile-theme-select', kind: 'select', store: EXTERNAL },
+  { id: 'globe-day-night-toggle', kind: 'checkbox', store: OWN },
   { id: 'custom-tile-url', kind: 'text', store: EXTERNAL },
 
   // Application
