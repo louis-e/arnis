@@ -84,16 +84,21 @@ pub(super) struct Job {
     pub held: HashSet<ElementKey>,
     /// The single run's clip box.
     pub clip: XZBBox,
+    /// The piece's own rect, which it writes.
+    pub own: XZBBox,
 }
 
 impl Job {
     /// The single run's view of `kept`, in a piece of a job.
     pub fn of(kept: Vec<ProcessedElement>, args: &Args) -> Option<Job> {
         let unit = args.one_world_run.as_ref()?.unit.as_ref()?;
-        let [x0, z0, x1, z1] = unit.job;
-        let rect = XZBBox::rect_from_min_max(x0, z0, x1, z1).ok()?;
-        let clip = crate::projection::ProjectionSpec::from_args(args).clip_bbox(&rect);
-        Some(Job::within(kept, &rect, clip))
+        let rect = |[x0, z0, x1, z1]: [i32; 4]| XZBBox::rect_from_min_max(x0, z0, x1, z1).ok();
+        let job = rect(unit.job)?;
+        let clip = crate::projection::ProjectionSpec::from_args(args).clip_bbox(&job);
+        Some(Job {
+            own: rect(unit.rect)?,
+            ..Job::within(kept, &job, clip)
+        })
     }
 
     /// `kept` clipped to `clip` and left out where it misses `rect`, as the parser does it.
@@ -103,7 +108,37 @@ impl Job {
             .into_iter()
             .filter_map(|e| view(e, rect, &clip))
             .collect();
-        Job { views, held, clip }
+        Job {
+            views,
+            held,
+            clip,
+            own: rect.clone(),
+        }
+    }
+
+    /// Whether an entry on `replaced` can put a block in the piece's own rect: none lies farther
+    /// from its outlines' box than a piece builds past its rect.
+    pub fn reaches(&self, replaced: &[&ProcessedElement]) -> bool {
+        let mut points = replaced.iter().flat_map(|e| match e {
+            ProcessedElement::Node(n) => vec![(n.x, n.z)],
+            ProcessedElement::Way(w) => w.nodes.iter().map(|n| (n.x, n.z)).collect(),
+            ProcessedElement::Relation(r) => {
+                let nodes = r.members.iter().flat_map(|m| m.way.nodes.iter());
+                nodes.map(|n| (n.x, n.z)).collect()
+            }
+        });
+        let Some((x, z)) = points.next() else {
+            return false;
+        };
+        let (x0, x1, z0, z1) = points.fold((x, x, z, z), |b, (x, z)| {
+            (b.0.min(x), b.1.max(x), b.2.min(z), b.3.max(z))
+        });
+        let h = crate::one_world::PIECE_HALO_BLOCKS;
+        let own = &self.own;
+        x1 + h >= own.min_x()
+            && x0 - h <= own.max_x()
+            && z1 + h >= own.min_z()
+            && z0 - h <= own.max_z()
     }
 }
 

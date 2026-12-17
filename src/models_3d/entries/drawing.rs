@@ -243,10 +243,25 @@ fn prescan_with(
         .map(String::as_str)
         .collect();
     let mut out = Prescan::default();
-    for (i, keys) in present(list, world.elements) {
+    let mut present = present(list, world.elements);
+    // A piece may reach an entry none of whose elements reaches its build area.
+    for e in world.job.iter().flat_map(|job| &job.views) {
+        if let Some(i) = list.entry_for(e.kind(), e.id()) {
+            present.entry(i).or_default();
+        }
+    }
+    for (i, keys) in present {
         let entry = &list.entries[i];
         // A landmark of this run has the building.
         if keys.iter().any(|k| landmarks.suppressed().contains(k)) {
+            continue;
+        }
+        // A piece that writes none of it neither judges it nor decides it for the job.
+        if world
+            .job
+            .is_some_and(|job| !job.reaches(&replaced_by(entry, world)))
+        {
+            out.held.extend(keys);
             continue;
         }
         let drawn = entry

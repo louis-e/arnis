@@ -193,7 +193,7 @@ impl Run {
             xzbbox: &area.clip,
             outlines: &HashSet::new(),
             args,
-            ground: &|_, _| 0,
+            ground: &area.ground,
             job: area.job.as_ref(),
         };
         self.prescan_in(list, job, &world)
@@ -1095,6 +1095,7 @@ struct Area {
     elements: Vec<ProcessedElement>,
     clip: XZBBox,
     job: Option<Job>,
+    ground: fn(i32, i32) -> i32,
 }
 
 fn anchor() -> (i32, i32) {
@@ -1119,6 +1120,7 @@ fn job_areas(whole: &[ProcessedElement], seam: i32) -> [Area; 3] {
         elements: viewed().views,
         clip: padded(&job),
         job: None,
+        ground: |_, _| 0,
     };
     let piece = |own: XZBBox| {
         let build = crate::one_world::piece_build_rect(&own, &job);
@@ -1127,7 +1129,8 @@ fn job_areas(whole: &[ProcessedElement], seam: i32) -> [Area; 3] {
         Area {
             elements,
             clip,
-            job: Some(viewed()),
+            job: Some(Job { own, ..viewed() }),
+            ground: |_, _| 0,
         }
     };
     [
@@ -1262,6 +1265,7 @@ fn west_alone(list: &Entries, areas: &[Area; 3], ring: u64) -> Outcome {
         elements: areas[1].elements.clone(),
         clip: areas[1].clip.clone(),
         job: None,
+        ground: areas[1].ground,
     };
     outcome(&Run::new(), list, &Decisions::default(), &west, ring)
 }
@@ -1441,5 +1445,53 @@ fn a_drawing_reaching_20_blocks_into_the_next_piece_is_placed_by_both_in_either_
     assert_eq!(single, (1, None));
     for got in orders {
         assert_eq!(got, [(1, None), (1, None)]);
+    }
+}
+
+#[test]
+fn a_piece_out_of_reach_of_a_relation_it_holds_neither_judges_nor_decides_it() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let relief = front_relief(11.0);
+    let (home, _) = serve_any(vec![relief.clone()]);
+    // A multipolygon keeps its rings whole, so the west piece holds it 300 blocks away.
+    let ProcessedWay { nodes, .. } = long_building(9_151, ax - 10);
+    let outer = ProcessedWay {
+        id: 9_151,
+        nodes,
+        tags: Default::default(),
+    };
+    let relation = crate::osm_parser::ProcessedRelation {
+        id: 9_150,
+        tags: crate::element_processing::building_test_support::tag_map(&[
+            ("type", "multipolygon"),
+            ("building", "yes"),
+        ]),
+        members: vec![crate::osm_parser::ProcessedMember {
+            role: crate::osm_parser::ProcessedMemberRole::Outer,
+            way: Arc::new(outer),
+        }],
+    };
+    let front = [(ax + 199, az + 7), (ax + 210, az + 7)];
+    let entry = entry_with(&[("relation", 9_150)], None, Some((&relief, front)), &home);
+    let list = list_of(&[entry], &home);
+    let mut areas = job_areas(&[ProcessedElement::Relation(relation)], ax - 300);
+    assert_eq!(areas[1].elements.len(), 1, "the west piece holds it");
+    // Its ground there is no ground of the building's.
+    areas[1].ground = |x, _| 3 * x;
+    let ring = crate::element_processing::buildings::relation_ring_id(9_150, 0);
+    let single = outcome(&Run::new(), &list, &Decisions::default(), &areas[0], ring);
+    assert!(single.1.is_some(), "{single:?}");
+    for order in [[1, 2], [2, 1]] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (run, job) = (Run::new(), Decisions::in_dir(tmp.path()));
+        for i in order {
+            let got = outcome(&run, &list, &job, &areas[i], ring);
+            let decided = job.get("relief/Q1");
+            match i {
+                1 => assert_eq!((got, decided.is_some()), ((0, None), order[0] == 2)),
+                _ => assert_eq!((&got, decided), (&single, Some(true))),
+            }
+        }
     }
 }
