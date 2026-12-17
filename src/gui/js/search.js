@@ -211,7 +211,7 @@ var citySearch = {
         var b = result.boundingbox.map(Number);
         var bounds = [b[0], b[2], b[1], b[3]];
         this.notePlace(result);
-        window.arnisFlyTo({ bounds: [[b[0], b[2]], [b[1], b[3]]] });
+        window.arnisFlyTo({ bounds: [[b[0], b[2]], [b[1], b[3]]], selection: true });
         if (window.arnisMeldOn) {
             window.parent.postMessage({ type: 'selectArea', bounds: bounds }, '*');
         } else {

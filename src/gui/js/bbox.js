@@ -1188,10 +1188,12 @@ $(document).ready(function () {
     }
 
     // Flies to { lat, lng, zoom } or { bounds }, across the globe when it shows.
+    // A place found in the search lands in the middle of the map; one that becomes the selection
+    // (target.selection) is framed beside the card, like any selection (framing).
     window.arnisFlyTo = function (target) {
         var land = function (duration) {
-            if (target.bounds) map.flyToBounds(target.bounds, L.extend({ duration: duration }, framing()));
-            else map.flyTo(framedCenter(L.latLng(target.lat, target.lng), target.zoom), target.zoom, { duration: duration });
+            if (target.bounds) map.flyToBounds(target.bounds, L.extend({ duration: duration }, target.selection ? framing() : { padding: [48, 48] }));
+            else map.flyTo(L.latLng(target.lat, target.lng), target.zoom, { duration: duration });
         };
         if (globeView) globeView.flyTo(target, land);
         else land(1.3);
