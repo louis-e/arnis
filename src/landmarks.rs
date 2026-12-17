@@ -5339,7 +5339,7 @@ mod tests {
         let cells = [
             ([0i16, 0, 0], "minecraft:stone"),
             ([1, 0, 0], "minecraft:purpur_pillar[axis=x,lit=true]"),
-            ([2, 0, 0], "minecraft:bone_block"),
+            ([2, 0, 0], "minecraft:dried_kelp_block"),
         ];
         let schem = crate::structures::schematic::test_schem([3, 1, 1], &cells);
         let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
@@ -5366,11 +5366,11 @@ mod tests {
         };
         assert_eq!(props.get("axis"), Some(&Value::String("z".into())));
         assert_eq!(props.get("lit"), None, "only a lamp or a candle is lit");
-        let bone = editor.get_block_absolute(x0, base, z0 + 2).unwrap();
-        assert_eq!(bone.name(), "bone_block");
+        let kelp = editor.get_block_absolute(x0, base, z0 + 2).unwrap();
+        assert_eq!(kelp.name(), "dried_kelp_block");
         assert_eq!(
-            crate::block_definitions::Block::drawn("bone_block"),
-            Some(bone)
+            crate::block_definitions::Block::drawn("dried_kelp_block"),
+            Some(kelp)
         );
 
         let mut older = world_turned(CHELSEA_BBOX, 61.0);

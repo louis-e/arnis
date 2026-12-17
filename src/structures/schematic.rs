@@ -2009,6 +2009,83 @@ mod tests {
         }
     }
 
+    // Every output format takes a building entry's drawing only where its blocks are in the table.
+    #[test]
+    fn the_blocks_building_entries_name_are_in_the_table() {
+        for name in [
+            "bone_block",
+            "stripped_birch_wood",
+            "mangrove_wood",
+            "mud_brick_wall",
+            "brown_glazed_terracotta",
+            "potted_allium",
+            "light_gray_stained_glass_pane",
+            "brown_stained_glass_pane",
+            "birch_planks",
+            "blue_concrete",
+            "cyan_stained_glass",
+            "dead_bush",
+            "deepslate_bricks",
+            "lime_terracotta",
+            "mud_brick_slab",
+            "mud_brick_stairs",
+            "mud_bricks",
+            "pink_terracotta",
+            "pink_tulip",
+            "rail",
+            "redstone_lamp",
+            "terracotta",
+            "yellow_concrete",
+        ] {
+            assert_eq!(drawing_block_listed(name), Ok(false), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_drawing_of_table_blocks_comes_out_as_drawn() {
+        let drawn = [
+            "minecraft:bone_block[axis=y]",
+            "minecraft:brown_glazed_terracotta[facing=east]",
+            "minecraft:light_gray_stained_glass_pane[east=true,north=false,south=false,waterlogged=false,west=true]",
+            "minecraft:mud_brick_slab[type=top,waterlogged=false]",
+            "minecraft:mud_brick_stairs[facing=north,half=top,shape=outer_left,waterlogged=false]",
+            "minecraft:mud_brick_wall[east=low,north=none,south=tall,up=true,waterlogged=false,west=none]",
+            "minecraft:potted_allium",
+            "minecraft:rail[shape=north_east,waterlogged=false]",
+            "minecraft:redstone_lamp[lit=false]",
+            "minecraft:stripped_birch_wood[axis=x]",
+        ];
+        let cells: Vec<([i16; 3], &str)> = drawn
+            .iter()
+            .enumerate()
+            .map(|(x, &state)| ([x as i16, 0, 0], state))
+            .collect();
+        let schem = test_schem([drawn.len() as i16, 1, 1], &cells);
+        let (drawing, _, beyond) = load_drawing(&schem, 32 << 20, false, 0).unwrap();
+        assert!(!beyond);
+        let mut out = vec![String::new(); drawn.len()];
+        for &(x, _, _, slot) in &drawing.voxels {
+            let block = &drawing.palette[slot as usize];
+            let mut states: Vec<String> = match block.properties.as_deref() {
+                Some(Value::Compound(states)) => states
+                    .iter()
+                    .map(|(k, v)| match v {
+                        Value::String(v) => format!("{k}={v}"),
+                        _ => panic!("{k} is no text"),
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            states.sort();
+            let name = format!("minecraft:{}", block.block.name());
+            out[x as usize] = match states.is_empty() {
+                true => name,
+                false => format!("{name}[{}]", states.join(",")),
+            };
+        }
+        assert_eq!(out, drawn);
+    }
+
     // Sand, gravel, concrete powder and anvils stay only where something holds them up.
     #[test]
     fn a_block_that_would_fall_keeps_the_drawing_out() {

@@ -454,10 +454,10 @@ fn a_drawing_with_a_block_this_build_does_not_know_is_not_placed_at_all() {
 #[test]
 fn a_drawing_with_a_block_beyond_the_table_goes_only_into_a_world_that_takes_it() {
     let _floor = floor();
-    let later = house("minecraft:bone_block");
+    let later = house("minecraft:dried_kelp_block");
     let (home, asked) = serve_files(vec![later.clone()]);
     let origin = r#""origin": [0, 0, 0]"#;
-    let named = format!(r#"{origin}, "blocks": ["bricks", "bone_block"]"#);
+    let named = format!(r#"{origin}, "blocks": ["bricks", "dried_kelp_block"]"#);
     let listed = entry_json("Q1", 7, &later, &home);
     let job = Decisions::default();
     let mut bedrock = world_turned(TURN);
