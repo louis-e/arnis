@@ -393,12 +393,12 @@ body,
   backdrop-filter: blur(10px) saturate(120%);
   color: #ececec;
   padding: 7px 14px;
-  border-radius: 5px;
+  border-radius: 9px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   font-size: 12.5px;
   line-height: 1.4;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   pointer-events: none;
   position: absolute;
   bottom: 18px;
@@ -420,30 +420,54 @@ body,
   }
 }
 
-/* Toast notification for rotation angle feedback */
+/* A short notice on the map (the rotation angle, a shape that cannot be drawn): the hint pill's
+   surface with a dot in the accent, rising in like it and fading out. */
 .rotation-toast {
-  background: rgba(254, 204, 68, 0.95);
-  color: #333;
-  padding: 8px 16px;
-  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  max-width: min(560px, calc(100% - 140px));
+  background: rgba(46, 46, 46, 0.92);
+  -webkit-backdrop-filter: blur(10px) saturate(120%);
+  backdrop-filter: blur(10px) saturate(120%);
+  color: #ececec;
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.4;
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.16);
-  border: 1px solid rgba(0, 0, 0, 0.1);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
   pointer-events: none;
   position: absolute;
   bottom: 18px;
   left: 50%;
   transform: translateX(-50%);
-  white-space: nowrap;
   z-index: 2000;
   opacity: 1;
   transition: opacity 0.6s ease;
+  animation: hintFadeIn 0.35s ease;
+}
+
+.rotation-toast::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #fecc44;
+  box-shadow: 0 0 6px rgba(254, 204, 68, 0.6);
 }
 
 .rotation-toast.fade-out {
   opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rotation-toast {
+    animation: none;
+  }
 }
 
 /* Always-on bbox drag handles: plain white rectangles with a thin dark outline */

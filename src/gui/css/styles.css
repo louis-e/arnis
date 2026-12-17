@@ -1388,6 +1388,11 @@ body.map-first .map-container {
   border-radius: 0;
 }
 
+/* The Globe theme starts in space (index.html), so no grey shows before the map's frame paints. */
+.globe-boot .map-box {
+  background: #010208;
+}
+
 /* The logo is the title: centred on the window at the top, level with the control card, no box
    behind it. A click opens the Arnis site (its link); pointed at, it lifts a little. */
 body.map-first .row {

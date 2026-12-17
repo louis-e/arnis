@@ -595,9 +595,10 @@
   font-size: 12px;
 }
 
+/* Above the footer (12 px up, 35 px tall) with a gap, not touching it. */
 .map-first .bbox-hint-overlay,
 .map-first .rotation-toast {
-  bottom: 44px;
+  bottom: 58px;
 }
 
 /* The Explorer page's credits: a box in the controls' style, laid out at full size and clipped

@@ -21,6 +21,7 @@ import {
   initDataPanel, refreshDataPlan, initProjects, resumeJob, placeForRun, groundLevelFor, turnBlocks, turnChoice,
 } from './meld-features.js';
 import { sizeRequest, formatSizeRange, ringsKm2 } from './world-size.js';
+import { createTour, wantsTour } from './tour.js';
 
 let invoke;
 if (window.__TAURI__) {
@@ -183,6 +184,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   const localization = await getLocalization();
   await applyLocalization(localization);
   updateFormatToggleUI(selectedWorldFormat);
+  initTour();
   initEasterEggs();
   checkForUpdates();
 });
@@ -621,9 +623,7 @@ function noteGenerationDone() {
   setTimeout(() => {
     if (localStorage.getItem(DISCORD_PROMPT_KEY)) return;
     const modal = document.getElementById("discord-modal");
-    const busy = [...document.querySelectorAll(".modal, #settings-modal")]
-      .some((m) => m.style.display === "flex");
-    if (!modal || busy) return;
+    if (!modal || somethingOnScreen()) return;
     // Marked on show, so closing Arnis without answering also counts.
     localStorage.setItem(DISCORD_PROMPT_KEY, "true");
     showModal(modal);
@@ -2530,23 +2530,75 @@ function syncTelemetryConsent() {
 }
 
 // Telemetry consent (first run only)
+// What asks the user something on its own (the tour, the telemetry card, the Discord invite) asks
+// one at a time, and never over a dialog or the settings.
+let tour = null;
+let consentOpen = false;
+let promptTimer = 0;
+
+function somethingOnScreen() {
+  const card = document.getElementById('telemetry-card');
+  return (tour && tour.active()) || (card && !card.hidden) ||
+    [...document.querySelectorAll('.modal, #settings-modal')].some((m) => m.style.display === 'flex');
+}
+
+function hideConsent() {
+  consentOpen = false;
+  const card = document.getElementById('telemetry-card');
+  if (card) card.hidden = true;
+}
+
+function schedulePrompts(delay = 0) {
+  clearTimeout(promptTimer);
+  promptTimer = setTimeout(() => {
+    if (!consentOpen) return;
+    if (somethingOnScreen()) {
+      schedulePrompts(2500);
+      return;
+    }
+    const card = document.getElementById('telemetry-card');
+    if (card) card.hidden = false;
+  }, delay);
+}
+
+// The first-start tour (tour.js): offered once the globe has landed, to someone new to Arnis.
+async function initTour() {
+  let fresh = false;
+  try {
+    fresh = !!(await invoke('gui_fresh_start'));
+  } catch (_) { /* a normal start */ }
+  // A fresh start for testing asks about telemetry again too, without forgetting the answer.
+  if (fresh) consentOpen = true;
+  tour = createTour({ text: oneWorldText, onEnd: () => schedulePrompts(1500) });
+  document.getElementById('tour-replay-button')?.addEventListener('click', () => {
+    window.closeSettings?.();
+    setTimeout(() => tour.start({ welcome: false }), 350);
+  });
+  if (!wantsTour(fresh)) {
+    schedulePrompts(3500);
+    return;
+  }
+  // After the opening flight, and only if nothing else claimed the screen meanwhile.
+  setTimeout(() => {
+    if (somethingOnScreen() || !generationButtonEnabled || liveActive()) schedulePrompts(1500);
+    else tour.start();
+  }, 5200);
+}
+
 function initTelemetryConsent() {
   const key = 'telemetry-consent'; // values: 'true' | 'false'
   const existing = localStorage.getItem(key);
 
-  const modal = document.getElementById('telemetry-modal');
-  if (!modal) return;
-
-  if (existing === null) {
-    // First run: ask for consent
-    showModal(modal);
-  }
+  const card = document.getElementById('telemetry-card');
+  if (!card) return;
+  // Asked by a small card once nothing else is on screen (schedulePrompts), not over the first start.
+  consentOpen = existing === null;
   syncTelemetryConsent();
 
   // Expose handlers
   window.acceptTelemetry = () => {
     localStorage.setItem(key, 'true');
-    hideModal(modal);
+    hideConsent();
     syncTelemetryConsent();
     // Update settings toggle to reflect the consent
     const telemetryToggle = document.getElementById('telemetry-toggle');
@@ -2559,7 +2611,7 @@ function initTelemetryConsent() {
 
   window.rejectTelemetry = () => {
     localStorage.setItem(key, 'false');
-    hideModal(modal);
+    hideConsent();
     syncTelemetryConsent();
     // Update settings toggle to reflect the consent
     const telemetryToggle = document.getElementById('telemetry-toggle');
@@ -5395,6 +5447,8 @@ function holdToConfirm(button, done) {
 // `prewarm`: Download Plan's "Download now", a run that only fills the caches.
 // Returns whether a run started.
 async function startGeneration(confirmed = false, prewarm = false) {
+  // Starting a world answers the tour's offer.
+  if (tour) tour.dismiss();
   // In Live the button starts and stops the session instead; a prewarm is never a Live session.
   if (!prewarm && liveActive()) {
     stopLive();

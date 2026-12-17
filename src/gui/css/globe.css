@@ -59,3 +59,12 @@
 .leaflet-container.globe-active .leaflet-control-attribution a {
   color: rgba(255, 255, 255, 0.85);
 }
+
+/* Until the globe is up (maps.html, globe.js): space instead of the flat map's grey and tiles. */
+.globe-boot #map {
+  background: #010208;
+}
+
+.globe-boot .leaflet-tile-pane {
+  visibility: hidden;
+}

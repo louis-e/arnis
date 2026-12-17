@@ -6,10 +6,18 @@
   <link rel="stylesheet" href="./css/styles.css" />
   <link rel="stylesheet" href="./css/settings.css" />
   <link rel="stylesheet" href="./css/dialogs.css" />
+  <link rel="stylesheet" href="./css/tour.css" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Arnis</title>
   <!-- Not deferred: the map iframe starts posting log messages as soon as it
        parses, so the bridge has to be listening before that element exists. -->
+  <script>
+    // The Globe theme: the map's box is space before its frame paints, not grey (globe.css).
+    try {
+      var theme = localStorage.getItem('selectedTileTheme');
+      if (!theme || theme === 'globe') document.documentElement.classList.add('globe-boot');
+    } catch (e) { /* grey as before */ }
+  </script>
   <script src="./js/logging.js"></script>
   <script src="./js/piece-style.js"></script>
   <script type="module" src="./js/main.js" defer></script>
@@ -492,7 +500,7 @@
                         <!-- data-default marks the shipped default; the active class is moved by JS -->
                         <button type="button" class="segment active" data-default data-one-world="off" data-localize="one_world_off">Off</button>
                         <button type="button" class="segment" data-one-world="on" data-localize="one_world_on">On</button>
-                        <button type="button" class="segment" data-one-world="live"><span data-localize="one_world_live">Live</span></button>
+                        <button type="button" class="segment" data-one-world="live"><span class="live-dot" aria-hidden="true"></span><span data-localize="one_world_live">Live</span></button>
                       </div>
                     </div>
                   </div>
@@ -2350,6 +2358,10 @@
                     <svg class="icon" aria-hidden="true"><use href="#i-tag"></use></svg>
                     <span data-localize="version_info">Version Info</span>
                   </button>
+                  <button type="button" id="tour-replay-button" class="settings-action-button">
+                    <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>
+                    <span data-localize="tour_replay">Show the tour again</span>
+                  </button>
                 </div>
                 <!-- GitHub, Buy Me a Coffee and Discord -->
                 <div class="settings-about-links">
@@ -2374,29 +2386,18 @@
     <!-- Dialogs share one shell (css/dialogs.css): .modal is the backdrop,
          .dialog the window with a title bar, a scrolling body and a footer. -->
 
-    <!-- Telemetry Consent Modal (first run) -->
-    <div id="telemetry-modal" class="modal" style="display: none;">
-      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="telemetry-title" tabindex="-1">
-        <header class="dialog-header">
-          <div class="dialog-heading">
-            <h2 id="telemetry-title" data-localize="telemetry_title">Help improve Arnis</h2>
-          </div>
-          <button type="button" class="dialog-close" onclick="rejectTelemetry()" aria-label="Close" data-localize-aria-label="close_label">
-            <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
-          </button>
-        </header>
-        <div class="dialog-body">
-          <p>
-            <span data-localize="telemetry_body">We’d like to collect anonymous usage data like crashes and performance to make Arnis more stable and faster.</span>
-            <a href="https://arnismc.com/privacypolicy.html" target="_blank" rel="noopener noreferrer" data-localize="telemetry_privacy_link">No personal data or world contents are collected.</a>
-          </p>
-        </div>
-        <footer class="dialog-footer">
-          <button type="button" class="dialog-button" onclick="rejectTelemetry()" data-localize="telemetry_decline">No thanks</button>
-          <button type="button" class="dialog-button is-primary" onclick="acceptTelemetry()" data-localize="telemetry_accept">Allow anonymous data</button>
-        </footer>
+    <!-- Telemetry consent: a small card once nothing else is on screen (main.js schedulePrompts) -->
+    <section id="telemetry-card" class="consent-card" role="dialog" aria-labelledby="telemetry-title" hidden>
+      <h2 id="telemetry-title" data-localize="telemetry_title">Help improve Arnis</h2>
+      <p>
+        <span data-localize="telemetry_body">We’d like to collect anonymous usage data like crashes and performance to make Arnis more stable and faster.</span>
+        <a href="https://arnismc.com/privacypolicy.html" target="_blank" rel="noopener noreferrer" data-localize="telemetry_privacy_link">No personal data or world contents are collected.</a>
+      </p>
+      <div class="tour-actions">
+        <button type="button" class="tour-link" onclick="rejectTelemetry()" data-localize="telemetry_decline">No thanks</button>
+        <button type="button" class="tour-primary" onclick="acceptTelemetry()" data-localize="telemetry_accept">Allow anonymous data</button>
       </div>
-    </div>
+    </section>
 
     <!-- Discord invite: shown once ever, after the second world of a session -->
     <div id="discord-modal" class="modal" style="display: none;">

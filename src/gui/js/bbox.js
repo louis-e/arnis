@@ -1016,6 +1016,7 @@ $(document).ready(function () {
     applyBasemap();
 
     // Zoomed out, the map becomes a globe of the body it shows (globe.js).
+    if (!window.ArnisGlobe) document.documentElement.classList.remove('globe-boot');
     var globeView = window.ArnisGlobe ? window.ArnisGlobe.attach(map, {
         body: function () { return currentBody; },
         wanted: function () { return selectedEarthTheme === 'globe'; },

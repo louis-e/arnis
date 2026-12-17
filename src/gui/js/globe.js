@@ -1239,6 +1239,7 @@ void main() {
     function fail(reason, remember) {
       if (failed) return;
       failed = true;
+      document.documentElement.classList.remove('globe-boot');
       credit(null);
       log('warn', 'Globe off: ' + reason + '. The flat map is used instead.');
       if (remember) { try { localStorage.setItem(SLOW_KEY, '1'); } catch (_) { /* not kept */ } }
@@ -1468,6 +1469,11 @@ void main() {
       lmap.setView([home.lat, home.lng], LEAFLET_GLOBE_AT, { animate: false });
     }
     if (enabled() && lmap.getZoom() <= LEAFLET_GLOBE_AT) show(!reduced);
+    // maps.html starts in space so the flat map never flashes before the globe; it shows from
+    // here once the globe is fully up, or at once without one.
+    const boot = () => document.documentElement.classList.remove('globe-boot');
+    if (active) setTimeout(boot, reduced ? 0 : 1600);
+    else boot();
 
     const api = {
       // After the body, the theme or the selection changed on the flat map.

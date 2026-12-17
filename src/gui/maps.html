@@ -11,6 +11,16 @@
     <link rel="stylesheet" href="css/search.css" />
     <link rel="stylesheet" href="css/map-controls.css" />
     <link rel="stylesheet" href="css/globe.css" />
+    <script>
+      // The Globe theme starts in space, so the flat map does not flash before the globe (globe.js).
+      try {
+        var theme = localStorage.getItem('selectedTileTheme');
+        if ((!theme || theme === 'globe') && !localStorage.getItem('arnis-globe-slow')) {
+          document.documentElement.classList.add('globe-boot');
+          setTimeout(function () { document.documentElement.classList.remove('globe-boot'); }, 8000);
+        }
+      } catch (e) { /* the flat map shows as before */ }
+    </script>
 
     <script src="js/logging.js"></script>
     <script src="js/libs/jquery-1.9.1.min.js"></script>
