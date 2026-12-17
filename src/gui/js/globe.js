@@ -876,6 +876,14 @@ void main() {
       const s = g.travel ? null : hit(e.point);
       if (s && opts.onTravel) opts.onTravel(s.to, s);
     });
+    // Not said anywhere: the sun, where it peeks out from behind the Earth, has a guest.
+    map.on('dblclick', (e) => {
+      const s = g.sunSpot, d = g.disc;
+      if (!s || !d || g.travel || Math.hypot(e.point.x - s.x, e.point.y - s.y) > 30) return;
+      if (Math.hypot(s.x - d.cx, s.y - d.cy) < d.r) return;
+      e.preventDefault();
+      if (opts.onSun) opts.onSun({ x: s.x, y: s.y });
+    });
 
     // The atmosphere's glow follows the light; moved only when the sun has, by a few degrees.
     let litFor = null;
@@ -977,6 +985,7 @@ void main() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     g.sprites = [];
+    g.sunSpot = null;
     drawMilkyWay(ctx, g, w, h);
 
     const fade = clamp((5.5 - map.getZoom()) / 2, 0, 1);
@@ -1237,6 +1246,7 @@ void main() {
     ctx.fillRect(x - 220, y - 220, 440, 440);
     ctx.fillStyle = `rgba(255,255,250,${a})`;
     ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
+    if (a > 0.1) g.sunSpot = { x, y };
   }
 
   // Drawn on a scratch canvas: its ring mask (destination-in) would wipe the rest of the sky.
@@ -1451,6 +1461,7 @@ void main() {
           dayNight: dayNight,
           text: opts.text,
           insets: opts.insets,
+          onSun: (spot) => { if (opts.onSun) opts.onSun(spot); },
           onTravel: (to, sprite) => { if (opts.canTravel()) travel(to, sprite); },
         });
       } catch (e) {

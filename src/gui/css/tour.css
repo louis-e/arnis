@@ -250,6 +250,16 @@
   animation: pip-breathe 1.9s ease-in-out infinite;
 }
 
+/* Out of the sun (tour.js pipCameo): small and bright first. */
+.tour-pip.is-hatching .tour-pip-body {
+  animation: pip-hatch 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes pip-hatch {
+  from { transform: scale(0.2); filter: brightness(2.2); opacity: 0; }
+  to { transform: none; filter: none; opacity: 1; }
+}
+
 @keyframes pip-breathe {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-2px); }
@@ -267,7 +277,8 @@
     transition: none;
   }
   .tour-spot::after,
-  .tour-pip.is-perched .tour-pip-body {
+  .tour-pip.is-perched .tour-pip-body,
+  .tour-pip.is-hatching .tour-pip-body {
     animation: none;
   }
 }

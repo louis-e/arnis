@@ -23,7 +23,7 @@ import {
   initDataPanel, refreshDataPlan, initProjects, resumeJob, placeForRun, groundLevelFor, turnBlocks, turnChoice,
 } from './meld-features.js';
 import { sizeRequest, formatSizeRange, ringsKm2 } from './world-size.js';
-import { createTour, wantsTour } from './tour.js';
+import { createTour, wantsTour, pipCameo } from './tour.js';
 
 let invoke;
 if (window.__TAURI__) {
@@ -998,6 +998,12 @@ function registerMessageEvent() {
     // World toggled on the map toolbar
     if (event.data && event.data.type === 'bodyChanged') {
       setCelestialBody(event.data.body);
+    }
+
+    // Found on the globe (globe.js): Pip comes out of the sun for a moment.
+    if (event.data && event.data.type === 'sunFound' && event.source === getMapFrame()?.contentWindow) {
+      const frame = getMapFrame().getBoundingClientRect();
+      if (!(tour && tour.active())) pipCameo(frame.left + Number(event.data.x), frame.top + Number(event.data.y));
     }
 
     // The map's turn button: Align to Streets on or off, or the drawn angle back to 0.

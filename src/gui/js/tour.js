@@ -512,6 +512,34 @@ export function createTour({ text, onEnd, onChange, returning = false }) {
   };
 }
 
+// The sun's guest (globe.js, a double-click on it): Pip pops out of the glare, flies a little way
+// in, waves, and is off over the nearer edge. Nothing to read, nothing in the way.
+let cameo = null;
+export function pipCameo(x, y) {
+  if (cameo || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  const root = document.createElement('div');
+  root.className = 'tour is-cameo';
+  document.body.appendChild(root);
+  const pip = new Pip(root, 'Pip');
+  cameo = pip;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const sx = x - SIZE / 2, sy = y - SIZE / 2;
+  pip.place(sx, sy);
+  pip.wrap.classList.add('is-hatching');
+  const tx = Math.min(Math.max(sx + (vw / 2 - sx) * 0.35, 20), vw - SIZE - 20);
+  const ty = Math.min(Math.max(sy + (vh / 2 - sy) * 0.35, 20), vh - SIZE - 20);
+  pip.flyTo(tx, ty).then(() => {
+    pip.wave(1600);
+    setTimeout(() => {
+      pip.flyTo(tx > vw / 2 ? vw + 40 : -SIZE - 40, Math.max(0, ty - 140)).then(() => {
+        pip.remove();
+        root.remove();
+        cameo = null;
+      });
+    }, 1700);
+  });
+}
+
 // Whether this start should offer the tour: it was never offered on this computer.
 export function wantsTour(store = localStorage) {
   try {

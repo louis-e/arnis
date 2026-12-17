@@ -1041,6 +1041,10 @@ $(document).ready(function () {
             }
         },
         text: mapText,
+        // A double-click on the sun: the page knows who lives there.
+        onSun: function (spot) {
+            window.parent.postMessage({ type: 'sunFound', x: spot.x, y: spot.y }, '*');
+        },
         // What lies over the map: the page's logo, footer and card, and this page's tools and search.
         insets: function () {
             var rect = function (sel) {
