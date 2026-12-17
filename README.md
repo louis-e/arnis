@@ -100,6 +100,8 @@ limitations under the License.[^3]
 
 The Luanti block-name mapping in `src/luanti_block_map.rs` is derived from [MC2MT](https://github.com/rollerozxa/MC2MT) by rollerozxa and is licensed under the GNU Lesser General Public License v2.1 or later. The full attribution and license header are preserved in that file.
 
+The building data Arnis fetches for detailed buildings is not covered by this license; it is published under its own terms: https://tiles.arnisproject.com/entries/v1/TERMS.txt
+
 Hytale is a trademark of Hypixel Studios. Arnis is not affiliated with or endorsed by Hypixel Studios.
 
 Download Arnis only from the official source https://arnismc.com or https://github.com/louis-e/arnis/. Every other website providing a download and claiming to be affiliated with the project is unofficial and may be malicious.
