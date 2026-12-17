@@ -1067,6 +1067,8 @@ $(document).ready(function () {
     (function wheelGlide() {
         var box = map.getContainer();
         var goal = null;
+        // The zoom the outlines were last drawn at: during the glide Leaflet only stretches them.
+        var drawnAt = null;
         var at = null;
         var raf = 0;
         var lastWheel = 0;
@@ -1098,6 +1100,13 @@ $(document).ready(function () {
                 return;
             }
             if (next !== z) moveTo(next, z);
+            // Every half level the outlines and markers are drawn again, or a long glide would
+            // stretch them several times over (thick, blurred lines and dots).
+            if (Math.abs(next - drawnAt) >= 0.5) {
+                map._moveEnd(true);
+                map._moveStart(true, false);
+                drawnAt = next;
+            }
             if (next === want && resting) {
                 finish();
                 return;
@@ -1114,6 +1123,7 @@ $(document).ready(function () {
                 map._stop();
                 map._moveStart(true, false);
                 goal = map.getZoom();
+                drawnAt = goal;
             }
             goal = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), goal - delta * rate));
             at = map.mouseEventToContainerPoint(e);
