@@ -1979,6 +1979,13 @@ pub fn generate_world_with_options(
         &|x, z| editor.get_ground_level(x, z),
     );
     let landmarks = landmarks;
+    // Trees keep out of a drawing or relief and the block round it: none is cut by it or hides its front.
+    let mut drawn = landmarks.drawn_masks(args);
+    drawn.extend(crate::models_3d::entries::relief_masks());
+    let drawn = crate::floodfill_cache::HeldColumns::new(drawn).map(Arc::new);
+    if let Some(drawn) = &drawn {
+        editor.set_drawn(Arc::clone(drawn));
+    }
     // 3D model pipeline pre-scan: elements rendered as 3D models instead of
     // voxels are recorded here and skipped by the element loop below.
     let models_3d_pipeline = args.use_3d.then(|| {
@@ -2663,6 +2670,9 @@ pub fn generate_world_with_options(
             tile_editor.set_pistes(Arc::clone(&piste_index));
             if let Some(keep) = &tree_keep_clear {
                 tile_editor.set_tree_keep_clear(Arc::clone(keep));
+            }
+            if let Some(drawn) = &drawn {
+                tile_editor.set_drawn(Arc::clone(drawn));
             }
             if let Some(bed) = &rail_bed {
                 tile_editor.set_rail_bed(Arc::clone(bed));

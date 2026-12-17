@@ -397,6 +397,10 @@ impl Fruit {
 
     /// This tree's blocks in column (x, z), level with its trunk's base on sloping ground.
     pub fn grow(&self, editor: &mut WorldEditor, trunk: (i32, i32), x: i32, z: i32) -> bool {
+        // A drawing or relief keeps its front clear: no trunk by it, no crown over it.
+        if editor.in_drawn(trunk.0, trunk.1) || editor.in_drawn(x, z) {
+            return false;
+        }
         let base = editor.get_absolute_y(trunk.0, 0, trunk.1);
         self.parts(x - trunk.0, z - trunk.1, x, z, |y, block| {
             editor.set_block_absolute(block, x, base + y, z, None, None);
@@ -407,6 +411,28 @@ impl Fruit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // An orchard tree rooted by a drawing or relief is left out, and none grows over one.
+    #[test]
+    fn an_orchard_tree_keeps_off_a_drawing() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        let xzbbox = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = crate::element_processing::building_test_support::test_editor(&xzbbox);
+        let mut held = crate::floodfill_cache::CoordinateBitmap::new(&xzbbox);
+        (20..=30).for_each(|x| (20..=30).for_each(|z| held.set(x, z)));
+        let held = crate::floodfill_cache::HeldColumns::new(vec![held]).unwrap();
+        editor.set_drawn(std::sync::Arc::new(held));
+        let f = Fruit {
+            trunk: 2,
+            radius: 2.0,
+            log: OAK_LOG,
+            leaves: OAK_LEAVES,
+            accent: None,
+        };
+        assert!(!f.grow(&mut editor, (20, 20), 18, 20), "rooted in it");
+        assert!(!f.grow(&mut editor, (18, 20), 20, 20), "over it");
+        assert!(f.grow(&mut editor, (18, 20), 18, 20));
+    }
 
     #[test]
     fn a_spindle_tree_has_a_trunk_under_a_crown() {

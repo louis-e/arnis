@@ -252,6 +252,62 @@ fn a_drawing_is_fetched_once_and_placed_where_the_worlds_turn_fits() {
     }
 }
 
+// Every column of a long drawing with an off-centre hole, and the block round it, at each quarter turn.
+#[test]
+fn a_placed_drawing_holds_its_columns_and_the_block_round_them() {
+    let _floor = floor();
+    let hole = |x: i16, z: i16| (4..=6).contains(&x) && (1..=3).contains(&z);
+    let drawn: Vec<(i16, i16)> = (0..8)
+        .flat_map(|x| (0..5).map(move |z| (x, z)))
+        .filter(|&(x, z)| !hole(x, z))
+        .collect();
+    let cells: Vec<([i16; 3], &str)> = drawn
+        .iter()
+        .map(|&(x, z)| ([x, 0, z], "minecraft:bricks"))
+        .collect();
+    let schem = test_schem([8, 1, 5], &cells);
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let entry = entry_json("Q1", 7, &schem, &home).replace("[3, 2, 3]", "[8, 1, 5]");
+    let list = list_of(&[entry], &home);
+    for rotation in [TURN, TURN + 90.0, TURN + 180.0, TURN - 90.0, 0.0] {
+        let args = world_turned(rotation);
+        let elements = [building(7, &args, Some("Q1"))];
+        let (landmarks, _) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        let masks = landmarks.drawn_masks(&args);
+        let Some(quarters) = quarter_turns(TURN, rotation) else {
+            assert!(masks.is_empty());
+            continue;
+        };
+        assert_eq!(masks.len(), 1, "{rotation}");
+        let (x, z) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+        let turned = |mx: i16, mz: i16| {
+            let (mx, mz) = (i32::from(mx), i32::from(mz));
+            let (dx, dz) = [(mx, mz), (-mz, mx), (-mx, -mz), (mz, -mx)][usize::from(quarters)];
+            (x + dx, z + dz)
+        };
+        let world: Vec<(i32, i32)> = drawn.iter().map(|&(mx, mz)| turned(mx, mz)).collect();
+        let near = |wx: i32, wz: i32| {
+            world
+                .iter()
+                .any(|&(x, z)| (x - wx).abs().max((z - wz).abs()) <= 1)
+        };
+        for wx in x - 11..=x + 11 {
+            for wz in z - 11..=z + 11 {
+                assert_eq!(
+                    masks[0].contains(wx, wz),
+                    near(wx, wz),
+                    "{rotation}: {wx} {wz}"
+                );
+            }
+        }
+        let middle = turned(5, 2);
+        assert!(
+            !masks[0].contains(middle.0, middle.1),
+            "{rotation}: the hole"
+        );
+    }
+}
+
 #[test]
 fn every_file_is_asked_for_by_arnis() {
     let _floor = floor();

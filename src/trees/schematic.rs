@@ -431,6 +431,26 @@ pub fn low_wood_clear(
     })
 }
 
+/// Whether any wood of the model, anchored at (ax, az), stands in a column `held` names.
+pub fn wood_in(
+    schem: &Schematic,
+    rot: u8,
+    ax: i32,
+    az: i32,
+    held: impl Fn(i32, i32) -> bool,
+) -> bool {
+    let (fw, fl) = if rot & 1 == 0 {
+        (schem.width, schem.length)
+    } else {
+        (schem.length, schem.width)
+    };
+    let (cx, cz) = ((fw - 1) / 2, (fl - 1) / 2);
+    schem.wood_columns.iter().any(|&(vx, vz, _)| {
+        let (rx, rz) = rotate_xz(vx.into(), vz.into(), schem.width, schem.length, rot);
+        held(ax + rx - cx, az + rz - cz)
+    })
+}
+
 /// Whether any block of the model, stamped at (`anchor_x`, `anchor_z`) turned by
 /// `rot` as [`place_schematic_tree`] stamps it, stands over a column `kept`
 /// holds. Its footprint is checked first, so a model nowhere near costs little.
@@ -526,6 +546,9 @@ pub fn place_schematic_tree(
         let (rx, rz) = rotate_xz(vx, vz, schem.width, schem.length, rot);
         let wx = anchor_x + rx - cx;
         let wz = anchor_z + rz - cz;
+        if editor.in_drawn(wx, wz) {
+            continue;
+        }
         // Cull only at or below the building top so canopies drape over low roofs.
         if let Some(tops) = &roof_tops {
             let (top, eave) = tops[(rx * fl + rz) as usize];
@@ -695,6 +718,32 @@ mod tests {
             under_the_leaf,
             || 1
         ));
+    }
+
+    // Any column of a wide trunk in a held column is found, at the turn the model is stamped.
+    #[test]
+    fn wood_in_finds_each_column_of_a_wide_trunk() {
+        use crate::block_definitions::{OAK_LEAVES, OAK_LOG};
+        let trunk = [(2, 2), (3, 2), (2, 3), (3, 3)];
+        let mut voxels: Vec<(i16, i16, i16, Block)> =
+            trunk.iter().map(|&(x, z)| (x, 0, z, OAK_LOG)).collect();
+        voxels.push((4, 3, 2, OAK_LEAVES));
+        let schem = Schematic {
+            width: 5,
+            height: 4,
+            length: 5,
+            wood_columns: lowest_wood(&voxels),
+            voxels,
+            min_log_vy: 0,
+            leaf_columns: 1,
+        };
+        let only = |cell: (i32, i32)| move |x: i32, z: i32| (x, z) == cell;
+        for (x, z) in [(10, 10), (11, 10), (10, 11), (11, 11)] {
+            assert!(wood_in(&schem, 0, 10, 10, only((x, z))));
+        }
+        assert!(!wood_in(&schem, 0, 10, 10, only((12, 10))), "a leaf column");
+        assert!(!wood_in(&schem, 0, 10, 10, only((9, 11))));
+        assert!(wood_in(&schem, 1, 10, 10, only((9, 11))));
     }
 
     /// A trunk base left hanging above lower ground goes down to it, even when
