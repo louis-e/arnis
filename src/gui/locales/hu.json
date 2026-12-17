@@ -242,7 +242,7 @@
   "map_turn_instead": "Kattints, hogy helyette az „Igazítás az utcákhoz” legyen bekapcsolva.",
   "map_turn_draw": "Húzz inkább egy vonalat…",
   "map_turn_reset": "Vissza 0°-ra",
-  "map_turn_on_toast": "Az „Igazítás az utcákhoz” be van kapcsolva: a világ elfordul, hogy a legtöbb épület a blokkokhoz igazodjon.",
+  "map_turn_on_toast": "Az „Igazítás az utcákhoz” be van kapcsolva.",
   "map_turn_off_toast": "Az „Igazítás az utcákhoz” ki van kapcsolva.",
   "map_turn_line_set": "Elforgatva {angle}°-kal, hogy a vonaladhoz igazodjon.",
   "map_tool_spawn": "Kezdőpont",

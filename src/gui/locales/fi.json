@@ -242,7 +242,7 @@
   "map_turn_instead": "Napsauta käyttääksesi sen sijaan Kohdista katuihin -asetusta.",
   "map_turn_draw": "Piirrä viiva sen sijaan…",
   "map_turn_reset": "Nollaa kulma (0°)",
-  "map_turn_on_toast": "Kohdista katuihin -asetus on päällä: maailmaa käännetään niin, että useimmat rakennukset asettuvat palikoiden suuntaisiksi.",
+  "map_turn_on_toast": "Kohdista katuihin -asetus on päällä.",
   "map_turn_off_toast": "Kohdista katuihin -asetus on pois päältä.",
   "map_turn_line_set": "Käännetty {angle}°, jotta maailma asettuu viivasi suuntaiseksi.",
   "map_tool_spawn": "Syntymäpiste",

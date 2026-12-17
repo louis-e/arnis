@@ -242,7 +242,7 @@
   "map_turn_instead": "Bunun yerine Sokaklara Hizala seçeneğini kullanmak için tıklayın.",
   "map_turn_draw": "Bunun yerine çizgi çiz…",
   "map_turn_reset": "0°'ye sıfırla",
-  "map_turn_on_toast": "Sokaklara Hizala açık: dünya, binaların çoğu bloklarla hizalanacak şekilde döndürülür.",
+  "map_turn_on_toast": "Sokaklara Hizala açık.",
   "map_turn_off_toast": "Sokaklara Hizala kapalı.",
   "map_turn_line_set": "Çizginizle hizalanmak için {angle}° döndürüldü.",
   "map_tool_spawn": "Doğma noktası",

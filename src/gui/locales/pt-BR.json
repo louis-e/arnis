@@ -242,7 +242,7 @@
   "map_turn_instead": "Clique para usar \"Alinhar às ruas\" em vez disso.",
   "map_turn_draw": "Traçar uma linha em vez disso…",
   "map_turn_reset": "Voltar para 0°",
-  "map_turn_on_toast": "\"Alinhar às ruas\" está ativado: o mundo gira para alinhar a maioria dos prédios aos blocos.",
+  "map_turn_on_toast": "\"Alinhar às ruas\" está ativado.",
   "map_turn_off_toast": "\"Alinhar às ruas\" está desativado.",
   "map_turn_line_set": "Girado {angle}° para alinhar com a sua linha.",
   "map_tool_spawn": "Ponto de spawn",

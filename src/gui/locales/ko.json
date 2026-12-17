@@ -242,7 +242,7 @@
   "map_turn_instead": "클릭하면 대신 도로에 맞추기를 사용합니다.",
   "map_turn_draw": "대신 선 그리기…",
   "map_turn_reset": "0°로 되돌리기",
-  "map_turn_on_toast": "도로에 맞추기가 켜졌습니다. 대부분의 건물이 블록에 맞도록 월드를 회전합니다.",
+  "map_turn_on_toast": "도로에 맞추기가 켜졌습니다.",
   "map_turn_off_toast": "도로에 맞추기가 꺼졌습니다.",
   "map_turn_line_set": "그린 선에 맞춰 {angle}° 회전했습니다.",
   "map_tool_spawn": "스폰 지점",

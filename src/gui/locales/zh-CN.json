@@ -242,7 +242,7 @@
   "map_turn_instead": "点击改用“与街道对齐”。",
   "map_turn_draw": "改为画一条线…",
   "map_turn_reset": "恢复为 0°",
-  "map_turn_on_toast": "“与街道对齐”已开启：世界会旋转，使大多数建筑与方块对齐。",
+  "map_turn_on_toast": "“与街道对齐”已开启。",
   "map_turn_off_toast": "“与街道对齐”已关闭。",
   "map_turn_line_set": "已旋转 {angle}°，与你画的线对齐。",
   "map_tool_spawn": "出生点",

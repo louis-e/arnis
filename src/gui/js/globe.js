@@ -822,6 +822,8 @@ void main() {
     };
     g.assetArrived = (body, key) => { g.arrived[body + ':' + key] = true; };
     g.hoverFx = {};
+    g.glides = {};
+    g.besideMemo = { moon: {}, earth: {} };
     // The big picture a flight starts from, drawn before anything moves.
     g.prepare = (body, sunView, lat, lng) => spriteImage(g, spriteCache, body, sunView, lat, lng, 400);
     g.surfaceDrawn = (body) => { g.drawn[body] = true; };
@@ -986,26 +988,33 @@ void main() {
         const mr = clamp(r * 0.16, 7, 44);
         let reach = Math.hypot(sx, sy) * 2.7 * r;
         // Behind the Earth it may slip behind the limb; on this side it stays clear of the globe.
+        // Almost straight in front, its direction on screen would spin with every small turn of
+        // the globe, so there it leans towards the upper right.
         if (dot(m, view.out) > 0) {
-          if (Math.hypot(sx, sy) < 0.05) { sx = 0.7; sy = 0.7; }
+          const pull = clamp(1 - Math.hypot(sx, sy) / 0.35, 0, 1);
+          sx += 0.7 * pull;
+          sy += 0.7 * pull;
           reach = Math.max(reach, r + mr * 2.5);
         }
         // Close behind the Earth it stays where it is, half hidden; elsewhere it stays in view.
-        const spot = dot(m, view.out) <= 0 && reach < r + mr * 2
+        const spot = glide(g, 'moon', dot(m, view.out) <= 0 && reach < r + mr * 2
           ? { x: cx + (sx / (Math.hypot(sx, sy) || 1)) * reach, y: cy - (sy / (Math.hypot(sx, sy) || 1)) * reach }
-          : beside(w, h, cx, cy, r, Math.atan2(-sy, sx), reach, mr, opts.insets && opts.insets());
+          : beside(w, h, cx, cy, r, Math.atan2(-sy, sx), reach, mr, opts.insets && opts.insets(), g.besideMemo.moon));
         const mx = spot.x, my = spot.y;
         const out = -dot(sun, m);
         const across = Math.hypot(dot(sun, view.right), dot(sun, view.up)) || 1;
         const k = Math.sqrt(Math.max(0, 1 - out * out)) / across;
         const sunView = [dot(sun, view.right) * k, dot(sun, view.up) * k, out];
-        drawBody(ctx, g, cache, 'moon', mx, my, mr, sunView, 0, 0, fade * leaving, opts.text('globe_fly_moon', 'Fly to the Moon'), cx, cy, r);
+        // Flown to, it is the flying picture from the first frame, not a second Moon fading here.
+        const moonAlpha = travel && travel.sprite && travel.sprite.body === 'moon' ? 0 : fade * leaving;
+        drawBody(ctx, g, cache, 'moon', mx, my, mr, sunView, 0, 0, moonAlpha, opts.text('globe_fly_moon', 'Fly to the Moon'), cx, cy, r);
       } else if (g.body === 'moon') {
         // Earth beside the Moon, up on the left, clear of the page's cards on the right.
         const er = clamp(r * 0.36, 12, 90);
         const home = opts.home || { lat: 30, lng: 10 };
-        const spot = beside(w, h, cx, cy, r, Math.atan2(-0.45, -1.55), r * 1.62, er, opts.insets && opts.insets());
-        drawBody(ctx, g, cache, 'earth', spot.x, spot.y, er, [-0.48, 0.42, 0.8], home.lat, home.lng, fade * leaving, opts.text('globe_fly_earth', 'Back to Earth'), cx, cy, r);
+        const spot = glide(g, 'earth', beside(w, h, cx, cy, r, Math.atan2(-0.45, -1.55), r * 1.62, er, opts.insets && opts.insets(), g.besideMemo.earth));
+        const earthAlpha = travel && travel.sprite && travel.sprite.body === 'earth' ? 0 : fade * leaving;
+        drawBody(ctx, g, cache, 'earth', spot.x, spot.y, er, [-0.48, 0.42, 0.8], home.lat, home.lng, earthAlpha, opts.text('globe_fly_earth', 'Back to Earth'), cx, cy, r);
       }
     }
 
@@ -1052,8 +1061,9 @@ void main() {
 
   // Where a body beside the globe goes: at angle a (screen, y down) and distance reach from its
   // middle if that is on screen and clear of the page's logo, tools, card and footer, else the
-  // nearest angle and distance that are. Room is kept below it for its label.
-  function beside(w, h, cx, cy, r, a, reach, br, ins) {
+  // nearest angle and distance that are. Room is kept below it for its label. memo keeps the
+  // turn it took last time, so as the globe turns it stays on that side rather than flip over.
+  function beside(w, h, cx, cy, r, a, reach, br, ins, memo) {
     const boxes = [];
     if (ins) {
       boxes.push(...(ins.avoid || []));
@@ -1065,17 +1075,47 @@ void main() {
     const fits = (x, y) => x - br >= 10 && x + br <= w - 10 && y - br >= 10 && y + br + 34 <= h - 10 &&
       !boxes.some((b) => x + br + 8 > b.left && x - br - 8 < b.right && y + br + 34 > b.top && y - br - 8 < b.bottom);
     const near = r + br * 2;
-    for (let i = 0; i <= 18; i++) {
-      for (const turn of i ? [i, -i] : [0]) {
-        const t = a + turn * 10 * RAD;
-        // Out as far as wanted, or as far as the window allows.
-        for (let d = Math.max(reach, near); d >= near; d -= 12) {
-          const x = cx + Math.cos(t) * d, y = cy + Math.sin(t) * d;
-          if (fits(x, y)) return { x, y };
+    const prev = memo && typeof memo.turn === 'number' ? memo.turn : 0;
+    const cost = (turn) => Math.abs(turn) + 0.5 * Math.abs(turn - prev);
+    const turns = [];
+    for (let turn = -180; turn <= 180; turn += 5) turns.push(turn);
+    turns.sort((p, q) => cost(p) - cost(q));
+    for (const turn of turns) {
+      const t = a + turn * RAD;
+      // Out as far as wanted, or as far as the window allows.
+      for (let d = Math.max(reach, near); d >= near; d -= 4) {
+        const x = cx + Math.cos(t) * d, y = cy + Math.sin(t) * d;
+        if (fits(x, y)) {
+          if (memo) memo.turn = turn;
+          return { x, y };
         }
       }
     }
+    if (memo) memo.turn = 0;
     return { x: cx + Math.cos(a) * reach, y: cy + Math.sin(a) * reach };
+  }
+
+  // A body beside the globe eases to a new spot instead of jumping there: as the globe turns, as
+  // it settles after a flight, or when it has to make way for the card. A first sight is in place.
+  function glide(g, key, spot) {
+    const now = performance.now();
+    const at = g.glides[key];
+    if (!at || now - at.t > 300) {
+      g.glides[key] = { x: spot.x, y: spot.y, t: now };
+      return spot;
+    }
+    const dt = now - at.t;
+    const k = 1 - Math.exp(-dt / 110);
+    let dx = (spot.x - at.x) * k, dy = (spot.y - at.y) * k;
+    // Never faster than about two window widths a second, so a change of side reads as a move.
+    const most = 2.2 * dt;
+    const len = Math.hypot(dx, dy);
+    if (len > most) { dx *= most / len; dy *= most / len; }
+    at.x += dx;
+    at.y += dy;
+    at.t = now;
+    if (Math.abs(spot.x - at.x) + Math.abs(spot.y - at.y) > 0.5) g.map.triggerRepaint();
+    return { x: at.x, y: at.y };
   }
 
   function drawBody(ctx, g, cache, body, x, y, r, sunView, lat, lng, alpha, label, cx, cy, rGlobe) {
@@ -1503,7 +1543,9 @@ void main() {
       };
       globe.prepare(to, sunView, t.sprite.lat, t.sprite.lng);
       globe.travel = t;
-      const away = [(w / 2 - t.sprite.x0) * -0.5, (h / 2 - t.sprite.y0) * -0.5];
+      // As if the camera turned to the other body: everything shifts the way it travels to the
+      // middle, so this globe slides off the far side instead of crossing its path.
+      const away = [(w / 2 - t.sprite.x0) * 0.5, (h / 2 - t.sprite.y0) * 0.5];
       const duration = reduced ? 1 : 1400;
       const t0 = performance.now();
       const frame = (now) => {

@@ -242,7 +242,7 @@
   "map_turn_instead": "Cliquez pour utiliser « Aligner sur les rues » à la place.",
   "map_turn_draw": "Tracer une ligne à la place…",
   "map_turn_reset": "Revenir à 0°",
-  "map_turn_on_toast": "« Aligner sur les rues » est activé : le monde tourne pour aligner la plupart des bâtiments sur les blocs.",
+  "map_turn_on_toast": "« Aligner sur les rues » est activé.",
   "map_turn_off_toast": "« Aligner sur les rues » est désactivé.",
   "map_turn_line_set": "Tourné de {angle}° pour s'aligner sur votre ligne.",
   "map_tool_spawn": "Point d'apparition",

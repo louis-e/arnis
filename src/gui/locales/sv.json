@@ -242,7 +242,7 @@
   "map_turn_instead": "Klicka för att använda ”Rikta mot gatorna” i stället.",
   "map_turn_draw": "Rita en linje i stället…",
   "map_turn_reset": "Tillbaka till 0°",
-  "map_turn_on_toast": "”Rikta mot gatorna” är på: världen vrids så att de flesta byggnader följer blocken.",
+  "map_turn_on_toast": "”Rikta mot gatorna” är på.",
   "map_turn_off_toast": "”Rikta mot gatorna” är av.",
   "map_turn_line_set": "Vriden {angle}° för att följa din linje.",
   "map_tool_spawn": "Spawnpunkt",

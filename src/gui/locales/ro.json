@@ -242,7 +242,7 @@
   "map_turn_instead": "Apasă pentru a folosi în schimb „Aliniază la străzi”.",
   "map_turn_draw": "Trasează o linie în schimb…",
   "map_turn_reset": "Înapoi la 0°",
-  "map_turn_on_toast": "„Aliniază la străzi” este activat: lumea se rotește astfel încât majoritatea clădirilor să se alinieze cu blocurile.",
+  "map_turn_on_toast": "„Aliniază la străzi” este activat.",
   "map_turn_off_toast": "„Aliniază la străzi” este dezactivat.",
   "map_turn_line_set": "Rotit cu {angle}° ca să se alinieze cu linia ta.",
   "map_tool_spawn": "Punct de apariție",

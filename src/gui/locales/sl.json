@@ -242,7 +242,7 @@
   "map_turn_instead": "Kliknite, da namesto tega uporabite „Poravnaj z ulicami“.",
   "map_turn_draw": "Namesto tega nariši črto…",
   "map_turn_reset": "Nazaj na 0°",
-  "map_turn_on_toast": "„Poravnaj z ulicami“ je vklopljeno: svet se zasuka, da se večina stavb poravna z bloki.",
+  "map_turn_on_toast": "„Poravnaj z ulicami“ je vklopljeno.",
   "map_turn_off_toast": "„Poravnaj z ulicami“ je izklopljeno.",
   "map_turn_line_set": "Zasukano za {angle}°, da se poravna z vašo črto.",
   "map_tool_spawn": "Točka prihoda",

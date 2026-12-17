@@ -2525,12 +2525,17 @@ $(document).ready(function () {
 
     // ========== Area shapes ==========
     // The selection: one or more rectangles and drawn shapes (L.Rectangle is an L.Polygon too).
+    // Placed, each is solid with the same fill, a shape as clear as a rectangle; only while it is
+    // being drawn is it dashed (the draw options). bbox.css fades it while pieces build.
     var AREA_STYLE = {
+        className: 'bbox-selection',
         color: '#fecc44',
         opacity: 1.0,
         weight: 3,
-        fill: '#fecc44',
-        fillOpacity: 0.08,
+        dashArray: null,
+        fill: true,
+        fillColor: '#fecc44',
+        fillOpacity: window.arnisPieceStyle.selectionFill,
         lineCap: 'round',
         lineJoin: 'round'
     };
@@ -3251,7 +3256,7 @@ $(document).ready(function () {
                 if (on) _turn.angle = 0;
                 window.parent.postMessage({ type: 'alignStreets', on: on }, '*');
                 showRotationToast(on
-                    ? mapText('map_turn_on_toast', 'Align to Streets is on: the world turns so most buildings line up with the blocks.')
+                    ? mapText('map_turn_on_toast', 'Align to Streets is on.')
                     : mapText('map_turn_off_toast', 'Align to Streets is off.'));
                 refreshTurnButton();
             });
@@ -3485,10 +3490,11 @@ $(document).ready(function () {
     // Rectangles get corner handles, shapes Leaflet.draw's vertex editing; both a centre move handle.
     var _bboxHandles = [];
 
-    // The bounds frame shows over a single rectangle only; with shapes it would look like an area.
+    // The bounds frame is never seen (the areas draw themselves); over a single rectangle it still
+    // takes the pointer, with shapes it must not.
     function styleBoundsFrame(areas) {
         var plain = areas.length === 1 && areas[0] instanceof L.Rectangle;
-        bounds.setStyle(plain ? { opacity: 1.0, fillOpacity: 0.2 } : { opacity: 0, fillOpacity: 0 });
+        bounds.setStyle({ opacity: 0, fillOpacity: 0 });
         // Invisible, it must not take the pointer from the shapes under it either.
         if (bounds._path) L.DomUtil[plain ? 'addClass' : 'removeClass'](bounds._path, 'leaflet-interactive');
     }
@@ -3765,11 +3771,17 @@ $(document).ready(function () {
         var toast = document.createElement('div');
         toast.className = 'rotation-toast';
         toast.textContent = message;
-        map.getContainer().appendChild(toast);
+        var box = map.getContainer();
+        box.appendChild(toast);
+        // The area hint sits in the same spot: it steps aside while the note shows.
+        box.classList.add('has-toast');
 
         setTimeout(function() {
             toast.classList.add('fade-out');
-            setTimeout(function() { toast.remove(); }, 600);
+            setTimeout(function() {
+                toast.remove();
+                if (!box.querySelector('.rotation-toast')) box.classList.remove('has-toast');
+            }, 600);
         }, 6000);
     }
 
@@ -3968,7 +3980,7 @@ var turnLayer = null;
 function fadeSelection(faded) {
     var areas = typeof window.arnisAreaLayers === 'function' ? window.arnisAreaLayers() : [];
     areas.forEach(function (l) {
-        if (l.setStyle) l.setStyle(faded ? { opacity: 0.35, fillOpacity: 0 } : { opacity: 0.8, fillOpacity: 0.1 });
+        if (l.setStyle) l.setStyle(faded ? { opacity: 0.35, fillOpacity: 0 } : { opacity: 1, fillOpacity: window.arnisPieceStyle.selectionFill });
     });
 }
 function showTurnPreview(msg) {

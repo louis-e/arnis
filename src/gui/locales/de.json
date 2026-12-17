@@ -242,7 +242,7 @@
   "map_turn_instead": "Klicke, um stattdessen „An Straßen ausrichten“ zu nutzen.",
   "map_turn_draw": "Stattdessen eine Linie ziehen…",
   "map_turn_reset": "Zurück auf 0°",
-  "map_turn_on_toast": "„An Straßen ausrichten“ ist an: Die Welt wird gedreht, damit die meisten Gebäude am Blockraster stehen.",
+  "map_turn_on_toast": "„An Straßen ausrichten“ ist an.",
   "map_turn_off_toast": "„An Straßen ausrichten“ ist aus.",
   "map_turn_line_set": "Um {angle}° gedreht, passend zu deiner Linie.",
   "map_tool_spawn": "Spawnpunkt",

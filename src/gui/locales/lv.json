@@ -242,7 +242,7 @@
   "map_turn_instead": "Noklikšķiniet, lai tā vietā izmantotu „Izlīdzināt pēc ielām”.",
   "map_turn_draw": "Tā vietā novilkt līniju…",
   "map_turn_reset": "Atpakaļ uz 0°",
-  "map_turn_on_toast": "„Izlīdzināt pēc ielām” ir ieslēgts: pasaule tiek pagriezta, lai lielākā daļa ēku sakristu ar blokiem.",
+  "map_turn_on_toast": "„Izlīdzināt pēc ielām” ir ieslēgts.",
   "map_turn_off_toast": "„Izlīdzināt pēc ielām” ir izslēgts.",
   "map_turn_line_set": "Pagriezts par {angle}°, lai sakristu ar jūsu līniju.",
   "map_tool_spawn": "Rašanās punkts",

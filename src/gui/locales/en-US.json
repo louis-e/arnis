@@ -242,7 +242,7 @@
   "map_turn_instead": "Click for Align to Streets instead.",
   "map_turn_draw": "Draw a line instead…",
   "map_turn_reset": "Back to 0°",
-  "map_turn_on_toast": "Align to Streets is on: the world turns so most buildings line up with the blocks.",
+  "map_turn_on_toast": "Align to Streets is on.",
   "map_turn_off_toast": "Align to Streets is off.",
   "map_turn_line_set": "Turned by {angle}° to line up with your line.",
   "map_tool_spawn": "Spawn point",

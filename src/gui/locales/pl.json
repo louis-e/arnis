@@ -242,7 +242,7 @@
   "map_turn_instead": "Kliknij, aby zamiast tego użyć opcji Wyrównaj do ulic.",
   "map_turn_draw": "Zamiast tego narysuj linię…",
   "map_turn_reset": "Wróć do 0°",
-  "map_turn_on_toast": "Opcja Wyrównaj do ulic jest włączona: świat obraca się tak, by większość budynków pokrywała się z blokami.",
+  "map_turn_on_toast": "Opcja Wyrównaj do ulic jest włączona.",
   "map_turn_off_toast": "Opcja Wyrównaj do ulic jest wyłączona.",
   "map_turn_line_set": "Obrócono o {angle}°, by świat pasował do twojej linii.",
   "map_tool_spawn": "Punkt odrodzenia",

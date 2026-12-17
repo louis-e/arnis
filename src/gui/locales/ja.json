@@ -242,7 +242,7 @@
   "map_turn_instead": "クリックすると代わりに「通りに合わせる」を使います。",
   "map_turn_draw": "代わりに線を引く…",
   "map_turn_reset": "0°に戻す",
-  "map_turn_on_toast": "「通りに合わせる」がオンです：大半の建物がブロックにそろうようワールドを回転させます。",
+  "map_turn_on_toast": "「通りに合わせる」はオンです。",
   "map_turn_off_toast": "「通りに合わせる」はオフです。",
   "map_turn_line_set": "引いた線に合わせて{angle}°回転しました。",
   "map_tool_spawn": "スポーン地点",

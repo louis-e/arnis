@@ -130,6 +130,11 @@
   display: none !important;
 }
 
+/* A note on the map (bbox.js showRotationToast) takes the hint's place while it shows. */
+.has-toast .bbox-hint-overlay {
+  visibility: hidden;
+}
+
 .leaflet-draw-toolbar a.leaflet-draw-draw-rectangle { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='5' width='14' height='14' stroke-width='1.8'/%3E%3Cg fill='black' stroke='none'%3E%3Crect x='2.5' y='2.5' width='5' height='5' rx='1'/%3E%3Crect x='16.5' y='2.5' width='5' height='5' rx='1'/%3E%3Crect x='2.5' y='16.5' width='5' height='5' rx='1'/%3E%3Crect x='16.5' y='16.5' width='5' height='5' rx='1'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E"); }
 .leaflet-draw-toolbar a.leaflet-draw-draw-polygon { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 7 14 4.5 19.5 11 15.5 19.5 5.5 17Z' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cg fill='black'%3E%3Ccircle cx='5' cy='7' r='2.4'/%3E%3Ccircle cx='14' cy='4.5' r='2.4'/%3E%3Ccircle cx='19.5' cy='11' r='2.4'/%3E%3Ccircle cx='15.5' cy='19.5' r='2.4'/%3E%3Ccircle cx='5.5' cy='17' r='2.4'/%3E%3C/g%3E%3C/svg%3E"); }
 /* The turn button: Align to Streets, the compass of its setting (bbox.js describeTurnTool). */

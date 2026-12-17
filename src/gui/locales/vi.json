@@ -242,7 +242,7 @@
   "map_turn_instead": "Nhấp để chuyển sang “Căn theo đường phố”.",
   "map_turn_draw": "Vẽ một đường thay vào đó…",
   "map_turn_reset": "Về lại 0°",
-  "map_turn_on_toast": "“Căn theo đường phố” đang bật: thế giới được xoay để phần lớn các tòa nhà thẳng hàng với các khối.",
+  "map_turn_on_toast": "“Căn theo đường phố” đang bật.",
   "map_turn_off_toast": "“Căn theo đường phố” đang tắt.",
   "map_turn_line_set": "Đã xoay {angle}° để khớp với đường bạn vẽ.",
   "map_tool_spawn": "Điểm hồi sinh",

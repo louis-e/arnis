@@ -242,7 +242,7 @@
   "map_turn_instead": "Spustelėkite, kad vietoj to naudotumėte „Lygiuoti pagal gatves“.",
   "map_turn_draw": "Vietoj to nubrėžti liniją…",
   "map_turn_reset": "Atgal į 0°",
-  "map_turn_on_toast": "„Lygiuoti pagal gatves“ įjungta: pasaulis pasukamas, kad dauguma pastatų sutaptų su blokais.",
+  "map_turn_on_toast": "„Lygiuoti pagal gatves“ įjungta.",
   "map_turn_off_toast": "„Lygiuoti pagal gatves“ išjungta.",
   "map_turn_line_set": "Pasukta {angle}°, kad sutaptų su jūsų linija.",
   "map_tool_spawn": "Atsiradimo taškas",

@@ -420,13 +420,13 @@ body,
   }
 }
 
-/* A short notice on the map (the rotation angle, a shape that cannot be drawn): the hint pill's
-   surface with a dot in the accent, rising in like it and fading out. */
+/* A short notice on the map (the turn, a shape that cannot be drawn): the hint pill's surface,
+   rising in like it and fading out. */
 .rotation-toast {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   box-sizing: border-box;
+  text-align: center;
+  /* Its own width up to the cap: centred from left: 50%, it would otherwise wrap at half the map. */
+  width: max-content;
   max-width: min(560px, calc(100% - 140px));
   background: rgba(46, 46, 46, 0.92);
   -webkit-backdrop-filter: blur(10px) saturate(120%);
@@ -448,16 +448,6 @@ body,
   opacity: 1;
   transition: opacity 0.6s ease;
   animation: hintFadeIn 0.35s ease;
-}
-
-.rotation-toast::before {
-  content: "";
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #fecc44;
-  box-shadow: 0 0 6px rgba(254, 204, 68, 0.6);
 }
 
 .rotation-toast.fade-out {

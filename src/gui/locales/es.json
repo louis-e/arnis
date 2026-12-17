@@ -242,7 +242,7 @@
   "map_turn_instead": "Haz clic para usar «Alinear con las calles» en su lugar.",
   "map_turn_draw": "Trazar una línea en su lugar…",
   "map_turn_reset": "Volver a 0°",
-  "map_turn_on_toast": "«Alinear con las calles» está activado: el mundo gira para que la mayoría de los edificios queden alineados con los bloques.",
+  "map_turn_on_toast": "«Alinear con las calles» está activado.",
   "map_turn_off_toast": "«Alinear con las calles» está desactivado.",
   "map_turn_line_set": "Girado {angle}° para alinearse con tu línea.",
   "map_tool_spawn": "Punto de aparición",
