@@ -595,6 +595,8 @@ void main() {
       return programs[shaderData.variantName];
     }
 
+    let buffers = [];
+
     function take(name, key) {
       asset(name).then((c) => {
         if (dead || !c) return;
@@ -630,11 +632,12 @@ void main() {
         count = idx.length;
         vao = gl.createVertexArray();
         gl.bindVertexArray(vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        buffers = [gl.createBuffer(), gl.createBuffer()];
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffers[0]);
         gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
         gl.enableVertexAttribArray(0);
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers[1]);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
         gl.bindVertexArray(null);
 
@@ -651,8 +654,16 @@ void main() {
           asset(quick).then(() => take(body + '-3', 'surface'));
         }
       },
+      // A trip to another body reloads the style: what this layer put on the GPU goes with it.
       onRemove() {
         dead = true;
+        if (!gl) return;
+        Object.values(tex).forEach((t) => { if (t && typeof t === 'object') gl.deleteTexture(t); });
+        Object.values(programs).forEach((p) => gl.deleteProgram(p.p));
+        if (vao) gl.deleteVertexArray(vao);
+        buffers.forEach((b) => gl.deleteBuffer(b));
+        buffers = [];
+        vao = null;
       },
       render(context, args) {
         const earth = body === 'earth';
@@ -1045,7 +1056,14 @@ void main() {
   function spriteImage(g, cache, body, sunView, lat, lng, size) {
     size = size || 180;
     const key = body + ':' + size + ':' + sunView.map((v) => Math.round(v * 30)).join(',') + ':' + Math.round(lat) + ',' + Math.round(lng);
-    if (cache[key]) return cache[key];
+    // The light on a body beside the globe turns with the view: only the last few pictures stay.
+    const kept = cache.sprites || (cache.sprites = new Map());
+    if (kept.has(key)) {
+      const hit = kept.get(key);
+      kept.delete(key);
+      kept.set(key, hit);
+      return hit;
+    }
     const texName = spriteTex(body);
     if (!cache['tex:' + texName]) {
       cache['tex:' + texName] = 'loading';
@@ -1055,8 +1073,10 @@ void main() {
     if (!tex || tex === 'loading') return canvas(1, 1);
     const kind = body === 'earth' ? 'mercator' : 'equirect';
     const regolith = body === 'earth' ? 0 : BODIES[body].regolith;
-    cache[key] = renderSphere(tex, kind, lat, lng, sunView, size, regolith, body === 'moon' ? 0.16 : 0);
-    return cache[key];
+    const made = renderSphere(tex, kind, lat, lng, sunView, size, regolith, body === 'moon' ? 0.16 : 0);
+    kept.set(key, made);
+    while (kept.size > 16) kept.delete(kept.keys().next().value);
+    return made;
   }
 
   // Where a body beside the globe goes: at angle a (screen, y down) and distance reach from its
@@ -1228,9 +1248,11 @@ void main() {
       haloScratch.height = out.canvas.height;
     }
     const ctx = haloScratch.getContext('2d');
-    ctx.setTransform(out.getTransform());
+    // All of it: a globe that just got smaller (a flight's hand-over) leaves its wider ring here.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
-    ctx.clearRect(cx - r * 1.3 - 2, cy - r * 1.3 - 2, r * 2.6 + 4, r * 2.6 + 4);
+    ctx.clearRect(0, 0, haloScratch.width, haloScratch.height);
+    ctx.setTransform(out.getTransform());
     let colour;
     if (body === 'earth') {
       colour = (l) => {
@@ -1311,6 +1333,15 @@ void main() {
     let atRest = false;
 
     const enabled = () => !failed && opts.wanted() && support().ok;
+
+    // A flight is over: a body or theme picked during it is acted on now.
+    function idle() {
+      busy = false;
+      if (pending) {
+        pending = false;
+        api.refresh();
+      }
+    }
 
     // Where the whole globe rests: centred, just under the logo and above the footer. The card
     // may cover a corner of it on a narrow window; a selection is framed beside the card instead.
@@ -1485,7 +1516,7 @@ void main() {
           busy = true;
           const f = restFrame();
           globe.map.easeTo({ center: center, zoom: zoomForDisc(globe.map, f.r, center[1]), padding: padFor(f), duration: 4200, easing: ease });
-          globe.map.once('moveend', () => { busy = false; atRest = true; });
+          globe.map.once('moveend', () => { atRest = true; idle(); });
         };
         if (globe.map.loaded()) setTimeout(go, 500); else globe.map.once('load', () => setTimeout(go, 500));
       } else if (!opening) {
@@ -1653,8 +1684,8 @@ void main() {
         atRest = false;
         globe.map.flyTo({ center: [center[1], center[0]], zoom: GLOBE_AT, duration: reduced ? 0 : 1800, essential: true });
         globe.map.once('moveend', () => {
-          busy = false;
           hide(center, LEAFLET_GLOBE_AT + 1);
+          idle();
           setTimeout(land, 60);
         });
       },

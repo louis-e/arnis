@@ -3933,6 +3933,18 @@ let oneWorldOverlayKey = null;
 let lastRunOneWorld = false;
 // Whether it only filled the caches (Download now).
 let lastRunPrewarm = false;
+// Until this version a typed One World name counted only with Custom World Name on, or for a
+// world picked in Projects. Names are always on now, so once, a name that did not count then
+// is let go rather than suddenly picking another world than the one being grown.
+(function keepOneWorldAsItWas() {
+  try {
+    if (localStorage.getItem('arnis-names-always')) return;
+    localStorage.setItem('arnis-names-always', '1');
+    const values = JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {};
+    const picked = ['1', 'new'].includes(localStorage.getItem('arnis-one-world-picked'));
+    if (values['custom-world-name-toggle'] !== true && !picked) localStorage.removeItem(ONE_WORLD_NAME_KEY);
+  } catch (_) { /* the name stays */ }
+})();
 let oneWorldName = localStorage.getItem(ONE_WORLD_NAME_KEY) || '';
 // Set by Settings > Projects > Open.
 let oneWorldPicked = ['1', 'new'].includes(localStorage.getItem('arnis-one-world-picked'));

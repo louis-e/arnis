@@ -31,11 +31,12 @@
   z-index: 1;
 }
 
-/* Over the Leaflet panes, under its controls (z-index 800). */
+/* Over every Leaflet pane, the markers (600), cell numbers (640), tooltips (650) and popups (700)
+   included, so no handle or label of the flat map floats on the globe; under its controls (800). */
 .arnis-globe-overlay {
   position: absolute;
   inset: 0;
-  z-index: 450;
+  z-index: 750;
   display: none;
   opacity: 0;
   transition: opacity 0.45s ease;

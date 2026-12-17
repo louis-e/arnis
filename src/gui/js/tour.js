@@ -178,8 +178,14 @@ class Pip {
     this.show('base');
   }
 
-  // Flies to (x, y), the top-left of where it stands, in an arc; resolves on landing.
+  // Flies to (x, y), the top-left of where it stands, in an arc; resolves on landing, or when a
+  // newer flight takes over.
   flyTo(x, y) {
+    if (this.flight) {
+      const cut = this.flight.done;
+      this.flight = null;
+      cut();
+    }
     this.wrap.classList.remove('is-perched');
     return new Promise((done) => {
       const dist = Math.hypot(x - this.x, y - this.y);
@@ -303,8 +309,11 @@ export function createTour({ text, onEnd, onChange, returning = false }) {
       e.stopPropagation();
       end(step < 0 ? 'declined' : 'skipped');
     } else if (step >= 0 && (e.key === 'ArrowRight' || e.key === 'Enter') && !e.target.closest?.('input, textarea, select')) {
+      // Enter on a focused button is that button's own press (Back, the cross, Let's go).
+      if (e.key === 'Enter' && e.target.closest?.('button')) return;
       e.preventDefault();
-      go(step + 1);
+      if (step >= STEPS.length) end('done');
+      else go(step + 1);
     } else if (step > 0 && e.key === 'ArrowLeft') {
       e.preventDefault();
       go(step - 1);
@@ -433,9 +442,18 @@ export function createTour({ text, onEnd, onChange, returning = false }) {
     step = next;
     if (step >= 0) remember('started');
     await new Promise((r) => setTimeout(r, pip.reduced ? 0 : 160));
+    // Closed meanwhile (Esc, the cross, a world started): Pip is already on its way out.
+    if (!open) {
+      busy = false;
+      return;
+    }
     fill();
     const perch = layout(false);
     await pip.flyTo(perch.x, perch.y);
+    if (!open) {
+      busy = false;
+      return;
+    }
     bubble.classList.add('is-on');
     if (step >= STEPS.length) pip.wave();
     else pip.talk();
