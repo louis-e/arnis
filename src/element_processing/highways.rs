@@ -2498,9 +2498,10 @@ fn generate_highways_internal(
             // Where the kerb along a street drops: crossings, and driveways and alleys meeting it.
             let crossing_way = way.tags.get("highway").map(String::as_str) == Some("service")
                 || crosses_the_road(&way.tags);
-            // A footway crossing in the walkway grey is paved like the sidewalk it joins off
-            // the lanes, so its ends leave no dark patch on the sidewalk.
-            let paved_ends = is_walkway(highway_type)
+            // Beside lowered streets, a footway crossing in the walkway grey is paved like the
+            // sidewalk it joins off the street, so its ends leave no dark patch by the curb.
+            let paved_ends = editor.lowers_streets()
+                && is_walkway(highway_type)
                 && highway_type != "pedestrian"
                 && crosses_the_road(&way.tags)
                 && block_types == [GRAY_CONCRETE];
@@ -7851,7 +7852,7 @@ mod tests {
     }
 
     #[test]
-    fn a_crossing_in_asphalt_is_paved_like_the_sidewalk_off_the_lanes() {
+    fn a_crossing_in_asphalt_is_paved_like_the_sidewalk_beside_lowered_streets() {
         let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 100.0).unwrap();
         let road = way_through(
             1,
@@ -7868,8 +7869,13 @@ mod tests {
             ],
         );
         let elements = [&road, &crossing].map(|w| ProcessedElement::Way(w.clone()));
+        // Without lowered streets the crossing keeps its grey.
+        let mut editor = test_editor(&xzbbox);
+        build_marked_ways(&mut editor, &[road.clone(), crossing.clone()]);
+        assert!(editor.check_for_block(100, 0, 31, Some(&[GRAY_CONCRETE])));
         for order in [[road.clone(), crossing.clone()], [crossing, road]] {
             let mut editor = test_editor(&xzbbox);
+            editor.set_sunk_streets(std::sync::Arc::new(CoordinateBitmap::new(&xzbbox)));
             let coords = collect_road_and_carriageway_coords(
                 &elements,
                 &editor,
