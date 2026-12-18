@@ -9659,33 +9659,37 @@ fn attic_rise(
     roof_type: RoofType,
     walls: i32,
     floor_cycle: i32,
-    footprint_cells: usize,
-    nodes: &[ProcessedNode],
+    roof_area: &[(i32, i32)],
+    slabs: bool,
     scale_factor: f64,
 ) -> Option<i32> {
     let storeys = roof_storeys(tags, roof_type);
     if storeys < 1.0
+        || roof_area.is_empty()
         || ["height", "roof:height", "roof:angle"]
             .iter()
             .any(|k| tags.contains_key(*k))
     {
         return None;
     }
-    let mut diameter: f64 = 1.0;
-    for (i, a) in nodes.iter().enumerate() {
-        for b in &nodes[i + 1..] {
-            diameter = diameter.max(f64::from(a.x - b.x).hypot(f64::from(a.z - b.z)));
-        }
-    }
-    let short_half = footprint_cells as f64 / diameter / 2.0;
-    let natural = short_half
+    // Straight-line, as a count along the grid runs √2 long across a turned outline.
+    let half = eave_distances(roof_area)
+        .into_values()
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    // A roof laid 1:2 in slabs, as on a turned outline, rises half as far by itself.
+    let reach = f64::from(half) / if slabs { 2.0 } else { 1.0 };
+    let natural = reach
         .min(0.6 * f64::from(walls))
         .min(f64::from(max_inferred_rise(false, scale_factor)));
-    let needs = f64::from(multiply_scale(
+    let needs = multiply_scale(
         (storeys * f64::from(floor_cycle)).round() as i32 + 1,
         scale_factor,
-    ));
-    (needs > natural).then_some(needs as i32)
+    );
+    // Two blocks a cell at most, so a slope stays a plane rather than a cliff.
+    let rise = needs.min(2 * half);
+    (f64::from(rise) > natural).then_some(rise)
 }
 
 /// How steeply the roof `mapped_height_roof_rise` allows for climbs.
@@ -18605,6 +18609,25 @@ fn walls_on_grid(nodes: &[ProcessedNode]) -> bool {
         .all(|w| w[0].x == w[1].x || w[0].z == w[1].z)
 }
 
+/// Whether an outline fills nine tenths of its bounding box on the grid.
+fn fills_its_box(nodes: &[ProcessedNode]) -> bool {
+    if nodes.len() < 3 {
+        return false;
+    }
+    let (min_x, max_x, min_z, max_z) = nodes.iter().fold(
+        (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
+        |(a, b, c, d), n| (a.min(n.x), b.max(n.x), c.min(n.z), d.max(n.z)),
+    );
+    let twice: i64 = (0..nodes.len())
+        .map(|i| {
+            let (a, b) = (&nodes[i], &nodes[(i + 1) % nodes.len()]);
+            i64::from(a.x) * i64::from(b.z) - i64::from(b.x) * i64::from(a.z)
+        })
+        .sum();
+    let bbox = f64::from(max_x - min_x) * f64::from(max_z - min_z);
+    bbox > 0.0 && twice.abs() as f64 / 2.0 >= 0.9 * bbox
+}
+
 /// Near convex, every wall straight on the grid, none shorter than 2 m.
 fn clean_outline(nodes: &[ProcessedNode], scale: f64) -> bool {
     let shortest = multiply_scale(2, scale).max(1);
@@ -21393,18 +21416,6 @@ pub fn generate_buildings(
             .iter()
             .map(|h| h.way.nodes.as_slice())
             .collect();
-        // A pitched roof that counts storeys rises enough to hold them.
-        let roof_rise_hint = roof_rise_hint.or_else(|| {
-            attic_rise(
-                &element.tags,
-                style.roof_type,
-                config.building_height,
-                config.floor_cycle,
-                cached_footprint_size,
-                &element.nodes,
-                scale_factor,
-            )
-        });
         generate_building_roof(
             editor,
             element,
@@ -22024,6 +22035,24 @@ fn generate_building_roof(
             .map(|seg| (-seg.normal.0, -seg.normal.1)),
         long_slope: None,
         hollow: false,
+        attic: rise_hint
+            .is_none()
+            .then(|| {
+                attic_rise(
+                    &element.tags,
+                    style.roof_type,
+                    config.building_height,
+                    config.floor_cycle,
+                    roof_area,
+                    (outline_turned || config.low_pitch_roof)
+                        && matches!(
+                            style.roof_type,
+                            RoofType::Gabled | RoofType::Hipped | RoofType::DutchGabled
+                        ),
+                    scale_factor,
+                )
+            })
+            .flatten(),
     };
 
     // Generate the roof using the pre-determined roof type from style
@@ -23525,6 +23554,8 @@ struct RoofTrim {
     hollow: bool,
     /// Under the soffit rule, the gable overhang gets one too.
     verge_soffit: bool,
+    /// Rise the storeys mapped in the roof need, where no tag sets it.
+    attic: Option<i32>,
 }
 
 /// The storeys a sloped glass facade's backing marks: a spandrel on every
@@ -27339,6 +27370,16 @@ fn generate_roof(
     } else {
         None
     };
+    // The attic pitches a hip, wings, a tent or a near rectangle; on a rambling gable it makes peaks.
+    let one_pitch = || {
+        roof_type == RoofType::Hipped
+            || wings.is_some()
+            || ridge.tent.is_some()
+            || (holes.is_empty() && fills_its_box(&element.nodes))
+    };
+    if let Some(rise) = config.trim.attic.filter(|_| one_pitch()) {
+        config.peak_cap = Some(rise);
+    }
     // An off-centre ridge on a single wing of a clean outline, the long slope to the rear.
     let clean = clean_outline(&element.nodes, scale_factor);
     if roof_type == RoofType::Gabled
@@ -33531,13 +33572,52 @@ mod style_tests {
     #[test]
     fn a_pitched_roof_rises_for_its_roof_storeys() {
         use crate::element_processing::building_test_support::{rect_way, tag_map};
+        let cells = |w: i32, l: i32| -> Vec<(i32, i32)> {
+            (0..l).flat_map(|z| (0..w).map(move |x| (x, z))).collect()
+        };
         let rise = |tags: &[(&str, &str)], roof: RoofType| {
             let way = rect_way(1, 0, 0, 20, 10, tags);
-            attic_rise(&way.tags, roof, 8, 3, 200, &way.nodes, 1.0)
+            attic_rise(&way.tags, roof, 8, 3, &cells(20, 10), false, 1.0)
         };
         let house = |levels: &'static str| [("building", "house"), ("roof:levels", levels)];
         assert_eq!(rise(&house("1"), RoofType::Gabled), None);
         assert_eq!(rise(&house("2"), RoofType::Gabled), Some(7));
+        // At most two blocks a cell over the real half-width, on a narrow house and on a ring.
+        let tags = tag_map(&house("3"));
+        assert_eq!(
+            attic_rise(&tags, RoofType::Gabled, 8, 3, &cells(20, 6), false, 1.0),
+            Some(4)
+        );
+        let ring: Vec<(i32, i32)> = cells(40, 40)
+            .into_iter()
+            .filter(|&(x, z)| !(10..30).contains(&x) || !(10..30).contains(&z))
+            .collect();
+        assert_eq!(
+            attic_rise(
+                &tag_map(&house("4")),
+                RoofType::Gabled,
+                20,
+                4,
+                &ring,
+                false,
+                1.0
+            ),
+            Some(10)
+        );
+        // A deep house holds two storeys under a 1:1 roof, not under one laid 1:2 in slabs.
+        let deep = |slabs| {
+            attic_rise(
+                &tag_map(&house("2")),
+                RoofType::Gabled,
+                20,
+                3,
+                &cells(20, 16),
+                slabs,
+                1.0,
+            )
+        };
+        assert_eq!(deep(false), None);
+        assert_eq!(deep(true), Some(7));
         assert_eq!(rise(&house("2"), RoofType::Hipped), Some(7));
         assert_eq!(rise(&house("2"), RoofType::Mansard), None);
         assert_eq!(rise(&house("0"), RoofType::Gabled), None);
