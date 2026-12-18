@@ -8730,6 +8730,8 @@ struct PartyRing {
     walls: i32,
     /// The building's way, and its relation for a multipolygon's ring.
     owners: [u64; 2],
+    /// A garage, carport, shed or roof on posts, not a multi-storey car park.
+    outbuilding: bool,
 }
 
 const PARTY_GRID: i32 = 32;
@@ -8764,7 +8766,9 @@ impl PartyTops {
             if nodes.len() < 4 || landmark_neighbour(tags) {
                 return;
             }
-            let open = open || lifted_off_the_ground(tags);
+            let kind = tags.get("building").map_or("yes", String::as_str);
+            // A roof on posts has no walls to cover a neighbour's.
+            let open = open || lifted_off_the_ground(tags) || kind == "roof";
             let ring: Vec<(i32, i32)> = nodes.iter().map(|n| (n.x, n.z)).collect();
             // Only a building that touches another can be a party neighbour; an outline its
             // parts replace stands beside them whatever surrounds it.
@@ -8788,7 +8792,6 @@ impl PartyTops {
             // the mapped height with its roof, else the walls or the generator's guess (of
             // three-metre storeys) and a storey of roof.
             let guess = || {
-                let kind = tags.get("building").map_or("yes", String::as_str);
                 let area = ring_area_blocks(nodes).max(0.0) as usize;
                 match infer_building_height(kind, tags, area, scale, owners[0]) {
                     InferredHeight::Levels(l) => l * 3.0,
@@ -8825,6 +8828,8 @@ impl PartyTops {
                 top: top.ceil() as i32,
                 walls: walls.round() as i32,
                 owners,
+                outbuilding: (kind == "roof" || is_accessory_building(kind))
+                    && tags.get("parking").map(String::as_str) != Some("multi-storey"),
             });
         };
         for element in elements {
@@ -8902,6 +8907,20 @@ impl PartyTops {
             .filter(|r| r.owners.contains(&own))
             .map(|r| r.walls)
             .max()
+    }
+
+    /// Whether only outbuildings lower than `own_walls` stand on (x, z), none a party neighbour.
+    pub fn outbuildings_at(
+        &self,
+        x: i32,
+        z: i32,
+        own: u64,
+        own_walls: Option<i32>,
+        scale: f64,
+    ) -> bool {
+        let mut rings = self.rings_at(x, z, own).peekable();
+        rings.peek().is_some()
+            && rings.all(|r| r.outbuilding && !party_neighbour(Some(r.walls), own_walls, scale))
     }
 }
 
