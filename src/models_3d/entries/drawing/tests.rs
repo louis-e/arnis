@@ -3,6 +3,7 @@ use crate::building_values::ENTRY;
 use crate::element_processing::building_test_support::rect_way;
 use crate::models_3d::catalogue::client::tests::{ok_body, serve_with};
 use crate::models_3d::catalogue::client::{sha256_hex, Turns};
+use crate::osm_parser::ProcessedWay;
 use crate::structures::schematic::test_schem;
 use clap::Parser;
 use std::io::Write;
@@ -165,13 +166,6 @@ impl Run {
         ground: &dyn Fn(i32, i32) -> i32,
         outlines: &HashSet<ElementKey>,
     ) -> (LandmarkPrescan, Vec<u64>) {
-        let fetch = |e: &Entry, d: &list::Drawing| fetch(self.cache.path(), e, d, &self.rules());
-        let relief_rules = Rules {
-            format: &RELIEF,
-            ..self.rules()
-        };
-        let fetch_relief =
-            |e: &Entry, r: &list::Variant| fetch_relief(self.cache.path(), e, r, &relief_rules);
         let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
         let world = World {
             elements,
@@ -180,13 +174,50 @@ impl Run {
             outlines,
             args,
             ground,
+            job: None,
         };
+        self.prescan_in(list, job, &world)
+    }
+
+    /// One area of a job, a piece or its single run, on flat ground.
+    fn prescan_area(
+        &self,
+        list: &Entries,
+        job: &Decisions,
+        args: &Args,
+        area: &Area,
+    ) -> (LandmarkPrescan, Vec<u64>) {
+        let world = World {
+            elements: &area.elements,
+            llbbox: llbbox(),
+            xzbbox: &area.clip,
+            outlines: &HashSet::new(),
+            args,
+            ground: &area.ground,
+            job: area.job.as_ref(),
+        };
+        self.prescan_in(list, job, &world)
+    }
+
+    fn prescan_in(
+        &self,
+        list: &Entries,
+        job: &Decisions,
+        world: &World,
+    ) -> (LandmarkPrescan, Vec<u64>) {
+        let fetch = |e: &Entry, d: &list::Drawing| fetch(self.cache.path(), e, d, &self.rules());
+        let relief_rules = Rules {
+            format: &RELIEF,
+            ..self.rules()
+        };
+        let fetch_relief =
+            |e: &Entry, r: &list::Variant| fetch_relief(self.cache.path(), e, r, &relief_rules);
         let fetches = Fetches {
             drawing: &fetch,
             relief: &fetch_relief,
         };
         let mut landmarks = LandmarkPrescan::default();
-        let out = prescan_with(list, job, &fetches, &world, &mut landmarks);
+        let out = prescan_with(list, job, &fetches, world, &mut landmarks);
         let mut held: Vec<u64> = out.held().iter().map(|k| k.1).collect();
         held.sort_unstable();
         (landmarks, held)
@@ -1124,7 +1155,7 @@ fn every_piece_follows_its_job_drawing_relief_or_shell_and_a_file_counts_once_ke
     let elements = [outlined(8_851, &args, Some("Q1"))];
     Run::new().prescan(&list, &job, &args, &elements);
     assert!(relief::plan_for(8_851).is_none());
-    // The job laid the relief: a piece without its front builds the same shell and says so on laying.
+    // The job laid the relief: it is said on laying, and a ring that holds no front takes none.
     let job = Decisions::in_dir(&tmp.path().join("b"));
     let list = list_of(&[relieved_json("Q1", 8_852, None, &relief, &home)], &home);
     let elements = [outlined(8_852, &args, Some("Q1"))];
@@ -1135,9 +1166,10 @@ fn every_piece_follows_its_job_drawing_relief_or_shell_and_a_file_counts_once_ke
     let away = rect_way(8_853, -400, -400, -390, -390, &tags);
     let list = list_of(&[relieved_json("Q1", 8_853, None, &relief, &home)], &home);
     let (_, held) = Run::new().prescan(&list, &job, &args, &[ProcessedElement::Way(away)]);
-    let shell = relief::plan_for(8_853).unwrap();
-    assert_eq!((held, shell.shown().len()), (vec![8_853], 0));
-    assert_eq!(shell.eave(), laid.eave());
+    assert_eq!(
+        (held, relief::plan_for(8_853).is_none()),
+        (vec![8_853], true)
+    );
     // A file the cache cannot keep is no file to lay: the job leaves the relief out.
     use std::os::unix::fs::PermissionsExt;
     let run = Run::new();
@@ -1150,4 +1182,754 @@ fn every_piece_follows_its_job_drawing_relief_or_shell_and_a_file_counts_once_ke
     assert_eq!(job.get("relief/Q1"), Some(false));
     assert!(relief::plan_for(8_854).is_none());
     assert!(asked.load(Ordering::SeqCst) >= 2);
+}
+
+/// One run of a job: its single run, or a piece whose map data holds the listed elements uncut.
+struct Area {
+    elements: Vec<ProcessedElement>,
+    clip: XZBBox,
+    job: Option<Job>,
+    ground: fn(i32, i32) -> i32,
+}
+
+fn anchor() -> (i32, i32) {
+    landmarks::world_anchor(LAT, LON, llbbox(), &world_turned(TURN)).unwrap()
+}
+
+/// `rect` grown by the clip pad, as a One World run clips its map data.
+fn padded(rect: &XZBBox) -> XZBBox {
+    let p = crate::one_world::CLIP_PAD_BLOCKS;
+    let (x0, z0) = (rect.min_x() - p, rect.min_z() - p);
+    XZBBox::rect_from_min_max(x0, z0, rect.max_x() + p, rect.max_z() + p).unwrap()
+}
+
+/// A job 1200 by 600 blocks about the anchor: its single run, then its pieces west and east of
+/// x = `seam`, each building past its own rect and clipping its map data as a piece does.
+fn job_areas(whole: &[ProcessedElement], seam: i32) -> [Area; 3] {
+    let (ax, az) = anchor();
+    let rect = |x0, x1| XZBBox::rect_from_min_max(x0, az - 300, x1, az + 300).unwrap();
+    let job = rect(ax - 600, ax + 600);
+    let viewed = || Job::within(whole.to_vec(), &job, padded(&job));
+    let single = Area {
+        elements: viewed().views,
+        clip: padded(&job),
+        job: None,
+        ground: |_, _| 0,
+    };
+    let piece = |own: XZBBox| {
+        let build = crate::one_world::piece_build_rect(&own, &job);
+        let clip = padded(&build);
+        let elements = Job::within(whole.to_vec(), &build, clip.clone()).views;
+        Area {
+            elements,
+            clip,
+            job: Some(Job { own, ..viewed() }),
+            ground: |_, _| 0,
+        }
+    };
+    [
+        single,
+        piece(rect(ax - 600, seam - 1)),
+        piece(rect(seam, ax + 600)),
+    ]
+}
+
+/// A way through `corners`, closed.
+fn ring_way(way: u64, corners: &[(i32, i32)], tags: &[(&str, &str)]) -> ProcessedWay {
+    let mut nodes: Vec<crate::osm_parser::ProcessedNode> = corners
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, z))| crate::osm_parser::ProcessedNode {
+            id: way * 100 + i as u64,
+            tags: std::collections::HashMap::new(),
+            x,
+            z,
+        })
+        .collect();
+    nodes.push(nodes[0].clone());
+    ProcessedWay {
+        id: way,
+        nodes,
+        tags: crate::element_processing::building_test_support::tag_map(tags),
+    }
+}
+
+/// A building 221 blocks along x from `x0` and 8 deep, a node 11 blocks short of its south-east
+/// corner, so that the end of its south side is a front.
+fn long_building(way: u64, x0: i32) -> ProcessedWay {
+    let (_, az) = anchor();
+    let x1 = x0 + 220;
+    let corners = [
+        (x0, az + 7),
+        (x1 - 11, az + 7),
+        (x1, az + 7),
+        (x1, az),
+        (x0, az),
+    ];
+    ring_way(way, &corners, &[("building", "yes")])
+}
+
+/// A drawing of a brick floor over `columns` (x, z) of a `size`d box, a glass block on top.
+fn floor_of(size: [i32; 3], columns: impl Iterator<Item = (i16, i16)>) -> Vec<u8> {
+    let mut cells = vec![([0i16, 1, 0], "minecraft:glass")];
+    cells.extend(columns.map(|(x, z)| ([x, 0, z], "minecraft:bricks")));
+    test_schem(size.map(|s| s as i16), &cells)
+}
+
+/// A drawing's file, size and origin; a relief's file and front.
+type Drawn<'a> = (&'a [u8], [i32; 3], [i32; 3]);
+type Fronted<'a> = (&'a [u8], [(i32, i32); 2]);
+
+/// An entry replacing `replaces`, with a drawing and a relief (file, front from the west end to
+/// the east end in the drawing's world), either if given.
+fn entry_with(
+    replaces: &[(&str, u64)],
+    drawing: Option<Drawn>,
+    relief: Option<Fronted>,
+    home: &str,
+) -> String {
+    let drawing = drawing.map_or(String::new(), |(schem, size, origin)| {
+        format!(
+            r#""drawing": {{"level": 1, "turn": {TURN}, "url": "{home}files/{sum}.schem",
+            "sha256": "{sum}", "bytes": {bytes}, "size": {size:?}, "origin": {origin:?}}},"#,
+            sum = sha256_hex(schem),
+            bytes = schem.len()
+        )
+    });
+    let relief = relief.map_or(String::new(), |(file, front)| {
+        let front: Vec<String> = front
+            .iter()
+            .map(|&(x, z)| geo(f64::from(x), f64::from(z)))
+            .map(|(lat, lon)| format!("[{lat}, {lon}]"))
+            .collect();
+        format!(
+            r#""relief": {{"level": 1, "url": "{home}files/{sum}.relief", "sha256": "{sum}",
+            "bytes": {bytes}, "front": [{front}]}},"#,
+            sum = sha256_hex(file),
+            bytes = file.len(),
+            front = front.join(", ")
+        )
+    });
+    let keys: Vec<String> = replaces
+        .iter()
+        .map(|(kind, id)| format!(r#"{{"type": "{kind}", "id": {id}}}"#))
+        .collect();
+    format!(
+        r#"{{"id": "Q1", "level": 1, "replaces": [{keys}], {drawing} {relief}
+        "anchor": {{"lat": {LAT}, "lon": {LON}}},
+        "values": [{{"osm": "{kind}/{id}", "levels": 3}}]}}"#,
+        keys = keys.join(", "),
+        kind = replaces[0].0,
+        id = replaces[0].1
+    )
+}
+
+/// What a run does with the entry: drawings placed, and the plan it keeps for `ring`.
+type Outcome = (usize, Option<(String, Vec<(i32, i32)>)>);
+
+fn outcome(run: &Run, list: &Entries, job: &Decisions, area: &Area, ring: u64) -> Outcome {
+    relief::forget();
+    let (landmarks, _) = run.prescan_area(list, job, &world_turned(TURN), area);
+    let plan = relief::plan_for(ring).map(|p| {
+        let mut plain: Vec<(i32, i32)> = p.plain().iter().copied().collect();
+        plain.sort_unstable();
+        (format!("{:?}", p.shown()), plain)
+    });
+    (landmarks.placement_count(), plan)
+}
+
+/// The single run's outcome, and each piece's with the west piece built first, then the east.
+fn in_both_orders(list: &Entries, areas: &[Area; 3], ring: u64) -> (Outcome, [[Outcome; 2]; 2]) {
+    let single = outcome(&Run::new(), list, &Decisions::default(), &areas[0], ring);
+    let orders = [[1, 2], [2, 1]].map(|order| {
+        let tmp = tempfile::tempdir().unwrap();
+        let (run, job) = (Run::new(), Decisions::in_dir(tmp.path()));
+        let mut got = [(0, None), (0, None)];
+        for i in order {
+            got[i - 1] = outcome(&run, list, &job, &areas[i], ring);
+        }
+        got
+    });
+    (single, orders)
+}
+
+/// How the west piece judges alone on its own map data, as each piece did before.
+fn west_alone(list: &Entries, areas: &[Area; 3], ring: u64) -> Outcome {
+    let west = Area {
+        elements: areas[1].elements.clone(),
+        clip: areas[1].clip.clone(),
+        job: None,
+        ground: areas[1].ground,
+    };
+    outcome(&Run::new(), list, &Decisions::default(), &west, ring)
+}
+
+#[test]
+fn a_relief_whose_front_lies_past_a_pieces_clip_box_is_laid_alike_in_either_order() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let (house, relief) = (house("minecraft:glass"), front_relief(11.0));
+    let (home, _) = serve_any(vec![house.clone(), relief.clone()]);
+    // The west piece holds the building's west end; its clip box ends 40 blocks short of the front.
+    let way = long_building(9_101, ax - 10);
+    let front = [(ax + 199, az + 7), (ax + 210, az + 7)];
+    // A drawing that lies on no piece's building, so the relief decides in all of them.
+    let drawing = (&house[..], [3, 2, 3], [0, 0, 0]);
+    let entry = entry_with(
+        &[("way", 9_101)],
+        Some(drawing),
+        Some((&relief, front)),
+        &home,
+    );
+    let list = list_of(&[entry], &home);
+    let areas = job_areas(&[ProcessedElement::Way(way)], ax + 10);
+    let (single, orders) = in_both_orders(&list, &areas, 9_101);
+    assert!(single.1.is_some() && single.0 == 0, "{single:?}");
+    for got in orders {
+        assert_eq!(got, [single.clone(), single.clone()]);
+    }
+    assert_eq!(
+        west_alone(&list, &areas, 9_101),
+        (0, None),
+        "cut, as before"
+    );
+}
+
+#[test]
+fn a_drawing_past_a_pieces_clip_box_is_placed_alike_in_either_order_and_its_relief_never() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let size = [221, 2, 8];
+    let schem = floor_of(size, (0..221).flat_map(|x| (0..8).map(move |z| (x, z))));
+    let relief = front_relief(11.0);
+    let (home, _) = serve_any(vec![schem.clone(), relief.clone()]);
+    let way = long_building(9_111, ax - 10);
+    let front = [(ax + 199, az + 7), (ax + 210, az + 7)];
+    let drawing = (&schem[..], size, [10, 0, 0]);
+    let entry = entry_with(
+        &[("way", 9_111)],
+        Some(drawing),
+        Some((&relief, front)),
+        &home,
+    );
+    let list = list_of(&[entry], &home);
+    let areas = job_areas(&[ProcessedElement::Way(way)], ax + 10);
+    let (single, orders) = in_both_orders(&list, &areas, 9_111);
+    assert_eq!(single, (1, None));
+    for got in orders {
+        assert_eq!(got, [(1, None), (1, None)]);
+    }
+    assert_eq!(
+        west_alone(&list, &areas, 9_111),
+        (0, None),
+        "cut, as before"
+    );
+}
+
+#[test]
+fn a_building_relation_of_parts_cut_by_a_piece_is_placed_alike_in_either_order() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let size = [221, 2, 8];
+    let schem = floor_of(size, (0..221).flat_map(|x| (0..8).map(move |z| (x, z))));
+    let (home, _) = serve_any(vec![schem.clone()]);
+    let (x0, x1) = (ax - 10, ax + 210);
+    let member = |way: u64, role, (a, b): (i32, i32), tags: &[(&str, &str)]| {
+        let corners = [(a, az), (b, az), (b, az + 7), (a, az + 7)];
+        crate::osm_parser::ProcessedMember {
+            role,
+            way: Arc::new(ring_way(way, &corners, tags)),
+        }
+    };
+    use crate::osm_parser::ProcessedMemberRole::{Outer, Part};
+    let part = [("building:part", "yes")];
+    let relation = crate::osm_parser::ProcessedRelation {
+        id: 9_120,
+        tags: crate::element_processing::building_test_support::tag_map(&[
+            ("type", "building"),
+            ("building", "yes"),
+        ]),
+        members: vec![
+            member(9_121, Outer, (x0, x1), &[]),
+            member(9_122, Part, (x0, ax + 100), &part),
+            member(9_123, Part, (ax + 100, x1), &part),
+        ],
+    };
+    let drawing = (&schem[..], size, [10, 0, 0]);
+    let list = list_of(
+        &[entry_with(
+            &[("relation", 9_120)],
+            Some(drawing),
+            None,
+            &home,
+        )],
+        &home,
+    );
+    let areas = job_areas(&[ProcessedElement::Relation(relation)], ax + 10);
+    let (single, orders) = in_both_orders(&list, &areas, 9_121);
+    assert_eq!(single, (1, None));
+    for got in orders {
+        assert_eq!(got, [(1, None), (1, None)]);
+    }
+    assert_eq!(
+        west_alone(&list, &areas, 9_121),
+        (0, None),
+        "cut, as before"
+    );
+}
+
+#[test]
+fn a_drawing_over_three_ways_one_beyond_a_pieces_build_rect_is_placed_alike_in_either_order() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let size = [81, 2, 16];
+    let schem = floor_of(size, (0..81).flat_map(|x| (0..16).map(move |z| (x, z))));
+    let (home, _) = serve_any(vec![schem.clone()]);
+    let tags = [("building", "yes")];
+    let ways = [
+        rect_way(9_131, ax - 20, az, ax, az + 7, &tags),
+        rect_way(9_132, ax - 20, az + 8, ax, az + 15, &tags),
+        // Beyond the west piece's build rect (ends at ax - 9); its map data holds it all the same.
+        rect_way(9_133, ax + 40, az, ax + 60, az + 15, &tags),
+    ];
+    let keys = ways.each_ref().map(|w| ("way", w.id));
+    let drawing = (&schem[..], size, [20, 0, 0]);
+    let list = list_of(&[entry_with(&keys, Some(drawing), None, &home)], &home);
+    let whole = ways.map(ProcessedElement::Way);
+    let areas = job_areas(&whole, ax - 40);
+    assert_eq!(
+        areas[1].elements.len(),
+        2,
+        "the west piece builds two of them"
+    );
+    let (single, orders) = in_both_orders(&list, &areas, 9_131);
+    assert_eq!(single, (1, None));
+    for got in orders {
+        assert_eq!(got, [(1, None), (1, None)]);
+    }
+    assert_eq!(
+        west_alone(&list, &areas, 9_131),
+        (0, None),
+        "two of three, as before"
+    );
+}
+
+#[test]
+fn a_drawing_reaching_20_blocks_into_the_next_piece_is_placed_by_both_in_either_order() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let size = [46, 2, 8];
+    // The building ends 5 west of the seam; a walk of the drawing's runs on 20 blocks past it.
+    let floor = (0..26).flat_map(|x| (0..8).map(move |z| (x, z)));
+    let schem = floor_of(size, floor.chain((26..46).map(|x| (x, 0))));
+    let (home, _) = serve_any(vec![schem.clone()]);
+    let way = rect_way(9_141, ax - 30, az, ax - 5, az + 7, &[("building", "yes")]);
+    let drawing = (&schem[..], size, [30, 0, 0]);
+    let list = list_of(
+        &[entry_with(&[("way", 9_141)], Some(drawing), None, &home)],
+        &home,
+    );
+    let areas = job_areas(&[ProcessedElement::Way(way)], ax);
+    assert_eq!(
+        areas[2].elements.len(),
+        1,
+        "the east piece holds the building"
+    );
+    let (single, orders) = in_both_orders(&list, &areas, 9_141);
+    assert_eq!(single, (1, None));
+    for got in orders {
+        assert_eq!(got, [(1, None), (1, None)]);
+    }
+}
+
+#[test]
+fn a_piece_out_of_reach_of_a_relation_it_holds_neither_judges_nor_decides_it() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let relief = front_relief(11.0);
+    let (home, _) = serve_any(vec![relief.clone()]);
+    // A multipolygon keeps its rings whole, so the west piece holds it 300 blocks away.
+    let ProcessedWay { nodes, .. } = long_building(9_151, ax - 10);
+    let outer = ProcessedWay {
+        id: 9_151,
+        nodes,
+        tags: Default::default(),
+    };
+    let relation = crate::osm_parser::ProcessedRelation {
+        id: 9_150,
+        tags: crate::element_processing::building_test_support::tag_map(&[
+            ("type", "multipolygon"),
+            ("building", "yes"),
+        ]),
+        members: vec![crate::osm_parser::ProcessedMember {
+            role: crate::osm_parser::ProcessedMemberRole::Outer,
+            way: Arc::new(outer),
+        }],
+    };
+    let front = [(ax + 199, az + 7), (ax + 210, az + 7)];
+    let entry = entry_with(&[("relation", 9_150)], None, Some((&relief, front)), &home);
+    let list = list_of(&[entry], &home);
+    let mut areas = job_areas(&[ProcessedElement::Relation(relation)], ax - 300);
+    assert_eq!(areas[1].elements.len(), 1, "the west piece holds it");
+    // Its ground there is no ground of the building's.
+    areas[1].ground = |x, _| 3 * x;
+    let ring = crate::element_processing::buildings::relation_ring_id(9_150, 0);
+    let single = outcome(&Run::new(), &list, &Decisions::default(), &areas[0], ring);
+    assert!(single.1.is_some(), "{single:?}");
+    for order in [[1, 2], [2, 1]] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (run, job) = (Run::new(), Decisions::in_dir(tmp.path()));
+        for i in order {
+            let got = outcome(&run, &list, &job, &areas[i], ring);
+            let decided = job.get("relief/Q1");
+            match i {
+                1 => assert_eq!((got, decided.is_some()), ((0, None), order[0] == 2)),
+                _ => assert_eq!((&got, decided), (&single, Some(true))),
+            }
+        }
+    }
+}
+
+#[test]
+fn every_piece_stands_a_drawing_on_the_layer_its_job_settled_whatever_its_own_ground() {
+    let _floor = floor();
+    let (ax, _) = anchor();
+    let size = [221, 2, 8];
+    let schem = floor_of(size, (0..221).flat_map(|x| (0..8).map(move |z| (x, z))));
+    let (home, _) = serve_any(vec![schem.clone()]);
+    let way = long_building(9_161, ax - 10);
+    let drawing = (&schem[..], size, [10, 0, 0]);
+    let list = list_of(
+        &[entry_with(&[("way", 9_161)], Some(drawing), None, &home)],
+        &home,
+    );
+    let mut areas = job_areas(&[ProcessedElement::Way(way)], ax + 10);
+    // The east piece's ground rises a block every 100: on its own it stands the drawing higher.
+    areas[2].ground = |x, _| x.div_euclid(100);
+    let args = world_turned(TURN);
+    let alone = |i: usize| Run::new().prescan_area(&list, &Decisions::default(), &args, &areas[i]);
+    assert_eq!(
+        alone(0).0.bases(),
+        [None],
+        "a single run reads its ground on placing"
+    );
+    for order in [[1, 2], [2, 1]] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (run, job) = (Run::new(), Decisions::in_dir(tmp.path()));
+        let bases: Vec<Vec<Option<i32>>> = order
+            .iter()
+            .map(|&i| run.prescan_area(&list, &job, &args, &areas[i]).0.bases())
+            .collect();
+        assert_eq!(bases[0], bases[1], "{order:?}");
+        match order[0] {
+            1 => assert_eq!(bases[0], [Some(1)]),
+            _ => assert!(bases[0][0].is_some_and(|b| b > 1), "{bases:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_pieces_views_are_its_single_runs_parse_and_its_rings_go_by_its_generators_ids() {
+    use crate::element_processing::buildings::relation_outer_rings;
+    use crate::osm_parser::{parse_osm_data, OsmData, ProcessedMember, ProcessedRelation};
+    let spec = crate::projection::ProjectionSpec {
+        kind: crate::projection::ProjectionKind::WebMercator,
+        origin: Some((48.0, 11.0)),
+        scale: 1.0,
+        clip_pad: crate::one_world::CLIP_PAD_BLOCKS,
+        model_footprints: true,
+    };
+    let proj = spec.mercator(&llbbox());
+    let mut raw: Vec<String> = Vec::new();
+    let mut node = |id: u64, (x, z): (i32, i32)| {
+        let (lat, lon) = (
+            proj.lat_for_z(f64::from(z) + 0.5),
+            proj.lon_for_x(f64::from(x) + 0.5),
+        );
+        raw.push(format!(
+            r#"{{"type": "node", "id": {id}, "lat": {lat}, "lon": {lon}}}"#
+        ));
+        id
+    };
+    let ids = |nodes: &[u64]| {
+        nodes
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // A multipolygon past the job's clip box, which ends at x 1151.
+    let m = [(900, 100), (1300, 100), (1300, 160), (900, 160)];
+    let m: Vec<u64> = (0..4).map(|i| node(100 + i, m[i as usize])).collect();
+    // A building relation: two open ways 300 past the piece's clip box (x 671), one closed way.
+    let a = [(400, 300), (980, 300), (980, 340), (400, 340)];
+    let a: Vec<u64> = (0..4).map(|i| node(200 + i, a[i as usize])).collect();
+    let c = [(100, 300), (140, 300), (140, 340), (100, 340)];
+    let c: Vec<u64> = (0..4).map(|i| node(300 + i, c[i as usize])).collect();
+    let ways = [
+        (10, vec![m[0], m[1], m[2], m[3], m[0]]),
+        (21, vec![a[0], a[1], a[2]]),
+        (22, vec![a[2], a[3], a[0]]),
+        (23, vec![c[0], c[1], c[2], c[3], c[0]]),
+    ];
+    for (id, nodes) in &ways {
+        raw.push(format!(
+            r#"{{"type": "way", "id": {id}, "nodes": [{}]}}"#,
+            ids(nodes)
+        ));
+    }
+    let member = |id: u64| format!(r#"{{"type": "way", "ref": {id}, "role": "outer"}}"#);
+    raw.push(format!(
+        r#"{{"type": "relation", "id": 7001, "members": [{}],
+        "tags": {{"type": "multipolygon", "building": "yes"}}}}"#,
+        member(10)
+    ));
+    raw.push(format!(
+        r#"{{"type": "relation", "id": 7002, "members": [{}, {}, {}],
+        "tags": {{"type": "building", "building": "yes"}}}}"#,
+        member(21),
+        member(22),
+        member(23)
+    ));
+    let raw = format!(r#"{{"elements": [{}]}}"#, raw.join(", "));
+    let data = || serde_json::from_str::<OsmData>(&raw).unwrap();
+    let entries = || {
+        let entry = |id: u64| {
+            format!(
+                r#"{{"id": "Q{id}", "level": 1, "replaces": [{{"type": "relation", "id": {id}}}],
+                "anchor": {{"lat": 48.0, "lon": 11.0}},
+                "values": [{{"osm": "relation/{id}", "levels": 3}}]}}"#
+            )
+        };
+        list_of(&[entry(7001), entry(7002)], "https://example.org/")
+    };
+    let job = XZBBox::rect_from_min_max(0, 0, 1023, 511).unwrap();
+    let own = XZBBox::rect_from_min_max(0, 0, 511, 511).unwrap();
+    let build = crate::one_world::piece_build_rect(&own, &job);
+    let parse = |rect: &XZBBox| {
+        let bbox = crate::projection::llbbox_for_rect(&proj, rect).unwrap();
+        let (elements, xzbbox, ..) = parse_osm_data(data(), bbox, false, &spec);
+        assert_eq!(
+            [
+                xzbbox.min_x(),
+                xzbbox.min_z(),
+                xzbbox.max_x(),
+                xzbbox.max_z()
+            ],
+            [rect.min_x(), rect.min_z(), rect.max_x(), rect.max_z()]
+        );
+        elements
+    };
+    let single = parse(&job);
+    whole::set_piece_list(Some(entries()));
+    let piece = parse(&build);
+    whole::set_piece_list(None);
+    let views = Job {
+        own: own.clone(),
+        ..Job::within(whole::take().unwrap(), &job, padded(&job))
+    };
+    let relation = |elements: &[ProcessedElement], id: u64| -> ProcessedRelation {
+        let found = elements.iter().find_map(|e| match e {
+            ProcessedElement::Relation(r) if r.id == id => Some(r.clone()),
+            _ => None,
+        });
+        found.unwrap()
+    };
+    let shape = |r: &ProcessedRelation| -> Vec<_> {
+        let nodes = |m: &ProcessedMember| -> Vec<(u64, i32, i32)> {
+            m.way.nodes.iter().map(|n| (n.id, n.x, n.z)).collect()
+        };
+        r.members
+            .iter()
+            .map(|m| (m.role.clone(), nodes(m)))
+            .collect()
+    };
+    let rings = |r: &ProcessedRelation| relation_outer_rings(r, &padded(&job));
+    for id in [7001, 7002] {
+        let (view, run) = (relation(&views.views, id), relation(&single, id));
+        assert_eq!(shape(&view), shape(&run), "relation {id}");
+        assert_eq!(rings(&view), rings(&run), "relation {id}");
+    }
+    assert_eq!(rings(&relation(&single, 7002)).len(), 2);
+    // The piece builds the closed member's ring alone, under its own id: its plan goes by that id.
+    let clip = padded(&build);
+    let built = relation_outer_rings(&relation(&piece, 7002), &clip);
+    assert_eq!(built.len(), 1);
+    let list = entries();
+    let entry = &list.entries[list.entry_for("relation", 7002).unwrap()];
+    let args = world_turned(TURN);
+    let world = World {
+        elements: &piece,
+        llbbox: llbbox(),
+        xzbbox: &clip,
+        outlines: &HashSet::new(),
+        args: &args,
+        ground: &|_, _| 0,
+        job: Some(&views),
+    };
+    let own: Vec<&ProcessedElement> = piece
+        .iter()
+        .filter(|e| entry.replaces.contains(&(e.kind(), e.id())))
+        .collect();
+    let on = Replaced {
+        all: replaced_by(entry, &own, &world),
+        own: &own,
+        decides: true,
+    };
+    let rings = rings_of(&on, &world);
+    let keyed: Vec<(u64, Vec<(i32, i32)>)> = rings
+        .iter()
+        .filter_map(|(id, ring)| id.map(|id| (id, ring.clone())))
+        .collect();
+    let inner: Vec<(i32, i32)> = built[0].1.iter().map(|n| (n.x, n.z)).collect();
+    assert_eq!((rings.len(), keyed), (2, vec![(built[0].0, inner)]));
+}
+
+#[test]
+fn a_relations_rings_go_by_the_corners_the_piece_builds_of_them() {
+    use crate::element_processing::buildings::relation_outer_rings;
+    use crate::osm_parser::{
+        ProcessedMember, ProcessedMemberRole, ProcessedNode, ProcessedRelation,
+    };
+    let way = |id: u64, nodes: &[(u64, i32, i32)]| {
+        let nodes = nodes.iter().map(|&(id, x, z)| ProcessedNode {
+            id,
+            tags: Default::default(),
+            x,
+            z,
+        });
+        let way = ProcessedWay {
+            id,
+            tags: Default::default(),
+            nodes: nodes.collect(),
+        };
+        ProcessedMember {
+            role: ProcessedMemberRole::Outer,
+            way: Arc::new(way),
+        }
+    };
+    let relation = |id: u64, members: Vec<ProcessedMember>| {
+        let tags = [("type", "multipolygon"), ("building", "yes")];
+        ProcessedElement::Relation(ProcessedRelation {
+            id,
+            tags: crate::element_processing::building_test_support::tag_map(&tags),
+            members,
+        })
+    };
+    // Ring A ends where ring B starts, at node 1; the piece's clip box (x up to 400) holds all of A
+    // and of B only that node. A long ring of the second relation has no corner in the box.
+    let a = way(
+        11,
+        &[
+            (1, 380, 40),
+            (2, 340, 40),
+            (3, 340, 0),
+            (4, 380, 0),
+            (1, 380, 40),
+        ],
+    );
+    let b = way(
+        12,
+        &[(1, 380, 40), (5, 500, 60), (6, 500, 100), (1, 380, 40)],
+    );
+    let long = way(
+        13,
+        &[
+            (7, -50, 100),
+            (8, 450, 100),
+            (9, 450, 110),
+            (10, -50, 110),
+            (7, -50, 100),
+        ],
+    );
+    let whole = [relation(9_181, vec![a, b]), relation(9_182, vec![long])];
+    let clip = XZBBox::rect_from_min_max(0, -200, 400, 200).unwrap();
+    let job = XZBBox::rect_from_min_max(-872, -872, 1272, 872).unwrap();
+    let views = Job::within(whole.to_vec(), &job, padded(&job));
+    let args = world_turned(TURN);
+    let world = World {
+        elements: &whole,
+        llbbox: llbbox(),
+        xzbbox: &clip,
+        outlines: &HashSet::new(),
+        args: &args,
+        ground: &|_, _| 0,
+        job: Some(&views),
+    };
+    let corners = |ring: &[(i32, i32)]| -> std::collections::BTreeSet<(i32, i32)> {
+        ring.iter().copied().collect()
+    };
+    for (i, own) in whole.iter().enumerate() {
+        let on = Replaced {
+            all: vec![&views.views[i]],
+            own: &[own],
+            decides: true,
+        };
+        let ProcessedElement::Relation(r) = own else {
+            unreachable!()
+        };
+        let built = relation_outer_rings(r, &clip);
+        let cut = |ring: &[(i32, i32)]| {
+            let nodes: Vec<ProcessedNode> = ring
+                .iter()
+                .map(|&(x, z)| ProcessedNode {
+                    id: 0,
+                    tags: Default::default(),
+                    x,
+                    z,
+                })
+                .collect();
+            let cut = crate::clipping::clip_way_to_bbox(&nodes, &clip);
+            corners(&cut.iter().map(|n| (n.x, n.z)).collect::<Vec<_>>())
+        };
+        let rings = rings_of(&on, &world);
+        assert_eq!(rings.len(), built.len(), "relation {}", r.id);
+        // Each job ring is keyed by the ring the piece builds with the same corners.
+        for (id, ring) in &rings {
+            let here = built.iter().find(|(_, b)| {
+                corners(&b.iter().map(|n| (n.x, n.z)).collect::<Vec<_>>()) == cut(ring)
+            });
+            assert_eq!(*id, here.map(|h| h.0), "relation {}", r.id);
+            assert!(id.is_some(), "relation {}", r.id);
+        }
+    }
+}
+
+#[test]
+fn a_piece_near_an_entry_whose_blocks_it_cannot_write_follows_its_job_and_never_decides_it() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let size = [221, 2, 8];
+    let schem = floor_of(size, (0..221).flat_map(|x| (0..8).map(move |z| (x, z))));
+    let (home, _) = serve_any(vec![schem.clone()]);
+    let tags = [("building", "yes")];
+    let w1 = ProcessedElement::Way(rect_way(9_191, ax, az, ax + 50, az + 7, &tags));
+    let w2 = ProcessedElement::Way(rect_way(9_192, ax + 150, az, ax + 220, az + 7, &tags));
+    let drawing = (&schem[..], size, [0, 0, 0]);
+    let keys = [("way", 9_191), ("way", 9_192)];
+    let list = list_of(&[entry_with(&keys, Some(drawing), None, &home)], &home);
+    let rect = |x0, x1| XZBBox::rect_from_min_max(x0, az - 300, x1, az + 300).unwrap();
+    let job = rect(ax - 600, ax + 600);
+    let area = |own: XZBBox, held: Vec<ProcessedElement>| {
+        let build = crate::one_world::piece_build_rect(&own, &job);
+        let clip = padded(&build);
+        Area {
+            elements: Job::within(held.clone(), &build, clip.clone()).views,
+            clip,
+            job: Some(Job {
+                own,
+                ..Job::within(held, &job, padded(&job))
+            }),
+            ground: |_, _| 0,
+        }
+    };
+    // 64 from the building, with only its west way in its map data; the other piece holds both.
+    let band = area(rect(ax - 600, ax - 64), vec![w1.clone()]);
+    let near = area(rect(ax - 63, ax + 600), vec![w1, w2]);
+    let tmp = tempfile::tempdir().unwrap();
+    let (run, decisions) = (Run::new(), Decisions::in_dir(tmp.path()));
+    let placed = |area: &Area| outcome(&run, &list, &decisions, area, 0).0;
+    assert_eq!((placed(&band), decisions.get("entry/Q1")), (0, None));
+    assert_eq!((placed(&near), decisions.get("entry/Q1")), (1, Some(true)));
+    assert_eq!(placed(&band), 1, "it follows the job");
 }

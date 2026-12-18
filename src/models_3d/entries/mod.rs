@@ -4,6 +4,7 @@ mod drawing;
 mod list;
 mod relief;
 mod squares;
+mod whole;
 
 pub(crate) use drawing::say;
 pub use drawing::{prescan, prewarm};
@@ -12,6 +13,7 @@ pub use list::{hold_for_pieces, read_list_meanwhile, HELD_ENV};
 pub(crate) use relief::{
     forget as forget_reliefs, held_masks as relief_masks, plan_for as relief_plan,
 };
+pub(crate) use whole::{keep as keep_whole, listed_in_piece};
 
 use crate::args::Args;
 use crate::building_values::Record;
