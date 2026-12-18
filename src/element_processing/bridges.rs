@@ -1957,6 +1957,13 @@ impl BridgeSurfaceMap {
                     for (x, _, z) in
                         bresenham_line(pair[0].x, 0, pair[0].z, pair[1].x, 0, pair[1].z)
                     {
+                        // The same test per point, as a long way passes few decks.
+                        let g = |v: i32| v.div_euclid(OBSTACLE_GRID_CELL);
+                        if !(g(x - reach)..=g(x + reach)).any(|bx| {
+                            (g(z - reach)..=g(z + reach)).any(|bz| buckets.contains(&(bx, bz)))
+                        }) {
+                            continue;
+                        }
                         for dx in -reach..=reach {
                             for dz in -reach..=reach {
                                 if sheltered(x + dx, z + dz) {
