@@ -5422,29 +5422,40 @@ pub fn collect_road_and_carriageway_coords(
                 hold_around(&mut held, c, r);
             }
         }
-        let mut sunk = CoordinateBitmap::new(xzbbox);
-        // A street through a building's passage sinks under it too, where its walls open.
-        for through in [false, true] {
-            stamp_highway_surfaces(
-                elements,
-                editor,
-                scale,
-                water_detail,
-                building_footprints,
-                Some(&paths),
-                |e| {
-                    matches!(e, ProcessedElement::Way(w)
-                        if ids.contains(&w.id) && under_a_building(&w.tags) == through)
-                },
-                false,
-                |_, x, z| {
-                    if (through || !building_footprints.contains(x, z)) && !held.contains(&(x, z)) {
-                        sunk.set(x, z);
-                    }
-                },
-                |_, _| {},
-            );
-        }
+        // A street through a building's passage sinks under it too, where its walls open. The
+        // ways in two halves by parity, as the roads are, each into a mask of its own.
+        let sink_half = |parity: u64| {
+            let mut part = CoordinateBitmap::new(xzbbox);
+            for through in [false, true] {
+                stamp_highway_surfaces(
+                    elements,
+                    editor,
+                    scale,
+                    water_detail,
+                    building_footprints,
+                    Some(&paths),
+                    |e| {
+                        matches!(e, ProcessedElement::Way(w)
+                            if w.id % 2 == parity
+                                && ids.contains(&w.id)
+                                && under_a_building(&w.tags) == through)
+                    },
+                    false,
+                    |_, x, z| {
+                        if (through || !building_footprints.contains(x, z))
+                            && !held.contains(&(x, z))
+                        {
+                            part.set(x, z);
+                        }
+                    },
+                    |_, _| {},
+                );
+            }
+            part
+        };
+        let (mut sunk, odd) = rayon::join(|| sink_half(0), || sink_half(1));
+        sunk.union_with(&odd);
+        drop(odd);
         // A railway crossing at grade keeps the street at the rails' level.
         let crossing_run = ((30.0 * scale).round() as usize).max(6);
         let mut crossings = Vec::new();
@@ -5487,74 +5498,91 @@ pub fn collect_road_and_carriageway_coords(
                 }
             }
         }
-        // A sidewalk or cycle track mapped over the street's parking rows keeps the curb's
-        // level; only those in the lanes are left to the street.
-        let mut walked = Vec::new();
-        let mut beside = Vec::new();
-        stamp_highway_surfaces(
-            elements,
-            editor,
-            scale,
-            water_detail,
-            building_footprints,
-            Some(&paths),
-            |e| {
-                matches!(e, ProcessedElement::Way(w)
-                    if surface_highway_type(w).is_some_and(|t| !is_carriageway(t))
-                        && !crosses_the_road(&w.tags))
-            },
-            false,
-            |_, x, z| {
-                if sunk.contains(x, z) {
-                    walked.push((x, z));
-                } else if beside_sunk(&sunk, x, z) {
-                    beside.push(pack_xz(x, z));
-                }
-            },
-            |_, _| {},
-        );
-        // Driveways and alleys, never sunk, come down to the curb at the street too.
-        let mut drives = Vec::new();
-        stamp_highway_surfaces(
-            elements,
-            editor,
-            scale,
-            water_detail,
-            building_footprints,
-            Some(&paths),
-            |e| {
-                matches!(e, ProcessedElement::Way(w)
-                    if w.tags.get("highway").is_some_and(|h| h == "service"))
-            },
-            false,
-            |_, x, z| {
-                if !sunk.contains(x, z) && touches_sunk(&sunk, x, z) {
-                    drives.push(pack_xz(x, z));
-                }
-            },
-            |_, _| {},
-        );
-        // A crossing drawn at its own level beside the street is walked on there too.
-        stamp_highway_surfaces(
-            elements,
-            editor,
-            scale,
-            water_detail,
-            building_footprints,
-            Some(&paths),
-            |e| {
-                matches!(e, ProcessedElement::Way(w)
-                    if surface_highway_type(w).is_some_and(|t| !is_carriageway(t))
-                        && crosses_the_road(&w.tags))
-            },
-            false,
-            |_, x, z| {
-                if !sunk.contains(x, z) && beside_sunk(&sunk, x, z) {
-                    beside.push(pack_xz(x, z));
-                }
-            },
-            |_, _| {},
-        );
+        // The three passes below only read the sunk mask, each on a thread of its own.
+        let ((walked, mut beside), (drives, crossing_beside)) = {
+            let sunk = &sunk;
+            // A sidewalk or cycle track mapped over the street's parking rows keeps the curb's
+            // level; only those in the lanes are left to the street.
+            let walks = || {
+                let mut walked = Vec::new();
+                let mut beside = Vec::new();
+                stamp_highway_surfaces(
+                    elements,
+                    editor,
+                    scale,
+                    water_detail,
+                    building_footprints,
+                    Some(&paths),
+                    |e| {
+                        matches!(e, ProcessedElement::Way(w)
+                            if surface_highway_type(w).is_some_and(|t| !is_carriageway(t))
+                                && !crosses_the_road(&w.tags))
+                    },
+                    false,
+                    |_, x, z| {
+                        if sunk.contains(x, z) {
+                            walked.push((x, z));
+                        } else if beside_sunk(sunk, x, z) {
+                            beside.push(pack_xz(x, z));
+                        }
+                    },
+                    |_, _| {},
+                );
+                (walked, beside)
+            };
+            // Driveways and alleys, never sunk, come down to the curb at the street too.
+            let driveways = || {
+                let mut drives = Vec::new();
+                stamp_highway_surfaces(
+                    elements,
+                    editor,
+                    scale,
+                    water_detail,
+                    building_footprints,
+                    Some(&paths),
+                    |e| {
+                        matches!(e, ProcessedElement::Way(w)
+                            if w.tags.get("highway").is_some_and(|h| h == "service"))
+                    },
+                    false,
+                    |_, x, z| {
+                        if !sunk.contains(x, z) && touches_sunk(sunk, x, z) {
+                            drives.push(pack_xz(x, z));
+                        }
+                    },
+                    |_, _| {},
+                );
+                drives
+            };
+            // A crossing drawn at its own level beside the street is walked on there too.
+            let crossing_walks = || {
+                let mut beside = Vec::new();
+                stamp_highway_surfaces(
+                    elements,
+                    editor,
+                    scale,
+                    water_detail,
+                    building_footprints,
+                    Some(&paths),
+                    |e| {
+                        matches!(e, ProcessedElement::Way(w)
+                            if surface_highway_type(w).is_some_and(|t| !is_carriageway(t))
+                                && crosses_the_road(&w.tags))
+                    },
+                    false,
+                    |_, x, z| {
+                        if !sunk.contains(x, z) && beside_sunk(sunk, x, z) {
+                            beside.push(pack_xz(x, z));
+                        }
+                    },
+                    |_, _| {},
+                );
+                beside
+            };
+            rayon::join(walks, || rayon::join(driveways, crossing_walks))
+        };
+        // Sorted and deduplicated after the join, so the order they come in is no matter.
+        beside.extend(crossing_beside);
         (sunk, walked, beside, drives)
     };
     let (
