@@ -1192,9 +1192,15 @@ pub fn generate_world_with_options(
         && !args.hytale;
     // Their curbs run straight where a street keeps to a grid line but for a block.
     if lowered_streets {
+        let (ox, oz) = (xzbbox.min_x(), xzbbox.min_z());
         let moved =
             crate::element_processing::street_grid::straighten_streets(&mut elements, |x, z| {
-                ground.water_distance(crate::coordinate_system::cartesian::XZPoint { x, z }) > 0
+                let at = crate::coordinate_system::cartesian::XZPoint {
+                    x: x - ox,
+                    z: z - oz,
+                };
+                ground.cover_class(at) == crate::land_cover::LC_WATER
+                    || ground.water_distance(at) > 0
             });
         if moved > 0 {
             println!("  Lowered streets: put {moved} street node(s) on their grid line");

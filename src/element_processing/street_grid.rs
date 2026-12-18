@@ -1,7 +1,8 @@
 //! Streets mapped a block off the grid line they follow, which a lowered street's curb shows.
 
+use crate::bresenham::bresenham_line;
 use crate::element_processing::bridges::is_bridge_way;
-use crate::element_processing::highways::is_carriageway;
+use crate::element_processing::highways::{is_carriageway, surface_highway_type};
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 use fnv::{FnvHashMap, FnvHashSet};
 
@@ -14,8 +15,11 @@ const MIN_STRETCH: i32 = 6;
 /// Blocks along per block of drift past which a street runs at a slant.
 const ALONG_PER_DRIFT: i32 = 20;
 
-/// How far beside a segment, in blocks, water keeps its nodes where they are mapped.
-const WATER_REACH: i32 = 6;
+/// How far beside a segment, in blocks, water or a track keeps its nodes where they are mapped.
+const REACH: i32 = 6;
+
+/// How many blocks along a segment a track must run beside it to keep it where it is.
+const RAIL_ALONG: usize = 4;
 
 /// A node, told apart by where it lies as well as its id.
 type Key = (u64, i32, i32);
@@ -26,23 +30,80 @@ struct Segment {
     len: i32,
 }
 
-/// The ways that are put on their line: streets and paths on the ground.
-fn straightened(way: &ProcessedWay) -> bool {
+/// What a way does here: put on its line, keep the nodes it shares where they are, or neither.
+#[derive(PartialEq)]
+enum Role {
+    Straightened,
+    Pins,
+    Ignored,
+}
+
+/// Streets and paths drawn on the ground are put on their line; ways not built are ignored;
+/// everything else, highway areas and platforms among them, keeps its nodes.
+fn role(way: &ProcessedWay) -> Role {
     let tag = |k: &str| way.tags.get(k).map(String::as_str);
-    tag("highway").is_some()
-        && tag("area").is_none_or(|v| v == "no")
+    let Some(highway) = tag("highway") else {
+        return Role::Pins;
+    };
+    if matches!(
+        highway,
+        "proposed" | "construction" | "abandoned" | "razed" | "disused" | "planned"
+    ) {
+        return Role::Ignored;
+    }
+    let closed =
+        way.nodes.len() > 2 && way.nodes.first().map(|n| n.id) == way.nodes.last().map(|n| n.id);
+    let drawn = surface_highway_type(way).is_some()
+        && !matches!(
+            highway,
+            "platform" | "rest_area" | "services" | "elevator" | "corridor"
+        )
+        && !(closed && highway == "pedestrian")
         && !is_bridge_way(way)
         && ["tunnel", "covered", "indoor"]
             .iter()
             .all(|k| tag(k).is_none_or(|v| v == "no"))
         && ["layer", "level"]
             .iter()
-            .all(|k| tag(k).is_none_or(|v| v.trim().parse::<f64>().is_ok_and(|l| l == 0.0)))
+            .all(|k| tag(k).is_none_or(|v| v.trim().parse::<f64>().is_ok_and(|l| l == 0.0)));
+    if drawn {
+        Role::Straightened
+    } else {
+        Role::Pins
+    }
+}
+
+/// The cells of the tracks on the ground, which a street running beside keeps its place by.
+fn rail_cells(elements: &[ProcessedElement]) -> FnvHashSet<(i32, i32)> {
+    let mut cells = FnvHashSet::default();
+    for element in elements {
+        let ProcessedElement::Way(way) = element else {
+            continue;
+        };
+        let rail = way.tags.get("railway").is_some_and(|r| {
+            matches!(
+                r.as_str(),
+                "rail" | "light_rail" | "tram" | "narrow_gauge" | "preserved" | "funicular"
+            )
+        });
+        if !rail || way.tags.get("tunnel").is_some_and(|t| t != "no") {
+            continue;
+        }
+        for pair in way.nodes.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            cells.extend(
+                bresenham_line(a.x, 0, a.z, b.x, 0, b.z)
+                    .into_iter()
+                    .map(|(x, _, z)| (x, z)),
+            );
+        }
+    }
+    cells
 }
 
 /// The axis a segment runs along, 0 for x and 1 for z.
 fn axis(dx: i32, dz: i32) -> Option<usize> {
-    let along = |a: i32, b: i32| (b == 0 && a > 0) || (b == 1 && a >= ALONG_PER_BLOCK_ACROSS);
+    let along = |a: i32, b: i32| (b == 0 && a >= 2) || (b == 1 && a >= ALONG_PER_BLOCK_ACROSS);
     if along(dx, dz) {
         Some(0)
     } else if along(dz, dx) {
@@ -52,20 +113,29 @@ fn axis(dx: i32, dz: i32) -> Option<usize> {
     }
 }
 
-/// Whether `near_water` finds water within `WATER_REACH` of the segment from `a` to `b`.
-fn by_water(a: &ProcessedNode, b: &ProcessedNode, near_water: &impl Fn(i32, i32) -> bool) -> bool {
-    let (dx, dz) = (b.x - a.x, b.z - a.z);
-    let len = dx.abs().max(dz.abs()).max(1);
-    let (sx, sz) = (
-        i32::from(dz != 0 && dx.abs() <= dz.abs()),
-        i32::from(dx.abs() > dz.abs()),
-    );
-    (0..=len).step_by(3).chain([len]).any(|t| {
-        let (x, z) = (a.x + dx * t / len, a.z + dz * t / len);
-        (-WATER_REACH..=WATER_REACH)
-            .step_by(2)
-            .any(|k| near_water(x + k * sx, z + k * sz))
-    })
+/// Whether water lies within `REACH` of the segment from `a` to `b`, or a track runs beside it.
+fn kept_by(
+    a: &ProcessedNode,
+    b: &ProcessedNode,
+    near_water: &impl Fn(i32, i32) -> bool,
+    rails: &FnvHashSet<(i32, i32)>,
+) -> bool {
+    let along_x = (b.x - a.x).abs() > (b.z - a.z).abs();
+    let (sx, sz) = if along_x { (0, 1) } else { (1, 0) };
+    let mut by_rail = 0;
+    for (x, _, z) in bresenham_line(a.x, 0, a.z, b.x, 0, b.z) {
+        let side = |k: i32| (x + k * sx, z + k * sz);
+        if (-REACH..=REACH).any(|k| near_water(side(k).0, side(k).1)) {
+            return true;
+        }
+        if !rails.is_empty() && (-REACH..=REACH).any(|k| rails.contains(&side(k))) {
+            by_rail += 1;
+            if by_rail >= RAIL_ALONG {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// How a street along one axis is put on the grid.
@@ -121,8 +191,8 @@ fn groups(segs: &[Segment], joins: impl Fn(usize) -> bool) -> Vec<usize> {
 }
 
 /// Puts each street that keeps within a block of a grid line onto it, else each stretch between
-/// junctions. A node another feature shares, or one by water, stays put. Returns how many
-/// nodes moved.
+/// junctions. A node another feature shares, or one by water or a track, stays put. Returns
+/// how many nodes moved.
 pub fn straighten_streets(
     elements: &mut [ProcessedElement],
     near_water: impl Fn(i32, i32) -> bool,
@@ -132,12 +202,13 @@ pub fn straighten_streets(
     let mut segments: [Vec<Segment>; 2] = [Vec::new(), Vec::new()];
     // How many segment ends of car roads, and of other ways, meet at each node.
     let mut ends: Vec<[u32; 2]> = Vec::new();
-    let mut wet: Vec<usize> = Vec::new();
+    let mut kept: Vec<usize> = Vec::new();
+    let rails = rail_cells(elements);
     for element in elements.iter() {
         let ProcessedElement::Way(way) = element else {
             continue;
         };
-        if !straightened(way) {
+        if role(way) != Role::Straightened {
             continue;
         }
         let cars = usize::from(way.tags.get("highway").is_some_and(|h| is_carriageway(h)));
@@ -155,8 +226,8 @@ pub fn straighten_streets(
             }
             let (dx, dz) = ((pair[1].x - pair[0].x).abs(), (pair[1].z - pair[0].z).abs());
             if let Some(a) = axis(dx, dz) {
-                if by_water(&pair[0], &pair[1], &near_water) {
-                    wet.extend(at);
+                if kept_by(&pair[0], &pair[1], &near_water, &rails) {
+                    kept.extend(at);
                 }
                 segments[a].push(Segment {
                     ends: at,
@@ -168,9 +239,9 @@ pub fn straighten_streets(
     if keys.is_empty() {
         return 0;
     }
-    // Nodes other features share stay put, and so do those by water.
+    // Nodes other features share stay put, and so do those by water or a track.
     let mut pinned = vec![false; keys.len()];
-    for &e in &wet {
+    for &e in &kept {
         pinned[e] = true;
     }
     let mut pin = |n: &ProcessedNode| {
@@ -180,7 +251,9 @@ pub fn straighten_streets(
     };
     for element in elements.iter() {
         match element {
-            ProcessedElement::Way(way) if !straightened(way) => way.nodes.iter().for_each(&mut pin),
+            ProcessedElement::Way(way) if role(way) == Role::Pins => {
+                way.nodes.iter().for_each(&mut pin)
+            }
             ProcessedElement::Relation(relation) => {
                 for member in &relation.members {
                     member.way.nodes.iter().for_each(&mut pin);
@@ -504,6 +577,26 @@ mod tests {
             at(&elements, 1)[3]
         };
         assert_eq!(ways(false), ways(true));
+    }
+
+    #[test]
+    fn a_street_beside_a_tram_stays_and_a_way_not_built_is_left_out() {
+        let mut tram = vec![
+            street(1, &[(1, 0, 50), (2, 40, 51), (3, 100, 50)]),
+            way(2, &[(10, 0, 52), (11, 100, 52)], &[("railway", "tram")]),
+        ];
+        assert_eq!(straighten_streets(&mut tram, |_, _| false), 0);
+        let mut unbuilt = vec![
+            street(1, &[(1, 0, 50), (2, 40, 51), (3, 100, 50)]),
+            way(
+                2,
+                &[(2, 40, 51), (12, 40, 90)],
+                &[("highway", "construction")],
+            ),
+        ];
+        straighten_streets(&mut unbuilt, |_, _| false);
+        assert!(at(&unbuilt, 1).iter().all(|&(_, z)| z == 50));
+        assert_eq!(at(&unbuilt, 2)[0], (40, 50));
     }
 
     #[test]
