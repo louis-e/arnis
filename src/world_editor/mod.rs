@@ -2001,13 +2001,9 @@ impl<'a> WorldEditor<'a> {
         let mut out = Vec::new();
         for region in self.world.regions.values() {
             for chunk in region.chunks.values() {
-                let Some(Value::List(entities)) = chunk.other.get("entities") else {
-                    continue;
-                };
-                for entity in entities {
-                    let Value::Compound(e) = entity else { continue };
+                for e in chunk.decoded_entities() {
                     if matches!(e.get("id"), Some(Value::String(id)) if id == kind) {
-                        out.push(e.clone());
+                        out.push(e);
                     }
                 }
             }
@@ -2127,11 +2123,7 @@ impl<'a> WorldEditor<'a> {
         let mut out = Vec::new();
         for region in self.world.regions.values() {
             for chunk in region.chunks.values() {
-                let Some(Value::List(entities)) = chunk.other.get("entities") else {
-                    continue;
-                };
-                for entity in entities {
-                    let Value::Compound(e) = entity else { continue };
+                for e in chunk.decoded_entities() {
                     let is_frame = matches!(e.get("id"), Some(Value::String(id))
                         if id == "minecraft:item_frame" || id == "minecraft:glow_item_frame");
                     if !is_frame {
@@ -3317,17 +3309,7 @@ impl<'a> WorldEditor<'a> {
 
         let region = self.world.get_or_create_region(region_x, region_z);
         let chunk = region.get_or_create_chunk(chunk_x & 31, chunk_z & 31);
-
-        match chunk.other.entry("entities".to_string()) {
-            Entry::Occupied(mut entry) => {
-                if let Value::List(list) = entry.get_mut() {
-                    list.push(Value::Compound(entity));
-                }
-            }
-            Entry::Vacant(entry) => {
-                entry.insert(Value::List(vec![Value::Compound(entity)]));
-            }
-        }
+        chunk.entities.push(common::PackedEntity::new(entity));
     }
 
     /// Places a chest with the provided items at the given coordinates (ground-relative Y).
@@ -4602,11 +4584,7 @@ mod eviction_guard_tests {
         let mut uuids: Vec<Vec<i32>> = Vec::new();
         for region in editor.world.regions.values() {
             for chunk in region.chunks.values() {
-                let Some(Value::List(entities)) = chunk.other.get("entities") else {
-                    continue;
-                };
-                for e in entities {
-                    let Value::Compound(m) = e else { continue };
+                for m in chunk.decoded_entities() {
                     if let Some(Value::IntArray(u)) = m.get("UUID") {
                         uuids.push(u.iter().copied().collect());
                     }

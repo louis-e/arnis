@@ -540,7 +540,11 @@ fn slot_write<'a>(
     }
     match region.get_chunk(chunk_x, chunk_z) {
         // A chunk that is present but holds nothing gets what an absent one gets.
-        Some(chunk) if !(chunk.sections.is_empty() && chunk.other.is_empty()) => {
+        Some(chunk)
+            if !(chunk.sections.is_empty()
+                && chunk.other.is_empty()
+                && chunk.entities.is_empty()) =>
+        {
             SlotWrite::Chunk(chunk)
         }
         // A fresh void region holds only the chunks the area touches; the void generator
@@ -1691,6 +1695,10 @@ fn strip_orphan_block_entities(chunk: &ChunkToModify) -> FnvHashMap<String, Valu
     let mut other = chunk.other.clone();
     if let Some(Value::List(list)) = other.get_mut("block_entities") {
         list.retain(|be| block_entity_owned_by_block(chunk, be));
+    }
+    if !chunk.entities.is_empty() {
+        let entities = chunk.entities.iter().map(|e| Value::Compound(e.decode()));
+        other.insert("entities".to_string(), Value::List(entities.collect()));
     }
     other
 }

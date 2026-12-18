@@ -1343,9 +1343,37 @@ impl SectionMap {
 pub(crate) struct ChunkToModify {
     pub sections: SectionMap,
     pub other: FnvHashMap<String, Value>,
+    pub entities: Vec<PackedEntity>,
+}
+
+/// An entity kept as its NBT bytes until its region is written, a tenth of its compound's size.
+pub(crate) struct PackedEntity {
+    key: Option<(i32, i32, i32, super::java::EntityIdentity)>,
+    nbt: Box<[u8]>,
+}
+
+impl PackedEntity {
+    pub fn new(entity: std::collections::HashMap<String, Value>) -> Self {
+        let key = super::java::get_entity_coords(&entity);
+        let nbt = fastnbt::to_bytes(&Value::Compound(entity))
+            .expect("an entity compound always serialises")
+            .into_boxed_slice();
+        Self { key, nbt }
+    }
+
+    pub fn decode(&self) -> std::collections::HashMap<String, Value> {
+        match fastnbt::from_bytes(&self.nbt) {
+            Ok(Value::Compound(entity)) => entity,
+            _ => unreachable!("an entity's own bytes always read back"),
+        }
+    }
 }
 
 impl ChunkToModify {
+    pub fn decoded_entities(&self) -> Vec<std::collections::HashMap<String, Value>> {
+        self.entities.iter().map(PackedEntity::decode).collect()
+    }
+
     #[inline]
     pub fn get_block(&self, x: u8, y: i32, z: u8) -> Option<Block> {
         // Above the ceiling nothing was ever stored, and the section index would truncate.
@@ -2084,7 +2112,7 @@ impl WorldToModify {
                     }
                 }
 
-                Self::merge_chunk_lists(self_chunk, other_chunk.other);
+                Self::merge_chunk_lists(self_chunk, other_chunk.other, other_chunk.entities);
             }
         }
         touched.sort_unstable();
@@ -2115,11 +2143,27 @@ impl WorldToModify {
                 other_section,
             );
         }
-        Self::merge_chunk_lists(self_chunk, other_chunk.other);
+        Self::merge_chunk_lists(self_chunk, other_chunk.other, other_chunk.entities);
     }
 
     /// Append a tile chunk's entity lists (see `merges_as_list`); other keys are dropped.
-    fn merge_chunk_lists(self_chunk: &mut ChunkToModify, other: FnvHashMap<String, Value>) {
+    fn merge_chunk_lists(
+        self_chunk: &mut ChunkToModify,
+        other: FnvHashMap<String, Value>,
+        entities: Vec<PackedEntity>,
+    ) {
+        if self_chunk.entities.is_empty() {
+            self_chunk.entities = entities;
+        } else {
+            let mut seen: FnvHashSet<_> =
+                self_chunk.entities.iter().filter_map(|e| e.key).collect();
+            for entity in entities {
+                match entity.key {
+                    Some(key) if !seen.insert(key) => {}
+                    _ => self_chunk.entities.push(entity),
+                }
+            }
+        }
         for (key, value) in other {
             if !Self::merges_as_list(&key) {
                 continue;
@@ -2159,7 +2203,7 @@ impl WorldToModify {
                     other_section,
                 );
             }
-            Self::merge_chunk_lists(self_chunk, other_chunk.other);
+            Self::merge_chunk_lists(self_chunk, other_chunk.other, other_chunk.entities);
         }
     }
 
