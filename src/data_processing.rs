@@ -1184,6 +1184,20 @@ pub fn generate_world_with_options(
         elements.retain(|element| !args.road_detail.drops_element(element));
     }
 
+    // Streets a block below their sidewalks. A One World piece decides its streets from its own
+    // part of the map, which could disagree across a seam, so the pieces stay level.
+    let lowered_streets = args.lowered_streets
+        && one_world.is_none()
+        && args.units.one_world_unit.is_none()
+        && !args.hytale;
+    // Their curbs run straight where a street keeps to a grid line but for a block.
+    if lowered_streets {
+        let moved = crate::element_processing::street_grid::straighten_streets(&mut elements);
+        if moved > 0 {
+            println!("  Lowered streets: put {moved} street node(s) on their grid line");
+        }
+    }
+
     // Create editor with appropriate format
     let mut editor: WorldEditor = if options.format == WorldFormat::LuantiWorld {
         WorldEditor::new_luanti(
@@ -1604,13 +1618,6 @@ pub fn generate_world_with_options(
     // And the water it stops at, block for block.
     let water_areas = Arc::new(flood_fill_cache.collect_water_areas(&elements, &clip_bbox));
     editor.set_water_areas(Arc::clone(&water_areas));
-
-    // Streets a block below their sidewalks. A One World piece decides its streets from its own
-    // part of the map, which could disagree across a seam, so the pieces stay level.
-    let lowered_streets = args.lowered_streets
-        && one_world.is_none()
-        && args.units.one_world_unit.is_none()
-        && !args.hytale;
 
     // Before the road masks, which leave a bridge's ramps level.
     let bridge_outlines =

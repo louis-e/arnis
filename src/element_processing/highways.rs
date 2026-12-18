@@ -2498,6 +2498,12 @@ fn generate_highways_internal(
             // Where the kerb along a street drops: crossings, and driveways and alleys meeting it.
             let crossing_way = way.tags.get("highway").map(String::as_str) == Some("service")
                 || crosses_the_road(&way.tags);
+            // A footway crossing in the walkway grey is paved like the sidewalk it joins off
+            // the lanes, so its ends leave no dark patch on the sidewalk.
+            let paved_ends = is_walkway(highway_type)
+                && highway_type != "pedestrian"
+                && crosses_the_road(&way.tags)
+                && block_types == [GRAY_CONCRETE];
             // Only what drives on or crosses a sunk street is drawn down with it; sidewalks,
             // cycle tracks and driveways keep their level and leave its cells to it.
             let sinks_with_street = (is_carriageway(highway_type) && highway_type != "service")
@@ -3084,8 +3090,15 @@ fn generate_highways_internal(
                                     // Track paint goes over asphalt whichever was laid first.
                                     let race =
                                         race_paint.and_then(|p| p.at(race_deck, set_x, set_z));
-                                    let effective_block = race
-                                        .unwrap_or_else(|| paving_block(set_x, set_z, block_types));
+                                    let on_street = editor.on_carriageway(set_x, set_z)
+                                        || editor.on_sunk_street(set_x, set_z);
+                                    let palette = if paved_ends && !on_street {
+                                        SIDEWALK_PAVING
+                                    } else {
+                                        block_types
+                                    };
+                                    let effective_block =
+                                        race.unwrap_or_else(|| paving_block(set_x, set_z, palette));
                                     // The parking rows outside the lanes stop at a
                                     // sidewalk mapped alongside, whichever is built first.
                                     let parking_row = !square_stamp
@@ -7834,6 +7847,51 @@ mod tests {
             assert!(editor.check_for_block(102, 0, 52, Some(&[WHITE_CONCRETE])));
             assert!(editor.check_for_block(100, 0, 52, Some(&[BRICK])));
             assert!(!editor.check_for_block(100, 0, 52, Some(DEFAULT_ROAD_MIX)));
+        }
+    }
+
+    #[test]
+    fn a_crossing_in_asphalt_is_paved_like_the_sidewalk_off_the_lanes() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 100.0).unwrap();
+        let road = way_through(
+            1,
+            &[(10, 10, 50), (2, 100, 50), (11, 190, 50)],
+            &[("highway", "secondary")],
+        );
+        let crossing = way_through(
+            2,
+            &[(20, 100, 30), (2, 100, 50), (21, 100, 70)],
+            &[
+                ("highway", "footway"),
+                ("footway", "crossing"),
+                ("surface", "asphalt"),
+            ],
+        );
+        let elements = [&road, &crossing].map(|w| ProcessedElement::Way(w.clone()));
+        for order in [[road.clone(), crossing.clone()], [crossing, road]] {
+            let mut editor = test_editor(&xzbbox);
+            let coords = collect_road_and_carriageway_coords(
+                &elements,
+                &editor,
+                &xzbbox,
+                1.0,
+                Default::default(),
+                &CoordinateBitmap::new_empty(),
+                false,
+                None,
+            );
+            let lanes = std::sync::Arc::new(coords.carriageways);
+            editor.set_carriageway(std::sync::Arc::clone(&lanes));
+            build_marked_ways(&mut editor, &order);
+            let ends: Vec<i32> = (30..=70).filter(|&z| !lanes.contains(100, z)).collect();
+            assert!(!ends.is_empty());
+            for z in ends {
+                assert!(
+                    editor.check_for_block(100, 0, z, Some(SIDEWALK_PAVING)),
+                    "z={z}"
+                );
+            }
+            assert!(!(30..=70).any(|z| editor.check_for_block(100, 0, z, Some(&[GRAY_CONCRETE]))));
         }
     }
 
