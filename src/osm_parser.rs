@@ -1356,7 +1356,8 @@ pub fn parse_osm_data(
         if !seen_ways.insert(element.id) {
             continue;
         }
-        let mut nodes: Vec<ProcessedNode> = vec![];
+        let mut nodes: Vec<ProcessedNode> =
+            Vec::with_capacity(element.nodes.as_ref().map_or(0, Vec::len));
         if let Some(node_ids) = &element.nodes {
             let before = unresolved_node_refs;
             for &node_id in node_ids {
