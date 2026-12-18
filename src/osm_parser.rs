@@ -1426,6 +1426,7 @@ pub fn parse_osm_data(
             }
             if unresolved_node_refs > before {
                 ways_missing_nodes += 1;
+                nodes.shrink_to_fit();
             }
         }
 
