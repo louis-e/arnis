@@ -134,8 +134,8 @@ pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
     };
     for i in lo..=hi {
         let (x, z) = cell(i);
-        // Lights mirror about the middle, and a link holds the string at each end.
-        if (i - lo).min(hi - i) % 2 == 1 {
+        // Lights mirror about the middle of the whole span, so tiles that start a cell apart agree.
+        if i.min(len - i) % 2 == 1 {
             let rod = with_props(END_ROD, &[("facing", facing)]);
             ed.set_block_with_properties_absolute(rod, x, y, z, None, None);
         } else {
@@ -254,8 +254,8 @@ mod tests {
         draw_span(&mut ed, &ACROSS);
         let links = hung(&ed);
         assert_eq!(
-            (links[0].2, links[1].2),
-            (STONE_BRICKS, CHAIN_Z),
+            (links[0].2, links[1].2, links[2].2),
+            (STONE_BRICKS, END_ROD, CHAIN_Z),
             "{links:?}"
         );
         assert_eq!(links.len(), 15);

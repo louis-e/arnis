@@ -8751,7 +8751,7 @@ struct PartyRing {
     walls: i32,
     /// The building's way, and its relation for a multipolygon's ring.
     owners: [u64; 2],
-    /// A garage, carport, shed or roof on posts, not a multi-storey car park.
+    /// A garage, carport or shed, not a multi-storey car park.
     outbuilding: bool,
     /// A roof on posts, which covers no wall however tall.
     canopy: bool,
@@ -8911,7 +8911,10 @@ impl PartyTops {
 
     /// The highest top of the buildings other than `own` standing on (x, z), if any.
     pub fn top_at(&self, x: i32, z: i32, own: u64) -> Option<i32> {
-        self.rings_at(x, z, own).map(|r| r.top).max()
+        self.rings_at(x, z, own)
+            .filter(|r| !r.canopy)
+            .map(|r| r.top)
+            .max()
     }
 
     /// The highest walls, without their roof, of the buildings other than `own` on (x, z).

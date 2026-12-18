@@ -903,7 +903,7 @@ fn a_steep_tile_roof_shows_one_tile() {
         BASE - 1,
         8,
         &RoofMembrane::uniform(SMOOTH_STONE),
-        BRICK,
+        STONE_BRICKS,
         None,
         Some(RED_TERRACOTTA),
         RoofType::Gabled,

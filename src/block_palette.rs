@@ -334,7 +334,7 @@ pub fn roof_block_for_color(color: RGBTuple, rng: &mut impl Rng) -> Block {
 pub(crate) fn all_building_palette_blocks() -> Vec<Block> {
     PALETTE
         .iter()
-        .filter(|(_, _, f)| f & (USE_WALL | USE_ROOF | USE_FACADE) != 0)
+        .filter(|(_, _, f)| f & (USE_WALL | USE_ROOF | USE_FACADE | USE_PAINT) != 0)
         .map(|(_, b, _)| *b)
         .collect()
 }
