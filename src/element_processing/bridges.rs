@@ -11,6 +11,7 @@ use crate::element_processing::highways::{
 use crate::element_processing::railways;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 use crate::world_editor::WorldEditor;
+use fnv::{FnvHashMap, FnvHashSet};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -1666,17 +1667,17 @@ struct DeckSpan {
 
 // (x, z) -> deck Y for every cell on a bridge surface footprint.
 pub struct BridgeSurfaceMap {
-    cells: HashMap<(i32, i32), DeckSpan>,
+    cells: FnvHashMap<(i32, i32), DeckSpan>,
     // Columns under a deck with a road or track at grade.
-    grade_crossings: HashSet<(i32, i32)>,
+    grade_crossings: FnvHashSet<(i32, i32)>,
     // Lowest rail viaduct deck Y per column.
-    rail_decks: HashMap<(i32, i32), i32>,
+    rail_decks: FnvHashMap<(i32, i32), i32>,
     // Rail viaduct centerline cells: (way id, deck Y).
-    rail_tracks: HashMap<(i32, i32), (u64, i32)>,
+    rail_tracks: FnvHashMap<(i32, i32), (u64, i32)>,
     // Railings, fills and piers of each structure, by the member way that draws them.
     parts: HashMap<u64, DeckParts>,
     // Cells the railings round the decks stand on, with their curb Y.
-    railings: HashMap<(i32, i32), i32>,
+    railings: FnvHashMap<(i32, i32), i32>,
 }
 
 impl BridgeSurfaceMap {
@@ -1744,12 +1745,12 @@ impl BridgeSurfaceMap {
     #[cfg(test)]
     pub(crate) fn empty() -> Self {
         Self {
-            cells: HashMap::new(),
-            grade_crossings: HashSet::new(),
-            rail_decks: HashMap::new(),
-            rail_tracks: HashMap::new(),
+            cells: FnvHashMap::default(),
+            grade_crossings: FnvHashSet::default(),
+            rail_decks: FnvHashMap::default(),
+            rail_tracks: FnvHashMap::default(),
             parts: HashMap::new(),
-            railings: HashMap::new(),
+            railings: FnvHashMap::default(),
         }
     }
 
@@ -1836,7 +1837,7 @@ impl BridgeSurfaceMap {
         structures: &BridgeStructureMap,
         scale: f64,
     ) -> Self {
-        let mut cells: HashMap<(i32, i32), DeckSpan> = HashMap::new();
+        let mut cells: FnvHashMap<(i32, i32), DeckSpan> = FnvHashMap::default();
         for elem in elements {
             let ProcessedElement::Way(way) = elem else {
                 continue;
@@ -1885,7 +1886,7 @@ impl BridgeSurfaceMap {
                 _ => None,
             })
         };
-        let mut rail_tracks: HashMap<(i32, i32), (u64, i32)> = HashMap::new();
+        let mut rail_tracks: FnvHashMap<(i32, i32), (u64, i32)> = FnvHashMap::default();
         for (way, deck) in own_rail_decks() {
             let path = railways::build_smoothed_centerline(way);
             for (&cell, &y) in path.iter().zip(&deck.ys) {
@@ -1894,14 +1895,14 @@ impl BridgeSurfaceMap {
         }
         let mut map = Self {
             cells,
-            grade_crossings: HashSet::new(),
-            rail_decks: HashMap::new(),
+            grade_crossings: FnvHashSet::default(),
+            rail_decks: FnvHashMap::default(),
             rail_tracks,
             parts: HashMap::new(),
-            railings: HashMap::new(),
+            railings: FnvHashMap::default(),
         };
         // The footprint the renderer lays, gaps to joined tracks included.
-        let mut rail_decks: HashMap<(i32, i32), i32> = HashMap::new();
+        let mut rail_decks: FnvHashMap<(i32, i32), i32> = FnvHashMap::default();
         for (way, deck) in own_rail_decks() {
             for (cell, y) in railways::rail_deck_footprint(&map, way, &deck.ys) {
                 let low = rail_decks.entry(cell).or_insert(y);
@@ -1910,12 +1911,12 @@ impl BridgeSurfaceMap {
         }
         let cells = &map.cells;
 
-        let mut grade_crossings: HashSet<(i32, i32)> = HashSet::new();
+        let mut grade_crossings: FnvHashSet<(i32, i32)> = FnvHashSet::default();
         if !cells.is_empty() || !rail_decks.is_empty() {
             // Coarse occupancy so ways nowhere near a deck skip the per-cell stamping.
             let sheltered =
                 |x: i32, z: i32| cells.contains_key(&(x, z)) || rail_decks.contains_key(&(x, z));
-            let mut buckets: HashSet<(i32, i32)> = HashSet::new();
+            let mut buckets: FnvHashSet<(i32, i32)> = FnvHashSet::default();
             for &(x, z) in cells.keys().chain(rail_decks.keys()) {
                 buckets.insert((
                     x.div_euclid(OBSTACLE_GRID_CELL),
