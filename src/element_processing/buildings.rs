@@ -6799,12 +6799,7 @@ pub(crate) const WALL_MATERIAL_KEYS: [&str; 4] = [
 fn wall_tags_mapped(tags: &HashMap<String, String>) -> bool {
     WALL_MATERIAL_KEYS
         .iter()
-        .chain(&[
-            "building:cladding",
-            "building:colour",
-            "building:facade:colour",
-            "colour",
-        ])
+        .chain(&["building:cladding", "building:colour", "colour"])
         .any(|k| tags.contains_key(*k))
 }
 
@@ -6854,7 +6849,6 @@ fn determine_wall_block_from_tags(
     let colour = element
         .tags
         .get("building:colour")
-        .or_else(|| element.tags.get("building:facade:colour"))
         .or_else(|| element.tags.get("colour"));
     if let Some(building_colour) = colour {
         if let Some(rgb) = color_text_to_rgb_tuple(building_colour) {
@@ -8833,16 +8827,32 @@ impl PartyTops {
                 [i32::MAX, i32::MAX, i32::MIN, i32::MIN],
                 |[x0, z0, x1, z1], &(x, z)| [x0.min(x), z0.min(z), x1.max(x), z1.max(z)],
             );
-            // An unmapped pitched roof may rise by half its short side, or by the storeys mapped in it.
-            let roof = if tags.get("roof:shape").is_some_and(|s| s == "flat") {
-                3.0
-            } else {
-                let short = f64::from((bbox[2] - bbox[0]).min(bbox[3] - bbox[1]));
-                let attic = tags
-                    .get("roof:levels")
-                    .and_then(|l| l.trim().parse::<f64>().ok())
-                    .map_or(0.0, |l| l.clamp(0.0, 4.0) * 4.0 + 1.0);
-                (short / 2.0 / scale.max(0.01)).clamp(3.0, 14.0).max(attic)
+            // A mapped roof by its height; an unmapped one may rise by half the short side, within
+            // what the generator builds on such walls, or by the storeys mapped in it.
+            let (_, shape, roof_height) = roof_tags(tags);
+            let (w_m, l_m) = (
+                f64::from(bbox[2] - bbox[0]) / scale.max(0.01),
+                f64::from(bbox[3] - bbox[1]) / scale.max(0.01),
+            );
+            let roof = match roof_on_walls(shape, roof_height) {
+                RoofAbove::None => 3.0,
+                RoofAbove::Mapped(rise) => rise.max(3.0),
+                RoofAbove::Free(shape) => {
+                    let most = free_roof_rise_m(tags, shape, w_m, l_m, walls);
+                    let attic = tags
+                        .get("roof:levels")
+                        .and_then(|l| l.trim().parse::<f64>().ok())
+                        .map_or(0.0, |l| l.clamp(0.0, 4.0) * 4.0 + 1.0);
+                    let round = matches!(
+                        shape,
+                        Some(RoofType::Dome | RoofType::Cone | RoofType::Onion)
+                    );
+                    if round || tags.contains_key("roof:angle") {
+                        most.max(3.0)
+                    } else {
+                        (w_m.min(l_m) / 2.0).min(most).clamp(3.0, 14.0).max(attic)
+                    }
+                }
             };
             let metres = match parse_building_height_tag(tags) {
                 // Storeys that set the walls put the roof on them, maybe over the height.
@@ -13686,13 +13696,13 @@ fn roof_family_for_colour(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
     }
 }
 
-/// Roof for a grey `roof:colour`, by lightness, zinc and light stone only for sheet; None for a tinted colour.
+/// Roof for a grey `roof:colour`, by lightness, zinc only for sheet; None for a tinted colour.
 fn grey_roof(rgb: (u8, u8, u8), sheet: bool) -> Option<Block> {
     let (l, a, b) = crate::colors::oklab_components(&rgb);
     (a.hypot(b) < 0.035).then_some(if l >= 0.93 {
         // White is white, on quartz stairs; a light grey the palest stone with stairs of its own.
         WHITE_CONCRETE
-    } else if l >= 0.78 && sheet {
+    } else if l >= 0.78 {
         POLISHED_DIORITE
     } else if l >= 0.55 && sheet {
         ZINC
@@ -36612,6 +36622,18 @@ mod facade_integration_tests {
         for light in ["lightgrey", "#dddddd", "silver"] {
             assert_eq!(roof(light), POLISHED_DIORITE, "{light}");
         }
+        // Tile in a pale grey is pale too, not slate with a jump to white.
+        let tile = |colour: &str| {
+            let tags: HashMap<String, String> =
+                [("roof:colour", colour), ("roof:material", "roof_tiles")]
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
+            tagged_roof_block(&tags, true, None, &mut element_rng(1)).unwrap()
+        };
+        assert_eq!(tile("white"), WHITE_CONCRETE);
+        assert_eq!(tile("lightgrey"), POLISHED_DIORITE);
+        assert_eq!(tile("grey"), SLATE);
         assert_eq!(roof("grey"), ZINC);
         assert_eq!(roof("darkgrey"), SLATE);
         assert_eq!(roof("black"), GLAZED_BLACK);
@@ -36653,6 +36675,20 @@ mod facade_integration_tests {
         ];
         let (top, walls) = top_of(attic);
         assert_eq!(top - walls, 13);
+        // A mapped roof:height stands; a low shed's roof stays within what its walls carry.
+        let mapped = &[
+            ("building", "apartments"),
+            ("building:levels", "3"),
+            ("roof:shape", "gabled"),
+            ("roof:height", "11"),
+        ];
+        let (top, walls) = top_of(mapped);
+        assert_eq!(top - walls, 11);
+        let (top, walls) = top_of(&[("building", "retail"), ("building:levels", "1")]);
+        assert!(
+            top - walls < 7 && top - walls <= walls,
+            "{top} over {walls}"
+        );
     }
 
     // The walls and tops of buildings whose mapped storeys change their mapped height.

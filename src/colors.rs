@@ -57,10 +57,14 @@ fn bare_hex_color_to_rgb_tuple(text: &str) -> Option<RGBTuple> {
     if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
+    let front = digits.len() == 8 && digits[..2].eq_ignore_ascii_case("ff");
+    let back = digits.len() == 8 && digits[6..].eq_ignore_ascii_case("ff");
+    // With its sign the alpha is at the back, as in CSS; bare, at the front.
     let rgb = match (digits.len(), text.starts_with('#')) {
         (6, false) => digits,
-        (8, _) if digits[..2].eq_ignore_ascii_case("ff") => &digits[2..],
-        (8, _) if digits[6..].eq_ignore_ascii_case("ff") => &digits[..6],
+        (8, true) if back => &digits[..6],
+        (8, _) if front => &digits[2..],
+        (8, _) if back => &digits[..6],
         _ => return None,
     };
     full_hex_color_to_rgb_tuple(&format!("#{rgb}"))
@@ -302,10 +306,17 @@ mod tests {
             ("#cdc4bcff", (0xcd, 0xc4, 0xbc)),
             ("#C67D5B", (0xc6, 0x7d, 0x5b)),
             ("#fff", (255, 255, 255)),
+            ("#ffcc00ff", (255, 204, 0)),
+            ("ffffcc00", (255, 204, 0)),
+            ("brown", (128, 64, 0)),
+            ("orange", (255, 128, 0)),
         ] {
             assert_eq!(color_text_to_rgb_tuple(text), Some(rgb), "{text}");
         }
         for text in [
+            "",
+            "#",
+            "gr\u{fc}n",
             "yes",
             "rot orange",
             "12345",

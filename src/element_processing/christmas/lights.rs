@@ -270,6 +270,7 @@ mod tests {
         ed.set_block_absolute(GLASS, 10, ground + 9, 16, None, Some(&[]));
         draw_span(&mut ed, &ACROSS);
         let links = hung(&ed);
+        assert_eq!(links.len(), 15);
         assert!(links.iter().all(|&(y, _, _)| y == ground + 8), "{links:?}");
         // No front to hold it on one side: no string.
         let mut ed = street(&xzbbox);

@@ -1001,4 +1001,11 @@ fn an_attic_sets_the_pitch_only_over_one_pitch() {
         .collect();
     let cut_ring = [(10, 10), (39, 10), (39, 15), (15, 39), (10, 39)];
     assert_eq!(tops(&cut_ring, &cut, Some(7)), tops(&cut_ring, &cut, None));
+    // A corner nicked off leaves a rectangle to pitch, as it would turned.
+    let nicked: Vec<(i32, i32)> = rect_cells(10, 10, 20, 10)
+        .into_iter()
+        .filter(|&(x, z)| x + z <= 44)
+        .collect();
+    let nicked_ring = [(10, 10), (29, 10), (29, 15), (25, 19), (10, 19)];
+    assert_eq!(rise(&tops(&nicked_ring, &nicked, Some(7))), 7);
 }
