@@ -96,12 +96,32 @@ struct TiledBits {
 }
 
 impl TiledBits {
+    #[cfg(test)]
     fn set(&mut self, x: i32, z: i32) {
         let tile = self
             .tiles
             .entry((x >> 6, z >> 6))
             .or_insert_with(|| Box::new([0; 64]));
         tile[(z & 63) as usize] |= 1 << (x & 63);
+    }
+
+    /// Marks `x0..=x1` in row `z` with one tile lookup per tile.
+    fn set_span(&mut self, x0: i32, x1: i32, z: i32) {
+        let mut x = x0;
+        while x <= x1 {
+            let last = (x | 63).min(x1);
+            let tile = self
+                .tiles
+                .entry((x >> 6, z >> 6))
+                .or_insert_with(|| Box::new([0; 64]));
+            let n = last - x + 1;
+            let bits = if n == 64 { u64::MAX } else { (1u64 << n) - 1 };
+            tile[(z & 63) as usize] |= bits << (x & 63);
+            if last == i32::MAX {
+                break;
+            }
+            x = last + 1;
+        }
     }
 
     fn contains(&self, x: i32, z: i32) -> bool {
@@ -114,10 +134,8 @@ impl TiledBits {
     fn stamp_line(&mut self, nodes: &[crate::osm_parser::ProcessedNode], r: i32) {
         for pair in nodes.windows(2) {
             for (x, _, z) in bresenham_line(pair[0].x, 0, pair[0].z, pair[1].x, 0, pair[1].z) {
-                for dx in -r..=r {
-                    for dz in -r..=r {
-                        self.set(x + dx, z + dz);
-                    }
+                for dz in -r..=r {
+                    self.set_span(x - r, x + r, z + dz);
                 }
             }
         }
@@ -142,9 +160,7 @@ impl TiledBits {
                 .collect();
             xs.sort_by(f64::total_cmp);
             for [from, to] in xs.as_chunks::<2>().0 {
-                for x in from.ceil() as i32..=to.floor() as i32 {
-                    self.set(x, z);
-                }
+                self.set_span(from.ceil() as i32, to.floor() as i32, z);
             }
         }
     }
@@ -1099,6 +1115,24 @@ mod tests {
         bitmap_with_rect, rect_way, test_editor,
     };
     use crate::floodfill_cache::FloodFillCache;
+
+    #[test]
+    fn spans_mark_what_cells_mark() {
+        for (x0, x1) in [(-130, -60), (-1, 0), (5, 5), (60, 200), (-64, 63), (3, 2)] {
+            let (mut spans, mut cells) = (TiledBits::default(), TiledBits::default());
+            spans.set_span(x0, x1, -7);
+            for x in x0..=x1 {
+                cells.set(x, -7);
+            }
+            for x in -200..=260 {
+                assert_eq!(
+                    spans.contains(x, -7),
+                    cells.contains(x, -7),
+                    "{x} in {x0}..={x1}"
+                );
+            }
+        }
+    }
 
     fn own_cells_rect(x0: i32, z0: i32, x1: i32, z1: i32) -> FnvHashSet<(i32, i32)> {
         let mut set = FnvHashSet::default();
