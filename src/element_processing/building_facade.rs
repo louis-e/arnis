@@ -325,18 +325,6 @@ pub struct ColumnFacade {
 }
 
 impl ColumnFacade {
-    /// Whether the party neighbour covers this column at row `h`, rounded up to whole storeys of
-    /// `cycle` rows from `start` so no window is cut short.
-    #[inline]
-    pub fn party_at(self, h: i32, start: i32, cycle: i32) -> bool {
-        if !self.party || self.party_top == i32::MAX {
-            return self.party;
-        }
-        let cycle = cycle.max(1);
-        let storeys = (self.party_top - start + cycle).div_euclid(cycle).max(0);
-        h <= start + storeys * cycle
-    }
-
     /// A party column covered all the way up, which never takes a window.
     #[inline]
     pub fn party_throughout(self) -> bool {
@@ -742,6 +730,10 @@ pub fn compute_stepped_facade_plan(
             (element.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f64 / (1u64 << 24) as f64;
         roll < ctx.party_tops.window_share
     };
+    let own_walls = element
+        .nodes
+        .first()
+        .and_then(|n| ctx.party_tops.own_walls(n.x, n.z, element.id));
     let mut segment_columns: Vec<Vec<(i32, i32)>> = Vec::new();
 
     let mut previous_node: Option<(i32, i32)> = None;
@@ -763,13 +755,17 @@ pub fn compute_stepped_facade_plan(
                 .collect();
 
             // Party detection: outward cells at depth 1-2 belonging to a
-            // foreign footprint.
+            // foreign footprint. A lower garage, carport or shed, or a roof on posts, is none.
             let mut party_cols = 0usize;
             for &(bx, bz) in &points {
                 let neighbours: Vec<(i32, i32)> = (1..=2)
                     .map(|d| (bx + nx * d, bz + nz * d))
                     .filter(|c| {
-                        ctx.building_footprints.contains(c.0, c.1) && !own_cells.contains(c)
+                        ctx.building_footprints.contains(c.0, c.1)
+                            && !own_cells.contains(c)
+                            && !ctx
+                                .party_tops
+                                .outbuildings_at(c.0, c.1, element.id, own_walls, scale)
                     })
                     .collect();
                 if !neighbours.is_empty() {
@@ -1488,6 +1484,77 @@ mod tests {
         let plan = compute_facade_plan(&way, &fx.ctx(&road, &footprints), 1.0, &own_with_mate);
         assert_ne!(seg_class(&plan, 1), FacadeClass::Party);
         assert!(!plan.is_party(40, 26));
+    }
+
+    #[test]
+    fn outbuildings_and_open_roofs_make_no_party_wall() {
+        use crate::element_processing::buildings::PartyTops;
+        use crate::osm_parser::ProcessedElement;
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let no_road = CoordinateBitmap::new(&xz);
+        let flats = [("building", "apartments"), ("building:levels", "3")];
+        let way = rect_way(1, 20, 20, 32, 40, &flats);
+        let mut footprints = CoordinateBitmap::new(&xz);
+        for (x0, z0, x1, z1) in [
+            (20, 20, 32, 40),
+            (32, 20, 34, 40),
+            (20, 12, 32, 19),
+            (8, 20, 19, 40),
+            (20, 41, 32, 50),
+        ] {
+            for x in x0..=x1 {
+                for z in z0..=z1 {
+                    footprints.set(x, z);
+                }
+            }
+        }
+        let fx = Fixtures::new();
+        // An access gallery's roof east, `north` north, flats as tall west, a lower house south.
+        let plan_beside = |north: &[(&str, &str)]| {
+            let elements: Vec<ProcessedElement> = [
+                way.clone(),
+                rect_way(2, 32, 20, 34, 40, &[("building", "roof")]),
+                rect_way(3, 20, 12, 32, 19, north),
+                rect_way(4, 8, 20, 19, 40, &flats),
+                rect_way(
+                    5,
+                    20,
+                    41,
+                    32,
+                    50,
+                    &[("building", "house"), ("building:levels", "1")],
+                ),
+            ]
+            .into_iter()
+            .map(ProcessedElement::Way)
+            .collect();
+            let tops = PartyTops::build(&elements, &footprints, &Default::default(), 1.0, 0.3);
+            let ctx = BuildingContext {
+                party_tops: &tops,
+                ..fx.ctx(&no_road, &footprints)
+            };
+            compute_facade_plan(&way, &ctx, 1.0, &own_cells_rect(20, 20, 32, 40))
+        };
+        let plan = plan_beside(&[("building", "carport"), ("building:levels", "1")]);
+        assert_ne!(
+            seg_class(&plan, 0),
+            FacadeClass::Party,
+            "beside the carport"
+        );
+        assert!(!plan.is_party(26, 20));
+        assert_ne!(
+            seg_class(&plan, 1),
+            FacadeClass::Party,
+            "beside the open roof"
+        );
+        assert!(!plan.is_party(32, 30));
+        assert_eq!(seg_class(&plan, 3), FacadeClass::Party);
+        assert!(plan.is_party(20, 30));
+        // A lower house is still a neighbour, whose fire wall may stay blank.
+        assert_eq!(seg_class(&plan, 2), FacadeClass::Party);
+        // So is a multi-storey car park mapped as a garage.
+        let plan = plan_beside(&[("building", "garage"), ("parking", "multi-storey")]);
+        assert_eq!(seg_class(&plan, 0), FacadeClass::Party);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Strings of lights across a street, hung from the house fronts on either side.
 
 use crate::block_definitions::*;
-use crate::element_processing::structure_kit::{line_cells, with_props};
+use crate::element_processing::connected_blocks::whole_block;
+use crate::element_processing::structure_kit::with_props;
 use crate::floodfill_cache::CoordinateBitmap;
 use crate::osm_parser::ProcessedNode;
 use crate::world_editor::WorldEditor;
@@ -91,104 +92,60 @@ fn span_at(
     })
 }
 
-/// Hangs a sagging string of lanterns between the walls, with a star in the middle.
+/// Stretches a level string of lights between the walls: chain links with a small light in every other one.
 pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
     let ground = ed
         .get_ground_level(span.a.0, span.a.1)
         .max(ed.get_ground_level(span.b.0, span.b.1));
-    let wall_at = |ed: &WorldEditor, end: (i32, i32), into: (i32, i32), y: i32| {
-        ed.get_block_absolute(end.0 + into.0, y, end.1 + into.1)
-            .is_some_and(|b| b != AIR)
+    let step = (
+        (span.b.0 - span.a.0).signum(),
+        (span.b.1 - span.a.1).signum(),
+    );
+    let len = (span.a.0 - span.b.0).abs() + (span.a.1 - span.b.1).abs();
+    let cell = |i: i32| (span.a.0 + step.0 * i, span.a.1 + step.1 * i);
+    let solid = |ed: &WorldEditor, (x, z): (i32, i32), y: i32| {
+        ed.get_block_absolute(x, y, z)
+            .is_some_and(|b| b != AIR && !b.name().ends_with("_leaves"))
     };
-    let Some(y) = (ground + 6..=ground + 9)
+    // A string is tied to masonry, not to a window's glass or a shutter.
+    let holds = |ed: &WorldEditor, (x, z): (i32, i32), y: i32| {
+        ed.get_block_absolute(x, y, z)
+            .is_some_and(|b| b != AIR && whole_block(b) && !b.name().contains("glass"))
+    };
+    let wall_a = (span.a.0 + span.into_a.0, span.a.1 + span.into_a.1);
+    let wall_b = (span.b.0 + span.into_b.0, span.b.1 + span.into_b.1);
+    // The run of a row, from what stands out of either front (a sill, a balcony) to the other.
+    let run = |ed: &WorldEditor, y: i32| {
+        if !holds(ed, wall_a, y) || !holds(ed, wall_b, y) {
+            return None;
+        }
+        let lo = (0..=2.min(len)).find(|&i| !solid(ed, cell(i), y))?;
+        let hi = (len - 2.min(len)..=len)
+            .rev()
+            .find(|&i| !solid(ed, cell(i), y))?;
+        (hi - lo >= 2).then_some((lo, hi))
+    };
+    // Level, since links a row apart do not meet. The row hangs on the fronts alone, which every
+    // tile sees alike; a crown or a lamp in the way, known to one tile only, just hides a link.
+    let Some((y, (lo, hi))) = (ground + 6..=ground + 9)
         .rev()
-        .find(|&y| wall_at(ed, span.a, span.into_a, y) && wall_at(ed, span.b, span.into_b, y))
+        .find_map(|y| run(ed, y).map(|r| (y, r)))
     else {
         return;
     };
-    let len = ((span.a.0 - span.b.0).abs() + (span.a.1 - span.b.1).abs()) as f64;
-    // Lanterns keep three blocks of headroom.
-    let sag = if len > 12.0 && y >= ground + 7 {
-        2.0
+    let (link, facing) = if step.0 != 0 {
+        (CHAIN_X, "east")
     } else {
-        1.0
+        (CHAIN_Z, "south")
     };
-    let point = |t: f64| {
-        [
-            span.a.0 as f64 + 0.5 + (span.b.0 - span.a.0) as f64 * t,
-            y as f64 + 0.5 - sag * 4.0 * t * (1.0 - t),
-            span.a.1 as f64 + 0.5 + (span.b.1 - span.a.1) as f64 * t,
-        ]
-    };
-    let pieces = 8;
-    let mut cells: Vec<((i32, i32, i32), u8)> = Vec::new();
-    for i in 0..pieces {
-        let p = point(i as f64 / pieces as f64);
-        let q = point((i + 1) as f64 / pieces as f64);
-        for c in line_cells(p, q) {
-            if cells.last().is_none_or(|l| l.0 != c.0) {
-                cells.push(c);
-            }
-        }
-    }
-    // A small star hangs from the middle of the string, lanterns from the rest of it.
-    let middle = (0..cells.len())
-        .filter(|&i| cells[i].1 != 1)
-        .min_by_key(|&i| i.abs_diff(cells.len() / 2))
-        .unwrap_or(0);
-    let along = if span.into_a.0 != 0 {
-        [((1, 0), "east"), ((-1, 0), "west")]
-    } else {
-        [((0, 1), "south"), ((0, -1), "north")]
-    };
-    // A lantern hangs from an upright link, which carries it as a sideways one cannot.
-    let mut hangs: Vec<usize> = Vec::new();
-    let mut links = 0;
-    for (i, &(_, axis)) in cells.iter().enumerate() {
-        if axis != 1 {
-            links += 1;
-            if i == middle && len >= 6.0 || links % 3 == 2 && i.abs_diff(middle) > 2 {
-                hangs.push(i);
-            }
-        }
-    }
-    for (i, &((x, cy, z), axis)) in cells.iter().enumerate() {
-        let hang = hangs.contains(&i);
-        let chain = match axis {
-            _ if hang => CHAIN_Y,
-            1 => CHAIN_Y,
-            2 => CHAIN_Z,
-            _ => CHAIN_X,
-        };
-        ed.set_block_absolute(chain, x, cy, z, None, None);
-        // Where a crown or a sign took the link, nothing hangs.
-        if !hang || ed.get_block_absolute(x, cy, z) != Some(CHAIN_Y) {
-            continue;
-        }
-        ed.set_block_with_properties_absolute(
-            with_props(LANTERN, &[("hanging", "true")]),
-            x,
-            cy - 1,
-            z,
-            None,
-            None,
-        );
-        // The middle one is a star: rods out either way along the string, and one below.
-        if i == middle {
-            let rod = |facing| with_props(END_ROD, &[("facing", facing)]);
-            for ((dx, dz), facing) in along {
-                ed.set_block_with_properties_absolute(
-                    rod(facing),
-                    x + dx,
-                    cy - 1,
-                    z + dz,
-                    None,
-                    None,
-                );
-            }
-            if cy - 2 >= ground + 4 {
-                ed.set_block_with_properties_absolute(rod("down"), x, cy - 2, z, None, None);
-            }
+    for i in lo..=hi {
+        let (x, z) = cell(i);
+        // Lights mirror about the middle of the whole span, so tiles that start a cell apart agree.
+        if i.min(len - i) % 2 == 1 {
+            let rod = with_props(END_ROD, &[("facing", facing)]);
+            ed.set_block_with_properties_absolute(rod, x, y, z, None, None);
+        } else {
+            ed.set_block_absolute(link, x, y, z, None, None);
         }
     }
 }
@@ -237,74 +194,91 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_string_leaves_headroom_and_carries_a_star() {
-        let xzbbox = XZBBox::rect_from_min_max(0, 0, 30, 30).unwrap();
-        let mut ed = crate::element_processing::building_test_support::test_editor(&xzbbox);
+    fn street(xzbbox: &XZBBox) -> WorldEditor<'_> {
+        let mut ed = crate::element_processing::building_test_support::test_editor(xzbbox);
         for y in 1..=12 {
             for x in 0..=30 {
                 ed.set_block_absolute(STONE_BRICKS, x, y, 0, None, None);
                 ed.set_block_absolute(STONE_BRICKS, x, y, 16, None, None);
             }
         }
-        let span = Span {
-            a: (10, 1),
-            b: (10, 15),
-            into_a: (0, -1),
-            into_b: (0, 1),
-        };
-        draw_span(&mut ed, &span);
+        ed
+    }
+
+    const ACROSS: Span = Span {
+        a: (10, 1),
+        b: (10, 15),
+        into_a: (0, -1),
+        into_b: (0, 1),
+    };
+
+    fn hung(ed: &WorldEditor) -> Vec<(i32, i32, Block)> {
         let ground = ed.get_ground_level(10, 8);
-        let hung: Vec<(i32, Block)> = (1..15)
+        (1..16)
             .flat_map(|z| (ground + 1..=ground + 12).map(move |y| (y, z)))
-            .filter_map(|(y, z)| ed.get_block_absolute(10, y, z).map(|b| (y, b)))
-            .filter(|&(_, b)| b != AIR)
-            .collect();
-        assert!(hung.iter().any(|&(_, b)| b == END_ROD), "{hung:?}");
-        assert!(!hung.iter().any(|&(_, b)| b == GLOWSTONE), "{hung:?}");
-        assert!(hung.iter().any(|&(_, b)| b == LANTERN), "{hung:?}");
-        let lowest = hung.iter().map(|&(y, _)| y).min().unwrap();
-        assert!(lowest >= ground + 4, "{lowest} over ground {ground}");
-        // Each lantern hangs from an upright link, which holds it through a block update.
-        assert!(super::super::stalls::tests::all_hang_safely(&ed, (10, 0, 10, 16)) >= 2);
+            .filter_map(|(y, z)| ed.get_block_absolute(10, y, z).map(|b| (y, z, b)))
+            .filter(|&(_, _, b)| b != AIR)
+            .collect()
     }
 
     #[test]
-    fn a_crown_in_the_string_carries_no_lantern() {
+    fn a_string_runs_level_from_wall_to_wall_with_lights() {
         let xzbbox = XZBBox::rect_from_min_max(0, 0, 30, 30).unwrap();
-        let street = || {
-            let mut ed = crate::element_processing::building_test_support::test_editor(&xzbbox);
-            for y in 1..=12 {
-                for x in 0..=30 {
-                    ed.set_block_absolute(STONE_BRICKS, x, y, 0, None, None);
-                    ed.set_block_absolute(STONE_BRICKS, x, y, 16, None, None);
-                }
-            }
-            ed
-        };
-        let span = Span {
-            a: (10, 1),
-            b: (10, 15),
-            into_a: (0, -1),
-            into_b: (0, 1),
-        };
-        let mut bare = street();
-        draw_span(&mut bare, &span);
-        let links: Vec<(i32, i32)> = (1..16)
-            .flat_map(|z| (1..14).map(move |y| (y, z)))
-            .filter(|&(y, z)| bare.get_block_absolute(10, y - 1, z) == Some(LANTERN))
-            .collect();
-        assert!(links.len() >= 2, "{links:?}");
-        // Leaves take the links the lanterns hung from.
-        let mut ed = street();
-        for &(y, z) in &links {
-            ed.set_block_absolute(OAK_LEAVES, 10, y, z, None, None);
-        }
-        draw_span(&mut ed, &span);
+        let mut ed = street(&xzbbox);
+        draw_span(&mut ed, &ACROSS);
+        let ground = ed.get_ground_level(10, 8);
+        let hung = hung(&ed);
+        // One row, every cell of it filled: no link hangs apart from the next.
+        let y = hung[0].0;
+        assert!(y >= ground + 6, "{y} over ground {ground}");
+        assert!(hung.iter().all(|&(hy, _, _)| hy == y), "{hung:?}");
+        let cells: Vec<i32> = hung.iter().map(|&(_, z, _)| z).collect();
+        assert_eq!(cells, (1..=15).collect::<Vec<_>>(), "{hung:?}");
+        assert!(hung.iter().all(|&(_, _, b)| b == CHAIN_Z || b == END_ROD));
+        // A link at each wall, lights between, nothing that needs a block above to hang from.
+        assert_eq!((hung[0].2, hung[14].2), (CHAIN_Z, CHAIN_Z));
+        assert!(hung.iter().filter(|&&(_, _, b)| b == END_ROD).count() >= 5);
+        assert!(!hung.iter().any(|&(_, _, b)| b == LANTERN));
+    }
+
+    #[test]
+    fn a_string_keeps_its_row_whatever_stands_in_the_street() {
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 30, 30).unwrap();
+        let mut ed = street(&xzbbox);
+        let ground = ed.get_ground_level(10, 8);
+        // A crown and a lamp hide a link each and move nothing: a tile without them draws the same row.
+        ed.set_block_absolute(OAK_LEAVES, 10, ground + 9, 8, None, None);
+        ed.set_block_absolute(STONE_BRICKS, 10, ground + 9, 5, None, None);
+        draw_span(&mut ed, &ACROSS);
+        let links = hung(&ed);
+        assert_eq!(links.len(), 15, "{links:?}");
+        assert!(links.iter().all(|&(y, _, _)| y == ground + 9), "{links:?}");
+        assert_eq!((links[4].2, links[7].2), (STONE_BRICKS, OAK_LEAVES));
+        // A sill at one front: the string is held by it and starts past it.
+        let mut ed = street(&xzbbox);
+        ed.set_block_absolute(STONE_BRICKS, 10, ground + 9, 1, None, None);
+        draw_span(&mut ed, &ACROSS);
+        let links = hung(&ed);
         assert_eq!(
-            super::super::stalls::tests::all_hang_safely(&ed, (10, 0, 10, 16)),
-            0
+            (links[0].2, links[1].2, links[2].2),
+            (STONE_BRICKS, END_ROD, CHAIN_Z),
+            "{links:?}"
         );
+        assert_eq!(links.len(), 15);
+        // A window where the top row would tie on: the string takes the next row of wall.
+        let mut ed = street(&xzbbox);
+        ed.set_block_absolute(GLASS, 10, ground + 9, 16, None, Some(&[]));
+        draw_span(&mut ed, &ACROSS);
+        let links = hung(&ed);
+        assert_eq!(links.len(), 15);
+        assert!(links.iter().all(|&(y, _, _)| y == ground + 8), "{links:?}");
+        // No front to hold it on one side: no string.
+        let mut ed = street(&xzbbox);
+        for y in ground + 6..=ground + 9 {
+            ed.set_block_absolute(AIR, 10, y, 16, None, Some(&[]));
+        }
+        draw_span(&mut ed, &ACROSS);
+        assert!(hung(&ed).is_empty());
     }
 
     #[test]
