@@ -13,6 +13,8 @@ pub const USE_ROOF: u8 = 4;
 /// Facade textures only: blocks too garish for a procedural wall but right when
 /// the colour was measured from a photograph.
 pub const USE_FACADE: u8 = 8;
+/// Painted structure only: vivid concrete, right for a painted frame and garish as a house wall.
+pub const USE_PAINT: u8 = 16;
 
 // Shorthand for the flag column below.
 const M: u8 = USE_MODEL;
@@ -20,6 +22,8 @@ const MW: u8 = USE_MODEL | USE_WALL;
 const MR: u8 = USE_MODEL | USE_ROOF;
 const MWR: u8 = USE_MODEL | USE_WALL | USE_ROOF;
 const F: u8 = USE_FACADE;
+const MP: u8 = USE_MODEL | USE_PAINT;
+const W: u8 = USE_WALL;
 
 #[rustfmt::skip]
 static PALETTE: &[(RGBTuple, Block, u8)] = &[
@@ -81,6 +85,7 @@ static PALETTE: &[(RGBTuple, Block, u8)] = &[
     // Reds
     ((151, 98,  83),  BRICK, MWR),
     ((143, 61,  47),  RED_TERRACOTTA, MWR),
+    ((162, 78,  79),  PINK_TERRACOTTA, W),
     ((161, 39,  35),  RED_WOOL, M),
     ((142, 33,  33),  RED_CONCRETE, MW),
     ((70,  7,   9),   RED_NETHER_BRICKS, MWR),
@@ -89,21 +94,23 @@ static PALETTE: &[(RGBTuple, Block, u8)] = &[
     // Orange / copper
     ((162, 84,  38),  ORANGE_TERRACOTTA, MWR),
     ((241, 118, 20),  ORANGE_WOOL, M),
-    ((224, 97,  1),   ORANGE_CONCRETE, MW),
-    ((192, 108, 80),  WAXED_COPPER_BLOCK, MWR),
-    ((161, 126, 104), WAXED_EXPOSED_COPPER, MWR),
+    ((224, 97,  1),   ORANGE_CONCRETE, MP),
+    ((192, 108, 80),  WAXED_COPPER_BLOCK, MR),
+    ((161, 126, 104), WAXED_EXPOSED_COPPER, MR),
     // Yellows
-    ((241, 175, 21),  YELLOW_CONCRETE, MW),
+    ((241, 175, 21),  YELLOW_CONCRETE, MP),
     ((186, 133, 35),  YELLOW_TERRACOTTA, MWR),
     ((249, 198, 40),  YELLOW_WOOL, M),
     ((246, 208, 62),  GOLD_BLOCK, M),
     // Greens
     ((73,  91,  36),  GREEN_CONCRETE, MWR),
     ((85,  110, 28),  GREEN_WOOL, M),
-    ((94,  169, 24),  LIME_CONCRETE, MW),
+    ((94,  169, 24),  LIME_CONCRETE, MP),
+    ((103, 117, 52),  LIME_TERRACOTTA, W),
+    ((76,  83,  42),  GREEN_STAINED_HARDENED_CLAY, W),
     ((89,  110, 45),  MOSS_BLOCK, MR),
-    ((110, 118, 95),  MOSSY_COBBLESTONE, MW),
-    ((82,  163, 133), WAXED_OXIDIZED_COPPER, MWR),
+    ((110, 118, 95),  MOSSY_COBBLESTONE, M),
+    ((82,  163, 133), WAXED_OXIDIZED_COPPER, MR),
     // Blues
     ((45,  47,  143), BLUE_CONCRETE, MW),
     ((74,  60,  91),  BLUE_TERRACOTTA, MWR),
@@ -116,8 +123,8 @@ static PALETTE: &[(RGBTuple, Block, u8)] = &[
     ((36,  137, 199), LIGHT_BLUE_CONCRETE, MWR),
     ((113, 109, 138), LIGHT_BLUE_TERRACOTTA, MWR),
     // Purples / magentas
-    ((100, 32,  156), PURPLE_CONCRETE, MW),
-    ((169, 48,  159), MAGENTA_CONCRETE, MW),
+    ((100, 32,  156), PURPLE_CONCRETE, MP),
+    ((169, 48,  159), MAGENTA_CONCRETE, MP),
     // Cyans
     ((21,  119, 136), CYAN_CONCRETE, MWR),
     ((87,  91,  91),  CYAN_TERRACOTTA, MWR),
@@ -140,6 +147,7 @@ fn palette_lab() -> impl Iterator<Item = (&'static (f32, f32, f32), Block, u8)> 
 pub fn closest_block(color: RGBTuple) -> Block {
     let target = oklab_components(&color);
     palette_lab()
+        .filter(|(_, _, flags)| flags & (USE_MODEL | USE_FACADE) != 0)
         .min_by(|(a, _, _), (b, _, _)| {
             oklab_distance_lab(target, **a).total_cmp(&oklab_distance_lab(target, **b))
         })
@@ -161,6 +169,7 @@ pub fn closest_of(choices: &[(RGBTuple, Block)], color: RGBTuple) -> Block {
 pub fn closest_blocks(color: RGBTuple, k: usize) -> Vec<Block> {
     let target = oklab_components(&color);
     let mut scored: Vec<(f32, Block)> = palette_lab()
+        .filter(|(_, _, flags)| flags & (USE_MODEL | USE_FACADE) != 0)
         .map(|(c, b, _)| (oklab_distance_lab(target, *c), b))
         .collect();
     scored.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -279,7 +288,7 @@ const NOT_A_FACADE: &[Block] = &[
 pub fn facade_block_for_color(color: RGBTuple) -> Block {
     let (tl, ta, tb) = oklab_components(&color);
     palette_lab()
-        .filter(|(_, b, _)| !NOT_A_FACADE.contains(b))
+        .filter(|(_, b, flags)| flags & (USE_MODEL | USE_FACADE) != 0 && !NOT_A_FACADE.contains(b))
         .map(|(&(l, a, bb), b, _)| {
             let d = (tl - l) * (tl - l) + 4.0 * ((ta - a) * (ta - a) + (tb - bb) * (tb - bb));
             (d, b)
@@ -304,7 +313,7 @@ const METAL_LOOK: &[Block] = &[
 pub fn paint_block_for_color(color: RGBTuple) -> Block {
     let (tl, ta, tb) = oklab_components(&color);
     palette_lab()
-        .filter(|(_, b, flags)| flags & USE_WALL != 0 && !METAL_LOOK.contains(b))
+        .filter(|(_, b, flags)| flags & (USE_WALL | USE_PAINT) != 0 && !METAL_LOOK.contains(b))
         .map(|(&(l, a, bb), b, _)| {
             let dl = 0.25 * (tl - l);
             (dl * dl + (ta - a) * (ta - a) + (tb - bb) * (tb - bb), b)
@@ -349,6 +358,7 @@ mod tests {
                     let c = (r, g, b);
                     let want = PALETTE
                         .iter()
+                        .filter(|(_, _, f)| f & (USE_MODEL | USE_FACADE) != 0)
                         .min_by(|(x, _, _), (y, _, _)| {
                             crate::colors::oklab_distance(&c, x)
                                 .total_cmp(&crate::colors::oklab_distance(&c, y))
@@ -427,13 +437,14 @@ mod tests {
 
     #[test]
     fn saturated_wall_colours_stay_in_family() {
-        assert_wall_family((0, 128, 0), &[GREEN_CONCRETE, LIME_CONCRETE]);
-        // Pure yellow may legitimately land on pale-ochre blocks (how tagged
-        // yellow render facades actually look), but never on grey/red/blue.
+        assert_wall_family(
+            (0, 128, 0),
+            &[GREEN_CONCRETE, GREEN_STAINED_HARDENED_CLAY, LIME_TERRACOTTA],
+        );
+        // Pure yellow lands on ochre and pale stone, how tagged yellow render facades look.
         assert_wall_family(
             (255, 255, 0),
             &[
-                YELLOW_CONCRETE,
                 YELLOW_TERRACOTTA,
                 END_STONE_BRICKS,
                 SMOOTH_SANDSTONE,
@@ -442,15 +453,46 @@ mod tests {
         );
         assert_wall_family(
             (255, 0, 0),
-            // Vivid red paint skews orange-red, so orange concrete is fine.
-            &[RED_CONCRETE, RED_TERRACOTTA, ORANGE_CONCRETE],
+            &[
+                RED_CONCRETE,
+                RED_TERRACOTTA,
+                PINK_TERRACOTTA,
+                ORANGE_TERRACOTTA,
+            ],
         );
-        assert_wall_family((128, 0, 128), &[PURPLE_CONCRETE, MAGENTA_CONCRETE]);
-        assert_wall_family((255, 128, 0), &[ORANGE_CONCRETE, ORANGE_TERRACOTTA]);
+        assert_wall_family(
+            (255, 128, 0),
+            &[ORANGE_TERRACOTTA, TERRACOTTA, YELLOW_TERRACOTTA],
+        );
         assert_wall_family(
             (24, 116, 205),
             &[LIGHT_BLUE_CONCRETE, BLUE_CONCRETE, CYAN_CONCRETE],
         );
+    }
+
+    // A tagged colour names a paint family; signal-bright concrete is no house wall.
+    #[test]
+    fn walls_never_take_vivid_concrete() {
+        let vivid = [
+            ORANGE_CONCRETE,
+            LIME_CONCRETE,
+            YELLOW_CONCRETE,
+            PURPLE_CONCRETE,
+            MAGENTA_CONCRETE,
+        ];
+        for r in [0u8, 51, 102, 153, 204, 255] {
+            for g in [0u8, 51, 102, 153, 204, 255] {
+                for b in [0u8, 51, 102, 153, 204, 255] {
+                    for seed in 0..4u64 {
+                        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+                        let block = wall_block_for_color((r, g, b), &mut rng);
+                        assert!(!vivid.contains(&block), "({r},{g},{b}) got {block:?}");
+                    }
+                }
+            }
+        }
+        // A painted steel tower keeps its paint.
+        assert_eq!(paint_block_for_color((255, 100, 0)), ORANGE_CONCRETE);
     }
 
     #[test]

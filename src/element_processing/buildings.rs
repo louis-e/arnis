@@ -3627,6 +3627,8 @@ struct BuildingConfig {
     floor_cycle: i32,
     is_tall_building: bool,
     start_y_offset: i32,
+    /// Row of the ground the building stands on: `start_y_offset` without a lifted part's own rise.
+    ground_y: i32,
     abs_terrain_offset: i32,
     wall_block: Block,
     floor_block: Block,
@@ -4055,6 +4057,16 @@ impl BuildingConfig {
         }
     }
 
+    /// Whether the party neighbour covers the column at row `h`: its top counts from the ground the
+    /// walls stand on, and the storey it reaches stays blank whole, so no window is cut.
+    #[inline]
+    fn party_at(&self, h: i32, col: ColumnFacade) -> bool {
+        if !col.party || col.party_top == i32::MAX {
+            return col.party;
+        }
+        storey_of(self, h) <= storey_of(self, self.ground_y + col.party_top)
+    }
+
     /// Returns the position within the floor cycle (0 = floor row, 1..cycle-1 = open rows).
     /// This aligns with `generate_floors_and_ceilings` which places intermediate ceilings
     /// at `start_y_offset + anchor + cycle, + 2*cycle, …`.
@@ -4205,7 +4217,7 @@ impl BuildingConfig {
     /// of a column sits a block behind the wall face: glass, and the spandrels
     /// of a tower shaft, which recede with it so the piers run unbroken.
     fn set_back(&self, h: i32, col: ColumnFacade, block: Block, glazed: bool) -> bool {
-        if block == self.wall_block || col.party_at(h, self.start_y_offset, self.floor_cycle) {
+        if block == self.wall_block || self.party_at(h, col) {
             return false;
         }
         glazed
@@ -4348,10 +4360,14 @@ impl BuildingConfig {
         self.shell_glass == ShellGlass::Backed
     }
 
-    /// Whether punched windows look into an empty shell, which a lining behind them hides.
+    /// Whether a lining stands behind the punched windows of an empty shell: on tall buildings, seen
+    /// from afar as a hollow frame; a house or low block keeps open glass to look and walk into.
     #[inline]
     fn lined_windows(&self) -> bool {
-        self.recess_windows && self.shell_glass == ShellGlass::Plain && self.punched_windows()
+        self.is_tall_building
+            && self.recess_windows
+            && self.shell_glass == ShellGlass::Plain
+            && self.punched_windows()
     }
 
     /// What stands in the wall plane in front of curtain glass set back at
@@ -4364,7 +4380,7 @@ impl BuildingConfig {
     fn curtain_face(&self, h: i32, col: ColumnFacade) -> Option<BlockWithProperties> {
         if !self.finned_curtain()
             || col.corner
-            || col.party_at(h, self.start_y_offset, self.floor_cycle)
+            || self.party_at(h, col)
             || h <= self.start_y_offset + 1
         {
             return None;
@@ -6799,8 +6815,12 @@ fn determine_wall_block_from_tags(
     // A castle takes its mapped stone, brick or render, else the colour it maps with no
     // material, in stone where a stone comes near it, else its castle stone. The material is
     // the one the code below builds with: the first of its keys.
-    let material = WALL_MATERIAL_KEYS.iter().find_map(|k| element.tags.get(*k));
-    let mapped_material = material.is_some() || element.tags.contains_key("building:cladding");
+    // The cladding is the wall's face where no material is mapped.
+    let material = WALL_MATERIAL_KEYS
+        .iter()
+        .find_map(|k| element.tags.get(*k))
+        .or_else(|| element.tags.get("building:cladding"));
+    let mapped_material = material.is_some();
     let masonry = material.is_some_and(|m| crate::osm_parser::is_masonry_material(m));
     if of_a_castle(element) && !masonry {
         // A colour no stone comes near is the castle's render, as mapped.
@@ -11263,11 +11283,16 @@ fn render_entrance(
             );
         }
     }
-    // Lantern: hung from a small bracket before the head, never standing on air.
-    if plan.lantern && lintel < wall_top {
-        let (lx, lz) = (plan.x + nx, plan.z + nz);
+    // Lantern: under its own bracket, a lower-half trapdoor its link meets; an upper half leaves a gap.
+    let (lx, lz) = (plan.x + nx, plan.z + nz);
+    let room = (lintel..=lintel + 1).all(|y| {
+        editor
+            .get_block_absolute(lx, y + abs, lz)
+            .is_none_or(|b| b == AIR)
+    });
+    if plan.lantern && lintel < wall_top && room {
         editor.set_block_with_properties_absolute(
-            make_closed_trapdoor(plan.style.trapdoor_block(), facing, "top"),
+            make_closed_trapdoor(plan.style.trapdoor_block(), facing, "bottom"),
             lx,
             lintel + 1 + abs,
             lz,
@@ -14365,10 +14390,7 @@ fn determine_wall_block_at_position_pristine(
     }
     // A masonry tower's base and capital are stone where the shaft is wall.
     match config.zoning {
-        Some(zoning)
-            if block == config.wall_block
-                && !col.party_at(h, config.start_y_offset, config.floor_cycle) =>
-        {
+        Some(zoning) if block == config.wall_block && !config.party_at(h, col) => {
             zoning.stone_at(h, config.start_y_offset).unwrap_or(block)
         }
         _ => block,
@@ -14385,7 +14407,7 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
     // cuts through the upper course, as its sill sits on the lower one.
     if let Some(base) = config.base_course_block {
         let window_cut = h > config.start_y_offset + 1
-            && !col.party_at(h, config.start_y_offset, config.floor_cycle)
+            && !config.party_at(h, col)
             && config.punched_windows()
             && !col.door_bay
             && config.slot_of(col).is_window();
@@ -14398,7 +14420,7 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
 
     // Party walls render like windowless walls: no glazing into the attached neighbour of a
     // terraced row, up to its roof.
-    if !config.has_windows || col.party_at(h, config.start_y_offset, config.floor_cycle) {
+    if !config.has_windows || config.party_at(h, col) {
         let above_floor = h > config.start_y_offset + 1;
         // Glass carried around a corner reads as a box of panes. Only the glass
         // towers and curtain walls: a greenhouse is glass walled too and wants
@@ -14408,16 +14430,12 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
                 config.category,
                 BuildingCategory::GlassySkyscraper | BuildingCategory::GlassCornerSkyscraper
             ) || is_curtain_wall(config.category, config.has_windows, config.wall_block);
-        if col.corner && !col.party_at(h, config.start_y_offset, config.floor_cycle) && glass_tower
-        {
+        if col.corner && !config.party_at(h, col) && glass_tower {
             return corner_pier(config);
         }
         // Away from the lobby the curtain stands on a dark plinth rather
         // than running into the pavement.
-        if glass_tower
-            && !col.party_at(h, config.start_y_offset, config.floor_cycle)
-            && h <= config.start_y_offset + 1
-        {
+        if glass_tower && !config.party_at(h, col) && h <= config.start_y_offset + 1 {
             return config.shop_frame;
         }
         // A glass hall has no storeys to mark.
@@ -20217,6 +20235,7 @@ pub fn generate_buildings(
         floor_cycle,
         is_tall_building,
         start_y_offset,
+        ground_y: start_y_offset - min_level_offset,
         abs_terrain_offset,
         wall_block: paint.unwrap_or(wall_block),
         floor_block: style.floor_block,
@@ -31963,6 +31982,36 @@ mod style_tests {
         assert!(count(&luanti, GLOWSTONE) > 0);
     }
 
+    // A neighbour's top counts from the ground, so a hill or a valley blanks the same storeys.
+    #[test]
+    fn a_party_wall_opens_above_its_neighbour_on_any_ground() {
+        use crate::element_processing::building_facade::ColumnFacade;
+        let lower = ColumnFacade {
+            party: true,
+            party_top: 7,
+            ..Default::default()
+        };
+        let kept = ColumnFacade {
+            party_top: i32::MAX,
+            ..lower
+        };
+        let blank = |ground: i32, col: ColumnFacade| -> Vec<i32> {
+            let mut c = test_config(20, false, false);
+            c.start_y_offset = ground;
+            c.ground_y = ground;
+            (1..=20).filter(|&h| c.party_at(ground + h, col)).collect()
+        };
+        let flat = blank(0, lower);
+        // Every row the neighbour covers, then to the end of that storey and no further.
+        let last = *flat.last().unwrap();
+        assert_eq!(flat, (1..=last).collect::<Vec<_>>());
+        assert!((7..7 + 4).contains(&last), "{flat:?}");
+        for ground in [-40, 60] {
+            assert_eq!(blank(ground, lower), flat, "ground {ground}");
+            assert_eq!(blank(ground, kept).len(), 20, "ground {ground}");
+        }
+    }
+
     pub(super) fn test_config(height: i32, attic: bool, top: bool) -> BuildingConfig {
         BuildingConfig {
             is_ground_level: true,
@@ -31971,6 +32020,7 @@ mod style_tests {
             floor_cycle: 4,
             is_tall_building: false,
             start_y_offset: 0,
+            ground_y: 0,
             abs_terrain_offset: 0,
             wall_block: BRICK,
             floor_block: OAK_PLANKS,
@@ -38599,34 +38649,6 @@ mod facade_integration_tests {
                     "way {id}: {open} open at row {y}"
                 );
             }
-            // The rooms behind the band are lined as those behind the windows were.
-            let lined = |w: &HashMap<(i32, i32, i32), Block>| {
-                w.iter()
-                    .filter(|&(&(_, y, _), &b)| y == 7 && is_lining(b))
-                    .count()
-            };
-            assert!(
-                lined(&world) * 5 >= lined(&plain) * 4,
-                "way {id}: {} lining blocks of {}",
-                lined(&world),
-                lined(&plain)
-            );
-            // Behind each pane of the band's glass a lining closes the view within three cells.
-            for (&(x, y, z), _) in world.iter().filter(|&(c, &b)| {
-                [7, 10, 13].contains(&c.1) && is_glass(b) && plain.get(c) != Some(&b)
-            }) {
-                let backed = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
-                    (1..=3).any(|d| {
-                        world
-                            .get(&(x + dx * d, y, z + dz * d))
-                            .is_some_and(|&b| is_lining(b))
-                    })
-                });
-                assert!(
-                    backed,
-                    "way {id}: no back wall behind the glass at {x}, {y}, {z}"
-                );
-            }
             // Nothing new stands in a column outside the walls: the band is cut in, not hung out.
             let hung = world
                 .keys()
@@ -39892,7 +39914,7 @@ mod facade_integration_tests {
     // With no interior, every window of the street front shows a lining two blocks in, no daylight.
     #[test]
     fn punched_windows_of_an_empty_shell_are_lined() {
-        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "4")];
+        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "8")];
         for id in 760..764u64 {
             let world = dwelling_world(berlin(), id, flats);
             let glass: Vec<(i32, i32)> = (12..=43)
@@ -39920,6 +39942,34 @@ mod facade_integration_tests {
                     world.get(&(x, y, 22)).is_some_and(|&b| b != AIR),
                     "way {id}: daylight behind the window at ({x}, {y})"
                 );
+            }
+        }
+    }
+
+    // A house or low block keeps open glass: nothing stands behind its windows but a curtain.
+    #[test]
+    fn low_buildings_keep_open_windows() {
+        for (kind, levels) in [("apartments", "4"), ("house", "2"), ("apartments", "7")] {
+            let tags: &[(&str, &str)] = &[("building", kind), ("building:levels", levels)];
+            for id in 760..764u64 {
+                let world = dwelling_world(berlin(), id, tags);
+                let glass = |x: i32, y: i32| {
+                    [20, 21]
+                        .iter()
+                        .any(|&z| world.get(&(x, y, z)).is_some_and(|&b| is_glass(b)))
+                };
+                let (mut windows, mut lined) = (0, 0);
+                for x in 12..=43 {
+                    for y in (6..18).filter(|&y| glass(x, y)) {
+                        windows += 1;
+                        lined += usize::from(world.get(&(x, y, 22)).is_some_and(|&b| is_lining(b)));
+                    }
+                }
+                assert!(
+                    windows > 0,
+                    "{kind} of {levels} storeys, way {id}: no windows"
+                );
+                assert_eq!(lined, 0, "{kind} of {levels} storeys, way {id}");
             }
         }
     }
@@ -40058,7 +40108,7 @@ mod facade_integration_tests {
         let mut windows = 0;
         for id in 780..800u64 {
             let kind = if id % 2 == 0 { "house" } else { "apartments" };
-            let tags: &[(&str, &str)] = &[("building", kind), ("building:levels", "2")];
+            let tags: &[(&str, &str)] = &[("building", kind), ("building:levels", "8")];
             let world = way_world(
                 berlin(),
                 &rect_way(id, 10, 20, 18, 28, tags),
@@ -40093,11 +40143,11 @@ mod facade_integration_tests {
     #[test]
     fn window_lining_stands_on_the_floor() {
         let kinds: [&[(&str, &str)]; 3] = [
-            &[("building", "apartments"), ("building:levels", "4")],
-            &[("building", "house"), ("building:levels", "2")],
+            &[("building", "apartments"), ("building:levels", "8")],
+            &[("building", "house"), ("building:levels", "9")],
             &[
                 ("building", "apartments"),
-                ("building:levels", "5"),
+                ("building:levels", "10"),
                 ("start_date", "1900"),
             ],
         ];
@@ -40149,7 +40199,7 @@ mod facade_integration_tests {
         use crate::osm_parser::ProcessedElement;
         let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
         let road = bitmap_with_rect(&xz, 0, 15, 69, 18);
-        let tags: &[(&str, &str)] = &[("building:part", "yes"), ("building:levels", "4")];
+        let tags: &[(&str, &str)] = &[("building:part", "yes"), ("building:levels", "8")];
         let outer = rect_way(790, 10, 20, 48, 36, tags);
         let inner = rect_way(791, 30, 20, 48, 36, tags);
         let own: Vec<(i32, i32)> = (10..=48)

@@ -325,18 +325,6 @@ pub struct ColumnFacade {
 }
 
 impl ColumnFacade {
-    /// Whether the party neighbour covers this column at row `h`, rounded up to whole storeys of
-    /// `cycle` rows from `start` so no window is cut short.
-    #[inline]
-    pub fn party_at(self, h: i32, start: i32, cycle: i32) -> bool {
-        if !self.party || self.party_top == i32::MAX {
-            return self.party;
-        }
-        let cycle = cycle.max(1);
-        let storeys = (self.party_top - start + cycle).div_euclid(cycle).max(0);
-        h <= start + storeys * cycle
-    }
-
     /// A party column covered all the way up, which never takes a window.
     #[inline]
     pub fn party_throughout(self) -> bool {
