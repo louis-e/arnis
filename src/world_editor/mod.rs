@@ -2001,7 +2001,7 @@ impl<'a> WorldEditor<'a> {
         let mut out = Vec::new();
         for region in self.world.regions.values() {
             for chunk in region.chunks.values() {
-                for e in chunk.decoded_entities() {
+                for e in chunk.decoded_entities().expect("entities read back") {
                     if matches!(e.get("id"), Some(Value::String(id)) if id == kind) {
                         out.push(e);
                     }
@@ -2123,7 +2123,7 @@ impl<'a> WorldEditor<'a> {
         let mut out = Vec::new();
         for region in self.world.regions.values() {
             for chunk in region.chunks.values() {
-                for e in chunk.decoded_entities() {
+                for e in chunk.decoded_entities().expect("entities read back") {
                     let is_frame = matches!(e.get("id"), Some(Value::String(id))
                         if id == "minecraft:item_frame" || id == "minecraft:glow_item_frame");
                     if !is_frame {
@@ -4584,7 +4584,7 @@ mod eviction_guard_tests {
         let mut uuids: Vec<Vec<i32>> = Vec::new();
         for region in editor.world.regions.values() {
             for chunk in region.chunks.values() {
-                for m in chunk.decoded_entities() {
+                for m in chunk.decoded_entities().expect("entities read back") {
                     if let Some(Value::IntArray(u)) = m.get("UUID") {
                         uuids.push(u.iter().copied().collect());
                     }

@@ -1029,6 +1029,7 @@ impl BedrockWriter {
         let mut frame_cells = std::collections::HashSet::new();
         let frames: Vec<_> = chunk
             .decoded_entities()
+            .map_err(BedrockSaveError::Nbt)?
             .iter()
             .filter_map(bedrock_entities::item_frame)
             .filter(|((x, y, z), _, _)| {
