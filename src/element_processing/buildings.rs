@@ -3391,16 +3391,19 @@ impl BuildingStyle {
         } else {
             (RoofType::Flat, false)
         };
-        // Roof storeys need a roof: a flat default gives way, a pitched one only to a mansard.
+        // Roof storeys need a roof: a flat default gives way, a pitched one only to a French mansard.
         let defaulted = !element.tags.contains_key("roof:shape")
             && measured_roof.is_none()
             && (preset.roof_type.is_none() || kind_taken)
             && !roof_ctx.enclosed;
         let implied =
             roof_levels_roof(element, era, roof_ctx).or_else(|| covering_roof(element, roof_ctx));
+        let french = roof_ctx.materials == MaterialRegion::France;
         let (roof_type, generate_roof) = match implied {
             Some(choice)
-                if defaulted && (roof_type == RoofType::Flat || choice.0 == RoofType::Mansard) =>
+                if defaulted
+                    && (roof_type == RoofType::Flat
+                        || (french && choice.0 == RoofType::Mansard)) =>
             {
                 choice
             }
@@ -33642,7 +33645,7 @@ mod style_tests {
     #[test]
     fn roofs_follow_what_the_tags_say() {
         use crate::element_processing::building_test_support::rect_way;
-        let roof = |tags: &[(&str, &str)], ctx: RoofContext, seed: u64| {
+        let roof_of = |tags: &[(&str, &str)], ctx: RoofContext, era: ArchEra, seed: u64| {
             let btype = tags[0].1;
             let way = rect_way(seed * 11, 20, 20, 44, 34, tags);
             let (h, tall) = calculate_building_height(&way, btype, 0, 1.0, None, 3, 300, seed);
@@ -33654,7 +33657,7 @@ mod style_tests {
                 &way,
                 btype,
                 category,
-                ArchEra::Unknown,
+                era,
                 Climate::Temperate,
                 DetailTier::Standard,
                 h,
@@ -33665,6 +33668,9 @@ mod style_tests {
                 &mut rng,
             )
             .roof_type
+        };
+        let roof = |tags: &[(&str, &str)], ctx: RoofContext, seed: u64| {
+            roof_of(tags, ctx, ArchEra::Unknown, seed)
         };
         let britain = RoofContext {
             region: BuildingRegion::Europe,
@@ -33708,6 +33714,26 @@ mod style_tests {
             assert_eq!(roof(&shop, czech, seed), roof(&shop[..1], czech, seed));
             assert_eq!(roof(&[("building", "yes")], ohio, seed), RoofType::Flat);
             assert_eq!(roof(&block, paris, seed), RoofType::Mansard, "{seed}");
+            // Outside France roof storeys keep a pitched default, as on a Munich historicist block.
+            let town = [
+                ("building", "apartments"),
+                ("building:levels", "5"),
+                ("roof:levels", "2"),
+            ];
+            let munich = RoofContext {
+                region: BuildingRegion::Europe,
+                materials: MaterialRegion::Central,
+                attached: true,
+                ..RoofContext::default()
+            };
+            let pitched = roof_of(&town[..2], munich, ArchEra::HistoricOrnate, seed);
+            if pitched != RoofType::Flat {
+                assert_eq!(
+                    roof_of(&town, munich, ArchEra::HistoricOrnate, seed),
+                    pitched,
+                    "{seed}"
+                );
+            }
         }
         assert!(hosts_business(&[Tenant {
             use_: Use::Office,
