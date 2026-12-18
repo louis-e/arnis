@@ -867,6 +867,76 @@ fn a_turned_row_house_keeps_its_party_walls() {
     assert!(!turned_hip_distances(&cells, &footprint, &party).1);
 }
 
+// A pitch over 1:1 bares rows under its stairs; they are cut from the stairs' own tile, not the fill.
+#[test]
+fn a_steep_tile_roof_shows_one_tile() {
+    let xz = editor_box();
+    let ring = [(10, 10), (29, 10), (29, 19), (10, 19)];
+    let cells = rect_cells(10, 10, 20, 10);
+    let way = ProcessedWay {
+        id: 1,
+        nodes: ring
+            .iter()
+            .chain(ring.first())
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: i as u64,
+                tags: HashMap::new(),
+                x,
+                z,
+            })
+            .collect(),
+        tags: [("building", "house"), ("roof:shape", "gabled")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    };
+    let mut editor = test_editor(&xz);
+    let trim = RoofTrim {
+        attic: Some(7),
+        steep_cap: true,
+        ..RoofTrim::default()
+    };
+    generate_roof(
+        &mut editor,
+        &way,
+        BASE - 1,
+        8,
+        &RoofMembrane::uniform(SMOOTH_STONE),
+        BRICK,
+        None,
+        Some(RED_TERRACOTTA),
+        RoofType::Gabled,
+        &cells,
+        0,
+        false,
+        7,
+        false,
+        None,
+        1.0,
+        None,
+        trim,
+        &[],
+    );
+    let at = |x: i32, y: i32, z: i32| editor.get_block_absolute(x, y, z).unwrap_or(AIR);
+    let mut risers = 0;
+    // Clear of the gable ends and eaves, whose fill is the wall's.
+    for x in 12..=27 {
+        for z in 11..=18 {
+            for y in BASE..top(&editor, x, z) {
+                let bare = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .any(|&(dx, dz)| at(x + dx, y, z + dz) == AIR);
+                if bare && at(x, y, z) != AIR {
+                    risers += 1;
+                    assert_eq!(at(x, y, z), BRICK, "bared fill at {x} {y} {z}");
+                }
+            }
+        }
+    }
+    assert!(risers > 0, "the roof is no steeper than its stairs");
+}
+
 // Roof storeys steepen a roof laid in one pitch; a rambling outline keeps its roof.
 #[test]
 fn an_attic_sets_the_pitch_only_over_one_pitch() {

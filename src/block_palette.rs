@@ -109,7 +109,7 @@ static PALETTE: &[(RGBTuple, Block, u8)] = &[
     ((103, 117, 52),  LIME_TERRACOTTA, W),
     ((76,  83,  42),  GREEN_STAINED_HARDENED_CLAY, W),
     ((89,  110, 45),  MOSS_BLOCK, MR),
-    ((110, 118, 95),  MOSSY_COBBLESTONE, M),
+    ((110, 118, 95),  MOSSY_COBBLESTONE, MP),
     ((82,  163, 133), WAXED_OXIDIZED_COPPER, MR),
     // Blues
     ((45,  47,  143), BLUE_CONCRETE, MW),
@@ -313,7 +313,9 @@ const METAL_LOOK: &[Block] = &[
 pub fn paint_block_for_color(color: RGBTuple) -> Block {
     let (tl, ta, tb) = oklab_components(&color);
     palette_lab()
-        .filter(|(_, b, flags)| flags & (USE_WALL | USE_PAINT) != 0 && !METAL_LOOK.contains(b))
+        .filter(|(_, b, f)| {
+            f & USE_MODEL != 0 && f & (USE_WALL | USE_PAINT) != 0 && !METAL_LOOK.contains(b)
+        })
         .map(|(&(l, a, bb), b, _)| {
             let dl = 0.25 * (tl - l);
             (dl * dl + (ta - a) * (ta - a) + (tb - bb) * (tb - bb), b)
@@ -491,8 +493,34 @@ mod tests {
                 }
             }
         }
-        // A painted steel tower keeps its paint.
-        assert_eq!(paint_block_for_color((255, 100, 0)), ORANGE_CONCRETE);
+    }
+
+    // Painted structure keeps the blocks it had: vivid concrete stays, the wall-only terracottas stay out.
+    #[test]
+    fn paint_keeps_its_own_palette() {
+        for (rgb, block) in [
+            ((255, 100, 0), ORANGE_CONCRETE),
+            ((128, 128, 0), GREEN_CONCRETE),
+            ((107, 142, 35), LIME_CONCRETE),
+            ((205, 92, 92), RED_CONCRETE),
+            ((110, 118, 95), MOSSY_COBBLESTONE),
+        ] {
+            assert_eq!(paint_block_for_color(rgb), block, "{rgb:?}");
+        }
+    }
+
+    // Purple and pink tags land on muted terracotta, or a dark blue or red: never a signal colour.
+    #[test]
+    fn purple_walls_stay_muted() {
+        let family = [
+            BLUE_TERRACOTTA,
+            LIGHT_BLUE_TERRACOTTA,
+            PINK_TERRACOTTA,
+            BLUE_CONCRETE,
+            RED_CONCRETE,
+        ];
+        assert_wall_family((128, 0, 128), &family);
+        assert_wall_family((255, 0, 255), &family);
     }
 
     #[test]

@@ -103,11 +103,12 @@ pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
     let len = (span.a.0 - span.b.0).abs() + (span.a.1 - span.b.1).abs();
     let cell = |i: i32| (span.a.0 + step.0 * i, span.a.1 + step.1 * i);
     let solid = |ed: &WorldEditor, (x, z): (i32, i32), y: i32| {
-        ed.get_block_absolute(x, y, z).is_some_and(|b| b != AIR)
+        ed.get_block_absolute(x, y, z)
+            .is_some_and(|b| b != AIR && !b.name().ends_with("_leaves"))
     };
     let wall_a = (span.a.0 + span.into_a.0, span.a.1 + span.into_a.1);
     let wall_b = (span.b.0 + span.into_b.0, span.b.1 + span.into_b.1);
-    // The free run of a row, from what stands out of either front (a sill, a balcony) to the other.
+    // The run of a row, from what stands out of either front (a sill, a balcony) to the other.
     let run = |ed: &WorldEditor, y: i32| {
         if !solid(ed, wall_a, y) || !solid(ed, wall_b, y) {
             return None;
@@ -116,9 +117,10 @@ pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
         let hi = (len - 2.min(len)..=len)
             .rev()
             .find(|&i| !solid(ed, cell(i), y))?;
-        (hi - lo >= 2 && (lo..=hi).all(|i| !solid(ed, cell(i), y))).then_some((lo, hi))
+        (hi - lo >= 2).then_some((lo, hi))
     };
-    // Level, since links a row apart do not meet; held at both ends and free all the way.
+    // Level, since links a row apart do not meet. The row hangs on the fronts alone, which every
+    // tile sees alike; a crown or a lamp in the way, known to one tile only, just hides a link.
     let Some((y, (lo, hi))) = (ground + 6..=ground + 9)
         .rev()
         .find_map(|y| run(ed, y).map(|r| (y, r)))
@@ -234,26 +236,36 @@ mod tests {
     }
 
     #[test]
-    fn a_string_keeps_clear_of_what_stands_in_its_way() {
+    fn a_string_keeps_its_row_whatever_stands_in_the_street() {
         let xzbbox = XZBBox::rect_from_min_max(0, 0, 30, 30).unwrap();
         let mut ed = street(&xzbbox);
         let ground = ed.get_ground_level(10, 8);
-        // A crown in the top row: the string takes the row below, whole.
+        // A crown and a lamp hide a link each and move nothing: a tile without them draws the same row.
         ed.set_block_absolute(OAK_LEAVES, 10, ground + 9, 8, None, None);
+        ed.set_block_absolute(STONE_BRICKS, 10, ground + 9, 5, None, None);
         draw_span(&mut ed, &ACROSS);
-        let links: Vec<_> = hung(&ed)
-            .into_iter()
-            .filter(|&(_, _, b)| b != OAK_LEAVES)
-            .collect();
+        let links = hung(&ed);
         assert_eq!(links.len(), 15, "{links:?}");
-        assert!(links.iter().all(|&(y, _, _)| y == ground + 8), "{links:?}");
-        // Every row taken: no string rather than a broken one.
+        assert!(links.iter().all(|&(y, _, _)| y == ground + 9), "{links:?}");
+        assert_eq!((links[4].2, links[7].2), (STONE_BRICKS, OAK_LEAVES));
+        // A sill at one front: the string is held by it and starts past it.
+        let mut ed = street(&xzbbox);
+        ed.set_block_absolute(STONE_BRICKS, 10, ground + 9, 1, None, None);
+        draw_span(&mut ed, &ACROSS);
+        let links = hung(&ed);
+        assert_eq!(
+            (links[0].2, links[1].2),
+            (STONE_BRICKS, CHAIN_Z),
+            "{links:?}"
+        );
+        assert_eq!(links.len(), 15);
+        // No front to hold it on one side: no string.
         let mut ed = street(&xzbbox);
         for y in ground + 6..=ground + 9 {
-            ed.set_block_absolute(OAK_LEAVES, 10, y, 8, None, None);
+            ed.set_block_absolute(AIR, 10, y, 16, None, Some(&[]));
         }
         draw_span(&mut ed, &ACROSS);
-        assert!(hung(&ed).iter().all(|&(_, _, b)| b == OAK_LEAVES));
+        assert!(hung(&ed).is_empty());
     }
 
     #[test]

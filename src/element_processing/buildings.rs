@@ -4060,14 +4060,13 @@ impl BuildingConfig {
         }
     }
 
-    /// Whether the party neighbour covers the column at row `h`: its top counts from the ground the
-    /// walls stand on, and the storey it reaches stays blank whole, so no window is cut.
+    /// Whether the party neighbour covers the column at row `h`: whole storeys, its top counted from the ground.
     #[inline]
     fn party_at(&self, h: i32, col: ColumnFacade) -> bool {
         if !col.party || col.party_top == i32::MAX {
             return col.party;
         }
-        storey_of(self, h) <= storey_of(self, self.ground_y + col.party_top)
+        storey_of(self, h) <= storey_of(self, self.ground_y.saturating_add(col.party_top))
     }
 
     /// Returns the position within the floor cycle (0 = floor row, 1..cycle-1 = open rows).
@@ -4363,8 +4362,7 @@ impl BuildingConfig {
         self.shell_glass == ShellGlass::Backed
     }
 
-    /// Whether a lining stands behind the punched windows of an empty shell: on tall buildings, seen
-    /// from afar as a hollow frame; a house or low block keeps open glass to look and walk into.
+    /// Whether a lining stands behind the punched windows of an empty shell: tall buildings only, a house keeps open glass.
     #[inline]
     fn lined_windows(&self) -> bool {
         self.is_tall_building
@@ -6818,7 +6816,7 @@ fn determine_wall_block_from_tags(
     // A castle takes its mapped stone, brick or render, else the colour it maps with no
     // material, in stone where a stone comes near it, else its castle stone. The material is
     // the one the code below builds with: the first of its keys.
-    // The cladding is the wall's face where no material is mapped.
+    // Cladding is the wall's face where no material is mapped.
     let material = WALL_MATERIAL_KEYS
         .iter()
         .find_map(|k| element.tags.get(*k))
@@ -8755,6 +8753,8 @@ struct PartyRing {
     owners: [u64; 2],
     /// A garage, carport, shed or roof on posts, not a multi-storey car park.
     outbuilding: bool,
+    /// A roof on posts, which covers no wall however tall.
+    canopy: bool,
 }
 
 const PARTY_GRID: i32 = 32;
@@ -8790,8 +8790,7 @@ impl PartyTops {
                 return;
             }
             let kind = tags.get("building").map_or("yes", String::as_str);
-            // A roof on posts has no walls to cover a neighbour's.
-            let open = open || lifted_off_the_ground(tags) || kind == "roof";
+            let open = open || lifted_off_the_ground(tags);
             let ring: Vec<(i32, i32)> = nodes.iter().map(|n| (n.x, n.z)).collect();
             // Only a building that touches another can be a party neighbour; an outline its
             // parts replace stands beside them whatever surrounds it.
@@ -8851,8 +8850,9 @@ impl PartyTops {
                 top: top.ceil() as i32,
                 walls: walls.round() as i32,
                 owners,
-                outbuilding: (kind == "roof" || is_accessory_building(kind))
+                outbuilding: is_accessory_building(kind)
                     && tags.get("parking").map(String::as_str) != Some("multi-storey"),
+                canopy: kind == "roof",
             });
         };
         for element in elements {
@@ -8932,7 +8932,7 @@ impl PartyTops {
             .max()
     }
 
-    /// Whether only outbuildings lower than `own_walls` stand on (x, z), none a party neighbour.
+    /// Whether only roofs on posts and outbuildings lower than `own_walls` stand on (x, z).
     pub fn outbuildings_at(
         &self,
         x: i32,
@@ -8943,7 +8943,9 @@ impl PartyTops {
     ) -> bool {
         let mut rings = self.rings_at(x, z, own).peekable();
         rings.peek().is_some()
-            && rings.all(|r| r.outbuilding && !party_neighbour(Some(r.walls), own_walls, scale))
+            && rings.all(|r| {
+                r.canopy || (r.outbuilding && !party_neighbour(Some(r.walls), own_walls, scale))
+            })
     }
 }
 
@@ -24367,6 +24369,7 @@ fn place_roof_surface(
         stone_of_stairless(config.roof_block).unwrap_or(config.roof_block)
     };
     let gable_fill = config.trim.gable_block.unwrap_or(slab_full);
+    let riser = full_block_like_its_stairs(config.roof_block);
     let mut tops = FnvHashMap::with_capacity_and_hasher(floor_area.len(), Default::default());
     // Patches span several cells, so each seeds its stream once.
     let mut sheet_patches: FnvHashMap<(i32, i32), bool> = FnvHashMap::default();
@@ -24421,6 +24424,18 @@ fn place_roof_surface(
             (RoofCap::Slab { .. }, None) => RoofCap::Full,
             _ => cap,
         };
+        // Rows a pitch over 1:1 bares under the cap, cut like the stairs so the slope is one tile.
+        let shown = if mode == PitchMode::Slabs {
+            0
+        } else {
+            ROOF_SIDES
+                .iter()
+                .filter_map(|&(dx, dz)| grid.get(x + dx, z + dz))
+                .map(|n| y - n.div_euclid(2) - 1)
+                .max()
+                .unwrap_or(0)
+                .max(0)
+        };
         let block = match cap {
             RoofCap::Full if sheet => {
                 // Low-frequency patches, as a patched membrane weathers.
@@ -24434,7 +24449,7 @@ fn place_roof_surface(
                     SMOOTH_STONE
                 })
             }
-            RoofCap::Full => BlockWithProperties::simple(slab_full),
+            RoofCap::Full => BlockWithProperties::simple(if shown > 0 { riser } else { slab_full }),
             RoofCap::Stair(facing, shape) => create_stair_with_properties(stair_mat, facing, shape),
             RoofCap::Slab { top } => {
                 let s = slab.unwrap_or(slab_full);
@@ -24458,7 +24473,12 @@ fn place_roof_surface(
             config.base_height
         };
         for yy in filled..y {
-            editor.set_block_absolute(fill, x, yy + abs, z, None, rule);
+            let b = if !gable && yy >= y - shown {
+                riser
+            } else {
+                fill
+            };
+            editor.set_block_absolute(b, x, yy + abs, z, None, rule);
         }
         editor.set_block_with_properties_absolute(block, x, y + abs, z, None, rule);
         tops.insert((x, z), (y, cap));
@@ -40083,14 +40103,14 @@ mod facade_integration_tests {
     // A shallow shell lines its back windows two blocks in, right behind the street door.
     #[test]
     fn window_lining_leaves_doorways_open() {
-        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "4")];
+        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "8")];
         let (mut doors, mut lined) = (0, 0);
         for id in 760..772u64 {
             let way = rect_way(id, 10, 20, 45, 23, flats);
             let world = way_world(berlin(), &way, &[(10, 20, 45, 23)]);
             lined += world
                 .iter()
-                .filter(|&(&(_, _, z), &b)| z == 21 && matches!(b, GRAY_CONCRETE | CYAN_TERRACOTTA))
+                .filter(|&(&(_, y, z), &b)| z == 21 && (6..30).contains(&y) && is_lining(b))
                 .count();
             let door = |x: i32, y: i32| {
                 world
@@ -40165,7 +40185,7 @@ mod facade_integration_tests {
     // Four blocks deep: each wall's lining would sit where the other wall sets its glass.
     #[test]
     fn lining_leaves_the_far_walls_glass_in_a_narrow_building() {
-        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "4")];
+        let flats: &[(&str, &str)] = &[("building", "apartments"), ("building:levels", "8")];
         for id in 770..776u64 {
             let world = way_world(
                 berlin(),
@@ -40182,7 +40202,7 @@ mod facade_integration_tests {
     fn lining_leaves_the_side_walls_glass_at_a_corner() {
         for id in 780..790u64 {
             let kind = if id % 2 == 0 { "house" } else { "apartments" };
-            let tags: &[(&str, &str)] = &[("building", kind), ("building:levels", "2")];
+            let tags: &[(&str, &str)] = &[("building", kind), ("building:levels", "8")];
             let world = way_world(
                 berlin(),
                 &rect_way(id, 10, 20, 16, 26, tags),
@@ -40198,7 +40218,7 @@ mod facade_integration_tests {
     fn lining_leaves_a_shop_windows_glass_at_a_corner() {
         let shop: &[(&str, &str)] = &[
             ("building", "apartments"),
-            ("building:levels", "4"),
+            ("building:levels", "8"),
             ("shop", "bakery"),
         ];
         for id in 760..780u64 {
