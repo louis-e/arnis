@@ -5422,8 +5422,7 @@ pub fn collect_road_and_carriageway_coords(
                 hold_around(&mut held, c, r);
             }
         }
-        // A street through a building's passage sinks under it too, where its walls open. The
-        // ways in two halves by parity, as the roads are, each into a mask of its own.
+        // A street through a building's passage sinks under it too, where its walls open.
         let sink_half = |parity: u64| {
             let mut part = CoordinateBitmap::new(xzbbox);
             for through in [false, true] {

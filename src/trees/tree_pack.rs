@@ -315,7 +315,7 @@ mod tests {
         }
         let mut files = Vec::new();
         walk(&EMBEDDED, &mut files);
-        for key in files.iter().step_by(7) {
+        for key in &files {
             let direct = EMBEDDED.get_file(key).map(|f| f.contents());
             assert_eq!(embedded_read(key).as_deref(), direct, "{key}");
         }
