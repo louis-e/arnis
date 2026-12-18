@@ -440,7 +440,7 @@ fn raw_elements(
             .filter_map(|r| nodes.get(r).map(|&(x, z)| (r, x, z)))
             .map(|(&id, x, z)| ProcessedNode {
                 id,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -501,7 +501,7 @@ mod tests {
     fn node(x: f64, z: f64) -> ProcessedNode {
         ProcessedNode {
             id: 0,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x: x.round() as i32,
             z: z.round() as i32,
         }

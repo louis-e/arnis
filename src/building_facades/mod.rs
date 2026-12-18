@@ -1381,7 +1381,7 @@ mod tests {
     fn node(x: i32, z: i32) -> ProcessedNode {
         ProcessedNode {
             id: 0,
-            tags: std::collections::HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         }

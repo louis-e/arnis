@@ -587,7 +587,7 @@ mod tests {
                 id: 1,
                 nodes: vec![ProcessedNode {
                     id: 1,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x: 10,
                     z: 10,
                 }],

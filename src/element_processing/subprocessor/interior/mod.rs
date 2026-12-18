@@ -456,7 +456,7 @@ mod tests {
     fn poi(id: u64, x: i32, z: i32, tags: &[(&str, &str)]) -> ProcessedElement {
         ProcessedElement::Node(ProcessedNode {
             id,
-            tags: tag_map(tags),
+            tags: tag_map(tags).into(),
             x,
             z,
         })

@@ -1432,7 +1432,7 @@ mod tests {
         let node = |id: u64, x: i32, z: i32, pairs: &[(&str, &str)]| {
             ProcessedElement::Node(ProcessedNode {
                 id,
-                tags: tags(pairs),
+                tags: tags(pairs).into(),
                 x,
                 z,
             })
@@ -1571,13 +1571,13 @@ mod tests {
         // A mapped tree nearby leaves the square as it is.
         elements.push(ProcessedElement::Node(ProcessedNode {
             id: 99,
-            tags: tags(&[("xmas:feature", "tree")]),
+            tags: tags(&[("xmas:feature", "tree")]).into(),
             x: 300,
             z: 300,
         }));
         elements.push(ProcessedElement::Node(ProcessedNode {
             id: 98,
-            tags: tags(&[("xmas:feature", "tree"), ("natural", "tree")]),
+            tags: tags(&[("xmas:feature", "tree"), ("natural", "tree")]).into(),
             x: 85,
             z: 70,
         }));
@@ -1603,13 +1603,13 @@ mod tests {
             ProcessedElement::Way(rect_way(1, 10, 10, 40, 30, &[("building", "church")])),
             ProcessedElement::Node(ProcessedNode {
                 id: 2,
-                tags: tags(&[("xmas:feature", "crib")]),
+                tags: tags(&[("xmas:feature", "crib")]).into(),
                 x: 20,
                 z: 20,
             }),
             ProcessedElement::Node(ProcessedNode {
                 id: 3,
-                tags: tags(&[("xmas:feature", "crib")]),
+                tags: tags(&[("xmas:feature", "crib")]).into(),
                 x: 25,
                 z: 45,
             }),
@@ -1776,7 +1776,7 @@ mod tests {
         let tree = |id, x, z| {
             ProcessedElement::Node(ProcessedNode {
                 id,
-                tags: tags(&[("xmas:feature", "tree"), ("natural", "tree")]),
+                tags: tags(&[("xmas:feature", "tree"), ("natural", "tree")]).into(),
                 x,
                 z,
             })
@@ -1800,7 +1800,7 @@ mod tests {
         assert!(within((40_000, 40_000), (40_003, 40_004), 5));
         let e = ProcessedElement::Node(ProcessedNode {
             id: 1,
-            tags: tags(&[("xmas:feature", "tree")]),
+            tags: tags(&[("xmas:feature", "tree")]).into(),
             x: 60_000,
             z: 0,
         });
@@ -1817,7 +1817,7 @@ mod tests {
             ProcessedElement::Way(rect_way(1, 10, 10, 30, 30, &[("building", "house")])),
             ProcessedElement::Node(ProcessedNode {
                 id: 2,
-                tags: tags(&[("xmas:feature", "lighting")]),
+                tags: tags(&[("xmas:feature", "lighting")]).into(),
                 x: 33,
                 z: 20,
             }),
@@ -1843,7 +1843,7 @@ mod tests {
         // A crib mapped right at the seam, and the market point on one side of it.
         elements.push(ProcessedElement::Node(ProcessedNode {
             id: 20,
-            tags: tags(&[("xmas:feature", "crib")]),
+            tags: tags(&[("xmas:feature", "crib")]).into(),
             x: 60,
             z: 90,
         }));
@@ -1864,7 +1864,7 @@ mod tests {
         elements.retain(|e| e.id() != 10);
         elements.push(ProcessedElement::Node(ProcessedNode {
             id: 10,
-            tags: tags(&[("xmas:feature", "market")]),
+            tags: tags(&[("xmas:feature", "market")]).into(),
             x: 92,
             z: 45,
         }));
@@ -1877,7 +1877,7 @@ mod tests {
         // Live tiles build no halo, and the point stands on the seam.
         let elements = vec![ProcessedElement::Node(ProcessedNode {
             id: 10,
-            tags: tags(&[("xmas:feature", "market")]),
+            tags: tags(&[("xmas:feature", "market")]).into(),
             x: 60,
             z: 50,
         })];

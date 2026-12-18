@@ -361,12 +361,11 @@ fn strips_beside(
 mod tests {
     use super::*;
     use crate::osm_parser::ProcessedNode;
-    use std::collections::HashMap;
 
     fn way(id: u64, a: (i32, i32), b: (i32, i32), tags: &[(&str, &str)]) -> ProcessedElement {
         let node = |i: u64, (x, z): (i32, i32)| ProcessedNode {
             id: i,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };

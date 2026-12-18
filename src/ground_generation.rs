@@ -3637,7 +3637,7 @@ mod tests {
     ) -> crate::osm_parser::ProcessedWay {
         let node = |i: u64, x: i32, z: i32| crate::osm_parser::ProcessedNode {
             id: id * 10 + i,
-            tags: std::collections::HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };

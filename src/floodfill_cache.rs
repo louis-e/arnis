@@ -1935,7 +1935,7 @@ mod tests {
                 .iter()
                 .map(|&(x, z)| ProcessedNode {
                     id: 0,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })

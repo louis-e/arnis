@@ -154,12 +154,11 @@ pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
 mod tests {
     use super::*;
     use crate::coordinate_system::cartesian::XZBBox;
-    use std::collections::HashMap;
 
     fn node(x: i32, z: i32) -> ProcessedNode {
         ProcessedNode {
             id: 1,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         }

@@ -91,7 +91,7 @@ pub fn candidates(ground: &Ground, xzbbox: &XZBBox) -> Vec<ProcessedElement> {
                 .enumerate()
                 .map(|(k, &(x, z))| ProcessedNode {
                     id: id + 1 + k as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x: x0 + x,
                     z: z0 + z,
                 })
@@ -567,7 +567,7 @@ mod tests {
     fn way(id: u64, tags: &[(&str, &str)], x0: i32, z0: i32, x1: i32, z1: i32) -> ProcessedElement {
         let node = |k: u64, x: i32, z: i32| ProcessedNode {
             id: id + k,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };
@@ -638,7 +638,7 @@ mod tests {
                 .iter()
                 .map(|&(id, x)| ProcessedNode {
                     id,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z: 10,
                 })
@@ -698,7 +698,7 @@ mod tests {
                 .iter()
                 .map(|&(id, x)| ProcessedNode {
                     id,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z: 20,
                 })
@@ -764,7 +764,7 @@ mod tests {
                     .iter()
                     .map(|&(k, (x, z))| ProcessedNode {
                         id: id + k,
-                        tags: HashMap::new(),
+                        tags: Default::default(),
                         x,
                         z,
                     })
@@ -817,7 +817,7 @@ mod tests {
                 .iter()
                 .map(|&(id, x)| ProcessedNode {
                     id,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z: 20,
                 })

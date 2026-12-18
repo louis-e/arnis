@@ -567,7 +567,7 @@ fn a_building_cut_by_a_tile_line_lays_the_same_cells_on_either_side() {
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: id * 10 + (i % 4) as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -794,7 +794,7 @@ fn before_a_laid_relief_no_door_footing_awning_or_sign_of_the_generator_stays() 
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: id * 10 + (i % 4) as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -968,7 +968,7 @@ fn the_relief_repaints_the_wall_ring_and_leaves_floors_and_furniture_inside() {
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: id * 10 + (i % 4) as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })

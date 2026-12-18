@@ -2241,7 +2241,7 @@ fn building_to_processed_way(
         let node_id = base_id.wrapping_add(i as u64);
         nodes.push(ProcessedNode {
             id: node_id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x: xz.x,
             z: xz.z,
         });
@@ -2269,7 +2269,7 @@ fn building_to_processed_way(
             // Close the ring by duplicating the first node
             let closing_node = ProcessedNode {
                 id: base_id.wrapping_add(building.exterior_ring.len() as u64),
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x: first.x,
                 z: first.z,
             };
@@ -2745,7 +2745,7 @@ mod tests {
                     .iter()
                     .map(|&(x, z)| ProcessedNode {
                         id: 0,
-                        tags: HashMap::new(),
+                        tags: Default::default(),
                         x,
                         z,
                     })
@@ -2793,7 +2793,7 @@ mod tests {
                     .iter()
                     .map(|&(x, z)| ProcessedNode {
                         id: 0,
-                        tags: HashMap::new(),
+                        tags: Default::default(),
                         x,
                         z,
                     })

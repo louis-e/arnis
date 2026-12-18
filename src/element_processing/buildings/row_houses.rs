@@ -2085,7 +2085,7 @@ mod tests {
         let (s, c) = deg.to_radians().sin_cos();
         let at = |u: f64, v: f64, id: u64| ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x: (500.0 + u * c - v * s).round() as i32,
             z: (500.0 + u * s + v * c).round() as i32,
         };
@@ -2216,7 +2216,7 @@ mod tests {
         let (s, c) = deg.to_radians().sin_cos();
         let at = |u: f64, v: f64, id: u64| ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x: (500.0 + u * c - v * s).round() as i32,
             z: (500.0 + u * s + v * c).round() as i32,
         };

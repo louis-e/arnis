@@ -179,7 +179,7 @@ mod tests {
         let node = |pairs: &[(&str, &str)]| {
             ProcessedElement::Node(ProcessedNode {
                 id: 1,
-                tags: tags(pairs),
+                tags: tags(pairs).into(),
                 x: 0,
                 z: 0,
             })

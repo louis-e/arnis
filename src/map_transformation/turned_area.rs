@@ -414,7 +414,7 @@ mod tests {
                 .iter()
                 .map(|&(x, z)| ProcessedNode {
                     id,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -479,7 +479,7 @@ mod tests {
                 .iter()
                 .map(|&(id, x, z)| ProcessedNode {
                     id,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -641,7 +641,7 @@ mod tests {
             // The map's way: a node there, turned with the world.
             let mut elements = vec![ProcessedElement::Node(ProcessedNode {
                 id: 1,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x: p.x,
                 z: p.z,
             })];

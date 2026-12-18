@@ -668,10 +668,67 @@ impl SplitOsmData {
 
 // Normalized data that we can use
 
+// Most way nodes carry no tags, and a tagged node's copies in its ways share one map.
+#[derive(Clone, Default)]
+pub struct NodeTags(Option<Arc<HashMap<String, String>>>);
+
+fn no_tags() -> &'static HashMap<String, String> {
+    static EMPTY: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(HashMap::new)
+}
+
+impl std::ops::Deref for NodeTags {
+    type Target = HashMap<String, String>;
+
+    #[inline]
+    fn deref(&self) -> &HashMap<String, String> {
+        match &self.0 {
+            Some(tags) => tags,
+            None => no_tags(),
+        }
+    }
+}
+
+impl std::ops::DerefMut for NodeTags {
+    fn deref_mut(&mut self) -> &mut HashMap<String, String> {
+        Arc::make_mut(self.0.get_or_insert_with(Default::default))
+    }
+}
+
+impl From<HashMap<String, String>> for NodeTags {
+    fn from(tags: HashMap<String, String>) -> Self {
+        Self((!tags.is_empty()).then(|| Arc::new(tags)))
+    }
+}
+
+impl<const N: usize> From<[(String, String); N]> for NodeTags {
+    fn from(tags: [(String, String); N]) -> Self {
+        HashMap::from(tags).into()
+    }
+}
+
+impl FromIterator<(String, String)> for NodeTags {
+    fn from_iter<I: IntoIterator<Item = (String, String)>>(iter: I) -> Self {
+        HashMap::from_iter(iter).into()
+    }
+}
+
+impl PartialEq for NodeTags {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl std::fmt::Debug for NodeTags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessedNode {
     pub id: u64,
-    pub tags: HashMap<String, String>,
+    pub tags: NodeTags,
 
     // Minecraft coordinates
     pub x: i32,
@@ -1319,7 +1376,7 @@ pub fn parse_osm_data(
 
             let processed: ProcessedNode = ProcessedNode {
                 id: element.id,
-                tags: filter_tags(element.tags.unwrap_or_default()),
+                tags: filter_tags(element.tags.unwrap_or_default()).into(),
                 x: xzpoint.x,
                 z: xzpoint.z,
             };

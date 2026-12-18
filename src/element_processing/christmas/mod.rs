@@ -170,7 +170,7 @@ mod tests {
     fn node(id: u64, pairs: &[(&str, &str)]) -> ProcessedElement {
         ProcessedElement::Node(ProcessedNode {
             id,
-            tags: tags(pairs),
+            tags: tags(pairs).into(),
             x: 0,
             z: 0,
         })
@@ -205,7 +205,7 @@ mod tests {
                 .iter()
                 .map(|&(id, t)| ProcessedNode {
                     id,
-                    tags: tags(t),
+                    tags: tags(t).into(),
                     x: 0,
                     z: 0,
                 })

@@ -381,7 +381,7 @@ fn a_model_of_unknown_materials_or_off_its_outline_is_not_built() {
 fn way(id: u64) -> ProcessedElement {
     let corner = crate::osm_parser::ProcessedNode {
         id,
-        tags: HashMap::new(),
+        tags: Default::default(),
         x: 0,
         z: 0,
     };
@@ -713,7 +713,7 @@ fn in_a_one_world_far_from_its_origin_the_model_fills_its_outline_in_every_piece
 fn shaped_way(id: u64, tags: &[(&str, &str)], at: [i32; 2], side: i32) -> ProcessedElement {
     let node = |n: u64, x: i32, z: i32| crate::osm_parser::ProcessedNode {
         id: n,
-        tags: HashMap::new(),
+        tags: Default::default(),
         x,
         z,
     };
@@ -801,7 +801,7 @@ fn offline_a_model_not_in_the_cache_leaves_its_buildings_and_records_no_miss() {
         "way" => way(id),
         "node" => ProcessedElement::Node(crate::osm_parser::ProcessedNode {
             id,
-            tags: HashMap::from([("historic".to_string(), "memorial".to_string())]),
+            tags: HashMap::from([("historic".to_string(), "memorial".to_string())]).into(),
             x: 0,
             z: 0,
         }),
@@ -1086,7 +1086,7 @@ fn a_listed_element_is_hidden_only_where_the_model_stands_and_if_it_is_a_buildin
             .collect();
         let corner = crate::osm_parser::ProcessedNode {
             id: 1,
-            tags: tags.clone(),
+            tags: tags.clone().into(),
             x,
             z,
         };

@@ -1033,7 +1033,7 @@ mod tests {
     fn node(id: u64, x: i32, z: i32, tags: &[(&str, &str)]) -> ProcessedNode {
         ProcessedNode {
             id,
-            tags: tag_map(tags),
+            tags: tag_map(tags).into(),
             x,
             z,
         }
@@ -1179,7 +1179,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: 1100 + i as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })

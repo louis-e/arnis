@@ -1061,7 +1061,7 @@ mod tests {
         use crate::osm_parser::{ProcessedNode, ProcessedWay};
         let node = |id, x, z, t: &[(&str, &str)]| ProcessedNode {
             id,
-            tags: tags(t),
+            tags: tags(t).into(),
             x,
             z,
         };
@@ -1141,7 +1141,7 @@ mod tests {
         let mut editor = test_editor(&xzbbox);
         let station = ProcessedElement::Node(ProcessedNode {
             id: 1,
-            tags: tags(&[("amenity", "fuel")]),
+            tags: tags(&[("amenity", "fuel")]).into(),
             x: 30,
             z: 40,
         });
@@ -1183,7 +1183,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: (i % 4) as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })

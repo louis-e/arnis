@@ -27977,7 +27977,7 @@ mod height_tests {
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: i as u64 + 1,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -28768,7 +28768,7 @@ mod height_tests {
                 .iter()
                 .map(|&n| ProcessedNode {
                     id: n,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x: n as i32,
                     z: 0,
                 })
@@ -28848,7 +28848,7 @@ mod height_tests {
         use crate::osm_parser::{ProcessedElement, ProcessedNode};
         let corner = |cx: i32, z: i32| ProcessedNode {
             id: (cx as u64) * 100 + z as u64,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x: cx,
             z,
         };
@@ -29046,7 +29046,7 @@ mod height_tests {
             .iter()
             .map(|&(id, x, z)| ProcessedNode {
                 id,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -30386,7 +30386,7 @@ mod style_tests {
         let way = |pairs: &[(&str, &str)], side: i32| {
             let node = |id: u64, x: i32, z: i32| crate::osm_parser::ProcessedNode {
                 id,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             };
@@ -31742,7 +31742,7 @@ mod style_tests {
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: i as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -31771,7 +31771,7 @@ mod style_tests {
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: i as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -31813,7 +31813,7 @@ mod style_tests {
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: i as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -31897,7 +31897,7 @@ mod style_tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: i as u64 + 1,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -32986,7 +32986,7 @@ mod style_tests {
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: i as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -33112,7 +33112,7 @@ mod style_tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: i as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -34354,7 +34354,7 @@ mod style_tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: id * 100 + i as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -35694,7 +35694,7 @@ mod facade_integration_tests {
                     .enumerate()
                     .map(|(i, &(x, z))| ProcessedNode {
                         id: id * 100 + i as u64,
-                        tags: HashMap::new(),
+                        tags: Default::default(),
                         x,
                         z,
                     })
@@ -36292,7 +36292,7 @@ mod facade_integration_tests {
         }
         let corner = |id: u64, x: i32, z: i32| ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };
@@ -36495,7 +36495,7 @@ mod facade_integration_tests {
                 tags.insert("railway".into(), "rail".into());
                 let node = |id: u64, x: i32| ProcessedNode {
                     id,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z: 30,
                 };
@@ -36859,7 +36859,7 @@ mod facade_integration_tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: 700 + i as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -37394,7 +37394,7 @@ mod facade_integration_tests {
             3,
             ProcessedNode {
                 id: 4444,
-                tags,
+                tags: tags.into(),
                 x: 30,
                 z: 32,
             },
@@ -37976,7 +37976,7 @@ mod facade_integration_tests {
                     .enumerate()
                     .map(|(i, &(x, z))| ProcessedNode {
                         id: id * 100 + i as u64,
-                        tags: HashMap::new(),
+                        tags: Default::default(),
                         x,
                         z,
                     })
@@ -38929,7 +38929,7 @@ mod facade_integration_tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: id * 100 + i as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -40020,9 +40020,9 @@ mod facade_integration_tests {
         let nodes = front.iter().map(|&(x, z)| ProcessedNode {
             id: id * 100 + 50 + x as u64,
             tags: if (x, z) == door {
-                HashMap::from([("entrance".to_string(), "main".to_string())])
+                [("entrance".to_string(), "main".to_string())].into()
             } else {
-                HashMap::new()
+                Default::default()
             },
             x,
             z,
@@ -40078,7 +40078,7 @@ mod facade_integration_tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: 100 + i as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -40691,7 +40691,7 @@ mod facade_integration_tests {
                 .enumerate()
                 .map(|(i, &(u, v))| ProcessedNode {
                     id: id * 100 + i as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x: (20.0 + u * c - v * sn).round() as i32,
                     z: (20.0 + u * sn + v * c).round() as i32,
                 })
@@ -41023,7 +41023,7 @@ mod facade_integration_tests {
                     .enumerate()
                     .map(|(i, &(x, z))| ProcessedNode {
                         id: 74000 + i as u64,
-                        tags: HashMap::new(),
+                        tags: Default::default(),
                         x,
                         z,
                     })
@@ -41634,7 +41634,7 @@ mod roof_geometry_tests {
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: i as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })

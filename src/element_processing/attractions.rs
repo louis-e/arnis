@@ -1521,7 +1521,7 @@ mod tests {
         };
         let node = ProcessedElement::Node(ProcessedNode {
             id: 1,
-            tags: tags(&[("attraction", "carousel")]),
+            tags: tags(&[("attraction", "carousel")]).into(),
             x: 30,
             z: 30,
         });

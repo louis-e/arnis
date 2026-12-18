@@ -332,7 +332,6 @@ fn neighbours(i: usize, width: usize, height: usize) -> impl Iterator<Item = usi
 mod tests {
     use super::*;
     use crate::land_cover::{compute_water_distance, LC_BUILT_UP};
-    use std::collections::HashMap;
 
     /// The 9/11 Memorial's north pool, which a landmark builds.
     const POOL: u64 = 697_722_178;
@@ -342,7 +341,7 @@ mod tests {
     fn node(x: i32, z: i32) -> ProcessedNode {
         ProcessedNode {
             id: 1,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         }

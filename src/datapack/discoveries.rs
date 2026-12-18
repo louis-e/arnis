@@ -565,7 +565,7 @@ mod tests {
     fn square(id: u64, x: i32, z: i32, size: i32, t: &[(&str, &str)]) -> ProcessedElement {
         let corner = |i: u64, x, z| ProcessedNode {
             id: i,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };
@@ -607,7 +607,7 @@ mod tests {
             square(3, 300, 300, 30, &[("leisure", "park")]),
             ProcessedElement::Node(ProcessedNode {
                 id: 4,
-                tags: tags(&[("place", "city"), ("name", "Berlin")]),
+                tags: tags(&[("place", "city"), ("name", "Berlin")]).into(),
                 x: 250,
                 z: 250,
             }),

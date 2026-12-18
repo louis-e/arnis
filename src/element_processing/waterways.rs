@@ -374,7 +374,7 @@ mod waterway_profile_tests {
     fn stream(from_z: i32, to_z: i32) -> ProcessedWay {
         let node = |id: u64, z: i32| ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x: CENTER_X,
             z,
         };
@@ -696,7 +696,7 @@ mod waterway_profile_tests {
             way.nodes[1].x = 40;
             way.nodes.push(ProcessedNode {
                 id: 3,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x: 40,
                 z: 55,
             });

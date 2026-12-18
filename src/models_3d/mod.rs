@@ -435,7 +435,7 @@ mod tests {
     fn a_footprint_is_the_mean_and_bounds_of_the_nodes() {
         let node = |x, z| ProcessedNode {
             id: 1,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };
