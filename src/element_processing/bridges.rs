@@ -2384,7 +2384,7 @@ pub(crate) fn deck_columns(way: &ProcessedWay, half: i32) -> Vec<((i32, i32), us
         .sum();
     let mut out = Vec::new();
     let mut start = 0usize;
-    let mut seen: HashSet<(i32, i32)> = HashSet::new();
+    let mut seen: FnvHashSet<(i32, i32)> = FnvHashSet::default();
     for (seg_idx, pair) in way.nodes.windows(2).enumerate() {
         let (a, b) = ((pair[0].x, pair[0].z), (pair[1].x, pair[1].z));
         let along = along_steps(a, b);

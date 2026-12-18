@@ -1164,7 +1164,7 @@ fn rail_deck_cells(
     sides: &[[RailDeckSide; 2]],
 ) -> Vec<((i32, i32), usize)> {
     // Nearest centerline cell, so a column on a ramp gets one deck height.
-    let mut nearest: HashMap<(i32, i32), (i32, usize)> = HashMap::new();
+    let mut nearest: FnvHashMap<(i32, i32), (i32, usize)> = FnvHashMap::default();
     for (i, &(x, z)) in points.iter().enumerate() {
         let r = sides[i][0].reach().max(sides[i][1].reach()).ceil() as i32;
         for dx in -r..=r {
