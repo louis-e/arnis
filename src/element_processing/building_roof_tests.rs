@@ -997,8 +997,8 @@ fn an_attic_sets_the_pitch_only_over_one_pitch() {
     // Cut at one corner, no wing, tent or box to lay one pitch over.
     let cut: Vec<(i32, i32)> = rect_cells(10, 10, 30, 30)
         .into_iter()
-        .filter(|&(x, z)| x + z <= 64)
+        .filter(|&(x, z)| x + z <= 54)
         .collect();
-    let cut_ring = [(10, 10), (39, 10), (39, 25), (25, 39), (10, 39)];
+    let cut_ring = [(10, 10), (39, 10), (39, 15), (15, 39), (10, 39)];
     assert_eq!(tops(&cut_ring, &cut, Some(7)), tops(&cut_ring, &cut, None));
 }

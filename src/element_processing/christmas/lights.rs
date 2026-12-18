@@ -1,6 +1,7 @@
 //! Strings of lights across a street, hung from the house fronts on either side.
 
 use crate::block_definitions::*;
+use crate::element_processing::connected_blocks::whole_block;
 use crate::element_processing::structure_kit::with_props;
 use crate::floodfill_cache::CoordinateBitmap;
 use crate::osm_parser::ProcessedNode;
@@ -106,11 +107,16 @@ pub(super) fn draw_span(ed: &mut WorldEditor, span: &Span) {
         ed.get_block_absolute(x, y, z)
             .is_some_and(|b| b != AIR && !b.name().ends_with("_leaves"))
     };
+    // A string is tied to masonry, not to a window's glass or a shutter.
+    let holds = |ed: &WorldEditor, (x, z): (i32, i32), y: i32| {
+        ed.get_block_absolute(x, y, z)
+            .is_some_and(|b| b != AIR && whole_block(b) && !b.name().contains("glass"))
+    };
     let wall_a = (span.a.0 + span.into_a.0, span.a.1 + span.into_a.1);
     let wall_b = (span.b.0 + span.into_b.0, span.b.1 + span.into_b.1);
     // The run of a row, from what stands out of either front (a sill, a balcony) to the other.
     let run = |ed: &WorldEditor, y: i32| {
-        if !solid(ed, wall_a, y) || !solid(ed, wall_b, y) {
+        if !holds(ed, wall_a, y) || !holds(ed, wall_b, y) {
             return None;
         }
         let lo = (0..=2.min(len)).find(|&i| !solid(ed, cell(i), y))?;
@@ -259,6 +265,12 @@ mod tests {
             "{links:?}"
         );
         assert_eq!(links.len(), 15);
+        // A window where the top row would tie on: the string takes the next row of wall.
+        let mut ed = street(&xzbbox);
+        ed.set_block_absolute(GLASS, 10, ground + 9, 16, None, Some(&[]));
+        draw_span(&mut ed, &ACROSS);
+        let links = hung(&ed);
+        assert!(links.iter().all(|&(y, _, _)| y == ground + 8), "{links:?}");
         // No front to hold it on one side: no string.
         let mut ed = street(&xzbbox);
         for y in ground + 6..=ground + 9 {

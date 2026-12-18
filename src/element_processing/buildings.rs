@@ -6799,7 +6799,12 @@ pub(crate) const WALL_MATERIAL_KEYS: [&str; 4] = [
 fn wall_tags_mapped(tags: &HashMap<String, String>) -> bool {
     WALL_MATERIAL_KEYS
         .iter()
-        .chain(&["building:cladding", "building:colour", "colour"])
+        .chain(&[
+            "building:cladding",
+            "building:colour",
+            "building:facade:colour",
+            "colour",
+        ])
         .any(|k| tags.contains_key(*k))
 }
 
@@ -6849,6 +6854,7 @@ fn determine_wall_block_from_tags(
     let colour = element
         .tags
         .get("building:colour")
+        .or_else(|| element.tags.get("building:facade:colour"))
         .or_else(|| element.tags.get("colour"));
     if let Some(building_colour) = colour {
         if let Some(rgb) = color_text_to_rgb_tuple(building_colour) {
@@ -8812,7 +8818,7 @@ impl PartyTops {
             }
             // Generous, as a window hidden behind the neighbour is harmless and one into it is not:
             // the mapped height with its roof, else the walls or the generator's guess (of
-            // three-metre storeys) and a storey of roof.
+            // three-metre storeys) and the roof they may carry.
             let guess = || {
                 let area = ring_area_blocks(nodes).max(0.0) as usize;
                 match infer_building_height(kind, tags, area, scale, owners[0]) {
@@ -8823,18 +8829,29 @@ impl PartyTops {
             let walls = mapped_parts(tags, HeightHint::default())
                 .map(|(w, _)| w)
                 .unwrap_or_else(guess);
-            let metres = match parse_building_height_tag(tags) {
-                // Storeys that set the walls put the roof on them, maybe over the height.
-                Some(h) if counted_parts(tags).is_some() => h.max(walls + 3.0),
-                Some(h) => h,
-                None => walls + 3.0,
-            };
-            let top = if open { 0.0 } else { metres * scale };
-            let walls = if open { 0.0 } else { walls * scale };
             let bbox = ring.iter().fold(
                 [i32::MAX, i32::MAX, i32::MIN, i32::MIN],
                 |[x0, z0, x1, z1], &(x, z)| [x0.min(x), z0.min(z), x1.max(x), z1.max(z)],
             );
+            // An unmapped pitched roof may rise by half its short side, or by the storeys mapped in it.
+            let roof = if tags.get("roof:shape").is_some_and(|s| s == "flat") {
+                3.0
+            } else {
+                let short = f64::from((bbox[2] - bbox[0]).min(bbox[3] - bbox[1]));
+                let attic = tags
+                    .get("roof:levels")
+                    .and_then(|l| l.trim().parse::<f64>().ok())
+                    .map_or(0.0, |l| l.clamp(0.0, 4.0) * 4.0 + 1.0);
+                (short / 2.0 / scale.max(0.01)).clamp(3.0, 14.0).max(attic)
+            };
+            let metres = match parse_building_height_tag(tags) {
+                // Storeys that set the walls put the roof on them, maybe over the height.
+                Some(h) if counted_parts(tags).is_some() => h.max(walls + 3.0),
+                Some(h) => h,
+                None => walls + roof,
+            };
+            let top = if open { 0.0 } else { metres * scale };
+            let walls = if open { 0.0 } else { walls * scale };
             let r = tops.rings.len() as u32;
             for gx in bbox[0].div_euclid(PARTY_GRID)..=bbox[2].div_euclid(PARTY_GRID) {
                 for gz in bbox[1].div_euclid(PARTY_GRID)..=bbox[3].div_euclid(PARTY_GRID) {
@@ -13669,10 +13686,15 @@ fn roof_family_for_colour(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
     }
 }
 
-/// Roof for a grey `roof:colour`, by lightness, zinc only for sheet; None for a tinted colour.
+/// Roof for a grey `roof:colour`, by lightness, zinc and light stone only for sheet; None for a tinted colour.
 fn grey_roof(rgb: (u8, u8, u8), sheet: bool) -> Option<Block> {
     let (l, a, b) = crate::colors::oklab_components(&rgb);
-    (a.hypot(b) < 0.035).then_some(if l >= 0.55 && sheet {
+    (a.hypot(b) < 0.035).then_some(if l >= 0.93 {
+        // White is white, on quartz stairs; a light grey the palest stone with stairs of its own.
+        WHITE_CONCRETE
+    } else if l >= 0.78 && sheet {
+        POLISHED_DIORITE
+    } else if l >= 0.55 && sheet {
         ZINC
     } else if l >= 0.38 {
         SLATE
@@ -14916,7 +14938,7 @@ fn tent_frame(nodes: &[ProcessedNode]) -> Option<TentFrame> {
         v_max = v_max.max(v);
     }
     let rect_area = (u_max - u_min) * (v_max - v_min);
-    (rect_area > 0.0 && polygon_area / rect_area >= 0.78).then_some(TentFrame {
+    (rect_area > 0.0 && polygon_area / rect_area >= ONE_PITCH_FILL).then_some(TentFrame {
         angle: ang,
         u_min,
         u_max,
@@ -18617,7 +18639,10 @@ fn walls_on_grid(nodes: &[ProcessedNode]) -> bool {
         .all(|w| w[0].x == w[1].x || w[0].z == w[1].z)
 }
 
-/// Whether an outline fills nine tenths of its bounding box on the grid.
+/// Share of its box an outline fills to be roofed as one rectangle, turned or on the grid alike.
+const ONE_PITCH_FILL: f64 = 0.78;
+
+/// Whether an outline fills its bounding box on the grid as a turned one must fill its frame.
 fn fills_its_box(nodes: &[ProcessedNode]) -> bool {
     if nodes.len() < 3 {
         return false;
@@ -18633,7 +18658,7 @@ fn fills_its_box(nodes: &[ProcessedNode]) -> bool {
         })
         .sum();
     let bbox = f64::from(max_x - min_x) * f64::from(max_z - min_z);
-    bbox > 0.0 && twice.abs() as f64 / 2.0 >= 0.9 * bbox
+    bbox > 0.0 && twice.abs() as f64 / 2.0 >= ONE_PITCH_FILL * bbox
 }
 
 /// Near convex, every wall straight on the grid, none shorter than 2 m.
@@ -36570,6 +36595,64 @@ mod facade_integration_tests {
             "a detached building is not indexed"
         );
         assert_eq!(tops.top_at(25, 5, 0), None);
+    }
+
+    // A white or pale grey pitched roof is as light as it is mapped, not zinc.
+    #[test]
+    fn pale_roof_colours_stay_pale() {
+        let roof = |colour: &str| {
+            let tags: HashMap<String, String> = [("roof:colour".to_string(), colour.to_string())]
+                .into_iter()
+                .collect();
+            tagged_roof_block(&tags, true, None, &mut element_rng(1)).unwrap()
+        };
+        for white in ["white", "#ffffff", "#eeeeee"] {
+            assert_eq!(roof(white), WHITE_CONCRETE, "{white}");
+        }
+        for light in ["lightgrey", "#dddddd", "silver"] {
+            assert_eq!(roof(light), POLISHED_DIORITE, "{light}");
+        }
+        assert_eq!(roof("grey"), ZINC);
+        assert_eq!(roof("darkgrey"), SLATE);
+        assert_eq!(roof("black"), GLAZED_BLACK);
+    }
+
+    // An unmapped roof may be pitched: the top clears a ridge half the short side over the walls.
+    #[test]
+    fn party_tops_clear_the_ridge_of_an_unmapped_roof() {
+        use crate::osm_parser::ProcessedElement;
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 40.0).unwrap();
+        let top_of = |tags: &[(&str, &str)]| {
+            let own = rect_way(1, 0, 0, 9, 30, &[("building", "yes")]);
+            let other = rect_way(2, 10, 0, 23, 30, tags);
+            let tops = PartyTops::build(
+                &[ProcessedElement::Way(own), ProcessedElement::Way(other)],
+                &bitmap_with_rect(&xz, 0, 0, 23, 30),
+                &Default::default(),
+                1.0,
+                0.5,
+            );
+            (
+                tops.top_at(15, 5, 1).unwrap(),
+                tops.walls_at(15, 5, 1).unwrap(),
+            )
+        };
+        let (top, walls) = top_of(&[("building", "apartments"), ("building:levels", "3")]);
+        assert_eq!(top - walls, 7, "half of thirteen blocks, rounded up");
+        let flat = &[
+            ("building", "apartments"),
+            ("building:levels", "3"),
+            ("roof:shape", "flat"),
+        ];
+        let (top, walls) = top_of(flat);
+        assert_eq!(top - walls, 3);
+        let attic = &[
+            ("building", "apartments"),
+            ("building:levels", "3"),
+            ("roof:levels", "3"),
+        ];
+        let (top, walls) = top_of(attic);
+        assert_eq!(top - walls, 13);
     }
 
     // The walls and tops of buildings whose mapped storeys change their mapped height.
