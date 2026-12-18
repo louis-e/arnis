@@ -6546,3 +6546,44 @@ mod lifecycle_tests {
         assert_eq!(kept.get("natural").map(String::as_str), Some("wood"));
     }
 }
+
+#[cfg(test)]
+mod node_tags_tests {
+    use super::*;
+
+    fn tagged(pairs: &[(&str, &str)]) -> NodeTags {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_changed_copy_leaves_the_shared_original_alone() {
+        let original = tagged(&[("highway", "crossing")]);
+        let mut copy = original.clone();
+        copy.insert("crossing".into(), "zebra".into());
+        copy.remove("highway");
+        assert_eq!(original.len(), 1);
+        assert_eq!(
+            original.get("highway").map(String::as_str),
+            Some("crossing")
+        );
+        assert_eq!(copy.get("crossing").map(String::as_str), Some("zebra"));
+        assert!(!copy.contains_key("highway"));
+    }
+
+    #[test]
+    fn a_tagless_node_reads_as_an_empty_map() {
+        let none = NodeTags::default();
+        assert!(none.is_empty());
+        assert_eq!(none.get("highway"), None);
+        assert_eq!(none.iter().count(), 0);
+        let empty: NodeTags = HashMap::new().into();
+        assert_eq!(none, empty);
+        let mut emptied = tagged(&[("barrier", "gate")]);
+        emptied.clear();
+        assert_eq!(none, emptied);
+        assert_ne!(none, tagged(&[("barrier", "gate")]));
+    }
+}

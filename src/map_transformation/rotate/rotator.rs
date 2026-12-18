@@ -214,7 +214,10 @@ pub fn rotate_world_onto(
                 let (rx, rz) = rotate_point(node.x as f64, node.z as f64, cx, cz, sin_r, cos_r);
                 node.x = rx.round() as i32;
                 node.z = rz.round() as i32;
-                rotate_bearing_tags(&mut node.tags, angle_degrees);
+                // A mutable borrow would unshare the node's tags, so only for a bearing to turn.
+                if BEARING_TAGS.iter().any(|key| node.tags.contains_key(*key)) {
+                    rotate_bearing_tags(&mut node.tags, angle_degrees);
+                }
             }
             ProcessedElement::Way(way) => {
                 for node in way.nodes.iter_mut() {
