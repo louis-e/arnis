@@ -938,5 +938,11 @@
   "lidar_over_limit": "Đã bỏ qua dữ liệu laser: khu vực cần khoảng {mb} MB, vượt Giới hạn tải về {limit} MB. Tăng giới hạn trong Cài đặt > Nâng cao > Dữ liệu laser.",
   "lowered_streets": "Đường hạ thấp",
   "lowered_streets_desc": "Đường phố trong thành phố thấp hơn vỉa hè một khối, có bó vỉa.",
-  "lowered_streets_tip": "Ở khu dân cư, đường có vỉa hè thấp hơn vỉa hè một khối và có bó vỉa bằng đá. Lối xe vào nhà, bãi đỗ xe, cầu và đường nông thôn vẫn bằng phẳng."
+  "lowered_streets_tip": "Ở khu dân cư, đường có vỉa hè thấp hơn vỉa hè một khối và có bó vỉa bằng đá. Lối xe vào nhà, bãi đỗ xe, cầu và đường nông thôn vẫn bằng phẳng.",
+  "flood_level": "Mức ngập lụt",
+  "flood_level_desc": "Nâng sông, hồ và biển lên để vùng đất thấp chìm dưới nước.",
+  "flood_level_tip": "Tạo thế giới bị ngập: sông, hồ và biển dâng cao thêm chừng ấy mét và tràn vào vùng đất thấp xung quanh, cả các tòa nhà. Đồi và đê giữ nước lại cho đến khi nước tràn qua.",
+  "flood_level_off": "Tắt",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Mức ngập lụt: ở đây không có sông, hồ hay biển nào đủ lớn để nước dâng lên, nên thế giới vẫn khô ráo."
 }

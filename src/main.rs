@@ -34,6 +34,7 @@ mod ecoregion;
 mod element_processing;
 mod elevation;
 mod elevation_data;
+mod flood;
 mod floodfill;
 mod floodfill_cache;
 mod geo_grid;

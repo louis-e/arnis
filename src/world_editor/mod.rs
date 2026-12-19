@@ -20,6 +20,7 @@ pub use hytale::HYTALE_MAX_Y;
 
 pub mod bedrock;
 mod bedrock_entities;
+mod flood;
 
 pub(crate) use common::WorldToModify;
 #[cfg(test)]
@@ -395,6 +396,8 @@ pub struct WorldEditor<'a> {
     /// Columns the ships and the walkers need read before their region is written out.
     water_probe: Option<Arc<crate::water_probe::WaterProbe>>,
     walk_probe: Option<Arc<crate::water_probe::WalkProbe>>,
+    /// `--flood-level`: the water each region fills as it is written.
+    flood: Option<Arc<crate::flood::FloodMap>>,
     /// Regions already streamed to disk and evicted; writes to them are dropped
     /// by the set_block guard so eviction can't be resurrected (stream-to-disk).
     flushed_regions: FnvHashSet<(i32, i32)>,
@@ -537,6 +540,7 @@ impl<'a> WorldEditor<'a> {
             furniture: Vec::new(),
             rail_heights: None,
             water_probe: None,
+            flood: None,
             walk_probe: None,
             flushed_regions: FnvHashSet::default(),
             ground_origin_x: xzbbox.min_x(),
@@ -642,6 +646,7 @@ impl<'a> WorldEditor<'a> {
             furniture: Vec::new(),
             rail_heights: None,
             water_probe: None,
+            flood: None,
             walk_probe: None,
             flushed_regions: FnvHashSet::default(),
             ground_origin_x: xzbbox.min_x(),
@@ -747,6 +752,7 @@ impl<'a> WorldEditor<'a> {
             furniture: Vec::new(),
             rail_heights: None,
             water_probe: None,
+            flood: None,
             walk_probe: None,
             flushed_regions: FnvHashSet::default(),
             ground_origin_x: xzbbox.min_x(),
@@ -2272,6 +2278,7 @@ impl<'a> WorldEditor<'a> {
             return Ok(false);
         }
         if self.world.regions.contains_key(&(rx, rz)) {
+            self.flood_region(rx, rz);
             self.probe_region(rx, rz);
         }
         let Some(region) = self.world.regions.remove(&(rx, rz)) else {
@@ -2537,6 +2544,11 @@ impl<'a> WorldEditor<'a> {
     /// Has the columns the ships need read as each region is finished.
     pub fn set_water_probe(&mut self, probe: Arc<crate::water_probe::WaterProbe>) {
         self.water_probe = Some(probe);
+    }
+
+    /// Floods each region as it is written, from `map`.
+    pub fn set_flood(&mut self, map: Arc<crate::flood::FloodMap>) {
+        self.flood = Some(map);
     }
 
     /// Has the columns the walkers need read as each region is finished.
@@ -3890,6 +3902,7 @@ impl<'a> WorldEditor<'a> {
             }
         );
 
+        self.flood_resident();
         self.probe_resident();
         // Compact sections before saving: collapses uniform mixed sections back to
         // Uniform and repacks any overflowed direct sections that fit a palette again.
