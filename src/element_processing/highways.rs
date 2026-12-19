@@ -1959,6 +1959,22 @@ pub fn carve_highway_tunnel_interior(
                 for y in (cell.road_y + 1)..=top {
                     editor.set_block_absolute(AIR, cx, y, cz, Some(TUNNEL_CARVE), None);
                 }
+                // A cut through the surface takes what grew on it too.
+                if !editor.block_exists_absolute(cx, top, cz)
+                    && editor
+                        .get_block_absolute(cx, top + 1, cz)
+                        .is_some_and(crate::ground_decoration::is_undergrowth)
+                {
+                    editor.set_block_absolute(AIR, cx, top + 1, cz, None, Some(&[]));
+                    editor.set_block_absolute(
+                        AIR,
+                        cx,
+                        top + 2,
+                        cz,
+                        Some(crate::ground_decoration::STACKED_PLANT_PARTS),
+                        None,
+                    );
+                }
             }
         }
     }
@@ -8709,6 +8725,40 @@ mod tests {
             (TUNNEL_COVER_DROP, TUNNEL_COVER_DROP),
             "a road joining two portals descends into both and stays down between"
         );
+    }
+
+    /// Where the carve opens the surface, the grass on it goes as well; under a roof it stays.
+    #[test]
+    fn a_cut_through_the_surface_takes_its_grass() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&xzbbox);
+        let cell = |x: i32, carve_top: i32| HighwayTunnelCell {
+            x,
+            z: 20,
+            road_y: -3,
+            half_width: 0,
+            covered: false,
+            carve_top,
+            palette: &[GRAY_CONCRETE],
+            light: false,
+            faces: [None, None],
+        };
+        for x in [10, 20] {
+            for y in -4..0 {
+                editor.set_block_absolute(DIRT, x, y, 20, None, None);
+            }
+            editor.set_block_absolute(GRASS_BLOCK, x, 0, 20, None, None);
+            editor.set_block_absolute(GRASS, x, 1, 20, None, None);
+        }
+        carve_highway_tunnel_interior(&mut editor, &[cell(10, 0), cell(20, -1)]);
+        assert_eq!(editor.get_block_absolute(10, 0, 20), None);
+        assert_eq!(
+            editor.get_block_absolute(10, 1, 20),
+            None,
+            "grass over the cut"
+        );
+        assert_eq!(editor.get_block_absolute(20, 0, 20), Some(GRASS_BLOCK));
+        assert_eq!(editor.get_block_absolute(20, 1, 20), Some(GRASS));
     }
 
     /// A neighbour a block up the ramp carves through this cell's ceiling row, so the
