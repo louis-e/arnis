@@ -252,6 +252,49 @@ pub fn failure_kind(e: &reqwest::Error) -> String {
     kind.to_string()
 }
 
+/// The `[kind]` tag of a failed request's message (see [`failure_kind`]), else the status of
+/// an `HTTP <code>` in it.
+pub fn kind_in_text(e: &str) -> Option<String> {
+    let tagged = e
+        .split('[')
+        .skip(1)
+        .filter_map(|rest| rest.split_once(']').map(|(tag, _)| tag))
+        .find(|tag| is_failure_kind(tag));
+    if let Some(tag) = tagged {
+        return Some(tag.to_string());
+    }
+    let after = &e[e.find("HTTP ")? + 5..];
+    let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+    let code = &after[..digits];
+    (digits == 3 && (b'1'..=b'5').contains(&code.as_bytes()[0])).then(|| format!("http_{code}"))
+}
+
+/// How a download failed, as [`failure_kind`] words it, for errors that are not a bare
+/// `reqwest::Error`.
+pub fn error_kind(e: &(dyn std::error::Error + 'static)) -> String {
+    if let Some(e) = e.downcast_ref::<reqwest::Error>() {
+        return failure_kind(e);
+    }
+    let text = e.to_string();
+    if let Some(kind) = kind_in_text(&text) {
+        return kind;
+    }
+    let lower = text.to_ascii_lowercase();
+    let dropped = ["reset", "forcibly closed", "unexpected eof"];
+    let kind = if lower.contains("timed out") || lower.contains("timeout") {
+        "timeout"
+    } else if lower.contains("dns error") {
+        "dns"
+    } else if dropped.iter().any(|d| lower.contains(d)) {
+        "reset"
+    } else if e.downcast_ref::<std::io::Error>().is_some() {
+        "io"
+    } else {
+        "other"
+    };
+    kind.to_string()
+}
+
 /// Whether `tag` is something [`failure_kind`] returns.
 #[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
 pub fn is_failure_kind(tag: &str) -> bool {

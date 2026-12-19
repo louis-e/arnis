@@ -3,8 +3,8 @@ use reqwest::blocking::Client;
 use serde::Serialize;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Telemetry endpoint URL
 const TELEMETRY_URL: &str = "https://arnismc.com/telemetry/report_telemetry.php";
@@ -342,6 +342,13 @@ pub fn send_log(level: LogLevel, message: &str) {
     let Some(slot) = SendSlot::acquire() else {
         return;
     };
+    if sent_recently(
+        &mut RECENT_LOGS.lock().unwrap_or_else(|e| e.into_inner()),
+        &truncated_message,
+        Instant::now(),
+    ) {
+        return;
+    }
 
     // Send in background thread to avoid blocking. `Builder` over `spawn` because
     // spawn panics when the OS is out of thread resources, which is a state telemetry
@@ -369,6 +376,93 @@ pub fn send_log(level: LogLevel, message: &str) {
 
                 Ok(())
             })();
+        }));
+    });
+}
+
+/// How long the same log message is held back once it went out.
+const REPEAT_WINDOW: Duration = Duration::from_secs(60);
+static RECENT_LOGS: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+/// Whether `message` went out within the window; records it when not.
+fn sent_recently(recent: &mut Vec<(String, Instant)>, message: &str, now: Instant) -> bool {
+    recent.retain(|(_, at)| now.duration_since(*at) < REPEAT_WINDOW);
+    if recent.iter().any(|(m, _)| m == message) {
+        return true;
+    }
+    if recent.len() >= 64 {
+        recent.remove(0);
+    }
+    recent.push((message.to_string(), now));
+    false
+}
+
+/// A crash report's text. URL queries are redacted so a request URL can't leak bbox
+/// coordinates; the location is a source path in the build, not on the user's machine.
+fn crash_message(payload: &str, location: &str) -> String {
+    redact_url_queries(&format!("{} @ {}", redact_paths(payload), location))
+        .chars()
+        .take(500)
+        .collect()
+}
+
+/// The crash of a run the app started (`source` names which), read from its exit code and
+/// last output lines; `None` for an ordinary failure.
+fn child_crash(source: &str, code: Option<i32>, status: &str, output: &[String]) -> Option<String> {
+    let at = |location: &str| format!("{location} ({source})");
+    if let Some(i) = output.iter().rposition(|l| l.contains(" panicked at ")) {
+        let location = output[i]
+            .split_once(" panicked at ")
+            .map_or("", |(_, l)| l.trim_end().trim_end_matches(':'));
+        let payload = output.get(i + 1).map_or("Unknown panic", |l| l.trim());
+        return Some(crash_message(payload, &at(location)));
+    }
+    let aborted = |l: &&String| {
+        l.starts_with("memory allocation of ") || l.contains("has overflowed its stack")
+    };
+    if let Some(line) = output.iter().rev().find(aborted) {
+        return Some(crash_message(line.trim(), &at("unknown location")));
+    }
+    // Only a crash ends a run with a Windows exception code or a Unix signal.
+    let crashed = code.is_none_or(|c| c as u32 >= 0xC000_0000);
+    crashed.then(|| crash_message(status, &at("unknown location")))
+}
+
+/// Crashes already reported for runs the app started, so a job's pieces send each once.
+static CHILD_CRASHES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Sends a crash report for a run the app started that failed, if it crashed. The run has
+/// no consent of its own, so the app reports for it.
+pub fn send_child_crash(source: &str, code: Option<i32>, status: &str, output: &[String]) {
+    if !get_telemetry_consent() || cfg!(debug_assertions) {
+        return;
+    }
+    let Some(message) = child_crash(source, code, status, output) else {
+        return;
+    };
+    {
+        let mut sent = CHILD_CRASHES.lock().unwrap_or_else(|e| e.into_inner());
+        if sent.contains(&message) {
+            return;
+        }
+        sent.push(message.clone());
+    }
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let Some(client) = shared_client() else {
+                return;
+            };
+            let payload = CrashReport {
+                r#type: "crash",
+                error_message: &message,
+                platform: get_platform(),
+                app_version: get_app_version(),
+            };
+            let _ = client
+                .post(TELEMETRY_URL)
+                .header("Content-Type", "application/json")
+                .json(&payload)
+                .send();
         }));
     });
 }
@@ -413,16 +507,7 @@ pub fn install_panic_hook() {
                 .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
                 .unwrap_or_else(|| "unknown location".to_string());
 
-            // Combine payload and location; redact URL queries so a panic
-            // message carrying a request URL can't leak bbox coordinates.
-            // The location is a source path in the build, not on the user's machine.
-            let mut error_message =
-                redact_url_queries(&format!("{} @ {}", redact_paths(&payload), location));
-
-            // Truncate to 500 Unicode characters
-            if error_message.chars().count() > 500 {
-                error_message = error_message.chars().take(500).collect();
-            }
+            let error_message = crash_message(&payload, &location);
 
             let platform = get_platform();
             let app_version = get_app_version();
@@ -545,5 +630,60 @@ mod tests {
         let out = redact_url_queries(aws);
         assert!(!out.contains("17436"), "tile x leaked: {out}");
         assert!(out.ends_with(" now"));
+    }
+
+    fn lines(text: &[&str]) -> Vec<String> {
+        text.iter().map(|l| l.to_string()).collect()
+    }
+
+    #[test]
+    fn a_piece_panic_reads_like_the_hooks_report() {
+        let tail = lines(&[
+            "[3/7] Processing terrain...",
+            "thread '<unnamed>' (4711) panicked at src/ground.rs:12:5:",
+            "attempt to add with overflow",
+            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+        ]);
+        assert_eq!(
+            child_crash("piece", Some(101), "exit code: 101", &tail).as_deref(),
+            Some("attempt to add with overflow @ src/ground.rs:12:5 (piece)")
+        );
+    }
+
+    #[test]
+    fn an_aborted_run_reports_its_last_words_or_its_exit() {
+        let oom = lines(&["memory allocation of 4294967296 bytes failed"]);
+        assert_eq!(
+            child_crash("piece", Some(-1073740791), "exit code: 0xc0000409", &oom).as_deref(),
+            Some("memory allocation of 4294967296 bytes failed @ unknown location (piece)")
+        );
+        assert_eq!(
+            child_crash("live tile", Some(-1073741819), "exit code: 0xc0000005", &[]).as_deref(),
+            Some("exit code: 0xc0000005 @ unknown location (live tile)")
+        );
+        assert_eq!(
+            child_crash("piece", None, "signal: 9 (SIGKILL)", &[]).as_deref(),
+            Some("signal: 9 (SIGKILL) @ unknown location (piece)")
+        );
+    }
+
+    #[test]
+    fn an_ordinary_failure_is_no_crash() {
+        let tail = lines(&["Error! Overpass fetch failed on all 1 providers"]);
+        assert_eq!(child_crash("piece", Some(1), "exit status: 1", &tail), None);
+    }
+
+    #[test]
+    fn the_same_log_goes_out_once_a_minute() {
+        let mut recent = Vec::new();
+        let t0 = Instant::now();
+        assert!(!sent_recently(&mut recent, "a", t0));
+        assert!(sent_recently(&mut recent, "a", t0 + Duration::from_secs(2)));
+        assert!(!sent_recently(
+            &mut recent,
+            "b",
+            t0 + Duration::from_secs(2)
+        ));
+        assert!(!sent_recently(&mut recent, "a", t0 + REPEAT_WINDOW));
     }
 }

@@ -1943,6 +1943,10 @@ fn run_piece_until(
         return Ok(result);
     }
     let tail: Vec<String> = lock(&tail).iter().cloned().collect();
+    #[cfg(feature = "gui")]
+    if !cancel() {
+        crate::telemetry::send_child_crash("piece", status.code(), &status.to_string(), &tail);
+    }
     Err(PieceFailure {
         transient: is_transient(status.code(), kind.as_deref()),
         message: format!("{status}; last output:\n{}", tail.join("\n")),

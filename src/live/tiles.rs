@@ -421,6 +421,15 @@ impl WorkerCtx {
             std::thread::sleep(std::time::Duration::from_millis(100));
         };
         if !status.success() {
+            #[cfg(feature = "gui")]
+            {
+                let output = fs::read_to_string(&log_path).unwrap_or_default();
+                let lines: Vec<String> = output.lines().map(str::to_owned).collect();
+                let tail = &lines[lines.len().saturating_sub(40)..];
+                // Stopping the session kills its tiles, so a signal alone is no crash here.
+                let code = status.code().or(Some(1));
+                crate::telemetry::send_child_crash("live tile", code, &status.to_string(), tail);
+            }
             return Err(
                 last_error(&log_path).unwrap_or_else(|| format!("the tile failed ({status})"))
             );

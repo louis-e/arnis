@@ -298,47 +298,49 @@ pub fn fetch_data_from_file(
 /// these are reported: the error text can name a tile, which locates the user to a few kilometres.
 #[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
 fn fallback_reason(e: &str) -> String {
-    const BUCKETS: [(&str, &str); 12] = [
+    const BUCKETS: [(&str, &str); 32] = [
         ("has no data for this area", "no_data_for_area"),
         ("that area needs", "area_too_large"),
         ("index unreachable", "index_unreachable"),
         ("bad archive index", "bad_index"),
         ("unusable name", "bad_index"),
         ("archive is zoom", "zoom_mismatch"),
+        ("has cell zoom", "zoom_mismatch"),
         ("expected 206", "range_http"),
         ("range request to", "network"),
         ("could not be read", "network"),
+        ("--offline", "offline"),
+        ("PMTiles", "bad_archive"),
+        ("root directory", "bad_archive"),
+        ("leaf directory", "bad_archive"),
+        ("directory claims", "bad_archive"),
+        ("directory varint", "bad_archive"),
+        ("holds tile type", "bad_archive"),
+        ("uses brotli", "bad_archive"),
+        ("offset overflows", "bad_archive"),
+        ("overflows the archive", "bad_archive"),
+        (" claims ", "bad_archive"),
         ("not an Arnis tile payload", "tile_decode"),
         ("truncated tile", "tile_decode"),
+        ("truncated string", "tile_decode"),
         ("implausible", "tile_decode"),
+        ("is not readable", "tile_decode"),
+        ("expands past", "tile_decode"),
+        ("varint overflow", "tile_decode"),
+        ("delta overflows", "tile_decode"),
+        ("overflows tile", "tile_decode"),
+        ("tile coordinate out of range", "tile_decode"),
+        ("tile id out of range", "tile_decode"),
     ];
     let bucket = BUCKETS
         .iter()
         .find(|(needle, _)| e.contains(needle))
         .map(|(_, bucket)| *bucket)
         .unwrap_or("other");
-    match failure_kind(e) {
+    match crate::net::kind_in_text(e) {
         Some(kind) => format!("{bucket}/{kind}"),
         None => bucket.to_string(),
     }
-}
-
-/// The `[kind]` tag of a failed request (see `net::failure_kind`), else the status of an
-/// `HTTP <code>` error.
-#[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
-fn failure_kind(e: &str) -> Option<String> {
-    let tagged = e
-        .split('[')
-        .skip(1)
-        .filter_map(|rest| rest.split_once(']').map(|(tag, _)| tag))
-        .find(|tag| crate::net::is_failure_kind(tag));
-    if let Some(tag) = tagged {
-        return Some(tag.to_string());
-    }
-    let after = &e[e.find("HTTP ")? + 5..];
-    let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-    let code = &after[..digits];
-    (digits == 3 && (b'1'..=b'5').contains(&code.as_bytes()[0])).then(|| format!("http_{code}"))
 }
 
 /// Says a Region Download failed and the run goes on with the default source.
@@ -1097,7 +1099,31 @@ mod tests {
                 "network/body",
             ),
             ("tile 13/1/2 is not readable: truncated tile", "tile_decode"),
+            (
+                "tile 13/1/2 is not readable: Unknown frame descriptor",
+                "tile_decode",
+            ),
+            ("tile delta overflows", "tile_decode"),
+            ("PMTiles header is 0 bytes, expected 127", "bad_archive"),
+            ("root directory length 0 is out of range", "bad_archive"),
+            (
+                "leaf directory decode failed: corrupt deflate stream",
+                "bad_archive",
+            ),
+            (
+                "tile 13/1/2 claims 99999999 bytes, past the 4194304 cap",
+                "bad_archive",
+            ),
+            (
+                "archive index has cell zoom 14 above zoom 13",
+                "zoom_mismatch",
+            ),
+            (
+                "--offline: OSM tile archive index is not in the cache",
+                "offline",
+            ),
             ("something nobody predicted", "other"),
+            ("x.osm.pbf: No such file or directory (os error 2)", "other"),
         ] {
             assert_eq!(fallback_reason(err), want, "for {err:?}");
         }
