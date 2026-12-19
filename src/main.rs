@@ -20,6 +20,7 @@ mod climate_field;
 mod clipping;
 mod colors;
 mod coordinate_system;
+mod country;
 mod data_plan;
 mod data_processing;
 mod datapack;

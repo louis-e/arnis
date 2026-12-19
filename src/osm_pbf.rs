@@ -337,7 +337,7 @@ fn pbf_key_with(pbf: &Path, filter: &str) -> Result<String> {
 /// The lists `wanted` reads: a change to one gives every extract new bakes.
 fn filter_fingerprint() -> String {
     format!(
-        "{ANY_VALUE:?}|{EXCLUDED:?}|{NODE_PLACES:?}|{RAIL_STOPS:?}|{RAIL_MODES:?}|{NODE_KEYS:?}|\
+        "{ANY_VALUE:?}|{EXCLUDED:?}|{NODE_PLACES:?}|{RAIL_STOPS:?}|{RAIL_MODES:?}|{NODE_KEYS:?}|{TOWN_LIMIT_KEYS:?}|{TOWN_LIMIT_VALUES:?}|\
          {RELATION_TYPES:?}|{RELATION_ROUTES:?}|{RELATION_KEYS:?}"
     )
 }
@@ -1139,6 +1139,8 @@ const RAIL_STOPS: &[&str] = &["stop_position", "station"];
 const RAIL_MODES: &[&str] = &["train", "tram", "subway", "light_rail"];
 /// Keys a node is wanted for whatever their value, besides `ANY_VALUE`.
 const NODE_KEYS: &[&str] = &["raceway"];
+// Town limit signs are wanted where one of these keys holds one of these values.
+use crate::element_processing::town_signs::{TOWN_LIMIT_KEYS, TOWN_LIMIT_VALUES};
 /// The `type` a relation is wanted for.
 const RELATION_TYPES: &[&str] = &["building"];
 /// The `route` a relation is wanted for.
@@ -1163,6 +1165,9 @@ fn wanted<'a>(kind: Kind, any_tag: bool, tag: impl Fn(&str) -> Option<&'a str>) 
                 rail_stop()
                     || is("place", NODE_PLACES)
                     || NODE_KEYS.iter().any(|k| tag(k).is_some())
+                    || TOWN_LIMIT_KEYS.iter().any(|k| {
+                        tag(k).is_some_and(|v| TOWN_LIMIT_VALUES.iter().any(|t| v.contains(t)))
+                    })
             }
             Kind::Relation => {
                 is("type", RELATION_TYPES)
