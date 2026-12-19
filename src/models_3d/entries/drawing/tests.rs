@@ -1142,6 +1142,7 @@ fn a_piece_that_cannot_lay_the_relief_decides_for_its_job_and_landmarks_off_lay_
 }
 
 #[test]
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn every_piece_follows_its_job_drawing_relief_or_shell_and_a_file_counts_once_kept() {
     let _floor = floor();
     let relief = front_relief(11.0);

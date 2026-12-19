@@ -73,7 +73,7 @@ pub(crate) fn grb_prefix(value: &str) -> Option<&'static str> {
 }
 
 /// A measure beyond anything built reads as unmapped, so nothing downstream computes with it.
-fn is_absurd_measure(key: &str, value: &str) -> bool {
+pub(crate) fn is_absurd_measure(key: &str, value: &str) -> bool {
     let limit = match key {
         "height" | "min_height" | "roof:height" | "est_height" | "building:height" => 10_000.0,
         "building:levels"
@@ -82,15 +82,22 @@ fn is_absurd_measure(key: &str, value: &str) -> bool {
         | "building:levels:underground"
         | "levels"
         | "level" => 1_000.0,
-        "layer" | "lanes" | "lanes:forward" | "lanes:backward" | "lanes:both_ways" => 100.0,
+        "layer" | "lanes" | "lanes:forward" | "lanes:backward" | "lanes:both_ways" | "tracks" => {
+            100.0
+        }
         _ => return false,
     };
     let value = value.trim();
+    // "inf m" has no digits to find once its unit is cut off.
+    let named = value.trim_start_matches(['+', '-']).get(..3);
+    if named.is_some_and(|n| n.eq_ignore_ascii_case("inf") || n.eq_ignore_ascii_case("nan")) {
+        return true;
+    }
     let unitless = value.trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace());
     value
         .parse::<f64>()
         .or_else(|_| unitless.parse())
-        .is_ok_and(|n| n.is_nan() || n.abs() > limit)
+        .is_ok_and(|n| n.abs() > limit)
 }
 
 fn filter_tags(mut tags: HashMap<String, String>) -> HashMap<String, String> {
@@ -6597,6 +6604,12 @@ mod node_tags_tests {
                 ("level", "0;1"),
                 ("est_height", "828 m"),
                 ("building:min_level", "-3"),
+                ("building:height", "10001 m"),
+                ("building:levels:underground", "1001"),
+                ("levels", "1000"),
+                ("lanes:forward", "-Infinity"),
+                ("lanes:backward", "inf m"),
+                ("tracks", "100"),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -6611,9 +6624,13 @@ mod node_tags_tests {
                 "building:min_level",
                 "est_height",
                 "lanes",
-                "level"
+                "level",
+                "levels",
+                "tracks"
             ]
         );
+        assert!(!is_absurd_measure("height", "10000"));
+        assert!(!is_absurd_measure("name", "inf"));
     }
 
     #[test]
