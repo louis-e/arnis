@@ -12,7 +12,7 @@ use crate::floodfill_cache::{
 };
 use crate::osm_parser::{ProcessedMemberRole, ProcessedRelation, ProcessedWay};
 use crate::world_editor::WorldEditor;
-use rand::Rng;
+use rand::RngExt;
 use std::collections::HashMap;
 
 pub fn generate_leisure(

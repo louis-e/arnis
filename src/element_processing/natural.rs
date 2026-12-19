@@ -15,7 +15,7 @@ use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedRelation
 use crate::terrain_surface::Rock;
 use crate::trees::mapped::{tree_row_positions, MappedTree};
 use crate::world_editor::WorldEditor;
-use rand::{prelude::IndexedRandom, Rng};
+use rand::{prelude::IndexedRandom, RngExt};
 
 pub fn generate_natural(
     editor: &mut WorldEditor,
@@ -919,7 +919,7 @@ pub(crate) fn place_double_plant(
     }
 }
 
-fn place_grass_or_tall(editor: &mut WorldEditor, rng: &mut impl Rng, x: i32, z: i32) {
+fn place_grass_or_tall(editor: &mut WorldEditor, rng: &mut impl RngExt, x: i32, z: i32) {
     let r = rng.random_range(0..100);
     if r < 10 {
         place_tall_grass(editor, x, z);

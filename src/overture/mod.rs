@@ -1264,10 +1264,10 @@ fn parse_release_listing(body: &str) -> Result<Vec<String>, Box<dyn std::error::
     let mut in_prefix = false;
     loop {
         match xml.read_event()? {
-            Event::Start(e) if e.local_name().as_ref() == b"Prefix" => in_prefix = true,
-            Event::End(e) if e.local_name().as_ref() == b"Prefix" => in_prefix = false,
+            Event::Start(e) if e.local_name().as_ref() == "Prefix" => in_prefix = true,
+            Event::End(e) if e.local_name().as_ref() == "Prefix" => in_prefix = false,
             Event::Text(e) if in_prefix => {
-                let text = e.xml10_content()?;
+                let text = e.xml10_content();
                 if let Some(name) = text.trim().strip_prefix("release/") {
                     let name = name.trim_end_matches('/');
                     if !name.is_empty() {

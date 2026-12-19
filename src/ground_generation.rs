@@ -42,7 +42,7 @@ use crate::world_editor::WorldEditor;
 use crate::world_editor::{min_y, terrain_floor_y};
 use colored::Colorize;
 use indicatif::{ProgressBar, ProgressStyle};
-use rand::Rng;
+use rand::RngExt;
 
 // Salts that keep the undergrowth fields independent of each other.
 const SALT_FOREST_FLOOR: u32 = 0xF0E5_7F10;

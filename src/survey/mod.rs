@@ -507,10 +507,11 @@ pub fn fetch_survey_data(
     let clock = std::time::Instant::now();
     let lap = |what: &str| {
         if debug {
-            let mut sys = sysinfo::System::new();
             let pid = sysinfo::Pid::from_u32(std::process::id());
-            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
-            let rss = sys.process(pid).map_or(0, |p| p.memory() >> 20);
+            let rss = sysinfo::System::new().map_or(0, |mut sys| {
+                sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+                sys.process(pid).map_or(0, |p| p.memory() >> 20)
+            });
             eprintln!(
                 "laser timing: {what} by {:.2} s, {rss} MB resident",
                 clock.elapsed().as_secs_f64()

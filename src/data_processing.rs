@@ -1078,9 +1078,21 @@ pub(crate) fn available_memory_mb() -> u64 {
     if let Some(mb) = macos_available_memory_mb() {
         return mb;
     }
-    let mut sys = sysinfo::System::new();
+    system_memory_mb(sysinfo::System::available_memory)
+}
+
+/// Installed RAM in MB, 0 where the system cannot be read.
+pub(crate) fn total_memory_mb() -> u64 {
+    system_memory_mb(sysinfo::System::total_memory)
+}
+
+/// A sysinfo memory reading in MB, 0 where the system cannot be read.
+pub(crate) fn system_memory_mb(read: fn(&sysinfo::System) -> u64) -> u64 {
+    let Ok(mut sys) = sysinfo::System::new() else {
+        return 0;
+    };
     sys.refresh_memory();
-    sys.available_memory() / (1024 * 1024)
+    read(&sys) / (1024 * 1024)
 }
 
 /// sysinfo subtracts the compressor's pages from free + inactive, so a busy compressor reads as

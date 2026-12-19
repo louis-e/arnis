@@ -32,8 +32,8 @@ use crate::land_cover::{
     LC_BARE, LC_GRASSLAND, LC_MANGROVES, LC_MOSS, LC_SHRUBLAND, LC_TREE_COVER, LC_WATER, LC_WETLAND,
 };
 use crate::world_editor::WorldEditor;
-use rand::Rng;
-use rand_chacha::ChaCha8Rng;
+use rand::rngs::ChaCha8Rng;
+use rand::RngExt;
 
 /// Loose plants standing on the ground, which later passes may strip again
 /// (road cleanup, fresh water carves). Upper halves of tall plants included.

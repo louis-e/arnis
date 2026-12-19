@@ -11,8 +11,8 @@
 //! let color = rng.random_bool(0.5); // Always same result for same element_id
 //! ```
 
+use rand::rngs::ChaCha8Rng;
 use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The `--seed` of this run. 0, the default, leaves every stream as it always was.
@@ -100,7 +100,7 @@ fn coord_seed(x: i32, z: i32, element_id: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::Rng;
+    use rand::RngExt;
 
     #[test]
     fn test_element_rng_deterministic() {

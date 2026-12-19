@@ -8,7 +8,7 @@ use crate::deterministic_rng::coord_rng;
 use crate::progress::emit_gui_progress_update;
 use crate::world_editor::{terrain_floor_y, WorldEditor};
 use colored::Colorize;
-use rand::Rng;
+use rand::RngExt;
 
 struct OreDef {
     block: Block,
@@ -150,7 +150,7 @@ fn place_vein(
     y: i32,
     z: i32,
     size: u32,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) {
     let (mut cx, mut cy, mut cz) = (x, y, z);
     for _ in 0..size {

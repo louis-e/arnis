@@ -2134,20 +2134,20 @@ pub static FLOOR_BLOCK_OPTIONS: [Block; 8] = [
 
 // Random floor block selection (non-deterministic, for backwards compatibility)
 pub fn get_random_floor_block() -> Block {
-    use rand::Rng;
+    use rand::RngExt;
     let mut rng = rand::rng();
     FLOOR_BLOCK_OPTIONS[rng.random_range(0..FLOOR_BLOCK_OPTIONS.len())]
 }
 
 /// Deterministic floor block selection using provided RNG
-pub fn get_floor_block_with_rng(rng: &mut impl rand::Rng) -> Block {
+pub fn get_floor_block_with_rng(rng: &mut impl rand::RngExt) -> Block {
     FLOOR_BLOCK_OPTIONS[rng.random_range(0..FLOOR_BLOCK_OPTIONS.len())]
 }
 
 // Wall of an untyped building where no regional palette applies. Plain
 // masonry, render and concrete only: nether, end and blackstone blocks read as
 // fantasy, light blue terracotta as a painted toy.
-pub fn get_fallback_building_block(rng: &mut impl rand::Rng) -> Block {
+pub fn get_fallback_building_block(rng: &mut impl rand::RngExt) -> Block {
     let fallback_options = [
         BRICK,
         BROWN_CONCRETE,
@@ -2173,7 +2173,7 @@ pub fn get_fallback_building_block(rng: &mut impl rand::Rng) -> Block {
 }
 
 // Function to get a random castle wall block
-pub fn get_castle_wall_block(rng: &mut impl rand::Rng) -> Block {
+pub fn get_castle_wall_block(rng: &mut impl rand::RngExt) -> Block {
     let castle_wall_options = [
         STONE_BRICKS,
         CHISELED_STONE_BRICKS,
@@ -2190,7 +2190,7 @@ pub fn get_castle_wall_block(rng: &mut impl rand::Rng) -> Block {
 }
 
 /// Maps an OSM building:material to a wall block, or None if unrecognized.
-pub fn get_wall_block_for_material(material: &str, rng: &mut impl rand::Rng) -> Option<Block> {
+pub fn get_wall_block_for_material(material: &str, rng: &mut impl rand::RngExt) -> Option<Block> {
     let normalized: String = material
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
@@ -2287,7 +2287,7 @@ pub fn get_wall_block_for_material(material: &str, rng: &mut impl rand::Rng) -> 
 }
 
 /// Maps an OSM roof:material to a roof block, or None if unrecognized.
-pub fn get_roof_block_for_material(material: &str, rng: &mut impl rand::Rng) -> Option<Block> {
+pub fn get_roof_block_for_material(material: &str, rng: &mut impl rand::RngExt) -> Option<Block> {
     let normalized: String = material
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
@@ -2356,8 +2356,8 @@ pub fn get_roof_block_for_material(material: &str, rng: &mut impl rand::Rng) -> 
 #[cfg(test)]
 mod material_tests {
     use super::*;
+    use rand::rngs::ChaCha8Rng;
     use rand::SeedableRng;
-    use rand_chacha::ChaCha8Rng;
 
     fn rng() -> ChaCha8Rng {
         ChaCha8Rng::seed_from_u64(1)

@@ -14,7 +14,7 @@ use crate::ground_generation::FOREST_LITTER;
 use crate::osm_parser::{ProcessedMemberRole, ProcessedRelation, ProcessedWay};
 use crate::world_editor::WorldEditor;
 use rand::prelude::IndexedRandom;
-use rand::Rng;
+use rand::RngExt;
 
 pub fn generate_landuse(
     editor: &mut WorldEditor,

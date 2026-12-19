@@ -381,8 +381,8 @@ mod tests {
     use super::*;
     use geo::orient::{Direction, Orient};
     use geo::{Contains, LineString, Point, Polygon};
-    use rand::{Rng, SeedableRng};
-    use rand_chacha::ChaCha8Rng;
+    use rand::rngs::ChaCha8Rng;
+    use rand::{RngExt, SeedableRng};
 
     // The fill as it was before the inside mask, testing each cell with geo::Contains.
     fn reference_flood_fill_area(

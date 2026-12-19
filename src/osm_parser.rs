@@ -448,7 +448,7 @@ pub fn parse_osm_xml(
     // counts are tiny, re-scan is cheap.
     fn attr_string(
         e: &BytesStart,
-        key: &[u8],
+        key: &str,
     ) -> Result<Option<String>, Box<dyn std::error::Error>> {
         for attr in e.attributes() {
             let attr = attr?;
@@ -463,13 +463,13 @@ pub fn parse_osm_xml(
         }
         Ok(None)
     }
-    fn attr_u64(e: &BytesStart, key: &[u8]) -> Result<Option<u64>, Box<dyn std::error::Error>> {
+    fn attr_u64(e: &BytesStart, key: &str) -> Result<Option<u64>, Box<dyn std::error::Error>> {
         match attr_string(e, key)? {
             Some(s) => Ok(Some(s.trim().parse()?)),
             None => Ok(None),
         }
     }
-    fn attr_f64(e: &BytesStart, key: &[u8]) -> Result<Option<f64>, Box<dyn std::error::Error>> {
+    fn attr_f64(e: &BytesStart, key: &str) -> Result<Option<f64>, Box<dyn std::error::Error>> {
         match attr_string(e, key)? {
             Some(s) => Ok(Some(s.trim().parse()?)),
             None => Ok(None),
@@ -540,23 +540,23 @@ pub fn parse_osm_xml(
         building: &mut Option<Building>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         match e.name().into_inner() {
-            b"bounds" => {
+            "bounds" => {
                 if let (Some(minlat), Some(minlon), Some(maxlat), Some(maxlon)) = (
-                    attr_f64(e, b"minlat")?,
-                    attr_f64(e, b"minlon")?,
-                    attr_f64(e, b"maxlat")?,
-                    attr_f64(e, b"maxlon")?,
+                    attr_f64(e, "minlat")?,
+                    attr_f64(e, "minlon")?,
+                    attr_f64(e, "maxlat")?,
+                    attr_f64(e, "maxlon")?,
                 ) {
                     // Propagate LLBBox::new's validation error
                     *bounds = Some(LLBBox::new(minlat, minlon, maxlat, maxlon)?);
                 }
             }
-            b"node" => {
-                let id = attr_u64(e, b"id")?.ok_or("OSM node missing required id attribute")?;
+            "node" => {
+                let id = attr_u64(e, "id")?.ok_or("OSM node missing required id attribute")?;
                 let node = Building::Node {
                     id,
-                    lat: attr_f64(e, b"lat")?,
-                    lon: attr_f64(e, b"lon")?,
+                    lat: attr_f64(e, "lat")?,
+                    lon: attr_f64(e, "lon")?,
                     tags: HashMap::new(),
                 };
                 if is_empty {
@@ -565,8 +565,8 @@ pub fn parse_osm_xml(
                     *building = Some(node);
                 }
             }
-            b"way" => {
-                let id = attr_u64(e, b"id")?.ok_or("OSM way missing required id attribute")?;
+            "way" => {
+                let id = attr_u64(e, "id")?.ok_or("OSM way missing required id attribute")?;
                 let way = Building::Way {
                     id,
                     nodes: Vec::new(),
@@ -578,8 +578,8 @@ pub fn parse_osm_xml(
                     *building = Some(way);
                 }
             }
-            b"relation" => {
-                let id = attr_u64(e, b"id")?.ok_or("OSM relation missing required id attribute")?;
+            "relation" => {
+                let id = attr_u64(e, "id")?.ok_or("OSM relation missing required id attribute")?;
                 let relation = Building::Relation {
                     id,
                     members: Vec::new(),
@@ -591,9 +591,9 @@ pub fn parse_osm_xml(
                     *building = Some(relation);
                 }
             }
-            b"tag" => {
+            "tag" => {
                 if let Some(b) = building.as_mut() {
-                    if let (Some(k), Some(v)) = (attr_string(e, b"k")?, attr_string(e, b"v")?) {
+                    if let (Some(k), Some(v)) = (attr_string(e, "k")?, attr_string(e, "v")?) {
                         match b {
                             Building::Node { tags, .. }
                             | Building::Way { tags, .. }
@@ -604,19 +604,19 @@ pub fn parse_osm_xml(
                     }
                 }
             }
-            b"nd" => {
+            "nd" => {
                 if let Some(Building::Way { nodes, .. }) = building.as_mut() {
-                    if let Some(node_ref) = attr_u64(e, b"ref")? {
+                    if let Some(node_ref) = attr_u64(e, "ref")? {
                         nodes.push(node_ref);
                     }
                 }
             }
-            b"member" => {
+            "member" => {
                 if let Some(Building::Relation { members, .. }) = building.as_mut() {
                     members.push(OsmMember {
-                        r#type: attr_string(e, b"type")?.unwrap_or_default(),
-                        r#ref: attr_u64(e, b"ref")?.unwrap_or_default(),
-                        r#role: attr_string(e, b"role")?.unwrap_or_default(),
+                        r#type: attr_string(e, "type")?.unwrap_or_default(),
+                        r#ref: attr_u64(e, "ref")?.unwrap_or_default(),
+                        r#role: attr_string(e, "role")?.unwrap_or_default(),
                     });
                 }
             }
@@ -637,7 +637,7 @@ pub fn parse_osm_xml(
             Event::Start(e) => on_open(&e, false, &mut elements, &mut bounds, &mut building)?,
             Event::Empty(e) => on_open(&e, true, &mut elements, &mut bounds, &mut building)?,
             Event::End(e) => {
-                if matches!(e.name().into_inner(), b"node" | b"way" | b"relation") {
+                if matches!(e.name().into_inner(), "node" | "way" | "relation") {
                     if let Some(b) = building.take() {
                         elements.push(finish(b));
                     }

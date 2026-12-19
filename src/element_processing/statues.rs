@@ -13,7 +13,7 @@ use crate::element_processing::structure_kit::rotate;
 use crate::osm_parser::{ProcessedNode, ProcessedWay};
 use crate::world_editor::{WorldEditor, WorldFormat};
 use fastnbt::Value;
-use rand::Rng;
+use rand::RngExt;
 use std::collections::HashMap;
 
 /// What stands on the pedestal.

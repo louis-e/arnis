@@ -187,10 +187,7 @@ pub(crate) fn keep_private(path: &Path) {
 }
 
 fn heap_mb() -> u64 {
-    let mut sys = sysinfo::System::new();
-    sys.refresh_memory();
-    let total_mb = sys.total_memory() / (1024 * 1024);
-    (total_mb / 4).clamp(1024, 4096)
+    (crate::data_processing::total_memory_mb() / 4).clamp(1024, 4096)
 }
 
 impl Server {
