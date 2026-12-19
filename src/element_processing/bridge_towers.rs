@@ -23,9 +23,10 @@ pub const SADDLE_BELOW_TOP: i32 = 3;
 const HANGER_SPACING_M: f64 = 15.24;
 /// Side spans where no pier marks their end, as a share of the main span.
 pub const DEFAULT_SIDE_SPAN: f32 = 0.27;
-/// Deck height over the water as a share of tower height, where no deck slab is mapped:
-/// about 0.3 on the Golden Gate, Verrazzano, Tsing Ma and Mackinac, 0.2 to 0.5 elsewhere.
-const TYPICAL_DECK_SHARE: f32 = 0.3;
+/// Least deck height over the water, as a share of tower height, where no deck slab is
+/// mapped. Most suspension decks hang higher: about 0.3 on the Golden Gate, Verrazzano
+/// and Tsing Ma, up to 0.5 on the Brooklyn Bridge; the Humber's 0.19 is the lowest.
+const LEAST_DECK_SHARE: f32 = 0.25;
 
 /// A cable tower mapped in OSM.
 #[derive(Clone, Debug)]
@@ -41,11 +42,11 @@ pub struct MappedTower {
 }
 
 impl MappedTower {
-    /// Road level through the portal: the mapped deck slab's, else where suspension decks
-    /// usually hang on towers this tall.
+    /// Road level through the portal: the mapped deck slab's, else the least a suspension
+    /// deck hangs at on towers this tall.
     pub fn portal_y(&self) -> i32 {
         self.deck_y.unwrap_or_else(|| {
-            self.base_y + ((self.top_y - self.base_y) as f32 * TYPICAL_DECK_SHARE).round() as i32
+            self.base_y + ((self.top_y - self.base_y) as f32 * LEAST_DECK_SHARE).round() as i32
         })
     }
 }

@@ -134,9 +134,12 @@ pub(crate) type Column = ((i32, i32), Vec<(i32, i32)>);
 /// What crosses one column of a support.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Crossing {
-    /// A deck, or the curb round one: its lowest surface and the top of the headroom
-    /// over its highest.
+    /// A deck with a way on it: its lowest surface and the top of the headroom over its
+    /// highest.
     pub deck: Option<(i32, i32)>,
+    /// The curb round a deck, or the fill decked over between two, which carry no way
+    /// and may hold a pylon: its surface.
+    pub edge: Option<i32>,
     /// The surface of a road or track at grade.
     pub grade: Option<i32>,
 }
@@ -151,9 +154,10 @@ impl Crossing {
         }
     }
 
-    /// The surface a support holds up here: the lowest deck, else the road at grade.
+    /// The deck a support holds up here, at its lowest surface. A road at grade is
+    /// passed, not held up.
     fn carried(&self) -> Option<i32> {
-        self.deck.map(|d| d.0).or(self.grade)
+        self.deck.map(|d| d.0).or(self.edge)
     }
 }
 
@@ -193,6 +197,8 @@ pub(crate) fn plan(
         (Top::Mapped(t), Some(c)) if !floating && t >= c + TOWER_RISE => Some((t, c)),
         _ => None,
     };
+    // Judged on the outline as mapped, before any leg moves out.
+    let across = tower.is_some() && runs_across(&cells, &crossings);
     if let Some((t, _)) = tower {
         for (x, z) in straddle(&cells, &crossings, &crossing) {
             crossings.push(crossing(x, z));
@@ -200,9 +206,10 @@ pub(crate) fn plan(
             tops.push(t);
         }
     }
-    // Struts only span between legs; one leg alone stands as a column.
+    // Struts span the road between two legs, across the tower's narrow side; a road
+    // running down a support's length, or past one leg alone, stays open to the sky.
     let struts = match tower {
-        Some((t, c)) if legs_apart(&cells, &crossings) => strut_rows(t, c),
+        Some((t, c)) if across && legs_apart(&cells, &crossings) => strut_rows(t, c),
         _ => Vec::new(),
     };
 
@@ -239,6 +246,100 @@ pub(crate) fn plan(
         .collect()
 }
 
+/// The long (u) and narrow (v) axes of an outline clearly longer than it is wide,
+/// through its centre.
+struct Axes {
+    mx: f64,
+    mz: f64,
+    a: (f64, f64),
+    b: (f64, f64),
+}
+
+/// How far an outline, and the ways crossing it, reach along each axis.
+struct Extent {
+    u: (f64, f64),
+    v: (f64, f64),
+    road_u: (f64, f64),
+    road_v: (f64, f64),
+}
+
+impl Axes {
+    fn of(cells: &[(i32, i32)]) -> Option<Self> {
+        if cells.len() < 4 {
+            return None;
+        }
+        let n = cells.len() as f64;
+        let mx = cells.iter().map(|c| c.0 as f64).sum::<f64>() / n;
+        let mz = cells.iter().map(|c| c.1 as f64).sum::<f64>() / n;
+        let (mut sxx, mut szz, mut sxz) = (0.0, 0.0, 0.0);
+        for &(x, z) in cells {
+            let (dx, dz) = (x as f64 - mx, z as f64 - mz);
+            sxx += dx * dx;
+            szz += dz * dz;
+            sxz += dx * dz;
+        }
+        let half = (sxx + szz) / 2.0;
+        let disc = (half * half - (sxx * szz - sxz * sxz)).max(0.0).sqrt();
+        if half + disc < LEG_ELONGATION * (half - disc) {
+            return None;
+        }
+        let angle = 0.5 * (2.0 * sxz).atan2(sxx - szz);
+        Some(Self {
+            mx,
+            mz,
+            a: (angle.cos(), angle.sin()),
+            b: (-angle.sin(), angle.cos()),
+        })
+    }
+
+    fn uv(&self, x: f64, z: f64) -> (f64, f64) {
+        let (dx, dz) = (x - self.mx, z - self.mz);
+        (dx * self.a.0 + dz * self.a.1, dx * self.b.0 + dz * self.b.1)
+    }
+
+    /// None when no way crosses the outline.
+    fn extent(&self, cells: &[(i32, i32)], crossings: &[Crossing]) -> Option<Extent> {
+        let span = |road: bool| {
+            cells
+                .iter()
+                .zip(crossings)
+                .filter(|(_, c)| !road || c.deck.is_some())
+                .map(|(&(x, z), _)| self.uv(x as f64, z as f64))
+                .fold(
+                    (
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                    ),
+                    |(u0, u1, v0, v1), (u, v)| (u0.min(u), u1.max(u), v0.min(v), v1.max(v)),
+                )
+        };
+        let (u0, u1, v0, v1) = span(false);
+        let (cu0, cu1, cv0, cv1) = span(true);
+        (cu0 <= cu1).then_some(Extent {
+            u: (u0, u1),
+            v: (v0, v1),
+            road_u: (cu0, cu1),
+            road_v: (cv0, cv1),
+        })
+    }
+}
+
+impl Extent {
+    /// Whether the ways cross the outline's narrow side, from one long edge to the other.
+    fn runs_across(&self) -> bool {
+        self.road_v.1 - self.road_v.0 >= self.v.1 - self.v.0 - 1.0
+    }
+}
+
+/// Whether the ways over a support cross it the short way, as through a tower's portal.
+fn runs_across(cells: &[(i32, i32)], crossings: &[Crossing]) -> bool {
+    Axes::of(cells)
+        .and_then(|axes| axes.extent(cells, crossings))
+        .is_some_and(|e| e.runs_across())
+}
+
 /// Columns that carry a tower's leg out past a deck drawn over an end of its outline,
 /// as where two carriageways stacked in reality are drawn side by side: the leg, and
 /// what lies between it and the outline. None when both legs already stand clear of
@@ -248,56 +349,23 @@ fn straddle(
     crossings: &[Crossing],
     crossing: &impl Fn(i32, i32) -> Crossing,
 ) -> Vec<(i32, i32)> {
-    let n = cells.len() as f64;
-    if cells.len() < 4 {
+    let Some(axes) = Axes::of(cells) else {
         return Vec::new();
-    }
-    let mx = cells.iter().map(|c| c.0 as f64).sum::<f64>() / n;
-    let mz = cells.iter().map(|c| c.1 as f64).sum::<f64>() / n;
-    let (mut sxx, mut szz, mut sxz) = (0.0, 0.0, 0.0);
-    for &(x, z) in cells {
-        let (dx, dz) = (x as f64 - mx, z as f64 - mz);
-        sxx += dx * dx;
-        szz += dz * dz;
-        sxz += dx * dz;
-    }
-    // Only an outline clearly longer than wide has ends to stand legs at.
-    let half = (sxx + szz) / 2.0;
-    let disc = (half * half - (sxx * szz - sxz * sxz)).max(0.0).sqrt();
-    if half + disc < LEG_ELONGATION * (half - disc) {
-        return Vec::new();
-    }
-    let angle = 0.5 * (2.0 * sxz).atan2(sxx - szz);
-    let (a, b) = ((angle.cos(), angle.sin()), (-angle.sin(), angle.cos()));
-    let uv = |x: f64, z: f64| {
-        let (dx, dz) = (x - mx, z - mz);
-        (dx * a.0 + dz * a.1, dx * b.0 + dz * b.1)
     };
-    let span = |pick: &dyn Fn(usize) -> bool, axis: usize| {
-        (0..cells.len())
-            .filter(|&i| pick(i))
-            .map(|i| {
-                let p = uv(cells[i].0 as f64, cells[i].1 as f64);
-                if axis == 0 {
-                    p.0
-                } else {
-                    p.1
-                }
-            })
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                (lo.min(v), hi.max(v))
-            })
+    let Some(extent) = axes.extent(cells, crossings) else {
+        return Vec::new();
     };
-    let all = |_: usize| true;
-    let road = |i: usize| crossings[i].deck.is_some();
-    let (u0, u1) = span(&all, 0);
-    let (v0, v1) = span(&all, 1);
-    let (cu0, cu1) = span(&road, 0);
-    let (cv0, cv1) = span(&road, 1);
-    // The deck must run across the outline, not along it.
-    if cu0 > cu1 || cv1 - cv0 < v1 - v0 - 1.0 {
+    let Extent {
+        u: (u0, u1),
+        v: (v0, v1),
+        road_u: (cu0, cu1),
+        ..
+    } = extent;
+    if !extent.runs_across() {
         return Vec::new();
     }
+    let (mx, mz, a, b) = (axes.mx, axes.mz, axes.a, axes.b);
+    let uv = |x: f64, z: f64| axes.uv(x, z);
     let own = [cu0 - u0, u1 - cu1];
     if own.iter().all(|&o| o >= MIN_LEG) {
         return Vec::new();
@@ -463,23 +531,27 @@ fn crossing_at(
             (l.min(low), h.max(high + room))
         }));
     };
+    let mut edge: Option<i32> = None;
     if let Some(decks) = decks {
-        if let Some((low, high)) = decks.deck_span_at(x, z) {
+        if let Some((low, high)) = decks.lane_span_at(x, z) {
             add(low, high, ROAD_HEADROOM);
-        }
-        if let Some(curb) = decks.curb_at(x, z) {
-            add(curb, curb, ROAD_HEADROOM);
         }
         if let Some(rail) = decks.rail_deck_at(x, z) {
             add(rail, rail, RAIL_HEADROOM);
         }
+        edge = [decks.curb_at(x, z), decks.fill_at(x, z)]
+            .into_iter()
+            .flatten()
+            .min();
     }
     let under_deck = deck.is_some() && decks.is_some_and(|d| d.over_grade_way(x, z));
     let through = deck.is_none()
+        && edge.is_none()
         && road_mask.contains(x, z)
         && decks.is_none_or(|d| d.nearby_deck_y(x, z, APPROACH_GAP).is_none());
     Crossing {
         deck,
+        edge,
         grade: (under_deck || through).then(|| editor.get_ground_level(x, z)),
     }
 }
@@ -544,6 +616,7 @@ mod tests {
     fn deck_across(x0: i32, x1: i32, y: i32) -> impl Fn(i32, i32) -> Crossing {
         move |x, _| Crossing {
             deck: (x0..=x1).contains(&x).then_some((y, y + ROAD_HEADROOM)),
+            edge: None,
             grade: None,
         }
     }
@@ -599,12 +672,12 @@ mod tests {
     }
 
     #[test]
-    fn an_anchorage_under_a_road_at_grade_never_rises_over_it() {
-        // A road on the ground at y 10 crosses the middle of a wide block.
+    fn a_road_at_grade_through_a_support_keeps_its_headroom_and_sets_no_height() {
+        // A street on the ground at y 10 runs through a support no deck comes near.
         let cells = rect(-10, 0, 14, 5);
         let crossing = |x: i32, _| Crossing {
-            deck: None,
             grade: (0..=4).contains(&x).then_some(10),
+            ..Crossing::default()
         };
         let cols = plan(
             &cells,
@@ -615,9 +688,37 @@ mod tests {
             no_deck_near,
         );
         for ((x, _), spans) in &cols {
+            let want = if (0..=4).contains(x) {
+                vec![(2, 9), (11 + ROAD_HEADROOM, 30)]
+            } else {
+                vec![(2, 30)]
+            };
+            assert_eq!(spans, &want, "column {x}");
+        }
+    }
+
+    #[test]
+    fn an_anchorage_under_a_ramp_never_rises_over_it() {
+        // The ramp onto the bridge climbs from 8 to 12 across a wide block.
+        let cells = rect(-10, 0, 14, 20);
+        let crossing = |x: i32, z: i32| Crossing {
+            deck: (0..=4)
+                .contains(&x)
+                .then(|| (8 + z / 5, 8 + z / 5 + ROAD_HEADROOM)),
+            ..Crossing::default()
+        };
+        let cols = plan(
+            &cells,
+            Top::Unmapped(30),
+            false,
+            |_, _| 2,
+            crossing,
+            no_deck_near,
+        );
+        for ((x, z), spans) in &cols {
             assert!(
-                top_of(spans).is_none_or(|t| t < 10),
-                "column {x}: {spans:?}"
+                top_of(spans).is_none_or(|t| t < 8 + z / 5),
+                "column {x},{z}: {spans:?}"
             );
         }
     }
@@ -715,13 +816,14 @@ mod tests {
             legs.iter().any(|&x| x > 17),
             "a leg past the near edge: {legs:?}"
         );
-        // Nothing stands in the road's headroom.
+        // Nothing stands in the road's headroom, and struts tie the legs over it.
         for ((x, z), spans) in &cols {
             if deck(*x, *z).deck.is_some() {
                 assert!(
                     spans.iter().all(|&(a, b)| b < 30 || a > 36),
                     "{x},{z}: {spans:?}"
                 );
+                assert_eq!(spans.last().map(|s| s.1), Some(150), "{x},{z}: {spans:?}");
             }
         }
     }
@@ -754,10 +856,45 @@ mod tests {
         let cells = rect(0, 0, 40, 12);
         let deck = |_, z: i32| Crossing {
             deck: (4..=8).contains(&z).then_some((10, 10 + ROAD_HEADROOM)),
+            edge: None,
             grade: None,
         };
         let cols = plan(&cells, Top::Mapped(60), false, |_, _| 1, deck, no_deck_near);
         assert_eq!(cols.len(), cells.len());
+        // Nor a lid of struts down the road's length.
+        for ((x, z), spans) in &cols {
+            let want = if (4..=8).contains(z) { (1, 9) } else { (1, 60) };
+            assert_eq!(spans, &vec![want], "column {x},{z}");
+        }
+    }
+
+    #[test]
+    fn a_pylon_on_the_curb_or_between_carriageways_keeps_its_height() {
+        // A mast standing on the fill between two decks and their curbs, at 20.
+        let cells = rect(0, 0, 3, 3);
+        let edge = |_, _| Crossing {
+            edge: Some(20),
+            ..Crossing::default()
+        };
+        let cols = plan(
+            &cells,
+            Top::Mapped(120),
+            false,
+            |_, _| 1,
+            edge,
+            no_deck_near,
+        );
+        assert!(cols.iter().all(|(_, s)| s == &vec![(1, 120)]));
+        // Unmapped, it ends under them.
+        let cols = plan(
+            &cells,
+            Top::Unmapped(40),
+            false,
+            |_, _| 1,
+            edge,
+            no_deck_near,
+        );
+        assert!(cols.iter().all(|(_, s)| s == &vec![(1, 19)]));
     }
 
     #[test]
@@ -790,6 +927,7 @@ mod tests {
         let cells = rect(0, 0, 4, 1);
         let crossing = |x: i32, _| Crossing {
             deck: Some((30, 30 + ROAD_HEADROOM)),
+            edge: None,
             grade: (x == 2).then_some(5),
         };
         let cols = plan(
