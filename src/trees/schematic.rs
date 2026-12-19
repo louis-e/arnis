@@ -707,9 +707,9 @@ pub fn place_schematic_tree(
     }
 }
 
-/// Takes out the wood a stamp wrote that a cull cut off from the trunk, which would hang in
-/// the air on its own. Wood the model itself holds apart stays as drawn; so does all of it
-/// when the trunk's foot is gone too.
+/// Takes out the wood a stamp wrote that a cull cut off from the trunk and that rests on
+/// nothing, which would hang in the air on its own. Wood the model itself holds apart stays
+/// as drawn; so does all of it when the trunk's foot is gone too.
 fn prune_cut_wood(
     editor: &mut WorldEditor,
     model: &[(i32, i32, i32)],
@@ -723,10 +723,20 @@ fn prune_cut_wood(
         .copied()
         .filter(|&(x, y, z)| editor.get_block_absolute(x, y, z).is_some_and(is_log))
         .collect();
-    // Wood joined to the trunk's foot through wood, corners included.
-    let reach = |over: &HashSet<(i32, i32, i32)>| {
-        let mut seen: HashSet<(i32, i32, i32)> =
-            over.iter().copied().filter(|p| p.1 <= root_top).collect();
+    // Wood on a roof or wall the crown reached through stands on it, like the trunk's foot.
+    let rests = |&(x, y, z): &(i32, i32, i32)| {
+        editor
+            .get_block_absolute(x, y - 1, z)
+            .is_some_and(|b| !is_log(b) && !LOOSE_PLANTS.contains(&b) && b != WATER)
+    };
+    let seeds: Vec<(i32, i32, i32)> = standing
+        .iter()
+        .copied()
+        .filter(|p| p.1 <= root_top || rests(p))
+        .collect();
+    // Wood joined to the seeds through wood, corners included.
+    let reach = |over: &HashSet<(i32, i32, i32)>, seeds: Vec<(i32, i32, i32)>| {
+        let mut seen: HashSet<(i32, i32, i32)> = seeds.into_iter().collect();
         let mut todo: Vec<(i32, i32, i32)> = seen.iter().copied().collect();
         while let Some((x, y, z)) = todo.pop() {
             for dx in -1..=1 {
@@ -742,11 +752,12 @@ fn prune_cut_wood(
         }
         seen
     };
-    let held = reach(&standing);
-    if held.is_empty() {
+    if !standing.iter().any(|p| p.1 <= root_top) {
         return;
     }
-    let drawn = reach(&nodes);
+    let held = reach(&standing, seeds);
+    let foot = nodes.iter().copied().filter(|p| p.1 <= root_top).collect();
+    let drawn = reach(&nodes, foot);
     for &p in wrote {
         if drawn.contains(&p) && !held.contains(&p) {
             editor.set_block_absolute(
@@ -931,6 +942,30 @@ mod tests {
         assert_eq!(editor.get_block_absolute(11, 6, 10), Some(STONE));
         assert_eq!(editor.get_block_absolute(12, 7, 10), None, "cut-off branch");
         assert_eq!(editor.get_block_absolute(12, 9, 10), Some(OAK_LOG));
+
+        // A branch lying on the roof it reached over stays.
+        let lying = Schematic {
+            width: 3,
+            height: 5,
+            length: 1,
+            voxels: vec![
+                (0, 0, 0, OAK_LOG),
+                (0, 1, 0, OAK_LOG),
+                (0, 2, 0, OAK_LOG),
+                (0, 3, 0, OAK_LOG),
+                (1, 3, 0, OAK_LOG),
+                (1, 4, 0, OAK_LOG),
+            ],
+            min_log_vy: 0,
+            leaf_columns: 0,
+            wood_columns: Vec::new(),
+        };
+        footprints.set(11, 20);
+        for y in 1..=6 {
+            editor.set_block_absolute(STONE, 11, y, 20, None, None);
+        }
+        place_schematic_tree(&mut editor, &lying, 11, 20, 3, 0, &[], Some(&footprints), 1);
+        assert_eq!(editor.get_block_absolute(11, 7, 20), Some(OAK_LOG));
     }
 
     /// A leaf that takes the ground's place leaves no grass standing on it.
