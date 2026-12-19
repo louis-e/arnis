@@ -2363,7 +2363,7 @@ const KEPT_LANDMARK: usize = 512;
 /// left out: more would bury a storey or stand it on stilts.
 const MAX_GROUND_SPREAD: i32 = 2;
 /// Most between the low and the high side under a drawing that stands level.
-const MAX_LEVELLED_SPREAD: i32 = 16;
+pub(crate) const MAX_LEVELLED_SPREAD: i32 = 16;
 /// Most footing columns the ground is read at.
 const FOOTING_SAMPLES: usize = 512;
 /// Percent of drawn columns that may lie past the building's box widened by `NEAR_BUILDING`.
@@ -2401,8 +2401,18 @@ impl RunDrawing {
             return Err("nothing of it stands on its ground layer".to_string());
         }
         footing.sort_unstable();
-        let step = footing.len().div_ceil(FOOTING_SAMPLES);
-        run.footing = footing.into_iter().step_by(step).collect();
+        if footing.len() > FOOTING_SAMPLES {
+            // Every n-th of the sorted columns can fall in one row, so the sample is drawn scattered.
+            let scattered = |&(x, z): &(i16, i16)| {
+                let mix =
+                    (x as u32).wrapping_mul(0x9E37_79B1) ^ (z as u32).wrapping_mul(0x85EB_CA6B);
+                (mix.wrapping_mul(0xC2B2_AE35), x, z)
+            };
+            footing.sort_unstable_by_key(scattered);
+            footing.truncate(FOOTING_SAMPLES);
+            footing.sort_unstable();
+        }
+        run.footing = footing;
         Ok(run)
     }
 
@@ -3420,8 +3430,7 @@ fn base_ground_y(editor: &WorldEditor, args: &Args, placement: &LandmarkPlacemen
     base_of(levels, scaled_offset(placement.landmark, args), levelled)
 }
 
-/// The layer over the median of `levels`, raised by `offset`; `levelled`, over all but their
-/// highest tenth, so that the upper side of a slope is not buried.
+/// The layer over the median of `levels` raised by `offset`, or `levelled` over all but their top tenth.
 fn base_of(mut levels: Vec<i32>, offset: i32, levelled: bool) -> i32 {
     levels.sort_unstable();
     let at = match levelled {
@@ -5176,6 +5185,20 @@ mod tests {
         };
         let (stood, plain) = (judged(&level, Some(&slope)), judged(&d, None));
         assert!(stood.clone().unwrap() > plain.unwrap(), "{stood:?}");
+        assert_eq!(
+            (
+                base_of((0..20).collect(), 0, true),
+                base_of((0..20).collect(), 0, false)
+            ),
+            (18, 11)
+        );
+        let ready = landmarks.judge_drawing(&level, &building, llbbox, &args, Some(&slope));
+        let placed = Kept::default().keep(ready.unwrap());
+        let stands_level = matches!(
+            placed.landmark.model,
+            Source::Drawing { levelled: true, .. }
+        );
+        assert!(stands_level);
         let cliff = move |x: i32, _: i32| 20 * (x - x0);
         assert_eq!(
             judge(&level, &args, &cliff),
@@ -5436,6 +5459,25 @@ mod tests {
             _ => 0,
         };
         assert_eq!((kept.files.len(), footing(0), footing(1)), (2, 1, 2));
+    }
+
+    // A wide floor is sampled across its depth, not along one edge.
+    #[test]
+    fn a_wide_footing_is_sampled_all_over() {
+        let cells: Vec<([i16; 3], &str)> = (0..500)
+            .flat_map(|x| (0..100).map(move |z| ([x, 0, z], "minecraft:stone")))
+            .collect();
+        let schem = crate::structures::schematic::test_schem([500, 1, 100], &cells);
+        let run = RunDrawing::read(&schem, [500, 1, 100], 0).unwrap();
+        let rows: HashSet<i16> = run.footing.iter().map(|&(_, z)| z).collect();
+        let lines: HashSet<i16> = run.footing.iter().map(|&(x, _)| x).collect();
+        assert_eq!(run.footing.len(), FOOTING_SAMPLES);
+        assert!(
+            rows.len() > 80 && lines.len() > 250,
+            "{} {}",
+            rows.len(),
+            lines.len()
+        );
     }
 
     // A refused drawing leaves no block name behind: names are taken only for one placed.
