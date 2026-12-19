@@ -585,6 +585,10 @@ pub fn place_schematic_tree(
             }
         }
         let wrote = if is_log(block) {
+            // Wood of another tree already there stays its tree's, whatever this one prunes.
+            let theirs = editor
+                .get_block_absolute(wx, base_y + vy, wz)
+                .is_some_and(is_log);
             let wood = BlockWithProperties::simple(block);
             let wrote = editor.try_set_block_with_properties_absolute(
                 wood,
@@ -594,7 +598,7 @@ pub fn place_schematic_tree(
                 None,
                 Some(blacklist),
             );
-            if wrote {
+            if wrote && !theirs {
                 wrote_wood.push((wx, base_y + vy, wz));
             }
             cut |= !wrote;
