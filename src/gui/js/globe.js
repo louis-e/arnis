@@ -823,13 +823,30 @@ void main() {
     };
     map.on('style.load', addSurface);
 
-    g.view = () => { const c = map.getCenter(); return viewBasis(c.lat, c.lng); };
-    g.cameraDistance = () => {
+    // The camera in globe radii, from MapLibre so a tilted or turned view still lines up.
+    g.camera = () => {
+      const t = map.transform;
+      const p = t && t.isGlobeRendering && t.cameraPosition;
+      if (p && Math.hypot(p[0], p[1], p[2]) > 1) return [p[0], p[1], p[2]];
       const c = map.getCenter();
       const h = map.getCanvas().clientHeight || 600;
       const camPx = (0.5 * h) / Math.tan((map.transform.fov * RAD) / 2);
       const radiusPx = (512 * Math.pow(2, map.getZoom())) / (2 * Math.PI) / Math.max(0.05, Math.cos(c.lat * RAD));
-      return 1 + camPx / radiusPx;
+      return sphereVector(c.lat, c.lng).map((v) => v * (1 + camPx / radiusPx));
+    };
+    g.cameraDistance = () => Math.hypot(...g.camera());
+    // Out towards the camera, with right and up turned by the map's bearing.
+    g.view = () => {
+      const p = g.camera(), d = Math.hypot(...p);
+      const v = viewBasis(Math.asin(clamp(p[1] / d, -1, 1)) / RAD, Math.atan2(p[0], p[2]) / RAD);
+      const b = map.getBearing() * RAD;
+      if (!b) return v;
+      const cb = Math.cos(b), sb = Math.sin(b);
+      return {
+        out: v.out,
+        right: v.right.map((r, i) => r * cb - v.up[i] * sb),
+        up: v.up.map((u, i) => u * cb + v.right[i] * sb),
+      };
     };
     g.assetArrived = (body, key) => { g.arrived[body + ':' + key] = true; };
     g.hoverFx = {};
@@ -953,12 +970,12 @@ void main() {
   // The globe's outline on screen, from points on its limb.
   function limbCircle(g) {
     const map = g.map;
-    const c = map.getCenter();
-    const limb = Math.acos(1 / g.cameraDistance()) * 0.995;
+    const cam = g.camera();
+    const limb = Math.acos(1 / Math.hypot(...cam)) * 0.995;
+    const p1 = Math.asin(clamp(cam[1] / Math.hypot(...cam), -1, 1)), l1 = Math.atan2(cam[0], cam[2]);
     const pts = [];
     for (let i = 0; i < 48; i++) {
       const b = (i / 48) * Math.PI * 2;
-      const p1 = c.lat * RAD, l1 = c.lng * RAD;
       const p2 = Math.asin(Math.sin(p1) * Math.cos(limb) + Math.cos(p1) * Math.sin(limb) * Math.cos(b));
       const l2 = l1 + Math.atan2(Math.sin(b) * Math.sin(limb) * Math.cos(p1), Math.cos(limb) - Math.sin(p1) * Math.sin(p2));
       const ll = [wrapLng(l2 / RAD), p2 / RAD];
