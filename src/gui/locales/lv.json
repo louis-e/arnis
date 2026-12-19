@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Mape, kurā tiek saglabāts .mcworld fails.",
   "luanti_save_path_desc": "Mape, kurā tiek veidotas jaunas Luanti pasaules.",
   "hytale_save_path_desc": "Mape, kurā tiek veidotas jaunas Hytale pasaules.",
+  "open_folder_when_done": "Pēc pabeigšanas atvērt mapi",
+  "open_folder_when_done_desc": "Kad pasaule ir ģenerēta, parāda to failu pārvaldniekā.",
   "clear_tile_cache_desc": "Dzēst kešatmiņā saglabātās kartes flīzes un fasāžu tekstūras.",
   "disable_height_limit_desc": "Paaugstina augstuma ierobežojumu, ja apgabalam tas ir vajadzīgs. Nav piemērots Realms.",
   "aws_only_elevation_desc": "Vecāks, rupjāks augstuma avots, ja noklusējuma avots nedarbojas.",

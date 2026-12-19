@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": ".mcworld 파일을 저장하는 폴더입니다.",
   "luanti_save_path_desc": "새 Luanti 월드를 만드는 폴더입니다.",
   "hytale_save_path_desc": "새 Hytale 월드를 만드는 폴더입니다.",
+  "open_folder_when_done": "완료 후 폴더 열기",
+  "open_folder_when_done_desc": "생성이 끝나면 파일 탐색기에서 새 월드를 보여 줍니다.",
   "clear_tile_cache_desc": "캐시된 지도 타일과 외관 텍스처를 삭제합니다.",
   "disable_height_limit_desc": "지역에 필요할 때 높이 제한을 높입니다. Realms 미지원.",
   "aws_only_elevation_desc": "기본 소스를 쓸 수 없을 때 쓰는 오래되고 거친 고도 소스.",

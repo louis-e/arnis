@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Bedrock .mcworld dosyasının kaydedileceği klasör.",
   "luanti_save_path_desc": "Yeni Luanti dünyalarının oluşturulacağı klasör.",
   "hytale_save_path_desc": "Yeni Hytale dünyalarının oluşturulacağı klasör.",
+  "open_folder_when_done": "Bitince klasörü aç",
+  "open_folder_when_done_desc": "Oluşturma bitince yeni dünyayı dosya yöneticisinde gösterir.",
   "clear_tile_cache_desc": "Önbelleğe alınan harita karolarını ve cephe dokularını silin.",
   "disable_height_limit_desc": "Bir alan gerektirdiğinde yükseklik sınırını yükseltir. Realms için değildir.",
   "aws_only_elevation_desc": "Varsayılan kaynak başarısız olduğunda kullanılacak daha eski, daha kaba bir yükseklik kaynağı.",

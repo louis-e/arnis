@@ -2059,10 +2059,9 @@ function initSettings() {
     discordToggle.addEventListener("change", syncDiscordStatus);
     Promise.resolve(invoke('gui_discord_available')).then((available) => {
       if (available) return;
+      // The settings grid pairs the tiles left around it again (settings-layout.js).
       const row = discordToggle.closest('.settings-row');
       if (row) row.style.display = 'none';
-      // The tile it shared a row with takes the whole row.
-      document.getElementById('telemetry-toggle')?.closest('.settings-row')?.classList.add('is-wide');
     }).catch(() => {});
   }
 
@@ -5751,6 +5750,7 @@ async function startGeneration(confirmed = false, prewarm = false) {
         oneWorld: oneWorld,
         oneWorldName: oneWorld ? oneWorldFolderName() : "",
         flags: [...flags, ...(prewarm ? ["--prewarm"] : [])],
+        openFolder: !prewarm && document.getElementById("open-folder-toggle")?.checked === true,
         selectionShapes: generationShapes({ oneWorld, shapes: selectedShapes })
     });
 

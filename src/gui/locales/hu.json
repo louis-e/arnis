@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Mappa, ahová a .mcworld fájl mentődik.",
   "luanti_save_path_desc": "Mappa, ahol az új Luanti-világok létrejönnek.",
   "hytale_save_path_desc": "Mappa, ahol az új Hytale-világok létrejönnek.",
+  "open_folder_when_done": "Mappa megnyitása a végén",
+  "open_folder_when_done_desc": "Az elkészült új világot megmutatja a fájlkezelőben.",
   "clear_tile_cache_desc": "A gyorsítótárazott térképcsempék és homlokzattextúrák törlése.",
   "disable_height_limit_desc": "Megemeli a magassági korlátot, ha a terület igényli. Realmshez nem.",
   "aws_only_elevation_desc": "Régebbi, durvább magassági forrás, ha az alapértelmezett nem elérhető.",

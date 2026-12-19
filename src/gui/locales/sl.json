@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Mapa, v katero se shrani datoteka .mcworld.",
   "luanti_save_path_desc": "Mapa, v kateri se ustvarjajo novi svetovi Luanti.",
   "hytale_save_path_desc": "Mapa, v kateri se ustvarjajo novi svetovi Hytale.",
+  "open_folder_when_done": "Po koncu odpri mapo",
+  "open_folder_when_done_desc": "Ko je svet ustvarjen, ga prikaže v upravitelju datotek.",
   "clear_tile_cache_desc": "Izbriši predpomnjene ploščice zemljevida in teksture fasad.",
   "disable_height_limit_desc": "Dvigne omejitev višine, ko jo območje potrebuje. Ne za Realms.",
   "aws_only_elevation_desc": "Starejši, grobejši vir višin, če privzeti ne deluje.",

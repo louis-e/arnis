@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "保存 .mcworld 文件的文件夹。",
   "luanti_save_path_desc": "创建新 Luanti 世界的文件夹。",
   "hytale_save_path_desc": "创建新 Hytale 世界的文件夹。",
+  "open_folder_when_done": "完成后打开文件夹",
+  "open_folder_when_done_desc": "生成完成后在文件管理器中显示新世界。",
   "clear_tile_cache_desc": "删除缓存的地图瓦片和立面纹理。",
   "disable_height_limit_desc": "在区域需要时提高高度上限。不适用于 Realms。",
   "aws_only_elevation_desc": "较旧、较粗糙的高程数据源，在默认源不可用时使用。",

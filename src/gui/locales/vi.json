@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Thư mục lưu tệp .mcworld.",
   "luanti_save_path_desc": "Thư mục nơi tạo các thế giới Luanti mới.",
   "hytale_save_path_desc": "Thư mục nơi tạo các thế giới Hytale mới.",
+  "open_folder_when_done": "Mở thư mục khi xong",
+  "open_folder_when_done_desc": "Hiển thị thế giới mới trong trình quản lý tệp sau khi tạo xong.",
   "clear_tile_cache_desc": "Xóa các ô bản đồ và họa tiết mặt tiền đã lưu đệm.",
   "disable_height_limit_desc": "Nâng giới hạn chiều cao khi khu vực cần. Không dùng cho Realms.",
   "aws_only_elevation_desc": "Nguồn độ cao cũ, kém chi tiết hơn, dùng khi nguồn mặc định lỗi.",

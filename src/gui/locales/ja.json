@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": ".mcworld ファイルを保存するフォルダー。",
   "luanti_save_path_desc": "新しい Luanti ワールドを作成するフォルダー。",
   "hytale_save_path_desc": "新しい Hytale ワールドを作成するフォルダー。",
+  "open_folder_when_done": "完了後にフォルダーを開く",
+  "open_folder_when_done_desc": "生成が終わったら新しいワールドをファイルマネージャーで表示します。",
   "clear_tile_cache_desc": "キャッシュされた地図タイルとファサードテクスチャを削除します。",
   "disable_height_limit_desc": "エリアに必要なときに高さ制限を引き上げます。Realms 非対応。",
   "aws_only_elevation_desc": "既定のソースが使えないときの、古く粗い標高ソース。",

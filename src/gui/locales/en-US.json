@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Folder the .mcworld file is saved to.",
   "luanti_save_path_desc": "Folder new Luanti worlds are created in.",
   "hytale_save_path_desc": "Folder new Hytale worlds are created in.",
+  "open_folder_when_done": "Open Folder When Done",
+  "open_folder_when_done_desc": "Show the finished world in your file manager.",
   "clear_tile_cache_desc": "Delete cached map tiles and facade textures.",
   "disable_height_limit_desc": "Raises the height limit when an area needs it. Not for Realms.",
   "aws_only_elevation_desc": "Older, coarser elevation source for when the default fails.",
