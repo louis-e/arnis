@@ -1585,6 +1585,7 @@ pub fn place_structure(
     let k = stamp.k;
     // Voxels share their states, so each distinct one is rotated once per placement.
     let mut rotated: Vec<(*const Value, Arc<Value>)> = Vec::new();
+    let mut plants = Vec::new();
     for (vx, vy, vz, bwp) in &schem.voxels {
         let (wx, wz) = stamp.column(*vx, *vz);
         let placed = if k == 0 {
@@ -1605,18 +1606,90 @@ pub fn place_structure(
             });
             BlockWithProperties::from_arc(bwp.block, props)
         };
-        // Empty blacklist forces overwrites so blocks land over water/terrain too.
-        editor.set_block_with_properties_absolute(placed, wx, base_y + vy, wz, None, Some(&[]));
         if let Some(g) = ground {
             editor.set_block_absolute(g, wx, base_y - 1, wz, None, Some(&[]));
+        }
+        if crate::ground_decoration::is_undergrowth(placed.block) {
+            plants.push((wx, base_y + vy, wz, placed));
+            continue;
+        }
+        // Empty blacklist forces overwrites so blocks land over water/terrain too.
+        editor.set_block_with_properties_absolute(placed, wx, base_y + vy, wz, None, Some(&[]));
+    }
+    // Plants go in last, once the model's own blocks are there to stand on.
+    plants.sort_unstable_by_key(|p| p.1);
+    for (x, y, z, plant) in plants {
+        let free = editor
+            .get_block_absolute(x, y, z)
+            .is_none_or(crate::ground_decoration::is_undergrowth);
+        if free && plant_holds(editor, x, y, z, plant.block) {
+            editor.set_block_with_properties_absolute(plant, x, y, z, None, Some(&[]));
         }
     }
     true
 }
 
+/// Whether a model's plant at (x, y, z) has ground: a block that is neither a plant nor a
+/// fluid, or nothing yet where the ground pass lays the terrain's surface.
+fn plant_holds(editor: &WorldEditor, x: i32, y: i32, z: i32, plant: Block) -> bool {
+    use crate::ground_decoration::{LOOSE_PLANTS, PLANT_LOWER_HALVES, STACKED_PLANT_PARTS};
+    let below = editor.get_block_absolute(x, y - 1, z);
+    if STACKED_PLANT_PARTS.contains(&plant) {
+        if below.is_some_and(|b| b == plant || PLANT_LOWER_HALVES.contains(&b)) {
+            return true;
+        }
+        if !matches!(plant, SUGAR_CANE | CACTUS) {
+            return false;
+        }
+    }
+    match below {
+        Some(b) => !LOOSE_PLANTS.contains(&b) && b != WATER && b != LAVA,
+        None => y - 1 == editor.get_ground_level(x, z),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model's plant lands only on ground: its own block, or the terrain the ground pass lays.
+    #[test]
+    fn a_models_plants_need_ground_under_them() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::coordinate_system::geographic::LLBBox;
+        let bbox = XZBBox::rect_from_min_max(-16, -16, 16, 16).unwrap();
+        let llbbox = LLBBox::new(48.13, 11.57, 48.14, 11.58).unwrap();
+        let mut editor =
+            WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+        let s = BlockWithProperties::simple;
+        // A stone with grass on it, grass beside it, and grass stacked on that grass.
+        let schem = StructureSchematic {
+            width: 2,
+            length: 1,
+            voxels: vec![
+                (0, 0, 0, s(STONE)),
+                (0, 1, 0, s(GRASS)),
+                (1, 0, 0, s(GRASS)),
+                (1, 1, 0, s(GRASS)),
+            ],
+            anchor_x: 0,
+            anchor_z: 0,
+            max_extent: 1,
+        };
+        // Without terrain the ground is at 0: stamped on it, the loose grass has its surface.
+        assert!(place_structure(&mut editor, &schem, 0, 0, 1, 0, None));
+        assert_eq!(editor.get_block_absolute(0, 2, 0), Some(GRASS));
+        assert_eq!(editor.get_block_absolute(1, 1, 0), Some(GRASS));
+        assert_eq!(editor.get_block_absolute(1, 2, 0), None, "grass on grass");
+        // A block too high, the loose grass would hang over the ground.
+        assert!(place_structure(&mut editor, &schem, 0, 5, 2, 0, None));
+        assert_eq!(editor.get_block_absolute(0, 3, 5), Some(GRASS));
+        assert_eq!(editor.get_block_absolute(1, 2, 5), None);
+        // On a surface already laid it stands on that.
+        editor.set_block_absolute(COARSE_DIRT, 1, 1, 10, None, None);
+        assert!(place_structure(&mut editor, &schem, 0, 10, 2, 0, None));
+        assert_eq!(editor.get_block_absolute(1, 2, 10), Some(GRASS));
+    }
 
     /// A quarter turn has to be an exact permutation. A half cell offset between the two
     /// conventions used to stamp every other row twice and stretch the model.
