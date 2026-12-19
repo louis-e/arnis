@@ -441,8 +441,13 @@ fn landuse_area(
                 } else if random_choice < 40 {
                     editor.set_block(FERN, x, 1, z, None, None);
                 } else if random_choice < 65 {
-                    editor.set_block(LARGE_FERN_LOWER, x, 1, z, None, None);
-                    editor.set_block(LARGE_FERN_UPPER, x, 2, z, None, None);
+                    super::natural::place_double_plant(
+                        editor,
+                        x,
+                        z,
+                        LARGE_FERN_LOWER,
+                        LARGE_FERN_UPPER,
+                    );
                 } else if random_choice < 825 {
                     editor.set_block(GRASS, x, 1, z, None, None);
                 }

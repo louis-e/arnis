@@ -13025,14 +13025,56 @@ const COPPER_ROOF: Block = WAXED_OXIDIZED_COPPER;
 const METAL_GREEN: Block = DARK_PRISMARINE;
 const METAL_RED: Block = RED_NETHER_BRICKS;
 
-/// The full block in the colour of a family's stairs and slabs, so a full
-/// block among them does not read as a dot.
+/// The full block laid among a roof's stairs: their stone, or the roof block where it is the look.
 fn full_block_like_its_stairs(roof: Block) -> Block {
-    match roof {
-        TILE_RED | ORANGE_TERRACOTTA => BRICK,
-        TILE_ORANGE => GRANITE,
-        _ => stone_of_stairless(roof).unwrap_or(roof),
+    if roof_block_is_its_look(roof) {
+        return roof;
     }
+    stone_of_stairless(roof)
+        .or_else(|| stone_of_stairs(get_stair_block_for_material(roof)))
+        .unwrap_or(roof)
+}
+
+/// Thatch, sod and glass read as themselves on any pitch, whatever stairs they borrow.
+fn roof_block_is_its_look(roof: Block) -> bool {
+    matches!(roof, HAY_BALE | GRASS_BLOCK | MOSS_BLOCK | GLASS)
+        || roof.name().ends_with("stained_glass")
+}
+
+/// The full block of the stone a stair is cut from, where the game has one.
+fn stone_of_stairs(stairs: Block) -> Option<Block> {
+    Some(match stairs {
+        STONE_BRICK_STAIRS => STONE_BRICKS,
+        COBBLESTONE_STAIRS => COBBLESTONE,
+        MOSSY_COBBLESTONE_STAIRS => MOSSY_COBBLESTONE,
+        MOSSY_STONE_BRICK_STAIRS => MOSSY_STONE_BRICKS,
+        ANDESITE_STAIRS => ANDESITE,
+        POLISHED_ANDESITE_STAIRS => POLISHED_ANDESITE,
+        POLISHED_DIORITE_STAIRS => POLISHED_DIORITE,
+        DEEPSLATE_BRICK_STAIRS => DEEPSLATE_BRICKS,
+        DEEPSLATE_TILE_STAIRS => DEEPSLATE_TILES,
+        POLISHED_DEEPSLATE_STAIRS => POLISHED_DEEPSLATE,
+        COBBLED_DEEPSLATE_STAIRS => COBBLED_DEEPSLATE,
+        POLISHED_BLACKSTONE_BRICK_STAIRS => POLISHED_BLACKSTONE_BRICKS,
+        BRICK_STAIRS => BRICK,
+        GRANITE_STAIRS => GRANITE,
+        POLISHED_GRANITE_STAIRS => POLISHED_GRANITE,
+        MUD_BRICK_STAIRS => MUD_BRICKS,
+        END_STONE_BRICK_STAIRS => END_STONE_BRICKS,
+        SMOOTH_SANDSTONE_STAIRS => SMOOTH_SANDSTONE,
+        QUARTZ_STAIRS => QUARTZ_BLOCK,
+        SMOOTH_QUARTZ_STAIRS => SMOOTH_QUARTZ,
+        DARK_PRISMARINE_STAIRS => DARK_PRISMARINE,
+        NETHER_BRICK_STAIRS => NETHER_BRICK,
+        RED_NETHER_BRICK_STAIRS => RED_NETHER_BRICKS,
+        WAXED_EXPOSED_CUT_COPPER_STAIRS => WAXED_EXPOSED_CUT_COPPER,
+        OAK_STAIRS => OAK_PLANKS,
+        SPRUCE_STAIRS => SPRUCE_PLANKS,
+        DARK_OAK_STAIRS => DARK_OAK_PLANKS,
+        MANGROVE_STAIRS => MANGROVE_PLANKS,
+        CHERRY_STAIRS => CHERRY_PLANKS,
+        _ => return None,
+    })
 }
 
 /// A coloured concrete roof has no stairs or slabs of its own and borrows a stone's; its full

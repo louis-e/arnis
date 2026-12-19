@@ -382,8 +382,7 @@ fn natural_area(
                                 if random_choice < 250 {
                                     editor.set_block(GRASS, x, 1, z, None, None);
                                 } else {
-                                    editor.set_block(TALL_GRASS_BOTTOM, x, 1, z, None, None);
-                                    editor.set_block(TALL_GRASS_TOP, x, 2, z, None, None);
+                                    place_tall_grass(editor, x, z);
                                 }
                             }
                         }
@@ -495,8 +494,7 @@ fn natural_area(
                             match wetland_type {
                                 "reedbed" => {
                                     if rng.random_range(0..100) < 45 {
-                                        editor.set_block(TALL_GRASS_BOTTOM, x, 1, z, None, None);
-                                        editor.set_block(TALL_GRASS_TOP, x, 2, z, None, None);
+                                        place_tall_grass(editor, x, z);
                                     }
                                 }
                                 "swamp" | "mangrove" => {
@@ -659,8 +657,7 @@ fn natural_area(
                                 editor.set_block(GRASS, x, 1, z, None, None);
                             } else if hill_chance < 650 {
                                 // 5% chance for tall grass
-                                editor.set_block(TALL_GRASS_BOTTOM, x, 1, z, None, None);
-                                editor.set_block(TALL_GRASS_TOP, x, 2, z, None, None);
+                                place_tall_grass(editor, x, z);
                             }
                             // 35% chance for bare grass block
                         }
@@ -903,11 +900,29 @@ fn try_place_wetland_puddle(editor: &mut WorldEditor, x: i32, z: i32) -> bool {
     }
 }
 
+fn place_tall_grass(editor: &mut WorldEditor, x: i32, z: i32) {
+    place_double_plant(editor, x, z, TALL_GRASS_BOTTOM, TALL_GRASS_TOP);
+}
+
+/// A two-block plant on the ground, whole or not at all.
+pub(crate) fn place_double_plant(
+    editor: &mut WorldEditor,
+    x: i32,
+    z: i32,
+    lower: Block,
+    upper: Block,
+) {
+    let y = editor.get_absolute_y(x, 1, z);
+    if !editor.block_exists_absolute(x, y, z) && !editor.block_exists_absolute(x, y + 1, z) {
+        editor.set_block_absolute(lower, x, y, z, None, None);
+        editor.set_block_absolute(upper, x, y + 1, z, None, None);
+    }
+}
+
 fn place_grass_or_tall(editor: &mut WorldEditor, rng: &mut impl Rng, x: i32, z: i32) {
     let r = rng.random_range(0..100);
     if r < 10 {
-        editor.set_block(TALL_GRASS_BOTTOM, x, 1, z, None, None);
-        editor.set_block(TALL_GRASS_TOP, x, 2, z, None, None);
+        place_tall_grass(editor, x, z);
     } else if r < 25 {
         editor.set_block(GRASS, x, 1, z, None, None);
     }
@@ -936,6 +951,20 @@ mod tests {
             }
         }
         assert!(wet > 0 && dry > 0);
+    }
+
+    #[test]
+    fn tall_grass_takes_both_cells_or_none() {
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 15, 15).unwrap();
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor = WorldEditor::new(std::env::temp_dir(), &xzbbox, llbbox);
+        editor.set_block(OAK_LEAVES, 3, 1, 3, None, None);
+        place_tall_grass(&mut editor, 3, 3);
+        place_tall_grass(&mut editor, 5, 5);
+        assert_eq!(editor.get_block_absolute(3, 1, 3), Some(OAK_LEAVES));
+        assert_eq!(editor.get_block_absolute(3, 2, 3), None, "top over a bush");
+        assert_eq!(editor.get_block_absolute(5, 1, 5), Some(TALL_GRASS_BOTTOM));
+        assert_eq!(editor.get_block_absolute(5, 2, 5), Some(TALL_GRASS_TOP));
     }
 
     #[test]
