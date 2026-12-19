@@ -1027,9 +1027,13 @@ impl BedrockWriter {
         // Bedrock's item frames are blocks, so each needs an empty cell in a stored section;
         // one in a wall would cut a hole into it.
         let mut frame_cells = std::collections::HashSet::new();
-        let frames: Vec<_> = chunk
-            .decoded_entities()
-            .map_err(BedrockSaveError::Nbt)?
+        // Only frames are written here, so an entity that does not read back is passed over.
+        let entities: Vec<_> = chunk
+            .entities
+            .iter()
+            .filter_map(|e| e.decode().ok())
+            .collect();
+        let frames: Vec<_> = entities
             .iter()
             .filter_map(bedrock_entities::item_frame)
             .filter(|((x, y, z), _, _)| {

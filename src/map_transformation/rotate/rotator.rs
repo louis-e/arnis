@@ -639,6 +639,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_lone_node_turns_its_bearing_too() {
+        use crate::osm_parser::ProcessedNode;
+
+        let node = |tags: &[(&str, &str)]| {
+            ProcessedElement::Node(ProcessedNode {
+                id: 1,
+                tags: tags
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                x: 10,
+                z: 10,
+            })
+        };
+        let mut elements = vec![
+            node(&[("roof:direction", "350")]),
+            node(&[("direction", "350")]),
+            node(&[]),
+        ];
+        let mut xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let mut ground = Ground::new_flat(-62);
+        rotate_world(45.0, &mut elements, &mut xzbbox, &mut ground).unwrap();
+
+        let tag = |i: usize, key: &str| match &elements[i] {
+            ProcessedElement::Node(n) => n.tags.get(key).cloned(),
+            _ => panic!("element kind changed"),
+        };
+        assert_eq!(tag(0, "roof:direction").as_deref(), Some("35"));
+        assert_eq!(tag(1, "direction").as_deref(), Some("350"));
+        assert_eq!(tag(2, "roof:direction"), None);
+    }
+
     // An unparseable bearing is left alone so the consumer's fallback still runs.
     #[test]
     fn unparseable_bearing_is_left_alone() {

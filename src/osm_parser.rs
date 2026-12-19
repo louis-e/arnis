@@ -6562,6 +6562,10 @@ mod node_tags_tests {
     fn a_changed_copy_leaves_the_shared_original_alone() {
         let original = tagged(&[("highway", "crossing")]);
         let mut copy = original.clone();
+        assert!(Arc::ptr_eq(
+            original.0.as_ref().unwrap(),
+            copy.0.as_ref().unwrap()
+        ));
         copy.insert("crossing".into(), "zebra".into());
         copy.remove("highway");
         assert_eq!(original.len(), 1);
