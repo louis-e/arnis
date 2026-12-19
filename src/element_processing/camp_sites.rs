@@ -448,7 +448,7 @@ mod layout_tests {
     fn a_mapped_pitch_marks_its_site() {
         let pitch = ProcessedNode {
             id: 9,
-            tags: tag_map(&[("tourism", "camp_pitch")]),
+            tags: tag_map(&[("tourism", "camp_pitch")]).into(),
             x: 20,
             z: 20,
         };

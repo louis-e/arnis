@@ -881,7 +881,7 @@ fn a_steep_tile_roof_shows_one_tile() {
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: i as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -950,7 +950,7 @@ fn an_attic_sets_the_pitch_only_over_one_pitch() {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: i as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })

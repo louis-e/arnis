@@ -6432,7 +6432,7 @@ mod tests {
         let way = |id: u64, tags: &[(&str, &str)], from: (i32, i32), to: (i32, i32)| {
             let node = |id: u64, (x, z): (i32, i32)| ProcessedNode {
                 id,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             };
@@ -6558,13 +6558,13 @@ mod tests {
             nodes: vec![
                 ProcessedNode {
                     id: 1,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x: 0,
                     z: 0,
                 },
                 ProcessedNode {
                     id: 2,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x: 9,
                     z: 9,
                 },
@@ -6702,13 +6702,13 @@ mod tests {
             nodes: vec![
                 ProcessedNode {
                     id: 1,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: 10,
                     z: 50,
                 },
                 ProcessedNode {
                     id: 2,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: 390,
                     z: 50,
                 },
@@ -6726,7 +6726,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: 70 + i as u64,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -7111,13 +7111,13 @@ mod tests {
             nodes: vec![
                 ProcessedNode {
                     id: 3,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: 200,
                     z: 10,
                 },
                 ProcessedNode {
                     id: 4,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: 200,
                     z: 90,
                 },
@@ -7159,13 +7159,13 @@ mod tests {
             nodes: vec![
                 ProcessedNode {
                     id: id * 10,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: from.0,
                     z: from.1,
                 },
                 ProcessedNode {
                     id: id * 10 + 1,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: to.0,
                     z: to.1,
                 },
@@ -7489,7 +7489,7 @@ mod tests {
                 .iter()
                 .map(|&(nid, x, z)| ProcessedNode {
                     id: nid,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -7938,13 +7938,13 @@ mod tests {
             nodes: vec![
                 ProcessedNode {
                     id: 1,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: 10,
                     z: 50,
                 },
                 ProcessedNode {
                     id: 2,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: 90,
                     z: 50,
                 },
@@ -8075,7 +8075,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: 1 + (i as u64 % 4),
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -8163,7 +8163,7 @@ mod tests {
         let mut a = straight_tunnel(&[("highway", "residential"), ("tunnel", "yes")]);
         a.nodes[1] = ProcessedNode {
             id: 2,
-            tags: StdMap::new(),
+            tags: Default::default(),
             x: 50,
             z: 50,
         };
@@ -8171,13 +8171,13 @@ mod tests {
         b.id = 2;
         b.nodes[0] = ProcessedNode {
             id: 2,
-            tags: StdMap::new(),
+            tags: Default::default(),
             x: 50,
             z: 50,
         };
         b.nodes[1] = ProcessedNode {
             id: 3,
-            tags: StdMap::new(),
+            tags: Default::default(),
             x: 90,
             z: 50,
         };
@@ -8440,7 +8440,7 @@ mod tests {
             1,
             ProcessedNode {
                 id: 3,
-                tags: StdMap::new(),
+                tags: Default::default(),
                 x: 100,
                 z: 50,
             },
@@ -8492,7 +8492,7 @@ mod tests {
             1,
             ProcessedNode {
                 id: 3,
-                tags: StdMap::new(),
+                tags: Default::default(),
                 x: 100,
                 z: 50,
             },
@@ -8510,7 +8510,7 @@ mod tests {
             1,
             ProcessedNode {
                 id: 4,
-                tags: StdMap::new(),
+                tags: Default::default(),
                 x: 100,
                 z: 56,
             },
@@ -8550,7 +8550,7 @@ mod tests {
         for (id, x, z) in [(3, 100, 80), (4, 5, 80)] {
             bend.nodes.push(ProcessedNode {
                 id,
-                tags: StdMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             });
@@ -9126,13 +9126,13 @@ mod tests {
             nodes: vec![
                 ProcessedNode {
                     id: 1,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: a.0,
                     z: a.1,
                 },
                 ProcessedNode {
                     id: 2,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: b.0,
                     z: b.1,
                 },
@@ -9950,7 +9950,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: id * 100 + i as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })

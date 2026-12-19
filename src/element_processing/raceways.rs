@@ -641,7 +641,7 @@ mod tests {
     fn node(id: u64, x: i32, z: i32) -> ProcessedNode {
         ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         }
@@ -851,7 +851,7 @@ mod tests {
     #[test]
     fn a_start_node_paints_a_chequered_band_across() {
         let mut start = node(9, 100, 0);
-        start.tags = tags(&[("raceway", "start-finish")]);
+        start.tags = tags(&[("raceway", "start-finish")]).into();
         let paint = RacewayPaint::build(
             &[
                 circuit(1, &[(1, 0, 0), (2, 200, 0)]),

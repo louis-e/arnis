@@ -1027,7 +1027,14 @@ impl BedrockWriter {
         // Bedrock's item frames are blocks, so each needs an empty cell in a stored section;
         // one in a wall would cut a hole into it.
         let mut frame_cells = std::collections::HashSet::new();
-        let frames: Vec<_> = compound_list(chunk.other.get("entities"))
+        // Only frames are written here, so an entity that does not read back is passed over.
+        let entities: Vec<_> = chunk
+            .entities
+            .iter()
+            .filter_map(|e| e.decode().ok())
+            .collect();
+        let frames: Vec<_> = entities
+            .iter()
             .filter_map(bedrock_entities::item_frame)
             .filter(|((x, y, z), _, _)| {
                 x >> 4 == abs_chunk_x
@@ -1869,18 +1876,6 @@ fn strip_empty_lists(compound: &mut StdHashMap<String, Value>) {
     compound.retain(|_, value| keep(value));
 }
 
-/// The compounds of an NBT list, or nothing when it is absent or not a list.
-fn compound_list(value: Option<&Value>) -> impl Iterator<Item = &StdHashMap<String, Value>> {
-    let items = match value {
-        Some(Value::List(items)) => items.as_slice(),
-        _ => &[],
-    };
-    items.iter().filter_map(|item| match item {
-        Value::Compound(c) => Some(c),
-        _ => None,
-    })
-}
-
 fn dedup_compound_list(values: &[Value]) -> Vec<Value> {
     let mut coord_index: StdHashMap<(i32, i32, i32), usize> = StdHashMap::new();
     let mut deduped: Vec<Value> = Vec::with_capacity(values.len());
@@ -2198,6 +2193,7 @@ struct BedrockExperiments {
 
 #[cfg(test)]
 mod tests {
+    use super::super::common::PackedEntity;
     use super::*;
     use rusty_leveldb::DB;
     use serde_json::Value;
@@ -2947,10 +2943,8 @@ mod tests {
             "id".to_string(),
             V::String("minecraft:block_display".into()),
         )]);
-        chunk.other.insert(
-            "entities".to_string(),
-            V::List(vec![V::Compound(frame), V::Compound(display)]),
-        );
+        chunk.entities.push(PackedEntity::new(frame));
+        chunk.entities.push(PackedEntity::new(display));
 
         let writer = test_writer(PathBuf::from("unused.mcworld"));
         let records: StdHashMap<Vec<u8>, Vec<u8>> = writer
@@ -3105,9 +3099,7 @@ mod tests {
             ("TileY".to_string(), V::Int(40)),
             ("TileZ".to_string(), V::Int(4)),
         ]);
-        chunk
-            .other
-            .insert("entities".to_string(), V::List(vec![V::Compound(frame)]));
+        chunk.entities.push(PackedEntity::new(frame));
 
         let writer = test_writer(PathBuf::from("unused.mcworld"));
         let chunk = world.get_or_create_region(0, 0).get_or_create_chunk(0, 0);

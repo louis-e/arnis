@@ -2478,7 +2478,7 @@ mod tests {
         use clap::Parser as _;
         let node = |id: u64, z: i32| ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x: 10,
             z,
         };
@@ -2597,7 +2597,7 @@ mod tests {
     fn intersection_index_needs_two_names() {
         let node = |id: u64, x: i32, z: i32| ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };
@@ -2795,7 +2795,7 @@ mod tests {
     fn sign_node(id: u64, x: i32, z: i32, pairs: &[(&str, &str)]) -> ProcessedNode {
         ProcessedNode {
             id,
-            tags: tags(pairs),
+            tags: tags(pairs).into(),
             x,
             z,
         }
@@ -3234,7 +3234,7 @@ mod tests {
         assert_eq!(machine_front(&coins), Some("coin_press"));
         let board = ProcessedNode {
             id: 1,
-            tags: tags(&[("tourism", "information"), ("information", "map")]),
+            tags: tags(&[("tourism", "information"), ("information", "map")]).into(),
             x: 5,
             z: 7,
         };
@@ -3244,7 +3244,7 @@ mod tests {
         );
         let guide = ProcessedNode {
             id: 1,
-            tags: tags(&[("tourism", "information"), ("information", "guidepost")]),
+            tags: tags(&[("tourism", "information"), ("information", "guidepost")]).into(),
             x: 5,
             z: 7,
         };

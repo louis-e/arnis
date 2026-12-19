@@ -540,7 +540,11 @@ fn slot_write<'a>(
     }
     match region.get_chunk(chunk_x, chunk_z) {
         // A chunk that is present but holds nothing gets what an absent one gets.
-        Some(chunk) if !(chunk.sections.is_empty() && chunk.other.is_empty()) => {
+        Some(chunk)
+            if !(chunk.sections.is_empty()
+                && chunk.other.is_empty()
+                && chunk.entities.is_empty()) =>
+        {
             SlotWrite::Chunk(chunk)
         }
         // A fresh void region holds only the chunks the area touches; the void generator
@@ -726,7 +730,7 @@ fn write_region_to_disk(
                                 bake_lighting.then(|| compute_chunk_lighting(&sections, span));
                             (
                                 sections,
-                                strip_orphan_block_entities(chunk_to_modify),
+                                chunk_data_to_write(chunk_to_modify)?,
                                 lighting,
                                 span,
                             )
@@ -1684,15 +1688,20 @@ fn create_chunk_nbt_with_lighting(
     root
 }
 
-/// Returns the chunk's `other` map with block entities whose block does not own their type dropped.
-/// Cross-tile halos and set_if_absent races can leave a block entity on a plain block; MC 26.2
-/// crashes on the mismatch (older versions silently discarded it).
-fn strip_orphan_block_entities(chunk: &ChunkToModify) -> FnvHashMap<String, Value> {
+/// The chunk's `other` map as written: its entities read back into a list, and block entities
+/// dropped whose block does not own their type (halos can leave one on a plain block, and
+/// MC 26.2 crashes on that).
+fn chunk_data_to_write(chunk: &ChunkToModify) -> Result<FnvHashMap<String, Value>, String> {
     let mut other = chunk.other.clone();
     if let Some(Value::List(list)) = other.get_mut("block_entities") {
         list.retain(|be| block_entity_owned_by_block(chunk, be));
     }
-    other
+    if !chunk.entities.is_empty() {
+        let entities = chunk.decoded_entities()?;
+        let entities = entities.into_iter().map(Value::Compound).collect();
+        other.insert("entities".to_string(), Value::List(entities));
+    }
+    Ok(other)
 }
 
 fn block_entity_owned_by_block(chunk: &ChunkToModify, be: &Value) -> bool {
@@ -1929,35 +1938,6 @@ fn pack_heightmap_values(values: &[i32; 256], total_height: i32) -> LongArray {
     }
 
     LongArray::new(result)
-}
-
-/// Merge compound lists (entities, block_entities) from chunk_to_modify into chunk
-/// Note: Currently unused since we write directly without merging, but kept for potential future use
-#[allow(dead_code)]
-fn merge_compound_list(chunk: &mut Chunk, chunk_to_modify: &ChunkToModify, key: &str) {
-    if let Some(existing_entities) = chunk.other.get_mut(key) {
-        if let Some(new_entities) = chunk_to_modify.other.get(key) {
-            if let (Value::List(existing), Value::List(new)) = (existing_entities, new_entities) {
-                existing.retain(|e| {
-                    if let Value::Compound(map) = e {
-                        if let Some(coords) = get_entity_coords(map) {
-                            return !new.iter().any(|new_e| {
-                                if let Value::Compound(new_map) = new_e {
-                                    get_entity_coords(new_map) == Some(coords)
-                                } else {
-                                    false
-                                }
-                            });
-                        }
-                    }
-                    true
-                });
-                existing.extend(new.clone());
-            }
-        }
-    } else if let Some(new_entities) = chunk_to_modify.other.get(key) {
-        chunk.other.insert(key.to_string(), new_entities.clone());
-    }
 }
 
 /// Convert NBT Value to i32

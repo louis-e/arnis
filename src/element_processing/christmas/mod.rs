@@ -134,7 +134,7 @@ fn drop_unseasonal(elements: &mut Vec<ProcessedElement>) {
     let bare = |way: &mut crate::osm_parser::ProcessedWay| {
         for n in &mut way.nodes {
             if nodes.contains(&n.id) {
-                n.tags.clear();
+                n.tags = Default::default();
             }
         }
     };
@@ -170,7 +170,7 @@ mod tests {
     fn node(id: u64, pairs: &[(&str, &str)]) -> ProcessedElement {
         ProcessedElement::Node(ProcessedNode {
             id,
-            tags: tags(pairs),
+            tags: tags(pairs).into(),
             x: 0,
             z: 0,
         })
@@ -205,7 +205,7 @@ mod tests {
                 .iter()
                 .map(|&(id, t)| ProcessedNode {
                     id,
-                    tags: tags(t),
+                    tags: tags(t).into(),
                     x: 0,
                     z: 0,
                 })

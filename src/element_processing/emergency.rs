@@ -277,7 +277,7 @@ mod tests {
         all.insert("emergency".into(), "fire_hydrant".into());
         ProcessedNode {
             id,
-            tags: all,
+            tags: all.into(),
             x: 10,
             z: 10,
         }

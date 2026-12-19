@@ -3238,7 +3238,7 @@ impl StationIndex {
                         .enumerate()
                         .map(|(i, &(x, z))| ProcessedNode {
                             id: base | i as u64,
-                            tags: HashMap::new(),
+                            tags: Default::default(),
                             x,
                             z,
                         })
@@ -4032,7 +4032,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: id * 100 + i as u64,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -4660,7 +4660,7 @@ mod tests {
         let xzbbox = XZBBox::rect_from_min_max(0, 0, 200, 120).unwrap();
         let entrance = ProcessedElement::Node(ProcessedNode {
             id: 3,
-            tags: tags(&[("railway", "subway_entrance")]),
+            tags: tags(&[("railway", "subway_entrance")]).into(),
             x: 90,
             z: 75,
         });
@@ -4877,7 +4877,7 @@ mod tests {
         for split in 121..=128 {
             let node = |id, x| ProcessedNode {
                 id,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z: 50,
             };

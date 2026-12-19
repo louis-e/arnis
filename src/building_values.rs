@@ -901,7 +901,7 @@ fn raw_outlines(
             .filter_map(|id| {
                 nodes.get(id).map(|&(x, z)| ProcessedNode {
                     id: *id,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })
@@ -2255,7 +2255,7 @@ mod tests {
     fn a_shop_node_inside_keeps_shop_no_off() {
         let mut cafe = ProcessedNode {
             id: 9,
-            tags: tag_map(&[("amenity", "cafe")]),
+            tags: tag_map(&[("amenity", "cafe")]).into(),
             x: 4,
             z: 4,
         };

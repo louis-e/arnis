@@ -2393,7 +2393,7 @@ mod tests {
     fn track_along(id: u64, z: i32, tags: &[(&str, &str)]) -> ProcessedElement {
         let node = |i: u64, x: i32| ProcessedNode {
             id: id * 10 + i,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };
@@ -2628,13 +2628,13 @@ mod tests {
             nodes: vec![
                 ProcessedNode {
                     id: 1,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x: 20,
                     z: 50,
                 },
                 ProcessedNode {
                     id: 2,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x: 60,
                     z: 50,
                 },
@@ -3228,7 +3228,7 @@ mod tests {
         }
         let node = |id: u64, x: i32, z: i32| ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };

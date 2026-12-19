@@ -448,7 +448,7 @@ mod tests {
             ),
             ProcessedElement::Node(ProcessedNode {
                 id: 3,
-                tags: tag_map(&[("highway", "crossing")]),
+                tags: tag_map(&[("highway", "crossing")]).into(),
                 x: 70,
                 z: 51,
             }),

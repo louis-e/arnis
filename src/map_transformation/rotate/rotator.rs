@@ -214,7 +214,10 @@ pub fn rotate_world_onto(
                 let (rx, rz) = rotate_point(node.x as f64, node.z as f64, cx, cz, sin_r, cos_r);
                 node.x = rx.round() as i32;
                 node.z = rz.round() as i32;
-                rotate_bearing_tags(&mut node.tags, angle_degrees);
+                // A mutable borrow would unshare the node's tags, so only for a bearing to turn.
+                if BEARING_TAGS.iter().any(|key| node.tags.contains_key(*key)) {
+                    rotate_bearing_tags(&mut node.tags, angle_degrees);
+                }
             }
             ProcessedElement::Way(way) => {
                 for node in way.nodes.iter_mut() {
@@ -587,7 +590,7 @@ mod tests {
                 id: 1,
                 nodes: vec![ProcessedNode {
                     id: 1,
-                    tags: HashMap::new(),
+                    tags: Default::default(),
                     x: 10,
                     z: 10,
                 }],
@@ -634,6 +637,39 @@ mod tests {
                 "roof:orientation is relative to the footprint, not the compass"
             );
         }
+    }
+
+    #[test]
+    fn a_lone_node_turns_its_bearing_too() {
+        use crate::osm_parser::ProcessedNode;
+
+        let node = |tags: &[(&str, &str)]| {
+            ProcessedElement::Node(ProcessedNode {
+                id: 1,
+                tags: tags
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                x: 10,
+                z: 10,
+            })
+        };
+        let mut elements = vec![
+            node(&[("roof:direction", "350")]),
+            node(&[("direction", "350")]),
+            node(&[]),
+        ];
+        let mut xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let mut ground = Ground::new_flat(-62);
+        rotate_world(45.0, &mut elements, &mut xzbbox, &mut ground).unwrap();
+
+        let tag = |i: usize, key: &str| match &elements[i] {
+            ProcessedElement::Node(n) => n.tags.get(key).cloned(),
+            _ => panic!("element kind changed"),
+        };
+        assert_eq!(tag(0, "roof:direction").as_deref(), Some("35"));
+        assert_eq!(tag(1, "direction").as_deref(), Some("350"));
+        assert_eq!(tag(2, "roof:direction"), None);
     }
 
     // An unparseable bearing is left alone so the consumer's fallback still runs.

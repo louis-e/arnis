@@ -4049,7 +4049,7 @@ mod tests {
                     id,
                     nodes: vec![crate::osm_parser::ProcessedNode {
                         id: 1,
-                        tags: HashMap::new(),
+                        tags: Default::default(),
                         x,
                         z,
                     }],
@@ -4092,7 +4092,7 @@ mod tests {
                     id,
                     nodes: vec![crate::osm_parser::ProcessedNode {
                         id: 1,
-                        tags: HashMap::new(),
+                        tags: Default::default(),
                         x,
                         z,
                     }],
@@ -4151,7 +4151,12 @@ mod tests {
                 } else {
                     HashMap::new()
                 };
-                ProcessedNode { id, tags, x, z }
+                ProcessedNode {
+                    id,
+                    tags: tags.into(),
+                    x,
+                    z,
+                }
             };
             let way = |id: u64, nodes: Vec<ProcessedNode>, key: &str| {
                 ProcessedElement::Way(ProcessedWay {

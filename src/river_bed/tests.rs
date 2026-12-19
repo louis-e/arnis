@@ -14,7 +14,7 @@ fn way(id: u64, kv: &[(&str, &str)], pts: &[(i32, i32)]) -> ProcessedElement {
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: id * 1000 + i as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })

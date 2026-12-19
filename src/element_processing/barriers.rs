@@ -1156,7 +1156,7 @@ mod tests {
         node_tags: &[(&str, &str)],
     ) -> ProcessedElement {
         let mut w = way(id, tags, points);
-        w.nodes[at].tags = tag_map(node_tags);
+        w.nodes[at].tags = tag_map(node_tags).into();
         ProcessedElement::Way(w)
     }
 

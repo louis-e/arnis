@@ -813,7 +813,7 @@ fn outlined(way: u64, args: &Args, entry: Option<&str>) -> ProcessedElement {
             let (_, (x, z)) = landmarks::world_point(lat, lon, llbbox(), args).unwrap();
             crate::osm_parser::ProcessedNode {
                 id: way * 10 + (i % 4) as u64,
-                tags: std::collections::HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             }
@@ -1241,7 +1241,7 @@ fn ring_way(way: u64, corners: &[(i32, i32)], tags: &[(&str, &str)]) -> Processe
         .enumerate()
         .map(|(i, &(x, z))| crate::osm_parser::ProcessedNode {
             id: way * 100 + i as u64,
-            tags: std::collections::HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         })

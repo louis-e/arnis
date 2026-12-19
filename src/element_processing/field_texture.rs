@@ -492,7 +492,7 @@ mod tests {
             .iter()
             .map(|&(a, b)| ProcessedNode {
                 id: 0,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x: (cx + (a * c - b * s) / 2.0).round() as i32,
                 z: (cz + (a * s + b * c) / 2.0).round() as i32,
             })
@@ -587,7 +587,7 @@ mod tests {
         // A 900 x 400 field at 20 degrees, cut by the generation bounds along x = 0.
         let node = |id, x, z| ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };

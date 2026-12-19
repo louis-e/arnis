@@ -815,7 +815,7 @@ mod tests {
     fn mk_node(id: u64, x: i32, z: i32) -> ProcessedNode {
         ProcessedNode {
             id,
-            tags: StdMap::new(),
+            tags: Default::default(),
             x,
             z,
         }

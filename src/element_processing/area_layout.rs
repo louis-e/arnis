@@ -271,14 +271,13 @@ pub(crate) fn cell_hash(id: u64, i: i64, j: i64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     fn nodes(pts: &[(i32, i32)]) -> Vec<ProcessedNode> {
         pts.iter()
             .enumerate()
             .map(|(i, &(x, z))| ProcessedNode {
                 id: i as u64 + 1,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })

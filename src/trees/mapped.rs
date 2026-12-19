@@ -325,7 +325,7 @@ mod tests {
     fn node(x: i32, z: i32) -> ProcessedNode {
         ProcessedNode {
             id: 0,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         }
@@ -409,7 +409,7 @@ mod tests {
             .map(|i| {
                 ProcessedElement::Node(ProcessedNode {
                     id: i,
-                    tags: tags(&[("natural", "tree")]),
+                    tags: tags(&[("natural", "tree")]).into(),
                     x: i as i32 * 10,
                     z: 0,
                 })
@@ -430,7 +430,7 @@ mod tests {
     fn crowns_cover_the_ground_around_mapped_trunks_only() {
         let tree = ProcessedElement::Node(ProcessedNode {
             id: 1,
-            tags: tags(&[("natural", "tree")]),
+            tags: tags(&[("natural", "tree")]).into(),
             x: 100,
             z: 100,
         });

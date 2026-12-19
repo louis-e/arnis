@@ -448,7 +448,7 @@ mod tests {
 
         let mk_node = |id: u64, x: i32, z: i32| ProcessedNode {
             id,
-            tags: StdMap::new(),
+            tags: Default::default(),
             x,
             z,
         };

@@ -878,7 +878,7 @@ mod tests {
         editor.set_signage(Arc::clone(&ctx));
         let node = ProcessedElement::Node(ProcessedNode {
             id: 7,
-            tags: tag_map(tags),
+            tags: tag_map(tags).into(),
             x: 20,
             z: 20,
         });
@@ -954,7 +954,7 @@ mod tests {
         let road = RoadMaskBitmap::new(&XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap());
         let node = ProcessedElement::Node(ProcessedNode {
             id: x as u64,
-            tags: tag_map(&[("amenity", amenity)]),
+            tags: tag_map(&[("amenity", amenity)]).into(),
             x,
             z: 20,
         });

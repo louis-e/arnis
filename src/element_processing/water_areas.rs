@@ -858,7 +858,7 @@ mod tests {
     fn ring(id: u64, min: i32, max: i32) -> ProcessedWay {
         let corner = |i: u64, x: i32, z: i32| ProcessedNode {
             id: i,
-            tags: StdMap::new(),
+            tags: Default::default(),
             x,
             z,
         };

@@ -210,7 +210,7 @@ mod tests {
         }
         let node = |i: u64, x: i32, z: i32| ProcessedNode {
             id: id * 10 + i,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };

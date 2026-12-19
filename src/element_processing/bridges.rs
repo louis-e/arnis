@@ -2980,13 +2980,13 @@ mod tests {
             nodes: vec![
                 ProcessedNode {
                     id: id * 10 + 1,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: x1,
                     z: z1,
                 },
                 ProcessedNode {
                     id: id * 10 + 2,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x: x2,
                     z: z2,
                 },
@@ -3031,7 +3031,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, &(x, z))| ProcessedNode {
                     id: id * 100 + i as u64,
-                    tags: StdMap::new(),
+                    tags: Default::default(),
                     x,
                     z,
                 })

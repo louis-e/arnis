@@ -606,7 +606,7 @@ fn across_squares(
         for (a, b) in pairs {
             let bare = |n: &ProcessedNode| ProcessedNode {
                 id: n.id,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x: n.x,
                 z: n.z,
             };

@@ -1343,9 +1343,63 @@ impl SectionMap {
 pub(crate) struct ChunkToModify {
     pub sections: SectionMap,
     pub other: FnvHashMap<String, Value>,
+    pub entities: Vec<PackedEntity>,
+}
+
+/// An entity kept as its NBT bytes until its region is written, a tenth of its compound's size.
+pub(crate) struct PackedEntity {
+    key: Option<(i32, i32, i32, super::java::EntityIdentity)>,
+    nbt: Box<[u8]>,
+}
+
+impl PackedEntity {
+    pub fn new(entity: std::collections::HashMap<String, Value>) -> Self {
+        let key = super::java::get_entity_coords(&entity);
+        let entity = Value::Compound(entity);
+        // One that does not serialise keeps no bytes, and the write of its region reports it.
+        let nbt = fastnbt::to_bytes(&entity)
+            .map(Vec::into_boxed_slice)
+            .unwrap_or_default();
+        debug_assert!(
+            fastnbt::from_bytes::<Value>(&nbt).is_ok_and(|back| same_nbt(&back, &entity)),
+            "an entity does not survive its own NBT bytes: {entity:?}"
+        );
+        Self { key, nbt }
+    }
+
+    pub fn decode(&self) -> Result<std::collections::HashMap<String, Value>, String> {
+        match fastnbt::from_bytes(&self.nbt) {
+            Ok(Value::Compound(entity)) => Ok(entity),
+            Ok(_) => Err("an entity's NBT is not a compound".to_string()),
+            Err(e) => Err(format!("an entity's NBT does not read back: {e}")),
+        }
+    }
+}
+
+/// Bit for bit, NaN payloads included; compounds compare by key, as NBT does not order them.
+fn same_nbt(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
+        (Value::Double(x), Value::Double(y)) => x.to_bits() == y.to_bits(),
+        (Value::List(x), Value::List(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_nbt(x, y))
+        }
+        (Value::Compound(x), Value::Compound(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| same_nbt(v, w)))
+        }
+        _ => a == b,
+    }
 }
 
 impl ChunkToModify {
+    pub fn decoded_entities(
+        &self,
+    ) -> Result<Vec<std::collections::HashMap<String, Value>>, String> {
+        self.entities.iter().map(PackedEntity::decode).collect()
+    }
+
     #[inline]
     pub fn get_block(&self, x: u8, y: i32, z: u8) -> Option<Block> {
         // Above the ceiling nothing was ever stored, and the section index would truncate.
@@ -1923,7 +1977,7 @@ impl WorldToModify {
     /// Per-chunk lists a tile carries into the merged world. Fluid ticks ride along so cave
     /// water and lava placed in a tile still flow once its chunk meets another tile's data.
     fn merges_as_list(key: &str) -> bool {
-        matches!(key, "block_entities" | "entities" | "fluid_ticks")
+        matches!(key, "block_entities" | "fluid_ticks")
     }
 
     /// Appends `other_list` into `self_list`, skipping entries already present at a coordinate.
@@ -2084,7 +2138,7 @@ impl WorldToModify {
                     }
                 }
 
-                Self::merge_chunk_lists(self_chunk, other_chunk.other);
+                Self::merge_chunk_lists(self_chunk, other_chunk.other, other_chunk.entities);
             }
         }
         touched.sort_unstable();
@@ -2115,11 +2169,31 @@ impl WorldToModify {
                 other_section,
             );
         }
-        Self::merge_chunk_lists(self_chunk, other_chunk.other);
+        Self::merge_chunk_lists(self_chunk, other_chunk.other, other_chunk.entities);
     }
 
-    /// Append a tile chunk's entity lists (see `merges_as_list`); other keys are dropped.
-    fn merge_chunk_lists(self_chunk: &mut ChunkToModify, other: FnvHashMap<String, Value>) {
+    /// Appends a tile chunk's entities, dropping the copies a halo made of ones already there.
+    fn merge_entities(self_list: &mut Vec<PackedEntity>, other: Vec<PackedEntity>) {
+        if self_list.is_empty() {
+            *self_list = other;
+            return;
+        }
+        let mut seen: FnvHashSet<_> = self_list.iter().filter_map(|e| e.key).collect();
+        for entity in other {
+            match entity.key {
+                Some(key) if !seen.insert(key) => {}
+                _ => self_list.push(entity),
+            }
+        }
+    }
+
+    /// Append a tile chunk's entities and lists (see `merges_as_list`); other keys are dropped.
+    fn merge_chunk_lists(
+        self_chunk: &mut ChunkToModify,
+        other: FnvHashMap<String, Value>,
+        entities: Vec<PackedEntity>,
+    ) {
+        Self::merge_entities(&mut self_chunk.entities, entities);
         for (key, value) in other {
             if !Self::merges_as_list(&key) {
                 continue;
@@ -2159,7 +2233,7 @@ impl WorldToModify {
                     other_section,
                 );
             }
-            Self::merge_chunk_lists(self_chunk, other_chunk.other);
+            Self::merge_chunk_lists(self_chunk, other_chunk.other, other_chunk.entities);
         }
     }
 
@@ -2896,8 +2970,14 @@ mod merge_fast_path_tests {
                 *chunk.sections.get_or_default(y) = section(&mut rng, shape, case % 2 == 0);
             }
             chunk
+                .entities
+                .push(PackedEntity::new(std::collections::HashMap::from([(
+                    "id".to_string(),
+                    Value::String("minecraft:item_frame".to_string()),
+                )])));
+            chunk
                 .other
-                .insert("entities".to_string(), Value::List(Vec::new()));
+                .insert("block_entities".to_string(), Value::List(Vec::new()));
             chunk
                 .other
                 .insert("Status".to_string(), Value::String("full".to_string()));
@@ -2918,7 +2998,8 @@ mod merge_fast_path_tests {
                 assert_eq!(gy, wy, "case {case}");
                 assert!(same(g, w), "section {gy} diverged on case {case}");
             }
-            assert!(got.other.contains_key("entities"));
+            assert_eq!(got.entities.len(), 1);
+            assert!(got.other.contains_key("block_entities"));
             assert!(!got.other.contains_key("Status"));
         }
     }
@@ -2950,6 +3031,84 @@ mod tests {
         let mut merged = vec![entity(1, 3.4)];
         WorldToModify::dedup_extend(&mut merged, &[entity(1, 3.4), entity(2, 3.6)]);
         assert_eq!(merged.len(), 2);
+
+        let packed = |uuid: i32, x: f64| match entity(uuid, x) {
+            Value::Compound(e) => PackedEntity::new(e),
+            _ => unreachable!(),
+        };
+        let mut chunk = ChunkToModify::default();
+        chunk.entities.push(packed(1, 3.4));
+        let halo = vec![packed(1, 3.4), packed(2, 3.6), packed(2, 3.6)];
+        WorldToModify::merge_chunk_lists(&mut chunk, FnvHashMap::default(), halo);
+        let uuids: Vec<i32> = chunk
+            .decoded_entities()
+            .unwrap()
+            .iter()
+            .map(|e| match e.get("UUID") {
+                Some(Value::IntArray(u)) => u[0],
+                _ => 0,
+            })
+            .collect();
+        assert_eq!(uuids, [1, 2]);
+    }
+
+    #[test]
+    fn an_entity_reads_back_from_its_bytes_exactly() {
+        let compound = |pairs: Vec<(&str, Value)>| {
+            Value::Compound(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        };
+        let Value::Compound(entity) = compound(vec![
+            ("id", Value::String("minecraft:item_frame".to_string())),
+            ("Empty", Value::List(Vec::new())),
+            (
+                "Bytes",
+                Value::ByteArray(fastnbt::ByteArray::new(vec![-1, 0, 7])),
+            ),
+            (
+                "UUID",
+                Value::IntArray(fastnbt::IntArray::new(vec![1, -2, 3, i32::MIN])),
+            ),
+            (
+                "Longs",
+                Value::LongArray(LongArray::new(vec![i64::MAX, -1])),
+            ),
+            ("NegZero", Value::Double(-0.0)),
+            ("NegZeroF", Value::Float(-0.0)),
+            ("NaN", Value::Double(f64::from_bits(0x7ff8_0000_0000_1234))),
+            ("NaNF", Value::Float(f32::from_bits(0x7fc0_1234))),
+            ("Text", Value::String("Straße 東京 🚋 a\0b".to_string())),
+            (
+                "Blank",
+                Value::List(vec![compound(Vec::new()), compound(Vec::new())]),
+            ),
+            (
+                "Item",
+                compound(vec![(
+                    "components",
+                    compound(vec![("minecraft:map_id", Value::Int(7))]),
+                )]),
+            ),
+        ]) else {
+            unreachable!()
+        };
+        let back = PackedEntity::new(entity.clone()).decode().unwrap();
+        assert!(same_nbt(&Value::Compound(back), &Value::Compound(entity)));
+        assert!(!same_nbt(&Value::Double(0.0), &Value::Double(-0.0)));
+    }
+
+    #[test]
+    fn bytes_that_do_not_read_back_are_an_error_not_a_panic() {
+        let broken = PackedEntity {
+            key: None,
+            nbt: Box::new([10, 0, 0, 9]),
+        };
+        assert!(broken.decode().is_err());
+        assert!(PackedEntity {
+            key: None,
+            nbt: Box::new([]),
+        }
+        .decode()
+        .is_err());
     }
 
     #[test]

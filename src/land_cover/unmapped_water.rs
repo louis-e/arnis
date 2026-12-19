@@ -893,7 +893,7 @@ mod tests {
     fn node(id: u64, x: i32, z: i32) -> ProcessedNode {
         ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         }
@@ -1183,7 +1183,7 @@ mod tests {
     fn a_fountain_point_accounts_for_the_water_around_it() {
         let mut lc = blob();
         let mut fountain = node(9, 30, 30);
-        fountain.tags = tags(&[("amenity", "fountain")]);
+        fountain.tags = tags(&[("amenity", "fountain")]).into();
         let elements = vec![
             ProcessedElement::Node(fountain),
             rect(1, 20, 20, 40, 40, &[("place", "square")]),

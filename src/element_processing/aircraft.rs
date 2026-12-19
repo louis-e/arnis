@@ -3267,7 +3267,7 @@ mod tests {
             .iter()
             .map(|&(x, z)| ProcessedNode {
                 id: (x as u64) << 20 | (z + 5000) as u64,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             })
@@ -3746,7 +3746,7 @@ mod tests {
         tags.insert("aeroway".to_string(), "parking_position".to_string());
         elements.push(ProcessedElement::Node(ProcessedNode {
             id: 77,
-            tags,
+            tags: tags.into(),
             x: 1800,
             z: 420,
         }));

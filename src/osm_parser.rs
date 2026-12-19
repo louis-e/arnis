@@ -668,10 +668,67 @@ impl SplitOsmData {
 
 // Normalized data that we can use
 
+// Most way nodes carry no tags, and a tagged node's copies in its ways share one map.
+#[derive(Clone, Default)]
+pub struct NodeTags(Option<Arc<HashMap<String, String>>>);
+
+fn no_tags() -> &'static HashMap<String, String> {
+    static EMPTY: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(HashMap::new)
+}
+
+impl std::ops::Deref for NodeTags {
+    type Target = HashMap<String, String>;
+
+    #[inline]
+    fn deref(&self) -> &HashMap<String, String> {
+        match &self.0 {
+            Some(tags) => tags,
+            None => no_tags(),
+        }
+    }
+}
+
+impl std::ops::DerefMut for NodeTags {
+    fn deref_mut(&mut self) -> &mut HashMap<String, String> {
+        Arc::make_mut(self.0.get_or_insert_with(Default::default))
+    }
+}
+
+impl From<HashMap<String, String>> for NodeTags {
+    fn from(tags: HashMap<String, String>) -> Self {
+        Self((!tags.is_empty()).then(|| Arc::new(tags)))
+    }
+}
+
+impl<const N: usize> From<[(String, String); N]> for NodeTags {
+    fn from(tags: [(String, String); N]) -> Self {
+        HashMap::from(tags).into()
+    }
+}
+
+impl FromIterator<(String, String)> for NodeTags {
+    fn from_iter<I: IntoIterator<Item = (String, String)>>(iter: I) -> Self {
+        HashMap::from_iter(iter).into()
+    }
+}
+
+impl PartialEq for NodeTags {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl std::fmt::Debug for NodeTags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessedNode {
     pub id: u64,
-    pub tags: HashMap<String, String>,
+    pub tags: NodeTags,
 
     // Minecraft coordinates
     pub x: i32,
@@ -1319,7 +1376,7 @@ pub fn parse_osm_data(
 
             let processed: ProcessedNode = ProcessedNode {
                 id: element.id,
-                tags: filter_tags(element.tags.unwrap_or_default()),
+                tags: filter_tags(element.tags.unwrap_or_default()).into(),
                 x: xzpoint.x,
                 z: xzpoint.z,
             };
@@ -1356,7 +1413,8 @@ pub fn parse_osm_data(
         if !seen_ways.insert(element.id) {
             continue;
         }
-        let mut nodes: Vec<ProcessedNode> = vec![];
+        let mut nodes: Vec<ProcessedNode> =
+            Vec::with_capacity(element.nodes.as_ref().map_or(0, Vec::len));
         if let Some(node_ids) = &element.nodes {
             let before = unresolved_node_refs;
             for &node_id in node_ids {
@@ -1368,6 +1426,7 @@ pub fn parse_osm_data(
             }
             if unresolved_node_refs > before {
                 ways_missing_nodes += 1;
+                nodes.shrink_to_fit();
             }
         }
 
@@ -6485,5 +6544,50 @@ mod lifecycle_tests {
         }
         let kept = filter_tags(tags(&[("natural", "wood")]));
         assert_eq!(kept.get("natural").map(String::as_str), Some("wood"));
+    }
+}
+
+#[cfg(test)]
+mod node_tags_tests {
+    use super::*;
+
+    fn tagged(pairs: &[(&str, &str)]) -> NodeTags {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_changed_copy_leaves_the_shared_original_alone() {
+        let original = tagged(&[("highway", "crossing")]);
+        let mut copy = original.clone();
+        assert!(Arc::ptr_eq(
+            original.0.as_ref().unwrap(),
+            copy.0.as_ref().unwrap()
+        ));
+        copy.insert("crossing".into(), "zebra".into());
+        copy.remove("highway");
+        assert_eq!(original.len(), 1);
+        assert_eq!(
+            original.get("highway").map(String::as_str),
+            Some("crossing")
+        );
+        assert_eq!(copy.get("crossing").map(String::as_str), Some("zebra"));
+        assert!(!copy.contains_key("highway"));
+    }
+
+    #[test]
+    fn a_tagless_node_reads_as_an_empty_map() {
+        let none = NodeTags::default();
+        assert!(none.is_empty());
+        assert_eq!(none.get("highway"), None);
+        assert_eq!(none.iter().count(), 0);
+        let empty: NodeTags = HashMap::new().into();
+        assert_eq!(none, empty);
+        let mut emptied = tagged(&[("barrier", "gate")]);
+        emptied.clear();
+        assert_eq!(none, emptied);
+        assert_ne!(none, tagged(&[("barrier", "gate")]));
     }
 }

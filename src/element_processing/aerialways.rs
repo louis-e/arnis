@@ -2039,7 +2039,7 @@ mod tests {
         let bbox = XZBBox::rect_from_min_max(-50, -50, 300, 50).unwrap();
         let node = |id, x, z| crate::osm_parser::ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };
@@ -2062,7 +2062,7 @@ mod tests {
         let lift = |id, (ax, az), (bx, bz)| {
             let node = |id, x, z| crate::osm_parser::ProcessedNode {
                 id,
-                tags: HashMap::new(),
+                tags: Default::default(),
                 x,
                 z,
             };

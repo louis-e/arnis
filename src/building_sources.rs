@@ -128,7 +128,6 @@ mod tests {
     use super::*;
     use crate::osm_parser::{ProcessedNode, ProcessedWay};
     use crate::survey::{Features, SurveyData};
-    use std::collections::HashMap;
 
     /// A square way from (x0, z0) to (x1, z1), closed.
     fn square(
@@ -141,7 +140,7 @@ mod tests {
     ) -> ProcessedElement {
         let node = |k: u64, x: i32, z: i32| ProcessedNode {
             id: id * 10 + k,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };

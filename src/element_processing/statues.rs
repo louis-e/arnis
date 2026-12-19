@@ -395,7 +395,7 @@ pub fn place_on_way(editor: &mut WorldEditor, way: &ProcessedWay, form: Form) {
     let n = ring.len() as f64;
     let centre = ProcessedNode {
         id: way.id,
-        tags: way.tags.clone(),
+        tags: way.tags.clone().into(),
         x: (ring.iter().map(|p| f64::from(p.x)).sum::<f64>() / n).round() as i32,
         z: (ring.iter().map(|p| f64::from(p.z)).sum::<f64>() / n).round() as i32,
     };

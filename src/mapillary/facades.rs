@@ -1552,7 +1552,7 @@ pub(super) mod test_fixtures {
     pub(crate) fn r147094_relation() -> ProcessedRelation {
         let node = |&(id, x, z): &(u64, i32, i32)| ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         };
@@ -1645,7 +1645,7 @@ mod tests {
     fn node(id: u64, x: i32, z: i32) -> ProcessedNode {
         ProcessedNode {
             id,
-            tags: HashMap::new(),
+            tags: Default::default(),
             x,
             z,
         }
