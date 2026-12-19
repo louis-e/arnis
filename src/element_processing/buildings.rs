@@ -8203,7 +8203,9 @@ fn counted_levels(tags: &HashMap<String, String>, min_level_offset: i32) -> Opti
     {
         return None;
     }
+    // Raw map data comes here too, ahead of the parser's filter.
     tags.get("building:levels")
+        .filter(|v| !crate::osm_parser::is_absurd_measure("building:levels", v))
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|l| *l >= 1.0 && l.fract() == 0.0)
         .map(|l| l as i32)

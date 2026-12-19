@@ -261,8 +261,8 @@ pub struct Args {
     #[arg(long = "overture-source", value_enum, default_value_t = OvertureSource::Auto)]
     pub overture_source: OvertureSource,
 
-    /// Disable both external 3D models (3DMR + Wikimedia) and bundled schematic
-    /// props (cars, boats, cranes, ...) with a single toggle.
+    /// Disable external 3D models, the model catalogue and building entries, and
+    /// bundled schematic props (cars, boats, cranes, ...) with a single toggle.
     #[arg(long = "no-3d", default_value_t = true, action = ArgAction::SetFalse)]
     pub use_3d: bool,
 

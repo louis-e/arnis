@@ -1142,6 +1142,7 @@ fn a_piece_that_cannot_lay_the_relief_decides_for_its_job_and_landmarks_off_lay_
 }
 
 #[test]
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn every_piece_follows_its_job_drawing_relief_or_shell_and_a_file_counts_once_kept() {
     let _floor = floor();
     let relief = front_relief(11.0);
@@ -1171,17 +1172,22 @@ fn every_piece_follows_its_job_drawing_relief_or_shell_and_a_file_counts_once_ke
         (vec![8_853], true)
     );
     // A file the cache cannot keep is no file to lay: the job leaves the relief out.
-    use std::os::unix::fs::PermissionsExt;
-    let run = Run::new();
-    std::fs::set_permissions(run.cache.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-    let job = Decisions::in_dir(&tmp.path().join("c"));
-    let list = list_of(&[relieved_json("Q1", 8_854, None, &relief, &home)], &home);
-    let elements = [outlined(8_854, &args, Some("Q1"))];
-    run.prescan(&list, &job, &args, &elements);
-    std::fs::set_permissions(run.cache.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(job.get("relief/Q1"), Some(false));
-    assert!(relief::plan_for(8_854).is_none());
-    assert!(asked.load(Ordering::SeqCst) >= 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let run = Run::new();
+        let locked = std::fs::Permissions::from_mode(0o555);
+        std::fs::set_permissions(run.cache.path(), locked).unwrap();
+        let job = Decisions::in_dir(&tmp.path().join("c"));
+        let list = list_of(&[relieved_json("Q1", 8_854, None, &relief, &home)], &home);
+        let elements = [outlined(8_854, &args, Some("Q1"))];
+        run.prescan(&list, &job, &args, &elements);
+        let open = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(run.cache.path(), open).unwrap();
+        assert_eq!(job.get("relief/Q1"), Some(false));
+        assert!(relief::plan_for(8_854).is_none());
+        assert!(asked.load(Ordering::SeqCst) >= 2);
+    }
 }
 
 /// One run of a job: its single run, or a piece whose map data holds the listed elements uncut.

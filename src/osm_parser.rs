@@ -72,10 +72,41 @@ pub(crate) fn grb_prefix(value: &str) -> Option<&'static str> {
         .find(|p| value.trim_start().starts_with(p))
 }
 
+/// A measure beyond anything built reads as unmapped, so nothing downstream computes with it.
+pub(crate) fn is_absurd_measure(key: &str, value: &str) -> bool {
+    let limit = match key {
+        "height" | "min_height" | "roof:height" | "est_height" | "building:height" => 10_000.0,
+        "building:levels"
+        | "roof:levels"
+        | "building:min_level"
+        | "building:levels:underground"
+        | "levels"
+        | "level" => 1_000.0,
+        "layer" | "lanes" | "lanes:forward" | "lanes:backward" | "lanes:both_ways" | "tracks" => {
+            100.0
+        }
+        _ => return false,
+    };
+    let value = value.trim();
+    // "inf m" has no digits to find once its unit is cut off.
+    let named = value.trim_start_matches(['+', '-']).get(..3);
+    if named.is_some_and(|n| n.eq_ignore_ascii_case("inf") || n.eq_ignore_ascii_case("nan")) {
+        return true;
+    }
+    let unitless = value.trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace());
+    value
+        .parse::<f64>()
+        .or_else(|_| unitless.parse())
+        .is_ok_and(|n| n.abs() > limit)
+}
+
 fn filter_tags(mut tags: HashMap<String, String>) -> HashMap<String, String> {
     // start_date is otherwise filtered, but on buildings the construction year picks the facade style.
     let keep_start_date = tags.contains_key("building") || tags.contains_key("building:part");
     tags.retain(|k, v| {
+        if is_absurd_measure(k, v) {
+            return false;
+        }
         if k == "start_date" {
             return keep_start_date;
         }
@@ -6556,6 +6587,50 @@ mod node_tags_tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn absurd_measures_read_as_unmapped() {
+        let kept = filter_tags(
+            [
+                ("building", "yes"),
+                ("height", "2147483647"),
+                ("min_height", "1e300 m"),
+                ("roof:height", "inf"),
+                ("building:levels", "-2147483648"),
+                ("roof:levels", "NaN"),
+                ("layer", "101"),
+                ("lanes", "4"),
+                ("level", "0;1"),
+                ("est_height", "828 m"),
+                ("building:min_level", "-3"),
+                ("building:height", "10001 m"),
+                ("building:levels:underground", "1001"),
+                ("levels", "1000"),
+                ("lanes:forward", "-Infinity"),
+                ("lanes:backward", "inf m"),
+                ("tracks", "100"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        );
+        let mut keys: Vec<_> = kept.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "building",
+                "building:min_level",
+                "est_height",
+                "lanes",
+                "level",
+                "levels",
+                "tracks"
+            ]
+        );
+        assert!(!is_absurd_measure("height", "10000"));
+        assert!(!is_absurd_measure("name", "inf"));
     }
 
     #[test]
