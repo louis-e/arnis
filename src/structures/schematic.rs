@@ -1549,11 +1549,36 @@ pub fn structure_base(
     rot: u8,
     storey: i32,
 ) -> Vec<(i32, i32)> {
+    base_columns(schem, base_x, base_z, rot, storey, |_| true)
+}
+
+/// [`structure_base`] without the columns only plants stand in, which are no part of what
+/// a footing carries.
+pub fn structure_footing(
+    schem: &StructureSchematic,
+    base_x: i32,
+    base_z: i32,
+    rot: u8,
+    storey: i32,
+) -> Vec<(i32, i32)> {
+    base_columns(schem, base_x, base_z, rot, storey, |b| {
+        !crate::ground_decoration::is_undergrowth(b)
+    })
+}
+
+fn base_columns(
+    schem: &StructureSchematic,
+    base_x: i32,
+    base_z: i32,
+    rot: u8,
+    storey: i32,
+    keep: impl Fn(Block) -> bool,
+) -> Vec<(i32, i32)> {
     let stamp = Stamp::new(schem, base_x, base_z, rot);
     let mut columns: Vec<(i32, i32)> = schem
         .voxels
         .iter()
-        .filter(|&&(_, vy, _, _)| vy < storey)
+        .filter(|&&(_, vy, _, ref b)| vy < storey && keep(b.block))
         .map(|&(vx, _, vz, _)| stamp.column(vx, vz))
         .collect();
     columns.sort_unstable();

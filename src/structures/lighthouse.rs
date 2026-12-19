@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use super::schematic::{load_structure, place_structure, structure_base, StructureSchematic};
+use super::schematic::{load_structure, place_structure, structure_footing, StructureSchematic};
 use crate::block_definitions::STONE_BRICKS;
 use crate::element_processing::waterfront::drive_pile;
 use crate::land_cover::coord_hash;
@@ -43,7 +43,8 @@ pub fn place(editor: &mut WorldEditor, x: i32, z: i32) {
     // The model's floor is the ground it stands on. Out on a breakwater or in
     // the water there is none, so the tower gets a stone footing: up from
     // ground falling away under it, and down through the water to the bed.
-    for (cx, cz) in structure_base(schem, x, z, rot, GROUND_STOREY) {
+    // The grass round its foot is no part of it and gets none.
+    for (cx, cz) in structure_footing(schem, x, z, rot, GROUND_STOREY) {
         drive_pile(editor, cx, cz, base_y - 1, STONE_BRICKS);
     }
 }
@@ -75,7 +76,7 @@ mod tests {
             }
         }
         place(&mut editor, 0, 0);
-        let columns = structure_base(
+        let columns = structure_footing(
             lighthouse().unwrap(),
             0,
             0,
@@ -97,6 +98,14 @@ mod tests {
                     .is_some_and(|b| b != crate::block_definitions::AIR)),
                 "no model over the footing at {x} {z}"
             );
+        }
+        // The grass of the model's foot has no ground out on the water.
+        for x in -20..=20 {
+            for z in -20..=20 {
+                let grass =
+                    editor.get_block_absolute(x, 1, z) == Some(crate::block_definitions::GRASS);
+                assert!(!grass || editor.get_block_absolute(x, 0, z) != Some(WATER));
+            }
         }
     }
 }
