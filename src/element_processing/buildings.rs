@@ -13033,9 +13033,10 @@ fn full_block_like_its_stairs(roof: Block) -> Block {
         .unwrap_or(roof)
 }
 
-/// Thatch and glass read as themselves on any pitch, whatever stairs they borrow.
+/// Thatch, sod and glass read as themselves on any pitch, whatever stairs they borrow.
 fn roof_block_is_its_look(roof: Block) -> bool {
-    roof == HAY_BALE || roof == GLASS || roof.name().ends_with("stained_glass")
+    matches!(roof, HAY_BALE | GRASS_BLOCK | MOSS_BLOCK | GLASS)
+        || roof.name().ends_with("stained_glass")
 }
 
 /// The full block of the stone a stair is cut from, where the game has one.

@@ -786,11 +786,12 @@ fn prune_cut_wood(
             continue;
         }
         match before {
-            Some(b) => {
+            // A plant's half would come back over the cell the log emptied under it.
+            Some(b) if !LOOSE_PLANTS.contains(&b.block) => {
                 editor.set_block_with_properties_absolute(b.clone(), *x, *y, *z, None, Some(&[]))
             }
             // Cleared, so a halo copy cannot fill the cell again at the merge.
-            None => editor.clear_block_absolute(*x, *y, *z),
+            _ => editor.clear_block_absolute(*x, *y, *z),
         }
     }
 }
