@@ -542,18 +542,14 @@ pub fn place_schematic_tree(
         HashMap::with_capacity((schem.width * schem.length).max(0) as usize);
     // Lowest log at or above the base, per column: below it lie only roots.
     let mut base_logs: HashMap<(i32, i32), (i32, Block)> = HashMap::new();
-    // The model's wood and what of it this stamp wrote, to prune a branch a cull cut off.
-    let mut model_wood: Vec<(i32, i32, i32)> = Vec::new();
-    let mut wrote_wood: Vec<(i32, i32, i32)> = Vec::new();
+    // Each log this stamp wrote and what it replaced, put back if a cull leaves it hanging.
+    let mut wrote_wood: Vec<Replaced> = Vec::new();
     let mut cut = false;
     for &(vx, vy, vz, block) in &schem.voxels {
         let (vx, vy, vz) = (i32::from(vx), i32::from(vy), i32::from(vz));
         let (rx, rz) = rotate_xz(vx, vz, schem.width, schem.length, rot);
         let wx = anchor_x + rx - cx;
         let wz = anchor_z + rz - cz;
-        if is_log(block) {
-            model_wood.push((wx, base_y + vy, wz));
-        }
         if editor.in_drawn(wx, wz) {
             cut |= is_log(block);
             continue;
@@ -585,21 +581,22 @@ pub fn place_schematic_tree(
             }
         }
         let wrote = if is_log(block) {
-            // Wood of another tree already there stays its tree's, whatever this one prunes.
-            let theirs = editor
-                .get_block_absolute(wx, base_y + vy, wz)
-                .is_some_and(is_log);
+            let wy = base_y + vy;
+            let before = editor
+                .get_block_absolute(wx, wy, wz)
+                .map(|b| BlockWithProperties::new(b, editor.block_properties_absolute(wx, wy, wz)));
             let wood = BlockWithProperties::simple(block);
             let wrote = editor.try_set_block_with_properties_absolute(
                 wood,
                 wx,
-                base_y + vy,
+                wy,
                 wz,
                 None,
                 Some(blacklist),
             );
-            if wrote && !theirs {
-                wrote_wood.push((wx, base_y + vy, wz));
+            // Another tree's wood stays that tree's, whatever this one prunes.
+            if wrote && !before.as_ref().is_some_and(|b| is_log(b.block)) {
+                wrote_wood.push(((wx, wy, wz), before));
             }
             cut |= !wrote;
             wrote
@@ -611,12 +608,14 @@ pub fn place_schematic_tree(
             })
         };
         // Taking the ground or a plant's foot, the tree leaves nothing standing on it.
-        let above = editor.get_block_absolute(wx, base_y + vy + 1, wz);
-        if wrote && above.is_some_and(crate::ground_decoration::is_undergrowth) {
-            editor.set_block_absolute(AIR, wx, base_y + vy + 1, wz, Some(LOOSE_PLANTS), None);
-            if above.is_some_and(|b| PLANT_LOWER_HALVES.contains(&b)) {
-                let upper = crate::ground_decoration::STACKED_PLANT_PARTS;
-                editor.set_block_absolute(AIR, wx, base_y + vy + 2, wz, Some(upper), None);
+        if wrote {
+            let above = editor.get_block_absolute(wx, base_y + vy + 1, wz);
+            if above.is_some_and(crate::ground_decoration::is_undergrowth) {
+                editor.set_block_absolute(AIR, wx, base_y + vy + 1, wz, Some(LOOSE_PLANTS), None);
+                if above.is_some_and(|b| PLANT_LOWER_HALVES.contains(&b)) {
+                    let upper = crate::ground_decoration::STACKED_PLANT_PARTS;
+                    editor.set_block_absolute(AIR, wx, base_y + vy + 2, wz, Some(upper), None);
+                }
             }
         }
         if is_log(block) {
@@ -702,18 +701,33 @@ pub fn place_schematic_tree(
         }
     }
     if cut {
+        let model_wood: Vec<(i32, i32, i32)> = schem
+            .voxels
+            .iter()
+            .filter(|v| is_log(v.3))
+            .map(|&(vx, vy, vz, _)| {
+                let (rx, rz) =
+                    rotate_xz(i32::from(vx), i32::from(vz), schem.width, schem.length, rot);
+                (
+                    anchor_x + rx - cx,
+                    base_y + i32::from(vy),
+                    anchor_z + rz - cz,
+                )
+            })
+            .collect();
         let root_top = base_y + schem.min_log_vy + ROOT_BASE_VY;
         prune_cut_wood(editor, &model_wood, &wrote_wood, root_top);
     }
 }
 
-/// Takes out the wood a stamp wrote that a cull cut off from the trunk and that rests on
-/// nothing, which would hang in the air on its own. Wood the model itself holds apart stays
-/// as drawn; so does all of it when the trunk's foot is gone too.
+/// A log's cell and the block the log replaced there.
+type Replaced = ((i32, i32, i32), Option<BlockWithProperties>);
+
+/// Puts back what the logs replaced where a cull left them cut off from the trunk.
 fn prune_cut_wood(
     editor: &mut WorldEditor,
     model: &[(i32, i32, i32)],
-    wrote: &[(i32, i32, i32)],
+    wrote: &[Replaced],
     root_top: i32,
 ) {
     use std::collections::HashSet;
@@ -723,12 +737,14 @@ fn prune_cut_wood(
         .copied()
         .filter(|&(x, y, z)| editor.get_block_absolute(x, y, z).is_some_and(is_log))
         .collect();
-    // Wood on a roof or wall the crown reached through stands on it, like the trunk's foot,
-    // and wood touching another tree's is held by that.
+    if !standing.iter().any(|p| p.1 <= root_top) {
+        return;
+    }
+    // Wood on a roof or wall, or touching another tree's, is held like the trunk's foot.
     let rests = |&(x, y, z): &(i32, i32, i32)| {
-        let on = editor
-            .get_block_absolute(x, y - 1, z)
-            .is_some_and(|b| !is_log(b) && !LOOSE_PLANTS.contains(&b) && b != WATER);
+        let on = editor.get_block_absolute(x, y - 1, z).is_some_and(|b| {
+            !is_log(b) && !b.name().ends_with("_leaves") && !LOOSE_PLANTS.contains(&b) && b != WATER
+        });
         on || (-1..=1).any(|dx| {
             (-1..=1).any(|dy| {
                 (-1..=1).any(|dz| {
@@ -744,7 +760,6 @@ fn prune_cut_wood(
         .copied()
         .filter(|p| p.1 <= root_top || rests(p))
         .collect();
-    // Wood joined to the seeds through wood, corners included.
     let reach = |over: &HashSet<(i32, i32, i32)>, seeds: Vec<(i32, i32, i32)>| {
         let mut seen: HashSet<(i32, i32, i32)> = seeds.into_iter().collect();
         let mut todo: Vec<(i32, i32, i32)> = seen.iter().copied().collect();
@@ -762,22 +777,20 @@ fn prune_cut_wood(
         }
         seen
     };
-    if !standing.iter().any(|p| p.1 <= root_top) {
-        return;
-    }
     let held = reach(&standing, seeds);
     let foot = nodes.iter().copied().filter(|p| p.1 <= root_top).collect();
     let drawn = reach(&nodes, foot);
-    for &p in wrote {
-        if drawn.contains(&p) && !held.contains(&p) {
-            editor.set_block_absolute(
-                AIR,
-                p.0,
-                p.1,
-                p.2,
-                Some(crate::ground_decoration::WOOD),
-                None,
-            );
+    for ((x, y, z), before) in wrote {
+        let p = (*x, *y, *z);
+        if !drawn.contains(&p) || held.contains(&p) || !standing.contains(&p) {
+            continue;
+        }
+        match before {
+            Some(b) => {
+                editor.set_block_with_properties_absolute(b.clone(), *x, *y, *z, None, Some(&[]))
+            }
+            // Cleared, so a halo copy cannot fill the cell again at the merge.
+            None => editor.clear_block_absolute(*x, *y, *z),
         }
     }
 }
@@ -912,8 +925,7 @@ mod tests {
         );
     }
 
-    /// A branch a roof cut off from its trunk goes, not left hanging; wood the model holds
-    /// apart stays.
+    /// A branch a roof cut off from its trunk goes; wood the model holds apart stays.
     #[test]
     fn wood_a_roof_cuts_off_from_the_trunk_is_pruned() {
         use crate::block_definitions::{OAK_LOG, STONE};
@@ -976,6 +988,51 @@ mod tests {
         }
         place_schematic_tree(&mut editor, &lying, 11, 20, 3, 0, &[], Some(&footprints), 1);
         assert_eq!(editor.get_block_absolute(11, 7, 20), Some(OAK_LOG));
+    }
+
+    /// A pruned log gives back what it took; another tree's wood, in it or touching it, stays.
+    #[test]
+    fn pruning_leaves_what_other_trees_hold() {
+        use crate::block_definitions::{BIRCH_LOG, OAK_LOG, STONE};
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::coordinate_system::geographic::LLBBox;
+
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 47, 47).unwrap();
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor = WorldEditor::new(std::env::temp_dir(), &xzbbox, llbbox);
+        let schem = Schematic {
+            width: 3,
+            height: 5,
+            length: 1,
+            voxels: vec![
+                (0, 0, 0, OAK_LOG),
+                (0, 1, 0, OAK_LOG),
+                (0, 2, 0, OAK_LOG),
+                (0, 3, 0, OAK_LOG),
+                (1, 3, 0, OAK_LOG),
+                (2, 4, 0, OAK_LOG),
+            ],
+            min_log_vy: 0,
+            leaf_columns: 0,
+            wood_columns: Vec::new(),
+        };
+        // Each row: a building at x 11 up to y 6 cuts the branch, which ends at (12, 7).
+        let mut footprints = crate::floodfill_cache::BuildingFootprintBitmap::new(&xzbbox);
+        for z in [10, 20, 30] {
+            footprints.set(11, z);
+            for y in 1..=6 {
+                editor.set_block_absolute(STONE, 11, y, z, None, None);
+            }
+        }
+        editor.set_block_absolute(BIRCH_LEAVES, 12, 7, 10, None, None);
+        editor.set_block_absolute(BIRCH_LOG, 12, 7, 20, None, None);
+        editor.set_block_absolute(BIRCH_LOG, 13, 8, 30, None, None);
+        for z in [10, 20, 30] {
+            place_schematic_tree(&mut editor, &schem, 11, z, 3, 0, &[], Some(&footprints), 1);
+        }
+        assert_eq!(editor.get_block_absolute(12, 7, 10), Some(BIRCH_LEAVES));
+        assert!(editor.get_block_absolute(12, 7, 20).is_some_and(is_log));
+        assert_eq!(editor.get_block_absolute(12, 7, 30), Some(OAK_LOG));
     }
 
     /// A leaf that takes the ground's place leaves no grass standing on it.
