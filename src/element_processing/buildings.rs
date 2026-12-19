@@ -13023,16 +13023,22 @@ const COPPER_ROOF: Block = WAXED_OXIDIZED_COPPER;
 const METAL_GREEN: Block = DARK_PRISMARINE;
 const METAL_RED: Block = RED_NETHER_BRICKS;
 
-/// The full block in the colour of a family's stairs and slabs, so a full
-/// block among them does not read as a dot.
+/// The full block laid among a roof's stairs: their stone, or the roof block where it is the look.
 fn full_block_like_its_stairs(roof: Block) -> Block {
+    if roof_block_is_its_look(roof) {
+        return roof;
+    }
     stone_of_stairless(roof)
         .or_else(|| stone_of_stairs(get_stair_block_for_material(roof)))
         .unwrap_or(roof)
 }
 
-/// The full block cut from the same stone as a roof's stairs, which a terracotta or plank
-/// roof borrows from another family. None where no full block matches them.
+/// Thatch and glass read as themselves on any pitch, whatever stairs they borrow.
+fn roof_block_is_its_look(roof: Block) -> bool {
+    roof == HAY_BALE || roof == GLASS || roof.name().ends_with("stained_glass")
+}
+
+/// The full block of the stone a stair is cut from, where the game has one.
 fn stone_of_stairs(stairs: Block) -> Option<Block> {
     Some(match stairs {
         STONE_BRICK_STAIRS => STONE_BRICKS,

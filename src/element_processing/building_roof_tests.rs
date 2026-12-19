@@ -867,8 +867,7 @@ fn a_turned_row_house_keeps_its_party_walls() {
     assert!(!turned_hip_distances(&cells, &footprint, &party).1);
 }
 
-// A pitch over 1:1 bares rows under its stairs; they are cut from the stairs' own stone, not
-// the fill, also where a coloured roof borrows its stairs from another stone.
+// Rows a pitch over 1:1 bares are cut from the stone of the stairs beside them.
 #[test]
 fn a_steep_tile_roof_shows_one_tile() {
     let xz = editor_box();
@@ -946,24 +945,31 @@ fn a_steep_tile_roof_shows_one_tile() {
     }
 }
 
-// Every pooled roof's full block shares its stairs, so a riser or a slab roof's full block
-// matches the slope; a concrete roof keeps the stone its slabs are cut from.
+// A roof's full block is its stairs' stone, or its own where thatch or glass is the look.
 #[test]
 fn every_roofs_full_block_is_cut_like_its_stairs() {
-    for pool in ROOF_POOLS.iter() {
-        for &(roof, _) in pool.iter() {
-            if stone_of_stairless(roof).is_some() {
-                continue;
-            }
-            let full = full_block_like_its_stairs(roof);
-            let stairs = get_stair_block_for_material(roof);
-            if stone_of_stairs(stairs).is_some() {
-                assert_eq!(get_stair_block_for_material(full), stairs, "{roof:?}");
-            } else {
-                assert_eq!(full, roof, "{roof:?}");
-            }
+    let mut roofs = crate::block_palette::all_building_palette_blocks();
+    roofs.extend(
+        ROOF_POOLS
+            .iter()
+            .flat_map(|pool| pool.iter().map(|&(b, _)| b)),
+    );
+    roofs.extend([HAY_BALE, GLASS, CYAN_STAINED_GLASS]);
+    let mut cut = 0;
+    for roof in roofs {
+        let full = full_block_like_its_stairs(roof);
+        if roof_block_is_its_look(roof) {
+            assert_eq!(full, roof, "{roof:?}");
+        } else if let Some(stone) = stone_of_stairless(roof) {
+            assert_eq!(full, stone, "{roof:?}");
+        } else if let Some(stone) = stone_of_stairs(get_stair_block_for_material(roof)) {
+            assert_eq!(full, stone, "{roof:?}");
+            cut += usize::from(full != roof);
         }
     }
+    assert!(cut > 0);
+    assert_eq!(full_block_like_its_stairs(BROWN_TERRACOTTA), MUD_BRICKS);
+    assert_eq!(full_block_like_its_stairs(HAY_BALE), HAY_BALE);
 }
 
 // Roof storeys steepen a roof laid in one pitch; a rambling outline keeps its roof.
