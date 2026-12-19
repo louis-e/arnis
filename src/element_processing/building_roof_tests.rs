@@ -867,7 +867,8 @@ fn a_turned_row_house_keeps_its_party_walls() {
     assert!(!turned_hip_distances(&cells, &footprint, &party).1);
 }
 
-// A pitch over 1:1 bares rows under its stairs; they are cut from the stairs' own tile, not the fill.
+// A pitch over 1:1 bares rows under its stairs; they are cut from the stairs' own stone, not
+// the fill, also where a coloured roof borrows its stairs from another stone.
 #[test]
 fn a_steep_tile_roof_shows_one_tile() {
     let xz = editor_box();
@@ -891,50 +892,78 @@ fn a_steep_tile_roof_shows_one_tile() {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
     };
-    let mut editor = test_editor(&xz);
-    let trim = RoofTrim {
-        attic: Some(7),
-        steep_cap: true,
-        ..RoofTrim::default()
-    };
-    generate_roof(
-        &mut editor,
-        &way,
-        BASE - 1,
-        8,
-        &RoofMembrane::uniform(SMOOTH_STONE),
-        STONE_BRICKS,
-        None,
-        Some(RED_TERRACOTTA),
-        RoofType::Gabled,
-        &cells,
-        0,
-        false,
-        7,
-        false,
-        None,
-        1.0,
-        None,
-        trim,
-        &[],
-    );
-    let at = |x: i32, y: i32, z: i32| editor.get_block_absolute(x, y, z).unwrap_or(AIR);
-    let mut risers = 0;
-    // Clear of the gable ends and eaves, whose fill is the wall's.
-    for x in 12..=27 {
-        for z in 11..=18 {
-            for y in BASE..top(&editor, x, z) {
-                let bare = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                    .iter()
-                    .any(|&(dx, dz)| at(x + dx, y, z + dz) == AIR);
-                if bare && at(x, y, z) != AIR {
-                    risers += 1;
-                    assert_eq!(at(x, y, z), BRICK, "bared fill at {x} {y} {z}");
+    for (roof, riser) in [
+        (RED_TERRACOTTA, BRICK),
+        (BROWN_TERRACOTTA, MUD_BRICKS),
+        (GRAY_TERRACOTTA, MUD_BRICKS),
+        (WHITE_TERRACOTTA, QUARTZ_BLOCK),
+        (BLACK_TERRACOTTA, POLISHED_BLACKSTONE_BRICKS),
+    ] {
+        let mut editor = test_editor(&xz);
+        let trim = RoofTrim {
+            attic: Some(7),
+            steep_cap: true,
+            ..RoofTrim::default()
+        };
+        generate_roof(
+            &mut editor,
+            &way,
+            BASE - 1,
+            8,
+            &RoofMembrane::uniform(SMOOTH_STONE),
+            STONE_BRICKS,
+            None,
+            Some(roof),
+            RoofType::Gabled,
+            &cells,
+            0,
+            false,
+            7,
+            false,
+            None,
+            1.0,
+            None,
+            trim,
+            &[],
+        );
+        let at = |x: i32, y: i32, z: i32| editor.get_block_absolute(x, y, z).unwrap_or(AIR);
+        let mut risers = 0;
+        // Clear of the gable ends and eaves, whose fill is the wall's.
+        for x in 12..=27 {
+            for z in 11..=18 {
+                for y in BASE..top(&editor, x, z) {
+                    let bare = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                        .iter()
+                        .any(|&(dx, dz)| at(x + dx, y, z + dz) == AIR);
+                    if bare && at(x, y, z) != AIR {
+                        risers += 1;
+                        assert_eq!(at(x, y, z), riser, "{roof:?}: bared fill at {x} {y} {z}");
+                    }
                 }
             }
         }
+        assert!(risers > 0, "the roof is no steeper than its stairs");
     }
-    assert!(risers > 0, "the roof is no steeper than its stairs");
+}
+
+// Every pooled roof's full block shares its stairs, so a riser or a slab roof's full block
+// matches the slope; a concrete roof keeps the stone its slabs are cut from.
+#[test]
+fn every_roofs_full_block_is_cut_like_its_stairs() {
+    for pool in ROOF_POOLS.iter() {
+        for &(roof, _) in pool.iter() {
+            if stone_of_stairless(roof).is_some() {
+                continue;
+            }
+            let full = full_block_like_its_stairs(roof);
+            let stairs = get_stair_block_for_material(roof);
+            if stone_of_stairs(stairs).is_some() {
+                assert_eq!(get_stair_block_for_material(full), stairs, "{roof:?}");
+            } else {
+                assert_eq!(full, roof, "{roof:?}");
+            }
+        }
+    }
 }
 
 // Roof storeys steepen a roof laid in one pitch; a rambling outline keeps its roof.
