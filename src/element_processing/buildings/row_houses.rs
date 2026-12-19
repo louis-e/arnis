@@ -2431,6 +2431,7 @@ mod tests {
             eras: None,
             interior_uses:
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
+            bridge_decks: None,
         };
         generate_buildings(&mut editor, &way, &flat_ground_args(), None, None, &ctx, id);
         let mut out = FnvHashMap::default();

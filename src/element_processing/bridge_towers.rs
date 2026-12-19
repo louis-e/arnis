@@ -4,7 +4,7 @@
 
 use crate::block_definitions::Block;
 use crate::element_processing::bridge_styles::BridgePathSample;
-use crate::element_processing::buildings::{bridge_support_block, is_bridge_support};
+use crate::element_processing::bridge_supports::{bridge_support_block, is_bridge_support};
 use crate::element_processing::connected_blocks::stair_steps;
 use crate::osm_parser::{ProcessedElement, ProcessedWay};
 use crate::world_editor::WorldEditor;
@@ -23,16 +23,31 @@ pub const SADDLE_BELOW_TOP: i32 = 3;
 const HANGER_SPACING_M: f64 = 15.24;
 /// Side spans where no pier marks their end, as a share of the main span.
 pub const DEFAULT_SIDE_SPAN: f32 = 0.27;
+/// Deck height over the water as a share of tower height, where no deck slab is mapped:
+/// about 0.3 on the Golden Gate, Verrazzano, Tsing Ma and Mackinac, 0.2 to 0.5 elsewhere.
+const TYPICAL_DECK_SHARE: f32 = 0.3;
 
 /// A cable tower mapped in OSM.
 #[derive(Clone, Debug)]
 pub struct MappedTower {
     pub x: i32,
     pub z: i32,
+    /// The terrain, or water, the tower stands on.
+    pub base_y: i32,
     pub top_y: i32,
     /// Road level through the portal, when a deck slab is mapped.
     pub deck_y: Option<i32>,
     pub paint: Block,
+}
+
+impl MappedTower {
+    /// Road level through the portal: the mapped deck slab's, else where suspension decks
+    /// usually hang on towers this tall.
+    pub fn portal_y(&self) -> i32 {
+        self.deck_y.unwrap_or_else(|| {
+            self.base_y + ((self.top_y - self.base_y) as f32 * TYPICAL_DECK_SHARE).round() as i32
+        })
+    }
 }
 
 /// Mapped towers, and the lesser supports (piers, pylons) a side span can end at.
@@ -190,6 +205,7 @@ pub fn collect(elements: &[ProcessedElement], editor: &WorldEditor, scale: f64) 
         out.towers.push(MappedTower {
             x: cx,
             z: cz,
+            base_y: top_part.base_y,
             top_y: top_part.base_y + (top_m * scale).round() as i32,
             deck_y: deck,
             paint: bridge_support_block(&top_part.way.tags),

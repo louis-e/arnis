@@ -539,6 +539,7 @@ fn building_cells(
         interior_uses: crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
         streets: None,
         eras: None,
+        bridge_decks: None,
     };
     buildings::generate_buildings(&mut editor, way, &args, None, None, &ctx, way.id);
     let mut cells = HashMap::new();

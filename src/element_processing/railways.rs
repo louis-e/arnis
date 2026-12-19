@@ -1404,15 +1404,18 @@ fn generate_rail_bridge(
     let path: Vec<BridgePathSample> = (0..total)
         .map(|i| (points[i].0, ys[i], points[i].1, perps[i]))
         .collect();
-    decorate_rail_bridge_above_deck(
-        editor,
-        style,
-        &path,
-        RAIL_DECK_HALF_WIDTH - 1,
-        open,
-        deck.start_is_boundary,
-        deck.end_is_boundary,
-    );
+    // Under mapped towers the road's cables carry the track too.
+    if !deck.hangs {
+        decorate_rail_bridge_above_deck(
+            editor,
+            style,
+            &path,
+            RAIL_DECK_HALF_WIDTH - 1,
+            open,
+            deck.start_is_boundary,
+            deck.end_is_boundary,
+        );
+    }
 
     // Curbs and railings on the open sides, stepped so the railing stays joined.
     let (curb, railing) = rail_deck_edge(style);
@@ -1502,8 +1505,8 @@ fn generate_rail_bridge(
     }
 
     // Piers on a world grid, so the piers of parallel tracks line up.
-    let cables_carry_deck =
-        support.cables_carry_deck(total, deck.start_is_boundary, deck.end_is_boundary);
+    let cables_carry_deck = deck.hangs
+        || support.cables_carry_deck(total, deck.start_is_boundary, deck.end_is_boundary);
     let interval = if cables_carry_deck {
         0
     } else {

@@ -9,6 +9,7 @@ pub mod barriers;
 pub mod blueprint;
 pub mod bridge_decks;
 pub mod bridge_styles;
+pub(crate) mod bridge_supports;
 pub mod bridge_towers;
 pub mod bridges;
 pub(crate) mod building_construction;

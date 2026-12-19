@@ -787,6 +787,7 @@ mod tests {
             row_runs: crate::element_processing::buildings::no_row_runs(),
             streets: None,
             eras: None,
+            bridge_decks: None,
         };
         let mut args = args();
         args.interior = interior;
@@ -1088,6 +1089,7 @@ mod tests {
                 row_runs: crate::element_processing::buildings::no_row_runs(),
                 streets: None,
                 eras: None,
+                bridge_decks: None,
             };
             let mut args = args();
             args.interior = false;

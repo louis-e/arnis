@@ -5,6 +5,7 @@ use crate::climate::Climate;
 use crate::clipping::clip_way_to_bbox;
 use crate::colors::color_text_to_rgb_tuple;
 use crate::deterministic_rng::{coord_rng, element_rng};
+use crate::element_processing::bridge_supports;
 use crate::element_processing::building_facade::{
     compute_facade_plan, compute_stepped_facade_plan, BaySlot, BuildingContext, ColumnFacade,
     CornerPlan, FacadeAnchor, FacadeClass, FacadePlan, MIN_FACADE_FOOTPRINT,
@@ -4429,62 +4430,6 @@ impl BuildingConfig {
 
 // Never render as buildings: Eiffel Tower, London Eye, Utah Capitol, Starbase Pad 2 trench + mount ring.
 const SKIP_WAY_IDS: &[u64] = &[5013364, 204068874, 32920861, 1352374225, 1486731987];
-
-/// Bridge towers, piers and anchorages, which are structure rather than rooms.
-pub(crate) fn is_bridge_support(tags: &HashMap<String, String>) -> bool {
-    tags.contains_key("bridge:support")
-        || (tags.get("man_made").map(String::as_str) == Some("tower")
-            && tags.get("tower:type").map(String::as_str) == Some("bridge"))
-}
-
-/// One block for the whole support: its paint, then its material, then concrete.
-/// Paint goes first because a steel tower is the colour it was painted.
-pub(crate) fn bridge_support_block(tags: &HashMap<String, String>) -> Block {
-    if let Some(rgb) = tags
-        .get("building:colour")
-        .or_else(|| tags.get("colour"))
-        .and_then(|c| color_text_to_rgb_tuple(c))
-    {
-        return crate::block_palette::paint_block_for_color(rgb);
-    }
-    let material = tags
-        .get("building:material")
-        .or_else(|| tags.get("material"))
-        .map(|m| m.to_ascii_lowercase());
-    match material.as_deref() {
-        Some("steel" | "metal" | "iron") => IRON_BLOCK,
-        Some("stone" | "granite" | "masonry") => STONE_BRICKS,
-        Some("brick") => BRICK,
-        _ => SMOOTH_STONE,
-    }
-}
-
-/// A solid support: no rooms, windows, floors or lights. A part standing on the
-/// ground reaches down to the terrain and, in water, on to the bed.
-fn generate_bridge_support(
-    editor: &mut WorldEditor,
-    element: &ProcessedWay,
-    cells: &[(i32, i32)],
-    base_y: i32,
-    height: i32,
-    grounded: bool,
-) {
-    let block = bridge_support_block(&element.tags);
-    let top = base_y + height.max(1);
-    for &(x, z) in cells {
-        let bottom = if grounded {
-            (editor.get_ground_level(x, z) + 1).min(base_y + 1)
-        } else {
-            base_y + 1
-        };
-        for y in bottom..=top {
-            editor.set_block_absolute(block, x, y, z, None, None);
-        }
-        if grounded {
-            editor.register_support_column(x, z, block);
-        }
-    }
-}
 
 /// Darker stone family plinth matching the wall material tone.
 fn base_course_for_wall(wall: Block) -> Block {
@@ -9806,6 +9751,17 @@ fn mapped_height_roof_rise(
         .min(f64::from(wall_height) * wall_share)
         .round() as i32;
     (rise >= 1).then_some(rise)
+}
+
+/// Whether a height or storey count, of its own or its relation's, sets how tall the
+/// element is, rather than a guess from its type and footprint.
+fn height_is_mapped(element: &ProcessedWay, min_level: i32, relation_levels: Option<i32>) -> bool {
+    let levels = element
+        .tags
+        .get("building:levels")
+        .and_then(|l| l.trim().parse::<f64>().ok())
+        .is_some_and(|l| l - min_level as f64 >= 1.0);
+    levels || parse_building_height_tag(&element.tags).is_some() || relation_levels.is_some()
 }
 
 /// Determines building height from OSM tags, falling back to per-type
@@ -19016,7 +18972,7 @@ pub fn generate_buildings(
         return None;
     }
 
-    if is_bridge_support(&element.tags) {
+    if bridge_supports::is_bridge_support(&element.tags) {
         let (height, _) = calculate_building_height(
             element,
             building_type,
@@ -19030,13 +18986,22 @@ pub fn generate_buildings(
         if marks_only {
             return None;
         }
-        generate_bridge_support(
+        let base_y = start_y_offset + abs_terrain_offset;
+        let top = base_y + height.max(1);
+        let top = if height_is_mapped(element, min_level, relation_levels) {
+            bridge_supports::Top::Mapped(top)
+        } else {
+            bridge_supports::Top::Unmapped(top)
+        };
+        bridge_supports::generate(
             editor,
-            element,
+            &element.tags,
             &cached_floor_area,
-            start_y_offset + abs_terrain_offset,
-            height,
+            base_y,
+            top,
             min_level_offset == 0,
+            ctx.bridge_decks,
+            ctx.road_mask,
         );
         return None;
     }
@@ -36304,6 +36269,7 @@ mod facade_integration_tests {
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
             streets: None,
             eras: None,
+            bridge_decks: None,
         };
         generate_buildings(editor, way, args, None, None, &ctx, way.id);
     }
@@ -36384,6 +36350,7 @@ mod facade_integration_tests {
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
             streets: None,
             eras: None,
+            bridge_decks: None,
         };
         generate_building_from_relation(&mut editor, &relation, &flat_args(), &ctx, &xz);
         editor.set_ground_marks_only(false);
@@ -36573,6 +36540,7 @@ mod facade_integration_tests {
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
             streets: None,
             eras: None,
+            bridge_decks: None,
         };
         generate_buildings(&mut editor, &way, &flat_args(), None, None, &ctx, way.id);
         editor
@@ -37156,6 +37124,7 @@ mod facade_integration_tests {
                     crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
                 streets: None,
                 eras: None,
+                bridge_decks: None,
             };
             generate_building_from_relation(&mut editor, &relation, &flat_args(), &ctx, &xz);
             editor.highest_block_between(30, 20, -64, 300)
@@ -37914,6 +37883,7 @@ mod facade_integration_tests {
                     crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
                 streets: None,
                 eras: None,
+                bridge_decks: None,
             };
             generate_buildings(editor, &way, &args, None, Some(&hole), &ctx, way.id);
         };
@@ -40526,6 +40496,7 @@ mod facade_integration_tests {
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
             streets: None,
             eras: None,
+            bridge_decks: None,
         };
         let mut editor = test_editor_at(&xz, berlin());
         generate_buildings(&mut editor, &outer, &flat_args(), None, None, &ctx, 790);
@@ -41244,6 +41215,7 @@ mod facade_dump {
                         crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
                     streets: None,
                     eras: None,
+                    bridge_decks: None,
                 };
                 generate_buildings(&mut editor, &way, &args, None, None, &ctx, way.id);
 
@@ -41440,6 +41412,7 @@ mod doorstep_tests {
                 crate::element_processing::subprocessor::interior::InteriorUseIndex::empty(),
             streets: None,
             eras: None,
+            bridge_decks: None,
         };
         generate_buildings(&mut editor, &way, &args, None, None, &ctx, way.id);
 

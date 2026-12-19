@@ -27,10 +27,10 @@ const DUAL_CARRIAGEWAY_HEADING_TOLERANCE_DEG: f32 = 20.0;
 /// Parallel decks whose edges come this close read as one structure, whatever their layers.
 const SIDE_DECK_EDGE_GAP_BLOCKS: f32 = 2.0;
 /// Deck Y above the ground where a road, path or track passes underneath.
-const ROAD_HEADROOM: i32 = 6;
+pub(crate) const ROAD_HEADROOM: i32 = 6;
 const PATH_HEADROOM: i32 = 5;
 // Clears the catenary wire, 6 above the track bed.
-const RAIL_HEADROOM: i32 = 8;
+pub(crate) const RAIL_HEADROOM: i32 = 8;
 /// Deck Y above a river's, canal's or stream's centerline.
 const RIVER_HEADROOM: i32 = 4;
 const STREAM_HEADROOM: i32 = 2;
@@ -259,6 +259,9 @@ pub struct OwnRailDeck {
     // False where the way continues into another rail bridge.
     pub start_is_boundary: bool,
     pub end_is_boundary: bool,
+    /// Runs through towers mapped in OSM, and hangs from their cables with the road
+    /// rather than on pylons or piers of its own.
+    pub hangs: bool,
 }
 
 /// What a bridge structure, all its members together, is built like.
@@ -1085,11 +1088,10 @@ impl BridgeStructureMap {
                 }
                 towers.sort_by(|a, b| a.0.total_cmp(&b.0));
                 if towers.len() >= 2 {
-                    // The road runs through each portal at its mapped level.
+                    // The road runs through each portal, at its mapped level where a deck
+                    // slab gives one.
                     for &(u, t) in &towers {
-                        if let Some(y) = t.deck_y {
-                            reqs.push((u, y as f32));
-                        }
+                        reqs.push((u, t.portal_y() as f32));
                     }
                 } else {
                     towers.clear();
@@ -1581,6 +1583,15 @@ impl BridgeStructureMap {
                 terrain_max
             };
             let level = deck.max(floor);
+            let hangs = group.iter().any(|&i| {
+                let reach = i64::from(railways::RAIL_DECK_HALF_WIDTH + TOWER_PASS_MARGIN).pow(2);
+                way_cells(rail_bridge_ways[i]).iter().any(|&(x, z)| {
+                    mapped
+                        .towers
+                        .iter()
+                        .any(|t| dist2((x, z), (t.x, t.z)) <= reach)
+                })
+            });
             for &i in group {
                 let way = rail_bridge_ways[i];
                 let cells = railways::build_smoothed_centerline(way);
@@ -1610,6 +1621,7 @@ impl BridgeStructureMap {
                         ),
                         start_is_boundary: !start_internal,
                         end_is_boundary: !end_internal,
+                        hangs,
                     }),
                 );
             }
@@ -1718,6 +1730,21 @@ impl BridgeSurfaceMap {
     /// Highest deck Y over (x, z).
     pub fn deck_y_at(&self, x: i32, z: i32) -> Option<i32> {
         self.cells.get(&(x, z)).map(|s| s.high)
+    }
+
+    /// Lowest and highest deck Y over (x, z).
+    pub fn deck_span_at(&self, x: i32, z: i32) -> Option<(i32, i32)> {
+        self.cells.get(&(x, z)).map(|s| (s.low, s.high))
+    }
+
+    /// Curb Y of the railing standing on (x, z).
+    pub fn curb_at(&self, x: i32, z: i32) -> Option<i32> {
+        self.railings.get(&(x, z)).copied()
+    }
+
+    /// Lowest rail viaduct deck Y over (x, z).
+    pub fn rail_deck_at(&self, x: i32, z: i32) -> Option<i32> {
+        self.rail_decks.get(&(x, z)).copied()
     }
 
     pub fn contains(&self, x: i32, z: i32) -> bool {
