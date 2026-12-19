@@ -68,6 +68,7 @@ pub fn render(key: &DecalKey, preview: Option<&PreviewRaster>) -> Canvas {
         DecalKey::PisteMarker { colour, number } => {
             templates::piste_marker(&mut canvas, *colour, number)
         }
+        DecalKey::Guide(panel) => super::guide::render(&mut canvas, panel),
     }
     canvas
 }

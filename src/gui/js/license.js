@@ -141,6 +141,10 @@ export const licenseText = `
 <div class="credit">
 <h4>DejaVu Sans Bold</h4>
 <p>In-world signage (street names, shop signs, boards) is lettered with bitmap atlases rasterized from <a href="https://dejavu-fonts.github.io/" target="_blank" rel="noopener noreferrer">DejaVu Sans Bold</a>. DejaVu changes are in the public domain; the Bitstream Vera glyphs are &copy; 2003 Bitstream, Inc., under the <a href="https://dejavu-fonts.github.io/License.html" target="_blank" rel="noopener noreferrer">Bitstream Vera Fonts license</a>.</p>
+<h4>Overpass</h4>
+<p>Motorway guide signs are lettered with bitmap atlases rasterized from <a href="https://github.com/RedHatOfficial/Overpass" target="_blank" rel="noopener noreferrer">Overpass</a> Bold, &copy; 2021 The Overpass Project Authors, under the <a href="https://openfontlicense.org/" target="_blank" rel="noopener noreferrer">SIL Open Font License 1.1</a>.</p>
+<h4>Natural Earth</h4>
+<p>The country a world lies in, which picks its road sign style, is read from <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener noreferrer">Natural Earth</a>'s 1:110m country borders, in the public domain.</p>
 </div>
 <div class="credit">
 <h4>Schematic Tree Models</h4>

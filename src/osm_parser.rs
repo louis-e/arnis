@@ -103,12 +103,19 @@ pub(crate) fn is_absurd_measure(key: &str, value: &str) -> bool {
 fn filter_tags(mut tags: HashMap<String, String>) -> HashMap<String, String> {
     // start_date is otherwise filtered, but on buildings the construction year picks the facade style.
     let keep_start_date = tags.contains_key("building") || tags.contains_key("building:part");
+    // Road and town signs letter the English name where their fonts lack the local script.
+    let keep_english = tags.contains_key("highway")
+        || tags.contains_key("place")
+        || crate::element_processing::town_signs::is_town_limit(&tags);
     tags.retain(|k, v| {
         if is_absurd_measure(k, v) {
             return false;
         }
         if k == "start_date" {
             return keep_start_date;
+        }
+        if k == "name:en" {
+            return keep_english;
         }
         // A building's outline source tells a surveyed wall line (a cadastre,
         // the Dutch BAG) from a roof traced from the air.
@@ -6473,6 +6480,23 @@ mod lifecycle_tests {
         assert!(!road.contains_key("ref:bygningsnr"));
         let road = filter_tags(tags(&[("highway", "residential"), ("source", "Bing")]));
         assert!(!road.contains_key("source"));
+    }
+
+    #[test]
+    fn roads_and_places_keep_their_english_name_only() {
+        let english = |pairs: &[(&str, &str)]| filter_tags(tags(pairs)).get("name:en").cloned();
+        let en = ("name:en", "Tokyo");
+        assert_eq!(english(&[("place", "city"), en]).as_deref(), Some("Tokyo"));
+        assert_eq!(
+            english(&[("highway", "primary"), en]).as_deref(),
+            Some("Tokyo")
+        );
+        assert!(english(&[("traffic_sign", "city_limit"), en]).is_some());
+        assert!(english(&[("amenity", "cafe"), en]).is_none());
+        assert!(english(&[("building", "yes"), en]).is_none());
+        assert!(
+            !filter_tags(tags(&[("place", "city"), ("name:fr", "Tokyo")])).contains_key("name:fr")
+        );
     }
 
     #[test]

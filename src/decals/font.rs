@@ -47,6 +47,10 @@ struct Glyph {
 pub struct Font {
     atlas: GrayImage,
     line_height: u8,
+    /// Rows from the top of the line to the top of a capital.
+    cap_top: u8,
+    /// Rows from the top of the line to the baseline.
+    ascent: u8,
     glyphs: HashMap<char, Glyph>,
 }
 
@@ -67,6 +71,69 @@ static FONTS: Lazy<Vec<Font>> = Lazy::new(|| {
         .map(|(png, idx)| Font::parse(png, idx).expect("bundled font atlas is valid"))
         .collect()
 });
+
+/// Lettering sizes of the road sign face, by em size in pixels, smallest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RoadSize {
+    S40,
+    S56,
+    S76,
+    S104,
+}
+
+impl RoadSize {
+    fn index(self) -> usize {
+        match self {
+            RoadSize::S40 => 0,
+            RoadSize::S56 => 1,
+            RoadSize::S76 => 2,
+            RoadSize::S104 => 3,
+        }
+    }
+
+    /// The DejaVu size nearest in height, for text the road face lacks (Greek).
+    fn fallback(self) -> FontSize {
+        match self {
+            RoadSize::S40 => FontSize::S44,
+            _ => FontSize::S64,
+        }
+    }
+}
+
+macro_rules! road_assets {
+    ($($size:literal),*) => {
+        [$((
+            include_bytes!(concat!("../../assets/decorations/font/overpass_bold_", $size, ".png")) as &[u8],
+            include_bytes!(concat!("../../assets/decorations/font/overpass_bold_", $size, ".bin")) as &[u8],
+        )),*]
+    };
+}
+
+/// Overpass Bold (SIL Open Font License, `OFL-Overpass.txt`), drawn after the US highway
+/// lettering, rasterized at weight 700. Latin and Cyrillic; Greek falls back to DejaVu.
+static ROAD_ASSETS: [(&[u8], &[u8]); 4] = road_assets!("40", "56", "76", "104");
+
+static ROAD_FONTS: Lazy<Vec<Font>> = Lazy::new(|| {
+    ROAD_ASSETS
+        .iter()
+        .map(|(png, idx)| Font::parse(png, idx).expect("bundled road font atlas is valid"))
+        .collect()
+});
+
+/// The road sign face at `size` for `text`, or DejaVu where the road face lacks a glyph.
+pub fn road_face(size: RoadSize, text: &str) -> &'static Font {
+    let road = &ROAD_FONTS[size.index()];
+    if road.covers(text) {
+        road
+    } else {
+        Font::get(size.fallback())
+    }
+}
+
+/// True if road signs can letter `text`, in the road face or its fallback.
+pub fn road_supports(text: &str) -> bool {
+    ROAD_FONTS[0].covers(text) || supports(text)
+}
 
 impl Font {
     fn parse(png: &[u8], idx: &[u8]) -> Result<Font, String> {
@@ -102,11 +169,33 @@ impl Font {
                 );
             }
         }
+        // The capital H's first inked row, which lettering is set from.
+        let cap_top = glyphs
+            .get(&'H')
+            .and_then(|g| {
+                (0..line_height as u32).find(|&y| {
+                    (0..g.w as u32).any(|x| atlas.get_pixel(g.x as u32 + x, y).0[0] >= 128)
+                })
+            })
+            .unwrap_or(0) as u8;
+        let ascent = idx[5].clamp(cap_top, line_height);
         Ok(Font {
             atlas,
             line_height,
+            cap_top,
+            ascent,
             glyphs,
         })
+    }
+
+    /// Rows from the top of the line to the top of a capital letter.
+    pub fn cap_top(&self) -> i32 {
+        self.cap_top as i32
+    }
+
+    /// Height of a capital letter, top to baseline.
+    pub fn cap_height(&self) -> i32 {
+        (self.ascent - self.cap_top) as i32
     }
 
     pub fn get(size: FontSize) -> &'static Font {
@@ -353,6 +442,24 @@ mod tests {
                 assert!(id == TRANSPARENT || id == colors::WHITE);
             }
         }
+    }
+
+    #[test]
+    fn road_face_loads_and_falls_back_for_greek() {
+        for size in [RoadSize::S40, RoadSize::S56, RoadSize::S76, RoadSize::S104] {
+            let f = road_face(size, "Port Manatee 14E Łódź Москва");
+            assert!(f.line_height() > 0);
+            assert!(f.covers("Port Manatee 14E Łódź Москва ½"));
+            // Greek is lettered by DejaVu.
+            assert!(!f.covers("Αθήνα"));
+            assert!(road_face(size, "Αθήνα").covers("Αθήνα"));
+        }
+        assert!(road_supports("Αθήνα") && road_supports("Tampa"));
+        assert!(!road_supports("東京"));
+        // Larger sizes letter larger.
+        let a = road_face(RoadSize::S40, "EXIT").width("EXIT", 1);
+        let b = road_face(RoadSize::S104, "EXIT").width("EXIT", 1);
+        assert!(b > a * 2);
     }
 
     #[test]

@@ -1,0 +1,2066 @@
+//! Motorway guide signs at exits. Finds each exit leaving a motorway or trunk road, plans
+//! what its signs say in the country's style (`crate::country`), and builds them: a gantry
+//! over the carriageway where the exit starts, with the exit tab above it in North America,
+//! and a sign in the gore where the exit leaves. Java only, like all signage; the panels are
+//! drawn by `crate::decals::guide`.
+
+use crate::block_definitions::*;
+use crate::decals::guide::{GuidePanel, Kind, Layout, Line, Mark, Route, Side, Tint};
+use crate::decals::region::SignRegion;
+use crate::decals::{font, DecalKey};
+use crate::element_processing::bridges::BridgeSurfaceMap;
+use crate::element_processing::highways::highway_block_range;
+use crate::floodfill_cache::BuildingFootprintBitmap;
+use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
+use crate::world_editor::WorldEditor;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+// ---------- country style ----------
+
+/// How a country letters its motorway guide signs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    country: Option<&'static str>,
+    layout: Layout,
+    motorway: Tint,
+    trunk: Tint,
+    drives_on_left: bool,
+}
+
+/// European countries whose motorway signs are green, not blue.
+const GREEN_MOTORWAYS: &[&str] = &[
+    "IT", "CH", "LI", "SM", "CZ", "SK", "SI", "HR", "RS", "BA", "ME", "MK", "AL", "XK", "GR", "BG",
+    "RO", "MD", "TR", "RU", "UA", "LT", "DK", "FI", "CY",
+];
+
+/// Countries in Europe, where motorway signs are blue unless listed above.
+const EUROPE: &[&str] = &[
+    "DE", "AT", "FR", "NL", "BE", "LU", "ES", "PT", "GB", "IE", "PL", "SE", "NO", "HU", "EE", "LV",
+    "BY", "IS", "AD", "MC",
+];
+
+/// Countries driving on the left beyond what `SignRegion` knows.
+const LEFT_HAND: &[&str] = &[
+    "GB", "IE", "JP", "AU", "NZ", "IN", "PK", "BD", "LK", "NP", "TH", "MY", "SG", "ID", "ZA", "KE",
+    "TZ", "UG", "ZM", "ZW", "MZ", "BW", "NA", "MW", "CY", "MT", "HK", "MO", "BN", "JM", "TT", "BS",
+    "GY", "SR", "FJ", "PG", "TL", "SZ", "LS", "BT", "FK", "SB", "MU", "BB", "MV", "SC", "WS", "TO",
+    "KI", "LC", "VC", "GD", "AG", "DM", "KN",
+];
+
+impl Style {
+    /// The style at a place: its country's, or a plain green one at sea.
+    pub fn at(lat: f64, lon: f64) -> Style {
+        // Too small for the 1:110m borders, and driving on the other side from China.
+        let country = if (22.10..=22.22).contains(&lat) && (113.52..=113.60).contains(&lon) {
+            Some("MO")
+        } else if (22.15..=22.51).contains(&lat) && (113.83..=114.45).contains(&lon) {
+            Some("HK")
+        } else {
+            crate::country::country_at(lat, lon)
+        };
+        let region = SignRegion::detect(lat, lon);
+        Style::for_country(country, region.drives_on_left())
+    }
+
+    pub(crate) fn for_country(country: Option<&'static str>, region_left: bool) -> Style {
+        let c = country.unwrap_or("");
+        let layout = match c {
+            "US" | "CA" | "MX" | "PR" => Layout::NorthAmerica,
+            "GB" | "IE" => Layout::Britain,
+            "" => Layout::NorthAmerica,
+            _ if GREEN_MOTORWAYS.contains(&c) || EUROPE.contains(&c) => Layout::Europe,
+            // Asia, Africa, South America and Oceania mostly set legends like Europe.
+            _ => Layout::Europe,
+        };
+        let motorway = if EUROPE.contains(&c) {
+            Tint::Blue
+        } else {
+            Tint::Green
+        };
+        // Trunk roads: Germany signs them yellow, Britain, Ireland and France green, most of
+        // Europe and East Asia blue, Spain and Portugal white; elsewhere as motorways.
+        let trunk = match c {
+            "DE" => Tint::Yellow,
+            "GB" | "IE" | "FR" | "PL" => Tint::Green,
+            "ES" | "PT" => Tint::White,
+            "JP" | "CN" | "KR" | "TW" => Tint::Blue,
+            _ if GREEN_MOTORWAYS.contains(&c) || EUROPE.contains(&c) => Tint::Blue,
+            _ => motorway,
+        };
+        Style {
+            country,
+            layout,
+            motorway,
+            trunk,
+            // A known country decides; the coarse region only where none is known.
+            drives_on_left: if country.is_some() {
+                LEFT_HAND.contains(&c)
+            } else {
+                region_left
+            },
+        }
+    }
+
+    pub(crate) fn country(&self) -> Option<&'static str> {
+        self.country
+    }
+
+    pub(crate) fn drives_on_left(&self) -> bool {
+        self.drives_on_left
+    }
+
+    /// Whether the country is in Europe, where signs follow the Vienna Convention.
+    pub(crate) fn european(&self) -> bool {
+        self.country
+            .is_some_and(|c| EUROPE.contains(&c) || GREEN_MOTORWAYS.contains(&c))
+    }
+
+    /// Distances an advance sign is put up at, longest first, with how they are lettered.
+    fn advance_distances(&self) -> &'static [(f64, &'static str)] {
+        match self.country.unwrap_or("") {
+            "US" | "PR" => &[(1609.0, "1 Mile"), (805.0, "½ Mile"), (402.0, "¼ Mile")],
+            "GB" => &[(1609.0, "1 mile"), (805.0, "½ mile"), (402.0, "¼ mile")],
+            _ => &[(1000.0, "1000 m"), (500.0, "500 m"), (300.0, "300 m")],
+        }
+    }
+
+    fn panel_tint(&self, motorway: bool) -> Tint {
+        if motorway {
+            self.motorway
+        } else {
+            self.trunk
+        }
+    }
+
+    /// The route mark for a `ref`, and a cardinal direction lettered with it ("I 95 North").
+    fn mark(&self, raw: &str) -> Option<(Mark, Option<String>)> {
+        let (number, cardinal) = split_cardinal(raw);
+        let number = number.trim();
+        if number.is_empty() || number.chars().count() > 9 || !font::road_supports(number) {
+            return None;
+        }
+        let c = self.country.unwrap_or("");
+        let compact: String = number.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let prefix: String = compact
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphabetic())
+            .collect::<String>()
+            .to_ascii_uppercase();
+        let digits = compact[prefix.len()..].trim_start_matches(['-', '.']);
+        let plate = |bg: Tint, fg: Tint| Mark::Plate {
+            text: number.to_string(),
+            bg,
+            fg,
+        };
+        // European routes are green with white numbers everywhere they are signed.
+        if prefix == "E" && !matches!(c, "US" | "CA" | "MX" | "JP") && !digits.is_empty() {
+            return Some((plate(Tint::Green, Tint::White), cardinal));
+        }
+        let mark = match c {
+            "US" | "PR" => match prefix.as_str() {
+                "I" => Mark::Interstate(digits.to_string()),
+                "US" => Mark::UsRoute(digits.to_string()),
+                _ if !digits.is_empty() => Mark::Oval(digits.to_string()),
+                _ => return None,
+            },
+            "CA" | "MX" => {
+                if digits.is_empty() {
+                    return None;
+                }
+                Mark::Oval(digits.to_string())
+            }
+            "GB" | "IE" => match prefix.as_str() {
+                "M" => plate(Tint::Blue, Tint::White),
+                "A" | "N" => plate(Tint::Green, Tint::Yellow),
+                _ => plate(Tint::White, Tint::Black),
+            },
+            "DE" | "AT" | "LU" => match prefix.as_str() {
+                "A" | "S" => plate(Tint::Blue, Tint::White),
+                "B" if c == "DE" => plate(Tint::Yellow, Tint::Black),
+                "B" => plate(Tint::Blue, Tint::White),
+                _ => return None,
+            },
+            "CH" | "LI" => match prefix.as_str() {
+                "A" | "N" => plate(Tint::Red, Tint::White),
+                _ => plate(Tint::Blue, Tint::White),
+            },
+            "FR" => match prefix.as_str() {
+                "A" | "N" | "RN" => plate(Tint::Red, Tint::White),
+                "D" | "M" => plate(Tint::Yellow, Tint::Black),
+                _ => return None,
+            },
+            "IT" | "SM" => match prefix.as_str() {
+                "A" | "RA" | "T" => plate(Tint::Green, Tint::White),
+                _ => plate(Tint::Blue, Tint::White),
+            },
+            "ES" => match prefix.as_str() {
+                "A" | "AP" | "R" => plate(Tint::Blue, Tint::White),
+                "N" => plate(Tint::Red, Tint::White),
+                _ => plate(Tint::Orange, Tint::Black),
+            },
+            "PT" => match prefix.as_str() {
+                "A" => plate(Tint::Blue, Tint::White),
+                _ => plate(Tint::White, Tint::Black),
+            },
+            "NL" | "BE" => match prefix.as_str() {
+                "A" if c == "NL" => plate(Tint::Red, Tint::White),
+                "N" if c == "NL" => plate(Tint::Yellow, Tint::Black),
+                "S" => plate(Tint::White, Tint::Black),
+                _ => plate(Tint::Blue, Tint::White),
+            },
+            "PL" | "CZ" | "SK" => match prefix.as_str() {
+                "A" | "S" | "D" | "R" => plate(Tint::Red, Tint::White),
+                _ => plate(Tint::Blue, Tint::White),
+            },
+            "JP" => match prefix.as_str() {
+                "E" | "C" => plate(Tint::Green, Tint::White),
+                _ => plate(Tint::Blue, Tint::White),
+            },
+            "CN" => match prefix.as_str() {
+                "G" => plate(Tint::Red, Tint::White),
+                "S" => plate(Tint::Yellow, Tint::Black),
+                _ => plate(Tint::White, Tint::Black),
+            },
+            "AU" | "NZ" => match prefix.as_str() {
+                "M" => plate(Tint::Green, Tint::Yellow),
+                "A" | "SH" => plate(Tint::Red, Tint::White),
+                "B" => plate(Tint::Yellow, Tint::Black),
+                _ => plate(Tint::White, Tint::Black),
+            },
+            _ => {
+                if self.layout == Layout::NorthAmerica && !digits.is_empty() {
+                    Mark::Oval(digits.to_string())
+                } else {
+                    plate(Tint::White, Tint::Black)
+                }
+            }
+        };
+        Some((mark, cardinal))
+    }
+}
+
+/// Splits a trailing cardinal direction off a route reference: "I 95 North" -> ("I 95",
+/// "NORTH"), "US-1 S" -> ("US-1", "SOUTH").
+fn split_cardinal(raw: &str) -> (&str, Option<String>) {
+    let raw = raw.trim();
+    let Some((head, last)) = raw.rsplit_once(' ') else {
+        return (raw, None);
+    };
+    let cardinal = match last.to_ascii_lowercase().as_str() {
+        "north" | "n" | "nb" => "NORTH",
+        "south" | "s" | "sb" => "SOUTH",
+        "east" | "e" | "eb" => "EAST",
+        "west" | "w" | "wb" => "WEST",
+        _ => return (raw, None),
+    };
+    // "A 2" is a number, not a direction: the head must still hold the route's own digits.
+    if !head.chars().any(|c| c.is_ascii_digit()) {
+        return (raw, None);
+    }
+    (head.trim(), Some(cardinal.to_string()))
+}
+
+// ---------- the road network around exits ----------
+
+/// Way classes an exit leaves from.
+fn is_main(highway: &str) -> bool {
+    matches!(highway, "motorway" | "trunk")
+}
+
+fn is_link(highway: &str) -> bool {
+    matches!(highway, "motorway_link" | "trunk_link")
+}
+
+/// Which way traffic may drive along a road's node order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Flow {
+    Forward,
+    Backward,
+    Both,
+}
+
+fn flow(way: &ProcessedWay) -> Flow {
+    let highway = way.tags.get("highway").map(String::as_str).unwrap_or("");
+    match way.tags.get("oneway").map(String::as_str) {
+        Some("yes" | "1" | "true") => Flow::Forward,
+        Some("-1" | "reverse") => Flow::Backward,
+        Some("no" | "false" | "0") => Flow::Both,
+        // Motorways, their links and roundabouts are one-way unless tagged otherwise.
+        _ if matches!(highway, "motorway" | "motorway_link")
+            || way.tags.get("junction").map(String::as_str) == Some("roundabout") =>
+        {
+            Flow::Forward
+        }
+        _ => Flow::Both,
+    }
+}
+
+struct Road<'a> {
+    way: &'a ProcessedWay,
+    highway: &'a str,
+    flow: Flow,
+}
+
+/// A way's nodes in driving order from position `i`, `forward` along its node order.
+fn walk<'a>(
+    nodes: &'a [ProcessedNode],
+    i: usize,
+    forward: bool,
+) -> Box<dyn Iterator<Item = &'a ProcessedNode> + 'a> {
+    if forward {
+        Box::new(nodes[i..].iter())
+    } else {
+        Box::new(nodes[..=i].iter().rev())
+    }
+}
+
+/// Unit direction from the first node toward the point `reach` blocks along `path`.
+fn heading_along<'a>(
+    path: impl Iterator<Item = &'a ProcessedNode>,
+    reach: f64,
+) -> Option<(f64, f64)> {
+    let mut path = path.peekable();
+    let start = path.peek().map(|n| (n.x, n.z))?;
+    let mut last = start;
+    let mut run = 0.0;
+    for n in path {
+        let step = ((n.x - last.0) as f64).hypot((n.z - last.1) as f64);
+        run += step;
+        last = (n.x, n.z);
+        if run >= reach {
+            break;
+        }
+    }
+    let (dx, dz) = ((last.0 - start.0) as f64, (last.1 - start.1) as f64);
+    let len = dx.hypot(dz);
+    (len > 0.5).then(|| (dx / len, dz / len))
+}
+
+/// Cells along `path` in driving order, each with the way it lies on and the heading there,
+/// up to `reach` blocks.
+/// A centreline cell, the heading of traffic there and the way it lies on.
+type PathCell = ((i32, i32), (f64, f64), u64);
+
+fn cells_along(path: &[(&ProcessedNode, u64)], reach: f64) -> Vec<PathCell> {
+    let mut out = Vec::new();
+    let mut run = 0.0;
+    for w in path.windows(2) {
+        // A segment lies on the way of its far node: where the path crosses onto the next
+        // way, its first node is still the last way's.
+        let ((a, _), (b, way)) = (w[0], w[1]);
+        let (dx, dz) = ((b.x - a.x) as f64, (b.z - a.z) as f64);
+        let len = dx.hypot(dz);
+        if len < 0.5 {
+            continue;
+        }
+        let dir = (dx / len, dz / len);
+        let steps = len.ceil() as i32;
+        for s in 0..steps {
+            let t = s as f64 / steps as f64;
+            let cell = (
+                (a.x as f64 + dx * t).round() as i32,
+                (a.z as f64 + dz * t).round() as i32,
+            );
+            if out.last().map(|(c, _, _)| *c) != Some(cell) {
+                out.push((cell, dir, way));
+            }
+            run += len / steps as f64;
+            if run >= reach {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+// ---------- the plan ----------
+
+/// A place a gantry may stand: a centreline cell, the heading of traffic there, and the
+/// way it lies on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub x: i32,
+    pub z: i32,
+    pub dir: (f64, f64),
+    pub way: u64,
+}
+
+/// A sign of one exit, placed by its owner way at the first spot that has room.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Site {
+    /// Over the carriageway where the exit starts. `spots` run from the preferred one.
+    Gantry {
+        spots: Vec<Spot>,
+        half: i32,
+        side: Side,
+        panel: DecalKey,
+        tab: Option<DecalKey>,
+    },
+    /// In the gore, facing traffic heading `dir`; `spots` run down the exit from its nose.
+    Gore {
+        spots: Vec<(i32, i32)>,
+        dir: (f64, f64),
+        panel: DecalKey,
+    },
+}
+
+impl Site {
+    fn keys(&self) -> impl Iterator<Item = &DecalKey> {
+        let (panel, tab) = match self {
+            Site::Gantry { panel, tab, .. } => (panel, tab.as_ref()),
+            Site::Gore { panel, .. } => (panel, None),
+        };
+        std::iter::once(panel).chain(tab)
+    }
+}
+
+/// Every exit's signs, by the way that places them.
+#[derive(Default)]
+pub struct GuidePlan {
+    sites: HashMap<u64, Vec<Site>>,
+}
+
+impl GuidePlan {
+    pub fn keys(&self) -> BTreeSet<DecalKey> {
+        let mut keys = BTreeSet::new();
+        for site in self.sites.values().flatten() {
+            match site {
+                Site::Gantry { panel, tab, .. } => {
+                    keys.insert(panel.clone());
+                    keys.extend(tab.clone());
+                }
+                Site::Gore { panel, .. } => {
+                    keys.insert(panel.clone());
+                }
+            }
+        }
+        keys
+    }
+
+    pub fn sites_for(&self, way: u64) -> &[Site] {
+        self.sites.get(&way).map_or(&[], Vec::as_slice)
+    }
+
+    /// Keeps the plan's map tiles within `max`: advance signs go first, then gore signs,
+    /// then exits from the highest way id down.
+    pub fn trim(&mut self, max: u32) {
+        let cost = |k: &DecalKey| k.dims().0 * k.dims().1;
+        let total = |plan: &GuidePlan| plan.keys().iter().map(cost).sum::<u32>();
+        let advance = |site: &Site| matches!(site, Site::Gantry { panel: DecalKey::Guide(p), .. } if p.is_advance());
+        let gore = |site: &Site| matches!(site, Site::Gore { .. });
+        for drop in [&advance as &dyn Fn(&Site) -> bool, &gore] {
+            if total(self) <= max {
+                return;
+            }
+            for sites in self.sites.values_mut() {
+                sites.retain(|s| !drop(s));
+            }
+            self.sites.retain(|_, s| !s.is_empty());
+        }
+        // Exits share no panels but tabs, so a key is let go when its last user is.
+        let mut uses: HashMap<&DecalKey, u32> = HashMap::new();
+        for site in self.sites.values().flatten() {
+            for key in site.keys() {
+                *uses.entry(key).or_default() += 1;
+            }
+        }
+        let mut left: u32 = uses.keys().map(|k| cost(k)).sum();
+        let mut ways: Vec<u64> = self.sites.keys().copied().collect();
+        ways.sort_unstable();
+        let mut gone: Vec<u64> = Vec::new();
+        while left > max {
+            let Some(way) = ways.pop() else {
+                break;
+            };
+            for key in self.sites[&way].iter().flat_map(Site::keys) {
+                let n = uses.get_mut(key).expect("counted above");
+                *n -= 1;
+                if *n == 0 {
+                    left -= cost(key);
+                }
+            }
+            gone.push(way);
+        }
+        for way in gone {
+            self.sites.remove(&way);
+        }
+    }
+
+    #[cfg(test)]
+    fn all(&self) -> impl Iterator<Item = (&u64, &Site)> {
+        self.sites
+            .iter()
+            .flat_map(|(w, s)| s.iter().map(move |site| (w, site)))
+    }
+}
+
+/// How far ahead of the exit a gantry stands, in metres, and how far either side of that it
+/// may move to find room.
+const GANTRY_BACK_M: f64 = 45.0;
+const GANTRY_SLACK_M: f64 = 30.0;
+/// Heading is measured over this many metres, so a kink at the node does not skew it.
+const HEADING_REACH_M: f64 = 20.0;
+/// Sharpest turn from the carriageway an exit may take at its start, in degrees.
+const MAX_EXIT_ANGLE: f64 = 70.0;
+/// Whether a trunk road is built like a motorway at `node`: signed as a motorroad or an
+/// expressway, or the exit there is mapped as a numbered junction.
+fn grade_separated(way: &ProcessedWay, node: &ProcessedNode) -> bool {
+    let tag = |k: &str| way.tags.get(k).map(String::as_str);
+    tag("motorroad") == Some("yes")
+        || tag("expressway") == Some("yes")
+        || node.tags.get("highway").map(String::as_str) == Some("motorway_junction")
+}
+
+/// Nearest an advance sign may stand to its exit, and how far it may move, in metres.
+const MIN_ADVANCE_M: f64 = 250.0;
+const ADVANCE_SLACK_M: f64 = 40.0;
+/// Most destination lines and route marks on a panel.
+const MAX_LINES: usize = 3;
+const MAX_ROUTES: usize = 3;
+
+pub fn plan(elements: &[ProcessedElement], style: Style, scale: f64) -> GuidePlan {
+    let mut roads: Vec<Road> = Vec::new();
+    for element in elements {
+        let ProcessedElement::Way(way) = element else {
+            continue;
+        };
+        let Some(highway) = way.tags.get("highway").map(String::as_str) else {
+            continue;
+        };
+        if !(is_main(highway) || is_link(highway))
+            || way.nodes.len() < 2
+            || way.tags.get("area").map(String::as_str) == Some("yes")
+        {
+            continue;
+        }
+        roads.push(Road {
+            way,
+            highway,
+            flow: flow(way),
+        });
+    }
+    if roads.is_empty() {
+        return GuidePlan::default();
+    }
+    let mut at_node: HashMap<u64, Vec<(usize, usize)>> = HashMap::new();
+    for (r, road) in roads.iter().enumerate() {
+        for (i, node) in road.way.nodes.iter().enumerate() {
+            at_node.entry(node.id).or_default().push((r, i));
+        }
+    }
+    // The other roads at the ends of the links, for naming where an exit leads when it is
+    // not tagged. Kept to those nodes, so a large map does not index every street.
+    let link_ends: HashSet<u64> = roads
+        .iter()
+        .filter(|r| is_link(r.highway))
+        .flat_map(|r| [r.way.nodes[0].id, r.way.nodes[r.way.nodes.len() - 1].id])
+        .collect();
+    let mut named_at: HashMap<u64, Vec<&ProcessedWay>> = HashMap::new();
+    for element in elements {
+        if let ProcessedElement::Way(way) = element {
+            let Some(h) = way.tags.get("highway") else {
+                continue;
+            };
+            if is_link(h) || !super::highways::is_carriageway(h) {
+                continue;
+            }
+            for node in &way.nodes {
+                if link_ends.contains(&node.id) {
+                    named_at.entry(node.id).or_default().push(way);
+                }
+            }
+        }
+    }
+
+    let reach = (HEADING_REACH_M * scale).max(6.0);
+    let mut plan = GuidePlan::default();
+    let mut done: HashSet<(u64, u64)> = HashSet::new();
+    // In node order, so the same map always plans the same signs.
+    let mut order: Vec<&u64> = at_node.keys().collect();
+    order.sort_unstable();
+    for here in order.into_iter().map(|n| &at_node[n]) {
+        if here.len() < 2 {
+            continue;
+        }
+        // Each way through the node, in each direction traffic may leave it.
+        let mut leaving: Vec<(usize, usize, bool, (f64, f64))> = Vec::new();
+        let mut arriving: Vec<(usize, usize, bool, (f64, f64))> = Vec::new();
+        for &(r, i) in here {
+            let road = &roads[r];
+            let nodes = &road.way.nodes;
+            for forward in [true, false] {
+                let allowed = match road.flow {
+                    Flow::Forward => forward,
+                    Flow::Backward => !forward,
+                    Flow::Both => true,
+                };
+                if !allowed {
+                    continue;
+                }
+                // Leaving the node this way, and arriving at it from the other side.
+                if (forward && i + 1 < nodes.len()) || (!forward && i > 0) {
+                    if let Some(d) = heading_along(walk(nodes, i, forward), reach) {
+                        leaving.push((r, i, forward, d));
+                    }
+                }
+                if (forward && i > 0) || (!forward && i + 1 < nodes.len()) {
+                    if let Some(d) = heading_along(walk(nodes, i, !forward), reach) {
+                        arriving.push((r, i, forward, (-d.0, -d.1)));
+                    }
+                }
+            }
+        }
+        for &(ar, ai, a_forward, d_in) in &arriving {
+            if !is_main(roads[ar].highway) {
+                continue;
+            }
+            // A trunk road's slip lanes are exits only where it is built like a motorway.
+            if roads[ar].highway == "trunk"
+                && !grade_separated(roads[ar].way, &roads[ar].way.nodes[ai])
+            {
+                continue;
+            }
+            let angle = |d: (f64, f64)| {
+                (d_in.0 * d.0 + d_in.1 * d.1)
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees()
+            };
+            let continuation = leaving
+                .iter()
+                .filter(|(r, _, _, d)| is_main(roads[*r].highway) && angle(*d) < 50.0)
+                .min_by(|a, b| angle(a.3).total_cmp(&angle(b.3)));
+            let Some(&(cr, _, _, _)) = continuation else {
+                continue;
+            };
+            let right = (-d_in.1, d_in.0);
+            let two_way = roads[ar].flow == Flow::Both;
+            let near_side_right = !style.drives_on_left;
+            let branch = leaving
+                .iter()
+                .filter(|(r, _, _, d)| {
+                    let road = &roads[*r];
+                    if *r == cr || *r == ar || !(is_link(road.highway) || is_main(road.highway)) {
+                        return false;
+                    }
+                    if angle(*d) > MAX_EXIT_ANGLE || angle(*d) < 3.0 {
+                        return false;
+                    }
+                    // A road that also brings traffic in here is a merge, not an exit.
+                    if road.flow == Flow::Both
+                        && arriving.iter().any(|(r2, _, _, _)| r2 == r)
+                        && is_main(road.highway)
+                    {
+                        return false;
+                    }
+                    // Off a two-way road only to the near side; across traffic is a turn.
+                    let on_right = d.0 * right.0 + d.1 * right.1 > 0.0;
+                    !two_way || on_right == near_side_right
+                })
+                .min_by(|a, b| angle(a.3).total_cmp(&angle(b.3)));
+            let Some(&(br, bi, b_forward, d_out)) = branch else {
+                continue;
+            };
+            if !done.insert((roads[ar].way.id, roads[br].way.id)) {
+                continue;
+            }
+            let side = if d_out.0 * right.0 + d_out.1 * right.1 > 0.0 {
+                Side::Right
+            } else {
+                Side::Left
+            };
+            let node = &roads[ar].way.nodes[ai];
+            let approach = Approach {
+                road: &roads[ar],
+                index: ai,
+                forward: a_forward,
+                dir: d_in,
+            };
+            let exit = Exit {
+                node,
+                branch: &roads[br],
+                index: bi,
+                forward: b_forward,
+                side,
+            };
+            let content = content(&exit, &roads, &at_node, &named_at, style);
+            let motorway = roads[ar].highway == "motorway";
+            add_sites(
+                &mut plan, &approach, &exit, &roads, &at_node, content, motorway, style, scale,
+            );
+        }
+    }
+    plan
+}
+
+struct Approach<'a> {
+    road: &'a Road<'a>,
+    index: usize,
+    forward: bool,
+    dir: (f64, f64),
+}
+
+struct Exit<'a> {
+    node: &'a ProcessedNode,
+    branch: &'a Road<'a>,
+    index: usize,
+    forward: bool,
+    side: Side,
+}
+
+/// What an exit's signs say.
+#[derive(Default, Debug, PartialEq)]
+struct Content {
+    number: Option<String>,
+    lines: Vec<Line>,
+    routes: Vec<Route>,
+}
+
+/// Cleans a sign legend: whitespace collapsed, kept short, and only text the sign face
+/// can letter.
+fn legend(raw: &str, max_chars: usize) -> Option<String> {
+    let text: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() || text.chars().count() > max_chars || !font::road_supports(&text) {
+        return None;
+    }
+    Some(text)
+}
+
+/// A `;`-separated tag as its parts, in the tag or its English or Latin version when the
+/// sign face cannot letter the tag itself (Japanese, Chinese, Arabic, ...).
+fn tag_list(tags: &HashMap<String, String>, key: &str) -> Vec<String> {
+    let parts = |k: &str| -> Option<Vec<String>> {
+        let raw = tags.get(k)?;
+        let all: Vec<&str> = raw
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let kept: Vec<String> = all.iter().filter_map(|s| legend(s, 32)).collect();
+        (!kept.is_empty() && kept.len() == all.len()).then_some(kept)
+    };
+    parts(key)
+        .or_else(|| parts(&format!("{key}:en")))
+        .or_else(|| parts(&format!("{key}:lang:en")))
+        .or_else(|| parts(&format!("{key}:latn")))
+        .unwrap_or_default()
+}
+
+fn tint_named(name: &str) -> Option<Tint> {
+    Some(match name.trim().to_ascii_lowercase().as_str() {
+        "white" => Tint::White,
+        "blue" => Tint::Blue,
+        "green" => Tint::Green,
+        "yellow" => Tint::Yellow,
+        "orange" => Tint::Orange,
+        "red" => Tint::Red,
+        "brown" => Tint::Brown,
+        "black" => Tint::Black,
+        _ => return None,
+    })
+}
+
+fn content(
+    exit: &Exit,
+    roads: &[Road],
+    at_node: &HashMap<u64, Vec<(usize, usize)>>,
+    named_at: &HashMap<u64, Vec<&ProcessedWay>>,
+    style: Style,
+) -> Content {
+    let branch = exit.branch.way;
+    let node_tags = &exit.node.tags;
+    let junction = node_tags.get("highway").map(String::as_str) == Some("motorway_junction");
+    let number = junction
+        .then(|| node_tags.get("ref"))
+        .flatten()
+        .or_else(|| branch.tags.get("junction:ref"))
+        .and_then(|r| legend(r.split(';').next().unwrap_or(""), 6));
+
+    let mut lines: Vec<String> = tag_list(&branch.tags, "destination");
+    let colours: Vec<Option<Tint>> = branch
+        .tags
+        .get("destination:colour")
+        .map(|c| c.split(';').map(tint_named).collect())
+        .unwrap_or_default();
+    let mut refs: Vec<(String, Option<String>)> = tag_list(&branch.tags, "destination:ref")
+        .into_iter()
+        .map(|r| (r, None))
+        .collect();
+    refs.extend(
+        tag_list(&branch.tags, "destination:int_ref")
+            .into_iter()
+            .map(|r| (r, None)),
+    );
+    refs.extend(
+        tag_list(&branch.tags, "destination:ref:to")
+            .into_iter()
+            .map(|r| (r, Some("TO".to_string()))),
+    );
+    if lines.is_empty() {
+        // The older tagging on the junction node.
+        let mut exit_to = Vec::new();
+        for part in tag_list(&exit.node.tags, "exit_to") {
+            if style.mark(&part).is_some() && part.chars().any(|c| c.is_ascii_digit()) {
+                refs.push((part, None));
+            } else {
+                exit_to.push(part);
+            }
+        }
+        lines = exit_to;
+    }
+    lines.extend(tag_list(&branch.tags, "destination:street"));
+    if lines.is_empty() && refs.is_empty() {
+        // Untagged: the road the exit leads to, by its name and number.
+        if is_main(exit.branch.highway) {
+            if let Some(r) = branch.tags.get("ref") {
+                refs.extend(r.split(';').map(|p| (p.trim().to_string(), None)));
+            }
+        } else if let Some(end) = leads_to(exit, roads, at_node, named_at) {
+            if let Some(name) = end.tags.get("name").and_then(|n| legend(n, 32)) {
+                lines.push(name);
+            }
+            if let Some(r) = end.tags.get("ref") {
+                refs.extend(r.split(';').map(|p| (p.trim().to_string(), None)));
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    lines.retain(|l| seen.insert(l.clone()));
+    let lines = lines
+        .into_iter()
+        .take(MAX_LINES)
+        .enumerate()
+        .map(|(i, text)| Line {
+            text,
+            tint: colours.get(i).copied().flatten(),
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    let routes = refs
+        .into_iter()
+        .filter_map(|(r, label)| {
+            let (mark, cardinal) = style.mark(&r)?;
+            seen.insert(mark.clone()).then_some(Route {
+                mark,
+                label: label.or(cardinal),
+            })
+        })
+        .take(MAX_ROUTES)
+        .collect();
+    Content {
+        number,
+        lines,
+        routes,
+    }
+}
+
+/// The first road that is not a link where an exit's ramp ends, followed through ramp
+/// splits by its straightest way on.
+fn leads_to<'a>(
+    exit: &Exit,
+    roads: &'a [Road],
+    at_node: &HashMap<u64, Vec<(usize, usize)>>,
+    named_at: &HashMap<u64, Vec<&'a ProcessedWay>>,
+) -> Option<&'a ProcessedWay> {
+    let mut way = exit.branch.way;
+    let mut forward = exit.forward;
+    let mut seen = HashSet::new();
+    for _ in 0..12 {
+        if !seen.insert(way.id) {
+            return None;
+        }
+        let end = if forward {
+            way.nodes.last()?
+        } else {
+            way.nodes.first()?
+        };
+        if let Some(found) = named_at.get(&end.id).and_then(|ways| {
+            ways.iter().find(|w| {
+                w.id != way.id && !is_main(w.tags.get("highway").map_or("", |h| h.as_str()))
+            })
+        }) {
+            return Some(found);
+        }
+        // On along the next link starting here.
+        let next = at_node.get(&end.id)?.iter().find(|&&(r, i)| {
+            let road = &roads[r];
+            road.way.id != way.id
+                && is_link(road.highway)
+                && ((i == 0 && road.flow != Flow::Backward)
+                    || (i + 1 == road.way.nodes.len() && road.flow != Flow::Forward))
+        })?;
+        way = roads[next.0].way;
+        forward = next.1 == 0;
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_sites(
+    plan: &mut GuidePlan,
+    approach: &Approach,
+    exit: &Exit,
+    roads: &[Road],
+    at_node: &HashMap<u64, Vec<(usize, usize)>>,
+    content: Content,
+    motorway: bool,
+    style: Style,
+    scale: f64,
+) {
+    let tint = style.panel_tint(motorway);
+    let american = style.layout == Layout::NorthAmerica;
+    // The gantry panel: destinations and routes, the exit number on a tab or in its box.
+    let gantry_panel = {
+        let mut lines = content.lines.clone();
+        let mut routes = content.routes.clone();
+        loop {
+            let made = GuidePanel::new(
+                style.layout,
+                tint,
+                Kind::Direction,
+                exit.side,
+                if american {
+                    None
+                } else {
+                    content.number.clone()
+                },
+                routes.clone(),
+                lines.clone(),
+            );
+            if made.is_some() || (lines.is_empty() && routes.is_empty()) {
+                break made;
+            }
+            // Too big for a gantry: drop the last line, then the last route.
+            if lines.len() > 1 || routes.is_empty() {
+                lines.pop();
+            } else {
+                routes.pop();
+            }
+        }
+    };
+    let tab = if american {
+        content.number.clone().and_then(|n| {
+            GuidePanel::new(
+                Layout::NorthAmerica,
+                tint,
+                Kind::Tab,
+                exit.side,
+                Some(n),
+                Vec::new(),
+                Vec::new(),
+            )
+        })
+    } else {
+        None
+    };
+    let gore_panel = GuidePanel::new(
+        style.layout,
+        tint,
+        Kind::Gore,
+        exit.side,
+        content.number.clone(),
+        Vec::new(),
+        Vec::new(),
+    );
+
+    let approach_way = approach.road.way;
+    let half = highway_block_range(approach.road.highway, &approach_way.tags, scale);
+    if let Some(panel) = gantry_panel {
+        let back = (GANTRY_BACK_M * scale).max(16.0);
+        let slack = (GANTRY_SLACK_M * scale).max(10.0);
+        let spots = gantry_spots(approach, roads, at_node, back, slack, false);
+        if !spots.is_empty() {
+            plan.sites
+                .entry(spots[0].way)
+                .or_default()
+                .push(Site::Gantry {
+                    spots,
+                    half,
+                    side: exit.side,
+                    panel: DecalKey::Guide(Box::new(panel)),
+                    tab: tab.clone().map(|t| DecalKey::Guide(Box::new(t))),
+                });
+        }
+    }
+    // An advance sign further back, at the longest signed distance the road allows before
+    // an earlier exit.
+    if !content.lines.is_empty() || !content.routes.is_empty() {
+        for (metres, label) in style.advance_distances() {
+            let back = metres * scale;
+            let slack = (ADVANCE_SLACK_M * scale).max(10.0);
+            if back < (MIN_ADVANCE_M * scale).max(60.0) {
+                continue;
+            }
+            let spots = gantry_spots(approach, roads, at_node, back, slack, true);
+            if spots.is_empty() {
+                continue;
+            }
+            let mut lines = content.lines.clone();
+            let advance = loop {
+                let made = GuidePanel::new(
+                    style.layout,
+                    tint,
+                    Kind::Advance(label.to_string()),
+                    exit.side,
+                    if american {
+                        None
+                    } else {
+                        content.number.clone()
+                    },
+                    content.routes.clone(),
+                    lines.clone(),
+                );
+                if made.is_some() || lines.is_empty() {
+                    break made;
+                }
+                lines.pop();
+            };
+            if let Some(advance) = advance {
+                plan.sites
+                    .entry(spots[0].way)
+                    .or_default()
+                    .push(Site::Gantry {
+                        spots,
+                        half,
+                        side: exit.side,
+                        panel: DecalKey::Guide(Box::new(advance)),
+                        tab: tab.clone().map(|t| DecalKey::Guide(Box::new(t))),
+                    });
+            }
+            break;
+        }
+    }
+    if let Some(panel) = gore_panel {
+        // Down the exit from the node, to where the gap between it and the carriageway has
+        // room for the sign across it; the sign stands in the middle of the gap.
+        let nodes = &exit.branch.way.nodes;
+        let path: Vec<(&ProcessedNode, u64)> = walk(nodes, exit.index, exit.forward)
+            .map(|n| (n, exit.branch.way.id))
+            .collect();
+        let branch_half = highway_block_range(exit.branch.highway, &exit.branch.way.tags, scale);
+        let (cols, _) = panel.dims();
+        let cells = cells_along(&path, 200.0 * scale.max(0.5));
+        let node = (exit.node.x as f64, exit.node.z as f64);
+        let d = approach.dir;
+        let mut spots: Vec<(i32, i32)> = Vec::new();
+        for ((x, z), _, _) in &cells {
+            let (vx, vz) = (*x as f64 - node.0, *z as f64 - node.1);
+            let along = vx * d.0 + vz * d.1;
+            let across = vx * -d.1 + vz * d.0;
+            let a = across.abs();
+            let gap = a - (branch_half + half + 1) as f64;
+            if along <= 0.0 || gap < cols as f64 + 2.0 {
+                continue;
+            }
+            let mid = (half as f64 + a - branch_half as f64) / 2.0 * across.signum();
+            let spot = (
+                (node.0 + d.0 * along - d.1 * mid).round() as i32,
+                (node.1 + d.1 * along + d.0 * mid).round() as i32,
+            );
+            if spots.last() != Some(&spot) {
+                spots.push(spot);
+            }
+            if spots.len() >= 40 {
+                break;
+            }
+        }
+        if !spots.is_empty() {
+            plan.sites
+                .entry(exit.branch.way.id)
+                .or_default()
+                .push(Site::Gore {
+                    spots,
+                    dir: approach.dir,
+                    panel: DecalKey::Guide(Box::new(panel)),
+                });
+        }
+    }
+}
+
+/// Centreline cells `back` blocks (give or take `slack`) ahead of the exit along its
+/// approach, the nearest to `back` first. Cells on a way in a tunnel are left out; with
+/// `before_exits`, so is anything past an earlier exit, which the sign would come before.
+fn gantry_spots(
+    approach: &Approach,
+    roads: &[Road],
+    at_node: &HashMap<u64, Vec<(usize, usize)>>,
+    back: f64,
+    slack: f64,
+    before_exits: bool,
+) -> Vec<Spot> {
+    let mut dark: HashSet<u64> = HashSet::new();
+    let mut path = upstream(approach, roads, at_node, back + slack + 2.0, &mut dark);
+    if before_exits {
+        // Cut at the first node behind the exit where another link leaves the road.
+        if let Some(cut) = path.iter().skip(1).position(|(n, way)| {
+            at_node.get(&n.id).is_some_and(|here| {
+                here.iter().any(|&(r, i)| {
+                    let road = &roads[r];
+                    road.way.id != *way
+                        && is_link(road.highway)
+                        && ((i == 0 && road.flow != Flow::Backward)
+                            || (i + 1 == road.way.nodes.len() && road.flow == Flow::Backward))
+                })
+            })
+        }) {
+            path.truncate(cut + 1);
+        }
+    }
+    let cells = cells_along(&path, back + slack + 2.0);
+    let mut spots: Vec<(f64, Spot)> = cells
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, way))| !dark.contains(way))
+        .filter_map(|(k, &((x, z), dir, way))| {
+            let from_exit = k as f64;
+            (from_exit >= back - slack && from_exit <= back + slack).then(|| {
+                (
+                    (from_exit - back).abs(),
+                    Spot {
+                        x,
+                        z,
+                        // `path` runs against traffic, so traffic heads the other way.
+                        dir: (-dir.0, -dir.1),
+                        way,
+                    },
+                )
+            })
+        })
+        .collect();
+    spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    spots.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Nodes from the exit back against traffic along the approach, onto the main road that
+/// leads into it where the approach way starts, about `reach` blocks. Ways in a tunnel
+/// on the way go into `dark`.
+fn upstream<'a>(
+    approach: &Approach<'a>,
+    roads: &'a [Road<'a>],
+    at_node: &HashMap<u64, Vec<(usize, usize)>>,
+    reach: f64,
+    dark: &mut HashSet<u64>,
+) -> Vec<(&'a ProcessedNode, u64)> {
+    let mut out: Vec<(&ProcessedNode, u64)> = Vec::new();
+    let mut way = approach.road.way;
+    let mut index = approach.index;
+    // Against traffic: backwards along the node order when traffic runs forwards.
+    let mut back = !approach.forward;
+    let mut run = 0.0;
+    let mut seen = HashSet::new();
+    loop {
+        if !seen.insert(way.id) {
+            break;
+        }
+        if !way_carries_signs(way) {
+            dark.insert(way.id);
+        }
+        for n in walk(&way.nodes, index, back) {
+            if let Some((last, _)) = out.last() {
+                run += ((n.x - last.x) as f64).hypot((n.z - last.z) as f64);
+                if last.id == n.id {
+                    continue;
+                }
+            }
+            out.push((n, way.id));
+        }
+        if run >= reach {
+            break;
+        }
+        // The way ends: on along the main road feeding into its first node.
+        let Some((end, _)) = out.last() else {
+            break;
+        };
+        let feeder = at_node.get(&end.id).and_then(|here| {
+            here.iter().find(|&&(r, i)| {
+                let road = &roads[r];
+                if road.way.id == way.id || !is_main(road.highway) {
+                    return false;
+                }
+                let last = road.way.nodes.len() - 1;
+                (i == last && road.flow != Flow::Backward)
+                    || (i == 0 && road.flow == Flow::Backward)
+            })
+        });
+        let Some(&(r, i)) = feeder else {
+            break;
+        };
+        way = roads[r].way;
+        index = i;
+        // Against traffic: towards the first node when it flows forward into this one.
+        back = i == 0;
+    }
+    out
+}
+
+// ---------- building ----------
+
+/// Blocks a gantry and its signs are built from.
+const POST: Block = ANDESITE_WALL;
+const CHORD: Block = POLISHED_ANDESITE;
+const LATTICE: Block = IRON_BARS;
+const BOARD: Block = LIGHT_GRAY_CONCRETE;
+/// Free headroom over the road under a gantry's lowest panel, in blocks.
+const CLEARANCE: i32 = 6;
+/// How far past the carriageway's edge a gantry post may stand, over other roadways.
+const POST_REACH: i32 = 26;
+/// Deepest embankment a gantry post reaches down.
+const MAX_POST_DROP: i32 = 12;
+/// Height of the posts under a gore sign.
+const GORE_POSTS: i32 = 2;
+
+/// Item frame facing toward traffic heading `dir`.
+pub(crate) fn facing_against(dir: (f64, f64)) -> i8 {
+    WorldEditor::facing_for_normal(
+        (-dir.0 * 1000.0).round() as i32,
+        (-dir.1 * 1000.0).round() as i32,
+    )
+}
+
+/// Viewer's right for a frame `facing` the viewer, and the offset from a host to its frame.
+pub(crate) fn axes(facing: i8) -> ((i32, i32), (i32, i32)) {
+    match facing {
+        2 => ((-1, 0), (0, -1)),
+        3 => ((1, 0), (0, 1)),
+        4 => ((0, 1), (-1, 0)),
+        _ => ((0, -1), (1, 0)),
+    }
+}
+
+/// Whether a way's cells at grade or on a deck can carry a gantry: not in a tunnel or
+/// under ground.
+/// Writes a sign's block into a cell found open, over any grass or flowers there.
+pub(crate) fn put(editor: &mut WorldEditor, block: Block, x: i32, y: i32, z: i32) {
+    editor.set_block_absolute(block, x, y, z, None, Some(&[]));
+}
+
+/// Whether a sign post may stand at (x, z): off footways, cycle paths, rail beds and sunk
+/// streets as well as the carriageway.
+pub(crate) fn clear_of_ways(editor: &WorldEditor, x: i32, z: i32) -> bool {
+    !editor.on_carriageway(x, z)
+        && !editor.on_mapped_path(x, z)
+        && !editor.on_rail_bed(x, z)
+        && !editor.on_sunk_street(x, z)
+}
+
+pub(crate) fn way_carries_signs(way: &ProcessedWay) -> bool {
+    let tag = |k: &str| way.tags.get(k).map(String::as_str);
+    !(tag("tunnel").is_some_and(|t| t != "no")
+        || tag("covered").is_some_and(|t| t != "no")
+        || tag("location") == Some("underground")
+        || tag("layer")
+            .and_then(|l| l.parse::<i32>().ok())
+            .is_some_and(|l| l < 0))
+}
+
+/// Builds the guide signs `way` owns: in one tile only, at their first spot with room.
+pub fn place_for_way(
+    editor: &mut WorldEditor,
+    way: &ProcessedWay,
+    footprints: &BuildingFootprintBitmap,
+    bridges: &BridgeSurfaceMap,
+) {
+    let Some(ctx) = editor.signage() else {
+        return;
+    };
+    for site in ctx.guide.sites_for(way.id) {
+        match site {
+            Site::Gantry {
+                spots,
+                half,
+                side,
+                panel,
+                tab,
+            } => {
+                let Some(first) = spots.first() else {
+                    continue;
+                };
+                if !editor.owns(first.x, first.z) {
+                    continue;
+                }
+                for spot in spots {
+                    if let Some((x, y, z)) = build_gantry(
+                        editor,
+                        spot,
+                        *half,
+                        *side,
+                        panel,
+                        tab.as_ref(),
+                        footprints,
+                        bridges,
+                    ) {
+                        ctx.note("motorway gantries", x, y, z);
+                        break;
+                    }
+                }
+            }
+            Site::Gore { spots, dir, panel } => {
+                let Some(&(x0, z0)) = spots.first() else {
+                    continue;
+                };
+                if !editor.owns(x0, z0) {
+                    continue;
+                }
+                for &(x, z) in spots {
+                    if let Some((px, py, pz)) =
+                        build_gore(editor, x, z, *dir, panel, footprints, bridges)
+                    {
+                        ctx.note("exit gore signs", px, py, pz);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The surface a spot's road is at: a bridge deck there, else the road's own level.
+fn road_level(editor: &WorldEditor, bridges: &BridgeSurfaceMap, x: i32, z: i32) -> i32 {
+    bridges
+        .deck_y_at(x, z)
+        .unwrap_or_else(|| editor.get_ground_level(x, z))
+}
+
+/// Where a post can stand at (x, z): its footing Y, on the ground or on a bridge's edge.
+fn post_footing(
+    editor: &WorldEditor,
+    footprints: &BuildingFootprintBitmap,
+    bridges: &BridgeSurfaceMap,
+    x: i32,
+    z: i32,
+    road_y: i32,
+    elevated: bool,
+) -> Option<i32> {
+    if !clear_of_ways(editor, x, z) || footprints.contains(x, z) {
+        return None;
+    }
+    // On a deck a post stands on it beside the lanes, or on the parapet at its edge.
+    if let Some(deck) = bridges.deck_y_at(x, z) {
+        return ((deck - road_y).abs() <= 2).then_some(deck);
+    }
+    if let Some((_, curb)) = bridges.nearest_railing(x, z, 0) {
+        return ((curb - road_y).abs() <= 2).then_some(curb);
+    }
+    if editor.is_lc_water(x, z) {
+        return None;
+    }
+    let ground = editor.get_ground_level(x, z);
+    if elevated {
+        // Off a viaduct's edge is the valley floor, which no gantry post reaches down to.
+        return ((ground - road_y).abs() <= 2).then_some(ground);
+    }
+    // A post may reach down an embankment or stand at the top of a cutting.
+    (road_y - ground <= MAX_POST_DROP && ground - road_y < CLEARANCE).then_some(ground)
+}
+
+/// Builds a gantry across the carriageway at `spot`; returns the top-left host of its panel.
+#[allow(clippy::too_many_arguments)]
+fn build_gantry(
+    editor: &mut WorldEditor,
+    spot: &Spot,
+    half: i32,
+    side: Side,
+    panel: &DecalKey,
+    tab: Option<&DecalKey>,
+    footprints: &BuildingFootprintBitmap,
+    bridges: &BridgeSurfaceMap,
+) -> Option<(i32, i32, i32)> {
+    let ctx = editor.signage()?;
+    let entry = ctx.registry.get(panel)?;
+    let tab_entry = tab.and_then(|t| ctx.registry.get(t));
+    let facing = facing_against(spot.dir);
+    let ((rx, rz), (fx, fz)) = axes(facing);
+    let (cols, rows) = (entry.cols as i32, entry.rows as i32);
+    let road_y = road_level(editor, bridges, spot.x, spot.z);
+
+    // The carriageway across the gantry's line: half / cos of its skew to the road.
+    let perp = (-spot.dir.1, spot.dir.0);
+    let cos = (rx as f64 * perp.0 + rz as f64 * perp.1).abs().max(0.5);
+    let reach = (half as f64 / cos).ceil() as i32;
+    // Posts just past the paving on either side, or further out where the shoulder is taken.
+    // Where roadways run side by side the gantry spans them all, as real ones do.
+    let elevated = bridges.deck_y_at(spot.x, spot.z).is_some();
+    let mut posts: Vec<(i32, i32, i32, i32)> = Vec::new();
+    for sign in [-1, 1] {
+        let found = (reach..=reach + POST_REACH).find_map(|k| {
+            let (px, pz) = (spot.x + rx * k * sign - fx, spot.z + rz * k * sign - fz);
+            post_footing(editor, footprints, bridges, px, pz, road_y, elevated)
+                .map(|g| (px, pz, g, k * sign))
+        });
+        posts.push(found?);
+    }
+    let (left, right) = (posts[0], posts[1]);
+    // Columns along the viewer's right axis, from the left post's offset to the right's.
+    let (lo, hi) = (left.3, right.3);
+    let span = hi - lo - 1;
+    if cols > span {
+        return None;
+    }
+    // Over the lanes on the exit's side, kept between the posts.
+    let traffic_right = (-spot.dir.1, spot.dir.0);
+    let exit_toward = {
+        let along = rx as f64 * traffic_right.0 + rz as f64 * traffic_right.1;
+        let toward_right = (along > 0.0) == (side == Side::Right);
+        if toward_right {
+            1
+        } else {
+            -1
+        }
+    };
+    let centre = exit_toward * reach / 2;
+    let start = (centre - (cols - 1) / 2).clamp(lo + 1, hi - cols);
+    let bottom = road_y + CLEARANCE;
+    let top = bottom + rows - 1;
+    let tab_rows = i32::from(tab_entry.is_some());
+    let beam = top + tab_rows + 1;
+    if beam - road_y > 24 {
+        return None;
+    }
+    let host = |c: i32| (spot.x + rx * c, spot.z + rz * c);
+    let behind = |c: i32| (spot.x + rx * c - fx, spot.z + rz * c - fz);
+
+    // Room: free cells for the panel, its frames, the truss behind and the posts.
+    let tab_cols = tab_entry.map_or(0, |e| e.cols as i32);
+    let tab_start = if exit_toward > 0 {
+        start + cols - tab_cols
+    } else {
+        start
+    };
+    if tab_cols > 0 && (tab_start < lo + 1 || tab_start + tab_cols - 1 > hi - 1) {
+        return None;
+    }
+    let mut needed: Vec<(i32, i32, i32)> = Vec::new();
+    for c in start..start + cols {
+        let (hx, hz) = host(c);
+        for y in bottom..=top {
+            needed.push((hx, y, hz));
+            needed.push((hx + fx, y, hz + fz));
+        }
+    }
+    for c in tab_start..tab_start + tab_cols {
+        let (hx, hz) = host(c);
+        needed.push((hx, top + 1, hz));
+        needed.push((hx + fx, top + 1, hz + fz));
+    }
+    for c in lo..=hi {
+        let (bx, bz) = behind(c);
+        needed.push((bx, bottom, bz));
+        needed.push((bx, beam, bz));
+    }
+    // The cell right over a post's footing may hold a bridge's parapet, which the post
+    // takes the place of.
+    for &(px, pz, footing, _) in &[left, right] {
+        for y in footing + 2..=beam {
+            needed.push((px, y, pz));
+        }
+    }
+    let road_cells: Vec<(i32, i32)> = (lo..=hi).map(host).chain((lo..=hi).map(behind)).collect();
+    // A deck or roof over the gantry's line, built or yet to be, leaves no room.
+    if road_cells.iter().any(|&(x, z)| {
+        bridges
+            .deck_y_at(x, z)
+            .is_some_and(|d| d > road_y + 1 && d <= beam + 2)
+            || footprints.contains(x, z)
+    }) {
+        return None;
+    }
+    if needed
+        .iter()
+        .any(|&(x, y, z)| !editor.in_bounds(x, z) || !editor.cell_open_at(x, y, z))
+    {
+        return None;
+    }
+
+    // Nothing is built unless the panel will hang on it.
+    let (ax, az) = host(start);
+    if !editor.decal_panel_fits(ax, top, az, facing, panel) {
+        return None;
+    }
+    let (tx, tz) = host(tab_start);
+    let tab = tab.filter(|t| tab_cols > 0 && editor.decal_panel_fits(tx, top + 1, tz, facing, t));
+
+    // The truss: posts up to the beam, a chord under and over, iron lattice between.
+    for &(px, pz, footing, _) in &[left, right] {
+        for y in footing + 1..beam {
+            put(editor, POST, px, y, pz);
+        }
+        put(editor, CHORD, px, beam, pz);
+    }
+    for c in lo + 1..hi {
+        let (bx, bz) = behind(c);
+        put(editor, CHORD, bx, beam, bz);
+        put(editor, CHORD, bx, bottom, bz);
+        for y in bottom + 1..beam {
+            if editor.cell_open_at(bx, y, bz) {
+                put(editor, LATTICE, bx, y, bz);
+            }
+        }
+    }
+    // The panel's backing, then the panel on it facing traffic.
+    for c in start..start + cols {
+        let (hx, hz) = host(c);
+        for y in bottom..=top {
+            put(editor, BOARD, hx, y, hz);
+        }
+    }
+    if !editor.place_decal_panel(ax, top, az, facing, panel, false, true) {
+        return None;
+    }
+    if let Some(tab) = tab {
+        for c in tab_start..tab_start + tab_cols {
+            let (hx, hz) = host(c);
+            put(editor, BOARD, hx, top + 1, hz);
+        }
+        editor.place_decal_panel(tx, top + 1, tz, facing, tab, false, true);
+    }
+    Some((ax, top, az))
+}
+
+/// Builds the sign in the gore at (x, z) on posts, facing traffic heading `dir`.
+fn build_gore(
+    editor: &mut WorldEditor,
+    x: i32,
+    z: i32,
+    dir: (f64, f64),
+    panel: &DecalKey,
+    footprints: &BuildingFootprintBitmap,
+    bridges: &BridgeSurfaceMap,
+) -> Option<(i32, i32, i32)> {
+    let ctx = editor.signage()?;
+    let entry = ctx.registry.get(panel)?;
+    let facing = facing_against(dir);
+    let ((rx, rz), (fx, fz)) = axes(facing);
+    let (cols, rows) = (entry.cols as i32, entry.rows as i32);
+    let start = -(cols - 1) / 2;
+    let columns: Vec<(i32, i32)> = (start..start + cols)
+        .map(|c| (x + rx * c, z + rz * c))
+        .collect();
+    // The whole sign and the cells in front of it stand off every road, at grade.
+    let ground = editor.get_ground_level(x, z);
+    for &(cx, cz) in &columns {
+        for (px, pz) in [(cx, cz), (cx + fx, cz + fz)] {
+            if !editor.in_bounds(px, pz)
+                || !clear_of_ways(editor, px, pz)
+                || footprints.contains(px, pz)
+                || bridges.contains(px, pz)
+                || editor.is_lc_water(px, pz)
+                || (editor.get_ground_level(px, pz) - ground).abs() > 2
+            {
+                return None;
+            }
+        }
+    }
+    let bottom = ground + GORE_POSTS + 1;
+    let top = bottom + rows - 1;
+    let posts = [columns[0], columns[columns.len() - 1]];
+    for &(cx, cz) in &columns {
+        for y in bottom..=top {
+            if !editor.cell_open_at(cx, y, cz) || !editor.cell_open_at(cx + fx, y, cz + fz) {
+                return None;
+            }
+        }
+    }
+    for &(px, pz) in &posts {
+        for y in ground + 1..bottom {
+            if !editor.cell_open_at(px, y, pz) {
+                return None;
+            }
+        }
+    }
+    let (ax, az) = columns[0];
+    if !editor.decal_panel_fits(ax, top, az, facing, panel) {
+        return None;
+    }
+    for &(px, pz) in &posts {
+        for y in ground + 1..bottom {
+            put(editor, POST, px, y, pz);
+        }
+    }
+    for &(cx, cz) in &columns {
+        for y in bottom..=top {
+            put(editor, BOARD, cx, y, cz);
+        }
+    }
+    editor
+        .place_decal_panel(ax, top, az, facing, panel, false, true)
+        .then_some((ax, top, az))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordinate_system::cartesian::XZBBox;
+    use crate::element_processing::building_test_support::{tag_map, test_editor};
+    use crate::element_processing::signage::SignageContext;
+    use std::sync::Arc;
+
+    fn node(id: u64, x: i32, z: i32, tags: &[(&str, &str)]) -> ProcessedNode {
+        ProcessedNode {
+            id,
+            tags: tag_map(tags).into(),
+            x,
+            z,
+        }
+    }
+
+    fn way(id: u64, nodes: Vec<ProcessedNode>, tags: &[(&str, &str)]) -> ProcessedElement {
+        ProcessedElement::Way(ProcessedWay {
+            id,
+            nodes,
+            tags: tag_map(tags),
+        })
+    }
+
+    fn us() -> Style {
+        Style::for_country(Some("US"), false)
+    }
+
+    /// A northbound motorway along x = 100 from z = 600 to 0, exit 14E leaving to the right
+    /// (east) at z = 300 onto a ramp with `ramp_tags`; a two-way street at the ramp's end.
+    fn interchange(
+        motorway_tags: &[(&str, &str)],
+        ramp_tags: &[(&str, &str)],
+    ) -> Vec<ProcessedElement> {
+        let junction = node(
+            2,
+            100,
+            300,
+            &[("highway", "motorway_junction"), ("ref", "14E")],
+        );
+        vec![
+            way(
+                10,
+                vec![
+                    node(1, 100, 600, &[]),
+                    junction.clone(),
+                    node(3, 100, 0, &[]),
+                ],
+                motorway_tags,
+            ),
+            way(
+                11,
+                vec![junction, node(4, 130, 220, &[]), node(5, 170, 140, &[])],
+                ramp_tags,
+            ),
+            way(
+                12,
+                vec![node(5, 170, 140, &[]), node(6, 300, 140, &[])],
+                &[
+                    ("highway", "primary"),
+                    ("name", "Main Street"),
+                    ("ref", "US 41"),
+                ],
+            ),
+        ]
+    }
+
+    fn panel_text(key: &DecalKey) -> String {
+        format!("{key:?}")
+    }
+
+    #[test]
+    fn cardinal_directions_come_off_route_numbers() {
+        assert_eq!(
+            split_cardinal("I 95 North"),
+            ("I 95", Some("NORTH".to_string()))
+        );
+        assert_eq!(
+            split_cardinal("US-1 S"),
+            ("US-1", Some("SOUTH".to_string()))
+        );
+        assert_eq!(split_cardinal("A 2"), ("A 2", None));
+        assert_eq!(split_cardinal("M25"), ("M25", None));
+    }
+
+    #[test]
+    fn countries_pick_their_colours_and_layouts() {
+        let s = |c| Style::for_country(Some(c), false);
+        assert_eq!(
+            (s("US").layout, s("US").motorway),
+            (Layout::NorthAmerica, Tint::Green)
+        );
+        assert_eq!(
+            (s("DE").layout, s("DE").motorway, s("DE").trunk),
+            (Layout::Europe, Tint::Blue, Tint::Yellow)
+        );
+        assert_eq!(s("IT").motorway, Tint::Green);
+        assert_eq!(s("CH").motorway, Tint::Green);
+        assert_eq!(
+            (s("GB").layout, s("GB").motorway, s("GB").trunk),
+            (Layout::Britain, Tint::Blue, Tint::Green)
+        );
+        assert_eq!(s("JP").motorway, Tint::Green);
+        assert!(s("GB").drives_on_left && s("JP").drives_on_left && s("AU").drives_on_left);
+        assert!(!s("DE").drives_on_left && !s("US").drives_on_left);
+        // At sea: plain green, the most common.
+        assert_eq!(Style::for_country(None, false).motorway, Tint::Green);
+    }
+
+    #[test]
+    fn route_numbers_get_their_country_s_marks() {
+        let mark = |c, r: &str| Style::for_country(Some(c), false).mark(r).map(|(m, _)| m);
+        assert_eq!(mark("US", "I 95"), Some(Mark::Interstate("95".into())));
+        assert_eq!(mark("US", "US 1"), Some(Mark::UsRoute("1".into())));
+        assert_eq!(mark("US", "SR 528"), Some(Mark::Oval("528".into())));
+        let plate = |t: &str, bg, fg| {
+            Some(Mark::Plate {
+                text: t.into(),
+                bg,
+                fg,
+            })
+        };
+        assert_eq!(mark("DE", "A 7"), plate("A 7", Tint::Blue, Tint::White));
+        assert_eq!(mark("DE", "B 3"), plate("B 3", Tint::Yellow, Tint::Black));
+        assert_eq!(mark("DE", "E 45"), plate("E 45", Tint::Green, Tint::White));
+        assert_eq!(mark("FR", "A 6"), plate("A 6", Tint::Red, Tint::White));
+        assert_eq!(
+            mark("NL", "N 271"),
+            plate("N 271", Tint::Yellow, Tint::Black)
+        );
+        assert_eq!(mark("GB", "M25"), plate("M25", Tint::Blue, Tint::White));
+        assert_eq!(mark("GB", "A40"), plate("A40", Tint::Green, Tint::Yellow));
+        // German state roads are not signed with a number.
+        assert_eq!(mark("DE", "L 123"), None);
+        assert_eq!(mark("US", "東京"), None);
+    }
+
+    #[test]
+    fn an_exit_gets_a_gantry_ahead_of_it_and_a_sign_in_its_gore() {
+        let elements = interchange(
+            &[("highway", "motorway"), ("oneway", "yes"), ("lanes", "3")],
+            &[
+                ("highway", "motorway_link"),
+                ("destination", "Tampa;Port Manatee"),
+                ("destination:ref", "US 41 North"),
+            ],
+        );
+        let plan = plan(&elements, us(), 1.0);
+        let gantries: Vec<_> = plan
+            .all()
+            .filter_map(|(w, s)| match s {
+                Site::Gantry {
+                    spots,
+                    side,
+                    panel,
+                    tab,
+                    ..
+                } => Some((*w, spots, *side, panel, tab)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            gantries.len(),
+            1,
+            "no advance sign fits 300 blocks: {gantries:?}"
+        );
+        let (owner, spots, side, panel, tab) = &gantries[0];
+        assert_eq!(*owner, 10);
+        assert_eq!(*side, Side::Right);
+        // The preferred spot stands 45 blocks before the exit, traffic heading north.
+        assert_eq!((spots[0].x, spots[0].z), (100, 345));
+        assert!(spots[0].dir.1 < -0.99);
+        let text = panel_text(panel);
+        assert!(
+            text.contains("Tampa") && text.contains("Port Manatee"),
+            "{text}"
+        );
+        assert!(
+            text.contains("UsRoute(\"41\")") && text.contains("NORTH"),
+            "{text}"
+        );
+        assert!(tab.as_ref().is_some_and(|t| panel_text(t).contains("14E")));
+        let gores: Vec<_> = plan
+            .all()
+            .filter_map(|(w, s)| match s {
+                Site::Gore { spots, dir, .. } => Some((*w, spots, *dir)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gores.len(), 1);
+        let (owner, spots, dir) = &gores[0];
+        assert_eq!(*owner, 11);
+        assert!(dir.1 < -0.99);
+        // Between the carriageway and the ramp, east of the motorway and short of the ramp.
+        let (x, z) = spots[0];
+        assert!(x > 104 && z < 300, "{spots:?}");
+    }
+
+    #[test]
+    fn an_untagged_exit_names_the_road_it_leads_to() {
+        let elements = interchange(&[("highway", "motorway")], &[("highway", "motorway_link")]);
+        let plan = plan(&elements, us(), 1.0);
+        let panel = plan
+            .all()
+            .find_map(|(_, s)| match s {
+                Site::Gantry { panel, .. } => Some(panel_text(panel)),
+                _ => None,
+            })
+            .expect("a gantry");
+        assert!(
+            panel.contains("Main Street") && panel.contains("UsRoute(\"41\")"),
+            "{panel}"
+        );
+    }
+
+    #[test]
+    fn a_long_approach_gets_an_advance_sign_with_the_distance() {
+        let mut elements = interchange(
+            &[("highway", "motorway")],
+            &[("highway", "motorway_link"), ("destination", "Gennep")],
+        );
+        // Lengthen the approach to 900 blocks.
+        if let ProcessedElement::Way(w) = &mut elements[0] {
+            w.nodes[0].z = 1200;
+        }
+        let nl = Style::for_country(Some("NL"), false);
+        let plan = plan(&elements, nl, 1.0);
+        let texts: Vec<String> = plan
+            .all()
+            .filter_map(|(_, s)| match s {
+                Site::Gantry { panel, spots, .. } => {
+                    Some(format!("{} @{}", panel_text(panel), spots[0].z))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 2, "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Advance(\"500 m\")") && t.ends_with("@800")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn exits_off_two_way_roads_only_leave_to_the_near_side() {
+        // A two-way trunk along x; a link leaving to the north-east at x = 100.
+        let junction = node(2, 100, 300, &[]);
+        let elements = vec![
+            way(
+                10,
+                vec![
+                    node(1, 0, 300, &[]),
+                    junction.clone(),
+                    node(3, 400, 300, &[]),
+                ],
+                &[("highway", "trunk"), ("motorroad", "yes")],
+            ),
+            way(
+                11,
+                vec![junction, node(4, 160, 270, &[]), node(5, 220, 240, &[])],
+                &[
+                    ("highway", "trunk_link"),
+                    ("oneway", "yes"),
+                    ("destination", "Leeds"),
+                ],
+            ),
+        ];
+        // Driving on the right, eastbound traffic has the north side on its left: no exit.
+        let right = plan(&elements, Style::for_country(Some("DE"), false), 1.0);
+        assert!(right.all().next().is_none());
+        // Driving on the left, it is the near side.
+        let left = plan(&elements, Style::for_country(Some("GB"), true), 1.0);
+        assert!(left.all().any(|(_, s)| matches!(
+            s,
+            Site::Gantry {
+                side: Side::Left,
+                ..
+            }
+        )));
+        // Without the motorroad tag the link is a slip lane at a junction, not an exit.
+        let mut at_grade = elements.clone();
+        if let ProcessedElement::Way(w) = &mut at_grade[0] {
+            w.tags.remove("motorroad");
+        }
+        let left = plan(&at_grade, Style::for_country(Some("GB"), true), 1.0);
+        assert!(left.all().next().is_none());
+    }
+
+    #[test]
+    fn advance_signs_reach_back_onto_the_way_feeding_the_approach() {
+        // The motorway split 300 blocks before the exit, as it is at bridges.
+        let split = node(7, 100, 600, &[]);
+        let mut elements = interchange(
+            &[("highway", "motorway")],
+            &[("highway", "motorway_link"), ("destination", "Gennep")],
+        );
+        if let ProcessedElement::Way(w) = &mut elements[0] {
+            w.nodes[0] = split.clone();
+        }
+        elements.push(way(
+            13,
+            vec![node(8, 100, 1300, &[]), split],
+            &[("highway", "motorway")],
+        ));
+        let nl = Style::for_country(Some("NL"), false);
+        let advance: Vec<(u64, i32)> = plan(&elements, nl, 1.0)
+            .all()
+            .filter_map(|(w, s)| match s {
+                Site::Gantry {
+                    panel: DecalKey::Guide(p),
+                    spots,
+                    ..
+                } if p.is_advance() => Some((*w, spots[0].z)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(advance.len(), 1, "{advance:?}");
+        let (owner, z) = advance[0];
+        assert_eq!(owner, 13, "on the feeding way, which builds it");
+        assert!((1295..=1300).contains(&z), "1000 m back: {z}");
+    }
+
+    #[test]
+    fn the_country_decides_the_driving_side_where_it_is_known() {
+        // Busan lies in the coarse box drawn for Japan, but Korea drives on the right.
+        assert!(!Style::at(35.1, 129.04).drives_on_left);
+        assert!(Style::at(35.68, 139.76).drives_on_left);
+        // Hong Kong and Macau are too small for the borders, and drive on the left.
+        assert!(Style::at(22.32, 114.17).drives_on_left);
+        assert!(Style::at(22.19, 113.55).drives_on_left);
+        assert!(!Style::at(23.13, 113.26).drives_on_left);
+        // Next door in Zhuhai and Shenzhen they drive on the right.
+        assert!(!Style::at(22.27, 113.57).drives_on_left);
+        assert!(!Style::at(22.54, 114.05).drives_on_left);
+        assert!(Style::for_country(Some("SZ"), false).drives_on_left);
+    }
+
+    #[test]
+    fn no_gantry_stands_in_a_tunnel() {
+        let elements = interchange(
+            &[("highway", "motorway"), ("tunnel", "yes")],
+            &[("highway", "motorway_link"), ("destination", "Tampa")],
+        );
+        let plan = plan(&elements, us(), 1.0);
+        assert!(!plan.all().any(|(_, s)| matches!(s, Site::Gantry { .. })));
+    }
+
+    /// A 3-lane carriageway along z at x = 92..=108, ground 0, and a gantry site over it.
+    fn gantry_world(xzbbox: &XZBBox) -> (WorldEditor<'_>, Site) {
+        let mut editor = test_editor(xzbbox);
+        let mut carriageway = crate::floodfill_cache::CoordinateBitmap::new(xzbbox);
+        for z in 0..128 {
+            for x in 92..=108 {
+                carriageway.set(x, z);
+            }
+        }
+        editor.set_carriageway(Arc::new(carriageway));
+        let panel = DecalKey::Guide(Box::new(
+            GuidePanel::new(
+                Layout::NorthAmerica,
+                Tint::Green,
+                Kind::Direction,
+                Side::Right,
+                None,
+                Vec::new(),
+                vec![Line {
+                    text: "Tampa".into(),
+                    tint: None,
+                }],
+            )
+            .unwrap(),
+        ));
+        let site = Site::Gantry {
+            spots: vec![Spot {
+                x: 100,
+                z: 64,
+                dir: (0.0, -1.0),
+                way: 10,
+            }],
+            half: 8,
+            side: Side::Right,
+            panel: panel.clone(),
+            tab: None,
+        };
+        let mut ctx = SignageContext::with_keys(vec![panel]);
+        ctx.guide.sites.insert(10, vec![site.clone()]);
+        editor.set_map_decals(true);
+        editor.set_signage(Arc::new(ctx));
+        (editor, site)
+    }
+
+    fn motorway_way() -> ProcessedWay {
+        ProcessedWay {
+            id: 10,
+            nodes: vec![node(1, 100, 127, &[]), node(3, 100, 0, &[])],
+            tags: tag_map(&[("highway", "motorway")]),
+        }
+    }
+
+    #[test]
+    fn a_gantry_spans_the_carriageway_and_its_panel_faces_traffic() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 128.0).unwrap();
+        let (mut editor, _) = gantry_world(&xzbbox);
+        let empty = crate::floodfill_cache::CoordinateBitmap::new_empty();
+        place_for_way(
+            &mut editor,
+            &motorway_way(),
+            &empty,
+            &BridgeSurfaceMap::empty(),
+        );
+        let frames = editor.item_frames();
+        assert!(!frames.is_empty());
+        // Northbound traffic reads it from the south: frames on the south face, z = 65, and
+        // CLEARANCE over the road, over the eastern (exit) half of the carriageway.
+        for f in &frames {
+            assert_eq!(f.z, 65, "{f:?}");
+            assert!(f.y >= CLEARANCE, "{f:?}");
+            assert!((92..=108).contains(&f.x), "{f:?}");
+        }
+        let mean_x = frames.iter().map(|f| f.x).sum::<i32>() as f64 / frames.len() as f64;
+        assert!(mean_x > 100.0, "over the exit's side: {mean_x}");
+        // Posts stand off the paving, one each side, behind the panel.
+        let post_at = |x: i32| editor.get_block_absolute(x, 2, 63) == Some(POST);
+        assert!((80..92).any(post_at) && (109..120).any(post_at));
+        assert!(!(92..=108).any(post_at));
+    }
+
+    #[test]
+    fn a_gantry_on_a_viaduct_stands_on_the_deck_not_the_valley_floor() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 128.0).unwrap();
+        let (mut editor, _) = gantry_world(&xzbbox);
+        let empty = crate::floodfill_cache::CoordinateBitmap::new_empty();
+        // A deck at Y 20 over the carriageway only: nothing beside it to stand on.
+        let mut bridges = BridgeSurfaceMap::empty();
+        for z in 0..128 {
+            for x in 92..=108 {
+                bridges.insert_deck(x, z, 20);
+            }
+        }
+        place_for_way(&mut editor, &motorway_way(), &empty, &bridges);
+        assert!(
+            editor.item_frames().is_empty(),
+            "no posts down to the ground 20 below"
+        );
+        // With two blocks of deck past each kerb the posts stand on it.
+        for z in 0..128 {
+            for x in [89, 90, 91, 109, 110, 111] {
+                bridges.insert_deck(x, z, 20);
+            }
+        }
+        let (mut editor, _) = gantry_world(&xzbbox);
+        place_for_way(&mut editor, &motorway_way(), &empty, &bridges);
+        let frames = editor.item_frames();
+        assert!(!frames.is_empty());
+        assert!(frames.iter().all(|f| f.y >= 20 + CLEARANCE), "{frames:?}");
+    }
+
+    #[test]
+    fn a_gantry_is_built_once_by_the_tile_that_owns_its_spot() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 128.0).unwrap();
+        let (mut editor, _) = gantry_world(&xzbbox);
+        editor.set_strict_bounds(0, 0, 99, 127);
+        let empty = crate::floodfill_cache::CoordinateBitmap::new_empty();
+        place_for_way(
+            &mut editor,
+            &motorway_way(),
+            &empty,
+            &BridgeSurfaceMap::empty(),
+        );
+        assert!(
+            editor.item_frames().is_empty(),
+            "spot at x = 100 is the next tile's"
+        );
+    }
+}

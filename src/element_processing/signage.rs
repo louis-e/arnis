@@ -60,6 +60,10 @@ pub struct SignageContext {
     pub node_headings: HashMap<u64, NodeSignHeading>,
     /// Level crossing node -> where it is and the headings of the tracks over it.
     pub crossing_rails: HashMap<u64, CrossingRails>,
+    /// Motorway guide signs at exits, by the way that builds them.
+    pub guide: crate::element_processing::guide_signs::GuidePlan,
+    /// Town entrance signs, by the way they stand on.
+    pub town: crate::element_processing::town_signs::TownPlan,
     pub scale: f64,
     /// Placement tally for the end-of-run summary.
     report: Mutex<PlacementReport>,
@@ -82,6 +86,8 @@ impl SignageContext {
             intersections: IntersectionIndex::new(),
             node_headings: HashMap::new(),
             crossing_rails: HashMap::new(),
+            guide: Default::default(),
+            town: Default::default(),
             scale: 1.0,
             report: Mutex::new(PlacementReport::new()),
         }
@@ -976,6 +982,9 @@ pub(crate) fn place_platform_name(
 /// Tile budget for one world. Each tile is two map files on disk, so a whole city's worth
 /// of shop names would bury the save directory.
 const MAX_DECAL_TILES: u32 = 30_000;
+/// Motorway and town signs' shares on top of that, so a large map does not double it.
+const MAX_GUIDE_TILES: u32 = 4_000;
+const MAX_TOWN_TILES: u32 = 4_000;
 
 /// Drops building signage, the bulk of the keys and the least missed, until the registry
 /// fits the budget. Infrastructure signage is kept.
@@ -1013,6 +1022,8 @@ pub fn build_context(
     llbbox: LLBBox,
     first_map_id: i32,
     piste_region: SignRegion,
+    guide_style: crate::element_processing::guide_signs::Style,
+    bounds: &crate::coordinate_system::cartesian::XZBBox,
 ) -> Option<SignageContext> {
     let level = args.signage;
     if !level.enabled() {
@@ -1036,6 +1047,14 @@ pub fn build_context(
         ));
     }
     drop_keys_over_budget(&mut keys);
+    // Infrastructure, so added past the budget's cut like the street blades.
+    let mut guide = crate::element_processing::guide_signs::plan(elements, guide_style, args.scale);
+    guide.trim(MAX_GUIDE_TILES);
+    keys.extend(guide.keys());
+    let mut town =
+        crate::element_processing::town_signs::plan(elements, guide_style, args.scale, bounds);
+    town.trim(MAX_TOWN_TILES);
+    keys.extend(town.keys());
     for post in intersections.values() {
         for blade in &post.blades {
             keys.insert(DecalKey::text(
@@ -1053,6 +1072,8 @@ pub fn build_context(
         intersections,
         node_headings,
         crossing_rails,
+        guide,
+        town,
         scale: args.scale,
         report: Mutex::new(PlacementReport::new()),
     })
@@ -1076,7 +1097,7 @@ fn facing_for_dir(dx: f64, dz: f64) -> i8 {
 }
 
 /// Opposite wall-facing.
-fn opposite(facing: i8) -> i8 {
+pub(crate) fn opposite(facing: i8) -> i8 {
     match facing {
         2 => 3,
         3 => 2,
@@ -2494,7 +2515,16 @@ mod tests {
         let args = Args::parse_from(["arnis", "--bbox", "47.41,12.34,47.44,12.39"]);
         // A piece in the Alps of a job whose region is North America's.
         let piece = LLBBox::new(47.41, 12.34, 47.44, 12.39).unwrap();
-        let ctx = build_context(&[run], &args, piece, 1, SignRegion::NorthAmerica).unwrap();
+        let ctx = build_context(
+            &[run],
+            &args,
+            piece,
+            1,
+            SignRegion::NorthAmerica,
+            crate::element_processing::guide_signs::Style::at(47.42, 12.36),
+            &XZBBox::rect_from_xz_lengths(256.0, 256.0).unwrap(),
+        )
+        .unwrap();
         let board = DecalKey::PisteBoard {
             mark: PisteMark::Symbol(PisteSymbol::GreenCircle),
             number: String::new(),
