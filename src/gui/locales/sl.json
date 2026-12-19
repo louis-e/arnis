@@ -938,5 +938,11 @@
   "lidar_over_limit": "Laserski podatki izpuščeni: območje potrebuje približno {mb} MB, več kot Omejitev prenosa ({limit} MB). Povečajte jo v Nastavitve prilagajanja > Napredno > Laserski podatki.",
   "lowered_streets": "Znižane ulice",
   "lowered_streets_desc": "Mestne ulice so blok nižje od pločnika, z robnikom.",
-  "lowered_streets_tip": "V naseljih so ulice s pločniki blok nižje od pločnika in obrobljene s kamnitim robnikom. Uvozi, parkirišča, mostovi in podeželske ceste ostanejo v ravnini."
+  "lowered_streets_tip": "V naseljih so ulice s pločniki blok nižje od pločnika in obrobljene s kamnitim robnikom. Uvozi, parkirišča, mostovi in podeželske ceste ostanejo v ravnini.",
+  "flood_level": "Raven poplave",
+  "flood_level_desc": "Dvigne reke, jezera in morje, da so nizka tla pod vodo.",
+  "flood_level_tip": "Ustvari poplavljen svet: reke, jezera in morje stojijo toliko metrov višje in zalijejo nizka tla okoli njih, tudi stavbe. Grebeni in nasipi zdržijo, dokler jih voda ne preplavi.",
+  "flood_level_off": "Izklop",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Raven poplave: tu ni dovolj velike reke, jezera ali morja, iz katerega bi voda narasla, zato svet ostane suh."
 }

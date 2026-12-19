@@ -938,5 +938,11 @@
   "lidar_over_limit": "Dados a laser ignorados: a área precisa de cerca de {mb} MB, mais que o Limite de download de {limit} MB. Aumente em Configurações de personalização > Avançado > Dados a laser.",
   "lowered_streets": "Ruas rebaixadas",
   "lowered_streets_desc": "As ruas da cidade ficam um bloco abaixo da calçada, com meio-fio.",
-  "lowered_streets_tip": "Em áreas urbanas, ruas com calçada ficam um bloco abaixo dela, com meio-fio de pedra. Entradas de garagem, estacionamentos, pontes e estradas rurais ficam no mesmo nível."
+  "lowered_streets_tip": "Em áreas urbanas, ruas com calçada ficam um bloco abaixo dela, com meio-fio de pedra. Entradas de garagem, estacionamentos, pontes e estradas rurais ficam no mesmo nível.",
+  "flood_level": "Nível de enchente",
+  "flood_level_desc": "Eleva rios, lagos e o mar para que as terras baixas fiquem debaixo d'água.",
+  "flood_level_tip": "Cria o mundo alagado: rios, lagos e o mar ficam esta quantidade de metros mais altos e enchem as terras baixas ao redor, prédios também. Morros e diques seguram até a água passar por cima.",
+  "flood_level_off": "Desligado",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Nível de enchente: não há rio, lago ou mar grande o bastante aqui para subir, então o mundo fica seco."
 }

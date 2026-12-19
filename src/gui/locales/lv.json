@@ -938,5 +938,11 @@
   "lidar_over_limit": "Lāzera dati izlaisti: apgabalam vajag ap {mb} MB, vairāk nekā Lejupielādes limits ({limit} MB). Palieliniet to: Personalizācijas iestatījumi > Papildu > Lāzera dati.",
   "lowered_streets": "Pazeminātas ielas",
   "lowered_streets_desc": "Pilsētas ielas ir bloku zemāk par ietvi, ar apmali.",
-  "lowered_streets_tip": "Apbūvētās vietās ielas ar ietvēm ir bloku zemāk par ietvi, ar akmens apmali. Iebrauktuves, stāvvietas, tilti un lauku ceļi paliek vienā līmenī."
+  "lowered_streets_tip": "Apbūvētās vietās ielas ar ietvēm ir bloku zemāk par ietvi, ar akmens apmali. Iebrauktuves, stāvvietas, tilti un lauku ceļi paliek vienā līmenī.",
+  "flood_level": "Plūdu līmenis",
+  "flood_level_desc": "Paceļ upes, ezerus un jūru, lai zemās vietas nonāktu zem ūdens.",
+  "flood_level_tip": "Izveido appludinātu pasauli: upes, ezeri un jūra paceļas par tik metriem un appludina apkārtējās zemās vietas, arī ēkas. Pakalni un dambji notur ūdeni, līdz tas pārplūst pāri.",
+  "flood_level_off": "Izslēgts",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Plūdu līmenis: šeit nav pietiekami lielas upes, ezera vai jūras, no kuras ūdens varētu celties, tāpēc pasaule paliek sausa."
 }

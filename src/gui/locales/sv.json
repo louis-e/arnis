@@ -938,5 +938,11 @@
   "lidar_over_limit": "Laserdata hoppades över: området behöver omkring {mb} MB, mer än Nedladdningsgräns på {limit} MB. Höj den under Anpassningsinställningar > Avancerat > Laserdata.",
   "lowered_streets": "Sänkta gator",
   "lowered_streets_desc": "Gatorna i stan ligger ett block under trottoaren, med kantsten.",
-  "lowered_streets_tip": "I bebyggda områden ligger gator med trottoar ett block lägre än trottoaren, med kantsten. Infarter, parkeringar, broar och landsvägar förblir plana."
+  "lowered_streets_tip": "I bebyggda områden ligger gator med trottoar ett block lägre än trottoaren, med kantsten. Infarter, parkeringar, broar och landsvägar förblir plana.",
+  "flood_level": "Översvämningsnivå",
+  "flood_level_desc": "Höjer floder, sjöar och havet så att låglandet hamnar under vatten.",
+  "flood_level_tip": "Bygger världen översvämmad: floder, sjöar och havet står så många meter högre och fyller den låga marken runt dem, även byggnader. Åsar och vallar håller tills vattnet går över dem.",
+  "flood_level_off": "Av",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Översvämningsnivå: här finns ingen flod, sjö eller hav som är stort nog att stiga från, så världen förblir torr."
 }

@@ -996,6 +996,38 @@ impl Drop for AbortOnPanic<'_> {
 /// tiles in flight rather than the area, so it is the default whatever the machine has free;
 /// that also keeps the output from depending on free RAM. `ARNIS_STREAM_TO_DISK=0` keeps the
 /// whole world resident instead.
+/// The status message for a flood with no water to rise from; the window says it in the
+/// user's language.
+pub const FLOOD_DRY: &str = "flood_dry";
+
+/// Works out a `--flood-level` flood for the area and hands it to the editor, or says why the
+/// world stays dry.
+fn set_up_flood(
+    editor: &mut WorldEditor,
+    ground: &Ground,
+    water: &CoordinateBitmap,
+    xzbbox: &XZBBox,
+    args: &Args,
+) {
+    let metres = args.flood_level;
+    match crate::flood::FloodMap::build(ground, water, xzbbox, metres) {
+        Some(map) => {
+            // A column is 1 / scale metres on a side.
+            let km2 = map.wet_columns() as f64 / (args.scale * args.scale) / 1e6;
+            let blocks = map.levels();
+            let plural = if blocks == 1 { "" } else { "s" };
+            println!(
+                "  Flooding the area {metres} m ({blocks} block{plural}) above its water: about {km2:.2} km² under water."
+            );
+            editor.set_flood(Arc::new(map));
+        }
+        None => {
+            println!("  Flood level: no river, lake or sea here is large enough to rise from, so the world stays dry.");
+            crate::progress::emit_gui_progress_update(crate::progress::MESSAGE_ONLY, FLOOD_DRY);
+        }
+    }
+}
+
 fn should_stream_to_disk() -> bool {
     std::env::var("ARNIS_STREAM_TO_DISK").ok().as_deref() != Some("0")
 }
@@ -1627,6 +1659,11 @@ pub fn generate_world_with_options(
     // And the water it stops at, block for block.
     let water_areas = Arc::new(flood_fill_cache.collect_water_areas(&elements, &clip_bbox));
     editor.set_water_areas(Arc::clone(&water_areas));
+    // A flooded world: where the water reaches is worked out from the terrain now, before any
+    // region can be written, and each region takes its water as it is.
+    if args.flood_level > 0.0 {
+        set_up_flood(&mut editor, &ground, &water_areas, &xzbbox, args);
+    }
 
     // Before the road masks, which leave a bridge's ramps level.
     let bridge_outlines =

@@ -638,7 +638,7 @@ fn ring_of(dx: i32, dz: i32) -> i32 {
 
 /// What a water map needs to know of a column, in world coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Column {
+pub(crate) enum Column {
     /// The height of the ground block.
     Land(i32),
     /// The height of the water surface block.
@@ -646,7 +646,7 @@ enum Column {
     Outside,
 }
 
-trait Terrain: Sync {
+pub(crate) trait Terrain: Sync {
     fn column(&self, x: i32, z: i32) -> Column;
 }
 
@@ -926,29 +926,29 @@ fn sample_grid(world: &XZBBox) -> (i32, i32, i32, usize, usize) {
     (x0, z0, step, w, h)
 }
 
-const LAND: u8 = 0;
-const WATER: u8 = 1;
+pub(crate) const LAND: u8 = 0;
+pub(crate) const WATER: u8 = 1;
 const OUTSIDE: u8 = 2;
-const UNREACHED: u8 = u8::MAX;
+pub(crate) const UNREACHED: u8 = u8::MAX;
 
 /// The area's columns, sampled every `step` blocks from a corner aligned to `step`.
-struct Grid {
-    x0: i32,
-    z0: i32,
+pub(crate) struct Grid {
+    pub(crate) x0: i32,
+    pub(crate) z0: i32,
     /// The area's edges, which a coarse grid's outer samples reach past.
     x_min: i32,
     z_min: i32,
     x_max: i32,
     z_max: i32,
-    step: i32,
-    w: usize,
-    h: usize,
-    floor: Vec<i16>,
-    kind: Vec<u8>,
+    pub(crate) step: i32,
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+    pub(crate) floor: Vec<i16>,
+    pub(crate) kind: Vec<u8>,
 }
 
 impl Grid {
-    fn sample(t: &impl Terrain, world: &XZBBox) -> Self {
+    pub(crate) fn sample(t: &impl Terrain, world: &XZBBox) -> Self {
         let (x0, z0, step, w, h) = sample_grid(world);
         let mut floor = vec![0i16; w * h];
         let mut kind = vec![OUTSIDE; w * h];
@@ -1025,7 +1025,7 @@ impl Grid {
         }
     }
 
-    fn neighbours(&self, i: usize) -> impl Iterator<Item = usize> {
+    pub(crate) fn neighbours(&self, i: usize) -> impl Iterator<Item = usize> {
         let (w, h) = (self.w, self.h);
         let (x, z) = (i % w, i / w);
         [
@@ -1040,7 +1040,7 @@ impl Grid {
 
     /// The water a flood rises from: bodies of it large enough, or running off the area.
     /// With `sea_y`, only water about level with the sea, so a tsunami comes from the sea.
-    fn sources(&self, sea_y: Option<i32>) -> Vec<bool> {
+    pub(crate) fn sources(&self, sea_y: Option<i32>) -> Vec<bool> {
         let low = |i: usize| {
             self.kind[i] == WATER
                 && sea_y.is_none_or(|y| (y - 3..=y + 1).contains(&i32::from(self.floor[i])))
@@ -1086,7 +1086,7 @@ impl Grid {
     /// For every column, the lowest level at which water from a source reaches it, and the
     /// surface of the source it comes from. Water spills over the lowest ground on its way,
     /// so land behind a ridge stays dry until the ridge is under.
-    fn spread(&self, sources: &[bool], levels: u8) -> (Vec<u8>, Vec<i16>) {
+    pub(crate) fn spread(&self, sources: &[bool], levels: u8) -> (Vec<u8>, Vec<i16>) {
         let n = self.kind.len();
         let mut need = vec![UNREACHED; n];
         let mut src = vec![0i16; n];

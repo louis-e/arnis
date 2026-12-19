@@ -82,6 +82,12 @@ pub struct Args {
     #[arg(long, default_value_t = 1.0, value_parser = parse_height_multiplier)]
     pub height_multiplier: f64,
 
+    /// Builds the world flooded: rivers, lakes and the sea stand this many metres above
+    /// their usual level, and the low ground connected to them is under water, buildings
+    /// filled up to it. 0 is off. Earth only; not in Live.
+    #[arg(long, default_value_t = 0.0, value_parser = parse_flood_level)]
+    pub flood_level: f64,
+
     /// Celestial body to generate. moon and mars use NASA PDS elevation at a fixed
     /// low scale and have no OSM data, so every object option is ignored.
     #[arg(long, value_enum, default_value_t = crate::celestial::CelestialBody::Earth)]
@@ -1393,6 +1399,27 @@ fn parse_height_multiplier(arg: &str) -> Result<f64, String> {
     Ok(multiplier)
 }
 
+/// Highest flood level, in metres: well past the 30 the setting offers, short of drowning
+/// the build height.
+pub const MAX_FLOOD_LEVEL: f64 = 100.0;
+
+pub fn validate_flood_level(metres: f64) -> Result<(), String> {
+    if !(0.0..=MAX_FLOOD_LEVEL).contains(&metres) {
+        return Err(format!(
+            "Flood level must be between 0 and {MAX_FLOOD_LEVEL} metres (got {metres})."
+        ));
+    }
+    Ok(())
+}
+
+fn parse_flood_level(arg: &str) -> Result<f64, String> {
+    let metres: f64 = arg
+        .parse()
+        .map_err(|_| format!("`{arg}` is not a number"))?;
+    validate_flood_level(metres)?;
+    Ok(metres)
+}
+
 fn parse_scale(arg: &str) -> Result<f64, String> {
     let scale: f64 = arg
         .parse()
@@ -1719,6 +1746,8 @@ pub fn apply_body_defaults(args: &mut Args) {
     if args.body.is_earth() {
         return;
     }
+    // No rivers or sea to rise.
+    args.flood_level = 0.0;
     // Snow, ruins and markets dress Earth weather and Earth towns.
     args.winter = false;
     args.christmas = ChristmasMode::Off;

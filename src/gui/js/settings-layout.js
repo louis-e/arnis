@@ -176,6 +176,7 @@ const SEARCH_WORDS = {
   'fillground-toggle': 'underground stone ores mining survival',
   'caves-toggle': 'underground mining',
   'height-multiplier-slider': 'mountains elevation exaggeration flat',
+  'flood-level-slider': 'flood water sea level rise river lake underwater drowned climate',
   'canopy-height-toggle': 'forest trees',
   'lidar-toggle': 'lidar laser scan point cloud aerial photo orthophoto',
   'garden-detail-toggle': 'lidar laser hedges lawn yard backyard pool shed fence',
