@@ -2703,7 +2703,7 @@ fn counter_clockwise(facing: StairFacing) -> StairFacing {
 }
 
 /// Moves a column's surface and what stands on it `d` blocks; a post keeps its top. False when
-/// it stays: something with data, or taller than a few blocks and not a post, stands there.
+/// it stays: something with data, track, or taller than a few blocks and not a post, stands there.
 fn shift_column(editor: &mut WorldEditor, x: i32, y: i32, z: i32, d: i32) -> bool {
     if d == 0 {
         return true;
@@ -2715,7 +2715,11 @@ fn shift_column(editor: &mut WorldEditor, x: i32, y: i32, z: i32, d: i32) -> boo
     let stack: Vec<Block> = ((y + 1)..=top)
         .filter_map(|yy| editor.get_block_absolute(x, yy, z))
         .collect();
-    if stack.iter().any(|b| holds_data(*b)) {
+    // Track keeps its own grade; a dip under one rail would also open onto a bore below.
+    if stack
+        .iter()
+        .any(|b| holds_data(*b) || b.name().ends_with("rail"))
+    {
         return false;
     }
     let post = stack.first().is_some_and(|b| is_post(*b)) && (d < 0 || stack.len() as i32 >= 2 + d);
@@ -3070,7 +3074,7 @@ mod tests {
 
     #[test]
     fn a_post_keeps_its_top_when_its_column_moves() {
-        use crate::block_definitions::{GRASS, STONE_BRICK_WALL};
+        use crate::block_definitions::{GRASS, RAIL, STONE_BRICK_WALL};
         let bbox = XZBBox::rect_from_min_max(0, 0, 15, 15).unwrap();
         let mut e = street_editor(&bbox);
         let column = |e: &mut WorldEditor, x: i32, above: &[Block]| {
@@ -3083,6 +3087,7 @@ mod tests {
         column(&mut e, 1, &[STONE_BRICK_WALL; 3]);
         column(&mut e, 2, &[GRASS]);
         column(&mut e, 3, &[STONE_BRICKS; 6]);
+        column(&mut e, 4, &[RAIL]);
         // Raised, the surface takes the post's foot; lowered, the post reaches down to it.
         assert!(shift_column(&mut e, 0, 1, 0, 1));
         assert_eq!(
@@ -3107,6 +3112,9 @@ mod tests {
             e.get_block_absolute(3, 1, 0),
             Some(LIGHT_GRAY_CONCRETE_POWDER)
         );
+        // Track keeps its grade.
+        assert!(!shift_column(&mut e, 4, 1, 0, -1));
+        assert_eq!(e.get_block_absolute(4, 2, 0), Some(RAIL));
     }
 
     #[test]
