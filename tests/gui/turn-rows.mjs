@@ -61,9 +61,10 @@ assert.ok(main.includes('var turn = currentTurn();'), 'the run sends what the ro
 assert.ok(body('turnRequestNow').includes('currentTurn()'), 'the outline follows the same choice');
 assert.ok(main.includes("reason_climate_origin: ['Set Climate to Origin.', 'meld-climate-mode-group']"));
 
-// The outline alone, no label.
+// The outline with its angle, and no other text.
 const show = bbox.slice(bbox.indexOf('function showTurnPreview('), bbox.indexOf('\n}\n', bbox.indexOf('function showTurnPreview(')));
 assert.ok(show.includes('L.polygon(msg.corners'), 'the turned area is drawn');
-assert.ok(!/tooltip|setContent|msg\.text/.test(show), 'with no text on the map');
-assert.ok(!/turn_preview_|turn-label/.test(main + bbox), 'nothing is left of the label');
+assert.ok(show.includes("className: 'turn-angle-label'") && show.includes('Math.abs(msg.angle).toFixed(1)'), 'with the angle at a corner');
+assert.ok(!/msg\.text/.test(show), 'and no sentence on the map');
+assert.ok(!/turn_preview_|turn-label/.test(main + bbox), 'nothing is left of the old label');
 console.log('turn-rows: ok');
