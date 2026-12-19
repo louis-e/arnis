@@ -893,8 +893,9 @@ fn fetch_raw_with_fallback(
                 crate::telemetry::send_log(
                     crate::telemetry::LogLevel::Warning,
                     &format!(
-                        "Elevation provider '{}' failed, falling back to '{}'.",
+                        "Elevation provider '{}' failed ({}), falling back to '{}'.",
                         name,
+                        crate::net::error_kind(&*e),
                         chain[i + 1].name()
                     ),
                 );

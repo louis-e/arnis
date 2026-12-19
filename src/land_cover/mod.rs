@@ -495,6 +495,7 @@ pub fn fetch_land_cover_data(
     let mut raster: Option<EsaPixelRaster> = None;
     let cells_per_meter =
         frame_m_per_cell.map_or_else(|| cells_per_meter(bbox, grid_width), |m| 1.0 / m);
+    let mut failures: Vec<String> = Vec::new();
     for (tile_lat, tile_lng, tile_url) in &tile_specs {
         match read_esa_tile_into_raster(
             &client,
@@ -509,6 +510,7 @@ pub fn fetch_land_cover_data(
             Err(e) => {
                 crate::net::note_uncached("land cover (ESA WorldCover)");
                 eprintln!("Warning: Failed to read ESA tile {tile_url}: {e}");
+                failures.push(crate::net::error_kind(&*e));
             }
         }
     }
@@ -517,13 +519,28 @@ pub fn fetch_land_cover_data(
     let has_data = raster
         .as_ref()
         .is_some_and(|r| r.data.iter().any(|&v| v != 0));
-    if !has_data {
-        eprintln!("Warning: No land cover data received for this area");
-        #[cfg(feature = "gui")]
+    // Open ocean has no tiles, so only failed reads are worth a report.
+    #[cfg(feature = "gui")]
+    if !failures.is_empty() {
+        let failed = failures.len();
+        failures.sort();
+        failures.dedup();
         send_log(
             LogLevel::Warning,
-            "ESA WorldCover returned no data for the requested bbox (generation proceeding without land cover).",
+            &format!(
+                "ESA WorldCover failed on {failed} of {} tiles ({}); {}",
+                tile_specs.len(),
+                failures.join(", "),
+                if has_data {
+                    "land cover is incomplete."
+                } else {
+                    "generation proceeding without land cover."
+                }
+            ),
         );
+    }
+    if !has_data {
+        eprintln!("Warning: No land cover data received for this area");
         return None;
     }
     let raster = raster?;
