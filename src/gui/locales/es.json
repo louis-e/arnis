@@ -938,5 +938,11 @@
   "lidar_over_limit": "Datos láser omitidos: el área necesita unos {mb} MB, más que el Límite de descarga de {limit} MB. Auméntalo en Configuración de personalización > Avanzado > Datos láser.",
   "lowered_streets": "Calles rebajadas",
   "lowered_streets_desc": "Las calles de la ciudad quedan un bloque por debajo de la acera, con bordillo.",
-  "lowered_streets_tip": "En zonas urbanas, las calles con acera quedan un bloque por debajo de ella, con un bordillo de piedra. Las entradas de garaje, los aparcamientos, los puentes y las carreteras rurales se quedan a nivel."
+  "lowered_streets_tip": "En zonas urbanas, las calles con acera quedan un bloque por debajo de ella, con un bordillo de piedra. Las entradas de garaje, los aparcamientos, los puentes y las carreteras rurales se quedan a nivel.",
+  "flood_level": "Nivel de inundación",
+  "flood_level_desc": "Eleva ríos, lagos y el mar para que las tierras bajas queden bajo el agua.",
+  "flood_level_tip": "Crea el mundo inundado: ríos, lagos y el mar suben esta cantidad de metros y cubren las tierras bajas a su alrededor, también los edificios. Las colinas y los diques aguantan hasta que el agua los supera.",
+  "flood_level_off": "Desactivado",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Nivel de inundación: aquí no hay ningún río, lago o mar lo bastante grande para crecer, así que el mundo queda seco."
 }

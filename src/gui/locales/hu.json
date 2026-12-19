@@ -938,5 +938,11 @@
   "lidar_over_limit": "A lézeradatok kimaradtak: a terület kb. {mb} MB-ot igényel, többet, mint a Letöltési korlát ({limit} MB). Növeld itt: Testreszabási lehetőségek > Haladó > Lézeradatok.",
   "lowered_streets": "Süllyesztett utcák",
   "lowered_streets_desc": "A városi utcák egy blokkal a járda alatt futnak, szegélykővel.",
-  "lowered_streets_tip": "Beépített területeken a járdás utcák egy blokkal a járda alatt futnak, kőszegéllyel. A kapubejárók, parkolók, hidak és országutak egy szintben maradnak."
+  "lowered_streets_tip": "Beépített területeken a járdás utcák egy blokkal a járda alatt futnak, kőszegéllyel. A kapubejárók, parkolók, hidak és országutak egy szintben maradnak.",
+  "flood_level": "Árvízszint",
+  "flood_level_desc": "Megemeli a folyókat, tavakat és a tengert, így az alacsony föld víz alá kerül.",
+  "flood_level_tip": "Elárasztott világot épít: a folyók, tavak és a tenger ennyi méterrel magasabban állnak, és elöntik a körülöttük lévő alacsony területeket, az épületeket is. A dombok és gátak tartanak, amíg a víz át nem csap rajtuk.",
+  "flood_level_off": "Ki",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Árvízszint: itt nincs elég nagy folyó, tó vagy tenger, amelyből a víz megemelkedhetne, így a világ száraz marad."
 }

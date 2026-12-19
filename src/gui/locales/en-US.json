@@ -938,5 +938,11 @@
   "lidar_over_limit": "Laser data skipped: the area needs about {mb} MB, more than the Download Limit of {limit} MB. Raise it under Settings > Advanced > Laser Data.",
   "lowered_streets": "Lowered Streets",
   "lowered_streets_desc": "City streets sit a block below the sidewalk, edged by a curb.",
-  "lowered_streets_tip": "In built-up areas, streets with sidewalks sit one block below the sidewalk, edged by a stone curb. Driveways, parking lots, bridges and country roads stay level."
+  "lowered_streets_tip": "In built-up areas, streets with sidewalks sit one block below the sidewalk, edged by a stone curb. Driveways, parking lots, bridges and country roads stay level.",
+  "flood_level": "Flood Level",
+  "flood_level_desc": "Raises rivers, lakes and the sea so the low land is under water.",
+  "flood_level_tip": "Builds the world flooded: rivers, lakes and the sea stand this many metres higher and fill the low ground around them, buildings too. Ridges and dykes hold until the water tops them.",
+  "flood_level_off": "Off",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Flood Level: no river, lake or sea here is large enough to rise from, so the world stays dry."
 }

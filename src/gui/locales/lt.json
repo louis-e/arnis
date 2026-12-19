@@ -938,5 +938,11 @@
   "lidar_over_limit": "Lazerio duomenys praleisti: sričiai reikia apie {mb} MB, daugiau nei Atsisiuntimo riba ({limit} MB). Padidinkite: Generacijos nustatymai > Išplėstiniai > Lazerio duomenys.",
   "lowered_streets": "Nuleistos gatvės",
   "lowered_streets_desc": "Miesto gatvės yra bloku žemiau šaligatvio, su bortu.",
-  "lowered_streets_tip": "Užstatytose vietovėse gatvės su šaligatviais yra bloku žemiau jų, atskirtos akmeniniu bortu. Įvažos, automobilių stovėjimo aikštelės, tiltai ir užmiesčio keliai lieka lygūs."
+  "lowered_streets_tip": "Užstatytose vietovėse gatvės su šaligatviais yra bloku žemiau jų, atskirtos akmeniniu bortu. Įvažos, automobilių stovėjimo aikštelės, tiltai ir užmiesčio keliai lieka lygūs.",
+  "flood_level": "Potvynio lygis",
+  "flood_level_desc": "Pakelia upes, ežerus ir jūrą, kad žemos vietos atsidurtų po vandeniu.",
+  "flood_level_tip": "Sukuria užlietą pasaulį: upės, ežerai ir jūra pakyla tiek metrų ir užlieja aplinkines žemas vietas, taip pat ir pastatus. Kalvos ir pylimai sulaiko vandenį, kol jis per juos neperlieja.",
+  "flood_level_off": "Išjungta",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Potvynio lygis: čia nėra pakankamai didelės upės, ežero ar jūros, iš kurios galėtų pakilti vanduo, todėl pasaulis lieka sausas."
 }

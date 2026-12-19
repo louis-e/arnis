@@ -938,5 +938,11 @@
   "lidar_over_limit": "Laserdata ohitettiin: alue tarvitsee noin {mb} MB, enemmän kuin Latausraja ({limit} MB). Nosta sitä kohdassa Kustomisaatio-asetukset > Lisäasetukset > Laserdata.",
   "lowered_streets": "Lasketut kadut",
   "lowered_streets_desc": "Kaupungin kadut ovat palikan jalkakäytävää alempana, reunakiven rajaamina.",
-  "lowered_streets_tip": "Rakennetuilla alueilla kadut, joilla on jalkakäytävä, ovat palikan jalkakäytävää alempana ja reunakiven rajaamia. Ajoliittymät, pysäköintialueet, sillat ja maantiet pysyvät tasaisina."
+  "lowered_streets_tip": "Rakennetuilla alueilla kadut, joilla on jalkakäytävä, ovat palikan jalkakäytävää alempana ja reunakiven rajaamia. Ajoliittymät, pysäköintialueet, sillat ja maantiet pysyvät tasaisina.",
+  "flood_level": "Tulvan korkeus",
+  "flood_level_desc": "Nostaa jokia, järviä ja merta, niin että matala maa jää veden alle.",
+  "flood_level_tip": "Rakentaa maailman tulvineena: joet, järvet ja meri ovat näin monta metriä korkeammalla ja täyttävät ympäröivän matalan maan, myös rakennukset. Harjut ja padot pitävät, kunnes vesi nousee niiden yli.",
+  "flood_level_off": "Pois",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Tulvan korkeus: täällä ei ole tarpeeksi suurta jokea, järveä tai merta, josta vesi voisi nousta, joten maailma pysyy kuivana."
 }

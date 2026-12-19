@@ -938,5 +938,11 @@
   "lidar_over_limit": "Lazer verisi atlandı: alan yaklaşık {mb} MB gerektiriyor; bu, {limit} MB olan İndirme Sınırı'nı aşıyor. Sınırı Ayarlar > Gelişmiş > Lazer Verisi altından yükseltin.",
   "lowered_streets": "Alçaltılmış Sokaklar",
   "lowered_streets_desc": "Şehir sokakları kaldırımın bir blok altında yer alır ve bir bordürle çevrilidir.",
-  "lowered_streets_tip": "Yapılaşmış alanlarda kaldırımlı sokaklar kaldırımın bir blok altında yer alır ve taş bir bordürle çevrilidir. Araç yolları, otoparklar, köprüler ve kırsal yollar aynı seviyede kalır."
+  "lowered_streets_tip": "Yapılaşmış alanlarda kaldırımlı sokaklar kaldırımın bir blok altında yer alır ve taş bir bordürle çevrilidir. Araç yolları, otoparklar, köprüler ve kırsal yollar aynı seviyede kalır.",
+  "flood_level": "Sel Seviyesi",
+  "flood_level_desc": "Nehirleri, gölleri ve denizi yükselterek alçak araziyi su altında bırakır.",
+  "flood_level_tip": "Dünyayı sular altında oluşturur: nehirler, göller ve deniz bu kadar metre yükselir ve çevrelerindeki alçak araziyi binalarla birlikte doldurur. Sırtlar ve setler, su üstlerinden aşana kadar dayanır.",
+  "flood_level_off": "Kapalı",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Sel Seviyesi: burada suyun yükselebileceği kadar büyük bir nehir, göl ya da deniz yok, bu yüzden dünya kuru kalıyor."
 }

@@ -164,6 +164,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initAdvancedRows();
   refreshHeightLimitRow();
   refreshLidarRows();
+  refreshFloodRow();
   refreshGameplayRows();
   // After initSettings(), so the slider label and rotation handlers exist
   // before restored values are applied. Labels get localized a few lines below.
@@ -937,6 +938,7 @@ function setCelestialBody(body) {
   refreshJavaOnlyRows();
   refreshFacadeRows();
   refreshLidarRows();
+  refreshFloodRow();
   refreshOneWorldState();
   refreshTurnRows();
 
@@ -1569,6 +1571,23 @@ function initSettings() {
     heightSlider.dispatchEvent(new Event("change", { bubbles: true }));
   });
   refreshHeightDisplay();
+
+  const floodSlider = document.getElementById("flood-level-slider");
+  const floodValue = document.getElementById("flood-level-value");
+  const refreshFloodDisplay = () => {
+    const metres = parseInt(floodSlider.value, 10) || 0;
+    floodValue.textContent = metres > 0
+      ? oneWorldText('flood_level_value', '+{n} m', { n: metres })
+      : oneWorldText('flood_level_off', 'Off');
+  };
+  floodSlider.addEventListener("input", refreshFloodDisplay);
+  floodSlider.addEventListener("dblclick", () => {
+    floodSlider.value = 0;
+    floodSlider.dispatchEvent(new Event("input", { bubbles: true }));
+    floodSlider.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  window.addEventListener('arnis-localized', refreshFloodDisplay);
+  refreshFloodDisplay();
 
   // Segmented controls whose click only moves the active segment
   document.querySelectorAll('#gamemode-group, #world-type-group, #mob-spawning-group, #signage-group, #christmas-group, .segmented-control[id^="meld-"]').forEach((group) => {
@@ -4216,6 +4235,16 @@ function setSettingsRowAvailable(inputId, available, reason = null) {
   }
 }
 
+// Flood Level needs rivers and a sea, so Earth only, and is not for One World, whose areas
+// would each flood on their own and meet at different water levels.
+function refreshFloodRow() {
+  const reason = why(
+    [selectedCelestialBody === 'earth', 'reason_earth'],
+    [!isOneWorldEnabled(), 'reason_not_one_world'],
+  );
+  setSettingsRowAvailable('flood-level-slider', !reason, reason);
+}
+
 // Laser data is Earth-only, never used for One World, and needs a World Scale of 0.75 or more
 // (mirrors LASER_MIN_SCALE in src/args.rs). Its features and limit sit in the same block and show
 // only while the master switch is on, as the Live rows under One World do.
@@ -4517,6 +4546,7 @@ async function refreshOneWorldState() {
   redrawProjects();
   refreshLiveRows();
   refreshLidarRows();
+  refreshFloodRow();
   refreshStartButton();
   if (!isOneWorldEnabled()) {
     const wasOn = oneWorldInfo !== null;
@@ -5519,9 +5549,12 @@ function readGenerationSettings(oneWorld) {
   // Clock minutes -> Minecraft ticks (tick 0 = 06:00; 24:00 wraps to 00:00)
   const clockMinutes = (parseInt(document.getElementById("world-time-slider").value, 10) || 0) % 1440;
   const worldTime = Math.round(((clockMinutes + 1440 - 360) % 1440) * (24000 / 1440));
+  const floodSlider = document.getElementById("flood-level-slider");
   return {
     worldScale: scale,
     heightMultiplier: heightMultiplier,
+    // Unavailable means not for this body or mode, so a stale value is not sent.
+    floodLevel: floodSlider.disabled ? 0 : (parseInt(floodSlider.value, 10) || 0),
     groundLevel: groundLevel,
     generationMode: document.getElementById("generation-mode-select").value,
     winterEnabled: checked("winter-toggle"),

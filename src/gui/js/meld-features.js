@@ -73,6 +73,11 @@ export function progressText({ message = '', detail = '' }) {
     const text = t('lidar_over_limit', 'Laser data skipped: the area needs about {mb} MB, more than the Download Limit of {limit} MB. Raise it under Settings > Advanced > Laser Data.', { mb: over[1], limit: over[2] });
     return { text, title: '', log: text, notice: true };
   }
+  // Sent by the engine when Flood Level finds no water to rise from (data_processing::FLOOD_DRY).
+  if (message === 'flood_dry') {
+    const text = t('flood_dry', 'Flood Level: no river, lake or sea here is large enough to rise from, so the world stays dry.');
+    return { text, title: '', log: text, notice: true };
+  }
   if (message.startsWith(SETTINGS_CHANGED)) {
     const names = message.slice(SETTINGS_CHANGED.length).trim();
     return { text: t('job_settings_changed', 'Settings changed since this job started: {names}. The cells still to build use the new ones.', { names }), title: '', log: message, notice: true };

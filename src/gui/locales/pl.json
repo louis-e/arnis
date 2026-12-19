@@ -938,5 +938,11 @@
   "lidar_over_limit": "Pominięto dane laserowe: obszar wymaga ok. {mb} MB, więcej niż Limit pobierania ({limit} MB). Zwiększ go w Ustawienia personalizacji > Zaawansowane > Dane laserowe.",
   "lowered_streets": "Obniżone ulice",
   "lowered_streets_desc": "Ulice w mieście leżą blok niżej niż chodnik, z krawężnikiem.",
-  "lowered_streets_tip": "W zabudowie ulice z chodnikami leżą blok niżej niż chodnik i są obramowane kamiennym krawężnikiem. Wjazdy, parkingi, mosty i drogi poza miastem zostają na jednym poziomie."
+  "lowered_streets_tip": "W zabudowie ulice z chodnikami leżą blok niżej niż chodnik i są obramowane kamiennym krawężnikiem. Wjazdy, parkingi, mosty i drogi poza miastem zostają na jednym poziomie.",
+  "flood_level": "Poziom powodzi",
+  "flood_level_desc": "Podnosi rzeki, jeziora i morze, aby nisko położone tereny znalazły się pod wodą.",
+  "flood_level_tip": "Tworzy zalany świat: rzeki, jeziora i morze stoją o tyle metrów wyżej i wypełniają niskie tereny wokół, także budynki. Wzgórza i wały trzymają, dopóki woda się nad nimi nie przeleje.",
+  "flood_level_off": "Wył.",
+  "flood_level_value": "+{n} m",
+  "flood_dry": "Poziom powodzi: nie ma tu rzeki, jeziora ani morza na tyle dużego, by woda mogła się podnieść, więc świat pozostaje suchy."
 }

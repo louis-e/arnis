@@ -2540,6 +2540,10 @@ fn piece_argv(args: &Args, world_path: &Path, flags: &[String]) -> Vec<std::ffi:
         ("--pedestrians", args.pedestrians),
     ];
     values.extend(switches.iter().filter(|f| f.1).map(|f| f.0.to_string()));
+    // Only when on, so a job started before the setting resumes without a changed one.
+    if args.flood_level > 0.0 {
+        values.push(format!("--flood-level={}", args.flood_level));
+    }
     if let Some(t) = args.timeout {
         values.push(format!("--timeout={}", t.as_secs()));
     }
@@ -2928,6 +2932,8 @@ fn gui_start_generation(
     hytale_save_path: String,
     world_scale: f64,
     height_multiplier: f64,
+    // Metres; missing reads as off.
+    flood_level: Option<f64>,
     ground_level: i32,
     generation_mode: String,
     winter_enabled: bool,
@@ -3128,6 +3134,16 @@ fn gui_start_generation(
         emit_gui_error(&e);
         return Err(e);
     }
+    // A One World's areas would each flood on their own and meet at different levels.
+    let flood_level = if one_world {
+        0.0
+    } else {
+        flood_level.unwrap_or(0.0)
+    };
+    if let Err(e) = crate::args::validate_flood_level(flood_level) {
+        emit_gui_error(&e);
+        return Err(e);
+    }
 
     // Store telemetry consent for crash reporting
     telemetry::set_telemetry_consent(telemetry_consent);
@@ -3320,6 +3336,7 @@ fn gui_start_generation(
                 downloader: "requests".to_string(),
                 scale: world_scale,
                 height_multiplier,
+                flood_level,
                 projection: crate::projection::ProjectionKind::Local,
                 one_world: false,
                 world_name: None,
