@@ -22,8 +22,35 @@ pub struct TreePackSource {
     dir: Option<Arc<PackDir>>,
 }
 
+// Every bundled file by path, built once: `Dir::get_file` walks the whole bundle per read.
+static INDEX: std::sync::LazyLock<fnv::FnvHashMap<String, &'static [u8]>> =
+    std::sync::LazyLock::new(|| {
+        fn walk(dir: &'static Dir<'static>, out: &mut fnv::FnvHashMap<String, &'static [u8]>) {
+            for f in dir.files() {
+                out.insert(path_key(f.path()), f.contents());
+            }
+            for d in dir.dirs() {
+                walk(d, out);
+            }
+        }
+        let mut out = fnv::FnvHashMap::default();
+        walk(&EMBEDDED, &mut out);
+        out
+    });
+
+/// A path's components joined by '/', so lookups match as `Path` equality does.
+fn path_key(path: &std::path::Path) -> String {
+    let parts: Vec<_> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    parts.join("/")
+}
+
 pub(crate) fn embedded_read(key: &str) -> Option<Cow<'static, [u8]>> {
-    EMBEDDED.get_file(key).map(|f| Cow::Borrowed(f.contents()))
+    INDEX
+        .get(&path_key(std::path::Path::new(key)))
+        .map(|&b| Cow::Borrowed(b))
 }
 
 impl TreePackSource {
@@ -274,6 +301,31 @@ mod tests {
             .collect();
         assert!(orphans.is_empty(), "unlisted models: {orphans:?}");
         assert!(listed.len() > 2400, "{} models", listed.len());
+    }
+
+    #[test]
+    fn index_reads_what_the_bundle_holds() {
+        fn walk(dir: &Dir<'static>, out: &mut Vec<String>) {
+            for f in dir.files() {
+                out.push(f.path().to_string_lossy().into_owned());
+            }
+            for d in dir.dirs() {
+                walk(d, out);
+            }
+        }
+        let mut files = Vec::new();
+        walk(&EMBEDDED, &mut files);
+        for key in &files {
+            let direct = EMBEDDED.get_file(key).map(|f| f.contents());
+            assert_eq!(embedded_read(key).as_deref(), direct, "{key}");
+        }
+        for key in ["eur", "eur/", "eur/no such tree.schem", "/eur/region.json"] {
+            assert_eq!(
+                embedded_read(key).as_deref(),
+                EMBEDDED.get_file(key).map(|f| f.contents()),
+                "{key}"
+            );
+        }
     }
 
     #[test]
