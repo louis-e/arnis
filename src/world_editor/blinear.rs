@@ -203,6 +203,12 @@ mod tests {
     }
 
     #[test]
+    fn xxh32_wraps_where_the_length_carries_out_of_the_accumulator() {
+        // The seed puts the short-input accumulator at u32::MAX.
+        assert_eq!(xxh32(b"x", u32::MAX - 0x1656_67B1), 0x9010_BBAB);
+    }
+
+    #[test]
     fn header_matches_the_leaf_contract() {
         let bytes = encode(&none_chunks(), 9, &[0; CHUNKS_PER_REGION]);
         assert_eq!(bytes.len(), 142, "empty region is header + zero table");
