@@ -824,7 +824,7 @@ fn tile_workers(cores: usize, available_mb: u64) -> usize {
 }
 
 fn available_mb() -> u64 {
-    crate::data_processing::system_memory_mb(sysinfo::System::available_memory)
+    crate::data_processing::system_available_mb()
 }
 
 /// Everything the running session works on.

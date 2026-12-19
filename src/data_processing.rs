@@ -1074,11 +1074,20 @@ pub(crate) fn available_memory_mb() -> u64 {
     if budget > 0 {
         return budget;
     }
-    #[cfg(target_os = "macos")]
-    if let Some(mb) = macos_available_memory_mb() {
-        return mb;
-    }
+    system_available_mb()
+}
+
+/// Free RAM in MB as the system reports it, 0 where it cannot be read.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn system_available_mb() -> u64 {
     system_memory_mb(sysinfo::System::available_memory)
+}
+
+/// Free RAM in MB as the kernel reports it; sysinfo's own macOS figure counts pages in use.
+#[cfg(target_os = "macos")]
+pub(crate) fn system_available_mb() -> u64 {
+    macos_available_memory_mb()
+        .unwrap_or_else(|| system_memory_mb(|s| s.total_memory().saturating_sub(s.used_memory())))
 }
 
 /// Installed RAM in MB, 0 where the system cannot be read.
@@ -1087,7 +1096,7 @@ pub(crate) fn total_memory_mb() -> u64 {
 }
 
 /// A sysinfo memory reading in MB, 0 where the system cannot be read.
-pub(crate) fn system_memory_mb(read: fn(&sysinfo::System) -> u64) -> u64 {
+fn system_memory_mb(read: fn(&sysinfo::System) -> u64) -> u64 {
     let Ok(mut sys) = sysinfo::System::new() else {
         return 0;
     };
@@ -1095,8 +1104,8 @@ pub(crate) fn system_memory_mb(read: fn(&sysinfo::System) -> u64) -> u64 {
     read(&sys) / (1024 * 1024)
 }
 
-/// sysinfo subtracts the compressor's pages from free + inactive, so a busy compressor reads as
-/// a few hundred MB free and pins the run to one tile thread; the kernel's own level does not.
+/// sysinfo's macOS figure counts active pages, and a busy compressor skews any page count;
+/// the kernel's own memory level does not.
 #[cfg(target_os = "macos")]
 fn macos_available_memory_mb() -> Option<u64> {
     fn sysctl<T: Default>(name: &std::ffi::CStr) -> Option<T> {
