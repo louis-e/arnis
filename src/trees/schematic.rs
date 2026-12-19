@@ -787,7 +787,7 @@ fn prune_cut_wood(
         }
         match before {
             // A plant's half would come back over the cell the log emptied under it.
-            Some(b) if !LOOSE_PLANTS.contains(&b.block) => {
+            Some(b) if b.block.name().ends_with("_leaves") || !LOOSE_PLANTS.contains(&b.block) => {
                 editor.set_block_with_properties_absolute(b.clone(), *x, *y, *z, None, Some(&[]))
             }
             // Cleared, so a halo copy cannot fill the cell again at the merge.
