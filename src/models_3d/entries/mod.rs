@@ -47,6 +47,13 @@ pub fn values_for(args: &Args, data: &OsmData) -> Vec<Record> {
     present.into_iter().flat_map(values).collect()
 }
 
+fn lift(d: &list::Drawing) -> i32 {
+    match d.levelled {
+        true => crate::landmarks::MAX_LEVELLED_SPREAD,
+        false => 0,
+    }
+}
+
 /// The drawings this world may take, each as high as it stands, for the build height.
 /// `rotation` is the world's, or `None` while it is not settled, which counts every drawing.
 pub fn tall_models_in(
@@ -70,7 +77,8 @@ pub fn tall_models_in(
         .map(|(e, d)| crate::elevation::TallModel {
             lat: e.lat,
             lon: e.lon,
-            height_m: f64::from(d.size[1] - d.origin[1]),
+            // One that stands level may stand this much over the ground at its anchor.
+            height_m: f64::from(d.size[1] - d.origin[1] + lift(d)),
         })
         .collect()
 }

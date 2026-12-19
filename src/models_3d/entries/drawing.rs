@@ -395,6 +395,7 @@ fn draw(
             origin: drawing.origin,
             schem: &schem,
             sha256: &drawing.sha256,
+            levelled: drawing.levelled,
         };
         landmarks.judge_drawing(&drawing, world.elements, world.llbbox, args, ground)
     };

@@ -52,6 +52,8 @@ pub struct Drawing {
     pub origin: [i32; 3],
     /// The kinds of block the entry says it uses, where it says so; the file itself is checked.
     pub blocks: Vec<String>,
+    /// Whether it stands level on a slope, as a building on its own platform does.
+    pub levelled: bool,
 }
 
 /// A building's front relief as its entry names it: one file per width it is made in.
@@ -195,6 +197,7 @@ impl Drawing {
             _ => Vec::new(),
         };
         Ok(Some(Drawing {
+            levelled: v["levelled"].as_bool().unwrap_or(false),
             blocks,
             turn,
             url: url.to_string(),

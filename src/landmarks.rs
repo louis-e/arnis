@@ -42,6 +42,8 @@ enum Source {
         run: &'static RunDrawing,
         /// Said after the line that places it.
         credits: &'static str,
+        /// It stands level on a slope, on the ground of its upper side.
+        levelled: bool,
     },
 }
 
@@ -2317,6 +2319,8 @@ pub(crate) struct Drawing<'a> {
     /// A gzipped Sponge `.schem`, and its checksum.
     pub schem: &'a [u8],
     pub sha256: &'a str,
+    /// Whether it stands level on a slope, its footing carried down on the lower side.
+    pub levelled: bool,
 }
 
 /// A drawing judged to go into this world: nothing of it is kept until it is added.
@@ -2331,6 +2335,7 @@ pub(crate) struct ReadyDrawing {
     origin: [i32; 3],
     world: (i32, i32),
     suppressed: HashSet<(&'static str, u64)>,
+    levelled: bool,
     /// The layer it stands on, where its job settled one.
     pub base: Option<i32>,
 }
@@ -2346,7 +2351,7 @@ pub(crate) const BEYOND_TABLE: &str =
     "it holds blocks only a Java world for the newest version can take";
 
 /// Most blocks a drawing spans along x, y and z, and most layers of it under the ground.
-pub(crate) const MAX_DRAWING_SIZE: [i32; 3] = [256, 384, 256];
+pub(crate) const MAX_DRAWING_SIZE: [i32; 3] = [512, 384, 512];
 pub(crate) const MAX_CELLAR: i32 = 8;
 /// Most a drawing's file unpacks to, whatever its size.
 const MAX_UNPACKED: u64 = 32 * 1024 * 1024;
@@ -2357,6 +2362,8 @@ const KEPT_LANDMARK: usize = 512;
 /// How far apart the ground under a drawing's footing may lie, a tenth of it at either end
 /// left out: more would bury a storey or stand it on stilts.
 const MAX_GROUND_SPREAD: i32 = 2;
+/// Most between the low and the high side under a drawing that stands level.
+pub(crate) const MAX_LEVELLED_SPREAD: i32 = 16;
 /// Most footing columns the ground is read at.
 const FOOTING_SAMPLES: usize = 512;
 /// Percent of drawn columns that may lie past the building's box widened by `NEAR_BUILDING`.
@@ -2394,8 +2401,18 @@ impl RunDrawing {
             return Err("nothing of it stands on its ground layer".to_string());
         }
         footing.sort_unstable();
-        let step = footing.len().div_ceil(FOOTING_SAMPLES);
-        run.footing = footing.into_iter().step_by(step).collect();
+        if footing.len() > FOOTING_SAMPLES {
+            // Every n-th of the sorted columns can fall in one row, so the sample is drawn scattered.
+            let scattered = |&(x, z): &(i16, i16)| {
+                let mix =
+                    (x as u32).wrapping_mul(0x9E37_79B1) ^ (z as u32).wrapping_mul(0x85EB_CA6B);
+                (mix.wrapping_mul(0xC2B2_AE35), x, z)
+            };
+            footing.sort_unstable_by_key(scattered);
+            footing.truncate(FOOTING_SAMPLES);
+            footing.sort_unstable();
+        }
+        run.footing = footing;
         Ok(run)
     }
 
@@ -2513,7 +2530,7 @@ impl ReadyDrawing {
             .map(|&(x, z)| laid.to_world(i32::from(x), i32::from(z)))
             .map(|(x, z)| ground(x, z))
             .collect();
-        base_of(levels, 0)
+        base_of(levels, 0, self.levelled)
     }
 
     /// A file as read for its origin: the footing hangs on the layer on the ground.
@@ -2524,8 +2541,15 @@ impl ReadyDrawing {
     /// Tells one entry's landmark from another's of the same file.
     fn key(&self) -> String {
         format!(
-            "{} {:?} {:?} {} {:?} {:?} {:?}",
-            self.sha256, self.replaces, self.place, self.turn, self.origin, self.name, self.credits
+            "{} {:?} {:?} {} {:?} {:?} {:?} {}",
+            self.sha256,
+            self.replaces,
+            self.place,
+            self.turn,
+            self.origin,
+            self.name,
+            self.credits,
+            self.levelled
         )
     }
 }
@@ -2581,6 +2605,7 @@ impl Kept {
             model: Source::Drawing {
                 run,
                 credits: Box::leak(r.credits.into_boxed_str()),
+                levelled: r.levelled,
             },
             lat: r.place.0,
             lon: r.place.1,
@@ -2668,7 +2693,11 @@ impl LandmarkPrescan {
                 .collect();
             levels.sort_unstable();
             let tenth = levels.len() / 10;
-            if levels[levels.len() - 1 - tenth] - levels[tenth] > MAX_GROUND_SPREAD {
+            let most = match d.levelled {
+                true => MAX_LEVELLED_SPREAD,
+                false => MAX_GROUND_SPREAD,
+            };
+            if levels[levels.len() - 1 - tenth] - levels[tenth] > most {
                 return Err("the ground under it is too uneven".to_string());
             }
         }
@@ -2695,6 +2724,7 @@ impl LandmarkPrescan {
             origin: d.origin,
             world,
             suppressed,
+            levelled: d.levelled,
             base: None,
         };
         let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
@@ -3393,13 +3423,21 @@ fn base_ground_y(editor: &WorldEditor, args: &Args, placement: &LandmarkPlacemen
     let levels = ground_samples(placement, args)
         .map(|(x, z)| editor.get_ground_level(x, z))
         .collect();
-    base_of(levels, scaled_offset(placement.landmark, args))
+    let levelled = matches!(
+        placement.landmark.model,
+        Source::Drawing { levelled: true, .. }
+    );
+    base_of(levels, scaled_offset(placement.landmark, args), levelled)
 }
 
-/// The layer over the median of `levels`, raised by `offset`.
-fn base_of(mut levels: Vec<i32>, offset: i32) -> i32 {
+/// The layer over the median of `levels` raised by `offset`, or `levelled` over all but their top tenth.
+fn base_of(mut levels: Vec<i32>, offset: i32, levelled: bool) -> i32 {
     levels.sort_unstable();
-    let base = levels[levels.len() / 2] + 1 + offset;
+    let at = match levelled {
+        true => levels.len() - 1 - levels.len() / 10,
+        false => levels.len() / 2,
+    };
+    let base = levels[at] + 1 + offset;
     // One course above the lowest writable layer so the ground layer exists.
     base.max(crate::world_editor::min_y() + 2)
 }
@@ -4955,6 +4993,7 @@ mod tests {
             origin: [0, 0, 0],
             schem,
             sha256: name,
+            levelled: false,
         }
     }
 
@@ -5134,9 +5173,40 @@ mod tests {
         assert!(landmarks
             .judge_drawing(&d, &building, llbbox, &args, None)
             .is_ok());
+        // One that stands level takes a slope and stands on its upper side; a cliff it does not.
+        let level = Drawing {
+            levelled: true,
+            name: "levelled",
+            ..d
+        };
+        let judged = |d: &Drawing, ground: Option<&dyn Fn(i32, i32) -> i32>| {
+            let ready = landmarks.judge_drawing(d, &building, llbbox, &args, ground);
+            ready.map(|r| r.base_on(&slope, &args))
+        };
+        let (stood, plain) = (judged(&level, Some(&slope)), judged(&d, None));
+        assert!(stood.clone().unwrap() > plain.unwrap(), "{stood:?}");
+        assert_eq!(
+            (
+                base_of((0..20).collect(), 0, true),
+                base_of((0..20).collect(), 0, false)
+            ),
+            (18, 11)
+        );
+        let ready = landmarks.judge_drawing(&level, &building, llbbox, &args, Some(&slope));
+        let placed = Kept::default().keep(ready.unwrap());
+        let stands_level = matches!(
+            placed.landmark.model,
+            Source::Drawing { levelled: true, .. }
+        );
+        assert!(stands_level);
+        let cliff = move |x: i32, _: i32| 20 * (x - x0);
+        assert_eq!(
+            judge(&level, &args, &cliff),
+            "the ground under it is too uneven"
+        );
         // Larger than a building, or more than a cellar's depth under the ground.
         for (size, origin) in [
-            ([257, 2, 3], [0, 0, 0]),
+            ([513, 2, 3], [0, 0, 0]),
             ([5, 385, 3], [0, 0, 0]),
             ([5, 12, 3], [0, 9, 0]),
         ] {
@@ -5389,6 +5459,25 @@ mod tests {
             _ => 0,
         };
         assert_eq!((kept.files.len(), footing(0), footing(1)), (2, 1, 2));
+    }
+
+    // A wide floor is sampled across its depth, not along one edge.
+    #[test]
+    fn a_wide_footing_is_sampled_all_over() {
+        let cells: Vec<([i16; 3], &str)> = (0..500)
+            .flat_map(|x| (0..100).map(move |z| ([x, 0, z], "minecraft:stone")))
+            .collect();
+        let schem = crate::structures::schematic::test_schem([500, 1, 100], &cells);
+        let run = RunDrawing::read(&schem, [500, 1, 100], 0).unwrap();
+        let rows: HashSet<i16> = run.footing.iter().map(|&(_, z)| z).collect();
+        let lines: HashSet<i16> = run.footing.iter().map(|&(x, _)| x).collect();
+        assert_eq!(run.footing.len(), FOOTING_SAMPLES);
+        assert!(
+            rows.len() > 80 && lines.len() > 250,
+            "{} {}",
+            rows.len(),
+            lines.len()
+        );
     }
 
     // A refused drawing leaves no block name behind: names are taken only for one placed.
