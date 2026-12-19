@@ -900,12 +900,22 @@ fn try_place_wetland_puddle(editor: &mut WorldEditor, x: i32, z: i32) -> bool {
     }
 }
 
-/// Tall grass whole or not at all: a bush already in the foot's cell keeps its top off too.
 fn place_tall_grass(editor: &mut WorldEditor, x: i32, z: i32) {
+    place_double_plant(editor, x, z, TALL_GRASS_BOTTOM, TALL_GRASS_TOP);
+}
+
+/// A two-block plant on the ground, whole or not at all.
+pub(crate) fn place_double_plant(
+    editor: &mut WorldEditor,
+    x: i32,
+    z: i32,
+    lower: Block,
+    upper: Block,
+) {
     let y = editor.get_absolute_y(x, 1, z);
     if !editor.block_exists_absolute(x, y, z) && !editor.block_exists_absolute(x, y + 1, z) {
-        editor.set_block_absolute(TALL_GRASS_BOTTOM, x, y, z, None, None);
-        editor.set_block_absolute(TALL_GRASS_TOP, x, y + 1, z, None, None);
+        editor.set_block_absolute(lower, x, y, z, None, None);
+        editor.set_block_absolute(upper, x, y + 1, z, None, None);
     }
 }
 

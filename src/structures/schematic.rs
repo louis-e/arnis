@@ -1552,8 +1552,7 @@ pub fn structure_base(
     base_columns(schem, base_x, base_z, rot, storey, |_| true)
 }
 
-/// [`structure_base`] without the columns only plants stand in, which are no part of what
-/// a footing carries.
+/// [`structure_base`] without the columns only plants stand in.
 pub fn structure_footing(
     schem: &StructureSchematic,
     base_x: i32,
@@ -1654,11 +1653,18 @@ pub fn place_structure(
     true
 }
 
-/// Whether a model's plant at (x, y, z) has ground: a block that is neither a plant nor a
-/// fluid, or nothing yet where the ground pass lays the terrain's surface.
+/// Ground under a model's plant: a solid block, or the terrain level the ground pass lays.
 fn plant_holds(editor: &WorldEditor, x: i32, y: i32, z: i32, plant: Block) -> bool {
     use crate::ground_decoration::{LOOSE_PLANTS, PLANT_LOWER_HALVES, STACKED_PLANT_PARTS};
     let below = editor.get_block_absolute(x, y - 1, z);
+    // A lower half under a world block would stand without its top.
+    if PLANT_LOWER_HALVES.contains(&plant)
+        && editor
+            .get_block_absolute(x, y + 1, z)
+            .is_some_and(|b| !crate::ground_decoration::is_undergrowth(b))
+    {
+        return false;
+    }
     if STACKED_PLANT_PARTS.contains(&plant) {
         if below.is_some_and(|b| b == plant || PLANT_LOWER_HALVES.contains(&b)) {
             return true;
@@ -1714,6 +1720,24 @@ mod tests {
         editor.set_block_absolute(COARSE_DIRT, 1, 1, 10, None, None);
         assert!(place_structure(&mut editor, &schem, 0, 10, 2, 0, None));
         assert_eq!(editor.get_block_absolute(1, 2, 10), Some(GRASS));
+        // Tall grass under a world block goes in neither half.
+        let tall = StructureSchematic {
+            width: 1,
+            length: 1,
+            voxels: vec![
+                (0, 0, 0, s(TALL_GRASS_BOTTOM)),
+                (0, 1, 0, s(TALL_GRASS_TOP)),
+            ],
+            anchor_x: 0,
+            anchor_z: 0,
+            max_extent: 0,
+        };
+        editor.set_block_absolute(STONE, 5, 2, 0, None, None);
+        assert!(place_structure(&mut editor, &tall, 5, 0, 1, 0, None));
+        assert_eq!(editor.get_block_absolute(5, 1, 0), None);
+        assert!(place_structure(&mut editor, &tall, 7, 0, 1, 0, None));
+        assert_eq!(editor.get_block_absolute(7, 1, 0), Some(TALL_GRASS_BOTTOM));
+        assert_eq!(editor.get_block_absolute(7, 2, 0), Some(TALL_GRASS_TOP));
     }
 
     /// A quarter turn has to be an exact permutation. A half cell offset between the two
