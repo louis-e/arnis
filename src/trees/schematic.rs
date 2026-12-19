@@ -723,11 +723,21 @@ fn prune_cut_wood(
         .copied()
         .filter(|&(x, y, z)| editor.get_block_absolute(x, y, z).is_some_and(is_log))
         .collect();
-    // Wood on a roof or wall the crown reached through stands on it, like the trunk's foot.
+    // Wood on a roof or wall the crown reached through stands on it, like the trunk's foot,
+    // and wood touching another tree's is held by that.
     let rests = |&(x, y, z): &(i32, i32, i32)| {
-        editor
+        let on = editor
             .get_block_absolute(x, y - 1, z)
-            .is_some_and(|b| !is_log(b) && !LOOSE_PLANTS.contains(&b) && b != WATER)
+            .is_some_and(|b| !is_log(b) && !LOOSE_PLANTS.contains(&b) && b != WATER);
+        on || (-1..=1).any(|dx| {
+            (-1..=1).any(|dy| {
+                (-1..=1).any(|dz| {
+                    let n = (x + dx, y + dy, z + dz);
+                    !nodes.contains(&n)
+                        && editor.get_block_absolute(n.0, n.1, n.2).is_some_and(is_log)
+                })
+            })
+        })
     };
     let seeds: Vec<(i32, i32, i32)> = standing
         .iter()
