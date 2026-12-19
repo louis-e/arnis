@@ -100,6 +100,8 @@ pub enum DecalKey {
         colour: PisteColour,
         number: String,
     },
+    /// A motorway guide sign panel, as many tiles as its legend needs.
+    Guide(Box<super::guide::GuidePanel>),
 }
 
 /// Colour of a ski run, as its poles and boards show it.
@@ -153,6 +155,7 @@ impl DecalKey {
             DecalKey::Machine(name) => super::machines::tiles(name),
             DecalKey::LocalMap { .. } => (2, 2),
             DecalKey::PisteBoard { .. } => (2, 1),
+            DecalKey::Guide(panel) => panel.dims(),
             _ => (1, 1),
         }
     }

@@ -169,6 +169,7 @@ fn json_string(s: &str) -> String {
 
 /// One placed item frame, as read back by tests.
 #[cfg(test)]
+#[derive(Debug)]
 pub struct PlacedFrame {
     pub x: i32,
     pub y: i32,
@@ -2042,24 +2043,8 @@ impl<'a> WorldEditor<'a> {
         };
         let (rx, rz, down_dy, floor_rz) = Self::panel_axes(facing);
         // Every tile must be placeable before any is written.
-        for r in 0..entry.rows as i32 {
-            for c in 0..entry.cols as i32 {
-                let (hx, hy, hz) = if facing <= 1 {
-                    (bx + rx * c, abs_y, bz + floor_rz * r)
-                } else {
-                    (bx + rx * c, abs_y + down_dy * r, bz + rz * c)
-                };
-                let (fx, fy, fz) = Self::decal_frame_cell(hx, hy, hz, facing);
-                if !self.xzbbox.contains(&XZPoint::new(fx, fz)) || self.is_region_flushed(fx, fz) {
-                    return false;
-                }
-                if fy - self.get_absolute_y(fx, 0, fz) < 1 || !self.cell_is_open(fx, fy, fz) {
-                    return false;
-                }
-                if require_hosts && self.cell_is_open(hx, hy, hz) {
-                    return false;
-                }
-            }
+        if !self.decal_panel_fits_hosts(bx, abs_y, bz, facing, key, require_hosts) {
+            return false;
         }
         for r in 0..entry.rows as i32 {
             for c in 0..entry.cols as i32 {
@@ -2078,6 +2063,54 @@ impl<'a> WorldEditor<'a> {
                     glow,
                     false,
                 );
+            }
+        }
+        true
+    }
+
+    /// Whether `place_decal_panel` would hang the panel, its hosts not built yet: for a
+    /// caller to check before it builds them.
+    pub fn decal_panel_fits(
+        &self,
+        bx: i32,
+        abs_y: i32,
+        bz: i32,
+        facing: i8,
+        key: &crate::decals::DecalKey,
+    ) -> bool {
+        self.decal_panel_fits_hosts(bx, abs_y, bz, facing, key, false)
+    }
+
+    fn decal_panel_fits_hosts(
+        &self,
+        bx: i32,
+        abs_y: i32,
+        bz: i32,
+        facing: i8,
+        key: &crate::decals::DecalKey,
+        require_hosts: bool,
+    ) -> bool {
+        let Some(entry) = self.signage().and_then(|s| s.registry.get(key)) else {
+            return false;
+        };
+        let (rx, rz, down_dy, floor_rz) = Self::panel_axes(facing);
+        for r in 0..entry.rows as i32 {
+            for c in 0..entry.cols as i32 {
+                let (hx, hy, hz) = if facing <= 1 {
+                    (bx + rx * c, abs_y, bz + floor_rz * r)
+                } else {
+                    (bx + rx * c, abs_y + down_dy * r, bz + rz * c)
+                };
+                let (fx, fy, fz) = Self::decal_frame_cell(hx, hy, hz, facing);
+                if !self.xzbbox.contains(&XZPoint::new(fx, fz)) || self.is_region_flushed(fx, fz) {
+                    return false;
+                }
+                if fy - self.get_absolute_y(fx, 0, fz) < 1 || !self.cell_is_open(fx, fy, fz) {
+                    return false;
+                }
+                if require_hosts && self.cell_is_open(hx, hy, hz) {
+                    return false;
+                }
             }
         }
         true

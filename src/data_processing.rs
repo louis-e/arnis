@@ -487,6 +487,18 @@ fn process_element(
                         building_footprints,
                         road_mask,
                     );
+                    crate::element_processing::guide_signs::place_for_way(
+                        editor,
+                        way,
+                        building_footprints,
+                        bridge_surface,
+                    );
+                    crate::element_processing::town_signs::place_for_way(
+                        editor,
+                        way,
+                        building_footprints,
+                        bridge_surface,
+                    );
                 }
             } else if way.tags.get("amenity").map(String::as_str) == Some("fuel") {
                 fuel_stations::generate_station(
@@ -1404,9 +1416,27 @@ pub fn generate_world_with_options(
             (job.min().lng() + job.max().lng()) / 2.0,
         )
     };
+    // Motorway guide signs read the job's country, like the region above.
+    let guide_style = {
+        let job = ground.anchor().unwrap_or(&llbbox);
+        crate::element_processing::guide_signs::Style::at(
+            (job.min().lat() + job.max().lat()) / 2.0,
+            (job.min().lng() + job.max().lng()) / 2.0,
+        )
+    };
     let mut signage_ctx: Option<Arc<signage::SignageContext>> = (world_format
         == WorldFormat::JavaAnvil)
-        .then(|| signage::build_context(&elements, args, llbbox, first_decal_id, sign_region))
+        .then(|| {
+            signage::build_context(
+                &elements,
+                args,
+                llbbox,
+                first_decal_id,
+                sign_region,
+                guide_style,
+                &xzbbox,
+            )
+        })
         .flatten()
         .map(Arc::new);
     if let (Some(t), Some(_)) = (signage_start, signage_ctx.as_ref()) {
