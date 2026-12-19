@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Kansio, johon .mcworld-tiedosto tallennetaan.",
   "luanti_save_path_desc": "Kansio, johon uudet Luanti-maailmat luodaan.",
   "hytale_save_path_desc": "Kansio, johon uudet Hytale-maailmat luodaan.",
+  "open_folder_when_done": "Avaa kansio valmistuttua",
+  "open_folder_when_done_desc": "Näyttää uuden maailman tiedostonhallinnassa, kun se on luotu.",
   "clear_tile_cache_desc": "Poista välimuistissa olevat karttalaatat ja julkisivutekstuurit.",
   "disable_height_limit_desc": "Nostaa korkeusrajaa, kun alue sitä tarvitsee. Ei Realmsille.",
   "aws_only_elevation_desc": "Vanhempi, karkeampi korkeuslähde, jos oletuslähde ei toimi.",

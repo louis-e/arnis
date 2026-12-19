@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Тека, до якої зберігається файл .mcworld.",
   "luanti_save_path_desc": "Тека, у якій створюються нові світи Luanti.",
   "hytale_save_path_desc": "Тека, у якій створюються нові світи Hytale.",
+  "open_folder_when_done": "Відкрити теку після завершення",
+  "open_folder_when_done_desc": "Показує новий світ у файловому менеджері після генерації.",
   "clear_tile_cache_desc": "Видалити кешовані плитки карти й текстури фасадів.",
   "disable_height_limit_desc": "Піднімає межу висоти, коли цього потребує місцевість. Не для Realms.",
   "aws_only_elevation_desc": "Старіше й грубіше джерело висот на випадок збою основного.",

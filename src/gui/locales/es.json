@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Carpeta donde se guarda el archivo .mcworld.",
   "luanti_save_path_desc": "Carpeta donde se crean los nuevos mundos de Luanti.",
   "hytale_save_path_desc": "Carpeta donde se crean los nuevos mundos de Hytale.",
+  "open_folder_when_done": "Abrir carpeta al terminar",
+  "open_folder_when_done_desc": "Muestra el nuevo mundo en el explorador de archivos cuando termina de generarse.",
   "clear_tile_cache_desc": "Borra las teselas de mapa y texturas de fachada en caché.",
   "disable_height_limit_desc": "Aumenta el límite de altura cuando la zona lo necesita. No apto para Realms.",
   "aws_only_elevation_desc": "Fuente de elevación antigua y más tosca, por si falla la principal.",

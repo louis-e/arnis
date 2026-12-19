@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Directorul în care se salvează fișierul .mcworld.",
   "luanti_save_path_desc": "Directorul în care se creează lumile Luanti.",
   "hytale_save_path_desc": "Directorul în care se creează lumile Hytale.",
+  "open_folder_when_done": "Deschide folderul la final",
+  "open_folder_when_done_desc": "Arată lumea nouă în managerul de fișiere după ce a fost generată.",
   "clear_tile_cache_desc": "Șterge dalele de hartă și texturile fațadelor din cache.",
   "disable_height_limit_desc": "Ridică limita de înălțime când zona are nevoie. Nu este compatibil cu Realms.",
   "aws_only_elevation_desc": "Sursă de altitudine mai veche și mai grosieră, utilă dacă sursa implicită nu funcționează.",

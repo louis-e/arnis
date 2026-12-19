@@ -3912,26 +3912,26 @@ pub fn generate_world_with_options(
         }
     }
 
-    // For Bedrock format, emit event to open the mcworld file
-    if world_format == WorldFormat::BedrockMcWorld {
+    if reveals_on_its_own(&output_path, world_format) {
         if let Some(path_str) = output_path.to_str() {
             emit_show_in_folder(path_str);
         }
     }
 
-    // For Java worlds saved to the Desktop (GUI falls back there when .minecraft/saves
-    // is missing), open the folder in the file explorer so the user can find the world.
-    if world_format == WorldFormat::JavaAnvil {
-        if let Some(desktop) = dirs::desktop_dir() {
-            if output_path.starts_with(&desktop) {
-                if let Some(path_str) = output_path.to_str() {
-                    emit_show_in_folder(path_str);
-                }
-            }
-        }
-    }
-
     Ok(output_path)
+}
+
+/// Whether a finished run shows its world in the file manager by itself: a Bedrock .mcworld,
+/// and a Java world saved to the Desktop, where the GUI falls back when .minecraft/saves is
+/// missing and the user would not know to look.
+pub fn reveals_on_its_own(output_path: &std::path::Path, world_format: WorldFormat) -> bool {
+    match world_format {
+        WorldFormat::BedrockMcWorld => true,
+        WorldFormat::JavaAnvil => {
+            dirs::desktop_dir().is_some_and(|desktop| output_path.starts_with(desktop))
+        }
+        _ => false,
+    }
 }
 
 /// Every look the cars, the train network (with the boats on it, once launched) and the
@@ -4018,6 +4018,25 @@ fn extras_area_name(
 mod tests {
     use super::*;
     use crate::osm_parser::ProcessedMember;
+
+    /// What a finished run opens by itself, so the GUI's "Open Folder When Done" does not
+    /// open the same world a second time.
+    #[test]
+    fn runs_reveal_mcworlds_and_desktop_java_worlds_only() {
+        let saves = std::path::Path::new("/nowhere/.minecraft/saves/Arnis World 1");
+        assert!(reveals_on_its_own(
+            std::path::Path::new("/nowhere/Arnis World 1.mcworld"),
+            WorldFormat::BedrockMcWorld
+        ));
+        assert!(!reveals_on_its_own(saves, WorldFormat::JavaAnvil));
+        assert!(!reveals_on_its_own(saves, WorldFormat::LuantiWorld));
+        assert!(!reveals_on_its_own(saves, WorldFormat::HytaleWorld));
+        if let Some(desktop) = dirs::desktop_dir() {
+            let world = desktop.join("Arnis World 1");
+            assert!(reveals_on_its_own(&world, WorldFormat::JavaAnvil));
+            assert!(!reveals_on_its_own(&world, WorldFormat::LuantiWorld));
+        }
+    }
 
     #[test]
     fn tile_threads_capped_by_free_ram() {

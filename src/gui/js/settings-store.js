@@ -152,6 +152,7 @@ const SETTINGS = [
   { id: 'luanti-save-path-input', kind: 'text', store: EXTERNAL, dynamicDefault: 'luantiSavePath' },
   { id: 'hytale-save-path-input', kind: 'text', store: EXTERNAL, dynamicDefault: 'hytaleSavePath' },
   { id: 'language-select', kind: 'select', store: EXTERNAL, dynamicDefault: 'language' },
+  { id: 'open-folder-toggle', kind: 'checkbox', store: OWN },
   { id: 'discord-status-toggle', kind: 'checkbox', store: OWN },
 
   // Consent record, not a preference. The user answered it on first run and the

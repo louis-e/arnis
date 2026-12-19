@@ -206,6 +206,8 @@
   "bedrock_save_path_desc": "Aplankas, į kurį įrašomas .mcworld failas.",
   "luanti_save_path_desc": "Aplankas, kuriame kuriami nauji Luanti pasauliai.",
   "hytale_save_path_desc": "Aplankas, kuriame kuriami nauji Hytale pasauliai.",
+  "open_folder_when_done": "Baigus atidaryti aplanką",
+  "open_folder_when_done_desc": "Sugeneravus naują pasaulį, parodo jį failų tvarkyklėje.",
   "clear_tile_cache_desc": "Ištrinti talpykloje esančias žemėlapio plyteles ir fasadų tekstūras.",
   "disable_height_limit_desc": "Padidina aukščio ribą, kai vietovei to reikia. Netinka Realms.",
   "aws_only_elevation_desc": "Senesnis, grubesnis aukščio šaltinis, jei numatytasis neveikia.",
