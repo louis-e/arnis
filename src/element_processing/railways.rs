@@ -2267,8 +2267,7 @@ const GAUGE_HEIGHT: i32 = CATENARY_WIRE_HEIGHT - 1;
 
 /// Takes the crowns out of the space over every rail laid here, once the trees stand.
 /// Trunks keep off the track (`StationIndex::keeps_trees_off`), so wood there is a branch;
-/// the rail's own level is left alone, where a bridge deck next along has its sleepers,
-/// and so is wood under a rail, a sleeper of a deck that climbs beside this one.
+/// the rail's own level is left alone, where a bridge deck next along has its sleepers.
 pub fn clear_rail_gauge(editor: &mut WorldEditor, building_footprints: &CoordinateBitmap) {
     let leaves_and_wood: Vec<Block> = GAUGE_LEAVES
         .iter()
@@ -2282,6 +2281,7 @@ pub fn clear_rail_gauge(editor: &mut WorldEditor, building_footprints: &Coordina
                     continue;
                 }
                 for dy in 0..=GAUGE_HEIGHT {
+                    // Wood under a rail is a sleeper of a deck climbing beside this one.
                     let sleeper = editor
                         .get_block_absolute(x + dx, y + dy + 1, z + dz)
                         .is_some_and(|b| b.name().ends_with("rail"));

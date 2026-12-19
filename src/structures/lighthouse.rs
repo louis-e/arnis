@@ -43,7 +43,6 @@ pub fn place(editor: &mut WorldEditor, x: i32, z: i32) {
     // The model's floor is the ground it stands on. Out on a breakwater or in
     // the water there is none, so the tower gets a stone footing: up from
     // ground falling away under it, and down through the water to the bed.
-    // The grass round its foot is no part of it and gets none.
     for (cx, cz) in structure_footing(schem, x, z, rot, GROUND_STOREY) {
         drive_pile(editor, cx, cz, base_y - 1, STONE_BRICKS);
     }
@@ -84,6 +83,24 @@ mod tests {
             GROUND_STOREY,
         );
         assert!(!columns.is_empty());
+        let grass_only: Vec<(i32, i32)> = super::super::schematic::structure_base(
+            lighthouse().unwrap(),
+            0,
+            0,
+            (coord_hash(0, 0) & 3) as u8,
+            GROUND_STOREY,
+        )
+        .into_iter()
+        .filter(|c| !columns.contains(c))
+        .collect();
+        assert!(!grass_only.is_empty());
+        for (x, z) in grass_only {
+            assert_eq!(
+                editor.get_block_absolute(x, 0, z),
+                Some(WATER),
+                "footing at {x} {z}"
+            );
+        }
         for (x, z) in columns {
             for y in -3..=0 {
                 assert!(
