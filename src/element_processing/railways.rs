@@ -2267,7 +2267,8 @@ const GAUGE_HEIGHT: i32 = CATENARY_WIRE_HEIGHT - 1;
 
 /// Takes the crowns out of the space over every rail laid here, once the trees stand.
 /// Trunks keep off the track (`StationIndex::keeps_trees_off`), so wood there is a branch;
-/// the rail's own level is left alone, where a bridge deck next along has its sleepers.
+/// the rail's own level is left alone, where a bridge deck next along has its sleepers,
+/// and so is wood under a rail, a sleeper of a deck that climbs beside this one.
 pub fn clear_rail_gauge(editor: &mut WorldEditor, building_footprints: &CoordinateBitmap) {
     let leaves_and_wood: Vec<Block> = GAUGE_LEAVES
         .iter()
@@ -2281,7 +2282,10 @@ pub fn clear_rail_gauge(editor: &mut WorldEditor, building_footprints: &Coordina
                     continue;
                 }
                 for dy in 0..=GAUGE_HEIGHT {
-                    let clears = if dy == 0 {
+                    let sleeper = editor
+                        .get_block_absolute(x + dx, y + dy + 1, z + dz)
+                        .is_some_and(|b| b.name().ends_with("rail"));
+                    let clears = if dy == 0 || sleeper {
                         GAUGE_LEAVES
                     } else {
                         &leaves_and_wood[..]
@@ -2596,9 +2600,11 @@ mod tests {
                 editor.set_block_absolute(OAK_LEAVES, 21, y, 20 + dz, None, None);
             }
         }
-        // A branch over the track, and a deck's sleeper beside the rail.
+        // A branch over the track, a deck's sleeper beside the rail and one a step up with its rail.
         editor.set_block_absolute(OAK_LOG, 20, 3, 21, None, Some(&[]));
         editor.set_block_absolute(OAK_LOG, 20, 1, 19, None, Some(&[]));
+        editor.set_block_absolute(OAK_LOG, 21, 2, 19, None, Some(&[]));
+        editor.set_block_absolute(RAIL_EAST_WEST, 21, 3, 19, None, Some(&[]));
         let mut houses = CoordinateBitmap::new(&xzbbox);
         houses.set(21, 21);
         clear_rail_gauge(&mut editor, &houses);
@@ -2613,6 +2619,7 @@ mod tests {
         assert!(!open(&editor, 20, 2 + GAUGE_HEIGHT, 20));
         assert!(!open(&editor, 20, 3, 22));
         assert!(open(&editor, 20, 1, 21) && !open(&editor, 20, 1, 19));
+        assert_eq!(editor.get_block_absolute(21, 2, 19), Some(OAK_LOG));
         assert!(!open(&editor, 21, 3, 21) && open(&editor, 21, 3, 20));
         assert!(editor.take_laid_rails().is_empty());
     }
