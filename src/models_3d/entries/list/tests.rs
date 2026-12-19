@@ -325,7 +325,7 @@ fn a_drawing_that_does_not_hold_is_left_out_and_the_values_stand() {
         ),
         (r#", "url": 7"#.to_string(), "own address"),
         (r#", "size": [0, 1, 1]"#.to_string(), "not a building's"),
-        (r#", "size": [257, 1, 1]"#.to_string(), "not a building's"),
+        (r#", "size": [513, 1, 1]"#.to_string(), "not a building's"),
         (r#", "size": [60, 385, 93]"#.to_string(), "not a building's"),
         (
             r#", "size": [60, 36, 93], "origin": [38, 9, 1]"#.to_string(),
@@ -348,6 +348,14 @@ fn a_drawing_that_does_not_hold_is_left_out_and_the_values_stand() {
     }
     let list = read(&[entry("Q1", 1, &drawing(""))]);
     assert!(list.entries[0].drawing.is_some() && list.notes.is_empty());
+    // A side of up to 512 blocks is a building's, and one may say that it stands level.
+    let big = r#", "size": [512, 60, 300], "levelled": true"#;
+    let levelled = |extra: &str| {
+        let list = read(&[entry("Q1", 1, &drawing(extra))]);
+        list.entries[0].drawing.as_ref().map(|d| d.levelled)
+    };
+    assert_eq!((levelled(""), levelled(big)), (Some(false), Some(true)));
+    assert_eq!(levelled(r#", "levelled": "yes""#), Some(false));
 }
 
 #[test]
