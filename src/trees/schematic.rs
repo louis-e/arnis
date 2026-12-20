@@ -235,6 +235,7 @@ pub fn load_schem_within(
             }
         }
     }
+    cap_bare_logs(&mut voxels);
     voxels.shrink_to_fit();
 
     let min_log_vy = voxels
@@ -266,6 +267,33 @@ pub fn load_schem_within(
         min_log_vy,
         leaf_columns: crown.len() as u32,
     })
+}
+
+/// Puts a leaf on every log above the trunk's base that has air on top, so no cut end shows
+/// through a gap in the crown. The lowest fifth keeps its bare root flare; a model with no
+/// leaves, a snag or a cactus, is left as it is.
+fn cap_bare_logs(voxels: &mut Vec<(i16, i16, i16, Block)>) {
+    let mut counts: HashMap<Block, usize> = HashMap::new();
+    for v in voxels.iter().filter(|v| is_leaf(v.3)) {
+        *counts.entry(v.3).or_default() += 1;
+    }
+    let Some(leaf) = counts
+        .into_iter()
+        .max_by_key(|&(b, n)| (n, b.id()))
+        .map(|(b, _)| b)
+    else {
+        return;
+    };
+    let top = voxels.iter().map(|v| i32::from(v.1)).max().unwrap_or(0);
+    let base = ((top + 1) / 5).max(3);
+    let filled: std::collections::HashSet<(i16, i16, i16)> =
+        voxels.iter().map(|v| (v.0, v.1, v.2)).collect();
+    let caps: Vec<(i16, i16, i16, Block)> = voxels
+        .iter()
+        .filter(|v| is_log(v.3) && i32::from(v.1) >= base && !filled.contains(&(v.0, v.1 + 1, v.2)))
+        .map(|v| (v.0, v.1 + 1, v.2, leaf))
+        .collect();
+    voxels.extend(caps);
 }
 
 /// The lowest log in each column with wood in it, as (x, z, y).
@@ -1147,6 +1175,40 @@ mod tests {
         let ys: Vec<i16> = schem.voxels.iter().map(|v| v.1).collect();
         assert_eq!(ys, vec![0, 1, 2, 4]);
         assert_eq!(schem.height, 5);
+    }
+
+    // A branch's cut end high in the crown gets a leaf on top; the root flare stays bare.
+    #[test]
+    fn a_log_above_the_base_never_shows_its_cut_end() {
+        // 3 x 8 x 1, rows from the ground: a flare stub right of the trunk, the trunk up the
+        // middle, a branch stub left of it at y 5 with air over it, a crown on top.
+        let rows: [[u8; 3]; 8] = [
+            [0, 1, 1],
+            [0, 1, 0],
+            [0, 1, 0],
+            [0, 1, 0],
+            [0, 1, 0],
+            [1, 1, 0],
+            [0, 1, 0],
+            [2, 2, 2],
+        ];
+        let ids: Vec<u8> = rows.iter().flatten().copied().collect();
+        let palette = ["minecraft:air", "minecraft:oak_log", "minecraft:oak_leaves"];
+        let schem = load_schem(&schem_bytes(3, 8, 1, &palette, &ids)).unwrap();
+        let at = |x: i16, y: i16| {
+            schem
+                .voxels
+                .iter()
+                .find(|v| (v.0, v.1) == (x, y))
+                .map(|v| v.3)
+        };
+        assert_eq!(at(0, 6), Some(OAK_LEAVES), "the branch stub is capped");
+        assert_eq!(at(2, 1), None, "the flare keeps its bare top");
+        assert_eq!(schem.height, 8);
+
+        // Wood alone, a snag: nothing is added.
+        let snag = load_schem(&schem_bytes(1, 6, 1, &palette, &[1; 6])).unwrap();
+        assert_eq!(snag.voxels.len(), 6);
     }
 
     #[test]
