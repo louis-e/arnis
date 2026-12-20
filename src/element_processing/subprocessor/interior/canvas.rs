@@ -186,6 +186,10 @@ pub(super) struct Canvas<'e, 'w> {
     shaft: Option<(i32, i32)>,
     /// Cells whose floor slab has been relaid.
     floored: FnvHashSet<(i32, i32)>,
+    /// The floor slab may be relaid: it is no ceiling of a storey below.
+    relay_floor: bool,
+    /// The outer doors, for rooms split off after they were handed out.
+    outer: Vec<Entry>,
 }
 
 impl<'e, 'w> Canvas<'e, 'w> {
@@ -240,6 +244,8 @@ impl<'e, 'w> Canvas<'e, 'w> {
             edge_walls,
             shaft: None,
             floored: FnvHashSet::default(),
+            relay_floor: true,
+            outer: Vec::new(),
         }
     }
 
@@ -386,6 +392,7 @@ impl<'e, 'w> Canvas<'e, 'w> {
             self.keep(x, z);
             self.keep(x + door.inward.0, z + door.inward.1);
             self.starts.push((x, z));
+            self.outer.push(*door);
             if !claimed.contains(&zone) {
                 claimed.push(zone);
                 if let Some(slot) = self.entries.get_mut(zone as usize) {
@@ -548,9 +555,18 @@ impl<'e, 'w> Canvas<'e, 'w> {
         true
     }
 
-    /// Replaces the floor slab under a cell.
+    /// Keeps the floor slab as it is, being the ceiling of the storey below.
+    pub fn hold_floor(&mut self) {
+        self.relay_floor = false;
+    }
+
+    /// Replaces the floor slab under a cell, but not where the ladder comes up.
     pub fn floor(&mut self, x: i32, z: i32, block: Block) {
-        if self.in_focus(x, z) && matches!(self.cell(x, z), Cell::Free | Cell::Keep | Cell::Used) {
+        if self.relay_floor
+            && self.shaft != Some((x, z))
+            && self.in_focus(x, z)
+            && matches!(self.cell(x, z), Cell::Free | Cell::Keep | Cell::Used)
+        {
             self.editor
                 .set_block_absolute(block, x, self.floor_y, z, None, Some(&[]));
             self.floored.insert((x, z));
@@ -675,6 +691,10 @@ impl<'e, 'w> Canvas<'e, 'w> {
             } else if headroom >= 3 {
                 self.editor
                     .set_block_absolute(GLOWSTONE, x, self.top, z, None, None);
+            } else if sunk == self.floor_y && self.floored.contains(&(x, z)) {
+                // Into the floor the room has relaid.
+                self.editor
+                    .set_block_absolute(GLOWSTONE, x, sunk, z, None, Some(&[]));
             } else {
                 self.editor
                     .set_block_absolute(GLOWSTONE, x, sunk, z, Some(&[slab]), None);
@@ -813,6 +833,16 @@ impl<'e, 'w> Canvas<'e, 'w> {
         }
     }
 
+    /// Hands rooms split off after the outer doors went out the door that opens into them.
+    pub fn claim_entries(&mut self, zones: &[u16]) {
+        for door in self.outer.clone() {
+            let zone = self.zone_of(door.cell.0, door.cell.1);
+            if zones.contains(&zone) {
+                self.set_entry_if_none(zone, door.cell, door.inward);
+            }
+        }
+    }
+
     fn set_entry_if_none(&mut self, zone: u16, cell: (i32, i32), inward: (i32, i32)) {
         if let Some(slot) = self.entries.get_mut(zone as usize) {
             slot.get_or_insert(Entry { cell, inward });
@@ -849,7 +879,8 @@ impl<'e, 'w> Canvas<'e, 'w> {
     /// True for a cell of the storey inside its outer wall: off the outline where the
     /// wall stands on it. From the footprint, so tiles agree.
     pub fn inner(&self, x: i32, z: i32) -> bool {
-        self.cell(x, z) != Cell::Out
+        // A wall standing inside the outline, as on a slanting edge, is no floor either.
+        !matches!(self.cell(x, z), Cell::Out | Cell::Solid)
             && (!self.edge_walls
                 || DIRS
                     .iter()
@@ -1210,17 +1241,26 @@ impl<'e, 'w> Canvas<'e, 'w> {
     /// Opens a door into every part its walls shut off. Reach is worked out on the
     /// outline and the planned walls, so tiles agree.
     pub fn connect(&mut self) {
-        if self.starts.is_empty() {
-            return;
-        }
         let cells = self.cells_all();
         let passable = |c: &Self, p: (i32, i32)| {
             c.zone_of(p.0, p.1) != 0 && (!c.planned.contains(&p) || c.doors.contains(&p))
         };
+        // With no way in, as in a part raised off the ground, the rooms are still joined
+        // to each other from the first open cell.
+        let mut starts = self.starts.clone();
+        if starts.is_empty() {
+            match cells
+                .iter()
+                .copied()
+                .find(|&p| passable(self, p) && self.walkable(p.0, p.1))
+            {
+                Some(first) => starts.push(first),
+                None => return,
+            }
+        }
         for _ in 0..64 {
             let mut reached: FnvHashSet<(i32, i32)> = FnvHashSet::default();
-            let mut queue: VecDeque<(i32, i32)> = self
-                .starts
+            let mut queue: VecDeque<(i32, i32)> = starts
                 .iter()
                 .copied()
                 .filter(|&p| passable(self, p))

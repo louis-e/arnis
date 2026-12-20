@@ -32,7 +32,8 @@ fn stock(goods: Goods) -> &'static [Block] {
             REDSTONE_LAMP,
             LIGHT_GRAY_CONCRETE,
         ],
-        Goods::Hardware => &[BARREL, IRON_BLOCK, BARREL, CHEST, SMITHING_TABLE],
+        // Stacked two high, so only full blocks: a chest is lower than its cell.
+        Goods::Hardware => &[BARREL, IRON_BLOCK, BARREL, CRAFTING_TABLE, SMITHING_TABLE],
         Goods::Pharmacy => &[QUARTZ_BLOCK, WHITE_CONCRETE, CHISELLED_BOOKSHELF],
         Goods::Florist => &[
             MOSS_BLOCK,

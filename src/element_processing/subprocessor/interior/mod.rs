@@ -59,6 +59,8 @@ pub struct InteriorRequest<'a> {
     /// The outer wall stands on the footprint's outline cells; else the footprint is
     /// the floor inside it, as under an eave the walls step in for.
     pub walls_on_outline: bool,
+    /// The building type says it is one house, never a row of them.
+    pub single_house: bool,
 }
 
 /// Whether a home building holds flats rather than one house; `None` when its type
@@ -70,6 +72,22 @@ pub fn holds_flats(building_type: &str) -> Option<bool> {
         | "cabin" | "farm" | "static_caravan" | "houseboat" | "hut" => Some(false),
         _ => None,
     }
+}
+
+/// Whether a building type says it is one house, never a row of them.
+pub fn single_house(building_type: &str) -> bool {
+    matches!(
+        building_type,
+        "house"
+            | "detached"
+            | "bungalow"
+            | "villa"
+            | "cabin"
+            | "farm"
+            | "static_caravan"
+            | "houseboat"
+            | "hut"
+    )
 }
 
 /// Per-storey settings shared by the furnishers.
@@ -91,6 +109,10 @@ struct FloorCtx {
     storey: homes::Storey,
     /// The floor lies on the ground, so it can change without showing on a ceiling.
     ground: bool,
+    /// The building type says it is one house, never a row of them.
+    single_house: bool,
+    /// The building type says it holds homes.
+    home_type: bool,
 }
 
 pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorRequest) {
@@ -171,6 +193,8 @@ pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorReques
             far: (max_x - 2, max_z - 2),
             flats,
             ground: i == 0 && req.ground_level,
+            single_house: req.single_house,
+            home_type: req.flats.is_some(),
             ladder: shaft,
             storey: match (split_house, i) {
                 (false, _) => homes::Storey::Whole,
@@ -193,6 +217,10 @@ pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorReques
                 &skip,
                 req.walls_on_outline,
             );
+            // Above the ground the floor slab is the ceiling of what lies below.
+            if !(i == 0 && req.ground_level) {
+                c.hold_floor();
+            }
             if let Some((cell, n)) = shaft {
                 shaft_open = c.walkable(cell.0, cell.1);
                 c.set_shaft(cell);
@@ -1212,16 +1240,39 @@ mod tests {
     }
 
     #[test]
-    fn the_ladder_comes_up_into_the_open() {
+    fn a_long_house_stays_one_home() {
         let (xz, elements) = one(
             sized(
-                35,
-                12,
-                10,
-                &[("building", "house"), ("building:levels", "2")],
+                44,
+                22,
+                8,
+                &[("building", "house"), ("building:levels", "1")],
             ),
             vec![],
         );
+        let editor = build(&xz, &elements);
+        let way = way_of(&elements);
+        let ground = blocks_at(&editor, way, 1);
+        assert_eq!(
+            ground.iter().filter(|&&b| b == SMOKER).count(),
+            1,
+            "one kitchen in one house"
+        );
+    }
+
+    #[test]
+    fn the_ladder_comes_up_into_the_open() {
+        for (id, tags) in [
+            (35, vec![("building", "house"), ("building:levels", "2")]),
+            (39, vec![("building", "school"), ("building:levels", "2")]),
+            (40, vec![("building", "hospital"), ("building:levels", "3")]),
+        ] {
+            ladder_comes_up(id, &tags);
+        }
+    }
+
+    fn ladder_comes_up(id: u64, tags: &[(&str, &str)]) {
+        let (xz, elements) = one(sized(id, 12, 10, tags), vec![]);
         let editor = build(&xz, &elements);
         let way = way_of(&elements);
         let rows = floor_rows(&editor, way, 14);
@@ -1232,10 +1283,12 @@ mod tests {
             for x in x0..=x1 {
                 if editor.get_block_absolute(x, up, z) == Some(LADDER) {
                     ladders += 1;
-                    assert_eq!(
-                        editor.get_block_absolute(x, up + 1, z),
-                        None,
-                        "the way up at ({x}, {z}) is covered"
+                    // Open above, or the ladder climbing on to the next storey.
+                    assert!(
+                        editor
+                            .get_block_absolute(x, up + 1, z)
+                            .is_none_or(|b| b == LADDER),
+                        "{tags:?}: the way up at ({x}, {z}) is covered"
                     );
                 }
             }

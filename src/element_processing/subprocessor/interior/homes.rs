@@ -14,8 +14,11 @@ use crate::element_processing::buildings::cached_prop_block;
 use crate::element_processing::subprocessor::buildings_loot::LootTheme;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// Least floor a home needs; smaller is a shed or a box room.
+/// Least floor a home needs.
 const MIN_HOME_CELLS: usize = 20;
+/// Least floor of a building that does not say it is a home: smaller is a shed or a
+/// garage more often than a home.
+const MIN_UNTYPED_HOME_CELLS: usize = 45;
 /// Storey footprint from which a block of flats is split into flats off a corridor.
 pub(super) const FLATS_MIN_CELLS: usize = 170;
 /// Frontage of a flat along the corridor, its party wall included.
@@ -142,7 +145,12 @@ impl Style {
 
 /// Furnishes one home unit of a storey.
 pub(super) fn home(c: &mut Canvas, zone: u16, ctx: &FloorCtx, storey: Storey) {
-    if c.area(zone) < MIN_HOME_CELLS {
+    let least = if ctx.home_type {
+        MIN_HOME_CELLS
+    } else {
+        MIN_UNTYPED_HOME_CELLS
+    };
+    if c.area(zone) < least {
         return;
     }
     if ctx.flats && c.area(zone) >= FLATS_MIN_CELLS {
@@ -154,10 +162,12 @@ pub(super) fn home(c: &mut Canvas, zone: u16, ctx: &FloorCtx, storey: Storey) {
             return;
         }
     }
-    // Too narrow for a corridor, a long block is homes side by side.
-    if let Some(row) = split_row(c, zone) {
+    // Too narrow for a corridor, a long block is homes side by side. Each has all its
+    // rooms on every floor, as the one ladder climbs in only one of them.
+    if let Some(row) = split_row(c, zone, ctx.single_house) {
+        c.claim_entries(&row);
         for house in row {
-            dwelling(c, house, ctx, storey);
+            dwelling(c, house, ctx, Storey::Whole);
         }
         return;
     }
@@ -166,7 +176,7 @@ pub(super) fn home(c: &mut Canvas, zone: u16, ctx: &FloorCtx, storey: Storey) {
 
 /// A long thin house, such as a terrace mapped as one outline, as houses side by side
 /// across its length, each wall missing the doorways and the ladder.
-fn split_row(c: &mut Canvas, zone: u16) -> Option<Vec<u16>> {
+fn split_row(c: &mut Canvas, zone: u16, single_house: bool) -> Option<Vec<u16>> {
     let b = c.bounds(zone)?;
     let g = Frame::new(b, if b.long_x() { (0, 1) } else { (1, 0) });
     let (a0, a1, v0, _) = extent(c, zone, &g)?;
@@ -174,6 +184,10 @@ fn split_row(c: &mut Canvas, zone: u16) -> Option<Vec<u16>> {
     // How deep the home is on average; a slanting outline's bounds overstate it.
     let deep = room_floor(c, zone).len() as i32 / across.max(1);
     if across < 18 || across * 2 < deep * 5 {
+        return None;
+    }
+    // A building that says it is one house is one, unless longer than any house is.
+    if single_house && across < 32 {
         return None;
     }
     // Every cut crosses the home once, so no courtyard or wing has it pass twice.
@@ -970,10 +984,9 @@ fn sofa_corner(c: &mut Canvas, zone: u16, s: &Style) -> bool {
             }
         }
     }
+    // A low table, left bare: anything on a lower slab floats half a block above it.
     if let Some((x, z)) = table {
-        if c.put_with(x, 1, z, bottom_slab(s.wood.slab)) {
-            c.put(x, 2, z, pick(&POTS, mix(x, z, s.seed)));
-        }
+        c.put_with(x, 1, z, bottom_slab(s.wood.slab));
     }
     true
 }

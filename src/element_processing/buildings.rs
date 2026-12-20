@@ -17,7 +17,8 @@ use crate::element_processing::railways::RailThrough;
 use crate::element_processing::rooftops::{self, RoofDeck, RoofMembrane, RooftopBrief};
 use crate::element_processing::subprocessor::interior::uses::{Tenant, Use};
 use crate::element_processing::subprocessor::interior::{
-    generate_building_interior, holds_flats, plan_interior, Entry, InteriorRequest, PlanInputs,
+    generate_building_interior, holds_flats, plan_interior, single_house, Entry, InteriorRequest,
+    PlanInputs,
 };
 use crate::floodfill_cache::{CoordinateBitmap, FloodFillCache};
 use crate::osm_parser::{
@@ -21262,6 +21263,7 @@ pub fn generate_buildings(
                     flats: holds_flats(building_type),
                     ground_level: config.is_ground_level,
                     walls_on_outline: walls_on_outline(&element.nodes, &cached_floor_area),
+                    single_house: single_house(building_type),
                 },
             );
         }
