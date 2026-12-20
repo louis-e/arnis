@@ -1232,28 +1232,39 @@ pub fn intern_props(value: Value) -> Arc<Value> {
     if !map.values().all(|v| matches!(v, Value::String(_))) {
         return Arc::new(value);
     }
-    let mut state: Vec<(&str, &str)> = map
-        .iter()
-        .filter_map(|(k, v)| match v {
-            Value::String(s) => Some((k.as_str(), s.as_str())),
-            _ => None,
-        })
-        .collect();
+    let mut state: Vec<(&str, &str)> = Vec::with_capacity(map.len());
+    state.extend(map.iter().filter_map(|(k, v)| match v {
+        Value::String(s) => Some((k.as_str(), s.as_str())),
+        _ => None,
+    }));
     state.sort_unstable();
-    let key: String = state.iter().flat_map(|(k, v)| [*k, "=", *v, ";"]).collect();
-    let shard = key
-        .bytes()
-        .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));
-    let mut shard = STATES[shard % SHARDS]
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if let Some(live) = shard.states.get(&key).and_then(Weak::upgrade) {
-        return live;
+    // Built in a buffer kept per thread; only a state seen for the first time keeps a copy.
+    thread_local! {
+        static KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     }
-    shard.sweep_if_due();
-    let state = Arc::new(value);
-    shard.states.insert(key, Arc::downgrade(&state));
-    state
+    let shard = KEY.with_borrow_mut(|key| {
+        key.clear();
+        for (k, v) in &state {
+            key.push_str(k);
+            key.push('=');
+            key.push_str(v);
+            key.push(';');
+        }
+        key.bytes()
+            .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))
+    });
+    KEY.with_borrow(|key| {
+        let mut shard = STATES[shard % SHARDS]
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(live) = shard.states.get(key.as_str()).and_then(Weak::upgrade) {
+            return live;
+        }
+        shard.sweep_if_due();
+        let state = Arc::new(value);
+        shard.states.insert(key.clone(), Arc::downgrade(&state));
+        state
+    })
 }
 
 /// One slice of the `intern_props` table.
