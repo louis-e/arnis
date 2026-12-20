@@ -184,6 +184,8 @@ pub(super) struct Canvas<'e, 'w> {
     edge_walls: bool,
     /// The ladder's cell, kept open to climb through from below.
     shaft: Option<(i32, i32)>,
+    /// Cells whose floor slab has been relaid.
+    floored: FnvHashSet<(i32, i32)>,
 }
 
 impl<'e, 'w> Canvas<'e, 'w> {
@@ -237,6 +239,7 @@ impl<'e, 'w> Canvas<'e, 'w> {
             by_zone: RefCell::new(FnvHashMap::default()),
             edge_walls,
             shaft: None,
+            floored: FnvHashSet::default(),
         }
     }
 
@@ -550,7 +553,23 @@ impl<'e, 'w> Canvas<'e, 'w> {
         if self.in_focus(x, z) && matches!(self.cell(x, z), Cell::Free | Cell::Keep | Cell::Used) {
             self.editor
                 .set_block_absolute(block, x, self.floor_y, z, None, Some(&[]));
+            self.floored.insert((x, z));
         }
+    }
+
+    /// Whether a cell's floor has been relaid already.
+    pub fn floored(&self, x: i32, z: i32) -> bool {
+        self.floored.contains(&(x, z))
+    }
+
+    /// Zones so far, the unzoned 0 among them; rooms split off later number from here.
+    pub fn zone_count(&self) -> u16 {
+        self.entries.len() as u16
+    }
+
+    /// Tall enough for lamps hung on chains below the ceiling.
+    pub fn tall(&self) -> bool {
+        self.headroom() >= CHANDELIER_MIN_HEADROOM
     }
 
     /// A wall-mounted block above a free cell, kept only where a wall stands behind it.
@@ -614,13 +633,14 @@ impl<'e, 'w> Canvas<'e, 'w> {
                 if x.rem_euclid(5) != 2 || z.rem_euclid(5) != 2 || !self.walkable(x, z) {
                     continue;
                 }
+                // In place of the hidden light hung there.
                 for dy in CHANDELIER_DROP + 1..=headroom {
                     self.editor.set_block_with_properties_absolute(
                         chain.clone(),
                         x,
                         self.floor_y + dy,
                         z,
-                        None,
+                        Some(&[LIGHT]),
                         None,
                     );
                 }
@@ -629,7 +649,7 @@ impl<'e, 'w> Canvas<'e, 'w> {
                     x,
                     self.floor_y + CHANDELIER_DROP,
                     z,
-                    None,
+                    Some(&[LIGHT]),
                     None,
                 );
                 lit.insert((x, z));

@@ -263,6 +263,8 @@ pub(super) fn auditorium(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
         let aisle = u <= 1 || u >= w - 2 || (w >= 12 && u == mid);
         if !aisle && v >= 2 && v < stage_v - 2 && v % 2 == 0 {
             c.put_with(x, 1, z, seat(RED_NETHER_BRICK_STAIRS, f.back()));
+        } else if aisle && v < stage_v {
+            c.cover(x, z, RED_CARPET);
         }
     }
 }
@@ -275,6 +277,12 @@ pub(super) fn warehouse(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
     let goods = [BARREL, BARREL, HAY_BALE, ctx.wood.planks, BARREL];
     let ue = entry_u(c, zone, &f);
     let depth = c.depth(zone);
+    // A yellow line where the loading area ends and the racks begin.
+    for (x, z) in c.cells(zone) {
+        if f.local(x, z).1 == 3 {
+            c.floor(x, z, YELLOW_CONCRETE);
+        }
+    }
     for (x, z) in c.cells(zone) {
         let (u, v) = f.local(x, z);
         // A loading area inside the door, racks in double rows behind it.
@@ -315,9 +323,14 @@ pub(super) fn factory(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
     for v in 2..d - 2 {
         let (x, z) = f.world(mid, v);
         c.put(x, 1, z, rail);
+        // Yellow lines mark the walkways either side.
+        for side in [-1, 1] {
+            let (lx, lz) = f.world(mid + side, v);
+            c.floor(lx, lz, YELLOW_CONCRETE);
+        }
     }
     // Machines either side of it.
-    for v in (3..d - 3).step_by(4) {
+    for v in (3..d - 3).step_by(3) {
         for side in [-2, 2] {
             let (x, z) = f.world(mid + side, v);
             let toward_belt = f.dir(-side.signum(), 0);

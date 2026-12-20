@@ -1,8 +1,7 @@
 //! Shops, supermarkets, places to eat, offices, banks and workshops.
 
-use super::canvas::{
-    facing_block, grindstone, hanging_lantern, mix, pick, seat, top_slab, Canvas, Frame,
-};
+use super::canvas::{facing_block, grindstone, mix, pick, seat, top_slab, Canvas, Frame};
+use super::finish::{lay, Floor};
 use super::uses::{Eatery, Goods};
 use super::{book_shelf, chest, entry_u, plant, table_set, FloorCtx};
 use crate::block_definitions::*;
@@ -16,15 +15,16 @@ fn stock(goods: Goods) -> &'static [Block] {
         Goods::Butcher => &[SMOKER, BARREL, WHITE_CONCRETE],
         Goods::Grocery => &[HAY_BALE, MELON, PUMPKIN, BARREL, COMPOSTER],
         Goods::Books => &[BOOKSHELF, BOOKSHELF, CHISELLED_BOOKSHELF],
+        // Folded stacks, mostly in the plain colours clothes come in.
         Goods::Clothes => &[
             WHITE_WOOL,
-            RED_WOOL,
-            BLUE_WOOL,
-            YELLOW_WOOL,
-            GREEN_WOOL,
-            BLACK_WOOL,
-            CYAN_WOOL,
+            LIGHT_GRAY_WOOL,
             GRAY_WOOL,
+            BLACK_WOOL,
+            BLUE_WOOL,
+            WHITE_WOOL,
+            CYAN_WOOL,
+            RED_WOOL,
         ],
         Goods::Electronics => &[
             BLACK_CONCRETE,
@@ -362,7 +362,13 @@ pub(super) fn eatery(c: &mut Canvas, zone: u16, kind: Eatery, ctx: &FloorCtx) {
                 Eatery::Bar => pick(&[BREWING_STAND, EMPTY_FLOWER_POT, LANTERN], h),
                 _ => pick(&[EMPTY_FLOWER_POT, LANTERN, CAKE], h),
             };
-            if h.is_multiple_of(3) {
+            // A cafe's counter is laid out with cakes and its coffee machine.
+            let shown = if kind == Eatery::Cafe {
+                !h.is_multiple_of(3)
+            } else {
+                h.is_multiple_of(3)
+            };
+            if shown {
                 c.put(x, 2, z, item);
             }
             // Staff walk behind the counter.
@@ -393,8 +399,10 @@ pub(super) fn eatery(c: &mut Canvas, zone: u16, kind: Eatery, ctx: &FloorCtx) {
         if v < 2 || v > service_v - 2 || depth.get(x, z) < 2 {
             continue;
         }
-        // Two cells of aisle between neighbouring tables and their chairs.
-        if (u - ue).rem_euclid(5) != 2 {
+        // An aisle between neighbouring tables and their chairs, two cells wide but in
+        // a cafe's tight rows.
+        let period = if kind == Eatery::Cafe { 4 } else { 5 };
+        if (u - ue).rem_euclid(period) != 2 {
             continue;
         }
         let placed = match kind {
@@ -415,14 +423,12 @@ pub(super) fn eatery(c: &mut Canvas, zone: u16, kind: Eatery, ctx: &FloorCtx) {
             tables.push((x, z));
         }
     }
-    // Greenery in the front corners, light over the tables.
+    // Greenery in the front corners, cloths on a restaurant's tables.
     plant(c, &f, 0, 1, ctx.seed);
     plant(c, &f, f.width - 1, 1, ctx.seed ^ 1);
-    for (x, z) in tables {
-        if c.headroom() >= 4 {
-            c.put_with(x, c.headroom(), z, hanging_lantern());
-        } else if kind == Eatery::Restaurant {
-            c.put(x, 2, z, LANTERN);
+    if kind == Eatery::Restaurant {
+        for (x, z) in tables {
+            c.put(x, 2, z, WHITE_CARPET);
         }
     }
 }
@@ -451,6 +457,7 @@ fn furnish_kitchen(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
             chest(c, x, z, LootTheme::Food, ctx.salt);
         }
     }
+    lay(c, zone, Floor::Checker(WHITE_CONCRETE, LIGHT_GRAY_CONCRETE));
 }
 
 pub(super) fn office(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {

@@ -3,6 +3,7 @@
 mod canvas;
 mod civic;
 mod commerce;
+mod finish;
 mod halls;
 mod homes;
 pub mod index;
@@ -147,8 +148,9 @@ pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorReques
         .flats
         .unwrap_or(floors >= 3 || own.len() >= homes::FLATS_MIN_CELLS);
     let split_house = !flats && floors >= 2 && ground_home && upper_home;
-    // Homes light their rooms with lamps of their own and hide the rest of the light.
-    let hidden_lights = req.plan.homes_only() && !req.abandoned && !editor.format().is_sandbox();
+    // Rooms hang lamps of their own and hide the rest of the light, where the format
+    // has an invisible light block.
+    let hidden_lights = !req.abandoned && !editor.format().is_sandbox();
 
     for (i, &floor_rel) in req.floor_levels.iter().enumerate() {
         let floor_y = floor_rel + abs;
@@ -263,6 +265,7 @@ fn furnish(c: &mut Canvas, zone: u16, use_: Use, ctx: &FloorCtx) {
         return;
     }
     c.focus(zone);
+    let first_room = c.zone_count();
     match use_ {
         Use::Home => homes::home(c, zone, ctx, ctx.storey),
         Use::Shop(goods) => commerce::shop(c, zone, goods, ctx),
@@ -287,6 +290,11 @@ fn furnish(c: &mut Canvas, zone: u16, use_: Use, ctx: &FloorCtx) {
         Use::Factory => halls::factory(c, zone, ctx),
         Use::Barn => halls::barn(c, zone, ctx),
     }
+    // Floors and lamps over the unit and the rooms it was split into.
+    let rooms: Vec<u16> = std::iter::once(zone)
+        .chain(first_room..c.zone_count())
+        .collect();
+    finish::finish(c, &rooms, use_, ctx);
 }
 
 /// Ladder spot: a corner against the outer wall, far from the entrance. Footprint
@@ -942,6 +950,39 @@ mod tests {
                 vec![],
             ),
             (
+                "clinic",
+                sized(
+                    41,
+                    16,
+                    14,
+                    &[
+                        ("building", "yes"),
+                        ("amenity", "doctors"),
+                        ("building:levels", "1"),
+                    ],
+                ),
+                vec![],
+            ),
+            (
+                "hospital",
+                sized(
+                    42,
+                    30,
+                    18,
+                    &[("building", "hospital"), ("building:levels", "2")],
+                ),
+                vec![],
+            ),
+            (
+                "home slant",
+                poly(
+                    43,
+                    &[(10, 10), (70, 32), (67, 40), (7, 18)],
+                    &[("building", "terrace"), ("building:levels", "2")],
+                ),
+                vec![],
+            ),
+            (
                 "home row",
                 sized(
                     37,
@@ -1110,6 +1151,64 @@ mod tests {
         assert!(!has(&lamps, GLOWSTONE), "no glowstone grid in a home");
         assert!(has(&lamps, LANTERN), "lamps hang in the rooms");
         assert!(has(&lamps, LIGHT), "hidden light keeps the rooms lit");
+    }
+
+    #[test]
+    fn every_use_lays_its_floor_and_hangs_lamps_instead_of_glowstone() {
+        for (id, tags, floor, lamp) in [
+            (
+                51,
+                vec![
+                    ("building", "retail"),
+                    ("shop", "supermarket"),
+                    ("building:levels", "1"),
+                ],
+                WHITE_CONCRETE,
+                END_ROD,
+            ),
+            (
+                52,
+                vec![
+                    ("building", "yes"),
+                    ("amenity", "pub"),
+                    ("building:levels", "1"),
+                ],
+                DARK_OAK_PLANKS,
+                LANTERN,
+            ),
+            (
+                53,
+                vec![
+                    ("building", "yes"),
+                    ("amenity", "bank"),
+                    ("building:levels", "1"),
+                ],
+                POLISHED_DIORITE,
+                END_ROD,
+            ),
+            (
+                54,
+                vec![
+                    ("building", "yes"),
+                    ("amenity", "doctors"),
+                    ("building:levels", "1"),
+                ],
+                LIGHT_GRAY_CONCRETE,
+                END_ROD,
+            ),
+        ] {
+            let (xz, elements) = one(sized(id, 20, 14, &tags), vec![]);
+            let editor = build(&xz, &elements);
+            let way = way_of(&elements);
+            let ground = blocks_at(&editor, way, 0);
+            assert!(
+                ground.contains(&floor),
+                "{tags:?} is floored with {floor:?}"
+            );
+            let inside: Vec<Block> = (1..12).flat_map(|y| blocks_at(&editor, way, y)).collect();
+            assert!(inside.contains(&lamp), "{tags:?} hangs {lamp:?}");
+            assert!(!inside.contains(&GLOWSTONE), "{tags:?} shows no glowstone");
+        }
     }
 
     #[test]
@@ -1397,10 +1496,13 @@ mod tests {
                 } else {
                     (-1, 0)
                 };
+                // A carpet runner may lead in; nothing else stands there.
                 for step in 1..=2 {
                     let (cx, cz) = (x + inward.0 * step, z + inward.1 * step);
                     assert!(
-                        editor.get_block_absolute(cx, 1, cz).is_none(),
+                        editor
+                            .get_block_absolute(cx, 1, cz)
+                            .is_none_or(|b| b.name().ends_with("_carpet")),
                         "{tags:?}: furniture blocks the door at ({x}, {z})"
                     );
                 }
@@ -1483,7 +1585,7 @@ mod tests {
     /// Share of open floor cells at standing height with a light above them nearby.
     fn lit_share(editor: &WorldEditor, way: &ProcessedWay, floor: i32, top: i32) -> f64 {
         let (x0, x1, z0, z1) = bbox(way);
-        let lights = [GLOWSTONE, LANTERN, SEA_LANTERN];
+        let lights = [GLOWSTONE, LANTERN, SEA_LANTERN, LIGHT, END_ROD];
         let mut open = 0;
         let mut lit = 0;
         for z in z0 + 1..z1 {

@@ -18433,7 +18433,6 @@ fn generate_floors_and_ceilings(
     building_passages: &CoordinateBitmap,
     rail_cells: &CoordinateBitmap,
     open_hall: bool,
-    furnished: bool,
     lid: &RoofMembrane,
 ) {
     let ceiling_light_block = if config.is_abandoned_building {
@@ -18441,12 +18440,11 @@ fn generate_floors_and_ceilings(
     } else {
         GLOWSTONE
     };
-    // An empty shell is lit by invisible light hung under each slab, so no
-    // lamp grid shows through the windows; furnished interiors keep their
-    // glowstone, which the furnishing plans around. Luanti and Hytale have no
-    // invisible light block, so there the lamps stay flush in the ceiling.
-    let hidden_lights =
-        !furnished && !config.is_abandoned_building && !editor.format().is_sandbox();
+    // Ceilings are lit by invisible light hung under each slab, so no lamp grid
+    // shows through the windows; furnished rooms hang lamps of their own. Luanti
+    // and Hytale have no invisible light block, so there the lamps stay flush in
+    // the ceiling.
+    let hidden_lights = !config.is_abandoned_building && !editor.format().is_sandbox();
 
     let passage_height = config.passage_height.min(config.building_height);
 
@@ -21184,8 +21182,6 @@ pub fn generate_buildings(
                 || config.rail_hall
                 || config.shell_glass == ShellGlass::Hall
                 || config.category == BuildingCategory::Greenhouse,
-            // Homes hang lamps of their own, so their ceilings keep the hidden light.
-            interior_plan.as_ref().is_some_and(|p| !p.homes_only()),
             &roof_cover,
         );
 
@@ -32081,7 +32077,6 @@ mod style_tests {
             &passages,
             &CoordinateBitmap::new_empty(),
             false,
-            false,
             &lid,
         );
         assert!(count(&java, LIGHT) > 0);
@@ -32104,7 +32099,6 @@ mod style_tests {
             false,
             &passages,
             &CoordinateBitmap::new_empty(),
-            false,
             false,
             &lid,
         );

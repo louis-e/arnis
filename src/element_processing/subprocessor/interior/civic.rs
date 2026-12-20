@@ -2,6 +2,7 @@
 
 use super::canvas::{bed, mix, pick, seat, top_slab, Canvas, Frame};
 use super::commerce::eatery;
+use super::finish::{lay, Floor};
 use super::uses::Eatery;
 use super::{book_shelf, chest, entry_u, plant, table_set, FloorCtx};
 use crate::block_definitions::*;
@@ -40,6 +41,7 @@ fn corridor_benches(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
             c.put_with(x, 1, z, seat(ctx.wood.stairs, n));
         }
     }
+    lay(c, zone, Floor::Checker(LIGHT_GRAY_CONCRETE, WHITE_CONCRETE));
 }
 
 /// Board on the front wall, teacher's desk, rows of desks facing it, shelves at the back.
@@ -227,7 +229,8 @@ fn reception(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
     plant(c, &f, 0, 1, ctx.seed);
 }
 
-/// Couch against the far wall, a desk, a basin and a cabinet.
+/// Couch against the far wall; from the door a basin, a desk with a screen, cabinets
+/// of medicine and a plant.
 fn exam_room(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
     c.focus(zone);
     let Some(f) = c.frame(zone) else {
@@ -246,12 +249,21 @@ fn exam_room(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
             0 => c.put(x, 1, z, WATER_CAULDRON),
             1 => c.put_with(x, 1, z, top_slab(SMOOTH_QUARTZ_SLAB)),
             2 => c.put(x, 1, z, BARREL),
+            3 => c.put(x, 1, z, WHITE_CONCRETE),
+            4 => c.put(x, 1, z, pick(&[AZALEA, FLOWERING_AZALEA], ctx.seed)),
             _ => break,
         };
         if placed {
-            if k == 1 {
-                let (sx, sz) = (x + n.0, z + n.1);
-                c.put_with(sx, 1, sz, seat(ctx.wood.stairs, (-n.0, -n.1)));
+            match k {
+                1 => {
+                    let (sx, sz) = (x + n.0, z + n.1);
+                    c.put_with(sx, 1, sz, seat(ctx.wood.stairs, (-n.0, -n.1)));
+                    c.put(x, 2, z, GRAY_STAINED_GLASS_PANE);
+                }
+                2 => {
+                    c.put(x, 2, z, BREWING_STAND);
+                }
+                _ => {}
             }
             k += 1;
         }
@@ -328,11 +340,19 @@ fn lobby(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
         }
     }
     let ue = entry_u(c, zone, &f);
-    for v in 2..=4 {
+    // The reception desk, a bell lamp and flowers on it.
+    for v in 1..=4 {
         let (x, z) = f.world(ue + 3, v);
-        c.put(x, 1, z, ctx.wood.planks);
+        if c.put(x, 1, z, ctx.wood.planks) {
+            match v {
+                2 => c.put(x, 2, z, LANTERN),
+                4 => c.put(x, 2, z, POTTED_RED_TULIP),
+                _ => false,
+            };
+        }
     }
     let depth = c.depth(zone);
+    let mut sets = Vec::new();
     for (x, z) in c.cells(zone) {
         let (u, v) = f.local(x, z);
         if depth.get(x, z) >= 3 && (u - ue).rem_euclid(6) == 3 && v % 5 == 3 && v > 3 {
@@ -342,6 +362,7 @@ fn lobby(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
                     let (sx, sz) = f.world(u + du, v);
                     c.put_with(sx, 1, sz, seat(ctx.wood.stairs, f.dir(-du, 0)));
                 }
+                sets.push((u, v));
             }
         }
     }
@@ -350,9 +371,13 @@ fn lobby(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
             c.put(x, 1, z, pick(&[AZALEA, FLOWERING_AZALEA], mix(x, z, 3)));
         }
     }
-    for (x, z) in c.cells(zone) {
-        if c.is_free(x, z) && depth.get(x, z) >= 2 {
-            c.put(x, 1, z, RED_CARPET);
+    // A rug under each sofa set, the marble floor round them.
+    for (u, v) in sets {
+        for du in -2..=2 {
+            for dv in -1..=1 {
+                let (x, z) = f.world(u + du, v + dv);
+                c.cover(x, z, RED_CARPET);
+            }
         }
     }
 }

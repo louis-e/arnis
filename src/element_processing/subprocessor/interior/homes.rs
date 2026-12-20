@@ -154,13 +154,12 @@ pub(super) fn home(c: &mut Canvas, zone: u16, ctx: &FloorCtx, storey: Storey) {
             return;
         }
     }
-    if !ctx.flats {
-        if let Some(row) = split_row(c, zone) {
-            for house in row {
-                dwelling(c, house, ctx, storey);
-            }
-            return;
+    // Too narrow for a corridor, a long block is homes side by side.
+    if let Some(row) = split_row(c, zone) {
+        for house in row {
+            dwelling(c, house, ctx, storey);
         }
+        return;
     }
     dwelling(c, zone, ctx, storey);
 }
@@ -170,10 +169,21 @@ pub(super) fn home(c: &mut Canvas, zone: u16, ctx: &FloorCtx, storey: Storey) {
 fn split_row(c: &mut Canvas, zone: u16) -> Option<Vec<u16>> {
     let b = c.bounds(zone)?;
     let g = Frame::new(b, if b.long_x() { (0, 1) } else { (1, 0) });
-    let (a0, a1, v0, v1) = extent(c, zone, &g)?;
+    let (a0, a1, v0, _) = extent(c, zone, &g)?;
     let across = a1 - a0 + 1;
-    let deep = v1 - v0 + 1;
+    // How deep the home is on average; a slanting outline's bounds overstate it.
+    let deep = room_floor(c, zone).len() as i32 / across.max(1);
     if across < 18 || across * 2 < deep * 5 {
+        return None;
+    }
+    // Every cut crosses the home once, so no courtyard or wing has it pass twice.
+    let mut spans: std::collections::HashMap<i32, (i32, i32, i32)> = Default::default();
+    for (x, z) in c.cells_any(zone) {
+        let (u, v) = g.local(x, z);
+        let s = spans.entry(u).or_insert((v, v, 0));
+        *s = (s.0.min(v), s.1.max(v), s.2 + 1);
+    }
+    if spans.values().any(|&(lo, hi, n)| hi - lo + 1 != n) {
         return None;
     }
     let count = ((across + 1) / 11).max(2);
