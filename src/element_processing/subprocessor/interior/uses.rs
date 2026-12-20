@@ -364,6 +364,17 @@ pub struct Tenant {
     pub level: Option<i32>,
 }
 
+impl InteriorPlan {
+    /// Every storey is homes, which light their rooms with lamps of their own.
+    pub fn homes_only(&self) -> bool {
+        !self.open_hall
+            && self
+                .floors
+                .iter()
+                .all(|units| units.iter().all(|u| u.use_ == Use::Home))
+    }
+}
+
 /// One unit of a storey: the whole floor alone, else the cells nearest its anchor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Unit {

@@ -17,7 +17,7 @@ use crate::element_processing::railways::RailThrough;
 use crate::element_processing::rooftops::{self, RoofDeck, RoofMembrane, RooftopBrief};
 use crate::element_processing::subprocessor::interior::uses::{Tenant, Use};
 use crate::element_processing::subprocessor::interior::{
-    generate_building_interior, plan_interior, Entry, InteriorRequest, PlanInputs,
+    generate_building_interior, holds_flats, plan_interior, Entry, InteriorRequest, PlanInputs,
 };
 use crate::floodfill_cache::{CoordinateBitmap, FloodFillCache};
 use crate::osm_parser::{
@@ -21169,7 +21169,8 @@ pub fn generate_buildings(
                 || config.rail_hall
                 || config.shell_glass == ShellGlass::Hall
                 || config.category == BuildingCategory::Greenhouse,
-            interior_plan.is_some(),
+            // Homes hang lamps of their own, so their ceilings keep the hidden light.
+            interior_plan.as_ref().is_some_and(|p| !p.homes_only()),
             &roof_cover,
         );
 
@@ -21247,6 +21248,8 @@ pub fn generate_buildings(
                     seed: group_seed,
                     outdoor: &outdoor,
                     outdoor_from: config.ground_floor_top() + 1,
+                    flats: holds_flats(building_type),
+                    ground_level: config.is_ground_level,
                 },
             );
         }

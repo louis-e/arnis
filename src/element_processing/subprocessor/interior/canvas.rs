@@ -35,7 +35,7 @@ const CHANDELIER_DROP: i32 = 4;
 fn is_light(b: Block) -> bool {
     matches!(
         b,
-        GLOWSTONE | SEA_LANTERN | SHROOMLIGHT | LANTERN | SOUL_LANTERN | END_ROD
+        GLOWSTONE | SEA_LANTERN | SHROOMLIGHT | LANTERN | SOUL_LANTERN | END_ROD | LIGHT
     )
 }
 
@@ -180,6 +180,8 @@ pub(super) struct Canvas<'e, 'w> {
     starts: Vec<(i32, i32)>,
     /// Cells of each unit, filled on demand and dropped when units change.
     by_zone: RefCell<FnvHashMap<u16, Vec<(i32, i32)>>>,
+    /// The outer wall stands on the outline's own cells, rather than round them.
+    edge_walls: bool,
 }
 
 impl<'e, 'w> Canvas<'e, 'w> {
@@ -212,6 +214,27 @@ impl<'e, 'w> Canvas<'e, 'w> {
             };
             zones[i] = 1;
         }
+        // Whether the outline's cells hold the outer wall, judged on the cells this
+        // editor holds, so a tile seeing part of the building judges as the whole would.
+        let in_storey = |x: i32, z: i32| {
+            let (dx, dz) = (x - min_x, z - min_z);
+            dx >= 0 && dz >= 0 && dx < w && dz < h && cells[(dz * w + dx) as usize] != Cell::Out
+        };
+        let (mut walled, mut open) = (0, 0);
+        for &(x, z) in footprint {
+            if !in_storey(x, z)
+                || !editor.in_bounds(x, z)
+                || DIRS.iter().all(|&(dx, dz)| in_storey(x + dx, z + dz))
+            {
+                continue;
+            }
+            if cells[((z - min_z) * w + (x - min_x)) as usize] == Cell::Solid {
+                walled += 1;
+            } else {
+                open += 1;
+            }
+        }
+        let edge_walls = walled >= open;
         Self {
             editor,
             min_x,
@@ -230,6 +253,7 @@ impl<'e, 'w> Canvas<'e, 'w> {
             doors: FnvHashSet::default(),
             starts: Vec::new(),
             by_zone: RefCell::new(FnvHashMap::default()),
+            edge_walls,
         }
     }
 
@@ -557,9 +581,10 @@ impl<'e, 'w> Canvas<'e, 'w> {
             })
     }
 
-    /// Chandeliers in tall rooms, and a light wherever a room has none nearby.
-    /// Each cell decides from its own neighbourhood, so tiles agree.
-    pub fn light_up(&mut self, slab: Block, slab_above: bool) {
+    /// Chandeliers in tall rooms, and a light wherever a room has none nearby; an
+    /// invisible one when `hidden`. Each cell decides from its own neighbourhood, so
+    /// tiles agree.
+    pub fn light_up(&mut self, slab: Block, slab_above: bool, hidden: bool) {
         let headroom = self.headroom();
         // Low rooms sink lights into a slab, under the roof into their own floor.
         let sunk = if slab_above {
@@ -628,7 +653,10 @@ impl<'e, 'w> Canvas<'e, 'w> {
             if near {
                 continue;
             }
-            if headroom >= 3 {
+            if hidden {
+                self.editor
+                    .set_block_absolute(LIGHT, x, self.top, z, None, None);
+            } else if headroom >= 3 {
                 self.editor
                     .set_block_absolute(GLOWSTONE, x, self.top, z, None, None);
             } else {
@@ -796,6 +824,132 @@ impl<'e, 'w> Canvas<'e, 'w> {
         None
     }
 
+    /// True for a cell of the storey inside its outer wall: off the outline where the
+    /// wall stands on it. From the footprint, so tiles agree.
+    pub fn inner(&self, x: i32, z: i32) -> bool {
+        self.cell(x, z) != Cell::Out
+            && (!self.edge_walls
+                || DIRS
+                    .iter()
+                    .all(|&(dx, dz)| self.cell(x + dx, z + dz) != Cell::Out))
+    }
+
+    /// Room floor from the footprint: off the outer wall and clear of interior walls and doors.
+    pub fn floor_cell(&self, x: i32, z: i32) -> bool {
+        self.inner(x, z) && !self.planned.contains(&(x, z)) && !self.doors.contains(&(x, z))
+    }
+
+    /// Hangs a lamp from the ceiling over an open cell, in place of hidden light there.
+    pub fn hang(&mut self, x: i32, z: i32, lamp: BlockWithProperties) -> bool {
+        if !self.in_focus(x, z)
+            || !matches!(self.cell(x, z), Cell::Free | Cell::Keep | Cell::Used)
+            || self.headroom() < 3
+        {
+            return false;
+        }
+        let block = lamp.block;
+        self.editor
+            .set_block_with_properties_absolute(lamp, x, self.top, z, Some(&[LIGHT]), None);
+        self.editor.get_block_absolute(x, self.top, z) == Some(block)
+    }
+
+    /// Lays a carpet or another flat block on a walkable cell, leaving it walkable.
+    pub fn cover(&mut self, x: i32, z: i32, block: Block) -> bool {
+        if !self.in_focus(x, z) || !matches!(self.cell(x, z), Cell::Free | Cell::Keep) {
+            return false;
+        }
+        self.editor
+            .set_block_absolute(block, x, self.floor_y + 1, z, None, None);
+        true
+    }
+
+    /// Walls off the cells past row `v_wall` of `f` as rooms side by side, split at the
+    /// `cuts` columns, each with a door into `zone`. `None`, and nothing built, when a
+    /// wall would run through a doorway or the ladder. Walls stay part of `zone`.
+    pub fn split_strip(
+        &mut self,
+        zone: u16,
+        f: &Frame,
+        v_wall: i32,
+        cuts: &[i32],
+    ) -> Option<Vec<u16>> {
+        let segment = |u: i32| cuts.iter().filter(|&&c| c < u).count();
+        let mut walls: Vec<(i32, i32)> = Vec::new();
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); cuts.len() + 1];
+        for (x, z) in self.cells_any(zone) {
+            let (u, v) = f.local(x, z);
+            if v < v_wall {
+                continue;
+            }
+            if v == v_wall || cuts.contains(&u) {
+                walls.push((x, z));
+            } else if let Some(i) = self.idx(x, z) {
+                members[segment(u)].push(i);
+            }
+        }
+        if walls
+            .iter()
+            .any(|&(x, z)| matches!(self.cell(x, z), Cell::Keep | Cell::Door | Cell::Used))
+        {
+            return None;
+        }
+        let ids: Vec<u16> = members.iter().map(|_| self.add_zone()).collect();
+        for (cells, &id) in members.iter().zip(&ids) {
+            for &i in cells {
+                self.set_zone(i, id);
+            }
+        }
+        // A door per room on the dividing row, nearest the middle of its stretch.
+        let n = f.n;
+        let mut doors: Vec<((i32, i32), u16)> = Vec::new();
+        for (k, &id) in ids.iter().enumerate() {
+            let lo = if k == 0 { i32::MIN } else { cuts[k - 1] + 1 };
+            let hi = if k == cuts.len() {
+                i32::MAX
+            } else {
+                cuts[k] - 1
+            };
+            let mut row: Vec<(i32, i32)> = walls
+                .iter()
+                .copied()
+                .filter(|&(x, z)| {
+                    let (u, v) = f.local(x, z);
+                    v == v_wall && u >= lo && u <= hi
+                })
+                .collect();
+            if row.is_empty() {
+                continue;
+            }
+            let us: Vec<i32> = row.iter().map(|&(x, z)| f.local(x, z).0).collect();
+            let mid = (us.iter().min().unwrap() + us.iter().max().unwrap()) / 2;
+            row.sort_by_key(|&(x, z)| ((f.local(x, z).0 - mid).abs(), f.local(x, z).0));
+            let door = row.into_iter().find(|&(x, z)| {
+                let (fx, fz) = (x - n.0, z - n.1);
+                let (bx, bz) = (x + n.0, z + n.1);
+                self.zone_of(fx, fz) == zone
+                    && self.inner(fx, fz)
+                    && self.walkable(fx, fz)
+                    && self.zone_of(bx, bz) == id
+                    && self.inner(bx, bz)
+                    && self.walkable(bx, bz)
+            });
+            if let Some(d) = door {
+                doors.push((d, id));
+            }
+        }
+        for &(x, z) in &walls {
+            if !doors.iter().any(|(d, _)| *d == (x, z)) {
+                self.partition(x, z);
+            }
+        }
+        for ((x, z), id) in doors {
+            self.door(x, z, n);
+            self.set_entry_if_none(id, (x + n.0, z + n.1), n);
+        }
+        self.connect();
+        Some(ids)
+    }
+
     /// Walls off the part behind row `v_wall` as its own unit, with a door.
     pub fn split_back(&mut self, zone: u16, f: &Frame, v_wall: i32) -> Option<u16> {
         let back = self.add_zone();
@@ -847,6 +1001,18 @@ impl<'e, 'w> Canvas<'e, 'w> {
         room_len: i32,
         room_depth: i32,
     ) -> Option<Corridor> {
+        self.split_corridor_with(zone, room_len, room_depth, false)
+    }
+
+    /// As `split_corridor`; with `narrow_lobby` the lobby is only the three cells
+    /// across from the outside door, the rest of its stretch rooms of their own.
+    pub fn split_corridor_with(
+        &mut self,
+        zone: u16,
+        room_len: i32,
+        room_depth: i32,
+        narrow_lobby: bool,
+    ) -> Option<Corridor> {
         let b = self.bounds(zone)?;
         let along_x = b.long_x();
         let (a0, a1, c0, c1) = if along_x {
@@ -879,22 +1045,44 @@ impl<'e, 'w> Canvas<'e, 'w> {
                 Some(1)
             }
         };
-        let room_ids: Vec<Vec<u16>> = sides
-            .iter()
-            .map(|_| (0..count).map(|_| self.add_zone()).collect())
-            .collect();
-
         // The room an outside door opens into becomes part of the hall, as its lobby.
-        let lobby = self.entry(zone).and_then(|e| {
+        let door_at = self.entry(zone).and_then(|e| {
             let (a, c) = if along_x {
                 e.cell
             } else {
                 (e.cell.1, e.cell.0)
             };
-            let side = side_of(c)?;
-            let k = starts.windows(2).position(|w| a >= w[0] && a < w[1])?;
+            Some((side_of(c)?, a))
+        });
+        // Each side's stretches; a narrow lobby gets three cells of its own.
+        let mut side_starts: Vec<Vec<i32>> = vec![starts.clone(); sides.len()];
+        if let (true, Some((side, a))) = (narrow_lobby, door_at) {
+            let (first, last) = (starts[0], starts[count]);
+            let mut s: Vec<i32> = starts
+                .iter()
+                .copied()
+                .filter(|&v| v == first || v == last || v < a - 4 || v > a + 6)
+                .collect();
+            if a - 1 > first + 2 {
+                s.push(a - 1);
+            }
+            if a + 3 < last - 3 {
+                s.push(a + 3);
+            }
+            s.sort_unstable();
+            s.dedup();
+            side_starts[side] = s;
+        }
+        let lobby = door_at.and_then(|(side, a)| {
+            let k = side_starts[side]
+                .windows(2)
+                .position(|w| a >= w[0] && a < w[1])?;
             Some((side, k))
         });
+        let room_ids: Vec<Vec<u16>> = side_starts
+            .iter()
+            .map(|s| (0..s.len() - 1).map(|_| self.add_zone()).collect())
+            .collect();
 
         let mut walls: Vec<(i32, i32)> = Vec::new();
         for (x, z) in self.cells_any(zone) {
@@ -903,6 +1091,8 @@ impl<'e, 'w> Canvas<'e, 'w> {
                 continue;
             };
             let wall_row = sides[side].0;
+            let starts = &side_starts[side];
+            let count = starts.len() - 1;
             let k = starts
                 .windows(2)
                 .position(|w| a >= w[0] && a < w[1])
@@ -936,7 +1126,8 @@ impl<'e, 'w> Canvas<'e, 'w> {
             } else {
                 (toward_hall, 0)
             };
-            for k in 0..count {
+            let starts = &side_starts[side];
+            for k in 0..starts.len() - 1 {
                 if lobby == Some((side, k)) {
                     continue;
                 }
