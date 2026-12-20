@@ -17,7 +17,8 @@ use crate::element_processing::railways::RailThrough;
 use crate::element_processing::rooftops::{self, RoofDeck, RoofMembrane, RooftopBrief};
 use crate::element_processing::subprocessor::interior::uses::{Tenant, Use};
 use crate::element_processing::subprocessor::interior::{
-    generate_building_interior, plan_interior, Entry, InteriorRequest, PlanInputs,
+    generate_building_interior, holds_flats, plan_interior, single_house, Entry, InteriorRequest,
+    PlanInputs,
 };
 use crate::floodfill_cache::{CoordinateBitmap, FloodFillCache};
 use crate::osm_parser::{
@@ -18408,6 +18409,21 @@ fn generate_hospital_helipad(
     }
 }
 
+/// Whether the floor area takes in the outline the walls stand on, or only what lies
+/// inside it. From the outline alone, so every tile drawing the building agrees.
+fn walls_on_outline(nodes: &[ProcessedNode], floor_area: &[(i32, i32)]) -> bool {
+    let floor: FnvHashSet<(i32, i32)> = floor_area.iter().copied().collect();
+    let (mut on, mut off) = (0usize, 0usize);
+    for cell in building_inset::ring_cells(nodes) {
+        if floor.contains(&cell) {
+            on += 1;
+        } else {
+            off += 1;
+        }
+    }
+    on >= off
+}
+
 /// Generates floors and ceilings for the building interior
 #[allow(clippy::too_many_arguments)]
 fn generate_floors_and_ceilings(
@@ -18418,7 +18434,6 @@ fn generate_floors_and_ceilings(
     building_passages: &CoordinateBitmap,
     rail_cells: &CoordinateBitmap,
     open_hall: bool,
-    furnished: bool,
     lid: &RoofMembrane,
 ) {
     let ceiling_light_block = if config.is_abandoned_building {
@@ -18426,12 +18441,11 @@ fn generate_floors_and_ceilings(
     } else {
         GLOWSTONE
     };
-    // An empty shell is lit by invisible light hung under each slab, so no
-    // lamp grid shows through the windows; furnished interiors keep their
-    // glowstone, which the furnishing plans around. Luanti and Hytale have no
-    // invisible light block, so there the lamps stay flush in the ceiling.
-    let hidden_lights =
-        !furnished && !config.is_abandoned_building && !editor.format().is_sandbox();
+    // Ceilings are lit by invisible light hung under each slab, so no lamp grid
+    // shows through the windows; furnished rooms hang lamps of their own. Luanti
+    // and Hytale have no invisible light block, so there the lamps stay flush in
+    // the ceiling.
+    let hidden_lights = !config.is_abandoned_building && !editor.format().is_sandbox();
 
     let passage_height = config.passage_height.min(config.building_height);
 
@@ -21169,7 +21183,6 @@ pub fn generate_buildings(
                 || config.rail_hall
                 || config.shell_glass == ShellGlass::Hall
                 || config.category == BuildingCategory::Greenhouse,
-            interior_plan.is_some(),
             &roof_cover,
         );
 
@@ -21247,6 +21260,10 @@ pub fn generate_buildings(
                     seed: group_seed,
                     outdoor: &outdoor,
                     outdoor_from: config.ground_floor_top() + 1,
+                    flats: holds_flats(building_type),
+                    ground_level: config.is_ground_level,
+                    walls_on_outline: walls_on_outline(&element.nodes, &cached_floor_area),
+                    single_house: single_house(building_type),
                 },
             );
         }
@@ -32062,7 +32079,6 @@ mod style_tests {
             &passages,
             &CoordinateBitmap::new_empty(),
             false,
-            false,
             &lid,
         );
         assert!(count(&java, LIGHT) > 0);
@@ -32085,7 +32101,6 @@ mod style_tests {
             false,
             &passages,
             &CoordinateBitmap::new_empty(),
-            false,
             false,
             &lid,
         );

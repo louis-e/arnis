@@ -35,7 +35,7 @@ const CHANDELIER_DROP: i32 = 4;
 fn is_light(b: Block) -> bool {
     matches!(
         b,
-        GLOWSTONE | SEA_LANTERN | SHROOMLIGHT | LANTERN | SOUL_LANTERN | END_ROD
+        GLOWSTONE | SEA_LANTERN | SHROOMLIGHT | LANTERN | SOUL_LANTERN | END_ROD | LIGHT
     )
 }
 
@@ -180,6 +180,16 @@ pub(super) struct Canvas<'e, 'w> {
     starts: Vec<(i32, i32)>,
     /// Cells of each unit, filled on demand and dropped when units change.
     by_zone: RefCell<FnvHashMap<u16, Vec<(i32, i32)>>>,
+    /// The outer wall stands on the outline's own cells, rather than round them.
+    edge_walls: bool,
+    /// The ladder's cell, kept open to climb through from below.
+    shaft: Option<(i32, i32)>,
+    /// Cells whose floor slab has been relaid.
+    floored: FnvHashSet<(i32, i32)>,
+    /// The floor slab may be relaid: it is no ceiling of a storey below.
+    relay_floor: bool,
+    /// The outer doors, for rooms split off after they were handed out.
+    outer: Vec<Entry>,
 }
 
 impl<'e, 'w> Canvas<'e, 'w> {
@@ -191,6 +201,7 @@ impl<'e, 'w> Canvas<'e, 'w> {
         top: i32,
         partition: Block,
         skip: &dyn Fn(i32, i32) -> bool,
+        edge_walls: bool,
     ) -> Self {
         let min_x = footprint.iter().map(|c| c.0).min().unwrap_or(0);
         let max_x = footprint.iter().map(|c| c.0).max().unwrap_or(-1);
@@ -230,7 +241,18 @@ impl<'e, 'w> Canvas<'e, 'w> {
             doors: FnvHashSet::default(),
             starts: Vec::new(),
             by_zone: RefCell::new(FnvHashMap::default()),
+            edge_walls,
+            shaft: None,
+            floored: FnvHashSet::default(),
+            relay_floor: true,
+            outer: Vec::new(),
         }
+    }
+
+    /// The ladder's cell, which nothing may cover.
+    pub fn set_shaft(&mut self, cell: (i32, i32)) {
+        self.shaft = Some(cell);
+        self.keep(cell.0, cell.1);
     }
 
     /// A cell people reach the storey from.
@@ -370,6 +392,7 @@ impl<'e, 'w> Canvas<'e, 'w> {
             self.keep(x, z);
             self.keep(x + door.inward.0, z + door.inward.1);
             self.starts.push((x, z));
+            self.outer.push(*door);
             if !claimed.contains(&zone) {
                 claimed.push(zone);
                 if let Some(slot) = self.entries.get_mut(zone as usize) {
@@ -509,8 +532,15 @@ impl<'e, 'w> Canvas<'e, 'w> {
             Cell::Free | Cell::Used | Cell::Keep if dy != 1 => {}
             _ => return false,
         }
-        self.editor
-            .set_block_with_properties_absolute(block, x, self.floor_y + dy, z, None, None);
+        // Hidden light hung under the ceiling gives way to what stands there.
+        self.editor.set_block_with_properties_absolute(
+            block,
+            x,
+            self.floor_y + dy,
+            z,
+            Some(&[LIGHT]),
+            None,
+        );
         true
     }
 
@@ -525,12 +555,37 @@ impl<'e, 'w> Canvas<'e, 'w> {
         true
     }
 
-    /// Replaces the floor slab under a cell.
+    /// Keeps the floor slab as it is, being the ceiling of the storey below.
+    pub fn hold_floor(&mut self) {
+        self.relay_floor = false;
+    }
+
+    /// Replaces the floor slab under a cell, but not where the ladder comes up.
     pub fn floor(&mut self, x: i32, z: i32, block: Block) {
-        if self.in_focus(x, z) && matches!(self.cell(x, z), Cell::Free | Cell::Keep | Cell::Used) {
+        if self.relay_floor
+            && self.shaft != Some((x, z))
+            && self.in_focus(x, z)
+            && matches!(self.cell(x, z), Cell::Free | Cell::Keep | Cell::Used)
+        {
             self.editor
                 .set_block_absolute(block, x, self.floor_y, z, None, Some(&[]));
+            self.floored.insert((x, z));
         }
+    }
+
+    /// Whether a cell's floor has been relaid already.
+    pub fn floored(&self, x: i32, z: i32) -> bool {
+        self.floored.contains(&(x, z))
+    }
+
+    /// Zones so far, the unzoned 0 among them; rooms split off later number from here.
+    pub fn zone_count(&self) -> u16 {
+        self.entries.len() as u16
+    }
+
+    /// Tall enough for lamps hung on chains below the ceiling.
+    pub fn tall(&self) -> bool {
+        self.headroom() >= CHANDELIER_MIN_HEADROOM
     }
 
     /// A wall-mounted block above a free cell, kept only where a wall stands behind it.
@@ -557,9 +612,10 @@ impl<'e, 'w> Canvas<'e, 'w> {
             })
     }
 
-    /// Chandeliers in tall rooms, and a light wherever a room has none nearby.
-    /// Each cell decides from its own neighbourhood, so tiles agree.
-    pub fn light_up(&mut self, slab: Block, slab_above: bool) {
+    /// Chandeliers in tall rooms, and a light wherever a room has none nearby; an
+    /// invisible one when `hidden`. Each cell decides from its own neighbourhood, so
+    /// tiles agree.
+    pub fn light_up(&mut self, slab: Block, slab_above: bool, hidden: bool) {
         let headroom = self.headroom();
         // Low rooms sink lights into a slab, under the roof into their own floor.
         let sunk = if slab_above {
@@ -593,13 +649,14 @@ impl<'e, 'w> Canvas<'e, 'w> {
                 if x.rem_euclid(5) != 2 || z.rem_euclid(5) != 2 || !self.walkable(x, z) {
                     continue;
                 }
+                // In place of the hidden light hung there.
                 for dy in CHANDELIER_DROP + 1..=headroom {
                     self.editor.set_block_with_properties_absolute(
                         chain.clone(),
                         x,
                         self.floor_y + dy,
                         z,
-                        None,
+                        Some(&[LIGHT]),
                         None,
                     );
                 }
@@ -608,7 +665,7 @@ impl<'e, 'w> Canvas<'e, 'w> {
                     x,
                     self.floor_y + CHANDELIER_DROP,
                     z,
-                    None,
+                    Some(&[LIGHT]),
                     None,
                 );
                 lit.insert((x, z));
@@ -628,9 +685,16 @@ impl<'e, 'w> Canvas<'e, 'w> {
             if near {
                 continue;
             }
-            if headroom >= 3 {
+            if hidden {
+                self.editor
+                    .set_block_absolute(LIGHT, x, self.top, z, None, None);
+            } else if headroom >= 3 {
                 self.editor
                     .set_block_absolute(GLOWSTONE, x, self.top, z, None, None);
+            } else if sunk == self.floor_y && self.floored.contains(&(x, z)) {
+                // Into the floor the room has relaid.
+                self.editor
+                    .set_block_absolute(GLOWSTONE, x, sunk, z, None, Some(&[]));
             } else {
                 self.editor
                     .set_block_absolute(GLOWSTONE, x, sunk, z, Some(&[slab]), None);
@@ -647,7 +711,7 @@ impl<'e, 'w> Canvas<'e, 'w> {
         self.built.insert((x, z));
         for y in self.floor_y + 1..=self.top {
             self.editor
-                .set_block_absolute(self.partition, x, y, z, None, None);
+                .set_block_absolute(self.partition, x, y, z, Some(&[LIGHT]), None);
         }
         self.set_cell(x, z, Cell::Solid);
     }
@@ -667,21 +731,27 @@ impl<'e, 'w> Canvas<'e, 'w> {
             DARK_OAK_DOOR_UPPER,
             &[("half", "upper"), ("facing", facing), ("hinge", "left")],
         );
-        self.editor
-            .set_block_with_properties_absolute(lower, x, self.floor_y + 1, z, None, None);
+        self.editor.set_block_with_properties_absolute(
+            lower,
+            x,
+            self.floor_y + 1,
+            z,
+            Some(&[LIGHT]),
+            None,
+        );
         if self.headroom() >= 2 {
             self.editor.set_block_with_properties_absolute(
                 upper,
                 x,
                 self.floor_y + 2,
                 z,
-                None,
+                Some(&[LIGHT]),
                 None,
             );
         }
         for y in self.floor_y + 3..=self.top {
             self.editor
-                .set_block_absolute(self.partition, x, y, z, None, None);
+                .set_block_absolute(self.partition, x, y, z, Some(&[LIGHT]), None);
         }
         self.set_cell(x, z, Cell::Door);
         self.keep(x + across.0, z + across.1);
@@ -763,6 +833,16 @@ impl<'e, 'w> Canvas<'e, 'w> {
         }
     }
 
+    /// Hands rooms split off after the outer doors went out the door that opens into them.
+    pub fn claim_entries(&mut self, zones: &[u16]) {
+        for door in self.outer.clone() {
+            let zone = self.zone_of(door.cell.0, door.cell.1);
+            if zones.contains(&zone) {
+                self.set_entry_if_none(zone, door.cell, door.inward);
+            }
+        }
+    }
+
     fn set_entry_if_none(&mut self, zone: u16, cell: (i32, i32), inward: (i32, i32)) {
         if let Some(slot) = self.entries.get_mut(zone as usize) {
             slot.get_or_insert(Entry { cell, inward });
@@ -794,6 +874,136 @@ impl<'e, 'w> Canvas<'e, 'w> {
             }
         }
         None
+    }
+
+    /// True for a cell of the storey inside its outer wall: off the outline where the
+    /// wall stands on it. From the footprint, so tiles agree.
+    pub fn inner(&self, x: i32, z: i32) -> bool {
+        // A wall standing inside the outline, as on a slanting edge, is no floor either.
+        !matches!(self.cell(x, z), Cell::Out | Cell::Solid)
+            && (!self.edge_walls
+                || DIRS
+                    .iter()
+                    .all(|&(dx, dz)| self.cell(x + dx, z + dz) != Cell::Out))
+    }
+
+    /// Room floor from the footprint: off the outer wall and clear of interior walls and doors.
+    pub fn floor_cell(&self, x: i32, z: i32) -> bool {
+        self.inner(x, z) && !self.planned.contains(&(x, z)) && !self.doors.contains(&(x, z))
+    }
+
+    /// Hangs a lamp from the ceiling over an open cell, in place of hidden light there.
+    pub fn hang(&mut self, x: i32, z: i32, lamp: BlockWithProperties) -> bool {
+        if !self.in_focus(x, z)
+            || !matches!(self.cell(x, z), Cell::Free | Cell::Keep | Cell::Used)
+            || self.headroom() < 3
+        {
+            return false;
+        }
+        let block = lamp.block;
+        self.editor
+            .set_block_with_properties_absolute(lamp, x, self.top, z, Some(&[LIGHT]), None);
+        self.editor.get_block_absolute(x, self.top, z) == Some(block)
+    }
+
+    /// Lays a carpet or another flat block on a walkable cell, leaving it walkable.
+    pub fn cover(&mut self, x: i32, z: i32, block: Block) -> bool {
+        if !self.in_focus(x, z)
+            || !matches!(self.cell(x, z), Cell::Free | Cell::Keep)
+            || self.shaft == Some((x, z))
+        {
+            return false;
+        }
+        self.editor
+            .set_block_absolute(block, x, self.floor_y + 1, z, None, None);
+        true
+    }
+
+    /// Walls off the cells past row `v_wall` of `f` as rooms side by side, split at the
+    /// `cuts` columns, each with a door into `zone`. `None`, and nothing built, when a
+    /// wall would run through a doorway or the ladder. Walls stay part of `zone`.
+    pub fn split_strip(
+        &mut self,
+        zone: u16,
+        f: &Frame,
+        v_wall: i32,
+        cuts: &[i32],
+    ) -> Option<Vec<u16>> {
+        let segment = |u: i32| cuts.iter().filter(|&&c| c < u).count();
+        let mut walls: Vec<(i32, i32)> = Vec::new();
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); cuts.len() + 1];
+        for (x, z) in self.cells_any(zone) {
+            let (u, v) = f.local(x, z);
+            if v < v_wall {
+                continue;
+            }
+            if v == v_wall || cuts.contains(&u) {
+                walls.push((x, z));
+            } else if let Some(i) = self.idx(x, z) {
+                members[segment(u)].push(i);
+            }
+        }
+        if walls
+            .iter()
+            .any(|&(x, z)| matches!(self.cell(x, z), Cell::Keep | Cell::Door | Cell::Used))
+        {
+            return None;
+        }
+        let ids: Vec<u16> = members.iter().map(|_| self.add_zone()).collect();
+        for (cells, &id) in members.iter().zip(&ids) {
+            for &i in cells {
+                self.set_zone(i, id);
+            }
+        }
+        // A door per room on the dividing row, nearest the middle of its stretch.
+        let n = f.n;
+        let mut doors: Vec<((i32, i32), u16)> = Vec::new();
+        for (k, &id) in ids.iter().enumerate() {
+            let lo = if k == 0 { i32::MIN } else { cuts[k - 1] + 1 };
+            let hi = if k == cuts.len() {
+                i32::MAX
+            } else {
+                cuts[k] - 1
+            };
+            let mut row: Vec<(i32, i32)> = walls
+                .iter()
+                .copied()
+                .filter(|&(x, z)| {
+                    let (u, v) = f.local(x, z);
+                    v == v_wall && u >= lo && u <= hi
+                })
+                .collect();
+            if row.is_empty() {
+                continue;
+            }
+            let us: Vec<i32> = row.iter().map(|&(x, z)| f.local(x, z).0).collect();
+            let mid = (us.iter().min().unwrap() + us.iter().max().unwrap()) / 2;
+            row.sort_by_key(|&(x, z)| ((f.local(x, z).0 - mid).abs(), f.local(x, z).0));
+            let door = row.into_iter().find(|&(x, z)| {
+                let (fx, fz) = (x - n.0, z - n.1);
+                let (bx, bz) = (x + n.0, z + n.1);
+                self.zone_of(fx, fz) == zone
+                    && self.inner(fx, fz)
+                    && self.walkable(fx, fz)
+                    && self.zone_of(bx, bz) == id
+                    && self.inner(bx, bz)
+                    && self.walkable(bx, bz)
+            });
+            if let Some(d) = door {
+                doors.push((d, id));
+            }
+        }
+        for &(x, z) in &walls {
+            if !doors.iter().any(|(d, _)| *d == (x, z)) {
+                self.partition(x, z);
+            }
+        }
+        for ((x, z), id) in doors {
+            self.door(x, z, n);
+            self.set_entry_if_none(id, (x + n.0, z + n.1), n);
+        }
+        self.connect();
+        Some(ids)
     }
 
     /// Walls off the part behind row `v_wall` as its own unit, with a door.
@@ -847,6 +1057,18 @@ impl<'e, 'w> Canvas<'e, 'w> {
         room_len: i32,
         room_depth: i32,
     ) -> Option<Corridor> {
+        self.split_corridor_with(zone, room_len, room_depth, false)
+    }
+
+    /// As `split_corridor`; with `narrow_lobby` the lobby is only the three cells
+    /// across from the outside door, the rest of its stretch rooms of their own.
+    pub fn split_corridor_with(
+        &mut self,
+        zone: u16,
+        room_len: i32,
+        room_depth: i32,
+        narrow_lobby: bool,
+    ) -> Option<Corridor> {
         let b = self.bounds(zone)?;
         let along_x = b.long_x();
         let (a0, a1, c0, c1) = if along_x {
@@ -879,22 +1101,44 @@ impl<'e, 'w> Canvas<'e, 'w> {
                 Some(1)
             }
         };
-        let room_ids: Vec<Vec<u16>> = sides
-            .iter()
-            .map(|_| (0..count).map(|_| self.add_zone()).collect())
-            .collect();
-
         // The room an outside door opens into becomes part of the hall, as its lobby.
-        let lobby = self.entry(zone).and_then(|e| {
+        let door_at = self.entry(zone).and_then(|e| {
             let (a, c) = if along_x {
                 e.cell
             } else {
                 (e.cell.1, e.cell.0)
             };
-            let side = side_of(c)?;
-            let k = starts.windows(2).position(|w| a >= w[0] && a < w[1])?;
+            Some((side_of(c)?, a))
+        });
+        // Each side's stretches; a narrow lobby gets three cells of its own.
+        let mut side_starts: Vec<Vec<i32>> = vec![starts.clone(); sides.len()];
+        if let (true, Some((side, a))) = (narrow_lobby, door_at) {
+            let (first, last) = (starts[0], starts[count]);
+            let mut s: Vec<i32> = starts
+                .iter()
+                .copied()
+                .filter(|&v| v == first || v == last || v < a - 4 || v > a + 6)
+                .collect();
+            if a - 1 > first + 2 {
+                s.push(a - 1);
+            }
+            if a + 3 < last - 3 {
+                s.push(a + 3);
+            }
+            s.sort_unstable();
+            s.dedup();
+            side_starts[side] = s;
+        }
+        let lobby = door_at.and_then(|(side, a)| {
+            let k = side_starts[side]
+                .windows(2)
+                .position(|w| a >= w[0] && a < w[1])?;
             Some((side, k))
         });
+        let room_ids: Vec<Vec<u16>> = side_starts
+            .iter()
+            .map(|s| (0..s.len() - 1).map(|_| self.add_zone()).collect())
+            .collect();
 
         let mut walls: Vec<(i32, i32)> = Vec::new();
         for (x, z) in self.cells_any(zone) {
@@ -903,6 +1147,8 @@ impl<'e, 'w> Canvas<'e, 'w> {
                 continue;
             };
             let wall_row = sides[side].0;
+            let starts = &side_starts[side];
+            let count = starts.len() - 1;
             let k = starts
                 .windows(2)
                 .position(|w| a >= w[0] && a < w[1])
@@ -936,7 +1182,8 @@ impl<'e, 'w> Canvas<'e, 'w> {
             } else {
                 (toward_hall, 0)
             };
-            for k in 0..count {
+            let starts = &side_starts[side];
+            for k in 0..starts.len() - 1 {
                 if lobby == Some((side, k)) {
                     continue;
                 }
@@ -994,17 +1241,26 @@ impl<'e, 'w> Canvas<'e, 'w> {
     /// Opens a door into every part its walls shut off. Reach is worked out on the
     /// outline and the planned walls, so tiles agree.
     pub fn connect(&mut self) {
-        if self.starts.is_empty() {
-            return;
-        }
         let cells = self.cells_all();
         let passable = |c: &Self, p: (i32, i32)| {
             c.zone_of(p.0, p.1) != 0 && (!c.planned.contains(&p) || c.doors.contains(&p))
         };
+        // With no way in, as in a part raised off the ground, the rooms are still joined
+        // to each other from the first open cell.
+        let mut starts = self.starts.clone();
+        if starts.is_empty() {
+            match cells
+                .iter()
+                .copied()
+                .find(|&p| passable(self, p) && self.walkable(p.0, p.1))
+            {
+                Some(first) => starts.push(first),
+                None => return,
+            }
+        }
         for _ in 0..64 {
             let mut reached: FnvHashSet<(i32, i32)> = FnvHashSet::default();
-            let mut queue: VecDeque<(i32, i32)> = self
-                .starts
+            let mut queue: VecDeque<(i32, i32)> = starts
                 .iter()
                 .copied()
                 .filter(|&p| passable(self, p))
@@ -1275,6 +1531,36 @@ mod tests {
             let (x1, z1) = f.world(0, 1);
             assert_eq!((x1 - x0, z1 - z0), n);
         }
+    }
+
+    /// Homes hang hidden light under the ceiling before their walls go up; walls,
+    /// doors and furniture take its place instead of stopping short of it.
+    #[test]
+    fn walls_doors_and_furniture_replace_hidden_light() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_test_support::test_editor;
+        let xz = XZBBox::rect_from_xz_lengths(20.0, 20.0).unwrap();
+        let mut editor = test_editor(&xz);
+        for (x, z) in [(5, 3), (6, 6), (3, 8)] {
+            editor.set_block_absolute(LIGHT, x, 4, z, None, None);
+        }
+        let footprint: Vec<(i32, i32)> =
+            (1..10).flat_map(|x| (1..10).map(move |z| (x, z))).collect();
+        let mut c = Canvas::new(
+            &mut editor,
+            &footprint,
+            0,
+            4,
+            STONE_BRICKS,
+            &|_, _| false,
+            false,
+        );
+        c.partition(5, 3);
+        c.door(6, 6, (1, 0));
+        c.put(3, 4, 8, BARREL);
+        assert_eq!(c.editor.get_block_absolute(5, 4, 3), Some(STONE_BRICKS));
+        assert_eq!(c.editor.get_block_absolute(6, 4, 6), Some(STONE_BRICKS));
+        assert_eq!(c.editor.get_block_absolute(3, 4, 8), Some(BARREL));
     }
 
     #[test]

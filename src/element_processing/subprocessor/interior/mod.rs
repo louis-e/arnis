@@ -3,7 +3,9 @@
 mod canvas;
 mod civic;
 mod commerce;
+mod finish;
 mod halls;
+mod homes;
 pub mod index;
 mod residential;
 pub mod uses;
@@ -17,12 +19,9 @@ use crate::element_processing::buildings::cached_prop_block;
 use crate::element_processing::subprocessor::buildings_loot::{themed_chest_loot, LootTheme};
 use crate::floodfill_cache::CoordinateBitmap;
 use crate::world_editor::WorldEditor;
-use canvas::{bed, facing, mix, pick, seat, top_slab, wood_for, Canvas, Frame, Wood, DIRS};
+use canvas::{facing, mix, pick, seat, top_slab, wood_for, Canvas, Frame, Wood, DIRS};
 use std::collections::HashSet;
 use uses::Use;
-
-/// Smallest home that gets a bed and a kitchen corner.
-const MIN_COTTAGE_CELLS: usize = 45;
 
 /// Everything the interior needs to know about one building.
 pub struct InteriorRequest<'a> {
@@ -53,6 +52,42 @@ pub struct InteriorRequest<'a> {
     /// Cells open to the air, such as loggias, on storeys from `outdoor_from` up.
     pub outdoor: &'a [(i32, i32)],
     pub outdoor_from: i32,
+    /// Flats rather than one house, when the building type says.
+    pub flats: Option<bool>,
+    /// Stands on the ground, so its lowest floor is no ceiling of anything.
+    pub ground_level: bool,
+    /// The outer wall stands on the footprint's outline cells; else the footprint is
+    /// the floor inside it, as under an eave the walls step in for.
+    pub walls_on_outline: bool,
+    /// The building type says it is one house, never a row of them.
+    pub single_house: bool,
+}
+
+/// Whether a home building holds flats rather than one house; `None` when its type
+/// says neither, and its size decides.
+pub fn holds_flats(building_type: &str) -> Option<bool> {
+    match building_type {
+        "apartments" | "dormitory" | "residential" => Some(true),
+        "house" | "detached" | "semidetached_house" | "terrace" | "bungalow" | "villa"
+        | "cabin" | "farm" | "static_caravan" | "houseboat" | "hut" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether a building type says it is one house, never a row of them.
+pub fn single_house(building_type: &str) -> bool {
+    matches!(
+        building_type,
+        "house"
+            | "detached"
+            | "bungalow"
+            | "villa"
+            | "cabin"
+            | "farm"
+            | "static_caravan"
+            | "houseboat"
+            | "hut"
+    )
 }
 
 /// Per-storey settings shared by the furnishers.
@@ -66,8 +101,18 @@ struct FloorCtx {
     /// Corners of the area the house plans tile over.
     origin: (i32, i32),
     far: (i32, i32),
-    /// Big enough for the tiled house plan rather than a cottage layout.
-    homes_fit: bool,
+    /// Flats rather than one house.
+    flats: bool,
+    /// The ladder's cell and the direction into the room from it.
+    ladder: Option<((i32, i32), (i32, i32))>,
+    /// Which rooms a home on this storey holds.
+    storey: homes::Storey,
+    /// The floor lies on the ground, so it can change without showing on a ceiling.
+    ground: bool,
+    /// The building type says it is one house, never a row of them.
+    single_house: bool,
+    /// The building type says it holds homes.
+    home_type: bool,
 }
 
 pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorRequest) {
@@ -113,6 +158,21 @@ pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorReques
     };
     let passage_top = req.start_y_offset + req.passage_height.min(req.building_height);
     let homes_fit = max_x - min_x + 1 >= 8 && max_z - min_z + 1 >= 8 && own.len() > 100;
+    // A house keeps its day rooms downstairs and its bedrooms above; a flat, a bungalow
+    // or a home over a shop has everything on its floor.
+    let units_on = |i: usize| req.plan.floors.get(i).or(req.plan.floors.last());
+    let ground_home = units_on(0).is_some_and(|units| units.iter().all(|u| u.use_ == Use::Home));
+    // Bedrooms go upstairs only where an upper storey holds a home.
+    let upper_home = (1..floors)
+        .any(|i| units_on(i).is_some_and(|units| units.iter().any(|u| u.use_ == Use::Home)));
+    // Without a type that says, three storeys or a big floor make a block of flats.
+    let flats = req
+        .flats
+        .unwrap_or(floors >= 3 || own.len() >= homes::FLATS_MIN_CELLS);
+    let split_house = !flats && floors >= 2 && ground_home && upper_home;
+    // Rooms hang lamps of their own and hide the rest of the light, where the format
+    // has an invisible light block.
+    let hidden_lights = !req.abandoned && !editor.format().is_sandbox();
 
     for (i, &floor_rel) in req.floor_levels.iter().enumerate() {
         let floor_y = floor_rel + abs;
@@ -131,7 +191,16 @@ pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorReques
             salt: (min_x as u32).wrapping_mul(0x9E37_79B1) ^ (min_z as u32),
             origin: (min_x + 2, min_z + 2),
             far: (max_x - 2, max_z - 2),
-            homes_fit,
+            flats,
+            ground: i == 0 && req.ground_level,
+            single_house: req.single_house,
+            home_type: req.flats.is_some(),
+            ladder: shaft,
+            storey: match (split_house, i) {
+                (false, _) => homes::Storey::Whole,
+                (true, 0) => homes::Storey::Day,
+                (true, _) => homes::Storey::Night,
+            },
         };
         // The ladder only climbs where this storey has room for it, never through the shell.
         let mut shaft_open = false;
@@ -139,10 +208,22 @@ pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorReques
             let in_passage = floor_rel < passage_top;
             let skip = |x: i32, z: i32| in_passage && req.passages.contains(x, z);
             let storey = own_at(floor_rel);
-            let mut c = Canvas::new(editor, &storey, floor_y, top, req.wall_block, &skip);
+            let mut c = Canvas::new(
+                editor,
+                &storey,
+                floor_y,
+                top,
+                req.wall_block,
+                &skip,
+                req.walls_on_outline,
+            );
+            // Above the ground the floor slab is the ceiling of what lies below.
+            if !(i == 0 && req.ground_level) {
+                c.hold_floor();
+            }
             if let Some((cell, n)) = shaft {
                 shaft_open = c.walkable(cell.0, cell.1);
-                c.keep(cell.0, cell.1);
+                c.set_shaft(cell);
                 c.keep(cell.0 + n.0, cell.1 + n.1);
                 // Upper storeys are reached by the ladder, the ground floor by its doors.
                 if i > 0 || req.entrances.is_empty() {
@@ -173,14 +254,18 @@ pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorReques
             if req.abandoned {
                 if homes_fit {
                     c.focus(zones[0]);
-                    residential::tile_floor(&mut c, zones[0], &ctx, true);
+                    residential::tile_floor(&mut c, zones[0], &ctx);
                 }
             } else {
                 for (unit, zone) in units.iter().zip(zones) {
                     furnish(&mut c, zone, unit.use_, &ctx);
                 }
                 c.focus(0);
-                c.light_up(req.floor_block, req.floor_levels.get(i + 1).is_some());
+                c.light_up(
+                    req.floor_block,
+                    req.floor_levels.get(i + 1).is_some(),
+                    hidden_lights,
+                );
             }
         }
         // A ladder up through the ceiling to the next storey.
@@ -208,11 +293,9 @@ fn furnish(c: &mut Canvas, zone: u16, use_: Use, ctx: &FloorCtx) {
         return;
     }
     c.focus(zone);
+    let first_room = c.zone_count();
     match use_ {
-        Use::Home if ctx.homes_fit => residential::tile_floor(c, zone, ctx, false),
-        // Smaller than this is a shed more often than a home.
-        Use::Home if c.area(zone) >= MIN_COTTAGE_CELLS => cottage(c, zone, ctx),
-        Use::Home => {}
+        Use::Home => homes::home(c, zone, ctx, ctx.storey),
         Use::Shop(goods) => commerce::shop(c, zone, goods, ctx),
         Use::Supermarket => commerce::supermarket(c, zone, ctx),
         Use::Food(kind) => commerce::eatery(c, zone, kind, ctx),
@@ -235,71 +318,11 @@ fn furnish(c: &mut Canvas, zone: u16, use_: Use, ctx: &FloorCtx) {
         Use::Factory => halls::factory(c, zone, ctx),
         Use::Barn => halls::barn(c, zone, ctx),
     }
-}
-
-/// A home too small for the house plan: bed, kitchen corner, table and chest.
-fn cottage(c: &mut Canvas, zone: u16, ctx: &FloorCtx) {
-    let Some(f) = c.frame(zone) else {
-        return;
-    };
-    let mut walls = c.wall_cells(zone);
-    // Beds at the back, the kitchen by the door.
-    walls.sort_by_key(|&((x, z), _)| std::cmp::Reverse(f.local(x, z).1));
-    let beds = if ctx.floor == 0 && ctx.floors > 1 {
-        0
-    } else {
-        1 + (c.area(zone) / 60).min(2)
-    };
-    let mut slept = 0;
-    for &((x, z), n) in &walls {
-        if slept >= beds {
-            break;
-        }
-        if bed(c, (x + n.0, z + n.1), (-n.0, -n.1), RED_BED_NORTH_HEAD) {
-            slept += 1;
-        }
-    }
-    if ctx.floor == 0 {
-        let kitchen = [FURNACE, CRAFTING_TABLE, WATER_CAULDRON, BARREL];
-        let mut k = 0;
-        for &((x, z), n) in walls.iter().rev() {
-            if k >= kitchen.len() {
-                break;
-            }
-            let block = kitchen[k];
-            let placed = if block == FURNACE {
-                c.put_with(x, 1, z, canvas::facing_block(FURNACE, n))
-            } else {
-                c.put(x, 1, z, block)
-            };
-            if placed {
-                k += 1;
-            }
-        }
-        // Table in the middle of the room.
-        let depth = c.depth(zone);
-        if let Some((x, z)) = c
-            .cells(zone)
-            .into_iter()
-            .filter(|&(x, z)| depth.get(x, z) >= 2 && c.is_free(x, z))
-            .min_by_key(|&(x, z)| {
-                let (u, v) = f.local(x, z);
-                (u - f.width / 2).abs() + (v - f.depth / 2).abs()
-            })
-        {
-            let (u, v) = f.local(x, z);
-            table_set(c, &f, u, v, ctx.wood, &[(-1, 0), (1, 0)]);
-        }
-    }
-    // A chest and a bookshelf on what wall is left.
-    let mut extras = [true, true];
-    for ((x, z), n) in c.wall_cells(zone) {
-        if extras[0] && mix(x, z, ctx.seed).is_multiple_of(3) {
-            extras[0] = !chest(c, x, z, LootTheme::Mixed, ctx.salt);
-        } else if extras[1] && mix(x, z, ctx.seed) % 3 == 1 {
-            extras[1] = !c.put_with(x, 1, z, book_shelf(n, mix(x, z, 9)));
-        }
-    }
+    // Floors and lamps over the unit and the rooms it was split into.
+    let rooms: Vec<u16> = std::iter::once(zone)
+        .chain(first_room..c.zone_count())
+        .collect();
+    finish::finish(c, &rooms, use_, ctx);
 }
 
 /// Ladder spot: a corner against the outer wall, far from the entrance. Footprint
@@ -925,6 +948,89 @@ mod tests {
                 vec![],
             ),
             (
+                "home ranch",
+                sized(
+                    25,
+                    17,
+                    11,
+                    &[("building", "house"), ("building:levels", "1")],
+                ),
+                vec![],
+            ),
+            (
+                "home house",
+                sized(
+                    26,
+                    12,
+                    10,
+                    &[("building", "house"), ("building:levels", "2")],
+                ),
+                vec![],
+            ),
+            (
+                "home terrace",
+                sized(
+                    27,
+                    7,
+                    11,
+                    &[("building", "terrace"), ("building:levels", "3")],
+                ),
+                vec![],
+            ),
+            (
+                "clinic",
+                sized(
+                    41,
+                    16,
+                    14,
+                    &[
+                        ("building", "yes"),
+                        ("amenity", "doctors"),
+                        ("building:levels", "1"),
+                    ],
+                ),
+                vec![],
+            ),
+            (
+                "hospital",
+                sized(
+                    42,
+                    30,
+                    18,
+                    &[("building", "hospital"), ("building:levels", "2")],
+                ),
+                vec![],
+            ),
+            (
+                "home slant",
+                poly(
+                    43,
+                    &[(10, 10), (70, 32), (67, 40), (7, 18)],
+                    &[("building", "terrace"), ("building:levels", "2")],
+                ),
+                vec![],
+            ),
+            (
+                "home row",
+                sized(
+                    37,
+                    44,
+                    10,
+                    &[("building", "terrace"), ("building:levels", "2")],
+                ),
+                vec![],
+            ),
+            (
+                "home flats",
+                sized(
+                    28,
+                    26,
+                    12,
+                    &[("building", "apartments"), ("building:levels", "3")],
+                ),
+                vec![],
+            ),
+            (
                 "clinic",
                 sized(
                     24,
@@ -1005,9 +1111,240 @@ mod tests {
         assert!(
             upper
                 .iter()
-                .any(|b| [CRAFTING_TABLE, FURNACE, BOOKSHELF, CAULDRON, ANVIL].contains(b)),
+                .any(|b| b.name().ends_with("_bed") || b.name().ends_with("_carpet")),
             "flats furnish the floor above"
         );
+    }
+
+    #[test]
+    fn a_house_keeps_its_day_rooms_downstairs_and_its_bedrooms_above() {
+        let (xz, elements) = one(
+            sized(
+                31,
+                12,
+                10,
+                &[("building", "house"), ("building:levels", "2")],
+            ),
+            vec![],
+        );
+        let editor = build(&xz, &elements);
+        let way = way_of(&elements);
+        let rows = floor_rows(&editor, way, 12);
+        assert!(rows.len() >= 2, "two storeys: {rows:?}");
+        let ground = [blocks_at(&editor, way, 1), blocks_at(&editor, way, 2)].concat();
+        assert!(has(&ground, SMOKER), "a stove in the kitchen");
+        assert!(has(&ground, WATER_CAULDRON), "a sink or a tub");
+        assert_eq!(count_named(&ground, "_bed"), 0, "no beds downstairs");
+        let upper = blocks_at(&editor, way, rows[1] + 1);
+        assert!(count_named(&upper, "_bed") > 0, "bedrooms upstairs");
+        assert!(count_named(&upper, "_carpet") > 0, "carpet in the bedrooms");
+    }
+
+    #[test]
+    fn each_flat_of_a_block_has_its_own_kitchen_and_bed() {
+        let (xz, elements) = one(
+            sized(
+                32,
+                26,
+                12,
+                &[("building", "apartments"), ("building:levels", "3")],
+            ),
+            vec![],
+        );
+        let editor = build(&xz, &elements);
+        let way = way_of(&elements);
+        let rows = floor_rows(&editor, way, 14);
+        let upper = blocks_at(&editor, way, rows[1] + 1);
+        assert!(
+            upper.iter().filter(|&&b| b == SMOKER).count() >= 2,
+            "a stove per flat"
+        );
+        assert!(count_named(&upper, "_bed") >= 2, "a bed per flat");
+    }
+
+    #[test]
+    fn homes_hang_lamps_instead_of_a_glowstone_grid() {
+        let (xz, elements) = one(
+            sized(
+                33,
+                14,
+                11,
+                &[("building", "house"), ("building:levels", "2")],
+            ),
+            vec![],
+        );
+        let editor = build(&xz, &elements);
+        let way = way_of(&elements);
+        let lamps: Vec<Block> = (0..12).flat_map(|y| blocks_at(&editor, way, y)).collect();
+        assert!(!has(&lamps, GLOWSTONE), "no glowstone grid in a home");
+        assert!(has(&lamps, LANTERN), "lamps hang in the rooms");
+        assert!(has(&lamps, LIGHT), "hidden light keeps the rooms lit");
+    }
+
+    #[test]
+    fn every_use_lays_its_floor_and_hangs_lamps_instead_of_glowstone() {
+        for (id, tags, floor, lamp) in [
+            (
+                51,
+                vec![
+                    ("building", "retail"),
+                    ("shop", "supermarket"),
+                    ("building:levels", "1"),
+                ],
+                WHITE_CONCRETE,
+                END_ROD,
+            ),
+            (
+                52,
+                vec![
+                    ("building", "yes"),
+                    ("amenity", "pub"),
+                    ("building:levels", "1"),
+                ],
+                DARK_OAK_PLANKS,
+                LANTERN,
+            ),
+            (
+                53,
+                vec![
+                    ("building", "yes"),
+                    ("amenity", "bank"),
+                    ("building:levels", "1"),
+                ],
+                POLISHED_DIORITE,
+                END_ROD,
+            ),
+            (
+                54,
+                vec![
+                    ("building", "yes"),
+                    ("amenity", "doctors"),
+                    ("building:levels", "1"),
+                ],
+                LIGHT_GRAY_CONCRETE,
+                END_ROD,
+            ),
+        ] {
+            let (xz, elements) = one(sized(id, 20, 14, &tags), vec![]);
+            let editor = build(&xz, &elements);
+            let way = way_of(&elements);
+            let ground = blocks_at(&editor, way, 0);
+            assert!(
+                ground.contains(&floor),
+                "{tags:?} is floored with {floor:?}"
+            );
+            let inside: Vec<Block> = (1..12).flat_map(|y| blocks_at(&editor, way, y)).collect();
+            assert!(inside.contains(&lamp), "{tags:?} hangs {lamp:?}");
+            assert!(!inside.contains(&GLOWSTONE), "{tags:?} shows no glowstone");
+        }
+    }
+
+    #[test]
+    fn a_long_house_stays_one_home() {
+        let (xz, elements) = one(
+            sized(
+                44,
+                22,
+                8,
+                &[("building", "house"), ("building:levels", "1")],
+            ),
+            vec![],
+        );
+        let editor = build(&xz, &elements);
+        let way = way_of(&elements);
+        let ground = blocks_at(&editor, way, 1);
+        assert_eq!(
+            ground.iter().filter(|&&b| b == SMOKER).count(),
+            1,
+            "one kitchen in one house"
+        );
+    }
+
+    #[test]
+    fn the_ladder_comes_up_into_the_open() {
+        for (id, tags) in [
+            (35, vec![("building", "house"), ("building:levels", "2")]),
+            (39, vec![("building", "school"), ("building:levels", "2")]),
+            (40, vec![("building", "hospital"), ("building:levels", "3")]),
+        ] {
+            ladder_comes_up(id, &tags);
+        }
+    }
+
+    fn ladder_comes_up(id: u64, tags: &[(&str, &str)]) {
+        let (xz, elements) = one(sized(id, 12, 10, tags), vec![]);
+        let editor = build(&xz, &elements);
+        let way = way_of(&elements);
+        let rows = floor_rows(&editor, way, 14);
+        let up = rows[1];
+        let (x0, x1, z0, z1) = bbox(way);
+        let mut ladders = 0;
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                if editor.get_block_absolute(x, up, z) == Some(LADDER) {
+                    ladders += 1;
+                    // Open above, or the ladder climbing on to the next storey.
+                    assert!(
+                        editor
+                            .get_block_absolute(x, up + 1, z)
+                            .is_none_or(|b| b == LADDER),
+                        "{tags:?}: the way up at ({x}, {z}) is covered"
+                    );
+                }
+            }
+        }
+        assert_eq!(ladders, 1, "one ladder through the ceiling");
+    }
+
+    #[test]
+    fn narrow_and_long_houses_still_have_beds_and_kitchens() {
+        // A terrace one room wide sleeps upstairs even without space for a bedroom.
+        let (xz, elements) = one(
+            sized(
+                36,
+                6,
+                12,
+                &[("building", "terrace"), ("building:levels", "2")],
+            ),
+            vec![],
+        );
+        let editor = build(&xz, &elements);
+        let way = way_of(&elements);
+        let all: Vec<Block> = (0..12).flat_map(|y| blocks_at(&editor, way, y)).collect();
+        assert!(count_named(&all, "_bed") > 0, "a narrow terrace has a bed");
+
+        // A row of terraces mapped as one outline is houses side by side.
+        let (xz, elements) = one(
+            sized(
+                37,
+                44,
+                10,
+                &[("building", "terrace"), ("building:levels", "2")],
+            ),
+            vec![],
+        );
+        let editor = build(&xz, &elements);
+        let way = way_of(&elements);
+        let ground = blocks_at(&editor, way, 1);
+        assert!(
+            ground.iter().filter(|&&b| b == SMOKER).count() >= 3,
+            "a stove per house of the row"
+        );
+
+        // A house with a practice upstairs keeps its bed downstairs.
+        let (xz, elements) = one(
+            sized(
+                38,
+                13,
+                11,
+                &[("building", "house"), ("building:levels", "2")],
+            ),
+            vec![poi(905, 16, 15, &[("amenity", "doctors"), ("level", "1")])],
+        );
+        let editor = build(&xz, &elements);
+        let way = way_of(&elements);
+        let ground = blocks_at(&editor, way, 1);
+        assert!(count_named(&ground, "_bed") > 0, "a bed below the practice");
     }
 
     #[test]
@@ -1212,10 +1549,13 @@ mod tests {
                 } else {
                     (-1, 0)
                 };
+                // A carpet runner may lead in; nothing else stands there.
                 for step in 1..=2 {
                     let (cx, cz) = (x + inward.0 * step, z + inward.1 * step);
                     assert!(
-                        editor.get_block_absolute(cx, 1, cz).is_none(),
+                        editor
+                            .get_block_absolute(cx, 1, cz)
+                            .is_none_or(|b| b.name().ends_with("_carpet")),
                         "{tags:?}: furniture blocks the door at ({x}, {z})"
                     );
                 }
@@ -1257,6 +1597,19 @@ mod tests {
                 ],
             ),
             (sized(10, 70, 20, &[("building", "warehouse")]), vec![]),
+            (
+                sized(
+                    29,
+                    70,
+                    14,
+                    &[("building", "apartments"), ("building:levels", "3")],
+                ),
+                vec![],
+            ),
+            (
+                sized(30, 70, 17, &[("building", "yes"), ("building:levels", "4")]),
+                vec![poi(904, 30, 18, &[("shop", "bakery")])],
+            ),
         ];
         for (way, pois) in cases {
             let mut elements = vec![ProcessedElement::Way(way.clone())];
@@ -1285,7 +1638,7 @@ mod tests {
     /// Share of open floor cells at standing height with a light above them nearby.
     fn lit_share(editor: &WorldEditor, way: &ProcessedWay, floor: i32, top: i32) -> f64 {
         let (x0, x1, z0, z1) = bbox(way);
-        let lights = [GLOWSTONE, LANTERN, SEA_LANTERN];
+        let lights = [GLOWSTONE, LANTERN, SEA_LANTERN, LIGHT, END_ROD];
         let mut open = 0;
         let mut lit = 0;
         for z in z0 + 1..z1 {
