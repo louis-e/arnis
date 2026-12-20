@@ -2629,18 +2629,25 @@ fn generate_highways_internal(
             } else {
                 let road_width = 2 * lane_range + 1;
                 let oneway = road_markings::oneway_sign(highway_type, &way.tags) != 0;
-                lane_lines(highway_type, &way.tags, lane_range, markings)
-                    .into_iter()
-                    .filter(|l| {
-                        args.road_detail.keeps_lane_line(
-                            highway_type,
-                            &way.tags,
-                            road_width,
-                            l.centre,
-                            oneway,
-                        )
-                    })
-                    .collect()
+                let mut lines: Vec<LaneLine> =
+                    lane_lines(highway_type, &way.tags, lane_range, markings)
+                        .into_iter()
+                        .filter(|l| {
+                            args.road_detail.keeps_lane_line(
+                                highway_type,
+                                &way.tags,
+                                road_width,
+                                l.centre,
+                                oneway,
+                            )
+                        })
+                        .collect();
+                // Only at full detail, and not along parking rows or cycle lanes.
+                if args.road_detail == RoadDetail::Max && block_range == lane_range {
+                    let edges = edge_lines(highway_type, &way.tags, lane_range, &lines, markings);
+                    lines.extend(edges);
+                }
+                lines
             };
             let (dash_on, dash_period) =
                 args.road_detail
@@ -3422,10 +3429,34 @@ fn generate_highways_internal(
                                     way_marks.map_or(t as i64, |m| m.dash_phase(t))
                                 };
                                 let dash = phase.rem_euclid(dash_period as i64) < dash_on as i64;
+                                // Only a junction this way shares opens its edges: an overpass
+                                // or a road alongside shares none.
+                                let near_junction = !square_stamp
+                                    && junction_nodes.iter().any(|&(jx, jz)| {
+                                        let (dx, dz) = (i64::from(jx - *x), i64::from(jz - *z));
+                                        dx * dx + dz * dz <= EDGE_OPEN_REACH * EDGE_OPEN_REACH
+                                    });
                                 for line in lines.iter().filter(|l| l.solid || dash) {
                                     // Offset rounded on its own, so lines sit symmetrically.
                                     let sx = *x + (perp_x * line.offset).round() as i32;
                                     let sz = *z + (perp_z * line.offset).round() as i32;
+                                    if line.edge && near_junction {
+                                        // A road joining at a junction or a ramp merging opens
+                                        // the edge. Probed past the road's own stamp, for two
+                                        // cells, so a staircase edge alongside does not.
+                                        let out = line.offset.signum() * (lane_range + 2) as f32;
+                                        let joined = |along: f32| {
+                                            editor.on_carriageway(
+                                                (*x as f32 + ux * along + perp_x * out).round()
+                                                    as i32,
+                                                (*z as f32 + uz * along + perp_z * out).round()
+                                                    as i32,
+                                            )
+                                        };
+                                        if joined(0.0) && (joined(-1.0) || joined(1.0)) {
+                                            continue;
+                                        }
+                                    }
                                     paint(editor, line.block, sx, sz, block_types);
                                 }
                             }
@@ -4277,6 +4308,8 @@ struct LaneLine {
     block: Block,
     /// Keeps opposing traffic apart.
     centre: bool,
+    /// Marks the carriageway's side; left out where another road joins.
+    edge: bool,
 }
 
 /// Lane lines across a carriageway `2 * block_range + 1` wide. Lanes are counted from the
@@ -4320,6 +4353,7 @@ fn lane_lines(
         let line = |offset: f32| LaneLine {
             offset,
             centre: true,
+            edge: false,
             // Wide roads and North America keep opposing traffic apart with a solid line.
             solid: lanes >= 4 || markings.yellow_centre,
             block: if markings.yellow_centre {
@@ -4348,8 +4382,85 @@ fn lane_lines(
                     solid: false,
                     block: WHITE_CONCRETE,
                     centre: false,
+                    edge: false,
                 }]
             }
+        })
+        .collect()
+}
+
+/// How far from a junction node a road joining or a ramp's taper can open an edge line, in
+/// blocks: a ramp leaving at 10 degrees clears the edge about this far out.
+const EDGE_OPEN_REACH: i64 = 64;
+
+/// Solid edge lines either side of a fast road's lanes `2 * lane_range + 1` wide, beside
+/// the `inner` lines painted between them: a cell in from each side where that leaves every
+/// lane three clear cells, else on the outermost cells, else none. North America paints the
+/// left one of a one-way carriageway yellow.
+fn edge_lines(
+    highway_type: &str,
+    tags: &HashMap<String, String>,
+    lane_range: i32,
+    inner: &[LaneLine],
+    markings: &RoadMarkingIndex,
+) -> Vec<LaneLine> {
+    let class = matches!(
+        highway_type,
+        "motorway"
+            | "trunk"
+            | "primary"
+            | "secondary"
+            | "tertiary"
+            | "motorway_link"
+            | "trunk_link"
+            | "primary_link"
+            | "secondary_link"
+            | "tertiary_link"
+    );
+    let paved = matches!(
+        tags.get("surface").map(String::as_str),
+        None | Some("asphalt" | "concrete" | "paved" | "chipseal")
+    );
+    if !class
+        || !paved
+        || !is_fast_road(highway_type, tags)
+        || road_markings::is_roundabout(tags)
+        || tags.get("lane_markings").map(String::as_str) == Some("no")
+    {
+        return Vec::new();
+    }
+    let fits = |edge: f32| {
+        let mut cells: Vec<i32> = inner.iter().map(|l| l.offset.round() as i32).collect();
+        cells.extend([(-edge).round() as i32, edge.round() as i32]);
+        cells.sort_unstable();
+        cells.dedup();
+        cells.windows(2).all(|w| w[1] - w[0] > 3)
+    };
+    let half = lane_range as f32;
+    let Some(edge) = [half - 1.0, half]
+        .into_iter()
+        .find(|&e| e >= 1.0 && fits(e))
+    else {
+        return Vec::new();
+    };
+    // Left of the traffic on a one-way road, which runs against the way where it is -1.
+    let left = match road_markings::oneway_sign(highway_type, tags) {
+        1 => Some(-1.0),
+        -1 => Some(1.0),
+        _ => None,
+    };
+    [-1.0f32, 1.0]
+        .into_iter()
+        .map(|side| LaneLine {
+            offset: side * edge,
+            solid: true,
+            block: if markings.yellow_centre && left == Some(side) {
+                YELLOW_CONCRETE
+            } else {
+                WHITE_CONCRETE
+            },
+            centre: false,
+            edge: true,
         })
         .collect()
 }
@@ -7784,6 +7895,156 @@ mod tests {
         assert_eq!(yellow, vec![1, 2]);
 
         assert!(lane_lines("residential", &tags(&[("lanes", "2")]), 2, &europe).is_empty());
+    }
+
+    #[test]
+    fn edge_lines_keep_three_cells_a_lane() {
+        let tags = |kv: &[(&str, &str)]| -> HashMap<String, String> {
+            kv.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let europe = RoadMarkingIndex::default();
+        let mut america = RoadMarkingIndex::default();
+        america.yellow_centre = true;
+        let edges =
+            |highway: &str, t: &HashMap<String, String>, half: i32, m: &RoadMarkingIndex| {
+                let inner = lane_lines(highway, t, half, m);
+                edge_lines(highway, t, half, &inner, m)
+            };
+        let offsets = |lines: &[LaneLine]| lines.iter().map(|l| l.offset).collect::<Vec<_>>();
+
+        // A motorway carriageway 11 wide: two lanes of three and a shoulder each side.
+        let motorway = edges("motorway", &HashMap::new(), 5, &europe);
+        assert_eq!(offsets(&motorway), vec![-4.0, 4.0]);
+        assert!(motorway
+            .iter()
+            .all(|l| l.solid && l.edge && l.block == WHITE_CONCRETE));
+        // North America's left edge is yellow, on whichever side the traffic has it.
+        let ahead = edges("motorway", &HashMap::new(), 5, &america);
+        assert_eq!(
+            ahead.iter().map(|l| l.block).collect::<Vec<_>>(),
+            vec![YELLOW_CONCRETE, WHITE_CONCRETE]
+        );
+        let back = edges("motorway", &tags(&[("oneway", "-1")]), 5, &america);
+        assert_eq!(back[1].block, YELLOW_CONCRETE);
+
+        // A rural main road 9 wide has no room for a shoulder: the outermost cells.
+        let fast = tags(&[("maxspeed", "100")]);
+        assert_eq!(
+            offsets(&edges("primary", &fast, 4, &europe)),
+            vec![-4.0, 4.0]
+        );
+        // Beside a double yellow centre line there is no room at all.
+        assert!(edges("primary", &fast, 4, &america).is_empty());
+        // A ramp's single lane between its edges.
+        assert_eq!(
+            offsets(&edges("motorway_link", &HashMap::new(), 2, &europe)),
+            vec![-2.0, 2.0]
+        );
+
+        // In town, too narrow, unpaved or unmarked: none.
+        assert!(edges("primary", &HashMap::new(), 4, &europe).is_empty());
+        assert!(edges("secondary", &fast, 3, &europe).is_empty());
+        assert!(edges(
+            "primary",
+            &tags(&[("maxspeed", "100"), ("surface", "gravel")]),
+            4,
+            &europe
+        )
+        .is_empty());
+        assert!(edges("motorway", &tags(&[("lane_markings", "no")]), 5, &europe).is_empty());
+        assert!(edges("track", &fast, 4, &europe).is_empty());
+        // Three wide: no room for lanes, and no edge on the centreline.
+        assert!(edges("tertiary", &fast, 1, &europe).is_empty());
+        assert!(edges("motorway_link", &HashMap::new(), 1, &europe).is_empty());
+    }
+
+    /// Ways built over a carriageway mask and junction list of their own, as a run sets them.
+    fn build_with_junctions<'a>(xzbbox: &'a XZBBox, ways: &[ProcessedWay]) -> WorldEditor<'a> {
+        let elements: Vec<ProcessedElement> =
+            ways.iter().cloned().map(ProcessedElement::Way).collect();
+        let mut editor = test_editor(xzbbox);
+        let coords = collect_road_and_carriageway_coords(
+            &elements,
+            &editor,
+            xzbbox,
+            1.0,
+            Default::default(),
+            &CoordinateBitmap::new_empty(),
+            false,
+            None,
+        );
+        editor.set_carriageway(std::sync::Arc::new(coords.carriageways));
+        editor.set_junctions(std::sync::Arc::new(coords.junctions));
+        build_marked_ways(&mut editor, ways);
+        editor
+    }
+
+    #[test]
+    fn an_edge_line_opens_where_a_road_joins() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
+        let main = way_through(
+            1,
+            &[(10, 10, 50), (2, 100, 50), (11, 190, 50)],
+            &[("highway", "primary"), ("maxspeed", "100")],
+        );
+        let side = way_through(
+            2,
+            &[(2, 100, 50), (20, 100, 110)],
+            &[("highway", "residential")],
+        );
+        let editor = build_with_junctions(&xzbbox, &[main, side]);
+        let white = |x: i32, z: i32| editor.check_for_block(x, 0, z, Some(&[WHITE_CONCRETE]));
+        // Solid along both sides away from the junction, on the outermost cells.
+        for x in (20..80).chain(120..180) {
+            assert!(white(x, 46) && white(x, 54), "edge missing at x={x}");
+            assert!(
+                !white(x, 45) && !white(x, 55),
+                "paint off the road at x={x}"
+            );
+        }
+        // Open across the side road's mouth, closed on the far side.
+        assert!(!white(100, 54), "edge across the junction");
+        assert!(white(100, 46));
+    }
+
+    #[test]
+    fn an_edge_line_stays_beside_roads_it_shares_no_junction_with() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
+        let main = way_along(
+            1,
+            (10, 50),
+            (190, 50),
+            &[("highway", "primary"), ("maxspeed", "100")],
+        );
+        // A road alongside, touching, and one crossing on another level.
+        let alongside = way_along(2, (10, 58), (190, 58), &[("highway", "residential")]);
+        let over = way_along(3, (100, 10), (100, 110), &[("highway", "residential")]);
+        let editor = build_with_junctions(&xzbbox, &[main, alongside, over]);
+        let white = |x: i32, z: i32| editor.check_for_block(x, 0, z, Some(&[WHITE_CONCRETE]));
+        for x in 20..180 {
+            assert!(white(x, 46) && white(x, 54), "edge missing at x={x}");
+        }
+    }
+
+    #[test]
+    fn an_edge_line_runs_unbroken_along_a_diagonal() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
+        let road = way_along(
+            1,
+            (10, 10),
+            (190, 100),
+            &[("highway", "primary"), ("maxspeed", "100")],
+        );
+        let editor = build_with_junctions(&xzbbox, &[road]);
+        // Each edge puts a cell in every column, the dashed centre line only some.
+        for x in 30..170 {
+            let cells = (0..120)
+                .filter(|&z| editor.check_for_block(x, 0, z, Some(&[WHITE_CONCRETE])))
+                .count();
+            assert!(cells >= 2, "x={x}: {cells}");
+        }
     }
 
     #[test]

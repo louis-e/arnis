@@ -9,9 +9,9 @@ pub enum RoadDetail {
     /// Every marking and way, as mapped
     #[default]
     Max,
-    /// Removes lane dividers except on one-way roads wider than 5 blocks, and every line on
-    /// service and pedestrian ways, parking aisles and roads under 4 blocks wide. Paints zebra
-    /// and give-way bars 2 blocks apart
+    /// Removes edge lines, lane dividers except on one-way roads wider than 5 blocks, and
+    /// every line on service and pedestrian ways, parking aisles and roads under 4 blocks
+    /// wide. Paints zebra and give-way bars 2 blocks apart
     Clean,
     /// Clean with dashes and gaps of at least 4 blocks and no crossing paint. Also leaves out
     /// footways and sidewalks, paths, cycleways, steps, tracks, crossings, parking aisles,
