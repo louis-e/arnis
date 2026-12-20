@@ -4,6 +4,7 @@
 # Environment files
 .env
 /.direnv
+/.envrc
 
 # Build artifacts
 /target
