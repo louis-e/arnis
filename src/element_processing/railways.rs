@@ -179,7 +179,8 @@ fn renders_as_rail_tunnel(way: &ProcessedWay) -> bool {
     wants_rail_tunnel(way)
 }
 
-/// Subways run underground unless mapped on a bridge or with tunnel=no.
+/// Subways run underground unless mapped on a bridge or with tunnel=no. A depot's yard
+/// tracks lie in the open unless their tags put them under the ground.
 fn wants_rail_tunnel(way: &ProcessedWay) -> bool {
     let tunnel = way.tags.get("tunnel").map(String::as_str);
     if tunnel == Some("yes") {
@@ -187,7 +188,8 @@ fn wants_rail_tunnel(way: &ProcessedWay) -> bool {
     }
     let is_subway = way.tags.get("railway").map(String::as_str) == Some("subway")
         || way.tags.get("subway").map(String::as_str) == Some("yes");
-    is_subway && tunnel != Some("no") && !is_rail_bridge(way)
+    let yard = way.tags.get("service").map(String::as_str) == Some("yard");
+    is_subway && tunnel != Some("no") && !is_rail_bridge(way) && (!yard || mapped_under_ground(way))
 }
 
 fn is_rail_bridge(way: &ProcessedWay) -> bool {
@@ -3593,6 +3595,17 @@ mod tests {
                 &[("railway", "subway"), ("tunnel", "no")],
                 Some(Surface),
                 Some(Surface),
+            ),
+            // A depot's yard, in the open unless its tags put it under the ground.
+            (
+                &[("railway", "subway"), ("service", "yard")],
+                Some(Surface),
+                Some(Surface),
+            ),
+            (
+                &[("railway", "subway"), ("service", "yard"), ("layer", "-1")],
+                Some(Tunnel),
+                None,
             ),
             (
                 &[("railway", "subway"), ("bridge", "viaduct")],
