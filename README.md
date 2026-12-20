@@ -63,6 +63,8 @@ If you are using Nix, you can run the program directly with `nix run github:loui
 
 Arnis has been recognized in various academic and press publications after gaining more attention in December 2024.
 
+[GitHub: Arnis turns any place on Earth into a Minecraft world](https://blog.github.com/open-source/maintainers/arnis-turns-any-place-on-earth-into-a-minecraft-world) [(Film)](https://www.youtube.com/watch?v=kyWeV-o1hDE)
+
 [Building realistic Minecraft worlds with Open Data on AWS: How Arnis uses elevation datasets at scale](https://aws.amazon.com/de/blogs/publicsector/building-realistic-minecraft-worlds-with-open-data-on-aws-how-arnis-uses-elevation-datasets-at-scale/)
 
 [Floodcraft: Game-based Interactive Learning Environment using Minecraft for Flood Mitigation and Preparedness for K-12 Education](https://www.researchgate.net/publication/384644535_Floodcraft_Game-based_Interactive_Learning_Environment_using_Minecraft_for_Flood_Mitigation_and_Preparedness_for_K-12_Education)
