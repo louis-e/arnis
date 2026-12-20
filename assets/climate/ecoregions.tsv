@@ -356,14 +356,14 @@
 356	5	NA	wna	wna:WNA - pinyon pine*3;wna:WNA - bristlecone pine*1;wna:WNA - birch-aspen*1;^wna:WNA - bristlecone pine*2	Great Basin montane forests
 357	5	NA	wna	wna:WNA - temperate rainforest*3;wna:WNA - giant sequoia*1;wna:WNA - california broadleaf forest*1	Klamath-Siskiyou forests
 358	5	NA	wna	wna:WNA - temperate rainforest*3;^wna:WNA - temperate rainforest*1;^wna:WNA - canadian taiga*1	North Cascades conifer forests
-359	5	NA	wna	wna:WNA - temperate rainforest*3;wna:WNA - california broadleaf forest*1;aus:AUS - Temperate Eucalypt Forest (Victoria)*1	Northern California coastal forests
+359	5	NA	wna	wna:WNA - coast redwood*4;wna:WNA - temperate rainforest*2;wna:WNA - california broadleaf forest*1;aus:AUS - Temperate Eucalypt Forest (Victoria)*1	Northern California coastal forests
 360	5	NA	wna	wna:WNA - temperate rainforest*5;~wna:WNA - temperate rainforest*1;wna:WNA - birch-aspen*1	Northern Pacific Alaskan coastal forests
 361	5	NA	wna	wna:WNA - canadian taiga*2;wna:WNA - birch-aspen*2;wna:WNA - temperate rainforest*1;^wna:WNA - canadian taiga*2	Northern Rockies conifer forests
 362	5	NA	wna	wna:WNA - giant sequoia*2;wna:WNA - temperate rainforest*1;wna:WNA - birch-aspen*1	Okanogan dry forests
 363	5	NA	ena	ena:ENA - Southern Pine Flatwoods*4;ena:ENA - Southern Coastal Plain Hardwoods*1;~ena:ENA - Swamp*2	Piney Woods
 364	5	NA	wna	wna:WNA - temperate rainforest*5;~wna:WNA - temperate rainforest*1;wna:WNA - birch-aspen*1	Puget lowland forests
 365	5	NA	wna	wna:WNA - temperate rainforest*5;~wna:WNA - temperate rainforest*1;wna:WNA - birch-aspen*1	Queen Charlotte Islands conifer forests
-366	5	NA	wna	wna:WNA - giant sequoia*4;wna:WNA - california broadleaf forest*1;^wna:WNA - giant sequoia*2	Sierra Nevada forests
+366	5	NA	wna	wna:WNA - giant sequoia*4;wna:WNA - sequoia grove*1;wna:WNA - california broadleaf forest*1;^wna:WNA - giant sequoia*2	Sierra Nevada forests
 367	5	NA	wna	wna:WNA - canadian taiga*2;wna:WNA - birch-aspen*2;wna:WNA - temperate rainforest*1;^wna:WNA - canadian taiga*2	South Central Rockies forests
 368	5	NA	wna	wna:WNA - birch-aspen*2;wna:WNA - pinyon pine*1;wna:WNA - canadian taiga*1;wna:WNA - giant sequoia*1;^wna:WNA - canadian taiga*2	Wasatch and Uinta montane forests
 369	6	NA	wna	wna:WNA - canadian taiga*2;wna:WNA - birch-aspen*2;wna:WNA - temperate rainforest*1	Alaska Peninsula montane taiga

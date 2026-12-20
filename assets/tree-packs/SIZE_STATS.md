@@ -15,5 +15,5 @@ Trees ask for the height the canopy map measured (or an OSM `height` tag) and ge
 | ind | 69sp / 131 | 65sp / 117 | 37sp / 73 | 23sp / 41 | 17sp / 24 |
 | sam | 87sp / 157 | 86sp / 167 | 45sp / 91 | 24sp / 33 | 23sp / 42 |
 | vnplus | 12sp / 69 | 11sp / 142 | 9sp / 183 | 10sp / 89 | 5sp / 37 |
-| wna | 30sp / 45 | 31sp / 72 | 22sp / 43 | 17sp / 27 | 12sp / 17 |
-| **ALL** | **522sp / 1037** | **498sp / 1113** | **334sp / 869** | **204sp / 407** | **160sp / 287** |
+| wna | 33sp / 51 | 34sp / 78 | 25sp / 55 | 20sp / 33 | 15sp / 37 |
+| **ALL** | **525sp / 1043** | **501sp / 1119** | **337sp / 881** | **207sp / 413** | **163sp / 307** |
