@@ -7,9 +7,9 @@
 
 use crate::block_definitions::{
     Block, ANDESITE, BLUE_ICE, BROWN_TERRACOTTA, COARSE_DIRT, COBBLED_DEEPSLATE, COBBLESTONE,
-    DEEPSLATE, DIRT, GRASS_BLOCK, GRAVEL, ICE, MOSS_BLOCK, ORANGE_TERRACOTTA, PACKED_ICE, PODZOL,
-    RED_SAND, RED_SANDSTONE, RED_TERRACOTTA, SMOOTH_RED_SANDSTONE, SNOWY_GRASS_BLOCK, SNOWY_PODZOL,
-    SNOW_BLOCK, SNOW_LAYERS, STONE, TERRACOTTA, TUFF,
+    DEEPSLATE, DIRT, GRASS_BLOCK, GRAVEL, ICE, MOSS_BLOCK, MUD, ORANGE_TERRACOTTA, PACKED_ICE,
+    PODZOL, RED_SAND, RED_SANDSTONE, RED_TERRACOTTA, SMOOTH_RED_SANDSTONE, SNOWY_GRASS_BLOCK,
+    SNOWY_PODZOL, SNOW_BLOCK, SNOW_LAYERS, STONE, TERRACOTTA, TUFF,
 };
 use crate::climate::Climate;
 use crate::coordinate_system::cartesian::XZPoint;
@@ -40,6 +40,8 @@ const SALT_TALUS: u32 = 0x07A1_05CE;
 const SALT_TALUS_ROCK: u32 = 0x07A1_0B0D;
 const SALT_SHADE_X: u32 = 0x05AD_E0A1;
 const SALT_SHADE_Z: u32 = 0x05AD_E0B2;
+const SALT_PEAT: u32 = 0x9EA7_B061;
+const SALT_BLUE_ICE: u32 = 0xB1CE_1CE5;
 
 /// Face rock from light to dark: fresh breaks, weathered rock, then wet and shaded rock.
 const FACE_RAMP: [Block; 6] = [
@@ -478,11 +480,17 @@ fn is_vegetated(cover: u8) -> bool {
     )
 }
 
+/// How far a column sits in a gully (1) or on a rib (-1), from `Ground::convexity`.
+pub(crate) fn hollow_shape(convexity: f64) -> f64 {
+    (convexity / 2.0).clamp(-1.0, 1.0)
+}
+
 /// Surface and under-block for ground steeper than about 27 degrees (`slope > 4`).
 ///
 /// Cliffs and very steep faces are bedded rock with the odd gravel ledge. The
 /// steep tier below them keeps soil and grass on vegetated slopes, broken by
-/// outcrops, and turns bare slopes into stone with scree fans.
+/// outcrops that crowd onto ribs, and turns bare slopes into stone whose scree
+/// runs down the gullies. `convexity` is only read on that tier.
 pub(crate) fn steep_palette(
     x: i32,
     z: i32,
@@ -490,6 +498,7 @@ pub(crate) fn steep_palette(
     slope: i32,
     cover: u8,
     rock: Rock,
+    convexity: impl FnOnce() -> f64,
 ) -> (Block, Block) {
     if slope > 6 {
         if slope <= 8 && patch_noise(x, z, 10, SALT_LEDGE) < 0.1 {
@@ -503,16 +512,60 @@ pub(crate) fn steep_palette(
     // its own, so it doesn't rim every patch of grass.
     let outcrop =
         0.7 * patch_noise(x, z, 14, SALT_SCREE) + 0.3 * patch_noise(x, z, 5, SALT_SCREE_EDGE);
-    if is_vegetated(cover) && outcrop < 0.53 {
+    let shape = hollow_shape(convexity());
+    if is_vegetated(cover) && outcrop < 0.53 + 0.15 * shape {
         if patch_noise(x, z, 6, SALT_WORN) < 0.08 {
             (COARSE_DIRT, DIRT)
         } else {
             (GRASS_BLOCK, DIRT)
         }
-    } else if !is_vegetated(cover) && outcrop < 0.33 {
+    } else if !is_vegetated(cover) && outcrop < 0.33 + 0.3 * shape {
         rock.loose()
     } else {
         rock.bare(x, z)
+    }
+}
+
+/// Whether a wetland is peat bog rather than marsh: in a cold climate, or a cool one
+/// far enough north or south.
+pub(crate) fn is_peat_climate(climate: Climate, abs_lat: f64) -> bool {
+    matches!(climate, Climate::Boreal | Climate::Tundra | Climate::IceCap)
+        || (climate == Climate::Temperate && abs_lat >= 55.0)
+}
+
+/// Peat bog ground: sphagnum moss with brown hummocks, sedge and wet hollows.
+pub(crate) fn peat_bog(x: i32, z: i32) -> (Block, Block) {
+    let n = patch_noise(x, z, 5, SALT_PEAT);
+    let surface = if n < 0.18 {
+        MUD
+    } else if n < 0.38 {
+        PODZOL
+    } else if n < 0.48 {
+        GRASS_BLOCK
+    } else {
+        MOSS_BLOCK
+    };
+    (surface, DIRT)
+}
+
+/// Bare glacier ice: packed ice that turns blue where the ice is crevassed on a slope
+/// or rises in a ridge. `convexity` is only read off the slopes.
+pub(crate) fn glacier_ice(
+    x: i32,
+    z: i32,
+    slope: i32,
+    convexity: impl FnOnce() -> f64,
+) -> (Block, Block) {
+    let n = patch_noise(x, z, 6, SALT_BLUE_ICE);
+    let blue = if slope >= 3 {
+        n < 0.4
+    } else {
+        n < 0.25 && hollow_shape(convexity()) < -0.4
+    };
+    if blue {
+        (BLUE_ICE, PACKED_ICE)
+    } else {
+        GLACIER_ICE
     }
 }
 
@@ -797,7 +850,7 @@ mod tests {
         for x in 0..40 {
             for z in 0..40 {
                 for slope in [5, 7, 12] {
-                    let (top, under) = steep_palette(x, z, 50, slope, LC_BARE, Rock::Red);
+                    let (top, under) = steep_palette(x, z, 50, slope, LC_BARE, Rock::Red, || 0.0);
                     assert!(!matches!(top, STONE | GRAVEL | ANDESITE), "{top:?}");
                     assert_eq!(under, RED_SANDSTONE);
                 }
@@ -974,7 +1027,7 @@ mod tests {
     fn cliffs_are_rock_not_deepslate() {
         for x in 0..64 {
             for z in 0..64 {
-                let (top, under) = steep_palette(x, z, 120, 12, LC_TREE_COVER, Rock::Grey);
+                let (top, under) = steep_palette(x, z, 120, 12, LC_TREE_COVER, Rock::Grey, || 0.0);
                 assert!(
                     matches!(top, STONE | ANDESITE | COBBLESTONE | TUFF),
                     "{top:?}"
@@ -989,7 +1042,7 @@ mod tests {
         let (mut soil, mut rock) = (0, 0);
         for x in 0..128 {
             for z in 0..128 {
-                match steep_palette(x, z, 90, 5, LC_TREE_COVER, Rock::Grey).0 {
+                match steep_palette(x, z, 90, 5, LC_TREE_COVER, Rock::Grey, || 0.0).0 {
                     GRASS_BLOCK | COARSE_DIRT => soil += 1,
                     _ => rock += 1,
                 }
@@ -1139,5 +1192,54 @@ mod tests {
             snow_cover(line.depth(0, 0, 5000), 0.0, || 2.0, 1.0, 0, 0),
             Snow::None
         );
+    }
+
+    #[test]
+    fn scree_runs_down_gullies_and_rock_shows_on_ribs() {
+        let count = |cover: u8, convexity: f64, want: fn((Block, Block)) -> bool| {
+            (0..128)
+                .flat_map(|x| (0..128).map(move |z| (x, z)))
+                .filter(|&(x, z)| want(steep_palette(x, z, 90, 5, cover, Rock::Grey, || convexity)))
+                .count()
+        };
+        let loose = |p: (Block, Block)| p == Rock::Grey.loose();
+        assert!(count(LC_BARE, 2.0, loose) > count(LC_BARE, 0.0, loose));
+        assert!(count(LC_BARE, 0.0, loose) > count(LC_BARE, -2.0, loose));
+        let soil = |p: (Block, Block)| matches!(p.0, GRASS_BLOCK | COARSE_DIRT);
+        assert!(count(LC_TREE_COVER, 2.0, soil) > count(LC_TREE_COVER, -2.0, soil));
+    }
+
+    #[test]
+    fn peat_is_moss_with_hummocks_and_wet_hollows() {
+        let tops: Vec<Block> = (0..128)
+            .flat_map(|x| (0..128).map(move |z| peat_bog(x, z).0))
+            .collect();
+        let share = |b: Block| tops.iter().filter(|&&t| t == b).count() as f64 / tops.len() as f64;
+        assert!(share(MOSS_BLOCK) > 0.35, "moss {}", share(MOSS_BLOCK));
+        assert!((0.05..0.3).contains(&share(MUD)), "mud {}", share(MUD));
+        assert!(share(PODZOL) > 0.1, "podzol {}", share(PODZOL));
+    }
+
+    #[test]
+    fn peat_needs_a_cool_climate() {
+        assert!(is_peat_climate(Climate::Boreal, 45.0));
+        assert!(is_peat_climate(Climate::Tundra, 70.0));
+        assert!(is_peat_climate(Climate::Temperate, 58.0));
+        assert!(!is_peat_climate(Climate::Temperate, 50.0));
+        assert!(!is_peat_climate(Climate::TropicalSavanna, 10.0));
+    }
+
+    #[test]
+    fn blue_ice_shows_on_steep_ice_and_ridges() {
+        let blue = |slope: i32, convexity: f64| {
+            (0..64)
+                .flat_map(|x| (0..64).map(move |z| (x, z)))
+                .filter(|&(x, z)| glacier_ice(x, z, slope, || convexity).0 == BLUE_ICE)
+                .count()
+        };
+        assert_eq!(blue(0, 0.0), 0);
+        assert_eq!(blue(0, 2.0), 0, "a hollow fills with snow");
+        assert!(blue(0, -2.0) > 0, "a ridge is blown clear");
+        assert!(blue(4, 0.0) > blue(0, -2.0));
     }
 }

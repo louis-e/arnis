@@ -21,6 +21,8 @@ pub struct Cell {
     pub shore: bool,
     /// Metres above the snow line, negative below it; `None` without terrain.
     pub above_snow_m: Option<f64>,
+    /// Metres below the snow line where alpine ground starts.
+    pub alpine_band_m: f64,
     pub slope: i32,
     pub y: i32,
     pub eco: Option<Ecoregion>,
@@ -34,6 +36,7 @@ impl Cell {
             inland: false,
             shore: false,
             above_snow_m: None,
+            alpine_band_m: crate::ground_decoration::ALPINE_BAND_METRES,
             slope: 0,
             y: -62,
             eco: None,
@@ -112,9 +115,7 @@ fn mountain_biome(c: &Cell, climate: Climate) -> Option<&'static str> {
             _ => "minecraft:jagged_peaks",
         });
     }
-    if above_m < -crate::ground_decoration::ALPINE_BAND_METRES
-        || matches!(climate, Climate::HotDesert | Climate::ColdDesert)
-    {
+    if above_m < -c.alpine_band_m || matches!(climate, Climate::HotDesert | Climate::ColdDesert) {
         return None;
     }
     match c.lc {
@@ -336,6 +337,7 @@ fn classify_input(
             i32::MIN => f64::INFINITY,
             t => f64::from(y - t) / g.blocks_per_meter(),
         }),
+        alpine_band_m: g.alpine_band_m(),
         slope: g.slope(coord),
         y,
         eco: g.ecoregion(eco_at),
@@ -514,6 +516,7 @@ mod tests {
     fn high(lc: u8, above_m: f64, slope: i32, y: i32) -> &'static str {
         let c = Cell {
             above_snow_m: Some(above_m),
+            alpine_band_m: crate::ground_decoration::ALPINE_BAND_METRES,
             slope,
             y,
             ..Cell::land(lc)
@@ -587,6 +590,7 @@ mod tests {
         let tarn = Cell {
             inland: true,
             above_snow_m: Some(50.0),
+            alpine_band_m: crate::ground_decoration::ALPINE_BAND_METRES,
             ..Cell::land(LC_WATER)
         };
         assert_eq!(
@@ -599,11 +603,13 @@ mod tests {
     fn mountain_tundra_keeps_green_valleys() {
         let c = Cell {
             above_snow_m: Some(-1300.0),
+            alpine_band_m: crate::ground_decoration::ALPINE_BAND_METRES,
             ..Cell::land(LC_GRASSLAND)
         };
         assert_eq!(cell_biome(&c, Climate::Tundra, 46.0), "minecraft:plains");
         let c = Cell {
             above_snow_m: Some(-1300.0),
+            alpine_band_m: crate::ground_decoration::ALPINE_BAND_METRES,
             ..Cell::land(LC_TREE_COVER)
         };
         assert_eq!(cell_biome(&c, Climate::Tundra, 46.0), "minecraft:taiga");
@@ -632,6 +638,7 @@ mod tests {
     fn sea_above_the_snow_line_is_frozen_ocean() {
         let c = Cell {
             above_snow_m: Some(10.0),
+            alpine_band_m: crate::ground_decoration::ALPINE_BAND_METRES,
             ..Cell::land(LC_WATER)
         };
         assert_eq!(
@@ -653,6 +660,7 @@ mod tests {
         let taiga = |y| {
             let c = Cell {
                 above_snow_m: Some(-1500.0),
+                alpine_band_m: crate::ground_decoration::ALPINE_BAND_METRES,
                 y,
                 ..Cell::land(LC_TREE_COVER)
             };
@@ -676,6 +684,7 @@ mod tests {
         let shore = Cell {
             shore: true,
             above_snow_m: Some(-1500.0),
+            alpine_band_m: crate::ground_decoration::ALPINE_BAND_METRES,
             y: 40,
             ..Cell::land(LC_BARE)
         };

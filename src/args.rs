@@ -815,7 +815,7 @@ impl WaterArgs {
             floor: if self.river_bed == crate::river_bed::RiverBed::Off {
                 0
             } else {
-                crate::water_depth::MAX_WATER_DEPTH
+                crate::water_depth::RIVER_MAX_DEPTH
             },
             detail: self.water_detail,
             scale,

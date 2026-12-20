@@ -2436,6 +2436,20 @@ impl<'a> WorldEditor<'a> {
         })
     }
 
+    /// Terrain slope at world (x, z) in `Ground::slope` units; None without elevation data.
+    pub fn terrain_slope(&self, x: i32, z: i32) -> Option<i32> {
+        self.ground
+            .as_ref()
+            .map(|g| g.slope(self.ground_point(x, z)))
+    }
+
+    /// `Ground::convexity` at world (x, z); None without elevation data.
+    pub fn terrain_convexity(&self, x: i32, z: i32) -> Option<f64> {
+        self.ground
+            .as_ref()
+            .map(|g| g.convexity(self.ground_point(x, z)))
+    }
+
     /// `terrain_level` before rounding to a whole block.
     pub fn terrain_level_exact(&self, x: i32, z: i32) -> Option<f64> {
         self.ground.as_ref().map(|g| {

@@ -353,6 +353,18 @@ fn a_river_entering_a_lake_arrives_at_the_lake_bed() {
     assert!(f.depth_override(100, 40).unwrap() >= 2);
 }
 
+/// Open water deeper than any river: the mouth still meets its bed, with no step up.
+#[test]
+fn a_river_entering_deep_open_water_meets_its_bed() {
+    let deep = crate::water_depth::MAX_WATER_DEPTH;
+    let legacy = move |_x: i32, z: i32| if z >= 110 { deep } else { 2 };
+    let f = build(&lake_confluence(), 1.0, &no_lc, &legacy);
+    for x in 92..=107 {
+        assert_eq!(f.depth_override(x, 119), Some(deep), "x={x}");
+    }
+    assert!(f.depth_override(100, 40).unwrap() <= RIVER_MAX_DEPTH);
+}
+
 #[test]
 fn depth_stays_capped_at_every_scale() {
     for scale in [0.25, 0.5, 1.0, 2.0] {
@@ -363,9 +375,9 @@ fn depth_stays_capped_at_every_scale() {
         )];
         let f = build(&line, scale, &no_lc, &no_legacy);
         assert!(f.override_count() > 0, "scale {scale}");
-        assert!(f.max_override_depth() <= MAX_WATER_DEPTH, "scale {scale}");
+        assert!(f.max_override_depth() <= RIVER_MAX_DEPTH, "scale {scale}");
         let p = build(&straight_polygon_river(90), scale, &no_lc, &no_legacy);
-        assert!(p.max_override_depth() <= MAX_WATER_DEPTH, "scale {scale}");
+        assert!(p.max_override_depth() <= RIVER_MAX_DEPTH, "scale {scale}");
     }
     assert!(river_profile_depth(3.0, 0.0).is_finite());
 }

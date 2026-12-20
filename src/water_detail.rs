@@ -206,7 +206,7 @@ mod tests {
             assert!(!s.drowns_crossing(0.25, &tags), "{key}");
         }
         assert_eq!(s.max_carve_depth(3, 1.0), 4);
-        assert_eq!(s.max_carve_depth(6, 1.0), 6);
+        assert_eq!(s.max_carve_depth(MAX_WATER_DEPTH, 1.0), MAX_WATER_DEPTH);
         assert_eq!(s.max_carve_depth(0, 0.25), BOWL_MAX_DEPTH);
     }
 
@@ -255,7 +255,7 @@ mod tests {
     fn no_water_leaves_room_for_a_river_bed_only() {
         for detail in [WaterDetail::Default, WaterDetail::Scaled] {
             for scale in [0.25, 1.0] {
-                for floor in [0, crate::water_depth::MAX_WATER_DEPTH] {
+                for floor in [0, crate::water_depth::RIVER_MAX_DEPTH] {
                     let c = CarveDepth {
                         floor,
                         detail,

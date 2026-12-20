@@ -17,11 +17,15 @@ use fnv::FnvHashMap;
 /// Flat shoal width in chamfer-DT units; slope only starts past it.
 const SHOAL_DT_UNITS: u16 = 9;
 
-/// DT saturation cap. Depth clamps to <=6 long before this.
+/// DT saturation cap, about 85 blocks from the shore.
 const DT_MAX: u8 = u8::MAX;
 
-/// Maximum water carve depth, in blocks (the deepest tier).
-pub(crate) const MAX_WATER_DEPTH: i32 = 6;
+/// Maximum water carve depth, in blocks: open water far from any shore.
+pub(crate) const MAX_WATER_DEPTH: i32 = 10;
+/// Deepest carve of a river bed, and of any body below the open water tier.
+pub(crate) const RIVER_MAX_DEPTH: i32 = 6;
+/// A body whose farthest point lies this far from the shore (50 blocks) is open water.
+const OPEN_WATER_UNITS: u16 = 150;
 /// Height over the terrain a still surface can stand, which a pier is run down from.
 const PIERCE_REACH: i32 = 20;
 /// Carve depth of mapped water the land cover missed, past a shelf this wide on its banks.
@@ -88,7 +92,7 @@ fn for_each_neighbor(idx: usize, w: usize, h: usize, mut f: impl FnMut(usize)) {
     }
 }
 
-/// Baked per-cell carve depth (0..=6), nibble-packed over the water sub-rect.
+/// Baked per-cell carve depth (0..=MAX_WATER_DEPTH), nibble-packed over the water sub-rect.
 pub struct BigWaterField {
     depth: Vec<u8>,
     width: usize,
@@ -238,6 +242,130 @@ pub(crate) fn grid_span_to_block_span(
     (lo.max(0), hi.min(world_dim as i32 - 1))
 }
 
+/// Shore distance and body reach along an area's border, read off the land cover before its
+/// One World margin is cropped, so water the border cuts is carved as the area beside it is.
+pub struct WaterRim {
+    width: usize,
+    height: usize,
+    /// Per border cell, top row, bottom row, then the left and right columns between them.
+    dist: Vec<u8>,
+    body: Vec<u8>,
+}
+
+impl WaterRim {
+    /// From the land cover `grid` of an area `width` x `height` with `pad` cells of margin on
+    /// every side. None when no water touches the border.
+    pub fn from_padded(grid: &[Vec<u8>], pad: usize, width: usize, height: usize) -> Option<Self> {
+        let ph = grid.len();
+        let pw = grid.first().map_or(0, Vec::len);
+        if pad == 0 || width < 2 || height < 2 || pw < width + 2 * pad || ph < height + 2 * pad {
+            return None;
+        }
+        let ring: Vec<usize> = (0..2 * width + 2 * (height - 2))
+            .map(|slot| {
+                let (x, z) = Self::cell_of(slot, width, height);
+                (z + pad) * pw + x + pad
+            })
+            .collect();
+        let is_water = |i: usize| grid[i / pw][i % pw] == LC_WATER;
+        if !ring.iter().any(|&i| is_water(i)) {
+            return None;
+        }
+        let mut dt: Vec<u8> = grid
+            .iter()
+            .flat_map(|row| row.iter().map(|&c| if c == LC_WATER { DT_MAX } else { 0 }))
+            .collect();
+        chamfer_3_4_dt(&mut dt, pw, ph);
+
+        let slots: FnvHashMap<usize, usize> = ring
+            .iter()
+            .enumerate()
+            .map(|(slot, &i)| (i, slot))
+            .collect();
+        let mut body = vec![0u8; ring.len()];
+        let mut seen = vec![0u64; (pw * ph).div_ceil(64)];
+        let (mut cur, mut next): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+        for &start in &ring {
+            if dt[start] == 0 || bit_get(&seen, start) {
+                continue;
+            }
+            bit_set(&mut seen, start);
+            let (mut reach, mut members) = (0u8, Vec::new());
+            cur.clear();
+            cur.push(start as u32);
+            while !cur.is_empty() {
+                next.clear();
+                for &c in &cur {
+                    let idx = c as usize;
+                    reach = reach.max(dt[idx]);
+                    if let Some(&slot) = slots.get(&idx) {
+                        members.push(slot);
+                    }
+                    for_each_neighbor(idx, pw, ph, |n| {
+                        if dt[n] != 0 && !bit_get(&seen, n) {
+                            bit_set(&mut seen, n);
+                            next.push(n as u32);
+                        }
+                    });
+                }
+                std::mem::swap(&mut cur, &mut next);
+            }
+            for slot in members {
+                body[slot] = reach;
+            }
+        }
+        Some(Self {
+            width,
+            height,
+            dist: ring.iter().map(|&i| dt[i]).collect(),
+            body,
+        })
+    }
+
+    fn cell_of(slot: usize, width: usize, height: usize) -> (usize, usize) {
+        let side = height - 2;
+        if slot < width {
+            (slot, 0)
+        } else if slot < 2 * width {
+            (slot - width, height - 1)
+        } else if slot < 2 * width + side {
+            (0, slot - 2 * width + 1)
+        } else {
+            (width - 1, slot - 2 * width - side + 1)
+        }
+    }
+
+    fn slot_of(&self, x: usize, z: usize) -> Option<usize> {
+        let (w, h) = (self.width, self.height);
+        if x >= w || z >= h {
+            return None;
+        }
+        if z == 0 {
+            Some(x)
+        } else if z == h - 1 {
+            Some(w + x)
+        } else if x == 0 {
+            Some(2 * w + z - 1)
+        } else if x == w - 1 {
+            Some(2 * w + (h - 2) + z - 1)
+        } else {
+            None
+        }
+    }
+
+    /// Shore distance and body reach, in DT units, of the border cell at local (x, z). None
+    /// off the border, and where the margin saw no water there.
+    fn at(&self, x: i32, z: i32) -> Option<(u8, u8)> {
+        let slot = self.slot_of(usize::try_from(x).ok()?, usize::try_from(z).ok()?)?;
+        (self.dist[slot] > 0).then(|| (self.dist[slot], self.body[slot]))
+    }
+
+    /// Whether this rim was read for an area of this size.
+    fn fits(&self, width: usize, height: usize) -> bool {
+        self.width == width && self.height == height
+    }
+}
+
 /// Run a chamfer DT over the LC_WATER mask and bake per-cell carve depth.
 pub fn compute_big_water_field(
     ground: &Ground,
@@ -275,13 +403,17 @@ pub fn compute_big_water_field(
         }
     };
 
-    // Seed DT: water = DT_MAX (unreached), shore/land = 0.
+    // Seed DT: water = DT_MAX (unreached), shore/land = 0. Water on the area's border starts
+    // at its distance to a shore past the border, where the margin was read.
+    let area = ((max_x - min_x + 1) as usize, (max_z - min_z + 1) as usize);
+    let rim = ground.water_rim().filter(|r| r.fits(area.0, area.1));
+    let rim_at = |x: i32, z: i32| rim.and_then(|r| r.at(x - min_x, z - min_z));
     let mut dt = vec![0u8; total];
     for z in smin_z..=smax_z {
         let row = (z - smin_z) as usize * sw;
         for x in smin_x..=smax_x {
             if is_lc_water(x, z) {
-                dt[row + (x - smin_x) as usize] = DT_MAX;
+                dt[row + (x - smin_x) as usize] = rim_at(x, z).map_or(DT_MAX, |(dist, _)| dist);
             }
         }
     }
@@ -307,6 +439,12 @@ pub fn compute_big_water_field(
             for &c in &cur {
                 let idx = c as usize;
                 comp_max = comp_max.max(dt[idx]);
+                if rim.is_some() {
+                    let (x, z) = (smin_x + (idx % sw) as i32, smin_z + (idx / sw) as i32);
+                    if let Some((_, reach)) = rim_at(x, z) {
+                        comp_max = comp_max.max(reach);
+                    }
+                }
                 for_each_neighbor(idx, sw, sh, |n| {
                     if dt[n] != 0 && !bit_get(&visited, n) {
                         bit_set(&mut visited, n);
@@ -412,8 +550,10 @@ fn polygon_local_max(component_max_units: u16) -> i32 {
         3
     } else if component_max_units < 75 {
         4
+    } else if component_max_units < OPEN_WATER_UNITS {
+        RIVER_MAX_DEPTH
     } else {
-        6
+        MAX_WATER_DEPTH
     }
 }
 
@@ -432,8 +572,10 @@ fn depth_from_dt(dt_eff: f64, component_max_units: u16, round: bool) -> i32 {
         12.0
     } else if component_max_units < 75 {
         20.0
-    } else {
+    } else if component_max_units < OPEN_WATER_UNITS {
         35.0
+    } else {
+        75.0
     };
     let t = (dist_blocks / span).clamp(0.0, 1.0);
     let depth = f64::from(local_max) * t.sqrt();
@@ -594,7 +736,7 @@ pub fn bore_crossings(
                 .unwrap_or(0);
             let dt_eff = f64::from(near) * ratio + 2.0;
             // One body size from each depth tier.
-            let depth = [0u16, 21, 45, 75]
+            let depth = [0u16, 21, 45, 75, OPEN_WATER_UNITS]
                 .into_iter()
                 .map(|size| depth_from_dt(dt_eff, size, false))
                 .max()
@@ -997,7 +1139,7 @@ fn bridge_adjacent(road_mask: &RoadMaskBitmap, x: i32, z: i32) -> bool {
 
 /// Dune amplitude: target keyed off body width (7x7 BWF max), capped below the surface.
 fn dune_amp(body_max: i32, depth: i32) -> i32 {
-    // BWF depth caps at MAX_WATER_DEPTH=6, so 6 must map to the top tier.
+    // Bodies 6 and more deep take the top tier.
     let target = match body_max {
         ..=3 => 2,
         4..=5 => 3,
@@ -1347,12 +1489,34 @@ mod tests {
     #[test]
     fn depth_clamps_to_tier_max() {
         assert_eq!(
-            ocean_depth_for_cell(5, 5, u16::from(DT_MAX), 200, WaterDetail::Default, 1.0),
+            ocean_depth_for_cell(5, 5, u16::from(DT_MAX), 100, WaterDetail::Default, 1.0),
             6
+        );
+        assert_eq!(
+            ocean_depth_for_cell(5, 5, u16::from(DT_MAX), 200, WaterDetail::Default, 1.0),
+            MAX_WATER_DEPTH
         );
         assert_eq!(polygon_local_max(10), 2);
         assert_eq!(polygon_local_max(60), 4);
         assert_eq!(polygon_local_max(100), 6);
+        assert_eq!(polygon_local_max(OPEN_WATER_UNITS), MAX_WATER_DEPTH);
+    }
+
+    #[test]
+    fn open_water_keeps_the_shallow_shore_and_deepens_far_out() {
+        // Within 20 blocks of the shore open water is no more than a block deeper than the
+        // widest lake below it, and it only passes that lake's floor far out.
+        for blocks in 0..=20u32 {
+            let dt = f64::from(SHOAL_DT_UNITS) + f64::from(blocks) * 3.0;
+            let lake = depth_from_dt(dt, OPEN_WATER_UNITS - 1, false);
+            let sea = depth_from_dt(dt, OPEN_WATER_UNITS, false);
+            assert!(
+                sea >= lake && sea <= lake + 1,
+                "{blocks} blocks out: {lake} vs {sea}"
+            );
+        }
+        let far = f64::from(DT_MAX) + 2.0;
+        assert_eq!(depth_from_dt(far, OPEN_WATER_UNITS, false), MAX_WATER_DEPTH);
     }
 
     #[test]
@@ -1397,6 +1561,55 @@ mod tests {
     }
 
     #[test]
+    fn a_body_cut_by_the_border_is_carved_as_the_area_beside_it_carves_it() {
+        // The shore lies ten blocks west of the area, in the margin around it.
+        let (pad, side) = (40usize, 80usize);
+        let padded = |x: usize, _z: usize| x >= 30;
+        let full_side = side + 2 * pad;
+        let full =
+            crate::ground::test_support::ground_with_water(full_side, full_side, 0.0, padded);
+        let full_bbox =
+            XZBBox::rect_from_min_max(0, 0, full_side as i32 - 1, full_side as i32 - 1).unwrap();
+        let whole = compute_big_water_field(&full, &full_bbox, WaterDetail::Default, 1.0);
+
+        let grid: Vec<Vec<u8>> = (0..full_side)
+            .map(|z| {
+                (0..full_side)
+                    .map(|x| if padded(x, z) { LC_WATER } else { 0 })
+                    .collect()
+            })
+            .collect();
+        let rim = WaterRim::from_padded(&grid, pad, side, side).expect("water on the border");
+        let area = crate::ground::test_support::ground_with_water(side, side, 0.0, |x, z| {
+            padded(x + pad, z + pad)
+        });
+        let piece = crate::ground::test_support::with_water_rim(area, rim);
+        let (lo, hi) = (pad as i32, (pad + side) as i32 - 1);
+        let bbox = XZBBox::rect_from_min_max(lo, lo, hi, hi).unwrap();
+        let cut = compute_big_water_field(&piece, &bbox, WaterDetail::Default, 1.0);
+        for z in lo..=hi {
+            for x in lo..=hi {
+                assert_eq!(cut.depth_at(x, z), whole.depth_at(x, z), "({x}, {z})");
+            }
+        }
+        // Without the margin the border would read as open water a shore's width out.
+        assert!(cut.depth_at(lo, lo + 40) < MAX_WATER_DEPTH);
+    }
+
+    #[test]
+    fn a_rim_without_water_on_the_border_is_none() {
+        let grid = vec![vec![0u8; 20]; 20];
+        assert!(WaterRim::from_padded(&grid, 5, 10, 10).is_none());
+        let mut lake = grid.clone();
+        lake[10][10] = LC_WATER;
+        assert!(WaterRim::from_padded(&lake, 5, 10, 10).is_none());
+        lake[5][9] = LC_WATER;
+        let rim = WaterRim::from_padded(&lake, 5, 10, 10).expect("water on the top row");
+        assert_eq!(rim.at(4, 0), Some((3, 3)));
+        assert_eq!(rim.at(5, 5), None);
+    }
+
+    #[test]
     fn estimate_no_water_is_zero() {
         let grid = vec![vec![0u8; 16]; 16];
         assert_eq!(estimate_max_carve_depth(&grid, 16, 16), 0);
@@ -1405,7 +1618,7 @@ mod tests {
     #[test]
     fn estimate_large_open_water_reaches_max() {
         let grid = vec![vec![LC_WATER; 32]; 32];
-        assert_eq!(estimate_max_carve_depth(&grid, 32, 32), 6);
+        assert_eq!(estimate_max_carve_depth(&grid, 32, 32), MAX_WATER_DEPTH);
     }
 
     #[test]
@@ -1578,10 +1791,16 @@ mod tests {
         );
         carve_lake(&mut bored, &ground, &bbox, &bwf, &footprint);
 
+        // The lake's middle lies 50 blocks from its shore, so it is open water.
+        assert!(
+            bwf.depth_at(60, 60) > RIVER_MAX_DEPTH,
+            "{}",
+            bwf.depth_at(60, 60)
+        );
         assert_eq!(
             bed_at(60, 60),
-            -7,
-            "the middle is carved to the deepest tier"
+            -1 - bwf.depth_at(60, 60),
+            "the middle is carved to the open water tier"
         );
         for &(x, z) in &columns {
             let bed = bed_at(x, z);

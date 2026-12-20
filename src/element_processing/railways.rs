@@ -3416,7 +3416,7 @@ mod tests {
         assert_river_bed_over_bore(&editor, 0);
         assert_bore_whole_and_dry(&editor, &points);
         let mid = points.iter().find(|p| p.0 == 100).unwrap();
-        assert!(mid.2 <= -14, "floor {} under a bed at -7", mid.2);
+        assert!(mid.2 <= -15, "floor {} under a bed at -8", mid.2);
     }
 
     /// The base the terrain fit lifts an area to when a bore runs under its water is
@@ -3428,7 +3428,10 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
         // The carve floor for the deepest tier, and the room for a bore on top.
-        let level = crate::world_editor::min_y() + 6 + 2 + crate::water_depth::BORE_ROOM;
+        let level = crate::world_editor::min_y()
+            + crate::water_depth::MAX_WATER_DEPTH
+            + 2
+            + crate::water_depth::BORE_ROOM;
         let (mut editor, ground, field) = river_editor(&xzbbox, level as f32);
         let points = subway_under_river(&mut editor, &ground, &field, &xzbbox);
 

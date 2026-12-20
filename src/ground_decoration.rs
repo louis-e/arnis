@@ -130,7 +130,7 @@ const ORIGINS_PER_CHUNK: u64 = 4;
 const MAX_SPREAD: i32 = 7;
 /// Blocks across one drift of flowers sharing their main species.
 const DRIFT_CELL: i32 = 40;
-/// Metres below the snow line where alpine meadows start.
+/// Most metres below the snow line where alpine meadows start; a near treeline brings them up.
 pub(crate) const ALPINE_BAND_METRES: f64 = 1000.0;
 
 const SALT_ORIGIN: u64 = 0x9A7C_4E11_D00D_0001;
@@ -598,7 +598,7 @@ pub fn decorate_region(
     let snow_y = ground.snow_threshold_y();
     let alpine_from_y = match snow_y {
         i32::MAX | i32::MIN => snow_y,
-        t => t - (ALPINE_BAND_METRES * ground.blocks_per_meter()).round() as i32,
+        t => t - (ground.alpine_band_m() * ground.blocks_per_meter()).round() as i32,
     };
     let site = Site {
         ground,

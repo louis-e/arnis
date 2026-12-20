@@ -232,7 +232,7 @@ impl Credits {
                     .to_string(),
             );
             lines.push("Elevation © Mapterhorn (Copernicus GLO-30 © DLR/ESA, national mapping agencies), AWS Terrain Tiles and USGS 3DEP.".to_string());
-            lines.push("Land cover © ESA WorldCover 2021 (CC BY 4.0). Climate: Köppen-Geiger, Beck et al. 2023. Ecoregions: RESOLVE 2017.".to_string());
+            lines.push("Land cover © ESA WorldCover 2021 (CC BY 4.0). Climate: Köppen-Geiger, Beck et al. 2023; CHELSA, Karger et al. 2017. Ecoregions: RESOLVE 2017.".to_string());
         } else {
             lines.push(
                 "Terrain from the NASA Planetary Data System: LRO LOLA (Moon) and MGS MOLA (Mars)."

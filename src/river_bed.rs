@@ -14,7 +14,7 @@ use crate::ground::Ground;
 use crate::ground_generation::ground_noise;
 use crate::land_cover::{coord_hash, LC_WATER};
 use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedNode, ProcessedWay};
-use crate::water_depth::{chamfer_3_4_dt, BigWaterField, MAX_WATER_DEPTH};
+use crate::water_depth::{chamfer_3_4_dt, BigWaterField, RIVER_MAX_DEPTH};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -511,16 +511,20 @@ fn build_tile(
             }
             let (x, z) = (lat.min_x + i as i32, lat.min_z + j as i32);
             let river = natural_depth(f64::from(depth_f[idx]), x, z);
-            let blended = if has_seed {
+            // A river reaching open water may follow its deeper bed down.
+            let (blended, cap) = if has_seed {
                 let band = (2.0 * f64::from(hw_field[idx])).clamp(BAND_MIN, BAND_MAX);
                 let m = f64::from(m_dt[idx]) / DT_UNITS_PER_BLOCK;
                 let wgt = smoothstep((m / band).clamp(0.0, 1.0));
                 let legacy = f64::from((inp.legacy_depth)(x, z));
-                legacy + (river - legacy) * wgt
+                (
+                    legacy + (river - legacy) * wgt,
+                    legacy.max(f64::from(RIVER_MAX_DEPTH)),
+                )
             } else {
-                river
+                (river, f64::from(RIVER_MAX_DEPTH))
             };
-            let depth = blended.round().clamp(0.0, f64::from(MAX_WATER_DEPTH)) as u8;
+            let depth = blended.round().clamp(0.0, cap) as u8;
             out[(((z - core_z) as usize) << TILE_SHIFT) | (x - core_x) as usize] = depth;
         }
     }
@@ -588,7 +592,7 @@ fn smoothstep(u: f64) -> f64 {
 
 /// Centre depth by half-width: hw 3 -> ~1.2, 10 -> ~2.8, 20 -> ~4.5, >= 30 -> 6.
 fn river_depth_cap_for_hw(hw: f64) -> f64 {
-    (6.0 * (hw / 30.0).powf(0.7)).clamp(1.0, f64::from(MAX_WATER_DEPTH))
+    (6.0 * (hw / 30.0).powf(0.7)).clamp(1.0, f64::from(RIVER_MAX_DEPTH))
 }
 
 /// Bed depth `d_blocks` from the bank: an ease-out, so the water is one block deep at the bank,
