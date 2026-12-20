@@ -161,6 +161,8 @@ const AIR_ID: u8 = AIR.id() as u8;
 const RECENT_PALETTE_LOOKUPS: usize = 4;
 const REVERSE_LOOKUP_THRESHOLD: usize = 32;
 const REVERSE_LOOKUP_ENTRY_BYTES: u64 = 8;
+/// Kinds a packed section holds before it takes a byte a cell.
+const PACKED_KINDS: usize = 16;
 
 /// Chunk structure for Java Edition NBT format
 #[derive(Serialize, Deserialize)]
@@ -250,18 +252,6 @@ pub(crate) struct PalettedBlockStorage {
 }
 
 impl PalettedBlockStorage {
-    fn from_uniform(block: Block) -> Self {
-        let mut recent = [RecentPaletteSlot::EMPTY; RECENT_PALETTE_LOOKUPS];
-        recent[0] = RecentPaletteSlot { block, slot: 0 };
-        Self {
-            indices: [0; SECTION_BLOCKS],
-            palette: vec![block],
-            reverse: None,
-            recent,
-            recent_len: 1,
-        }
-    }
-
     #[inline(always)]
     fn get(&self, index: usize) -> Block {
         self.palette[self.indices[index] as usize]
@@ -303,6 +293,23 @@ impl PalettedBlockStorage {
             bytes += reverse.capacity() as u64 * REVERSE_LOOKUP_ENTRY_BYTES;
         }
         bytes
+    }
+
+    fn from_parts(indices: [u8; SECTION_BLOCKS], palette: Vec<Block>) -> Self {
+        let mut storage = Self {
+            indices,
+            palette,
+            reverse: None,
+            recent: [RecentPaletteSlot::EMPTY; RECENT_PALETTE_LOOKUPS],
+            recent_len: 0,
+        };
+        if storage.palette.len() >= REVERSE_LOOKUP_THRESHOLD {
+            storage.rebuild_reverse_lookup();
+        }
+        if let Some(&block) = storage.palette.first() {
+            storage.touch_recent(block, 0);
+        }
+        storage
     }
 
     fn from_dense(ids: &[u8; SECTION_BLOCKS]) -> Self {
@@ -545,9 +552,331 @@ impl PalettedBlockStorage {
     }
 }
 
+/// Up to 16 block kinds at 1, 2 or 4 bits a cell, each cell a slot in a small palette.
+#[derive(Clone)]
+pub(crate) struct PackedBlockStorage {
+    words: Box<[u64]>,
+    palette: [Block; PACKED_KINDS],
+    len: u8,
+    /// Bits a cell takes as a power of two: 0, 1 or 2.
+    shift: u8,
+    /// Slot of the kind last written, tried first.
+    last: u8,
+}
+
+/// Masks that spread a word's low half apart, by the width of the groups they move.
+const SPREAD: [(u32, u64); 5] = [
+    (16, 0x0000_ffff_0000_ffff),
+    (8, 0x00ff_00ff_00ff_00ff),
+    (4, 0x0f0f_0f0f_0f0f_0f0f),
+    (2, 0x3333_3333_3333_3333),
+    (1, 0x5555_5555_5555_5555),
+];
+
+/// The lowest bit of every cell of `2^shift` bits.
+#[inline(always)]
+fn cell_low_bits(shift: u8) -> u64 {
+    match shift {
+        0 => u64::MAX,
+        1 => 0x5555_5555_5555_5555,
+        _ => 0x1111_1111_1111_1111,
+    }
+}
+
+/// `slot` in every cell of a word.
+#[inline(always)]
+fn broadcast(slot: usize, shift: u8) -> u64 {
+    cell_low_bits(shift) * slot as u64
+}
+
+/// The lowest bit of each cell of `x` that is not zero.
+#[inline(always)]
+fn nonzero_cells(mut x: u64, shift: u8) -> u64 {
+    if shift >= 2 {
+        x |= x >> 2;
+    }
+    if shift >= 1 {
+        x |= x >> 1;
+    }
+    x & cell_low_bits(shift)
+}
+
+impl PackedBlockStorage {
+    /// `base` in every cell but `index`, which holds `block`.
+    fn pair(base: Block, index: usize, block: Block) -> Self {
+        let mut palette = [AIR; PACKED_KINDS];
+        palette[0] = base;
+        palette[1] = block;
+        let mut storage = Self {
+            words: vec![0; SECTION_BLOCKS / 64].into_boxed_slice(),
+            palette,
+            len: 2,
+            shift: 0,
+            last: 1,
+        };
+        storage.put(index, 1);
+        storage
+    }
+
+    #[inline(always)]
+    fn slot(&self, index: usize) -> usize {
+        let shift = u32::from(self.shift);
+        let bit = ((index as u32) << shift) & 63;
+        let word = self.words[index >> (6 - shift)];
+        (word >> bit) as usize & ((1 << (1 << shift)) - 1)
+    }
+
+    #[inline(always)]
+    fn get(&self, index: usize) -> Block {
+        self.palette[self.slot(index) & (PACKED_KINDS - 1)]
+    }
+
+    #[inline(always)]
+    fn put(&mut self, index: usize, slot: usize) {
+        let shift = u32::from(self.shift);
+        let bit = ((index as u32) << shift) & 63;
+        let mask = ((1u64 << (1 << shift)) - 1) << bit;
+        let word = &mut self.words[index >> (6 - shift)];
+        *word = (*word & !mask) | ((slot as u64) << bit);
+    }
+
+    /// Calls `f(index, slot)` for every cell in order, a word at a time.
+    #[inline]
+    fn for_each_slot(&self, mut f: impl FnMut(usize, usize)) {
+        let width = 1u32 << self.shift;
+        let mask = (1u64 << width) - 1;
+        let per_word = 64 / width as usize;
+        for (w, &word) in self.words.iter().enumerate() {
+            let mut word = word;
+            for j in 0..per_word {
+                f(
+                    w * per_word + j,
+                    (word & mask) as usize & (PACKED_KINDS - 1),
+                );
+                word >>= width;
+            }
+        }
+    }
+
+    #[inline]
+    fn kinds(&self) -> &[Block] {
+        &self.palette[..usize::from(self.len)]
+    }
+
+    #[inline]
+    fn find(&self, block: Block) -> Option<usize> {
+        self.kinds().iter().position(|&b| b == block)
+    }
+
+    /// Writes `block` at `index`; `false` when the palette is full of kinds still in use.
+    #[inline]
+    fn set(&mut self, index: usize, block: Block) -> bool {
+        let last = usize::from(self.last) & (PACKED_KINDS - 1);
+        let slot = if self.palette[last] == block && last < usize::from(self.len) {
+            last
+        } else {
+            let slot = match self.find(block).or_else(|| self.push(block)) {
+                Some(slot) => slot,
+                None => {
+                    // Freeing a kind or two would only bring the same scan back soon.
+                    if self.drop_unused_kinds(Some(index)) < PACKED_KINDS / 4 {
+                        return false;
+                    }
+                    let Some(slot) = self.push(block) else {
+                        return false;
+                    };
+                    slot
+                }
+            };
+            self.last = slot as u8;
+            slot
+        };
+        self.put(index, slot);
+        true
+    }
+
+    /// Adds a kind to the palette, widening the cells when it needs another bit.
+    fn push(&mut self, block: Block) -> Option<usize> {
+        let slot = usize::from(self.len);
+        if slot == PACKED_KINDS {
+            return None;
+        }
+        if slot >= 1 << (1 << self.shift) {
+            self.widen();
+        }
+        self.palette[slot] = block;
+        self.len += 1;
+        Some(slot)
+    }
+
+    /// Doubles the bits of every cell, each word's halves spread over two words.
+    fn widen(&mut self) {
+        debug_assert!(self.shift < 2);
+        let width = 1u32 << self.shift;
+        let mut words = vec![0u64; self.words.len() * 2].into_boxed_slice();
+        for (i, &word) in self.words.iter().enumerate() {
+            for (half, out) in words[2 * i..2 * i + 2].iter_mut().enumerate() {
+                let mut x = (word >> (32 * half)) & 0xffff_ffff;
+                for &(step, mask) in &SPREAD {
+                    if step >= width {
+                        x = (x | (x << step)) & mask;
+                    }
+                }
+                *out = x;
+            }
+        }
+        self.words = words;
+        self.shift += 1;
+    }
+
+    /// Drops kinds no cell but `skip` holds, and returns how many went.
+    fn drop_unused_kinds(&mut self, skip: Option<usize>) -> usize {
+        let mut used = [false; PACKED_KINDS];
+        self.for_each_slot(|i, slot| {
+            if Some(i) != skip {
+                used[slot] = true;
+            }
+        });
+        let len = usize::from(self.len);
+        let live = used[..len].iter().filter(|&&u| u).count();
+        if live == len {
+            return 0;
+        }
+        let mut remap = [0usize; PACKED_KINDS];
+        let mut palette = [AIR; PACKED_KINDS];
+        let mut next = 0;
+        for slot in 0..len {
+            if used[slot] {
+                remap[slot] = next;
+                palette[next] = self.palette[slot];
+                next += 1;
+            }
+        }
+        let width = 1u32 << self.shift;
+        let mask = (1u64 << width) - 1;
+        let per_word = 64 / width as usize;
+        for (w, word) in self.words.iter_mut().enumerate() {
+            let mut out = 0u64;
+            for j in 0..per_word {
+                let bit = j as u32 * width;
+                let slot = if Some(w * per_word + j) == skip {
+                    0
+                } else {
+                    remap[((*word >> bit) & mask) as usize & (PACKED_KINDS - 1)]
+                };
+                out |= (slot as u64) << bit;
+            }
+            *word = out;
+        }
+        self.palette = palette;
+        self.len = live as u8;
+        self.last = 0;
+        len - live
+    }
+
+    /// The one block every cell holds, if they all hold the same.
+    fn single(&self) -> Option<Block> {
+        let first = self.slot(0);
+        let pattern = broadcast(first, self.shift);
+        self.words
+            .iter()
+            .all(|&w| w == pattern)
+            .then(|| self.palette[first & (PACKED_KINDS - 1)])
+    }
+
+    /// The section with `block` at `index` as a 17th kind, a byte a cell.
+    fn promote(&self, index: usize, block: Block) -> BlockStorage {
+        let kinds = self.kinds();
+        if block.id() < DENSE_ID_LIMIT && kinds.iter().all(|b| b.id() < DENSE_ID_LIMIT) {
+            let mut ids = [0u8; PACKED_KINDS];
+            for (id, b) in ids.iter_mut().zip(kinds) {
+                *id = b.id() as u8;
+            }
+            let mut dense = Box::new([0u8; SECTION_BLOCKS]);
+            self.for_each_slot(|i, slot| dense[i] = ids[slot]);
+            dense[index] = block.id() as u8;
+            return BlockStorage::Dense(dense);
+        }
+        let mut indices = [0u8; SECTION_BLOCKS];
+        self.for_each_slot(|i, slot| indices[i] = slot as u8);
+        let mut palette = kinds.to_vec();
+        indices[index] = palette.len() as u8;
+        palette.push(block);
+        BlockStorage::Paletted(Box::new(PalettedBlockStorage::from_parts(indices, palette)))
+    }
+
+    /// Slot in this palette for each of `src`'s kinds but AIR; `None` past 16 kinds.
+    fn slots_for(&mut self, src: &[Block]) -> Option<[usize; PACKED_KINDS]> {
+        let mut map = [usize::MAX; PACKED_KINDS];
+        for (m, &block) in map.iter_mut().zip(src) {
+            if block != AIR {
+                *m = self.find(block).or_else(|| self.push(block))?;
+            }
+        }
+        Some(map)
+    }
+
+    /// Fills this section's AIR cells with `block`, a word at a time.
+    fn fill_air_with(&mut self, block: Block) -> bool {
+        let Some(air) = self.find(AIR) else {
+            return true;
+        };
+        let Some(map) = self.slots_for(&[block]) else {
+            return false;
+        };
+        let slot = map[0];
+        if slot == usize::MAX {
+            return true;
+        }
+        let shift = self.shift;
+        let air_cells = broadcast(air, shift);
+        let cell_mask = (1u64 << (1 << shift)) - 1;
+        for word in self.words.iter_mut() {
+            let holes = !nonzero_cells(*word ^ air_cells, shift) & cell_low_bits(shift);
+            *word = (*word & !(holes * cell_mask)) | (holes * slot as u64);
+        }
+        true
+    }
+
+    /// Writes `top`'s blocks over this one, everywhere or only into AIR; `false`, unchanged, past 16 kinds.
+    fn overlay(&mut self, top: &PackedBlockStorage, only_into_air: bool) -> bool {
+        let base_air = self.find(AIR);
+        if only_into_air && base_air.is_none() {
+            return true;
+        }
+        let Some(map) = self.slots_for(top.kinds()) else {
+            return false;
+        };
+        // Widening may have moved the cells, but not the slots.
+        let base_air = base_air.unwrap_or(usize::MAX);
+        let shift = top.shift;
+        let top_air = top.find(AIR).map(|air| broadcast(air, shift));
+        let per_word = 64usize >> shift;
+        let cell_mask = (1u64 << (1 << shift)) - 1;
+        for (w, &word) in top.words.iter().enumerate() {
+            let mut cells = match top_air {
+                Some(air) => nonzero_cells(word ^ air, shift),
+                None => cell_low_bits(shift),
+            };
+            while cells != 0 {
+                let bit = cells.trailing_zeros();
+                cells &= cells - 1;
+                let index = w * per_word + (bit >> shift) as usize;
+                if !only_into_air || self.slot(index) == base_air {
+                    let slot = map[((word >> bit) & cell_mask) as usize & (PACKED_KINDS - 1)];
+                    self.put(index, slot);
+                }
+            }
+        }
+        true
+    }
+}
+
 /// Block storage strategy for a 16×16×16 section.
 ///
 /// `Uniform` keeps untouched or bulk-filled sections allocation-free.
+///
+/// `Packed` holds up to 16 kinds at 1, 2 or 4 bits a cell, nearly every section a run writes.
 ///
 /// `Paletted` stores one byte per cell plus a section-local block list, so the
 /// memory cost depends on how many distinct blocks are live in this section,
@@ -559,6 +888,8 @@ impl PalettedBlockStorage {
 pub(crate) enum BlockStorage {
     /// Every position is the same block (commonly AIR).
     Uniform(Block),
+    /// Mixed blocks of at most 16 kinds.
+    Packed(PackedBlockStorage),
     /// Mixed blocks whose live ids all fit in one byte.
     Dense(Box<[u8; SECTION_BLOCKS]>),
     /// Mixed blocks with a per-section palette and one-byte indices.
@@ -573,15 +904,16 @@ impl BlockStorage {
     pub fn get(&self, index: usize) -> Block {
         match self {
             BlockStorage::Uniform(b) => *b,
+            BlockStorage::Packed(storage) => storage.get(index),
             BlockStorage::Dense(v) => Block::from_raw_id(u16::from(v[index])),
             BlockStorage::Paletted(storage) => storage.get(index),
             BlockStorage::Direct(v) => v[index],
         }
     }
 
-    /// Write block at flat `index`. Promotes `Uniform` to paletted storage on
-    /// the first differing write, and only falls back to direct storage when a
-    /// section genuinely exceeds 256 live block kinds.
+    /// Write block at flat `index`. Promotes `Uniform` to packed storage on the first
+    /// differing write, a 17th kind to a byte a cell, and only falls back to direct
+    /// storage when a section genuinely exceeds 256 live block kinds.
     #[inline]
     pub fn set(&mut self, index: usize, block: Block) {
         match self {
@@ -589,17 +921,11 @@ impl BlockStorage {
                 // No-op – writing the same value.
             }
             BlockStorage::Uniform(base) => {
-                if let (Ok(base_id), Ok(block_id)) =
-                    (u8::try_from(base.id()), u8::try_from(block.id()))
-                {
-                    let mut dense = Box::new([base_id; SECTION_BLOCKS]);
-                    dense[index] = block_id;
-                    *self = BlockStorage::Dense(dense);
-                } else {
-                    let mut storage = PalettedBlockStorage::from_uniform(*base);
-                    let promoted = storage.set(index, block);
-                    debug_assert!(promoted.is_none(), "fresh paletted section cannot overflow");
-                    *self = BlockStorage::Paletted(Box::new(storage));
+                *self = BlockStorage::Packed(PackedBlockStorage::pair(*base, index, block));
+            }
+            BlockStorage::Packed(storage) => {
+                if !storage.set(index, block) {
+                    *self = storage.promote(index, block);
                 }
             }
             BlockStorage::Dense(v) => {
@@ -630,6 +956,7 @@ impl BlockStorage {
     pub fn may_contain(&self, block: Block) -> bool {
         match self {
             BlockStorage::Uniform(b) => *b == block,
+            BlockStorage::Packed(storage) => storage.kinds().contains(&block),
             BlockStorage::Dense(v) => u8::try_from(block.id()).is_ok_and(|id| v.contains(&id)),
             BlockStorage::Paletted(storage) => storage.palette.contains(&block),
             BlockStorage::Direct(v) => v.contains(&block),
@@ -641,6 +968,14 @@ impl BlockStorage {
     pub fn iter(&self) -> BlockStorageIter<'_> {
         match self {
             BlockStorage::Uniform(b) => BlockStorageIter::Uniform(*b, 0),
+            BlockStorage::Packed(storage) => BlockStorageIter::Packed {
+                palette: &storage.palette,
+                words: storage.words.iter(),
+                word: 0,
+                left: 0,
+                width: 1 << storage.shift,
+                remaining: SECTION_BLOCKS,
+            },
             BlockStorage::Dense(v) => BlockStorageIter::Dense(v.iter()),
             BlockStorage::Paletted(storage) => BlockStorageIter::Paletted {
                 palette: &storage.palette,
@@ -654,6 +989,11 @@ impl BlockStorage {
     /// is the same block. Frees the heap allocation.
     pub fn try_compact(&mut self) {
         match self {
+            BlockStorage::Packed(storage) => {
+                if let Some(block) = storage.single() {
+                    *self = BlockStorage::Uniform(block);
+                }
+            }
             BlockStorage::Dense(v) => {
                 if let Some(&first) = v.first() {
                     if v.iter().all(|&b| b == first) {
@@ -694,6 +1034,7 @@ impl BlockStorage {
     pub fn resident_bytes(&self) -> u64 {
         match self {
             BlockStorage::Uniform(_) => 0,
+            BlockStorage::Packed(storage) => std::mem::size_of_val(&*storage.words) as u64,
             BlockStorage::Dense(_) => SECTION_BLOCKS as u64,
             BlockStorage::Paletted(storage) => storage.resident_bytes(),
             BlockStorage::Direct(_) => std::mem::size_of::<[Block; SECTION_BLOCKS]>() as u64,
@@ -704,6 +1045,14 @@ impl BlockStorage {
 /// Iterator returned by [`BlockStorage::iter`].
 pub(crate) enum BlockStorageIter<'a> {
     Uniform(Block, usize),
+    Packed {
+        palette: &'a [Block; PACKED_KINDS],
+        words: std::slice::Iter<'a, u64>,
+        word: u64,
+        left: u32,
+        width: u32,
+        remaining: usize,
+    },
     Dense(std::slice::Iter<'a, u8>),
     Paletted {
         palette: &'a [Block],
@@ -726,6 +1075,24 @@ impl<'a> Iterator for BlockStorageIter<'a> {
                     None
                 }
             }
+            BlockStorageIter::Packed {
+                palette,
+                words,
+                word,
+                left,
+                width,
+                remaining,
+            } => {
+                if *left == 0 {
+                    *word = *words.next()?;
+                    *left = 64 / *width;
+                }
+                let slot = (*word & ((1 << *width) - 1)) as usize;
+                *word >>= *width;
+                *left -= 1;
+                *remaining -= 1;
+                Some(palette[slot & (PACKED_KINDS - 1)])
+            }
             BlockStorageIter::Dense(it) => it.next().map(|&id| Block::from_raw_id(u16::from(id))),
             BlockStorageIter::Paletted { palette, indices } => {
                 indices.next().map(|slot| palette[*slot as usize])
@@ -738,6 +1105,7 @@ impl<'a> Iterator for BlockStorageIter<'a> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         let rem = match self {
             BlockStorageIter::Uniform(_, c) => SECTION_BLOCKS - *c,
+            BlockStorageIter::Packed { remaining, .. } => *remaining,
             BlockStorageIter::Dense(it) => it.len(),
             BlockStorageIter::Paletted { indices, .. } => indices.len(),
             BlockStorageIter::Direct(it) => it.len(),
@@ -768,7 +1136,7 @@ fn dense_storage_from_blocks(
 }
 
 fn pack_palette_indices(indices: &[u16; SECTION_BLOCKS], bits_per_block: usize) -> LongArray {
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(SECTION_BLOCKS.div_ceil(64 / bits_per_block));
     let mut cur: i64 = 0;
     let mut cur_idx = 0usize;
 
@@ -827,12 +1195,16 @@ fn canonical_repr(value: &Value) -> String {
 }
 
 fn make_palette_item(block: Block, stored_props: Option<&Arc<Value>>) -> PaletteItem {
+    let (namespace, name) = (
+        block.namespace(),
+        crate::java_version::block_name(block.name()),
+    );
+    let mut full = String::with_capacity(namespace.len() + 1 + name.len());
+    full.push_str(namespace);
+    full.push(':');
+    full.push_str(name);
     PaletteItem {
-        name: format!(
-            "{}:{}",
-            block.namespace(),
-            crate::java_version::block_name(block.name())
-        ),
+        name: full,
         properties: stored_props
             .map(|p| (**p).clone())
             .or_else(|| block.properties()),
@@ -983,6 +1355,40 @@ impl SectionToModify {
         if self.properties.is_empty() {
             match &self.storage {
                 BlockStorage::Uniform(_) => {}
+                BlockStorage::Packed(storage) => {
+                    let mut slot_to_palette = [u16::MAX; PACKED_KINDS];
+                    let mut palette_blocks: Vec<Block> = Vec::with_capacity(storage.kinds().len());
+                    let mut indices = [0u16; SECTION_BLOCKS];
+
+                    storage.for_each_slot(|i, slot| {
+                        let entry = &mut slot_to_palette[slot];
+                        if *entry == u16::MAX {
+                            *entry = palette_blocks.len() as u16;
+                            palette_blocks.push(storage.palette[slot]);
+                        }
+                        indices[i] = *entry;
+                    });
+
+                    if palette_blocks.len() == 1 {
+                        return make_section(
+                            y,
+                            vec![make_palette_item(palette_blocks[0], None)],
+                            None,
+                        );
+                    }
+
+                    let bits_per_block = bits_for_palette_len(palette_blocks.len());
+                    let palette = palette_blocks
+                        .into_iter()
+                        .map(|block| make_palette_item(block, None))
+                        .collect();
+
+                    return make_section(
+                        y,
+                        palette,
+                        Some(pack_palette_indices(&indices, bits_per_block)),
+                    );
+                }
                 BlockStorage::Dense(ids) => {
                     let mut id_to_palette = [u16::MAX; DENSE_BLOCK_IDS];
                     let mut palette_blocks: Vec<Block> = Vec::new();
@@ -1130,6 +1536,32 @@ impl SectionToModify {
         let mut indices = [0u16; SECTION_BLOCKS];
 
         match &self.storage {
+            BlockStorage::Packed(storage) => {
+                let mut plain_palette = [u16::MAX; PACKED_KINDS];
+                let mut props_palette: FnvHashMap<(u8, u16), u16> = FnvHashMap::default();
+
+                storage.for_each_slot(|i, slot| {
+                    let props_id = cell_props[i];
+                    let block = storage.palette[slot];
+                    indices[i] = if props_id == 0 {
+                        if plain_palette[slot] == u16::MAX {
+                            plain_palette[slot] = unique_blocks.len() as u16;
+                            unique_blocks.push((block, None));
+                        }
+                        plain_palette[slot]
+                    } else {
+                        match props_palette.entry((slot as u8, props_id)) {
+                            std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                            std::collections::hash_map::Entry::Vacant(e) => {
+                                let idx = unique_blocks.len() as u16;
+                                e.insert(idx);
+                                unique_blocks.push((block, self.properties.get(&i).cloned()));
+                                idx
+                            }
+                        }
+                    };
+                });
+            }
             BlockStorage::Dense(ids) => {
                 let mut plain_palette = [u16::MAX; DENSE_BLOCK_IDS];
                 let mut props_palette: FnvHashMap<(u8, u16), u16> = FnvHashMap::default();
@@ -2267,6 +2699,16 @@ impl WorldToModify {
         let written = |i: usize| i < SECTION_BLOCKS && dst.get(i) == AIR && src.get(i) != AIR;
         reconcile_properties(&mut self_section.properties, src_props, written);
 
+        if let BlockStorage::Packed(dst) = &mut self_section.storage {
+            let merged = match &src {
+                BlockStorage::Uniform(block) => dst.fill_air_with(*block),
+                BlockStorage::Packed(src) => dst.overlay(src, true),
+                _ => false,
+            };
+            if merged {
+                return;
+            }
+        }
         if let BlockStorage::Dense(dst) = &mut self_section.storage {
             match &src {
                 BlockStorage::Dense(ids) => {
@@ -2313,7 +2755,7 @@ impl WorldToModify {
         other_section: SectionToModify,
     ) {
         let SectionToModify {
-            storage: src,
+            storage: mut src,
             properties: src_props,
         } = other_section;
         match src {
@@ -2345,6 +2787,15 @@ impl WorldToModify {
             for (d, &s) in dst.iter_mut().zip(ids.iter()) {
                 *d = if s != AIR_ID { s } else { *d };
             }
+            return;
+        }
+        // The halo data under an incoming section is sparse, so it fills the section's AIR instead.
+        let filled = match (&self_section.storage, &mut src) {
+            (BlockStorage::Packed(dst), BlockStorage::Packed(top)) => top.overlay(dst, true),
+            _ => false,
+        };
+        if filled {
+            self_section.storage = src;
             return;
         }
         for (idx, block) in src.iter().enumerate() {
@@ -2856,13 +3307,59 @@ mod merge_fast_path_tests {
         }
     }
 
-    const SHAPES: u64 = 8;
+    const SHAPES: u64 = 12;
+
+    static KIND_POOL: Lazy<Vec<Block>> = Lazy::new(|| distinct_dense_non_air_test_blocks(40));
+
+    /// `kinds` blocks from the pool, each in a cell of its own, then scattered with AIR.
+    fn scatter(rng: &mut Lcg, s: &mut SectionToModify, kinds: usize, extra: Option<Block>) {
+        let start = rng.below(KIND_POOL.len() as u64) as usize;
+        let mut chosen: Vec<Block> = (0..kinds)
+            .map(|k| KIND_POOL[(start + k) % KIND_POOL.len()])
+            .collect();
+        chosen.extend(extra);
+        for (i, &block) in chosen.iter().enumerate() {
+            s.storage.set(i * 37, block);
+        }
+        for _ in 0..(1 + rng.below(900)) {
+            let block = if rng.below(4) == 0 {
+                AIR
+            } else {
+                chosen[rng.below(chosen.len() as u64) as usize]
+            };
+            let idx = rng.below(SECTION_BLOCKS as u64) as usize;
+            if !idx.is_multiple_of(37) || idx / 37 >= chosen.len() {
+                s.storage.set(idx, block);
+            }
+        }
+    }
 
     /// Random section: varies storage variant, AIR density and property presence.
     fn section(rng: &mut Lcg, shape: u64, with_props: bool) -> SectionToModify {
         let mut s = SectionToModify::default();
         match shape {
             0 => {}
+            8 => {
+                let kinds = 1 + rng.below(6) as usize;
+                scatter(rng, &mut s, kinds, None);
+                assert!(matches!(&s.storage, BlockStorage::Packed(_)));
+            }
+            9 => {
+                // Close to full, so a merge can run out of kinds.
+                let kinds = 11 + rng.below(5) as usize;
+                scatter(rng, &mut s, kinds, None);
+                assert!(matches!(&s.storage, BlockStorage::Packed(_)));
+            }
+            10 => {
+                let kinds = 17 + rng.below(14) as usize;
+                scatter(rng, &mut s, kinds, None);
+                assert!(matches!(&s.storage, BlockStorage::Dense(_)));
+            }
+            11 => {
+                let kinds = 16 + rng.below(8) as usize;
+                scatter(rng, &mut s, kinds, Some(NETHERITE_BLOCK));
+                assert!(matches!(&s.storage, BlockStorage::Paletted(_)));
+            }
             1 => s.storage = BlockStorage::Uniform(STONE),
             4 => s.storage = BlockStorage::Uniform(NETHERITE_BLOCK),
             5 => {
@@ -2873,7 +3370,7 @@ mod merge_fast_path_tests {
                     s.storage
                         .set(rng.below(SECTION_BLOCKS as u64) as usize, block);
                 }
-                assert!(matches!(&s.storage, BlockStorage::Dense(_)));
+                assert!(matches!(&s.storage, BlockStorage::Packed(_)));
             }
             6 => {
                 for _ in 0..(1 + rng.below(600)) {
@@ -3159,16 +3656,23 @@ mod tests {
     fn high_id_blocks_stay_paletted() {
         let mut s = BlockStorage::Uniform(AIR);
         s.set(0, STONE);
-        assert!(matches!(s, BlockStorage::Dense(_)));
         s.set(1, NETHERITE_BLOCK);
+        assert!(matches!(s, BlockStorage::Packed(_)));
+        let blocks = distinct_dense_non_air_test_blocks(PACKED_KINDS);
+        for (i, &block) in blocks.iter().enumerate() {
+            s.set(2 + i, block);
+        }
         assert!(matches!(s, BlockStorage::Paletted(_)));
         assert_eq!(s.get(0), STONE);
         assert_eq!(s.get(1), NETHERITE_BLOCK);
         assert_eq!(s.iter().nth(1), Some(NETHERITE_BLOCK));
+        for (i, &block) in blocks.iter().enumerate() {
+            assert_eq!(s.get(2 + i), block);
+        }
 
         let mut w = BlockStorage::Uniform(AIR);
         w.set(0, LEVER);
-        assert!(matches!(w, BlockStorage::Paletted(_)));
+        assert!(matches!(w, BlockStorage::Packed(_)));
         for i in 0..SECTION_BLOCKS {
             w.set(i, LEVER);
         }
@@ -3218,14 +3722,141 @@ mod tests {
     }
 
     #[test]
-    fn low_id_blocks_stay_dense() {
+    fn low_id_blocks_past_sixteen_kinds_go_dense() {
         let mut storage = BlockStorage::Uniform(AIR);
         storage.set(0, STONE);
-        assert!(matches!(storage, BlockStorage::Dense(_)));
         storage.set(1, COBBLESTONE);
+        assert!(matches!(storage, BlockStorage::Packed(_)));
+        let blocks = distinct_dense_non_air_test_blocks(PACKED_KINDS + 2);
+        for (i, &block) in blocks.iter().enumerate() {
+            storage.set(2 + i, block);
+        }
         assert!(matches!(storage, BlockStorage::Dense(_)));
         assert_eq!(storage.get(0), STONE);
         assert_eq!(storage.get(1), COBBLESTONE);
+        for (i, &block) in blocks.iter().enumerate() {
+            assert_eq!(storage.get(2 + i), block);
+        }
+        assert_eq!(storage.get(SECTION_BLOCKS - 1), AIR);
+    }
+
+    #[test]
+    fn packed_storage_matches_a_plain_array() {
+        let mut state = 0xb10cu64;
+        let mut below = |n: u64| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 33) % n
+        };
+        let pool = distinct_test_blocks(64);
+        for case in 0..400u64 {
+            // From a few kinds up to past the packed limit, with high ids now and then.
+            let kinds = 2 + below(if case % 3 == 0 { 30 } else { 16 }) as usize;
+            let start = below(pool.len() as u64) as usize;
+            let mut cells = [AIR; SECTION_BLOCKS];
+            let mut storage = BlockStorage::Uniform(AIR);
+            for step in 0..(1 + below(3000)) {
+                let idx = below(SECTION_BLOCKS as u64) as usize;
+                let block = if below(5) == 0 {
+                    AIR
+                } else {
+                    pool[(start + below(kinds as u64) as usize) % pool.len()]
+                };
+                storage.set(idx, block);
+                cells[idx] = block;
+                if step % 500 == 499 {
+                    storage.try_compact();
+                }
+            }
+            for (i, &want) in cells.iter().enumerate() {
+                assert_eq!(storage.get(i), want, "cell {i}, case {case}");
+            }
+            assert!(
+                storage.iter().eq(cells.iter().copied()),
+                "iter, case {case}"
+            );
+            storage.try_compact();
+            assert!(
+                storage.iter().eq(cells.iter().copied()),
+                "compacted, case {case}"
+            );
+            for &block in &cells {
+                assert!(storage.may_contain(block), "may_contain, case {case}");
+            }
+        }
+    }
+
+    #[test]
+    fn packed_cells_widen_and_shrink_with_their_kinds() {
+        let blocks = distinct_dense_non_air_test_blocks(PACKED_KINDS - 1);
+        let mut storage = BlockStorage::Uniform(AIR);
+        let bytes = |s: &BlockStorage| s.resident_bytes();
+        storage.set(3, blocks[0]);
+        assert_eq!(bytes(&storage), 512);
+        storage.set(4, blocks[1]);
+        assert_eq!(bytes(&storage), 1024);
+        for (i, &block) in blocks.iter().enumerate() {
+            storage.set(100 + i, block);
+        }
+        assert!(matches!(storage, BlockStorage::Packed(_)));
+        assert_eq!(bytes(&storage), 2048);
+        assert_eq!(storage.get(3), blocks[0]);
+        assert_eq!(storage.get(4), blocks[1]);
+        assert_eq!(storage.get(5), AIR);
+
+        // One kind left collapses to a uniform section.
+        for i in 0..SECTION_BLOCKS {
+            storage.set(i, if i % 3 == 0 { blocks[2] } else { AIR });
+        }
+        storage.try_compact();
+        assert!(matches!(storage, BlockStorage::Packed(_)));
+        assert!(
+            (0..SECTION_BLOCKS).all(|i| storage.get(i) == if i % 3 == 0 { blocks[2] } else { AIR })
+        );
+        for i in (0..SECTION_BLOCKS).step_by(3) {
+            storage.set(i, AIR);
+        }
+        storage.try_compact();
+        assert!(matches!(storage, BlockStorage::Uniform(AIR)));
+    }
+
+    #[test]
+    fn a_full_packed_palette_reuses_a_kind_no_cell_holds() {
+        let blocks = distinct_dense_non_air_test_blocks(PACKED_KINDS);
+        let mut storage = BlockStorage::Uniform(blocks[0]);
+        for (i, &block) in blocks.iter().enumerate().skip(1) {
+            storage.set(i, block);
+        }
+        assert!(matches!(storage, BlockStorage::Packed(_)));
+        // Cells 5 to 8 hold the only blocks of their kinds; with those four gone a 17th
+        // kind keeps the section packed.
+        for i in 6..9 {
+            storage.set(i, blocks[0]);
+        }
+        storage.set(5, LEVER);
+        assert!(matches!(storage, BlockStorage::Packed(_)));
+        assert_eq!(storage.get(5), LEVER);
+        assert_eq!(storage.get(6), blocks[0]);
+        // A single kind freed is not worth the scan: the section takes a byte a cell instead.
+        let mut one = BlockStorage::Uniform(blocks[0]);
+        for (i, &block) in blocks.iter().enumerate().skip(1) {
+            one.set(i, block);
+        }
+        one.set(5, LEVER);
+        assert!(matches!(one, BlockStorage::Paletted(_)));
+        assert_eq!(one.get(5), LEVER);
+        assert_eq!(one.get(6), blocks[6]);
+        for i in 9..PACKED_KINDS {
+            storage.set(i, blocks[0]);
+        }
+        // Kinds written over cells of a kind still in use fill the palette, then overflow it.
+        for (k, &block) in distinct_test_blocks(300).iter().rev().take(16).enumerate() {
+            storage.set(100 + k, block);
+        }
+        assert!(matches!(storage, BlockStorage::Paletted(_)));
+        assert_eq!(storage.get(5), LEVER);
+        assert_eq!(storage.get(6), blocks[0]);
+        assert_eq!(storage.get(1), blocks[1]);
+        assert_eq!(storage.get(SECTION_BLOCKS - 1), blocks[0]);
     }
 
     #[test]
@@ -3280,8 +3911,8 @@ mod tests {
         // Section -2 should be left alone as a mixed section with COBBLESTONE at y=-20.
         let section = chunk.sections.get(-2).unwrap();
         assert!(
-            matches!(&section.storage, BlockStorage::Dense(_)),
-            "section -2 should still be dense (had COBBLESTONE)"
+            matches!(&section.storage, BlockStorage::Packed(_)),
+            "section -2 should still be mixed (had COBBLESTONE)"
         );
         // The pre-existing block must still be there
         let local_y = (-20i32 & 15) as u8;
