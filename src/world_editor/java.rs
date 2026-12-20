@@ -2,7 +2,7 @@
 //!
 //! This module handles saving worlds in the Java Edition Anvil (.mca) format.
 
-use super::common::{Chunk, ChunkToModify, Section};
+use super::common::{Blockstates, Chunk, ChunkToModify, PaletteItem, Section};
 use super::WorldEditor;
 use crate::block_definitions::Block;
 use crate::progress::emit_gui_progress_update;
@@ -12,6 +12,7 @@ use fastnbt::{ByteArray, LongArray, Value};
 use fnv::FnvHashMap;
 use indicatif::{ProgressBar, ProgressStyle};
 use rayon::prelude::*;
+use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs::File;
@@ -787,9 +788,9 @@ fn write_region_to_disk(
                         is_light_on: 0,
                         other,
                     };
-                    let chunk_nbt = create_chunk_nbt_with_lighting(&chunk, lighting, &biome_value);
+                    let nbt = chunk_nbt(chunk, lighting, &biome_value);
                     ser_buffer.clear();
-                    fastnbt::to_writer(&mut ser_buffer, &chunk_nbt)?;
+                    fastnbt::to_writer(&mut ser_buffer, &nbt)?;
                     if let RegionSink::Blinear(w) = &mut region {
                         w.write_chunk(chunk_x as usize, chunk_z as usize, &ser_buffer);
                         crate::progress_json::CHUNKS_WRITTEN
@@ -1560,9 +1561,7 @@ pub(crate) fn chunk_section_span(sections: &[Section]) -> (i8, i8) {
     (min_section_y, max_section_y)
 }
 
-/// Builds a chunk and its lighting in one call. The region writer computes the
-/// two separately so it can share the light with the LOD cache; this stays for
-/// callers that only want the NBT.
+/// Builds a chunk and its lighting in one call, read back as a compound.
 #[cfg(test)]
 fn create_chunk_nbt(
     chunk: &Chunk,
@@ -1572,26 +1571,165 @@ fn create_chunk_nbt(
     let (min_section_y, max_section_y) = chunk_section_span(&chunk.sections);
     let lighting = bake_lighting
         .then(|| compute_chunk_lighting(&chunk.sections, (min_section_y, max_section_y)));
-    create_chunk_nbt_with_lighting(chunk, lighting, biome_value)
+    let chunk = Chunk {
+        sections: chunk.sections.clone(),
+        x_pos: chunk.x_pos,
+        z_pos: chunk.z_pos,
+        is_light_on: chunk.is_light_on,
+        other: chunk.other.clone(),
+    };
+    let bytes =
+        fastnbt::to_bytes(&chunk_nbt(chunk, lighting, biome_value)).expect("a chunk serializes");
+    fastnbt::from_bytes(&bytes).expect("a chunk reads back")
 }
 
-/// Builds one chunk's NBT from light arrays the caller already has. The voxy
-/// LOD writer needs the very same light the chunk is written with, so the
-/// region loop computes it once and hands it to both.
-fn create_chunk_nbt_with_lighting(
-    chunk: &Chunk,
-    lighting: Option<SectionLight>,
-    biome_value: &Value,
-) -> HashMap<String, Value> {
-    // Index existing sections by Y for quick lookup
-    let section_map: HashMap<i8, usize> = chunk
-        .sections
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.y, i))
-        .collect();
+/// One chunk's NBT, serialized from its parts without building a tree of values.
+struct ChunkNbt<'a> {
+    x_pos: i32,
+    y_pos: i32,
+    z_pos: i32,
+    light_on: bool,
+    sections: Vec<SectionNbt<'a>>,
+    heightmaps: Value,
+    /// Block entities, entities and fluid ticks; each replaces the default of its key.
+    other: FnvHashMap<String, Value>,
+}
 
-    let (min_section_y, max_section_y) = chunk_section_span(&chunk.sections);
+struct SectionNbt<'a> {
+    y: i8,
+    /// `None` for a section with no content, written as the shared all-air states.
+    states: Option<Blockstates>,
+    biomes: &'a Value,
+    light: Option<(ByteArray, ByteArray)>,
+}
+
+/// Default of the chunk's tick and block entity lists.
+static EMPTY_LIST: Value = Value::List(Vec::new());
+
+/// Writes a root entry unless the chunk's own data has that key.
+fn default_entry<M: SerializeMap, T: Serialize + ?Sized>(
+    map: &mut M,
+    other: &FnvHashMap<String, Value>,
+    key: &str,
+    value: &T,
+) -> Result<(), M::Error> {
+    if other.contains_key(key) {
+        return Ok(());
+    }
+    map.serialize_entry(key, value)
+}
+
+impl Serialize for ChunkNbt<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let other = &self.other;
+        let mut map = serializer.serialize_map(None)?;
+        // An older target's own, so a later game upgrades what is written for it.
+        default_entry(&mut map, other, "DataVersion", &chunk_data_version())?;
+        default_entry(&mut map, other, "xPos", &self.x_pos)?;
+        default_entry(&mut map, other, "yPos", &self.y_pos)?;
+        default_entry(&mut map, other, "zPos", &self.z_pos)?;
+        default_entry(&mut map, other, "Status", "minecraft:full")?;
+        default_entry(&mut map, other, "isLightOn", &i8::from(self.light_on))?;
+        default_entry(&mut map, other, "InhabitedTime", &0i64)?;
+        default_entry(&mut map, other, "LastUpdate", &0i64)?;
+        default_entry(&mut map, other, "sections", &self.sections)?;
+        default_entry(&mut map, other, "Heightmaps", &self.heightmaps)?;
+        default_entry(&mut map, other, "structures", get_structures_value())?;
+        // One empty list per section.
+        default_entry(
+            &mut map,
+            other,
+            "PostProcessing",
+            &EmptyLists(self.sections.len()),
+        )?;
+        for key in ["block_ticks", "fluid_ticks", "block_entities"] {
+            default_entry(&mut map, other, key, &EMPTY_LIST)?;
+        }
+        for (key, value) in other {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+struct EmptyLists(usize);
+
+impl Serialize for EmptyLists {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0))?;
+        for _ in 0..self.0 {
+            seq.serialize_element(&EMPTY_LIST)?;
+        }
+        seq.end()
+    }
+}
+
+impl Serialize for SectionNbt<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("Y", &self.y)?;
+        match &self.states {
+            Some(states) => map.serialize_entry("block_states", &StatesNbt(states))?,
+            None => map.serialize_entry("block_states", get_air_block_states())?,
+        }
+        map.serialize_entry("biomes", self.biomes)?;
+        if let Some((sky_light, block_light)) = &self.light {
+            map.serialize_entry("SkyLight", sky_light)?;
+            map.serialize_entry("BlockLight", block_light)?;
+        }
+        map.end()
+    }
+}
+
+struct StatesNbt<'a>(&'a Blockstates);
+
+impl Serialize for StatesNbt<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("palette", &PaletteNbt(&self.0.palette))?;
+        // Left out when empty, for third-party tools like Dynmap.
+        if let Some(data) = self.0.data.as_ref().filter(|data| !data.is_empty()) {
+            map.serialize_entry("data", data)?;
+        }
+        map.end()
+    }
+}
+
+struct PaletteNbt<'a>(&'a [PaletteItem]);
+
+impl Serialize for PaletteNbt<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for item in self.0 {
+            seq.serialize_element(&PaletteItemNbt(item))?;
+        }
+        seq.end()
+    }
+}
+
+struct PaletteItemNbt<'a>(&'a PaletteItem);
+
+impl Serialize for PaletteItemNbt<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("Name", &self.0.name)?;
+        if let Some(properties) = &self.0.properties {
+            map.serialize_entry("Properties", properties)?;
+        }
+        map.end()
+    }
+}
+
+/// Lays out one chunk for writing, moving its sections and data in, with light the caller already has.
+fn chunk_nbt(chunk: Chunk, lighting: Option<SectionLight>, biome_value: &Value) -> ChunkNbt<'_> {
+    let Chunk {
+        sections: chunk_sections,
+        x_pos,
+        z_pos,
+        other: mut chunk_other,
+        ..
+    } = chunk;
+    let (min_section_y, max_section_y) = chunk_section_span(&chunk_sections);
 
     // `yPos` and the heightmaps are dimension-relative and must NOT come from the emitted
     // range: Minecraft sizes the heightmap bit width from the dimension's height and offsets
@@ -1601,91 +1739,59 @@ fn create_chunk_nbt_with_lighting(
     // when the widths happen to agree it accepts the values silently, off by ~1968 blocks.
     let (world_min_section, world_max_section) = crate::world_editor::world_section_range();
     let world_height = ((world_max_section as i32 + 1) - world_min_section as i32) * 16;
-
-    // Lighting is baked only when requested; otherwise the engine relights on load.
-    let bake_lighting = lighting.is_some();
-    let mut lighting = lighting.unwrap_or_default();
+    let heightmaps = compute_heightmaps(&chunk_sections, world_min_section, world_height);
 
     // Sparse section list: the vanilla span plus whatever content sits outside it. Empty gaps
     // beyond the vanilla span are left out entirely; Minecraft slots each section by its own
     // `Y` and treats the missing ones as air. Under the tall datapack a chunk otherwise emits
     // ~180 sections, nearly all of them synthesized air, instead of the usual 24.
-    let sections: Vec<Value> = emitted_section_ys(&chunk.sections, (min_section_y, max_section_y))
+    let ys = emitted_section_ys(&chunk_sections, (min_section_y, max_section_y));
+    let mut states: HashMap<i8, Blockstates> = chunk_sections
+        .into_iter()
+        .map(|section| (section.y, section.block_states))
+        .collect();
+
+    // Lighting is baked only when requested; otherwise the engine relights on load.
+    let light_on = lighting.is_some();
+    let mut lighting = lighting.unwrap_or_default();
+    let sections = ys
         .into_iter()
         .map(|y| {
-            let mut section_nbt = if let Some(&idx) = section_map.get(&y) {
-                build_section_value(&chunk.sections[idx])
-            } else {
-                // Empty air section
-                HashMap::from([
-                    ("Y".to_string(), Value::Byte(y)),
-                    ("block_states".to_string(), get_air_block_states().clone()),
-                ])
-            };
-            section_nbt.insert("biomes".to_string(), biome_value.clone());
-            if bake_lighting {
-                // `lighting` covers the whole span, so index by Y, not by list position.
+            // `lighting` covers the whole span, so index by Y, not by list position.
+            let light = light_on.then(|| {
                 let off = (y as i32 - min_section_y as i32) as usize;
                 let (sky_light, block_light) = std::mem::take(&mut lighting[off]);
-                section_nbt.insert(
-                    "SkyLight".to_string(),
-                    Value::ByteArray(ByteArray::new(sky_light)),
-                );
-                section_nbt.insert(
-                    "BlockLight".to_string(),
-                    Value::ByteArray(ByteArray::new(block_light)),
-                );
+                (ByteArray::new(sky_light), ByteArray::new(block_light))
+            });
+            SectionNbt {
+                y,
+                states: states.remove(&y),
+                biomes: biome_value,
+                light,
             }
-            Value::Compound(section_nbt)
         })
         .collect();
 
-    // Compute heightmaps from block data, against the dimension rather than the content.
-    let heightmaps = compute_heightmaps(&chunk.sections, world_min_section, world_height);
-
-    // PostProcessing: one empty list per section
-    let post_processing: Vec<Value> = (0..sections.len()).map(|_| Value::List(vec![])).collect();
-
-    // Build root-level chunk NBT (modern format — no Level wrapper)
-    let mut root = HashMap::from([
-        // An older target's own, so a later game upgrades what is written for it.
-        ("DataVersion".to_string(), Value::Int(chunk_data_version())),
-        ("xPos".to_string(), Value::Int(chunk.x_pos)),
-        ("yPos".to_string(), Value::Int(world_min_section as i32)),
-        ("zPos".to_string(), Value::Int(chunk.z_pos)),
-        (
-            "Status".to_string(),
-            Value::String("minecraft:full".to_string()),
-        ),
-        ("isLightOn".to_string(), Value::Byte(bake_lighting as i8)),
-        ("InhabitedTime".to_string(), Value::Long(0)),
-        ("LastUpdate".to_string(), Value::Long(0)),
-        ("sections".to_string(), Value::List(sections)),
-        ("Heightmaps".to_string(), heightmaps),
-        ("structures".to_string(), get_structures_value().clone()),
-        ("PostProcessing".to_string(), Value::List(post_processing)),
-        ("block_ticks".to_string(), Value::List(vec![])),
-        ("fluid_ticks".to_string(), Value::List(vec![])),
-        ("block_entities".to_string(), Value::List(vec![])),
-    ]);
-
-    // Merge extra chunk data (block_entities, entities, etc.)
-    // This overwrites the empty defaults above when actual data exists.
     // Dedup entity lists by coordinate; tile halos process boundary buildings twice.
-    for (key, value) in &chunk.other {
+    for (key, value) in chunk_other.iter_mut() {
         if key == "block_entities" || key == "entities" {
             if let Value::List(list) = value {
-                let mut list = Value::List(dedup_compound_list(list));
-                crate::java_version::number_item_models_for_target(&mut list);
-                crate::java_version::items_for_target(&mut list);
-                root.insert(key.clone(), list);
-                continue;
+                *value = Value::List(dedup_compound_list(std::mem::take(list)));
+                crate::java_version::number_item_models_for_target(value);
+                crate::java_version::items_for_target(value);
             }
         }
-        root.insert(key.clone(), value.clone());
     }
 
-    root
+    ChunkNbt {
+        x_pos,
+        y_pos: world_min_section as i32,
+        z_pos,
+        light_on,
+        sections,
+        heightmaps,
+        other: chunk_other,
+    }
 }
 
 /// The chunk's `other` map as written: its entities read back into a list, and block entities
@@ -1731,59 +1837,24 @@ fn block_entity_owned_by_block(chunk: &ChunkToModify, be: &Value) -> bool {
 }
 
 /// Deduplicates a compound list by entity coordinate, keeping the last occurrence.
-fn dedup_compound_list(values: &[Value]) -> Vec<Value> {
+fn dedup_compound_list(values: Vec<Value>) -> Vec<Value> {
     let mut coord_index: HashMap<(i32, i32, i32, EntityIdentity), usize> = HashMap::new();
     let mut deduped: Vec<Value> = Vec::with_capacity(values.len());
 
     for value in values {
-        if let Value::Compound(map) = value {
+        if let Value::Compound(map) = &value {
             if let Some(coords) = get_entity_coords(map) {
                 if let Some(idx) = coord_index.get(&coords).copied() {
-                    deduped[idx] = value.clone();
+                    deduped[idx] = value;
                     continue;
                 }
                 coord_index.insert(coords, deduped.len());
             }
         }
-        deduped.push(value.clone());
+        deduped.push(value);
     }
 
     deduped
-}
-
-/// Build a section Value from a Section struct.
-fn build_section_value(section: &Section) -> HashMap<String, Value> {
-    let mut block_states = HashMap::from([(
-        "palette".to_string(),
-        Value::List(
-            section
-                .block_states
-                .palette
-                .iter()
-                .map(|item| {
-                    let mut palette_item =
-                        HashMap::from([("Name".to_string(), Value::String(item.name.clone()))]);
-                    if let Some(props) = &item.properties {
-                        palette_item.insert("Properties".to_string(), props.clone());
-                    }
-                    Value::Compound(palette_item)
-                })
-                .collect(),
-        ),
-    )]);
-
-    // Only add the `data` attribute if it's non-empty
-    // to maintain compatibility with third-party tools like Dynmap
-    if let Some(data) = &section.block_states.data {
-        if !data.is_empty() {
-            block_states.insert("data".to_string(), Value::LongArray(data.to_owned()));
-        }
-    }
-
-    HashMap::from([
-        ("Y".to_string(), Value::Byte(section.y)),
-        ("block_states".to_string(), Value::Compound(block_states)),
-    ])
 }
 
 /// Compute heightmaps from section block data.
@@ -2370,13 +2441,13 @@ mod dimension_bounds_tests {
         let a = display(33.1, 12.2, [1, 2, 3, 4]);
         let b = display(33.8, 12.9, [5, 6, 7, 8]);
         assert_eq!(
-            dedup_compound_list(&[a.clone(), b.clone()]).len(),
+            dedup_compound_list(vec![a.clone(), b.clone()]).len(),
             2,
             "two panels rounding into one cell must both survive"
         );
 
         // The same panel seen twice by two tiles: identical UUID, one survives.
-        assert_eq!(dedup_compound_list(&[a.clone(), a.clone()]).len(), 1);
+        assert_eq!(dedup_compound_list(vec![a.clone(), a.clone()]).len(), 1);
 
         // Hanging entities still separate by cell, and a block entity, which
         // carries no UUID, still keys on its own x/y/z.
