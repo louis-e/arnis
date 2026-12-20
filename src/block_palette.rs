@@ -2,7 +2,7 @@
 //! from in-game texture samples; usage flags give 3D models the full palette
 //! while walls and roofs draw from filtered subsets.
 
-use rand::Rng;
+use rand::RngExt;
 
 use crate::block_definitions::*;
 use crate::colors::{oklab_components, oklab_distance_lab, RGBTuple};
@@ -187,7 +187,7 @@ fn tag_match_distance(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
 
 /// Three nearest usage-flagged blocks within 1.5x of the best match, picked
 /// with the caller's rng. An exact palette hit is returned alone.
-fn pick_for_usage(color: RGBTuple, usage: u8, rng: &mut impl Rng) -> Block {
+fn pick_for_usage(color: RGBTuple, usage: u8, rng: &mut impl RngExt) -> Block {
     let target = oklab_components(&color);
     let mut scored: Vec<(f32, Block)> = palette_lab()
         .filter(|(_, _, flags)| flags & usage != 0)
@@ -235,7 +235,7 @@ fn reads_as_warm_stone(color: RGBTuple) -> bool {
 }
 
 /// Wall block for a `building:colour`/`colour` tag value.
-pub fn wall_block_for_color(color: RGBTuple, rng: &mut impl Rng) -> Block {
+pub fn wall_block_for_color(color: RGBTuple, rng: &mut impl RngExt) -> Block {
     if reads_as_warm_stone(color) {
         return pick_nearest_of(WARM_STONE, color, rng);
     }
@@ -246,7 +246,7 @@ pub fn wall_block_for_color(color: RGBTuple, rng: &mut impl Rng) -> Block {
 ///
 /// No cutoff: the list is already one family, so its members are alternatives
 /// for each other by construction rather than by distance.
-fn pick_nearest_of(list: &[Block], color: RGBTuple, rng: &mut impl Rng) -> Block {
+fn pick_nearest_of(list: &[Block], color: RGBTuple, rng: &mut impl RngExt) -> Block {
     let target = oklab_components(&color);
     let mut scored: Vec<(f32, Block)> = palette_lab()
         .filter(|(_, b, _)| list.contains(b))
@@ -325,7 +325,7 @@ pub fn paint_block_for_color(color: RGBTuple) -> Block {
 }
 
 /// Roof block for a `roof:colour` tag value.
-pub fn roof_block_for_color(color: RGBTuple, rng: &mut impl Rng) -> Block {
+pub fn roof_block_for_color(color: RGBTuple, rng: &mut impl RngExt) -> Block {
     pick_for_usage(color, USE_ROOF, rng)
 }
 
@@ -342,8 +342,8 @@ pub(crate) fn all_building_palette_blocks() -> Vec<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::rngs::ChaCha8Rng;
     use rand::SeedableRng;
-    use rand_chacha::ChaCha8Rng;
 
     #[test]
     fn palette_non_empty() {

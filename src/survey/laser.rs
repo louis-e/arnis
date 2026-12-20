@@ -797,11 +797,7 @@ static DECODES: Gate = Gate::new();
 /// the decode starts (or a `--ram-budget-mb` of that), else one.
 fn decodes_at_once() -> usize {
     static TOTAL_MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let total_mb = *TOTAL_MB.get_or_init(|| {
-        let mut sys = sysinfo::System::new();
-        sys.refresh_memory();
-        sys.total_memory() / (1024 * 1024)
-    });
+    let total_mb = *TOTAL_MB.get_or_init(crate::data_processing::total_memory_mb);
     // An 8 GB machine reports a little under 8 GiB where the firmware keeps
     // some for itself.
     let roomy = total_mb >= 7 * 1024 + 512;

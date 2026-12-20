@@ -55,9 +55,7 @@ fn reserve_mb(total_mb: u64) -> u64 {
 /// `--ram-budget-mb`, else the machine's memory less the reserve.
 fn memory_budget_mb(args: &Args) -> u64 {
     args.ram_budget_mb.unwrap_or_else(|| {
-        let mut sys = sysinfo::System::new();
-        sys.refresh_memory();
-        let total = sys.total_memory() / (1024 * 1024);
+        let total = crate::data_processing::total_memory_mb();
         total.saturating_sub(reserve_mb(total))
     })
 }
@@ -189,9 +187,7 @@ pub fn sizing(args: &Args, pieces: usize, piece_regions: u64) -> Sizing {
     match args.units.one_world_workers {
         Some(Workers::Auto) => {
             let free = args.ram_budget_mb.unwrap_or_else(|| {
-                let mut sys = sysinfo::System::new();
-                sys.refresh_memory();
-                let total = sys.total_memory() / (1024 * 1024);
+                let total = crate::data_processing::total_memory_mb();
                 crate::data_processing::available_memory_mb().saturating_sub(reserve_mb(total))
             });
             let workers = auto_plan(budget, pieces, free, piece_mb).min(pieces);

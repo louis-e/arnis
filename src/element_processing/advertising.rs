@@ -12,7 +12,7 @@ use crate::element_processing::signage;
 use crate::floodfill_cache::RoadMaskBitmap;
 use crate::osm_parser::ProcessedNode;
 use crate::world_editor::WorldEditor;
-use rand::Rng;
+use rand::RngExt;
 
 /// Generate advertising structures from node elements
 pub fn generate_advertising(

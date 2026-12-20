@@ -18,7 +18,7 @@ use crate::land_cover::{LC_BUILT_UP, LC_CROPLAND, LC_GRASSLAND, LC_SHRUBLAND, LC
 use crate::structures::schematic::{load_structure, place_structure, StructureSchematic};
 use crate::trees::schematic::rotate_xz;
 use crate::world_editor::WorldEditor;
-use rand::Rng;
+use rand::RngExt;
 
 const SALT: u64 = 0x5CA7_7E12_B0C4_0000;
 const SALT_MAPPED: u64 = 0x5CA7_7E12_B0C4_0001;

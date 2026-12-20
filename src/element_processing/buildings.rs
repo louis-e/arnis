@@ -26,7 +26,7 @@ use crate::osm_parser::{
 use crate::world_editor::WorldEditor;
 use fastnbt::Value;
 use fnv::{FnvHashMap, FnvHashSet};
-use rand::Rng;
+use rand::RngExt;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -3131,7 +3131,7 @@ impl BuildingStyle {
         footprint_size: usize,
         style_seed: u64,
         roof_ctx: RoofContext,
-        rng: &mut impl Rng,
+        rng: &mut impl RngExt,
     ) -> Self {
         // === Block Palette ===
 
@@ -6708,7 +6708,7 @@ fn white_stone_trim(element: &ProcessedWay, wall: Block) -> Option<Block> {
 /// quartz on white render, white quartz surrounds on pink and ochre render,
 /// buff and light stone on brick, a sibling sandstone on sandstone. Other
 /// walls draw from the generic trims.
-fn accent_for_wall(wall: Block, rng: &mut impl Rng) -> Block {
+fn accent_for_wall(wall: Block, rng: &mut impl RngExt) -> Block {
     let options: &[Block] = match wall {
         WHITE_CONCRETE | CALCITE | QUARTZ_BLOCK | MUSHROOM_STEM | LIGHT_GRAY_CONCRETE_POWDER => &[
             POLISHED_DIORITE,
@@ -6752,7 +6752,7 @@ fn wall_tags_mapped(tags: &HashMap<String, String>) -> bool {
 fn determine_wall_block_from_tags(
     element: &ProcessedWay,
     category: BuildingCategory,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) -> Option<Block> {
     if category == BuildingCategory::GlassySkyscraper {
         // GlassySkyscraper walls must stay glass.
@@ -6898,7 +6898,7 @@ const FACADE_TONES: [(Block, (u8, u8, u8), u8); 32] = [
 fn facade_tone_for_material(
     material: &str,
     tags: &HashMap<String, String>,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) -> Option<Block> {
     let rgb = tags
         .get("building:colour")
@@ -6937,7 +6937,7 @@ const TIMBER_TONES: [(Block, (u8, u8, u8)); 8] = [
 
 /// Wood for a timber wall's mapped colour. No plank is blue or green: there the paint stands
 /// for the boards.
-fn timber_tone_for_colour(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
+fn timber_tone_for_colour(rgb: (u8, u8, u8), rng: &mut impl RngExt) -> Block {
     plank_for_colour(rgb).unwrap_or_else(|| wall_block_for_colour_tag(rgb, rng))
 }
 
@@ -7000,7 +7000,7 @@ fn tower_facade_tones(category: BuildingCategory, tags: &HashMap<String, String>
 /// takes a grey, unless nothing of that hue is anywhere near. None when even
 /// the nearest is far off, as for blue-painted brick, which the general
 /// colour palette then matches instead.
-fn facade_tone_for_colour(rgb: (u8, u8, u8), family: u8, rng: &mut impl Rng) -> Option<Block> {
+fn facade_tone_for_colour(rgb: (u8, u8, u8), family: u8, rng: &mut impl RngExt) -> Option<Block> {
     // Squared distance with lightness at half weight, as for every colour
     // tag: a tagged pure red still finds brick, a blue does not.
     const MAX_DISTANCE: f32 = 0.03;
@@ -7077,7 +7077,7 @@ const RENDER_TONES: [(Block, (u8, u8, u8)); 13] = [
 
 /// Wall block for a `building:colour` tag: the nearest render or stone tone
 /// for pale, unsaturated colours, the general palette for the rest.
-fn wall_block_for_colour_tag(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
+fn wall_block_for_colour_tag(rgb: (u8, u8, u8), rng: &mut impl RngExt) -> Block {
     let target = crate::colors::oklab_components(&rgb);
     if target.0 < 0.55 || target.1.hypot(target.2) >= 0.14 {
         return crate::block_palette::wall_block_for_color(rgb, rng);
@@ -7111,7 +7111,7 @@ fn determine_wall_block(
     climate: Climate,
     building_height: i32,
     ctx: &RoofContext,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) -> Block {
     // Historic castles have their own special treatment
     if of_a_castle(element) {
@@ -7431,7 +7431,7 @@ fn regional_wall_pool(region: MaterialRegion, typology: WallTypology) -> Option<
 }
 
 /// Index into a weighted list by one roll.
-fn weighted_index(weights: impl Iterator<Item = u32> + Clone, rng: &mut impl Rng) -> usize {
+fn weighted_index(weights: impl Iterator<Item = u32> + Clone, rng: &mut impl RngExt) -> usize {
     let total: u32 = weights.clone().sum();
     let mut roll = rng.random_range(0..total.max(1));
     for (i, w) in weights.enumerate() {
@@ -7456,7 +7456,7 @@ fn pick_district_wall(
     category: BuildingCategory,
     climate: Climate,
     district: u64,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) -> Block {
     let reweight = climate != Climate::Temperate && climate_applies(climate, category);
     let timber: &[Block] =
@@ -7782,7 +7782,7 @@ fn climate_wall_weight(climate: Climate, category: BuildingCategory, block: Bloc
 fn pick_weighted_wall(
     pool: &[(Block, u8)],
     rare_exempt: Option<Block>,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) -> Block {
     let total: u32 = pool.iter().map(|&(_, w)| w as u32).sum();
     for _ in 0..8 {
@@ -7878,7 +7878,7 @@ fn is_rare_wall_block(block: Block) -> bool {
 }
 
 /// Picks from `palette`, biasing against `is_rare_wall_block` entries.
-fn pick_with_rare_filter<R: Rng>(palette: &[Block], rng: &mut R) -> Block {
+fn pick_with_rare_filter<R: RngExt>(palette: &[Block], rng: &mut R) -> Block {
     debug_assert!(!palette.is_empty());
     let mut last = palette[rng.random_range(0..palette.len())];
     for _ in 0..8 {
@@ -7895,7 +7895,7 @@ fn get_wall_block_for_category(
     category: BuildingCategory,
     era: ArchEra,
     climate: Climate,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) -> Block {
     // Climate path (never Temperate, which keeps the legacy draw sequence
     // exactly): reweighted palette intersected with the era allow-list.
@@ -8200,7 +8200,7 @@ enum InferredHeight {
 }
 
 /// Deterministic weighted pick from (value, weight) pairs.
-fn pick_weighted_value(rng: &mut impl Rng, options: &[(i32, u32)]) -> i32 {
+fn pick_weighted_value(rng: &mut impl RngExt, options: &[(i32, u32)]) -> i32 {
     let total: u32 = options.iter().map(|&(_, w)| w).sum();
     let mut roll = rng.random_range(0..total);
     for &(value, weight) in options {
@@ -13527,7 +13527,7 @@ fn tagged_roof_block(
     tags: &HashMap<String, String>,
     pitched: bool,
     chosen: Option<Block>,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) -> Option<Block> {
     let material = tags.get("roof:material");
     let colour = tags
@@ -13676,7 +13676,7 @@ fn nearest_roof_shade(family: &[Block], rgb: (u8, u8, u8)) -> (Block, f32) {
 /// Pitched roof for a bare `roof:colour`: greys by lightness among slate and
 /// zinc, reds and browns among the clay tiles, green as copper. Only colours
 /// no roof family comes near (blue, purple) go to the general palette.
-fn roof_family_for_colour(rgb: (u8, u8, u8), rng: &mut impl Rng) -> Block {
+fn roof_family_for_colour(rgb: (u8, u8, u8), rng: &mut impl RngExt) -> Block {
     if let Some(grey) = grey_roof(rgb, true) {
         return grey;
     }
@@ -17093,7 +17093,7 @@ fn window_rng(
     wc: &WallColumn,
     storey: i32,
     salt: u64,
-) -> Option<impl Rng> {
+) -> Option<impl RngExt> {
     let BaySlot::Window { bay, .. } = wc.slot() else {
         return None;
     };

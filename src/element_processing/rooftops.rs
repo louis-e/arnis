@@ -16,7 +16,7 @@ use crate::element_processing::buildings::{
 use crate::element_processing::connected_blocks::place_connected;
 use crate::osm_parser::ArchEra;
 use crate::world_editor::WorldEditor;
-use rand::Rng;
+use rand::RngExt;
 
 /// What a flat roof is covered in: a field block with low-frequency patches of
 /// a second tone and the odd rectangular repair, like a membrane laid in sheets
@@ -982,7 +982,7 @@ fn place_props(editor: &mut WorldEditor, block: BlockWithProperties, x: i32, y: 
 }
 
 /// Bulkheads are clad like the building when it is masonry, else rendered grey.
-fn bulkhead_wall(wall: Block, rng: &mut impl Rng) -> Block {
+fn bulkhead_wall(wall: Block, rng: &mut impl RngExt) -> Block {
     if !is_glass(wall) && rng.random_bool(0.55) {
         wall
     } else {
@@ -1141,7 +1141,7 @@ fn place_condenser(
     (w, d): (i32, i32),
     body: Block,
     tall: bool,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) {
     let y1 = deck.surface_y + 1;
     let body_h = if tall { 2 } else { 1 };
@@ -1175,7 +1175,7 @@ fn place_small_unit(
     editor: &mut WorldEditor,
     deck: &mut RoofDeck,
     (x, z): (i32, i32),
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) {
     let y1 = deck.surface_y + 1;
     let facing = ["north", "south", "east", "west"][rng.random_range(0..4)];
@@ -1317,7 +1317,7 @@ fn place_vent(
     deck: &mut RoofDeck,
     (x, z): (i32, i32),
     pipes_only: bool,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) {
     let y1 = deck.surface_y + 1;
     match rng.random_range(0..if pipes_only { 3 } else { 6 }) {

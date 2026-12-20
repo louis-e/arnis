@@ -10,7 +10,7 @@ use crate::floodfill_cache::{BuildingFootprintBitmap, RoadMaskBitmap};
 use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedNode, ProcessedWay};
 use crate::world_editor::WorldEditor;
 use fnv::{FnvHashMap, FnvHashSet};
-use rand::Rng;
+use rand::RngExt;
 use std::collections::{BTreeMap, HashMap};
 
 /// Set by `prepare` on a plain building in a trailer park shaped like a mobile home.
@@ -206,7 +206,7 @@ struct Look {
     peaked: bool,
 }
 
-fn pick<T: Copy>(rng: &mut impl Rng, options: &[(T, u32)]) -> T {
+fn pick<T: Copy>(rng: &mut impl RngExt, options: &[(T, u32)]) -> T {
     let total: u32 = options.iter().map(|o| o.1).sum();
     let mut roll = rng.random_range(0..total);
     for &(v, w) in options {
@@ -219,7 +219,7 @@ fn pick<T: Copy>(rng: &mut impl Rng, options: &[(T, u32)]) -> T {
 }
 
 impl Look {
-    fn pick(rng: &mut impl Rng) -> Self {
+    fn pick(rng: &mut impl RngExt) -> Self {
         let siding = pick(
             rng,
             &[
@@ -695,7 +695,7 @@ impl Site<'_, '_> {
     }
 
     /// The front door with steps or a deck, maybe a back door, and shutters on the front.
-    fn entrances(&mut self, rng: &mut impl Rng) {
+    fn entrances(&mut self, rng: &mut impl RngExt) {
         let (front, back) = (self.shell.front, self.shell.back());
         let door_at = self.windows.door_at;
         let Some(door) = nearest(&self.shell.side(front), door_at) else {
@@ -858,7 +858,7 @@ impl Site<'_, '_> {
     }
 
     /// A carport on the front past the door, an AC unit at the back, a propane tank at an end.
-    fn yard(&mut self, rng: &mut impl Rng) {
+    fn yard(&mut self, rng: &mut impl RngExt) {
         let s = self.scale;
         let (front, back) = (self.shell.front, self.shell.back());
         let length = self.shell.length;

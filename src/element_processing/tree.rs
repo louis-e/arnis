@@ -3,7 +3,7 @@ use crate::deterministic_rng::coord_rng;
 use crate::element_processing::bridges::BridgeSurfaceMap;
 use crate::floodfill_cache::BuildingFootprintBitmap;
 use crate::world_editor::WorldEditor;
-use rand::Rng;
+use rand::RngExt;
 
 type Coord = (i32, i32, i32);
 

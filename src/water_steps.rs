@@ -476,7 +476,7 @@ mod tests {
     use crate::coordinate_system::cartesian::XZBBox;
     use crate::coordinate_system::geographic::LLBBox;
     use crate::deterministic_rng::coord_rng;
-    use rand::Rng;
+    use rand::RngExt;
     use std::sync::Arc;
 
     /// `levels` as one level per column.

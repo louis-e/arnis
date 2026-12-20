@@ -4,7 +4,7 @@
 
 use crate::deterministic_rng::coord_rng;
 use fastnbt::Value;
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -151,7 +151,7 @@ fn active_table() -> &'static LootTable {
     ACTIVE.get().unwrap_or(&BUILT_IN)
 }
 
-fn pick_item<'a>(theme: &'a LootGroup, rng: &mut impl Rng) -> &'a LootEntry {
+fn pick_item<'a>(theme: &'a LootGroup, rng: &mut impl RngExt) -> &'a LootEntry {
     let total: u32 = theme.items.iter().map(|i| i.weight).sum();
     let mut pick = rng.random_range(0..total);
     for item in &theme.items {

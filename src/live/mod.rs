@@ -824,9 +824,7 @@ fn tile_workers(cores: usize, available_mb: u64) -> usize {
 }
 
 fn available_mb() -> u64 {
-    let mut sys = sysinfo::System::new();
-    sys.refresh_memory();
-    sys.available_memory() / (1024 * 1024)
+    crate::data_processing::system_available_mb()
 }
 
 /// Everything the running session works on.
@@ -1327,7 +1325,7 @@ fn provision(cfg: &Config, world_dir: &Path, reporter: &Reporter) -> Result<Prov
 }
 
 fn random_password() -> String {
-    use rand::RngCore;
+    use rand::Rng;
     let mut bytes = [0u8; 18];
     rand::rng().fill_bytes(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -1362,7 +1360,9 @@ pub(crate) fn stop_leftover_server(world_dir: &Path) {
 
 fn arnis_running(pid: u32) -> bool {
     let pid = sysinfo::Pid::from_u32(pid);
-    let mut sys = sysinfo::System::new();
+    let Ok(mut sys) = sysinfo::System::new() else {
+        return false;
+    };
     sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
     sys.process(pid)
         .is_some_and(|p| p.name().to_string_lossy().to_lowercase().contains("arnis"))

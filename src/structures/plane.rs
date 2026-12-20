@@ -10,7 +10,7 @@ use crate::deterministic_rng::element_rng;
 use crate::osm_parser::ProcessedElement;
 use crate::world_editor::WorldEditor;
 use colored::Colorize;
-use rand::Rng;
+use rand::RngExt;
 use std::collections::HashMap;
 
 use super::schematic::{place_structure_yaw, ColumnSchematic};

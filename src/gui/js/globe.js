@@ -115,6 +115,25 @@
     };
   }
 
+  // The camera's right, up and back, turned the way MapLibre turns it: roll, pitch, bearing, then the centre.
+  function cameraAxes(map) {
+    const c = map.getCenter();
+    const turns = [
+      ['z', -(map.getRoll ? map.getRoll() : 0) * RAD],
+      ['x', map.getPitch() * RAD],
+      ['z', -map.getBearing() * RAD],
+      ['x', -c.lat * RAD],
+      ['y', c.lng * RAD],
+    ];
+    const turn = (v) => turns.reduce(([x, y, z], [axis, a]) => {
+      const s = Math.sin(a), k = Math.cos(a);
+      if (axis === 'x') return [x, y * k - z * s, y * s + z * k];
+      if (axis === 'y') return [z * s + x * k, y, z * k - x * s];
+      return [x * k - y * s, x * s + y * k, z];
+    }, v);
+    return { right: turn([1, 0, 0]), up: turn([0, 1, 0]), back: turn([0, 0, 1]) };
+  }
+
   // The light position that puts the atmosphere's sun at `sun` (the atmosphere negates it).
   function lightPosition(sun) {
     const s = sphereVector(sun.lat, sun.lng);
@@ -125,7 +144,7 @@
 
   // Off Earth the light is a photographer's: from the upper left, a little in front.
   function studioSun(view) {
-    const v = [0, 1, 2].map((i) => view.out[i] * 0.8 - view.right[i] * 0.48 + view.up[i] * 0.42);
+    const v = [0, 1, 2].map((i) => view.back[i] * 0.8 - view.right[i] * 0.48 + view.up[i] * 0.42);
     const n = Math.hypot(v[0], v[1], v[2]);
     return [v[0] / n, v[1] / n, v[2] / n];
   }
@@ -823,13 +842,22 @@ void main() {
     };
     map.on('style.load', addSurface);
 
-    g.view = () => { const c = map.getCenter(); return viewBasis(c.lat, c.lng); };
-    g.cameraDistance = () => {
+    // The camera in globe radii, from MapLibre so a tilted or turned view still lines up.
+    g.camera = () => {
+      const t = map.transform;
+      const p = t && t.isGlobeRendering && t.cameraPosition;
+      if (p && Math.hypot(p[0], p[1], p[2]) > 1) return [p[0], p[1], p[2]];
       const c = map.getCenter();
       const h = map.getCanvas().clientHeight || 600;
       const camPx = (0.5 * h) / Math.tan((map.transform.fov * RAD) / 2);
       const radiusPx = (512 * Math.pow(2, map.getZoom())) / (2 * Math.PI) / Math.max(0.05, Math.cos(c.lat * RAD));
-      return 1 + camPx / radiusPx;
+      return sphereVector(c.lat, c.lng).map((v) => v * (1 + camPx / radiusPx));
+    };
+    g.cameraDistance = () => Math.hypot(...g.camera());
+    // Out from the globe to the camera; right, up and back are the camera's own axes.
+    g.view = () => {
+      const p = g.camera(), d = Math.hypot(...p);
+      return { out: p.map((v) => v / d), ...cameraAxes(map) };
     };
     g.assetArrived = (body, key) => { g.arrived[body + ':' + key] = true; };
     g.hoverFx = {};
@@ -953,12 +981,12 @@ void main() {
   // The globe's outline on screen, from points on its limb.
   function limbCircle(g) {
     const map = g.map;
-    const c = map.getCenter();
-    const limb = Math.acos(1 / g.cameraDistance()) * 0.995;
+    const cam = g.camera();
+    const limb = Math.acos(1 / Math.hypot(...cam)) * 0.995;
+    const p1 = Math.asin(clamp(cam[1] / Math.hypot(...cam), -1, 1)), l1 = Math.atan2(cam[0], cam[2]);
     const pts = [];
     for (let i = 0; i < 48; i++) {
       const b = (i / 48) * Math.PI * 2;
-      const p1 = c.lat * RAD, l1 = c.lng * RAD;
       const p2 = Math.asin(Math.sin(p1) * Math.cos(limb) + Math.cos(p1) * Math.sin(limb) * Math.cos(b));
       const l2 = l1 + Math.atan2(Math.sin(b) * Math.sin(limb) * Math.cos(p1), Math.cos(limb) - Math.sin(p1) * Math.sin(p2));
       const ll = [wrapLng(l2 / RAD), p2 / RAD];
@@ -998,7 +1026,7 @@ void main() {
     const sun = earth ? sphereVector(g.sun.lat, g.sun.lng) : studioSun(view);
 
     if (fade > 0 && r > 4 && leaving > 0) {
-      if (earth) drawSunGlare(ctx, g, view, sun, cx, cy, h, fade * leaving);
+      if (earth) drawSunGlare(ctx, g, view, sun, h, fade * leaving);
       drawHalo(ctx, g.body, pts, sun, cx, cy, r, fade * leaving);
       if (earth) {
         // The Moon in its real direction, size against the Earth and phase, but much closer.
@@ -1010,14 +1038,14 @@ void main() {
         // Behind the Earth it may slip behind the limb; on this side it stays clear of the globe.
         // Almost straight in front, its direction on screen would spin with every small turn of
         // the globe, so there it leans towards the upper right.
-        if (dot(m, view.out) > 0) {
+        if (dot(m, view.back) > 0) {
           const pull = clamp(1 - Math.hypot(sx, sy) / 0.35, 0, 1);
           sx += 0.7 * pull;
           sy += 0.7 * pull;
           reach = Math.max(reach, r + mr * 2.5);
         }
         // Close behind the Earth it stays where it is, half hidden; elsewhere it stays in view.
-        const spot = glide(g, 'moon', dot(m, view.out) <= 0 && reach < r + mr * 2
+        const spot = glide(g, 'moon', dot(m, view.back) <= 0 && reach < r + mr * 2
           ? { x: cx + (sx / (Math.hypot(sx, sy) || 1)) * reach, y: cy - (sy / (Math.hypot(sx, sy) || 1)) * reach }
           : beside(w, h, cx, cy, r, Math.atan2(-sy, sx), reach, mr, opts.insets && opts.insets(), g.besideMemo.moon));
         const mx = spot.x, my = spot.y;
@@ -1230,12 +1258,14 @@ void main() {
   }
 
   // The sun just behind the Earth: a white core and a warm bloom, cut by the globe.
-  function drawSunGlare(ctx, g, view, sun, cx, cy, h, alpha) {
-    const forward = -dot(sun, view.out);
+  function drawSunGlare(ctx, g, view, sun, h, alpha) {
+    const forward = -dot(sun, view.back);
     if (forward <= 0.2) return;
     const focal = (h / 2) / Math.tan((g.map.transform.fov * RAD) / 2);
-    const x = cx + (dot(sun, view.right) / forward) * focal;
-    const y = cy - (dot(sun, view.up) / forward) * focal;
+    // Seen from where the camera looks, which is the disc's middle only when it looks straight down.
+    const eye = g.map.project(g.map.getCenter());
+    const x = eye.x + (dot(sun, view.right) / forward) * focal;
+    const y = eye.y - (dot(sun, view.up) / forward) * focal;
     const a = alpha * clamp((forward - 0.2) / 0.3, 0, 1);
     const bloom = ctx.createRadialGradient(x, y, 0, x, y, 220);
     bloom.addColorStop(0, `rgba(255,250,235,${0.95 * a})`);
