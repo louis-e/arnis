@@ -154,7 +154,38 @@ pub(super) fn home(c: &mut Canvas, zone: u16, ctx: &FloorCtx, storey: Storey) {
             return;
         }
     }
+    if !ctx.flats {
+        if let Some(row) = split_row(c, zone) {
+            for house in row {
+                dwelling(c, house, ctx, storey);
+            }
+            return;
+        }
+    }
     dwelling(c, zone, ctx, storey);
+}
+
+/// A long thin house, such as a terrace mapped as one outline, as houses side by side
+/// across its length, each wall missing the doorways and the ladder.
+fn split_row(c: &mut Canvas, zone: u16) -> Option<Vec<u16>> {
+    let b = c.bounds(zone)?;
+    let g = Frame::new(b, if b.long_x() { (0, 1) } else { (1, 0) });
+    let (a0, a1, v0, v1) = extent(c, zone, &g)?;
+    let across = a1 - a0 + 1;
+    let deep = v1 - v0 + 1;
+    if across < 18 || across * 2 < deep * 5 {
+        return None;
+    }
+    let count = ((across + 1) / 11).max(2);
+    for shift in [0, 1, -1, 2, -2] {
+        let cuts: Vec<i32> = (1..count)
+            .map(|k| a0 + k * (across + 1) / count - 1 + shift)
+            .collect();
+        if let Some(houses) = c.split_strip(zone, &g, v0 - 1, &cuts) {
+            return Some(houses);
+        }
+    }
+    None
 }
 
 /// Flats off one corridor along the block, or both sides of it in a deep block.
@@ -241,7 +272,10 @@ fn dwelling(c: &mut Canvas, zone: u16, ctx: &FloorCtx, storey: Storey) {
     }
     c.focus(zone);
     match storey {
-        Storey::Night if rooms.is_empty() => bedroom(c, zone, &style, ctx, true, style.carpets[0]),
+        // A storey too narrow for a bedroom of its own sleeps on the landing.
+        Storey::Night if !has(Room::Bedroom) && !has(Room::Child) => {
+            bedroom(c, zone, &style, ctx, true, style.carpets[0])
+        }
         Storey::Night => hall(c, zone, &style),
         _ => living(c, zone, &style, ctx, kitchenette, sleeper),
     }
@@ -302,7 +336,8 @@ fn carve(c: &mut Canvas, zone: u16, f: &Frame, storey: Storey, ctx: &FloorCtx) -
             Room::Study,
         ],
     };
-    let area = room_floor(c, zone).len() as i32;
+    let floor = room_floor(c, zone);
+    let area = floor.len() as i32;
     // Rooms the floor affords, besides the living room or landing.
     let afford = match storey {
         Storey::Whole => match area {
@@ -390,9 +425,30 @@ fn carve(c: &mut Canvas, zone: u16, f: &Frame, storey: Storey, ctx: &FloorCtx) -
                     break;
                 }
             }
+            // A wide strip takes more rooms rather than a few huge ones.
+            let filler = if storey == Storey::Day {
+                Room::Study
+            } else {
+                Room::Child
+            };
+            while rooms.len() < 6 && spare > filler.widths().0 {
+                rooms.push(filler);
+                widths.push(filler.widths().0);
+                spare -= filler.widths().0 + 1;
+            }
+            // What is left is spread over the rooms, the bathroom aside.
+            let wide: Vec<usize> = (0..rooms.len())
+                .filter(|&i| rooms[i] != Room::Bath)
+                .collect();
+            let spread = if wide.is_empty() {
+                (0..rooms.len()).collect()
+            } else {
+                wide
+            };
+            for i in 0..spare.max(0) as usize {
+                widths[spread[i % spread.len()]] += 1;
+            }
             let last = widths.len() - 1;
-            let wide = if rooms[0] == Room::Bath { last } else { 0 };
-            widths[wide] += spare.max(0);
             let mut cuts = Vec::new();
             let mut at = a0;
             for w in &widths[..last] {
@@ -409,6 +465,24 @@ fn carve(c: &mut Canvas, zone: u16, f: &Frame, storey: Storey, ctx: &FloorCtx) -
                 let hub = hub_want + shift;
                 let strip = deep - hub - 1;
                 if hub < hub_least || strip < strip_least {
+                    continue;
+                }
+                let v_wall = b0 + hub;
+                // The way in stays in the living room or landing.
+                if c.entry(zone)
+                    .is_some_and(|e| g.local(e.cell.0, e.cell.1).1 > v_wall)
+                {
+                    continue;
+                }
+                // Every room gets floor of its own, which a slanting outline may deny.
+                let mut floor_of = vec![0; cuts.len() + 1];
+                for &(x, z) in &floor {
+                    let (u, v) = g.local(x, z);
+                    if v > v_wall && !cuts.contains(&u) {
+                        floor_of[cuts.iter().filter(|&&cut| cut < u).count()] += 1;
+                    }
+                }
+                if floor_of.iter().any(|&n| n < 4) {
                     continue;
                 }
                 // The side away from the door, then the back, then the other side.
@@ -431,11 +505,17 @@ fn carve(c: &mut Canvas, zone: u16, f: &Frame, storey: Storey, ctx: &FloorCtx) -
                     .count() as i32;
                 // A living room only three rows deep across the whole home is a corridor.
                 let shallow = storey != Storey::Night && hub < 4 && across > 2 * hub + 2;
+                // Upstairs in a house the bedrooms come first.
+                let sleepless = storey == Storey::Night
+                    && !rooms
+                        .iter()
+                        .any(|&r| matches!(r, Room::Bedroom | Room::Child));
                 let score = rooms.len() as i32 * 100 - squeezed * 40 - shift.abs() * 10
                     + side_pref * 3
                     - (strip - 4).abs()
-                    - if shallow { 60 } else { 0 };
-                plans.push((score, g, b0 + hub, rooms.clone(), cuts.clone()));
+                    - if shallow { 60 } else { 0 }
+                    - if sleepless { 70 } else { 0 };
+                plans.push((score, g, v_wall, rooms.clone(), cuts.clone()));
             }
         }
     }
@@ -703,11 +783,17 @@ fn ceiling_lamp(c: &mut Canvas, zone: u16) {
     if floor.is_empty() {
         return;
     }
-    let n = floor.len() as i32;
-    let (sx, sz) = floor.iter().fold((0, 0), |a, p| (a.0 + p.0, a.1 + p.1));
+    // Summed wide, as far from the origin the coordinates add up past an i32.
+    let n = floor.len() as i64;
+    let (sx, sz) = floor
+        .iter()
+        .fold((0i64, 0i64), |a, p| (a.0 + p.0 as i64, a.1 + p.1 as i64));
     let (mx, mz) = (sx * 2 / n, sz * 2 / n);
     let mut spots = floor;
-    spots.sort_by_key(|&(x, z)| ((2 * x - mx).pow(2) + (2 * z - mz).pow(2), x, z));
+    spots.sort_by_key(|&(x, z)| {
+        let (dx, dz) = (2 * x as i64 - mx, 2 * z as i64 - mz);
+        (dx * dx + dz * dz, x, z)
+    });
     for (x, z) in spots.into_iter().take(4) {
         if c.hang(x, z, hanging_lantern()) {
             return;

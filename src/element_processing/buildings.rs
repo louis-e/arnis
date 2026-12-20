@@ -18408,6 +18408,21 @@ fn generate_hospital_helipad(
     }
 }
 
+/// Whether the floor area takes in the outline the walls stand on, or only what lies
+/// inside it. From the outline alone, so every tile drawing the building agrees.
+fn walls_on_outline(nodes: &[ProcessedNode], floor_area: &[(i32, i32)]) -> bool {
+    let floor: FnvHashSet<(i32, i32)> = floor_area.iter().copied().collect();
+    let (mut on, mut off) = (0usize, 0usize);
+    for cell in building_inset::ring_cells(nodes) {
+        if floor.contains(&cell) {
+            on += 1;
+        } else {
+            off += 1;
+        }
+    }
+    on >= off
+}
+
 /// Generates floors and ceilings for the building interior
 #[allow(clippy::too_many_arguments)]
 fn generate_floors_and_ceilings(
@@ -21250,6 +21265,7 @@ pub fn generate_buildings(
                     outdoor_from: config.ground_floor_top() + 1,
                     flats: holds_flats(building_type),
                     ground_level: config.is_ground_level,
+                    walls_on_outline: walls_on_outline(&element.nodes, &cached_floor_area),
                 },
             );
         }

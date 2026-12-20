@@ -182,6 +182,8 @@ pub(super) struct Canvas<'e, 'w> {
     by_zone: RefCell<FnvHashMap<u16, Vec<(i32, i32)>>>,
     /// The outer wall stands on the outline's own cells, rather than round them.
     edge_walls: bool,
+    /// The ladder's cell, kept open to climb through from below.
+    shaft: Option<(i32, i32)>,
 }
 
 impl<'e, 'w> Canvas<'e, 'w> {
@@ -193,6 +195,7 @@ impl<'e, 'w> Canvas<'e, 'w> {
         top: i32,
         partition: Block,
         skip: &dyn Fn(i32, i32) -> bool,
+        edge_walls: bool,
     ) -> Self {
         let min_x = footprint.iter().map(|c| c.0).min().unwrap_or(0);
         let max_x = footprint.iter().map(|c| c.0).max().unwrap_or(-1);
@@ -214,27 +217,6 @@ impl<'e, 'w> Canvas<'e, 'w> {
             };
             zones[i] = 1;
         }
-        // Whether the outline's cells hold the outer wall, judged on the cells this
-        // editor holds, so a tile seeing part of the building judges as the whole would.
-        let in_storey = |x: i32, z: i32| {
-            let (dx, dz) = (x - min_x, z - min_z);
-            dx >= 0 && dz >= 0 && dx < w && dz < h && cells[(dz * w + dx) as usize] != Cell::Out
-        };
-        let (mut walled, mut open) = (0, 0);
-        for &(x, z) in footprint {
-            if !in_storey(x, z)
-                || !editor.in_bounds(x, z)
-                || DIRS.iter().all(|&(dx, dz)| in_storey(x + dx, z + dz))
-            {
-                continue;
-            }
-            if cells[((z - min_z) * w + (x - min_x)) as usize] == Cell::Solid {
-                walled += 1;
-            } else {
-                open += 1;
-            }
-        }
-        let edge_walls = walled >= open;
         Self {
             editor,
             min_x,
@@ -254,7 +236,14 @@ impl<'e, 'w> Canvas<'e, 'w> {
             starts: Vec::new(),
             by_zone: RefCell::new(FnvHashMap::default()),
             edge_walls,
+            shaft: None,
         }
+    }
+
+    /// The ladder's cell, which nothing may cover.
+    pub fn set_shaft(&mut self, cell: (i32, i32)) {
+        self.shaft = Some(cell);
+        self.keep(cell.0, cell.1);
     }
 
     /// A cell people reach the storey from.
@@ -533,8 +522,15 @@ impl<'e, 'w> Canvas<'e, 'w> {
             Cell::Free | Cell::Used | Cell::Keep if dy != 1 => {}
             _ => return false,
         }
-        self.editor
-            .set_block_with_properties_absolute(block, x, self.floor_y + dy, z, None, None);
+        // Hidden light hung under the ceiling gives way to what stands there.
+        self.editor.set_block_with_properties_absolute(
+            block,
+            x,
+            self.floor_y + dy,
+            z,
+            Some(&[LIGHT]),
+            None,
+        );
         true
     }
 
@@ -675,7 +671,7 @@ impl<'e, 'w> Canvas<'e, 'w> {
         self.built.insert((x, z));
         for y in self.floor_y + 1..=self.top {
             self.editor
-                .set_block_absolute(self.partition, x, y, z, None, None);
+                .set_block_absolute(self.partition, x, y, z, Some(&[LIGHT]), None);
         }
         self.set_cell(x, z, Cell::Solid);
     }
@@ -695,21 +691,27 @@ impl<'e, 'w> Canvas<'e, 'w> {
             DARK_OAK_DOOR_UPPER,
             &[("half", "upper"), ("facing", facing), ("hinge", "left")],
         );
-        self.editor
-            .set_block_with_properties_absolute(lower, x, self.floor_y + 1, z, None, None);
+        self.editor.set_block_with_properties_absolute(
+            lower,
+            x,
+            self.floor_y + 1,
+            z,
+            Some(&[LIGHT]),
+            None,
+        );
         if self.headroom() >= 2 {
             self.editor.set_block_with_properties_absolute(
                 upper,
                 x,
                 self.floor_y + 2,
                 z,
-                None,
+                Some(&[LIGHT]),
                 None,
             );
         }
         for y in self.floor_y + 3..=self.top {
             self.editor
-                .set_block_absolute(self.partition, x, y, z, None, None);
+                .set_block_absolute(self.partition, x, y, z, Some(&[LIGHT]), None);
         }
         self.set_cell(x, z, Cell::Door);
         self.keep(x + across.0, z + across.1);
@@ -855,7 +857,10 @@ impl<'e, 'w> Canvas<'e, 'w> {
 
     /// Lays a carpet or another flat block on a walkable cell, leaving it walkable.
     pub fn cover(&mut self, x: i32, z: i32, block: Block) -> bool {
-        if !self.in_focus(x, z) || !matches!(self.cell(x, z), Cell::Free | Cell::Keep) {
+        if !self.in_focus(x, z)
+            || !matches!(self.cell(x, z), Cell::Free | Cell::Keep)
+            || self.shaft == Some((x, z))
+        {
             return false;
         }
         self.editor
@@ -1466,6 +1471,36 @@ mod tests {
             let (x1, z1) = f.world(0, 1);
             assert_eq!((x1 - x0, z1 - z0), n);
         }
+    }
+
+    /// Homes hang hidden light under the ceiling before their walls go up; walls,
+    /// doors and furniture take its place instead of stopping short of it.
+    #[test]
+    fn walls_doors_and_furniture_replace_hidden_light() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_test_support::test_editor;
+        let xz = XZBBox::rect_from_xz_lengths(20.0, 20.0).unwrap();
+        let mut editor = test_editor(&xz);
+        for (x, z) in [(5, 3), (6, 6), (3, 8)] {
+            editor.set_block_absolute(LIGHT, x, 4, z, None, None);
+        }
+        let footprint: Vec<(i32, i32)> =
+            (1..10).flat_map(|x| (1..10).map(move |z| (x, z))).collect();
+        let mut c = Canvas::new(
+            &mut editor,
+            &footprint,
+            0,
+            4,
+            STONE_BRICKS,
+            &|_, _| false,
+            false,
+        );
+        c.partition(5, 3);
+        c.door(6, 6, (1, 0));
+        c.put(3, 4, 8, BARREL);
+        assert_eq!(c.editor.get_block_absolute(5, 4, 3), Some(STONE_BRICKS));
+        assert_eq!(c.editor.get_block_absolute(6, 4, 6), Some(STONE_BRICKS));
+        assert_eq!(c.editor.get_block_absolute(3, 4, 8), Some(BARREL));
     }
 
     #[test]
