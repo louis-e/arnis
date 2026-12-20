@@ -247,12 +247,17 @@ fn pole_height(tags: &HashMap<String, String>) -> i32 {
         .clamp(6, 15)
 }
 
-/// Where a line's wires meet a support: how high over its foot, and how far either side
-/// of the middle wire the outer two hang.
+/// How far a pole's crossarm reaches either side of it, to the insulators at its ends.
+const POLE_ARM: i32 = 2;
+
+/// Where a line's wires meet a support: how high over its foot, how far either side of
+/// the middle wire the outer two of a 3-phase bundle hang, and whether it is a tower,
+/// which always carries the bundle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Mount {
     height: i32,
     spread: i32,
+    tower: bool,
 }
 
 /// The mount of a pole (on its crossarm) or a tower (just under the insulators hanging
@@ -261,11 +266,13 @@ fn support_mount(tags: &HashMap<String, String>) -> Option<Mount> {
     match tags.get("power").map(String::as_str) {
         Some("pole") => Some(Mount {
             height: pole_height(tags),
-            spread: 1,
+            spread: POLE_ARM,
+            tower: false,
         }),
         Some("tower") => Some(Mount {
             height: tower_height(tags) - TOWER_ARM_DROP - 2,
             spread: TOWER_ARM,
+            tower: true,
         }),
         _ => None,
     }
@@ -503,7 +510,7 @@ fn generate_power_pole_impl(
     // Cross-arm at top (perpendicular beam for wires), level with the pole's top however
     // the ground under its ends falls.
     let top = editor.get_ground_level(x, z) + height;
-    let arm_length = 2;
+    let arm_length = POLE_ARM;
     for dx in -arm_length..=arm_length {
         editor.set_block_absolute(OAK_FENCE, x + dx, top, z, None, None);
     }
@@ -550,15 +557,16 @@ fn generate_power_line(editor: &mut WorldEditor, way: &ProcessedWay) {
         .unwrap_or(Mount {
             height: base_height,
             spread: 1,
+            tower: false,
         });
     let mount = |n: &ProcessedNode| support_mount(&n.tags).unwrap_or(line_mount);
-    // The 3-phase bundle: high voltage, or carried on towers.
-    let three_phase = base_height >= 18 || line_mount.spread > 1;
 
     for i in 1..way.nodes.len() {
         let start = &way.nodes[i - 1];
         let end = &way.nodes[i];
         let (start_mount, end_mount) = (mount(start), mount(end));
+        // The 3-phase bundle: high voltage, or a span to or from a tower.
+        let three_phase = base_height >= 18 || start_mount.tower || end_mount.tower;
 
         let dx = (end.x - start.x) as f64;
         let dz = (end.z - start.z) as f64;
@@ -577,6 +585,28 @@ fn generate_power_line(editor: &mut WorldEditor, way: &ProcessedWay) {
 
         // Perpendicular unit of the bundle's outer wires.
         let side: (i32, i32) = if dx.abs() >= dz.abs() { (0, 1) } else { (1, 0) };
+        // A pole's crossarm runs along x: a bundle running along x gets an arm across it.
+        if three_phase && side == (0, 1) {
+            for (node, m) in [(start, start_mount), (end, end_mount)] {
+                if support_mount(&node.tags).is_some_and(|s| !s.tower) {
+                    let top = editor.get_ground_level(node.x, node.z) + m.height;
+                    for dz in [-m.spread, m.spread] {
+                        for step in 1..=dz.abs() {
+                            let z = node.z + step * dz.signum();
+                            editor.set_block_absolute(OAK_FENCE, node.x, top, z, None, None);
+                        }
+                        editor.set_block_absolute(
+                            END_ROD,
+                            node.x,
+                            top + 1,
+                            node.z + dz,
+                            None,
+                            None,
+                        );
+                    }
+                }
+            }
+        }
 
         let line_points = bresenham_line(start.x, 0, start.z, end.x, 0, end.z);
         let denom = (line_points.len().saturating_sub(1)).max(1) as f64;
@@ -749,6 +779,66 @@ mod line_tests {
         }
     }
 
+    // A 3-phase line on poles hangs its outer wires from the crossarm's end insulators,
+    // whichever way it runs; a line that moves onto towers keeps its bundle there.
+    #[test]
+    fn a_three_phase_bundle_meets_every_insulator() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 200.0).unwrap();
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor = WorldEditor::new(PathBuf::from("/dev/null/unused"), &xzbbox, llbbox);
+        // Along x, then along z.
+        let poles = [
+            node(1, 20, 30, &[("power", "pole")]),
+            node(2, 80, 30, &[("power", "pole")]),
+            node(3, 80, 90, &[("power", "pole")]),
+        ];
+        for p in &poles {
+            generate_power_pole_from_node(&mut editor, p);
+        }
+        generate_power_line(
+            &mut editor,
+            &line(poles.to_vec(), &[("power", "line"), ("voltage", "110000")]),
+        );
+        let near = |x: i32, y: i32, z: i32| {
+            (-1..=1).any(|dx| (-1..=1).any(|dz| wire(&editor, x + dx, y, z + dz)))
+        };
+        // The span along x leaves the first pole from insulators across the line.
+        for dz in [-POLE_ARM, POLE_ARM] {
+            assert!(editor.check_for_block_absolute(20, 11, 30 + dz, Some(&[END_ROD]), None));
+            assert!(
+                near(20, 10, 30 + dz),
+                "no wire at the insulator at z={}",
+                30 + dz
+            );
+        }
+        // The span along z leaves the corner pole from the crossarm's own insulators.
+        for dx in [-POLE_ARM, POLE_ARM] {
+            assert!(
+                near(80 + dx, 10, 31),
+                "no wire at the insulator at x={}",
+                80 + dx
+            );
+        }
+
+        // From a pole onto towers, no voltage: the tower spans carry the bundle.
+        let mut editor = WorldEditor::new(PathBuf::from("/dev/null/unused"), &xzbbox, llbbox);
+        let nodes = [
+            node(4, 20, 100, &[("power", "pole")]),
+            node(5, 80, 100, &[("power", "tower")]),
+            node(6, 160, 100, &[("power", "tower")]),
+        ];
+        generate_power_tower_from_node(&mut editor, &nodes[1]);
+        generate_power_tower_from_node(&mut editor, &nodes[2]);
+        generate_power_line(&mut editor, &line(nodes.to_vec(), &[("power", "line")]));
+        let wire_y = 25 - TOWER_ARM_DROP - 2;
+        for z in [100 - TOWER_ARM, 100 + TOWER_ARM] {
+            assert!(
+                [159, 161].iter().any(|&x| wire(&editor, x, wire_y, z)),
+                "no wire under the insulator at z={z}"
+            );
+        }
+    }
+
     // On a slope the crossarm and the tower's arms stayed on the ground under each block,
     // so their ends stood off the pole and out of the wires' way.
     #[test]
@@ -811,7 +901,8 @@ mod line_tests {
             support_mount(&tags(&[("power", "pole")])),
             Some(Mount {
                 height: 10,
-                spread: 1
+                spread: POLE_ARM,
+                tower: false
             })
         );
         assert_eq!(
