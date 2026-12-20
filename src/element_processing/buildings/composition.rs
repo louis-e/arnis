@@ -431,6 +431,7 @@ mod tests {
             streets: None,
             eras: None,
             row_runs: crate::element_processing::buildings::no_row_runs(),
+            bridge_decks: None,
         };
         let xs = way.nodes.iter().map(|n| n.x);
         let zs = way.nodes.iter().map(|n| n.z);

@@ -65,10 +65,12 @@ pub fn apply(
             continue;
         };
         let t = &way.tags;
+        // A bridge support stands up to its deck; the laser over it sees the road.
         if !t.contains_key("building")
             || t.contains_key("height")
             || t.contains_key("building:levels")
             || t.contains_key("building:part")
+            || crate::element_processing::bridge_supports::is_bridge_support(t)
         {
             continue;
         }
@@ -507,6 +509,19 @@ mod tests {
         assert_eq!(apply_deferred(&mut els, deferred), 1);
         // That lower part is a wing of a fifth of it: the tower is its main part.
         assert_eq!(tagged(&els).as_deref(), Some("51.0"));
+    }
+
+    #[test]
+    fn a_bridge_support_takes_no_height_from_the_laser() {
+        // The laser over a pier sees the deck on it, not the pier.
+        let (ground, mut way, xzbbox) = roof(150);
+        way.tags.insert("building".into(), "yes".into());
+        way.tags.insert("bridge:support".into(), "pier".into());
+        let mut els = vec![ProcessedElement::Way(way)];
+        let (filled, deferred) = apply(&mut els, &ground, &xzbbox, 1.0);
+        assert_eq!((filled, deferred.len()), (0, 0));
+        assert!(!els[0].tags().contains_key("height"));
+        assert!(!els[0].tags().contains_key("building:levels"));
     }
 
     #[test]

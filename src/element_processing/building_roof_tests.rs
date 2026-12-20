@@ -398,6 +398,7 @@ mod slopes {
             row_runs: crate::element_processing::buildings::no_row_runs(),
             streets: None,
             eras: None,
+            bridge_decks: None,
         };
         generate_buildings(&mut editor, &way, &args, None, None, &ctx, way.id);
         editor

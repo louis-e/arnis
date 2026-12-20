@@ -391,6 +391,8 @@ pub struct BuildingContext<'a> {
     pub streets: Option<&'a StreetRanks>,
     /// Eras of the dated buildings around, for the undated ones.
     pub eras: Option<&'a crate::element_processing::building_eras::EraIndex>,
+    /// Bridge decks, which a mapped bridge support stands up to and leaves clear.
+    pub bridge_decks: Option<&'a crate::element_processing::bridges::BridgeSurfaceMap>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -1180,6 +1182,7 @@ mod tests {
                 interior_uses: InteriorUseIndex::empty(),
                 streets: None,
                 eras: None,
+                bridge_decks: None,
             }
         }
     }

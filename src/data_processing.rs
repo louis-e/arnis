@@ -266,6 +266,7 @@ fn building_context<'a>(
     relation_part_groups: &'a RelationPartGroups,
     neighbours: &'a buildings::Neighbours,
     interior_uses: &'a InteriorUseIndex,
+    bridge_decks: &'a bridges::BridgeSurfaceMap,
 ) -> BuildingContext<'a> {
     BuildingContext {
         flood_fill_cache,
@@ -282,6 +283,7 @@ fn building_context<'a>(
         interior_uses,
         streets: neighbours.streets.as_ref(),
         eras: neighbours.eras.as_ref(),
+        bridge_decks: Some(bridge_decks),
     }
 }
 
@@ -439,6 +441,7 @@ fn process_element(
                     relation_part_groups,
                     neighbours,
                     interior_uses,
+                    bridge_surface,
                 );
                 editor.set_relief_guard(true);
                 let anchor =
@@ -815,6 +818,7 @@ fn process_element(
                     relation_part_groups,
                     neighbours,
                     interior_uses,
+                    bridge_surface,
                 );
                 editor.set_relief_guard(true);
                 buildings::generate_building_from_relation(editor, rel, args, &ctx, xzbbox);
@@ -2811,6 +2815,7 @@ pub fn generate_world_with_options(
                             &relation_parts,
                             &neighbours,
                             &interior_uses,
+                            &bridge_surface,
                         );
                         mark_replaced_building(
                             &mut tile_editor,
@@ -3278,6 +3283,7 @@ pub fn generate_world_with_options(
                         &relation_parts,
                         &neighbours,
                         &interior_uses,
+                        &bridge_surface,
                     );
                     mark_replaced_building(
                         &mut editor,

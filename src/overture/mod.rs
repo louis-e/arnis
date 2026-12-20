@@ -341,10 +341,12 @@ impl OvertureHints {
 /// A building without a vertical tag of its own.
 fn takes_hint(tags: &HashMap<String, String>) -> bool {
     // Only buildings; Overture's building theme has no other feature type.
-    // Any existing vertical tag means OSM already knows better.
+    // Any existing vertical tag means OSM already knows better. A bridge support
+    // stands up to its deck instead: a height read off the top would be the road's.
     (tags.contains_key("building") || tags.contains_key("building:part"))
         && !tags.contains_key("height")
         && !tags.contains_key("building:levels")
+        && !crate::element_processing::bridge_supports::is_bridge_support(tags)
 }
 
 /// Whether `hint` would stand an outline kept beside its parts about as tall as them.
@@ -2731,6 +2733,20 @@ mod tests {
         // Built at four metres a storey on a raised ground floor, 28 floors make 114 m.
         assert!(!fill_tags(&floors(28), &mut outline()));
         assert!(fill_tags(&floors(20), &mut outline()));
+    }
+
+    #[test]
+    fn a_bridge_support_takes_no_hint() {
+        let hint = OsmAttributeHint {
+            height_m: Some(24.0),
+            num_floors: None,
+        };
+        let mut pier: HashMap<String, String> = [("building", "yes"), ("bridge:support", "pier")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert!(!fill_tags(&hint, &mut pier));
+        assert!(!pier.contains_key("height"));
     }
 
     #[test]
