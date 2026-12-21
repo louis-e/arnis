@@ -1368,6 +1368,7 @@ pub fn parse_osm_data(
     // Both are added once the source tags are filtered, which drops every arnis: key.
     let inheritance =
         PartInheritance::new(&data.ways, &data.relations, &part_groups, &relation_parts);
+    let model_parts = model_parts(&data.ways, &data.relations, &part_groups, &relation_parts);
     let piste_routes = piste_route_tags(&data.relations);
     let parts_tops = lower_outlines_under_parts(
         &mut data.ways,
@@ -1569,7 +1570,7 @@ pub fn parse_osm_data(
                 processed
                     .tags
                     .extend(crate::models_3d::footprint_tag(whole.iter()));
-                let outline = crate::models_3d::footprint::outline_tag(vec![whole]);
+                let outline = crate::models_3d::footprint::outline_tag(vec![whole], Vec::new());
                 processed.tags.extend(outline);
             }
         }
@@ -1777,7 +1778,18 @@ pub fn parse_osm_data(
                 &ways_map,
             ));
             let mut tags = tags.clone();
-            if projection.model_footprints && crate::models_3d::may_replace(&tags) {
+            // The members of a cut building keep only what the area holds of them.
+            let cut_building = !keep_unclipped
+                && crate::models_3d::may_be_hidden(&tags)
+                && element.members.iter().zip(&roles).any(|(m, role)| {
+                    let way = ways_map.get(&m.r#ref).filter(|_| role.is_some());
+                    way.is_some_and(|w| {
+                        let mut nodes = w.nodes.iter();
+                        nodes.any(|n| !clip_bbox.contains(&XZPoint::new(n.x, n.z)))
+                    })
+                });
+            if projection.model_footprints && (cut_building || crate::models_3d::may_replace(&tags))
+            {
                 let whole = element
                     .members
                     .iter()
@@ -1819,6 +1831,21 @@ pub fn parse_osm_data(
             lot_aisles,
             &ways_map,
         );
+    }
+
+    if !model_parts.is_empty() {
+        let part_of = crate::models_3d::footprint::PART_OF_TAG;
+        for e in &mut processed_elements {
+            let Some(keys) = model_parts.get(&(e.kind(), e.id())) else {
+                continue;
+            };
+            let tags = match e {
+                ProcessedElement::Way(w) => &mut w.tags,
+                ProcessedElement::Relation(r) => &mut r.tags,
+                ProcessedElement::Node(_) => continue,
+            };
+            tags.insert(part_of.to_string(), keys.clone());
+        }
     }
 
     emit_gui_progress_update(18.5, "");
@@ -2021,7 +2048,7 @@ fn row_spans(ring: &[(f64, f64)], lat: f64, crossings: &mut Vec<f64>, out: &mut 
 }
 
 /// Sorts stretches west to east and joins those that touch or overlap.
-fn merge_spans(spans: &mut Vec<(f64, f64)>) {
+pub(crate) fn merge_spans(spans: &mut Vec<(f64, f64)>) {
     spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     spans.dedup_by(|next, kept| {
         let joins = next.0 <= kept.1;
@@ -2033,7 +2060,7 @@ fn merge_spans(spans: &mut Vec<(f64, f64)>) {
 }
 
 /// Length two sorted, merged sets of stretches share.
-fn overlap(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
+pub(crate) fn overlap(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
     let (mut i, mut j, mut shared) = (0, 0, 0.0);
     while i < a.len() && j < b.len() {
         let (w, e) = (a[i].0.max(b[j].0), a[i].1.min(b[j].1));
@@ -3990,19 +4017,96 @@ fn whole_area_rings(
     }
 }
 
-/// The outline tag of a relation a 3D model may stand in for; none when an outer way is missing.
+/// The outline tag of a relation; none when an outer way is missing.
 fn model_outline(
     members: &[OsmMember],
     roles: &[Option<ProcessedMemberRole>],
     ways_map: &HashMap<u64, Arc<ProcessedWay>>,
 ) -> Option<(String, String)> {
-    let outers = members
-        .iter()
-        .zip(roles)
-        .filter(|(_, role)| **role == Some(ProcessedMemberRole::Outer))
-        .map(|(m, _)| ways_map.get(&m.r#ref).map(|w| w.nodes.clone()))
-        .collect::<Option<Vec<_>>>()?;
-    crate::models_3d::footprint::outline_tag(outers)
+    let ways = |wanted: ProcessedMemberRole| {
+        members
+            .iter()
+            .zip(roles)
+            .filter(move |(_, role)| **role == Some(wanted.clone()))
+            .map(|(m, _)| ways_map.get(&m.r#ref).map(|w| w.nodes.clone()))
+    };
+    let outers = ways(ProcessedMemberRole::Outer).collect::<Option<Vec<_>>>()?;
+    let inners = ways(ProcessedMemberRole::Inner).flatten().collect();
+    crate::models_3d::footprint::outline_tag(outers, inners)
+}
+
+/// `PART_OF_TAG` for every part of a building a 3D model may stand in for.
+fn model_parts(
+    ways: &[OsmElement],
+    relations: &[OsmElement],
+    part_groups: &PartGroups,
+    relation_parts: &RelationPartGroups,
+) -> HashMap<(&'static str, u64), String> {
+    let replaced = |e: &&OsmElement| e.tags.as_ref().is_some_and(crate::models_3d::may_replace);
+    let of_relation = |id: u64| group_key(RELATION_SEED_BIT | id);
+    // The landmarks each group of parts belongs to, and those a way or relation outlines.
+    let mut groups: HashMap<u64, HashSet<String>> = HashMap::new();
+    let mut outlines: HashMap<(&str, u64), HashSet<String>> = HashMap::new();
+    let outer = |m: &&OsmMember| {
+        ["outline", "outer"]
+            .iter()
+            .any(|r| m.role.trim().eq_ignore_ascii_case(r))
+    };
+    for w in ways.iter().filter(replaced) {
+        let key = format!("way/{}", w.id);
+        groups
+            .entry(group_key(w.id))
+            .or_default()
+            .insert(key.clone());
+        outlines.entry(("way", w.id)).or_default().insert(key);
+    }
+    for r in relations.iter().filter(replaced) {
+        let key = format!("relation/{}", r.id);
+        groups
+            .entry(of_relation(r.id))
+            .or_default()
+            .insert(key.clone());
+        outlines
+            .entry(("relation", r.id))
+            .or_default()
+            .insert(key.clone());
+        for m in r.members.iter().filter(outer) {
+            let of = outlines.entry((m.r#type.as_str(), m.r#ref)).or_default();
+            of.insert(key.clone());
+        }
+    }
+    if outlines.is_empty() {
+        return HashMap::new();
+    }
+    let building = |r: &&OsmElement| {
+        r.tags
+            .as_ref()
+            .and_then(|t| t.get("type"))
+            .is_some_and(|t| t == "building")
+    };
+    for r in relations.iter().filter(building) {
+        for m in r.members.iter().filter(outer) {
+            if let Some(keys) = outlines.get(&(m.r#type.as_str(), m.r#ref)) {
+                groups
+                    .entry(of_relation(r.id))
+                    .or_default()
+                    .extend(keys.iter().cloned());
+            }
+        }
+    }
+    let parts = part_groups.iter().map(|(&id, &seed)| (("way", id), seed));
+    parts
+        .chain(
+            relation_parts
+                .iter()
+                .map(|(&id, &seed)| (("relation", id), seed)),
+        )
+        .filter_map(|(part, seed)| {
+            let mut keys: Vec<String> = groups.get(&group_key(seed))?.iter().cloned().collect();
+            keys.sort_unstable();
+            Some((part, keys.join(" ")))
+        })
+        .collect()
 }
 
 const PRIORITY_ORDER: [&str; 6] = [
@@ -6216,6 +6320,116 @@ mod osm_xml_tests {
             );
             let found = crate::models_3d::three_dmr::prescan(&elements, &HashSet::new(), 0.0);
             assert_eq!(found.suppressed_ids, [("relation", 20), ("way", 12)].into());
+        }
+    }
+
+    /// Id, corners as (lat, lon) in hundred-thousandths of a degree, and tags.
+    type MappedWay<'a> = (u64, &'a [(i32, i32)], &'a str);
+
+    fn landmark_map(ways: &[MappedWay], relations: &str) -> OsmData {
+        let (mut nodes, mut lines) = (String::new(), String::new());
+        for (id, corners, tags) in ways {
+            lines += &format!("<way id=\"{id}\">");
+            for (i, (lat, lon)) in corners.iter().enumerate() {
+                let node = id * 100 + i as u64;
+                let (lat, lon) = (f64::from(*lat) / 1e5, f64::from(*lon) / 1e5);
+                nodes += &format!("<node id=\"{node}\" lat=\"{lat}\" lon=\"{lon}\"/>");
+                lines += &format!("<nd ref=\"{node}\"/>");
+            }
+            lines += &format!("<nd ref=\"{}\"/>{tags}</way>", id * 100);
+        }
+        parse(&format!(
+            "<osm version=\"0.6\">{nodes}{lines}{relations}</osm>"
+        ))
+        .0
+    }
+
+    const PART_TAG: &str = r#"<tag k="building:part" v="yes"/>"#;
+    const HOUSE_TAG: &str = r#"<tag k="building" v="yes"/>"#;
+
+    fn hidden_ids(data: OsmData, bbox: LLBBox, one_world: bool) -> Vec<(&'static str, u64)> {
+        let spec = crate::projection::ProjectionSpec {
+            kind: crate::projection::ProjectionKind::WebMercator,
+            origin: Some((0.0, 0.0)),
+            scale: 1.0,
+            clip_pad: if one_world {
+                crate::one_world::CLIP_PAD_BLOCKS
+            } else {
+                0
+            },
+            model_footprints: one_world,
+        };
+        let elements = parse_osm_data(data, bbox, false, &spec).0;
+        let found = crate::models_3d::three_dmr::prescan(&elements, &HashSet::new(), 0.0);
+        let mut ids: Vec<_> = found.suppressed_ids.into_iter().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    #[test]
+    fn a_landmarks_own_parts_are_hidden_however_far_they_overhang() {
+        // The landmark is turned; parts 2 and 3 lie mostly over its edge, house 4 as they do.
+        let turned = [(200, 100), (300, 200), (200, 300), (100, 200)];
+        let over = |lat: i32, lon: i32| {
+            [
+                (lat, lon),
+                (lat, lon + 50),
+                (lat + 50, lon + 50),
+                (lat + 50, lon),
+            ]
+        };
+        let landmark = r#"<tag k="building" v="yes"/><tag k="3dmr" v="42"/>"#;
+        let ways: [MappedWay; 4] = [
+            (1, &turned, landmark),
+            (2, &over(110, 110), PART_TAG),
+            (3, &over(240, 110), ""),
+            (4, &over(110, 240), HOUSE_TAG),
+        ];
+        let relations = r#"
+          <relation id="9"><member type="way" ref="3" role="outer"/>
+            <tag k="type" v="multipolygon"/><tag k="building:part" v="yes"/></relation>
+          <relation id="10"><member type="way" ref="1" role="outline"/>
+            <member type="way" ref="2" role="part"/><member type="relation" ref="9" role="part"/>
+            <tag k="type" v="building"/></relation>"#;
+        let bbox = LLBBox::new(0.0, 0.0, 0.004, 0.004).unwrap();
+        let hidden = hidden_ids(landmark_map(&ways, relations), bbox, false);
+        assert_eq!(hidden, [("relation", 9), ("way", 1), ("way", 2)]);
+    }
+
+    #[test]
+    fn two_one_world_areas_weigh_a_cut_building_relation_alike() {
+        // Neighbour relation 9 reaches far west; what the east area keeps of it is mostly on
+        // the landmark, the whole is not.
+        let ways: [MappedWay; 2] = [
+            (
+                1,
+                &[(200, -115), (300, -10), (200, 100), (100, -10)],
+                r#"<tag k="building" v="yes"/><tag k="3dmr" v="42"/>"#,
+            ),
+            (
+                2,
+                &[
+                    (190, -250),
+                    (190, -60),
+                    (200, -60),
+                    (201, -60),
+                    (202, -60),
+                    (203, -60),
+                    (204, -60),
+                    (205, -60),
+                    (206, -60),
+                    (210, -60),
+                    (210, -250),
+                ],
+                "",
+            ),
+        ];
+        let relations = r#"<relation id="9"><member type="way" ref="2" role="outline"/>
+            <tag k="type" v="building"/><tag k="building" v="yes"/></relation>"#;
+        for (west, east) in [(-0.01, 0.0), (0.0, 0.01)] {
+            let bbox = LLBBox::new(0.0, west, 0.004, east).unwrap();
+            let hidden = hidden_ids(landmark_map(&ways, relations), bbox, true);
+            assert_eq!(hidden, [("way", 1)], "{west}");
         }
     }
 

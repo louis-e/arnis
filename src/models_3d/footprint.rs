@@ -1,21 +1,21 @@
 //! The ground a model stands on, and which mapped buildings are hidden under it.
 
-use crate::models_3d::catalogue::contains;
 use crate::models_3d::{element_anchor, may_be_hidden, whole_footprint};
-use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedNode};
+use crate::osm_parser::{
+    merge_spans, overlap, ProcessedElement, ProcessedMemberRole, ProcessedNode,
+};
 use std::collections::{HashMap, HashSet};
 
 type ElementKey = (&'static str, u64);
 type Ring = Vec<[f64; 2]>;
 
-/// Tag the parser leaves beside the footprint tag: the closed outer rings as mapped, as
-/// "x,z x,z ...;x,z ...". Missing when the rings do not close.
+/// The closed rings as mapped: "x,z x,z ...;x,z ...", then the holes behind a "|".
 const OUTLINE_TAG: &str = "arnis:model_outline";
 
-/// Points per side of the grid an outline's area is weighed on.
-const GRID: i32 = 48;
+/// On a building part: the landmarks it is mapped as a part of, "way/1 relation/2".
+pub(crate) const PART_OF_TAG: &str = "arnis:model_part_of";
 
-/// Share of a building's area that must lie on a landmark for the building to be part of it.
+/// Share of the smaller of a building and a landmark that both must cover to be one.
 const MIN_SHARE: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug)]
@@ -84,138 +84,211 @@ fn closed_rings(mut ways: Vec<Vec<ProcessedNode>>) -> Option<Vec<Ring>> {
     Some(ways.into_iter().map(ring).collect())
 }
 
-/// `OUTLINE_TAG` for an element whose outer ways as mapped are `outers`.
-pub(crate) fn outline_tag(outers: Vec<Vec<ProcessedNode>>) -> Option<(String, String)> {
-    let ring = |r: &Ring| {
-        let points: Vec<String> = r.iter().map(|[x, z]| format!("{x},{z}")).collect();
-        points.join(" ")
+/// `OUTLINE_TAG` for an element whose outer and inner ways as mapped are these.
+pub(crate) fn outline_tag(
+    outers: Vec<Vec<ProcessedNode>>,
+    inners: Vec<Vec<ProcessedNode>>,
+) -> Option<(String, String)> {
+    let text = |rings: Vec<Ring>| {
+        let ring = |r: &Ring| {
+            let points: Vec<String> = r.iter().map(|[x, z]| format!("{x},{z}")).collect();
+            points.join(" ")
+        };
+        rings.iter().map(ring).collect::<Vec<_>>().join(";")
     };
-    let rings: Vec<String> = closed_rings(outers)?.iter().map(ring).collect();
-    Some((OUTLINE_TAG.to_string(), rings.join(";")))
+    let mut value = text(closed_rings(outers)?);
+    if let Some(holes) = closed_rings(inners) {
+        value = format!("{value}|{}", text(holes));
+    }
+    Some((OUTLINE_TAG.to_string(), value))
 }
 
-fn tagged_outline(tags: &HashMap<String, String>) -> Option<Vec<Ring>> {
+/// The outer and inner rings in `OUTLINE_TAG`.
+fn tagged_rings(tags: &HashMap<String, String>) -> Option<(Vec<Ring>, Vec<Ring>)> {
     let point = |p: &str| {
         let (x, z) = p.split_once(',')?;
         Some([x.parse().ok()?, z.parse().ok()?])
     };
-    tags.get(OUTLINE_TAG)?
-        .split(';')
-        .map(|r| r.split(' ').map(point).collect())
-        .collect()
+    let rings = |text: &str| {
+        text.split(';')
+            .map(|r| r.split(' ').map(point).collect::<Option<Ring>>())
+            .collect::<Option<Vec<Ring>>>()
+    };
+    let tag = tags.get(OUTLINE_TAG)?;
+    match tag.split_once('|') {
+        Some((outers, inners)) => Some((rings(outers)?, rings(inners)?)),
+        None => Some((rings(tag)?, Vec::new())),
+    }
 }
 
-struct Outline {
-    outers: Vec<Ring>,
-    /// Holes; the parser's tag knows none.
-    inners: Vec<Ring>,
-}
-
-impl Outline {
-    /// `None` when the element's outline is not known whole.
-    fn of(element: &ProcessedElement) -> Option<Self> {
-        if whole_footprint(element.tags()).is_some() {
-            return Some(Self {
-                outers: tagged_outline(element.tags())?,
-                inners: Vec::new(),
-            });
+/// The outer and inner rings of an element; `None` when its outline is not known whole.
+fn rings_of(element: &ProcessedElement) -> Option<(Vec<Ring>, Vec<Ring>)> {
+    if whole_footprint(element.tags()).is_some() {
+        return tagged_rings(element.tags());
+    }
+    match element {
+        ProcessedElement::Node(_) => None,
+        ProcessedElement::Way(w) => Some((closed_rings(vec![w.nodes.clone()])?, Vec::new())),
+        ProcessedElement::Relation(r) => {
+            let ways = |role: ProcessedMemberRole| {
+                let members = r.members.iter().filter(|m| m.role == role);
+                closed_rings(members.map(|m| m.way.nodes.clone()).collect())
+            };
+            let inners = ways(ProcessedMemberRole::Inner).unwrap_or_default();
+            Some((ways(ProcessedMemberRole::Outer)?, inners))
         }
-        match element {
-            ProcessedElement::Node(_) => None,
-            ProcessedElement::Way(w) => Some(Self {
-                outers: closed_rings(vec![w.nodes.clone()])?,
-                inners: Vec::new(),
-            }),
-            ProcessedElement::Relation(r) => {
-                let ways = |role: ProcessedMemberRole| {
-                    let members = r.members.iter().filter(|m| m.role == role);
-                    closed_rings(members.map(|m| m.way.nodes.clone()).collect())
-                };
-                Some(Self {
-                    outers: ways(ProcessedMemberRole::Outer)?,
-                    inners: ways(ProcessedMemberRole::Inner).unwrap_or_default(),
-                })
+    }
+}
+
+type Spans = Vec<(f64, f64)>;
+
+/// Ground covered, as the stretches along x in each row of blocks from `z0` on.
+struct Area {
+    z0: i32,
+    rows: Vec<Spans>,
+    size: f64,
+}
+
+impl Area {
+    /// `None` when it covers next to nothing.
+    fn of(outers: &[Ring], inners: &[Ring]) -> Option<Self> {
+        let zs = || outers.iter().flatten().map(|p| p[1] as i32);
+        let (z0, z1) = (zs().min()?, zs().max()?);
+        let mut rows = filled(outers, z0, z1);
+        if !inners.is_empty() {
+            for (row, holes) in rows.iter_mut().zip(filled(inners, z0, z1)) {
+                *row = without(row, &holes);
             }
         }
+        let size = rows.iter().flatten().map(|(a, b)| b - a).sum();
+        (size > 0.0).then_some(Self { z0, rows, size })
     }
 
-    fn holds(&self, p: [f64; 2]) -> bool {
-        self.outers.iter().any(|r| contains(r, p)) && !self.inners.iter().any(|r| contains(r, p))
+    fn holds(&self, x: f64, z: i32) -> bool {
+        let row = usize::try_from(z - self.z0).ok();
+        row.and_then(|i| self.rows.get(i))
+            .is_some_and(|spans| spans.iter().any(|&(a, b)| (a..b).contains(&x)))
     }
 
-    /// Points spread evenly over the area; none when it has next to no area.
-    fn samples(&self) -> Vec<[f64; 2]> {
-        let points = || self.outers.iter().flatten();
-        let bound = |i: usize| {
-            points().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
-                (lo.min(p[i]), hi.max(p[i]))
-            })
+    /// The area both cover; the cost follows the smaller `other`.
+    fn shared(&self, other: &Area) -> f64 {
+        let row = |(i, spans): (usize, &Spans)| {
+            let (first, last) = (spans.first()?, spans.last()?);
+            let z = other.z0 + i as i32 - self.z0;
+            let own = self.rows.get(usize::try_from(z).ok()?)?;
+            let from = own.partition_point(|s| s.1 <= first.0);
+            let near = &own[from..];
+            let near = &near[..near.partition_point(|s| s.0 < last.1)];
+            count_steps(near.len() + spans.len());
+            Some(overlap(near, spans))
         };
-        let (x, z) = (bound(0), bound(1));
-        let at =
-            |(lo, hi): (f64, f64), i: i32| lo + (hi - lo) * (f64::from(i) + 0.5) / f64::from(GRID);
-        (0..GRID * GRID)
-            .map(|i| [at(x, i % GRID), at(z, i / GRID)])
-            .filter(|&p| self.holds(p))
-            .collect()
+        other.rows.iter().enumerate().filter_map(row).sum()
     }
 }
 
-/// Whether at least `MIN_SHARE` of `samples` lies in `outline`; `None` without samples.
-fn mostly_in(samples: &[[f64; 2]], outline: &Outline) -> Option<bool> {
-    let inside = samples.iter().filter(|&&p| outline.holds(p)).count();
-    (!samples.is_empty()).then_some(inside as f64 >= MIN_SHARE * samples.len() as f64)
+/// The stretches inside any of `rings`, for the rows `z0` to `z1`.
+fn filled(rings: &[Ring], z0: i32, z1: i32) -> Vec<Spans> {
+    let mut rows = vec![Spans::new(); (z1 - z0).max(0) as usize];
+    let mut crossings: Vec<(usize, f64)> = Vec::new();
+    for ring in rings {
+        crossings.clear();
+        for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let (a, b) = if a[1] <= b[1] { (a, b) } else { (b, a) };
+            // The corners are whole blocks, so an edge crosses the middle of every row between.
+            for z in (a[1] as i32).max(z0)..(b[1] as i32).min(z1) {
+                let along = (f64::from(z) + 0.5 - a[1]) / (b[1] - a[1]);
+                crossings.push(((z - z0) as usize, a[0] + (b[0] - a[0]) * along));
+            }
+        }
+        count_steps(ring.len() + crossings.len());
+        crossings.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        for &[(row, from), (_, to)] in crossings.as_chunks::<2>().0 {
+            rows[row].push((from, to));
+        }
+    }
+    rows.iter_mut().for_each(merge_spans);
+    rows
 }
+
+/// `spans` less `holes`, both sorted and merged.
+fn without(spans: &Spans, holes: &Spans) -> Spans {
+    let mut left = Spans::new();
+    for &(mut from, to) in spans {
+        for &(a, b) in holes {
+            if b <= from || a >= to {
+                continue;
+            }
+            if a > from {
+                left.push((from, a));
+            }
+            from = b;
+        }
+        if from < to {
+            left.push((from, to));
+        }
+    }
+    left
+}
+
+#[cfg(not(test))]
+fn count_steps(_: usize) {}
+#[cfg(test)]
+use tests::count_steps;
 
 /// The ground of an element a model replaces.
 pub(crate) struct Footprint {
     bbox: Bbox,
-    /// The outline and its samples; without one, the bounds decide.
-    outline: Option<(Outline, Vec<[f64; 2]>)>,
-    members: Vec<u64>,
+    /// Without an outline the bounds decide.
+    ground: Option<Area>,
+    key: String,
+    members: HashSet<u64>,
 }
 
 impl Footprint {
     pub fn of(element: &ProcessedElement, bbox: Bbox) -> Self {
-        let outline = Outline::of(element).map(|mut o| {
-            // What stands in a landmark's courtyard goes with it, as under a catalogue model.
-            o.inners.clear();
-            let samples = o.samples();
-            (o, samples)
-        });
         let members = match element {
             ProcessedElement::Relation(r) => r.members.iter().map(|m| m.way.id).collect(),
-            _ => Vec::new(),
+            _ => HashSet::new(),
         };
         Self {
             bbox,
-            outline,
+            // What stands in a landmark's courtyard goes with it, as under a catalogue model.
+            ground: rings_of(element).and_then(|(outers, _)| Area::of(&outers, &[])),
+            key: format!("{}/{}", element.kind(), element.id()),
             members,
         }
     }
 
-    fn hides(&self, element: &ProcessedElement) -> bool {
-        let Some((x, z)) = element_anchor(element) else {
-            return false;
-        };
-        if !self.bbox.contains(x, z) {
-            return false;
-        }
-        let Some((ground, ground_samples)) = &self.outline else {
-            return true;
-        };
-        if matches!(element, ProcessedElement::Way(w) if self.members.contains(&w.id)) {
-            return true;
-        }
-        let by_area = Outline::of(element).and_then(|building| {
-            // A building round a landmark mapped as a piece of it is the landmark's too.
-            Some(
-                mostly_in(&building.samples(), ground)?
-                    || mostly_in(ground_samples, &building).unwrap_or(false),
-            )
-        });
-        by_area.unwrap_or_else(|| ground.holds([f64::from(x) + 0.5, f64::from(z) + 0.5]))
+    /// Whether `element` is mapped as a part of the landmark.
+    fn owns(&self, element: &ProcessedElement) -> bool {
+        let part_of = element.tags().get(PART_OF_TAG);
+        part_of.is_some_and(|t| t.split(' ').any(|key| key == self.key))
+            || matches!(element, ProcessedElement::Way(w) if self.members.contains(&w.id))
     }
+}
+
+fn stands_on(element: &ProcessedElement, footprints: &[Footprint]) -> bool {
+    let Some((x, z)) = element_anchor(element) else {
+        return false;
+    };
+    let mut near = footprints
+        .iter()
+        .filter(|f| f.bbox.contains(x, z))
+        .peekable();
+    if near.peek().is_none() {
+        return false;
+    }
+    let area = std::cell::LazyCell::new(|| {
+        rings_of(element).and_then(|(outers, inners)| Area::of(&outers, &inners))
+    });
+    near.any(|f| match (&f.ground, f.owns(element)) {
+        (None, _) | (_, true) => true,
+        (Some(ground), false) => match &*area {
+            // The smaller of the two, as a building may surround a landmark that is a piece of it.
+            Some(a) => ground.shared(a) >= MIN_SHARE * a.size.min(ground.size),
+            None => ground.holds(f64::from(x) + 0.5, z),
+        },
+    })
 }
 
 /// Unclaimed buildings and parts standing on one of the `footprints`.
@@ -230,7 +303,7 @@ pub(crate) fn hidden_under(
     elements
         .iter()
         .filter(|e| may_be_hidden(e.tags()) && !claimed(&(e.kind(), e.id())))
-        .filter(|e| footprints.iter().any(|f| f.hides(e)))
+        .filter(|e| stands_on(e, footprints))
         .map(|e| (e.kind(), e.id()))
         .collect()
 }
@@ -239,7 +312,14 @@ pub(crate) fn hidden_under(
 pub(crate) mod tests {
     use super::*;
     use crate::osm_parser::{ProcessedMember, ProcessedRelation, ProcessedWay};
+    use std::cell::Cell;
     use std::sync::Arc;
+
+    thread_local!(static STEPS: Cell<usize> = const { Cell::new(0) });
+
+    pub(super) fn count_steps(n: usize) {
+        STEPS.with(|s| s.set(s.get() + n));
+    }
 
     pub(crate) fn tags(tags: &[(&str, &str)]) -> HashMap<String, String> {
         tags.iter()
@@ -292,22 +372,80 @@ pub(crate) mod tests {
     /// A landmark turned 45 degrees in its bounds, 0 to 100 both ways.
     pub(crate) const TURNED: [(i32, i32); 4] = [(70, 0), (100, 30), (30, 100), (0, 70)];
 
-    /// Ways 2 to 4 stand on `TURNED`, 5 to 7 beside it with their anchors in its bounds.
+    /// Ways 2 to 4 stand on `TURNED`, 5 to 8 beside it with their anchors in its bounds.
     pub(crate) fn around_turned() -> Vec<ProcessedElement> {
+        // Close nodes at one corner pull the anchor there.
+        let on_by_area = [
+            (26, 36),
+            (27, 36),
+            (28, 36),
+            (29, 36),
+            (42, 36),
+            (42, 52),
+            (26, 52),
+            (26, 39),
+            (26, 38),
+            (26, 37),
+        ];
+        let off_by_area = [
+            (40, 40),
+            (39, 40),
+            (38, 40),
+            (37, 40),
+            (24, 40),
+            (24, 24),
+            (40, 24),
+            (40, 37),
+            (40, 38),
+            (40, 39),
+        ];
         vec![
             ring(2, &[(45, 45), (55, 45), (55, 55), (45, 55)], PART),
-            // Its anchor is outside, two thirds of it inside.
-            ring(
-                3,
-                &[(20, 50), (40, 50), (40, 70), (20, 50), (20, 49), (19, 49)],
-                PART,
-            ),
+            ring(3, &on_by_area, PART),
             ring(4, &[(60, 20), (75, 20), (75, 35), (60, 35)], HOUSE),
             ring(5, &[(5, 5), (20, 5), (20, 20), (5, 20)], HOUSE),
             ring(6, &[(80, 80), (90, 80), (90, 90), (80, 90)], PART),
             // Its corner is over the landmark's edge.
             ring(7, &[(10, 30), (37, 30), (37, 37), (10, 37)], HOUSE),
+            ring(8, &off_by_area, HOUSE),
         ]
+    }
+
+    #[test]
+    fn the_area_decides_against_the_anchor_both_ways() {
+        let ground = Area::of(&[TURNED.map(|(x, z)| [x.into(), z.into()]).to_vec()], &[]).unwrap();
+        let others = around_turned();
+        let anchor_on = |id: u64| {
+            let e = others.iter().find(|e| e.id() == id).unwrap();
+            let (x, z) = element_anchor(e).unwrap();
+            ground.holds(f64::from(x) + 0.5, z)
+        };
+        assert!(!anchor_on(3) && anchor_on(8));
+        let found = hidden(&ring(1, &TURNED, HOUSE), &others);
+        assert!(found.contains(&3) && !found.contains(&8), "{found:?}");
+    }
+
+    #[test]
+    fn a_huge_outline_costs_a_building_no_more_than_a_plain_one() {
+        let point = |i: i32| {
+            let (r, a) = (4000.0 + f64::from(i % 2) * 40.0, f64::from(i) / 10_000.0);
+            let (sin, cos) = (a * std::f64::consts::TAU).sin_cos();
+            ((r * cos) as i32, (r * sin) as i32)
+        };
+        let island: Vec<_> = (0..10_000).map(point).collect();
+        let landmark = ring(1, &island, HOUSE);
+        let house = |i: i32| {
+            let (x, z) = (i % 100 * 80 - 4000, i / 100 * 160 - 4000);
+            let corners = [(x, z), (x + 20, z), (x + 20, z + 20), (x, z + 20)];
+            ring(i as u64 + 2, &corners, HOUSE)
+        };
+        let houses: Vec<_> = (0..5000).map(house).collect();
+        let footprint = [Footprint::of(&landmark, Bbox::of(&landmark).unwrap())];
+        STEPS.with(|s| s.set(0));
+        let found = hidden_under(&houses, &footprint, |_| false).len();
+        let steps = STEPS.with(Cell::get);
+        assert!((3000..4500).contains(&found), "{found}");
+        assert!(steps < 5000 * 200, "{steps} steps");
     }
 
     fn hidden(landmark: &ProcessedElement, others: &[ProcessedElement]) -> Vec<u64> {
@@ -324,7 +462,7 @@ pub(crate) mod tests {
         assert_eq!(hidden(&ring(1, &TURNED, HOUSE), &others), [2, 3, 4]);
         // An outline that does not close leaves the bounds to decide.
         let open = ProcessedElement::Way(open_way(1, &TURNED, HOUSE));
-        assert_eq!(hidden(&open, &others), [2, 3, 4, 5, 6, 7]);
+        assert_eq!(hidden(&open, &others), [2, 3, 4, 5, 6, 7, 8]);
     }
 
     #[test]
@@ -398,27 +536,27 @@ pub(crate) mod tests {
             cut.tags
                 .extend(crate::models_3d::footprint_tag(whole.nodes.iter()));
             if outline {
-                cut.tags.extend(outline_tag(vec![whole.nodes]));
+                cut.tags.extend(outline_tag(vec![whole.nodes], Vec::new()));
             }
             ProcessedElement::Way(cut)
         };
         let mut others = around_turned();
         others.push(as_mapped(
             &[(-20, 25), (43, 25), (43, 32), (-20, 32)],
-            8,
+            18,
             HOUSE,
             true,
         ));
         others.push(as_mapped(
             &[(45, 45), (55, 45), (55, 55), (45, 55)],
-            9,
+            19,
             HOUSE,
             true,
         ));
         let known = as_mapped(&TURNED, 1, HOUSE, true);
-        assert_eq!(hidden(&known, &others), [2, 3, 4, 9]);
+        assert_eq!(hidden(&known, &others), [2, 3, 4, 19]);
         // Bounds alone hide as they did.
         let bounds = as_mapped(&TURNED, 1, HOUSE, false);
-        assert_eq!(hidden(&bounds, &others), [2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(hidden(&bounds, &others), [2, 3, 4, 5, 6, 7, 8, 18, 19]);
     }
 }

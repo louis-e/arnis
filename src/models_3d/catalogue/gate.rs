@@ -235,7 +235,7 @@ fn outside_share(voxels: &[[i32; 3]], outline: &[Vec<[f64; 2]>], scale: Scale) -
     Some(outside as f32 / columns.len().max(1) as f32)
 }
 
-pub(in crate::models_3d) fn contains(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
+pub(super) fn contains(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
     if ring.len() < 3 {
         return false;
     }

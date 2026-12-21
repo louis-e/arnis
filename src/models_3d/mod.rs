@@ -34,7 +34,7 @@ pub(crate) fn may_replace(tags: &HashMap<String, String>) -> bool {
             .is_some_and(|q| wikidata::has_model(q.trim()))
 }
 
-/// Whether an element with these tags is hidden when its anchor lies in a model's footprint.
+/// Whether an element with these tags is hidden when it stands under a model.
 pub(crate) fn may_be_hidden(tags: &HashMap<String, String>) -> bool {
     tags.contains_key("building") || tags.contains_key("building:part")
 }
