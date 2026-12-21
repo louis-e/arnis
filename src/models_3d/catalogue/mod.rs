@@ -13,5 +13,6 @@ mod rules;
 
 pub use bake::{judge_file, run as bake};
 pub(crate) use client::cache_root;
+pub(in crate::models_3d) use gate::contains;
 pub use list::{hold_for_pieces, read_list_meanwhile, HELD_LIST_ENV};
 pub use placement::{place_catalogue_models, prescan, PrescanResult};

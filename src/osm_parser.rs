@@ -1569,6 +1569,8 @@ pub fn parse_osm_data(
                 processed
                     .tags
                     .extend(crate::models_3d::footprint_tag(whole.iter()));
+                let outline = crate::models_3d::footprint::outline_tag(vec![whole]);
+                processed.tags.extend(outline);
             }
         }
 
@@ -1685,6 +1687,7 @@ pub fn parse_osm_data(
                     tags.extend(crate::models_3d::footprint_tag(
                         whole.iter().flat_map(|m| m.way.nodes.iter()),
                     ));
+                    tags.extend(model_outline(&element.members, &roles, &ways_map));
                 }
                 processed_elements.push(ProcessedElement::Relation(ProcessedRelation {
                     id: element.id,
@@ -1783,6 +1786,7 @@ pub fn parse_osm_data(
                     .filter_map(|(m, _)| ways_map.get(&m.r#ref))
                     .flat_map(|w| w.nodes.iter());
                 tags.extend(crate::models_3d::footprint_tag(whole));
+                tags.extend(model_outline(&element.members, &roles, &ways_map));
             }
             processed_elements.push(ProcessedElement::Relation(ProcessedRelation {
                 id: element.id,
@@ -3986,6 +3990,21 @@ fn whole_area_rings(
     }
 }
 
+/// The outline tag of a relation a 3D model may stand in for; none when an outer way is missing.
+fn model_outline(
+    members: &[OsmMember],
+    roles: &[Option<ProcessedMemberRole>],
+    ways_map: &HashMap<u64, Arc<ProcessedWay>>,
+) -> Option<(String, String)> {
+    let outers = members
+        .iter()
+        .zip(roles)
+        .filter(|(_, role)| **role == Some(ProcessedMemberRole::Outer))
+        .map(|(m, _)| ways_map.get(&m.r#ref).map(|w| w.nodes.clone()))
+        .collect::<Option<Vec<_>>>()?;
+    crate::models_3d::footprint::outline_tag(outers)
+}
+
 const PRIORITY_ORDER: [&str; 6] = [
     "entrance", "building", "highway", "waterway", "water", "barrier",
 ];
@@ -6152,6 +6171,52 @@ mod osm_xml_tests {
         assert!(plain
             .iter()
             .all(|e| crate::models_3d::whole_footprint(e.tags()).is_none()));
+    }
+
+    #[test]
+    fn two_one_world_areas_hide_the_same_buildings_under_a_turned_landmark() {
+        const TURNED: &str = r#"<osm version="0.6">
+  <node id="1" lat="48.0030" lon="11.0020"/>
+  <node id="2" lat="48.0000" lon="11.0065"/>
+  <node id="3" lat="47.9970" lon="11.0020"/>
+  <node id="4" lat="48.0000" lon="10.9975"/>
+  <way id="10"><nd ref="1"/><nd ref="2"/><nd ref="3"/></way>
+  <way id="11"><nd ref="1"/><nd ref="4"/><nd ref="3"/></way>
+  <relation id="20">
+    <member type="way" ref="10" role="outline"/>
+    <member type="way" ref="11" role="outline"/>
+    <tag k="type" v="building"/><tag k="building" v="yes"/><tag k="3dmr" v="42"/>
+  </relation>
+  <node id="31" lat="47.9995" lon="10.9985"/>
+  <node id="32" lat="47.9995" lon="11.0035"/>
+  <node id="33" lat="48.0005" lon="11.0035"/>
+  <node id="34" lat="48.0005" lon="10.9985"/>
+  <way id="12"><nd ref="31"/><nd ref="32"/><nd ref="33"/><nd ref="34"/><nd ref="31"/>
+    <tag k="building:part" v="yes"/></way>
+  <node id="41" lat="48.0022" lon="10.9978"/>
+  <node id="42" lat="48.0022" lon="11.0002"/>
+  <node id="43" lat="48.0026" lon="11.0002"/>
+  <node id="44" lat="48.0026" lon="10.9978"/>
+  <way id="13"><nd ref="41"/><nd ref="42"/><nd ref="43"/><nd ref="44"/><nd ref="41"/>
+    <tag k="building" v="yes"/></way>
+</osm>"#;
+        let spec = crate::projection::ProjectionSpec {
+            kind: crate::projection::ProjectionKind::WebMercator,
+            origin: Some((48.0, 11.0)),
+            scale: 1.0,
+            clip_pad: crate::one_world::CLIP_PAD_BLOCKS,
+            model_footprints: true,
+        };
+        for (west, east) in [(10.99, 11.0), (11.0, 11.01)] {
+            let bbox = LLBBox::new(47.995, west, 48.005, east).unwrap();
+            let elements = parse_osm_data(parse(TURNED).0, bbox, false, &spec).0;
+            assert!(
+                elements.iter().any(|e| e.id() == 13),
+                "both hold the neighbour"
+            );
+            let found = crate::models_3d::three_dmr::prescan(&elements, &HashSet::new(), 0.0);
+            assert_eq!(found.suppressed_ids, [("relation", 20), ("way", 12)].into());
+        }
     }
 
     #[test]
