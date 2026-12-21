@@ -474,6 +474,18 @@ pub fn write_branding_map_only(world_path: &Path, map_id: i32) -> Result<(), Str
     store.write_counter(map_id)
 }
 
+/// The arnismc.com map's pixels as Bedrock keeps a map's: RGBA rows, 128 x 128.
+pub fn branding_map_rgba() -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory(BRANDING_MAP_PNG)
+        .map_err(|e| format!("decode image: {e}"))?
+        .to_rgba8();
+    let side = MAP_SIZE as u32;
+    if img.dimensions() != (side, side) {
+        return Err(format!("the image is not {side} x {side}"));
+    }
+    Ok(img.into_raw())
+}
+
 /// Raises the id counter past every map file in the world. It never lowers it: another
 /// job's reservation past these maps must survive.
 pub fn sync_map_counter(world_path: &Path) -> Result<(), String> {

@@ -449,6 +449,8 @@ pub struct WorldEditor<'a> {
     mob_spawning: crate::args::MobSpawning,
     /// Bedrock only: give the player a starting map that reveals the world as they explore.
     start_with_map: bool,
+    /// Bedrock only: the id of the arnismc.com map in the frame at spawn, whose image the save adds.
+    branding_map_id: Option<i32>,
     /// Bedrock only: the packs that run the moving vehicles.
     bedrock_addon: Option<crate::bedrock_addon::Addon>,
     /// Bedrock only: what the run adds to the world's size, which sizes its staging folder.
@@ -568,6 +570,7 @@ impl<'a> WorldEditor<'a> {
             world_time: 6000,
             mob_spawning: crate::args::MobSpawning::Off,
             start_with_map: false,
+            branding_map_id: None,
             bedrock_addon: None,
             size_options: Default::default(),
             map_decals: false,
@@ -674,6 +677,7 @@ impl<'a> WorldEditor<'a> {
             world_time: 6000,
             mob_spawning: crate::args::MobSpawning::Off,
             start_with_map: false,
+            branding_map_id: None,
             bedrock_addon: None,
             size_options: Default::default(),
             map_decals: false,
@@ -780,6 +784,7 @@ impl<'a> WorldEditor<'a> {
             world_time: 6000,
             mob_spawning: crate::args::MobSpawning::Off,
             start_with_map: false,
+            branding_map_id: None,
             bedrock_addon: None,
             size_options: Default::default(),
             map_decals: false,
@@ -2972,6 +2977,7 @@ impl<'a> WorldEditor<'a> {
         self.set_block_absolute(SMOOTH_STONE, spawn_x, display_y, post_z, None, Some(&[]));
         self.set_block_absolute(AIR, spawn_x, display_y, frame_z, None, Some(&[]));
         self.add_filled_map_frame(spawn_x, display_y, frame_z, branding_map_id);
+        self.branding_map_id = Some(branding_map_id);
     }
 
     /// Places an item frame holding a locked filled map, facing the player at spawn.
@@ -4097,6 +4103,7 @@ impl<'a> WorldEditor<'a> {
         .with_size_options(self.size_options)
         .with_mob_spawning(self.mob_spawning)
         .with_addon(self.bedrock_addon.take())
+        .with_branding_map(self.branding_map_id)
         .with_rotation(self.rotation)
         .write_world(&self.world, self.xzbbox, &self.llbbox)
     }
