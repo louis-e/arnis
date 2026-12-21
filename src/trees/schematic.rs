@@ -269,15 +269,14 @@ pub fn load_schem_within(
     })
 }
 
-/// Most air between a log and the block over it that still reads as a hole in the crown.
-const CAP_GAP: i16 = 2;
-
-/// Puts a leaf on a log above the root flare whose top shows: open to the sky, or under a
-/// hole of at most `CAP_GAP` in the crown. A limb deep under the canopy stays bare, its top
-/// hidden from above; a model with no leaves, a snag or a cactus, is left as it is.
+/// Puts a leaf on every log inside the crown with air on top, so no cut end shows through a
+/// hole in it. The crown starts where the lowest tenth of the leaves ends: limbs under it,
+/// roots and buttresses stay bare, and so does a model with no leaves, a snag or a cactus.
 fn cap_bare_logs(voxels: &mut Vec<(i16, i16, i16, Block)>) {
+    let mut leaf_rows: Vec<i16> = Vec::new();
     let mut counts: HashMap<Block, usize> = HashMap::new();
     for v in voxels.iter().filter(|v| is_leaf(v.3)) {
+        leaf_rows.push(v.1);
         *counts.entry(v.3).or_default() += 1;
     }
     let Some(leaf) = counts
@@ -287,27 +286,13 @@ fn cap_bare_logs(voxels: &mut Vec<(i16, i16, i16, Block)>) {
     else {
         return;
     };
-    let Some(min_log) = voxels.iter().filter(|v| is_log(v.3)).map(|v| v.1).min() else {
-        return;
-    };
-    let top = voxels.iter().map(|v| v.1).max().unwrap_or(0);
-    // The root flare, deeper on a tall tree.
-    let base = i32::from(min_log) + ((i32::from(top) + 1) / 10).max(ROOT_BASE_VY);
-    let mut columns: HashMap<(i16, i16), Vec<i16>> = HashMap::new();
-    for v in voxels.iter() {
-        columns.entry((v.0, v.2)).or_default().push(v.1);
-    }
-    for ys in columns.values_mut() {
-        ys.sort_unstable();
-    }
+    leaf_rows.sort_unstable();
+    let crown = leaf_rows[leaf_rows.len() / 10];
+    let filled: std::collections::HashSet<(i16, i16, i16)> =
+        voxels.iter().map(|v| (v.0, v.1, v.2)).collect();
     let caps: Vec<(i16, i16, i16, Block)> = voxels
         .iter()
-        .filter(|v| is_log(v.3) && i32::from(v.1) > base)
-        .filter(|v| {
-            let ys = &columns[&(v.0, v.2)];
-            let over = ys.get(ys.partition_point(|&y| y <= v.1)).copied();
-            over.is_none_or(|y| (2..=CAP_GAP + 1).contains(&(y - v.1)))
-        })
+        .filter(|v| is_log(v.3) && v.1 >= crown && !filled.contains(&(v.0, v.1 + 1, v.2)))
         .map(|v| (v.0, v.1 + 1, v.2, leaf))
         .collect();
     voxels.extend(caps);
@@ -1194,22 +1179,27 @@ mod tests {
         assert_eq!(schem.height, 5);
     }
 
-    // A branch's end under a hole in the crown gets a leaf on top; the root flare and a
-    // limb deep under the canopy stay bare.
+    // Every log inside the crown gets a leaf on top, whatever the hole over it; what hangs
+    // under the crown, limbs, stacked limbs and a root flare, stays bare.
     #[test]
-    fn a_log_end_in_the_crown_never_shows_its_top() {
-        // 3 x 14 x 1, rows from the ground: a flare stub right of the trunk, the trunk up the
-        // middle, a limb left of it at y 4 far under the canopy, a branch stub at y 10 under
-        // a hole, a canopy at y 12 with a gap over the limb's column only at y 11.
-        let mut rows = [[0u8, 1, 0]; 14];
+    fn a_log_in_the_crown_never_shows_its_top() {
+        // 3 wide, 1 long, rows from the ground: trunk up the middle, a flare stub right of
+        // it, two stacked limbs on the left under the crown, which starts at y 9; a stub at
+        // y 10 on the right with three blocks of air over it.
+        let mut rows = [[0u8, 1, 0]; 16];
         rows[0] = [0, 1, 1];
         rows[4] = [1, 1, 0];
+        rows[6] = [1, 1, 0];
+        rows[9] = [2, 1, 2];
         rows[10] = [0, 1, 1];
-        rows[12] = [2, 2, 2];
-        rows[13] = [2, 2, 0];
-        let ids: Vec<u8> = rows.iter().flatten().copied().collect();
+        rows[14] = [2, 1, 2];
+        rows[15] = [2, 2, 2];
         let palette = ["minecraft:air", "minecraft:oak_log", "minecraft:oak_leaves"];
-        let schem = load_schem(&schem_bytes(3, 14, 1, &palette, &ids)).unwrap();
+        let load = |rows: &[[u8; 3]]| {
+            let ids: Vec<u8> = rows.iter().flatten().copied().collect();
+            load_schem(&schem_bytes(3, rows.len() as i16, 1, &palette, &ids)).unwrap()
+        };
+        let schem = load(&rows);
         let at = |x: i16, y: i16| {
             schem
                 .voxels
@@ -1217,25 +1207,20 @@ mod tests {
                 .find(|v| (v.0, v.1) == (x, y))
                 .map(|v| v.3)
         };
-        assert_eq!(
-            at(2, 11),
-            Some(OAK_LEAVES),
-            "the stub under the hole is capped"
-        );
+        assert_eq!(at(2, 11), Some(OAK_LEAVES), "a stub in the crown is capped");
         assert_eq!(at(2, 1), None, "the flare keeps its bare top");
-        assert_eq!(at(0, 5), None, "the limb deep under the canopy stays bare");
+        assert_eq!(at(0, 5), None, "a limb under the crown stays bare");
+        assert_eq!(at(0, 7), None, "so does one stacked over it");
 
-        // Open to the sky: capped whatever the gap.
-        let rows: [[u8; 2]; 6] = [[1, 0], [1, 0], [1, 0], [1, 0], [1, 1], [2, 0]];
-        let ids: Vec<u8> = rows.iter().flatten().copied().collect();
-        let schem = load_schem(&schem_bytes(2, 6, 1, &palette, &ids)).unwrap();
+        // A bush with leaves down to the ground: its open top is in the crown.
+        let bush = load(&[[2, 0, 2], [2, 1, 2], [2, 1, 2], [0, 1, 0]]);
         assert!(
-            schem.voxels.contains(&(1, 5, 0, OAK_LEAVES)),
-            "the open end is capped"
+            bush.voxels.contains(&(1, 4, 0, OAK_LEAVES)),
+            "the open top is capped"
         );
 
         // Wood alone, a snag: nothing is added.
-        let snag = load_schem(&schem_bytes(1, 6, 1, &palette, &[1; 6])).unwrap();
+        let snag = load(&[[0, 1, 0]; 6]);
         assert_eq!(snag.voxels.len(), 6);
     }
 
