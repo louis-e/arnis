@@ -1004,14 +1004,16 @@ $(document).ready(function () {
         // something else entirely.
         disableWorldPreview();
 
-        applyBasemap();
-
+        // Zoomed out before the basemap changes: one that ends at a lower zoom than the map is at
+        // starts a zoom of its own, and Leaflet drops every setView while that runs.
         if (currentBody === 'earth') {
-            map.setView([50.114768, 8.687322], 4);
+            map.setView([50.114768, 8.687322], 4, { animate: false });
         } else {
             var b = bodyBasemaps[currentBody];
-            map.setView(b.home, b.homeZoom);
+            map.setView(b.home, b.homeZoom, { animate: false });
         }
+
+        applyBasemap();
 
         // Nominatim only knows Earth place names.
         var search = document.getElementById('search-container');
