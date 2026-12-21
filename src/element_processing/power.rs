@@ -7,6 +7,7 @@
 
 use crate::block_definitions::*;
 use crate::bresenham::bresenham_line;
+use crate::element_processing::bridges::BridgeSurfaceMap;
 use crate::floodfill_cache::{CoordinateBitmap, FloodFillCache};
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 use crate::world_editor::WorldEditor;
@@ -48,6 +49,7 @@ pub fn generate_power(
     element: &ProcessedElement,
     building_footprints: &CoordinateBitmap,
     flood_fill_cache: &FloodFillCache,
+    bridges: &BridgeSurfaceMap,
     timeout: Option<&Duration>,
 ) {
     // Skip if 'layer' or 'level' is negative in the tags
@@ -85,7 +87,7 @@ pub fn generate_power(
         match power_type.as_str() {
             "line" | "minor_line" => {
                 if let ProcessedElement::Way(way) = element {
-                    generate_power_line(editor, way);
+                    generate_power_line(editor, way, bridges);
                 }
             }
             "tower" => generate_power_tower(editor, element),
@@ -529,11 +531,65 @@ fn place_crossarm(editor: &mut WorldEditor, x: i32, top: i32, z: i32, (ux, uz): 
     }
 }
 
+/// Lowest a wire hangs over the ground or a bridge deck, in blocks: on poles, and in a high
+/// voltage bundle. Lower supports hold their wires as high as they can.
+const POLE_CLEARANCE: i32 = 6;
+const TOWER_CLEARANCE: i32 = 8;
+/// How far under a bridge deck a line has to run to pass below it.
+const DECK_ROOM: i32 = 4;
+
+/// The height of a wire at each step between two supports, sagging by up to `max_sag` but
+/// nowhere under `need` between them. A span with less room is strung tighter; where even a
+/// straight one would touch, it runs taut over what is in its way.
+fn wire_heights(start_y: i32, end_y: i32, max_sag: i32, need: &[i32]) -> Vec<i32> {
+    let last = need.len().saturating_sub(1).max(1);
+    let rise = f64::from(end_y - start_y);
+    let hung = |sag: i32| -> Vec<i32> {
+        (0..need.len())
+            .map(|i| {
+                let t = i as f64 / last as f64;
+                let line = (f64::from(start_y) + rise * t).round() as i32;
+                line - (4.0 * f64::from(sag) * t * (1.0 - t)) as i32
+            })
+            .collect()
+    };
+    let between = 1..last;
+    for sag in (0..=max_sag).rev() {
+        let wire = hung(sag);
+        if between.clone().all(|i| wire[i] >= need[i]) {
+            return wire;
+        }
+    }
+    // The upper hull of the supports and of all that stands over the line between them.
+    let mut hull: Vec<(i64, i64)> = vec![(0, i64::from(start_y))];
+    let straight = hung(0);
+    let over = between.filter(|&i| need[i] > straight[i]);
+    let points = over.map(|i| (i as i64, i64::from(need[i])));
+    for p in points.chain([(last as i64, i64::from(end_y))]) {
+        while let [.., a, b] = hull[..] {
+            if (b.0 - a.0) * (p.1 - a.1) < (b.1 - a.1) * (p.0 - a.0) {
+                break;
+            }
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    let mut wire = Vec::with_capacity(need.len());
+    for pair in hull.windows(2) {
+        let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+        let slope = (y1 - y0) as f64 / (x1 - x0) as f64;
+        // Rounded up, to stay clear of what it runs over.
+        wire.extend((x0..x1).map(|x| (y0 as f64 + slope * (x - x0) as f64 - 1e-9).ceil() as i32));
+    }
+    wire.push(end_y);
+    wire
+}
+
 /// Generate power lines connecting towers/poles
 ///
 /// Creates a catenary-like curve (simplified) between nodes to simulate
 /// the natural sag of power cables.
-fn generate_power_line(editor: &mut WorldEditor, way: &ProcessedWay) {
+fn generate_power_line(editor: &mut WorldEditor, way: &ProcessedWay, bridges: &BridgeSurfaceMap) {
     if way.nodes.len() < 2 {
         return;
     }
@@ -614,31 +670,52 @@ fn generate_power_line(editor: &mut WorldEditor, way: &ProcessedWay) {
 
         let line_points = bresenham_line(start.x, 0, start.z, end.x, 0, end.z);
         let denom = (line_points.len().saturating_sub(1)).max(1) as f64;
-        for (idx, (lx, _, lz)) in line_points.iter().enumerate() {
-            let t = idx as f64 / denom;
-            // Parabolic sag off the straight line between the two supports.
-            let sag = (4.0 * max_sag as f64 * t * (1.0 - t)) as i32;
-            let line_y = (start_y as f64 + (end_y - start_y) as f64 * t).round() as i32;
-            let spread = (f64::from(start_mount.spread)
-                + f64::from(end_mount.spread - start_mount.spread) * t)
-                .round() as i32;
-            let offsets = [
-                (side.0 * spread, side.1 * spread),
-                (-side.0 * spread, -side.1 * spread),
-            ];
-            // Clear the highest ground under the whole coplanar bundle.
-            let mut floor = editor.get_ground_level(*lx, *lz) + 3;
-            if three_phase {
-                for (ox, oz) in offsets {
-                    floor = floor.max(editor.get_ground_level(*lx + ox, *lz + oz) + 3);
+        // The cells of the wires at each step: the middle one, and the outer two of a bundle.
+        let cells: Vec<Vec<(i32, i32)>> = line_points
+            .iter()
+            .enumerate()
+            .map(|(idx, &(lx, _, lz))| {
+                if !three_phase {
+                    return vec![(lx, lz)];
                 }
-            }
-            let wire_y = (line_y - sag).max(floor);
-            editor.set_block_absolute(chain_block, *lx, wire_y, *lz, None, None);
-            if three_phase {
-                for (ox, oz) in offsets {
-                    editor.set_block_absolute(chain_block, *lx + ox, wire_y, *lz + oz, None, None);
-                }
+                let t = idx as f64 / denom;
+                let spread = (f64::from(start_mount.spread)
+                    + f64::from(end_mount.spread - start_mount.spread) * t)
+                    .round() as i32;
+                let (ox, oz) = (side.0 * spread, side.1 * spread);
+                vec![(lx, lz), (lx + ox, lz + oz), (lx - ox, lz - oz)]
+            })
+            .collect();
+        let clearance = if three_phase {
+            TOWER_CLEARANCE
+        } else {
+            POLE_CLEARANCE
+        }
+        .min(start_mount.height.min(end_mount.height) - 1);
+        // Clear the highest ground or deck under the whole coplanar bundle. A line passes
+        // under a deck well over it, as it does under a viaduct.
+        let need: Vec<i32> = cells
+            .iter()
+            .enumerate()
+            .map(|(idx, bundle)| {
+                let t = idx as f64 / denom;
+                let straight = f64::from(start_y) + f64::from(end_y - start_y) * t;
+                let surface = |&(x, z): &(i32, i32)| {
+                    [bridges.deck_y_at(x, z), bridges.rail_deck_at(x, z)]
+                        .into_iter()
+                        .flatten()
+                        .filter(|&deck| straight > f64::from(deck - DECK_ROOM))
+                        .fold(editor.get_ground_level(x, z), i32::max)
+                };
+                bundle.iter().map(surface).max().unwrap_or(start_y) + clearance
+            })
+            .collect();
+        for (bundle, y) in cells
+            .iter()
+            .zip(wire_heights(start_y, end_y, max_sag, &need))
+        {
+            for &(x, z) in bundle {
+                editor.set_block_absolute(chain_block, x, y, z, None, None);
             }
         }
     }
@@ -736,6 +813,7 @@ mod line_tests {
         generate_power_line(
             &mut editor,
             &line(poles.to_vec(), &[("power", "minor_line")]),
+            &BridgeSurfaceMap::empty(),
         );
         for (x, top) in [(10, 10), (50, 12), (90, 10)] {
             assert!(
@@ -767,6 +845,7 @@ mod line_tests {
         generate_power_line(
             &mut editor,
             &line(towers.to_vec(), &[("power", "line"), ("voltage", "110000")]),
+            &BridgeSurfaceMap::empty(),
         );
         let wire_y = 25 - TOWER_ARM_DROP - 2;
         for x in [20, 120] {
@@ -802,6 +881,7 @@ mod line_tests {
         generate_power_line(
             &mut editor,
             &line(poles.to_vec(), &[("power", "line"), ("voltage", "110000")]),
+            &BridgeSurfaceMap::empty(),
         );
         let near = |x: i32, y: i32, z: i32| {
             (-1..=1).any(|dx| (-1..=1).any(|dz| wire(&editor, x + dx, y, z + dz)))
@@ -843,7 +923,11 @@ mod line_tests {
         ];
         generate_power_tower_from_node(&mut editor, &nodes[1]);
         generate_power_tower_from_node(&mut editor, &nodes[2]);
-        generate_power_line(&mut editor, &line(nodes.to_vec(), &[("power", "line")]));
+        generate_power_line(
+            &mut editor,
+            &line(nodes.to_vec(), &[("power", "line")]),
+            &BridgeSurfaceMap::empty(),
+        );
         let wire_y = 25 - TOWER_ARM_DROP - 2;
         for z in [100 - TOWER_ARM, 100 + TOWER_ARM] {
             assert!(
@@ -867,6 +951,7 @@ mod line_tests {
         generate_power_line(
             &mut editor,
             &line(nodes.to_vec(), &[("power", "line"), ("voltage", "110000")]),
+            &BridgeSurfaceMap::empty(),
         );
         let fence =
             |x: i32, z: i32| editor.check_for_block_absolute(x, 10, z, Some(&[OAK_FENCE]), None);
@@ -926,6 +1011,110 @@ mod line_tests {
         let low = editor.get_ground_level(67, 47);
         assert!(low < foot);
         assert!(editor.check_for_block_absolute(67, low + 1, 47, Some(&[IRON_BLOCK]), None));
+    }
+
+    #[test]
+    fn a_long_span_is_strung_tighter_to_stay_off_the_ground() {
+        // Poles of 10, 100 apart: the full sag of 6 would bring the wire down to 4.
+        let wire = wire_heights(10, 10, 6, &[POLE_CLEARANCE; 101]);
+        assert_eq!((wire[0], wire[50], wire[100]), (10, 6, 10));
+        // With room it sags as before, and down a slope it follows the line of the supports.
+        let wire = wire_heights(19, 19, 6, &[8; 101]);
+        assert_eq!(wire[50], 13);
+        let slope: Vec<i32> = (0..=60).map(|i| 6 + i / 2).collect();
+        let wire = wire_heights(10, 40, 4, &slope);
+        assert!((1..60).all(|i| wire[i] >= slope[i]), "{wire:?}");
+        assert!(wire[30] < 25);
+        // Supports on one block.
+        assert_eq!(wire_heights(10, 10, 1, &[6]), vec![10]);
+    }
+
+    #[test]
+    fn a_wire_runs_taut_over_a_hill_between_its_supports() {
+        // A hill 14 high between two poles of 10.
+        let need: Vec<i32> = (0..=80i32)
+            .map(|i| (14 - (i - 30).abs() / 2).max(0) + POLE_CLEARANCE)
+            .collect();
+        let wire = wire_heights(10, 10, 5, &need);
+        assert_eq!(wire.len(), need.len());
+        assert_eq!((wire[0], wire[30], wire[80]), (10, 20, 10));
+        assert!((1..80).all(|i| wire[i] >= need[i]), "{wire:?}");
+        // Up to the hill and down again, never along the ground in between.
+        assert!(wire[..=30].windows(2).all(|w| w[0] <= w[1]));
+        assert!(wire[30..].windows(2).all(|w| w[0] >= w[1]));
+    }
+
+    #[test]
+    fn wires_clear_the_ground_and_the_bridges_under_them() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(130.0, 60.0).unwrap();
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let power = |kind| [("power", kind)];
+        for (kind, clearance) in [("pole", POLE_CLEARANCE), ("tower", TOWER_CLEARANCE)] {
+            let mut editor = WorldEditor::new(PathBuf::from("/dev/null/unused"), &xzbbox, llbbox);
+            // A ridge across the line at x = 40.
+            let heights: Vec<Vec<f32>> = (0..61)
+                .map(|_| {
+                    (0..131)
+                        .map(|x: i32| (24 - (x - 40).abs()).max(0) as f32)
+                        .collect()
+                })
+                .collect();
+            editor.set_ground(std::sync::Arc::new(
+                crate::ground::Ground::new_elevation_test(heights, 131, 61),
+            ));
+            // And a deck over the valley behind it.
+            let mut bridges = BridgeSurfaceMap::empty();
+            let deck = editor.get_ground_level(90, 30) + 12;
+            for x in 86..=94 {
+                for z in 0..60 {
+                    bridges.insert_deck(x, z, deck);
+                }
+            }
+            let nodes = vec![node(1, 5, 30, &power(kind)), node(2, 120, 30, &power(kind))];
+            generate_power_line(&mut editor, &line(nodes, &power("line")), &bridges);
+            let rows: &[i32] = if kind == "tower" {
+                &[25, 30, 35]
+            } else {
+                &[30]
+            };
+            for x in 6..120 {
+                for &z in rows {
+                    let ground = editor.get_ground_level(x, z);
+                    let under = if (86..=94).contains(&x) {
+                        ground.max(deck)
+                    } else {
+                        ground
+                    };
+                    let at = (ground..ground + 60).find(|&y| wire(&editor, x, y, z));
+                    let y = at.unwrap_or_else(|| panic!("no wire at {x},{z}"));
+                    assert!(y - under >= clearance, "{kind} at {x},{z}: {}", y - under);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_under_a_tall_viaduct_stays_under_it() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(100.0, 60.0).unwrap();
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor = WorldEditor::new(PathBuf::from("/dev/null/unused"), &xzbbox, llbbox);
+        let pole = [("power", "pole")];
+        let nodes = vec![node(1, 10, 30, &pole), node(2, 70, 30, &pole)];
+        let mut bridges = BridgeSurfaceMap::empty();
+        for x in 36..=44 {
+            for z in 0..60 {
+                bridges.insert_deck(x, z, editor.get_ground_level(x, z) + 40);
+            }
+        }
+        generate_power_line(&mut editor, &line(nodes, &[("power", "line")]), &bridges);
+        for x in 11..70 {
+            let ground = editor.get_ground_level(x, 30);
+            let y = (ground..ground + 60).find(|&y| wire(&editor, x, y, 30));
+            assert!(
+                y.is_some_and(|y| (6..=10).contains(&(y - ground))),
+                "{x}: {y:?}"
+            );
+        }
     }
 
     #[test]

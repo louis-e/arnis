@@ -378,6 +378,7 @@ fn process_element(
                     element,
                     building_footprints,
                     flood_fill_cache,
+                    bridge_surface,
                     args.timeout.as_ref(),
                 );
             }
@@ -664,6 +665,7 @@ fn process_element(
                     element,
                     building_footprints,
                     flood_fill_cache,
+                    bridge_surface,
                     args.timeout.as_ref(),
                 );
                 if signage {
