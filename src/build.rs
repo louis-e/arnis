@@ -1,7 +1,10 @@
+use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 fn main() {
     emit_build_hash();
+    pack_assets();
 
     #[cfg(feature = "gui")]
     tauri_build::build()
@@ -34,6 +37,44 @@ fn emit_build_hash() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
+}
+
+/// zstd level of the packed assets. Build scripts compile without optimisation, so a higher
+/// level would cost seconds for a few kilobytes.
+const PACK_LEVEL: i32 = 9;
+
+/// Packs the embedded assets that compress well into `OUT_DIR`, for the code to include
+/// from there and unpack on first use: the region template and the JSON of the vehicle
+/// models, some 8 MB that pack into about 0.4 MB.
+fn pack_assets() {
+    let out_dir = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
+    let out = Path::new(&out_dir);
+
+    let template = "assets/minecraft/region.template";
+    println!("cargo:rerun-if-changed={template}");
+    pack(Path::new(template), &out.join("region.template.zst"));
+
+    let models = Path::new("assets/vehicles/out");
+    println!("cargo:rerun-if-changed={}", models.display());
+    let packed = out.join("vehicles");
+    fs::create_dir_all(&packed).expect("create the packed vehicle folder");
+    for entry in fs::read_dir(models).expect("read assets/vehicles/out") {
+        let path = entry.expect("read assets/vehicles/out").path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.ends_with(".json") {
+            pack(&path, &packed.join(format!("{name}.zst")));
+        }
+    }
+}
+
+/// Writes `src` compressed to `dst`.
+fn pack(src: &Path, dst: &Path) {
+    let raw = fs::read(src).unwrap_or_else(|e| panic!("read {}: {e}", src.display()));
+    let packed = zstd::encode_all(&raw[..], PACK_LEVEL)
+        .unwrap_or_else(|e| panic!("pack {}: {e}", src.display()));
+    fs::write(dst, packed).unwrap_or_else(|e| panic!("write {}: {e}", dst.display()));
 }
 
 fn git(args: &[&str]) -> Option<String> {

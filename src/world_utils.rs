@@ -285,16 +285,23 @@ pub fn create_new_world_with_name(
     Ok(new_world_path.display().to_string())
 }
 
-/// Flat template chunks the skeleton writes as `region/r.0.0.mca`.
-const REGION_TEMPLATE: &[u8] = include_bytes!("../assets/minecraft/region.template");
+/// Flat template chunks the skeleton writes as `region/r.0.0.mca`. Embedded packed, as
+/// `src/build.rs` leaves it: 4 MB that are nearly all zeros.
+fn region_template() -> &'static [u8] {
+    static TEMPLATE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let packed = include_bytes!(concat!(env!("OUT_DIR"), "/region.template.zst"));
+        zstd::decode_all(&packed[..]).expect("the embedded region template unpacks")
+    })
+}
 
 /// Deletes `region/r.0.0.mca` while it is still exactly the skeleton's template, so a void
 /// world keeps no flat chunks where its area never reaches. A file anything has written to
 /// is left alone.
 pub fn remove_untouched_template_region(world_path: &Path) {
     let path = world_path.join("region").join("r.0.0.mca");
-    let untouched = fs::metadata(&path).is_ok_and(|m| m.len() == REGION_TEMPLATE.len() as u64)
-        && fs::read(&path).is_ok_and(|bytes| bytes == REGION_TEMPLATE);
+    let untouched = fs::metadata(&path).is_ok_and(|m| m.len() == region_template().len() as u64)
+        && fs::read(&path).is_ok_and(|bytes| bytes == region_template());
     if untouched {
         let _ = fs::remove_file(&path);
     }
@@ -370,7 +377,7 @@ pub fn write_world_skeleton(
     // Copy the region template file
     if with_template_region {
         let region_path = new_world_path.join("region").join("r.0.0.mca");
-        fs::write(&region_path, REGION_TEMPLATE)
+        fs::write(&region_path, region_template())
             .map_err(|e| format!("Failed to create region file: {e}"))?;
     }
 
@@ -2489,7 +2496,7 @@ mod tests {
         remove_untouched_template_region(&world);
         assert!(!region.exists(), "the template goes");
 
-        let mut written = REGION_TEMPLATE.to_vec();
+        let mut written = region_template().to_vec();
         written[8192] ^= 1;
         fs::write(&region, &written).unwrap();
         remove_untouched_template_region(&world);
