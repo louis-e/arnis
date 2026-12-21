@@ -299,7 +299,8 @@ pub fn channel_walk(
 
 /// Water in one cell of a channel whose surface is `target_water_y` there. Skips the cell
 /// where the terrain is above that surface, with a small tolerance to avoid gaps on gentle
-/// slopes (can create stepped banks).
+/// slopes (can create stepped banks). Where the ground falls away under the channel, as on
+/// the downhill side of a stream along a steep slope, the water lies on that ground.
 fn fill_channel_cell(
     editor: &mut WorldEditor,
     x: i32,
@@ -311,7 +312,8 @@ fn fill_channel_cell(
     let ground_y = editor.get_ground_level(x, z);
     // Only place water where terrain is at or below the water surface,
     // but allow small elevation steps to avoid gaps on gentle slopes.
-    let water_y = if ground_y <= target_water_y {
+    // Two or more over its ground the water would hang in the air, or stand on a pillar.
+    let water_y = if (target_water_y - 1..=target_water_y).contains(&ground_y) {
         target_water_y
     } else if ground_y <= target_water_y + BANK_TOLERANCE
         && !editor.block_exists_absolute(x, ground_y, z)
@@ -431,6 +433,44 @@ mod waterway_profile_tests {
             assert!(
                 (top - local).abs() <= 1,
                 "z={z}: surface {top} does not track the local level {local}"
+            );
+        }
+    }
+
+    /// The downhill side of a stream along the top of a drop lies on the ground below, not
+    /// in the air or on a pillar at the stream's height, and leaves a path down there alone.
+    /// A bank one block lower is still under the stream's own surface.
+    #[test]
+    fn a_channel_beside_a_drop_lies_on_the_ground_below() {
+        let bbox = world_bbox();
+        for (foot, want) in [(4, 4), (16, 16), (18, 18), (19, 20)] {
+            let heights = vec![
+                (0..SIDE as i32)
+                    .map(|x| if x > CENTER_X { foot as f32 } else { 20.0 })
+                    .collect::<Vec<f32>>();
+                SIDE
+            ];
+            let ground = Ground::new_elevation_test(heights, SIDE, SIDE);
+            let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+            let mut editor = WorldEditor::new(PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+            editor.set_ground(Arc::new(ground));
+            let path_y = editor.get_ground_level(CENTER_X + 1, 40);
+            editor.set_block_absolute(DIRT_PATH, CENTER_X + 1, path_y, 40, None, None);
+            generate_waterways(
+                &mut editor,
+                &stream(FIRST_Z, LAST_Z),
+                ChannelShape::default(),
+                &no_bed(),
+            );
+            assert_eq!(water_ys(&editor, CENTER_X, 30), vec![20], "foot {foot}");
+            assert_eq!(
+                water_ys(&editor, CENTER_X + 1, 30),
+                vec![want],
+                "foot {foot}"
+            );
+            assert!(
+                editor.check_for_block_absolute(CENTER_X + 1, path_y, 40, Some(&[DIRT_PATH]), None),
+                "foot {foot}: the path below"
             );
         }
     }
