@@ -8,7 +8,6 @@ use crate::mapillary::geometry::parse_length_m;
 use crate::osm_parser::{ProcessedNode, ProcessedWay};
 use crate::water_depth::{at_bore, carve_water_column, BigWaterField};
 use crate::world_editor::WorldEditor;
-use fnv::{FnvHashMap, FnvHashSet};
 use std::collections::HashMap;
 
 /// What a channel needs to dig its `--river-bed`; the field marks no river when that is off.
@@ -72,8 +71,6 @@ pub fn generate_waterways(
     // The water surface at the segment ends, and at the centre point drawn last.
     let mut ends: Option<(usize, i32, i32)> = None;
     let mut surface: Option<(Centre, i32)> = None;
-    // Cells two or more blocks under the surface, each with the lowest one it got.
-    let mut low: FnvHashMap<(i32, i32), i32> = FnvHashMap::default();
     let everywhere = (i32::MIN, i32::MAX, i32::MIN, i32::MAX);
     channel_walk(nodes, width, shape.roads_at_grade, everywhere, |c, x, z| {
         let water_y = match surface {
@@ -94,15 +91,8 @@ pub fn generate_waterways(
                 y
             }
         };
-        let ground_y = editor.get_ground_level(x, z);
-        if ground_y < water_y - 1 {
-            let y = low.entry((x, z)).or_insert(water_y);
-            *y = water_y.min(*y);
-        } else {
-            fill_channel_cell(editor, x, z, ground_y, water_y, bed);
-        }
+        fill_channel_cell(editor, x, z, water_y, bed);
     });
-    fill_low_cells(editor, low, bed);
 }
 
 /// The surface of a segment from water level `y0` at its start to `y1` at its end, at
@@ -319,81 +309,41 @@ pub fn channel_walk(
 }
 
 /// Whether something is built on the ground at (x, z), `ground_y` high. Pitches and tracks
-/// are drawn after the channels, and so are platforms, so the maps have to tell about them.
-/// A bridge is in the map of sealed surfaces too, but leaves the ground under it free.
+/// are drawn after the channels, so the maps have to tell about them. A bridge is in the
+/// map of sealed surfaces too, but leaves the ground under it free.
 fn built_on(editor: &WorldEditor, x: i32, z: i32, ground_y: i32, bed: &ChannelBed) -> bool {
     let only_bridge = || bed.decks.contains(x, z) && !bed.decks.over_grade_way(x, z);
     editor
         .get_block_absolute(x, ground_y, z)
         .is_some_and(|b| b != AIR && b != WATER)
         || bed.rail_joins.on_track(x, z)
-        || editor.stations().is_some_and(|s| s.is_platform(x, z))
         || (editor.surface_is_sealed(x, z) && !only_bridge())
 }
 
-/// Water in the cells that lie two or more blocks under their channel's surface, given with
-/// that surface, where it would hang in the air. What is built there stays dry.
+/// Water in one cell of a channel whose surface is `target_water_y` there. Skips the cell
+/// where the terrain is above that surface, with a small tolerance to avoid gaps on gentle
+/// slopes (can create stepped banks).
 ///
-/// Where higher ground closes a group of them in on every side they are a dip in the
-/// channel, which fills up to the surface. Where the ground falls away on any side, as
-/// downhill of a stream along a slope or past the lip of a fall, that would stand there as a
-/// wall of water, so it lies on their own ground.
-fn fill_low_cells(
-    editor: &mut WorldEditor,
-    mut low: FnvHashMap<(i32, i32), i32>,
-    bed: &ChannelBed,
-) {
-    low.retain(|&(x, z), _| !built_on(editor, x, z, editor.get_ground_level(x, z), bed));
-    let sides = |(x, z): (i32, i32)| [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)];
-    let starts: Vec<(i32, i32)> = low.keys().copied().collect();
-    for start in starts {
-        let Some(mut surface) = low.remove(&start) else {
-            continue;
-        };
-        let mut group = FnvHashSet::from_iter([start]);
-        let mut open = vec![start];
-        while let Some(cell) = open.pop() {
-            for side in sides(cell) {
-                if let Some(y) = low.remove(&side) {
-                    surface = surface.min(y);
-                    group.insert(side);
-                    open.push(side);
-                }
-            }
-        }
-        let closed_in = group.iter().flat_map(|&cell| sides(cell)).all(|side| {
-            group.contains(&side) || editor.get_ground_level(side.0, side.1) >= surface - 1
-        });
-        for (x, z) in group {
-            let ground_y = editor.get_ground_level(x, z);
-            let water_y = if closed_in {
-                surface.max(ground_y)
-            } else {
-                ground_y
-            };
-            for y in ground_y + 1..water_y {
-                editor.set_block_absolute(WATER, x, y, z, None, None);
-            }
-            lay_channel_water(editor, x, z, water_y, bed);
-        }
-    }
-}
-
-/// Water in one cell of a channel, on ground at `ground_y`, whose surface is
-/// `target_water_y` there. Skips the cell where the terrain is above that surface, with a
-/// small tolerance to avoid gaps on gentle slopes (can create stepped banks).
+/// Water never stands more than a block over its ground: where that lies lower, as downhill
+/// of a stream along a slope or past the lip of a fall, the water lies on it instead of
+/// hanging in the air. What is built down there stays dry.
 fn fill_channel_cell(
     editor: &mut WorldEditor,
     x: i32,
     z: i32,
-    ground_y: i32,
     target_water_y: i32,
     bed: &ChannelBed,
 ) {
     const BANK_TOLERANCE: i32 = 2;
+    let ground_y = editor.get_ground_level(x, z);
     // Only place water where terrain is at or below the water surface,
     // but allow small elevation steps to avoid gaps on gentle slopes.
-    let water_y = if ground_y <= target_water_y {
+    let water_y = if ground_y < target_water_y - 1 {
+        if built_on(editor, x, z, ground_y, bed) {
+            return;
+        }
+        ground_y
+    } else if ground_y <= target_water_y {
         target_water_y
     } else if ground_y <= target_water_y + BANK_TOLERANCE
         && !editor.block_exists_absolute(x, ground_y, z)
@@ -402,11 +352,7 @@ fn fill_channel_cell(
     } else {
         return;
     };
-    lay_channel_water(editor, x, z, water_y, bed);
-}
 
-/// Water at `water_y` in one cell of a channel, with the depth and bed the river has there.
-fn lay_channel_water(editor: &mut WorldEditor, x: i32, z: i32, water_y: i32, bed: &ChannelBed) {
     editor.set_block_absolute(WATER, x, water_y, z, None, None);
     // A river's or missed canal's depth and bed, unless a road or bore owns it.
     let missed = || !editor.is_lc_water(x, z) && editor.is_mapped_water(x, z);
@@ -597,57 +543,30 @@ mod waterway_profile_tests {
         assert!(water_ys(&editor, below, 40).is_empty(), "a road");
     }
 
-    /// A dip in a river's bed fills up to the river's surface, with no pit in the water and
-    /// no air under it.
+    /// Over rough ground no channel's water stands more than a block over it.
     #[test]
-    fn a_dip_inside_a_river_fills_to_its_surface() {
+    fn channel_water_keeps_to_its_ground() {
         let bbox = world_bbox();
-        let dip = |x: i32, z: i32| (31..=33).contains(&x) && (28..=30).contains(&z);
-        let mut editor = editor_over(&bbox, |x, z| if dip(x, z) { 16 } else { 20 });
-        let mut river = stream(FIRST_Z, LAST_Z);
-        river
-            .tags
-            .insert("waterway".to_string(), "river".to_string());
-        generate_waterways(&mut editor, &river, ChannelShape::default(), &no_bed());
-        // Off the centreline, whose own surface the dip pulls down.
-        assert_eq!(water_ys(&editor, 34, 24), vec![20]);
-        assert_eq!(water_ys(&editor, 33, 26), vec![20]);
-        for (x, z) in [(33, 28), (31, 30)] {
-            // From the floor, where the centreline inside the dip draws its own water.
-            let want: Vec<i32> = (16..=20).collect();
-            assert_eq!(water_ys(&editor, x, z), want, "({x}, {z})");
-        }
-    }
-
-    /// A dip under a bridge fills up like the rest of it, however low the deck.
-    #[test]
-    fn a_dip_under_a_low_bridge_fills_too() {
-        let bbox = world_bbox();
-        let mut editor = editor_over(&bbox, |x, z| {
-            let dip = x == CENTER_X + 1 && (28..=30).contains(&z);
-            if dip {
-                17
-            } else {
-                20
+        // Bumps, pits and steps of up to nine blocks, none alike.
+        let rough = |x: i32, z: i32| 14 + (x * 7 + z * 13 + x * z) % 10 - z / 8;
+        for (kind, reach) in [("stream", 1), ("canal", 3), ("river", 4)] {
+            let mut editor = editor_over(&bbox, rough);
+            let mut way = stream(FIRST_Z, LAST_Z);
+            way.tags.insert("waterway".to_string(), kind.to_string());
+            generate_waterways(&mut editor, &way, ChannelShape::default(), &no_bed());
+            let mut wet = 0;
+            for x in CENTER_X - reach..=CENTER_X + reach {
+                for z in FIRST_Z..=LAST_Z {
+                    let ground = editor.get_ground_level(x, z);
+                    let ys = water_ys(&editor, x, z);
+                    wet += usize::from(!ys.is_empty());
+                    assert!(
+                        ys.iter().all(|y| (ground..=ground + 1).contains(y)),
+                        "{kind} ({x}, {z}): water at {ys:?} over ground {ground}"
+                    );
+                }
             }
-        });
-        let mut sealed = CoordinateBitmap::new(&bbox);
-        let mut decks = BridgeSurfaceMap::empty();
-        sealed.set(CENTER_X + 1, 29);
-        decks.insert_deck(CENTER_X + 1, 29, 21);
-        editor.set_sealed_surface(Arc::new(sealed));
-        let bed = ChannelBed {
-            decks: &decks,
-            ..no_bed()
-        };
-        let way = stream(FIRST_Z, LAST_Z);
-        generate_waterways(&mut editor, &way, ChannelShape::default(), &bed);
-        for z in 28..=30 {
-            assert_eq!(
-                water_ys(&editor, CENTER_X + 1, z),
-                vec![18, 19, 20],
-                "z={z}"
-            );
+            assert!(wet > 40, "{kind}: {wet} wet columns");
         }
     }
 
