@@ -827,6 +827,8 @@ input[type="range"] {
   flex-direction: column;
   align-items: stretch;
   flex: 1;
+  /* A long world name is cut short instead of pushing the gear off the card. */
+  min-width: 0;
   background-color: #ffffff;
   border-radius: 8px 0 0 0;
   cursor: pointer;
