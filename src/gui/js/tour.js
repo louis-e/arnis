@@ -515,9 +515,10 @@ export function createTour({ text, onEnd, onChange, returning = false }) {
 }
 
 // The sun's guest (globe.js, a double-click on it): Pip pops out of the glare, flies a little way
-// in, waves, and is off over the nearer edge. Nothing to read, nothing in the way.
+// in (or to `perch`, the top left of where it stands), waves, and is off over the nearer edge.
+// Nothing to read, nothing in the way.
 let cameo = null;
-export function pipCameo(x, y) {
+export function pipCameo(x, y, perch = null) {
   if (cameo || !Number.isFinite(x) || !Number.isFinite(y)) return;
   const root = document.createElement('div');
   root.className = 'tour is-cameo';
@@ -528,8 +529,8 @@ export function pipCameo(x, y) {
   const sx = x - SIZE / 2, sy = y - SIZE / 2;
   pip.place(sx, sy);
   pip.wrap.classList.add('is-hatching');
-  const tx = Math.min(Math.max(sx + (vw / 2 - sx) * 0.35, 20), vw - SIZE - 20);
-  const ty = Math.min(Math.max(sy + (vh / 2 - sy) * 0.35, 20), vh - SIZE - 20);
+  const tx = Math.min(Math.max(perch ? perch.x : sx + (vw / 2 - sx) * 0.35, 20), vw - SIZE - 20);
+  const ty = Math.min(Math.max(perch ? perch.y : sy + (vh / 2 - sy) * 0.35, 20), vh - SIZE - 20);
   pip.flyTo(tx, ty).then(() => {
     pip.wave(1600);
     setTimeout(() => {
@@ -549,6 +550,11 @@ export function wantsTour(store = localStorage) {
   } catch (_) {
     return false;
   }
+}
+
+// Where Pip stands on the top edge of a card, near its right end.
+export function perchOn(card) {
+  return { x: card.offsetLeft + card.offsetWidth - SIZE - 14, y: card.offsetTop - SIZE + PIXEL };
 }
 
 // For tests/gui/tour.mjs: the frames and the colours they may use.

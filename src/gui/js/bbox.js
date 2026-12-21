@@ -450,6 +450,16 @@ function validateStringAsBounds(bounds) {
             parseFloat(splitBounds[1]) < parseFloat(splitBounds[3])))
 }
 
+// The quarter level a wheel or pinch from one zoom to another comes to rest on: the next one its
+// way, unless it is only a hair past one, and never back where it began. One notch of a mouse on a
+// Mac turns the zoom by hundredths, which the nearest quarter level would undo.
+function settleZoom(from, to) {
+    var HAIR = 0.24;
+    if (to > from) return Math.max(Math.ceil(to * 4 - HAIR), Math.floor(from * 4 + 1)) / 4;
+    if (to < from) return Math.min(Math.floor(to * 4 + HAIR), Math.ceil(from * 4 - 1)) / 4;
+    return Math.round(to * 4) / 4;
+}
+
 // Interface text for the map. This page is an iframe of index.html (same
 // origin) and the locale is loaded by the top document, so the strings are
 // read through the parent; the English covers the moment before they arrive.
@@ -1004,14 +1014,16 @@ $(document).ready(function () {
         // something else entirely.
         disableWorldPreview();
 
-        applyBasemap();
-
+        // Zoomed out before the basemap changes: one that ends at a lower zoom than the map is at
+        // starts a zoom of its own, and Leaflet drops every setView while that runs.
         if (currentBody === 'earth') {
-            map.setView([50.114768, 8.687322], 4);
+            map.setView([50.114768, 8.687322], 4, { animate: false });
         } else {
             var b = bodyBasemaps[currentBody];
-            map.setView(b.home, b.homeZoom);
+            map.setView(b.home, b.homeZoom, { animate: false });
         }
+
+        applyBasemap();
 
         // Nominatim only knows Earth place names.
         var search = document.getElementById('search-container');
@@ -1066,17 +1078,19 @@ $(document).ready(function () {
     }) : null;
 
     // Wheel, trackpad and pinch zoom glide toward the pointer, as on the globe, instead of stepping
-    // a whole level at a time. Once the wheel rests the zoom settles on the nearest quarter level,
-    // where the map's tiles stay sharp. Zooming out hands over to the globe as soon as it would.
+    // a whole level at a time. Once the wheel rests the zoom settles on a quarter level, where the
+    // map's tiles stay sharp (settleZoom). Zooming out hands over to the globe as soon as it would.
     (function wheelGlide() {
         var box = map.getContainer();
         var goal = null;
+        // Where this turn of the wheel began, or last came to rest.
+        var from = null;
         // The zoom the outlines were last drawn at: during the glide Leaflet only stretches them.
         var drawnAt = null;
         var at = null;
         var raf = 0;
         var lastWheel = 0;
-        var settle = function (z) { return Math.round(z * 4) / 4; };
+        var limit = function (z) { return Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), z)); };
         var finish = function () {
             goal = null;
             if (raf) cancelAnimationFrame(raf);
@@ -1094,9 +1108,10 @@ $(document).ready(function () {
             if (goal === null) return;
             var z = map.getZoom();
             var resting = performance.now() - lastWheel > 140;
-            var want = resting ? settle(goal) : goal;
-            var next = z + (want - z) * 0.3;
-            if (Math.abs(want - next) < 0.004) next = want;
+            // Settled once: a notch that comes while it still glides there goes on from there.
+            if (resting && goal !== from) goal = from = limit(settleZoom(from, goal));
+            var next = z + (goal - z) * 0.3;
+            if (Math.abs(goal - next) < 0.004) next = goal;
             var handOver = globeView ? globeView.takesOverAt() : -Infinity;
             if (z > handOver && next <= handOver) {
                 moveTo(handOver, z);
@@ -1111,7 +1126,7 @@ $(document).ready(function () {
                 map._moveStart(true, false);
                 drawnAt = next;
             }
-            if (next === want && resting) {
+            if (next === goal && resting) {
                 finish();
                 return;
             }
@@ -1127,9 +1142,10 @@ $(document).ready(function () {
                 map._stop();
                 map._moveStart(true, false);
                 goal = map.getZoom();
+                from = goal;
                 drawnAt = goal;
             }
-            goal = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), goal - delta * rate));
+            goal = limit(goal - delta * rate);
             at = map.mouseEventToContainerPoint(e);
             lastWheel = performance.now();
             if (!raf) raf = requestAnimationFrame(frame);
@@ -3338,6 +3354,14 @@ $(document).ready(function () {
         window.parent.postMessage({ type: 'cellsPicked', n: set.size }, '*');
         refreshToolLabel(cellBtn);
     }
+
+    // The film camera in the Olympiapark: the page has the film.
+    if (window.arnisFilmCamera) window.arnisFilmCamera.attach(map, {
+        busy: function () { return _drawing || cellTool; },
+        onFound: function (spot) {
+            window.parent.postMessage({ type: 'filmFound', x: spot.x, y: spot.y }, '*');
+        }
+    });
 
     // A draw tool and the select tool do not run together.
     map.on('draw:drawstart', function() { setCellTool(false); });

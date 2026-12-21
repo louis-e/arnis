@@ -1516,7 +1516,13 @@ void main() {
       return true;
     }
 
+    // Where a body is first seen: the Earth from above the computer's part of it.
+    function landing(body) {
+      return body === 'earth' && home ? [home.lng, home.lat] : (BODIES[body].center || [10, 30]);
+    }
+
     // opening: 'intro' flies in from deep space, 'still' starts there (reduced motion).
+    // A body picked on the flat map starts as its whole globe too, as it does after a flight.
     function show(opening) {
       if (active || !enabled()) return;
       const intro = opening === 'intro';
@@ -1525,6 +1531,13 @@ void main() {
       if (opts.body() !== 'earth' && loaded[pic] !== true) {
         asset(pic).then((p) => { if (p && lmap.getZoom() <= LEAFLET_GLOBE_AT) show(opening); });
         return;
+      }
+      const picked = !opening && opts.body() !== (globe ? globe.body : 'earth');
+      if (picked) {
+        const at = landing(opts.body());
+        busy = true;
+        lmap.setView([at[1], at[0]], LEAFLET_GLOBE_AT, { animate: false });
+        busy = false;
       }
       const c = lmap.getCenter().wrap();
       const z = lmap.getZoom() - 1;
@@ -1560,6 +1573,12 @@ void main() {
           globe.map.once('moveend', () => { atRest = true; idle(); });
         };
         if (globe.map.loaded()) setTimeout(go, 500); else globe.map.once('load', () => setTimeout(go, 500));
+      } else if (picked) {
+        const f = restFrame();
+        const rest = zoomForDisc(globe.map, f.r, center[1]);
+        globe.map.jumpTo({ zoom: rest + 0.25, padding: padFor(f) });
+        globe.map.easeTo({ zoom: rest, duration: reduced ? 0 : 700, easing: ease });
+        globe.map.once('moveend', () => { atRest = true; });
       } else if (!opening) {
         // A short pull back into space while it fades in.
         globe.map.easeTo({ zoom: z, duration: reduced ? 0 : 700, easing: ease });
@@ -1601,7 +1620,7 @@ void main() {
       // It arrives a little smaller than it rests, then settles in.
       const rest = restFrame();
       const finalR = rest.r * 0.82;
-      const dest = to === 'earth' && home ? [home.lng, home.lat] : (BODIES[to].center || [10, 30]);
+      const dest = landing(to);
       const sunView = sprite ? sprite.sunView : [-0.48, 0.42, 0.8];
       const t = {
         out: 0,

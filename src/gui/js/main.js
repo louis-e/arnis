@@ -23,7 +23,8 @@ import {
   initDataPanel, refreshDataPlan, initProjects, resumeJob, placeForRun, groundLevelFor, turnBlocks, turnChoice,
 } from './meld-features.js';
 import { sizeRequest, formatSizeRange, ringsKm2 } from './world-size.js';
-import { createTour, wantsTour, pipCameo } from './tour.js';
+import { createTour, wantsTour, pipCameo, perchOn } from './tour.js';
+import { FILM_URL, countWorld, markFilmSeen, filmDueWhileBuilding, filmDueAfterWorld } from './film.js';
 
 let invoke;
 if (window.__TAURI__) {
@@ -622,22 +623,56 @@ function initDialogs() {
 const DISCORD_INVITE_URL = "https://discord.gg/Tba5NKzKjT";
 const DISCORD_PROMPT_KEY = "discord-prompt-shown";
 let sessionGenerations = 0;
+// One invite a session, the Discord one or the film's: the other waits for the next one.
+let invitedThisSession = false;
 
 // Invites once ever, after the second finished world of a session, with a card like the
 // telemetry one. If something else is up at that moment, it waits for the next world.
 function noteGenerationDone() {
   sessionGenerations++;
-  if (sessionGenerations < 2) return;
+  countWorld();
   // A beat later, so the green "Done!" registers before the dialog covers it.
   setTimeout(() => {
-    if (localStorage.getItem(DISCORD_PROMPT_KEY)) return;
+    if (invitedThisSession || somethingOnScreen()) return;
     const card = document.getElementById("discord-card");
-    if (!card || somethingOnScreen()) return;
-    // Marked on show, so closing Arnis without answering also counts.
-    localStorage.setItem(DISCORD_PROMPT_KEY, "true");
-    card.hidden = false;
+    if (card && sessionGenerations >= 2 && !localStorage.getItem(DISCORD_PROMPT_KEY)) {
+      // Marked on show, so closing Arnis without answering also counts.
+      localStorage.setItem(DISCORD_PROMPT_KEY, "true");
+      invitedThisSession = true;
+      card.hidden = false;
+    } else if (filmDueAfterWorld()) offerFilm();
   }, 1000);
 }
+
+// GitHub's film about Arnis (film.js), offered once ever: while a world builds, if the wait is
+// long enough to watch it, else after one.
+function offerFilm() {
+  if (invitedThisSession || somethingOnScreen() || offlineModeOn()) return;
+  invitedThisSession = true;
+  showFilmCard();
+}
+
+function offerFilmWhileBuilding() {
+  if (generationButtonEnabled || lastRunPrewarm || bakeRunning || !eta || eta.shown == null) return;
+  if (filmDueWhileBuilding(eta.shown, performance.now() - eta.startedAt)) offerFilm();
+}
+
+function showFilmCard() {
+  markFilmSeen();
+  const card = document.getElementById("film-card");
+  if (card) card.hidden = false;
+  return card;
+}
+
+window.closeFilmCard = () => {
+  const card = document.getElementById("film-card");
+  if (card) card.hidden = true;
+};
+
+window.watchFilm = () => {
+  openExternal(FILM_URL);
+  window.closeFilmCard();
+};
 
 function closeDiscordModal() {
   const card = document.getElementById("discord-card");
@@ -1008,6 +1043,13 @@ function registerMessageEvent() {
       if (!(tour && tour.active())) pipCameo(frame.left + Number(event.data.x), frame.top + Number(event.data.y));
     }
 
+    // The film camera in the Olympiapark (film-camera.js): the film's card comes up and Pip flies over to it.
+    if (event.data && event.data.type === 'filmFound' && event.source === getMapFrame()?.contentWindow && !somethingOnScreen()) {
+      const frame = getMapFrame().getBoundingClientRect();
+      const card = showFilmCard();
+      if (card) pipCameo(frame.left + Number(event.data.x), frame.top + Number(event.data.y), perchOn(card));
+    }
+
     // The map's turn button: Align to Streets on or off, or the drawn angle back to 0.
     if (event.data && event.data.type === 'alignStreets' && event.source === getMapFrame()?.contentWindow) {
       const toggle = document.getElementById('align-streets-toggle');
@@ -1204,7 +1246,7 @@ function updateEta(progress, streaming) {
       streamingKnown: false, wprior: etaWeightsFor(false), phaseIdx: -1,
       phaseStartT: now, phaseStartProgress: null, movedInPhase: false,
       samples: [], doneSec: 0, doneWeight: 0, est: null, shown: null,
-      lastTickAt: now, lastProgress: null, lastIncreaseAt: now, tickHandle: null,
+      lastTickAt: now, lastProgress: null, lastIncreaseAt: now, tickHandle: null, startedAt: now,
     };
   }
   if (streaming != null && !eta.streamingKnown) {
@@ -1327,6 +1369,7 @@ function setupProgressListener() {
       progressBar.style.width = `${progress}%`;
       progressDetail.textContent = `${Math.round(progress)}%`;
       updateEta(progress, streaming);
+      offerFilmWhileBuilding();
     }
 
     if (message != "") {
@@ -2581,7 +2624,7 @@ function syncTelemetryConsent() {
 }
 
 // Telemetry consent (first run only)
-// What asks the user something on its own (the tour, the telemetry card, the Discord invite) asks
+// What asks the user something on its own (the tour, the telemetry card, the invites) asks
 // one at a time, and never over a dialog or the settings.
 let tour = null;
 let consentOpen = false;
