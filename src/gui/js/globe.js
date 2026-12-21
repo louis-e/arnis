@@ -1137,19 +1137,32 @@ void main() {
     const turns = [];
     for (let turn = -180; turn <= 180; turn += 5) turns.push(turn);
     turns.sort((p, q) => cost(p) - cost(q));
-    for (const turn of turns) {
-      const t = a + turn * RAD;
-      // Out as far as wanted, or as far as the window allows.
-      for (let d = Math.max(reach, near); d >= near; d -= 4) {
-        const x = cx + Math.cos(t) * d, y = cy + Math.sin(t) * d;
-        if (fits(x, y)) {
-          if (memo) memo.turn = turn;
-          return { x, y };
-        }
+    const far = Math.max(reach, near);
+    const point = (turn, d) => ({ x: cx + Math.cos(a + turn * RAD) * d, y: cy + Math.sin(a + turn * RAD) * d });
+    const free = (turn, d) => { const p = point(turn, d); return fits(p.x, p.y); };
+    // The last value that fits, between one that does and one a step further that does not: left on
+    // the steps, the spot would jump from one to the next as the globe turns.
+    const edge = (good, bad, ok) => {
+      for (let i = 0; i < 12; i++) {
+        const mid = (good + bad) / 2;
+        if (ok(mid)) good = mid; else bad = mid;
       }
+      return good;
+    };
+    // Out as far as wanted, or as far as the window allows; null without room at this angle.
+    const farthest = (turn) => {
+      for (let d = far; d > near; d -= 4) {
+        if (free(turn, d)) return d === far ? d : edge(d, d + 4, (v) => free(turn, v));
+      }
+      return free(turn, near) ? near : null;
+    };
+    for (const step of turns) {
+      if (farthest(step) === null) continue;
+      const turn = step === 0 ? 0 : edge(step, step - 5 * Math.sign(step), (v) => farthest(v) !== null);
+      if (memo) memo.turn = turn;
+      return point(turn, farthest(turn));
     }
-    if (memo) memo.turn = 0;
-    return { x: cx + Math.cos(a) * reach, y: cy + Math.sin(a) * reach };
+    return point(prev, near);
   }
 
   // A body beside the globe eases to a new spot instead of jumping there: as the globe turns, as
