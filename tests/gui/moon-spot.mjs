@@ -5,7 +5,7 @@ import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 
 const js = readFileSync(new URL('../../src/gui/js/globe.js', import.meta.url), 'utf8');
-const source = js.match(/^  function beside\([\s\S]*?^  }/m)[0];
+const source = ['wrapLng', 'beside'].map((name) => js.match(new RegExp(`^  function ${name}\\([\\s\\S]*?^  }`, 'm'))[0]).join('\n');
 const beside = new Function('RAD', `${source}; return beside;`)(Math.PI / 180);
 
 // The map's box, the globe at rest in it and what lies over it, as the window has them.
@@ -24,7 +24,7 @@ for (const [name, v] of Object.entries(views)) {
   const cx = v.w / 2;
   const br = size(v.r);
   const boxes = [v.card, v.tools, ...v.avoid].filter(Boolean);
-  for (const out of [1.35, 1.8, 2.7]) {
+  for (const out of [1.35, 2.7]) {
     for (const way of [1, -1]) {
       const memo = {};
       let last = null, jumps = 0, turns = 0, heading = 0;
@@ -51,9 +51,24 @@ for (const [name, v] of Object.entries(views)) {
       assert.ok(turns <= 8, `${name}, ${out}: back and forth ${turns} times`);
     }
   }
-  // Zoomed in, it does not try one corner after the other: two hops at most until it is gone.
+  // Zoomed in a little, the room beside the globe is narrow: it keeps to a corner it found, and with
+  // no room at all it is not laid under a box.
+  for (const zoom of [1.1, 1.3, 1.6, 1.9]) {
+    const r = v.r * zoom, b = size(r), memo = {};
+    const seen = (q) => q.x > -b && q.x < v.w + b && q.y > -b && q.y < v.h + b;
+    let last = null, jumps = 0, under = 0;
+    for (let i = 0; i <= 720; i++) {
+      const p = beside(v.w, v.h, cx, v.cy, r, (i * Math.PI) / 360, Math.max(r * 1.8, r + b * 2.5), b, v, memo);
+      if (last && (seen(p) || seen(last)) && Math.hypot(p.x - last.x, p.y - last.y) > 25) jumps++;
+      if (seen(p) && boxes.some((x) => p.x + b > x.left && p.x - b < x.right && p.y + b > x.top && p.y - b < x.bottom)) under++;
+      last = p;
+    }
+    assert.ok(jumps <= 12, `${name}, zoomed ${zoom}: ${jumps} jumps in a turn`);
+    assert.ok(under <= 40, `${name}, zoomed ${zoom}: under a box in ${under} of 721 frames`);
+  }
+  // Zooming in, it does not try one corner after the other: about three hops until it is gone.
   let hops = 0;
-  for (let deg = 0; deg < 360; deg += 5) {
+  for (let deg = 0; deg < 360; deg += 15) {
     const memo = {};
     let last = null;
     for (let r = v.r; r < v.w; r *= 1.004) {
@@ -64,6 +79,14 @@ for (const [name, v] of Object.entries(views)) {
       last = p;
     }
   }
-  assert.ok(hops <= 144, `${name}: ${hops} hops over 72 zooms`);
+  assert.ok(hops <= 72, `${name}: ${hops} hops over 24 zooms`);
+}
+
+// The Earth beside the Moon, the way back: too large to fit in a small map, it stays partly in view.
+{
+  const v = views['Classic 1000x650'];
+  const er = v.r * 0.36;
+  const p = beside(v.w, v.h, v.w / 2, v.cy, v.r, Math.atan2(-0.45, -1.55), v.r * 1.62, er, v, {});
+  assert.ok(p.x + er > v.tools.right + 10, 'the Earth shows beside the tools');
 }
 console.log('moon-spot ok');

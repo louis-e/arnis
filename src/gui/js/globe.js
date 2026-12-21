@@ -1136,6 +1136,9 @@ void main() {
     const cost = (turn) => Math.abs(turn) + 0.5 * Math.abs(turn - prev);
     const turns = [];
     for (let turn = -180; turn <= 180; turn += 5) turns.push(turn);
+    // Where it was on the screen last time, which the steps may miss when the room there is narrow.
+    if (memo && typeof memo.a === 'number') turns.push(wrapLng(prev - (a - memo.a) / RAD));
+    if (memo) memo.a = a;
     turns.sort((p, q) => cost(p) - cost(q));
     const far = Math.max(reach, near);
     const point = (turn, d) => ({ x: cx + Math.cos(a + turn * RAD) * d, y: cy + Math.sin(a + turn * RAD) * d });
@@ -1162,7 +1165,8 @@ void main() {
       if (memo) memo.turn = turn;
       return point(turn, farthest(turn));
     }
-    return point(prev, near);
+    if (memo) memo.turn = 0;
+    return point(0, reach);
   }
 
   // A body beside the globe eases to a new spot instead of jumping there: as the globe turns, as
