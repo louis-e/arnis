@@ -18,6 +18,7 @@
   "customization_settings": "Settings",
   "footer_text": "© {year} Arnis v{version} by louis-e",
   "new_version_available": "There's a new version available! Click here to see what's new.",
+  "update_available_short": "Update available: {version}",
   "update_modal_title": "What's new in Arnis",
   "update_modal_download_note": "Download opens in your browser. Close Arnis before running the new version.",
   "update_view_on_github": "View on GitHub",

@@ -345,6 +345,7 @@ async function applyLocalization(localization) {
   // The pass wrote the footer's raw template ("{year}", "{version}") back; every
   // pass fills it in, whoever started it.
   initFooter();
+  renderUpdateNotice();
 }
 
 // Function to initialize the footer with the current year and version
@@ -421,25 +422,7 @@ async function checkForUpdates() {
     currentPlatform = platform || "unknown";
     if (!info || !info.isNewer) return;
 
-    const footer = document.querySelector(".footer");
-    const updateMessage = document.createElement("span");
-    updateMessage.setAttribute("role", "button");
-    updateMessage.setAttribute("tabindex", "0");
-    updateMessage.style.color = "#fecc44";
-    updateMessage.style.marginTop = "-5px";
-    updateMessage.style.fontSize = "0.95em";
-    updateMessage.style.display = "block";
-    updateMessage.style.cursor = "pointer";
-    updateMessage.addEventListener("click", () => openUpdateModal());
-    updateMessage.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        openUpdateModal();
-      }
-    });
-    localizeElement(window.localization, { element: updateMessage }, "new_version_available");
-    footer.style.marginTop = "10px";
-    footer.appendChild(updateMessage);
+    renderUpdateNotice();
 
     // Auto-open once per new remote version; "seen" key records the last auto-shown version.
     const seen = localStorage.getItem(SEEN_VERSION_KEY);
@@ -449,6 +432,23 @@ async function checkForUpdates() {
   } catch (error) {
     console.error("Failed to check for updates: ", error);
   }
+}
+
+// The footer's notice of a newer release, in the page's language (applyLocalization calls it again).
+function renderUpdateNotice() {
+  const notice = document.getElementById("update-notice");
+  if (!notice || !latestReleaseInfo?.isNewer) return;
+  const text = (key, fallback) => window.localization?.[key] ?? fallback;
+  // The version stands out, wherever the translation puts it.
+  const [before, after = ""] = text("update_available_short", "Update available: {version}").split("{version}");
+  const version = document.createElement("strong");
+  version.textContent = latestReleaseInfo.remoteVersion;
+  notice.querySelector(".update-notice-short").replaceChildren(before, version, after);
+  notice.querySelector(".update-notice-full").textContent =
+    text("new_version_available", "There's a new version available! Click here to see what's new.");
+  notice.onclick = () => openUpdateModal();
+  notice.hidden = false;
+  notice.closest(".footer").classList.add("has-update");
 }
 
 function openUpdateModal(opts = {}) {

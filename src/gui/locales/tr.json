@@ -18,6 +18,7 @@
   "customization_settings": "Ayarlar",
   "footer_text": "© {year} Arnis v{version}, louis-e tarafından",
   "new_version_available": "Yeni bir sürüm mevcut! Yenilikleri görmek için buraya tıklayın.",
+  "update_available_short": "Güncelleme mevcut: {version}",
   "update_modal_title": "Arnis'te yenilikler",
   "update_modal_download_note": "İndirme tarayıcınızda açılır. Yeni sürümü çalıştırmadan önce Arnis'i kapatın.",
   "update_view_on_github": "GitHub'da görüntüle",

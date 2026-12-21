@@ -530,6 +530,39 @@ button:hover {
   color: #b3b3b3;
 }
 
+/* A newer release is out: a second line under the copyright; Explorer has its own look below. */
+.footer.has-update {
+  margin-top: 10px;
+}
+
+.update-notice {
+  display: block;
+  margin: -5px auto 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: #fecc44;
+  font: inherit;
+  font-size: 0.95em;
+  cursor: pointer;
+}
+
+.update-notice:active {
+  background: none;
+}
+
+.update-notice:focus-visible {
+  outline: 2px solid #fecc44;
+  outline-offset: 2px;
+}
+
+.update-notice[hidden],
+.update-notice .icon,
+.update-notice-short {
+  display: none;
+}
+
 /* Arnis is dark in either system theme: the light defaults left white text on a white page. */
 @media all {
   :root {
@@ -1619,6 +1652,62 @@ body.map-first .footer:focus-within {
 
 body.map-first .footer a {
   color: #ececec;
+}
+
+/* The pill's own opacity would show the raw line until main.js has filled it in. */
+body.map-first .footer:not(.is-filled) {
+  opacity: 0;
+}
+
+/* A newer release is out: the pill is its button, at full strength, in place of the copyright line
+   (Settings, About has that too). One short line, so it stays clear of the search and the credits. */
+body.map-first .footer.has-update {
+  margin: 0;
+  padding: 0;
+  opacity: 1;
+}
+
+body.map-first .footer.has-update .footer-link,
+body.map-first .update-notice-full {
+  display: none;
+}
+
+body.map-first .update-notice:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  margin: 0;
+  padding: 0 14px 0 12px;
+  border-radius: 8px;
+  color: #ececec;
+  font-size: 13px;
+  line-height: 17px;
+  transition: background-color 0.15s ease;
+}
+
+body.map-first .update-notice:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+body.map-first .update-notice:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+body.map-first .update-notice .icon {
+  display: block;
+  width: 15px;
+  height: 15px;
+  color: #fecc44;
+}
+
+body.map-first .update-notice-short {
+  display: inline;
+}
+
+body.map-first .update-notice strong {
+  color: #fecc44;
+  font-weight: 600;
 }
 
 /* ---- Live: the player list under the main card (main.js) ---- */

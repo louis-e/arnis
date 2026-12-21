@@ -2552,6 +2552,13 @@
       <a href="https://github.com/louis-e/arnis" target="_blank" rel="noopener noreferrer" class="footer-link" data-localize="footer_text">
         © {year} Arnis v{version} by louis-e
       </a>
+      <!-- A newer release is out (main.js renderUpdateNotice): the whole sentence in Classic, the short
+           one in place of the line above in Explorer. -->
+      <button type="button" id="update-notice" class="update-notice" aria-haspopup="dialog" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+        <span class="update-notice-short"></span>
+        <span class="update-notice-full"></span>
+      </button>
     </footer>
   </main>
 </body>
