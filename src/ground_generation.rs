@@ -131,6 +131,27 @@ impl ChunkGroundCache {
             editor.get_ground_level(nx, nz)
         }
     }
+
+    /// Blocks the column at (x, z) is filled down below its surface at `ground_y` so its
+    /// side over a lower neighbour shows no gap: past the lowest of the eight around it,
+    /// two at least, and capped so an extreme step stays cheap.
+    #[inline]
+    fn seal_depth(&self, editor: &WorldEditor, x: i32, z: i32, ground_y: i32) -> i32 {
+        let mut lowest = ground_y;
+        for (dx, dz) in [
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (-1, 1),
+            (1, -1),
+            (1, 1),
+        ] {
+            lowest = lowest.min(self.get(editor, x + dx, z + dz));
+        }
+        (ground_y - lowest + 1).clamp(2, 64)
+    }
 }
 
 /// Water answers for one chunk and the ring of columns around it.
@@ -1187,66 +1208,10 @@ pub fn generate_ground_region(
                                 terrain_surface::place_snow(editor, x, ground_y, z, top, eighths);
                             }
 
-                            if !surface_is_water {
-                                // Fill under-blocks deep enough to seal any visible
-                                // gap on cliff faces. Check all 8 neighbors (cardinal
-                                // + diagonal) and fill down to the lowest neighbor's
-                                // ground level so no void is ever visible.
-                                let depth = if let Some(ref cache) = chunk_ground_cache {
-                                    let mut min_neighbor_y = ground_y;
-                                    for &(dx, dz) in &[
-                                        (-1i32, 0i32),
-                                        (1, 0),
-                                        (0, -1),
-                                        (0, 1),
-                                        (-1, -1),
-                                        (-1, 1),
-                                        (1, -1),
-                                        (1, 1),
-                                    ] {
-                                        let ny = cache.get(editor, x + dx, z + dz);
-                                        if ny < min_neighbor_y {
-                                            min_neighbor_y = ny;
-                                        }
-                                    }
-                                    // Fill from ground_y-1 down toward the lowest
-                                    // neighbor, capped to avoid excessive work on
-                                    // extreme elevation changes (same cap as the
-                                    // universal depth fill below).
-                                    (ground_y - min_neighbor_y + 1).clamp(2, 64)
-                                } else {
-                                    2
-                                };
-                                let y_max = ground_y - 1;
-                                if y_max > min_y() {
-                                    let y_min = (ground_y - depth).max(min_y() + 1);
-                                    // Rock faces show their bedding down the whole step.
-                                    // Off Earth the column stays plain stone.
-                                    if slope > 4
-                                        && under_block == rock.base()
-                                        && planetary_body.is_none()
-                                    {
-                                        terrain_surface::fill_strata(
-                                            editor,
-                                            x,
-                                            z,
-                                            y_min,
-                                            y_max,
-                                            slope > 6,
-                                            rock,
-                                        );
-                                    } else {
-                                        editor.fill_column_absolute(
-                                            under_block,
-                                            x,
-                                            z,
-                                            y_min,
-                                            y_max,
-                                            true,
-                                        );
-                                    }
-                                }
-                                did_underfill = true;
+                            // Top of the fill below the surface: right under the ground, or
+                            // under the bed the water lies on.
+                            let fill_top = if !surface_is_water {
+                                ground_y - 1
                             } else {
                                 // Under OSM water: find bottom of water column and
                                 // lay a bed there.
@@ -1278,7 +1243,43 @@ pub fn generate_ground_region(
                                         );
                                     }
                                 }
+                                floor_y - 2
+                            };
+                            // Fill deep enough to seal any visible gap on cliff faces, down to
+                            // the lowest neighbour, so no void is ever visible: under a stream
+                            // going over the edge as well as beside it.
+                            let depth = chunk_ground_cache
+                                .as_ref()
+                                .map_or(2, |cache| cache.seal_depth(editor, x, z, ground_y));
+                            let y_min = (ground_y - depth).max(min_y() + 1);
+                            if y_min <= fill_top {
+                                // Rock faces show their bedding down the whole step.
+                                // Off Earth the column stays plain stone.
+                                if slope > 4
+                                    && under_block == rock.base()
+                                    && planetary_body.is_none()
+                                {
+                                    terrain_surface::fill_strata(
+                                        editor,
+                                        x,
+                                        z,
+                                        y_min,
+                                        fill_top,
+                                        slope > 6,
+                                        rock,
+                                    );
+                                } else {
+                                    editor.fill_column_absolute(
+                                        under_block,
+                                        x,
+                                        z,
+                                        y_min,
+                                        fill_top,
+                                        true,
+                                    );
+                                }
                             }
+                            did_underfill = true;
 
                             // Place vegetation from ESA land cover classification
                             // Only if nothing was already placed above ground by OSM processing
@@ -1796,30 +1797,23 @@ pub fn generate_ground_region(
                     // leave visible gaps. Uses set_block_if_absent so it won't overwrite
                     // material-specific under-blocks already placed above.
                     if let Some(ref cache) = chunk_ground_cache {
-                        if !editor.check_for_block_absolute(x, ground_y, z, Some(&[WATER]), None)
-                            && !did_underfill
-                        {
-                            let mut min_neighbor_y = ground_y;
-                            for &(dx, dz) in &[
-                                (-1i32, 0i32),
-                                (1, 0),
-                                (0, -1),
-                                (0, 1),
-                                (-1, -1),
-                                (-1, 1),
-                                (1, -1),
-                                (1, 1),
-                            ] {
-                                let ny = cache.get(editor, x + dx, z + dz);
-                                if ny < min_neighbor_y {
-                                    min_neighbor_y = ny;
+                        if !did_underfill {
+                            let depth = cache.seal_depth(editor, x, z, ground_y);
+                            // Water has its bed already, and only needs what lies below that.
+                            if depth > 2
+                                || !editor.check_for_block_absolute(
+                                    x,
+                                    ground_y,
+                                    z,
+                                    Some(&[WATER]),
+                                    None,
+                                )
+                            {
+                                let y_max = ground_y - 1;
+                                let y_min = (ground_y - depth).max(min_y() + 1);
+                                if y_min <= y_max {
+                                    editor.fill_column_absolute(STONE, x, z, y_min, y_max, true);
                                 }
-                            }
-                            let depth = (ground_y - min_neighbor_y + 1).clamp(2, 64);
-                            let y_max = ground_y - 1;
-                            let y_min = (ground_y - depth).max(min_y() + 1);
-                            if y_min <= y_max {
-                                editor.fill_column_absolute(STONE, x, z, y_min, y_max, true);
                             }
                         }
                     }
@@ -3999,6 +3993,97 @@ mod tests {
             "the farmyard grows no garden plants"
         );
         assert!(open_after > open_before, "{open_before} -> {open_after}");
+    }
+
+    /// Water at the edge of a step is backed down to the lower ground like the land beside
+    /// it, so no void shows in the face under it. On the flat it keeps its thin bed.
+    #[test]
+    fn water_over_a_step_leaves_no_gap_under_it() {
+        use crate::land_cover::{InlandWater, LandCoverData, LC_GRASSLAND, LC_WATER};
+        use clap::Parser;
+        const SIDE: usize = 64;
+        const EDGE: i32 = 32;
+        let last = SIDE as i32 - 1;
+        let bbox = XZBBox::rect_from_min_max(0, 0, last, last).unwrap();
+        let args = crate::args::Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
+        let wet = 24..40;
+        // A mapped stream down a cliff, and land-cover water over a step too low for rock.
+        for (mapped, top) in [(true, 50), (false, 14)] {
+            let foot = 10;
+            let level = |z: i32| if z < EDGE { top } else { foot };
+            let water = |x: usize| !mapped && wet.contains(&(x as i32));
+            let ground = crate::ground::Ground::new_elevation_test(
+                (0..SIDE as i32)
+                    .map(|z| vec![level(z) as f32; SIDE])
+                    .collect(),
+                SIDE,
+                SIDE,
+            )
+            .with_land_cover_test(LandCoverData {
+                grid: vec![
+                    (0..SIDE)
+                        .map(|x| if water(x) { LC_WATER } else { LC_GRASSLAND })
+                        .collect();
+                    SIDE
+                ],
+                water_distance: vec![(0..SIDE).map(|x| u8::from(water(x))).collect(); SIDE],
+                water_blend_cache: Default::default(),
+                beach_tiles: Default::default(),
+                inland_water: InlandWater::new(SIDE, SIDE),
+                width: SIDE,
+                height: SIDE,
+                cells_per_meter: 1.0,
+            });
+            let mut editor = garden_editor(&bbox, &[]);
+            editor.set_ground(std::sync::Arc::new(ground.clone()));
+            if mapped {
+                for x in wet.clone() {
+                    for z in 0..=last {
+                        editor.set_block_absolute(WATER, x, level(z), z, None, None);
+                    }
+                }
+            }
+            let empty = crate::floodfill_cache::CoordinateBitmap::new_empty();
+            generate_ground_region(
+                &mut editor,
+                &ground,
+                &args,
+                &bbox,
+                &empty,
+                &empty,
+                &BridgeSurfaceMap::empty(),
+                0,
+                last,
+                0,
+                last,
+                false,
+            );
+            let is_water = |x: i32, y: i32, z: i32| {
+                editor.check_for_block_absolute(x, y, z, Some(&[WATER]), None)
+            };
+            for x in 0..=last {
+                assert_eq!(
+                    is_water(x, top, EDGE - 1),
+                    wet.contains(&x),
+                    "mapped {mapped}, x={x}"
+                );
+                for y in foot..top {
+                    assert!(
+                        editor.block_exists_absolute(x, y, EDGE - 1),
+                        "mapped {mapped}: a gap at x={x}, y={y}"
+                    );
+                }
+            }
+            for x in wet.clone() {
+                assert!(is_water(x, top, 8), "mapped {mapped}, x={x}");
+                assert!(!is_water(x, top - 1, 8), "mapped {mapped}, x={x}");
+                assert!(
+                    editor.block_exists_absolute(x, top - 2, 8)
+                        && !editor.block_exists_absolute(x, top - 3, 8),
+                    "mapped {mapped}: the flat at x={x} keeps a two-block bed"
+                );
+            }
+        }
     }
 
     #[test]

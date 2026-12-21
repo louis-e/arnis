@@ -1563,7 +1563,6 @@ body.map-first #arnis-logo {
   width: auto !important;
   height: 46px !important;
   padding: 0;
-  image-rendering: pixelated;
   filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.7));
   transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.25s ease;
 }
