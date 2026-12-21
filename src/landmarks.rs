@@ -17,8 +17,8 @@ use crate::coordinate_system::geographic::{LLBBox, LLPoint};
 use crate::floodfill_cache::CoordinateBitmap;
 use crate::osm_parser::ProcessedElement;
 use crate::structures::schematic::{
-    load_drawing, load_palettized, load_palettized_in_box, rotate_drawing_props, rotate_props,
-    PalettizedSchematic,
+    load_drawing, load_palettized, load_palettized_in_box, load_turned_drawing,
+    rotate_drawing_props, rotate_props, PalettizedSchematic, OTHER_SIZE,
 };
 use crate::world_editor::WorldEditor;
 
@@ -51,6 +51,8 @@ enum Source {
 struct RunDrawing {
     schem: Vec<u8>,
     size: [i32; 3],
+    /// How its file is turned to it, where no quarter turn fits the world.
+    free: Option<FreeTurn>,
     /// Columns that stand on the ground, a sample of them: model x and z.
     footing: Vec<(i16, i16)>,
     /// One bit per column that holds a block, x fastest.
@@ -59,6 +61,13 @@ struct RunDrawing {
     beyond_table: bool,
     /// Its layer that stands on the ground.
     ground_y: i32,
+}
+
+/// Degrees a drawing's file is turned by about its origin, and the file's own size and origin.
+struct FreeTurn {
+    degrees: f64,
+    size: [i32; 3],
+    origin: [i32; 3],
 }
 
 /// One bundled landmark model.
@@ -2312,6 +2321,8 @@ pub(crate) struct Drawing<'a> {
     pub lon: f64,
     /// The `--rotation` of the world it was drawn in.
     pub turn: f64,
+    /// Whether it goes into a world at any other turn too, its cells moved to it.
+    pub turns_freely: bool,
     /// Blocks along x, y and z.
     pub size: [i32; 3],
     /// The cell that sits on (`lat`, `lon`), in the layer that stands on the ground.
@@ -2372,25 +2383,74 @@ const NEAR_BUILDING: i32 = 6;
 /// No drawn column lies farther from the building's box.
 pub(crate) const FAR_FROM_BUILDING: i32 = 24;
 
+/// Most bytes a drawing's file of `size` may unpack to.
+fn most_unpacked(size: [i32; 3]) -> u64 {
+    let cells: u64 = size.iter().map(|&s| s.max(0) as u64).product();
+    (cells * 3 + (1 << 20)).min(MAX_UNPACKED)
+}
+
+impl FreeTurn {
+    /// The turned blocks, their box and origin, and whether any lies beyond the table.
+    fn load(
+        &self,
+        schem: &[u8],
+        named: bool,
+    ) -> Result<(PalettizedSchematic, [i32; 3], [i32; 3], bool), String> {
+        let (most, file) = (most_unpacked(self.size), (self.size, self.origin));
+        load_turned_drawing(schem, most, named, file, self.degrees)
+    }
+}
+
 impl RunDrawing {
     /// Reads a drawing's file without naming a block beyond the table; an error refuses it.
     fn read(schem: &[u8], size: [i32; 3], ground_y: i32) -> Result<RunDrawing, String> {
-        let mut run = RunDrawing {
+        let run = RunDrawing {
             schem: schem.to_vec(),
             size,
+            free: None,
             footing: Vec::new(),
-            columns: vec![0; (size[0] as usize * size[2] as usize).div_ceil(64)],
+            columns: Vec::new(),
             beyond_table: false,
             ground_y,
         };
         let (parsed, beyond) = run.load(false)?;
-        run.beyond_table = beyond;
+        run.with_columns(&parsed, beyond)
+    }
+
+    /// As `read`, the file turned by `free`; also where its origin comes to lie.
+    fn read_turned(schem: &[u8], free: FreeTurn) -> Result<(RunDrawing, [i32; 3]), String> {
+        let ground_y = free.origin[1];
+        let (parsed, size, origin, beyond) = free.load(schem, false)?;
+        if !(size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| *s <= most) {
+            return Err("turned with this world it is larger than a building".to_string());
+        }
+        let run = RunDrawing {
+            schem: schem.to_vec(),
+            size,
+            free: Some(free),
+            footing: Vec::new(),
+            columns: Vec::new(),
+            beyond_table: false,
+            ground_y,
+        };
+        Ok((run.with_columns(&parsed, beyond)?, origin))
+    }
+
+    /// Notes the columns `parsed` draws and those it stands on.
+    fn with_columns(
+        mut self,
+        parsed: &PalettizedSchematic,
+        beyond_table: bool,
+    ) -> Result<RunDrawing, String> {
+        let (size, ground_y) = (self.size, self.ground_y);
+        self.beyond_table = beyond_table;
+        self.columns = vec![0; (size[0] as usize * size[2] as usize).div_ceil(64)];
         let mut lowest: HashMap<(i16, i16), i16> = HashMap::new();
         for &(x, y, z, _) in &parsed.voxels {
             let low = lowest.entry((x, z)).or_insert(y);
             *low = (*low).min(y);
             let column = i32::from(x) + i32::from(z) * size[0];
-            set_bit(&mut run.columns, column as usize);
+            set_bit(&mut self.columns, column as usize);
         }
         let mut footing: Vec<(i16, i16)> = lowest
             .iter()
@@ -2412,17 +2472,20 @@ impl RunDrawing {
             footing.truncate(FOOTING_SAMPLES);
             footing.sort_unstable();
         }
-        run.footing = footing;
-        Ok(run)
+        self.footing = footing;
+        Ok(self)
     }
 
     /// The file's blocks, and whether any lies beyond the table; `named` gives those their names.
     fn load(&self, named: bool) -> Result<(PalettizedSchematic, bool), String> {
-        let cells: u64 = self.size.iter().map(|&s| s.max(0) as u64).product();
-        let most = (cells * 3 + (1 << 20)).min(MAX_UNPACKED);
+        if let Some(free) = &self.free {
+            let (parsed, _, _, beyond) = free.load(&self.schem, named)?;
+            return Ok((parsed, beyond));
+        }
+        let most = most_unpacked(self.size);
         let (parsed, height, beyond) = load_drawing(&self.schem, most, named, self.ground_y)?;
         if [parsed.width, height, parsed.length] != self.size {
-            return Err("it is not of its listed size".to_string());
+            return Err(OTHER_SIZE.to_string());
         }
         Ok((parsed, beyond))
     }
@@ -2533,9 +2596,10 @@ impl ReadyDrawing {
         base_of(levels, 0, self.levelled)
     }
 
-    /// A file as read for its origin: the footing hangs on the layer on the ground.
+    /// A file as read for its origin and turn: the footing hangs on the layer on the ground.
     fn file_key(&self) -> String {
-        format!("{} {:?}", self.sha256, self.origin)
+        let degrees = self.run.free.as_ref().map(|free| free.degrees);
+        format!("{} {:?} {degrees:?}", self.sha256, self.origin)
     }
 
     /// Tells one entry's landmark from another's of the same file.
@@ -2647,15 +2711,31 @@ impl LandmarkPrescan {
         if args.scale != 1.0 {
             return Err("the world is not at one block a metre".to_string());
         }
-        let Some(quarters) = quarter_turns(d.turn, args.rotation) else {
+        let quarters = quarter_turns(d.turn, args.rotation);
+        if quarters.is_none() && !d.turns_freely {
             return Err("it is drawn for another turn of the world".to_string());
-        };
+        }
         let sized = (d.size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| (1..=most).contains(s));
         let inside = (d.origin.iter().zip(&d.size)).all(|(o, s)| (0..*s).contains(o));
         if !sized || !inside || d.origin[1] > MAX_CELLAR {
             return Err("its size or its origin is not a building's".to_string());
         }
-        let run = RunDrawing::read(d.schem, d.size, d.origin[1])?;
+        // Turned freely it is from here on a drawing made in this very world.
+        let (run, origin, turn, quarters) = match quarters {
+            Some(quarters) => {
+                let run = RunDrawing::read(d.schem, d.size, d.origin[1])?;
+                (run, d.origin, d.turn, quarters)
+            }
+            None => {
+                let free = FreeTurn {
+                    degrees: args.rotation - d.turn,
+                    size: d.size,
+                    origin: d.origin,
+                };
+                let (run, origin) = RunDrawing::read_turned(d.schem, free)?;
+                (run, origin, args.rotation, 0)
+            }
+        };
         if run.beyond_table && !takes_blocks_beyond_table(args) {
             return Err(BEYOND_TABLE.to_string());
         }
@@ -2663,7 +2743,7 @@ impl LandmarkPrescan {
             .ok_or("its anchor is no place in this world")?;
         let laid = Laid {
             quarters,
-            origin: d.origin,
+            origin,
             world,
         };
         let replaced = |e: &&ProcessedElement| d.replaces.contains(&(e.kind(), e.id()));
@@ -2720,8 +2800,8 @@ impl LandmarkPrescan {
             credits: d.credits.to_string(),
             replaces: d.replaces.to_vec(),
             place: (d.lat, d.lon),
-            turn: d.turn,
-            origin: d.origin,
+            turn,
+            origin,
             world,
             suppressed,
             levelled: d.levelled,
@@ -3114,6 +3194,10 @@ pub(crate) fn keep_authored(fresh: &mut BlockWithProperties, authored: &BlockWit
 
 /// A block with full sides that walls, fences and panes join, read from its name.
 pub(crate) fn sturdy(block: Block) -> bool {
+    sturdy_name(block.name())
+}
+
+pub(crate) fn sturdy_name(name: &str) -> bool {
     const THIN: &[&str] = &[
         "air",
         "light",
@@ -3172,7 +3256,6 @@ pub(crate) fn sturdy(block: Block) -> bool {
         "button", "plate", "torch", "banner", "sign", "leaves", "head", "skull", "bed", "candle",
         "pickle", "sapling", "tulip", "orchid", "bluet", "daisy", "bush", "flower", "box",
     ];
-    let name = block.name();
     let kind = name.rsplit('_').next().unwrap_or(name);
     !(THIN.contains(&name) || THIN_KINDS.contains(&kind) || name.starts_with("potted_"))
 }
@@ -4994,6 +5077,7 @@ mod tests {
             schem,
             sha256: name,
             levelled: false,
+            turns_freely: false,
         }
     }
 

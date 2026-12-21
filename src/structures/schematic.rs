@@ -1016,29 +1016,123 @@ pub fn load_drawing(
     named: bool,
     ground_y: i32,
 ) -> Result<(PalettizedSchematic, i32, bool), String> {
-    let beyond = std::cell::Cell::new(false);
-    let name = |name: &str| {
-        beyond.set(true);
-        match named {
-            true => Block::drawn(name),
-            false => Some(UNNAMED),
-        }
+    let (drawing, height, states, beyond) = read_drawing(gz_bytes, max_unpacked, named)?;
+    nothing_falls(&drawing, &states, ground_y)?;
+    Ok((drawing, height, beyond))
+}
+
+/// A drawing of `size` turned about `origin` by any angle, with its size and origin then and
+/// whether it goes beyond the table.
+pub(crate) fn load_turned_drawing(
+    gz_bytes: &[u8],
+    max_unpacked: u64,
+    named: bool,
+    (size, origin): ([i32; 3], [i32; 3]),
+    degrees: f64,
+) -> Result<(PalettizedSchematic, [i32; 3], [i32; 3], bool), String> {
+    use super::free_turn::{turned, Cells};
+    // Only the turned one is placed, so only its blocks are named.
+    let (drawing, height, states, _) = read_drawing(gz_bytes, max_unpacked, false)?;
+    if [drawing.width, height, drawing.length] != size {
+        return Err(OTHER_SIZE.to_string());
+    }
+    let voxels = drawing.voxels.into_iter();
+    let cells = Cells {
+        size,
+        origin,
+        states,
+        voxels: voxels.map(|(x, y, z, s)| (x, y, z, s.into())).collect(),
     };
-    // Per palette slot: the name of a block that falls, and whether it holds one up.
-    let kinds = std::cell::RefCell::new(Vec::new());
+    let cells = turned(cells, degrees);
+    let [width, height, length] = cells.size;
+    if (width * height * length) as usize > MAX_DRAWN_VOLUME
+        || cells.voxels.len() > MAX_DRAWN_CELLS
+        || cells.states.len() > 256
+    {
+        return Err("turned with this world it is larger than a drawing may be".to_string());
+    }
+    let (beyond, name) = (std::cell::Cell::new(false), drawn_name(named));
+    let name = |base: &str| {
+        beyond.set(true);
+        name(base)
+    };
+    let mut palette = Vec::with_capacity(cells.states.len());
+    for state in &cells.states {
+        palette.push(map_drawing_block(state, &name)?.ok_or("schem: a block turned to air")?);
+    }
+    let voxels = cells.voxels.into_iter();
+    let drawing = PalettizedSchematic {
+        width,
+        length,
+        palette,
+        voxels: voxels.map(|(x, y, z, s)| (x, y, z, s as u8)).collect(),
+    };
+    nothing_falls(&drawing, &cells.states, origin[1])?;
+    Ok((drawing, cells.size, cells.origin, beyond.get()))
+}
+
+/// Why a file that is not as its entry lists it is left out.
+pub(crate) const OTHER_SIZE: &str = "it is not of its listed size";
+
+/// The block of a name beyond the table; while a drawing is only judged, a stand-in.
+fn drawn_name(named: bool) -> impl Fn(&str) -> Option<Block> {
+    move |name| match named {
+        true => Block::drawn(name),
+        false => Some(UNNAMED),
+    }
+}
+
+/// A drawing's blocks, its box's height, the state each palette slot was drawn as, and whether
+/// it goes beyond the table.
+fn read_drawing(
+    gz_bytes: &[u8],
+    max_unpacked: u64,
+    named: bool,
+) -> Result<(PalettizedSchematic, i32, Vec<String>, bool), String> {
+    let (beyond, name) = (std::cell::Cell::new(false), drawn_name(named));
+    let name = |base: &str| {
+        beyond.set(true);
+        name(base)
+    };
+    let states = std::cell::RefCell::new(Vec::new());
     let (drawing, height) = load_in_box(gz_bytes, max_unpacked, true, |state| {
         let block = map_drawing_block(state, &name)?;
         if block.is_some() {
-            let base = state.split('[').next().unwrap_or(state);
-            let base = base.strip_prefix("minecraft:").unwrap_or(base);
-            let falling = falls(base).then(|| base.to_string());
-            kinds
-                .borrow_mut()
-                .push((falling, !GIVES_WAY.contains(&base)));
+            states.borrow_mut().push(state.to_string());
         }
         Ok(block)
     })?;
-    let kinds: Vec<(Option<String>, bool)> = kinds.into_inner();
+    Ok((drawing, height, states.into_inner(), beyond.get()))
+}
+
+/// A drawing's cells as the turn takes them.
+#[cfg(test)]
+pub(crate) fn read_cells(gz_bytes: &[u8], origin: [i32; 3]) -> super::free_turn::Cells {
+    let (drawing, height, states, _) = read_drawing(gz_bytes, 32 << 20, false).unwrap();
+    let voxels = drawing.voxels.into_iter();
+    super::free_turn::Cells {
+        size: [drawing.width, height, drawing.length],
+        origin,
+        states,
+        voxels: voxels.map(|(x, y, z, s)| (x, y, z, s.into())).collect(),
+    }
+}
+
+/// Refuses a drawing that holds a block the game would let fall.
+fn nothing_falls(
+    drawing: &PalettizedSchematic,
+    states: &[String],
+    ground_y: i32,
+) -> Result<(), String> {
+    // Per palette slot: the name of a block that falls, and whether it holds one up.
+    let kinds: Vec<(Option<&str>, bool)> = states
+        .iter()
+        .map(|state| {
+            let base = state.split('[').next().unwrap_or(state);
+            let base = base.strip_prefix("minecraft:").unwrap_or(base);
+            (falls(base).then_some(base), !GIVES_WAY.contains(&base))
+        })
+        .collect();
     if kinds.iter().any(|k| k.0.is_some()) {
         let at: HashMap<(i16, i16, i16), u8> = drawing
             .voxels
@@ -1051,7 +1145,7 @@ pub fn load_drawing(
             *low = (*low).min(y);
         }
         for &(x, y, z, s) in &drawing.voxels {
-            let Some(falling) = &kinds[s as usize].0 else {
+            let Some(falling) = kinds[s as usize].0 else {
                 continue;
             };
             let held = at.get(&(x, y - 1, z)).is_some_and(|&b| kinds[b as usize].1);
@@ -1062,7 +1156,7 @@ pub fn load_drawing(
             }
         }
     }
-    Ok((drawing, height, beyond.get()))
+    Ok(())
 }
 
 /// Blocks the game lets fall where nothing holds them up.

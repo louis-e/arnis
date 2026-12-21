@@ -45,6 +45,9 @@ type ElementKey = (&'static str, u64);
 pub struct Drawing {
     /// The `--rotation` of the world it was made in.
     pub turn: f64,
+    /// `"turns": "any"`: it also goes into a world no quarter turn fits, its cells moved to
+    /// that turn. Without it, or with any other word, only near a quarter turn from `turn`.
+    pub turns_freely: bool,
     pub url: String,
     pub sha256: String,
     pub bytes: u64,
@@ -151,6 +154,11 @@ fn whole3(v: &Value, what: &str) -> Result<[i64; 3], String> {
 }
 
 impl Drawing {
+    /// Whether it goes into a world of this rotation.
+    pub fn fits(&self, rotation: f64) -> bool {
+        self.turns_freely || crate::landmarks::quarter_turns(self.turn, rotation).is_some()
+    }
+
     /// The drawing of an entry, `None` when it is of a higher level than this build's.
     fn read(v: &Value, home: &str) -> Result<Option<Drawing>, String> {
         let level = v["level"].as_u64().ok_or("it has no level")?;
@@ -198,6 +206,7 @@ impl Drawing {
         };
         Ok(Some(Drawing {
             levelled: v["levelled"].as_bool().unwrap_or(false),
+            turns_freely: v["turns"].as_str() == Some("any"),
             blocks,
             turn,
             url: url.to_string(),

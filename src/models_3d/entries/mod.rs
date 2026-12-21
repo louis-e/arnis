@@ -71,9 +71,7 @@ pub fn tall_models_in(
     let entries = present(&list, data).into_iter().map(|i| &list.entries[i]);
     entries
         .filter_map(|e| Some((e, e.drawing.as_ref()?)))
-        .filter(|(_, d)| {
-            rotation.is_none_or(|r| crate::landmarks::quarter_turns(d.turn, r).is_some())
-        })
+        .filter(|(_, d)| rotation.is_none_or(|r| d.fits(r)))
         .map(|(e, d)| crate::elevation::TallModel {
             lat: e.lat,
             lon: e.lon,

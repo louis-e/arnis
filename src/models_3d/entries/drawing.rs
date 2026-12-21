@@ -344,6 +344,12 @@ fn credits(entry: &Entry) -> String {
     }
 }
 
+/// Says how far a drawing was turned to go into this world.
+fn turned_by(degrees: f64) -> String {
+    let degrees = degrees - 360.0 * (degrees / 360.0).round();
+    format!(", turned {} degrees", (degrees * 10.0).round() / 10.0)
+}
+
 /// Fetches and judges `drawing` and, if the job agrees, adds it to `landmarks`; else why not.
 fn draw(
     entry: &Entry,
@@ -362,7 +368,7 @@ fn draw(
             false => UNFIT[1].to_string(),
         });
     }
-    if quarter_turns(drawing.turn, args.rotation).is_none() {
+    if !drawing.fits(args.rotation) {
         return Err(UNFIT[2].to_string());
     }
     // What the list says of its blocks spares the download; the file is checked all the same.
@@ -379,7 +385,11 @@ fn draw(
     if decided.is_some_and(|d| !d.0) {
         return Err(elsewhere.to_string());
     }
-    let credits = format!(" from its building entry{}", credits(entry));
+    let moved = match quarter_turns(drawing.turn, args.rotation) {
+        Some(_) => String::new(),
+        None => turned_by(args.rotation - drawing.turn),
+    };
+    let credits = format!(" from its building entry{moved}{}", credits(entry));
     let outlines = world.job.map(|_| &on.all[..]);
     let judge = |landmarks: &LandmarkPrescan, ground: Option<&dyn Fn(i32, i32) -> i32>| {
         let schem = fetch(entry, drawing)?;
@@ -391,6 +401,7 @@ fn draw(
             lat: entry.lat,
             lon: entry.lon,
             turn: drawing.turn,
+            turns_freely: drawing.turns_freely,
             size: drawing.size,
             origin: drawing.origin,
             schem: &schem,
@@ -659,7 +670,7 @@ pub fn prewarm(elements: &[ProcessedElement], args: &Args) {
             continue;
         };
         // Align to Streets settles the turn later, so then every drawing is fetched.
-        if args.align_to_streets || quarter_turns(drawing.turn, args.rotation).is_some() {
+        if args.align_to_streets || drawing.fits(args.rotation) {
             let _ = fetch(&dir, entry, drawing, &run_rules(drawing.bytes));
         }
     }
