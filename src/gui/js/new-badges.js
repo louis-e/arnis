@@ -52,8 +52,14 @@ export function initNewBadges(doc = document, store = localStorage, { firstStart
     drop(key);
     open.delete(key);
   };
+  // A greyed row lets a click through to what holds it, so there the badge is found by its place.
+  const clicked = ({ target, clientX: x, clientY: y }) => target?.closest?.('.new-badge') || all.find((b) => {
+    if (!open.has(b.dataset.new) || !target?.contains?.(b)) return false;
+    const r = b.getBoundingClientRect();
+    return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+  });
   const later = (event) => {
-    const badge = event?.type === 'click' && event.target?.closest?.('.new-badge');
+    const badge = event?.type === 'click' && clicked(event);
     const item = badge && badge.closest('.settings-nav-item');
     if (item) {
       for (const b of inSection(item)) write(b.dataset.new, { ...read(b.dataset.new), noted: true });

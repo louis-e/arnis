@@ -128,6 +128,23 @@ assert.ok(!click(p, { closest: () => null }));
 await tick();
 assert.ok(!p.badges[1].gone);
 
+// In a greyed row the click lands on what holds the row: only one on the badge's own place counts.
+p.badges[1].getBoundingClientRect = () => ({ left: 100, right: 142, top: 50, bottom: 66 });
+p.badges[1].closest = () => null;
+const holder = { closest: () => null, contains: (b) => b === p.badges[1] };
+const at = (x, y, target = holder) => p.listeners.get('click')({ type: 'click', target, clientX: x, clientY: y, preventDefault() {} });
+at(90, 58);
+at(142, 58);
+at(120, 58, { closest: () => null, contains: () => false });
+await tick();
+assert.ok(!p.badges[1].gone, 'a click beside it, or on something over it, is not one on the badge');
+at(120, 58);
+await tick();
+assert.ok(p.badges[1].gone, 'a click on its place is');
+store.delete('arnis-new-live');
+p = page({});
+initNewBadges(p.doc, local);
+
 // A sidebar mark clicked: the section opens as ever, the mark goes for good, the badge inside stays.
 assert.ok(!click(p, on(p.nav[1].kids[0], p.nav[1])), 'the section still opens');
 await tick();
