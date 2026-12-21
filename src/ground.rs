@@ -2318,10 +2318,6 @@ pub fn settle_build_height(
                  (Bedrock 1.21.120+).{instead}"
             );
         }
-        crate::progress::emit_gui_progress_update(
-            crate::progress::MESSAGE_ONLY,
-            "Extended build height: this area needs more room than vanilla Minecraft has",
-        );
     }
     let Some(dir) = new_java_world else {
         return Ok(());
