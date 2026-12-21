@@ -4,6 +4,7 @@ use crate::args::Args;
 use crate::block_definitions::{Block, BROWN_TERRACOTTA, MUD_BRICKS};
 use crate::block_palette::{closest_block, closest_of};
 use crate::colors::RGBTuple;
+use crate::models_3d::footprint::{hidden_under, Bbox, Footprint};
 use crate::models_3d::three_dmr::client::{fetch_glb, fetch_info, ModelInfo};
 use crate::models_3d::voxelize::{guarded, voxelize_glb_paint, work_as_placed, WorldTransform};
 use crate::models_3d::FetchError;
@@ -21,20 +22,6 @@ struct Placement {
     anchor_z: i32,
     footprint: Bbox,
     world_yaw_degrees: f64,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Bbox {
-    min_x: i32,
-    min_z: i32,
-    max_x: i32,
-    max_z: i32,
-}
-
-impl Bbox {
-    fn contains(&self, x: i32, z: i32) -> bool {
-        x >= self.min_x && x <= self.max_x && z >= self.min_z && z <= self.max_z
-    }
 }
 
 pub struct PrescanResult {
@@ -105,7 +92,7 @@ impl PrescanResult {
     }
 }
 
-/// Scans for 3dmr=<id> tags; suppresses the tagged element plus any building-like element inside its footprint.
+/// Scans for 3dmr=<id> tags; suppresses the tagged element plus any building-like element standing on it.
 pub fn prescan(
     elements: &[ProcessedElement],
     already_suppressed: &HashSet<(&'static str, u64)>,
@@ -113,7 +100,7 @@ pub fn prescan(
 ) -> PrescanResult {
     let mut placements = Vec::new();
     let mut suppressed = HashSet::new();
-    let mut footprints: Vec<Bbox> = Vec::new();
+    let mut footprints: Vec<Footprint> = Vec::new();
 
     for element in elements {
         if already_suppressed.contains(&(element.kind(), element.id())) {
@@ -137,7 +124,7 @@ pub fn prescan(
         let world_yaw_degrees = osm_yaw + world_rotation;
 
         // Synthesize a small bbox for node anchors so the lowest-Y sweep has something to scan.
-        let raw_footprint = osm_bbox(element);
+        let raw_footprint = Bbox::of(element);
         let footprint = raw_footprint.unwrap_or_else(|| Bbox {
             min_x: anchor_x - 8,
             max_x: anchor_x + 8,
@@ -147,7 +134,7 @@ pub fn prescan(
 
         suppressed.insert((element.kind(), element.id()));
         if let Some(bbox) = raw_footprint {
-            footprints.push(bbox);
+            footprints.push(Footprint::of(element, bbox));
         }
         placements.push(Placement {
             osm_id: element.id(),
@@ -159,24 +146,8 @@ pub fn prescan(
         });
     }
 
-    if !footprints.is_empty() {
-        for element in elements {
-            let key = (element.kind(), element.id());
-            if suppressed.contains(&key) {
-                continue;
-            }
-            let tags = element.tags();
-            if !crate::models_3d::may_be_hidden(tags) {
-                continue;
-            }
-            let Some((cx, cz)) = crate::models_3d::element_anchor(element) else {
-                continue;
-            };
-            if footprints.iter().any(|b| b.contains(cx, cz)) {
-                suppressed.insert(key);
-            }
-        }
-    }
+    let hidden = hidden_under(elements, &footprints, |key| suppressed.contains(key));
+    suppressed.extend(hidden);
 
     PrescanResult {
         suppressed_ids: suppressed,
@@ -326,45 +297,6 @@ pub fn place_three_dmr_models(
 
 fn parse_model_id(raw: &str) -> Option<u64> {
     raw.trim().parse::<u64>().ok()
-}
-
-fn osm_bbox(element: &ProcessedElement) -> Option<Bbox> {
-    if let Some((_, [min_x, min_z, max_x, max_z])) =
-        crate::models_3d::whole_footprint(element.tags())
-    {
-        return Some(Bbox {
-            min_x,
-            min_z,
-            max_x,
-            max_z,
-        });
-    }
-    let mut iter: Box<dyn Iterator<Item = (i32, i32)>> = match element {
-        ProcessedElement::Node(n) => Box::new(std::iter::once((n.x, n.z))),
-        ProcessedElement::Way(w) => Box::new(w.nodes.iter().map(|n| (n.x, n.z))),
-        ProcessedElement::Relation(r) => Box::new(
-            r.members
-                .iter()
-                .flat_map(|m| m.way.nodes.iter().map(|n| (n.x, n.z))),
-        ),
-    };
-    let (x0, z0) = iter.next()?;
-    let mut min_x = x0;
-    let mut max_x = x0;
-    let mut min_z = z0;
-    let mut max_z = z0;
-    for (x, z) in iter {
-        min_x = min_x.min(x);
-        max_x = max_x.max(x);
-        min_z = min_z.min(z);
-        max_z = max_z.max(z);
-    }
-    Some(Bbox {
-        min_x,
-        min_z,
-        max_x,
-        max_z,
-    })
 }
 
 /// Parses OSM `direction=*` (numeric degrees or cardinal abbrev) → degrees CW from north.
@@ -526,5 +458,16 @@ mod tests {
             "road NOT suppressed"
         );
         assert_eq!(result.placement_count(), 1);
+    }
+
+    #[test]
+    fn a_turned_landmark_keeps_its_neighbours() {
+        use crate::models_3d::footprint::tests::{around_turned, ring, TURNED};
+        let mut elements = around_turned();
+        elements.push(ring(1, &TURNED, &[("3dmr", "42"), ("building", "yes")]));
+        let result = prescan(&elements, &HashSet::new(), 0.0);
+        assert_eq!(result.placement_count(), 1);
+        let hidden = [("way", 1), ("way", 2), ("way", 3), ("way", 4)];
+        assert_eq!(result.suppressed_ids, hidden.into());
     }
 }
