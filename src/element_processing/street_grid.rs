@@ -3,6 +3,7 @@
 use crate::bresenham::bresenham_line;
 use crate::element_processing::bridges::is_bridge_way;
 use crate::element_processing::highways::{is_carriageway, surface_highway_type};
+use crate::element_processing::railways::is_at_grade_track;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 use fnv::{FnvHashMap, FnvHashSet};
 
@@ -84,7 +85,7 @@ fn rail_cells(elements: &[ProcessedElement]) -> FnvHashSet<(i32, i32)> {
             matches!(
                 r.as_str(),
                 "rail" | "light_rail" | "tram" | "narrow_gauge" | "preserved" | "funicular"
-            )
+            ) || (r == "subway" && is_at_grade_track(way))
         });
         if !rail || way.tags.get("tunnel").is_some_and(|t| t != "no") {
             continue;
@@ -586,6 +587,17 @@ mod tests {
             way(2, &[(10, 0, 52), (11, 100, 52)], &[("railway", "tram")]),
         ];
         assert_eq!(straighten_streets(&mut tram, |_, _| false), 0);
+        // A subway in the open keeps the street too, one under it does not.
+        let beside = |tags: &[(&str, &str)]| {
+            let mut elements = vec![
+                street(1, &[(1, 0, 50), (2, 40, 51), (3, 100, 50)]),
+                way(2, &[(10, 0, 52), (11, 100, 52)], tags),
+            ];
+            straighten_streets(&mut elements, |_, _| false)
+        };
+        assert_eq!(beside(&[("railway", "subway")]), 0);
+        assert!(beside(&[("railway", "subway"), ("tunnel", "yes")]) > 0);
+        assert!(beside(&[("railway", "subway"), ("layer", "-2")]) > 0);
         let mut unbuilt = vec![
             street(1, &[(1, 0, 50), (2, 40, 51), (3, 100, 50)]),
             way(

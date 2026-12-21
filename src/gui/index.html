@@ -14,6 +14,11 @@
   <script>
     // The Globe theme: the map's box is space before its frame paints, not grey (globe.css).
     try {
+      // Everyone starts on the globe once, also those with another map saved. A map picked after that stays.
+      if (localStorage.getItem('arnis-globe-start') === null) {
+        localStorage.setItem('arnis-globe-start', '1');
+        localStorage.removeItem('selectedTileTheme');
+      }
       var theme = localStorage.getItem('selectedTileTheme');
       if (!theme || theme === 'globe') document.documentElement.classList.add('globe-boot');
     } catch (e) { /* grey as before */ }

@@ -330,17 +330,16 @@ pub(crate) fn may_pass_vanilla(height_m: f64, scale: f64) -> bool {
 const BORE_STEP_M: f64 = 2.0;
 
 /// Whether a way with these tags is bored as a tunnel: a road or track tagged as one, or a
-/// subway not tagged otherwise. Errs wide, as a hint only leaves room.
+/// subway mapped under the ground. Errs wide, as a hint only leaves room.
 fn is_bored(tags: &HashMap<String, String>) -> bool {
     let tunnel = tags.get("tunnel").map(String::as_str);
     let railway = tags.get("railway").map(String::as_str);
-    let subway = tags.get("subway").map(String::as_str);
     let track = matches!(
         railway,
-        Some("rail" | "light_rail" | "tram" | "narrow_gauge" | "monorail")
+        Some("rail" | "subway" | "light_rail" | "tram" | "narrow_gauge" | "monorail")
     );
     (tunnel == Some("yes") && (tags.contains_key("highway") || railway.is_some()))
-        || ((railway == Some("subway") || (track && subway == Some("yes"))) && tunnel != Some("no"))
+        || (track && crate::element_processing::railways::subway_under_ground(tags))
 }
 
 /// Points along the bored ways, and the `(lat, lon)` lines of the graded ones.
@@ -419,6 +418,7 @@ fn is_graded(tags: &HashMap<String, String>, roads: bool) -> bool {
                 "railway",
                 &[
                     "rail",
+                    "subway",
                     "light_rail",
                     "narrow_gauge",
                     "tram",
@@ -1520,9 +1520,10 @@ mod tests {
                 {"type": "node", "id": 5, "lat": 48.01, "lon": 11.0},
                 {"type": "node", "id": 6, "lat": 48.01, "lon": 11.001},
                 {"type": "way", "id": 10, "nodes": [1, 2], "tags": {"railway": "platform"}},
-                {"type": "way", "id": 11, "nodes": [3, 4], "tags": {"railway": "subway"}},
+                {"type": "way", "id": 11, "nodes": [3, 4], "tags": {"railway": "subway", "tunnel": "yes"}},
                 {"type": "way", "id": 12, "nodes": [5, 6], "tags": {"railway": "platform"}},
-                {"type": "way", "id": 13, "nodes": [1, 2], "tags": {"railway": "platform", "tunnel": "no"}}
+                {"type": "way", "id": 13, "nodes": [1, 2], "tags": {"railway": "platform", "tunnel": "no"}},
+                {"type": "way", "id": 14, "nodes": [5, 6], "tags": {"railway": "subway"}}
             ]}"#,
         )
         .unwrap();
@@ -1636,22 +1637,24 @@ mod tests {
                 {"type": "way", "id": 17, "nodes": [1, 2], "tags": {"natural": "cliff"}},
                 {"type": "way", "id": 18, "nodes": [1, 99], "tags": {"waterway": "river"}},
                 {"type": "way", "id": 19, "nodes": [1, 2], "tags": {"railway": "rail", "bridge": "viaduct"}},
-                {"type": "way", "id": 20, "nodes": [1, 2], "tags": {"railway": "subway"}},
+                {"type": "way", "id": 20, "nodes": [1, 2], "tags": {"railway": "subway", "layer": "-1"}},
                 {"type": "way", "id": 21, "nodes": [1, 2, 1], "tags": {"building": "hut"}},
-                {"type": "way", "id": 22, "nodes": [1, 98, 2], "tags": {"highway": "tertiary"}}
+                {"type": "way", "id": 22, "nodes": [1, 98, 2], "tags": {"highway": "tertiary"}},
+                {"type": "way", "id": 23, "nodes": [1, 2], "tags": {"railway": "subway"}}
             ]}"#,
         )
         .unwrap();
-        // The road, the track, the railway, both waterways and the hut, not the viaduct or
-        // the subway; the river keeps the node the fetch has.
+        // The road, the track, the railway, both waterways, the hut and the subway in the
+        // open, not the viaduct or the subway below; the river keeps the node the fetch has.
         let lines = terrain_ways(&data, Some(true)).1;
         let (p1, p2) = ((46.000, 8.000), (46.001, 8.000));
-        assert_eq!(lines.len(), 8);
+        assert_eq!(lines.len(), 9);
         assert_eq!(lines[0], vec![p1, p2]);
         assert_eq!(lines[4], vec![p1]);
         assert_eq!(lines[5], vec![p1, p2, p1]);
         // A way missing a node in the middle is split there, not joined across the gap.
-        assert_eq!(&lines[6..], &[vec![p1], vec![p2]]);
+        assert_eq!(&lines[6..8], &[vec![p1], vec![p2]]);
+        assert_eq!(lines[8], vec![p1, p2]);
         // Without roads only the waterways.
         assert_eq!(terrain_ways(&data, Some(false)).1.len(), 2);
         // Nor anything where no detail can run.
@@ -1667,9 +1670,9 @@ mod tests {
                 {"type": "node", "id": 2, "lat": 40.700, "lon": -74.000},
                 {"type": "node", "id": 3, "lat": 40.705, "lon": -74.010},
                 {"type": "node", "id": 4, "lat": 40.705, "lon": -74.000},
-                {"type": "way", "id": 10, "nodes": [1, 2], "tags": {"railway": "subway"}},
+                {"type": "way", "id": 10, "nodes": [1, 2], "tags": {"railway": "subway", "layer": "-1"}},
                 {"type": "way", "id": 11, "nodes": [3, 4], "tags": {"highway": "primary", "tunnel": "yes"}},
-                {"type": "way", "id": 12, "nodes": [1, 3], "tags": {"railway": "subway", "tunnel": "no"}},
+                {"type": "way", "id": 12, "nodes": [1, 3], "tags": {"railway": "subway"}},
                 {"type": "way", "id": 13, "nodes": [2, 4], "tags": {"highway": "footway", "tunnel": "building_passage"}},
                 {"type": "way", "id": 14, "nodes": [1, 4], "tags": {"highway": "primary"}}
             ]}"#,

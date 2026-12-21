@@ -179,17 +179,18 @@ fn renders_as_rail_tunnel(way: &ProcessedWay) -> bool {
     wants_rail_tunnel(way)
 }
 
-/// Subways run underground unless mapped on a bridge or with tunnel=no. A depot's yard
-/// tracks lie in the open unless their tags put them under the ground.
 fn wants_rail_tunnel(way: &ProcessedWay) -> bool {
-    let tunnel = way.tags.get("tunnel").map(String::as_str);
-    if tunnel == Some("yes") {
-        return true;
-    }
-    let is_subway = way.tags.get("railway").map(String::as_str) == Some("subway")
-        || way.tags.get("subway").map(String::as_str) == Some("yes");
-    let yard = way.tags.get("service").map(String::as_str) == Some("yard");
-    is_subway && tunnel != Some("no") && !is_rail_bridge(way) && (!yard || mapped_under_ground(way))
+    way.tags.get("tunnel").map(String::as_str) == Some("yes")
+        || (subway_under_ground(&way.tags) && !is_rail_bridge(way))
+}
+
+/// Whether the tags of a track make it a subway under the ground. One with no word on it
+/// lies in the open like any railway: the map marks its tunnels.
+pub(crate) fn subway_under_ground(tags: &HashMap<String, String>) -> bool {
+    let tag = |k: &str| tags.get(k).map(String::as_str);
+    (tag("railway") == Some("subway") || tag("subway") == Some("yes"))
+        && tag("tunnel") != Some("no")
+        && mapped_under_ground(tags)
 }
 
 fn is_rail_bridge(way: &ProcessedWay) -> bool {
@@ -234,16 +235,16 @@ fn rail_bore_fits(editor: &WorldEditor, way: &ProcessedWay) -> bool {
     })
 }
 
-/// Whether the tags themselves put a track under the ground, rather than a subway's default.
-fn mapped_under_ground(way: &ProcessedWay) -> bool {
-    let tag = |k: &str| way.tags.get(k).map(String::as_str);
+/// Whether the tags put a track under the ground and not in a cutting or on an embankment.
+fn mapped_under_ground(tags: &HashMap<String, String>) -> bool {
+    let tag = |k: &str| tags.get(k).map(String::as_str);
     let open = ["cutting", "embankment"]
         .iter()
         .any(|k| tag(k).is_some_and(|v| v != "no"));
     !open
         && (tag("tunnel") == Some("yes")
             || tag("location") == Some("underground")
-            || crate::element_processing::stations::depth_key(&way.tags).is_some_and(|d| d < 0))
+            || crate::element_processing::stations::depth_key(tags).is_some_and(|d| d < 0))
 }
 
 /// Longest run of tunnel taken for an underpass when it cannot be bored, in metres.
@@ -311,7 +312,7 @@ pub fn laid_levels(
             continue;
         }
         for way in run.into_iter().map(|i| tunnels[i]) {
-            if mapped_under_ground(way) {
+            if mapped_under_ground(&way.tags) {
                 cramped.push(way);
             } else {
                 laid.insert(way.id, TrackLevel::Surface);
@@ -797,19 +798,8 @@ pub fn collect_at_grade_rail_mask(
         let ProcessedElement::Way(way) = element else {
             continue;
         };
-        if way.nodes.len() < 2 {
-            continue;
-        }
-        if way.tags.get("railway").map(String::as_str) != Some("rail") {
-            continue;
-        }
-        if way.tags.get("subway").map(|v| v == "yes").unwrap_or(false) {
-            continue;
-        }
-        if way.tags.get("tunnel").map(|v| v == "yes").unwrap_or(false) {
-            continue;
-        }
-        if is_rail_bridge(way) {
+        let railway = way.tags.get("railway").map(String::as_str);
+        if !matches!(railway, Some("rail" | "subway")) || !is_at_grade_track(way) {
             continue;
         }
         for (bx, bz) in build_smoothed_centerline(way) {
@@ -2958,7 +2948,7 @@ mod tests {
             }
         }
         // Two tunnel ways that join underground.
-        let first = straight_rail(&[("railway", "subway")]);
+        let first = straight_rail(&[("railway", "subway"), ("tunnel", "yes")]);
         let mut second = first.clone();
         second.id = 2;
         second.nodes[0] = first.nodes[1].clone();
@@ -3323,7 +3313,7 @@ mod tests {
         field: &crate::water_depth::BigWaterField,
         xzbbox: &XZBBox,
     ) -> Vec<RailTunnelPoint> {
-        let mut way = straight_rail(&[("railway", "subway")]);
+        let mut way = straight_rail(&[("railway", "subway"), ("tunnel", "yes")]);
         way.nodes[0].x = 10;
         way.nodes[1].x = 190;
         let mut footprint = CoordinateBitmap::new_empty();
@@ -3478,7 +3468,11 @@ mod tests {
             ("railway", "rail"),
             ("tunnel", "yes"),
         ])));
-        assert!(renders_as_rail_tunnel(&straight_rail(&[(
+        assert!(renders_as_rail_tunnel(&straight_rail(&[
+            ("railway", "subway"),
+            ("layer", "-2"),
+        ])));
+        assert!(!renders_as_rail_tunnel(&straight_rail(&[(
             "railway", "subway"
         )])));
         assert!(!renders_as_rail_tunnel(&straight_rail(&[
@@ -3572,25 +3566,31 @@ mod tests {
                 Some(Tunnel),
                 None,
             ),
-            // A subway's default alone, or tags that open it to the sky: laid at grade.
-            (&[("railway", "subway")], Some(Tunnel), Some(Surface)),
+            // A subway the map does not put under the ground lies in the open.
+            (&[("railway", "subway")], Some(Surface), Some(Surface)),
             (
                 &[("railway", "light_rail"), ("subway", "yes")],
-                Some(Tunnel),
+                Some(Surface),
                 Some(Surface),
             ),
             (
                 &[("railway", "subway"), ("tunnel", "building_passage")],
-                Some(Tunnel),
+                Some(Surface),
                 Some(Surface),
             ),
             (
                 &[("railway", "subway"), ("cutting", "yes"), ("layer", "-1")],
-                Some(Tunnel),
+                Some(Surface),
                 Some(Surface),
             ),
             (
                 &[("railway", "subway"), ("embankment", "yes")],
+                Some(Surface),
+                Some(Surface),
+            ),
+            // A tunnel in a cutting, with no room for its roof, is the cutting.
+            (
+                &[("railway", "subway"), ("cutting", "yes"), ("tunnel", "yes")],
                 Some(Tunnel),
                 Some(Surface),
             ),
@@ -3599,7 +3599,7 @@ mod tests {
                 Some(Surface),
                 Some(Surface),
             ),
-            // A depot's yard, in the open unless its tags put it under the ground.
+            // A depot's yard goes by the same tags.
             (
                 &[("railway", "subway"), ("service", "yard")],
                 Some(Surface),
@@ -4087,6 +4087,30 @@ mod tests {
         assert_eq!(profile[0], 0, "loose end starts on the ground");
         assert!(profile.windows(2).all(|w| (w[1] - w[0]).abs() <= 1));
         assert_eq!(*profile.last().unwrap(), 6, "joined end stays at the level");
+    }
+
+    /// Masts keep off a subway in the open, not off one under the ground or on a bridge.
+    #[test]
+    fn the_rail_mask_holds_subways_in_the_open() {
+        let mask_of = |tags: &[(&str, &str)]| {
+            let wired = straight_rail(&[("railway", "rail"), ("electrified", "contact_line")]);
+            let mut other = straight_rail(tags);
+            other.id = 2;
+            for node in &mut other.nodes {
+                node.id += 10;
+                node.z = 54;
+            }
+            let elements = [ProcessedElement::Way(wired), ProcessedElement::Way(other)];
+            let mask = collect_at_grade_rail_mask(&elements, rail_mask_bbox());
+            assert!(mask.contains(40, 50), "the wired track itself");
+            mask.contains(40, 54)
+        };
+        assert!(mask_of(&[("railway", "subway")]));
+        assert!(mask_of(&[("railway", "rail"), ("subway", "yes")]));
+        assert!(mask_of(&[("railway", "rail")]));
+        assert!(!mask_of(&[("railway", "subway"), ("tunnel", "yes")]));
+        assert!(!mask_of(&[("railway", "subway"), ("layer", "-1")]));
+        assert!(!mask_of(&[("railway", "subway"), ("bridge", "viaduct")]));
     }
 
     #[test]

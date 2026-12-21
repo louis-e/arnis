@@ -1,5 +1,5 @@
 // Run: node tests/gui/new-badges.mjs
-// "New!" badges: three starts each, gone once the feature is used, sidebar marks, the heading row class.
+// "New!" badges: three starts each, gone once clicked or the feature is used, sidebar marks, the heading row class.
 import assert from 'node:assert';
 import fs from 'node:fs';
 import { initNewBadges } from '../../src/gui/js/new-badges.js';
@@ -46,7 +46,7 @@ function page(state) {
       return m ? live().filter((b) => b.dataset.new === m[1]) : [];
     },
     querySelector: (sel) => (state[sel] ? {} : null),
-    getElementById: (id) => ({ querySelector: () => live().find((b) => b.section === id) || null }),
+    getElementById: (id) => ({ querySelectorAll: () => live().filter((b) => b.section === id) }),
     addEventListener: (ev, f) => listeners.set(ev, f),
     removeEventListener: (ev, f) => { if (listeners.get(ev) === f) listeners.delete(ev); },
   };
@@ -104,6 +104,65 @@ store.clear();
 p = page({ '#pedestrians-toggle:checked': true });
 initNewBadges(p.doc, local);
 assert.ok(p.badges[0].gone && JSON.parse(store.get('arnis-new-pedestrians')).used);
+
+// Clicked: the badge goes for good and the click does not reach the setting it labels.
+const click = (q, target) => {
+  let prevented = false;
+  q.listeners.get('click')({ type: 'click', target, preventDefault: () => { prevented = true; } });
+  return prevented;
+};
+const on = (badge, item = null) => ({ closest: (sel) => (sel === '.new-badge' ? { dataset: badge.dataset, closest: (s) => (s === '.settings-nav-item' ? item : null) } : null) });
+store.clear();
+p = page({});
+initNewBadges(p.doc, local);
+assert.ok(click(p, on(p.badges[0])), 'the setting is not switched');
+await tick();
+assert.ok(p.badges[0].gone && !p.badges[1].gone, 'only the clicked badge goes');
+assert.ok(!p.rows.pedestrians.classList.has('has-new-badge'));
+assert.deepStrictEqual(p.marks(), [0, 1, 0]);
+p = page({});
+initNewBadges(p.doc, local);
+assert.ok(p.badges[0].gone && !p.badges[1].gone, 'and stays gone on the next start');
+// A click elsewhere is left alone.
+assert.ok(!click(p, { closest: () => null }));
+await tick();
+assert.ok(!p.badges[1].gone);
+
+// In a greyed row the click lands on what holds the row: only one on the badge's own place counts.
+p.badges[1].getBoundingClientRect = () => ({ left: 100, right: 142, top: 50, bottom: 66 });
+p.badges[1].closest = () => null;
+const holder = { closest: () => null, contains: (b) => b === p.badges[1] };
+const at = (x, y, target = holder) => p.listeners.get('click')({ type: 'click', target, clientX: x, clientY: y, preventDefault() {} });
+at(90, 58);
+at(142, 58);
+at(120, 58, { closest: () => null, contains: () => false });
+await tick();
+assert.ok(!p.badges[1].gone, 'a click beside it, or on something over it, is not one on the badge');
+at(120, 58);
+await tick();
+assert.ok(p.badges[1].gone, 'a click on its place is');
+store.delete('arnis-new-live');
+p = page({});
+initNewBadges(p.doc, local);
+
+// A sidebar mark clicked: the section opens as ever, the mark goes for good, the badge inside stays.
+assert.ok(!click(p, on(p.nav[1].kids[0], p.nav[1])), 'the section still opens');
+await tick();
+assert.deepStrictEqual(p.marks(), [0, 0, 0]);
+assert.ok(!p.badges[1].gone, 'the badge inside stays');
+p = page({});
+initNewBadges(p.doc, local);
+assert.deepStrictEqual(p.marks(), [0, 0, 0], 'nor on the next start');
+assert.ok(!p.badges[1].gone);
+
+// A badge with no data-new-when can still be clicked away.
+store.clear();
+p = page({});
+p.badges.forEach((b) => { delete b.dataset.newWhen; });
+initNewBadges(p.doc, local);
+p.badges.forEach((b) => click(p, on(b)));
+await tick();
+assert.ok(p.badges.every((b) => b.gone) && p.listeners.size === 0);
 
 // Broken storage: shown, not thrown.
 p = page({});
