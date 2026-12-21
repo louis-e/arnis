@@ -620,6 +620,7 @@ fn process_element(
                             road_mask,
                             tunnel_footprint,
                             decks: bridge_surface,
+                            rail_mask,
                         },
                     );
                 }
