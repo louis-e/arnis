@@ -363,6 +363,11 @@ pub(crate) fn is_at_grade_track(way: &ProcessedWay) -> bool {
         && !wants_rail_tunnel(way)
 }
 
+/// Track that ends up on the ground here, with the tunnels that are laid open.
+pub(crate) fn lies_on_ground(way: &ProcessedWay, joins: &RailJoins) -> bool {
+    level_in(way, joins) == Some(TrackLevel::Surface) && !is_rail_bridge(way)
+}
+
 // Mirrors generate_railways' dispatch so the internal-endpoint set only counts rendered bridges.
 pub(crate) fn renders_as_rail_bridge(way: &ProcessedWay) -> bool {
     let Some(railway_type) = way.tags.get("railway") else {
@@ -755,19 +760,20 @@ fn generate_catenary(
 /// centreline, in blocks: a sleeper's length and the shoulder beyond.
 pub const BALLAST_REACH: i32 = 3;
 
-/// The bed of every track laid at grade: its centreline and `reach` blocks
-/// either side, so parallel tracks share one bed.
+/// The bed of every track laid at grade, as `at_grade` tells: its centreline and `reach`
+/// blocks either side, so parallel tracks share one bed.
 pub fn collect_rail_bed(
     elements: &[ProcessedElement],
     xzbbox: &XZBBox,
     reach: i32,
+    at_grade: impl Fn(&ProcessedWay) -> bool,
 ) -> CoordinateBitmap {
     let mut bed = CoordinateBitmap::new(xzbbox);
     for element in elements {
         let ProcessedElement::Way(way) = element else {
             continue;
         };
-        if !is_at_grade_track(way) {
+        if !at_grade(way) {
             continue;
         }
         for (x, z) in build_smoothed_centerline(way) {
@@ -2690,20 +2696,41 @@ mod tests {
     fn a_tracks_bed_reaches_its_ballast_and_no_further() {
         let bbox = rail_mask_bbox();
         let el = |tags: &[(&str, &str)]| ProcessedElement::Way(straight_rail(tags));
-        let bed = collect_rail_bed(&[el(&[("railway", "rail")])], bbox, BALLAST_REACH);
+        let bed = collect_rail_bed(
+            &[el(&[("railway", "rail")])],
+            bbox,
+            BALLAST_REACH,
+            is_at_grade_track,
+        );
         assert!(bed.contains(40, 50) && bed.contains(40, 50 + BALLAST_REACH));
         assert!(!bed.contains(40, 50 + BALLAST_REACH + 1));
         // What keeps streams off the tracks: every kind of them, electrified or not.
+        let on_ground = |tags: &[(&str, &str)], joins: &RailJoins| {
+            let bed = collect_rail_bed(&[el(tags)], bbox, 1, |w| lies_on_ground(w, joins));
+            assert!(!bed.contains(40, 52), "{tags:?}");
+            bed.contains(40, 51)
+        };
+        let by_tags = RailJoins::default();
         for kind in ["rail", "tram", "light_rail", "narrow_gauge"] {
-            let bed = collect_rail_bed(&[el(&[("railway", kind)])], bbox, 1);
-            assert!(bed.contains(40, 51) && !bed.contains(40, 52), "{kind}");
+            assert!(on_ground(&[("railway", kind)], &by_tags), "{kind}");
         }
+        assert!(!on_ground(
+            &[("railway", "rail"), ("bridge", "yes")],
+            &by_tags
+        ));
+        // A tunnel counts only where it is laid open.
+        let tunnel = [("railway", "rail"), ("tunnel", "yes")];
+        assert!(!on_ground(&tunnel, &by_tags));
+        let opened = RailJoins::build(&[el(&tunnel)], |_| Some(TrackLevel::Surface));
+        assert!(on_ground(&tunnel, &opened));
         // Track in a tunnel or on a bridge lays no ballast on the ground.
         for tags in [
             &[("railway", "rail"), ("tunnel", "yes")][..],
             &[("railway", "rail"), ("bridge", "yes")][..],
         ] {
-            assert!(collect_rail_bed(&[el(tags)], bbox, BALLAST_REACH).is_empty());
+            assert!(
+                collect_rail_bed(&[el(tags)], bbox, BALLAST_REACH, is_at_grade_track).is_empty()
+            );
         }
     }
 

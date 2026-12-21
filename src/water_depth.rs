@@ -107,9 +107,6 @@ pub struct BigWaterField {
     /// The road and path surfaces at grade line waterways are piped under, with a water
     /// option on (`Ground::pipe_channels_under_roads`).
     roads_at_grade: Option<CoordinateBitmap>,
-    /// The tracks laid at grade, which are drawn after the line waterways and so keep them
-    /// off here.
-    tracks: Option<CoordinateBitmap>,
 }
 
 impl BigWaterField {
@@ -124,23 +121,12 @@ impl BigWaterField {
             deeper_than_crust: false,
             has_river: false,
             roads_at_grade: None,
-            tracks: None,
         }
     }
 
     /// Hands over the roads at grade the ground found for line waterways to pass under.
     pub fn pipe_channels_under(&mut self, roads_at_grade: Option<CoordinateBitmap>) {
         self.roads_at_grade = roads_at_grade;
-    }
-
-    /// Hands over the bed of the tracks laid at grade (`railways::collect_rail_bed`).
-    pub fn keep_channels_off(&mut self, tracks: Option<CoordinateBitmap>) {
-        self.tracks = tracks;
-    }
-
-    /// Whether a track laid at grade runs over this column.
-    pub fn on_track(&self, x: i32, z: i32) -> bool {
-        self.tracks.as_ref().is_some_and(|t| t.contains(x, z))
     }
 
     /// The road and path surfaces at grade line waterways are piped under, if any.
@@ -503,7 +489,6 @@ pub fn compute_big_water_field(
         deeper_than_crust: detail != WaterDetail::Default,
         has_river: false,
         roads_at_grade: None,
-        tracks: None,
     }
 }
 
@@ -1564,7 +1549,6 @@ mod tests {
             deeper_than_crust: false,
             has_river: false,
             roads_at_grade: None,
-            tracks: None,
         };
         assert_eq!(
             bwf.body_max_7x7(0, 0),
