@@ -1,11 +1,11 @@
-//! The entries by zoom-8 square of the web map, each square kept on disk and asked for at most daily.
+//! The entries by zoom-8 square of the web map, each square kept on disk and asked for at most every two hours.
 
 use super::list::{self, Entries, MAX_SQUARE_BYTES};
 use crate::coordinate_system::geographic::LLBBox;
 use crate::elevation::cache::write_atomic;
 use crate::models_3d::catalogue::client::Turns;
 use crate::models_3d::catalogue::index::shown;
-use crate::models_3d::published::{locked, time_of, LockFault, FRESH_SECS, RETRY_SECS};
+use crate::models_3d::published::{locked, time_of, LockFault};
 use crate::models_3d::Body;
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,9 @@ pub(super) const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 /// After its first step a square's body must keep coming at this rate: 8 MiB in 16 s more.
 const SLOWEST_BYTES_PER_SEC: f64 = 512.0 * 1024.0;
 const NOTE_VERSION: u32 = 1;
+/// How long a square's answer is used before it is asked for again, and how long after a failed ask.
+const FRESH_SECS: u64 = 2 * 3600;
+const RETRY_SECS: u64 = 3600;
 /// What a job pins for a square without entries.
 const NONE: &[u8] = b"none";
 /// What a pin's end file says: written whole, or given up on by a reader.
@@ -116,7 +119,7 @@ struct Note {
 }
 
 impl Note {
-    /// Never asked, a day after an answer, hours after a failure, or the clock went back.
+    /// Never asked, two hours after an answer, an hour after a failure, or the clock went back.
     fn due(&self, now: u64) -> bool {
         let wait = if self.failed { RETRY_SECS } else { FRESH_SECS };
         self.version != NOTE_VERSION || now < self.tried_at || now - self.tried_at >= wait

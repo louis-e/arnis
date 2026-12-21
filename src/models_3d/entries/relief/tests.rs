@@ -515,12 +515,22 @@ fn building_cells(
     area: (i32, i32, i32, i32),
     way: &crate::osm_parser::ProcessedWay,
 ) -> HashMap<(i32, i32, i32), String> {
+    building_cells_in(area, way, false)
+}
+
+/// As `building_cells`, furnished inside where `interior`.
+fn building_cells_in(
+    area: (i32, i32, i32, i32),
+    way: &crate::osm_parser::ProcessedWay,
+    interior: bool,
+) -> HashMap<(i32, i32, i32), String> {
     use crate::element_processing::building_facade::BuildingContext;
     use crate::element_processing::buildings;
     use crate::floodfill_cache::{CoordinateBitmap, FloodFillCache};
     let xz = XZBBox::rect_from_min_max(area.0, area.1, area.2, area.3).unwrap();
     let mut editor = test_editor(&xz);
-    let args = crate::element_processing::building_test_support::flat_ground_args();
+    let mut args = crate::element_processing::building_test_support::flat_ground_args();
+    args.interior = interior;
     let cache = FloodFillCache::new();
     let empty = CoordinateBitmap::new_empty();
     let groups = fnv::FnvHashMap::default();
@@ -992,6 +1002,99 @@ fn the_relief_repaints_the_wall_ring_and_leaves_floors_and_furniture_inside() {
     assert!((102..122).any(|x| painted(x, 88)));
     let inside: Vec<i32> = (102..122).filter(|&x| painted(x, 89)).collect();
     assert!(inside.is_empty(), "{inside:?}");
+}
+
+#[test]
+fn an_interior_keeps_out_of_the_cells_the_relief_writes_and_no_more() {
+    use crate::osm_parser::{ProcessedNode, ProcessedWay};
+    use std::collections::HashSet;
+    let air_behind = gz(&relief_text_behind(24, 24.0, 24.0, "", AIR_V));
+    let air_behind = Arc::new(Relief::read(&air_behind, true).unwrap());
+    for (id, angle, r) in [
+        (990_500, 0.0, relief(24)),
+        (990_501, 20.0, relief(24)),
+        (990_502, 0.0, air_behind),
+    ] {
+        let (front, nodes, ring) = wall(24.0, angle);
+        let way = ProcessedWay {
+            id,
+            nodes: ring
+                .iter()
+                .enumerate()
+                .map(|(i, &(x, z))| ProcessedNode {
+                    id: id * 10 + (i % 4) as u64,
+                    tags: Default::default(),
+                    x,
+                    z,
+                })
+                .collect(),
+            tags: crate::element_processing::building_test_support::tag_map(&[
+                ("building", "yes"),
+                ("building:levels", "3"),
+            ]),
+        };
+        let plan = Plan::new(r, &front, &nodes, &ring).unwrap();
+        let written = plan.written();
+        let us = plan.shown().iter().map(|s| s.u);
+        let faces: Vec<((i32, i32), usize)> = plan.face_cells().zip(us).collect();
+        keep(id, plan);
+        let area = (60, 60, 170, 170);
+        let bare = building_cells_in(area, &way, false);
+        let furnished = building_cells_in(area, &way, true);
+        // The relief's door stands on its row 0.
+        let door = faces.iter().find(|f| f.1 == 12).unwrap().0;
+        let base = (-4..48)
+            .find(|&y| {
+                bare.get(&(door.0, y, door.1))
+                    .is_some_and(|s| s.starts_with("oak_door"))
+            })
+            .unwrap();
+        let laid: HashSet<(i32, i32, i32)> = written
+            .iter()
+            .map(|&((x, z), y, _)| (x, base + y, z))
+            .collect();
+        let differs = |c: &(i32, i32, i32)| bare.get(c) != furnished.get(c);
+        let mut cut: Vec<_> = laid
+            .iter()
+            .filter(|c| differs(c))
+            .map(|c| (*c, bare.get(c), furnished.get(c)))
+            .collect();
+        cut.sort();
+        assert!(cut.is_empty(), "{id}: {cut:?}");
+        let cells: HashSet<(i32, i32, i32)> =
+            bare.keys().chain(furnished.keys()).copied().collect();
+        assert!(
+            cells.iter().any(|c| !laid.contains(c) && differs(c)),
+            "{id}"
+        );
+        // The interior's ladder neither stands in nor hangs on a cell the relief writes.
+        let columns: HashSet<(i32, i32)> = written.iter().map(|w| w.0).collect();
+        let near = |x: i32, z: i32| {
+            [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|d| columns.contains(&(x + d.0, z + d.1)))
+        };
+        for (c, s) in &furnished {
+            let ladder = s.starts_with("ladder") && differs(c);
+            assert!(!(ladder && near(c.0, c.2)), "{id}: ladder at {c:?}");
+        }
+        // Where the relief writes nothing behind its inner wall, partitions run on to that wall.
+        if id == 990_500 {
+            let inner = faces[0].0 .1 - 1;
+            let walled = |x: i32, z: i32| {
+                (-4..46).any(|y| {
+                    let b = furnished.get(&(x, y, z));
+                    let run =
+                        |k| furnished.get(&(x, y + k, z)) == b && bare.get(&(x, y + k, z)) != b;
+                    b.is_some() && (0..3).all(run)
+                })
+            };
+            assert!(
+                (95..130).any(|x| (1..4).all(|k| walled(x, inner - k))),
+                "no partition reaches the inner wall"
+            );
+        }
+    }
 }
 
 #[test]

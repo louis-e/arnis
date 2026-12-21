@@ -148,7 +148,7 @@ fn an_area_reads_the_squares_within_a_kilometre_of_it() {
 }
 
 #[test]
-fn a_square_and_none_there_are_kept_a_day_and_then_asked_for_with_the_tag() {
+fn a_square_and_none_there_are_kept_two_hours_and_then_asked_for_with_the_tag() {
     let _floor = floor();
     let host = Host::new(|path, head| match path {
         "/squares/8/1/2.json" if head.contains("if-none-match: \"v1\"") => {
@@ -171,9 +171,9 @@ fn a_square_and_none_there_are_kept_a_day_and_then_asked_for_with_the_tag() {
     );
     let held = at(&host.home, cache.path(), &turns, T0);
     assert_eq!(held.held((1, 3)), Some(None), "none there, remembered");
-    // The same day nothing is asked, in this run or another; offline never.
-    let same_day = at(&host.home, cache.path(), &turns, T0 + DAY - 1);
-    let taken = take(&same_day, Pins::Off, &squares);
+    // Within two hours nothing is asked, in this run or another; offline never.
+    let soon = at(&host.home, cache.path(), &turns, T0 + FRESH_SECS - 1);
+    let taken = take(&soon, Pins::Off, &squares);
     assert_eq!(
         (ids(&taken), taken.said().len(), host.asked()),
         (vec!["Q1"], 0, 2)
@@ -184,9 +184,9 @@ fn a_square_and_none_there_are_kept_a_day_and_then_asked_for_with_the_tag() {
     };
     assert_eq!(ids(&take(&offline, Pins::Off, &squares)), ["Q1"]);
     assert_eq!(host.asked(), 2);
-    // A day later the square is asked for with its tag and stands; none there is asked anew.
-    let next_day = at(&host.home, cache.path(), &turns, T0 + DAY);
-    let taken = take(&next_day, Pins::Off, &squares);
+    // Two hours later the square is asked for with its tag and stands; none there is asked anew.
+    let later = at(&host.home, cache.path(), &turns, T0 + FRESH_SECS);
+    let taken = take(&later, Pins::Off, &squares);
     assert_eq!((ids(&taken), host.asked()), (vec!["Q1"], 4));
     let heads: Vec<String> = (2..4).map(|i| host.head(i)).collect();
     assert!(heads[0].contains("/squares/8/1/2.json") && heads[0].contains("if-none-match: \"v1\""));
@@ -195,6 +195,26 @@ fn a_square_and_none_there_are_kept_a_day_and_then_asked_for_with_the_tag() {
     let back = at(&host.home, cache.path(), &turns, T0 - 3600);
     take(&back, Pins::Off, &[(1, 2)]);
     assert_eq!(host.asked(), 5);
+}
+
+#[test]
+fn a_square_is_due_two_hours_after_an_answer_and_an_hour_after_a_failure() {
+    let note = |failed| Note {
+        version: NOTE_VERSION,
+        tried_at: T0,
+        failed,
+        ..Note::default()
+    };
+    assert!(!note(false).due(T0 + 2 * 3600 - 1));
+    assert!(note(false).due(T0 + 2 * 3600));
+    assert!(!note(true).due(T0 + 3600 - 1));
+    assert!(note(true).due(T0 + 3600));
+    // None there is an answer too.
+    let none = Note {
+        none: true,
+        ..note(false)
+    };
+    assert!(!none.due(T0 + 2 * 3600 - 1) && none.due(T0 + 2 * 3600));
 }
 
 #[test]
@@ -363,7 +383,7 @@ fn a_host_that_refuses_limits_fails_or_stalls_leaves_what_is_cached() {
                 && said[0].ends_with("using what is cached"),
             "{said:?}"
         );
-        // The square that failed waits hours; the one never asked is asked by the next run.
+        // The square that failed waits an hour; the one never asked is asked by the next run.
         let later = Asker {
             now: at.now + RETRY_SECS - 1,
             ..at
@@ -466,7 +486,7 @@ fn a_request_has_its_own_time_once_sent_and_a_trickle_is_the_hosts() {
     };
     let taken = take(&hurried, Pins::Off, &[(1, 2)]);
     assert_eq!((ids(&taken), taken.failed.as_deref()), (vec!["Q1"], None));
-    // A body that comes slower than the least rate is the host's failing: noted, asked again in hours.
+    // A body that comes slower than the least rate is the host's failing: noted, asked again in an hour.
     let started = Instant::now();
     let taken = take(&hurried, Pins::Off, &[(1, 3)]);
     assert_eq!(taken.failed.as_deref(), Some("too slow"));

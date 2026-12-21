@@ -50,7 +50,7 @@ use crate::element_processing::subprocessor::interior::uses::{
     use_from_building_type, use_from_tags, Tenant, Use,
 };
 use crate::osm_parser::{
-    OsmData, OsmElement, ProcessedElement, ProcessedMemberRole, ProcessedNode,
+    is_absurd_measure, OsmData, OsmElement, ProcessedElement, ProcessedMemberRole, ProcessedNode,
 };
 use crate::projection::ProjectionSpec;
 use colored::Colorize;
@@ -1347,7 +1347,8 @@ fn write(
         }
     }
 
-    new.retain(|(k, _)| stage.takes(k, record.eave().is_some()));
+    // Written after the parser's filter ran, so a value it calls absurd is left out here.
+    new.retain(|(k, v)| !is_absurd_measure(k, v) && stage.takes(k, record.eave().is_some()));
     let keys = new.iter().map(|(k, _)| *k).collect();
     for (k, v) in new {
         tags.insert(k.to_string(), v);
@@ -1490,6 +1491,20 @@ mod tests {
         let rec = r#"{"roof": {"shape": "gabled"}, "roof_levels": 2}"#;
         let mapped = [("building", "yes"), ("roof:levels", "1")];
         assert_eq!(get(&written(&mapped, rec), "roof:levels"), Some("1"));
+    }
+
+    #[test]
+    fn a_storey_count_the_parser_calls_absurd_is_not_written() {
+        let building = [("building", "yes")];
+        let absurd = written(
+            &building,
+            r#"{"levels": 600000000, "roof_levels": 4000000000}"#,
+        );
+        assert_eq!(get(&absurd, "building:levels"), None);
+        assert_eq!(get(&absurd, "roof:levels"), None);
+        let most = written(&building, r#"{"levels": 1000, "roof_levels": 1000}"#);
+        assert_eq!(get(&most, "building:levels"), Some("1000"));
+        assert_eq!(get(&most, "roof:levels"), Some("1000"));
     }
 
     #[test]

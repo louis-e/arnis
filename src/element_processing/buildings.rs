@@ -21239,6 +21239,13 @@ pub fn generate_buildings(
             };
             // Loggias are outdoors on their storeys: nothing furnishes them there.
             let outdoor: Vec<(i32, i32)> = loggia_cells.iter().copied().collect();
+            // The relief is laid after the interior, over its non-empty cells, from the base it is laid at.
+            let base = config.start_y_offset + config.abs_terrain_offset + 1;
+            let keep_out: Vec<((i32, i32), i32, bool)> = relief
+                .iter()
+                .flat_map(|r| r.written())
+                .map(|(cell, y, air)| (cell, base + y, air))
+                .collect();
             generate_building_interior(
                 editor,
                 &InteriorRequest {
@@ -21260,6 +21267,7 @@ pub fn generate_buildings(
                     seed: group_seed,
                     outdoor: &outdoor,
                     outdoor_from: config.ground_floor_top() + 1,
+                    keep_out: &keep_out,
                     flats: holds_flats(building_type),
                     ground_level: config.is_ground_level,
                     walls_on_outline: walls_on_outline(&element.nodes, &cached_floor_area),

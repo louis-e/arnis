@@ -113,8 +113,7 @@ pub(super) fn placed(args: &Args) -> bool {
     super::active(args) && landmarks::placed(args) && args.scale == 1.0
 }
 
-/// Why a drawing does not go into a world that is no world for it: nothing failed, so a
-/// building without values says nothing of it.
+/// Why a drawing does not go into a world that is no world for it: nothing failed.
 const UNFIT: [&str; 3] = [
     "landmarks are off",
     "the world is not at one block a metre",
@@ -329,7 +328,8 @@ fn prescan_with(
                 },
                 credits(entry)
             ));
-        } else if let Some(why) = why.filter(|why| !UNFIT.contains(&why.as_str())) {
+        } else if let Some(why) = why.filter(|_| landmarks::placed(world.args)) {
+            // Landmarks turned off leave every drawing out, at any scale; that goes unsaid.
             say(format!("  Left the drawing of {name} out: {}", shown(&why)));
         }
     }

@@ -52,6 +52,8 @@ pub struct InteriorRequest<'a> {
     /// Cells open to the air, such as loggias, on storeys from `outdoor_from` up.
     pub outdoor: &'a [(i32, i32)],
     pub outdoor_from: i32,
+    /// Cells a later pass writes, such as a front relief's: each with its absolute row and whether as air.
+    pub keep_out: &'a [((i32, i32), i32, bool)],
     /// Flats rather than one house, when the building type says.
     pub flats: Option<bool>,
     /// Stands on the ground, so its lowest floor is no ceiling of anything.
@@ -137,11 +139,22 @@ pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorReques
     let outdoor: HashSet<(i32, i32)> = req.outdoor.iter().copied().collect();
     let own_at = |floor_rel: i32| -> Vec<(i32, i32)> {
         let floor_m = (floor_rel - req.start_y_offset) as f64 / req.scale.max(0.01);
+        let next = req.floor_levels.iter().copied().find(|&f| f > floor_rel);
+        let over = next.unwrap_or(req.start_y_offset + req.building_height + 1);
+        let ground = floor_rel == req.start_y_offset;
+        let laid = laid_in(
+            req.keep_out,
+            req.entrances,
+            floor_rel + abs..=over + abs,
+            ground,
+        );
         req.footprint
             .iter()
             .zip(&claimed_to)
             .filter(|(cell, &top)| {
-                top <= floor_m + 1.0 && (floor_rel < req.outdoor_from || !outdoor.contains(cell))
+                top <= floor_m + 1.0
+                    && !laid.contains(cell)
+                    && (floor_rel < req.outdoor_from || !outdoor.contains(cell))
             })
             .map(|(&cell, _)| cell)
             .collect()
@@ -151,8 +164,17 @@ pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorReques
         return;
     }
     let footprint: HashSet<(i32, i32)> = own.iter().copied().collect();
+    // The ladder climbs every storey: never in or against a cell a later pass writes.
+    let laid: HashSet<(i32, i32)> = req.keep_out.iter().map(|c| c.0).collect();
+    let clear_of_laid: Vec<(i32, i32)> = own
+        .iter()
+        .copied()
+        .filter(|&(x, z)| {
+            !laid.contains(&(x, z)) && DIRS.iter().all(|d| !laid.contains(&(x + d.0, z + d.1)))
+        })
+        .collect();
     let shaft = if floors >= 2 {
-        pick_shaft(&own, &footprint, req.entrances, req.passages)
+        pick_shaft(&clear_of_laid, &footprint, req.entrances, req.passages)
     } else {
         None
     };
@@ -323,6 +345,21 @@ fn furnish(c: &mut Canvas, zone: u16, use_: Use, ctx: &FloorCtx) {
         .chain(first_room..c.zone_count())
         .collect();
     finish::finish(c, &rooms, use_, ctx);
+}
+
+/// `keep_out`'s cells in `rows`; on the `ground` floor, air inside a door stays its way in.
+fn laid_in(
+    keep_out: &[((i32, i32), i32, bool)],
+    entrances: &[Entry],
+    rows: std::ops::RangeInclusive<i32>,
+    ground: bool,
+) -> HashSet<(i32, i32)> {
+    let way_in = |cell: &(i32, i32)| ground && entrances.iter().any(|e| e.cell == *cell);
+    keep_out
+        .iter()
+        .filter(|(cell, y, air)| rows.contains(y) && !(*air && way_in(cell)))
+        .map(|(cell, _, _)| *cell)
+        .collect()
 }
 
 /// Ladder spot: a corner against the outer wall, far from the entrance. Footprint
@@ -740,6 +777,36 @@ mod tests {
                 print!("{}", picture(&editor, &way, y + 1));
             }
         }
+    }
+
+    #[test]
+    fn a_storey_keeps_out_of_what_is_written_in_its_rows_and_a_door_of_air_it_owns() {
+        let (door, wall, above) = ((5, 0), (6, 0), (7, 0));
+        let keep_out = [
+            (door, 11, true),
+            (door, 12, true),
+            (wall, 11, false),
+            (above, 30, false),
+        ];
+        let entrances = [Entry {
+            cell: door,
+            inward: (0, 1),
+        }];
+        let laid = |rows, ground| {
+            let mut cells: Vec<_> = laid_in(&keep_out, &entrances, rows, ground)
+                .into_iter()
+                .collect();
+            cells.sort_unstable();
+            cells
+        };
+        // On the ground floor the door's cell of air stays its way in; above it nothing is.
+        assert_eq!(laid(10..=14, true), [wall]);
+        assert_eq!(laid(10..=14, false), [door, wall]);
+        assert_eq!(laid(26..=31, false), [above]);
+        // A door the relief walls up is no way in.
+        let walled = [(door, 11, true), (door, 12, false)];
+        let cells = laid_in(&walled, &entrances, 10..=14, true);
+        assert!(cells.contains(&door));
     }
 
     #[test]
