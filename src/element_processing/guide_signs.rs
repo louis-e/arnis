@@ -519,10 +519,8 @@ fn grade_separated(way: &ProcessedWay, node: &ProcessedNode) -> bool {
 /// Nearest an advance sign may stand to its exit, and how far it may move, in metres.
 const MIN_ADVANCE_M: f64 = 250.0;
 const ADVANCE_SLACK_M: f64 = 40.0;
-/// Exits that say the same within this far of each other are one, in metres, and so are the
-/// lanes of a toll or customs plaza, which are closer. Untagged exits all say the same, so
-/// only the shorter distance counts for them.
-const REPEAT_M: f64 = 500.0;
+/// Exits that say the same within this far of each other are one, in metres: the lanes of a
+/// toll or customs plaza. Further apart they are exits of their own, as at a cloverleaf.
 const PLAZA_M: f64 = 120.0;
 /// Most destination lines and route marks on a panel.
 const MAX_LINES: usize = 3;
@@ -732,8 +730,7 @@ fn repeats(
         .iter()
         .map(|(approach, exit, content)| {
             let untagged = *content == Content::default();
-            let near = PLAZA_M * scale;
-            let far = if untagged { near } else { REPEAT_M * scale };
+            let far = PLAZA_M * scale;
             let path = upstream(
                 approach,
                 roads,
@@ -758,9 +755,9 @@ fn repeats(
                 }
                 for &o in by_node.get(&b.id).into_iter().flatten() {
                     let (other, there, says) = &exits[o];
-                    // Lanes of a plaza fan out to both sides; further apart, or with nothing
-                    // but a sign in the gore, the other side is another exit.
-                    let side = there.side == exit.side || (run <= near && !untagged);
+                    // Lanes of a plaza fan out to both sides. With nothing but a sign in the
+                    // gore, the other side is another exit.
+                    let side = there.side == exit.side || !untagged;
                     if b.id != exit.node.id
                         && says == content
                         && side
@@ -1946,7 +1943,9 @@ mod tests {
             overhead(&plan(&plaza(usa, [canada, usa], 15), us(), 1.0)),
             2
         );
-        // Far enough apart it is a new exit; at a smaller scale the same blocks are further.
+        // Further apart than a plaza is long they are exits of their own, as the two ramps of a
+        // cloverleaf; at a smaller scale the same blocks are further.
+        assert_eq!(overhead(&plan(&plaza(usa, [usa, usa], 140), us(), 1.0)), 3);
         assert_eq!(overhead(&plan(&plaza(usa, [usa, usa], 90), us(), 0.1)), 3);
     }
 

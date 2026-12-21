@@ -585,6 +585,42 @@ fn wire_heights(start_y: i32, end_y: i32, max_sag: i32, need: &[i32]) -> Vec<i32
     wire
 }
 
+/// [`wire_heights`] among the bridge decks over each step: under a deck with `DECK_ROOM` to
+/// spare or else `clearance` over it, the same way all across it.
+fn string_wire(
+    start_y: i32,
+    end_y: i32,
+    max_sag: i32,
+    mut need: Vec<i32>,
+    decks: &[Vec<i32>],
+    clearance: i32,
+) -> Vec<i32> {
+    loop {
+        let wire = wire_heights(start_y, end_y, max_sag, &need);
+        let last = wire.len() - 1;
+        let hit = (1..last).find_map(|i| {
+            let near = |d: &&i32| wire[i] > **d - DECK_ROOM && wire[i] < **d + clearance;
+            decks[i].iter().find(near).map(|&d| (i, d))
+        });
+        let Some((at, deck)) = hit else {
+            return wire;
+        };
+        // Over this deck from here to both its edges, however it slopes.
+        need[at] = need[at].max(deck + clearance);
+        for step in [-1, 1] {
+            let (mut i, mut y) = (at as i32 + step, deck);
+            while let Some(&d) = usize::try_from(i)
+                .ok()
+                .and_then(|i| decks.get(i))
+                .and_then(|all| all.iter().find(|d| (**d - y).abs() <= 2))
+            {
+                need[i as usize] = need[i as usize].max(d + clearance);
+                (i, y) = (i + step, d);
+            }
+        }
+    }
+}
+
 /// Generate power lines connecting towers/poles
 ///
 /// Creates a catenary-like curve (simplified) between nodes to simulate
@@ -692,28 +728,37 @@ fn generate_power_line(editor: &mut WorldEditor, way: &ProcessedWay, bridges: &B
             POLE_CLEARANCE
         }
         .min(start_mount.height.min(end_mount.height) - 1);
-        // Clear the highest ground or deck under the whole coplanar bundle. A line passes
-        // under a deck well over it, as it does under a viaduct.
+        // Clear the highest ground under the whole coplanar bundle. The terrain's own level: a
+        // road's is known only to the tiles that draw it, and all of them string this span.
+        let level = |x: i32, z: i32| {
+            editor
+                .terrain_level(x, z)
+                .unwrap_or_else(|| editor.get_ground_level(x, z))
+        };
         let need: Vec<i32> = cells
             .iter()
-            .enumerate()
-            .map(|(idx, bundle)| {
-                let t = idx as f64 / denom;
-                let straight = f64::from(start_y) + f64::from(end_y - start_y) * t;
-                let surface = |&(x, z): &(i32, i32)| {
-                    [bridges.deck_y_at(x, z), bridges.rail_deck_at(x, z)]
-                        .into_iter()
-                        .flatten()
-                        .filter(|&deck| straight > f64::from(deck - DECK_ROOM))
-                        .fold(editor.get_ground_level(x, z), i32::max)
+            .map(|b| b.iter().map(|&(x, z)| level(x, z)).max().unwrap_or(start_y) + clearance)
+            .collect();
+        let decks: Vec<Vec<i32>> = cells
+            .iter()
+            .map(|bundle| {
+                let over = |&(x, z): &(i32, i32)| {
+                    let (low, high) = bridges.lane_span_at(x, z).unzip();
+                    [
+                        low,
+                        high,
+                        bridges.deck_y_at(x, z),
+                        bridges.rail_deck_at(x, z),
+                    ]
                 };
-                bundle.iter().map(surface).max().unwrap_or(start_y) + clearance
+                let mut all: Vec<i32> = bundle.iter().flat_map(over).flatten().collect();
+                all.sort_unstable();
+                all.dedup();
+                all
             })
             .collect();
-        for (bundle, y) in cells
-            .iter()
-            .zip(wire_heights(start_y, end_y, max_sag, &need))
-        {
+        let wire = string_wire(start_y, end_y, max_sag, need, &decks, clearance);
+        for (bundle, y) in cells.iter().zip(wire) {
             for &(x, z) in bundle {
                 editor.set_block_absolute(chain_block, x, y, z, None, None);
             }
@@ -1091,6 +1136,71 @@ mod line_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_wire_crosses_a_deck_wholly_over_or_under_it() {
+        let clear = |wire: &[i32], decks: &[Vec<i32>]| {
+            (1..wire.len() - 1).all(|i| {
+                let off = |d: &i32| wire[i] <= d - DECK_ROOM || wire[i] >= d + 6;
+                decks[i].iter().all(off)
+            })
+        };
+        let deck = |at: std::ops::Range<usize>, y: i32| -> Vec<Vec<i32>> {
+            let over = |i: usize| if at.contains(&i) { vec![y] } else { Vec::new() };
+            (0..81).map(over).collect()
+        };
+        // On a slope the line would come through a deck it starts under.
+        let decks = deck(30..50, 22);
+        let wire = string_wire(10, 40, 4, vec![6; 81], &decks, 6);
+        assert!(clear(&wire, &decks), "{wire:?}");
+        assert!((30..50).all(|i| wire[i] >= 28), "{wire:?}");
+        // A hill beside a deck lifts the wire up to it, though it would have passed below.
+        let decks = deck(45..55, 18);
+        let need: Vec<i32> = (0..81i32)
+            .map(|i| (14 - (i - 35).abs()).max(0) + 6)
+            .collect();
+        let wire = string_wire(10, 10, 4, need.clone(), &decks, 6);
+        assert!(clear(&wire, &decks), "{wire:?}");
+        assert!((1..80).all(|i| wire[i] >= need[i]), "{wire:?}");
+        // Of two decks one over the other, it clears the lower and stays under the upper.
+        let mut decks = deck(35..45, 8);
+        for d in &mut decks[35..45] {
+            d.push(40);
+        }
+        let wire = string_wire(10, 10, 4, vec![6; 81], &decks, 6);
+        assert!(clear(&wire, &decks), "{wire:?}");
+        assert!((35..45).all(|i| (14..=36).contains(&wire[i])), "{wire:?}");
+    }
+
+    // A road levelled over the terrain is known only to the tile that draws it, so it must not
+    // change how another tile strings the same span.
+    #[test]
+    fn every_tile_strings_a_span_the_same() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(120.0, 60.0).unwrap();
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let pole = [("power", "pole")];
+        let strung = |road: bool| {
+            let mut editor = WorldEditor::new(PathBuf::from("/dev/null/unused"), &xzbbox, llbbox);
+            editor.set_ground(std::sync::Arc::new(
+                crate::ground::Ground::new_elevation_test(vec![vec![0.0; 121]; 61], 121, 61),
+            ));
+            let foot = editor.get_ground_level(60, 30);
+            if road {
+                for z in 0..60 {
+                    editor.register_road_surface_y(60, z, foot + 3);
+                }
+            }
+            let nodes = vec![node(1, 10, 30, &pole), node(2, 110, 30, &pole)];
+            let way = line(nodes, &[("power", "line")]);
+            generate_power_line(&mut editor, &way, &BridgeSurfaceMap::empty());
+            (11..110)
+                .map(|x| (foot..foot + 30).find(|&y| wire(&editor, x, y, 30)))
+                .collect::<Vec<_>>()
+        };
+        let plain = strung(false);
+        assert!(plain.iter().all(Option::is_some));
+        assert_eq!(plain, strung(true));
     }
 
     #[test]
