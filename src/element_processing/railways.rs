@@ -363,9 +363,10 @@ pub(crate) fn is_at_grade_track(way: &ProcessedWay) -> bool {
         && !wants_rail_tunnel(way)
 }
 
-/// Track that ends up on the ground here, with the tunnels that are laid open.
+/// Track `generate_railways` lays on the ground here, with the tunnels that are laid open.
 pub(crate) fn lies_on_ground(way: &ProcessedWay, joins: &RailJoins) -> bool {
-    level_in(way, joins) == Some(TrackLevel::Surface) && !is_rail_bridge(way)
+    level_in(way, joins) == Some(TrackLevel::Surface)
+        && (!is_rail_bridge(way) || track_level(way) == Some(TrackLevel::Tunnel))
 }
 
 // Mirrors generate_railways' dispatch so the internal-endpoint set only counts rendered bridges.
@@ -2723,6 +2724,8 @@ mod tests {
         assert!(!on_ground(&tunnel, &by_tags));
         let opened = RailJoins::build(&[el(&tunnel)], |_| Some(TrackLevel::Surface));
         assert!(on_ground(&tunnel, &opened));
+        let bridge_too = [("railway", "rail"), ("tunnel", "yes"), ("bridge", "yes")];
+        assert!(on_ground(&bridge_too, &opened));
         // Track in a tunnel or on a bridge lays no ballast on the ground.
         for tags in [
             &[("railway", "rail"), ("tunnel", "yes")][..],
