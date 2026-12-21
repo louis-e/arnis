@@ -283,8 +283,8 @@
   }
 }
 
-/* The telemetry question and the Discord invite: a small card at the bottom left, under any dialog
-   or the settings, never over the work (main.js). */
+/* The telemetry question, the Discord invite and the film: a small card at the bottom left, under
+   any dialog or the settings, never over the work (main.js). */
 .prompt-card {
   position: fixed;
   left: 12px;
@@ -353,4 +353,72 @@
   stroke-width: 2.2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+/* GitHub's film: its picture on top, which plays it like the button does. A little flatter than the
+   picture is, so the card stays below the map's tools in the smallest window. */
+.film-card-still {
+  position: relative;
+  display: block;
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #1c1c1c;
+  cursor: pointer;
+}
+
+.film-card-still img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 21 / 10;
+  object-fit: cover;
+}
+
+.film-card-still:focus-visible {
+  outline: 2px solid #fecc44;
+  outline-offset: 2px;
+}
+
+.film-card-play {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  width: 42px;
+  height: 42px;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.4));
+  transition: transform 0.15s ease;
+}
+
+.film-card-play circle {
+  fill: rgba(255, 255, 255, 0.94);
+  transition: fill 0.15s ease;
+}
+
+.film-card-play path {
+  fill: #1c1c1c;
+}
+
+.film-card-still:hover .film-card-play {
+  transform: scale(1.08);
+}
+
+.film-card-still:hover .film-card-play circle {
+  fill: #fecc44;
+}
+
+.film-card-length {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.75);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
 }

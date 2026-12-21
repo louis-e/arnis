@@ -3339,6 +3339,14 @@ $(document).ready(function () {
         refreshToolLabel(cellBtn);
     }
 
+    // The film camera in the Olympiapark: the page has the film.
+    if (window.arnisFilmCamera) window.arnisFilmCamera.attach(map, {
+        busy: function () { return _drawing || cellTool; },
+        onFound: function (spot) {
+            window.parent.postMessage({ type: 'filmFound', x: spot.x, y: spot.y }, '*');
+        }
+    });
+
     // A draw tool and the select tool do not run together.
     map.on('draw:drawstart', function() { setCellTool(false); });
 

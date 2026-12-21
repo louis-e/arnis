@@ -2468,6 +2468,24 @@
       </div>
     </section>
 
+    <!-- GitHub's film about Arnis: found in Munich's Olympiapark on the map, or offered once (main.js offerFilm) -->
+    <section id="film-card" class="prompt-card" role="dialog" aria-labelledby="film-card-title" hidden>
+      <button type="button" class="film-card-still" onclick="watchFilm()" aria-label="Watch the film" data-localize-aria-label="film_watch">
+        <img src="./images/github-film.jpg" alt="" width="640" height="360">
+        <svg class="film-card-play" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="24"/><path d="M19 14.5v19l15-9.5z"/></svg>
+        <span class="film-card-length">1:50</span>
+      </button>
+      <h2 id="film-card-title" data-localize="film_title">GitHub made a film about Arnis</h2>
+      <p data-localize="film_text">Just under two minutes, shot in Munich.</p>
+      <div class="tour-actions">
+        <button type="button" class="tour-link" onclick="closeFilmCard()" data-localize="discord_modal_dismiss">No thanks</button>
+        <button type="button" class="tour-primary" onclick="watchFilm()">
+          <svg class="icon" aria-hidden="true"><use href="#i-external"></use></svg>
+          <span data-localize="film_watch">Watch the film</span>
+        </button>
+      </div>
+    </section>
+
     <!-- One World: asks before chunks already in the world are generated again -->
     <div id="one-world-confirm-modal" class="modal" style="display: none;">
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="one-world-confirm-title" tabindex="-1">
