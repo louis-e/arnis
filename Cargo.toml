@@ -21,6 +21,7 @@ gui = ["tauri", "tauri-plugin-log", "tauri-plugin-shell", "tokio", "rfd", "tauri
 [build-dependencies]
 # The explicit `features = []` on tauri and tauri-build keeps `cargo tauri build` from rewriting them, which marked Linux release hashes -dirty.
 tauri-build = { version = "2", optional = true, features = [] }
+zstd = "0.13"
 
 [dependencies]
 base64 = "0.22.1"

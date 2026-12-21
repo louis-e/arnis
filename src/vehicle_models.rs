@@ -27,19 +27,37 @@ const NAMESPACE: &str = "arnis";
 /// Texel flags in the mask's blue channel, as `kit.py` writes them.
 const LIT: u8 = 1;
 
-/// One model as built: its files, embedded.
+/// One model as built: its files, embedded. The JSON files are embedded packed, as
+/// `src/build.rs` leaves them, and read through `texts`.
 pub struct Model {
     pub id: &'static str,
     png: &'static [u8],
     mask: &'static [u8],
-    geo: &'static str,
-    java: &'static str,
-    brake: Option<&'static str>,
+    geo: &'static [u8],
+    java: &'static [u8],
+    brake: Option<&'static [u8]>,
     /// A car's body and dim brake lamps, nothing glowing: how it stands parked.
-    parked: Option<&'static str>,
+    parked: Option<&'static [u8]>,
     /// An aircraft without its landing gear: how it flies.
-    up: Option<&'static str>,
-    meta: &'static str,
+    up: Option<&'static [u8]>,
+    meta: &'static [u8],
+}
+
+/// A model's JSON files, unpacked.
+struct Texts {
+    geo: String,
+    java: String,
+    brake: Option<String>,
+    parked: Option<String>,
+    up: Option<String>,
+    meta: String,
+}
+
+/// A JSON file of the models, as `src/build.rs` packs it.
+macro_rules! packed {
+    ($id:literal, $file:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/vehicles/", $id, $file, ".zst"))
+    };
 }
 
 macro_rules! model {
@@ -48,36 +66,24 @@ macro_rules! model {
             id: $id,
             png: include_bytes!(concat!("../assets/vehicles/out/", $id, ".png")),
             mask: include_bytes!(concat!("../assets/vehicles/out/", $id, ".mask.png")),
-            geo: include_str!(concat!("../assets/vehicles/out/", $id, ".geo.json")),
-            java: include_str!(concat!("../assets/vehicles/out/", $id, ".java.json")),
+            geo: packed!($id, ".geo.json"),
+            java: packed!($id, ".java.json"),
             brake: None,
             parked: None,
             up: None,
-            meta: include_str!(concat!("../assets/vehicles/out/", $id, ".meta.json")),
+            meta: packed!($id, ".meta.json"),
         }
     };
     ($id:literal, gear) => {
         Model {
-            up: Some(include_str!(concat!(
-                "../assets/vehicles/out/",
-                $id,
-                "_up.java.json"
-            ))),
+            up: Some(packed!($id, "_up.java.json")),
             ..model!($id)
         }
     };
     ($id:literal, brake) => {
         Model {
-            brake: Some(include_str!(concat!(
-                "../assets/vehicles/out/",
-                $id,
-                "_brake.java.json"
-            ))),
-            parked: Some(include_str!(concat!(
-                "../assets/vehicles/out/",
-                $id,
-                "_parked.java.json"
-            ))),
+            brake: Some(packed!($id, "_brake.java.json")),
+            parked: Some(packed!($id, "_parked.java.json")),
             ..model!($id)
         }
     };
@@ -187,8 +193,8 @@ fn metas() -> &'static HashMap<&'static str, Meta> {
         MODELS
             .iter()
             .map(|m| {
-                let meta: Meta =
-                    serde_json::from_str(m.meta).unwrap_or_else(|e| panic!("{} meta: {e}", m.id));
+                let meta: Meta = serde_json::from_str(&m.texts().meta)
+                    .unwrap_or_else(|e| panic!("{} meta: {e}", m.id));
                 (m.id, meta)
             })
             .collect()
@@ -306,6 +312,34 @@ impl Model {
         &metas()[self.id]
     }
 
+    /// Its JSON files, unpacked with every other model's the first time any is read.
+    fn texts(&self) -> &'static Texts {
+        static TEXTS: OnceLock<HashMap<&'static str, Texts>> = OnceLock::new();
+        let all = TEXTS.get_or_init(|| {
+            MODELS
+                .iter()
+                .map(|m| {
+                    let unpack = |packed: &[u8]| {
+                        zstd::decode_all(packed)
+                            .ok()
+                            .and_then(|raw| String::from_utf8(raw).ok())
+                            .unwrap_or_else(|| panic!("{}: an embedded file does not unpack", m.id))
+                    };
+                    let texts = Texts {
+                        geo: unpack(m.geo),
+                        java: unpack(m.java),
+                        brake: m.brake.map(unpack),
+                        parked: m.parked.map(unpack),
+                        up: m.up.map(unpack),
+                        meta: unpack(m.meta),
+                    };
+                    (m.id, texts)
+                })
+                .collect()
+        });
+        &all[self.id]
+    }
+
     /// Whether it has brake lights, drawn by a display of their own on Java.
     #[cfg(test)]
     pub fn has_brake(&self) -> bool {
@@ -338,7 +372,8 @@ impl Model {
     /// circle when `backward`, and let down `LIFT` under the entity, which the script
     /// keeps that far over the spot the vehicle is drawn at.
     pub fn bedrock_geometry(&self, identifier: &str, size: f64, backward: bool) -> Value {
-        let mut geo: Value = serde_json::from_str(self.geo).expect("vehicle geometry is JSON");
+        let mut geo: Value =
+            serde_json::from_str(&self.texts().geo).expect("vehicle geometry is JSON");
         let g = &mut geo["minecraft:geometry"][0];
         g["description"]["identifier"] = json!(identifier);
         for key in ["visible_bounds_width", "visible_bounds_height"] {
@@ -599,7 +634,11 @@ pub fn java_pack<'a>(
         let m = model(id);
         // The model's own file names the first look's texture, so it is whole by itself.
         let first = format!("{NAMESPACE}:block/vehicle/{}", looks[0].name());
-        for (suffix, text) in [("", Some(m.java)), ("_brake", m.brake)] {
+        let texts = m.texts();
+        for (suffix, text) in [
+            ("", Some(texts.java.as_str())),
+            ("_brake", texts.brake.as_deref()),
+        ] {
             let Some(text) = text else { continue };
             let mut v: Value = serde_json::from_str(text).expect("vehicle models are JSON");
             v["textures"] = json!({ "t": first, "particle": first });
@@ -609,7 +648,7 @@ pub fn java_pack<'a>(
                 &v,
             );
         }
-        if let Some(text) = m.up {
+        if let Some(text) = texts.up.as_deref() {
             let mut v: Value = serde_json::from_str(text).expect("vehicle models are JSON");
             v["textures"] = json!({ "t": first, "particle": first });
             push_geometry(
@@ -628,7 +667,10 @@ pub fn java_pack<'a>(
         }
         // A parked car keeps its lamps dark, its brake lamps on its body.
         if looks.iter().any(|l| parks(l)) {
-            let text = m.parked.expect("every car that parks has a parked model");
+            let text = texts
+                .parked
+                .as_deref()
+                .expect("every car that parks has a parked model");
             let mut v: Value = serde_json::from_str(text).expect("vehicle models are JSON");
             v["textures"] = json!({ "t": first, "particle": first });
             push_geometry(
@@ -931,7 +973,7 @@ mod tests {
     #[test]
     fn bedrock_geometry_hangs_under_the_entity() {
         let m = model("car_sedan");
-        let raw: Value = serde_json::from_str(m.geo).unwrap();
+        let raw: Value = serde_json::from_str(&m.texts().geo).unwrap();
         let geo = m.bedrock_geometry("geometry.test", 2.0, false);
         let cubes = |g: &Value| -> Vec<f64> {
             g["minecraft:geometry"][0]["bones"]
