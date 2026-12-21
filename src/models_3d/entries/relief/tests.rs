@@ -515,12 +515,22 @@ fn building_cells(
     area: (i32, i32, i32, i32),
     way: &crate::osm_parser::ProcessedWay,
 ) -> HashMap<(i32, i32, i32), String> {
+    building_cells_in(area, way, false)
+}
+
+/// As `building_cells`, furnished inside where `interior`.
+fn building_cells_in(
+    area: (i32, i32, i32, i32),
+    way: &crate::osm_parser::ProcessedWay,
+    interior: bool,
+) -> HashMap<(i32, i32, i32), String> {
     use crate::element_processing::building_facade::BuildingContext;
     use crate::element_processing::buildings;
     use crate::floodfill_cache::{CoordinateBitmap, FloodFillCache};
     let xz = XZBBox::rect_from_min_max(area.0, area.1, area.2, area.3).unwrap();
     let mut editor = test_editor(&xz);
-    let args = crate::element_processing::building_test_support::flat_ground_args();
+    let mut args = crate::element_processing::building_test_support::flat_ground_args();
+    args.interior = interior;
     let cache = FloodFillCache::new();
     let empty = CoordinateBitmap::new_empty();
     let groups = fnv::FnvHashMap::default();
@@ -992,6 +1002,49 @@ fn the_relief_repaints_the_wall_ring_and_leaves_floors_and_furniture_inside() {
     assert!((102..122).any(|x| painted(x, 88)));
     let inside: Vec<i32> = (102..122).filter(|&x| painted(x, 89)).collect();
     assert!(inside.is_empty(), "{inside:?}");
+}
+
+#[test]
+fn an_interior_keeps_out_of_the_cells_the_relief_lays() {
+    use crate::osm_parser::{ProcessedNode, ProcessedWay};
+    let (front, nodes, ring) = wall(24.0, 0.0);
+    let id = 990_500;
+    let way = ProcessedWay {
+        id,
+        nodes: ring
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: id * 10 + (i % 4) as u64,
+                tags: Default::default(),
+                x,
+                z,
+            })
+            .collect(),
+        tags: crate::element_processing::building_test_support::tag_map(&[
+            ("building", "yes"),
+            ("building:levels", "3"),
+        ]),
+    };
+    let plan = Plan::new(relief(24), &front, &nodes, &ring).unwrap();
+    let owned: std::collections::HashSet<(i32, i32)> = plan.columns().into_iter().collect();
+    keep(id, plan);
+    let area = (60, 60, 170, 170);
+    let bare = building_cells_in(area, &way, false);
+    let furnished = building_cells_in(area, &way, true);
+    let differs = |&(x, y, z): &(i32, i32, i32)| bare.get(&(x, y, z)) != furnished.get(&(x, y, z));
+    let cells: std::collections::HashSet<(i32, i32, i32)> =
+        bare.keys().chain(furnished.keys()).copied().collect();
+    assert!(cells
+        .iter()
+        .any(|c| !owned.contains(&(c.0, c.2)) && differs(c)));
+    let mut cut: Vec<_> = cells
+        .iter()
+        .filter(|c| owned.contains(&(c.0, c.2)) && differs(c))
+        .map(|c| (*c, bare.get(c), furnished.get(c)))
+        .collect();
+    cut.sort();
+    assert!(cut.is_empty(), "{cut:?}");
 }
 
 #[test]

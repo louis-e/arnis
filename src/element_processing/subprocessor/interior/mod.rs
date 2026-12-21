@@ -52,6 +52,8 @@ pub struct InteriorRequest<'a> {
     /// Cells open to the air, such as loggias, on storeys from `outdoor_from` up.
     pub outdoor: &'a [(i32, i32)],
     pub outdoor_from: i32,
+    /// Cells laid later on every storey, such as a front relief's columns.
+    pub keep_out: &'a [(i32, i32)],
     /// Flats rather than one house, when the building type says.
     pub flats: Option<bool>,
     /// Stands on the ground, so its lowest floor is no ceiling of anything.
@@ -135,13 +137,16 @@ pub fn generate_building_interior(editor: &mut WorldEditor, req: &InteriorReques
         })
         .collect();
     let outdoor: HashSet<(i32, i32)> = req.outdoor.iter().copied().collect();
+    let keep_out: HashSet<(i32, i32)> = req.keep_out.iter().copied().collect();
     let own_at = |floor_rel: i32| -> Vec<(i32, i32)> {
         let floor_m = (floor_rel - req.start_y_offset) as f64 / req.scale.max(0.01);
         req.footprint
             .iter()
             .zip(&claimed_to)
             .filter(|(cell, &top)| {
-                top <= floor_m + 1.0 && (floor_rel < req.outdoor_from || !outdoor.contains(cell))
+                top <= floor_m + 1.0
+                    && !keep_out.contains(cell)
+                    && (floor_rel < req.outdoor_from || !outdoor.contains(cell))
             })
             .map(|(&cell, _)| cell)
             .collect()
