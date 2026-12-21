@@ -8984,8 +8984,8 @@ mod tests {
         let cells = road_tunnel_under_river(0);
         let mid = cells.iter().find(|c| c.x == 100).unwrap();
         assert!(
-            mid.road_y <= -14,
-            "road at {} under a bed at -7",
+            mid.road_y <= -15,
+            "road at {} under a bed at -8",
             mid.road_y
         );
     }
@@ -8999,7 +8999,10 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         // The carve floor for the deepest tier, and the room for a bore on top.
         let cells = road_tunnel_under_river(
-            crate::world_editor::min_y() + 6 + 2 + crate::water_depth::BORE_ROOM,
+            crate::world_editor::min_y()
+                + crate::water_depth::MAX_WATER_DEPTH
+                + 2
+                + crate::water_depth::BORE_ROOM,
         );
         let lowest = crate::element_processing::tunnel_grade::lowest_floor();
         assert!(

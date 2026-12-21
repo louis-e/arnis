@@ -1,6 +1,8 @@
 """Rebuild the bundled climate grids and the ecoregion tree table.
 
     python assets/climate/build_grids.py [--ecoregions Ecoregions2017.zip] [--koppen koppen_0p1.tif]
+        [--bio10 CHELSA_bio10_1981-2010_V.2.1.tif --bio12 CHELSA_bio12_1981-2010_V.2.1.tif]
+        [--only koppen|ecoregions|lines]
 
 Writes, next to this script:
   koppen.grid        Koppen-Geiger class per 0.1 deg cell (u8), Beck et al. 2023,
@@ -8,11 +10,19 @@ Writes, next to this script:
   ecoregions.grid    RESOLVE Ecoregions 2017 ECO_ID per 1 arc-minute cell (u16),
                      downloaded from storage.googleapis.com/teow2016 when not given.
   ecoregions.tsv     id, biome, realm, pack, tree mix, name for every ecoregion.
+  snowline.grid      Climatic snow line per 0.1 deg cell (u8, metres = (v - 1) * 32 - 1024,
+                     0 = no data): where the warmest quarter is as cold as a glacier needs for
+                     the year's precipitation (Ohmura et al. 1992, P = 645 + 296 T + 9 T^2,
+                     P capped at 1750 mm), from CHELSA V2.1 bio10 and bio12 (CC0, Karger et
+                     al. 2017, doi:10.16904/envidat.228).
+  treeline.grid      Treeline per 0.1 deg cell, the same encoding: where the warmest quarter
+                     falls to 9 C. Both carry each cell's temperature to sea level at 6.5 C per
+                     km over its mean height from Terrarium elevation tiles at zoom 5.
 
 Grid container, little endian: b"AGRD", version u8, bytes per cell u8, tile side u16,
 cols u32, rows u32, cell degrees f64, then (tiles + 1) u32 offsets into the zstd frames
 that follow. Tiles run row-major from the north-west corner; an all-zero tile has no
-frame. Needs numpy, geopandas, rasterio and zstandard.
+frame. Needs numpy, geopandas, rasterio and zstandard; the lines also pillow and scipy.
 
 A tree mix is `;`-separated entries `[^~]pack:Community[!Species...]*weight`. `^` entries
 only grow on montane cells, `~` entries only on wet ground (wetland, mangrove, swamp),
@@ -305,13 +315,13 @@ put([339], f"ena:Appalachian Hardwoods*3; ena:Canadian & New England Hardwoods*2
 put([338], "ena:Canadian & New England Hardwoods*3; ena:Pine-Hemlock Coniferous Forest*3; wna:birch-aspen*1; ^ena:Pine-Hemlock Coniferous Forest*2")
 put([335], "ena:Canadian & New England Hardwoods*2; ena:Pine-Hemlock Coniferous Forest*2; wna:birch-aspen*1")
 put([360, 365, 349, 351, 364], "wna:temperate rainforest*5; ~wna:temperate rainforest*1; wna:birch-aspen*1")
-put([359], "wna:temperate rainforest*3; wna:california broadleaf forest*1; aus:Temperate Eucalypt Forest (Victoria)*1")
+put([359], "wna:coast redwood*4; wna:temperate rainforest*2; wna:california broadleaf forest*1; aus:Temperate Eucalypt Forest (Victoria)*1")
 put([358], "wna:temperate rainforest*3; ^wna:temperate rainforest*1; ^wna:canadian taiga*1")
 put([355, 350, 345, 361, 367], "wna:canadian taiga*2; wna:birch-aspen*2; wna:temperate rainforest*1; ^wna:canadian taiga*2")
 put([357, 352], "wna:temperate rainforest*3; wna:giant sequoia*1; wna:california broadleaf forest*1")
 put([354], "wna:giant sequoia*3; wna:temperate rainforest*1; wna:pinyon pine*1")
 put([362], "wna:giant sequoia*2; wna:temperate rainforest*1; wna:birch-aspen*1")
-put([366], "wna:giant sequoia*4; wna:california broadleaf forest*1; ^wna:giant sequoia*2")
+put([366], "wna:giant sequoia*4; wna:sequoia grove*1; wna:california broadleaf forest*1; ^wna:giant sequoia*2")
 put([348], "wna:giant sequoia*2; wna:temperate rainforest*1; wna:birch-aspen*1")
 put([356], "wna:pinyon pine*3; wna:bristlecone pine*1; wna:birch-aspen*1; ^wna:bristlecone pine*2")
 put([346], "wna:giant sequoia*3; wna:pinyon pine*2; wna:birch-aspen*1")
@@ -708,13 +718,111 @@ def build_ecoregions(src):
     print(f"ecoregions.tsv: {len(lines)} ecoregions")
 
 
+CHELSA_URL = "https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/climatologies/1981-2010/bio/CHELSA_{}_1981-2010_V.2.1.tif"
+TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/5/{}/{}.png"
+LAPSE = 0.0065
+OHMURA_CAP_MM = 1750.0
+TREELINE_C = 9.0
+
+
+def terrarium_mosaic():
+    """Zoom 5 Terrarium heights over the Web Mercator square, metres."""
+    from PIL import Image
+
+    side = 32 * 256
+    mosaic = np.zeros((side, side), dtype=np.int16)
+    cache = os.path.join(tempfile.gettempdir(), "terrarium5")
+    os.makedirs(cache, exist_ok=True)
+    for x in range(32):
+        for y in range(32):
+            path = os.path.join(cache, f"{x}_{y}.png")
+            if not os.path.exists(path):
+                urllib.request.urlretrieve(TERRARIUM_URL.format(x, y), path)
+            a = np.asarray(Image.open(path).convert("RGB"), dtype=np.float64)
+            h = a[..., 0] * 256 + a[..., 1] + a[..., 2] / 256 - 32768
+            mosaic[y * 256:(y + 1) * 256, x * 256:(x + 1) * 256] = np.clip(np.round(h), -12000, 9000)
+    return mosaic
+
+
+def line_cells(bio10, bio12):
+    """Warmest-quarter temperature at sea level (C) and annual precipitation (mm) per 0.1 deg cell."""
+    import rasterio
+
+    mosaic = terrarium_mosaic()
+    side = mosaic.shape[0]
+    t_sum, z_sum, p_sum, n = (np.zeros((1800, 3600)) for _ in range(4))
+    cell = 12
+    with rasterio.open(bio10) as t_ds, rasterio.open(bio12) as p_ds:
+        assert (t_ds.width, t_ds.height) == (43200, 20880), (t_ds.width, t_ds.height)
+        top = 84.0
+        lon = -180 + (np.arange(43200) + 0.5) / 120.0
+        mx = ((lon + 180) / 360 * side).astype(np.int64).clip(0, side - 1)
+        band = cell * 10
+        for r0 in range(0, t_ds.height, band):
+            r1 = min(r0 + band, t_ds.height)
+            t = t_ds.read(1, window=((r0, r1), (0, 43200))).astype(np.float64)
+            p = p_ds.read(1, window=((r0, r1), (0, 43200))).astype(np.float64)
+            valid = (t != 65535) & (p != 65535)
+            t = t * 0.1 - 273.15
+            p = p * 0.1
+            lat = np.clip(top - (np.arange(r0, r1) + 0.5) / 120.0, -85.0, 85.0)
+            my = (1 - np.log(np.tan(np.radians(lat)) + 1 / np.cos(np.radians(lat))) / np.pi) / 2 * side
+            z = mosaic[my.astype(np.int64).clip(0, side - 1)[:, None], mx[None, :]].astype(np.float64)
+            # A coastal pixel can fall on a sea-floor sample of the coarse mosaic.
+            z = np.maximum(z, 0.0)
+            out = int(round((90 - top) * 10)) + r0 // cell
+            rows = (r1 - r0) // cell
+
+            def agg(a):
+                return np.where(valid, a, 0.0).reshape(rows, cell, 3600, cell).sum(axis=(1, 3))
+
+            t_sum[out:out + rows] += agg(t)
+            z_sum[out:out + rows] += agg(z)
+            p_sum[out:out + rows] += agg(p)
+            n[out:out + rows] += valid.reshape(rows, cell, 3600, cell).sum(axis=(1, 3))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (t_sum + LAPSE * z_sum) / n, p_sum / n
+
+
+def encode_line(metres):
+    """Lightly smoothed metres in 32 m steps from -1024, 0 where there is no data."""
+    from scipy.ndimage import gaussian_filter
+
+    valid = np.isfinite(metres)
+    m = np.where(valid, metres, 0.0)
+    w = gaussian_filter(valid.astype(np.float64), 0.7, mode="wrap")
+    m = gaussian_filter(m, 0.7, mode="wrap") / np.maximum(w, 1e-6)
+    v = np.clip(np.round((m + 1024) / 32), 0, 253).astype(np.uint8) + 1
+    v[~valid] = 0
+    return v
+
+
+def build_lines(bio10, bio12):
+    for var, path in (("bio10", bio10), ("bio12", bio12)):
+        if not os.path.exists(path):
+            print(f"downloading {CHELSA_URL.format(var)}")
+            urllib.request.urlretrieve(CHELSA_URL.format(var), path)
+    t_sl, p = line_cells(bio10, bio12)
+    pc = np.clip(np.nan_to_num(p), 0, OHMURA_CAP_MM)
+    t_ela = (-296 + np.sqrt(296 ** 2 - 36 * (645 - pc))) / 18
+    write_grid(os.path.join(HERE, "snowline.grid"), encode_line((t_sl - t_ela) / LAPSE), 0.1)
+    write_grid(os.path.join(HERE, "treeline.grid"), encode_line((t_sl - TREELINE_C) / LAPSE), 0.1)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--ecoregions", default=os.path.join(tempfile.gettempdir(), "Ecoregions2017.zip"))
     ap.add_argument("--koppen", default=os.path.join(HERE, "koppen_0p1.bin"))
+    ap.add_argument("--bio10", default=os.path.join(tempfile.gettempdir(), "CHELSA_bio10_1981-2010_V.2.1.tif"))
+    ap.add_argument("--bio12", default=os.path.join(tempfile.gettempdir(), "CHELSA_bio12_1981-2010_V.2.1.tif"))
+    ap.add_argument("--only", choices=["koppen", "ecoregions", "lines"])
     args = ap.parse_args()
-    if os.path.exists(args.koppen):
-        build_koppen(args.koppen)
-    else:
-        print(f"skipping koppen.grid, {args.koppen} not found")
-    build_ecoregions(args.ecoregions)
+    if args.only in (None, "koppen"):
+        if os.path.exists(args.koppen):
+            build_koppen(args.koppen)
+        else:
+            print(f"skipping koppen.grid, {args.koppen} not found")
+    if args.only in (None, "ecoregions"):
+        build_ecoregions(args.ecoregions)
+    if args.only in (None, "lines"):
+        build_lines(args.bio10, args.bio12)

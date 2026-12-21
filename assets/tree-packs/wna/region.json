@@ -287,6 +287,99 @@
    ]
   },
   {
+   "name": "WNA - coast redwood",
+   "habitat": "conifer",
+   "density": 20,
+   "species": [
+    {
+     "name": "Sequoia_sempervirens",
+     "w1": [
+      "contrib/arnis/Sequoia_sempervirens_y4.schem",
+      "contrib/arnis/Sequoia_sempervirens_y6.schem",
+      "contrib/arnis/Sequoia_sempervirens_y8.schem",
+      "contrib/arnis/Sequoia_sempervirens_y10.schem",
+      "contrib/arnis/Sequoia_sempervirens_h14.schem",
+      "contrib/arnis/Sequoia_sempervirens_h14b.schem",
+      "contrib/arnis/Sequoia_sempervirens_h20.schem",
+      "contrib/arnis/Sequoia_sempervirens_h20b.schem"
+     ],
+     "w2": [
+      "contrib/arnis/Sequoia_sempervirens_h28.schem",
+      "contrib/arnis/Sequoia_sempervirens_h28b.schem",
+      "contrib/arnis/Sequoia_sempervirens_h38.schem",
+      "contrib/arnis/Sequoia_sempervirens_h38b.schem"
+     ],
+     "w3": [
+      "contrib/arnis/Sequoia_sempervirens_h52.schem",
+      "contrib/arnis/Sequoia_sempervirens_h52b.schem",
+      "contrib/arnis/Sequoia_sempervirens_h66.schem",
+      "contrib/arnis/Sequoia_sempervirens_h66b.schem",
+      "contrib/arnis/Sequoia_sempervirens_h82.schem",
+      "contrib/arnis/Sequoia_sempervirens_h82b.schem"
+     ]
+    },
+    {
+     "name": "Pseudotsuga_menziesii",
+     "w1": [
+      "NAwest/Pseudotsuga_menziesii5.schem",
+      "contrib/arnis/Pseudotsuga_menziesii_y5.schem",
+      "contrib/arnis/Pseudotsuga_menziesii_y7.schem",
+      "contrib/arnis/Pseudotsuga_menziesii_y9.schem"
+     ],
+     "w2": [
+      "contrib/lentebriesje/Pseudotsuga_menziesii_na6S.schem"
+     ],
+     "w3": [
+      "contrib/lentebriesje/Pseudotsuga_menziesii_na6L.schem",
+      "contrib/lentebriesje/Pseudotsuga_menziesii_na6XL.schem"
+     ]
+    },
+    {
+     "name": "Acer_macrophyllum",
+     "w1": [
+      "NAwest/Acer_macrophyllum1.schem",
+      "NAwest/Acer_macrophyllum2.schem",
+      "NAwest/Acer_macrophyllum3.schem",
+      "contrib/arnis/Acer_macrophyllum_y4.schem",
+      "contrib/arnis/Acer_macrophyllum_y6.schem",
+      "contrib/arnis/Acer_macrophyllum_y8.schem"
+     ],
+     "w2": [],
+     "w3": []
+    },
+    {
+     "name": "Alnus_rubra",
+     "w1": [
+      "NAwest/Alnus_rubra1.schem",
+      "NAwest/Alnus_rubra2.schem",
+      "NAwest/Alnus_rubra3.schem",
+      "NAwest/Alnus_rubra4.schem",
+      "contrib/lentebriesje/Alnus_rubra_na11L.schem",
+      "contrib/lentebriesje/Alnus_rubra_na11S.schem",
+      "contrib/arnis/Alnus_rubra_y4.schem",
+      "contrib/arnis/Alnus_rubra_y6.schem",
+      "contrib/arnis/Alnus_rubra_y8.schem"
+     ],
+     "w2": [],
+     "w3": []
+    },
+    {
+     "name": "Umbellularia_californica",
+     "w1": [
+      "NAwest/Umbellularia_californica2.schem",
+      "NAwest/Umbellularia_californica3.schem",
+      "contrib/arnis/Umbellularia_californica_y4.schem",
+      "contrib/arnis/Umbellularia_californica_y6.schem",
+      "contrib/arnis/Umbellularia_californica_y8.schem"
+     ],
+     "w2": [],
+     "w3": [
+      "NAwest/Umbellularia_californica1.schem"
+     ]
+    }
+   ]
+  },
+  {
    "name": "WNA - desert",
    "habitat": "dry",
    "density": 40,
@@ -376,6 +469,28 @@
       "contrib/lentebriesje/Pinus_contorta_na9S.schem"
      ],
      "w3": []
+    },
+    {
+     "name": "Pinus_ponderosa",
+     "w1": [
+      "contrib/arnis/Pinus_ponderosa_y3.schem",
+      "contrib/arnis/Pinus_ponderosa_y5.schem",
+      "contrib/arnis/Pinus_ponderosa_y7.schem",
+      "contrib/arnis/Pinus_ponderosa_y9.schem",
+      "contrib/arnis/Pinus_ponderosa_h13.schem",
+      "contrib/arnis/Pinus_ponderosa_h13b.schem",
+      "contrib/arnis/Pinus_ponderosa_h19.schem",
+      "contrib/arnis/Pinus_ponderosa_h19b.schem",
+      "contrib/arnis/Pinus_ponderosa_h25.schem",
+      "contrib/arnis/Pinus_ponderosa_h25b.schem"
+     ],
+     "w2": [
+      "contrib/arnis/Pinus_ponderosa_h31.schem",
+      "contrib/arnis/Pinus_ponderosa_h31b.schem",
+      "contrib/arnis/Pinus_ponderosa_h39.schem",
+      "contrib/arnis/Pinus_ponderosa_h39b.schem"
+     ],
+     "w3": []
     }
    ]
   },
@@ -443,6 +558,53 @@
      ],
      "w2": [],
      "w3": []
+    }
+   ]
+  },
+  {
+   "name": "WNA - sequoia grove",
+   "habitat": "conifer",
+   "density": 20,
+   "species": [
+    {
+     "name": "Sequoiadendron_giganteum",
+     "w1": [
+      "contrib/arnis/Sequoiadendron_giganteum_y4.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_y6.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_y8.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_y10.schem"
+     ],
+     "w2": [
+      "contrib/arnis/Sequoiadendron_giganteum_h14.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h14b.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h20.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h20b.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h26.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h26b.schem"
+     ],
+     "w3": [
+      "contrib/arnis/Sequoiadendron_giganteum_h36.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h36b.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h49b.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h50.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h64.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h64b.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h78.schem",
+      "contrib/arnis/Sequoiadendron_giganteum_h78b.schem"
+     ]
+    },
+    {
+     "name": "Abies_magnifica",
+     "w1": [
+      "contrib/arnis/Abies_magnifica_y5.schem",
+      "contrib/arnis/Abies_magnifica_y7.schem",
+      "contrib/arnis/Abies_magnifica_y9.schem"
+     ],
+     "w2": [],
+     "w3": [
+      "contrib/lentebriesje/Abies_magnifica_na19L.schem",
+      "contrib/lentebriesje/Abies_magnifica_na19S.schem"
+     ]
     }
    ]
   },

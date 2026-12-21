@@ -336,6 +336,8 @@ pub fn generate_ground_region(
 
     // Snow line and the band over which snow thickens into full cover.
     let snow_line = terrain_surface::SnowLine::new(ground, center_lat, args.rotation);
+    // Wetland at or under it may be tidal flat, which keeps its mud.
+    let sea_max_y = ground.sea_surface_max_y();
     let cropland = CroplandGrid::new(args.fields, args.scale);
     // Share of forest-floor grass that grows as ferns, by the habitat the forest is in.
     // Undergrowth thins out with dryness: sparse in deserts, thinner on steppe,
@@ -784,10 +786,18 @@ pub fn generate_ground_region(
                                     p
                                 } else if slope > 4 {
                                     terrain_surface::steep_palette(
-                                        x, z, ground_y, slope, cover, rock,
+                                        x,
+                                        z,
+                                        ground_y,
+                                        slope,
+                                        cover,
+                                        rock,
+                                        || ground.convexity(coord),
                                     )
                                 } else if glacier {
-                                    terrain_surface::GLACIER_ICE
+                                    terrain_surface::glacier_ice(x, z, slope, || {
+                                        ground.convexity(coord)
+                                    })
                                 } else if let Some(p) = climate.surface_palette(
                                     cover,
                                     x,
@@ -881,6 +891,11 @@ pub fn generate_ground_region(
                                                             || cc == land_cover::LC_BEACH
                                                     })
                                                     .count();
+                                            let shape = || {
+                                                terrain_surface::hollow_shape(
+                                                    ground.convexity(coord),
+                                                )
+                                            };
                                             if neighbors_bare == 0 {
                                                 // Isolated pixel - blend with surroundings
                                                 (GRASS_BLOCK, DIRT)
@@ -889,7 +904,17 @@ pub fn generate_ground_region(
                                                 // Bare/sparse terrain: earth patches at
                                                 // ~6-block resolution between rock, whose
                                                 // own patches come from a separate field.
-                                                (COARSE_DIRT, DIRT)
+                                                // Ribs shed their earth, hollows hold scree.
+                                                match shape() {
+                                                    s if s < -0.5 => {
+                                                        terrain_surface::bare_rock_palette(x, z)
+                                                    }
+                                                    s if s > 0.35 => (
+                                                        crate::climate::speckle(GRAVEL, x, z),
+                                                        STONE,
+                                                    ),
+                                                    _ => (COARSE_DIRT, DIRT),
+                                                }
                                             } else {
                                                 terrain_surface::bare_rock_palette(x, z)
                                             }
@@ -910,6 +935,16 @@ pub fn generate_ground_region(
                                             }
                                         }
                                         // LC_WATER handled above with variable depth
+                                        // Peat in the cold, marsh mud where it is warm or
+                                        // tidal.
+                                        land_cover::LC_WETLAND
+                                            if terrain_surface::is_peat_climate(
+                                                climate,
+                                                ground.local_lat(coord).unwrap_or(center_lat).abs(),
+                                            ) && sea_max_y.is_none_or(|s| ground_y > s) =>
+                                        {
+                                            terrain_surface::peat_bog(x, z)
+                                        }
                                         land_cover::LC_WETLAND => (MUD, DIRT),
                                         land_cover::LC_MANGROVES => (MUD, DIRT),
                                         _ => (GRASS_BLOCK, DIRT),
@@ -920,7 +955,15 @@ pub fn generate_ground_region(
                             } else if terrain_enabled && slope > 4 {
                                 // No land cover data: the same slope cascade, falling
                                 // through to plain grass for the ≤4 slopes.
-                                terrain_surface::steep_palette(x, z, ground_y, slope, 0, rock)
+                                terrain_surface::steep_palette(
+                                    x,
+                                    z,
+                                    ground_y,
+                                    slope,
+                                    0,
+                                    rock,
+                                    || ground.convexity(coord),
+                                )
                             } else {
                                 (GRASS_BLOCK, DIRT)
                             };
@@ -1657,7 +1700,7 @@ pub fn generate_ground_region(
                                                 x,
                                                 ground_y,
                                                 z,
-                                                Some(&[MUD, GRASS_BLOCK]),
+                                                Some(&[MUD, GRASS_BLOCK, MOSS_BLOCK, PODZOL]),
                                                 None,
                                             );
                                         } else if choice < 50 {

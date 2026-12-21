@@ -19,6 +19,67 @@ static KOPPEN_TILES: LazyLock<Vec<KoppenTile>> = LazyLock::new(|| {
     (0..tiles).map(|_| OnceLock::new()).collect()
 });
 
+/// A bundled grid of heights in metres, 32 m steps from -1024 m, 0 where there is no data.
+struct LineGrid {
+    grid: Option<TiledGrid>,
+    tiles: Vec<OnceLock<Option<Box<[u8]>>>>,
+}
+
+impl LineGrid {
+    fn new(bytes: &'static [u8]) -> Self {
+        let grid = TiledGrid::parse(bytes);
+        let tiles = (0..grid.as_ref().map_or(0, TiledGrid::tile_count))
+            .map(|_| OnceLock::new())
+            .collect();
+        Self { grid, tiles }
+    }
+
+    fn raw(&self, grid: &TiledGrid, cell: (usize, usize)) -> u16 {
+        let Some(slot) = self.tiles.get(grid.tile_of(cell)) else {
+            return 0;
+        };
+        let tile = slot.get_or_init(|| grid.decode(grid.tile_of(cell)).map(Vec::into_boxed_slice));
+        tile.as_deref()
+            .map_or(0, |t| grid.value(t, grid.index_in_tile(cell)))
+    }
+
+    /// Metres at a point, blended between the four nearest cell centres that have data.
+    fn metres(&self, lat: f64, lon: f64) -> Option<f64> {
+        let grid = self.grid.as_ref()?;
+        let (col, row) = grid.position(lat, lon);
+        let (col, row) = (col - 0.5, row - 0.5);
+        let (fc, fr) = (col - col.floor(), row - row.floor());
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for (dr, wr) in [(0.0, 1.0 - fr), (1.0, fr)] {
+            for (dc, wc) in [(0.0, 1.0 - fc), (1.0, fc)] {
+                let v = self.raw(grid, grid.cell(col.floor() + dc, row.floor() + dr));
+                if v > 0 && wr * wc > 0.0 {
+                    sum += wr * wc * (f64::from(v - 1) * 32.0 - 1024.0);
+                    weight += wr * wc;
+                }
+            }
+        }
+        (weight > 0.0).then(|| sum / weight)
+    }
+}
+
+// Where the warmest quarter is cold enough for a glacier's snow, and for trees to grow.
+static SNOW_LINE: LazyLock<LineGrid> =
+    LazyLock::new(|| LineGrid::new(include_bytes!("../assets/climate/snowline.grid")));
+static TREE_LINE: LazyLock<LineGrid> =
+    LazyLock::new(|| LineGrid::new(include_bytes!("../assets/climate/treeline.grid")));
+
+/// The climatic snow line at a point in metres, from the bundled summer temperature and
+/// precipitation grid; None where it has no data.
+pub(crate) fn climatic_snow_line_m(lat: f64, lon: f64) -> Option<f64> {
+    SNOW_LINE.metres(lat, lon)
+}
+
+/// The height in metres where trees stop growing at a point, from the same grid.
+pub(crate) fn tree_line_m(lat: f64, lon: f64) -> Option<f64> {
+    TREE_LINE.metres(lat, lon)
+}
+
 /// Side of a Köppen grid cell in degrees.
 pub(crate) fn koppen_cell_degrees() -> f64 {
     KOPPEN.as_ref().map_or(0.1, |g| 1.0 / g.cells_per_degree())

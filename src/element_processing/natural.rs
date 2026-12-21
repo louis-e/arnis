@@ -279,6 +279,10 @@ fn natural_area(
                             vary_rock_block(block_type, x, z)
                         } else if let Some(floor) = wood_floor {
                             floor
+                        } else if natural_type == "heath" {
+                            heath_ground(x, z)
+                        } else if natural_type == "glacier" {
+                            glacier_block(editor, x, z)
                         } else {
                             block_type
                         };
@@ -293,7 +297,7 @@ fn natural_area(
                             editor.set_block(block_type, x, 0, z, None, None);
                         }
                         "glacier" => {
-                            editor.set_block(PACKED_ICE, x, 0, z, None, None);
+                            editor.set_block(glacier_block(editor, x, z), x, 0, z, None, None);
                             editor.set_block(STONE, x, -1, z, None, None);
                         }
                         _ => {}
@@ -337,7 +341,22 @@ fn natural_area(
                             }
                         }
                         "heath" => {
-                            if !editor.check_for_block(x, 0, z, Some(&[GRASS_BLOCK])) {
+                            if !editor.check_for_block(x, 0, z, Some(HEATH_GROUND)) {
+                                continue;
+                            }
+                            // Heather in low clumps, flowering where they are thickest.
+                            let clump =
+                                crate::ground_generation::patch_noise(x, z, 4, SALT_HEATHER);
+                            // Every piece skips the draw here, so halo cells stay in step.
+                            if clump < HEATHER_SHARE {
+                                if roots {
+                                    let leaf = if clump < HEATHER_SHARE * 0.45 {
+                                        FLOWERING_AZALEA_LEAVES
+                                    } else {
+                                        AZALEA_LEAVES
+                                    };
+                                    editor.set_block(leaf, x, 1, z, None, None);
+                                }
                                 continue;
                             }
                             let random_choice = rng.random_range(0..500);
@@ -351,6 +370,8 @@ fn natural_area(
                                 } else {
                                     editor.set_block(GRASS, x, 1, z, None, None);
                                 }
+                            } else if random_choice < 39 {
+                                editor.set_block(ALLIUM, x, 1, z, None, None);
                             }
                         }
                         "scrub" => {
@@ -523,8 +544,18 @@ fn natural_area(
                                     }
                                 }
                                 "bog" => {
-                                    if rng.random_bool(0.2) {
-                                        editor.set_block(MOSS_BLOCK, x, 0, z, Some(&[MUD]), None);
+                                    // Sphagnum lawn with brown hummocks, mud left in the
+                                    // wettest hollows.
+                                    let (peat, _) = crate::terrain_surface::peat_bog(x, z);
+                                    if peat != MUD {
+                                        editor.set_block(
+                                            peat,
+                                            x,
+                                            0,
+                                            z,
+                                            Some(&[MUD, COARSE_DIRT, GRASS_BLOCK]),
+                                            None,
+                                        );
                                     }
                                     if rng.random_bool(0.08) {
                                         place_grass_or_tall(editor, &mut rng, x, z);
@@ -864,6 +895,34 @@ fn vary_rock_block(base: Block, x: i32, z: i32) -> Block {
             _ => GRAVEL,
         },
         _ => base,
+    }
+}
+
+/// A mapped glacier's ice at (x, z), blue where the terrain makes it so.
+fn glacier_block(editor: &WorldEditor, x: i32, z: i32) -> Block {
+    let slope = editor.terrain_slope(x, z).unwrap_or(0);
+    crate::terrain_surface::glacier_ice(x, z, slope, || {
+        editor.terrain_convexity(x, z).unwrap_or(0.0)
+    })
+    .0
+}
+
+/// Ground a heath's plants grow on.
+const HEATH_GROUND: &[Block] = &[GRASS_BLOCK, PODZOL, COARSE_DIRT];
+/// Share of a heath under heather clumps.
+const HEATHER_SHARE: f64 = 0.15;
+const SALT_HEATHER: u32 = 0x4EA7_4E12;
+const SALT_HEATH_GROUND: u32 = 0x4EA7_6D01;
+
+/// Heath ground: grass broken by brown patches of heather litter and bare peat.
+fn heath_ground(x: i32, z: i32) -> Block {
+    let n = crate::ground_generation::patch_noise(x, z, 6, SALT_HEATH_GROUND);
+    if n < 0.3 {
+        PODZOL
+    } else if n < 0.37 {
+        COARSE_DIRT
+    } else {
+        GRASS_BLOCK
     }
 }
 
