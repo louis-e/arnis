@@ -467,6 +467,8 @@ pub struct BedrockWriter {
     mob_spawning: crate::args::MobSpawning,
     size_options: WorldSizeOptions,
     addon: Option<crate::bedrock_addon::Addon>,
+    /// The id of the arnismc.com map in the frame at spawn.
+    branding_map_id: Option<i32>,
 }
 
 impl BedrockWriter {
@@ -507,7 +509,14 @@ impl BedrockWriter {
             mob_spawning: crate::args::MobSpawning::Off,
             size_options: WorldSizeOptions::default(),
             addon: None,
+            branding_map_id: None,
         }
+    }
+
+    /// The arnismc.com map a frame of the world holds, to write its image.
+    pub fn with_branding_map(mut self, id: Option<i32>) -> Self {
+        self.branding_map_id = id;
+        self
     }
 
     /// Packs to ship inside the world, as the moving vehicles.
@@ -938,15 +947,30 @@ impl BedrockWriter {
         progress: &SaveProgress,
     ) -> Result<Vec<BulkTable>, BedrockSaveError> {
         let next_table = AtomicU64::new(1);
+        // The map's key lies among the chunks' own, and tables must not overlap: it is written
+        // where it sorts, before the chunk at `map_at` or after the last one.
+        let map = self.branding_map_record()?;
+        let map_at = map.as_ref().map_or(0, |(key, _)| {
+            chunks.partition_point(|&(x, z, _)| chunk_key_prefix(x, z).as_slice() < key.as_slice())
+        });
         let runs = chunks
             .par_chunks(chunks_per_run)
             .enumerate()
-            .map(|(run, chunks)| {
+            .map(|(run, run_chunks)| {
+                let start = run * chunks_per_run;
+                let end = start + run_chunks.len();
+                let here = (start..end).contains(&map_at)
+                    || (map_at == chunks.len() && end == chunks.len());
+                let extra = map
+                    .as_ref()
+                    .filter(|_| here)
+                    .map(|record| (map_at - start, record));
                 // Unique across runs, though nothing needs that of keys that never repeat.
                 let first_sequence = (run * chunks_per_run * SEQUENCES_PER_CHUNK) as u64 + 1;
                 self.write_table_run(
                     db_path,
-                    chunks,
+                    run_chunks,
+                    extra,
                     first_sequence,
                     max_table_bytes,
                     &next_table,
@@ -957,11 +981,32 @@ impl BedrockWriter {
         Ok(runs.into_iter().flatten().collect())
     }
 
-    /// Writes a run of chunks, in key order, as one or more tables and returns them.
+    /// The database record of the arnismc.com map at spawn, where the world has it.
+    fn branding_map_record(&self) -> Result<Option<DbRecord>, BedrockSaveError> {
+        let Some(id) = self.branding_map_id else {
+            return Ok(None);
+        };
+        let rgba = match crate::map_item::branding_map_rgba() {
+            Ok(rgba) => rgba,
+            Err(e) => {
+                eprintln!("Warning: Failed to create arnismc.com map: {e}");
+                return Ok(None);
+            }
+        };
+        let (key, map) = bedrock_entities::map_record(id, rgba);
+        let value =
+            nbtx::to_le_bytes(&map).map_err(|e| BedrockSaveError::Nbt(format!("map: {e}")))?;
+        Ok(Some((key, value)))
+    }
+
+    /// Writes a run of chunks, in key order, as one or more tables and returns them. `extra`
+    /// is a record of its own and the chunk it goes before, or the run's length.
+    #[allow(clippy::too_many_arguments)]
     fn write_table_run(
         &self,
         db_path: &Path,
         chunks: &[(i32, i32, &ChunkToModify)],
+        extra: Option<(usize, &DbRecord)>,
         first_sequence: u64,
         max_table_bytes: usize,
         next_table: &AtomicU64,
@@ -971,8 +1016,13 @@ impl BedrockWriter {
         let mut tables = Vec::new();
         let mut writer: Option<TableWriter> = None;
         let mut sequence = first_sequence;
-        for &(abs_x, abs_z, chunk) in chunks {
+        for (i, &(abs_x, abs_z, chunk)) in chunks.iter().enumerate() {
             let mut records = self.encode_chunk_records(abs_x, abs_z, chunk)?;
+            if let Some((at, record)) = extra {
+                if at == i || (at == chunks.len() && i + 1 == at) {
+                    records.push(record.clone());
+                }
+            }
             records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
             let table = match writer.as_mut() {
@@ -3298,6 +3348,48 @@ mod leveldb_tests {
         // Version, finalized state, Data3D and three subchunks per chunk.
         assert_eq!(expected.len(), 400 * 6);
         assert_eq!(read_all(&db_path), expected);
+    }
+
+    /// The map at spawn is one more record, whichever run or table it falls into.
+    #[test]
+    fn the_branding_map_is_stored_among_the_chunks() {
+        let world = world_around_origin();
+        let far_side = {
+            // Chunks whose keys all sort before the map's, and all after it.
+            let mut low = WorldToModify::default();
+            low.set_block_if_absent(16, 5, 0, crate::block_definitions::STONE);
+            let mut high = WorldToModify::default();
+            high.set_block_if_absent(-16, 5, 0, crate::block_definitions::STONE);
+            [low, high]
+        };
+        for world in std::iter::once(&world).chain(&far_side) {
+            for (per_run, table_bytes) in [(1, 1), (7, MAX_TABLE_BYTES), (1024, MAX_TABLE_BYTES)] {
+                let tmp = tempfile::tempdir().unwrap();
+                let plain = writer(tmp.path());
+                let writer = writer(tmp.path()).with_branding_map(Some(1_000_000));
+                let db_path = tmp.path().join("db");
+                fs::create_dir_all(&db_path).unwrap();
+                let chunks = sorted_chunks(world);
+                let progress = SaveProgress::new(chunks.len());
+                let tables = writer
+                    .write_tables(&db_path, &chunks, per_run, table_bytes, &progress)
+                    .unwrap();
+                install_tables(&bedrock_db_options(), &db_path, 1, tables).unwrap();
+
+                let (maps, rest): (Vec<_>, Vec<_>) = read_all(&db_path)
+                    .into_iter()
+                    .partition(|(key, _)| key.starts_with(b"map_"));
+                assert_eq!(rest, expected_records(&plain, world));
+                assert_eq!(maps.len(), 1);
+                assert_eq!(maps[0].0, b"map_1000000");
+                // A byte array of 128 x 128 RGBA pixels, the image's own.
+                let mut colors = b"\x07\x06\x00colors".to_vec();
+                colors.extend_from_slice(&65_536i32.to_le_bytes());
+                colors.extend_from_slice(&crate::map_item::branding_map_rgba().unwrap());
+                let value = &maps[0].1;
+                assert!(value.windows(colors.len()).any(|w| w == colors));
+            }
+        }
     }
 
     #[test]

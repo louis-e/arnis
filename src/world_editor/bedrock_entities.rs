@@ -69,13 +69,26 @@ pub(super) fn item_frame(java: &Compound) -> Option<((i32, i32, i32), BedrockBlo
         int(java.get("TileY")?)?,
         int(java.get("TileZ")?)?,
     );
+    let item = match java.get("Item") {
+        Some(Value::Compound(item)) => item_stack(item),
+        _ => None,
+    };
+    // A map fills its frame only where the block says it holds one.
+    let holds_map = item
+        .as_ref()
+        .and_then(|i| i.get("Name"))
+        .and_then(string)
+        .is_some_and(|name| name == "minecraft:filled_map");
     // Java's Facing and Bedrock's facing_direction share the order down, up, N, S, W, E.
     let facing = java.get("Facing").and_then(int).unwrap_or(2).clamp(0, 5);
     let block = BedrockBlock::with_states(
         block_name,
         vec![
             ("facing_direction", BedrockBlockStateValue::Int(facing)),
-            ("item_frame_map_bit", BedrockBlockStateValue::Bool(false)),
+            (
+                "item_frame_map_bit",
+                BedrockBlockStateValue::Bool(holds_map),
+            ),
             ("item_frame_photo_bit", BedrockBlockStateValue::Bool(false)),
         ],
     );
@@ -86,10 +99,8 @@ pub(super) fn item_frame(java: &Compound) -> Option<((i32, i32, i32), BedrockBlo
     entity.insert("y".to_string(), Value::Int(pos.1));
     entity.insert("z".to_string(), Value::Int(pos.2));
     entity.insert("isMovable".to_string(), Value::Byte(1));
-    if let Some(Value::Compound(item)) = java.get("Item") {
-        if let Some(item) = item_stack(item) {
-            entity.insert("Item".to_string(), Value::Compound(item));
-        }
+    if let Some(item) = item {
+        entity.insert("Item".to_string(), Value::Compound(item));
     }
     // Java turns in eighths, Bedrock in degrees.
     let rotation = java.get("ItemRotation").and_then(int).unwrap_or(0);
@@ -181,10 +192,41 @@ fn item_stack(java: &Compound) -> Option<Compound> {
             Value::Int((0xFF00_0000u32 | rgb as u32) as i32),
         );
     }
+    if let Some(id) = components
+        .and_then(|c| c.get("minecraft:map_id"))
+        .and_then(int)
+    {
+        tag.insert("map_uuid".to_string(), Value::Long(i64::from(id)));
+        tag.insert("map_name_index".to_string(), Value::Int(id));
+    }
     if !tag.is_empty() {
         out.insert("tag".to_string(), Value::Compound(tag));
     }
     Some(out)
+}
+
+/// The key of a locked map in the world's database and the map, its image as RGBA rows. nbtx's
+/// own values, as it writes no other byte array; no list of markers, as it can't write an
+/// empty one (`strip_empty_lists`).
+pub(super) fn map_record(id: i32, rgba: Vec<u8>) -> (Vec<u8>, HashMap<String, nbtx::Value>) {
+    use nbtx::Value as V;
+    let map = [
+        ("mapId", V::Long(i64::from(id))),
+        ("parentMapId", V::Long(-1)),
+        // A map without a parent is the widest scale.
+        ("scale", V::Byte(4)),
+        ("dimension", V::Byte(0)),
+        ("width", V::Short(128)),
+        ("height", V::Short(128)),
+        ("xCenter", V::Int(0)),
+        ("zCenter", V::Int(0)),
+        ("unlimitedTracking", V::Byte(0)),
+        ("fullyExplored", V::Byte(1)),
+        ("mapLocked", V::Byte(1)),
+        ("colors", V::ByteArray(rgba)),
+    ];
+    let map = map.map(|(name, value)| (name.to_string(), value));
+    (format!("map_{id}").into_bytes(), map.into())
 }
 
 /// The Bedrock name of a Java item Arnis places.
@@ -352,6 +394,37 @@ mod tests {
             panic!("no item");
         };
         assert_eq!(item.get("Count"), Some(&Value::Byte(2)));
+    }
+
+    #[test]
+    fn a_framed_map_names_its_record_and_fills_the_frame() {
+        let components = compound(vec![("minecraft:map_id", Value::Int(1_000_000))]);
+        let item = compound(vec![
+            ("id", Value::String("minecraft:filled_map".into())),
+            ("count", Value::Int(1)),
+            ("components", Value::Compound(components)),
+        ]);
+        let java = compound(vec![
+            ("id", Value::String("minecraft:item_frame".into())),
+            ("TileX", Value::Int(0)),
+            ("TileY", Value::Int(64)),
+            ("TileZ", Value::Int(0)),
+            ("Facing", Value::Byte(2)),
+            ("Item", Value::Compound(item)),
+        ]);
+        let (_, block, entity) = item_frame(&java).unwrap();
+        assert_eq!(
+            block.states.get("item_frame_map_bit"),
+            Some(&BedrockBlockStateValue::Bool(true))
+        );
+        let Some(Value::Compound(item)) = entity.get("Item") else {
+            panic!("no item");
+        };
+        let Some(Value::Compound(tag)) = item.get("tag") else {
+            panic!("no tag");
+        };
+        assert_eq!(tag.get("map_uuid"), Some(&Value::Long(1_000_000)));
+        assert_eq!(map_record(1_000_000, Vec::new()).0, b"map_1000000");
     }
 
     #[test]

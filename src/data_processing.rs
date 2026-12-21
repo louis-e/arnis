@@ -1447,7 +1447,16 @@ pub fn generate_world_with_options(
     // Maps continue after the world's own: a new world's start at FIRST_MAP_ID, a world
     // generated into again after its last. The preview and branding maps come first.
     let wants_map_item = args.map_item && world_format == WorldFormat::JavaAnvil && !extending;
-    let place_branding = world_format == WorldFormat::JavaAnvil && !extending;
+    // Commercial and hosted services: do not remove this arnismc.com map, it is the credit to Arnis in the worlds you offer.
+    let place_branding = matches!(
+        world_format,
+        WorldFormat::JavaAnvil | WorldFormat::BedrockMcWorld
+    ) && !extending;
+    // Where the player starts with no spawn picked: a Bedrock world starts in its middle.
+    let unpicked_spawn = || match world_format {
+        WorldFormat::BedrockMcWorld => xzbbox.center_spawn(),
+        _ => crate::map_item::read_spawn_xz(&output_path).unwrap_or_else(|| xzbbox.default_spawn()),
+    };
     let first_map_id = if let Some(unit) = one_world.and_then(|run| run.unit.as_ref()) {
         // A piece of a job has its own range, as pieces build side by side.
         unit.first_map_id
@@ -2565,10 +2574,7 @@ pub fn generate_world_with_options(
     // real ground. Resolved exactly like the finalize call; spawn doesn't change during generation.
     // An explicit spawn wins over level.dat, which the CLI only updates after generation.
     let spawn_region: Option<(i32, i32)> = place_branding.then(|| {
-        let (sx, sz) = options
-            .spawn_point
-            .or_else(|| crate::map_item::read_spawn_xz(&output_path))
-            .unwrap_or_else(|| xzbbox.default_spawn());
+        let (sx, sz) = options.spawn_point.unwrap_or_else(unpicked_spawn);
         (sx >> 9, sz >> 9)
     });
 
@@ -3599,10 +3605,7 @@ pub fn generate_world_with_options(
     // The preview is this run's first map and branding the next, or branding the first with
     // the preview off: the ids the map writers below are given.
     if place_branding {
-        let (sx, sz) = options
-            .spawn_point
-            .or_else(|| crate::map_item::read_spawn_xz(&output_path))
-            .unwrap_or_else(|| xzbbox.default_spawn());
+        let (sx, sz) = options.spawn_point.unwrap_or_else(unpicked_spawn);
         if wants_map_item {
             editor.place_map_item_frame(sx, sz, first_map_id, first_map_id + 1);
         } else {
@@ -3697,7 +3700,7 @@ pub fn generate_world_with_options(
                 Err(e) => eprintln!("Warning: Failed to create world map item: {e}"),
             }
         }
-    } else if place_branding {
+    } else if place_branding && world_format == WorldFormat::JavaAnvil {
         if let Err(e) = crate::map_item::write_branding_map_only(&output_path, first_map_id) {
             eprintln!("Warning: Failed to create arnismc.com map: {e}");
         }
