@@ -134,6 +134,8 @@ pub struct GuidePanel {
     lines: Vec<Line>,
     cols: u8,
     rows: u8,
+    /// Drawn for a wall that runs diagonally: see [`GuidePanel::folded`].
+    folded: bool,
 }
 
 /// Most tiles a panel may span across, and down.
@@ -162,6 +164,7 @@ impl GuidePanel {
             lines,
             cols: 1,
             rows: 1,
+            folded: false,
         };
         let says_something = match panel.kind {
             Kind::Tab => panel.exit.is_some(),
@@ -185,6 +188,23 @@ impl GuidePanel {
 
     pub fn is_advance(&self) -> bool {
         matches!(self.kind, Kind::Advance(_))
+    }
+
+    /// The panel for a wall of blocks set corner to corner. Each block shows two faces, and
+    /// the picture runs over both, so that from straight ahead it reads as one flat sign. A
+    /// face at 45 degrees looks `1/√2` as wide as it is; its part is drawn that much wider.
+    pub fn folded(&self) -> GuidePanel {
+        let width = compose(self).size.0 as f64;
+        let blocks = (width / (f64::from(TILE) * std::f64::consts::SQRT_2)).ceil();
+        GuidePanel {
+            cols: 2 * blocks.max(1.0) as u8,
+            folded: true,
+            ..self.clone()
+        }
+    }
+
+    pub fn is_folded(&self) -> bool {
+        self.folded
     }
 
     pub fn dims(&self) -> (u32, u32) {
@@ -955,6 +975,22 @@ fn shift(item: Item, dx: i32, dy: i32) -> Item {
 
 /// Paints `panel` over the whole canvas, its legend centred in the tiles it was measured to.
 pub fn render(canvas: &mut Canvas, panel: &GuidePanel) {
+    if !panel.folded {
+        return paint(canvas, panel);
+    }
+    // Painted as it is seen, then stretched over the faces.
+    let seen = (f64::from(canvas.w) * std::f64::consts::FRAC_1_SQRT_2).round() as u32;
+    let mut flat = Canvas::with_size(seen, canvas.h);
+    paint(&mut flat, panel);
+    for x in 0..canvas.w {
+        let from = (x * seen / canvas.w) as i32;
+        for y in 0..canvas.h as i32 {
+            canvas.set(x as i32, y, flat.get(from, y));
+        }
+    }
+}
+
+fn paint(canvas: &mut Canvas, panel: &GuidePanel) {
     let comp = compose(panel);
     let (cw, ch) = (canvas.w as i32, canvas.h as i32);
     let bg = panel.tint.id();
@@ -1232,6 +1268,32 @@ mod tests {
         let mut canvas = Canvas::new(c, r);
         render(&mut canvas, panel);
         canvas
+    }
+
+    #[test]
+    fn a_folded_panel_reads_flat_from_straight_ahead() {
+        let flat = american(Kind::Direction, &["United States of America"]);
+        let folded = flat.folded();
+        assert!(folded.is_folded() && !flat.is_folded());
+        let (cols, rows) = folded.dims();
+        assert_eq!((cols % 2, rows), (0, flat.dims().1));
+        // Seen at 45 degrees it is as wide as the legend needs, and under two faces wider.
+        let seen = f64::from(cols) * std::f64::consts::FRAC_1_SQRT_2;
+        let needs = compose(&flat).size.0 as f64 / f64::from(TILE);
+        assert!(seen >= needs && seen < needs + 1.42, "{seen} for {needs}");
+        // Squeezed back to that width it is the flat panel, on a canvas of its size.
+        let wide = painted(&folded);
+        let width = (f64::from(wide.w) * std::f64::consts::FRAC_1_SQRT_2).round() as u32;
+        let mut straight = Canvas::with_size(width, wide.h);
+        paint(&mut straight, &flat);
+        let same = (0..width)
+            .flat_map(|x| (0..wide.h).map(move |y| (x, y)))
+            .filter(|&(x, y)| {
+                let from = (x * wide.w).div_ceil(width);
+                wide.get(from as i32, y as i32) == straight.get(x as i32, y as i32)
+            })
+            .count();
+        assert_eq!(same as u32, width * wide.h);
     }
 
     #[test]
