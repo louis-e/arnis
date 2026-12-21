@@ -347,8 +347,7 @@ fn furnish(c: &mut Canvas, zone: u16, use_: Use, ctx: &FloorCtx) {
     finish::finish(c, &rooms, use_, ctx);
 }
 
-/// The cells of `keep_out` written in `rows`, a storey's floor to the slab over it; on the
-/// `ground` floor, air inside a door stays the door's way in.
+/// `keep_out`'s cells in `rows`; on the `ground` floor, air inside a door stays its way in.
 fn laid_in(
     keep_out: &[((i32, i32), i32, bool)],
     entrances: &[Entry],
