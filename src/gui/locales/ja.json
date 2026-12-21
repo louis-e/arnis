@@ -18,6 +18,7 @@
   "customization_settings": "カスタマイズ設定",
   "footer_text": "© {year} Arnis v{version} · 制作: louis-e",
   "new_version_available": "新しいバージョンがあります。ここをクリックして新機能をご覧ください。",
+  "update_available_short": "アップデートがあります: {version}",
   "minecraft_directory_not_found": "Minecraft ディレクトリが見つかりません",
   "world_in_use": "選択したワールドは現在使用中です",
   "failed_to_create_world": "新しいワールドの作成に失敗しました",

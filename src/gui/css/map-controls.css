@@ -686,7 +686,7 @@
 .map-first.map-first .leaflet-container .leaflet-control-attribution {
   position: relative;
   box-sizing: border-box;
-  max-width: min(520px, calc(50vw - 170px));
+  max-width: min(520px, calc(50vw - 182px));
   min-height: 24px;
   margin: 0 12px 17px 0;
   padding: 3px 28px 3px 10px;

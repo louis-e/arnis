@@ -29,8 +29,17 @@
   <script>
     // The page's layout before its first paint, so Classic never shows for a moment (main.js applyStoredLayout).
     (function () { try {
-      var layout = (JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {})['layout-select'];
-      if (layout !== 'classic') document.body.classList.add('map-first');
+      var saved = JSON.parse(localStorage.getItem('arnis-settings') || '{}');
+      var values = saved.values || {};
+      // Everyone starts in Explorer once, also those who had picked Classic by 3.5.0. Picked again, Classic stays.
+      if (localStorage.getItem('arnis-explorer-start') === null) {
+        if (values['layout-select'] === 'classic') {
+          delete values['layout-select'];
+          localStorage.setItem('arnis-settings', JSON.stringify(saved));
+        }
+        localStorage.setItem('arnis-explorer-start', '1');
+      }
+      if (values['layout-select'] !== 'classic') document.body.classList.add('map-first');
     } catch (e) { /* main.js sets it */ } })();
   </script>
   <!-- Icon sprite for the settings page and the dialogs, drawn in the same
@@ -2552,6 +2561,13 @@
       <a href="https://github.com/louis-e/arnis" target="_blank" rel="noopener noreferrer" class="footer-link" data-localize="footer_text">
         © {year} Arnis v{version} by louis-e
       </a>
+      <!-- A newer release is out (main.js renderUpdateNotice): the whole sentence in Classic, the short
+           one in place of the line above in Explorer. -->
+      <button type="button" id="update-notice" class="update-notice" aria-haspopup="dialog" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+        <span class="update-notice-short"></span>
+        <span class="update-notice-full"></span>
+      </button>
     </footer>
   </main>
 </body>

@@ -18,6 +18,7 @@
   "customization_settings": "Setări",
   "footer_text": "© {year} Arnis v{version} de louis-e",
   "new_version_available": "Este disponibilă o versiune nouă! Apasă aici pentru noutăți.",
+  "update_available_short": "Actualizare disponibilă: {version}",
   "update_modal_title": "Noutăți în Arnis",
   "update_modal_download_note": "Descărcarea se deschide în browser. Închide Arnis înainte de a rula noua versiune.",
   "update_view_on_github": "Vezi pe GitHub",

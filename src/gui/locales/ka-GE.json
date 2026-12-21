@@ -18,6 +18,7 @@
   "customization_settings": "პარამეტრები",
   "footer_text": "© {year} Arnis v{version} ავტორი louis-e",
   "new_version_available": "ხელმისაწვდომია ახალი ვერსია! დააწკაპუნეთ აქ, რომ ნახოთ, რა არის ახალი.",
+  "update_available_short": "ხელმისაწვდომია განახლება: {version}",
   "update_modal_title": "რა არის ახალი Arnis-ში",
   "update_modal_download_note": "ჩამოტვირთვა თქვენს ბრაუზერში გაიხსნება. ახალი ვერსიის გაშვებამდე დახურეთ Arnis.",
   "update_view_on_github": "ნახვა GitHub-ზე",

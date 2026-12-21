@@ -18,6 +18,7 @@
   "customization_settings": "Cài đặt",
   "footer_text": "© {year} Arnis v{version} bởi louis-e",
   "new_version_available": "Đã có phiên bản mới! Nhấp vào đây để xem có gì mới.",
+  "update_available_short": "Có bản cập nhật: {version}",
   "update_modal_title": "Có gì mới trong Arnis",
   "update_modal_download_note": "Trang tải xuống sẽ mở trong trình duyệt. Hãy đóng Arnis trước khi chạy phiên bản mới.",
   "update_view_on_github": "Xem trên GitHub",
