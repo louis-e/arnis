@@ -510,15 +510,23 @@ fn generate_power_pole_impl(
     // Cross-arm at top (perpendicular beam for wires), level with the pole's top however
     // the ground under its ends falls.
     let top = editor.get_ground_level(x, z) + height;
-    let arm_length = POLE_ARM;
-    for dx in -arm_length..=arm_length {
-        editor.set_block_absolute(OAK_FENCE, x + dx, top, z, None, None);
-    }
-
-    // Insulators at arm ends
-    editor.set_block_absolute(END_ROD, x - arm_length, top + 1, z, None, None);
-    editor.set_block_absolute(END_ROD, x + arm_length, top + 1, z, None, None);
+    place_crossarm(editor, x, top, z, (1, 0));
     editor.set_block_absolute(END_ROD, x, top + 1, z, None, None); // Center insulator
+}
+
+/// A crossarm through a pole's top block at (x, top, z), its fences joined into one bar with
+/// the pole, and an insulator on each end; `(ux, uz)` is the way it runs.
+fn place_crossarm(editor: &mut WorldEditor, x: i32, top: i32, z: i32, (ux, uz): (i32, i32)) {
+    for side in [-1, 1] {
+        for step in 1..=POLE_ARM {
+            let (ax, az) = (x + ux * side * step, z + uz * side * step);
+            crate::element_processing::connected_blocks::place_connected(
+                editor, OAK_FENCE, ax, top, az,
+            );
+        }
+        let (ex, ez) = (x + ux * side * POLE_ARM, z + uz * side * POLE_ARM);
+        editor.set_block_absolute(END_ROD, ex, top + 1, ez, None, None);
+    }
 }
 
 /// Generate power lines connecting towers/poles
@@ -585,25 +593,21 @@ fn generate_power_line(editor: &mut WorldEditor, way: &ProcessedWay) {
 
         // Perpendicular unit of the bundle's outer wires.
         let side: (i32, i32) = if dx.abs() >= dz.abs() { (0, 1) } else { (1, 0) };
-        // A pole's crossarm runs along x: a bundle running along x gets an arm across it.
+        // A pole's crossarm runs along x: a bundle running along x gets an arm across it, on
+        // a pole that was built, poles coming before their lines.
         if three_phase && side == (0, 1) {
             for (node, m) in [(start, start_mount), (end, end_mount)] {
-                if support_mount(&node.tags).is_some_and(|s| !s.tower) {
-                    let top = editor.get_ground_level(node.x, node.z) + m.height;
-                    for dz in [-m.spread, m.spread] {
-                        for step in 1..=dz.abs() {
-                            let z = node.z + step * dz.signum();
-                            editor.set_block_absolute(OAK_FENCE, node.x, top, z, None, None);
-                        }
-                        editor.set_block_absolute(
-                            END_ROD,
-                            node.x,
-                            top + 1,
-                            node.z + dz,
-                            None,
-                            None,
-                        );
-                    }
+                let top = editor.get_ground_level(node.x, node.z) + m.height;
+                let is_pole = support_mount(&node.tags).is_some_and(|s| !s.tower)
+                    && editor.check_for_block_absolute(
+                        node.x,
+                        top,
+                        node.z,
+                        Some(&[OAK_LOG, LIGHT_GRAY_CONCRETE, IRON_BLOCK]),
+                        None,
+                    );
+                if is_pole {
+                    place_crossarm(editor, node.x, top, node.z, (0, 1));
                 }
             }
         }
@@ -802,6 +806,16 @@ mod line_tests {
         let near = |x: i32, y: i32, z: i32| {
             (-1..=1).any(|dx| (-1..=1).any(|dz| wire(&editor, x + dx, y, z + dz)))
         };
+        // Both arms are one bar with the pole: every fence joins its neighbours along it.
+        let joined = |x: i32, z: i32, sides: [&str; 2]| {
+            let props = editor.block_properties_absolute(x, 10, z);
+            sides.iter().all(|s| {
+                matches!(&props, Some(fastnbt::Value::Compound(c))
+                    if c.get(*s) == Some(&fastnbt::Value::String("true".into())))
+            })
+        };
+        assert!(joined(19, 30, ["east", "west"]) && joined(21, 30, ["east", "west"]));
+        assert!(joined(20, 29, ["north", "south"]) && joined(20, 31, ["north", "south"]));
         // The span along x leaves the first pole from insulators across the line.
         for dz in [-POLE_ARM, POLE_ARM] {
             assert!(editor.check_for_block_absolute(20, 11, 30 + dz, Some(&[END_ROD]), None));
@@ -837,6 +851,30 @@ mod line_tests {
                 "no wire under the insulator at z={z}"
             );
         }
+    }
+
+    // A node tagged as a pole but built as something else, a street lamp say, gets no arm.
+    #[test]
+    fn no_arm_hangs_where_no_pole_was_built() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor = WorldEditor::new(PathBuf::from("/dev/null/unused"), &xzbbox, llbbox);
+        let nodes = [
+            node(1, 20, 50, &[("power", "pole"), ("highway", "street_lamp")]),
+            node(2, 80, 50, &[("power", "pole")]),
+        ];
+        generate_power_pole_from_node(&mut editor, &nodes[1]);
+        generate_power_line(
+            &mut editor,
+            &line(nodes.to_vec(), &[("power", "line"), ("voltage", "110000")]),
+        );
+        let fence =
+            |x: i32, z: i32| editor.check_for_block_absolute(x, 10, z, Some(&[OAK_FENCE]), None);
+        assert!(!fence(20, 49) && !fence(20, 52), "an arm with no pole");
+        assert!(
+            fence(80, 49) && fence(80, 52),
+            "the built pole keeps its arm"
+        );
     }
 
     // On a slope the crossarm and the tower's arms stayed on the ground under each block,
