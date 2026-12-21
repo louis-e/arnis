@@ -2127,6 +2127,77 @@ impl<'a> WorldEditor<'a> {
         true
     }
 
+    /// The faces a block shows a viewer looking along a diagonal, left and right, where
+    /// `right` is the step to the block on the viewer's right.
+    pub fn folded_facings(right: (i32, i32)) -> [i8; 2] {
+        // The viewer looks along (right.1, -right.0) and sees the faces against that.
+        let along_x = Self::facing_for_normal(-right.1, 0);
+        let along_z = Self::facing_for_normal(0, right.0);
+        if right.0 * right.1 < 0 {
+            [along_z, along_x]
+        } else {
+            [along_x, along_z]
+        }
+    }
+
+    /// The host block and face of tile (c, r) of a folded panel whose top-left block is given.
+    fn folded_tile(
+        (bx, abs_y, bz): (i32, i32, i32),
+        right: (i32, i32),
+        c: i32,
+        r: i32,
+    ) -> (i32, i32, i32, i8) {
+        let k = c / 2;
+        let facing = Self::folded_facings(right)[(c % 2) as usize];
+        (bx + right.0 * k, abs_y - r, bz + right.1 * k, facing)
+    }
+
+    /// Whether `place_folded_panel` would hang the panel, its hosts not built yet.
+    pub fn folded_panel_fits(
+        &self,
+        top_left: (i32, i32, i32),
+        right: (i32, i32),
+        key: &crate::decals::DecalKey,
+    ) -> bool {
+        let Some(entry) = self.signage().and_then(|s| s.registry.get(key)) else {
+            return false;
+        };
+        (0..entry.rows as i32).all(|r| {
+            (0..entry.cols as i32).all(|c| {
+                let (hx, hy, hz, facing) = Self::folded_tile(top_left, right, c, r);
+                let (fx, fy, fz) = Self::decal_frame_cell(hx, hy, hz, facing);
+                self.xzbbox.contains(&XZPoint::new(fx, fz))
+                    && !self.is_region_flushed(fx, fz)
+                    && fy - self.get_absolute_y(fx, 0, fz) >= 1
+                    && self.cell_is_open(fx, fy, fz)
+            })
+        })
+    }
+
+    /// Hangs a folded guide panel on blocks set corner to corner, two tiles to a block. All
+    /// or nothing, like `place_decal_panel`.
+    pub fn place_folded_panel(
+        &mut self,
+        top_left: (i32, i32, i32),
+        right: (i32, i32),
+        key: &crate::decals::DecalKey,
+    ) -> bool {
+        let Some(entry) = self.signage().and_then(|s| s.registry.get(key)) else {
+            return false;
+        };
+        if !self.folded_panel_fits(top_left, right, key) {
+            return false;
+        }
+        for r in 0..entry.rows as i32 {
+            for c in 0..entry.cols as i32 {
+                let (hx, hy, hz, facing) = Self::folded_tile(top_left, right, c, r);
+                let id = entry.tile_id(c as u32, r as u32);
+                self.place_map_decal_ex(hx, hy, hz, facing, id, 0, false, false);
+            }
+        }
+        true
+    }
+
     /// Viewer's right, the Y row step for walls, and the Z row step for floors.
     fn panel_axes(facing: i8) -> (i32, i32, i32, i32) {
         match facing {
