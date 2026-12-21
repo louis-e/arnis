@@ -602,7 +602,8 @@ fn download(entry: &Listed, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>
         return Err(FetchError::Failed(format!("{what}: no free request slot")));
     };
     let deadline = Instant::now() + rules.budget;
-    let mut request = client.get(entry.url);
+    // A drawing on the project's tile host comes through its mirror once the host failed.
+    let mut request = client.get(crate::tile_mirror::route(entry.url).as_ref());
     if let Some(agent) = rules.agent {
         request = request.header(reqwest::header::USER_AGENT, agent);
     }

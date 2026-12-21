@@ -18,6 +18,9 @@ use std::time::Duration;
 /// Reads AOT1 and AOT2 alike, so a re-bake is swapped in here via archives.json without a release.
 pub const DEFAULT_OSM_TILES_URL: &str = "https://tiles.arnisproject.com/v1";
 
+/// Time for the archive index, a few dozen kB.
+const INDEX_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Archive zoom. Must match `arnis-tiles`; a mismatch means every lookup misses.
 const ZOOM: u8 = 13;
 
@@ -355,15 +358,33 @@ fn manifest(client: &Client, base_url: &str) -> Result<Manifest> {
         }
     }
     crate::net::ensure_online("OSM tile archive index")?;
-    let body = client
-        .get(&url)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .and_then(|r| r.bytes())
-        .map_err(|e| {
-            let kind = crate::net::failure_kind(&e);
-            format!("tile archive index unreachable [{kind}]: {e}")
-        })?;
+    // A few dozen kB: a host that stops sending partway (Cloudflare in Russia) is given up on
+    // well before the client's two minutes, for the mirror to answer.
+    let get = |target: &str| {
+        client
+            .get(target)
+            .timeout(INDEX_TIMEOUT)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.bytes())
+    };
+    let target = crate::tile_mirror::route(&url).into_owned();
+    let body = match get(&target) {
+        Err(e)
+            if crate::tile_mirror::failed(
+                &target,
+                e.status().map(|s| s.as_u16()),
+                &crate::net::failure_kind(&e),
+            ) =>
+        {
+            get(&crate::tile_mirror::route(&url))
+        }
+        answer => answer,
+    }
+    .map_err(|e| {
+        let kind = crate::net::failure_kind(&e);
+        format!("tile archive index unreachable [{kind}]: {e}")
+    })?;
     let parsed: Manifest =
         serde_json::from_slice(&body).map_err(|e| format!("bad archive index: {e}"))?;
     if let Some(p) = &cached {
@@ -409,6 +430,11 @@ pub fn fetch_data_from_tiles(bbox: LLBBox, base_url: &str, scale: f64) -> Result
     println!("{} Fetching data from the tile archive...", "[1/7]".bold());
     emit_gui_progress_update(1.0, "Downloading data...");
     let (data, tiles_read, bytes, built) = read_tiles(bbox, base_url, max_area_km2(scale))?;
+    if tiles_read == 0 {
+        println!("The tile archive holds nothing here: open sea or empty land");
+        emit_gui_progress_update(5.0, "");
+        return Ok(data);
+    }
     // The bake date tells support whether a missing feature is just newer than the data.
     let built = if built.is_empty() {
         String::new()
@@ -455,6 +481,11 @@ fn display_date(built: &str) -> String {
     } else {
         built.to_string()
     }
+}
+
+/// Whether `base_url` is the public archive, which holds every part of the planet with data.
+fn covers_the_planet(base_url: &str) -> bool {
+    base_url.trim_end_matches('/') == DEFAULT_OSM_TILES_URL
 }
 
 fn tiles_needed(bbox: &LLBBox) -> usize {
@@ -598,6 +629,13 @@ fn read_tiles(
     }
 
     if tiles_read == 0 {
+        // The public archive covers the whole planet, so a selection that an archive covering it
+        // holds no tile of is open sea or empty land, and Overpass answers the same. With no
+        // archive covering it the index may be incomplete, and another archive may just not
+        // reach this far.
+        if covers_the_planet(base_url) && !opened.is_empty() {
+            return Ok((OsmData::empty(), 0, 0, built));
+        }
         return Err("the tile archive has no data for this area".into());
     }
 
@@ -1286,6 +1324,27 @@ mod tests {
         let m = manifest(&client, dir.path().to_str().unwrap()).unwrap();
         assert_eq!((m.zoom, m.archives[0].file.as_str()), (13, "ro.pmtiles"));
         assert!(manifest(&client, dir.path().join("none").to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn only_the_public_archive_reads_an_empty_area_as_empty() {
+        assert!(covers_the_planet(DEFAULT_OSM_TILES_URL));
+        assert!(covers_the_planet("https://tiles.arnisproject.com/v1/"));
+        assert!(!covers_the_planet("https://tiles.arnisproject.com/v2"));
+        assert!(!covers_the_planet("tiles/out"));
+
+        // A local archive of Romania has nothing for Munich: a gap, left to Overpass.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("archives.json"),
+            r#"{"zoom":13,"archives":[{"file":"ro.pmtiles","min_lat":43.6,"min_lon":20.2,"max_lat":48.3,"max_lon":29.7}]}"#,
+        )
+        .unwrap();
+        let munich = LLBBox::new(48.13, 11.56, 48.14, 11.58).unwrap();
+        let Err(e) = read_tiles(munich, dir.path().to_str().unwrap(), 25_000.0) else {
+            panic!("a local archive read an area it does not hold as empty");
+        };
+        assert_eq!(e, "the tile archive has no data for this area");
     }
 
     #[test]

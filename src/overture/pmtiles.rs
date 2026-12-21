@@ -690,16 +690,20 @@ fn fetch_range(
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(500 << (attempt - 1)));
         }
+        // After the project's tile host failed, through its mirror (see tile_mirror).
+        let target = crate::tile_mirror::route(url);
+        let target = target.as_ref();
         stats::record_request();
         let response = match client
-            .get(url)
+            .get(target)
             .header("Range", format!("bytes={offset}-{end}"))
             .send()
         {
             Ok(response) => response,
             Err(e) => {
                 let kind = crate::net::failure_kind(&e);
-                last_error = format!("range request to {url} failed [{kind}]: {e}");
+                last_error = format!("range request to {target} failed [{kind}]: {e}");
+                crate::tile_mirror::failed(target, None, &kind);
                 continue;
             }
         };
@@ -709,9 +713,12 @@ fn fetch_range(
         // dropped unread. Retried rather than fatal: a CDN filling its cache answers the first
         // request per edge this way, then serves ranges normally.
         if status.as_u16() != 206 {
-            last_error = format!("HTTP {status} fetching range from {url} (expected 206)");
+            last_error = format!("HTTP {status} fetching range from {target} (expected 206)");
+            let code = status.as_u16();
+            let other_address = code != 200
+                && crate::tile_mirror::failed(target, Some(code), &format!("HTTP {code}"));
             let worth_retrying =
-                status.is_server_error() || status.as_u16() == 429 || status.as_u16() == 200;
+                other_address || status.is_server_error() || code == 429 || code == 200;
             if !worth_retrying {
                 break;
             }
@@ -725,7 +732,8 @@ fn fetch_range(
             }
             Err(e) => {
                 let kind = crate::net::failure_kind(&e);
-                last_error = format!("range body from {url} could not be read [{kind}]: {e}");
+                last_error = format!("range body from {target} could not be read [{kind}]: {e}");
+                crate::tile_mirror::failed(target, None, &kind);
             }
         }
     }

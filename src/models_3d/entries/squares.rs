@@ -277,14 +277,32 @@ impl Asker<'_> {
             return Err(out_of_time());
         }
         // Once sent, a request has its own step per read and least rate, never what is left of the run's.
-        let mut request = client.get(&url);
-        if !etag.is_empty() {
-            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        let send = |target: &str| {
+            let mut request = client.get(target);
+            if !etag.is_empty() {
+                request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+            }
+            request.send()
+        };
+        let mut target = crate::tile_mirror::route(&url).into_owned();
+        let mut sent = send(&target);
+        // The host out of reach: once more at the other address (see tile_mirror).
+        let failure = match &sent {
+            Err(e) => Some((None, crate::net::failure_kind(e))),
+            Ok(r) if r.status().is_success() || r.status().is_redirection() => None,
+            Ok(r) => Some((
+                Some(r.status().as_u16()),
+                format!("HTTP {}", r.status().as_u16()),
+            )),
+        };
+        if let Some((status, why)) = failure {
+            if crate::tile_mirror::failed(&target, status, &why) && !left().is_zero() {
+                target = crate::tile_mirror::route(&url).into_owned();
+                sent = send(&target);
+            }
         }
         let host = |why: String| Fault::Host(why);
-        let resp = request
-            .send()
-            .map_err(|e| host(crate::net::failure_kind(&e)))?;
+        let resp = sent.map_err(|e| host(crate::net::failure_kind(&e)))?;
         match resp.status() {
             reqwest::StatusCode::NOT_MODIFIED => return Ok(Answer::Same),
             reqwest::StatusCode::NOT_FOUND => return Ok(Answer::Gone),
@@ -300,8 +318,15 @@ impl Asker<'_> {
                 Err(_) => Answer::Unfit("not text".into()),
             }),
             Ok(Body::TooLong) => Ok(Answer::Unfit("too long".into())),
-            Ok(Body::TooSlow) => Err(host("too slow".into())),
-            Err(_) => Err(host("broken off".into())),
+            // A body that stalls is the host out of reach too (Cloudflare in Russia).
+            Ok(Body::TooSlow) => {
+                crate::tile_mirror::failed(&target, None, "too slow");
+                Err(host("too slow".into()))
+            }
+            Err(_) => {
+                crate::tile_mirror::failed(&target, None, "broken off");
+                Err(host("broken off".into()))
+            }
         }
     }
 

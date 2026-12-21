@@ -81,6 +81,7 @@ mod terrain_surface;
 #[cfg(test)]
 mod test_utilities;
 mod tile;
+mod tile_mirror;
 mod transfer;
 mod trees;
 mod vehicle_models;
