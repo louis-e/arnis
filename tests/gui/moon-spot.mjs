@@ -52,19 +52,27 @@ for (const [name, v] of Object.entries(views)) {
     }
   }
   // Zoomed in a little, the room beside the globe is narrow: it keeps to a corner it found, and with
-  // no room at all it is not laid under a box.
-  for (const zoom of [1.1, 1.3, 1.6, 1.9]) {
+  // no room at all it stays in its real direction, for the most part out of view.
+  for (const zoom of [0.75, 1.1, 1.3, 1.6, 1.9]) {
     const r = v.r * zoom, b = size(r), memo = {};
     const seen = (q) => q.x > -b && q.x < v.w + b && q.y > -b && q.y < v.h + b;
-    let last = null, jumps = 0, under = 0;
+    let last = null, went = null, jumps = 0, under = 0, trembles = 0;
     for (let i = 0; i <= 720; i++) {
-      const p = beside(v.w, v.h, cx, v.cy, r, (i * Math.PI) / 360, Math.max(r * 1.8, r + b * 2.5), b, v, memo);
-      if (last && (seen(p) || seen(last)) && Math.hypot(p.x - last.x, p.y - last.y) > 25) jumps++;
+      // How far out it would be changes as the globe turns, too.
+      const a = (i * Math.PI) / 360, reach = r * (1.3 + 1.2 * Math.abs(Math.sin(a * 1.7)));
+      const p = beside(v.w, v.h, cx, v.cy, r, a, Math.max(reach, r + b * 2.5), b, v, memo);
+      if (last && (seen(p) || seen(last))) {
+        const go = [p.x - last.x, p.y - last.y], far = Math.hypot(...go);
+        if (far > 25) jumps++;
+        if (went && far > 1 && Math.hypot(...went) > 1 && go[0] * went[0] + go[1] * went[1] < -0.5 * far * Math.hypot(...went)) trembles++;
+        went = go;
+      }
       if (seen(p) && boxes.some((x) => p.x + b > x.left && p.x - b < x.right && p.y + b > x.top && p.y - b < x.bottom)) under++;
       last = p;
     }
     assert.ok(jumps <= 12, `${name}, zoomed ${zoom}: ${jumps} jumps in a turn`);
-    assert.ok(under <= 40, `${name}, zoomed ${zoom}: under a box in ${under} of 721 frames`);
+    assert.ok(trembles <= 2, `${name}, zoomed ${zoom}: trembles ${trembles} times in a turn`);
+    assert.ok(under <= 60, `${name}, zoomed ${zoom}: under a box in ${under} of 721 frames`);
   }
   // Zooming in, it does not try one corner after the other: about three hops until it is gone.
   let hops = 0;

@@ -1129,44 +1129,58 @@ void main() {
       if (ins.top) boxes.push({ left: w / 2 - 100, top: 0, right: w / 2 + 100, bottom: ins.top });
       if (ins.bottom) boxes.push({ left: 0, top: h - ins.bottom, right: w, bottom: h });
     }
-    const fits = (x, y) => x - br >= 10 && x + br <= w - 10 && y - br >= 10 && y + br + 34 <= h - 10 &&
-      !boxes.some((b) => x + br + 8 > b.left && x - br - 8 < b.right && y + br + 34 > b.top && y - br - 8 < b.bottom);
+    // Where its middle may be, with its label: inside the window, and not inside any of the boxes.
+    const inside = { left: br + 10, top: br + 10, right: w - br - 10, bottom: h - br - 44 };
+    const taken = boxes.map((b) => ({ left: b.left - br - 8, top: b.top - br - 34, right: b.right + br + 8, bottom: b.bottom + br + 8 }));
+    // From and to which distance the line out from the globe's middle runs through a box.
+    const through = (b, ux, uy) => {
+      let from = -Infinity, to = Infinity;
+      for (const [u, lo, hi] of [[ux, b.left - cx, b.right - cx], [uy, b.top - cy, b.bottom - cy]]) {
+        if (Math.abs(u) < 1e-9) {
+          if (lo >= 0 || hi <= 0) return null;
+          continue;
+        }
+        from = Math.max(from, Math.min(lo / u, hi / u));
+        to = Math.min(to, Math.max(lo / u, hi / u));
+      }
+      return from < to ? { from, to } : null;
+    };
     const near = r + br * 2;
+    const far = Math.max(reach, near);
+    // Out as far as wanted, or as far as there is room; null without any at this angle. Worked out,
+    // not tried in steps: those hit a narrow gap in one frame and miss it in the next.
+    const farthest = (turn) => {
+      const ux = Math.cos(a + turn * RAD), uy = Math.sin(a + turn * RAD);
+      const room = through(inside, ux, uy);
+      if (!room) return null;
+      let d = Math.min(far, room.to);
+      const hits = taken.map((b) => through(b, ux, uy)).filter(Boolean);
+      for (let hit; (hit = hits.find((s) => d > s.from && d < s.to));) d = hit.from;
+      return d >= Math.max(near, room.from) ? d : null;
+    };
+    const at = (turn, d) => ({ x: cx + Math.cos(a + turn * RAD) * d, y: cy + Math.sin(a + turn * RAD) * d });
     const prev = memo && typeof memo.turn === 'number' ? memo.turn : 0;
     const cost = (turn) => Math.abs(turn) + 0.5 * Math.abs(turn - prev);
     const turns = [];
-    for (let turn = -180; turn <= 180; turn += 5) turns.push(turn);
-    // Where it was on the screen last time, which the steps may miss when the room there is narrow.
+    for (let turn = -180; turn <= 180; turn++) turns.push(turn);
+    // Where it was on the screen last time, which may be in a gap between two of them.
     if (memo && typeof memo.a === 'number') turns.push(wrapLng(prev - (a - memo.a) / RAD));
     if (memo) memo.a = a;
     turns.sort((p, q) => cost(p) - cost(q));
-    const far = Math.max(reach, near);
-    const point = (turn, d) => ({ x: cx + Math.cos(a + turn * RAD) * d, y: cy + Math.sin(a + turn * RAD) * d });
-    const free = (turn, d) => { const p = point(turn, d); return fits(p.x, p.y); };
-    // The last value that fits, between one that does and one a step further that does not: left on
-    // the steps, the spot would jump from one to the next as the globe turns.
-    const edge = (good, bad, ok) => {
-      for (let i = 0; i < 12; i++) {
+    for (const turn of turns) {
+      if (farthest(turn) === null) continue;
+      // Back towards its real direction as far as there is room, so it moves evenly with the globe
+      // instead of from one of these angles to the next.
+      let good = turn, bad = turn - Math.sign(turn) * Math.min(1, Math.abs(turn));
+      for (let i = 0; i < 12 && good !== bad; i++) {
         const mid = (good + bad) / 2;
-        if (ok(mid)) good = mid; else bad = mid;
+        if (farthest(mid) === null) bad = mid; else good = mid;
       }
-      return good;
-    };
-    // Out as far as wanted, or as far as the window allows; null without room at this angle.
-    const farthest = (turn) => {
-      for (let d = far; d > near; d -= 4) {
-        if (free(turn, d)) return d === far ? d : edge(d, d + 4, (v) => free(turn, v));
-      }
-      return free(turn, near) ? near : null;
-    };
-    for (const step of turns) {
-      if (farthest(step) === null) continue;
-      const turn = step === 0 ? 0 : edge(step, step - 5 * Math.sign(step), (v) => farthest(v) !== null);
-      if (memo) memo.turn = turn;
-      return point(turn, farthest(turn));
+      if (memo) memo.turn = good;
+      return at(good, farthest(good));
     }
     if (memo) memo.turn = 0;
-    return point(0, reach);
+    return at(0, reach);
   }
 
   // A body beside the globe eases to a new spot instead of jumping there: as the globe turns, as
