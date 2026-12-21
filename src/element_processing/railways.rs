@@ -798,19 +798,8 @@ pub fn collect_at_grade_rail_mask(
         let ProcessedElement::Way(way) = element else {
             continue;
         };
-        if way.nodes.len() < 2 {
-            continue;
-        }
-        if way.tags.get("railway").map(String::as_str) != Some("rail") {
-            continue;
-        }
-        if way.tags.get("subway").map(|v| v == "yes").unwrap_or(false) {
-            continue;
-        }
-        if way.tags.get("tunnel").map(|v| v == "yes").unwrap_or(false) {
-            continue;
-        }
-        if is_rail_bridge(way) {
+        let railway = way.tags.get("railway").map(String::as_str);
+        if !matches!(railway, Some("rail" | "subway")) || !is_at_grade_track(way) {
             continue;
         }
         for (bx, bz) in build_smoothed_centerline(way) {
@@ -4098,6 +4087,30 @@ mod tests {
         assert_eq!(profile[0], 0, "loose end starts on the ground");
         assert!(profile.windows(2).all(|w| (w[1] - w[0]).abs() <= 1));
         assert_eq!(*profile.last().unwrap(), 6, "joined end stays at the level");
+    }
+
+    /// Masts keep off a subway in the open, not off one under the ground or on a bridge.
+    #[test]
+    fn the_rail_mask_holds_subways_in_the_open() {
+        let mask_of = |tags: &[(&str, &str)]| {
+            let wired = straight_rail(&[("railway", "rail"), ("electrified", "contact_line")]);
+            let mut other = straight_rail(tags);
+            other.id = 2;
+            for node in &mut other.nodes {
+                node.id += 10;
+                node.z = 54;
+            }
+            let elements = [ProcessedElement::Way(wired), ProcessedElement::Way(other)];
+            let mask = collect_at_grade_rail_mask(&elements, rail_mask_bbox());
+            assert!(mask.contains(40, 50), "the wired track itself");
+            mask.contains(40, 54)
+        };
+        assert!(mask_of(&[("railway", "subway")]));
+        assert!(mask_of(&[("railway", "rail"), ("subway", "yes")]));
+        assert!(mask_of(&[("railway", "rail")]));
+        assert!(!mask_of(&[("railway", "subway"), ("tunnel", "yes")]));
+        assert!(!mask_of(&[("railway", "subway"), ("layer", "-1")]));
+        assert!(!mask_of(&[("railway", "subway"), ("bridge", "viaduct")]));
     }
 
     #[test]
