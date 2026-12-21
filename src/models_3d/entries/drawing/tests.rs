@@ -744,6 +744,34 @@ fn a_drawing_whose_anchor_is_off_its_building_is_left_and_the_values_stand() {
 }
 
 #[test]
+fn a_drawing_alone_left_out_for_the_worlds_scale_or_turn_says_so() {
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let (home, asked) = serve_files(vec![schem.clone()]);
+    let mut scaled = world_turned(TURN);
+    scaled.scale = 2.0;
+    let mut no_landmarks = world_turned(TURN);
+    no_landmarks.props = Some(crate::structures::PropSet::NONE);
+    for (id, args, why) in [
+        ("Q906101", scaled, "the world is not at one block a metre"),
+        (
+            "Q906102",
+            world_turned(30.0),
+            "it is drawn for another turn of the world",
+        ),
+        ("Q906103", no_landmarks, "landmarks are off"),
+    ] {
+        let list = list_of(&[entry_json(id, 7, &schem, &home)], &home);
+        let elements = [building(7, &args, None)];
+        Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        let line = format!("  Left the drawing of House {id} out: {why}");
+        // Landmarks turned off leave every drawing out, and that is said nowhere.
+        assert_eq!(say(line), why == "landmarks are off", "{why}");
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn a_line_is_said_once_in_a_run() {
     let line = "  Left the drawing of a test's own house out: it is said once".to_string();
     assert!(say(line.clone()));
