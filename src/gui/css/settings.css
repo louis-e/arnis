@@ -668,6 +668,7 @@ button.setting-reason:focus-visible {
   width: auto;
   margin-left: 6px;
   vertical-align: middle;
+  cursor: pointer;
 }
 
 /* The badge takes the place of the revert button while there is nothing to revert (new-badges.js) */
