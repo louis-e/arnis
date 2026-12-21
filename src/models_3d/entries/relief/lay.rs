@@ -966,6 +966,56 @@ impl Plan {
         strip.chain(raised).collect()
     }
 
+    /// Every cell `lay` may write, by row over its base and whether as air.
+    pub fn written(&self) -> Vec<((i32, i32), i32, bool)> {
+        let (r, f) = (&*self.relief, self.frame);
+        let mut out = Vec::new();
+        let mut strip = |c: i32, t: i32, a: usize, from: i32| {
+            for d in from.max(r.d_min)..=r.d_max {
+                for y in 0..r.rows {
+                    let v = r.at(a, y, d);
+                    if v != 0 {
+                        out.push((f.cell(c, t + d), y as i32, is_air(r, v)));
+                    }
+                }
+            }
+        };
+        for s in &self.shown {
+            strip(s.c, s.t, s.u + r.margin, r.d_min);
+        }
+        for &(c, t, a) in &self.margins {
+            strip(c, t, a, 1);
+        }
+        // The steps `closings` takes: behind the prouder face to the relief's depth, and courses round it.
+        for w in self.shown.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let k = (b.t - a.t).abs();
+            let drawn = b.t - a.t == r.plane[b.u] - r.plane[a.u];
+            if k == 0 || (b.c - a.c).abs() != 1 || k > MAX_STEP || drawn {
+                continue;
+            }
+            let (p, q) = if a.t > b.t { (a, b) } else { (b, a) };
+            let (ap, aq) = (p.u + r.margin, q.u + r.margin);
+            let top = (0..r.rows).rev().find(|&y| !is_air(r, r.at(ap, y, 0)));
+            for d in 1..=-r.d_min {
+                for y in 0..top.map_or(0, |y| y + 1) {
+                    out.push((f.cell(p.c, p.t - d), y as i32, false));
+                }
+            }
+            for d in 0..=r.d_max {
+                for y in 0..r.rows {
+                    if !is_air(r, r.at(ap, y, d)) && !is_air(r, r.at(aq, y, d)) {
+                        let cells = (q.t + d + 1..=p.t + d).map(|t| f.cell(q.c, t));
+                        out.extend(cells.map(|cell| (cell, y as i32, false)));
+                    }
+                }
+            }
+        }
+        let parts = self.raised(0).into_iter();
+        out.extend(parts.map(|((x, y, z), b)| ((x, z), y, b.is_none())));
+        out
+    }
+
     /// The face cell of every shown column, where the ground under the front is read.
     pub fn face_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         self.shown.iter().map(|s| self.frame.cell(s.c, s.t))

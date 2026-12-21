@@ -21239,8 +21239,13 @@ pub fn generate_buildings(
             };
             // Loggias are outdoors on their storeys: nothing furnishes them there.
             let outdoor: Vec<(i32, i32)> = loggia_cells.iter().copied().collect();
-            // The relief is laid after the interior and writes its columns on every row.
-            let keep_out = relief.as_ref().map(|r| r.columns()).unwrap_or_default();
+            // The relief is laid after the interior, over its non-empty cells, from the base it is laid at.
+            let base = config.start_y_offset + config.abs_terrain_offset + 1;
+            let keep_out: Vec<((i32, i32), i32, bool)> = relief
+                .iter()
+                .flat_map(|r| r.written())
+                .map(|(cell, y, air)| (cell, base + y, air))
+                .collect();
             generate_building_interior(
                 editor,
                 &InteriorRequest {
