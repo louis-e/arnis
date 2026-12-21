@@ -2693,6 +2693,11 @@ mod tests {
         let bed = collect_rail_bed(&[el(&[("railway", "rail")])], bbox, BALLAST_REACH);
         assert!(bed.contains(40, 50) && bed.contains(40, 50 + BALLAST_REACH));
         assert!(!bed.contains(40, 50 + BALLAST_REACH + 1));
+        // What keeps streams off the tracks: every kind of them, electrified or not.
+        for kind in ["rail", "tram", "light_rail", "narrow_gauge"] {
+            let bed = collect_rail_bed(&[el(&[("railway", kind)])], bbox, 1);
+            assert!(bed.contains(40, 51) && !bed.contains(40, 52), "{kind}");
+        }
         // Track in a tunnel or on a bridge lays no ballast on the ground.
         for tags in [
             &[("railway", "rail"), ("tunnel", "yes")][..],

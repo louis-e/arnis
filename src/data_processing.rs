@@ -620,7 +620,6 @@ fn process_element(
                             road_mask,
                             tunnel_footprint,
                             decks: bridge_surface,
-                            rail_mask,
                         },
                     );
                 }
@@ -1617,6 +1616,15 @@ pub fn generate_world_with_options(
         args.scale,
     );
     big_water_field.pipe_channels_under(roads_at_grade);
+    let any_way = |test: fn(&ProcessedWay) -> bool| {
+        elements
+            .iter()
+            .any(|e| matches!(e, ProcessedElement::Way(w) if test(w)))
+    };
+    big_water_field.keep_channels_off(
+        (any_way(waterways::is_channel) && any_way(railways::is_at_grade_track))
+            .then(|| railways::collect_rail_bed(&elements, &xzbbox, 1)),
+    );
     big_water_field.set_river_bed(crate::river_bed::compute_river_bed_field(
         args.water.river_bed,
         &elements,
