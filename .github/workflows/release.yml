@@ -31,6 +31,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Windows also waits for the signing request to be approved in SignPath.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 45 }}
+    # Release binaries leave out the symbol table, some 12 MB on macOS, and run the same
+    # code. Local release builds keep it for profiling. Windows keeps its own in a .pdb
+    # beside the build, so its default stays.
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.os == 'windows-latest' && 'debuginfo' || 'symbols' }}
 
     steps:
     - uses: actions/checkout@v7
