@@ -750,23 +750,26 @@ fn a_drawing_alone_left_out_for_the_worlds_scale_or_turn_says_so() {
     let (home, asked) = serve_files(vec![schem.clone()]);
     let mut scaled = world_turned(TURN);
     scaled.scale = 2.0;
-    let mut no_landmarks = world_turned(TURN);
-    no_landmarks.props = Some(crate::structures::PropSet::NONE);
-    for (id, args, why) in [
-        ("Q906101", scaled, "the world is not at one block a metre"),
-        (
-            "Q906102",
-            world_turned(30.0),
-            "it is drawn for another turn of the world",
-        ),
-        ("Q906103", no_landmarks, "landmarks are off"),
+    let without_landmarks = |rotation: f64, scale: f64| {
+        let mut args = world_turned(rotation);
+        (args.props, args.scale) = (Some(crate::structures::PropSet::NONE), scale);
+        args
+    };
+    // Landmarks turned off leave every drawing out, and that is said nowhere, at any scale or turn.
+    for (id, args, said) in [
+        ("Q906101", scaled, Some(UNFIT[1])),
+        ("Q906102", world_turned(30.0), Some(UNFIT[2])),
+        ("Q906103", without_landmarks(TURN, 1.0), None),
+        ("Q906104", without_landmarks(TURN, 0.8), None),
+        ("Q906105", without_landmarks(30.0, 1.0), None),
     ] {
         let list = list_of(&[entry_json(id, 7, &schem, &home)], &home);
         let elements = [building(7, &args, None)];
         Run::new().prescan(&list, &Decisions::default(), &args, &elements);
-        let line = format!("  Left the drawing of House {id} out: {why}");
-        // Landmarks turned off leave every drawing out, and that is said nowhere.
-        assert_eq!(say(line), why == "landmarks are off", "{why}");
+        for why in UNFIT {
+            let line = format!("  Left the drawing of House {id} out: {why}");
+            assert_eq!(say(line), said != Some(why), "{id}: {why}");
+        }
     }
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 }

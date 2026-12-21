@@ -328,8 +328,8 @@ fn prescan_with(
                 },
                 credits(entry)
             ));
-        } else if let Some(why) = why.filter(|why| why.as_str() != UNFIT[0]) {
-            // Landmarks turned off leave every drawing out; that goes unsaid.
+        } else if let Some(why) = why.filter(|_| landmarks::placed(world.args)) {
+            // Landmarks turned off leave every drawing out, at any scale; that goes unsaid.
             say(format!("  Left the drawing of {name} out: {}", shown(&why)));
         }
     }
