@@ -279,7 +279,7 @@ pub fn apply_osm_land_override(
     land_cover.invalidate_water_blend_grid();
 }
 
-/// Cells of mapped squares and pedestrian areas with their outlines, less piers and basins.
+/// Cells of mapped squares and pedestrian areas with their outlines, less mapped water and piers.
 pub(super) fn paved_squares(
     elements: &[ProcessedElement],
     map: &GridMap,
@@ -314,10 +314,12 @@ pub(super) fn paved_squares(
     let mut decks = vec![0u64; words];
     for elem in elements {
         match elem {
-            ProcessedElement::Way(way) if covers_square(&way.tags) => {
+            ProcessedElement::Way(way) if covers_square(&way.tags) || is_water_area_way(way) => {
                 fill_closed(&mut decks, way, map, xzbbox);
             }
-            ProcessedElement::Relation(rel) if covers_square(&rel.tags) => {
+            ProcessedElement::Relation(rel)
+                if covers_square(&rel.tags) || is_water_area_relation(rel) =>
+            {
                 fill_rings(&mut decks, &relation_rings(rel, xzbbox), map);
             }
             _ => {}
@@ -1260,8 +1262,11 @@ mod tests {
             vec![node(90, 30, 30), node(91, 59, 30)],
             &[("highway", "footway"), ("bridge", "yes")],
         );
-        let elements = [area(1, (5, 5, 36, 55), PLAZA), bridge];
+        // A mapped river under the square's last cells, which ESA reads as the bridge.
+        let river = area(3, (38, 0, 59, 59), &[("natural", "water")]);
+        let elements = [area(1, (5, 5, 40, 55), PLAZA), bridge, river];
         run(&mut lc, &bbox, &elements);
+        lc.grid[30][39] = LC_BUILT_UP;
         let mut heights = vec![vec![0f32; 60]; 60];
         crate::land_cover::bridge_repair::apply_bridge_land_cover_repair(
             &mut lc,
@@ -1275,7 +1280,7 @@ mod tests {
         for (x, &class) in lc.grid[30].iter().enumerate().take(37).skip(20) {
             assert_eq!(class, LC_BUILT_UP, "x={x}");
         }
-        assert_eq!(lc.grid[30][40], LC_WATER);
+        assert_eq!(lc.grid[30][39], LC_WATER, "mapped water under the bridge");
     }
 
     #[test]
