@@ -3733,8 +3733,12 @@ struct BuildingConfig {
     french_windows: bool,
     /// Banded stone ground floor on masonry-era urban buildings.
     rustication: bool,
-    /// Darker plinth block for the bottom wall rows, None to skip.
+    /// Stone of the plinth, of a slope's footing and of the steps.
+    plinth: Block,
+    /// The plinth on the bottom wall rows, None to skip.
     base_course_block: Option<Block>,
+    /// Courses of a rusticated ground floor.
+    rustic_block: Block,
     /// What the street-facing ground floor is.
     ground: GroundFloor,
     /// Light stone for lintels, sills, string courses and the cornice.
@@ -4471,14 +4475,51 @@ impl BuildingConfig {
 // Never render as buildings: Eiffel Tower, London Eye, Utah Capitol, Starbase Pad 2 trench + mount ring.
 const SKIP_WAY_IDS: &[u64] = &[5013364, 204068874, 32920861, 1352374225, 1486731987];
 
-/// Darker stone family plinth matching the wall material tone.
-fn base_course_for_wall(wall: Block) -> Block {
-    match wall {
-        OAK_PLANKS | SPRUCE_PLANKS | OAK_LOG | SPRUCE_LOG => COBBLESTONE,
-        ANDESITE | GRAY_CONCRETE | LIGHT_GRAY_CONCRETE => POLISHED_ANDESITE,
+/// Plinth stone for a wall: grey dressed stone the most, else one that goes with the wall's
+/// own tone. `seed` is the street's where the building stands in a row.
+fn plinth_for_wall(wall: Block, seed: u64) -> Block {
+    let stones: &[Block] = match wall {
         // Glass meets the ground on dark stone.
-        glass if is_glass_wall(glass) => POLISHED_BLACKSTONE,
-        _ => STONE_BRICKS,
+        glass if is_glass_wall(glass) => return POLISHED_BLACKSTONE,
+        ANDESITE | GRAY_CONCRETE | LIGHT_GRAY_CONCRETE => {
+            &[POLISHED_ANDESITE, POLISHED_ANDESITE, STONE_BRICKS]
+        }
+        timber if is_timber(timber) => &[COBBLESTONE, COBBLESTONE, STONE_BRICKS, ANDESITE],
+        BRICK | MUD_BRICKS | RED_TERRACOTTA | TERRACOTTA | GRANITE | POLISHED_GRANITE
+        | NETHER_BRICK | BROWN_TERRACOTTA => &[
+            STONE_BRICKS,
+            STONE_BRICKS,
+            STONE_BRICKS,
+            POLISHED_ANDESITE,
+            POLISHED_ANDESITE,
+            DEEPSLATE_BRICKS,
+            SMOOTH_STONE,
+        ],
+        SANDSTONE | SMOOTH_SANDSTONE | END_STONE_BRICKS | YELLOW_TERRACOTTA | ORANGE_TERRACOTTA => {
+            &[
+                STONE_BRICKS,
+                STONE_BRICKS,
+                CUT_SANDSTONE,
+                CUT_SANDSTONE,
+                POLISHED_ANDESITE,
+                MUD_BRICKS,
+            ]
+        }
+        _ => &[
+            STONE_BRICKS,
+            STONE_BRICKS,
+            STONE_BRICKS,
+            POLISHED_ANDESITE,
+            POLISHED_ANDESITE,
+            ANDESITE,
+            SMOOTH_STONE,
+        ],
+    };
+    let i = element_rng(seed ^ 0x9114_7400_0000_0001).random_range(0..stones.len());
+    if stones[i] == wall {
+        STONE_BRICKS
+    } else {
+        stones[i]
     }
 }
 
@@ -4532,6 +4573,10 @@ fn pick_ground_floor(
     if element.tags.get("shop").is_some_and(|v| v.trim() == "no")
         || element.tags.contains_key(crate::building_values::NO_SHOP)
     {
+        return GroundFloor::Plain;
+    }
+    // Nor has a town hall, a library or a school, unless one is mapped inside.
+    if !street_shop && composition::civic(&element.tags, category) {
         return GroundFloor::Plain;
     }
     // A North American house keeps its front door, and so do flats set back from the street.
@@ -5312,26 +5357,74 @@ fn trim_stair(trim: Block) -> Block {
     }
 }
 
-/// Dark frame materials of hand-built shopfronts: painted metal, granite, slate.
-const SHOP_FRAME_OPTIONS: [Block; 4] = [
-    BLACK_CONCRETE,
+/// Frames of shopfronts, weighted by repeats: painted timber, metal and dark stone. Plain black
+/// reads as a hole in the street.
+const OLD_SHOP_FRAMES: [Block; 12] = [
+    DARK_OAK_PLANKS,
+    DARK_OAK_PLANKS,
+    DARK_OAK_PLANKS,
+    SPRUCE_PLANKS,
+    SPRUCE_PLANKS,
+    MANGROVE_PLANKS,
+    MANGROVE_PLANKS,
     POLISHED_DEEPSLATE,
-    POLISHED_BLACKSTONE,
-    DARK_PRISMARINE,
-];
-
-/// European shopfronts are framed in grey and black, never painted teal.
-const EU_SHOP_FRAME_OPTIONS: [Block; 4] = [
-    BLACK_CONCRETE,
     POLISHED_DEEPSLATE,
     GRAY_CONCRETE,
+    SMOOTH_QUARTZ,
     POLISHED_BLACKSTONE,
 ];
 
-fn shop_frame_options(region: BuildingRegion) -> &'static [Block] {
-    match region {
-        BuildingRegion::Europe => &EU_SHOP_FRAME_OPTIONS,
-        _ => &SHOP_FRAME_OPTIONS,
+const MODERN_SHOP_FRAMES: [Block; 8] = [
+    POLISHED_DEEPSLATE,
+    POLISHED_DEEPSLATE,
+    GRAY_CONCRETE,
+    GRAY_CONCRETE,
+    POLISHED_ANDESITE,
+    CYAN_TERRACOTTA,
+    DARK_OAK_PLANKS,
+    POLISHED_BLACKSTONE,
+];
+
+/// The boards over the shops of Asia, Africa and Latin America.
+const BRIGHT_SHOP_FRAMES: [Block; 10] = [
+    GRAY_CONCRETE,
+    POLISHED_DEEPSLATE,
+    POLISHED_ANDESITE,
+    LIGHT_GRAY_CONCRETE,
+    WHITE_CONCRETE,
+    CYAN_TERRACOTTA,
+    RED_TERRACOTTA,
+    DARK_OAK_PLANKS,
+    SPRUCE_PLANKS,
+    YELLOW_TERRACOTTA,
+];
+
+/// Stone and metal round a tower's entrance hall, and the paler stone under a dark tower.
+const LOBBY_FRAMES: [Block; 5] = [
+    POLISHED_DEEPSLATE,
+    POLISHED_DEEPSLATE,
+    POLISHED_BLACKSTONE,
+    POLISHED_BLACKSTONE,
+    POLISHED_ANDESITE,
+];
+const PALE_LOBBY_FRAMES: [Block; 2] = [POLISHED_ANDESITE, SMOOTH_STONE];
+
+fn shop_frame_options(
+    region: BuildingRegion,
+    lobby: bool,
+    dressed: bool,
+    wall: Block,
+) -> &'static [Block] {
+    if lobby && is_dark_wall(wall) && !is_glass_wall(wall) {
+        &PALE_LOBBY_FRAMES
+    } else if lobby {
+        &LOBBY_FRAMES
+    } else if region == BuildingRegion::Other && !dressed {
+        &BRIGHT_SHOP_FRAMES
+    } else if dressed {
+        &OLD_SHOP_FRAMES
+    } else {
+        &MODERN_SHOP_FRAMES
     }
 }
 
@@ -12226,11 +12319,7 @@ fn build_footing(
     let plinth = (!party
         && config.condition != BuildingCondition::Construction
         && !config.is_photo_column(bx, bz))
-    .then(|| {
-        config
-            .base_course_block
-            .unwrap_or_else(|| base_course_for_wall(config.wall_block))
-    });
+    .then(|| config.base_course_block.unwrap_or(config.plinth));
     let glazed = footing.windows > 0 && plinth.is_some();
     let fc = config.floor_cycle.max(3);
     // Whole storeys clear of the ground are built as storeys; the plinth takes the rest.
@@ -14616,7 +14705,7 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
                 && (h - config.start_y_offset) % 2 == 0
             {
                 // Banded stone courses over the plinth.
-                return config.base_course_block.unwrap_or(config.accent_block);
+                return config.rustic_block;
             }
             return config.wall_block;
         }
@@ -20316,6 +20405,10 @@ pub fn generate_buildings(
     // A parapet makes a turret of a kiosk, a pump house or a hut.
     let small_box = f64::from(effective_building_height) <= 5.0 * scale_factor
         && (cached_footprint_size as f64) < 70.0 * scale_factor * scale_factor;
+    let plinth = plinth_for_wall(
+        paint.unwrap_or(wall_block),
+        street_seed.unwrap_or(group_seed),
+    );
     // An old town front of three storeys or more over a plain ground floor stands on a base storey.
     let base_storey = dressed
         && !house_typology
@@ -20450,6 +20543,16 @@ pub fn generate_buildings(
                     }
                     _ => false,
                 }),
+        plinth,
+        // Half of the banded ground floors are coursed in the front's own trim.
+        rustic_block: if dressed
+            && trim_block != wall_block
+            && element_rng(group_seed ^ 0x2057_1C00_0000_0001).random_bool(0.5)
+        {
+            trim_block
+        } else {
+            plinth
+        },
         base_course_block: {
             let eligible = min_level_offset == 0
                 && has_windows
@@ -20461,7 +20564,7 @@ pub fn generate_buildings(
                         | BuildingCategory::Garage
                         | BuildingCategory::GlassySkyscraper
                 );
-            let base = base_course_for_wall(wall_block);
+            let base = plinth;
             // Every pre-war European house stands on a plinth.
             let old_europe = roof_ctx.region == BuildingRegion::Europe
                 && !matches!(era, ArchEra::PostWarPanel | ArchEra::Contemporary);
@@ -20530,8 +20633,16 @@ pub fn generate_buildings(
         surrounds,
         plain_windows,
         shop_frame: {
-            let options = shop_frame_options(roof_ctx.region);
-            options[element_rng(group_seed ^ 0x5409_F2A3_0000_0003).random_range(0..options.len())]
+            let lobby = ground == GroundFloor::Lobby;
+            let options = shop_frame_options(roof_ctx.region, lobby, dressed, wall_block);
+            let mut rng = element_rng(group_seed ^ 0x5409_F2A3_0000_0003);
+            let pick = options[rng.random_range(0..options.len())];
+            // The frame stands off its wall.
+            if pick == paint.unwrap_or(wall_block) {
+                POLISHED_DEEPSLATE
+            } else {
+                pick
+            }
         },
         recess_windows: has_windows && !args.interior,
         shell_glass: shell_glass_for(element, category, building_type, wall_block, args.interior),
@@ -20586,7 +20697,7 @@ pub fn generate_buildings(
         let base = if element.tags.get("building").map(String::as_str) == Some("houseboat") {
             DARK_OAK_PLANKS
         } else {
-            base_course_for_wall(config.wall_block)
+            config.plinth
         };
         for &(x, z) in &cached_floor_area {
             if editor.is_mapped_water(x, z) {
@@ -31289,7 +31400,7 @@ mod style_tests {
             };
             for h in (c.start_y_offset + 1)..=c.ground_floor_top() {
                 let block = shopfront_block(h, &c, col);
-                assert!(!SHOP_FRAME_OPTIONS.contains(&block), "{block:?} at {i}");
+                assert_ne!(block, c.shop_frame, "at {i}");
             }
         }
         // A glass tower's lobby keeps its own wider rhythm.
@@ -32274,7 +32385,9 @@ mod style_tests {
             balcony_kit: BalconyKit::Panels(OAK_TRAPDOOR),
             french_windows: false,
             rustication: false,
+            plinth: STONE_BRICKS,
             base_course_block: None,
+            rustic_block: SMOOTH_STONE,
             ground: GroundFloor::Plain,
             trim_block: SMOOTH_STONE,
             dressed: true,
@@ -33484,7 +33597,7 @@ mod style_tests {
                 backing.spandrel,
                 spandrel_panel(glass),
                 curtain_frame_for(glass),
-                base_course_for_wall(glass),
+                plinth_for_wall(glass, 1),
             ]);
         }
         blocks.extend_from_slice(&[
@@ -33495,16 +33608,24 @@ mod style_tests {
             SHOP_BACKDROP,
         ]);
         // Facade trim, cut into slabs and stairs, and shopfront frames.
-        blocks.extend_from_slice(&SHOP_FRAME_OPTIONS);
-        blocks.extend_from_slice(&EU_SHOP_FRAME_OPTIONS);
+        let frames = [
+            &OLD_SHOP_FRAMES[..],
+            &MODERN_SHOP_FRAMES,
+            &BRIGHT_SHOP_FRAMES,
+            &LOBBY_FRAMES,
+            &PALE_LOBBY_FRAMES,
+        ]
+        .concat();
+        blocks.extend_from_slice(&frames);
+        for wall in [BRICK, SANDSTONE, WHITE_CONCRETE, GRAY_CONCRETE, OAK_PLANKS] {
+            blocks.extend((0..60).map(|seed| plinth_for_wall(wall, seed)));
+        }
         let walls: Vec<Block> = blocks.clone();
         for wall in walls {
             let trim = trim_block_for_wall(wall, 3);
             blocks.extend_from_slice(&[trim, trim_slab(trim), trim_stair(trim)]);
         }
-        for frame in SHOP_FRAME_OPTIONS {
-            blocks.push(trim_slab(frame));
-        }
+        blocks.extend(frames.into_iter().map(trim_slab));
         for b in blocks {
             if b == STONE {
                 continue;
@@ -41226,7 +41347,7 @@ mod facade_dump {
             SMOOTH_STONE | POLISHED_DIORITE | QUARTZ_BLOCK | STONE_BRICKS | SMOOTH_SANDSTONE
         ) {
             '='
-        } else if SHOP_FRAME_OPTIONS.contains(&b) || EU_SHOP_FRAME_OPTIONS.contains(&b) {
+        } else if OLD_SHOP_FRAMES.contains(&b) || MODERN_SHOP_FRAMES.contains(&b) {
             'X'
         } else if name == "air" {
             ' '

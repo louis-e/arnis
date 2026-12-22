@@ -25,7 +25,7 @@ pub(super) struct AxisInputs<'a> {
 
 /// A civic building by what it is: a town hall, court, ministry, museum, library, school or
 /// church. A heritage listing alone says nothing of that.
-fn civic(tags: &HashMap<String, String>, category: BuildingCategory) -> bool {
+pub(super) fn civic(tags: &HashMap<String, String>, category: BuildingCategory) -> bool {
     matches!(
         category,
         BuildingCategory::School | BuildingCategory::Religious
