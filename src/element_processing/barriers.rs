@@ -13,6 +13,7 @@ use crate::floodfill_cache::CoordinateBitmap;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 use crate::world_editor::WorldEditor;
 use fnv::{FnvHashMap, FnvHashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const BRIDGE_BARRIER_NEARBY_RADIUS: i32 = 2;
@@ -41,9 +42,13 @@ struct Style {
     spaced: bool,
 }
 
-fn barrier_style(tags: &std::collections::HashMap<String, String>) -> Option<Style> {
+/// A metal fence or railing, and any fence whose kind is not mapped.
+const METAL_FENCE: Block = IRON_BARS;
+
+fn barrier_style(tags: &HashMap<String, String>) -> Option<Style> {
+    let tag = |key: &str| tags.get(key).map(String::as_str);
     let mut style = Style {
-        material: COBBLESTONE_WALL,
+        material: METAL_FENCE,
         height: 2,
         crosses_roads: false,
         spaced: false,
@@ -52,34 +57,55 @@ fn barrier_style(tags: &std::collections::HashMap<String, String>) -> Option<Sty
         style.material = material;
         style.height = height;
     };
-    match tags.get("barrier").map(|s| s.as_str()) {
+    let barrier = tag("barrier");
+    match barrier {
         Some("bollard") => {
-            set(COBBLESTONE_WALL, 1);
+            set(bollard_block(tags), 1);
             style.crosses_roads = true;
+            style.spaced = true;
+        }
+        // The posts a chain hangs between.
+        Some("chain") => {
+            set(bollard_block(tags), 1);
             style.spaced = true;
         }
         // Kerbs and ditches are no raised barrier.
         Some("kerb" | "ditch") => return None,
         Some("hedge") => set(OAK_LEAVES, 2),
-        Some("fence") => match tags.get("fence_type").map(|s| s.as_str()) {
-            Some("railing" | "bars" | "krest") => set(STONE_BRICK_WALL, 1),
+        Some("fence") => match tag("fence_type") {
+            Some("railing" | "bars" | "krest" | "wire" | "barbed_wire" | "electric") => {
+                set(METAL_FENCE, 1)
+            }
             Some(
-                "chain_link" | "metal" | "wire" | "barbed_wire" | "corrugated_metal" | "electric"
-                | "metal_bars",
-            ) => set(STONE_BRICK_WALL, 2), // IRON_BARS
-            Some("slatted" | "paling") => set(OAK_FENCE, 1),
-            Some("wood" | "split_rail" | "panel" | "pole") => set(OAK_FENCE, 2),
+                "slatted" | "paling" | "picket" | "split_rail" | "post_and_rail" | "pole" | "ranch"
+                | "knee_rail" | "roundpole",
+            ) => set(OAK_FENCE, 1),
+            Some("wood" | "panel" | "trellis_work" | "bamboo" | "wattle") => set(OAK_FENCE, 2),
             Some("concrete" | "stone") => set(STONE_BRICK_WALL, 2),
+            Some("corrugated_metal") => set(LIGHT_GRAY_CONCRETE, 2),
             Some("glass") => set(GLASS, 1),
             _ => {}
         },
-        Some("wall" | "city_wall") => match tags.get("fence_type").map(|s| s.as_str()) {
+        Some("city_wall") => match tag("fence_type") {
             Some("glass") => set(GLASS, 3),
             _ => set(STONE_BRICK_WALL, 3),
         },
+        Some("wall") => match tag("wall").or(tag("fence_type")) {
+            Some("glass") => set(GLASS, 3),
+            Some("dry_stone") => set(COBBLESTONE_WALL, 1),
+            Some("noise_barrier") => set(LIGHT_GRAY_CONCRETE, 3),
+            Some("brick" | "bricks") => set(BRICK, 2),
+            Some("concrete" | "concrete_block" | "flood_wall" | "seawall") => {
+                set(LIGHT_GRAY_CONCRETE, 2)
+            }
+            Some("jersey_barrier") => set(LIGHT_GRAY_CONCRETE, 1),
+            Some("gabion") => set(COBBLESTONE, 2),
+            _ if tag("material") == Some("glass") => set(GLASS, 3),
+            _ => set(STONE_BRICK_WALL, 2),
+        },
         // Holds back the ground behind it, so only its top shows.
         Some("retaining_wall") => set(STONE_BRICK_WALL, 1),
-        Some("guard_rail" | "handrail" | "cable_barrier") => set(STONE_BRICK_WALL, 1),
+        Some("guard_rail" | "handrail" | "cable_barrier") => set(METAL_FENCE, 1),
         Some("jersey_barrier") => {
             set(LIGHT_GRAY_CONCRETE, 1);
             style.crosses_roads = true;
@@ -88,18 +114,38 @@ fn barrier_style(tags: &std::collections::HashMap<String, String>) -> Option<Sty
             set(STONE, 1);
             style.crosses_roads = true;
         }
+        Some("log") => set(OAK_LOG, 1),
+        Some("rock" | "debris") => set(COBBLESTONE, 1),
         _ => {}
     }
     // Tagged material takes priority over inferred
-    match tags.get("material").map(|s| s.as_str()) {
-        Some("brick") => style.material = BRICK,
-        Some("concrete") => style.material = LIGHT_GRAY_CONCRETE,
-        Some("metal") => style.material = STONE_BRICK_WALL,
-        Some("wood") => style.material = OAK_FENCE,
-        Some("glass") => style.material = GLASS,
-        _ => {}
+    if !matches!(barrier, Some("bollard" | "chain" | "hedge")) {
+        style.material = match tag("material") {
+            Some("brick" | "bricks") => BRICK,
+            Some("concrete" | "reinforced_concrete") => LIGHT_GRAY_CONCRETE,
+            Some("metal" | "steel" | "iron" | "wrought_iron" | "metal_bars" | "aluminium") => {
+                METAL_FENCE
+            }
+            Some("wood" | "bamboo") => OAK_FENCE,
+            Some("glass") => GLASS,
+            Some("sandstone") => SANDSTONE_WALL,
+            Some("granite") => ANDESITE_WALL,
+            _ => style.material,
+        };
     }
     Some(style)
+}
+
+/// A bollard's post by its material and colour, plain grey where neither is mapped.
+fn bollard_block(tags: &HashMap<String, String>) -> Block {
+    let tag = |key: &str| tags.get(key).map(String::as_str);
+    match (tag("material"), tag("colour")) {
+        (Some("wood"), _) => OAK_FENCE,
+        (_, Some("black" | "darkgrey" | "darkgray" | "#555555")) => POLISHED_DEEPSLATE_WALL,
+        (_, Some("white")) => DIORITE_WALL,
+        (Some("stone" | "sandstone"), _) => STONE_BRICK_WALL,
+        _ => ANDESITE_WALL,
+    }
 }
 
 pub fn generate_barriers(
@@ -134,14 +180,21 @@ pub fn generate_barriers(
     };
     let lift: i32 = metres("min_height").map_or(0, |h| (h * scale).round() as i32);
     let height_scale = if lift > 0 { scale } else { 1.0 };
-    let wall_height: i32 = metres("height")
+    let tagged_height = metres("height");
+    let wall_height: i32 = tagged_height
         .map(|height: f64| (height * height_scale).round() as i32 - lift)
         .unwrap_or(style.height)
         .max(1);
     let material = style.material;
     let joined = is_connectable(material) && !style.spaced;
     // Only masonry gets a coping.
-    let capped = wall_height > 1 && !matches!(material, OAK_LEAVES | OAK_FENCE);
+    let masonry = !matches!(material, OAK_LEAVES | OAK_FENCE | METAL_FENCE | GLASS);
+    let capped = wall_height > 1 && masonry;
+    // A knee-high wall is half a block.
+    let low = masonry
+        && !style.spaced
+        && lift == 0
+        && tagged_height.is_some_and(|h| h * height_scale < 0.75);
     let hedge = material == OAK_LEAVES;
 
     // A floating part is off the street, so it keeps its mapped line.
@@ -177,7 +230,7 @@ pub fn generate_barriers(
     };
     let runs = lay_out(&trace, spots, style.spaced, joined, cost);
     // A floating part keeps one level, measured from the structure's lowest footing.
-    let low = (lift > 0)
+    let lowest = (lift > 0)
         .then(|| {
             runs.iter()
                 .flatten()
@@ -188,7 +241,7 @@ pub fn generate_barriers(
 
     for run in &runs {
         let bases = if lift > 0 {
-            vec![low; run.len()]
+            vec![lowest; run.len()]
         } else {
             let cells: Vec<(i32, i32)> = run.iter().map(|p| (p.x, p.z)).collect();
             barrier_bases(editor, bridge_surface, &cells)
@@ -209,6 +262,10 @@ pub fn generate_barriers(
                 editor.register_hedge(bx, bz);
             }
             editor.register_barrier(bx, bz);
+            if low {
+                editor.set_block_absolute(low_wall(material), bx, base + 1, bz, None, None);
+                continue;
+            }
             for y in (lift + 1)..=(lift + wall_height) {
                 if joined {
                     place_connected(editor, material, bx, base + y, bz);
@@ -240,6 +297,18 @@ pub fn generate_barriers(
                 );
             }
         }
+    }
+}
+
+/// The slab a knee-high wall of a material is drawn as.
+fn low_wall(material: Block) -> Block {
+    match material {
+        BRICK => BRICK_SLAB,
+        LIGHT_GRAY_CONCRETE => SMOOTH_STONE_SLAB,
+        COBBLESTONE | COBBLESTONE_WALL => COBBLESTONE_SLAB,
+        SANDSTONE_WALL => CUT_SANDSTONE_SLAB,
+        ANDESITE_WALL => ANDESITE_SLAB,
+        _ => STONE_BRICK_SLAB,
     }
 }
 
@@ -1085,7 +1154,7 @@ pub fn generate_barrier_nodes(
     };
     match node.tags.get("barrier").map(|s| s.as_str()) {
         Some("bollard") => {
-            place(editor, COBBLESTONE_WALL, 1);
+            place(editor, bollard_block(&node.tags), 1);
         }
         Some("block") => {
             place(editor, STONE, 1);
@@ -1108,7 +1177,6 @@ mod tests {
     use crate::element_processing::highways::build_highway_connectivity_map;
     use crate::element_processing::highways::collect_road_surface_coords;
     use crate::osm_parser::ProcessedWay;
-    use std::collections::HashMap;
 
     fn way(id: u64, tags: &[(&str, &str)], points: &[(i32, i32)]) -> ProcessedWay {
         ProcessedWay {
@@ -1623,9 +1691,38 @@ mod tests {
     }
 
     #[test]
+    fn barriers_are_built_of_what_is_mapped() {
+        let block = |tags: &[(&str, &str)]| {
+            draw(tags, |e| {
+                e.get_block_absolute(15, e.get_absolute_y(15, 1, 5), 5)
+            })
+        };
+        assert_eq!(block(&[("barrier", "fence")]), Some(IRON_BARS));
+        for (key, value, want) in [
+            ("fence_type", "chain_link", IRON_BARS),
+            ("fence_type", "picket", OAK_FENCE),
+            ("material", "wood", OAK_FENCE),
+            ("material", "steel", IRON_BARS),
+        ] {
+            assert_eq!(block(&[("barrier", "fence"), (key, value)]), Some(want));
+        }
+        for (key, value, want) in [
+            ("wall", "brick", BRICK),
+            ("wall", "dry_stone", COBBLESTONE_WALL),
+            ("wall", "noise_barrier", LIGHT_GRAY_CONCRETE),
+            ("material", "sandstone", SANDSTONE_WALL),
+            ("height", "0.5", STONE_BRICK_SLAB),
+            ("height", "1.2", STONE_BRICK_WALL),
+        ] {
+            assert_eq!(block(&[("barrier", "wall"), (key, value)]), Some(want));
+        }
+    }
+
+    #[test]
     fn barriers_keep_their_height() {
         // Masonry over one block carries a coping slab.
-        assert_eq!(height(&[("barrier", "wall")]), 4);
+        assert_eq!(height(&[("barrier", "wall")]), 3);
+        assert_eq!(height(&[("barrier", "wall"), ("height", "3")]), 4);
         assert_eq!(height(&[("barrier", "fence"), ("fence_type", "wood")]), 2);
         assert_eq!(
             height(&[("barrier", "fence"), ("fence_type", "railing")]),
@@ -1781,8 +1878,8 @@ mod tests {
     #[test]
     fn absurd_heights_fall_back_to_the_barrier_default() {
         for junk in ["inf", "1e10", "NaN", "-1e10"] {
-            assert_eq!(height(&[("barrier", "wall"), ("min_height", junk)]), 4);
-            assert_eq!(height(&[("barrier", "wall"), ("height", junk)]), 4);
+            assert_eq!(height(&[("barrier", "wall"), ("min_height", junk)]), 3);
+            assert_eq!(height(&[("barrier", "wall"), ("height", junk)]), 3);
         }
         let floating = [
             ("barrier", "wall"),
@@ -1794,6 +1891,6 @@ mod tests {
                 .filter(|&y| editor.block_exists_absolute(15, y, 5))
                 .count()
         });
-        assert_eq!(blocks, 4);
+        assert_eq!(blocks, 3);
     }
 }
