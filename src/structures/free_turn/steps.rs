@@ -83,7 +83,8 @@ fn rhythm(count: usize, slope: f64, low: i32, cut: &[f64]) -> (Vec<i32>, f64) {
     let half = count as f64 / 2.0;
     let mut slopes = vec![slope];
     for treads in 1..=9 {
-        let snapped = (slope * f64::from(treads)).round() / f64::from(treads);
+        let rise = slope * f64::from(treads);
+        let snapped = f64::from(super::round(rise.abs())).copysign(rise) / f64::from(treads);
         if (snapped - slope).abs() * half <= 1.0 {
             slopes.insert(0, snapped);
             break;

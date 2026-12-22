@@ -68,13 +68,31 @@ fn the_move_agrees_with_its_reference() {
         for (at, want, got) in off.iter().take(6) {
             println!("  {at:?}: {want:?}, here {got:?}");
         }
-        // At 45 degrees two fills lie equally near and the reference takes either by its rounding.
-        let ties = if degrees == 45.0 {
-            want.len() / 2000
-        } else {
-            0
+        // At 45 degrees either corner of a diagonal step is as near, and the reference takes
+        // one by its rounding: what is missing here stands across that corner.
+        let corner = |&((x, y, z), a, b): &(Cell, Option<&String>, Option<&String>)| {
+            let kind = |s: Option<&String>| s.map(|s| s.split('[').next().unwrap().to_string());
+            let across = |m: &&(Cell, Option<&String>, Option<&String>)| {
+                let ((p, q, r), c, d) = **m;
+                (p - x).abs() == 1
+                    && q == y
+                    && (r - z).abs() == 1
+                    && kind(c) == kind(b)
+                    && kind(d) == kind(a)
+            };
+            a.is_none() != b.is_none() && off.iter().any(|m| across(&m))
         };
-        differ += off.len().saturating_sub(ties);
+        let ties: HashSet<Cell> = off.iter().filter(|m| corner(m)).map(|m| m.0).collect();
+        let joined = |&((x, y, z), a, b): &(Cell, Option<&String>, Option<&String>)| {
+            let beside = BESIDE
+                .iter()
+                .any(|(dx, dz)| ties.contains(&(x + dx, y, z + dz)));
+            a.is_some() && b.is_some() && beside
+        };
+        let tied = |m: &&(Cell, Option<&String>, Option<&String>)| {
+            degrees == 45.0 && (ties.contains(&m.0) || joined(m))
+        };
+        differ += off.iter().filter(|m| !tied(m)).count();
     }
     assert_eq!(differ, 0);
 }
@@ -123,6 +141,7 @@ fn drawn(size: [i32; 3], origin: [i32; 3], filled: &[(Cell, &str)]) -> Cells {
         origin,
         states,
         voxels,
+        shared: Vec::new(),
     }
 }
 
@@ -632,13 +651,7 @@ fn what_hangs_on_a_wall_still_does() {
             );
             left += 1;
         }
-        // Near 45 degrees a ladder or two of the 13 finds no wall beside it.
-        let least = if split(degrees).1.abs() < 40.0 {
-            52
-        } else {
-            44
-        };
-        assert!(left >= least, "{degrees}: {left} left");
+        assert_eq!(left, 52, "{degrees}");
     }
 }
 
@@ -684,5 +697,51 @@ fn a_neighbour_does_not_move_the_steps_of_a_drawing() {
         let alone = by_place(&turned(house(), degrees));
         let both = turned_together(vec![(house(), (0, 0)), (mast(), (60, 40))], degrees);
         assert!(by_place(&both[0]) == alone, "{degrees}");
+    }
+}
+
+// Either may be refused, or stand on another level: alone each has all its walls.
+#[test]
+fn each_of_two_turned_together_is_whole_without_the_other() {
+    for degrees in ANGLES.into_iter().filter(|d| d % 90.0 != 0.0) {
+        let first = drawn([20, 4, 12], [2, 0, 3], &ring(20, 4, 12));
+        let second = drawn([14, 5, 9], [0, 1, 0], &ring(14, 5, 9));
+        let both = turned_together(vec![(first, (0, 0)), (second, (18, 1))], degrees);
+        for (mut cells, (room, layers)) in both.into_iter().zip([(18 * 10, 4), (12 * 7, 5)]) {
+            // A closed seam may bring it a layer of the other's cellar.
+            assert!((layers..=layers + 1).contains(&cells.size[1]), "{degrees}");
+            cells.voxels.append(&mut cells.shared);
+            let shut = shut_in(&cells);
+            let whole = shut.iter().filter(|&&n| n * 10 >= room * 8).count();
+            assert_eq!(whole, layers as usize, "{degrees}: {shut:?} of {room}");
+        }
+    }
+}
+
+#[test]
+fn what_hung_on_less_than_a_wall_stays_as_it_was() {
+    let fence = "minecraft:oak_fence";
+    let mut filled = ring(31, 6, 17);
+    for x in (4..28).step_by(4) {
+        filled.extend((0..3).map(|y| ((x, y, 8), fence)));
+        filled.push(((x, 2, 9), "minecraft:wall_torch[facing=south]"));
+        filled.push(((x, 4, 8), "minecraft:smooth_stone_slab[type=double]"));
+        filled.push(((x, 4, 9), "minecraft:oak_wall_sign[facing=south]"));
+        filled.push(((x, 3, 8), "minecraft:glass"));
+        filled.push(((x, 3, 9), "minecraft:white_wall_banner[facing=south]"));
+        filled.push(((x, 5, 1), "minecraft:stone_button[face=wall,facing=south]"));
+    }
+    for degrees in ANGLES {
+        let got = turned(drawn([31, 6, 17], [0, 0, 0], &filled), degrees);
+        let at = by_place(&got);
+        for hung in ["wall_torch", "oak_wall_sign", "white_wall_banner"] {
+            let mut left = 0;
+            for (&(x, y, z), state) in at.iter().filter(|c| c.1.contains(hung)) {
+                let (dx, dz) = SIDES[State::read(state).faces().unwrap()].1;
+                assert!(at.contains_key(&(x - dx, y, z - dz)), "{degrees}: {hung}");
+                left += 1;
+            }
+            assert_eq!(left, 6, "{degrees}: {hung}");
+        }
     }
 }

@@ -14,6 +14,7 @@ use crate::models_3d::catalogue::client::{
 use crate::models_3d::catalogue::decisions::Decisions;
 use crate::models_3d::catalogue::index::shown;
 use crate::osm_parser::ProcessedElement;
+use crate::structures::schematic::MAX_DRAWN_VOLUME;
 use colored::Colorize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -183,6 +184,7 @@ pub fn prescan(
         drawing: &fetch,
         relief: &fetch_relief,
         groups: Default::default(),
+        said_alone: Default::default(),
     };
     prescan_with(
         &list,
@@ -243,6 +245,8 @@ struct Fetches<'a> {
     relief: FetchRelief<'a>,
     /// The files of groups by their first member, or why one is not to be had.
     groups: std::cell::RefCell<HashMap<String, GroupFiles>>,
+    /// Whether the run said that some touching drawings turn alone.
+    said_alone: std::cell::Cell<bool>,
 }
 
 type GroupFiles = Result<Arc<Vec<landmarks::GroupFile>>, String>;
@@ -375,20 +379,20 @@ impl Member<'_> {
     }
 }
 
-/// The drawings turned as one with `entry`'s, largest first; the list alone decides it.
+/// The drawings turned as one with `entry`'s, by the list alone; none if they are too many.
 fn group_of<'a>(
     list: &'a Entries,
     entry: &'a Entry,
     drawing: &'a list::Drawing,
     llbbox: LLBBox,
     args: &Args,
-) -> Vec<Member<'a>> {
+) -> Option<Vec<Member<'a>>> {
     let member = |entry: &'a Entry, drawing: &'a list::Drawing| {
         let at = landmarks::drawn_at(entry.lat, entry.lon, llbbox, args, drawing.turn)?;
         Some(Member { entry, drawing, at })
     };
     let Some(own) = member(entry, drawing) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let near = |e: &&Entry| (e.lat - entry.lat).abs() < 0.02 && (e.lon - entry.lon).abs() < 0.05;
     let mut others: Vec<Member> = list
@@ -405,6 +409,12 @@ fn group_of<'a>(
         .position(|other| group.iter().any(|m| m.touches(other)))
     {
         group.push(others.swap_remove(next));
+        if group.len() > MOST_TOGETHER {
+            return None;
+        }
+    }
+    if group.len() < 2 {
+        return Some(Vec::new());
     }
     let span = |i: usize| {
         let low = group.iter().map(|m| m.bounds()[i].0);
@@ -412,8 +422,14 @@ fn group_of<'a>(
         high.fold(f64::MIN, f64::max) - low.fold(f64::MAX, f64::min)
     };
     let most = f64::from(landmarks::MAX_DRAWING_SIZE[0]);
-    if !(2..=MOST_TOGETHER).contains(&group.len()) || span(0).max(span(1)) > most {
-        return Vec::new();
+    let above = group
+        .iter()
+        .map(|m| m.drawing.size[1] - m.drawing.origin[1]);
+    let below = group.iter().map(|m| m.drawing.origin[1]).max();
+    let height = f64::from(above.max().unwrap_or(0) + below.unwrap_or(0));
+    let volume = span(0) * span(1) * height;
+    if span(0).max(span(1)) > most || volume > MAX_DRAWN_VOLUME as f64 {
+        return None;
     }
     let blocks = |m: &Member| {
         m.drawing
@@ -423,7 +439,7 @@ fn group_of<'a>(
             .product::<i64>()
     };
     group.sort_by(|a, b| (blocks(b), &a.entry.id).cmp(&(blocks(a), &b.entry.id)));
-    group
+    Some(group)
 }
 
 /// The files of `members`, read once a run; the error of one keeps every drawing of them out.
@@ -445,10 +461,7 @@ fn files_of(members: &[Member], fetches: &Fetches) -> GroupFiles {
             sha256: m.drawing.sha256.clone(),
             size: m.drawing.size,
             origin: m.drawing.origin,
-            at: (
-                (m.at.0 - first.at.0).round() as i32,
-                (m.at.1 - first.at.1).round() as i32,
-            ),
+            at: (m.at.0 - first.at.0, m.at.1 - first.at.1),
         })
     };
     let files: Result<Vec<_>, String> = members.iter().map(file).collect();
@@ -508,7 +521,15 @@ fn draw(
     let outlines = world.job.map(|_| &on.all[..]);
     let members = match moved.is_empty() {
         true => Vec::new(),
-        false => group_of(list, entry, drawing, world.llbbox, args),
+        false => group_of(list, entry, drawing, world.llbbox, args).unwrap_or_else(|| {
+            if !fetches.said_alone.replace(true) {
+                say(format!(
+                    "  {} and the drawings it touches are too many or too large to turn as one: each turns alone",
+                    shown(&entry.name)
+                ));
+            }
+            Vec::new()
+        }),
     };
     let judge = |landmarks: &LandmarkPrescan, ground: Option<&dyn Fn(i32, i32) -> i32>| {
         let schem = (fetches.drawing)(entry, drawing)?;
@@ -807,7 +828,7 @@ pub fn prewarm(elements: &[ProcessedElement], args: &Args) {
         let Some(llbbox) = args.bbox.filter(|_| drawing.turns_freely && !square) else {
             continue;
         };
-        for m in group_of(&list, entry, drawing, llbbox, args) {
+        for m in group_of(&list, entry, drawing, llbbox, args).unwrap_or_default() {
             let _ = fetch(&dir, m.entry, m.drawing, &run_rules(m.drawing.bytes));
         }
     }

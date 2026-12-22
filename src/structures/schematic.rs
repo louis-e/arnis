@@ -1,6 +1,6 @@
 //! Generic Sponge .schem loader keeping full blocks + states, for stamping props.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::Arc;
 
@@ -741,7 +741,7 @@ fn map_drawing_block(
 }
 
 /// Most cells a drawing's box spans, and most of them that hold a block.
-const MAX_DRAWN_VOLUME: usize = 1 << 24;
+pub(crate) const MAX_DRAWN_VOLUME: usize = 1 << 24;
 const MAX_DRAWN_CELLS: usize = 2_000_000;
 /// Most a tag of a drawing's file may nest, most tags it may hold, most bytes a name or text.
 const MAX_NBT_DEPTH: usize = 16;
@@ -1026,7 +1026,26 @@ pub(crate) struct DrawingFile<'a> {
     pub schem: &'a [u8],
     pub size: [i32; 3],
     pub origin: [i32; 3],
-    pub at: (i32, i32),
+    pub at: (f64, f64),
+}
+
+/// The whole offset beside `at` where `columns` meet fewest of `taken`, the nearest of several.
+fn apart(taken: &HashSet<(i32, i32)>, columns: &HashSet<(i32, i32)>, at: (f64, f64)) -> (i32, i32) {
+    // What only a float's last digits keep from a whole number is one.
+    let beside = |v: f64| match (v - v.round()).abs() < 1e-6 {
+        true => [v.round() as i32; 2],
+        false => [v.floor() as i32, v.ceil() as i32],
+    };
+    let all = beside(at.0).map(|x| beside(at.1).map(|z| (x, z)));
+    let cost = |&(x, z): &(i32, i32)| {
+        let met = columns
+            .iter()
+            .filter(|c| taken.contains(&(c.0 + x, c.1 + z)));
+        let off = (f64::from(x) - at.0).powi(2) + (f64::from(z) - at.1).powi(2);
+        (met.count(), (off * 1e6).round() as i64, x, z)
+    };
+    let best = all.into_iter().flatten().min_by_key(cost);
+    best.unwrap_or_default()
 }
 
 /// `files` turned by any angle, all as one about the first's origin.
@@ -1048,24 +1067,38 @@ pub(crate) fn turn_drawings(
             origin: file.origin,
             states,
             voxels: voxels.map(|(x, y, z, s)| (x, y, z, s.into())).collect(),
+            shared: Vec::new(),
         })
     };
     if let [alone] = files {
         return Ok(vec![turned(read(alone)?, degrees)]);
     }
-    let members = files.iter().map(|file| Ok((read(file)?, file.at)));
-    let members = members.collect::<Result<_, String>>()?;
+    let mut members: Vec<(Cells, (i32, i32))> = Vec::new();
+    let mut taken: HashSet<(i32, i32)> = HashSet::new();
+    for file in files {
+        let cells = read(file)?;
+        let at = |v: &(i16, i16, i16, u16)| {
+            (
+                i32::from(v.0) - cells.origin[0],
+                i32::from(v.2) - cells.origin[2],
+            )
+        };
+        let columns: HashSet<(i32, i32)> = cells.voxels.iter().map(at).collect();
+        let to = apart(&taken, &columns, file.at);
+        taken.extend(columns.iter().map(|c| (c.0 + to.0, c.1 + to.1)));
+        members.push((cells, to));
+    }
     Ok(turned_together(members, degrees))
 }
 
-/// The blocks of turned cells, and whether any lies beyond the table.
+/// The blocks of turned cells, the shared ones last, and whether any lies beyond the table.
 pub(crate) fn turned_blocks(
     cells: &super::free_turn::Cells,
     named: bool,
 ) -> Result<(PalettizedSchematic, bool), String> {
     let [width, height, length] = cells.size;
     if (width * height * length) as usize > MAX_DRAWN_VOLUME
-        || cells.voxels.len() > MAX_DRAWN_CELLS
+        || cells.voxels.len() + cells.shared.len() > MAX_DRAWN_CELLS
         || cells.states.len() > 256
     {
         return Err("turned with this world it is larger than a drawing may be".to_string());
@@ -1079,7 +1112,7 @@ pub(crate) fn turned_blocks(
     for state in &cells.states {
         palette.push(map_drawing_block(state, &name)?.ok_or("schem: a block turned to air")?);
     }
-    let voxels = cells.voxels.iter();
+    let voxels = cells.voxels.iter().chain(&cells.shared);
     let drawing = PalettizedSchematic {
         width,
         length,
@@ -1133,6 +1166,7 @@ pub(crate) fn read_cells(gz_bytes: &[u8], origin: [i32; 3]) -> super::free_turn:
         origin,
         states,
         voxels: voxels.map(|(x, y, z, s)| (x, y, z, s.into())).collect(),
+        shared: Vec::new(),
     }
 }
 
@@ -1796,6 +1830,20 @@ mod tests {
     use super::*;
 
     /// A model's plant lands only on ground: its own block, or the terrain the ground pass lays.
+    #[test]
+    fn a_drawing_beside_another_goes_where_they_meet_least() {
+        let floor = |w: i32, l: i32| -> HashSet<(i32, i32)> {
+            (0..w).flat_map(|x| (0..l).map(move |z| (x, z))).collect()
+        };
+        let (one, two) = (floor(20, 12), floor(14, 9));
+        // Half way it gives way, and what fits wall to wall stays there.
+        assert_eq!(apart(&one, &two, (19.45, 1.2)), (20, 1));
+        assert_eq!(apart(&one, &two, (20.4, 1.2)), (20, 1));
+        assert_eq!(apart(&one, &two, (20.0 - 1e-9, 1.0 + 1e-9)), (20, 1));
+        assert_eq!(apart(&one, &two, (-13.4, -0.4)), (-14, 0));
+        assert_eq!(apart(&HashSet::new(), &one, (0.0, 0.0)), (0, 0));
+    }
+
     #[test]
     fn a_models_plants_need_ground_under_them() {
         use crate::coordinate_system::cartesian::XZBBox;

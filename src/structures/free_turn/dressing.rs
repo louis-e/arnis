@@ -2,7 +2,7 @@
 
 use super::{most_common, Cell, Column, Moving, State, AIR, BESIDE, FULL, SIDES};
 use crate::landmarks::sturdy_name;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 impl Moving {
     /// Dresses what a step bares; without `linings`, as only tests ask, just backs of windows.
@@ -97,7 +97,7 @@ impl Moving {
         }
     }
 
-    /// Turns what hangs on a wall to a wall it still touches, and drops it where there is none.
+    /// Finds what lost the block it hung on another: one beside it, or a new one at its back.
     pub(super) fn hold_to_walls(&mut self) {
         let hangs = |s: &State| {
             const ENDS: [&str; 3] = ["wall_torch", "_wall_sign", "_wall_banner"];
@@ -106,28 +106,69 @@ impl Moving {
                 || s.get("face") == Some("wall")
         };
         let hanging: Vec<bool> = self.palette.states.iter().map(hangs).collect();
-        let mut changed: Vec<(Cell, Option<State>)> = Vec::new();
+        let ways: HashSet<Cell> = self
+            .doors()
+            .into_iter()
+            .flat_map(|door| self.way_in(door))
+            .collect();
+        let mut changed: Vec<(Cell, State)> = Vec::new();
         for (x, y, z) in self.grid.found(&hanging) {
-            let state = self.palette.state(self.grid.get((x, y, z)));
+            let state = self.palette.state(self.grid.get((x, y, z))).clone();
             let Some(faces) = state.faces() else { continue };
-            let holds = |side: usize| {
+            let beside = |side: usize| {
                 let (dx, dz) = SIDES[side % 4].1;
-                self.rank((x + dx, y, z + dz)) == FULL
+                (x + dx, y, z + dz)
             };
-            // Its wall is at its back: as it was, else to either hand, else before it.
-            let Some(turn) = [0, 1, 3, 2].into_iter().find(|t| holds(faces + t + 2)) else {
-                changed.push(((x, y, z), None));
+            let old = |(a, b): Column| {
+                let (dx, dz) = SIDES[(faces + 2) % 4].1;
+                (a + dx, b + dz)
+            };
+            let came = self.came_to((x, z), y).map(old);
+            let held_by = came.map_or(AIR, |(a, b)| self.source.grid.get((a, y, b)));
+            let kind = |id: u16| self.palette.state(id).name.as_str();
+            // As good as what the drawing had there, be it a fence or a stair's back.
+            let holds = |side: usize| {
+                let id = self.grid.get(beside(side));
+                id != AIR && (self.palette.rank(id) == FULL || kind(id) == kind(held_by))
+            };
+            if self.kept_plan((x, y, z)) || held_by == AIR || holds(faces + 2) {
                 continue;
-            };
-            if turn > 0 {
-                let mut state = state.clone();
+            }
+            if let Some(turn) = [1, 3, 2].into_iter().find(|t| holds(faces + t + 2)) {
+                let mut state = state;
                 let facing = SIDES[(faces + turn) % 4].0.to_string();
                 state.props.insert("facing".to_string(), facing);
-                changed.push(((x, y, z), Some(state)));
+                changed.push(((x, y, z), state));
+                continue;
+            }
+            // A button is not worth a bump in the wall; a way up or a light is.
+            let wall = came.map(|from| self.image_at(from, y));
+            let free = |t: usize| {
+                let (a, y, b) = beside(faces + t + 2);
+                self.is_free((a, y, b)) && !ways.contains(&(a, y, b))
+            };
+            // The nearest the old wall, or both would hang loose.
+            let off = |t: usize| {
+                let (a, _, b) = beside(faces + t + 2);
+                wall.map_or(0, |w| (w.0 - a).pow(2) + (w.1 - b).pow(2))
+            };
+            let sides = [0, 1, 3, 2].into_iter().filter(|&t| free(t));
+            let turn = sides.min_by_key(|&t| off(t));
+            let worth = state.get("face") != Some("wall");
+            match turn.filter(|_| worth) {
+                Some(turn) => {
+                    let mut state = state;
+                    let facing = SIDES[(faces + turn) % 4].0.to_string();
+                    state.props.insert("facing".to_string(), facing);
+                    let block = self.palette.state(held_by).clone();
+                    changed.push((beside(faces + turn + 2), block));
+                    changed.push(((x, y, z), state));
+                }
+                None => changed.push(((x, y, z), State::read("minecraft:air"))),
             }
         }
         for (cell, state) in changed {
-            let id = state.map_or(AIR, |state| self.palette.id(state));
+            let id = self.palette.id(state);
             self.grid.set(cell, id);
         }
     }

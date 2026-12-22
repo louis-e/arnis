@@ -216,6 +216,7 @@ impl Run {
             drawing: &fetch,
             relief: &fetch_relief,
             groups: Default::default(),
+            said_alone: Default::default(),
         };
         let mut landmarks = LandmarkPrescan::default();
         let out = prescan_with(list, job, &fetches, world, &mut landmarks);
@@ -2087,6 +2088,20 @@ fn placed_in(
     elements: &[ProcessedElement],
     area: LLBBox,
 ) -> (usize, Vec<PlacedCell>) {
+    let job = Decisions::default();
+    placed_on(run, list, &job, args, elements, area, &|_, _| 0)
+}
+
+/// As `placed_in`, with a job's decisions and on the ground `ground`.
+fn placed_on(
+    run: &Run,
+    list: &Entries,
+    job: &Decisions,
+    args: &Args,
+    elements: &[ProcessedElement],
+    area: LLBBox,
+    ground: &dyn Fn(i32, i32) -> i32,
+) -> (usize, Vec<PlacedCell>) {
     let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
     let world = World {
         elements,
@@ -2094,27 +2109,63 @@ fn placed_in(
         xzbbox: &xzbbox,
         outlines: &HashSet::new(),
         args,
-        ground: &|_, _| 0,
+        ground,
         job: None,
     };
-    let (landmarks, _) = run.prescan_in(list, &Decisions::default(), &world);
+    let (landmarks, _) = run.prescan_in(list, job, &world);
     let count = landmarks.placement_count();
     let (ax, az) = landmarks::world_anchor(LAT, LON, area, args).unwrap();
     let bbox = XZBBox::rect_from_min_max(ax - 70, az - 70, ax + 70, az + 70).unwrap();
     let path = std::path::PathBuf::from("/dev/null/unused");
     let mut editor = crate::world_editor::WorldEditor::new(path, &bbox, area);
-    let base = editor.get_ground_level(ax, az);
+    let row = |z: i32| (-70..=70).map(move |x| ground(ax + x, az + z) as f32);
+    let heights = (-70..=70).map(|z| row(z).collect()).collect();
+    let land = crate::ground::Ground::new_elevation_test(heights, 141, 141);
+    editor.set_ground(Arc::new(land));
+    editor.set_ground_origin(ax - 70, az - 70);
     landmarks.place(&mut editor, args, &(0..count).collect::<Vec<_>>());
     let mut cells = Vec::new();
-    for (x, z) in (-70..=70).flat_map(|x| (-70..=70).map(move |z| (ax + x, az + z))) {
-        for y in base..base + 9 {
-            if let Some(block) = editor.get_block_absolute(x, y, z) {
+    for (x, z) in (-70..=70).flat_map(|x| (-70..=70).map(move |z| (x, z))) {
+        for y in 0..16 {
+            if let Some(block) = editor.get_block_absolute(ax + x, y, az + z) {
                 cells.push(((x, y, z), block.name().to_string()));
             }
         }
     }
     (count, cells)
 }
+
+/// How far along the pair a column about the anchor lies: the first house up to 24.
+fn along(x: i32, z: i32) -> f64 {
+    let (sin, cos) = (-TURN).to_radians().sin_cos();
+    f64::from(x) * cos + f64::from(z) * sin
+}
+
+/// How much air of layer `y` the walls keep from the open, in the first house and the second.
+fn rooms(cells: &[PlacedCell], y: i32) -> [usize; 2] {
+    let walls: HashSet<(i32, i32)> = cells
+        .iter()
+        .filter(|c| c.0 .1 == y)
+        .map(|c| (c.0 .0, c.0 .2))
+        .collect();
+    let all = || (-70..=70).flat_map(|x| (-70..=70).map(move |z| (x, z)));
+    let (mut open, mut todo) = (HashSet::from([(-70i32, -70i32)]), vec![(-70, -70)]);
+    while let Some((x, z)) = todo.pop() {
+        for c in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+            let inside = (-70..=70).contains(&c.0) && (-70..=70).contains(&c.1);
+            if inside && !walls.contains(&c) && open.insert(c) {
+                todo.push(c);
+            }
+        }
+    }
+    let shut = all().filter(|c| !walls.contains(c) && !open.contains(c));
+    let mut rooms = [0; 2];
+    shut.for_each(|(x, z)| rooms[usize::from(along(x, z) > 23.5)] += 1);
+    rooms
+}
+
+/// Nine tenths of the air in a house of `HOUSE`.
+const SHUT: usize = 22 * 12 * 9 / 10;
 
 /// Areas about the anchor, no two with the same middle.
 fn pieces() -> Vec<LLBBox> {
@@ -2177,7 +2228,7 @@ fn a_neighbour_that_cannot_be_had_keeps_both_out_and_a_far_one_neither() {
     let group = |list: &Entries, i: usize| -> Vec<String> {
         let entry = &list.entries[i];
         let drawing = entry.drawing.as_ref().unwrap();
-        let group = group_of(list, entry, drawing, llbbox(), &args);
+        let group = group_of(list, entry, drawing, llbbox(), &args).unwrap();
         group.iter().map(|m| m.entry.id.clone()).collect()
     };
     assert_eq!(group(&list, 0), ["Q9200", "Q9201"]);
@@ -2185,4 +2236,130 @@ fn a_neighbour_that_cannot_be_had_keeps_both_out_and_a_far_one_neither() {
     let bound = made.entries[1].replace(r#""turns": "any","#, "");
     let list = list_of(&[made.entries[0].clone(), bound], &home);
     assert!(group(&list, 0).is_empty(), "the other does not turn freely");
+}
+
+// Refused for its ground, or its building not in the piece, it takes no wall of the other away.
+#[test]
+fn a_drawing_stands_whole_where_the_one_it_was_turned_with_does_not() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (home, _) = serve_files(vec![one.clone(), two.clone()]);
+    let (run, args) = (Run::new(), one_world());
+    let made = pair(&args, [&one, &two], &home);
+    let list = list_of(&made.entries, &home);
+    let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+    for gone in 0..2 {
+        let rough = |x: i32, z: i32| {
+            let second = along(x - ax, z - az) > 24.0;
+            i32::from(second == (gone == 1)) * (z * 7).rem_euclid(90)
+        };
+        let job = Decisions::default();
+        let on = |elements: &[ProcessedElement], ground: &dyn Fn(i32, i32) -> i32| {
+            placed_on(&run, &list, &job, &args, elements, llbbox(), ground)
+        };
+        for (count, cells) in [
+            on(&made.elements, &rough),
+            on(&made.elements[1 - gone..2 - gone], &|_, _| 0),
+        ] {
+            assert_eq!(count, 1, "{gone}");
+            for y in 2..=5 {
+                let shut = rooms(&cells, y);
+                assert!(shut[1 - gone] >= SHUT, "{gone}: {shut:?} on layer {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn drawings_that_touch_on_two_levels_are_both_shut() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (home, _) = serve_files(vec![one.clone(), two.clone()]);
+    let (run, args) = (Run::new(), one_world());
+    let made = pair(&args, [&one, &two], &home);
+    let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+    for swapped in [false, true] {
+        let mut entries = made.entries.clone();
+        if swapped {
+            entries.reverse();
+        }
+        let list = list_of(&entries, &home);
+        for levels in [[0, 3], [3, 0]] {
+            let step = |x, z| levels[usize::from(along(x - ax, z - az) > 24.0)];
+            let job = Decisions::default();
+            let area = llbbox();
+            let (count, cells) = placed_on(&run, &list, &job, &args, &made.elements, area, &step);
+            assert_eq!(count, 2);
+            for (i, level) in levels.into_iter().enumerate() {
+                for y in level + 2..=level + 5 {
+                    let shut = rooms(&cells, y);
+                    assert!(shut[i] >= SHUT, "{levels:?}: {shut:?} on layer {y}");
+                }
+            }
+        }
+    }
+}
+
+// The first piece could not get the second file; the next can, and places what is undecided.
+#[test]
+fn a_download_that_fails_in_one_piece_leaves_no_half_of_a_pair() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (poor, _) = serve_files(vec![one.clone()]);
+    let (rich, _) = serve_files(vec![one.clone(), two.clone()]);
+    let args = one_world();
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(tmp.path());
+    let in_piece = |home: &str, seen: std::ops::Range<usize>| {
+        let made = pair(&args, [&one, &two], home);
+        let list = list_of(&made.entries, home);
+        let elements = &made.elements[seen];
+        placed_on(
+            &Run::new(),
+            &list,
+            &job,
+            &args,
+            elements,
+            llbbox(),
+            &|_, _| 0,
+        )
+    };
+    assert_eq!(in_piece(&poor, 0..1).0, 0);
+    let (count, cells) = in_piece(&rich, 0..2);
+    assert_eq!(count, 1, "the first is decided");
+    assert!((2..=5).all(|y| rooms(&cells, y)[1] >= SHUT));
+}
+
+#[test]
+fn more_drawings_than_are_turned_as_one_all_turn_alone() {
+    let args = one_world();
+    let proj = crate::projection::ProjectionSpec::from_args(&args).mercator(&llbbox());
+    let row = |count: usize| {
+        let entry = |i: usize| {
+            let sum = "ab".repeat(32);
+            let (lat, lon) = (proj.lat_for_z(0.5), proj.lon_for_x(24.0 * i as f64 + 0.5));
+            format!(
+                r#"{{"id": "Q{way}", "name": "House {i}", "level": 1,
+                "replaces": [{{"type": "way", "id": {way}}}],
+                "anchor": {{"lat": {lat}, "lon": {lon}}},
+                "drawing": {{"level": 1, "turn": 0, "turns": "any",
+                "url": "http://127.0.0.1:1/files/{sum}.schem", "sha256": "{sum}", "bytes": 99,
+                "size": {HOUSE:?}, "origin": [0, 0, 0]}}}}"#,
+                way = 9_300 + i
+            )
+        };
+        list_of(
+            &(0..count).map(entry).collect::<Vec<_>>(),
+            "http://127.0.0.1:1/",
+        )
+    };
+    for (count, together) in [(6, Some(6)), (7, None)] {
+        let list = row(count);
+        assert_eq!(list.entries.len(), count);
+        for entry in &list.entries {
+            let drawing = entry.drawing.as_ref().unwrap();
+            let group = group_of(&list, entry, drawing, llbbox(), &args);
+            assert_eq!(group.map(|g| g.len()), together, "{count}: {}", entry.id);
+        }
+    }
 }

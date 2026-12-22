@@ -11,7 +11,7 @@ use super::schematic::rotate_drawing_props;
 use crate::landmarks::sturdy_name;
 use fastnbt::Value;
 use parts::Part;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A drawing's filled cells: x, y, z and the state each holds.
 pub(crate) struct Cells {
@@ -21,6 +21,8 @@ pub(crate) struct Cells {
     /// Block states as `minecraft:name[k=v,..]`, none of them air.
     pub states: Vec<String>,
     pub voxels: Vec<(i16, i16, i16, u16)>,
+    /// What it shares with a drawing turned with it, for where that one is not placed.
+    pub shared: Vec<(i16, i16, i16, u16)>,
 }
 
 type Cell = (i32, i32, i32);
@@ -419,6 +421,7 @@ fn merged(members: &[(Cells, Column)]) -> (Cells, Owners) {
         origin: low.map(|v| -v),
         states,
         voxels,
+        shared: Vec::new(),
     };
     (cells, owners)
 }
@@ -483,12 +486,24 @@ fn dressed(cells: Cells, degrees: f64, owners: Option<Owners>, count: usize) -> 
     moving.turn_signs(rest);
     moving.join();
     moving.drop_hanging();
-    match owners.map(|owners| moving.shared_out(&owners)) {
+    match owners {
         None => vec![moving.cropped(None)],
-        Some(owners) => (0..count)
-            .map(|i| moving.cropped(Some((&owners, i as u8))))
+        Some(owners) => moving
+            .shares(&owners, count)
+            .iter()
+            .map(|share| moving.cropped(Some(share)))
             .collect(),
     }
+}
+
+/// What one of several drawings has of the grid.
+#[derive(Default)]
+struct Share {
+    own: Vec<Column>,
+    /// Cells of its columns that only another drew, above all of its own.
+    left: HashSet<Cell>,
+    /// Cells of another's columns that it drew or that close it, and of its own that are shared.
+    copies: BTreeSet<Cell>,
 }
 
 /// The bare move: whole columns by three rounded shears, sealed, its states joined.
@@ -765,53 +780,143 @@ impl Moving {
         }
     }
 
-    /// The cells, or those of one of several, in a box drawn in round them.
-    fn cropped(&self, whose: Option<(&Owners, u8)>) -> Cells {
-        let ground = self.source.origin[1];
-        let origin = (-self.low.0, -self.low.1);
-        let own = |c: &Column| whose.is_none_or(|(owners, which)| owners.get(c) == Some(&which));
-        // Alone it keeps its origin and height; one of several has its own height, not theirs.
-        let mut ends = whose.is_none().then_some((origin, origin));
-        let (mut foot, mut head) = match whose {
-            None => (0, self.grid.height - 1),
-            Some(_) => (ground, ground),
+    /// Shares the grid out: of a column two meet in the one that does not own it has a copy.
+    fn shares(&self, owners: &Owners, count: usize) -> Vec<Share> {
+        let whose = self.shared_out(owners);
+        let mut shares: Vec<Share> = (0..count).map(|_| Share::default()).collect();
+        let filled = |&(x, y, z): &Cell| self.grid.get((x, y, z)) != AIR;
+        let claims = |from: Column| {
+            (0..self.grid.height)
+                .filter(move |&y| self.source.grid.get((from.0, y, from.1)) != AIR)
+                .map(move |y| (self.image_at(from, y), y))
+                .map(|((x, z), y)| (x, y, z))
         };
-        for (x, z) in self.grid.drawn().filter(own) {
-            let column = self.grid.column(x, z).unwrap_or_default();
-            let filled = |&id: &u16| id != AIR;
-            let (Some(first), Some(last)) = (
-                column.iter().position(filled),
-                column.iter().rposition(filled),
-            ) else {
-                continue;
-            };
-            let (low, high) = ends.unwrap_or(((x, z), (x, z)));
-            ends = Some(((low.0.min(x), low.1.min(z)), (high.0.max(x), high.1.max(z))));
-            (foot, head) = (foot.min(first as i32), head.max(last as i32));
+        let drawn: Vec<(Column, u8)> = self
+            .source
+            .grid
+            .drawn()
+            .filter_map(|from| Some((from, *owners.get(&from)?)))
+            .collect();
+        for &(from, m) in &drawn {
+            let others = claims(from).filter(|&(x, _, z)| whose.get(&(x, z)) != Some(&m));
+            shares[usize::from(m)].copies.extend(others.filter(filled));
         }
-        let (low, high) = ends.unwrap_or((origin, origin));
-        let mut slots: HashMap<u16, u16> = HashMap::new();
-        let (mut states, mut voxels) = (Vec::new(), Vec::new());
-        for (x, z) in self.grid.drawn().filter(own) {
-            let column = self.grid.column(x, z).unwrap_or_default();
-            for (y, &id) in (0..).zip(column).filter(|c| *c.1 != AIR) {
-                let slot = *slots.entry(id).or_insert_with(|| {
-                    states.push(self.palette.state(id).to_string());
-                    (states.len() - 1) as u16
-                });
-                voxels.push((
-                    (x - low.0) as i16,
-                    (y - foot) as i16,
-                    (z - low.1) as i16,
-                    slot,
-                ));
+        let mut met: HashMap<Column, i32> = HashMap::new();
+        for &(x, _, z) in shares.iter().flat_map(|share| &share.copies) {
+            met.insert((x, z), -1);
+        }
+        for &(from, m) in &drawn {
+            for (x, y, z) in claims(from) {
+                if let Some(top) = met.get_mut(&(x, z)) {
+                    if whose.get(&(x, z)) == Some(&m) {
+                        *top = y.max(*top);
+                    }
+                }
             }
         }
+        let mut fills: Vec<(u8, Cell)> = Vec::new();
+        for (&(x, z), &own) in &whose {
+            shares[usize::from(own)].own.push((x, z));
+            let round = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (x + dx, z + dz)));
+            let round: Vec<Column> = round.collect();
+            let alone = |c: &Column| whose.get(c).is_none_or(|&m| m == own) && !met.contains_key(c);
+            if round.iter().all(alone) {
+                continue;
+            }
+            for y in (0..self.grid.height).filter(|&y| filled(&(x, y, z))) {
+                let came = self.came_to((x, z), y);
+                let came = came.is_some_and(|c| self.source.grid.get((c.0, y, c.1)) != AIR);
+                for m in (0..count as u8).filter(|&m| m != own) {
+                    let copies = &shares[usize::from(m)].copies;
+                    let has = |c: &Column| {
+                        copies.contains(&(c.0, y, c.1))
+                            || whose.get(c) == Some(&m) && filled(&(c.0, y, c.1))
+                    };
+                    // What only closes a wall closes that of whoever stands beside it.
+                    if !came && !copies.contains(&(x, y, z)) && round.iter().any(has) {
+                        fills.push((m, (x, y, z)));
+                    }
+                }
+            }
+        }
+        for m in 0..count {
+            let copies: Vec<Cell> = shares[m].copies.iter().copied().collect();
+            for (x, y, z) in copies {
+                let Some(&own) = whose.get(&(x, z)).filter(|&&own| usize::from(own) != m) else {
+                    continue;
+                };
+                // The placer clears nothing of another's over a column with shared cells.
+                if y > met[&(x, z)] {
+                    shares[usize::from(own)].left.insert((x, y, z));
+                } else {
+                    shares[usize::from(own)].copies.insert((x, y, z));
+                }
+            }
+        }
+        for (m, (x, y, z)) in fills {
+            shares[usize::from(m)].copies.insert((x, y, z));
+            shares[usize::from(whose[&(x, z)])].copies.insert((x, y, z));
+        }
+        for share in &mut shares {
+            share.own.sort_unstable();
+        }
+        shares
+    }
+
+    /// The cells, or those of one of several, in a box drawn in round them.
+    fn cropped(&self, share: Option<&Share>) -> Cells {
+        let ground = self.source.origin[1];
+        let origin = (-self.low.0, -self.low.1);
+        let columns: Vec<Column> = match share {
+            None => self.grid.drawn().collect(),
+            Some(share) => share.own.clone(),
+        };
+        let own = || {
+            let cells = columns
+                .iter()
+                .flat_map(|&(x, z)| (0..self.grid.height).map(move |y| (x, y, z)));
+            cells.filter(|cell| {
+                self.grid.get(*cell) != AIR && share.is_none_or(|share| !share.left.contains(cell))
+            })
+        };
+        let copies = || share.iter().flat_map(|share| share.copies.iter().copied());
+        // Alone it keeps its origin and height; one of several has its own height, not theirs.
+        let (mut low, mut high) = match share {
+            None => (
+                (origin.0, 0, origin.1),
+                (origin.0, self.grid.height - 1, origin.1),
+            ),
+            Some(_) => {
+                let (x, _, z) = own()
+                    .chain(copies())
+                    .next()
+                    .unwrap_or((origin.0, 0, origin.1));
+                ((x, ground, z), (x, ground, z))
+            }
+        };
+        for (x, y, z) in own().chain(copies()) {
+            low = (low.0.min(x), low.1.min(y), low.2.min(z));
+            high = (high.0.max(x), high.1.max(y), high.2.max(z));
+        }
+        let mut slots: HashMap<u16, u16> = HashMap::new();
+        let mut states = Vec::new();
+        let mut packed = |(x, y, z): Cell| {
+            let id = self.grid.get((x, y, z));
+            let slot = *slots.entry(id).or_insert_with(|| {
+                states.push(self.palette.state(id).to_string());
+                (states.len() - 1) as u16
+            });
+            let at = [x - low.0, y - low.1, z - low.2].map(|v| v as i16);
+            (at[0], at[1], at[2], slot)
+        };
+        let voxels = own().map(&mut packed).collect();
+        let shared = copies().map(&mut packed).collect();
         Cells {
-            size: [high.0 - low.0 + 1, head - foot + 1, high.1 - low.1 + 1],
-            origin: [origin.0 - low.0, ground - foot, origin.1 - low.1],
+            size: [high.0 - low.0 + 1, high.1 - low.1 + 1, high.2 - low.2 + 1],
+            origin: [origin.0 - low.0, ground - low.1, origin.1 - low.2],
             states,
             voxels,
+            shared,
         }
     }
 }

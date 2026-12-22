@@ -84,7 +84,7 @@ pub(crate) struct GroupFile {
     pub size: [i32; 3],
     pub origin: [i32; 3],
     /// Where its origin lies from the first one's, in the world it was drawn in.
-    pub at: (i32, i32),
+    pub at: (f64, f64),
 }
 
 /// One bundled landmark model.
@@ -1712,8 +1712,14 @@ pub(crate) fn drawn_at(
     args: &Args,
     turn: f64,
 ) -> Option<(f64, f64)> {
-    let ((x, z), _) = unturned(lat, lon, llbbox, args)?;
-    let ((x, z), (sin, cos)) = ((f64::from(x), f64::from(z)), turn.to_radians().sin_cos());
+    let llpoint = LLPoint::new(lat, lon).ok()?;
+    let spec = crate::projection::ProjectionSpec::from_args(args);
+    let (x, z) = spec
+        .transformer(&llbbox)
+        .ok()?
+        .0
+        .transform_point_f64(llpoint);
+    let (sin, cos) = turn.to_radians().sin_cos();
     Some((x * cos - z * sin, x * sin + z * cos))
 }
 
@@ -1882,8 +1888,7 @@ impl Model {
                 (parsed, own)
             }
             (Source::Drawing { run, .. }, _) => {
-                let (parsed, _) = run.load(true)?;
-                let own = parsed.voxels.len();
+                let (parsed, own, _) = run.load(true)?;
                 (parsed, own)
             }
         };
@@ -2422,10 +2427,25 @@ fn most_unpacked(size: [i32; 3]) -> u64 {
     (cells * 3 + (1 << 20)).min(MAX_UNPACKED)
 }
 
-/// Groups turned in this run, the last ones, so that a run turns each once.
-type Turned = Vec<(String, Arc<Vec<crate::structures::free_turn::Cells>>)>;
-static TURNED: std::sync::Mutex<(u64, Turned)> = std::sync::Mutex::new((0, Vec::new()));
-const MOST_TURNED: usize = 8;
+/// The drawings turned in this run, kept to its end, so that it turns each once.
+#[derive(Default)]
+struct Turned {
+    run: u64,
+    bytes: usize,
+    groups: Vec<(String, Arc<Vec<crate::structures::free_turn::Cells>>)>,
+}
+static TURNED: std::sync::Mutex<Turned> = std::sync::Mutex::new(Turned {
+    run: 0,
+    bytes: 0,
+    groups: Vec::new(),
+});
+/// Most kept at once, some fifty palaces; what comes after is turned anew each time.
+const MOST_TURNED: usize = 128 << 20;
+
+/// Lets go of a run's turned drawings.
+pub(crate) fn forget_turned() {
+    *TURNED.lock().unwrap_or_else(|e| e.into_inner()) = Turned::default();
+}
 
 impl FreeTurn {
     fn key(&self) -> String {
@@ -2440,10 +2460,13 @@ impl FreeTurn {
         let lock = || TURNED.lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut kept = lock();
-            if kept.0 != run {
-                *kept = (run, Vec::new());
+            if kept.run != run {
+                *kept = Turned {
+                    run,
+                    ..Default::default()
+                };
             }
-            if let Some((_, cells)) = kept.1.iter().find(|(k, _)| *k == key) {
+            if let Some((_, cells)) = kept.groups.iter().find(|(k, _)| *k == key) {
                 return Ok(cells.clone());
             }
         }
@@ -2464,12 +2487,13 @@ impl FreeTurn {
         };
         let files: Vec<DrawingFile> = self.group.iter().map(file).collect();
         let cells = Arc::new(turn_drawings(&files, most_unpacked, self.degrees)?);
+        let voxels = cells.iter().map(|c| c.voxels.len() + c.shared.len());
+        let bytes = voxels.sum::<usize>() * std::mem::size_of::<(i16, i16, i16, u16)>();
         let mut kept = lock();
-        if kept.0 == run {
-            if kept.1.len() >= MOST_TURNED {
-                kept.1.remove(0);
-            }
-            kept.1.push((key, cells.clone()));
+        let known = kept.groups.iter().any(|(k, _)| *k == key);
+        if kept.run == run && !known && kept.bytes + bytes <= MOST_TURNED {
+            kept.bytes += bytes;
+            kept.groups.push((key, cells.clone()));
         }
         Ok(cells)
     }
@@ -2495,7 +2519,7 @@ impl RunDrawing {
             beyond_table: false,
             ground_y,
         };
-        let (parsed, beyond) = run.load(false)?;
+        let (parsed, _, beyond) = run.load(false)?;
         run.with_columns(&parsed, beyond)
     }
 
@@ -2557,18 +2581,21 @@ impl RunDrawing {
         Ok(self)
     }
 
-    /// The file's blocks, and whether any lies beyond the table; `named` gives those their names.
-    fn load(&self, named: bool) -> Result<(PalettizedSchematic, bool), String> {
+    /// The file's blocks, how many come before the shared, and whether any needs its name.
+    fn load(&self, named: bool) -> Result<(PalettizedSchematic, usize, bool), String> {
         if let Some(free) = &self.free {
             let (parsed, _, _, beyond) = free.load(named)?;
-            return Ok((parsed, beyond));
+            let shared = free.turned()?[free.which].shared.len();
+            let own = parsed.voxels.len() - shared;
+            return Ok((parsed, own, beyond));
         }
         let most = most_unpacked(self.size);
         let (parsed, height, beyond) = load_drawing(&self.schem, most, named, self.ground_y)?;
         if [parsed.width, height, parsed.length] != self.size {
             return Err(OTHER_SIZE.to_string());
         }
-        Ok((parsed, beyond))
+        let own = parsed.voxels.len();
+        Ok((parsed, own, beyond))
     }
 
     fn covers(&self, x: i32, z: i32) -> bool {
@@ -2819,7 +2846,7 @@ impl LandmarkPrescan {
                     sha256: d.sha256.to_string(),
                     size: d.size,
                     origin: d.origin,
-                    at: (0, 0),
+                    at: (0.0, 0.0),
                 };
                 let (group, which) = match d.group {
                     Some(group) => (group.files.clone(), group.which),
@@ -5295,6 +5322,29 @@ mod tests {
             }
         }
         crate::structures::schematic::test_schem([24, 4, 14], &cells)
+    }
+
+    #[test]
+    fn a_run_turns_each_of_many_drawings_once() {
+        let schem = house();
+        let free = |degrees: i32| FreeTurn {
+            degrees: f64::from(degrees) + 0.5,
+            group: Arc::new(vec![GroupFile {
+                schem: schem.clone(),
+                sha256: "many".to_string(),
+                size: [24, 4, 14],
+                origin: [0; 3],
+                at: (0.0, 0.0),
+            }]),
+            which: 0,
+        };
+        // Another test's run may end in between and take them along.
+        let kept = (0..20).any(|_| {
+            let first: Vec<_> = (1..=12).map(|d| free(d).turned().unwrap()).collect();
+            let again = (1..=12).map(|d| free(d).turned().unwrap());
+            first.iter().zip(again).all(|(a, b)| Arc::ptr_eq(a, &b))
+        });
+        assert!(kept);
     }
 
     #[test]
