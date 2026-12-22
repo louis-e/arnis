@@ -688,9 +688,17 @@ impl SplitOsmData {
         self.nodes.len() + self.ways.len() + self.relations.len() + self.others.len()
     }
     fn from_raw_osm_data(osm_data: OsmData) -> Self {
-        let mut nodes = Vec::new();
-        let mut ways = Vec::new();
-        let mut relations = Vec::new();
+        // Counted first: grown by doubling, the lists would hold room for twice as many.
+        let count = |kind: &str| {
+            osm_data
+                .elements
+                .iter()
+                .filter(|e| e.r#type == kind)
+                .count()
+        };
+        let mut nodes = Vec::with_capacity(count("node"));
+        let mut ways = Vec::with_capacity(count("way"));
+        let mut relations = Vec::with_capacity(count("relation"));
         let mut others = Vec::new();
         for element in osm_data.elements {
             match element.r#type.as_str() {

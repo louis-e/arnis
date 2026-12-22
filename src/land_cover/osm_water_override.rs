@@ -1179,9 +1179,15 @@ mod tests {
                 }
             }
         }
-        let got = compute_nearest_water_y(&grid, &heights, w, h);
-        for (i, v) in want.iter().flatten().enumerate() {
-            assert_eq!(got[i].to_bits(), v.to_bits(), "cell {i}");
+        let got = WaterContext {
+            nearest_y: compute_nearest_water_y(&grid, &heights, w, h),
+            protected_mask: Vec::new(),
+            width: w,
+        };
+        for (z, row) in want.iter().enumerate() {
+            for (x, v) in row.iter().enumerate() {
+                assert_eq!(got.water_y(x, z).to_bits(), v.to_bits(), "cell {x}, {z}");
+            }
         }
     }
 }
