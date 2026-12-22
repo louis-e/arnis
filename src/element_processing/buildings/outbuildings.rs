@@ -499,23 +499,20 @@ pub(super) fn loading_doors(
     }
     let columns = facade_columns(&element.nodes, config);
     let site = Site::new(config, facade, passages, &columns);
-    let runs = free_runs(&columns, &site);
+    let mut runs = free_runs(&columns, &site);
     let longest = runs.iter().map(Vec::len).max().unwrap_or(0);
-    // A barn opens on whichever long side the drive runs along.
-    let Some(run) = runs
-        .into_iter()
-        .filter(|r| r.len() >= if barn { 7.max(longest * 3 / 4) } else { 12 })
-        .max_by_key(|r| {
-            let near = if barn { way_dist(facade, r) } else { 0 };
-            (
-                std::cmp::Reverse(near),
-                r.len(),
-                std::cmp::Reverse(r[0].run),
-            )
-        })
-    else {
+    runs.retain(|r| r.len() >= if barn { 7.max(longest * 3 / 4) } else { 12 });
+    // A barn opens on whichever long side the drive runs along, a big one on both.
+    runs.sort_by_key(|r| {
+        let near = if barn { way_dist(facade, r) } else { 0 };
+        (near, std::cmp::Reverse(r.len()), r[0].run)
+    });
+    let Some(front) = runs.first().map(|r| r[0].normal) else {
         return Vec::new();
     };
+    let back = (-front.0, -front.1);
+    let mut first = true;
+    runs.retain(|r| std::mem::take(&mut first) || (barn && r.len() >= 14 && r[0].normal == back));
     let mut rng = element_rng(config.style_seed ^ 0x10AD_D00E_0000_0001);
     let leaves: &[Block] = if barn {
         &BOARDS
@@ -540,19 +537,23 @@ pub(super) fn loading_doors(
         _ if config.trim_block != config.wall_block => config.trim_block,
         _ => POLISHED_ANDESITE,
     };
-    let len = run.len() as i32;
-    let width = if len >= 20 { 4 } else { 3 };
-    let count = ((len - 4) / (width + 8)).clamp(1, 3);
-    let doors = Doors {
-        width,
-        least: if barn { 2 } else { 3 },
-        pier: (len - count * width) / (count + 1),
-        most: count,
-        rows,
-        leaf,
-        frame: Some(frame),
-    };
-    hang(editor, &site, &run, &doors)
+    let mut taken = Vec::new();
+    for run in &runs {
+        let len = run.len() as i32;
+        let width = if len >= 20 { 4 } else { 3 };
+        let count = ((len - 4) / (width + 8)).clamp(1, 3);
+        let doors = Doors {
+            width,
+            least: if barn { 2 } else { 3 },
+            pier: (len - count * width) / (count + 1),
+            most: count,
+            rows,
+            leaf,
+            frame: Some(frame),
+        };
+        taken.extend(hang(editor, &site, run, &doors));
+    }
+    taken
 }
 
 #[cfg(test)]
