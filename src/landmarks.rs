@@ -2432,8 +2432,9 @@ fn most_unpacked(size: [i32; 3]) -> u64 {
 struct Turned {
     run: u64,
     bytes: usize,
-    groups: Vec<(String, Arc<Vec<crate::structures::free_turn::Cells>>)>,
+    groups: Vec<(String, TurnedGroup)>,
 }
+type TurnedGroup = Arc<Vec<crate::structures::free_turn::Cells>>;
 static TURNED: std::sync::Mutex<Turned> = std::sync::Mutex::new(Turned {
     run: 0,
     bytes: 0,
@@ -2455,7 +2456,7 @@ impl FreeTurn {
     }
 
     /// Every drawing of the group turned.
-    fn turned(&self) -> Result<Arc<Vec<crate::structures::free_turn::Cells>>, String> {
+    fn turned(&self) -> Result<TurnedGroup, String> {
         let (key, run) = (self.key(), crate::net::run_number());
         let lock = || TURNED.lock().unwrap_or_else(|e| e.into_inner());
         {
@@ -2498,12 +2499,12 @@ impl FreeTurn {
         Ok(cells)
     }
 
-    /// The turned blocks, their box and origin, and whether any lies beyond the table.
-    fn load(&self, named: bool) -> Result<(PalettizedSchematic, [i32; 3], [i32; 3], bool), String> {
+    /// Every drawing turned, this one's blocks, and whether any lies beyond the table.
+    fn load(&self, named: bool) -> Result<(TurnedGroup, PalettizedSchematic, bool), String> {
         let turned = self.turned()?;
         let cells = turned.get(self.which).ok_or("it is not of its own group")?;
         let (parsed, beyond) = turned_blocks(cells, named)?;
-        Ok((parsed, cells.size, cells.origin, beyond))
+        Ok((turned, parsed, beyond))
     }
 }
 
@@ -2525,7 +2526,8 @@ impl RunDrawing {
 
     /// As `read`, the file turned by `free`; also where its origin comes to lie.
     fn read_turned(free: FreeTurn) -> Result<(RunDrawing, [i32; 3]), String> {
-        let (parsed, size, origin, beyond) = free.load(false)?;
+        let (turned, parsed, beyond) = free.load(false)?;
+        let (size, origin) = (turned[free.which].size, turned[free.which].origin);
         if !(size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| *s <= most) {
             return Err("turned with this world it is larger than a building".to_string());
         }
@@ -2584,9 +2586,8 @@ impl RunDrawing {
     /// The file's blocks, how many come before the shared, and whether any needs its name.
     fn load(&self, named: bool) -> Result<(PalettizedSchematic, usize, bool), String> {
         if let Some(free) = &self.free {
-            let (parsed, _, _, beyond) = free.load(named)?;
-            let shared = free.turned()?[free.which].shared.len();
-            let own = parsed.voxels.len() - shared;
+            let (turned, parsed, beyond) = free.load(named)?;
+            let own = turned[free.which].voxels.len();
             return Ok((parsed, own, beyond));
         }
         let most = most_unpacked(self.size);

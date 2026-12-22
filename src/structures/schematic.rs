@@ -1828,7 +1828,6 @@ fn plant_holds(editor: &WorldEditor, x: i32, y: i32, z: i32, plant: Block) -> bo
 mod tests {
     use super::*;
 
-    /// A model's plant lands only on ground: its own block, or the terrain the ground pass lays.
     #[test]
     fn a_drawing_beside_another_goes_where_they_meet_least() {
         let floor = |w: i32, l: i32| -> HashSet<(i32, i32)> {
@@ -1843,6 +1842,7 @@ mod tests {
         assert_eq!(apart(&HashSet::new(), &one, (0.0, 0.0)), (0, 0));
     }
 
+    /// A model's plant lands only on ground: its own block, or the terrain the ground pass lays.
     #[test]
     fn a_models_plants_need_ground_under_them() {
         use crate::coordinate_system::cartesian::XZBBox;

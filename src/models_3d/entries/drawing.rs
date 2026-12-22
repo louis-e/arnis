@@ -534,13 +534,16 @@ fn draw(
     let judge = |landmarks: &LandmarkPrescan, ground: Option<&dyn Fn(i32, i32) -> i32>| {
         let schem = (fetches.drawing)(entry, drawing)?;
         let which = members.iter().position(|m| m.entry.id == entry.id);
-        let group = match which {
-            Some(which) => Some(landmarks::Group {
-                files: files_of(&members, fetches)?,
+        let files = which.map(|_| files_of(&members, fetches));
+        let group = match which.zip(files) {
+            Some((which, Ok(files))) => Some(landmarks::Group {
+                files,
                 which,
                 first: (members[0].entry.lat, members[0].entry.lon),
             }),
-            None => None,
+            // Placed elsewhere in the job: whole on its own is better than half of it.
+            Some((_, Err(why))) if ground.is_some() => return Err(why),
+            _ => None,
         };
         let drawing = landmarks::Drawing {
             name: &entry.name,

@@ -363,9 +363,9 @@ pub(crate) fn turned_together(members: Vec<(Cells, Column)>, degrees: f64) -> Ve
         .iter()
         .map(|(cells, at)| Plan::new(cells, *at, degrees));
     let plans: Vec<Plan> = plans.collect();
-    let (cells, owners) = merged(&members);
+    let (cells, owners, drawers) = merged(&members);
     drop(members);
-    dressed(cells, degrees, Some((owners, plans)))
+    dressed(cells, degrees, Some((owners, drawers, plans)))
 }
 
 /// Where the columns of one of several drawings go, made from its own cells alone.
@@ -398,9 +398,11 @@ pub(crate) fn turned(cells: Cells, degrees: f64) -> Cells {
 
 /// Per column of the merged drawing the member that draws it.
 type Owners = HashMap<Column, u8>;
+/// Per column that several drew, the layers each of them drew there.
+type Drawers = HashMap<Column, BTreeMap<u8, BTreeSet<i32>>>;
 
 /// One drawing of all, their ground layers level; where two draw a cell the first has it.
-fn merged(members: &[(Cells, Column)]) -> (Cells, Owners) {
+fn merged(members: &[(Cells, Column)]) -> (Cells, Owners, Drawers) {
     let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
     let base = |(cells, at): &(Cells, Column)| {
         let [ox, oy, oz] = cells.origin;
@@ -442,6 +444,29 @@ fn merged(members: &[(Cells, Column)]) -> (Cells, Owners) {
             }
         }
     }
+    let mut drawers = Drawers::new();
+    let drawn = || {
+        (0u8..).zip(members).flat_map(|(i, member)| {
+            let from = base(member);
+            member.0.voxels.iter().map(move |&(x, y, z, _)| {
+                let place = [x, y, z].map(i32::from);
+                let [x, y, z] = [0, 1, 2].map(|k| place[k] + from[k] - low[k]);
+                (i, (x, z), y)
+            })
+        })
+    };
+    for (i, column, _) in drawn() {
+        if owners.get(&column) != Some(&i) {
+            drawers.entry(column).or_default();
+        }
+    }
+    if !drawers.is_empty() {
+        for (i, column, y) in drawn() {
+            if let Some(layers) = drawers.get_mut(&column) {
+                layers.entry(i).or_default().insert(y);
+            }
+        }
+    }
     let cells = Cells {
         size,
         origin: low.map(|v| -v),
@@ -449,23 +474,28 @@ fn merged(members: &[(Cells, Column)]) -> (Cells, Owners) {
         voxels,
         shared: Vec::new(),
     };
-    (cells, owners)
+    (cells, owners, drawers)
 }
 
-fn dressed(cells: Cells, degrees: f64, group: Option<(Owners, Vec<Plan>)>) -> Vec<Cells> {
+fn dressed(cells: Cells, degrees: f64, group: Option<(Owners, Drawers, Vec<Plan>)>) -> Vec<Cells> {
     let box_size = cells.size;
     let (mut source, mut palette, shear) = quartered_and_rest(&cells, degrees);
     drop(cells);
     slopes::mark(&mut source.grid, &mut palette);
     let turn = quarter_of(box_size, split(degrees).0);
-    let group = group.map(|(owners, plans)| {
+    let group = group.map(|(owners, drawers, plans)| {
         let owners = owners.into_iter().map(|((x, z), i)| (turn(x, z), i));
-        (owners.collect::<Owners>(), plans)
+        let drawers = drawers.into_iter().map(|((x, z), by)| (turn(x, z), by));
+        (
+            owners.collect::<Owners>(),
+            drawers.collect::<Drawers>(),
+            plans,
+        )
     });
     let rest = split(degrees).1;
     let image = match &group {
         None => steps::plan(&source, rest, &palette),
-        Some((owners, plans)) => {
+        Some((owners, _, plans)) => {
             let mut image: Vec<Column> = (0..source.grid.columns.len() as i32)
                 .map(|i| (i % source.grid.width, i / source.grid.width))
                 .map(|(x, z)| shear.cell((x - source.origin[0], z - source.origin[2])))
@@ -514,8 +544,8 @@ fn dressed(cells: Cells, degrees: f64, group: Option<(Owners, Vec<Plan>)>) -> Ve
     moving.drop_hanging();
     match group {
         None => vec![moving.cropped(None)],
-        Some((owners, plans)) => moving
-            .shares(&owners, plans.len())
+        Some((owners, drawers, plans)) => moving
+            .shares(&owners, &drawers, plans.len())
             .iter()
             .map(|share| moving.cropped(Some(share)))
             .collect(),
@@ -782,32 +812,36 @@ impl Moving {
     }
 
     /// Shares the grid out: of a column two meet in the one that does not own it has a copy.
-    fn shares(&self, owners: &Owners, count: usize) -> Vec<Share> {
+    fn shares(&self, owners: &Owners, drawers: &Drawers, count: usize) -> Vec<Share> {
         let whose = self.shared_out(owners);
         let mut shares: Vec<Share> = (0..count).map(|_| Share::default()).collect();
         let filled = |&(x, y, z): &Cell| self.grid.get((x, y, z)) != AIR;
-        let claims = |from: Column| {
+        let claims = |from: Column, layers: Option<&BTreeSet<i32>>| {
+            let layers = layers.cloned();
             (0..self.grid.height)
+                .filter(move |y| layers.as_ref().is_none_or(|layers| layers.contains(y)))
                 .filter(move |&y| self.source.grid.get((from.0, y, from.1)) != AIR)
                 .map(move |y| (self.image_at(from, y), y))
                 .map(|((x, z), y)| (x, y, z))
         };
-        let drawn: Vec<(Column, u8)> = self
-            .source
-            .grid
-            .drawn()
-            .filter_map(|from| Some((from, *owners.get(&from)?)))
-            .collect();
-        for &(from, m) in &drawn {
-            let others = claims(from).filter(|&(x, _, z)| whose.get(&(x, z)) != Some(&m));
+        let mut drawn: Vec<(Column, u8, Option<&BTreeSet<i32>>)> = Vec::new();
+        for from in self.source.grid.drawn() {
+            match (drawers.get(&from), owners.get(&from)) {
+                (Some(by), _) => drawn.extend(by.iter().map(|(&m, y)| (from, m, Some(y)))),
+                (None, Some(&m)) => drawn.push((from, m, None)),
+                _ => {}
+            }
+        }
+        for &(from, m, layers) in &drawn {
+            let others = claims(from, layers).filter(|&(x, _, z)| whose.get(&(x, z)) != Some(&m));
             shares[usize::from(m)].copies.extend(others.filter(filled));
         }
         let mut met: HashMap<Column, i32> = HashMap::new();
         for &(x, _, z) in shares.iter().flat_map(|share| &share.copies) {
             met.insert((x, z), -1);
         }
-        for &(from, m) in &drawn {
-            for (x, y, z) in claims(from) {
+        for &(from, m, layers) in &drawn {
+            for (x, y, z) in claims(from, layers) {
                 if let Some(top) = met.get_mut(&(x, z)) {
                     if whose.get(&(x, z)) == Some(&m) {
                         *top = y.max(*top);
@@ -815,50 +849,66 @@ impl Moving {
                 }
             }
         }
+        // Whether what stands there came from the drawing and not from a seam closed.
+        let came = |(x, y, z): Cell| {
+            let from = self.came_to((x, z), y);
+            from.is_some_and(|c| self.source.grid.get((c.0, y, c.1)) != AIR)
+        };
         let mut fills: Vec<(u8, Cell)> = Vec::new();
+        let mut others: Vec<(u8, Cell)> = Vec::new();
         for (&(x, z), &own) in &whose {
             shares[usize::from(own)].own.push((x, z));
             let round = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (x + dx, z + dz)));
-            let round: Vec<Column> = round.collect();
+            let round: Vec<Column> = round.filter(|&c| c != (x, z)).collect();
             let alone = |c: &Column| whose.get(c).is_none_or(|&m| m == own) && !met.contains_key(c);
-            if round.iter().all(alone) {
+            if round.iter().chain([&(x, z)]).all(alone) {
                 continue;
             }
-            for y in (0..self.grid.height).filter(|&y| filled(&(x, y, z))) {
-                let came = self.came_to((x, z), y);
-                let came = came.is_some_and(|c| self.source.grid.get((c.0, y, c.1)) != AIR);
-                for m in (0..count as u8).filter(|&m| m != own) {
-                    let copies = &shares[usize::from(m)].copies;
-                    let has = |c: &Column| {
-                        copies.contains(&(c.0, y, c.1))
-                            || whose.get(c) == Some(&m) && filled(&(c.0, y, c.1))
-                    };
-                    // What only closes a wall closes that of whoever stands beside it.
-                    if !came && !copies.contains(&(x, y, z)) && round.iter().any(has) {
-                        fills.push((m, (x, y, z)));
+            for cell in (0..self.grid.height).map(|y| (x, y, z)).filter(filled) {
+                if came(cell) || shares.iter().any(|share| share.copies.contains(&cell)) {
+                    continue;
+                }
+                let drew = |m: u8| {
+                    round.iter().map(|c| (c.0, cell.1, c.1)).any(|at| {
+                        let below = met.get(&(at.0, at.2)).is_none_or(|&top| at.1 <= top);
+                        let owns = whose.get(&(at.0, at.2)) == Some(&m);
+                        shares[usize::from(m)].copies.contains(&at) || owns && below && came(at)
+                    })
+                };
+                // What only closes a wall closes that of whoever stands beside it.
+                let by: Vec<u8> = (0..count as u8).filter(|&m| drew(m)).collect();
+                fills.extend(by.iter().filter(|&&m| m != own).map(|&m| (m, cell)));
+                if !by.is_empty() && !by.contains(&own) {
+                    others.push((own, cell));
+                }
+            }
+        }
+        for (own, cell) in others {
+            shares[usize::from(own)].left.insert(cell);
+        }
+        for (m, cell) in fills {
+            shares[usize::from(m)].copies.insert(cell);
+        }
+        let mut marked: BTreeSet<Column> = BTreeSet::new();
+        for m in 0..count {
+            let copies: Vec<Cell> = shares[m].copies.iter().copied().collect();
+            for (x, y, z) in copies {
+                marked.insert((x, z));
+                if met.get(&(x, z)).is_some_and(|&top| y > top) {
+                    if let Some(&own) = whose.get(&(x, z)) {
+                        shares[usize::from(own)].left.insert((x, y, z));
                     }
                 }
             }
         }
-        for m in 0..count {
-            let copies: Vec<Cell> = shares[m].copies.iter().copied().collect();
-            for (x, y, z) in copies {
-                let Some(&own) = whose.get(&(x, z)).filter(|&&own| usize::from(own) != m) else {
-                    continue;
-                };
-                // The placer clears nothing of another's over a column with shared cells.
-                let top = met[&(x, z)];
+        // The placer clears nothing of another's over a column with shared cells.
+        for (x, z) in marked {
+            if let Some(&own) = whose.get(&(x, z)) {
                 let share = &mut shares[usize::from(own)];
-                if y > top {
-                    share.left.insert((x, y, z));
-                }
-                let marked = (0..=y.min(top)).rev().map(|y| (x, y, z)).find(filled);
-                share.copies.extend(marked);
+                let cells = (0..self.grid.height).rev().map(|y| (x, y, z));
+                let mark = cells.filter(filled).find(|cell| !share.left.contains(cell));
+                share.copies.extend(mark);
             }
-        }
-        for (m, (x, y, z)) in fills {
-            shares[usize::from(m)].copies.insert((x, y, z));
-            shares[usize::from(whose[&(x, z)])].copies.insert((x, y, z));
         }
         for share in &mut shares {
             share.own.sort_unstable();
@@ -902,12 +952,17 @@ impl Moving {
             high = (high.0.max(x), high.1.max(y), high.2.max(z));
         }
         let mut slots: HashMap<u16, u16> = HashMap::new();
-        let mut states = Vec::new();
+        let mut states: Vec<String> = Vec::new();
         let mut packed = |(x, y, z): Cell| {
             let id = self.grid.get((x, y, z));
+            // Two that differ only in how they were laid are one in the file.
             let slot = *slots.entry(id).or_insert_with(|| {
-                states.push(self.palette.state(id).to_string());
-                (states.len() - 1) as u16
+                let state = self.palette.state(id).to_string();
+                let known = states.iter().position(|s| *s == state);
+                known.unwrap_or_else(|| {
+                    states.push(state);
+                    states.len() - 1
+                }) as u16
             });
             let at = [x - low.0, y - low.1, z - low.2].map(|v| v as i16);
             (at[0], at[1], at[2], slot)

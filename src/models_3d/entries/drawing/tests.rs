@@ -2041,6 +2041,11 @@ fn house_of(wall: &str) -> Vec<u8> {
 }
 
 fn pair(args: &Args, schems: [&[u8]; 2], home: &str) -> Pair {
+    pair_at(args, schems, home, HOUSE[0])
+}
+
+/// As `pair`, the second house `step` from the first: one less than its width and they share a wall.
+fn pair_at(args: &Args, schems: [&[u8]; 2], home: &str, step: i32) -> Pair {
     let proj = crate::projection::ProjectionSpec::from_args(args).mercator(&llbbox());
     let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), args).unwrap();
     // What was drawn in a world turned by `TURN` lies turned back by it here.
@@ -2054,7 +2059,7 @@ fn pair(args: &Args, schems: [&[u8]; 2], home: &str) -> Pair {
         elements: Vec::new(),
     };
     for (i, schem) in schems.into_iter().enumerate() {
-        let from = f64::from(HOUSE[0]) * i as f64;
+        let from = f64::from(step) * i as f64;
         let (x, z) = here(from, 0.0);
         let (lat, lon) = (proj.lat_for_z(z + 0.5), proj.lon_for_x(x + 0.5));
         let way = 9_200 + i as u64;
@@ -2245,26 +2250,28 @@ fn a_drawing_stands_whole_where_the_one_it_was_turned_with_does_not() {
     let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
     let (home, _) = serve_files(vec![one.clone(), two.clone()]);
     let (run, args) = (Run::new(), one_world());
-    let made = pair(&args, [&one, &two], &home);
-    let list = list_of(&made.entries, &home);
-    let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
-    for gone in 0..2 {
-        let rough = |x: i32, z: i32| {
-            let second = along(x - ax, z - az) > 24.0;
-            i32::from(second == (gone == 1)) * (z * 7).rem_euclid(90)
-        };
-        let job = Decisions::default();
-        let on = |elements: &[ProcessedElement], ground: &dyn Fn(i32, i32) -> i32| {
-            placed_on(&run, &list, &job, &args, elements, llbbox(), ground)
-        };
-        for (count, cells) in [
-            on(&made.elements, &rough),
-            on(&made.elements[1 - gone..2 - gone], &|_, _| 0),
-        ] {
-            assert_eq!(count, 1, "{gone}");
-            for y in 2..=5 {
-                let shut = rooms(&cells, y);
-                assert!(shut[1 - gone] >= SHUT, "{gone}: {shut:?} on layer {y}");
+    for step in [24, 23] {
+        let made = pair_at(&args, [&one, &two], &home, step);
+        let list = list_of(&made.entries, &home);
+        let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+        for gone in 0..2 {
+            let rough = |x: i32, z: i32| {
+                let second = along(x - ax, z - az) > 24.0;
+                i32::from(second == (gone == 1)) * (z * 7).rem_euclid(90)
+            };
+            let job = Decisions::default();
+            let on = |elements: &[ProcessedElement], ground: &dyn Fn(i32, i32) -> i32| {
+                placed_on(&run, &list, &job, &args, elements, llbbox(), ground)
+            };
+            for (count, cells) in [
+                on(&made.elements, &rough),
+                on(&made.elements[1 - gone..2 - gone], &|_, _| 0),
+            ] {
+                assert_eq!(count, 1, "{gone}");
+                for y in 2..=5 {
+                    let shut = rooms(&cells, y);
+                    assert!(shut[1 - gone] >= SHUT, "{gone}: {shut:?} on layer {y}");
+                }
             }
         }
     }
@@ -2276,24 +2283,27 @@ fn drawings_that_touch_on_two_levels_are_both_shut() {
     let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
     let (home, _) = serve_files(vec![one.clone(), two.clone()]);
     let (run, args) = (Run::new(), one_world());
-    let made = pair(&args, [&one, &two], &home);
-    let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
-    for swapped in [false, true] {
-        let mut entries = made.entries.clone();
-        if swapped {
-            entries.reverse();
-        }
-        let list = list_of(&entries, &home);
-        for levels in [[0, 3], [3, 0]] {
-            let step = |x, z| levels[usize::from(along(x - ax, z - az) > 24.0)];
-            let job = Decisions::default();
-            let area = llbbox();
-            let (count, cells) = placed_on(&run, &list, &job, &args, &made.elements, area, &step);
-            assert_eq!(count, 2);
-            for (i, level) in levels.into_iter().enumerate() {
-                for y in level + 2..=level + 5 {
-                    let shut = rooms(&cells, y);
-                    assert!(shut[i] >= SHUT, "{levels:?}: {shut:?} on layer {y}");
+    for step in [24, 23] {
+        let made = pair_at(&args, [&one, &two], &home, step);
+        let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+        for swapped in [false, true] {
+            let mut entries = made.entries.clone();
+            if swapped {
+                entries.reverse();
+            }
+            let list = list_of(&entries, &home);
+            for levels in [[0, 3], [3, 0]] {
+                let step = |x, z| levels[usize::from(along(x - ax, z - az) > 24.0)];
+                let job = Decisions::default();
+                let area = llbbox();
+                let (count, cells) =
+                    placed_on(&run, &list, &job, &args, &made.elements, area, &step);
+                assert_eq!(count, 2);
+                for (i, level) in levels.into_iter().enumerate() {
+                    for y in level + 2..=level + 5 {
+                        let shut = rooms(&cells, y);
+                        assert!(shut[i] >= SHUT, "{levels:?}: {shut:?} on layer {y}");
+                    }
                 }
             }
         }
@@ -2328,6 +2338,35 @@ fn a_download_that_fails_in_one_piece_leaves_no_half_of_a_pair() {
     let (count, cells) = in_piece(&rich, 0..2);
     assert_eq!(count, 1, "the first is decided");
     assert!((2..=5).all(|y| rooms(&cells, y)[1] >= SHUT));
+}
+
+#[test]
+fn a_piece_without_a_neighbours_file_still_places_what_the_job_decided() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (poor, _) = serve_files(vec![one.clone()]);
+    let (rich, _) = serve_files(vec![one.clone(), two.clone()]);
+    let args = one_world();
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(tmp.path());
+    let in_piece = |home: &str| {
+        let made = pair(&args, [&one, &two], home);
+        let list = list_of(&made.entries, home);
+        let area = llbbox();
+        placed_on(
+            &Run::new(),
+            &list,
+            &job,
+            &args,
+            &made.elements,
+            area,
+            &|_, _| 0,
+        )
+    };
+    assert_eq!(in_piece(&rich).0, 2);
+    let (count, cells) = in_piece(&poor);
+    assert_eq!(count, 1, "the second's own file is not to be had");
+    assert!((2..=5).all(|y| rooms(&cells, y)[0] >= SHUT));
 }
 
 #[test]

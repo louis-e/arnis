@@ -712,17 +712,23 @@ fn a_neighbour_does_not_move_the_steps_of_a_drawing() {
 // Either may be refused, or stand on another level: alone each has all its walls.
 #[test]
 fn each_of_two_turned_together_is_whole_without_the_other() {
+    // Wall to wall, and with one wall drawn by both; the second as high as the first or higher.
+    let cases = [(18, 5, 1), (17, 5, 1), (17, 9, 0), (17, 3, 0)];
     for degrees in ANGLES.into_iter().filter(|d| d % 90.0 != 0.0) {
-        let first = drawn([20, 4, 12], [2, 0, 3], &ring(20, 4, 12));
-        let second = drawn([14, 5, 9], [0, 1, 0], &ring(14, 5, 9));
-        let both = turned_together(vec![(first, (0, 0)), (second, (18, 1))], degrees);
-        for (mut cells, (room, layers)) in both.into_iter().zip([(18 * 10, 4), (12 * 7, 5)]) {
-            // A closed seam may bring it a layer of the other's cellar.
-            assert!((layers..=layers + 1).contains(&cells.size[1]), "{degrees}");
-            cells.voxels.append(&mut cells.shared);
-            let shut = shut_in(&cells);
-            let whole = shut.iter().filter(|&&n| n * 10 >= room * 8).count();
-            assert_eq!(whole, layers as usize, "{degrees}: {shut:?} of {room}");
+        for (at, high, cellar) in cases {
+            let first = drawn([20, 4, 12], [2, 0, 3], &ring(20, 4, 12));
+            let second = drawn([14, high, 9], [0, cellar, 0], &ring(14, high, 9));
+            let both = turned_together(vec![(first, (0, 0)), (second, (at, 1))], degrees);
+            for (mut cells, (room, layers)) in both.into_iter().zip([(18 * 10, 4), (12 * 7, high)])
+            {
+                let case = format!("{degrees}, {at}, {high}");
+                // A closed seam may bring it a layer of the other's cellar.
+                assert!((layers..=layers + 1).contains(&cells.size[1]), "{case}");
+                cells.voxels.append(&mut cells.shared);
+                let shut = shut_in(&cells);
+                let whole = shut.iter().filter(|&&n| n * 10 >= room * 8).count();
+                assert_eq!(whole, layers as usize, "{case}: {shut:?} of {room}");
+            }
         }
     }
 }
