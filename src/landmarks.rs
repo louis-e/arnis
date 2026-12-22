@@ -5181,6 +5181,128 @@ mod tests {
         }
     }
 
+    /// A house of 24 by 14 blocks about its middle, its floor on the ground layer.
+    fn house() -> Vec<u8> {
+        let mut cells: Vec<([i16; 3], &str)> = Vec::new();
+        for (x, z) in (0..24).flat_map(|x| (0..14).map(move |z| (x, z))) {
+            cells.push(([x, 0, z], "minecraft:stone"));
+            if x == 0 || z == 0 || x == 23 || z == 13 {
+                cells.extend((1..4).map(|y| ([x, y, z], "minecraft:bricks")));
+            }
+        }
+        crate::structures::schematic::test_schem([24, 4, 14], &cells)
+    }
+
+    #[test]
+    fn a_drawing_that_turns_freely_lands_on_its_turned_outline() {
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let schem = house();
+        let d = Drawing {
+            origin: [4, 0, 3],
+            turns_freely: true,
+            ..drawing_of(&schem, [24, 4, 14], 0.0, "free")
+        };
+        let flat = |_: i32, _: i32| 0;
+        for rotation in [-33.0f64, -3.1, 3.1, 20.0, 45.0, 70.0] {
+            let args = world_turned(CHELSEA_BBOX, rotation);
+            let (ax, az) = world_anchor(d.lat, d.lon, llbbox, &args).unwrap();
+            let (sin, cos) = rotation.to_radians().sin_cos();
+            let turned = |x: f64, z: f64| {
+                let (a, b) = (x - 4.0, z - 3.0);
+                (
+                    f64::from(ax) + a * cos - b * sin,
+                    f64::from(az) + a * sin + b * cos,
+                )
+            };
+            let corners = [
+                (0.0, 0.0),
+                (23.0, 0.0),
+                (23.0, 13.0),
+                (0.0, 13.0),
+                (0.0, 0.0),
+            ];
+            let node = |&(x, z): &(f64, f64)| {
+                let (x, z) = turned(x, z);
+                crate::osm_parser::ProcessedNode {
+                    id: 0,
+                    tags: HashMap::new().into(),
+                    x: x.round() as i32,
+                    z: z.round() as i32,
+                }
+            };
+            let building = [ProcessedElement::Way(crate::osm_parser::ProcessedWay {
+                id: 7,
+                nodes: corners.iter().map(node).collect(),
+                tags: HashMap::from([("building".to_string(), "yes".to_string())]),
+            })];
+            let judge = |d: &Drawing, ground: &dyn Fn(i32, i32) -> i32| {
+                LandmarkPrescan::default().judge_drawing(d, &building, llbbox, &args, Some(ground))
+            };
+            let bound = Drawing {
+                turns_freely: false,
+                ..d
+            };
+            assert_eq!(
+                judge(&bound, &flat).err().as_deref(),
+                Some("it is drawn for another turn of the world")
+            );
+            let ready = judge(&d, &flat).unwrap();
+            let mut landmarks = LandmarkPrescan::default();
+            landmarks.add_drawing(ready);
+            // Every column of it lies within two blocks of the turned house.
+            let masks = landmarks.drawn_masks(&args);
+            let (mut on, mut off) = (0, 0);
+            for (x, z) in (-40..=40).flat_map(|a| (-40..=40).map(move |b| (ax + a, az + b))) {
+                if !masks[0].contains(x, z) {
+                    continue;
+                }
+                let (a, b) = (f64::from(x - ax), f64::from(z - az));
+                let (mx, mz) = (a * cos + b * sin + 4.0, b * cos - a * sin + 3.0);
+                let near = (-3.0..=26.0).contains(&mx) && (-3.0..=16.0).contains(&mz);
+                (on, off) = (on + i32::from(near), off + i32::from(!near));
+            }
+            assert!(on >= 26 * 16 && off == 0, "{rotation}: {on} on, {off} off");
+            // Its ground is judged where it stands now, by the same rules.
+            let slope =
+                |x: i32, z: i32| ((f64::from(x - ax) * cos + f64::from(z - az) * sin) / 3.0) as i32;
+            assert_eq!(
+                judge(&d, &slope).err().as_deref(),
+                Some("the ground under it is too uneven"),
+                "{rotation}"
+            );
+            let level = Drawing {
+                levelled: true,
+                ..d
+            };
+            assert!(judge(&level, &slope).is_ok(), "{rotation}");
+        }
+    }
+
+    // Within the tolerance a drawing that turns freely goes in as one that does not.
+    #[test]
+    fn a_drawing_that_turns_freely_is_not_moved_near_a_quarter_turn() {
+        let (schem, size, _) = turnable();
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        for off in [-3.0, 0.0, 2.9, 90.0, 181.5] {
+            let args = world_turned(CHELSEA_BBOX, -29.0 + off);
+            let laid = |turns_freely: bool| {
+                let d = Drawing {
+                    turns_freely,
+                    ..drawing_of(&schem, size, -29.0, "near")
+                };
+                let ready = judged(&d, &args, llbbox).unwrap();
+                assert!(ready.run.free.is_none(), "{off}");
+                (
+                    ready.key(),
+                    ready.file_key(),
+                    ready.run.footing,
+                    ready.run.columns,
+                )
+            };
+            assert_eq!(laid(true), laid(false), "{off}");
+        }
+    }
+
     #[test]
     fn a_drawing_is_left_out_for_what_it_names_its_size_its_turn_and_its_ground() {
         let (schem, size, _) = turnable();

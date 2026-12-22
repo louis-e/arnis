@@ -359,6 +359,28 @@ fn a_drawing_that_does_not_hold_is_left_out_and_the_values_stand() {
 }
 
 #[test]
+fn a_drawing_turns_freely_only_where_its_entry_says_so() {
+    let read_with = |extra: &str| {
+        let list = read(&[entry("Q1", 1, &drawing(extra))]);
+        assert!(list.notes.is_empty(), "{:?}", list.notes);
+        list.entries[0].drawing.clone().unwrap()
+    };
+    let free = read_with(r#", "turns": "any""#);
+    assert!(free.turns_freely && free.fits(0.0) && free.fits(-71.83));
+    // Absent, or in a word of a later build: as before, near a quarter turn from its own turn.
+    for extra in [
+        "",
+        r#", "turns": "halves""#,
+        r#", "turns": true"#,
+        r#", "turns": null"#,
+    ] {
+        let bound = read_with(extra);
+        assert!(!bound.turns_freely, "{extra}");
+        assert!(bound.fits(18.17) && !bound.fits(0.0), "{extra}");
+    }
+}
+
+#[test]
 fn a_square_of_another_format_of_no_time_or_no_square_reads_as_none() {
     for (raw, why) in [
         (

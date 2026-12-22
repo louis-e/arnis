@@ -961,6 +961,36 @@ fn the_drawing_where_its_turn_fits_else_the_relief_else_the_values() {
 }
 
 #[test]
+fn a_drawing_that_turns_freely_goes_before_the_relief_at_any_turn() {
+    let _floor = floor();
+    let (schem, relief) = (floor_drawing(), front_relief(11.0));
+    let (home, _) = serve_any(vec![schem.clone(), relief.clone()]);
+    for (way, rotation) in [(8_811, TURN), (8_812, TURN + 20.0), (8_813, TURN - 44.0)] {
+        let entry = relieved_json("Q1", way, Some(&schem), &relief, &home);
+        let turn = format!(r#""turn": {TURN}"#);
+        let entry = entry.replace(&turn, &format!(r#"{turn}, "turns": "any""#));
+        let list = list_of(&[entry], &home);
+        let args = world_turned(rotation);
+        let elements = [outlined(way, &args, Some("Q1"))];
+        let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        assert_eq!(landmarks.placement_count(), 1, "{rotation}");
+        assert_eq!((relief::plan_for(way).is_some(), held), (false, vec![]));
+    }
+}
+
+#[test]
+fn a_moved_drawings_line_says_how_far() {
+    for (degrees, said) in [
+        (20.0, ", turned 20 degrees"),
+        (-33.02, ", turned -33 degrees"),
+        (45.25, ", turned 45.3 degrees"),
+        (200.0, ", turned -160 degrees"),
+    ] {
+        assert_eq!(turned_by(degrees), said);
+    }
+}
+
+#[test]
 fn a_relief_that_does_not_hold_leaves_the_building_to_its_values() {
     let _floor = floor();
     let (good, long) = (front_relief(11.0), front_relief(20.0));
