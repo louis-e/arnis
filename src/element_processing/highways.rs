@@ -416,6 +416,9 @@ fn level_profile(smooth: &[f64], pins: &[Option<i32>]) -> Vec<i32> {
 /// consistently across the file.
 const DEFAULT_ROAD_MIX: &[Block] = &[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA];
 
+/// A street laid in setts or cobbles.
+const SETTS: &[Block] = &[COBBLESTONE];
+
 /// Bare earth for a road under construction, whatever its final surface.
 const CONSTRUCTION_BED: &[Block] = &[COARSE_DIRT, GRAVEL, DIRT];
 
@@ -564,7 +567,7 @@ pub(crate) fn surface_palette(
         return blocks;
     }
     match highway_type {
-        "footway" | "pedestrian" | "steps" => &[GRAY_CONCRETE],
+        "footway" | "steps" => &[GRAY_CONCRETE],
         "path" | "bridleway" => &[DIRT_PATH],
         // Sand trap for runaway vehicles.
         "escape" => &[SAND],
@@ -579,7 +582,7 @@ pub(crate) fn surface_palette(
 pub(crate) const SIDEWALK_PAVING: &[Block] = &[LIGHT_GRAY_CONCRETE_POWDER, ANDESITE, SMOOTH_STONE];
 
 /// A cell of a way's surface; pavements take `pavement_block`, the rest the palette's scatter.
-fn paving_block(x: i32, z: i32, block_types: &[Block]) -> Block {
+pub(crate) fn paving_block(x: i32, z: i32, block_types: &[Block]) -> Block {
     if block_types == SIDEWALK_PAVING {
         crate::ground_generation::pavement_block(x, z)
     } else {
@@ -659,17 +662,33 @@ fn car_free_paving(highway_type: &str, tags: &HashMap<String, String>) -> Option
     })
 }
 
+/// The paving of a square with a mapped surface.
+pub(crate) fn square_paving(surface: &str) -> Option<&'static [Block]> {
+    if surface == "sett" {
+        return Some(SETTS);
+    }
+    match hard_surface(surface) {
+        Some(HardSurface::Paving) => Some(SIDEWALK_PAVING),
+        Some(HardSurface::Asphalt) => Some(PATH_ASPHALT),
+        None => get_blocks_for_surface(surface),
+    }
+}
+
 /// A hard-surfaced footway, pedestrian street or square never takes the road's asphalt mix,
-/// or it reads as part of the road: paving is light grey, asphalt a darker grey.
+/// or it reads as part of the road: paving is light grey, sett cobbled, asphalt a path's.
 fn pedestrian_paving(tags: &HashMap<String, String>) -> Option<&'static [Block]> {
     if !is_pedestrian_way_tags(tags) {
         return None;
     }
-    // A sidewalk with no surface tagged is paved, as nearly all are, not the grey concrete
-    // close to the road's asphalt beside it.
-    let surface = match tags.get("surface") {
-        Some(surface) => surface.as_str(),
-        None if tags.get("footway").map(String::as_str) == Some("sidewalk") => "paved",
+    let tag = |k: &str| tags.get(k).map(String::as_str);
+    let square = tag("highway") == Some("pedestrian") || tag("area") == Some("yes");
+    // A sidewalk or pedestrian street with no surface tagged is paved, as nearly all are.
+    let surface = match tag("surface") {
+        Some(surface) if square => return square_paving(surface),
+        Some(surface) => surface,
+        None if tag("footway") == Some("sidewalk") || tag("highway") == Some("pedestrian") => {
+            "paved"
+        }
         None => return None,
     };
     Some(match hard_surface(surface)? {
@@ -2532,6 +2551,8 @@ fn generate_highways_internal(
                 Some("sidewalk" | "crossing")
             );
 
+            let walks_over = is_walkway(highway_type) && highway_type != "pedestrian";
+
             // Canonical width (shared with prescan/bridge consumers).
             let block_range = highway_block_range(highway_type, &way.tags, scale_factor);
             // The lanes the paint divides, inside any parking rows.
@@ -3134,6 +3155,20 @@ fn generate_highways_internal(
                                         PARKING_ROW_PROTECTED_SURFACES
                                     } else if is_sidewalk && !editor.on_carriageway(set_x, set_z) {
                                         sidewalk_protect
+                                    } else if walks_over
+                                        && on_street
+                                        && editor.get_block_absolute(
+                                            set_x,
+                                            if use_absolute_y {
+                                                cell_y
+                                            } else {
+                                                editor.get_absolute_y(set_x, cell_y, set_z)
+                                            },
+                                            set_z,
+                                        ) == Some(COBBLESTONE)
+                                    {
+                                        // A cobbled street keeps its setts under a crossing.
+                                        SETTS
                                     } else {
                                         surface_protect
                                     };
@@ -4275,6 +4310,13 @@ pub(crate) fn lane_marking_count(highway_type: &str, tags: &HashMap<String, Stri
     }
     let painted = tags.get("lane_markings").map(String::as_str);
     if painted == Some("no") || (highway_type == "raceway" && painted != Some("yes")) {
+        return 1;
+    }
+    // Setts are hardly ever painted.
+    let setts = tags
+        .get("surface")
+        .is_some_and(|s| get_blocks_for_surface(s) == Some(SETTS));
+    if setts && painted != Some("yes") {
         return 1;
     }
     let lanes = tags
@@ -6975,11 +7017,12 @@ mod tests {
                 &[("footway", "sidewalk"), ("surface", "asphalt")][..],
                 &[POLISHED_ANDESITE][..],
             ),
-            // A pedestrian street keeps its grey: some are a former road's whole width.
-            ("pedestrian", &[("surface", "asphalt")], &[GRAY_CONCRETE]),
-            ("pedestrian", &[], &[GRAY_CONCRETE]),
+            ("pedestrian", &[("surface", "asphalt")], PATH_ASPHALT),
+            ("pedestrian", &[], SIDEWALK_PAVING),
+            ("residential", &[("surface", "sett")], &[COBBLESTONE]),
             ("footway", &[("surface", "paved")], SIDEWALK_PAVING),
-            ("pedestrian", &[("surface", "sett")], SIDEWALK_PAVING),
+            ("pedestrian", &[("surface", "sett")], &[COBBLESTONE]),
+            ("footway", &[("surface", "sett")], SIDEWALK_PAVING),
             // A footway or steps with no surface tagged are asphalt, as a park's paths are.
             ("footway", &[], &[POLISHED_ANDESITE]),
             ("steps", &[], &[POLISHED_ANDESITE]),

@@ -5,6 +5,7 @@ use crate::element_processing::bridges::BridgeSurfaceMap;
 use crate::element_processing::bush::{place_bush, BushKind};
 use crate::element_processing::construction_site;
 use crate::element_processing::field_texture::{self, place_cover, FieldLayout, Plot};
+use crate::element_processing::highways;
 use crate::element_processing::tree::{Tree, TreeType};
 use crate::floodfill_cache::{
     in_hole, without_holes, BuildingFootprintBitmap, FloodFillCache, Holes, InnerRings,
@@ -671,12 +672,18 @@ pub fn generate_place(
         _ => return,
     };
 
+    let paving = element
+        .tags
+        .get("surface")
+        .and_then(|s| highways::square_paving(s));
+
     // Get the area using flood fill cache
     let floor_area = flood_fill_cache.get_or_compute(element, args.timeout.as_ref());
 
     // Place ground blocks
     for &(x, z) in floor_area.iter() {
-        editor.set_block(block_type, x, 0, z, None, None);
+        let block = paving.map_or(block_type, |p| highways::paving_block(x, z, p));
+        editor.set_block(block, x, 0, z, None, None);
     }
 }
 

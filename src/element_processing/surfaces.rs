@@ -72,12 +72,12 @@ pub fn get_blocks_for_surface(surface_type: &str) -> Option<&'static [Block]> {
         "dirt" | "ground" | "earth" | "soil" | "unpaved" => Some(&[DIRT]),
         "mud" => Some(&[MUD]),
         "mulch" | "woodchips" => Some(&[PODZOL]),
-        "pebblestone" | "cobblestone" | "unhewn_cobblestone" | "stepping_stones" => {
+        "sett" | "pebblestone" | "cobblestone" | "unhewn_cobblestone" | "stepping_stones" => {
             Some(&[COBBLESTONE])
         }
         "stone" | "rock" => Some(&[STONE]),
         "ice" => Some(&[PACKED_ICE]),
-        // Paving-stones, sett and poured concrete roads render with the
+        // Paving-stones and poured concrete roads render with the
         // same asphalt mix as `surface=asphalt`. Using the mix directly
         // (rather than a palette that also includes stone_bricks /
         // light_gray_concrete) is what guarantees these surfaces never
@@ -86,8 +86,8 @@ pub fn get_blocks_for_surface(surface_type: &str) -> Option<&'static [Block]> {
         // protects the asphalt mix, so overlap resolves cleanly. `paved`,
         // `concrete:*`, `cement`, `chipseal` and `bitmac` are all hard road
         // surfaces and share the mix for the same reason.
-        "paving_stones" | "sett" | "paved" | "cement" | "chipseal" | "bitmac"
-        | "concrete:plates" | "concrete:lanes" => Some(&[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA]),
+        "paving_stones" | "paved" | "cement" | "chipseal" | "bitmac" | "concrete:plates"
+        | "concrete:lanes" => Some(&[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA]),
         "bricks" | "brick" => Some(&[BRICK]),
         "metal" => Some(&[IRON_BLOCK]),
         "wood" => Some(&[OAK_PLANKS]),
