@@ -18,7 +18,7 @@ pub(crate) use whole::{keep as keep_whole, listed_in_piece};
 use crate::args::Args;
 use crate::building_values::Record;
 use crate::coordinate_system::geographic::LLBBox;
-use crate::osm_parser::OsmData;
+use crate::osm_parser::{keeps_members_whole, OsmData};
 use std::collections::BTreeSet;
 
 /// Whether this run reads the entries: with 3D models on, where it builds buildings on Earth.
@@ -64,20 +64,41 @@ fn has_room(d: &list::Drawing, args: &Args) -> bool {
     crate::landmarks::cut_allowed(height - room, height)
 }
 
-/// Where `area` counts the height of a drawing at (`lat`, `lon`): at its edge for one that only reaches in.
-fn counted_at(d: &list::Drawing, (lat, lon): (f64, f64), area: Option<&LLBBox>) -> (f64, f64) {
-    let Some(area) = area else {
-        return (lat, lon);
-    };
+/// Where a drawing at (`lat`, `lon`) counts in `area`: at its anchor or the edge nearest to it, and
+/// nowhere if it cannot be placed. Its building ends `pad` past the edge unless it is held `whole`.
+fn counted_at(
+    d: &list::Drawing,
+    (lat, lon): (f64, f64),
+    area: &LLBBox,
+    pad: i32,
+    whole: bool,
+) -> Option<(f64, f64)> {
+    use crate::landmarks::{FAR_FROM_BUILDING, MOST_BEYOND_PERCENT, NEAR_BUILDING};
     let (lo, hi) = (area.min(), area.max());
-    let near = (lat.clamp(lo.lat(), hi.lat()), lon.clamp(lo.lng(), hi.lng()));
-    let k = 111_320.0;
-    let off = ((near.0 - lat) * k).hypot((near.1 - lon) * k * lat.to_radians().cos());
-    let far = |axis: usize| d.origin[axis].max(d.size[axis] - d.origin[axis]);
-    match off <= f64::from(far(0)).hypot(f64::from(far(2))) {
-        true => near,
-        false => (lat, lon),
-    }
+    let k = 111_195.0;
+    let kx = k * lat.to_radians().cos();
+    let (west, east) = ((lo.lng() - lon) * kx, (hi.lng() - lon) * kx);
+    let (north, south) = ((lat - hi.lat()) * k, (lat - lo.lat()) * k);
+    // Its cells as they lie on the map, the turn of the world it was drawn in taken back.
+    let (sin, cos) = d.turn.to_radians().sin_cos();
+    let past = |x: i32, z: i32| {
+        let (x, z) = (f64::from(x - d.origin[0]), f64::from(z - d.origin[2]));
+        let (x, z) = (x * cos + z * sin, z * cos - x * sin);
+        (west - x).max(x - east).max(north - z).max(z - south)
+    };
+    let step = (d.size[0].max(d.size[2]) / 64).max(1) as usize;
+    let cells: Vec<f64> = (0..d.size[0])
+        .step_by(step)
+        .flat_map(|x| (0..d.size[2]).step_by(step).map(move |z| past(x, z)))
+        .collect();
+    let beyond = |most: i32| {
+        let over = cells.iter().filter(|&&p| p > f64::from(most + pad));
+        over.count()
+    };
+    let near = beyond(FAR_FROM_BUILDING) == 0
+        && beyond(NEAR_BUILDING) * 100 <= cells.len() * MOST_BEYOND_PERCENT;
+    (cells.iter().any(|&p| p <= 0.0) && (whole || near))
+        .then(|| (lat.clamp(lo.lat(), hi.lat()), lon.clamp(lo.lng(), hi.lng())))
 }
 
 /// The drawings this world may take, each as high as it stands, for the build height.
@@ -94,6 +115,15 @@ pub fn tall_models_in(
     if list.entries.is_empty() {
         return Vec::new();
     }
+    // The area's edge cuts a building's ways, not the members of its multipolygon.
+    let held_whole = |entry: &list::Entry| {
+        data.elements().iter().any(|e| {
+            e.r#type == "relation"
+                && entry.replaces.contains(&("relation", e.id))
+                && e.tags.as_ref().is_some_and(keeps_members_whole)
+        })
+    };
+    let pad = crate::projection::ProjectionSpec::from_args(args).clip_pad;
     let entries = present(&list, data).into_iter().map(|i| &list.entries[i]);
     entries
         .filter_map(|e| Some((e, e.drawing.as_ref()?)))
@@ -101,14 +131,17 @@ pub fn tall_models_in(
         .filter(|(_, d)| {
             rotation.is_none_or(|r| crate::landmarks::quarter_turns(d.turn, r).is_some())
         })
-        .map(|(e, d)| {
-            let (lat, lon) = counted_at(d, (e.lat, e.lon), args.bbox.as_ref());
-            crate::elevation::TallModel {
+        .filter_map(|(e, d)| {
+            let (lat, lon) = match &args.bbox {
+                Some(area) => counted_at(d, (e.lat, e.lon), area, pad, held_whole(e))?,
+                None => (e.lat, e.lon),
+            };
+            Some(crate::elevation::TallModel {
                 lat,
                 lon,
                 // One that stands level may stand this much over the ground at its anchor.
                 height_m: f64::from(d.size[1] - d.origin[1] + lift(d)),
-            }
+            })
         })
         .collect()
 }

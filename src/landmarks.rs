@@ -2449,8 +2449,8 @@ pub(crate) const MAX_LEVELLED_SPREAD: i32 = 16;
 /// Most footing columns the ground is read at.
 const FOOTING_SAMPLES: usize = 512;
 /// Percent of drawn columns that may lie past the building's box widened by `NEAR_BUILDING`.
-const MOST_BEYOND_PERCENT: usize = 15;
-const NEAR_BUILDING: i32 = 6;
+pub(crate) const MOST_BEYOND_PERCENT: usize = 15;
+pub(crate) const NEAR_BUILDING: i32 = 6;
 /// No drawn column lies farther from the building's box.
 pub(crate) const FAR_FROM_BUILDING: i32 = 24;
 

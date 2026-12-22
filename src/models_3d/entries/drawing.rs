@@ -120,6 +120,9 @@ const UNFIT: [&str; 3] = [
     "it is drawn for another turn of the world",
 ];
 
+/// Why a piece leaves out what its job left out.
+const ELSEWHERE: &str = "another piece of this world left it out";
+
 /// Why an entry gives way to one of the app's own landmarks.
 const BUILT_IN: &str = "a landmark built into the app stands there";
 
@@ -332,6 +335,11 @@ fn prescan_with(
             .map(|r| lay_relief(entry, r, job, fetches.relief, world, &on));
         // Its line is said when the generator lays it, not for a building it does not build.
         if let Some(Ok(())) = &relieved {
+            // Why the relief stands in for the drawing, unless this world is none for it.
+            let why = why.filter(|w| !UNFIT.contains(&w.as_str()) && w != ELSEWHERE);
+            if let Some(why) = why {
+                say(format!("  Left the drawing of {name} out: {}", shown(&why)));
+            }
             out.held.extend(keys);
             continue;
         }
@@ -460,11 +468,10 @@ fn draw(
             return Err(landmarks::BEYOND_TABLE.to_string());
         }
     }
-    let elsewhere = "another piece of this world left it out";
     let key = format!("entry/{}", entry.id);
     let decided = job.get_with_base(&key);
     if decided.is_some_and(|d| !d.0) {
-        return Err(elsewhere.to_string());
+        return Err(ELSEWHERE.to_string());
     }
     let judge = |landmarks: &LandmarkPrescan, ground: Option<&dyn Fn(i32, i32) -> i32>| {
         judge(entry, drawing, fetch, world, &on.all, landmarks, ground)
@@ -482,7 +489,7 @@ fn draw(
         base = stood;
         match (placed, ready.is_ok()) {
             (true, false) => ready = judge(landmarks, None),
-            (false, true) => return Err(elsewhere.to_string()),
+            (false, true) => return Err(ELSEWHERE.to_string()),
             _ => {}
         }
     }
@@ -617,11 +624,10 @@ fn lay_relief(
         ));
     }
     // Past the world's own checks the first piece to judge decides for every piece.
-    let elsewhere = "another piece of this world left it out";
     let key = format!("relief/{}", entry.id);
     let decided = job.get(&key);
     if decided == Some(false) {
-        return Err(elsewhere.to_string());
+        return Err(ELSEWHERE.to_string());
     }
     let rings = rings_of(on, world);
     let judge = |ground: Option<&dyn Fn(i32, i32) -> i32>| -> Result<(Option<u64>, Plan), String> {
@@ -663,7 +669,7 @@ fn lay_relief(
                 laid_by_job = true;
                 ready = judge(None);
             }
-            (false, true) => return Err(elsewhere.to_string()),
+            (false, true) => return Err(ELSEWHERE.to_string()),
             _ => {}
         }
     }

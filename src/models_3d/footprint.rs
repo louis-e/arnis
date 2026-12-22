@@ -262,8 +262,8 @@ impl Standing {
     }
 }
 
-/// The columns of `drawn` in which `element` keeps its walls, with the strips of its rooms a
-/// column deep right behind them; none where most of it is drawn over.
+/// The columns of `drawn` in which `element` keeps its walls, and a room column where only it lies
+/// between such a wall and a room not drawn over; none where most of it is drawn over.
 pub(crate) fn walls_among(
     element: &ProcessedElement,
     drawn: &HashSet<(i32, i32)>,
@@ -271,32 +271,19 @@ pub(crate) fn walls_among(
     let Some(own) = Standing::of(element) else {
         return Vec::new();
     };
-    let mut kept: Vec<(i32, i32)> = own.walls.intersection(drawn).copied().collect();
-    let room = |c: &(i32, i32)| own.holds(*c) && !own.walls.contains(c);
-    let mut rooms: HashSet<(i32, i32)> = drawn.iter().copied().filter(room).collect();
-    if 2.0 * (kept.len() + rooms.len()) as f64 >= own.area.size {
+    let hit: Vec<(i32, i32)> = drawn.iter().copied().filter(|&c| own.holds(c)).collect();
+    if 2.0 * hit.len() as f64 >= own.area.size {
         return Vec::new();
     }
-    let by_wall = |&(x, z): &(i32, i32)| {
-        let mut round = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (x + a, z + b)));
-        round.any(|c| own.walls.contains(&c))
+    let wall = |c: (i32, i32)| own.walls.contains(&c);
+    let shut = |(x, z): (i32, i32)| {
+        [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
+            let (before, behind) = ((x - dx, z - dz), (x + dx, z + dz));
+            let kept = wall(before) && drawn.contains(&before);
+            kept && !drawn.contains(&behind) && !wall(behind) && own.holds(behind)
+        })
     };
-    // A deeper patch lies open on the drawing's side of the wall, so it goes whole.
-    while let Some(&first) = rooms.iter().next() {
-        rooms.remove(&first);
-        let mut patch = vec![first];
-        let mut at = 0;
-        while let Some(&(x, z)) = patch.get(at) {
-            at += 1;
-            for c in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
-                patch.extend(rooms.take(&c));
-            }
-        }
-        if patch.iter().all(by_wall) {
-            kept.append(&mut patch);
-        }
-    }
-    kept
+    hit.into_iter().filter(|&c| wall(c) || shut(c)).collect()
 }
 
 /// The ground of the buildings a drawing replaces, their courtyards left out.
@@ -321,7 +308,7 @@ pub(crate) fn line_tag(nodes: &[ProcessedNode]) -> (String, String) {
     (LINE_TAG.to_string(), points.join(" "))
 }
 
-/// An element's nodes, as mapped where the parser left them, a closed line's first one once.
+/// An element's nodes, as mapped where the parser left them for a cut way; a closed line's first one once.
 pub(crate) fn line_of(element: &ProcessedElement) -> Vec<(i32, i32)> {
     let point = |p: &str| {
         let (x, z) = p.split_once(',')?;
@@ -537,6 +524,11 @@ pub(crate) mod tests {
         assert!(reached.iter().all(wall));
         // A column deep the room lies behind the wall and stays shut.
         assert_eq!(kept(19, 60).len(), 17 + 2 + 15);
+        // A wing two blocks deep in the drawing between its walls, entered five deep: walls alone.
+        let wing = [(15, 6), (60, 6), (60, 9), (15, 9)];
+        let kept_wing = walls_among(&ring(1, &wing, HOUSE), &drawn);
+        assert_eq!(kept_wing.len(), 4 + 5 + 5);
+        assert!(kept_wing.iter().all(|c| c.0 == 15 || c.1 == 6 || c.1 == 9));
         assert!(kept(21, 60).is_empty(), "it does not touch");
         assert!(kept(4, 22).is_empty(), "it is drawn over");
     }

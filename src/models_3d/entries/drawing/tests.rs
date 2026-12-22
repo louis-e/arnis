@@ -973,6 +973,32 @@ fn the_drawing_where_its_turn_fits_else_the_relief_else_the_values() {
 }
 
 #[test]
+fn a_relief_laid_for_a_drawing_the_ceiling_keeps_out_says_why() {
+    let _floor = floor();
+    let (schem, relief) = (floor_drawing(), front_relief(11.0));
+    let (home, _) = serve_any(vec![schem.clone(), relief.clone()]);
+    let args = world_turned(TURN);
+    let laid = |id: &str, way: u64, ground: i32| {
+        let list = list_of(
+            &[relieved_json(id, way, Some(&schem), &relief, &home)],
+            &home,
+        );
+        let elements = [outlined(way, &args, Some(id))];
+        let none = Decisions::default();
+        let (landmarks, _) = Run::new().prescan_on(&list, &none, &args, &elements, &|_, _| ground);
+        let why = "it reaches Y 320 and this world ends at Y 319";
+        let said = !say(format!("  Left the drawing of {id} out: {why}"));
+        (
+            landmarks.placement_count(),
+            relief::plan_for(way).is_some(),
+            said,
+        )
+    };
+    assert_eq!(laid("Q906401", 8_811, 0), (1, false, false));
+    assert_eq!(laid("Q906402", 8_812, 318), (0, true, true));
+}
+
+#[test]
 fn a_relief_that_does_not_hold_leaves_the_building_to_its_values() {
     let _floor = floor();
     let (good, long) = (front_relief(11.0), front_relief(20.0));
@@ -2384,23 +2410,96 @@ fn a_railing_a_piece_cuts_goes_or_stays_in_every_piece() {
     assert_eq!(gone(railing), [true, false, true]);
 }
 
-// The height fit counts only what stands in the area, so a drawing reaching in counts at its edge.
+// A drawing counts for the build height just where it is placed: the area's edge cuts its building.
 #[test]
-fn a_drawing_anchored_outside_the_area_counts_where_it_reaches_in() {
-    let schem = tower(557);
-    let home = "https://example.org/";
-    let entry = entry_json("Q1", 7, &schem, home).replace("[3, 2, 3]", "[60, 557, 60]");
-    let list = list_of(&[entry], home);
-    let drawing = list.entries[0].drawing.as_ref().unwrap();
+fn a_drawing_anchored_outside_the_area_counts_only_where_it_can_be_placed() {
+    let _floor = floor();
+    let size = [60, 2, 60];
+    let schem = floor_of(size, (0..60).flat_map(|x| (0..60).map(move |z| (x, z))));
+    let (home, _) = serve_files(vec![schem.clone()]);
     let area = llbbox();
-    let metre = 1.0 / 111_320.0;
-    let counted = |lat: f64| {
-        let at = crate::models_3d::entries::counted_at(drawing, (lat, LON), Some(&area));
-        crate::elevation::peaks::inside(&area, at.0, at.1)
-    };
     let edge = area.max().lat();
-    assert!(counted(LAT) && counted(edge + 40.0 * metre));
-    assert!(!counted(edge + 200.0 * metre), "it does not reach in");
+    let args = world_turned(0.0);
+    // It lies south of its anchor, which stands `out` metres north of the area.
+    let run = |out: i32| {
+        let lat = edge + f64::from(out) / 111_195.0;
+        let entry = entry_with(&[("way", 7)], Some((&schem, size, [0, 0, 0])), None, &home)
+            .replace(&format!("\"turn\": {TURN}"), "\"turn\": 0")
+            .replace(&format!("\"lat\": {LAT}"), &format!("\"lat\": {lat}"));
+        let list = list_of(&[entry], &home);
+        let d = list.entries[0].drawing.as_ref().unwrap();
+        let at = |whole| crate::models_3d::entries::counted_at(d, (lat, LON), &area, 0, whole);
+        let inside = |at: Option<(f64, f64)>| {
+            at.is_some_and(|at| crate::elevation::peaks::inside(&area, at.0, at.1))
+        };
+        let (x, z) = landmarks::world_anchor(lat, LON, area, &args).unwrap();
+        let cut = rect_way(7, x, z + out, x + 59, z + 59, &[("building", "yes")]);
+        let elements: Vec<_> = (out < 60)
+            .then_some(ProcessedElement::Way(cut))
+            .into_iter()
+            .collect();
+        let none = Decisions::default();
+        let (placed, _) = Run::new().prescan(&list, &none, &args, &elements);
+        (
+            placed.placement_count(),
+            inside(at(false)),
+            inside(at(true)),
+        )
+    };
+    assert_eq!(run(12), (1, true, true), "placed");
+    assert_eq!(
+        run(18),
+        (0, false, true),
+        "a fifth of it too far over the edge"
+    );
+    assert_eq!(
+        run(40),
+        (0, false, true),
+        "farther over it than a drawing may lie"
+    );
+    assert_eq!(run(90), (0, false, false), "wholly outside");
+}
+
+// The same at the turn the drawing was made in: its cells are turned back onto the map.
+#[test]
+fn a_turned_drawing_counts_by_where_its_cells_lie_on_the_map() {
+    let home = "https://example.org/";
+    let schem = house("minecraft:glass");
+    let entry = |turn: f64| {
+        let entry = entry_json("Q1", 7, &schem, home).replace("[3, 2, 3]", "[60, 2, 60]");
+        let turned = format!("\"turn\": {turn}");
+        list_of(
+            &[entry.replace(&format!("\"turn\": {TURN}"), &turned)],
+            home,
+        )
+    };
+    let area = llbbox();
+    let counts = |turn: f64, lat: f64, lon: f64| {
+        let list = entry(turn);
+        let d = list.entries[0].drawing.as_ref().unwrap();
+        crate::models_3d::entries::counted_at(d, (lat, lon), &area, 0, true).is_some()
+    };
+    // Drawn east and south of its anchor; in a world turned a quarter those are other sides.
+    let (north, west) = (area.max().lat() + 0.0001, area.min().lng() - 0.0002);
+    assert!(counts(0.0, north, LON) && counts(0.0, LAT, west));
+    let world = |turn: f64, lat: f64, lon: f64| {
+        let args = world_turned(turn);
+        let (x, z) = landmarks::world_anchor(lat, lon, area, &args).unwrap();
+        let of = |lat, lon| landmarks::world_anchor(lat, lon, area, &args).unwrap();
+        let (a, b) = (area.min(), area.max());
+        let (p, q) = (of(a.lat(), a.lng()), of(b.lat(), b.lng()));
+        let (xs, zs) = ((p.0.min(q.0), p.0.max(q.0)), (p.1.min(q.1), p.1.max(q.1)));
+        x <= xs.1 && x + 59 >= xs.0 && z <= zs.1 && z + 59 >= zs.0
+    };
+    for turn in [0.0, 90.0, 180.0, -90.0] {
+        for (lat, lon) in [(north, LON), (LAT, west)] {
+            assert_eq!(
+                counts(turn, lat, lon),
+                world(turn, lat, lon),
+                "{turn} {lat} {lon}"
+            );
+        }
+    }
 }
 
 #[test]
