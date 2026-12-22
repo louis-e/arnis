@@ -1499,6 +1499,13 @@ pub fn parse_osm_data(
         let model = projection.model_footprints
             && (cut_building || tags.contains_key("wikidata") || tags.contains_key("3dmr"));
         let whole = (field || model).then(|| nodes.clone());
+        // Every piece decides by the same nodes whether it stands on a building.
+        let railing = projection.model_footprints
+            && crate::landmarks::stands_on_a_roof(&tags)
+            && nodes
+                .iter()
+                .any(|n| !clip_bbox.contains(&XZPoint::new(n.x, n.z)));
+        let railing = railing.then(|| crate::models_3d::footprint::line_tag(&nodes));
         if tags.get("service").map(String::as_str) == Some("parking_aisle")
             && tags.contains_key("highway")
         {
@@ -1561,6 +1568,7 @@ pub fn parse_osm_data(
             nodes: clipped_nodes,
         };
         processed.tags.extend(piste_along);
+        processed.tags.extend(railing);
         if let Some(whole) = whole {
             if field {
                 let frame = crate::element_processing::field_texture::frame_tag(&whole);

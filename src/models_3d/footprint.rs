@@ -235,32 +235,15 @@ fn count_steps(_: usize) {}
 #[cfg(test)]
 use tests::count_steps;
 
-/// The ground of the buildings a drawing replaces, their courtyards left out.
-pub(crate) struct Grounds(Vec<Area>);
-
-impl Grounds {
-    pub fn of(replaced: &[&ProcessedElement]) -> Self {
-        let area = |e: &&ProcessedElement| {
-            let (outers, inners) = rings_of(e)?;
-            Area::of(&outers, &inners)
-        };
-        Self(replaced.iter().filter_map(area).collect())
-    }
-
-    pub fn holds(&self, (x, z): (i32, i32)) -> bool {
-        self.0.iter().any(|a| a.holds(f64::from(x) + 0.5, z))
-    }
-}
-
-/// The columns a building stands in: those its walls run through and those they enclose.
-pub(crate) struct Standing {
+/// The columns of a building: those its walls run through and those they enclose.
+struct Standing {
     walls: HashSet<(i32, i32)>,
     area: Area,
 }
 
 impl Standing {
     /// `None` when its outline is not known whole.
-    pub fn of(element: &ProcessedElement) -> Option<Self> {
+    fn of(element: &ProcessedElement) -> Option<Self> {
         let (outers, inners) = rings_of(element)?;
         let area = Area::of(&outers, &inners)?;
         let mut walls = HashSet::new();
@@ -274,21 +257,68 @@ impl Standing {
         Some(Self { walls, area })
     }
 
-    /// Its part of the columns `drawn` where it goes on beside them: its walls and the two
-    /// columns behind, none of them where most of it is drawn over.
-    pub fn beside(&self, drawn: &HashSet<(i32, i32)>) -> Vec<(i32, i32)> {
-        let inside = |(x, z): (i32, i32)| self.area.holds(f64::from(x) + 0.5, z);
-        let own = |c: &(i32, i32)| self.walls.contains(c) || inside(*c);
-        let hit: Vec<(i32, i32)> = drawn.iter().copied().filter(own).collect();
-        if 2.0 * hit.len() as f64 >= self.area.size {
-            return Vec::new();
-        }
-        let goes_on = |&(x, z): &(i32, i32)| {
-            let mut near = (-2..=2).flat_map(|dx| (-2..=2).map(move |dz| (x + dx, z + dz)));
-            near.any(|c| !drawn.contains(&c) && inside(c))
-        };
-        hit.into_iter().filter(goes_on).collect()
+    fn holds(&self, (x, z): (i32, i32)) -> bool {
+        self.walls.contains(&(x, z)) || self.area.holds(f64::from(x) + 0.5, z)
     }
+}
+
+/// The columns `element` has its walls in among `drawn`; none where most of it is drawn over.
+pub(crate) fn walls_among(
+    element: &ProcessedElement,
+    drawn: &HashSet<(i32, i32)>,
+) -> Vec<(i32, i32)> {
+    let Some(own) = Standing::of(element) else {
+        return Vec::new();
+    };
+    let covered = drawn.iter().filter(|c| own.holds(**c)).count();
+    if 2.0 * covered as f64 >= own.area.size {
+        return Vec::new();
+    }
+    own.walls.intersection(drawn).copied().collect()
+}
+
+/// The ground of the buildings a drawing replaces, their courtyards left out.
+pub(crate) struct Grounds(Vec<Standing>);
+
+impl Grounds {
+    pub fn of(replaced: &[&ProcessedElement]) -> Self {
+        Self(replaced.iter().filter_map(|e| Standing::of(e)).collect())
+    }
+
+    pub fn holds(&self, at: (i32, i32)) -> bool {
+        self.0.iter().any(|s| s.holds(at))
+    }
+}
+
+/// Every node as mapped of a roof piece the area cuts: "x,z x,z ...".
+const LINE_TAG: &str = "arnis:whole_line";
+
+/// `LINE_TAG` for an element of `nodes`.
+pub(crate) fn line_tag(nodes: &[ProcessedNode]) -> (String, String) {
+    let points: Vec<String> = nodes.iter().map(|n| format!("{},{}", n.x, n.z)).collect();
+    (LINE_TAG.to_string(), points.join(" "))
+}
+
+/// An element's nodes, as mapped where the parser left them, a closed line's first one once.
+pub(crate) fn line_of(element: &ProcessedElement) -> Vec<(i32, i32)> {
+    let point = |p: &str| {
+        let (x, z) = p.split_once(',')?;
+        Some((x.parse().ok()?, z.parse().ok()?))
+    };
+    let whole = element.tags().get(LINE_TAG);
+    let whole = whole.and_then(|t| t.split(' ').map(point).collect::<Option<Vec<_>>>());
+    let mut line = whole.unwrap_or_else(|| match element {
+        ProcessedElement::Node(n) => vec![(n.x, n.z)],
+        ProcessedElement::Way(w) => w.nodes.iter().map(|n| (n.x, n.z)).collect(),
+        ProcessedElement::Relation(r) => {
+            let nodes = r.members.iter().flat_map(|m| m.way.nodes.iter());
+            nodes.map(|n| (n.x, n.z)).collect()
+        }
+    });
+    if line.len() > 1 && line.first() == line.last() {
+        line.pop();
+    }
+    line
 }
 
 /// The ground of an element a model replaces.
@@ -468,25 +498,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_building_goes_on_beside_a_drawing_by_its_walls_and_the_columns_behind() {
+    fn a_neighbour_keeps_its_wall_columns_alone_among_those_drawn() {
         let drawn: HashSet<(i32, i32)> = (0..=20)
             .flat_map(|x| (0..=20).map(move |z| (x, z)))
             .collect();
-        let beside = |x0: i32, x1: i32| {
-            let corners = [(x0, 0), (x1, 0), (x1, 20), (x0, 20)];
-            let mut cells = Standing::of(&ring(1, &corners, HOUSE))
-                .unwrap()
-                .beside(&drawn);
-            cells.sort_unstable();
-            cells
+        let kept = |x0: i32, x1: i32| {
+            let corners = [(x0, 2), (x1, 2), (x1, 18), (x0, 18)];
+            walls_among(&ring(1, &corners, HOUSE), &drawn)
         };
-        // Wall on wall, then one the drawing reaches 5 blocks into: two of them stay.
-        let column = |x: i32| (0..=20).map(move |z| (x, z));
-        assert_eq!(beside(20, 60), column(20).collect::<Vec<_>>());
-        let reached = beside(15, 60);
-        assert_eq!(reached, column(19).chain(column(20)).collect::<Vec<_>>());
-        assert!(beside(21, 60).is_empty(), "it does not touch");
-        assert!(beside(4, 22).is_empty(), "it is drawn over");
+        // Wall on wall, then one the drawing reaches 5 blocks into: its floors go.
+        let shared: HashSet<_> = kept(20, 60).into_iter().collect();
+        assert_eq!(shared, (2..=18).map(|z| (20, z)).collect());
+        let reached = kept(15, 60);
+        assert_eq!(reached.len(), 17 + 5 + 5);
+        let wall = |c: &(i32, i32)| c.0 == 15 || c.1 == 2 || c.1 == 18;
+        assert!(reached.iter().all(wall));
+        assert!(kept(21, 60).is_empty(), "it does not touch");
+        assert!(kept(4, 22).is_empty(), "it is drawn over");
+    }
+
+    #[test]
+    fn a_line_the_area_cuts_keeps_its_nodes_as_mapped() {
+        let whole = open_way(1, &[(0, 0), (90, 0), (90, 9), (0, 0)], &[]);
+        let mut cut = open_way(1, &[(0, 0), (40, 0)], &[]);
+        assert_eq!(line_of(&ProcessedElement::Way(cut.clone())).len(), 2);
+        cut.tags.extend([line_tag(&whole.nodes)]);
+        let line = line_of(&ProcessedElement::Way(cut));
+        assert_eq!(line, [(0, 0), (90, 0), (90, 9)]);
     }
 
     #[test]

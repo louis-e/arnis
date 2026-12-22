@@ -14,4 +14,5 @@ mod rules;
 pub use bake::{judge_file, run as bake};
 pub(crate) use client::cache_root;
 pub use list::{hold_for_pieces, read_list_meanwhile, HELD_LIST_ENV};
+pub(crate) use placement::listed;
 pub use placement::{place_catalogue_models, prescan, PrescanResult};

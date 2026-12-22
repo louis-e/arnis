@@ -247,6 +247,33 @@ mod tests {
         assert!(take().is_none());
     }
 
+    #[test]
+    fn a_piece_knows_every_node_of_a_railing_it_cuts() {
+        use crate::models_3d::footprint::line_of;
+        let raw = r#"{"elements": [
+            {"type": "node", "id": 11, "lat": 48.0000, "lon": 10.9990},
+            {"type": "node", "id": 12, "lat": 48.0000, "lon": 11.0050},
+            {"type": "way", "id": 1, "nodes": [11, 12],
+                "tags": {"barrier": "fence", "min_height": "20"}}
+        ]}"#;
+        let bbox = LLBBox::new(47.9995, 10.9985, 48.0005, 11.0).unwrap();
+        let ends = |model_footprints: bool| {
+            let spec = ProjectionSpec {
+                kind: ProjectionKind::WebMercator,
+                origin: Some((48.0, 11.0)),
+                scale: 1.0,
+                clip_pad: crate::one_world::CLIP_PAD_BLOCKS,
+                model_footprints,
+            };
+            let data = serde_json::from_str::<OsmData>(raw).unwrap();
+            let (elements, ..) = parse_osm_data(data, bbox, false, &spec);
+            let east = line_of(&elements[0]).iter().map(|p| p.0).max().unwrap();
+            east - way_of(&elements, 1).unwrap().nodes.last().unwrap().x
+        };
+        assert!(ends(true) > 100);
+        assert_eq!(ends(false), 0);
+    }
+
     fn node(id: u64, x: i32, z: i32) -> ProcessedNode {
         ProcessedNode {
             id,

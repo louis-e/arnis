@@ -130,8 +130,7 @@ pub struct Prescan {
 }
 
 impl Prescan {
-    /// What no later source takes: buildings the generator builds from an entry's values, and
-    /// elements whose model is a building a placed drawing stands for.
+    /// What no later source takes: buildings built from values, and models a placed drawing stands for.
     pub fn held(&self) -> &HashSet<ElementKey> {
         &self.held
     }
@@ -174,6 +173,7 @@ pub fn prescan(
     let fetch_relief =
         |e: &Entry, r: &list::Variant| fetch_relief(&dir, e, r, &file_rules(r.bytes, &RELIEF));
     let job = whole::take().and_then(|kept| Job::of(kept, args));
+    let catalogue = std::cell::LazyCell::new(crate::models_3d::catalogue::listed);
     let world = World {
         elements,
         llbbox,
@@ -181,6 +181,7 @@ pub fn prescan(
         outlines,
         args,
         ground,
+        catalogued: &|kind, id| (*catalogue)(kind, id),
         job: job.as_ref(),
     };
     let fetches = Fetches {
@@ -205,6 +206,8 @@ struct World<'a> {
     outlines: &'a HashSet<ElementKey>,
     args: &'a Args,
     ground: &'a dyn Fn(i32, i32) -> i32,
+    /// Whether a model of the catalogue replaces an element.
+    catalogued: &'a dyn Fn(&str, u64) -> bool,
     /// In a piece of a job, the replaced elements as the job's single run holds them.
     job: Option<&'a Job>,
 }
@@ -366,6 +369,11 @@ fn credits(entry: &Entry) -> String {
     }
 }
 
+/// Whether a downloaded 3D model may stand for `e`.
+fn modelled(e: &ProcessedElement, world: &World) -> bool {
+    crate::models_3d::may_replace(e.tags()) || (world.catalogued)(e.kind(), e.id())
+}
+
 /// Fetches `drawing` and judges it for this world, on `ground` unless another piece did.
 fn judge(
     entry: &Entry,
@@ -380,6 +388,7 @@ fn judge(
     let credits = format!(" from its building entry{}", credits(entry));
     let drawing = landmarks::Drawing {
         id: &entry.id,
+        modelled: &|e| modelled(e, world),
         name: &entry.name,
         credits: &credits,
         replaces: &entry.replaces,
@@ -396,8 +405,7 @@ fn judge(
     landmarks.judge_drawing(&drawing, world.elements, world.llbbox, world.args, ground)
 }
 
-/// In a piece too far to hold any of the drawing: elements whose model the drawing stands for,
-/// which may reach the piece. Undecided, it goes by all but the ground, which lies elsewhere.
+/// In a piece out of the drawing's reach, whose ground it cannot read: the elements it stands for.
 fn models_from_afar(
     entry: &Entry,
     drawing: &list::Drawing,
@@ -407,9 +415,10 @@ fn models_from_afar(
     all: &[&ProcessedElement],
     landmarks: &LandmarkPrescan,
 ) -> HashSet<ElementKey> {
-    let mut others = world.elements.iter().filter(|e| {
-        crate::models_3d::may_replace(e.tags()) && !entry.replaces.contains(&(e.kind(), e.id()))
-    });
+    let mut others = world
+        .elements
+        .iter()
+        .filter(|e| modelled(e, world) && !entry.replaces.contains(&(e.kind(), e.id())));
     if others.next().is_none()
         || !placed(world.args)
         || quarter_turns(drawing.turn, world.args.rotation).is_none()
@@ -480,6 +489,15 @@ fn draw(
     // Every piece of a job stands it on the layer the deciding piece read, or a seam would step.
     ready.map(|mut ready| {
         ready.base = base.filter(|_| world.job.is_some());
+        if ready.cut > 0 {
+            say(format!(
+                "  The ceiling at Y {} cuts {} layer{} off the top of {}",
+                crate::world_editor::world_max_y(),
+                ready.cut,
+                if ready.cut == 1 { "" } else { "s" },
+                shown(&entry.name)
+            ));
+        }
         landmarks.add_drawing(ready)
     })
 }

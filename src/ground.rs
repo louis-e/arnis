@@ -2291,7 +2291,7 @@ pub fn settle_build_height(
         (false, _) => "",
         (true, true) => " Use --vanilla-height to compress the terrain instead.",
         (true, false) => {
-            " Use --vanilla-height to keep the vanilla height, which cuts taller buildings off at Y 319."
+            " Use --vanilla-height to keep the vanilla height, which cuts taller buildings off at Y 319 and leaves out landmarks far over it."
         }
     };
     if auto {
