@@ -1995,8 +1995,8 @@ impl RegionToModify {
     }
 }
 
-/// FxHash-style hasher for `(i32, i32)` coordinate keys: two multiplies where FNV takes
-/// eight dependent byte rounds, and every block lookup starts by hashing its region key.
+/// FxHash-style hasher for `(i32, i32)` coordinate keys and OSM ids: a multiply a number where
+/// FNV takes eight dependent byte rounds, and every block lookup starts by hashing its region key.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct CoordHasher(u64);
 
@@ -2021,6 +2021,16 @@ impl std::hash::Hasher for CoordHasher {
     }
 
     #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+
+    #[inline]
     fn finish(&self) -> u64 {
         self.0
     }
@@ -2028,6 +2038,84 @@ impl std::hash::Hasher for CoordHasher {
 
 pub(crate) type CoordMap<V> =
     std::collections::HashMap<(i32, i32), V, std::hash::BuildHasherDefault<CoordHasher>>;
+pub(crate) type CoordSet =
+    std::collections::HashSet<(i32, i32), std::hash::BuildHasherDefault<CoordHasher>>;
+
+/// A Y for some of the world's columns, kept a chunk at a time, as roads fill much of a chunk.
+#[derive(Default)]
+pub(crate) struct ColumnYs {
+    chunks: CoordMap<Box<[i16; 256]>>,
+}
+
+impl ColumnYs {
+    /// No Y in this column; far below any world.
+    const NONE: i16 = i16::MIN;
+
+    #[inline]
+    fn slot(x: i32, z: i32) -> usize {
+        ((z & 15) << 4 | (x & 15)) as usize
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    #[inline]
+    pub fn get(&self, x: i32, z: i32) -> Option<i32> {
+        let y = self.chunks.get(&(x >> 4, z >> 4))?[Self::slot(x, z)];
+        (y != Self::NONE).then_some(i32::from(y))
+    }
+
+    #[inline]
+    pub fn insert(&mut self, x: i32, z: i32, y: i32) {
+        let chunk = self
+            .chunks
+            .entry((x >> 4, z >> 4))
+            .or_insert_with(|| Box::new([Self::NONE; 256]));
+        chunk[Self::slot(x, z)] = y.clamp(i32::from(Self::NONE) + 1, i32::from(i16::MAX)) as i16;
+    }
+
+    /// Takes over the columns of `other` that `keep` wants.
+    pub fn merge(&mut self, other: Self, keep: impl Fn(i32, i32) -> bool) {
+        for ((cx, cz), mut ys) in other.chunks {
+            let mut any = false;
+            for (i, y) in ys.iter_mut().enumerate().filter(|c| *c.1 != Self::NONE) {
+                if keep((cx << 4) + (i as i32 & 15), (cz << 4) + (i as i32 >> 4)) {
+                    any = true;
+                } else {
+                    *y = Self::NONE;
+                }
+            }
+            if !any {
+                continue;
+            }
+            match self.chunks.entry((cx, cz)) {
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(ys);
+                }
+                std::collections::hash_map::Entry::Occupied(mut held) => {
+                    let held = held.get_mut().iter_mut().zip(ys.iter());
+                    for (held, &y) in held.filter(|c| *c.1 != Self::NONE) {
+                        *held = y;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drops the columns of region (rx, rz).
+    pub fn clear_region(&mut self, rx: i32, rz: i32) {
+        if self.chunks.is_empty() {
+            return;
+        }
+        for cx in rx << 5..(rx + 1) << 5 {
+            for cz in rz << 5..(rz + 1) << 5 {
+                self.chunks.remove(&(cx, cz));
+            }
+        }
+    }
+}
 
 /// The entire world being modified.
 #[derive(Default)]
@@ -2059,6 +2147,14 @@ impl WorldToModify {
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (rx, rz).hash(&mut h);
+        // The ids beyond the table differ from run to run, so those blocks count by name.
+        let add = |b: Block, h: &mut std::collections::hash_map::DefaultHasher| {
+            if b.beyond_table() {
+                b.name().hash(h);
+            } else {
+                b.hash(h);
+            }
+        };
         // Both iterate in ascending key order, which the hash depends on.
         for (ck, chunk) in region.chunks.iter() {
             ck.hash(&mut h);
@@ -2068,14 +2164,14 @@ impl WorldToModify {
                 // is hashed identically whether it ended up paletted or direct.
                 let storage = &section.storage;
                 match storage {
-                    BlockStorage::Uniform(b) => b.hash(&mut h),
+                    BlockStorage::Uniform(b) => add(*b, &mut h),
                     _ => {
                         let first = storage.get(0);
                         if storage.iter().all(|b| b == first) {
-                            first.hash(&mut h);
+                            add(first, &mut h);
                         } else {
                             for b in storage.iter() {
-                                b.hash(&mut h);
+                                add(b, &mut h);
                             }
                         }
                     }
@@ -2109,6 +2205,18 @@ impl WorldToModify {
             y,
             (z & 15).try_into().unwrap(),
         )
+    }
+
+    /// Whether the column at (x, z) holds `block` from `min_y` to `max_y`, in one chunk lookup.
+    #[inline]
+    pub fn column_holds(&self, block: Block, x: i32, z: i32, min_y: i32, max_y: i32) -> bool {
+        let chunk = self
+            .get_region(x >> 9, z >> 9)
+            .and_then(|region| region.get_chunk((x >> 4) & 31, (z >> 4) & 31));
+        let (local_x, local_z) = ((x & 15) as u8, (z & 15) as u8);
+        chunk.is_some_and(|chunk| {
+            (min_y..=max_y).any(|y| chunk.get_block(local_x, y, local_z) == Some(block))
+        })
     }
 
     /// Stored properties of the block at (x, y, z), if any.
@@ -2323,6 +2431,30 @@ impl WorldToModify {
             } else {
                 section.storage.set(idx, block);
                 section.clear_properties_at(idx);
+            }
+        }
+    }
+
+    /// Puts `block` at height `y` into the columns of a chunk marked in `columns`, bit x of row z.
+    pub fn set_chunk_layer(
+        &mut self,
+        chunk_x: i32,
+        chunk_z: i32,
+        y: i32,
+        columns: &[u16; 16],
+        block: Block,
+    ) {
+        if columns.iter().all(|&row| row == 0) {
+            return;
+        }
+        let section = self
+            .get_or_create_region(chunk_x >> 5, chunk_z >> 5)
+            .get_or_create_chunk(chunk_x & 31, chunk_z & 31)
+            .sections
+            .get_or_default((y >> 4) as i8);
+        for (z, &row) in columns.iter().enumerate() {
+            for x in (0..16).filter(|x| row >> x & 1 == 1) {
+                section.set_block(x, (y & 15) as u8, z as u8, block);
             }
         }
     }
@@ -3975,6 +4107,34 @@ mod tests {
             Some(STONE),
             "occupied cell must not be overwritten"
         );
+    }
+
+    #[test]
+    fn a_layer_goes_only_into_the_marked_columns() {
+        let _g = FLOOR_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut world = WorldToModify::default();
+        world.set_block_if_absent(-16, 40, 37, STONE);
+        let mut columns = [0u16; 16];
+        columns[5] = 1 << 15 | 1;
+        world.set_chunk_layer(-1, 2, 40, &columns, BEDROCK);
+        for (x, z) in (-16..0).flat_map(|x| (32..48).map(move |z| (x, z))) {
+            let marked = z == 37 && (x == -16 || x == -1);
+            assert_eq!(world.get_block(x, 40, z), marked.then_some(BEDROCK));
+        }
+    }
+
+    #[test]
+    fn column_holds_reads_every_height_asked_for() {
+        let _g = FLOOR_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut world = WorldToModify::default();
+        world.set_block_if_absent(5, 15, 9, WATER);
+        for (from, to) in [(15, 17), (13, 15), (14, 16)] {
+            assert!(world.column_holds(WATER, 5, 9, from, to), "{from}..={to}");
+            assert!(!world.column_holds(STONE, 5, 9, from, to), "{from}..={to}");
+        }
+        assert!(!world.column_holds(WATER, 5, 9, 16, 18));
+        assert!(!world.column_holds(WATER, 5, 10, 13, 17));
+        assert!(!world.column_holds(WATER, 600, 9, 13, 17));
     }
 
     #[test]
