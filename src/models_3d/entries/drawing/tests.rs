@@ -2149,3 +2149,55 @@ fn an_entry_that_gives_way_to_a_built_in_landmark_says_so_once() {
     assert!(say(line("Q906203")), "not said");
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
+
+/// A 3 by 3 floor with a post `height` blocks high on its corner.
+fn tower(height: i16) -> Vec<u8> {
+    let mut cells: Vec<([i16; 3], &str)> = (0..9)
+        .map(|i| ([i % 3, 0, i / 3], "minecraft:bricks"))
+        .collect();
+    cells.extend((1..height).map(|y| ([0, y, 0], "minecraft:bricks")));
+    test_schem([3, height, 3], &cells)
+}
+
+// A drawing is placed whole or not at all, up to the world's ceiling and no higher.
+#[test]
+fn a_drawing_higher_than_the_world_is_left_out_whole() {
+    use crate::world_editor::{set_world_bounds, DEFAULT_MAX_Y, DEFAULT_MIN_Y};
+    let _floor = floor();
+    let (tall, high) = (tower(557), tower(381));
+    let (home, _) = serve_files(vec![tall.clone(), high.clone()]);
+    let list = |id: &str, schem: &[u8], height: i32| {
+        let sized = format!("[3, {height}, 3]");
+        let entry = entry_json(id, 7, schem, &home).replace("[3, 2, 3]", &sized);
+        list_of(&[entry], &home)
+    };
+    let args = world_turned(TURN);
+    let place = |list: &Entries, ground: i32| {
+        let elements = [building(7, &args, None)];
+        let none = Decisions::default();
+        let (landmarks, _) = Run::new().prescan_on(list, &none, &args, &elements, &|_, _| ground);
+        landmarks.placement_count()
+    };
+    let (tall, high) = (list("Q906301", &tall, 557), list("Q906302", &high, 381));
+    // The lowest block stands a layer over the ground, so 381 of them end at Y 319 from -62.
+    let vanilla = [place(&high, -62), place(&high, -61), place(&tall, -62)];
+    set_world_bounds(DEFAULT_MIN_Y, 703);
+    let raised = [place(&high, -61), place(&tall, -62), place(&tall, 147)];
+    set_world_bounds(DEFAULT_MIN_Y, DEFAULT_MAX_Y);
+    assert_eq!((vanilla, raised), ([1, 0, 0], [1, 1, 0]));
+    for (id, top, ceiling) in [("Q906302", 320, 319), ("Q906301", 495, 319)] {
+        let why = format!("it reaches Y {top} and this world ends at Y {ceiling}");
+        let line = format!("  Left the drawing of House {id} out: {why}");
+        assert!(!say(line), "{id}: said");
+    }
+    // Only a world that can hold it makes room for it.
+    let drawing = tall.entries[0].drawing.as_ref().unwrap();
+    let holds = |flags: &[&str]| {
+        let bbox = format!("--bbox={BBOX}");
+        let args = ["arnis", bbox.as_str()].into_iter();
+        let args = Args::parse_from(args.chain(flags.iter().copied()));
+        crate::models_3d::entries::has_room(drawing, &args)
+    };
+    assert!(holds(&[]) && holds(&["--disable-height-limit"]) && holds(&["--bedrock"]));
+    assert!(!holds(&["--vanilla-height"]) && !holds(&["--luanti"]) && !holds(&["--hytale"]));
+}

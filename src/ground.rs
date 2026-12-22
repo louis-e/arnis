@@ -2108,7 +2108,7 @@ pub(crate) fn min_ground_level_for(args: &Args) -> i32 {
     min_ground_level(args, args.disable_height_limit)
 }
 
-fn min_ground_level(args: &Args, extended: bool) -> i32 {
+pub(crate) fn min_ground_level(args: &Args, extended: bool) -> i32 {
     let floor = world_min_y(args, extended);
     if floor >= crate::world_editor::DEFAULT_MIN_Y {
         args.ground_level

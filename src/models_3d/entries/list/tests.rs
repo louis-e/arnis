@@ -326,7 +326,10 @@ fn a_drawing_that_does_not_hold_is_left_out_and_the_values_stand() {
         (r#", "url": 7"#.to_string(), "own address"),
         (r#", "size": [0, 1, 1]"#.to_string(), "not a building's"),
         (r#", "size": [513, 1, 1]"#.to_string(), "not a building's"),
-        (r#", "size": [60, 385, 93]"#.to_string(), "not a building's"),
+        (
+            r#", "size": [60, 2094, 93]"#.to_string(),
+            "not a building's",
+        ),
         (
             r#", "size": [60, 36, 93], "origin": [38, 9, 1]"#.to_string(),
             "too deep",

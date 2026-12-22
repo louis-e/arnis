@@ -54,6 +54,13 @@ fn lift(d: &list::Drawing) -> i32 {
     }
 }
 
+/// Whether a world of `args` can hold `d` at all: one it leaves out asks no room of its terrain.
+fn has_room(d: &list::Drawing, args: &Args) -> bool {
+    use crate::ground::{auto_height, min_ground_level, world_top_y};
+    let extended = args.disable_height_limit || auto_height(args);
+    d.size[1] - d.origin[1] <= world_top_y(args, extended) - min_ground_level(args, extended)
+}
+
 /// The drawings this world may take, each as high as it stands, for the build height.
 /// `rotation` is the world's, or `None` while it is not settled, which counts every drawing.
 pub fn tall_models_in(
@@ -71,6 +78,7 @@ pub fn tall_models_in(
     let entries = present(&list, data).into_iter().map(|i| &list.entries[i]);
     entries
         .filter_map(|e| Some((e, e.drawing.as_ref()?)))
+        .filter(|(_, d)| has_room(d, args))
         .filter(|(_, d)| {
             rotation.is_none_or(|r| crate::landmarks::quarter_turns(d.turn, r).is_some())
         })

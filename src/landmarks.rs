@@ -57,8 +57,9 @@ struct RunDrawing {
     columns: Vec<u64>,
     /// Whether it holds a block beyond the generator's table.
     beyond_table: bool,
-    /// Its layer that stands on the ground.
+    /// Its layer that stands on the ground, and the highest that holds a block.
     ground_y: i32,
+    top_y: i32,
 }
 
 /// One bundled landmark model.
@@ -2354,8 +2355,13 @@ pub(crate) fn takes_blocks_beyond_table(args: &Args) -> bool {
 pub(crate) const BEYOND_TABLE: &str =
     "it holds blocks only a Java world for the newest version can take";
 
-/// Most blocks a drawing spans along x, y and z, and most layers of it under the ground.
-pub(crate) const MAX_DRAWING_SIZE: [i32; 3] = [512, 384, 512];
+/// Most blocks a drawing spans along x, y and z, and most layers of it under the ground. As high
+/// as the tall world over flat ground at Y -62; what a world holds is judged there.
+pub(crate) const MAX_DRAWING_SIZE: [i32; 3] = [
+    512,
+    crate::world_utils::TALL_DATAPACK_FULL_RANGE.1 + 62,
+    512,
+];
 pub(crate) const MAX_CELLAR: i32 = 8;
 /// Most a drawing's file unpacks to, whatever its size.
 const MAX_UNPACKED: u64 = 32 * 1024 * 1024;
@@ -2386,9 +2392,11 @@ impl RunDrawing {
             columns: vec![0; (size[0] as usize * size[2] as usize).div_ceil(64)],
             beyond_table: false,
             ground_y,
+            top_y: 0,
         };
         let (parsed, beyond) = run.load(false)?;
         run.beyond_table = beyond;
+        run.top_y = parsed.voxels.iter().map(|v| v.1.into()).max().unwrap_or(0);
         let mut lowest: HashMap<(i16, i16), i16> = HashMap::new();
         for &(x, y, z, _) in &parsed.voxels {
             let low = lowest.entry((x, z)).or_insert(y);
@@ -2709,6 +2717,14 @@ impl LandmarkPrescan {
             };
             if levels[levels.len() - 1 - tenth] - levels[tenth] > most {
                 return Err("the ground under it is too uneven".to_string());
+            }
+            // The editor drops what lies over the world's ceiling, which would cut it off.
+            let top = base_of(levels, 0, d.levelled) + run.top_y - run.ground_y;
+            let ceiling = crate::world_editor::world_max_y();
+            if top > ceiling {
+                return Err(format!(
+                    "it reaches Y {top} and this world ends at Y {ceiling}"
+                ));
             }
         }
         // A drawing is cut to its building: only what it lists goes, and parts drawn over.
@@ -5234,7 +5250,7 @@ mod tests {
         // Larger than a building, or more than a cellar's depth under the ground.
         for (size, origin) in [
             ([513, 2, 3], [0, 0, 0]),
-            ([5, 385, 3], [0, 0, 0]),
+            ([5, 2094, 3], [0, 0, 0]),
             ([5, 12, 3], [0, 9, 0]),
         ] {
             let big = Drawing { size, origin, ..d };
