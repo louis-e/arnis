@@ -7,7 +7,7 @@ use crate::element_processing::get_nearest_road_block;
 use crate::floodfill_cache::{CoordinateBitmap, RoadMaskBitmap};
 use crate::map_transformation::rotate::compass_bearing_degrees;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
-use crate::world_editor::WorldEditor;
+use crate::world_editor::{WorldEditor, WorldFormat};
 use fastnbt::Value;
 use std::collections::HashMap;
 
@@ -234,6 +234,10 @@ pub fn generate_bicycle_stands(
     {
         return;
     }
+    // Hytale has no block for the frame.
+    if editor.format() == WorldFormat::HytaleWorld {
+        return;
+    }
     // Upstairs, as in a station.
     if tag(tags, "level").is_some_and(|l| !matches!(l.trim(), "" | "0")) {
         return;
@@ -254,39 +258,38 @@ pub fn generate_bicycle_stands(
     let walk = |x: i32, z: i32| road_mask.contains(x, z) && !editor.on_carriageway(x, z);
     let wide = (-3..=3).all(|k| walk(node.x + k, node.z) && walk(node.x, node.z + k))
         && row(0).all(|(x, z)| walk(x, z));
-    let clear = (0..=3).find(|&d| row(d).all(|(x, z)| !road_mask.contains(x, z)));
-    let Some(d) = clear.or(wide.then_some(0)) else {
-        return;
+    // The longest unbroken run at `d`, each stand on level ground with nothing beside it: no
+    // step down to a street, wall, lamp or tree.
+    let run_at = |d: i32| -> Vec<(i32, i32, i32)> {
+        let middle = frame_cell(node.x, node.z, along_x, toward, 0, d);
+        let level = editor.get_absolute_y(middle.0, 0, middle.1);
+        let open = |x: i32, z: i32| {
+            editor.get_absolute_y(x, 0, z) == level
+                && !editor.is_mapped_water(x, z)
+                && !editor.on_wall_footprint(x, z)
+                && !editor.block_exists_absolute(x, level + 1, z)
+        };
+        let clear: Vec<Option<(i32, i32, i32)>> = row(d)
+            .map(|(x, z)| {
+                let room = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .all(|&(dx, dz)| open(x + dx, z + dz));
+                room.then_some((x, level + 1, z))
+            })
+            .collect();
+        let run = clear.split(Option::is_none).max_by_key(|r| r.len());
+        run.unwrap_or_default().iter().flatten().copied().collect()
     };
-    let level = editor.get_absolute_y(node.x, 0, node.z);
-    // Each on level ground with nothing beside it: no step, wall, lamp or tree.
-    let open = |x: i32, z: i32| {
-        editor.get_absolute_y(x, 0, z) == level
-            && !editor.is_mapped_water(x, z)
-            && !editor.on_wall_footprint(x, z)
-            && !editor.block_exists_absolute(x, level + 1, z)
-    };
-    let clear: Vec<Option<(i32, i32)>> = row(d)
-        .map(|(x, z)| {
-            let room = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
-                .iter()
-                .all(|&(dx, dz)| open(x + dx, z + dz));
-            room.then_some((x, z))
-        })
-        .collect();
-    // One unbroken row: a stand on its own past a lamp or a tree would look lost.
-    let run = clear
-        .split(Option::is_none)
-        .max_by_key(|r| r.len())
+    // The nearest row off the road that holds the most stands.
+    let placed = (0..=4)
+        .filter(|&d| row(d).all(|(x, z)| !road_mask.contains(x, z)) || d == 0 && wide)
+        .map(run_at)
+        .reduce(|best, run| if run.len() > best.len() { run } else { best })
         .unwrap_or_default();
-    if run.len() < 2.min(clear.len()) {
+    // One on its own past a lamp or a tree would look lost.
+    if placed.len() < 2.min(hoops as usize) {
         return;
     }
-    let placed: Vec<(i32, i32, i32)> = run
-        .iter()
-        .flatten()
-        .map(|&(x, z)| (x, level + 1, z))
-        .collect();
     for &(x, y, z) in &placed {
         editor.set_block_with_properties_absolute(bicycle_stand(along_x), x, y, z, None, None);
     }
@@ -698,6 +701,19 @@ mod tests {
         );
         assert!(hoops(&[("bicycle_parking", "shed"), ("capacity", "8")]).is_empty());
         assert!(hoops(&[("capacity", "8"), ("level", "1")]).is_empty());
+
+        // A street a block lower at the kerb: the row moves back off its edge.
+        let mut editor = test_editor(&xzbbox);
+        let kerb = road_along_x(&xzbbox, 21);
+        for x in 0..40 {
+            for z in 21..24 {
+                editor.register_road_surface_y(x, z, editor.get_absolute_y(x, 0, 20) - 1);
+            }
+        }
+        generate_bicycle_stands(&mut editor, &node(1, 20, 20, &[]), &kerb);
+        let y = editor.get_absolute_y(20, 1, 19);
+        assert_eq!(editor.get_block_absolute(20, y, 19), Some(IRON_TRAPDOOR));
+        assert_eq!(editor.get_block_absolute(20, y, 20), None);
 
         let mut square = RoadMaskBitmap::new(&xzbbox);
         for x in 0..40 {
