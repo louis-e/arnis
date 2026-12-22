@@ -127,7 +127,8 @@ pub struct Prescan {
 }
 
 impl Prescan {
-    /// Buildings the generator builds from an entry's values: no later source takes them.
+    /// What no later source takes: buildings the generator builds from an entry's values, and
+    /// elements whose model is a building a placed drawing stands for.
     pub fn held(&self) -> &HashSet<ElementKey> {
         &self.held
     }
@@ -279,6 +280,11 @@ fn prescan_with(
             .is_some_and(|job| !job.near(&all, whole::ENTRY_REACH))
         {
             out.held.extend(keys);
+            if let Some(drawing) = &entry.drawing {
+                out.held.extend(models_from_afar(
+                    entry, drawing, job, fetch, world, &all, landmarks,
+                ));
+            }
             continue;
         }
         // One nearby that writes none of its blocks follows the job, or judges it for itself alone.
@@ -295,7 +301,10 @@ fn prescan_with(
             .as_ref()
             .map(|d| draw(entry, d, job, fetch, world, &on, landmarks));
         let why = match drawn {
-            Some(Ok(())) => continue,
+            Some(Ok(models)) => {
+                out.held.extend(models);
+                continue;
+            }
             Some(Err(why)) => Some(why),
             None => None,
         };
@@ -344,7 +353,63 @@ fn credits(entry: &Entry) -> String {
     }
 }
 
+/// Fetches `drawing` and judges it for this world, on `ground` unless another piece did.
+fn judge(
+    entry: &Entry,
+    drawing: &list::Drawing,
+    fetch: Fetch,
+    world: &World,
+    all: &[&ProcessedElement],
+    landmarks: &LandmarkPrescan,
+    ground: Option<&dyn Fn(i32, i32) -> i32>,
+) -> Result<landmarks::ReadyDrawing, String> {
+    let schem = fetch(entry, drawing)?;
+    let credits = format!(" from its building entry{}", credits(entry));
+    let drawing = landmarks::Drawing {
+        id: &entry.id,
+        name: &entry.name,
+        credits: &credits,
+        replaces: &entry.replaces,
+        outlines: world.job.map(|_| all),
+        lat: entry.lat,
+        lon: entry.lon,
+        turn: drawing.turn,
+        size: drawing.size,
+        origin: drawing.origin,
+        schem: &schem,
+        sha256: &drawing.sha256,
+        levelled: drawing.levelled,
+    };
+    landmarks.judge_drawing(&drawing, world.elements, world.llbbox, world.args, ground)
+}
+
+/// In a piece too far to hold any of the drawing: elements whose model the drawing stands for,
+/// which may reach the piece. Undecided, it goes by all but the ground, which lies elsewhere.
+fn models_from_afar(
+    entry: &Entry,
+    drawing: &list::Drawing,
+    job: &Decisions,
+    fetch: Fetch,
+    world: &World,
+    all: &[&ProcessedElement],
+    landmarks: &LandmarkPrescan,
+) -> HashSet<ElementKey> {
+    let mut others = world.elements.iter().filter(|e| {
+        crate::models_3d::may_replace(e.tags()) && !entry.replaces.contains(&(e.kind(), e.id()))
+    });
+    if others.next().is_none()
+        || !placed(world.args)
+        || quarter_turns(drawing.turn, world.args.rotation).is_none()
+        || job.get(&format!("entry/{}", entry.id)) == Some(false)
+    {
+        return HashSet::new();
+    }
+    judge(entry, drawing, fetch, world, all, landmarks, None)
+        .map_or_else(|_| HashSet::new(), landmarks::ReadyDrawing::models)
+}
+
 /// Fetches and judges `drawing` and, if the job agrees, adds it to `landmarks`; else why not.
+/// Returns the elements whose downloaded model it stands for.
 fn draw(
     entry: &Entry,
     drawing: &list::Drawing,
@@ -353,7 +418,7 @@ fn draw(
     world: &World,
     on: &Replaced,
     landmarks: &mut LandmarkPrescan,
-) -> Result<(), String> {
+) -> Result<HashSet<ElementKey>, String> {
     let args = world.args;
     // Before anything is fetched: a world the drawing cannot go into asks for nothing.
     if !placed(args) {
@@ -379,25 +444,8 @@ fn draw(
     if decided.is_some_and(|d| !d.0) {
         return Err(elsewhere.to_string());
     }
-    let credits = format!(" from its building entry{}", credits(entry));
-    let outlines = world.job.map(|_| &on.all[..]);
     let judge = |landmarks: &LandmarkPrescan, ground: Option<&dyn Fn(i32, i32) -> i32>| {
-        let schem = fetch(entry, drawing)?;
-        let drawing = landmarks::Drawing {
-            name: &entry.name,
-            credits: &credits,
-            replaces: &entry.replaces,
-            outlines,
-            lat: entry.lat,
-            lon: entry.lon,
-            turn: drawing.turn,
-            size: drawing.size,
-            origin: drawing.origin,
-            schem: &schem,
-            sha256: &drawing.sha256,
-            levelled: drawing.levelled,
-        };
-        landmarks.judge_drawing(&drawing, world.elements, world.llbbox, args, ground)
+        judge(entry, drawing, fetch, world, &on.all, landmarks, ground)
     };
     // Once the job says "placed" every piece places it, or a building would be half generated.
     let mut ready = judge(landmarks, decided.is_none().then_some(world.ground));

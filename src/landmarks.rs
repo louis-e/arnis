@@ -2302,6 +2302,8 @@ pub(crate) fn held_round(cells: &[(i32, i32)]) -> Option<CoordinateBitmap> {
 
 /// A building's drawing as its entry lists it.
 pub(crate) struct Drawing<'a> {
+    /// The entry's id, a building's Wikidata item where it has one.
+    pub id: &'a str,
     pub name: &'a str,
     /// Said after the line that places it.
     pub credits: &'a str,
@@ -2335,6 +2337,8 @@ pub(crate) struct ReadyDrawing {
     origin: [i32; 3],
     world: (i32, i32),
     suppressed: HashSet<(&'static str, u64)>,
+    /// Elements whose downloaded 3D model is this building too.
+    models: HashSet<(&'static str, u64)>,
     levelled: bool,
     /// The layer it stands on, where its job settled one.
     pub base: Option<i32>,
@@ -2518,6 +2522,11 @@ static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept {
 });
 
 impl ReadyDrawing {
+    /// Elements whose downloaded 3D model would stand for the same building.
+    pub(crate) fn models(self) -> HashSet<(&'static str, u64)> {
+        self.models
+    }
+
     /// The layer it stands on over `ground`, read as `base_ground_y` reads it on placing.
     pub(crate) fn base_on(&self, ground: &dyn Fn(i32, i32) -> i32, args: &Args) -> i32 {
         let laid = Laid {
@@ -2667,6 +2676,10 @@ impl LandmarkPrescan {
             world,
         };
         let replaced = |e: &&ProcessedElement| d.replaces.contains(&(e.kind(), e.id()));
+        let own: Vec<&ProcessedElement> = match d.outlines {
+            Some(on) => on.to_vec(),
+            None => elements.iter().filter(replaced).collect(),
+        };
         if let Some(ground) = ground {
             let points = |e: &ProcessedElement| -> Vec<(i32, i32)> {
                 match e {
@@ -2678,10 +2691,7 @@ impl LandmarkPrescan {
                     }
                 }
             };
-            let outlines: Vec<(i32, i32)> = match d.outlines {
-                Some(on) => on.iter().flat_map(|e| points(e)).collect(),
-                None => elements.iter().filter(replaced).flat_map(points).collect(),
-            };
+            let outlines: Vec<(i32, i32)> = own.iter().flat_map(|e| points(e)).collect();
             // A wrong anchor would take the building out and stand the drawing elsewhere.
             if !laid.lies_on(&run, &outlines) {
                 return Err("it does not lie on the building it replaces".to_string());
@@ -2702,16 +2712,28 @@ impl LandmarkPrescan {
             }
         }
         // A drawing is cut to its building: only what it lists goes, and parts drawn over.
-        let covered = |e: &ProcessedElement| {
-            centroid_xz(e).is_some_and(|(x, z)| {
-                let (mx, mz) = laid.to_model(x, z);
-                run.covers(mx, mz)
-            })
+        let drawn_at = |(x, z): (i32, i32)| {
+            let (mx, mz) = laid.to_model(x, z);
+            run.covers(mx, mz)
         };
-        let suppressed = elements
+        let covered = |e: &ProcessedElement| centroid_xz(e).is_some_and(drawn_at);
+        let suppressed: HashSet<_> = elements
             .iter()
             .filter(|e| replaced(e) || (e.tags().contains_key("building:part") && covered(e)))
             .map(|e| (e.kind(), e.id()))
+            .collect();
+        let grounds = std::cell::LazyCell::new(|| crate::models_3d::footprint::Grounds::of(&own));
+        // Where the element stands as mapped, so every piece of a job finds the same ones.
+        let same_building = |e: &ProcessedElement| {
+            e.tags().get("wikidata").is_some_and(|q| q.trim() == d.id)
+                || crate::models_3d::element_anchor(e)
+                    .is_some_and(|at| drawn_at(at) || grounds.holds(at))
+        };
+        let models = elements
+            .iter()
+            .filter(|e| crate::models_3d::may_replace(e.tags()) && same_building(e))
+            .map(|e| (e.kind(), e.id()))
+            .filter(|key| !suppressed.contains(key))
             .collect();
         let ready = ReadyDrawing {
             run,
@@ -2724,6 +2746,7 @@ impl LandmarkPrescan {
             origin: d.origin,
             world,
             suppressed,
+            models,
             levelled: d.levelled,
             base: None,
         };
@@ -2734,12 +2757,15 @@ impl LandmarkPrescan {
         Ok(ready)
     }
 
-    /// Places a judged drawing after the landmarks already here, and keeps it for the process.
-    pub(crate) fn add_drawing(&mut self, mut ready: ReadyDrawing) {
+    /// Places a judged drawing after the landmarks already here, and keeps it for the process;
+    /// returns the elements whose downloaded model it stands for.
+    pub(crate) fn add_drawing(&mut self, mut ready: ReadyDrawing) -> HashSet<(&'static str, u64)> {
+        let models = std::mem::take(&mut ready.models);
         self.suppressed
             .extend(std::mem::take(&mut ready.suppressed));
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         self.placements.push(kept.keep(ready));
+        models
     }
 }
 
@@ -4982,6 +5008,7 @@ mod tests {
 
     fn drawing_of<'a>(schem: &'a [u8], size: [i32; 3], turn: f64, name: &'a str) -> Drawing<'a> {
         Drawing {
+            id: name,
             name,
             credits: "",
             replaces: &[("way", 7)],

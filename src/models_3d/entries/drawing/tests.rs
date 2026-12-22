@@ -1970,3 +1970,128 @@ fn a_piece_near_an_entry_whose_blocks_it_cannot_write_follows_its_job_and_never_
     assert_eq!((placed(&near), decisions.get("entry/Q1")), (1, Some(true)));
     assert_eq!(placed(&band), 1, "it follows the job");
 }
+
+fn node_at(id: u64, (x, z): (i32, i32), tags: &[(&str, &str)]) -> ProcessedElement {
+    ProcessedElement::Node(crate::osm_parser::ProcessedNode {
+        id,
+        tags: crate::element_processing::building_test_support::tag_map(tags).into(),
+        x,
+        z,
+    })
+}
+
+/// The 3DMR models a run of `elements` places beside what the entries placed and held.
+fn models_left(elements: &[ProcessedElement], landmarks: &LandmarkPrescan, held: &[u64]) -> usize {
+    let mut taken = landmarks.suppressed().clone();
+    for e in elements.iter().filter(|e| held.contains(&e.id())) {
+        taken.insert((e.kind(), e.id()));
+    }
+    crate::models_3d::three_dmr::prescan(elements, &taken, 0.0).placement_count()
+}
+
+// A model on a node or on an unlisted element of the same building is not placed with a drawing.
+#[test]
+fn a_placed_drawing_keeps_the_same_buildings_downloaded_model_out() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    // A ring of columns: its middle is drawn by none and lies on the building.
+    let size = [21, 2, 21];
+    let rim = |v: i16| v == 0 || v == 20;
+    let columns = (0..21).flat_map(|x| (0..21).map(move |z| (x, z)));
+    let schem = floor_of(size, columns.filter(|&(x, z)| rim(x) || rim(z)));
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let entry = entry_with(&[("way", 7)], Some((&schem, size, [0, 0, 0])), None, &home)
+        .replace("\"Q1\"", "\"Q35525\"");
+    let list = list_of(&[entry], &home);
+    let corners = [(ax, az), (ax + 20, az), (ax + 20, az + 20), (ax, az + 20)];
+    let house = [("building", "yes"), (ENTRY, "Q35525")];
+    let beside = [(ax + 40, az), (ax + 50, az), (ax + 50, az + 9)];
+    // The first corner counts twice, so the middle is 10 blocks from the anchor both ways.
+    let around = [
+        (ax + 10, az - 90),
+        (ax + 110, az - 90),
+        (ax + 110, az + 210),
+        (ax - 90, az + 210),
+        (ax - 90, az - 90),
+    ];
+    let elements = [
+        ProcessedElement::Way(ring_way(7, &corners, &house)),
+        node_at(20, (ax + 10, az + 9), &[("3dmr", "129")]),
+        node_at(21, (ax + 20, az + 4), &[("3dmr", "130")]),
+        ProcessedElement::Way(ring_way(22, &around, &[("3dmr", "131")])),
+        node_at(
+            23,
+            (ax + 70, az),
+            &[("wikidata", "Q35525"), ("3dmr", "132")],
+        ),
+        node_at(24, (ax + 30, az + 9), &[("3dmr", "133")]),
+        ProcessedElement::Way(ring_way(25, &beside, &[("3dmr", "134")])),
+        node_at(26, (ax + 10, az + 9), &[("amenity", "bench")]),
+    ];
+    let args = world_turned(TURN);
+    let none = Decisions::default();
+    let (placed, held) = Run::new().prescan(&list, &none, &args, &elements);
+    assert_eq!(
+        (placed.placement_count(), &held[..]),
+        (1, &[20, 21, 22, 23][..])
+    );
+    assert_eq!(models_left(&elements, &placed, &held), 2);
+    // Without the drawing every model is placed as before: the values hold their building alone.
+    let turned = world_turned(TURN + 45.0);
+    let (left, held) = Run::new().prescan(&list, &none, &turned, &elements);
+    assert_eq!((left.placement_count(), &held[..]), (0, &[7][..]));
+    assert_eq!(models_left(&elements, &left, &held), 6);
+}
+
+#[test]
+fn every_piece_of_a_job_keeps_the_same_models_out() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let schem = house("minecraft:glass");
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let entry = entry_with(
+        &[("way", 7)],
+        Some((&schem, [3, 2, 3], [0, 0, 0])),
+        None,
+        &home,
+    );
+    let list = list_of(&[entry], &home);
+    let args = world_turned(TURN);
+    // Its middle on the drawing, it reaches 150 blocks each way, into a piece far from the house.
+    let wide = [
+        (ax + 1, az - 20),
+        (ax + 151, az - 20),
+        (ax + 151, az + 43),
+        (ax - 149, az + 43),
+        (ax - 149, az - 20),
+    ];
+    let mut whole = ring_way(20, &wide, &[("3dmr", "129")]);
+    let (key, value) = crate::models_3d::footprint_tag(whole.nodes.iter()).unwrap();
+    whole.tags.insert(key, value);
+    let house = building(7, &args, Some("Q1"));
+    let areas = job_areas(&[house, ProcessedElement::Way(whole)], ax - 100);
+    let held = |run: &Run, job: &Decisions, i: usize| {
+        let (landmarks, held) = run.prescan_area(&list, job, &args, &areas[i]);
+        (landmarks.placement_count(), held.contains(&20))
+    };
+    let single = held(&Run::new(), &Decisions::default(), 0);
+    assert_eq!(single, (1, true));
+    for order in [[1, 2], [2, 1]] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (run, job) = (Run::new(), Decisions::in_dir(tmp.path()));
+        for i in order {
+            assert_eq!(
+                held(&run, &job, i),
+                (usize::from(i == 2), true),
+                "{order:?}"
+            );
+        }
+    }
+    // Where the job left the drawing out, the far piece leaves the model to the map.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(tmp.path());
+    job.settle("entry/Q1", false, "a test");
+    for i in [1, 2] {
+        assert_eq!(held(&Run::new(), &job, i), (0, false));
+    }
+}

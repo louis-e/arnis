@@ -235,6 +235,23 @@ fn count_steps(_: usize) {}
 #[cfg(test)]
 use tests::count_steps;
 
+/// The ground of the buildings a drawing replaces, their courtyards left out.
+pub(crate) struct Grounds(Vec<Area>);
+
+impl Grounds {
+    pub fn of(replaced: &[&ProcessedElement]) -> Self {
+        let area = |e: &&ProcessedElement| {
+            let (outers, inners) = rings_of(e)?;
+            Area::of(&outers, &inners)
+        };
+        Self(replaced.iter().filter_map(area).collect())
+    }
+
+    pub fn holds(&self, (x, z): (i32, i32)) -> bool {
+        self.0.iter().any(|a| a.holds(f64::from(x) + 0.5, z))
+    }
+}
+
 /// The ground of an element a model replaces.
 pub(crate) struct Footprint {
     bbox: Bbox,
@@ -409,6 +426,21 @@ pub(crate) mod tests {
             ring(7, &[(10, 30), (37, 30), (37, 37), (10, 37)], HOUSE),
             ring(8, &off_by_area, HOUSE),
         ]
+    }
+
+    #[test]
+    fn a_replaced_buildings_ground_leaves_its_courtyard_out() {
+        let square = |id, a, b| open_way(id, &[(a, a), (b, a), (b, b), (a, b), (a, a)], &[]);
+        let ways = vec![
+            (ProcessedMemberRole::Outer, square(1, 0, 100)),
+            (ProcessedMemberRole::Inner, square(2, 40, 60)),
+        ];
+        let court = relation(3, ways, HOUSE);
+        let wing = ring(4, &[(200, 0), (220, 0), (220, 20)], PART);
+        let grounds = Grounds::of(&[&court, &wing]);
+        assert!(grounds.holds((20, 50)) && grounds.holds((215, 5)));
+        assert!(!grounds.holds((50, 50)) && !grounds.holds((150, 5)));
+        assert!(!Grounds::of(&[]).holds((0, 0)));
     }
 
     #[test]
