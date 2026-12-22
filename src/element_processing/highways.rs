@@ -28,7 +28,7 @@ use crate::element_processing::tunnel_grade::{
 use crate::floodfill::flood_fill_area;
 use crate::floodfill_cache::{CoordinateBitmap, FloodFillCache, RoadMaskBitmap};
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
-use crate::world_editor::WorldEditor;
+use crate::world_editor::{CoordSet, WorldEditor};
 use fnv::FnvHashMap;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -5083,12 +5083,12 @@ fn sunk_way_ids(
 }
 
 /// The cells of squares and pedestrian areas, and of pedestrian streets near a sunk street.
-pub fn square_cells(
+pub(crate) fn square_cells(
     elements: &[ProcessedElement],
     sunk: &CoordinateBitmap,
     scale: f64,
-) -> fnv::FnvHashSet<(i32, i32)> {
-    let mut cells = fnv::FnvHashSet::default();
+) -> CoordSet {
+    let mut cells = CoordSet::default();
     for e in elements {
         // A big square is often mapped as a multipolygon. Only rings that close are filled: one
         // the area's edge cut open would close along a chord. Its holes are not square.
@@ -5111,7 +5111,7 @@ pub fn square_cells(
                         .filter(|r| r.len() >= 4 && r.first() == r.last())
                         .collect::<Vec<_>>()
                 };
-                let mut square = fnv::FnvHashSet::default();
+                let mut square = CoordSet::default();
                 for ring in rings(crate::osm_parser::ProcessedMemberRole::Outer) {
                     square.extend(crate::floodfill::flood_fill_area(&ring, None));
                 }

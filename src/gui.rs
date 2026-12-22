@@ -3922,10 +3922,12 @@ fn gui_start_generation(
                     // The terrain thread waits on this before fitting its height range. Overture's
                     // building heights follow once it is in, for the thread to wait on only if
                     // needed. Without OSM there is nothing to follow, so the sender goes now.
+                    let replaced = Default::default();
                     let peak_tx = match fetch_result.as_ref() {
                         Ok(raw) => {
-                            let _ = peak_tx
-                                .send(crate::elevation::TerrainHints::from_osm(raw, &args, &peaks));
+                            let _ = peak_tx.send(crate::elevation::TerrainHints::from_osm(
+                                raw, &args, &peaks, &replaced,
+                            ));
                             Some(peak_tx)
                         }
                         Err(_) => {
@@ -3946,6 +3948,7 @@ fn gui_start_generation(
                                 raw,
                                 &args,
                                 &overture_data,
+                                &replaced,
                             ));
                         }
                     }
