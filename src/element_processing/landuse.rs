@@ -236,7 +236,7 @@ fn landuse_area(
         let actual_block = if let Some(p) = &plot {
             p.surface(x, z)
         } else if landuse_tag == "industrial" {
-            match industrial_ground(editor, x, z) {
+            match industrial_ground(editor, climate, x, z) {
                 Some(block) => block,
                 None => continue,
             }
@@ -281,6 +281,9 @@ fn landuse_area(
             }
         } else if !is_protected {
             editor.set_block(actual_block, x, 0, z, None, None);
+        }
+        if landuse_tag == "industrial" && actual_block == GRASS_BLOCK {
+            editor.mark_ground(crate::world_editor::GroundMark::Lawn, x, z);
         }
         if mown
             && !editor.surface_is_sealed(x, z)
@@ -585,15 +588,24 @@ fn military_ground(
 
 const SALT_YARD: u32 = 0x9A2D_1D05;
 
-/// Ground of an industrial site: hardstanding with worn and gravelled patches, or None where the
-/// land cover sees green, which draws it.
-fn industrial_ground(editor: &WorldEditor, x: i32, z: i32) -> Option<Block> {
+/// Ground of an industrial site: hardstanding with worn and gravelled patches, and mown grass
+/// where the land cover sees green; None where dry country keeps its own ground.
+fn industrial_ground(
+    editor: &WorldEditor,
+    climate: crate::climate::Climate,
+    x: i32,
+    z: i32,
+) -> Option<Block> {
+    use crate::ground_generation::value_noise_salted;
     use crate::land_cover::{LC_CROPLAND, LC_GRASSLAND, LC_SHRUBLAND, LC_TREE_COVER};
+    // Bent by a few blocks, so a patch does not end along the land cover's square cells.
+    let bend = |salt: u32| ((value_noise_salted(x, z, 7, salt) - 0.5) * 12.0) as i32;
+    let cover = editor.cover_class(x + bend(SALT_YARD ^ 1), z + bend(SALT_YARD ^ 2));
     if matches!(
-        editor.cover_class(x, z),
+        cover,
         LC_TREE_COVER | LC_SHRUBLAND | LC_GRASSLAND | LC_CROPLAND
     ) {
-        return None;
+        return (!climate.is_dry()).then_some(GRASS_BLOCK);
     }
     let n = crate::ground_generation::ground_noise(x, z, 9, SALT_YARD);
     Some(if n < 0.14 {
@@ -1632,5 +1644,48 @@ mod sealed_surface_tests {
             ore_cells > 0,
             "deep quarries should still generate ore cells (found {ore_cells})"
         );
+    }
+}
+
+#[cfg(test)]
+mod industrial_ground_tests {
+    use super::*;
+    use crate::coordinate_system::cartesian::XZBBox;
+    use crate::element_processing::building_test_support::{rect_way, test_editor};
+    use crate::osm_parser::ProcessedElement;
+    use clap::Parser;
+
+    #[test]
+    fn green_on_industrial_land_is_mown_and_the_rest_a_yard() {
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
+        let works = rect_way(1, 5, 5, 58, 58, &[("landuse", "industrial")]);
+        let elements = [ProcessedElement::Way(works.clone())];
+        let fills = FloodFillCache::precompute(&elements, None);
+        let none = crate::floodfill_cache::CoordinateBitmap::new(&bbox);
+        for green in [true, false] {
+            let mut editor = test_editor(&bbox);
+            if green {
+                let ground =
+                    crate::ground::test_support::ground_with_water(64, 64, 0.0, |_, _| false);
+                editor.set_ground(std::sync::Arc::new(ground));
+            }
+            generate_landuse(
+                &mut editor,
+                &works,
+                &args,
+                &fills,
+                &none,
+                &none,
+                &BridgeSurfaceMap::empty(),
+            );
+            let yard = [STONE, ANDESITE, GRAVEL];
+            for (x, z) in [(10, 10), (30, 30), (50, 20)] {
+                assert_eq!(editor.is_lawn(x, z), green);
+                assert_eq!(editor.check_for_block(x, 0, z, Some(&[GRASS_BLOCK])), green);
+                assert_eq!(editor.check_for_block(x, 0, z, Some(&yard)), !green);
+                assert!(!editor.block_exists_absolute(x, editor.get_absolute_y(x, 1, z), z));
+            }
+        }
     }
 }
