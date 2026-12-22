@@ -25,19 +25,16 @@ const PLAZA: i32 = 29;
 const SOFFIT: i32 = 32;
 /// Height of a row of glass panels.
 const ROW: i32 = 4;
-/// The hull: panes over a mid grey with a darker oval in every panel, framed lighter.
+/// The hull: panes over grey, with a barely darker oval in every panel so the body stays smooth.
 const HULL: Block = LIGHT_BLUE_STAINED_GLASS;
-const FIELD: Block = LIGHT_GRAY_CONCRETE;
-const OVAL: Block = CYAN_TERRACOTTA;
-const FRAME: Block = SMOOTH_STONE;
+const FIELD: Block = SMOOTH_STONE;
+const OVAL: Block = ANDESITE;
 /// Pale concrete under the brick in the harbour basin.
 const CONCRETE: Block = MUSHROOM_STEM;
 /// Ring of the Plaza's inner glazing, counted in from the facade.
 const LOBBY: i32 = 4;
 
-/// Corners of the outline: NW, NE, SE, SW. Facade `i` runs from corner `i` to the next. The mapped
-/// one with its west side squared and its south side laid at exactly one in two, 1.3 degrees off,
-/// so its steps come evenly.
+/// NW, NE, SE, SW as mapped, but the west squared and the south at exactly 1:2, so its steps come evenly.
 const CORNERS: [(f64, f64); 4] = [
     (-62.0, -14.40),
     (44.51, -22.58),
@@ -60,8 +57,7 @@ const BOWLS: [[f64; 6]; 7] = [
     [0.028150, 0.045806, 0.042111, 3.29024, 3.39178, 190.406],
 ];
 
-/// Cells along each facade and between the frames of its panels; the south's pairs of steps make
-/// one panel. North and south count from the west, east and west from the north.
+/// Cells along each facade, counted from the west or the north, and from one panel to the next.
 const CELLS: [i32; 4] = [107, 84, 113, 19];
 const PANEL: [i32; 4] = [5, 5, 4, 5];
 
@@ -147,8 +143,8 @@ enum Part {
     Block(Block),
     /// A glass pane, joined north, east, south and west by bits 1, 2, 4 and 8.
     Pane(u8),
-    /// Quartz stairs with their tall back toward the side.
-    Stair(&'static str),
+    /// Quartz stairs with their tall back toward the side, hung upside down if true.
+    Stair(&'static str, bool),
 }
 
 fn b(block: Block) -> Part {
@@ -186,8 +182,7 @@ fn along(edge: usize, x: i32, z: i32) -> i32 {
     }
 }
 
-/// The panel at a place along a facade and how far into it, 0 on its frame. What is left over at
-/// the end is frame.
+/// The panel at a place along a facade and how far into it, 0 on the joint before it.
 fn panel(edge: usize, i: i32) -> (i32, i32) {
     let (pitch, cells) = (PANEL[edge], CELLS[edge]);
     let short = cells % pitch < pitch - 1 && i >= cells / pitch * pitch;
@@ -397,8 +392,7 @@ fn brick_wall(edge: usize, i: i32, y: i32, d: i32, windows: &[i32]) -> Option<Pa
         };
     }
     if edge == EAST && (4..50).contains(&i) && y <= CANOPY {
-        // The entrance glazed between brick piers under a dark canopy, open before the tube, the
-        // lobby behind.
+        // Left open before the tube.
         return match (y, outer) {
             _ if y < CANOPY && TUBE_Z.contains(&(i - 23)) => None,
             (CANOPY, true) => Some(b(GRAY_CONCRETE)),
@@ -410,7 +404,6 @@ fn brick_wall(edge: usize, i: i32, y: i32, d: i32, windows: &[i32]) -> Option<Pa
         };
     }
     if edge == NORTH && y <= 3 {
-        // The concrete the warehouse stands on in the harbour basin.
         return Some(b(CONCRETE));
     }
     let big = edge == WEST && (6..13).contains(&i) && (18..=23).contains(&y);
@@ -455,8 +448,10 @@ fn warehouse(m: &mut Model, p: &Plan) {
                     }),
                 );
             }
-            // Piles driven before the north wall.
-            if d == 0 && edge == NORTH && i % 5 == 2 {
+            // Piles stand before the wall as they do in the harbour, but not before a door.
+            let slot = |c: &i32| (*c - 1..=*c + WAREHOUSE[NORTH].wide).contains(&i);
+            let door = WAREHOUSE[NORTH].slots.iter().any(slot);
+            if d == 0 && edge == NORTH && i % 5 == 2 && !door {
                 for y in -FOOTING..=2 {
                     m.set(x, y, z - 1, b(POLISHED_DEEPSLATE));
                 }
@@ -481,7 +476,6 @@ fn plaza(m: &mut Model, p: &Plan) {
         if p.rim(x, z) {
             m.set(x, PLAZA, z, Part::Pane(0));
         }
-        // Ways out on every side.
         let (edge, _) = p.face(x, z);
         let way = (along(edge, x, z) - CELLS[edge] / 2).abs() <= 1;
         if d == LOBBY && !way {
@@ -503,7 +497,6 @@ fn tube(m: &mut Model) {
     let (z0, z1) = (*TUBE_Z.start(), *TUBE_Z.end());
     for k in 1..=2 * PLAZA {
         let x = TUBE_FOOT - k;
-        // The layer the tread lies in, a slab then a block.
         let tread = (k - 1) / 2;
         for z in z0 - 1..=z1 + 1 {
             let wall = z < z0 || z > z1;
@@ -551,7 +544,6 @@ fn tube(m: &mut Model) {
     for z in z0 - 1..=z1 + 1 {
         m.set(mouth, PLAZA, z, Part::Pane(0));
     }
-    // The hall before it, two storeys high.
     for x in TUBE_FOOT..=44 {
         for z in z0 - 1..=z1 + 1 {
             m.clear(x, 4, z);
@@ -567,7 +559,7 @@ fn tube(m: &mut Model) {
                 m.set(x, yy, z, b(SMOOTH_STONE));
             }
             if x < 46 {
-                m.set(x, y, z, Part::Stair("east"));
+                m.set(x, y, z, Part::Stair("east", false));
             }
         }
     }
@@ -595,11 +587,10 @@ fn stairwell(m: &mut Model) {
                     x,
                     floor + k,
                     z,
-                    Part::Stair(if south { "south" } else { "north" }),
+                    Part::Stair(if south { "south" } else { "north" }, false),
                 );
             }
         }
-        // Rails beside both lanes and over the foot of the flight.
         for z in z0..=z0 + 6 {
             for x in [x0 - 1, x0 + 2, x0 + 5] {
                 m.set(x, next + 1, z, Part::Pane(0));
@@ -626,14 +617,11 @@ fn lamps(m: &mut Model, p: &Plan) {
     }
 }
 
-/// What shows through the glass at a panel's cell: its frame, the oval, or the field round it.
+/// What shows through the glass `u` cells into a panel.
 fn backing(edge: usize, u: i32, y: i32) -> Block {
     let r = (y - SOFFIT) % ROW;
-    if r == 0 || u == 0 {
-        return FRAME;
-    }
     let middle = (2..PANEL[edge] - 1).contains(&u);
-    if r == 2 || middle {
+    if r == 2 && u > 0 || r % 2 == 1 && middle {
         OVAL
     } else {
         FIELD
@@ -689,34 +677,36 @@ fn is_loggia(edge: usize, bay: i32, row: i32) -> bool {
     open || FOYER_LOGGIAS.iter().any(foyer)
 }
 
-/// Each loggia an opening two high, its foot a white U of stairs, the room glazed behind.
+/// Each loggia an opening two high in a white bowl, its lower corners rounded with stairs.
 fn loggias(m: &mut Model, p: &Plan) {
     for (x, z, d) in p.cells() {
         let edge = p.face(x, z).0;
         let (bay, u) = panel(edge, along(edge, x, z));
-        let (lo, hi) = if edge == SOUTH { (1, 3) } else { (2, 3) };
-        if d > 2 || !(lo..=hi).contains(&u) {
+        if d > 2 || u == 0 {
             continue;
         }
+        let ends = if edge == WEST {
+            ["north", "south"]
+        } else {
+            ["west", "east"]
+        };
+        let end = match u {
+            1 => Some(0),
+            u if u == PANEL[edge] - 1 => Some(1),
+            _ => None,
+        };
         let cover = p.cover(x, z);
         for y in SOFFIT..cover {
             let (row, r) = ((y - SOFFIT) / ROW, (y - SOFFIT) % ROW);
-            if r == 0 || r == 3 || SOFFIT + row * ROW + ROW > cover || !is_loggia(edge, bay, row) {
+            if r == 0 || SOFFIT + row * ROW + ROW > cover || !is_loggia(edge, bay, row) {
                 continue;
             }
-            let (before, after) = if edge == WEST {
-                ("north", "south")
-            } else {
-                ("west", "east")
-            };
-            let foot = match u {
-                _ if u == lo => Part::Stair(before),
-                _ if u == hi => Part::Stair(after),
-                _ => b(SMOOTH_QUARTZ_SLAB),
-            };
-            match (d, r) {
-                (2, _) => m.set(x, y, z, b(BLACK_STAINED_GLASS)),
-                (_, 1) => m.set(x, y, z, foot),
+            match (d, r, end) {
+                (0, 1, Some(e)) => m.set(x, y, z, Part::Stair(ends[1 - e], true)),
+                (0, 1, None) => m.set(x, y, z, b(SMOOTH_QUARTZ)),
+                (0 | 1, 2, Some(e)) => m.set(x, y, z, Part::Stair(ends[e], false)),
+                (_, 1, _) => {}
+                (2, ..) => m.set(x, y, z, b(BLACK_STAINED_GLASS)),
                 _ => m.clear(x, y, z),
             }
         }
@@ -807,7 +797,13 @@ fn wells(m: &mut Model, p: &Plan) {
 
 fn resolve(part: Part) -> BlockWithProperties {
     match part {
-        Part::Stair(back) => with_props(QUARTZ_STAIRS, &[("facing", back), ("half", "bottom")]),
+        Part::Stair(back, hung) => with_props(
+            QUARTZ_STAIRS,
+            &[
+                ("facing", back),
+                ("half", if hung { "top" } else { "bottom" }),
+            ],
+        ),
         Part::Block(block) => BlockWithProperties::simple(block),
         Part::Pane(joins) => {
             let side = |bit: u8| if joins & bit != 0 { "true" } else { "false" };
