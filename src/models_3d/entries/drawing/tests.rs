@@ -205,6 +205,17 @@ impl Run {
         job: &Decisions,
         world: &World,
     ) -> (LandmarkPrescan, Vec<u64>) {
+        self.prescan_after(list, job, world, LandmarkPrescan::default())
+    }
+
+    /// As `prescan_in`, after the app's own `landmarks`.
+    fn prescan_after(
+        &self,
+        list: &Entries,
+        job: &Decisions,
+        world: &World,
+        mut landmarks: LandmarkPrescan,
+    ) -> (LandmarkPrescan, Vec<u64>) {
         let fetch = |e: &Entry, d: &list::Drawing| fetch(self.cache.path(), e, d, &self.rules());
         let relief_rules = Rules {
             format: &RELIEF,
@@ -216,7 +227,6 @@ impl Run {
             drawing: &fetch,
             relief: &fetch_relief,
         };
-        let mut landmarks = LandmarkPrescan::default();
         let out = prescan_with(list, job, &fetches, world, &mut landmarks);
         let mut held: Vec<u64> = out.held().iter().map(|k| k.1).collect();
         held.sort_unstable();
@@ -2094,4 +2104,48 @@ fn every_piece_of_a_job_keeps_the_same_models_out() {
     for i in [1, 2] {
         assert_eq!(held(&Run::new(), &job, i), (0, false));
     }
+}
+
+// Way 264650642 is the Hotel Chelsea, which the app builds itself.
+#[test]
+fn an_entry_that_gives_way_to_a_built_in_landmark_says_so_once() {
+    let _floor = floor();
+    const CHELSEA: u64 = 264_650_642;
+    let schem = house("minecraft:glass");
+    let (home, asked) = serve_files(vec![schem.clone()]);
+    let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
+    let prescan = |id: &str, args: &Args, job: &Decisions| {
+        let list = list_of(&[entry_json(id, CHELSEA, &schem, &home)], &home);
+        let elements = [building(CHELSEA, args, None)];
+        let world = World {
+            elements: &elements,
+            llbbox: llbbox(),
+            xzbbox: &xzbbox,
+            outlines: &HashSet::new(),
+            args,
+            ground: &|_, _| 0,
+            job: None,
+        };
+        let own = landmarks::prescan(&elements, &xzbbox, llbbox(), args, None);
+        let taken = own.suppressed().contains(&("way", CHELSEA));
+        let before = own.placement_count();
+        let (after, held) = Run::new().prescan_after(&list, job, &world, own);
+        assert_eq!((after.placement_count(), held), (before, vec![]));
+        taken
+    };
+    let line = |id: &str| format!("  Left the building entry of House {id} out: {BUILT_IN}");
+    let args = world_turned(TURN);
+    assert!(prescan("Q906201", &args, &Decisions::default()));
+    assert!(!say(line("Q906201")), "said");
+    // The next piece of a job, a run of its own, does not say it again.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(tmp.path());
+    job.settle("built-in/Q906202", false, "the first piece said it");
+    assert!(prescan("Q906202", &args, &job));
+    assert!(say(line("Q906202")), "not said");
+    let mut none = world_turned(TURN);
+    none.props = Some(crate::structures::PropSet::NONE);
+    assert!(!prescan("Q906203", &none, &Decisions::default()));
+    assert!(say(line("Q906203")), "not said");
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
 }

@@ -120,6 +120,9 @@ const UNFIT: [&str; 3] = [
     "it is drawn for another turn of the world",
 ];
 
+/// Why an entry gives way to one of the app's own landmarks.
+const BUILT_IN: &str = "a landmark built into the app stands there";
+
 /// What the entries hold of an area beside the drawings placed.
 #[derive(Default)]
 pub struct Prescan {
@@ -258,6 +261,7 @@ fn prescan_with(
         .map(String::as_str)
         .collect();
     let mut out = Prescan::default();
+    let built_in = landmarks.suppressed().clone();
     let mut present = present(list, world.elements);
     // A piece may reach an entry none of whose elements reaches its build area.
     for e in world.job.iter().flat_map(|job| &job.views) {
@@ -272,6 +276,15 @@ fn prescan_with(
         keys.dedup();
         // A landmark of this run has the building.
         if keys.iter().any(|k| landmarks.suppressed().contains(k)) {
+            // The first piece of a job says it for all; an earlier entry's drawing goes unsaid.
+            let key = format!("built-in/{}", entry.id);
+            if keys.iter().any(|k| built_in.contains(k)) && job.get(&key).is_none() {
+                job.settle(&key, false, BUILT_IN);
+                let name = shown(&entry.name);
+                say(format!(
+                    "  Left the building entry of {name} out: {BUILT_IN}"
+                ));
+            }
             continue;
         }
         let all = replaced_by(entry, &own, world);
