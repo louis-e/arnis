@@ -3696,8 +3696,8 @@ fn is_water_element(tags: &HashMap<String, String>) -> bool {
 }
 
 /// Relations whose outer members are filled as areas: natural, landuse, leisure, golf, camp
-/// site and cemetery grounds, surface parking lots, and the piers and breakwaters drawn as
-/// decks and mounds.
+/// site and cemetery grounds, surface parking lots, roads, squares, and the piers and
+/// breakwaters drawn as decks and mounds.
 fn is_filled_area_relation(tags: &HashMap<String, String>) -> bool {
     tags.contains_key("natural")
         || tags.contains_key("piste:type")
@@ -3711,8 +3711,10 @@ fn is_filled_area_relation(tags: &HashMap<String, String>) -> bool {
             tags.get("man_made").map(String::as_str),
             Some("pier" | "breakwater" | "groyne")
         )
-        // A square's outline keeps its level beside lowered streets.
-        || tags.get("highway").is_some_and(|h| h == "pedestrian")
+        // A square's outline keeps its level beside lowered streets, and holds off ESA's water.
+        || tags.contains_key("highway")
+        || tags.contains_key("area:highway")
+        || tags.get("place").is_some_and(|p| p == "square")
 }
 
 /// Each member's role, None for members that are not rings of the relation. "part" only
@@ -5817,6 +5819,9 @@ mod osm_xml_tests {
         for tag in [
             r#"<tag k="man_made" v="pier"/>"#,
             r#"<tag k="highway" v="pedestrian"/>"#,
+            r#"<tag k="highway" v="footway"/>"#,
+            r#"<tag k="area:highway" v="footway"/>"#,
+            r#"<tag k="place" v="square"/>"#,
         ] {
             split_relation_closes(&SPLIT_BEACH.replace(r#"<tag k="natural" v="beach"/>"#, tag));
         }

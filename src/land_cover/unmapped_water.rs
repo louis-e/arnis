@@ -9,9 +9,9 @@ use crate::element_processing::waterways::{
     is_channel_waterway, is_underground_waterway, ChannelShape,
 };
 use crate::land_cover::osm_land_override::{
-    band_cells, dilate, fill_rings, get_bit, is_building, is_ring_closed, is_water_area_relation,
-    is_water_area_way, land_line_half_width, over_water_half_width, relation_rings, set_bit,
-    stamp_channel, stamp_line, GridMap,
+    band_cells, dilate, fill_rings, get_bit, is_building, is_over_water_structure, is_ring_closed,
+    is_water_area_relation, is_water_area_way, land_line_half_width, over_water_half_width,
+    relation_rings, set_bit, stamp_channel, stamp_line, GridMap,
 };
 use crate::land_cover::{water_distance_after_drop, LandCoverData, LC_BUILT_UP, LC_WATER};
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
@@ -193,7 +193,7 @@ struct Patch {
     bounds: Bounds,
 }
 
-fn water_bits(grid: &[Vec<u8>], width: usize, height: usize) -> Vec<u64> {
+pub(super) fn water_bits(grid: &[Vec<u8>], width: usize, height: usize) -> Vec<u64> {
     let mut bits = vec![0u64; (width * height).div_ceil(64)];
     for (z, row) in grid.iter().take(height).enumerate() {
         for (x, _) in row
@@ -497,15 +497,25 @@ fn mapped_land(
                 } else if let Some(half) = land_line_half_width(way, scale) {
                     if near.near(map, &way.nodes, half) {
                         stamp_line(&mut land, &way.nodes, half, map, xzbbox);
+                        if is_land_area(&way.tags) {
+                            fill_closed(&mut land, way, map, xzbbox);
+                        }
                     }
                 } else if is_land_area(&way.tags) && near.near(map, &way.nodes, 0) {
                     fill_closed(&mut land, way, map, xzbbox);
                 }
             }
-            ProcessedElement::Relation(rel) if is_land_area(&rel.tags) => {
+            ProcessedElement::Relation(rel) => {
+                let target = if is_over_water_structure(&rel.tags) {
+                    &mut over_water
+                } else if is_land_area(&rel.tags) {
+                    &mut land
+                } else {
+                    continue;
+                };
                 let rings = relation_rings(rel, xzbbox);
                 if near.near(map, rings.iter().flatten(), 0) {
-                    fill_rings(&mut land, &rings, map);
+                    fill_rings(target, &rings, map);
                 }
             }
             _ => {}
@@ -522,7 +532,7 @@ fn is_water_point(tags: &HashMap<String, String>) -> bool {
         || tags.get("natural").map(String::as_str) == Some("water")
 }
 
-fn is_extra_water_area(tags: &HashMap<String, String>) -> bool {
+pub(super) fn is_extra_water_area(tags: &HashMap<String, String>) -> bool {
     tags.get("leisure").map(String::as_str) == Some("marina")
         || tags.get("amenity").map(String::as_str) == Some("fountain")
         || tags.get("natural").map(String::as_str) == Some("bay")
@@ -555,13 +565,27 @@ pub(super) fn is_land_area(tags: &HashMap<String, String>) -> bool {
     let road = tags.contains_key("area:highway") || is_highway_area(tags);
     let parking = tags.get("amenity").map(String::as_str) == Some("parking")
         && tags.get("parking").map(String::as_str) != Some("underground");
-    road || parking || tags.get("place").map(String::as_str) == Some("square") || is_dry_pitch(tags)
+    let square = tags.get("place").map(String::as_str) == Some("square");
+    ((road || square) && !is_deck(tags)) || parking || is_dry_pitch(tags)
+}
+
+/// A paved area that may stand over water: a boardwalk, or one on a level of its own.
+fn is_deck(tags: &HashMap<String, String>) -> bool {
+    matches!(
+        tags.get("surface").map(String::as_str),
+        Some("wood" | "metal" | "metal_grid")
+    ) || tags
+        .get("layer")
+        .is_some_and(|l| l.trim().parse::<f64>().is_ok_and(|l| l > 0.0))
 }
 
 /// A road or square mapped by its outline: a multipolygon is one without `area=yes` too.
 pub(super) fn is_highway_area(tags: &HashMap<String, String>) -> bool {
     let is = |key: &str, value: &str| tags.get(key).map(String::as_str) == Some(value);
-    tags.contains_key("highway") && (is("area", "yes") || is("type", "multipolygon"))
+    tags.contains_key("highway")
+        && !is("highway", "construction")
+        && !is("highway", "proposed")
+        && (is("area", "yes") || is("type", "multipolygon"))
 }
 
 /// A sports pitch or running track, which ESA can read as water on wet turf.
@@ -588,7 +612,7 @@ fn is_dry_pitch(tags: &HashMap<String, String>) -> bool {
         && tags.get("surface").map(String::as_str) != Some("water")
 }
 
-fn fill_closed(bits: &mut [u64], way: &ProcessedWay, map: &GridMap, xzbbox: &XZBBox) {
+pub(super) fn fill_closed(bits: &mut [u64], way: &ProcessedWay, map: &GridMap, xzbbox: &XZBBox) {
     if is_ring_closed(&way.nodes) {
         if let Some(ring) = clip_water_ring_to_bbox(&way.nodes, xzbbox) {
             fill_rings(bits, &[ring], map);
@@ -668,6 +692,51 @@ pub(super) struct Pull<'a> {
 enum Side {
     Refilled(u32),
     Fixed(f32),
+}
+
+/// Refills the ground under water cells that became land; `was_water` is the water before.
+pub(super) fn refill_dropped(
+    land_cover: &LandCoverData,
+    heights: &mut [Vec<f32>],
+    blocks_per_meter: f64,
+    cells: &[u32],
+    was_water: &[u64],
+) {
+    let (width, height) = (land_cover.width, land_cover.height);
+    let mut dropped = vec![0u64; (width * height).div_ceil(64)];
+    for &i in cells {
+        set_bit(&mut dropped, i as usize);
+    }
+    let mut open = dropped.clone();
+    let mut boxes = Vec::new();
+    let mut patch: Vec<u32> = Vec::new();
+    for &start in cells {
+        if !get_bit(&open, start as usize) {
+            continue;
+        }
+        clear_bit(&mut open, start as usize);
+        patch.clear();
+        patch.push(start);
+        let mut k = 0;
+        while k < patch.len() {
+            for j in neighbours(patch[k] as usize, width, height) {
+                if get_bit(&open, j) {
+                    clear_bit(&mut open, j);
+                    patch.push(j as u32);
+                }
+            }
+            k += 1;
+        }
+        boxes.push(Bounds::around(&patch, width));
+    }
+    let reach = (crate::elevation::COASTAL_PULL_M * land_cover.cells_per_meter).round();
+    let pull = Pull {
+        dropped: &dropped,
+        was_water,
+        reach: reach.clamp(0.0, u16::MAX as f64 - 1.0) as usize,
+        cliff: (crate::elevation::MAX_PULL_DROP_M * blocks_per_meter) as f32,
+    };
+    refill_ground(heights, &land_cover.grid, &pull, (width, height), &boxes);
 }
 
 /// Refills the ground the leveling flattened under dropped water, and the land the coastal pull

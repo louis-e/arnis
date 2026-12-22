@@ -2,8 +2,9 @@
 //!
 //! ESA WorldCover pixels are 10 m, and a shoreline pixel that is half water is classified
 //! as water, so promenades, quays and the first row of a town end up under water. Within a
-//! band of the ESA shore, water becomes land where OSM puts a road, a building or a square on
-//! it, or where a mapped water area ends further out; a square is land all over. Cells inside OSM water are never touched.
+//! band of the ESA shore, water becomes land where OSM puts a road, a building, a square, a car
+//! park or a pitch on it, or where a mapped water area ends further out; a square goes back to
+//! land over twice that band. Cells inside OSM water are never touched.
 use std::collections::HashMap;
 
 use crate::bresenham::bresenham_line;
@@ -16,7 +17,9 @@ use crate::element_processing::waterways::{
     channel_cells, is_channel_waterway, is_underground_waterway, ChannelShape, MAX_WATERWAY_WIDTH,
 };
 use crate::floodfill_cache::CoordinateBitmap;
-use crate::land_cover::unmapped_water::{is_highway_area, is_land_area};
+use crate::land_cover::unmapped_water::{
+    fill_closed, is_extra_water_area, is_highway_area, is_land_area, refill_dropped, water_bits,
+};
 use crate::land_cover::{
     compute_water_distance, nearest_land_class, LandCoverData, LC_BARE, LC_BUILT_UP, LC_WATER,
 };
@@ -34,9 +37,12 @@ const POOL_MARGIN_BLOCKS: f64 = 2.0;
 /// A pool window past this many cells is a broken outline, not a pool.
 const MAX_POOL_WINDOW_CELLS: usize = 1 << 20;
 
-/// `channels` draws line waterways as their drawing does.
+/// `channels` draws line waterways as their drawing does. `terrain`, the heights on the land
+/// cover's grid and their blocks per metre, gets back the ground leveled under a square.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_osm_land_override(
     land_cover: &mut LandCoverData,
+    terrain: Option<(&mut [Vec<f32>], f64)>,
     world_width: usize,
     world_height: usize,
     elements: &[ProcessedElement],
@@ -79,8 +85,10 @@ pub fn apply_osm_land_override(
     let mut land = vec![0u64; n.div_ceil(64)];
     // Structures that carry a road out over water, which do not, and fountains.
     let mut over_water = vec![0u64; n.div_ceil(64)];
+    // Bays, basins and marinas, which hold a square to the band.
+    let mut enclosed = vec![0u64; if squares.is_some() { n.div_ceil(64) } else { 0 }];
     let mut any_area = false;
-    let mut any_land = false;
+    let mut any_land = squares.is_some();
     // Pools, handled each on its own window below.
     let mut pools: Vec<Vec<Vec<ProcessedNode>>> = Vec::new();
 
@@ -99,10 +107,11 @@ pub fn apply_osm_land_override(
                     }
                     continue;
                 }
-                if is_fountain(&way.tags) && is_ring_closed(&way.nodes) {
-                    if let Some(ring) = clip_water_ring_to_bbox(&way.nodes, xzbbox) {
-                        fill_rings(&mut over_water, &[ring], &map);
-                    }
+                if squares.is_some() && is_extra_water_area(&way.tags) {
+                    fill_closed(&mut enclosed, way, &map, xzbbox);
+                }
+                if is_fountain(&way.tags) {
+                    fill_closed(&mut over_water, way, &map, xzbbox);
                 }
                 if is_water_area_way(way) {
                     if is_ring_closed(&way.nodes) {
@@ -119,8 +128,11 @@ pub fn apply_osm_land_override(
                     }
                 } else if let Some(half) = land_line_half_width(way, scale) {
                     stamp_line(&mut land, &way.nodes, half, &map, xzbbox);
+                    if is_unpaved_land(&way.tags) {
+                        fill_closed(&mut land, way, &map, xzbbox);
+                    }
                     any_land = true;
-                } else if (is_building(&way.tags) || is_land_area(&way.tags))
+                } else if (is_building(&way.tags) || is_unpaved_land(&way.tags))
                     && is_ring_closed(&way.nodes)
                 {
                     if let Some(ring) = clip_water_ring_to_bbox(&way.nodes, xzbbox) {
@@ -141,12 +153,15 @@ pub fn apply_osm_land_override(
                     }
                     continue;
                 }
+                if squares.is_some() && is_extra_water_area(&rel.tags) {
+                    fill_rings(&mut enclosed, &relation_rings(rel, xzbbox), &map);
+                }
                 let target = if is_water_area_relation(rel) {
                     any_area = true;
                     &mut water_area
                 } else if is_over_water_structure(&rel.tags) || is_fountain(&rel.tags) {
                     &mut over_water
-                } else if is_building(&rel.tags) || is_land_area(&rel.tags) {
+                } else if is_building(&rel.tags) || is_unpaved_land(&rel.tags) {
                     any_land = true;
                     &mut land
                 } else {
@@ -165,6 +180,7 @@ pub fn apply_osm_land_override(
     }
 
     let mut changes: Vec<(u32, u32, u8)> = Vec::new();
+    let mut paved: Vec<u32> = Vec::new();
     if any_area || any_land {
         // A road stamped across a pier is not evidence of land under it.
         for (l, o) in land.iter_mut().zip(over_water.iter()) {
@@ -190,28 +206,58 @@ pub fn apply_osm_land_override(
             vec![0u64; n.div_ceil(64)]
         };
 
+        // ESA can be out by more than the band, but a square drawn across a dock is no proof.
+        let square_reach = squares
+            .as_ref()
+            .map(|_| dilate(n, width, height, 2 * band, |idx| !is_water(idx), is_water));
+
         let radius = band + 2;
         for idx in 0..n {
             if get_bit(&water_area, idx) || get_bit(&water_line, idx) || !is_water(idx) {
                 continue;
             }
-            // A square is land to its edge, however far ESA is out.
-            let on_square =
-                squares.as_ref().is_some_and(|s| get_bit(s, idx)) && get_bit(&land, idx);
-            if !on_square && !get_bit(&rim, idx) {
-                continue;
-            }
-            if !(get_bit(&past_outline, idx) || get_bit(&land, idx)) {
+            let in_band = get_bit(&rim, idx);
+            let on_square = squares.as_ref().is_some_and(|s| get_bit(s, idx))
+                && (in_band
+                    || (square_reach.as_ref().is_some_and(|r| get_bit(r, idx))
+                        && !get_bit(&enclosed, idx)));
+            let on_land = get_bit(&past_outline, idx) || get_bit(&land, idx);
+            if !(on_square || (in_band && on_land)) {
                 continue;
             }
             let (x, z) = (idx % width, idx / width);
             if on_square {
                 changes.push((x as u32, z as u32, LC_BUILT_UP));
+                paved.push(idx as u32);
             } else if let Some(c) = nearest_land_class(grid, width, height, x, z, radius) {
                 changes.push((x as u32, z as u32, c));
             }
         }
     }
+    // A building in a square and the paths off it rise with it.
+    let lifted = match &terrain {
+        Some(_) if !paved.is_empty() => {
+            let mut changed = vec![0u64; n.div_ceil(64)];
+            for &(x, z, _) in &changes {
+                set_bit(&mut changed, z as usize * width + x as usize);
+            }
+            let mut seeds = vec![0u64; n.div_ceil(64)];
+            for &i in &paved {
+                set_bit(&mut seeds, i as usize);
+            }
+            let around = dilate(
+                n,
+                width,
+                height,
+                2 * band,
+                |i| get_bit(&seeds, i),
+                |i| get_bit(&changed, i),
+            );
+            paved.extend((0..n).filter(|&i| get_bit(&around, i)).map(|i| i as u32));
+            Some((paved, water_bits(grid, width, height)))
+        }
+        _ => None,
+    };
     let keep = |idx: usize| get_bit(&water_area, idx) || get_bit(&water_line, idx);
     for rings in &pools {
         pool_changes(grid, rings, &map, keep, &mut changes);
@@ -222,6 +268,9 @@ pub fn apply_osm_land_override(
     for &(x, z, c) in &changes {
         land_cover.grid[z as usize][x as usize] = c;
     }
+    if let (Some((heights, blocks_per_meter)), Some((cells, was_water))) = (terrain, lifted) {
+        refill_dropped(land_cover, heights, blocks_per_meter, &cells, &was_water);
+    }
     eprintln!(
         "OSM land override: {} cells reclassified from ESA water to land",
         changes.len()
@@ -230,13 +279,14 @@ pub fn apply_osm_land_override(
     land_cover.invalidate_water_blend_grid();
 }
 
-/// Cells of mapped squares and pedestrian areas, but not of unpaved ones or wooden decks.
-fn paved_squares(
+/// Cells of mapped squares and pedestrian areas with their outlines, less piers and basins.
+pub(super) fn paved_squares(
     elements: &[ProcessedElement],
     map: &GridMap,
     xzbbox: &XZBBox,
 ) -> Option<Vec<u64>> {
     let mut squares: Option<Vec<u64>> = None;
+    let words = (map.width * map.height).div_ceil(64);
     for elem in elements {
         let rings = match elem {
             ProcessedElement::Way(way) if is_paved_square(&way.tags) => {
@@ -253,19 +303,44 @@ fn paved_squares(
             _ => continue,
         };
         if !rings.is_empty() {
-            let bits =
-                squares.get_or_insert_with(|| vec![0u64; (map.width * map.height).div_ceil(64)]);
+            let bits = squares.get_or_insert_with(|| vec![0u64; words]);
             fill_rings(bits, &rings, map);
+            for ring in &rings {
+                stamp_line(bits, ring, 0, map, xzbbox);
+            }
         }
     }
-    squares
+    let squares = squares.as_mut()?;
+    let mut decks = vec![0u64; words];
+    for elem in elements {
+        match elem {
+            ProcessedElement::Way(way) if covers_square(&way.tags) => {
+                fill_closed(&mut decks, way, map, xzbbox);
+            }
+            ProcessedElement::Relation(rel) if covers_square(&rel.tags) => {
+                fill_rings(&mut decks, &relation_rings(rel, xzbbox), map);
+            }
+            _ => {}
+        }
+    }
+    for (s, d) in squares.iter_mut().zip(&decks) {
+        *s &= !d;
+    }
+    Some(std::mem::take(squares))
 }
 
 fn is_paved_square(tags: &HashMap<String, String>) -> bool {
     let tag = |key: &str| tags.get(key).map(String::as_str);
     let square = tag("place") == Some("square")
         || (matches!(tag("highway"), Some("pedestrian" | "footway")) && is_highway_area(tags));
+    let green = tags.contains_key("leisure")
+        || tags.contains_key("natural")
+        || matches!(
+            tag("landuse"),
+            Some("grass" | "meadow" | "village_green" | "recreation_ground" | "forest")
+        );
     square
+        && !green
         && is_land_area(tags)
         && !matches!(
             tag("surface"),
@@ -283,8 +358,6 @@ fn is_paved_square(tags: &HashMap<String, String>) -> bool {
                     | "sand"
                     | "grass"
                     | "woodchips"
-                    | "wood"
-                    | "metal"
             )
         )
 }
@@ -300,8 +373,22 @@ fn pave_bare_ground(grid: &mut [Vec<u8>], squares: &[u64], width: usize) {
     }
 }
 
+/// Land that is no paved square; those are held apart in `paved_squares`.
+fn is_unpaved_land(tags: &HashMap<String, String>) -> bool {
+    is_land_area(tags) && !is_paved_square(tags)
+}
+
 fn is_fountain(tags: &HashMap<String, String>) -> bool {
     tags.get("amenity").map(String::as_str) == Some("fountain")
+}
+
+/// A pier's, basin's or fountain's outline, inside which a square proves nothing. A quay is solid.
+fn covers_square(tags: &HashMap<String, String>) -> bool {
+    is_fountain(tags)
+        || tags.get("landuse").map(String::as_str) == Some("basin")
+        || (is_over_water_structure(tags)
+            && tags.get("man_made").map(String::as_str) != Some("quay")
+            && tags.get("area").map(String::as_str) != Some("no"))
 }
 
 /// The band in grid cells. Sized in real metres so it holds at any scale and latitude.
@@ -749,7 +836,16 @@ mod tests {
     }
 
     fn run(lc: &mut LandCoverData, bbox: &XZBBox, elements: &[ProcessedElement]) {
-        apply_osm_land_override(lc, 60, 60, elements, bbox, 1.0, ChannelShape::default());
+        apply_osm_land_override(
+            lc,
+            None,
+            60,
+            60,
+            elements,
+            bbox,
+            1.0,
+            ChannelShape::default(),
+        );
     }
 
     #[test]
@@ -979,6 +1075,15 @@ mod tests {
         ]
     }
 
+    /// A closed way.
+    fn area(
+        id: u64,
+        (x0, z0, x1, z1): (i32, i32, i32, i32),
+        tags: &[(&str, &str)],
+    ) -> ProcessedElement {
+        way(id, outline(id * 10, x0, z0, x1, z1), tags)
+    }
+
     /// A multipolygon with one hole.
     fn multipolygon(
         outer: Vec<ProcessedNode>,
@@ -1029,30 +1134,148 @@ mod tests {
         }
     }
 
+    const PLAZA: &[(&str, &str)] = &[("highway", "pedestrian"), ("area", "yes")];
+
     #[test]
-    fn a_square_on_a_pier_is_not_land_and_a_sandy_one_not_paved() {
+    fn a_pier_in_a_square_stays_over_water_and_a_quay_line_cuts_nothing() {
         let (mut lc, bbox) = coast();
-        let hole = || outline(5, 33, 20, 34, 21);
         let deck = [("highway", "pedestrian"), ("man_made", "pier")];
+        let quay = way(
+            3,
+            vec![node(90, 38, 10), node(91, 38, 50)],
+            &[("man_made", "quay")],
+        );
         let elements = vec![
-            multipolygon(outline(1, 25, 10, 40, 50), hole(), &deck),
-            way(
-                9,
-                outline(11, 25, 10, 40, 50),
-                &[("highway", "pedestrian"), ("area", "yes")],
+            multipolygon(
+                outline(1, 33, 10, 45, 20),
+                outline(5, 40, 14, 41, 15),
+                &deck,
             ),
+            area(9, (25, 10, 40, 50), PLAZA),
+            quay,
         ];
         run(&mut lc, &bbox, &elements);
-        assert_eq!(lc.grid[40][32], LC_WATER, "the pier became land");
+        assert_eq!(lc.grid[15][35], LC_WATER, "the pier became land");
+        for x in 30..=40 {
+            assert_eq!(lc.grid[40][x], LC_BUILT_UP, "x={x}");
+            assert_eq!(lc.grid[50][x], LC_BUILT_UP, "the last row, x={x}");
+        }
+        assert_eq!(lc.grid[51][38], LC_WATER);
+    }
 
-        let (mut lc, bbox) = grid_from(|_, _| LC_BARE);
-        let sandy = [("place", "square"), ("surface", "sand")];
-        run(
+    #[test]
+    fn a_square_closed_without_area_yes_is_filled() {
+        let (mut lc, bbox) = coast();
+        let tags = [("highway", "pedestrian"), ("place", "square")];
+        run(&mut lc, &bbox, &[area(1, (10, 5, 55, 55), &tags)]);
+        assert_eq!(lc.grid[30][50], LC_BUILT_UP);
+    }
+
+    #[test]
+    fn a_square_across_a_dock_stops_short_of_its_middle() {
+        let wide = |x: usize, _| if x >= 10 { LC_WATER } else { LC_BUILT_UP };
+        let square = || area(1, (2, 5, 57, 55), &[("place", "square")]);
+        let (mut lc, bbox) = grid_from(wide);
+        run(&mut lc, &bbox, &[square()]);
+        assert_eq!(lc.grid[30][35], LC_BUILT_UP);
+        assert_eq!(lc.grid[30][45], LC_WATER, "past twice the band");
+
+        let (mut lc, bbox) = grid_from(wide);
+        let marina = area(2, (5, 0, 59, 59), &[("leisure", "marina")]);
+        run(&mut lc, &bbox, &[square(), marina]);
+        assert_eq!(lc.grid[30][20], LC_BUILT_UP);
+        assert_eq!(lc.grid[30][30], LC_WATER, "a marina past the band");
+
+        let (mut lc, bbox) = grid_from(wide);
+        let basin = area(2, (12, 20, 20, 40), &[("landuse", "basin")]);
+        run(&mut lc, &bbox, &[square(), basin]);
+        assert_eq!(lc.grid[30][15], LC_WATER, "a basin in the square");
+    }
+
+    #[test]
+    fn decks_and_construction_are_no_land_and_green_or_sandy_squares_no_paving() {
+        for tags in [
+            &[("highway", "construction"), ("area", "yes")][..],
+            &[
+                ("highway", "pedestrian"),
+                ("area", "yes"),
+                ("surface", "wood"),
+            ],
+            &[("highway", "pedestrian"), ("area", "yes"), ("layer", "1")],
+        ] {
+            let (mut lc, bbox) = coast();
+            run(&mut lc, &bbox, &[area(1, (10, 10, 50, 50), tags)]);
+            assert_eq!(lc.grid[30][33], LC_WATER, "{tags:?}");
+        }
+        for tags in [
+            &[("place", "square"), ("surface", "sand")][..],
+            &[("place", "square"), ("leisure", "park")],
+            &[("place", "square"), ("landuse", "grass")],
+        ] {
+            let (mut lc, bbox) = grid_from(|_, _| LC_BARE);
+            run(&mut lc, &bbox, &[area(1, (10, 10, 40, 50), tags)]);
+            assert_eq!(lc.grid[30][30], LC_BARE, "{tags:?}");
+        }
+    }
+
+    #[test]
+    fn paving_over_leveled_water_gets_the_ground_around_it_back() {
+        // A strip of water at level 0 across ground at 4, bent toward it as the coastal pull does.
+        let strip = |x: usize| (28..34).contains(&x);
+        let (mut lc, bbox) = grid_from(|x, _| if strip(x) { LC_WATER } else { LC_BUILT_UP });
+        let mut heights: Vec<Vec<f32>> = (0..60)
+            .map(|_| {
+                (0..60usize)
+                    .map(|x| {
+                        let d = if strip(x) {
+                            0
+                        } else {
+                            x.abs_diff(28).min(x.abs_diff(33))
+                        };
+                        4.0 * (d as f32 / 25.0).min(1.0)
+                    })
+                    .collect()
+            })
+            .collect();
+        apply_osm_land_override(
             &mut lc,
+            Some((&mut heights, 1.0)),
+            60,
+            60,
+            &[area(1, (5, 0, 59, 59), PLAZA)],
             &bbox,
-            &[way(10, outline(1, 10, 10, 40, 50), &sandy)],
+            1.0,
+            ChannelShape::default(),
         );
-        assert_eq!(lc.grid[30][30], LC_BARE);
+        assert_eq!(lc.grid[30][30], LC_BUILT_UP);
+        assert!(heights[30][30] > 3.0, "still sunk at {}", heights[30][30]);
+    }
+
+    #[test]
+    fn a_footbridge_landing_on_a_quay_square_leaves_its_paving() {
+        // Sea from x = 30, the square on ESA's bare ground and water, the bridge off its edge.
+        let (mut lc, bbox) = grid_from(|x, _| if x >= 30 { LC_WATER } else { LC_BARE });
+        let bridge = way(
+            2,
+            vec![node(90, 30, 30), node(91, 59, 30)],
+            &[("highway", "footway"), ("bridge", "yes")],
+        );
+        let elements = [area(1, (5, 5, 36, 55), PLAZA), bridge];
+        run(&mut lc, &bbox, &elements);
+        let mut heights = vec![vec![0f32; 60]; 60];
+        crate::land_cover::bridge_repair::apply_bridge_land_cover_repair(
+            &mut lc,
+            &mut heights,
+            60,
+            60,
+            &elements,
+            &bbox,
+            1.0,
+        );
+        for (x, &class) in lc.grid[30].iter().enumerate().take(37).skip(20) {
+            assert_eq!(class, LC_BUILT_UP, "x={x}");
+        }
+        assert_eq!(lc.grid[30][40], LC_WATER);
     }
 
     #[test]

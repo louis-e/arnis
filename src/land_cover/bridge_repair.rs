@@ -11,6 +11,7 @@ use crate::bresenham::bresenham_line;
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::element_processing::bridges::is_bridge_way;
 use crate::element_processing::highways::highway_block_range;
+use crate::land_cover::osm_land_override::{paved_squares, GridMap};
 use crate::land_cover::{
     compute_water_distance, InlandWater, LandCoverData, LC_BUILT_UP, LC_WATER,
 };
@@ -60,6 +61,19 @@ pub fn apply_bridge_land_cover_repair(
     let min_x = xzbbox.min_x();
     let min_z = xzbbox.min_z();
 
+    let map = GridMap {
+        min_x,
+        min_z,
+        sx: scale_to_grid_x,
+        sz: scale_to_grid_z,
+        width,
+        height,
+        ox: 0.0,
+        oz: 0.0,
+    };
+    // The paving of a square a bridge lands on is no shadow of it.
+    let squares = paved_squares(elements, &map, xzbbox);
+
     let n = width * height;
     let mut bridge_mask: Vec<u64> = vec![0; n.div_ceil(64)];
     let mut bridge_indices: Vec<u32> = Vec::new();
@@ -103,6 +117,12 @@ pub fn apply_bridge_land_cover_repair(
         }
     }
 
+    if let Some(squares) = squares {
+        for (b, s) in bridge_mask.iter_mut().zip(&squares) {
+            *b &= !s;
+        }
+        bridge_indices.retain(|&i| get_bit(&bridge_mask, i as usize));
+    }
     if bridge_indices.is_empty() {
         return;
     }

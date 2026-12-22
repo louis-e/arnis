@@ -1203,16 +1203,26 @@ impl Ground {
         channel_width_cap: Option<i32>,
     ) {
         let (world_width, world_height) = self.world_dims();
-        let Some(lc) = self.land_cover.as_mut() else {
+        let Ground {
+            land_cover,
+            elevation_data,
+            roads_at_grade,
+            ..
+        } = self;
+        let Some(lc) = land_cover.as_mut() else {
             return;
         };
         let channels = crate::element_processing::waterways::ChannelShape {
             scale,
             width_cap: channel_width_cap,
-            roads_at_grade: self.roads_at_grade.as_ref(),
+            roads_at_grade: roads_at_grade.as_ref(),
         };
+        let terrain = elevation_data
+            .as_mut()
+            .map(|d| (d.heights.as_mut_slice(), d.blocks_per_meter));
         crate::land_cover::osm_land_override::apply_osm_land_override(
             lc,
+            terrain,
             world_width,
             world_height,
             elements,
