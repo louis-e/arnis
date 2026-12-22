@@ -2169,48 +2169,72 @@ fn tower(height: i16) -> Vec<u8> {
 fn a_drawing_loses_its_tip_to_the_ceiling_or_is_left_out_whole() {
     use crate::world_editor::{set_world_bounds, DEFAULT_MAX_Y, DEFAULT_MIN_Y};
     let _floor = floor();
-    let (tall, high, low) = (tower(557), tower(381), tower(100));
-    let (home, _) = serve_files(vec![tall.clone(), high.clone(), low.clone()]);
-    let list = |id: &str, schem: &[u8], height: i32| {
+    let args = world_turned(TURN);
+    // Id, height, ground, ceiling, layers over it; the first block stands a layer over the ground.
+    let cases = [
+        ("Q906301", 381, -62, DEFAULT_MAX_Y, 0),
+        ("Q906302", 381, -58, DEFAULT_MAX_Y, 4),
+        ("Q906303", 381, -46, DEFAULT_MAX_Y, 16),
+        ("Q906304", 381, -45, DEFAULT_MAX_Y, 17),
+        ("Q906305", 100, 224, DEFAULT_MAX_Y, 5),
+        ("Q906306", 100, 225, DEFAULT_MAX_Y, 6),
+        ("Q906307", 557, -62, DEFAULT_MAX_Y, 176),
+        ("Q906308", 557, -62, 703, 0),
+        ("Q906309", 557, 162, 703, 16),
+        ("Q906310", 557, 163, 703, 17),
+    ];
+    let files: Vec<Vec<u8>> = [100, 381, 557].map(tower).to_vec();
+    let (home, _) = serve_files(files.clone());
+    let done = cases.map(|(id, height, ground, ceiling, _)| {
+        let schem = &files[[100, 381, 557].iter().position(|&h| h == height).unwrap()];
         let sized = format!("[3, {height}, 3]");
         let entry = entry_json(id, 7, schem, &home).replace("[3, 2, 3]", &sized);
-        list_of(&[entry], &home)
-    };
-    let args = world_turned(TURN);
-    let place = |list: &Entries, ground: i32| {
+        let list = list_of(&[entry], &home);
         let elements = [building(7, &args, None)];
-        let none = Decisions::default();
-        let (landmarks, _) = Run::new().prescan_on(list, &none, &args, &elements, &|_, _| ground);
+        // `floor` holds the world's bounds against the other tests.
+        set_world_bounds(DEFAULT_MIN_Y, ceiling);
+        let (landmarks, _) =
+            Run::new().prescan_on(&list, &Decisions::default(), &args, &elements, &|_, _| {
+                ground
+            });
+        set_world_bounds(DEFAULT_MIN_Y, DEFAULT_MAX_Y);
         landmarks.placement_count()
-    };
-    let (tall, high) = (list("Q906301", &tall, 557), list("Q906302", &high, 381));
-    // The lowest block stands a layer over the ground, so 381 of them end at Y 319 from -62.
-    let low = list("Q906303", &low, 100);
-    let vanilla = [place(&high, -62), place(&high, -46), place(&high, -45)];
-    let short = [place(&low, 224), place(&low, 225), place(&tall, -62)];
-    set_world_bounds(DEFAULT_MIN_Y, 703);
-    let raised = [place(&high, -61), place(&tall, -62), place(&tall, 147)];
-    set_world_bounds(DEFAULT_MIN_Y, DEFAULT_MAX_Y);
-    assert_eq!((vanilla, short, raised), ([1, 1, 0], [1, 0, 0], [1, 1, 0]));
-    for (id, top) in [("Q906302", 336), ("Q906303", 325), ("Q906301", 495)] {
-        let why = format!("it reaches Y {top} and this world ends at Y 319");
-        let line = format!("  Left the drawing of House {id} out: {why}");
-        assert!(!say(line), "{id}: said");
+    });
+    for ((id, height, _, ceiling, over), placed) in cases.into_iter().zip(done) {
+        let left = over > 16 || over * 100 > height * 5;
+        assert_eq!(placed, usize::from(!left), "{id}");
+        let top = ceiling + over;
+        let cut =
+            format!("  The ceiling at Y {ceiling} cuts {over} layers off the top of House {id}");
+        let out = format!(
+            "  Left the drawing of House {id} out: it reaches Y {top} and this world ends at Y {ceiling}"
+        );
+        // One decision and one line; none for a drawing that fits.
+        assert_eq!((!say(cut), !say(out)), (!left && over > 0, left), "{id}");
     }
-    for (id, layers) in [("Q906302", 16), ("Q906303", 5)] {
-        let line = format!("  The ceiling at Y 319 cuts {layers} layers off the top of House {id}");
-        assert!(!say(line), "{id}: said");
-    }
-    // Only a world that can hold it makes room for it.
-    let drawing = tall.entries[0].drawing.as_ref().unwrap();
-    let holds = |flags: &[&str]| {
+}
+
+#[test]
+fn only_a_world_that_can_hold_a_drawing_makes_room_for_it() {
+    let home = "https://example.org/";
+    let holds = |height: i32, flags: &[&str]| {
+        let sized = format!("[3, {height}, 3]");
+        let entry = entry_json("Q1", 7, &house("minecraft:glass"), home);
+        let list = list_of(&[entry.replace("[3, 2, 3]", &sized)], home);
         let bbox = format!("--bbox={BBOX}");
         let args = ["arnis", bbox.as_str()].into_iter();
         let args = Args::parse_from(args.chain(flags.iter().copied()));
-        crate::models_3d::entries::has_room(drawing, &args)
+        crate::models_3d::entries::has_room(list.entries[0].drawing.as_ref().unwrap(), &args)
     };
-    assert!(holds(&[]) && holds(&["--disable-height-limit"]) && holds(&["--bedrock"]));
-    assert!(!holds(&["--vanilla-height"]) && !holds(&["--luanti"]) && !holds(&["--hytale"]));
+    for flags in [&[][..], &["--disable-height-limit"], &["--bedrock"]] {
+        assert!(holds(557, flags), "{flags:?}");
+    }
+    for flags in [&["--vanilla-height"][..], &["--luanti"], &["--hytale"]] {
+        assert!(!holds(557, flags), "{flags:?}");
+    }
+    // Y -62 to 319 are 381 layers over the ground, and a tip may go.
+    let vanilla = &["--vanilla-height"];
+    assert!(holds(381 + 16, vanilla) && !holds(381 + 17, vanilla));
 }
 
 // Railings and masts are mapped beside the building; without its walls they would hang in the air.
