@@ -42,6 +42,7 @@ use row_houses::RowKit;
 pub use row_houses::RowRuns;
 mod composition;
 mod facade_kit;
+mod outbuildings;
 mod porches;
 
 /// Lifecycle / damage state derived from OSM tags.
@@ -1307,7 +1308,10 @@ const HISTORIC_WALL_OPTIONS: [Block; 15] = [
 ];
 
 /// Wall blocks for garages (sturdy, simple, varied)
-const GARAGE_WALL_OPTIONS: [Block; 6] = [
+const GARAGE_WALL_OPTIONS: [Block; 9] = [
+    WHITE_CONCRETE,
+    MUSHROOM_STEM,
+    SMOOTH_SANDSTONE,
     BRICK,
     STONE_BRICKS,
     POLISHED_ANDESITE,
@@ -1317,7 +1321,7 @@ const GARAGE_WALL_OPTIONS: [Block; 6] = [
 ];
 
 /// Wall blocks for sheds (wooden)
-const SHED_WALL_OPTIONS: [Block; 1] = [OAK_LOG];
+const SHED_WALL_OPTIONS: [Block; 4] = [SPRUCE_PLANKS, OAK_PLANKS, DARK_OAK_PLANKS, OAK_LOG];
 
 /// Wall blocks for greenhouses (glass variants)
 const GREENHOUSE_WALL_OPTIONS: [Block; 4] = [
@@ -3026,7 +3030,7 @@ impl BuildingStylePreset {
             has_chimney: Some(false),
             use_accent_lines: Some(false),
             use_vertical_accent: Some(false),
-            use_accent_roof_line: Some(true), // Accent band at roofline for visual interest
+            use_accent_roof_line: Some(false),
             generate_roof: Some(true),
             has_windows: Some(false),    // No windows on garages
             has_garage_door: Some(true), // Generate double door on front
@@ -3038,7 +3042,6 @@ impl BuildingStylePreset {
     /// Preset for sheds and small storage structures
     pub fn shed() -> Self {
         Self {
-            wall_block: Some(OAK_LOG),    // Oak logs for walls
             roof_block: Some(OAK_PLANKS), // Oak planks for roof
             has_chimney: Some(false),
             use_accent_lines: Some(false),
@@ -3415,6 +3418,13 @@ impl BuildingStyle {
             } else {
                 (RoofType::Flat, false)
             }
+        } else if roof_kind == "shed" && footprint_size >= 9 {
+            // About half the garden sheds stand under a small gable.
+            if element_rng(style_seed ^ 0x54ED_0000_0000_0001).random_bool(0.55) {
+                (RoofType::Gabled, true)
+            } else {
+                (RoofType::Flat, false)
+            }
         } else if matches!(roof_kind, "church" | "cathedral" | "chapel")
             && (footprint_size as f64) <= 6000.0 * roof_ctx.scale * roof_ctx.scale
         {
@@ -3739,6 +3749,8 @@ struct BuildingConfig {
     base_course_block: Option<Block>,
     /// Courses of a rusticated ground floor.
     rustic_block: Block,
+    /// Boards, posts and stone base of a barn or shed.
+    timber: Option<outbuildings::TimberKit>,
     /// What the street-facing ground floor is.
     ground: GroundFloor,
     /// Light stone for lintels, sills, string courses and the cornice.
@@ -12129,6 +12141,8 @@ fn build_wall_ring(
             // the presets flatten for a picture of their own.
             let roof_line_block = if photo || flat {
                 config.wall_block
+            } else if let Some(kit) = config.timber.filter(|_| col.corner) {
+                kit.post
             } else if let Some((band, _)) = config.top_band {
                 band
             } else if config.use_accent_roof_line {
@@ -12813,108 +12827,7 @@ fn report_wall_segments(
     );
 }
 
-/// Loading doors along the longest straight wall of a hall: a shutter set back in a framed
-/// opening. Returns the columns it took, which the facade passes keep clear of.
-fn generate_loading_doors(
-    editor: &mut WorldEditor,
-    element: &ProcessedWay,
-    config: &BuildingConfig,
-    building_passages: &CoordinateBitmap,
-    facade: &FacadePlan,
-) -> Vec<(i32, i32)> {
-    let hall = matches!(
-        config.category,
-        BuildingCategory::Industrial | BuildingCategory::Warehouse
-    );
-    let door_h = (config.building_height - 2).min(5);
-    if !hall || !config.is_ground_level || element.tags.contains_key("building:part") || door_h < 3
-    {
-        return Vec::new();
-    }
-    let columns = facade_columns(&element.nodes, config);
-    let mut runs: FnvHashMap<usize, Vec<WallColumn>> = FnvHashMap::default();
-    for wc in columns
-        .iter()
-        .filter(|wc| !wc.stepped && wc.normal != (0, 0))
-    {
-        runs.entry(wc.run).or_default().push(*wc);
-    }
-    let Some(mut run) = runs
-        .into_values()
-        .filter(|r| r.len() >= 12)
-        .max_by_key(|r| (r.len(), std::cmp::Reverse(r[0].run)))
-    else {
-        return Vec::new();
-    };
-    run.sort_by_key(|wc| wc.pos);
-    run.dedup_by_key(|wc| wc.pos);
-
-    let mut rng = element_rng(config.style_seed ^ 0x10AD_D00E_0000_0001);
-    let shutters: Vec<Block> = [
-        LIGHT_GRAY_CONCRETE,
-        GRAY_CONCRETE,
-        WHITE_CONCRETE,
-        CYAN_TERRACOTTA,
-    ]
-    .into_iter()
-    .filter(|&b| b != config.wall_block)
-    .collect();
-    let shutter = shutters[rng.random_range(0..shutters.len())];
-    let frame = config.top_band.map_or(
-        if config.trim_block != config.wall_block {
-            config.trim_block
-        } else {
-            POLISHED_ANDESITE
-        },
-        |(band, _)| band,
-    );
-
-    let len = run.len() as i32;
-    let width = if len >= 20 { 4 } else { 3 };
-    let count = ((len - 4) / (width + 8)).clamp(1, 3);
-    let gap = (len - count * width) / (count + 1);
-    let abs = config.abs_terrain_offset;
-    let base = config.start_y_offset;
-    let mut taken = Vec::new();
-    for i in 0..count {
-        let from = gap + i * (width + gap);
-        // The opening and a jamb either side, all on one straight stretch of own wall.
-        let span: Vec<&WallColumn> = run
-            .iter()
-            .filter(|wc| (from - 1..=from + width).contains(&wc.pos))
-            .collect();
-        let clear = span.len() == (width + 2) as usize
-            && span.iter().all(|wc| {
-                wc.normal == span[0].normal
-                    && !facade.is_door(wc.x, wc.z)
-                    && !facade.is_party(wc.x, wc.z)
-                    && !building_passages.contains(wc.x, wc.z)
-                    && !config.is_flat_column(wc.x, wc.z)
-            });
-        if from < 2 || from + width > len - 2 || !clear {
-            continue;
-        }
-        for wc in &span {
-            let opening = (from..from + width).contains(&wc.pos);
-            let (ix, iz) = (wc.x - wc.normal.0, wc.z - wc.normal.1);
-            for h in (base + 1)..=(base + door_h + 1) {
-                let (block, inner) = if opening && h <= base + door_h {
-                    (AIR, Some(shutter))
-                } else {
-                    (frame, None)
-                };
-                editor.set_block_absolute(block, wc.x, h + abs, wc.z, None, Some(&[]));
-                if let Some(shutter) = inner {
-                    editor.set_block_absolute(shutter, ix, h + abs, iz, None, Some(&[]));
-                }
-            }
-            taken.push((wc.x, wc.z));
-        }
-    }
-    taken
-}
-
-/// Generates special doors for garages (double door) and sheds (single door), in the wall plane and facing out.
+/// The gates of a garage, or a double door where none fits, and the single door of a shed.
 fn generate_special_doors(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -12922,6 +12835,7 @@ fn generate_special_doors(
     facade: &FacadePlan,
     wall_outline: &[(i32, i32)],
     building_passages: &CoordinateBitmap,
+    scale: f64,
 ) {
     let nodes = &element.nodes;
     if wall_outline.is_empty() || nodes.len() < 2 {
@@ -12966,6 +12880,11 @@ fn generate_special_doors(
             }
         };
 
+    if config.has_garage_door
+        && outbuildings::garage_doors(editor, element, config, facade, building_passages, scale)
+    {
+        return;
+    }
     if config.has_garage_door {
         // The street wall first, then the ring in order; the pair as near the middle of its wall as fits.
         for seg in facade.front_segment.into_iter().chain(0..nodes.len() - 1) {
@@ -14010,6 +13929,9 @@ fn door_step_share(config: &BuildingConfig) -> f64 {
 /// Glass over a door belongs to the tall doorways of old and dressed fronts; a
 /// modern door in North America, Japan or Southeast Asia stands under plain wall.
 fn fanlight_fits(config: &BuildingConfig) -> bool {
+    if config.category == BuildingCategory::Farm {
+        return false;
+    }
     let modern_door_region = config.region == BuildingRegion::NorthAmerica
         || matches!(
             config.materials,
@@ -14580,6 +14502,10 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
         if h <= config.start_y_offset + config.base_course_rows() && !window_cut {
             return base;
         }
+    }
+
+    if let Some(kit) = config.timber {
+        return outbuildings::timber_block(h, config, col, kit);
     }
 
     let floor_row = config.floor_row(h);
@@ -19669,6 +19595,22 @@ pub fn generate_buildings(
             BuildingCategory::GridSkyscraper | BuildingCategory::Greenhouse
         );
     let mut has_windows = style.has_windows && !is_thin_ring && !curtain_glass;
+    let timber = match category {
+        _ if is_thin_ring || condition != BuildingCondition::Normal => None,
+        BuildingCategory::Farm if !is_glass_wall(wall_block) => {
+            let (wall, kit) = outbuildings::barn_walls(
+                wall_block,
+                !style.wall_from_defaults,
+                building_height,
+                roof_ctx.materials,
+                group_seed,
+            );
+            wall_block = wall;
+            Some(kit)
+        }
+        BuildingCategory::Shed => outbuildings::shed_kit(wall_block),
+        _ => None,
+    };
     let mut has_garage_door = style.has_garage_door && !is_thin_ring;
     let mut has_single_door = style.has_single_door && !is_thin_ring;
     let mut effective_building_height = building_height;
@@ -20553,10 +20495,12 @@ pub fn generate_buildings(
         } else {
             plinth
         },
+        timber,
         base_course_block: {
             let eligible = min_level_offset == 0
                 && has_windows
                 && condition == BuildingCondition::Normal
+                && timber.is_none()
                 && !matches!(
                     category,
                     BuildingCategory::Greenhouse
@@ -21121,6 +21065,7 @@ pub fn generate_buildings(
             &facade,
             &wall_outline,
             effective_passages,
+            scale_factor,
         );
     }
 
@@ -21152,7 +21097,8 @@ pub fn generate_buildings(
             editor.keep_door_way_around(node.x, node.z);
         }
     }
-    for (x, z) in generate_loading_doors(editor, element, &config, effective_passages, &facade) {
+    for (x, z) in outbuildings::loading_doors(editor, element, &config, effective_passages, &facade)
+    {
         facade.mark_door_column(x, z);
     }
     facade.false_front_columns = row_houses::plan_false_front(
@@ -32388,6 +32334,7 @@ mod style_tests {
             plinth: STONE_BRICKS,
             base_course_block: None,
             rustic_block: SMOOTH_STONE,
+            timber: None,
             ground: GroundFloor::Plain,
             trim_block: SMOOTH_STONE,
             dressed: true,
@@ -36336,6 +36283,27 @@ mod facade_integration_tests {
                 !world.iter().any(|(&(_, _, z), &b)| z == 20 && pane(b)),
                 "way {id}: panes in a dressed front"
             );
+        }
+    }
+
+    #[test]
+    fn a_row_of_garages_has_a_door_per_bay() {
+        // Openings a block deep in the long front or back, two rows over the floor.
+        let doors = |tags: &[(&str, &str)], id: u64| {
+            let world = dwelling_world(nyc(), id, tags);
+            [20, 36]
+                .into_iter()
+                .map(|z| {
+                    let open: Vec<bool> = (10..=45)
+                        .map(|x| world.get(&(x, 2, z)).is_none_or(|&b| b == AIR))
+                        .collect();
+                    open.windows(2).filter(|w| !w[0] && w[1]).count()
+                })
+                .max()
+                .unwrap()
+        };
+        for id in 1..6u64 {
+            assert!(doors(&[("building", "garages")], id) >= 7, "way {id}");
         }
     }
 
@@ -40800,7 +40768,26 @@ mod facade_integration_tests {
                 );
                 assert_eq!(facing, want, "{kind} {id}: door at ({x}, {y}, {z})");
             }
-            assert!(leaves >= 2, "{kind} {id}: no door");
+            // A garage has a gate set back in its wall in place of a door.
+            let gate = |x: i32, z: i32, (ix, iz): (i32, i32)| {
+                (1..=2).all(|y| {
+                    editor.get_block_absolute(x, y, z).is_none_or(|b| b == AIR)
+                        && editor.get_block_absolute(x + ix, y, z + iz).is_some()
+                })
+            };
+            let gates = (11..16)
+                .filter(|&k| {
+                    gate(k, 20, (0, 1))
+                        || gate(k, 26, (0, -1))
+                        || gate(10, k + 10, (1, 0))
+                        || gate(16, k + 10, (-1, 0))
+                })
+                .count();
+            if kind == "garage" {
+                assert_eq!((leaves, gates), (0, 3), "{kind} {id}");
+            } else {
+                assert!(leaves >= 2, "{kind} {id}: no door");
+            }
         }
     }
 

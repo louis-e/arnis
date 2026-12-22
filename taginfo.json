@@ -225,17 +225,17 @@
         {
             "key": "building",
             "value": "farm_auxiliary",
-            "description": "Generates a plain farm building, usually with a gabled roof, furnished as a barn when interiors are generated."
+            "description": "Generates a barn of one tall storey when no height is mapped, usually boarded over a stone base under a pitched roof, with a wide barn door and a low band of windows."
         },
         {
             "key": "building",
             "value": "barn",
-            "description": "Generates a farm building like building=farm_auxiliary, 5 to 9 m tall when no height is mapped."
+            "description": "Generates a barn like building=farm_auxiliary."
         },
         {
             "key": "building",
             "value": "stable",
-            "description": "Generates a farm building like building=farm_auxiliary, 5 to 9 m tall when no height is mapped."
+            "description": "Generates a barn like building=farm_auxiliary."
         },
         {
             "key": "building",
@@ -245,17 +245,22 @@
         {
             "key": "building",
             "value": "garage",
-            "description": "Generates a garage with a flat roof, no windows and a double door, 3 m tall when no height is mapped."
+            "description": "Generates a garage with a flat roof and no windows, 3 m tall when no height is mapped, with one garage door or two on a wide front."
         },
         {
             "key": "building",
             "value": "garages",
-            "description": "Generates garages like building=garage."
+            "description": "Generates a row of garages like building=garage, with a door per bay along its front."
         },
         {
             "key": "building",
             "value": "shed",
-            "description": "Generates a small shed with oak log walls, a plank roof and a door, or an open bicycle shelter when bicycle_parking is also tagged."
+            "description": "Generates a small wooden shed with corner posts and a door under a flat or gabled plank roof, or an open bicycle shelter when bicycle_parking is also tagged."
+        },
+        {
+            "key": "building",
+            "value": "transformer_tower",
+            "description": "Generates a tower 8 to 10 m tall when no height is mapped."
         },
         {
             "key": "building",
