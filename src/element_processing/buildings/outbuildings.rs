@@ -1,5 +1,4 @@
-//! Barns, sheds, garages and the gates of halls: timber over a stone base, posts at the
-//! corners, and a door the width of what goes through it.
+//! Barns, sheds, garages and the gates of halls.
 
 use super::*;
 
@@ -16,6 +15,18 @@ pub(super) struct TimberKit {
 
 const BOARDS: [Block; 3] = [SPRUCE_PLANKS, DARK_OAK_PLANKS, OAK_PLANKS];
 
+/// Garage doors: painted, sheet and boards.
+pub(super) const GATE_LEAVES: [Block; 8] = [
+    PALE_OAK_PLANKS,
+    PALE_OAK_PLANKS,
+    WHITE_CONCRETE,
+    LIGHT_GRAY_CONCRETE,
+    SPRUCE_PLANKS,
+    DARK_OAK_PLANKS,
+    GRAY_CONCRETE,
+    GREEN_STAINED_HARDENED_CLAY,
+];
+
 /// Log that goes with a board wall, a shade off it.
 fn post_for(wall: Block) -> Block {
     match wall {
@@ -26,8 +37,7 @@ fn post_for(wall: Block) -> Block {
     }
 }
 
-/// Walls of a barn or stable: where nobody mapped them, boards over a stone base on most, red
-/// boards in the north and in North America. The windows are a low band whatever the walls.
+/// Barn walls: where unmapped mostly boards over stone, red in the north and North America.
 pub(super) fn barn_walls(
     wall: Block,
     mapped: bool,
@@ -201,8 +211,7 @@ fn straight_parts(run: &[WallColumn]) -> Vec<std::ops::Range<i32>> {
     parts
 }
 
-/// Where the doors of a run start, and how wide they are. Each lies in one line of blocks: where
-/// the wall steps, the steps are the piers.
+/// Where a run's doors start and their width, each in one line of blocks between the steps.
 fn lay_out(run: &[WallColumn], doors: &Doors) -> (i32, Vec<i32>) {
     let len = run.len() as i32;
     let jambs = i32::from(doors.frame.is_some());
@@ -249,8 +258,7 @@ fn lay_out(run: &[WallColumn], doors: &Doors) -> (i32, Vec<i32>) {
     }
 }
 
-/// Hangs doors in a run, set back a block where the floor lies behind them. Returns the columns
-/// they and their jambs take.
+/// Hangs doors in a run, a block back where it fits; returns the columns they take.
 fn hang(
     editor: &mut WorldEditor,
     site: &Site,
@@ -342,8 +350,7 @@ pub(super) struct GarageWay {
     pub(super) door: Option<((i32, i32), (i32, i32))>,
 }
 
-/// Where people go into a garage: a plain wall of its own away from the gates, on level ground
-/// where there is any, the middle of it first.
+/// A garage's side door: a plain wall away from the gates, level ground and its middle first.
 fn side_door(
     editor: &WorldEditor,
     columns: &[WallColumn],
@@ -375,7 +382,9 @@ fn side_door(
                 && !site.walls.contains(&out)
                 && !site.walls.contains(&inner)
                 && !leaves.contains(&inner)
+                // A neighbour's fill may leave its wall line out.
                 && !built(out.0, out.1)
+                && !built(out.0 + nx, out.1 + nz)
                 && gates
                     .iter()
                     .all(|g| (g.0 - wc.x).abs() + (g.1 - wc.z).abs() > 1)
@@ -391,8 +400,7 @@ fn side_door(
         .map(|wc| ((wc.x, wc.z), wc.normal))
 }
 
-/// Garage doors: one for a single garage, two on a wide one, and one per bay along the front of
-/// a row, with a side door, or a wicket in the first gate where no wall has room for one.
+/// Garage gates, one per bay of a row, and a side door, else a wicket in a gate.
 pub(super) fn garage_doors(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -402,16 +410,6 @@ pub(super) fn garage_doors(
     scale: f64,
     built: &dyn Fn(i32, i32) -> bool,
 ) -> GarageWay {
-    const LEAVES: [Block; 8] = [
-        PALE_OAK_PLANKS,
-        PALE_OAK_PLANKS,
-        WHITE_CONCRETE,
-        LIGHT_GRAY_CONCRETE,
-        SPRUCE_PLANKS,
-        DARK_OAK_PLANKS,
-        GRAY_CONCRETE,
-        GREEN_STAINED_HARDENED_CLAY,
-    ];
     let columns = facade_columns(&element.nodes, config);
     let site = Site::new(config, facade, passages, &columns);
     let runs = free_runs(&columns, &site);
@@ -419,7 +417,7 @@ pub(super) fn garage_doors(
     let row =
         BuildingCategory::building_type(element) == "garages" || longest as f64 >= 14.0 * scale;
     let mut rng = element_rng(config.style_seed ^ 0x6A2A_6E00_D002_0001);
-    let leaves: Vec<Block> = LEAVES
+    let leaves: Vec<Block> = GATE_LEAVES
         .into_iter()
         .filter(|&b| b != config.wall_block)
         .collect();
@@ -477,8 +475,7 @@ pub(super) fn garage_doors(
     GarageWay { gated, door }
 }
 
-/// Loading gates of a hall and the big doors of a barn, framed, on a long free wall. Returns the
-/// columns they take.
+/// Framed gates of a hall or barn on a long free wall; returns the columns they take.
 pub(super) fn loading_doors(
     editor: &mut WorldEditor,
     element: &ProcessedWay,

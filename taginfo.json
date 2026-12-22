@@ -253,7 +253,7 @@
         {
             "key": "building",
             "value": "carport",
-            "description": "Generates a flat roof on posts, 3 m tall when no height is mapped, open on every side."
+            "description": "Generates a roof on posts, open on every side, flat unless roof:shape is mapped and 3 m tall when no height is."
         },
         {
             "key": "building",

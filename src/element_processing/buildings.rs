@@ -9070,7 +9070,7 @@ impl PartyTops {
                 owners,
                 outbuilding: is_accessory_building(kind)
                     && tags.get("parking").map(String::as_str) != Some("multi-storey"),
-                canopy: kind == "roof",
+                canopy: matches!(kind, "roof" | "carport"),
             });
         };
         for element in elements {
@@ -10222,6 +10222,38 @@ fn generate_bicycle_parking_shed(
     }
 }
 
+/// Posts under a canopy up to `top`, at the outline's corners and, for a carport, between its bays.
+fn stand_on_posts(
+    editor: &mut WorldEditor,
+    element: &ProcessedWay,
+    args: &Args,
+    post: Block,
+    top: i32,
+    bays: bool,
+) {
+    let mut posts: Vec<(i32, i32)> = Vec::new();
+    for edge in element.nodes.windows(2) {
+        let cells = bresenham_line(edge[0].x, 0, edge[0].z, edge[1].x, 0, edge[1].z);
+        let len = cells.len() as i32 - 1;
+        let count = if bays { (len / 5).max(1) } else { 1 };
+        posts.extend((0..=count).map(|b| {
+            let (x, _, z) = cells[(b * len / count) as usize];
+            (x, z)
+        }));
+    }
+    for (x, z) in posts {
+        // With terrain both ends are absolute, without it both are relative to the ground.
+        let (base, lift) = if args.terrain() {
+            (editor.get_ground_level(x, z), 0)
+        } else {
+            (0, args.ground_level)
+        };
+        for y in (base + 1)..top {
+            editor.set_block_absolute(post, x, y + lift, z, None, None);
+        }
+    }
+}
+
 /// Generates a roof-only structure (covered walkway, etc.)
 fn generate_roof_only_structure(
     editor: &mut WorldEditor,
@@ -10352,6 +10384,69 @@ fn generate_roof_only_structure(
         .map(|s| parse_roof_type(s))
         .unwrap_or(RoofType::Flat);
 
+    if carport && roof_type != RoofType::Flat {
+        let sheeted = element_rng(group_seed ^ 0xCA29_0000_0000_0001).random_bool(0.5);
+        let cover = if sheeted {
+            SPRUCE_PLANKS
+        } else {
+            DEEPSLATE_TILES
+        };
+        let shape = element
+            .tags
+            .get("roof:shape")
+            .map_or("flat", String::as_str);
+        // A mapped height is the roof's top.
+        let rise = element
+            .tags
+            .get("roof:height")
+            .and_then(|h| h.trim_end_matches('m').trim().parse::<f64>().ok())
+            .filter(|_| parse_building_height_tag(&element.tags).is_some())
+            .map_or(0, |h| (h * scale_factor) as i32);
+        let walls = (roof_thickness - rise).max(2);
+        stand_on_posts(
+            editor,
+            element,
+            args,
+            post,
+            start_y_offset + walls + 1,
+            true,
+        );
+        let mut area = cached_floor_area.to_vec();
+        area.extend(building_inset::ring_cells(&element.nodes));
+        area.sort_unstable();
+        area.dedup();
+        let span = whole_box(element).1;
+        let trim = RoofTrim {
+            turned: outline_is_turned(&element.nodes),
+            short_eave: true,
+            slab_eave: span < SLAB_EAVE_SPAN,
+            no_verge: true,
+            ..RoofTrim::default()
+        };
+        generate_roof(
+            editor,
+            element,
+            start_y_offset,
+            walls,
+            &RoofMembrane::uniform(cover),
+            cover,
+            None,
+            Some(cover),
+            mapped_roof_type(shape, &element.nodes, scale_factor),
+            &area,
+            abs_terrain_offset,
+            false,
+            group_seed,
+            false,
+            None,
+            scale_factor,
+            None,
+            trim,
+            &[],
+        );
+        return;
+    }
+
     match roof_type {
         RoofType::Dome
         | RoofType::Hipped
@@ -10386,23 +10481,7 @@ fn generate_roof_only_structure(
                     trim: RoofTrim::default(),
                     eave_cells: RefCell::default(),
                 };
-                for node in &element.nodes {
-                    let pillar_base = if args.terrain() {
-                        editor.get_ground_level(node.x, node.z)
-                    } else {
-                        0
-                    };
-                    for y in (pillar_base + 1)..springing {
-                        editor.set_block_absolute(
-                            post,
-                            node.x,
-                            y + abs_terrain_offset,
-                            node.z,
-                            None,
-                            None,
-                        );
-                    }
-                }
+                stand_on_posts(editor, element, args, post, springing, false);
                 let nodes = &element.nodes;
                 match roof_type {
                     RoofType::Cone => generate_cone_roof(editor, cached_floor_area, &config, nodes),
@@ -10439,52 +10518,16 @@ fn generate_roof_only_structure(
         _ => {
             // Flat / unsupported shape: pillars at outline nodes + slab fill.
             let slab_y = start_y_offset + roof_thickness;
-            // The pillar base is in the same coordinate system as slab_y: with terrain both are
-            // absolute, without it both are relative to the ground.
-            let pillar = |editor: &mut WorldEditor, x: i32, z: i32| {
-                let base = if args.terrain() {
-                    editor.get_ground_level(x, z)
-                } else {
-                    0
-                };
-                for y in (base + 1)..slab_y {
-                    editor.set_block_absolute(post, x, y + abs_terrain_offset, z, None, None);
-                }
-            };
-
-            // Outline pillars and edge slabs.
-            let mut previous_node: Option<(i32, i32)> = None;
-            for node in &element.nodes {
-                let x = node.x;
-                let z = node.z;
-
-                if let Some(prev) = previous_node {
-                    let pts = bresenham_line(prev.0, slab_y, prev.1, x, slab_y, z);
-                    // Posts between two parking spaces along a long side.
-                    let bays = if carport {
-                        (pts.len() as i32 - 1) / 5
-                    } else {
-                        0
-                    };
-                    for b in 1..bays {
-                        let (bx, _, bz) = pts[(b * (pts.len() as i32 - 1) / bays) as usize];
-                        pillar(editor, bx, bz);
-                    }
-                    for (bx, _, bz) in pts {
-                        editor.set_block_absolute(
-                            roof_block,
-                            bx,
-                            slab_y + abs_terrain_offset,
-                            bz,
-                            None,
-                            None,
-                        );
-                    }
-                }
-
-                pillar(editor, x, z);
-
-                previous_node = Some((x, z));
+            stand_on_posts(editor, element, args, post, slab_y, carport);
+            for (x, z) in building_inset::ring_cells(&element.nodes) {
+                editor.set_block_absolute(
+                    roof_block,
+                    x,
+                    slab_y + abs_terrain_offset,
+                    z,
+                    None,
+                    None,
+                );
             }
 
             // Slab fill across the floor area.
@@ -10896,7 +10939,11 @@ fn plan_shop_doors(
             && !front_blocked(wc, config, passages, facade, None)
             && editor
                 .terrain_level(wc.x + wc.normal.0, wc.z + wc.normal.1)
-                .is_none_or(|g| (0..=1).contains(&(config.start_y_offset - g)))
+                .is_none_or(|g| {
+                    let floor = config.start_y_offset;
+                    (0..=1).contains(&(floor - g))
+                        || plan_doorstep_steps(editor, (wc.x, wc.z), wc.normal, floor).is_some()
+                })
     };
     let mut out = Vec::new();
     for mut run in by_run.into_values() {
@@ -15122,6 +15169,23 @@ fn dominant_axis_angle(nodes: &[ProcessedNode]) -> f64 {
         return 0.0;
     }
     sum_s.atan2(sum_c) / 4.0
+}
+
+/// `own_box` of the outline as mapped, where the area's edge cuts it.
+fn whole_box(element: &ProcessedWay) -> (f64, f64) {
+    let Some(ring) = crate::models_3d::footprint::whole_ring(&element.tags) else {
+        return own_box(&element.nodes);
+    };
+    let nodes: Vec<ProcessedNode> = ring
+        .iter()
+        .map(|&[x, z]| ProcessedNode {
+            id: 0,
+            tags: Default::default(),
+            x: x as i32,
+            z: z as i32,
+        })
+        .collect();
+    own_box(&nodes)
 }
 
 /// Length and width in blocks of an outline's box in its own frame, wall lines included.
@@ -21282,15 +21346,20 @@ pub fn generate_buildings(
         );
         entrance_plans.extend(extra);
     }
-    let shop_doors = plan_shop_doors(
-        editor,
-        element,
-        &config,
-        &facade,
-        effective_passages,
-        group_seed,
-        &entrance_plans,
-    );
+    // Where the entrances are mapped there are no others.
+    let shop_doors = if outline_has_mapped_entrance(outline) {
+        Vec::new()
+    } else {
+        plan_shop_doors(
+            editor,
+            element,
+            &config,
+            &facade,
+            effective_passages,
+            group_seed,
+            &entrance_plans,
+        )
+    };
     // A porch frames its door already.
     if porch.is_none() {
         plan_door_bays(
@@ -21731,7 +21800,12 @@ pub fn generate_buildings(
             ) || is_residential_type(building_type),
             explicit_pass: invented_massing,
             crown: tower_crown,
-            span: own_box(&outline.nodes).1,
+            // In a row the narrow side is the house's front, not its roof's span.
+            span: if roof_ctx.attached {
+                f64::INFINITY
+            } else {
+                whole_box(outline).1
+            },
         };
         // A side_hipped roof is mapped with its gable where it touches a neighbour.
         let mapped_side = element
@@ -21830,6 +21904,18 @@ pub fn generate_buildings(
                 let mut others = FnvHashSet::default();
                 // Cells just off the roof where a party neighbour stands within two blocks.
                 let mut party = FnvHashSet::default();
+                // Sides where a neighbour within two blocks leaves a small roof no eave.
+                let mut bare = ROOF_SIDES.map(|(dx, dz)| {
+                    kit.span < WIDE_ROOF_SPAN
+                        && pitched_area.iter().any(|&(x, z)| {
+                            !pitched_cells.contains(&(x + dx, z + dz))
+                                && (1..=3).any(|k| foreign((x + dx * k, z + dz * k)))
+                        })
+                });
+                // A turned wall faces two of them.
+                if outline_turned && bare.contains(&true) {
+                    bare = [true; 4];
+                }
                 for &(x, z) in &pitched_area {
                     if ROOF_SIDES
                         .iter()
@@ -21837,7 +21923,7 @@ pub fn generate_buildings(
                     {
                         continue;
                     }
-                    for &(dx, dz) in &ROOF_SIDES {
+                    for (&(dx, dz), bare) in ROOF_SIDES.iter().zip(bare) {
                         let c1 = (x + dx, z + dz);
                         if pitched_cells.contains(&c1) {
                             continue;
@@ -21845,11 +21931,7 @@ pub fn generate_buildings(
                         if [c1, (x + 2 * dx, z + 2 * dz)].into_iter().any(party_at) {
                             party.insert(c1);
                         }
-                        // A small roof hangs nothing over a gap of two blocks to a neighbour, whose
-                        // wall stands a cell before its floor.
-                        if kit.span < WIDE_ROOF_SPAN
-                            && (1..=3).any(|k| foreign((x + dx * k, z + dz * k)))
-                        {
+                        if bare {
                             blocked.insert(c1);
                         }
                     }
@@ -36862,6 +36944,79 @@ mod facade_integration_tests {
             assert!(solid(10, 20) && solid(45, 36), "way {id}: no posts");
             assert!(world.contains_key(&(25, 3, 28)), "way {id}: no roof");
         }
+        // A mapped roof is built, still on posts: the ridge over the eaves, a skillion's high side.
+        for shape in ["gabled", "skillion", "hipped"] {
+            let tags = [("building", "carport"), ("roof:shape", shape)];
+            let world = dwelling_world(berlin(), 3, &tags);
+            let top = |x: i32, z: i32| {
+                let mut ys = (3..30).rev();
+                ys.find(|&y| world.contains_key(&(x, y, z))).unwrap_or(0)
+            };
+            let walls = (11..45)
+                .filter(|&x| world.contains_key(&(x, 2, 20)))
+                .count();
+            assert!(walls <= 7, "{shape}: a wall on the open side");
+            let line: Vec<i32> = [20, 28, 36].into_iter().map(|z| top(27, z)).collect();
+            assert!(
+                line[0] != line[1] || line[1] != line[2],
+                "{shape}: {line:?}"
+            );
+        }
+    }
+
+    // Neighbours of a turned row keep one roof line, however narrow one of them is.
+    #[test]
+    fn a_turned_row_keeps_one_roof_line() {
+        use crate::element_processing::building_test_support::{bitmap_with, test_editor_at};
+        let london = crate::coordinate_system::geographic::LLBBox::new(51.5, -0.1, 51.51, -0.09);
+        let tags = [
+            ("building", "terrace"),
+            ("building:levels", "2"),
+            ("roof:shape", "gabled"),
+        ];
+        let house = |id: u64, from: f64, to: f64| {
+            let rect = [(from, 0.0), (to, 0.0), (to, 11.0), (from, 11.0)];
+            tilted_way(id, 14.0, &rect, &tags)
+        };
+        let row = [
+            house(1, 0.0, 5.0),
+            house(2, 5.0, 16.0),
+            house(3, 16.0, 21.0),
+        ];
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let fill: Vec<(i32, i32)> = row
+            .iter()
+            .flat_map(|w| {
+                let ring: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
+                crate::floodfill::flood_fill_area(&ring, None)
+            })
+            .collect();
+        let footprints = bitmap_with(&xz, &fill);
+        let lines: Vec<(i32, i32)> = row
+            .iter()
+            .map(|way| {
+                let mut editor = test_editor_at(&xz, london.clone().unwrap());
+                run_building(
+                    &mut editor,
+                    way,
+                    &CoordinateBitmap::new_empty(),
+                    &footprints,
+                );
+                let mut roof: Vec<i32> = Vec::new();
+                for x in 0..70 {
+                    for z in 0..60 {
+                        roof.extend((6..40).filter(|&y| {
+                            editor.get_block_absolute(x, y, z).is_some_and(|b| {
+                                b.name().ends_with("_slab") || b.name().ends_with("_stairs")
+                            })
+                        }));
+                    }
+                }
+                (*roof.iter().min().unwrap(), *roof.iter().max().unwrap())
+            })
+            .collect();
+        assert_eq!(lines[0].0, lines[1].0, "{lines:?}");
+        assert_eq!(lines[2].0, lines[1].0, "{lines:?}");
     }
 
     #[test]
