@@ -31,8 +31,8 @@ pub use common::{
     DEFAULT_MAX_Y, DEFAULT_MIN_Y,
 };
 pub(crate) use common::{
-    reset_section_counters, section_counters, BlockStorage, CoordMap, RegionToModify,
-    SectionToModify,
+    reset_section_counters, section_counters, BlockStorage, ColumnYs, CoordMap, CoordSet,
+    RegionToModify, SectionToModify,
 };
 
 pub(crate) use bedrock::{BedrockSaveError, BedrockWriter};
@@ -315,11 +315,11 @@ pub struct WorldEditor<'a> {
     /// One World pieces, which would each decide from their own part of the way.
     narrow_to_paths: bool,
     /// Road tops the ground pass laid a slab on, by the height they had, still read as road.
-    slabbed_road_tops: FnvHashMap<(i32, i32), i32>,
+    slabbed_road_tops: CoordMap<i32>,
     /// While a building draws: what it sets out in front of its walls keeps the street clear.
     relief_guard: bool,
     /// The cells of squares and pedestrian areas. Shared with the tile editors.
-    squares: Option<Arc<fnv::FnvHashSet<(i32, i32)>>>,
+    squares: Option<Arc<CoordSet>>,
     /// Walkway cells, then driveway and alley cells, beside sunk streets, packed and sorted.
     /// Shared with the tile editors.
     walks_by_sunk: Option<Arc<(Vec<u64>, Vec<u64>)>>,
@@ -333,7 +333,7 @@ pub struct WorldEditor<'a> {
     /// The buildings whose walls come down to the ground, which a road's strip stops at.
     wall_footprints: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
     /// Columns of crossings, driveways and alleys, where a kerb drops.
-    walk_crossings: FnvHashSet<(i32, i32)>,
+    walk_crossings: CoordSet,
     /// The water OSM maps as areas, block for block.
     water_areas: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
     /// Mapped tree trunks, shared via Arc with the tile editors.
@@ -370,18 +370,17 @@ pub struct WorldEditor<'a> {
     /// producing a natural-looking embankment on the low side and a cut on
     /// the high side rather than a floating strip with cliffs at the edges.
     ///
-    /// Uses the cheap coordinate hasher (not SipHash): `get_ground_level` sits on a hot
-    /// path (called per-block during placement), and the merge thread extends it per tile.
-    road_surface_overrides: CoordMap<i32>,
+    /// Read per block during placement through `get_ground_level`, so it has to be quick.
+    road_surface_overrides: ColumnYs,
     /// Cells the winter style's snow falls through: lift carriers, which travel the rope.
     /// Only the owner's cells, as with the road overrides, so a tile's halo adds none.
     transparent_to_snow: WorldColumnBitVec,
     /// Bridge pier columns and their material, extended to the bed by the water carve.
     support_columns: FnvHashMap<(i32, i32), Block>,
     /// Hedge columns, whose leaves the road cleanup must not take for stray bushes.
-    hedge_columns: FnvHashSet<(i32, i32)>,
+    hedge_columns: CoordSet,
     /// Columns a mapped barrier stands on: hedges, fences, walls.
-    barrier_columns: FnvHashSet<(i32, i32)>,
+    barrier_columns: CoordSet,
     /// Coarse marks the ground pass reads, one mask per `GroundMark`.
     ground_marks: [Option<crate::floodfill_cache::CoarseMask>; GroundMark::COUNT],
     /// Commercial land and streets for the gardens, shared via Arc with the tile editors.
@@ -507,7 +506,7 @@ impl<'a> WorldEditor<'a> {
             carriageway: None,
             sunk_streets: None,
             narrow_to_paths: true,
-            slabbed_road_tops: FnvHashMap::default(),
+            slabbed_road_tops: CoordMap::default(),
             relief_guard: false,
             squares: None,
             walks_by_sunk: None,
@@ -515,7 +514,7 @@ impl<'a> WorldEditor<'a> {
             junctions: None,
             kerb_strips: None,
             wall_footprints: None,
-            walk_crossings: FnvHashSet::default(),
+            walk_crossings: CoordSet::default(),
             water_areas: None,
             mapped_trunks: None,
             standing_trunks: None,
@@ -531,11 +530,11 @@ impl<'a> WorldEditor<'a> {
             fuel_index: None,
             water_field: None,
             format: WorldFormat::JavaAnvil,
-            road_surface_overrides: CoordMap::default(),
+            road_surface_overrides: ColumnYs::default(),
             transparent_to_snow: WorldColumnBitVec::default(),
             support_columns: FnvHashMap::default(),
-            hedge_columns: FnvHashSet::default(),
-            barrier_columns: FnvHashSet::default(),
+            hedge_columns: CoordSet::default(),
+            barrier_columns: CoordSet::default(),
             ground_marks: Default::default(),
             garden_land: None,
             lamp_columns: Vec::new(),
@@ -614,7 +613,7 @@ impl<'a> WorldEditor<'a> {
             carriageway: None,
             sunk_streets: None,
             narrow_to_paths: true,
-            slabbed_road_tops: FnvHashMap::default(),
+            slabbed_road_tops: CoordMap::default(),
             relief_guard: false,
             squares: None,
             walks_by_sunk: None,
@@ -622,7 +621,7 @@ impl<'a> WorldEditor<'a> {
             junctions: None,
             kerb_strips: None,
             wall_footprints: None,
-            walk_crossings: FnvHashSet::default(),
+            walk_crossings: CoordSet::default(),
             water_areas: None,
             mapped_trunks: None,
             standing_trunks: None,
@@ -638,11 +637,11 @@ impl<'a> WorldEditor<'a> {
             fuel_index: None,
             water_field: None,
             format,
-            road_surface_overrides: CoordMap::default(),
+            road_surface_overrides: ColumnYs::default(),
             transparent_to_snow: WorldColumnBitVec::default(),
             support_columns: FnvHashMap::default(),
-            hedge_columns: FnvHashSet::default(),
-            barrier_columns: FnvHashSet::default(),
+            hedge_columns: CoordSet::default(),
+            barrier_columns: CoordSet::default(),
             ground_marks: Default::default(),
             garden_land: None,
             lamp_columns: Vec::new(),
@@ -721,7 +720,7 @@ impl<'a> WorldEditor<'a> {
             carriageway: None,
             sunk_streets: None,
             narrow_to_paths: true,
-            slabbed_road_tops: FnvHashMap::default(),
+            slabbed_road_tops: CoordMap::default(),
             relief_guard: false,
             squares: None,
             walks_by_sunk: None,
@@ -729,7 +728,7 @@ impl<'a> WorldEditor<'a> {
             junctions: None,
             kerb_strips: None,
             wall_footprints: None,
-            walk_crossings: FnvHashSet::default(),
+            walk_crossings: CoordSet::default(),
             water_areas: None,
             mapped_trunks: None,
             standing_trunks: None,
@@ -745,11 +744,11 @@ impl<'a> WorldEditor<'a> {
             fuel_index: None,
             water_field: None,
             format: WorldFormat::LuantiWorld,
-            road_surface_overrides: CoordMap::default(),
+            road_surface_overrides: ColumnYs::default(),
             transparent_to_snow: WorldColumnBitVec::default(),
             support_columns: FnvHashMap::default(),
-            hedge_columns: FnvHashSet::default(),
-            barrier_columns: FnvHashSet::default(),
+            hedge_columns: CoordSet::default(),
+            barrier_columns: CoordSet::default(),
             ground_marks: Default::default(),
             garden_land: None,
             lamp_columns: Vec::new(),
@@ -941,7 +940,7 @@ impl<'a> WorldEditor<'a> {
         self.sunk_streets.as_ref().is_some_and(|m| m.contains(x, z))
     }
 
-    pub fn set_squares(&mut self, squares: Arc<fnv::FnvHashSet<(i32, i32)>>) {
+    pub(crate) fn set_squares(&mut self, squares: Arc<CoordSet>) {
         self.squares = (!squares.is_empty()).then_some(squares);
     }
 
@@ -2477,7 +2476,7 @@ impl<'a> WorldEditor<'a> {
     #[inline(always)]
     pub fn get_ground_level(&self, x: i32, z: i32) -> i32 {
         if !self.road_surface_overrides.is_empty() {
-            if let Some(&y) = self.road_surface_overrides.get(&(x, z)) {
+            if let Some(y) = self.road_surface_overrides.get(x, z) {
                 return y;
             }
         }
@@ -2547,7 +2546,7 @@ impl<'a> WorldEditor<'a> {
     /// target Ys differ by at most ~1 block.
     #[inline]
     pub fn register_road_surface_y(&mut self, x: i32, z: i32, y: i32) {
-        self.road_surface_overrides.insert((x, z), y);
+        self.road_surface_overrides.insert(x, z, y);
     }
 
     /// The ground Y a road, track or cut has set for this cell, if any.
@@ -2556,7 +2555,7 @@ impl<'a> WorldEditor<'a> {
         if self.road_surface_overrides.is_empty() {
             return None;
         }
-        self.road_surface_overrides.get(&(x, z)).copied()
+        self.road_surface_overrides.get(x, z)
     }
 
     /// Record a bridge pier or pylon column standing on the terrain at (x, z).
@@ -2779,7 +2778,7 @@ impl<'a> WorldEditor<'a> {
     }
 
     /// Take this editor's road-surface overrides (tile editors hand theirs to the main editor).
-    pub(crate) fn take_road_surface_overrides(&mut self) -> CoordMap<i32> {
+    pub(crate) fn take_road_surface_overrides(&mut self) -> ColumnYs {
         std::mem::take(&mut self.road_surface_overrides)
     }
 
@@ -2791,30 +2790,21 @@ impl<'a> WorldEditor<'a> {
     /// the cells deferred placements can read.
     pub(crate) fn merge_road_surface_overrides(
         &mut self,
-        overrides: CoordMap<i32>,
+        overrides: ColumnYs,
         (min_x, min_z, max_x, max_z): (i32, i32, i32, i32),
         regions: Option<&std::collections::HashSet<(i32, i32)>>,
     ) {
         let world = self.xzbbox;
-        self.road_surface_overrides
-            .extend(overrides.into_iter().filter(|&((x, z), _)| {
-                let owned = x >= min_x && x <= max_x && z >= min_z && z <= max_z;
-                (owned || !world.contains(&XZPoint::new(x, z)))
-                    && regions.is_none_or(|r| r.contains(&(x >> 9, z >> 9)))
-            }));
+        self.road_surface_overrides.merge(overrides, |x, z| {
+            let owned = x >= min_x && x <= max_x && z >= min_z && z <= max_z;
+            (owned || !world.contains(&XZPoint::new(x, z)))
+                && regions.is_none_or(|r| r.contains(&(x >> 9, z >> 9)))
+        });
     }
 
     /// Drops one region's road-surface overrides once it is written and nothing reads them.
     pub(crate) fn release_road_surface_overrides(&mut self, rx: i32, rz: i32) {
-        if self.road_surface_overrides.is_empty() {
-            return;
-        }
-        let (x0, z0) = (rx << 9, rz << 9);
-        for z in z0..z0 + 512 {
-            for x in x0..x0 + 512 {
-                self.road_surface_overrides.remove(&(x, z));
-            }
-        }
+        self.road_surface_overrides.clear_region(rx, rz);
     }
 
     /// Lets the winter style's snow fall through the cell. A tile marks only the cells it
@@ -3854,6 +3844,12 @@ impl<'a> WorldEditor<'a> {
         false
     }
 
+    /// Whether the column at (x, z) holds `block` anywhere from `min_y` to `max_y`.
+    #[inline]
+    pub fn column_holds(&self, block: Block, x: i32, z: i32, min_y: i32, max_y: i32) -> bool {
+        self.world.column_holds(block, x, z, min_y, max_y)
+    }
+
     /// Sets a block only if no modification has been recorded yet at this
     /// position (i.e. the in-memory overlay still holds AIR).
     ///
@@ -3936,6 +3932,21 @@ impl<'a> WorldEditor<'a> {
         }
         self.world
             .fill_column(x, z, y_min, y_max, block, skip_existing);
+    }
+
+    /// See [`WorldToModify::set_chunk_layer`]. The marked columns must lie in the world.
+    pub fn set_chunk_layer_absolute(
+        &mut self,
+        block: Block,
+        chunk_x: i32,
+        chunk_z: i32,
+        absolute_y: i32,
+        columns: &[u16; 16],
+    ) {
+        if !self.is_region_flushed(chunk_x << 4, chunk_z << 4) {
+            self.world
+                .set_chunk_layer(chunk_x, chunk_z, absolute_y, columns, block);
+        }
     }
 
     /// See [`WorldToModify::fill_column_with`].
@@ -4863,11 +4874,12 @@ mod road_override_merge_tests {
         let xzbbox = XZBBox::rect_from_min_max(0, 0, 1023, 511).unwrap();
         let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
         // Both tiles redo one road across the world and past its western edge, at their own heights.
-        let road = |y: i32| -> CoordMap<i32> {
-            [(100, 5), (700, 5), (-10, 5)]
-                .into_iter()
-                .map(|cell| (cell, y))
-                .collect()
+        let road = |y: i32| {
+            let mut road = ColumnYs::default();
+            for (x, z) in [(100, 5), (700, 5), (-10, 5)] {
+                road.insert(x, z, y);
+            }
+            road
         };
         let (west, east) = ((0, 0, 511, 511), (512, 0, 1023, 511));
         for order in [[(west, 10), (east, 20)], [(east, 20), (west, 10)]] {
@@ -4896,7 +4908,9 @@ mod road_override_merge_tests {
         let xzbbox = XZBBox::rect_from_min_max(0, 0, 1023, 511).unwrap();
         let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
         let mut editor = WorldEditor::new(std::env::temp_dir(), &xzbbox, llbbox);
-        let road: CoordMap<i32> = [((100, 5), 10), ((700, 5), 20)].into_iter().collect();
+        let mut road = ColumnYs::default();
+        road.insert(100, 5, 10);
+        road.insert(700, 5, 20);
         editor.merge_road_surface_overrides(road, (0, 0, 1023, 511), None);
         editor.release_road_surface_overrides(0, 0);
         assert_eq!(editor.get_ground_level(100, 5), 0);

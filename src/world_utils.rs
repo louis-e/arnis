@@ -286,13 +286,10 @@ pub fn create_new_world_with_name(
 }
 
 /// Flat template chunks the skeleton writes as `region/r.0.0.mca`. Embedded packed, as
-/// `src/build.rs` leaves it: 4 MB that are nearly all zeros.
-fn region_template() -> &'static [u8] {
-    static TEMPLATE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    TEMPLATE.get_or_init(|| {
-        let packed = include_bytes!(concat!(env!("OUT_DIR"), "/region.template.zst"));
-        zstd::decode_all(&packed[..]).expect("the embedded region template unpacks")
-    })
+/// `src/build.rs` leaves it: 4 MB that are nearly all zeros, so never kept unpacked.
+fn region_template() -> Vec<u8> {
+    let packed = include_bytes!(concat!(env!("OUT_DIR"), "/region.template.zst"));
+    zstd::decode_all(&packed[..]).expect("the embedded region template unpacks")
 }
 
 /// Deletes `region/r.0.0.mca` while it is still exactly the skeleton's template, so a void
@@ -300,8 +297,9 @@ fn region_template() -> &'static [u8] {
 /// is left alone.
 pub fn remove_untouched_template_region(world_path: &Path) {
     let path = world_path.join("region").join("r.0.0.mca");
-    let untouched = fs::metadata(&path).is_ok_and(|m| m.len() == region_template().len() as u64)
-        && fs::read(&path).is_ok_and(|bytes| bytes == region_template());
+    let template = region_template();
+    let untouched = fs::metadata(&path).is_ok_and(|m| m.len() == template.len() as u64)
+        && fs::read(&path).is_ok_and(|bytes| bytes == template);
     if untouched {
         let _ = fs::remove_file(&path);
     }
@@ -2496,7 +2494,7 @@ mod tests {
         remove_untouched_template_region(&world);
         assert!(!region.exists(), "the template goes");
 
-        let mut written = region_template().to_vec();
+        let mut written = region_template();
         written[8192] ^= 1;
         fs::write(&region, &written).unwrap();
         remove_untouched_template_region(&world);

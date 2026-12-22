@@ -460,8 +460,10 @@ impl RegionSink {
             .create(true)
             .truncate(true)
             .open(&out_path)?;
+        // Room for most regions, so the buffer is not copied each time it grows.
+        const ROOM: usize = 8 << 20;
         Ok(Self::Fresh {
-            region: Region::create(Cursor::new(Vec::new()))?,
+            region: Region::create(Cursor::new(Vec::with_capacity(ROOM)))?,
             file,
         })
     }

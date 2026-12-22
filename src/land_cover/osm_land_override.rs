@@ -50,8 +50,8 @@ pub fn apply_osm_land_override(
     }
     let n = width * height;
     let grid = &land_cover.grid;
-    let is_water = |idx: usize| grid[idx / width][idx % width] == LC_WATER;
-    if !(0..n).any(is_water) {
+    let water = water_bits(grid, width, height);
+    if water.iter().all(|&w| w == 0) {
         return;
     }
 
@@ -160,34 +160,32 @@ pub fn apply_osm_land_override(
         drop(over_water);
 
         // Water within `band` steps of ESA land: the rim the classification may have got wrong.
-        let rim = dilate(n, width, height, band, |idx| !is_water(idx), is_water);
+        let mut dry: Vec<u64> = water.iter().map(|w| !w).collect();
+        if let (Some(last), used @ 1..) = (dry.last_mut(), n % 64) {
+            *last &= (1 << used) - 1;
+        }
+        let rim = dilate(&dry, &water, (width, height), band);
+        drop(dry);
         // Water reachable from a mapped water area without leaving the water: the same body,
         // past the outline OSM drew for it. Walking over land instead would let a mapped lake
         // condemn a separate body across an isthmus.
         let past_outline = if any_area {
-            dilate(
-                n,
-                width,
-                height,
-                band,
-                |idx| get_bit(&water_area, idx),
-                is_water,
-            )
+            dilate(&water_area, &water, (width, height), band)
         } else {
             vec![0u64; n.div_ceil(64)]
         };
 
         let radius = band + 2;
-        for idx in 0..n {
-            if !get_bit(&rim, idx) || get_bit(&water_area, idx) || get_bit(&water_line, idx) {
-                continue;
-            }
-            if !(get_bit(&past_outline, idx) || get_bit(&land, idx)) {
-                continue;
-            }
-            let (x, z) = (idx % width, idx / width);
-            if let Some(c) = nearest_land_class(grid, width, height, x, z, radius) {
-                changes.push((x as u32, z as u32, c));
+        for (w, &rim) in rim.iter().enumerate() {
+            let mapped = water_area[w] | water_line[w];
+            let mut cells = rim & !mapped & (past_outline[w] | land[w]);
+            while cells != 0 {
+                let idx = w * 64 + cells.trailing_zeros() as usize;
+                cells &= cells - 1;
+                let (x, z) = (idx % width, idx / width);
+                if let Some(c) = nearest_land_class(grid, width, height, x, z, radius) {
+                    changes.push((x as u32, z as u32, c));
+                }
             }
         }
     }
@@ -221,53 +219,45 @@ pub(super) fn band_cells(cells_per_meter: f64) -> i32 {
 /// Cells within `band` 4-connected steps of a seed, expanding only through `pass` cells.
 /// Seeds are excluded from the result.
 pub(super) fn dilate(
-    n: usize,
-    width: usize,
-    height: usize,
+    seed: &[u64],
+    pass: &[u64],
+    (width, height): (usize, usize),
     band: i32,
-    seed: impl Fn(usize) -> bool,
-    pass: impl Fn(usize) -> bool,
 ) -> Vec<u64> {
-    let mut seen = vec![0u64; n.div_ceil(64)];
-    let mut out = vec![0u64; n.div_ceil(64)];
-    let mut frontier: Vec<u32> = Vec::new();
+    let mut seen = seed.to_vec();
+    let mut out = vec![0u64; seed.len()];
+    let around = |idx: usize| {
+        let (x, z) = (idx % width, idx / width);
+        let around = [
+            (x > 0).then(|| idx - 1),
+            (x + 1 < width).then(|| idx + 1),
+            (z > 0).then(|| idx - width),
+            (z + 1 < height).then(|| idx + width),
+        ];
+        around.into_iter().flatten()
+    };
     // Only a seed touching a passable cell can reach anything, so the rest stay out of the
     // frontier. On a mostly-land grid that is the shore rather than every cell.
-    for idx in 0..n {
-        if !seed(idx) {
-            continue;
-        }
-        set_bit(&mut seen, idx);
-        let (x, z) = (idx % width, idx / width);
-        let touches = (x > 0 && pass(idx - 1))
-            || (x + 1 < width && pass(idx + 1))
-            || (z > 0 && pass(idx - width))
-            || (z + 1 < height && pass(idx + width));
-        if touches {
-            frontier.push(idx as u32);
+    let mut frontier: Vec<u32> = Vec::new();
+    for (w, &seeds) in seed.iter().enumerate().filter(|s| *s.1 != 0) {
+        let near = [-1, 1, -(width as i64), width as i64]
+            .iter()
+            .fold(0, |near, by| near | bits_from(pass, w as i64 * 64 + by));
+        let mut near = seeds & near;
+        while near != 0 {
+            let idx = w * 64 + near.trailing_zeros() as usize;
+            near &= near - 1;
+            if around(idx).any(|nb| get_bit(pass, nb)) {
+                frontier.push(idx as u32);
+            }
         }
     }
     let mut next: Vec<u32> = Vec::new();
     for _ in 0..band.max(0) {
         next.clear();
         for &idx in &frontier {
-            let idx = idx as usize;
-            let (x, z) = (idx % width, idx / width);
-            let mut around: [Option<usize>; 4] = [None; 4];
-            if x > 0 {
-                around[0] = Some(idx - 1);
-            }
-            if x + 1 < width {
-                around[1] = Some(idx + 1);
-            }
-            if z > 0 {
-                around[2] = Some(idx - width);
-            }
-            if z + 1 < height {
-                around[3] = Some(idx + width);
-            }
-            for nb in around.into_iter().flatten() {
-                if !get_bit(&seen, nb) && pass(nb) {
+            for nb in around(idx as usize) {
+                if !get_bit(&seen, nb) && get_bit(pass, nb) {
                     set_bit(&mut seen, nb);
                     set_bit(&mut out, nb);
                     next.push(nb as u32);
@@ -280,6 +270,35 @@ pub(super) fn dilate(
         }
     }
     out
+}
+
+/// The 64 cells of `mask` from cell `at` on, unset past either end.
+fn bits_from(mask: &[u64], at: i64) -> u64 {
+    let word = |w: i64| {
+        let word = usize::try_from(w).ok().and_then(|w| mask.get(w));
+        word.copied().unwrap_or(0)
+    };
+    let (w, shift) = (at.div_euclid(64), at.rem_euclid(64));
+    match shift {
+        0 => word(w),
+        _ => word(w) >> shift | word(w + 1) << (64 - shift),
+    }
+}
+
+/// One bit per cell that is water, row after row.
+pub(super) fn water_bits(grid: &[Vec<u8>], width: usize, height: usize) -> Vec<u64> {
+    let mut bits = vec![0u64; (width * height).div_ceil(64)];
+    for (z, row) in grid.iter().take(height).enumerate() {
+        for (x, _) in row
+            .iter()
+            .take(width)
+            .enumerate()
+            .filter(|c| *c.1 == LC_WATER)
+        {
+            set_bit(&mut bits, z * width + x);
+        }
+    }
+    bits
 }
 
 pub(super) struct GridMap {

@@ -10,7 +10,7 @@ use crate::element_processing::waterways::{
 use crate::land_cover::osm_land_override::{
     band_cells, dilate, fill_rings, get_bit, is_building, is_ring_closed, is_water_area_relation,
     is_water_area_way, land_line_half_width, over_water_half_width, relation_rings, set_bit,
-    stamp_channel, stamp_line, GridMap,
+    stamp_channel, stamp_line, water_bits, GridMap,
 };
 use crate::land_cover::{water_distance_after_drop, LandCoverData, LC_BUILT_UP, LC_WATER};
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
@@ -192,21 +192,6 @@ struct Patch {
     bounds: Bounds,
 }
 
-fn water_bits(grid: &[Vec<u8>], width: usize, height: usize) -> Vec<u64> {
-    let mut bits = vec![0u64; (width * height).div_ceil(64)];
-    for (z, row) in grid.iter().take(height).enumerate() {
-        for (x, _) in row
-            .iter()
-            .take(width)
-            .enumerate()
-            .filter(|c| *c.1 == LC_WATER)
-        {
-            set_bit(&mut bits, z * width + x);
-        }
-    }
-    bits
-}
-
 /// Water no OSM water accounts for, and the water only a waterway's centreline accounts for.
 fn unmapped_water(
     water: &[u64],
@@ -217,11 +202,9 @@ fn unmapped_water(
     band: i32,
 ) -> (Vec<u64>, Vec<u64>) {
     let (mut areas, mut lines) = mapped_water(elements, map, xzbbox, channels);
-    let (width, height) = (map.width, map.height);
-    let n = width * height;
-    let is_water = |i: usize| get_bit(water, i);
-    let near_area = dilate(n, width, height, band, |i| get_bit(&areas, i), is_water);
-    let near_line = dilate(n, width, height, band, |i| get_bit(&lines, i), is_water);
+    let size = (map.width, map.height);
+    let near_area = dilate(&areas, water, size, band);
+    let near_line = dilate(&lines, water, size, band);
     for w in 0..water.len() {
         let by_area = areas[w] | near_area[w];
         let by_line = lines[w] | near_line[w];
