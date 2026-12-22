@@ -4390,16 +4390,7 @@ impl BuildingConfig {
         if self.masonry_lobby() {
             return (upper, upper);
         }
-        // The shopfront ends on the same corner piers as the floors above,
-        // so the piers run straight down to the pavement.
-        let shop = BayLayout::plan(
-            len,
-            BayRhythm {
-                corner: upper.lead.clamp(1, 2),
-                ..SHOP_RHYTHM
-            },
-        );
-        (upper, shop)
+        (upper, BayLayout::shop(len, upper.lead.clamp(1, 2)))
     }
 
     /// What stands behind a cell of `glass` at row `h` of the column at `u`:
@@ -4487,27 +4478,35 @@ impl BuildingConfig {
             })
         })
     }
-
-    /// Number of darker plinth rows at the wall base (2 from roughly three floors up).
-    #[inline]
-    fn base_course_rows(&self) -> i32 {
-        if self.building_height >= 3 * self.floor_cycle {
-            2
-        } else {
-            1
-        }
-    }
 }
+
+/// Plinth rows over the floor, which lies level with the highest ground at the walls.
+const PLINTH_ROWS: i32 = 1;
 
 // Never render as buildings: Eiffel Tower, London Eye, Utah Capitol, Starbase Pad 2 trench + mount ring.
 const SKIP_WAY_IDS: &[u64] = &[5013364, 204068874, 32920861, 1352374225, 1486731987];
 
-/// Plinth stone for a wall: grey dressed stone the most, else one that goes with the wall's
-/// own tone. `seed` is the street's where the building stands in a row.
-fn plinth_for_wall(wall: Block, seed: u64) -> Block {
+/// A kiosk, a pump house or a hut: one low storey on less than 70 square metres.
+fn is_small_box(height: i32, cells: usize, scale: f64) -> bool {
+    f64::from(height) <= 5.0 * scale && (cells as f64) < 70.0 * scale * scale
+}
+
+/// Plinth stone for a wall: grey dressed stone the most, else one that goes with the wall's own
+/// tone. A row on a street of `street_seed` stands on one stone, whatever its walls.
+fn plinth_for_wall(wall: Block, seed: u64, street_seed: Option<u64>) -> Block {
+    const GREY: &[Block] = &[
+        STONE_BRICKS,
+        STONE_BRICKS,
+        STONE_BRICKS,
+        POLISHED_ANDESITE,
+        POLISHED_ANDESITE,
+        ANDESITE,
+        SMOOTH_STONE,
+    ];
     let stones: &[Block] = match wall {
         // Glass meets the ground on dark stone.
         glass if is_glass_wall(glass) => return POLISHED_BLACKSTONE,
+        _ if street_seed.is_some() => GREY,
         ANDESITE | GRAY_CONCRETE | LIGHT_GRAY_CONCRETE => {
             &[POLISHED_ANDESITE, POLISHED_ANDESITE, STONE_BRICKS]
         }
@@ -4529,19 +4528,12 @@ fn plinth_for_wall(wall: Block, seed: u64) -> Block {
                 CUT_SANDSTONE,
                 CUT_SANDSTONE,
                 POLISHED_ANDESITE,
-                MUD_BRICKS,
+                SMOOTH_STONE,
             ]
         }
-        _ => &[
-            STONE_BRICKS,
-            STONE_BRICKS,
-            STONE_BRICKS,
-            POLISHED_ANDESITE,
-            POLISHED_ANDESITE,
-            ANDESITE,
-            SMOOTH_STONE,
-        ],
+        _ => GREY,
     };
+    let seed = street_seed.unwrap_or(seed);
     let i = element_rng(seed ^ 0x9114_7400_0000_0001).random_range(0..stones.len());
     if stones[i] == wall {
         STONE_BRICKS
@@ -6324,6 +6316,9 @@ fn closed_retail_bays(
     })
 }
 
+/// Least share of a shopfront that is glass or door.
+const SHOP_OPENING: f64 = 0.6;
+
 /// Bays of a shopfront or tower lobby: wide display windows between 1-wide piers.
 const SHOP_RHYTHM: BayRhythm = BayRhythm {
     window: 3,
@@ -6398,6 +6393,39 @@ impl BayLayout {
             layout.lead = spare / 2;
             return layout;
         }
+    }
+
+    /// A shopfront's bays between end piers of `corner`, the piers of the floors above run down
+    /// to the pavement: wider windows, then narrower piers, where the front would open less
+    /// than `SHOP_OPENING`.
+    fn shop(len: i32, corner: i32) -> Self {
+        // A wide middle pier takes the door.
+        let open =
+            |l: &Self| l.count * l.window + i32::from(l.wide_window) + 2 * i32::from(l.wide_pier);
+        let plans = [
+            (corner, 3),
+            (corner, 4),
+            (corner, 5),
+            (1, 3),
+            (1, 4),
+            (1, 5),
+        ]
+        .map(|(corner, window)| {
+            Self::plan(
+                len,
+                BayRhythm {
+                    window,
+                    corner,
+                    ..SHOP_RHYTHM
+                },
+            )
+        });
+        let enough = |l: &&Self| f64::from(open(l)) >= SHOP_OPENING * f64::from(len);
+        *plans.iter().find(enough).unwrap_or_else(|| {
+            let most = plans.iter().map(open).max();
+            let widest = plans.iter().find(|l| Some(open(l)) == most);
+            widest.unwrap_or(&plans[0])
+        })
     }
 
     /// The layout with one window fewer where its count is even, keeping it centred.
@@ -10816,6 +10844,83 @@ fn entrance_on_segment(
     })
 }
 
+/// A door for each shopfront wall that has none: in its wide middle pier, else in the window
+/// nearest its middle.
+fn plan_shop_doors(
+    editor: &WorldEditor,
+    element: &ProcessedWay,
+    config: &BuildingConfig,
+    facade: &FacadePlan,
+    passages: &CoordinateBitmap,
+    group_seed: u64,
+    existing: &[EntrancePlan],
+) -> Vec<EntrancePlan> {
+    if config.ground != GroundFloor::Shopfront
+        || !config.is_ground_level
+        || config.condition != BuildingCondition::Normal
+    {
+        return Vec::new();
+    }
+    let columns = facade_columns(&element.nodes, config);
+    let mut by_run: std::collections::BTreeMap<usize, Vec<&WallColumn>> = Default::default();
+    for wc in columns.iter().filter(|wc| wc.normal != (0, 0)) {
+        by_run.entry(wc.run).or_default().push(wc);
+    }
+    let fits = |wc: &WallColumn| {
+        config.shopfront_column(wc.facade(facade))
+            && !front_blocked(wc, config, passages, facade, None)
+            && editor
+                .terrain_level(wc.x + wc.normal.0, wc.z + wc.normal.1)
+                .is_none_or(|g| (0..=1).contains(&(config.start_y_offset - g)))
+    };
+    let mut out = Vec::new();
+    for mut run in by_run.into_values() {
+        run.sort_by_key(|wc| wc.pos);
+        run.dedup_by_key(|wc| wc.pos);
+        let near = |p: &EntrancePlan| {
+            run.iter()
+                .any(|wc| (wc.x - p.x).abs() + (wc.z - p.z).abs() <= 1)
+        };
+        if run.len() < 5 || existing.iter().any(near) {
+            continue;
+        }
+        let len = run.len() as i32;
+        let off_middle = |i: usize| (2 * i as i32 + 1 - len).abs();
+        let along = |i: usize| {
+            let step = (run[i + 1].x - run[i].x, run[i + 1].z - run[i].z);
+            (step.0.abs() + step.1.abs() == 1 && run[i].normal == run[i + 1].normal).then_some(step)
+        };
+        let pier = |i: usize| run[i].shop_slot() == BaySlot::Pier;
+        let double = (1..run.len() - 2)
+            .filter(|&i| pier(i) && pier(i + 1) && fits(run[i]) && fits(run[i + 1]))
+            .find_map(|i| along(i).map(|step| (i, step, true)));
+        let single = || {
+            (1..run.len() - 1)
+                .filter(|&i| {
+                    matches!(run[i].shop_slot(), BaySlot::Window { k, width, .. } if k == width / 2)
+                        && fits(run[i])
+                })
+                .min_by_key(|&i| (run[i].stepped, off_middle(i)))
+                .map(|i| (i, (run[i].normal.1.abs(), run[i].normal.0.abs()), false))
+        };
+        let Some((i, tangent, double)) = double.or_else(single) else {
+            continue;
+        };
+        out.push(EntrancePlan {
+            x: run[i].x,
+            z: run[i].z,
+            normal: run[i].normal,
+            tangent,
+            double,
+            style: door_style_for(config.category, config.own_wall(), group_seed),
+            canopy: false,
+            lantern: false,
+            stoop: false,
+        });
+    }
+    out
+}
+
 /// A street door for each unit of a shared ground floor that has none, on the wall
 /// in front of the unit nearest its anchor.
 fn plan_unit_entrances(
@@ -12149,9 +12254,13 @@ fn build_wall_ring(
                 );
             }
             // Only behind the shop or lobby glass: the floors above can glaze
-            // with the same tint.
+            // with the same tint. Behind the sill it goes down to the floor.
+            let sill = h == config.start_y_offset + 1
+                && config.ground == GroundFloor::Shopfront
+                && config.shop_slot_of(col).is_window();
             if let Some((cx, cz)) = backdrop.filter(|c| {
-                h <= config.lobby_top() && block == config.display_glass() && clear_of_doors(c)
+                let glass = h <= config.lobby_top() && block == config.display_glass();
+                (glass || sill) && clear_of_doors(c)
             }) {
                 editor.set_block_absolute(
                     SHOP_BACKDROP,
@@ -12726,7 +12835,11 @@ fn shop_backdrop_cell(
         return None;
     }
     let cell = (wc.x - 3 * wc.normal.0, wc.z - 3 * wc.normal.1);
-    (floor.contains(&cell) && !ring_cells.contains(&cell)).then_some(cell)
+    // Just inside another wall it would stand in that one's glass.
+    let by_wall = ROOF_SIDES
+        .iter()
+        .any(|&(dx, dz)| ring_cells.contains(&(cell.0 + dx, cell.1 + dz)));
+    (floor.contains(&cell) && !ring_cells.contains(&cell) && !by_wall).then_some(cell)
 }
 
 /// The wall columns of `element`'s ring that a facade photograph covers, and
@@ -14488,7 +14601,7 @@ fn shopfront_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Block 
     }
     match config.shop_slot_of(col) {
         BaySlot::End | BaySlot::Lattice => match config.base_course_block {
-            Some(base) if h <= config.start_y_offset + config.base_course_rows() => base,
+            Some(base) if h <= config.start_y_offset + PLINTH_ROWS => base,
             // A glass wall has no masonry to carry down: its lobby ends on
             // the frame.
             _ if is_glass_wall(config.wall_block) => config.shop_frame,
@@ -14565,15 +14678,9 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
         return shopfront_block(h, config, col);
     }
 
-    // Darker plinth rows ground the building visually. A ground-floor window
-    // cuts through the upper course, as its sill sits on the lower one.
+    // A plinth course grounds the building visually.
     if let Some(base) = config.base_course_block {
-        let window_cut = h > config.start_y_offset + 1
-            && !config.party_at(h, col)
-            && config.punched_windows()
-            && !col.door_bay
-            && config.slot_of(col).is_window();
-        if h <= config.start_y_offset + config.base_course_rows() && !window_cut {
+        if h <= config.start_y_offset + PLINTH_ROWS {
             return base;
         }
     }
@@ -14701,7 +14808,7 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
                 return config.window_block;
             }
             if config.rustication
-                && h > config.start_y_offset + config.base_course_rows()
+                && h > config.start_y_offset + PLINTH_ROWS
                 && (h - config.start_y_offset) % 2 == 0
             {
                 // Banded stone courses over the plinth.
@@ -18023,32 +18130,71 @@ fn generate_storefront_awnings(
         JUNGLE_TRAPDOOR,
         ACACIA_TRAPDOOR,
     ];
-    let awning = AWNING_OPTIONS[rng.random_range(0..AWNING_OPTIONS.len())];
-    let awning_y = config.ground_floor_top() - 1 + config.abs_terrain_offset;
+    // One that stands off a timber front.
+    let timber = is_timber(config.shop_frame);
+    let brown = [SPRUCE_TRAPDOOR, DARK_OAK_TRAPDOOR, JUNGLE_TRAPDOOR];
+    let options: Vec<Block> = AWNING_OPTIONS
+        .into_iter()
+        .filter(|b| !(timber && brown.contains(b)))
+        .collect();
+    let awning = options[rng.random_range(0..options.len())];
+    let y = config.ground_floor_top() - 1 + config.abs_terrain_offset;
 
+    let mut by_run: std::collections::BTreeMap<usize, Vec<WallColumn>> = Default::default();
     for &wc in facade_columns(&element.nodes, config).iter() {
-        if wc.stepped
-            || front_blocked(&wc, config, building_passages, facade, None)
-            || !config.shopfront_column(wc.facade(facade))
-            || !wc.shop_slot().is_window()
-        {
-            continue;
-        }
-        if let Some(stripes) = config.kit.stripes {
-            if facade_kit::striped_awning(editor, config, &wc, stripes, awning_y) {
+        by_run.entry(wc.run).or_default().push(wc);
+    }
+    for mut run in by_run.into_values() {
+        run.sort_by_key(|wc| wc.pos);
+        run.dedup_by_key(|wc| wc.pos);
+        let holds = |wc: &WallColumn| {
+            wc.normal != (0, 0)
+                && !wc.stepped
+                && config.shopfront_column(wc.facade(facade))
+                && !front_blocked(wc, config, building_passages, facade, None)
+        };
+        let line = |a: &WallColumn, b: &WallColumn| {
+            holds(a)
+                && holds(b)
+                && a.normal == b.normal
+                && (a.x - b.x).abs() + (a.z - b.z).abs() == 1
+        };
+        // One awning along each straight front, from its first window to its last.
+        for front in run.chunk_by(line) {
+            let window = |wc: &WallColumn| holds(wc) && wc.shop_slot().is_window();
+            let (Some(from), Some(to)) = (
+                front.iter().position(window),
+                front.iter().rposition(window),
+            ) else {
+                continue;
+            };
+            if to - from + 1 < MIN_AWNING {
                 continue;
             }
+            for (i, wc) in front[from..=to].iter().enumerate() {
+                let (nx, nz) = wc.normal;
+                let block = match config.kit.stripes {
+                    Some(stripes) => stripes[i % 2],
+                    None => awning,
+                };
+                let deep = config.kit.stripes.is_some() && config.floor_cycle >= 4;
+                for d in 1..=if deep { 2 } else { 1 } {
+                    editor.set_block_with_properties_absolute(
+                        make_closed_trapdoor(block, facing_for_normal(nx, nz), "top"),
+                        wc.x + nx * d,
+                        y + 1 - d,
+                        wc.z + nz * d,
+                        Some(&[AIR]),
+                        None,
+                    );
+                }
+            }
         }
-        editor.set_block_with_properties_absolute(
-            make_closed_trapdoor(awning, facing_for_normal(wc.normal.0, wc.normal.1), "top"),
-            wc.x + wc.normal.0,
-            awning_y,
-            wc.z + wc.normal.1,
-            Some(&[AIR]),
-            None,
-        );
     }
 }
+
+/// Fewest blocks an awning runs along a front.
+const MIN_AWNING: usize = 3;
 
 /// A convex corner a downpipe may stand at: the ring's corner, the pipe's
 /// cell, and the diagonal the corner faces out on.
@@ -20448,12 +20594,23 @@ pub fn generate_buildings(
     );
 
     // A parapet makes a turret of a kiosk, a pump house or a hut.
-    let small_box = f64::from(effective_building_height) <= 5.0 * scale_factor
-        && (cached_footprint_size as f64) < 70.0 * scale_factor * scale_factor;
-    let plinth = plinth_for_wall(
-        paint.unwrap_or(wall_block),
-        street_seed.unwrap_or(group_seed),
+    let small_box = is_small_box(
+        effective_building_height,
+        cached_footprint_size,
+        scale_factor,
     );
+    let plinth = match timber {
+        // A barn stands on one stone from its base down.
+        Some(kit) => kit.base.map_or(
+            if is_timber(wall_block) {
+                COBBLESTONE
+            } else {
+                wall_block
+            },
+            |(stone, _)| stone,
+        ),
+        None => plinth_for_wall(paint.unwrap_or(wall_block), group_seed, street_seed),
+    };
     // An old town front of three storeys or more over a plain ground floor stands on a base storey.
     let base_storey = dressed
         && !house_typology
@@ -21095,6 +21252,15 @@ pub fn generate_buildings(
         );
         entrance_plans.extend(extra);
     }
+    let shop_doors = plan_shop_doors(
+        editor,
+        element,
+        &config,
+        &facade,
+        effective_passages,
+        group_seed,
+        &entrance_plans,
+    );
     // A porch frames its door already.
     if porch.is_none() {
         plan_door_bays(
@@ -21106,6 +21272,7 @@ pub fn generate_buildings(
             placed,
         );
     }
+    entrance_plans.extend(shop_doors);
     for plan in &entrance_plans {
         let leaves = if plan.double { 2 } else { 1 };
         for t in 0..leaves {
@@ -33753,7 +33920,7 @@ mod style_tests {
                 backing.spandrel,
                 spandrel_panel(glass),
                 curtain_frame_for(glass),
-                plinth_for_wall(glass, 1),
+                plinth_for_wall(glass, 1, None),
             ]);
         }
         blocks.extend_from_slice(&[
@@ -33773,8 +33940,17 @@ mod style_tests {
         ]
         .concat();
         blocks.extend_from_slice(&frames);
+        for seed in 0..60 {
+            // One stone along a row, and no brown brick under sand or cream.
+            let row = plinth_for_wall(BRICK, seed, Some(9));
+            assert_eq!(plinth_for_wall(WHITE_CONCRETE, seed + 1, Some(9)), row);
+            for wall in [SANDSTONE, YELLOW_TERRACOTTA, WHITE_CONCRETE, CALCITE] {
+                assert_ne!(plinth_for_wall(wall, seed, None), MUD_BRICKS);
+            }
+        }
+        assert!(is_small_box(4, 50, 1.0) && !is_small_box(4, 90, 1.0) && !is_small_box(8, 50, 1.0));
         for wall in [BRICK, SANDSTONE, WHITE_CONCRETE, GRAY_CONCRETE, OAK_PLANKS] {
-            blocks.extend((0..60).map(|seed| plinth_for_wall(wall, seed)));
+            blocks.extend((0..60).map(|seed| plinth_for_wall(wall, seed, None)));
         }
         let walls: Vec<Block> = blocks.clone();
         for wall in walls {
@@ -34359,6 +34535,17 @@ mod style_tests {
         assert!((0..40).any(|s| ground(&[("building", "yes")], s) == GroundFloor::Shopfront));
         let no_shop = [("building", "yes"), ("shop", "no")];
         assert!((0..40).all(|s| ground(&no_shop, s) == GroundFloor::Plain));
+        // Nor has a town hall or a library one, where no shop is mapped inside.
+        for civic in ["townhall", "library"] {
+            let tags = [("building", "yes"), ("amenity", civic)];
+            for seed in 0..40 {
+                let way = rect_way(seed, 0, 0, 12, 10, &tags);
+                let main = Frontage::Main;
+                let ground =
+                    pick_ground_floor(&way, Default, 4, eu, true, &facade, 1.0, seed, false, main);
+                assert_eq!(ground, GroundFloor::Plain, "{civic}");
+            }
+        }
         // So does a record that saw none.
         let seen_none = [
             ("building", "yes"),
@@ -36602,6 +36789,38 @@ mod facade_integration_tests {
             assert!(solid(10, 20) && solid(45, 36), "way {id}: no posts");
             assert!(world.contains_key(&(25, 3, 28)), "way {id}: no roof");
         }
+    }
+
+    #[test]
+    fn a_shopfront_is_mostly_open_and_has_a_door() {
+        for len in 7..60 {
+            for corner in 1..=2 {
+                let shop = BayLayout::shop(len, corner);
+                let open = (0..len).filter(|&i| shop.slot(i).is_window()).count() as i32
+                    + 2 * i32::from(shop.wide_pier);
+                assert!(open * 10 >= len * 6, "{len} {corner}: {open}");
+            }
+        }
+        let mut fronts = 0;
+        for id in 1..12u64 {
+            let tags = [
+                ("building", "commercial"),
+                ("building:levels", "3"),
+                ("shop", "clothes"),
+            ];
+            let world = dwelling_world(berlin(), id, &tags);
+            let doors = (10..=45)
+                .filter(|&x| {
+                    (19..=22).any(|z| {
+                        world
+                            .get(&(x, 1, z))
+                            .is_some_and(|b| b.name().ends_with("_door"))
+                    })
+                })
+                .count();
+            fronts += usize::from(doors > 0);
+        }
+        assert_eq!(fronts, 11);
     }
 
     #[test]
@@ -40321,6 +40540,13 @@ mod facade_integration_tests {
                 .any(|&(x, y)| world.get(&(x, y, 23)) == Some(&SHOP_BACKDROP)),
             "a dark room stands behind the display glass"
         );
+        for x in 12..=43 {
+            let at = |y: i32| world.get(&(x, y, 23)) == Some(&SHOP_BACKDROP);
+            assert!(
+                !at(2) || at(1),
+                "the room's back hangs over the floor at {x}"
+            );
+        }
     }
 
     // On walls of three rows a door's head and lantern stay under the eave: no fanlight.

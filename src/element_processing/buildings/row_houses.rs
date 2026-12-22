@@ -1107,7 +1107,7 @@ pub(super) fn plan_bays(
             }
             h = storey_top + 1;
         }
-        let from = bottom.max(config.start_y_offset + config.base_course_rows() + 1);
+        let from = bottom.max(config.start_y_offset + PLINTH_ROWS + 1);
         let glazed = (from..=top).filter(|&y| glazed_at(y, config, col)).count() as i32;
         2 * glazed > top - from
     };
@@ -1212,7 +1212,7 @@ pub(super) fn build_bays(
             for h in bay.bottom..=bay.top {
                 let glazed = !end && glazed_at(h, config, col);
                 let plinth = bay.bottom == config.start_y_offset + 1
-                    && h <= config.start_y_offset + config.base_course_rows()
+                    && h <= config.start_y_offset + PLINTH_ROWS
                     && !glazed;
                 let block = if plinth {
                     base
