@@ -943,8 +943,7 @@ fn european_default_roof(
     let house_sized = (40.0..=300.0).contains(&footprint_m2)
         && f64::from(building_height) <= 12.0 * ctx.scale
         && (ctx.materials.steep_roofs() || ctx.materials == MaterialRegion::Nordic);
-    // Ragged outlines (L-blocks around a car park, arcades) keep their flat lids; a house is
-    // judged in its own frame, as a turned one fills little of its box on the grid.
+    // Ragged outlines keep their flat lids; a house is judged in its own frame.
     if !element.nodes.is_empty() {
         let (min_x, max_x, min_z, max_z) = element.nodes.iter().fold(
             (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
@@ -4496,8 +4495,7 @@ fn is_small_box(height: i32, cells: usize, scale: f64) -> bool {
     f64::from(height) <= 5.0 * scale && (cells as f64) < 70.0 * scale * scale
 }
 
-/// Plinth stone for a wall: grey dressed stone the most, else one that goes with the wall's own
-/// tone. A row on a street of `street_seed` stands on one stone, whatever its walls.
+/// Plinth stone that goes with a wall's tone, mostly grey; one for a whole row on a street.
 fn plinth_for_wall(wall: Block, seed: u64, street_seed: Option<u64>) -> Block {
     const GREY: &[Block] = &[
         STONE_BRICKS,
@@ -5381,8 +5379,7 @@ fn trim_stair(trim: Block) -> Block {
     }
 }
 
-/// Frames of shopfronts, weighted by repeats: painted timber, metal and dark stone. Plain black
-/// reads as a hole in the street.
+/// Shopfront frames, weighted by repeats; plain black reads as a hole.
 const OLD_SHOP_FRAMES: [Block; 12] = [
     DARK_OAK_PLANKS,
     DARK_OAK_PLANKS,
@@ -5507,8 +5504,7 @@ pub(crate) fn is_underground_building(tags: &HashMap<String, String>) -> bool {
         }
     }
 
-    // With underground levels as its only measure a plain building or garage is underground. A
-    // shop or a house, or anything with a height or a roof mapped, just has a cellar.
+    // Underground levels as the only measure put a plain building or garage underground.
     tags.contains_key("building:levels:underground")
         && !tags.contains_key("building:levels")
         && !tags.contains_key("height")
@@ -6400,9 +6396,7 @@ impl BayLayout {
         }
     }
 
-    /// A shopfront's bays between end piers of `corner`, the piers of the floors above run down
-    /// to the pavement: wider windows, then narrower piers, where the front would open less
-    /// than `SHOP_OPENING`.
+    /// Shopfront bays, widened until `SHOP_OPENING` of the front is open.
     fn shop(len: i32, corner: i32) -> Self {
         // A wide middle pier takes the door.
         let open =
@@ -8416,8 +8410,7 @@ fn pick_weighted_value(rng: &mut impl RngExt, options: &[(i32, u32)]) -> i32 {
     options[options.len() - 1].0
 }
 
-/// The type a building's size and roof are guessed from: `yes` for a part that took its
-/// building's type and for a plain building that took the type of its use.
+/// The type size and roof are guessed from: `yes` where the type came from the outline or a use.
 fn untaken_type<'a>(building_type: &'a str, tags: &HashMap<String, String>) -> &'a str {
     if tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG) || typed_by_use(tags) {
         "yes"
@@ -9440,8 +9433,7 @@ fn rising_storeys(
     }
 }
 
-/// Fewest storeys the reach of an untagged building is reckoned from. `residential` in a dense
-/// town is a block of flats however small its plot, though its guess is a house's.
+/// Fewest storeys an untagged building's reach counts: small flats still rise to a tall row.
 fn least_reach_storeys(building_type: &str) -> f64 {
     match building_type {
         "residential" | "apartments" => 3.0,
@@ -10912,8 +10904,7 @@ fn entrance_on_segment(
     })
 }
 
-/// A door for each shopfront wall that has none: in its wide middle pier, else in the window
-/// nearest its middle.
+/// A door for each shopfront wall without one, in its wide middle pier or its middle window.
 fn plan_shop_doors(
     editor: &WorldEditor,
     element: &ProcessedWay,
@@ -24067,8 +24058,7 @@ struct RoofConfig {
     eave_cells: RefCell<Vec<(i32, i32, i32)>>,
 }
 
-/// Outlines narrower than this, in blocks, hang their roof one block past the eaves and none
-/// past the gables: a deeper one sits on a barn or a shed like a lid.
+/// Outlines narrower than this hang one block of roof past the eaves, none past the gables.
 const WIDE_ROOF_SPAN: f64 = 10.0;
 /// Narrower than this the eave is a slab.
 const SLAB_EAVE_SPAN: f64 = 6.0;
@@ -24095,8 +24085,7 @@ struct RoofTrim {
     steep_cap: bool,
     /// One-cell eaves, as on a European town block, instead of two.
     short_eave: bool,
-    /// Eaves of a half block, on a roof a few blocks wide; none off the grid, where the steps
-    /// of the walls would double them.
+    /// Half-block eaves on a roof a few blocks wide, none off the grid.
     slab_eave: bool,
     /// No overhang at the gables.
     no_verge: bool,
@@ -34113,6 +34102,21 @@ mod style_tests {
             blocks.extend_from_slice(&[trim, trim_slab(trim), trim_stair(trim)]);
         }
         blocks.extend(frames.into_iter().map(trim_slab));
+        // Outbuildings: walls, posts, gates, roofs and a carport's.
+        blocks.extend_from_slice(&GARAGE_WALL_OPTIONS);
+        blocks.extend_from_slice(&outbuildings::GATE_LEAVES);
+        blocks.extend_from_slice(&[SPRUCE_FENCE, SPRUCE_SLAB, SMOOTH_STONE_SLAB]);
+        for wall in SHED_WALL_OPTIONS {
+            blocks.push(wall);
+            blocks.extend(outbuildings::shed_kit(wall).map(|k| k.post));
+            blocks.extend((0..20).map(|seed| outbuildings::shed_roof(wall, seed)));
+        }
+        for seed in 0..60 {
+            let region = MaterialRegion::Nordic;
+            let (wall, kit) = outbuildings::barn_walls(COBBLESTONE, false, 7, region, seed);
+            blocks.extend([wall, kit.post]);
+            blocks.extend(kit.base.map(|(stone, _)| stone));
+        }
         for b in blocks {
             if b == STONE {
                 continue;

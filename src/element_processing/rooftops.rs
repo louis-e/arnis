@@ -279,9 +279,7 @@ pub(crate) fn pick_membrane(
     }
 }
 
-/// Coping for a parapet in `wall`: a slab of the wall's own stone or colour, now and then plain
-/// grey stone on brick, the accent's slab on glass. None where no slab comes in the wall's
-/// colour: the parapet then ends in the wall itself, as a paler rim would draw a ring round it.
+/// Coping in the wall's own stone or colour, None where no slab comes in it.
 pub(crate) fn coping_for(wall: Block, accent: Block, seed: u64) -> Option<Block> {
     match wall {
         BRICK | MUD_BRICKS if hash2(seed ^ 0xC0B1_4600_0000_0001, 0, 0).is_multiple_of(4) => {
@@ -916,8 +914,7 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
     }
 }
 
-/// Whether a flat roof is a low hall's, lit by rows of rooflights. Both pieces of a hall the
-/// area's edge cuts agree, by the size of its whole box.
+/// Whether a low hall's roof has rows of rooflights, by its whole box where the area cuts it.
 fn has_rooflights(brief: &RooftopBrief, hall: bool, usable: usize) -> bool {
     let cells = brief.whole.map_or(usable as f64, |[x0, z0, x1, z1]| {
         f64::from(x1 - x0) * f64::from(z1 - z0)
@@ -939,8 +936,7 @@ fn has_rooflights(brief: &RooftopBrief, hall: bool, usable: usize) -> bool {
         })
 }
 
-/// Rooflights in a regular grid over a hall's roof, their long side across it, spaced wider on
-/// a roof that would take more than a hundred.
+/// Rooflights in a regular grid, about a hundred at most.
 fn lay_rooflights(editor: &mut WorldEditor, deck: &mut RoofDeck, brief: &RooftopBrief) {
     let [x0, z0, x1, z1] = brief.whole.unwrap_or([
         deck.grid.min_x,
