@@ -311,15 +311,13 @@ pub(super) fn paved_squares(
         }
     }
     let squares = squares.as_mut()?;
-    let mut decks = vec![0u64; words];
+    let mut decks = mapped_water_areas(elements, map, xzbbox);
     for elem in elements {
         match elem {
-            ProcessedElement::Way(way) if covers_square(&way.tags) || is_water_area_way(way) => {
+            ProcessedElement::Way(way) if covers_square(&way.tags) => {
                 fill_closed(&mut decks, way, map, xzbbox);
             }
-            ProcessedElement::Relation(rel)
-                if covers_square(&rel.tags) || is_water_area_relation(rel) =>
-            {
+            ProcessedElement::Relation(rel) if covers_square(&rel.tags) => {
                 fill_rings(&mut decks, &relation_rings(rel, xzbbox), map);
             }
             _ => {}
@@ -329,6 +327,27 @@ pub(super) fn paved_squares(
         *s &= !d;
     }
     Some(std::mem::take(squares))
+}
+
+/// Cells inside OSM's water areas.
+pub(super) fn mapped_water_areas(
+    elements: &[ProcessedElement],
+    map: &GridMap,
+    xzbbox: &XZBBox,
+) -> Vec<u64> {
+    let mut water = vec![0u64; (map.width * map.height).div_ceil(64)];
+    for elem in elements {
+        match elem {
+            ProcessedElement::Way(way) if is_water_area_way(way) => {
+                fill_closed(&mut water, way, map, xzbbox);
+            }
+            ProcessedElement::Relation(rel) if is_water_area_relation(rel) => {
+                fill_rings(&mut water, &relation_rings(rel, xzbbox), map);
+            }
+            _ => {}
+        }
+    }
+    water
 }
 
 fn is_paved_square(tags: &HashMap<String, String>) -> bool {
@@ -1281,6 +1300,39 @@ mod tests {
             assert_eq!(class, LC_BUILT_UP, "x={x}");
         }
         assert_eq!(lc.grid[30][39], LC_WATER, "mapped water under the bridge");
+    }
+
+    #[test]
+    fn a_mapped_river_under_a_bridge_stays_water_beside_a_square() {
+        // ESA reads the bridge as a built-up strip across the river from x = 20.
+        let (mut lc, bbox) = grid_from(|x, z| {
+            if x >= 20 && !(24..=36).contains(&z) {
+                LC_WATER
+            } else {
+                LC_BUILT_UP
+            }
+        });
+        let bridge = way(
+            2,
+            vec![node(90, 19, 30), node(91, 59, 30)],
+            &[("highway", "footway"), ("bridge", "yes")],
+        );
+        let river = area(3, (20, 0, 59, 59), &[("natural", "water")]);
+        let elements = [area(1, (0, 0, 19, 59), PLAZA), bridge, river];
+        let mut heights = vec![vec![0f32; 60]; 60];
+        crate::land_cover::bridge_repair::apply_bridge_land_cover_repair(
+            &mut lc,
+            &mut heights,
+            60,
+            60,
+            &elements,
+            &bbox,
+            1.0,
+        );
+        assert_eq!(lc.grid[30][18], LC_BUILT_UP);
+        for (x, &class) in lc.grid[30].iter().enumerate().take(59).skip(21) {
+            assert_eq!(class, LC_WATER, "x={x}");
+        }
     }
 
     #[test]

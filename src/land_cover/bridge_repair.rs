@@ -11,7 +11,7 @@ use crate::bresenham::bresenham_line;
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::element_processing::bridges::is_bridge_way;
 use crate::element_processing::highways::highway_block_range;
-use crate::land_cover::osm_land_override::{paved_squares, GridMap};
+use crate::land_cover::osm_land_override::{mapped_water_areas, paved_squares, GridMap};
 use crate::land_cover::{
     compute_water_distance, InlandWater, LandCoverData, LC_BUILT_UP, LC_WATER,
 };
@@ -117,7 +117,9 @@ pub fn apply_bridge_land_cover_repair(
         }
     }
 
+    let mut river: Option<Vec<u64>> = None;
     if let Some(squares) = squares {
+        river = Some(mapped_water_areas(elements, &map, xzbbox));
         for (b, s) in bridge_mask.iter_mut().zip(&squares) {
             *b &= !s;
         }
@@ -158,6 +160,29 @@ pub fn apply_bridge_land_cover_repair(
                 water_level.insert(b_idx, level);
                 current.push_back((b_idx, LC_WATER, level));
                 break;
+            }
+        }
+    }
+    // A square left standing on the bank would hand its class to the mapped river beside it.
+    if let Some(river) = river {
+        let mut wave = current.clone();
+        while let Some((idx, cls, level)) = wave.pop_front() {
+            let (x, z) = ((idx as usize % width) as i32, (idx as usize / width) as i32);
+            for (dx, dz) in NEIGHBOURS {
+                let (nx, nz) = (x + dx, z + dz);
+                if nx < 0 || nz < 0 || nx >= width_i32 || nz >= height_i32 {
+                    continue;
+                }
+                let n = nz as usize * width + nx as usize;
+                if !get_bit(&bridge_mask, n) || !get_bit(&river, n) || !water_reachable(n, level) {
+                    continue;
+                }
+                if let Entry::Vacant(e) = assigned.entry(n as u32) {
+                    e.insert(cls);
+                    water_level.insert(n as u32, level);
+                    current.push_back((n as u32, cls, level));
+                    wave.push_back((n as u32, cls, level));
+                }
             }
         }
     }
