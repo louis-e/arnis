@@ -51,13 +51,20 @@ jobs:
           run() {
             build=$1; shift
             rm -rf world && mkdir -p world/region
-            /usr/bin/time -f 'peak_kb=%M' "./$build" --path=./world --mode=geo-terrain --christmas=off \
+            ARNIS_CACHE_ROOT="$PWD/cache-$build" /usr/bin/time -f 'peak_kb=%M' \
+              "./$build" --path=./world --mode=geo-terrain --christmas=off \
               --bbox="48.114370 11.531525 48.159963 11.614609" "$@" > /dev/null 2> log.txt
           }
-          for try in 1 2 3; do run pr --prewarm && break; tail -n 5 log.txt; sleep 20; done
+          fetch() {
+            for try in 1 2 3; do run "$1" --prewarm && break; tail -n 5 log.txt; sleep 20; done
+          }
+          # Each build reads its own copy of the downloads, as the PR may store them differently.
+          fetch pr
+          cp -r cache-pr cache-main
+          fetch main
           # The PR is measured alone when main fails here, as when the PR repairs it or adds an option used above.
           order="main pr pr main main pr"
-          run main --prewarm && run main --offline || { tail -n 5 log.txt; order="pr pr pr"; }
+          run main --offline || { tail -n 5 log.txt; order="pr pr pr"; }
           for build in $order; do
             run "$build" --benchmark --offline || { tail -n 40 log.txt; exit 1; }
             ms=$(grep -oP '(?<=generation_time_ms=)\d+' log.txt)
