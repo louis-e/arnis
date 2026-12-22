@@ -311,7 +311,7 @@ fn flammable(block: Block) -> bool {
 struct Terrain<'a> {
     ground: Option<&'a Ground>,
     origin: (i32, i32),
-    overrides: &'a super::CoordMap<i32>,
+    overrides: &'a super::ColumnYs,
     sealed: Option<&'a SealedSurfaceBitmap>,
     sunk: Option<&'a crate::floodfill_cache::CoordinateBitmap>,
     transparent_to_snow: &'a WorldColumnBitVec,
@@ -319,7 +319,7 @@ struct Terrain<'a> {
 
 impl Terrain<'_> {
     fn ground_y(&self, x: i32, z: i32) -> i32 {
-        if let Some(&y) = self.overrides.get(&(x, z)) {
+        if let Some(y) = self.overrides.get(x, z) {
             return y;
         }
         self.ground.map_or(0, |g| g.level(self.point(x, z)))
@@ -1585,7 +1585,7 @@ mod tests {
     }
 
     fn terrain_without_ground<'a>(
-        overrides: &'a crate::world_editor::CoordMap<i32>,
+        overrides: &'a crate::world_editor::ColumnYs,
         transparent_to_snow: &'a WorldColumnBitVec,
     ) -> Terrain<'a> {
         Terrain {

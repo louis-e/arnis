@@ -1185,23 +1185,29 @@ fn nothing_falls(
         })
         .collect();
     if kinds.iter().any(|k| k.0.is_some()) {
-        let at: HashMap<(i16, i16, i16), u8> = drawing
-            .voxels
-            .iter()
-            .map(|&(x, y, z, s)| ((x, y, z), s))
-            .collect();
-        let mut lowest: HashMap<(i16, i16), i16> = HashMap::new();
+        // A file's cells come layer by layer and row by row, turned ones do not.
+        let place = |v: &(i16, i16, i16, u8)| (v.1, v.2, v.0);
+        let mut cells = std::borrow::Cow::Borrowed(drawing.voxels.as_slice());
+        if !cells.is_sorted_by_key(place) {
+            cells.to_mut().sort_unstable_by_key(place);
+        }
+        let at = |x: i16, y: i16, z: i16| {
+            let i = cells.binary_search_by_key(&(y, z, x), place);
+            i.ok().map(|i| usize::from(cells[i].3))
+        };
+        let column = |x: i16, z: i16| x as usize + z as usize * drawing.width as usize;
+        let mut lowest = vec![i16::MAX; drawing.width as usize * drawing.length as usize];
         for &(x, y, z, _) in &drawing.voxels {
-            let low = lowest.entry((x, z)).or_insert(y);
+            let low = &mut lowest[column(x, z)];
             *low = (*low).min(y);
         }
         for &(x, y, z, s) in &drawing.voxels {
             let Some(falling) = kinds[s as usize].0 else {
                 continue;
             };
-            let held = at.get(&(x, y - 1, z)).is_some_and(|&b| kinds[b as usize].1);
+            let held = y > 0 && at(x, y - 1, z).is_some_and(|b| kinds[b].1);
             // The lowest block of a column on the ground stands on what the placer fills under it.
-            let borne = lowest[&(x, z)] == y && i32::from(y) <= ground_y;
+            let borne = lowest[column(x, z)] == y && i32::from(y) <= ground_y;
             if !held && !borne {
                 return Err(format!("{falling} in it would fall"));
             }
@@ -1216,6 +1222,46 @@ fn falls(base: &str) -> bool {
     anvil || matches!(base, "sand" | "red_sand" | "gravel") || base.ends_with("_concrete_powder")
 }
 
+/// A palette's entries by index. The small ones, all a sound file uses, are not hashed.
+pub(crate) struct ByIndex<T> {
+    dense: Vec<Option<T>>,
+    rest: HashMap<i32, T>,
+}
+
+impl<T: Copy> ByIndex<T> {
+    const DENSE: usize = 1 << 12;
+
+    pub fn new() -> Self {
+        Self {
+            dense: Vec::new(),
+            rest: HashMap::new(),
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, index: i32) -> Option<T> {
+        match self.dense.get(index as usize) {
+            Some(&entry) => entry,
+            None if self.rest.is_empty() => None,
+            None => self.rest.get(&index).copied(),
+        }
+    }
+
+    pub fn insert(&mut self, index: i32, entry: T) {
+        match usize::try_from(index) {
+            Ok(i) if i < Self::DENSE => {
+                if self.dense.len() <= i {
+                    self.dense.resize(i + 1, None);
+                }
+                self.dense[i] = Some(entry);
+            }
+            _ => {
+                self.rest.insert(index, entry);
+            }
+        }
+    }
+}
+
 /// `strict`: the file is from outside the build, and anything amiss in it refuses it whole.
 fn load_in_box(
     gz_bytes: &[u8],
@@ -1225,7 +1271,10 @@ fn load_in_box(
 ) -> Result<(PalettizedSchematic, i32), String> {
     // Scoped so the decompressed NBT is freed before the voxel list grows.
     let root: Value = {
-        let mut raw = Vec::new();
+        // A gzip file ends in its unpacked size, which a broken one may overstate.
+        let unpacked = gz_bytes.last_chunk().map_or(0, |b| u32::from_le_bytes(*b));
+        let room = u64::from(unpacked).min(max_unpacked).min(32 << 20);
+        let mut raw = Vec::with_capacity(room as usize + 1);
         flate2::read::GzDecoder::new(gz_bytes)
             .take(max_unpacked.saturating_add(1))
             .read_to_end(&mut raw)
@@ -1264,20 +1313,23 @@ fn load_in_box(
 
     // Compacted so the per-voxel index stays a byte however sparse the source is.
     let mut palette: Vec<BlockWithProperties> = Vec::new();
-    let mut idx_to_slot: HashMap<i32, u8> = HashMap::new();
-    let mut listed: std::collections::HashSet<i32> = std::collections::HashSet::new();
+    // No slot for a listed block the caller leaves out.
+    let mut slots: ByIndex<Option<u8>> = ByIndex::new();
     for (name, v) in palette_c {
         if let Value::Int(i) = v {
             // Which of two entries of one index a cell takes would hang on the hash order.
-            if !listed.insert(*i) && strict {
+            let listed = slots.get(*i).is_some();
+            if listed && strict {
                 return Err("schem: two palette entries share an index".into());
             }
             if let Some(bwp) = block(name)? {
                 if palette.len() >= 256 {
                     return Err("schem: more than 256 rendered palette entries".into());
                 }
-                idx_to_slot.insert(*i, palette.len() as u8);
+                slots.insert(*i, Some(palette.len() as u8));
                 palette.push(bwp);
+            } else if !listed {
+                slots.insert(*i, None);
             }
         } else if strict {
             return Err("schem: a palette entry has no index".into());
@@ -1300,17 +1352,24 @@ fn load_in_box(
     }
 
     let wl = width * length;
-    let mut voxels: Vec<(i16, i16, i16, u8)> = Vec::new();
+    // Counted first: a big model's list would be copied, and held twice, each time it grew.
+    let drawn = varint_indices(data.iter().as_slice())
+        .take(volume)
+        .filter(|&idx| slots.get(idx).flatten().is_some())
+        .count();
+    let most = if strict { MAX_DRAWN_CELLS } else { volume };
+    let mut voxels: Vec<(i16, i16, i16, u8)> = Vec::with_capacity(drawn.min(most));
     let mut seen = 0usize;
     for (i, idx) in varint_indices(data.iter().as_slice()).enumerate() {
         if i >= volume {
             return Err("schem: BlockData longer than Width*Height*Length".into());
         }
         seen = i + 1;
-        if strict && !listed.contains(&idx) {
+        let slot = slots.get(idx);
+        if strict && slot.is_none() {
             return Err("schem: a cell holds a block the palette does not list".into());
         }
-        if let Some(&slot) = idx_to_slot.get(&idx) {
+        if let Some(slot) = slot.flatten() {
             // A solid box would cost gigabytes once the placer maps it.
             if strict && voxels.len() >= MAX_DRAWN_CELLS {
                 return Err("schem: it holds more blocks than a drawing may".into());
@@ -1330,8 +1389,6 @@ fn load_in_box(
             "schem: BlockData has {seen} entries, expected {volume}"
         ));
     }
-
-    voxels.shrink_to_fit();
 
     Ok((
         PalettizedSchematic {
@@ -2400,6 +2457,28 @@ mod tests {
             ([0, 2, 0], "minecraft:anvil[facing=north]"),
         ];
         assert!(load(&anvil, 0).is_err());
+    }
+
+    // Turned cells come column by column, a file's layer by layer.
+    #[test]
+    fn a_turned_drawing_keeps_a_block_that_is_held_up() {
+        let load = |held: bool| {
+            let columns = (0..6).flat_map(|x| [(x, 0, 0, 0), (x, 1, 0, 1)]);
+            let cells = crate::structures::free_turn::Cells {
+                size: [6, 2, 1],
+                origin: [0, 0, 0],
+                states: ["minecraft:stone", "minecraft:sand"]
+                    .map(String::from)
+                    .into(),
+                voxels: columns
+                    .filter(|&(x, y, ..)| held || x != 5 || y > 0)
+                    .collect(),
+                shared: vec![(2, 1, 0, 1)],
+            };
+            turned_blocks(&cells, false)
+        };
+        assert!(load(true).is_ok());
+        assert!(load(false).is_err());
     }
 
     // BlockData must match the declared volume. A stream that runs long or short

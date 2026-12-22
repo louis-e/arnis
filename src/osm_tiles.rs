@@ -988,6 +988,8 @@ fn assemble(c: Collected, bbox: &LLBBox) -> OsmData {
             members: Vec::new(),
         });
     }
+    // Exact room for the rest, as doubling leaves up to half of a list this long empty.
+    elements.reserve_exact(way_elements.len() + emitted.len() + keep_relations.len());
     elements.extend(way_elements);
 
     for (id, lat, lon) in emitted {
