@@ -937,23 +937,33 @@ fn european_default_roof(
     if footprint_m2 > 3000.0 {
         return None;
     }
-    // Ragged outlines (L-blocks around a car park, arcades) keep their flat lids.
-    if !element.nodes.is_empty() {
-        let (min_x, max_x, min_z, max_z) = element.nodes.iter().fold(
-            (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
-            |(a, b, c, d), n| (a.min(n.x), b.max(n.x), c.min(n.z), d.max(n.z)),
-        );
-        let bbox_cells = (f64::from(max_x - min_x + 1) * f64::from(max_z - min_z + 1)).max(1.0);
-        if (footprint_size as f64 / bbox_cells) < 0.5 {
-            return None;
-        }
-    }
     let commercial = CIVIC_AND_COMMERCIAL.contains(&building_type)
         && !matches!(building_type, "historic" | "palace" | "castle" | "townhall");
     // House-sized and up to three storeys, where houses are pitched.
     let house_sized = (40.0..=300.0).contains(&footprint_m2)
         && f64::from(building_height) <= 12.0 * ctx.scale
         && (ctx.materials.steep_roofs() || ctx.materials == MaterialRegion::Nordic);
+    // Ragged outlines (L-blocks around a car park, arcades) keep their flat lids; a house is
+    // judged in its own frame, as a turned one fills little of its box on the grid.
+    if !element.nodes.is_empty() {
+        let (min_x, max_x, min_z, max_z) = element.nodes.iter().fold(
+            (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
+            |(a, b, c, d), n| (a.min(n.x), b.max(n.x), c.min(n.z), d.max(n.z)),
+        );
+        let on_grid = f64::from(max_x - min_x + 1) * f64::from(max_z - min_z + 1);
+        let own = || {
+            let (long, short) = own_box(&element.nodes);
+            long * short
+        };
+        let cells = if house_sized && urban_type {
+            on_grid.min(own())
+        } else {
+            on_grid
+        };
+        if footprint_size as f64 / cells.max(1.0) < 0.5 {
+            return None;
+        }
+    }
     let share = match era {
         ArchEra::HistoricOrnate => 0.95,
         ArchEra::TraditionalPreWar => 0.88,
@@ -14947,6 +14957,28 @@ fn dominant_axis_angle(nodes: &[ProcessedNode]) -> f64 {
     sum_s.atan2(sum_c) / 4.0
 }
 
+/// Length and width in blocks of an outline's box in its own frame, wall lines included.
+fn own_box(nodes: &[ProcessedNode]) -> (f64, f64) {
+    if nodes.is_empty() {
+        return (0.0, 0.0);
+    }
+    let angle = if outline_is_turned(nodes) {
+        dominant_axis_angle(nodes)
+    } else {
+        0.0
+    };
+    let (sin, cos) = angle.sin_cos();
+    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    for n in nodes {
+        let (x, z) = (f64::from(n.x), f64::from(n.z));
+        let (u, v) = (x * cos + z * sin, z * cos - x * sin);
+        lo = (lo.0.min(u), lo.1.min(v));
+        hi = (hi.0.max(u), hi.1.max(v));
+    }
+    let (a, b) = (hi.0 - lo.0 + 1.0, hi.1 - lo.1 + 1.0);
+    (a.max(b), a.min(b))
+}
+
 /// The rotated frame of a near-rectangular footprint turned off the grid:
 /// `u` runs along its dominant axis (within 45 degrees of world X), `v`
 /// across it. A two-slope roof laid in this frame has planar faces that
@@ -21465,6 +21497,7 @@ pub fn generate_buildings(
             ) || is_residential_type(building_type),
             explicit_pass: invented_massing,
             crown: tower_crown,
+            span: own_box(&outline.nodes).1,
         };
         // A side_hipped roof is mapped with its gable where it touches a neighbour.
         let mapped_side = element
@@ -21577,6 +21610,13 @@ pub fn generate_buildings(
                         }
                         if [c1, (x + 2 * dx, z + 2 * dz)].into_iter().any(party_at) {
                             party.insert(c1);
+                        }
+                        // A small roof hangs nothing over a gap of two blocks to a neighbour, whose
+                        // wall stands a cell before its floor.
+                        if kit.span < WIDE_ROOF_SPAN
+                            && (1..=3).any(|k| foreign((x + dx * k, z + dz * k)))
+                        {
+                            blocked.insert(c1);
                         }
                     }
                     for dx in -2..=2 {
@@ -21810,6 +21850,8 @@ struct FlatRoofKit<'a> {
     explicit_pass: bool,
     /// The crown planned inside the mapped height, see `plan_tower_crown`.
     crown: Option<TowerCrown>,
+    /// Blocks across the narrow side of the outline.
+    span: f64,
 }
 
 /// Building types that are homes.
@@ -22201,6 +22243,7 @@ fn generate_building_roof(
         window_phase: Some(config.window_phase),
         // Munich and its like show no fascia; detailed buildings elsewhere do.
         soffit: config.condition == BuildingCondition::Normal
+            && kit.span >= WIDE_ROOF_SPAN
             && (config.detail >= DetailTier::Enhanced
                 || (config.detail >= DetailTier::Standard && region != BuildingRegion::Europe)),
         verge_soffit: element_rng(config.style_seed ^ 0x50FF_0000_5EED_0001)
@@ -22212,7 +22255,10 @@ fn generate_building_roof(
         steep_cap: region == BuildingRegion::Europe,
         // Off the grid a mansard's second eave ring would stand two blocks off every step of its walls.
         short_eave: (region == BuildingRegion::Europe && town_block)
-            || (outline_turned && style.roof_type == RoofType::Mansard),
+            || (outline_turned && style.roof_type == RoofType::Mansard)
+            || kit.span < WIDE_ROOF_SPAN,
+        slab_eave: kit.span < SLAB_EAVE_SPAN,
+        no_verge: kit.span < WIDE_ROOF_SPAN,
         blocked: eave_blocked,
         beside_others,
         lined_attic: top_storey_floor(config).filter(|_| config.lined_windows()),
@@ -23702,6 +23748,12 @@ struct RoofConfig {
     eave_cells: RefCell<Vec<(i32, i32, i32)>>,
 }
 
+/// Outlines narrower than this, in blocks, hang their roof one block past the eaves and none
+/// past the gables: a deeper one sits on a barn or a shed like a lid.
+const WIDE_ROOF_SPAN: f64 = 10.0;
+/// Narrower than this the eave is a slab.
+const SLAB_EAVE_SPAN: f64 = 6.0;
+
 /// What a pitched roof takes from the building beneath it and its
 /// neighbours; the default leaves the roof to its own block.
 #[derive(Clone, Debug, Default)]
@@ -23724,6 +23776,11 @@ struct RoofTrim {
     steep_cap: bool,
     /// One-cell eaves, as on a European town block, instead of two.
     short_eave: bool,
+    /// Eaves of a half block, on a roof a few blocks wide; none off the grid, where the steps
+    /// of the walls would double them.
+    slab_eave: bool,
+    /// No overhang at the gables.
+    no_verge: bool,
     /// Cells of neighbouring buildings no eave or trim may reach.
     blocked: FnvHashSet<(i32, i32)>,
     /// Other buildings' cells beside the roof, which no gable window faces.
@@ -24852,7 +24909,8 @@ fn place_rake_trim(
         };
         for &(dx, dz) in &ROOF_SIDES {
             let o = (x + dx, z + dz);
-            if tops.contains_key(&o)
+            if config.trim.no_verge
+                || tops.contains_key(&o)
                 || config.trim.blocked.contains(&o)
                 || outside(o.0, o.1).is_none()
                 || !seen.insert(o)
@@ -24987,6 +25045,7 @@ fn place_roof_eaves(
     };
     let ring_block = |stair: BlockWithProperties, upper: bool| -> BlockWithProperties {
         match (mode, slab) {
+            (PitchMode::Stairs, Some(s)) if config.trim.slab_eave => make_top_slab(s),
             (PitchMode::Slabs, Some(s)) if upper => make_top_slab(s),
             (PitchMode::Slabs, Some(s)) => BlockWithProperties::simple(s),
             _ => stair,
@@ -25757,7 +25816,7 @@ fn generate_gabled_roof(
     // A turned roof in slabs hangs a one-block eave past its walls; one left
     // in stairs (no slab for its cover, or a steep or round profile) has none
     // to carry and sits straight on the wall.
-    let overhang = !config.trim.turned || mode == PitchMode::Slabs;
+    let overhang = !config.trim.turned || (mode == PitchMode::Slabs && !config.trim.slab_eave);
     let eave = config.base_height + i32::from(overhang);
     // A Dutch gable's ends are hipped this many cells in, then a gablet rises to the
     // ridge: about half the rise, where the roof is tall enough to show one.
@@ -26406,7 +26465,8 @@ fn generate_hipped_roof_inner(
 
     // A turned roof hangs its eave out only in slabs; with no overhang to
     // carry, the roof sits straight on the wall.
-    let overhang = with_overhang && (!turned || mode == PitchMode::Slabs);
+    let overhang =
+        with_overhang && (!turned || (mode == PitchMode::Slabs && !config.trim.slab_eave));
     let lift = i32::from(overhang);
     let eave = config.base_height + lift;
     let mut levels: RoofLevels =
@@ -34023,6 +34083,41 @@ mod style_tests {
         let roof = |tags: &[(&str, &str)], ctx: RoofContext, seed: u64| {
             roof_of(tags, ctx, ArchEra::Unknown, seed)
         };
+        // A village home turned off the grid is pitched as often as one on it.
+        let bavaria = RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::Central,
+            ..RoofContext::default()
+        };
+        let home = |points: &[(i32, i32)], seed: u64| {
+            let mut way = rect_way(seed * 7 + 1, 0, 0, 1, 1, &[("building", "residential")]);
+            way.nodes = points
+                .iter()
+                .chain(points.first())
+                .enumerate()
+                .map(|(i, &(x, z))| ProcessedNode {
+                    id: i as u64,
+                    tags: Default::default(),
+                    x,
+                    z,
+                })
+                .collect();
+            european_default_roof(&way, "residential", ArchEra::Unknown, 8, 160, seed, bavaria)
+                .is_some_and(|(roof, _)| roof != RoofType::Flat)
+        };
+        for points in [
+            [(0, 0), (20, 0), (20, 8), (0, 8)],
+            [(0, 0), (14, 14), (8, 20), (-6, 6)],
+        ] {
+            let pitched = (0..200).filter(|&s| home(&points, s)).count();
+            assert!(pitched >= 180, "{points:?}: {pitched}");
+        }
+        let sheds = (0..200)
+            .filter(|&s| {
+                roof(&[("building", "shed")], RoofContext::default(), s) == RoofType::Gabled
+            })
+            .count();
+        assert!((85..135).contains(&sheds), "{sheds}");
         let britain = RoofContext {
             region: BuildingRegion::Europe,
             materials: MaterialRegion::BritishIsles,
@@ -36395,6 +36490,46 @@ mod facade_integration_tests {
                 !world.iter().any(|(&(_, _, z), &b)| z == 20 && pane(b)),
                 "way {id}: panes in a dressed front"
             );
+        }
+    }
+
+    // A small roof hangs one block past its eaves, a slab on a smaller one, and none past its gables.
+    #[test]
+    fn small_roofs_hang_little_over_their_walls() {
+        use crate::element_processing::building_test_support::{bitmap_with_rect, test_editor_at};
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 5, 69, 8);
+        // Farthest blocks of the roof past the walls: along the ridge and across it.
+        let reach = |w: i32, l: i32, id: u64| {
+            let (x1, z1) = (20 + l - 1, 20 + w - 1);
+            let tags = [
+                ("building", "barn"),
+                ("roof:shape", "gabled"),
+                ("roof:orientation", "along"),
+            ];
+            let way = rect_way(id, 20, 20, x1, z1, &tags);
+            let footprints = bitmap_with_rect(&xz, 20, 20, x1, z1);
+            let mut editor = test_editor_at(&xz, berlin());
+            run_building(&mut editor, &way, &road, &footprints);
+            let mut past = (0, 0);
+            for x in 14..60 {
+                for z in 14..50 {
+                    let roof = (3..30).any(|y| {
+                        editor.get_block_absolute(x, y, z).is_some_and(|b| {
+                            b.name().ends_with("_slab") || b.name().ends_with("_stairs")
+                        })
+                    });
+                    if roof {
+                        past.0 = past.0.max(20 - x).max(x - x1);
+                        past.1 = past.1.max(20 - z).max(z - z1);
+                    }
+                }
+            }
+            past
+        };
+        for id in 1..6 {
+            assert_eq!(reach(5, 9, id), (0, 1), "way {id}");
+            assert_eq!(reach(8, 13, id), (0, 1), "way {id}");
         }
     }
 
@@ -41074,6 +41209,7 @@ mod facade_integration_tests {
             ("building", "hotel"),
             ("building:levels", "4"),
             ("start_date", "1900"),
+            ("roof:shape", "flat"),
         ];
         let rect = [(0.0, 0.0), (30.0, 0.0), (30.0, 16.0), (0.0, 16.0)];
         for id in 760..764u64 {
