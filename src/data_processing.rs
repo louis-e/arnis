@@ -1068,6 +1068,18 @@ fn tile_processing_threads(pool_threads: usize, available_mb: u64, fillground: b
     pool_threads.min(usize::try_from(memory_bound).unwrap_or(usize::MAX))
 }
 
+/// Gives freed memory back to the system, which the allocator otherwise keeps for each thread.
+fn release_freed_memory() {
+    extern "C" {
+        /// The global allocator's own; the `mimalloc` crate links it but does not expose it.
+        fn mi_collect(force: bool);
+    }
+    // SAFETY: takes no pointers, and a thread may collect its own heap at any time.
+    let collect = || unsafe { mi_collect(true) };
+    rayon::broadcast(|_| collect());
+    collect();
+}
+
 /// `--ram-budget-mb`: 0 means read the machine.
 static RAM_BUDGET_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -2729,6 +2741,7 @@ pub fn generate_world_with_options(
             }
         }
 
+        release_freed_memory();
         let mut merge_dur = std::time::Duration::ZERO;
         let mut water_steps_dur = std::time::Duration::ZERO;
         let total_tiles = indexed_tiles.len().max(1);

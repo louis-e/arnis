@@ -8,7 +8,8 @@ use std::collections::VecDeque;
 use crate::clipping::clip_water_ring_to_bbox;
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::land_cover::osm_land_override::{
-    band_cells, dilate, fill_rings, get_bit, is_ring_closed, relation_rings, set_bit, GridMap,
+    band_cells, dilate, fill_rings, get_bit, is_ring_closed, relation_rings, set_bit, water_bits,
+    GridMap,
 };
 use crate::land_cover::unmapped_water::{refill_ground, take_nearest_land_class, Bounds, Pull};
 use crate::land_cover::{water_distance_after_drop, LandCoverData, LC_WATER};
@@ -58,21 +59,18 @@ pub fn level_walled_basins(
         return 0;
     };
     let grid = &land_cover.grid;
-    let is_water = |i: usize| grid[i / width][i % width] == LC_WATER;
-    if !(0..n).any(|i| get_bit(&inside, i) && is_water(i)) {
+    let water = water_bits(grid, width, height);
+    if inside.iter().zip(&water).all(|(i, w)| i & w == 0) {
         return 0;
     }
+    let is_water = |i: usize| get_bit(&water, i);
     // ESA blurs a basin's edge, so water just past the outline is the basin's own.
     let band = band_cells(land_cover.cells_per_meter);
-    let near = dilate(n, width, height, band, |i| get_bit(&inside, i), is_water);
+    let near = dilate(&inside, &water, (width, height), band);
     let by_basin = |i: usize| get_bit(&inside, i) || get_bit(&near, i);
     let max_cells = MAX_BASIN_M2 * land_cover.cells_per_meter * land_cover.cells_per_meter;
 
     let words = n.div_ceil(64);
-    let mut water = vec![0u64; words];
-    for i in (0..n).filter(|&i| is_water(i)) {
-        set_bit(&mut water, i);
-    }
     let mut seen = vec![0u64; words];
     let mut basin = vec![0u64; words];
     let mut parts: Vec<Vec<u32>> = Vec::new();
