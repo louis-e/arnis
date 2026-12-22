@@ -1270,11 +1270,6 @@ impl<'a> WorldEditor<'a> {
         std::mem::take(&mut self.laid_rails)
     }
 
-    /// The bounds blocks may be placed in.
-    pub fn bbox(&self) -> &'a XZBBox {
-        self.xzbbox
-    }
-
     /// Records the grass of a pitch.
     pub fn register_turf(&mut self, x: i32, z: i32) {
         if self.in_bounds(x, z) {

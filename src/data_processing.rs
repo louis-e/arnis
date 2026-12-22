@@ -1848,7 +1848,8 @@ pub fn generate_world_with_options(
         carriageway
     });
     let barrier_clearance =
-        barriers::RoadClearance::build(&elements, &editor, args.scale, Arc::clone(&road_mask));
+        barriers::RoadClearance::build(&elements, &editor, args.scale, Arc::clone(&road_mask))
+            .with_settings(&elements, &editor, &clip_bbox);
 
     // Roads plus every paved area footprint, resolved before anything is placed so
     // vegetation passes can tell a man-made surface from natural ground. With no
