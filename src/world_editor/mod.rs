@@ -2762,7 +2762,9 @@ impl<'a> WorldEditor<'a> {
 
     /// Record a bench or bin by its cells.
     pub fn register_furniture(&mut self, cells: Vec<(i32, i32, i32)>) {
-        self.furniture.push(cells);
+        if !cells.is_empty() {
+            self.furniture.push(cells);
+        }
     }
 
     /// Every bench and bin recorded so far, clearing the record.

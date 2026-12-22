@@ -788,6 +788,19 @@ fn process_element(
                 emergency::generate_emergency(editor, node, road_mask);
             } else if node.tags.contains_key("advertising") {
                 advertising::generate_advertising(editor, node, road_mask);
+            } else if node.tags.get("leisure").map(String::as_str) == Some("picnic_table") {
+                street_furniture::generate_picnic_table(
+                    editor,
+                    node,
+                    road_mask,
+                    building_footprints,
+                );
+            } else if node.tags.get("natural").map(String::as_str) == Some("shrub") {
+                if !editor.surface_is_sealed(node.x, node.z)
+                    && !building_footprints.contains(node.x, node.z)
+                {
+                    bush::place_bush(editor, node.x, node.z, bush::BushKind::Garden);
+                }
             } else if let Some(kind @ ("stone" | "rock")) =
                 node.tags.get("natural").map(String::as_str)
             {

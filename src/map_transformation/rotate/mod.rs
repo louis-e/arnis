@@ -5,6 +5,8 @@ use super::operator::Operator;
 // interface for generation from json
 pub use rotator::rotator_from_json;
 
+pub(crate) use rotator::compass_bearing_degrees;
+
 // interface for direct function call (used by CLI/GUI)
 pub use rotator::rotate_world_onto;
 

@@ -50,7 +50,7 @@ pub fn rotator_from_json(config: &serde_json::Value) -> Result<Box<dyn Operator>
 const BEARING_TAGS: [&str; 2] = ["roof:direction", crate::survey::roofs::DIRECTION_HINT];
 
 /// Parses a 16-point abbreviation, cardinal name or degrees into degrees from north.
-fn compass_bearing_degrees(value: &str) -> Option<f64> {
+pub(crate) fn compass_bearing_degrees(value: &str) -> Option<f64> {
     let deg = match value.trim().to_ascii_lowercase().as_str() {
         "n" | "north" => 0.0,
         "nne" => 22.5,
@@ -73,9 +73,15 @@ fn compass_bearing_degrees(value: &str) -> Option<f64> {
     deg.is_finite().then_some(deg)
 }
 
+/// Whether an element's `direction` is a bearing read as mapped, so it turns with the map.
+fn faces_a_bearing(tags: &HashMap<String, String>) -> bool {
+    tags.get("amenity").is_some_and(|v| v == "bench") && tags.contains_key("direction")
+}
+
 /// Turns bearing tags with the map. Positive is clockwise for both, so the angle adds.
 fn rotate_bearing_tags(tags: &mut HashMap<String, String>, angle_degrees: f64) {
-    for key in BEARING_TAGS {
+    let faces = faces_a_bearing(tags).then_some("direction");
+    for key in BEARING_TAGS.into_iter().chain(faces) {
         if let Some(value) = tags.get_mut(key) {
             if let Some(deg) = compass_bearing_degrees(value) {
                 // Whole degrees suffice; the consumer rounds to a cardinal anyway.
@@ -215,7 +221,9 @@ pub fn rotate_world_onto(
                 node.x = rx.round() as i32;
                 node.z = rz.round() as i32;
                 // A mutable borrow would unshare the node's tags, so only for a bearing to turn.
-                if BEARING_TAGS.iter().any(|key| node.tags.contains_key(*key)) {
+                if BEARING_TAGS.iter().any(|key| node.tags.contains_key(*key))
+                    || faces_a_bearing(&node.tags)
+                {
                     rotate_bearing_tags(&mut node.tags, angle_degrees);
                 }
             }
