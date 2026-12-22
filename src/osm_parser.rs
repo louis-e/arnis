@@ -200,8 +200,7 @@ const NO_BUILDING: [&str; 9] = [
 /// Set on what is mapped as a building that is gone, so Overture's copy of it is not built.
 pub(crate) const BUILDING_GONE_TAG: &str = "arnis:building_gone";
 
-/// Set on a plain `yes` that took the type of its use: its size and roof are still guessed as
-/// an untyped building's.
+/// Set on a plain `yes` typed by its use, whose size and roof stay an untyped building's.
 pub(crate) const KIND_FROM_USE_TAG: &str = "arnis:kind_from_use";
 
 /// The first type of a `building` value, None where it says nothing stands there.
@@ -214,9 +213,13 @@ fn settled_kind(value: &str) -> Option<&str> {
     (!NO_BUILDING.iter().any(|n| first.eq_ignore_ascii_case(n))).then_some(first)
 }
 
-/// Whether a `building` value says nothing stands there now, whatever is to come.
-fn nothing_stands(value: &str) -> bool {
-    settled_kind(value).is_none() && !matches!(value.trim(), "proposed" | "planned")
+/// `building` values, and prefixes of the key, of a building that stood there.
+const GONE: [&str; 5] = ["demolished", "razed", "removed", "destroyed", "dismantled"];
+
+/// Whether a `building` value, by its first type, is of a building that is gone.
+fn is_gone(value: &str) -> bool {
+    let first = value.split(';').map(str::trim).find(|v| !v.is_empty());
+    first.is_some_and(|v| GONE.iter().any(|g| v.eq_ignore_ascii_case(g)))
 }
 
 /// Drops a building that is mapped as not there and takes the first of several types.
@@ -229,7 +232,7 @@ fn settle_building_kind(tags: &mut HashMap<String, String>) {
             }
             Some(_) => {}
             None => {
-                let gone = key == "building" && nothing_stands(value);
+                let gone = key == "building" && is_gone(value);
                 tags.remove(key);
                 if gone {
                     tags.insert(BUILDING_GONE_TAG.to_string(), "yes".to_string());
@@ -237,10 +240,16 @@ fn settle_building_kind(tags: &mut HashMap<String, String>) {
             }
         }
     }
+    let was = |prefix: &str| {
+        tags.get(&format!("{prefix}:building"))
+            .is_some_and(|v| !v.trim().eq_ignore_ascii_case("no"))
+    };
+    if !tags.contains_key("building") && GONE.into_iter().any(was) {
+        tags.insert(BUILDING_GONE_TAG.to_string(), "yes".to_string());
+    }
 }
 
-/// Types a plain `building=yes` by a use that fills the whole building, on a footprint such a
-/// building has.
+/// Types a plain `building=yes` by a use that fills it, on a footprint such a building has.
 fn type_by_use(tags: &mut HashMap<String, String>, area_m2: impl FnOnce() -> f64) {
     if tags.get("building").map(String::as_str) != Some("yes") || tags.contains_key("building:part")
     {
@@ -249,17 +258,12 @@ fn type_by_use(tags: &mut HashMap<String, String>, area_m2: impl FnOnce() -> f64
     if let Some((kind, least_m2)) = kind_from_use(tags) {
         if area_m2() >= least_m2 {
             tags.insert("building".to_string(), kind.to_string());
-            // A substation is one low room, whatever stands beside it.
-            if kind != "service" {
-                tags.insert(KIND_FROM_USE_TAG.to_string(), "yes".to_string());
-            }
+            tags.insert(KIND_FROM_USE_TAG.to_string(), "yes".to_string());
         }
     }
 }
 
-/// The building type a use mapped on a plain building gives away, and the least footprint in
-/// square metres it is believed on. Only uses that take up a building of their own: a school,
-/// not a shop or an office on one of its floors.
+/// The type a whole-building use gives away, and the least square metres it is believed on.
 fn kind_from_use(tags: &HashMap<String, String>) -> Option<(&'static str, f64)> {
     const USES: [(&str, &[&str], &str, f64); 15] = [
         ("tourism", &["hotel", "hostel"], "hotel", 150.0),
@@ -6991,14 +6995,32 @@ mod lifecycle_tests {
     #[test]
     fn a_building_mapped_as_not_there_is_none() {
         let parking = ("amenity", "parking");
-        for value in ["no", "demolished", "No", "razed;yes"] {
+        for value in ["demolished", "Razed", "razed;yes"] {
             let kept = filter_tags(tags(&[("building", value), parking]));
             let gone = tags(&[parking, (BUILDING_GONE_TAG, "yes")]);
             assert_eq!(kept, gone, "building={value}");
         }
-        // What stands on the plot of a planned building may be known to Overture.
-        let kept = filter_tags(tags(&[("building", "proposed"), parking]));
-        assert_eq!(kept, tags(&[parking]));
+        // Something else may stand inside an outline that is no building, or not one yet.
+        for value in [
+            "no",
+            "No",
+            "proposed",
+            "Proposed",
+            "proposed;yes",
+            "planned",
+        ] {
+            let kept = filter_tags(tags(&[("building", value), parking]));
+            assert_eq!(kept, tags(&[parking]), "building={value}");
+        }
+        let marked =
+            |pairs: &[(&str, &str)]| filter_tags(tags(pairs)).contains_key(BUILDING_GONE_TAG);
+        assert!(marked(&[("demolished:building", "yes")]));
+        assert!(marked(&[("razed:building", "church")]));
+        assert!(!marked(&[("demolished:building", "no")]));
+        assert!(!marked(&[
+            ("demolished:building", "yes"),
+            ("building", "house")
+        ]));
         for value in ["ruins", "construction", "collapsed"] {
             assert!(filter_tags(tags(&[("building", value)])).contains_key("building"));
         }
@@ -7039,7 +7061,7 @@ mod lifecycle_tests {
         }
         assert_eq!(
             kind(("power", "substation"), 20.0),
-            ("service".into(), false)
+            ("service".into(), true)
         );
         let mut castle = tags(&[("building", "castle"), ("tourism", "hotel")]);
         type_by_use(&mut castle, || 900.0);

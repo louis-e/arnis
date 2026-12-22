@@ -2459,7 +2459,12 @@ impl BuildingCategory {
         region: BuildingRegion,
     ) -> Self {
         let building_type = Self::building_type(element);
-        if let Some(category) = Self::fixed(element, building_type) {
+        let mapped = if typed_by_use(&element.tags) {
+            "yes"
+        } else {
+            building_type
+        };
+        if let Some(category) = Self::fixed(element, mapped) {
             return category;
         }
 
@@ -3313,9 +3318,7 @@ impl BuildingStyle {
             .map(|s| parse_roof_type(s));
         // A part that took its building's type is roofed as it is mapped: an untyped part.
         let kind_taken = element.tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG)
-            || element
-                .tags
-                .contains_key(crate::osm_parser::KIND_FROM_USE_TAG);
+            || typed_by_use(&element.tags);
         let roof_kind = untaken_type(building_type, &element.tags);
         let mapped_shape = element
             .tags
@@ -3547,6 +3550,7 @@ impl BuildingStyle {
             .then(|| outbuildings::shed_roof(wall_block, style_seed));
         let roof_block = shed_roof.or(preset.roof_block).or_else(|| {
             (generate_roof && roof_type != RoofType::Flat).then(|| {
+                let category = roof_category(category, &element.tags);
                 pitched_roof_block(category, era, roof_type, wall_block, roof_ctx, style_seed)
             })
         });
@@ -3617,10 +3621,11 @@ impl BuildingStyle {
         });
 
         // Parapet: flat-roofed multi-floor non-residential buildings
-        let has_parapet = preset.has_parapet.unwrap_or_else(|| {
+        let preset_parapet = preset.has_parapet.filter(|_| !typed_by_use(&element.tags));
+        let has_parapet = preset_parapet.unwrap_or_else(|| {
             let is_flat = roof_type == RoofType::Flat;
             let suitable = matches!(
-                category,
+                roof_category(category, &element.tags),
                 BuildingCategory::Commercial
                     | BuildingCategory::Office
                     | BuildingCategory::Hotel
@@ -8414,12 +8419,31 @@ fn pick_weighted_value(rng: &mut impl RngExt, options: &[(i32, u32)]) -> i32 {
 /// The type a building's size and roof are guessed from: `yes` for a part that took its
 /// building's type and for a plain building that took the type of its use.
 fn untaken_type<'a>(building_type: &'a str, tags: &HashMap<String, String>) -> &'a str {
-    if tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG)
-        || tags.contains_key(crate::osm_parser::KIND_FROM_USE_TAG)
-    {
+    if tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG) || typed_by_use(tags) {
         "yes"
     } else {
         building_type
+    }
+}
+
+/// Whether a plain `building=yes` took the type of its use.
+fn typed_by_use(tags: &HashMap<String, String>) -> bool {
+    tags.contains_key(crate::osm_parser::KIND_FROM_USE_TAG)
+}
+
+/// The category a building is roofed as: a type from a use changes the walls alone.
+fn roof_category(category: BuildingCategory, tags: &HashMap<String, String>) -> BuildingCategory {
+    match category {
+        BuildingCategory::Hotel
+        | BuildingCategory::School
+        | BuildingCategory::Hospital
+        | BuildingCategory::Commercial
+        | BuildingCategory::Industrial
+            if typed_by_use(tags) =>
+        {
+            BuildingCategory::Default
+        }
+        _ => category,
     }
 }
 
@@ -8539,7 +8563,8 @@ fn infer_building_height(
         InferredHeight::HallBlocks(value.min(most.max(3)))
     } else {
         let bonus = f64::from(GROUND_FLOOR_BONUS);
-        let most = measured.map_or(f64::from(value), |m| ((m - bonus) / 3.0).floor());
+        let storey = f64::from(floor_cycle_for(building_type, tags, false));
+        let most = measured.map_or(f64::from(value), |m| ((m - bonus) / storey).floor());
         InferredHeight::Levels(f64::from(value).min(most.max(1.0)))
     }
 }
@@ -19439,7 +19464,12 @@ pub fn generate_buildings(
         cached_footprint_size,
         group_seed,
     );
-    let low_rise = BuildingCategory::fixed(element, building_type)
+    let mapped_type = if typed_by_use(&element.tags) {
+        "yes"
+    } else {
+        building_type
+    };
+    let low_rise = BuildingCategory::fixed(element, mapped_type)
         .is_some_and(BuildingCategory::keeps_its_look_when_tall);
     let (floor_cycle, building_height, is_tall_building, min_level_offset) = if !low_rise
         && takes_commercial_rhythm(is_tall_building, building_type, floor_cycle, &element.tags)
@@ -19729,7 +19759,7 @@ pub fn generate_buildings(
     if era == ArchEra::Unknown && !element.tags.contains_key("building:part") {
         era = inferred_era(
             element,
-            building_type,
+            untaken_type(building_type, &element.tags),
             storeys,
             roof_ctx.attached,
             scale_factor,
@@ -19824,8 +19854,8 @@ pub fn generate_buildings(
     // Massing the data does not show (a podium and tower, a setback crown)
     // stays with the skyscraper presets and mapped roof shapes, which ran the
     // roof pass before every flat roof did.
-    let invented_massing =
-        preset.generate_roof == Some(true) || element.tags.contains_key("roof:shape");
+    let invented_massing = (preset.generate_roof == Some(true) && !typed_by_use(&element.tags))
+        || element.tags.contains_key("roof:shape");
 
     let condition = BuildingCondition::from_tags(&element.tags);
     let is_abandoned_building = matches!(
@@ -19960,7 +19990,7 @@ pub fn generate_buildings(
 
     // Decided on the walls as mapped, before a roof's rise comes off them.
     let low_pitch_roof = takes_low_pitch_roof(
-        category,
+        roof_category(category, &element.tags),
         roof_ctx.materials,
         effective_building_height,
         floor_cycle,
@@ -20693,7 +20723,7 @@ pub fn generate_buildings(
                         group_seed,
                         style.roof_type,
                         effective_building_height,
-                        category,
+                        roof_category(category, &element.tags),
                         condition,
                         roof_ctx.region,
                     ))),
@@ -22381,10 +22411,11 @@ fn generate_building_roof(
     party_edge: FnvHashSet<(i32, i32)>,
     outline_turned: bool,
 ) {
+    let roofed_as = roof_category(category, &element.tags);
     // Dormers by region and kind: most pre-war European town roofs and
     // nearly every mansard carry a row, American roofs far fewer (Cape Cods).
     let storeys = config.building_height / config.floor_cycle.max(1);
-    let town_block = category != BuildingCategory::House && storeys >= 3;
+    let town_block = roofed_as != BuildingCategory::House && storeys >= 3;
     let pre_war = matches!(
         config.era,
         ArchEra::Unknown | ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar
@@ -22397,22 +22428,22 @@ fn generate_building_roof(
     let big_roof = (max_x - min_x + 1).min(max_z - min_z + 1) >= 10
         && pre_war
         && !config.low_pitch_roof
-        && category != BuildingCategory::House
+        && roofed_as != BuildingCategory::House
         && storeys >= 2;
     let dormer_chance = match (style.roof_type, region) {
         (RoofType::Mansard, _) => 1.0,
         _ if big_roof => 1.0,
         (_, BuildingRegion::Europe) if !pre_war => 0.15,
         (_, BuildingRegion::Europe) if town_block => 0.65,
-        (_, BuildingRegion::Europe) if category == BuildingCategory::House => 0.3,
+        (_, BuildingRegion::Europe) if roofed_as == BuildingCategory::House => 0.3,
         (_, BuildingRegion::Europe) => 0.25,
-        (_, BuildingRegion::NorthAmerica) if category == BuildingCategory::House => 0.12,
+        (_, BuildingRegion::NorthAmerica) if roofed_as == BuildingCategory::House => 0.12,
         (_, BuildingRegion::NorthAmerica) => 0.06,
         _ => 0.15,
     };
     let add_dormers = config.condition == BuildingCondition::Normal
         && matches!(
-            category,
+            roofed_as,
             BuildingCategory::House
                 | BuildingCategory::Residential
                 | BuildingCategory::Commercial
@@ -22432,7 +22463,7 @@ fn generate_building_roof(
             || element_rng(config.style_seed ^ 0xD0E4_0000_5EED_0001).random_bool(dormer_chance));
 
     // Churches carry visibly steeper gables than houses.
-    let steep_gable = category == BuildingCategory::Religious;
+    let steep_gable = roofed_as == BuildingCategory::Religious;
 
     // roof:colour/material on a part means the mapper modeled this surface, keep it clean
     let modeled_part_roof = element.tags.contains_key("building:part")
@@ -28550,6 +28581,33 @@ mod height_tests {
         assert_eq!(floor_cycle_for("retail", &mapped, false), 4);
     }
 
+    // Nor its roof: the pitch, the covering and the parapet are the plain building's.
+    #[test]
+    fn a_type_from_a_use_changes_no_roof() {
+        use BuildingCategory as C;
+        let used = tag_map(&[
+            ("building", "school"),
+            (crate::osm_parser::KIND_FROM_USE_TAG, "yes"),
+        ]);
+        let mapped = tag_map(&[("building", "school")]);
+        for category in [
+            C::Hotel,
+            C::School,
+            C::Hospital,
+            C::Commercial,
+            C::Industrial,
+        ] {
+            assert_eq!(roof_category(category, &used), C::Default);
+            assert_eq!(roof_category(category, &mapped), category);
+        }
+        assert_eq!(roof_category(C::Historic, &used), C::Historic);
+        let low = |tags| {
+            let category = roof_category(C::School, tags);
+            takes_low_pitch_roof(category, MaterialRegion::NorthAmerica, 8, 3)
+        };
+        assert!(low(&used) && !low(&mapped));
+    }
+
     #[test]
     fn a_small_block_of_flats_still_rises_to_a_tall_row() {
         let row = [NeighbourWall {
@@ -28569,13 +28627,25 @@ mod height_tests {
                 ("building", kind),
                 (crate::overture::MEASURED_LOW_TAG, metres),
             ]);
+            let storey = f64::from(floor_cycle_for(kind, &tags, false));
             match infer_building_height(kind, &tags, 400, 1.0, seed) {
-                InferredHeight::Levels(l) => l * 3.0 + 2.0,
+                InferredHeight::Levels(l) => l * storey + 2.0,
                 InferredHeight::HallBlocks(b) => f64::from(b),
             }
         };
+        let mut warehouses = std::collections::BTreeSet::new();
         for seed in 0..60 {
+            assert_eq!(guess("cathedral", "8.0", seed), 11.0);
+            assert_eq!(guess("hospital", "8.0", seed), 10.0);
+            warehouses.insert(guess("warehouse", "8.0", seed) as i32);
             for (kind, metres) in [
+                // Storeys of four blocks.
+                ("commercial", "8.0"),
+                ("commercial", "5.0"),
+                ("hotel", "9.0"),
+                ("office", "6.0"),
+                ("retail", "4.0"),
+                ("school", "7.0"),
                 ("cathedral", "9.0"),
                 ("apartments", "6.0"),
                 ("yes", "4.0"),
@@ -28587,6 +28657,7 @@ mod height_tests {
                 assert!(built >= 3.0);
             }
         }
+        assert_eq!(warehouses, [5, 7, 9].into());
     }
 
     #[test]

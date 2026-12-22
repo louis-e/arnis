@@ -682,7 +682,8 @@ pub fn deduplicate_against_osm(
         .collect();
 
     // Buildings mapped as gone, by their ring: such a tag may sit on a large plot.
-    let gone: Vec<Vec<(f64, f64)>> = osm_elements
+    type Boxed = (((i32, i32), (i32, i32)), Vec<(f64, f64)>);
+    let gone: Vec<Boxed> = osm_elements
         .iter()
         .filter(|el| el.tags().contains_key(crate::osm_parser::BUILDING_GONE_TAG))
         .flat_map(|el| match el {
@@ -695,7 +696,16 @@ pub fn deduplicate_against_osm(
                 .collect(),
             ProcessedElement::Node(_) => Vec::new(),
         })
-        .map(|ring| ring.iter().map(|n| (n.z as f64, n.x as f64)).collect())
+        .filter(|ring| ring.len() >= 3)
+        .map(|ring| {
+            let (mut lo, mut hi) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+            for n in ring {
+                lo = (lo.0.min(n.x), lo.1.min(n.z));
+                hi = (hi.0.max(n.x), hi.1.max(n.z));
+            }
+            let points = ring.iter().map(|n| (n.z as f64, n.x as f64)).collect();
+            ((lo, hi), points)
+        })
         .collect();
 
     if osm_building_bboxes.is_empty() && gone.is_empty() {
@@ -736,7 +746,12 @@ pub fn deduplicate_against_osm(
                 let cz = way.nodes.iter().map(|n| n.z as i64).sum::<i64>() / way.nodes.len() as i64;
                 let cx = cx as i32;
                 let cz = cz as i32;
-                if gone.iter().any(|r| point_in_ring(cz as f64, cx as f64, r)) {
+                let inside = |((lo, hi), ring): &Boxed| {
+                    (lo.0..=hi.0).contains(&cx)
+                        && (lo.1..=hi.1).contains(&cz)
+                        && point_in_ring(cz as f64, cx as f64, ring)
+                };
+                if gone.iter().any(inside) {
                     return false;
                 }
 
@@ -3360,6 +3375,41 @@ mod tests {
         };
         assert_eq!(kept(&[(crate::osm_parser::BUILDING_GONE_TAG, "yes")]), 1);
         assert_eq!(kept(&[("amenity", "parking")]), 2);
+        // Buildings on the grounds of a school mapped `building=no` stay.
+        let raw = r#"{"elements":[
+            {"type":"node","id":1,"lat":54.601,"lon":9.901},
+            {"type":"node","id":2,"lat":54.601,"lon":9.909},
+            {"type":"node","id":3,"lat":54.609,"lon":9.909},
+            {"type":"node","id":4,"lat":54.609,"lon":9.901},
+            {"type":"way","id":5,"nodes":[1,2,3,4,1],"tags":{"amenity":"school","building":"BUILDING"}}]}"#;
+        let on_grounds = |value: &str| {
+            let data = serde_json::from_str(&raw.replace("BUILDING", value)).unwrap();
+            let bbox =
+                crate::coordinate_system::geographic::LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+            let spec = crate::projection::ProjectionSpec::local(1.0);
+            let parsed = crate::osm_parser::parse_osm_data(data, bbox, false, &spec).0;
+            let grounds = parsed
+                .iter()
+                .find(|e| e.tags().contains_key("amenity"))
+                .expect("the school");
+            let ProcessedElement::Way(grounds) = grounds else {
+                panic!("a way")
+            };
+            let (x, z) = (grounds.nodes[0].x, grounds.nodes[0].z);
+            let (x2, z2) = (grounds.nodes[2].x, grounds.nodes[2].z);
+            let (cx, cz) = ((x + x2) / 2, (z + z2) / 2);
+            let hall = ProcessedElement::Way(rect_way(
+                9,
+                cx,
+                cz,
+                cx + 20,
+                cz + 12,
+                &[("building", "yes")],
+            ));
+            deduplicate_against_osm(vec![hall], &parsed).len()
+        };
+        assert_eq!(on_grounds("no"), 1);
+        assert_eq!(on_grounds("demolished"), 0);
     }
 
     #[test]

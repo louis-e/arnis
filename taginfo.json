@@ -64,6 +64,10 @@
             "description": "Used to give a building the facade of its architectural style, such as ornate stone fronts for gothic, baroque or art deco and post-war fronts for brutalist buildings."
         },
         {
+            "key": "demolished:building",
+            "description": "Keeps the building from being added from Overture Maps, as razed:building, removed:building, destroyed:building and dismantled:building do."
+        },
+        {
             "key": "building:use",
             "description": "Used to tell homes from other buildings, and to make a building=yes a hotel, a school or an industrial building."
         },
