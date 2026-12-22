@@ -1,7 +1,7 @@
 //! Force LC_WATER inside OSM water polygons and waterways so OSM defines
 //! the shoreline, overriding ESA's noisy 10 m classification.
 use rayon::prelude::*;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use crate::clipping::clip_water_ring_to_bbox;
 use crate::coordinate_system::cartesian::XZBBox;
@@ -18,10 +18,17 @@ const MIN_PROTECTED_LAND_CELLS: usize = 100;
 const LINEAR_ASPECT_RATIO: f64 = 3.0;
 
 struct WaterContext {
-    /// Row-major, `width` per row.
     nearest_y: Vec<f32>,
     protected_mask: Vec<u64>,
     width: usize,
+}
+
+impl WaterContext {
+    /// The terrain Y of the water nearest to a cell.
+    #[inline]
+    fn water_y(&self, gx: usize, gz: usize) -> f32 {
+        self.nearest_y[(gz + 1) * (self.width + 2) + gx + 1]
+    }
 }
 
 /// `channels` draws line waterways as their drawing does.
@@ -76,25 +83,28 @@ pub fn apply_osm_water_override(
         // The grid was leveled before this ran, so cells added here sit at their own
         // terrain height and render as a rim above the body. Sink them onto the water
         // they were judged against. ESA water is its own seed and stays put.
-        if let Some(nearest_y) = context.as_ref().map(|c| c.nearest_y.as_slice()) {
-            let mut sunk = 0usize;
-            for gz in 0..height {
-                for gx in 0..width {
-                    if land_cover.grid[gz][gx] != LC_WATER {
-                        continue;
+        if let Some(context) = &context {
+            let sunk: usize = heights[..height]
+                .par_iter_mut()
+                .zip(&land_cover.grid)
+                .enumerate()
+                .map(|(gz, (row, classes))| {
+                    let mut sunk = 0;
+                    let cells = row[..width].iter_mut().zip(classes);
+                    for (gx, (cell_y, _)) in cells.enumerate().filter(|c| *c.1 .1 == LC_WATER) {
+                        let water_y = context.water_y(gx, gz);
+                        if cell_y.is_finite()
+                            && water_y.is_finite()
+                            && *cell_y > water_y
+                            && *cell_y <= water_y + ELEVATION_TOLERANCE_BLOCKS
+                        {
+                            *cell_y = water_y;
+                            sunk += 1;
+                        }
                     }
-                    let cell_y = heights[gz][gx];
-                    let water_y = nearest_y[gz * width + gx];
-                    if cell_y.is_finite()
-                        && water_y.is_finite()
-                        && cell_y > water_y
-                        && cell_y <= water_y + ELEVATION_TOLERANCE_BLOCKS
-                    {
-                        heights[gz][gx] = water_y;
-                        sunk += 1;
-                    }
-                }
-            }
+                    sunk
+                })
+                .sum();
             if sunk > 0 {
                 eprintln!(
                     "OSM water override: sank {} overridden cells onto the adjacent water surface",
@@ -789,40 +799,41 @@ fn build_protected_land_bitset(
     mask
 }
 
-// Multi-source BFS: each cell gets the terrain Y of its nearest LC_WATER seed.
+/// Each cell gets the terrain Y of its nearest water. A rim of one cell, never NaN, ends the search.
 fn compute_nearest_water_y(
     grid: &[Vec<u8>],
     heights: &[Vec<f32>],
     width: usize,
     height: usize,
 ) -> Vec<f32> {
-    let mut result: Vec<f32> = vec![f32::NAN; width * height];
-    let mut queue: VecDeque<u32> = VecDeque::new();
+    let stride = width + 2;
+    let mut result: Vec<f32> = vec![0.0; stride * (height + 2)];
+    let mut near: Vec<u32> = Vec::new();
     for z in 0..height {
-        let (row, h_row) = (&grid[z], &heights[z]);
-        for x in 0..width {
-            if row[x] == LC_WATER && h_row[x].is_finite() {
-                result[z * width + x] = h_row[x];
-                queue.push_back((z * width + x) as u32);
+        let start = (z + 1) * stride + 1;
+        let cells = result[start..start + width].iter_mut();
+        for (x, (cell, (&class, &y))) in cells.zip(grid[z].iter().zip(&heights[z])).enumerate() {
+            let seed = class == LC_WATER && y.is_finite();
+            *cell = if seed { y } else { f32::NAN };
+            if seed {
+                near.push((start + x) as u32);
             }
         }
     }
-    while let Some(i) = queue.pop_front() {
-        let i = i as usize;
-        let (x, cell_y) = (i % width, result[i]);
-        // Same neighbour order as before: -x, +x, -z, +z.
-        let neighbours = [
-            (x > 0).then(|| i - 1),
-            (x + 1 < width).then(|| i + 1),
-            i.checked_sub(width),
-            (i + width < width * height).then(|| i + width),
-        ];
-        for n in neighbours.into_iter().flatten() {
-            if result[n].is_nan() {
-                result[n] = cell_y;
-                queue.push_back(n as u32);
+    let mut next: Vec<u32> = Vec::new();
+    while !near.is_empty() {
+        for &i in &near {
+            let i = i as usize;
+            let y = result[i];
+            for n in [i - 1, i + 1, i - stride, i + stride] {
+                if result[n].is_nan() {
+                    result[n] = y;
+                    next.push(n as u32);
+                }
             }
         }
+        std::mem::swap(&mut near, &mut next);
+        next.clear();
     }
     result
 }
@@ -842,7 +853,7 @@ fn passes_water_guard(
         return false;
     }
     let cell_y = heights[gz][gx];
-    let water_y = c.nearest_y[idx];
+    let water_y = c.water_y(gx, gz);
     if !cell_y.is_finite() || !water_y.is_finite() {
         return true;
     }
@@ -1148,7 +1159,7 @@ mod tests {
             .collect();
         // The grid-of-rows BFS this replaced.
         let mut want = vec![vec![f32::NAN; w]; h];
-        let mut queue = VecDeque::new();
+        let mut queue = std::collections::VecDeque::new();
         for z in 0..h {
             for x in 0..w {
                 if grid[z][x] == LC_WATER && heights[z][x].is_finite() {

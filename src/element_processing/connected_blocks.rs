@@ -5,6 +5,7 @@ use crate::block_definitions::*;
 use crate::world_editor::WorldEditor;
 use fastnbt::Value;
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 /// Neighbour offsets as (dx, dz): north, south, east, west.
 const SIDES: [(i32, i32); 4] = [(0, -1), (0, 1), (1, 0), (-1, 0)];
@@ -236,6 +237,26 @@ fn flag(v: bool) -> Value {
     Value::String(if v { "true" } else { "false" }.to_string())
 }
 
+/// A block's state for each set of joined sides, made when first placed and then shared.
+type SideStates = [OnceLock<Arc<Value>>; 16];
+
+fn with_state<const N: usize>(
+    block: Block,
+    states: &SideStates,
+    sides: [bool; 4],
+    state: impl FnOnce() -> [(&'static str, Value); N],
+) -> BlockWithProperties {
+    let i = sides.iter().fold(0, |i, &side| i << 1 | usize::from(side));
+    let props = states[i].get_or_init(|| {
+        let state = state().map(|(key, value)| (key.to_string(), value));
+        intern_props(Value::Compound(HashMap::from(state)))
+    });
+    BlockWithProperties {
+        block,
+        properties: Some(Arc::clone(props)),
+    }
+}
+
 /// Iron bars joined to the given sides.
 pub(crate) fn connected_iron_bars(
     north: bool,
@@ -254,16 +275,16 @@ pub(crate) fn connected_fence(
     east: bool,
     west: bool,
 ) -> BlockWithProperties {
-    BlockWithProperties::new(
-        block,
-        Some(Value::Compound(HashMap::from([
-            ("north".to_string(), flag(north)),
-            ("south".to_string(), flag(south)),
-            ("east".to_string(), flag(east)),
-            ("west".to_string(), flag(west)),
-            ("waterlogged".to_string(), flag(false)),
-        ]))),
-    )
+    static STATES: SideStates = [const { OnceLock::new() }; 16];
+    with_state(block, &STATES, [north, south, east, west], || {
+        [
+            ("north", flag(north)),
+            ("south", flag(south)),
+            ("east", flag(east)),
+            ("west", flag(west)),
+            ("waterlogged", flag(false)),
+        ]
+    })
 }
 
 /// A wall joined to the given sides; straight runs hide the post.
@@ -274,19 +295,19 @@ pub(crate) fn connected_wall(
     east: bool,
     west: bool,
 ) -> BlockWithProperties {
+    static STATES: SideStates = [const { OnceLock::new() }; 16];
     let side = |v: bool| Value::String(if v { "low" } else { "none" }.to_string());
     let straight = (north && south && !east && !west) || (east && west && !north && !south);
-    BlockWithProperties::new(
-        block,
-        Some(Value::Compound(HashMap::from([
-            ("north".to_string(), side(north)),
-            ("south".to_string(), side(south)),
-            ("east".to_string(), side(east)),
-            ("west".to_string(), side(west)),
-            ("up".to_string(), flag(!straight)),
-            ("waterlogged".to_string(), flag(false)),
-        ]))),
-    )
+    with_state(block, &STATES, [north, south, east, west], || {
+        [
+            ("north", side(north)),
+            ("south", side(south)),
+            ("east", side(east)),
+            ("west", side(west)),
+            ("up", flag(!straight)),
+            ("waterlogged", flag(false)),
+        ]
+    })
 }
 
 /// Cells from `prev` (exclusive) to `curr` (inclusive) in orthogonal steps.

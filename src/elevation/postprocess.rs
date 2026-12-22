@@ -2,6 +2,7 @@ use crate::land_cover::{LandCoverData, LC_BUILT_UP, LC_WATER};
 use fnv::{FnvHashMap, FnvHashSet};
 use rayon::prelude::*;
 use std::collections::VecDeque;
+use std::ops::Range;
 
 /// Maximum Y coordinate in Minecraft (vanilla build height limit).
 const MAX_Y: i32 = 319;
@@ -2496,13 +2497,13 @@ fn blend_built_up_blur(
         // Each output reads only its own window, so a band's columns give what the
         // whole grid's would.
         let band = (y0 - lo)..(y1 - lo);
-        let groups: Vec<(usize, Vec<f64>, Vec<f64>)> = (0..w)
+        let groups: Vec<BlurredGroup> = (0..w)
             .step_by(BLUR_GROUP)
             .collect::<Vec<_>>()
             .into_par_iter()
             .map(|gx| {
                 let gw = BLUR_GROUP.min(w - gx);
-                let gather = |rows: &VecDeque<Vec<f64>>, binary: bool| {
+                let gather = |rows: &VecDeque<Vec<f64>>, binary: bool, range: Range<usize>| {
                     let mut cols: Vec<Vec<f64>> = vec![Vec::with_capacity(rows.len()); gw];
                     for row in rows {
                         for (c, col) in cols.iter_mut().enumerate() {
@@ -2511,38 +2512,52 @@ fn blend_built_up_blur(
                     }
                     let cols: Vec<Vec<f64>> = cols
                         .iter()
-                        .map(|col| blur_values_range(col, &kernel, half, binary, band.clone()))
+                        .map(|col| blur_values_range(col, &kernel, half, binary, range.clone()))
                         .collect();
-                    let mut out = Vec::with_capacity(band.len() * gw);
-                    for y in 0..band.len() {
+                    let mut out = Vec::with_capacity(range.len() * gw);
+                    for y in 0..range.len() {
                         out.extend(cols.iter().map(|col| col[y]));
                     }
                     out
                 };
-                (gx, gather(&rows_h, false), gather(&rows_m, true))
+                // The heights only from the first to the last row the mask blends them into.
+                let built = gather(&rows_m, true, band.clone());
+                let blends = |row: &[f64]| row.iter().any(|&m| blend_weight(m).is_some());
+                let from = built.chunks(gw).position(blends).unwrap_or(band.len());
+                let to = built.chunks(gw).rposition(blends).map_or(from, |r| r + 1);
+                let rows = (band.start + from)..(band.start + to);
+                let blurred = if rows.is_empty() {
+                    Vec::new()
+                } else {
+                    gather(&rows_h, false, rows)
+                };
+                BlurredGroup {
+                    gx,
+                    gw,
+                    built,
+                    from,
+                    blurred,
+                }
             })
             .collect();
 
-        // Blend through the feathered mask, kept as f32 as before; the leveled water
-        // surface is left as it is.
+        // Blend through the feathered mask; the leveled water surface is left as it is.
         total_influenced += heights[y0..y1]
             .par_iter_mut()
             .enumerate()
             .map(|(r, row)| {
                 let water = &is_water_surface[y0 + r];
                 let mut n = 0usize;
-                for (gx, blurred, built) in &groups {
-                    let gw = blurred.len() / band.len();
-                    for c in 0..gw {
-                        let x = gx + c;
+                for group in &groups {
+                    for c in 0..group.gw {
+                        let x = group.gx + c;
                         if water[x] {
                             continue;
                         }
-                        let m = f64::from(built[r * gw + c] as f32).clamp(0.0, 1.0);
-                        if m <= 1.0e-4 {
+                        let Some(m) = blend_weight(group.built[r * group.gw + c]) else {
                             continue;
-                        }
-                        let (orig, blur) = (row[x], blurred[r * gw + c]);
+                        };
+                        let (orig, blur) = (row[x], group.blurred[(r - group.from) * group.gw + c]);
                         if !orig.is_finite() || !blur.is_finite() {
                             continue;
                         }
@@ -2557,6 +2572,24 @@ fn blend_built_up_blur(
         report(y0 as f64 / h as f64);
     }
     total_influenced
+}
+
+/// A band's blurs over up to `BLUR_GROUP` columns, row after row.
+struct BlurredGroup {
+    gx: usize,
+    gw: usize,
+    /// The mask, for every row of the band.
+    built: Vec<f64>,
+    /// The heights, from row `from` of the band to the last one the mask blends into.
+    from: usize,
+    blurred: Vec<f64>,
+}
+
+/// How much of the blurred height a mask value takes, kept as f32 as before; `None` for none.
+#[inline]
+fn blend_weight(built: f64) -> Option<f64> {
+    let m = f64::from(built as f32).clamp(0.0, 1.0);
+    (m > 1.0e-4).then_some(m)
 }
 
 /// 2D Gaussian blur (separable: horizontal then vertical pass).
@@ -2690,6 +2723,7 @@ fn blur_values_range(
     range: std::ops::Range<usize>,
 ) -> Vec<f64> {
     let len = vals.len();
+    let h = half as usize;
     let bad = prefix_counts(vals, |v| !v.is_finite());
     let uniform = binary.then(|| {
         (
@@ -2697,12 +2731,23 @@ fn blur_values_range(
             prefix_counts(vals, |&v| v == 0.0),
         )
     });
-    // Same additions in the same order as the edge path's `wsum`, so interior output is bit-identical.
+    // Same additions in the same order as `wsum` below, so interior output is bit-identical.
     let full_wsum = kernel.iter().fold(0.0, |acc, &k| acc + k);
-    let h = half as usize;
-    // Interior cells are summed LANES at a time, each with its own accumulator and tap
-    // order, so the output is unchanged but the add chains overlap instead of queueing.
-    const LANES: usize = 8;
+    // For a window with a gap or past an end: its samples with 0.0 for the missing ones, and
+    // 1.0 or 0.0 for whether each is there. Adding a 0.0 leaves a sum as it is, to the bit.
+    let (first, last) = (range.start.saturating_sub(h), (range.end + h).min(len));
+    let gaps = range.start < h || range.end + h > len || bad[last] != bad[first];
+    let padded = |of: fn(f64) -> f64| -> Vec<f64> {
+        let mut out = vec![0.0; if gaps { len + 2 * h } else { 0 }];
+        if gaps {
+            for (out, &v) in out[h..].iter_mut().zip(vals) {
+                *out = if v.is_finite() { of(v) } else { 0.0 };
+            }
+        }
+        out
+    };
+    let (there, weight) = (padded(|v| v), padded(|_| 1.0));
+
     let mut out = Vec::with_capacity(range.len());
     let mut i = range.start;
     while i < range.end {
@@ -2720,47 +2765,57 @@ fn blur_values_range(
                 continue;
             }
         }
-        if i >= h
-            && i + LANES + h <= len
-            && i + LANES <= range.end
-            && bad[i + LANES + h] == bad[i - h]
-        {
-            let window = &vals[i - h..i + LANES + h];
-            let mut sums = [0.0f64; LANES];
-            for (j, &k) in kernel.iter().enumerate() {
-                for (sum, &v) in sums.iter_mut().zip(&window[j..j + LANES]) {
-                    *sum += v * k;
-                }
-            }
+        // As many cells at once as are left, down to one.
+        let whole = |n: usize| i >= h && i + n + h <= len && bad[i + n + h] == bad[i - h];
+        let left = range.end - i;
+        if left >= LANES && whole(LANES) {
+            let sums = weighed::<LANES>(&vals[i - h..], kernel);
             out.extend(sums.map(|sum| sum / full_wsum));
             i += LANES;
-            continue;
-        }
-        if i >= h && i + h < len && bad[i + h + 1] == bad[i - h] {
-            let mut sum = 0.0;
-            for (&k, &v) in kernel.iter().zip(&vals[i - h..=i + h]) {
-                sum += v * k;
-            }
-            out.push(sum / full_wsum);
+        } else if left >= LANES && uniform.is_none() {
+            let sums = weighed::<LANES>(&there[i..], kernel);
+            let wsums = weighed::<LANES>(&weight[i..], kernel);
+            out.extend(sums.iter().zip(wsums).map(|(sum, w)| over(*sum, w)));
+            i += LANES;
+        } else if whole(1) {
+            out.push(weighed::<1>(&vals[i - h..], kernel)[0] / full_wsum);
             i += 1;
-            continue;
+        } else {
+            let [sum] = weighed::<1>(&there[i..], kernel);
+            let [wsum] = weighed::<1>(&weight[i..], kernel);
+            out.push(over(sum, wsum));
+            i += 1;
         }
-        let mut sum = 0.0;
-        let mut wsum = 0.0;
-        for (j, &k) in kernel.iter().enumerate() {
-            let idx = i as i32 + j as i32 - half;
-            if idx >= 0 && (idx as usize) < len {
-                let v = vals[idx as usize];
-                if v.is_finite() {
-                    sum += v * k;
-                    wsum += k;
-                }
-            }
-        }
-        out.push(if wsum > 0.0 { sum / wsum } else { f64::NAN });
-        i += 1;
     }
     out
+}
+
+/// Cells `weighed` sums at once.
+const LANES: usize = 16;
+
+/// The kernel's sums over the windows starting at the first `N` of `vals`, each in tap order.
+/// Not inlined, as the sums then went to memory at every tap.
+#[inline(never)]
+fn weighed<const N: usize>(vals: &[f64], kernel: &[f64]) -> [f64; N] {
+    let mut sums = [0.0f64; N];
+    let vals = &vals[..kernel.len() + N - 1];
+    for (&k, window) in kernel.iter().zip(vals.windows(N)) {
+        let window: &[f64; N] = window.try_into().unwrap();
+        for (sum, &v) in sums.iter_mut().zip(window) {
+            *sum += v * k;
+        }
+    }
+    sums
+}
+
+/// A window's mean over the weights that were there; NaN without any.
+#[inline]
+fn over(sum: f64, wsum: f64) -> f64 {
+    if wsum > 0.0 {
+        sum / wsum
+    } else {
+        f64::NAN
+    }
 }
 
 /// Blurs columns `x0..x1` of `src` as (first column, row-major values of up to eight
