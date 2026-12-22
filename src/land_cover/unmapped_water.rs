@@ -4,6 +4,7 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::clipping::clip_water_ring_to_bbox;
 use crate::coordinate_system::cartesian::XZBBox;
+use crate::element_processing::highways::area_under_ground;
 use crate::element_processing::waterways::{
     is_channel_waterway, is_underground_waterway, ChannelShape,
 };
@@ -528,11 +529,8 @@ fn is_extra_water_area(tags: &HashMap<String, String>) -> bool {
         || tags.get("landuse").map(String::as_str) == Some("basin")
 }
 
-fn is_land_area(tags: &HashMap<String, String>) -> bool {
-    if tags.contains_key("bridge")
-        || tags.contains_key("man_made")
-        || tags.get("location").map(String::as_str) == Some("underground")
-    {
+pub(super) fn is_land_area(tags: &HashMap<String, String>) -> bool {
+    if tags.contains_key("bridge") || tags.contains_key("man_made") || area_under_ground(tags) {
         return false;
     }
     if let Some(kind) = tags.get("building").filter(|_| is_building(tags)) {
@@ -554,11 +552,16 @@ fn is_land_area(tags: &HashMap<String, String>) -> bool {
     if tags.contains_key("building:part") {
         return false;
     }
-    let road = tags.contains_key("area:highway")
-        || (tags.contains_key("highway") && tags.get("area").map(String::as_str) == Some("yes"));
+    let road = tags.contains_key("area:highway") || is_highway_area(tags);
     let parking = tags.get("amenity").map(String::as_str) == Some("parking")
         && tags.get("parking").map(String::as_str) != Some("underground");
     road || parking || tags.get("place").map(String::as_str) == Some("square") || is_dry_pitch(tags)
+}
+
+/// A road or square mapped by its outline: a multipolygon is one without `area=yes` too.
+pub(super) fn is_highway_area(tags: &HashMap<String, String>) -> bool {
+    let is = |key: &str, value: &str| tags.get(key).map(String::as_str) == Some(value);
+    tags.contains_key("highway") && (is("area", "yes") || is("type", "multipolygon"))
 }
 
 /// A sports pitch or running track, which ESA can read as water on wet turf.
