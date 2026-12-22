@@ -363,6 +363,10 @@ pub struct WorldEditor<'a> {
     laid_rails: Vec<(i32, i32, i32)>,
     /// The cells of ballasted track laid here with the level of their bed.
     ballast: Vec<(i32, i32, i32)>,
+    /// The grass of pitches laid here, which the grounds round them leave alone.
+    turf: fnv::FnvHashSet<(i32, i32)>,
+    /// The columns of pedestrian streets and squares laid here, which footways over them leave alone.
+    pedestrian: fnv::FnvHashSet<(i32, i32)>,
     fuel_index: Option<Arc<crate::element_processing::fuel_stations::FuelIndex>>,
     /// Water carve depths, so a bore can keep its cover under the bed it will get.
     water_field: Option<Arc<crate::water_depth::BigWaterField>>,
@@ -533,6 +537,8 @@ impl<'a> WorldEditor<'a> {
             stations: None,
             laid_rails: Vec::new(),
             ballast: Vec::new(),
+            turf: Default::default(),
+            pedestrian: Default::default(),
             fuel_index: None,
             water_field: None,
             format: WorldFormat::JavaAnvil,
@@ -641,6 +647,8 @@ impl<'a> WorldEditor<'a> {
             stations: None,
             laid_rails: Vec::new(),
             ballast: Vec::new(),
+            turf: Default::default(),
+            pedestrian: Default::default(),
             fuel_index: None,
             water_field: None,
             format,
@@ -749,6 +757,8 @@ impl<'a> WorldEditor<'a> {
             stations: None,
             laid_rails: Vec::new(),
             ballast: Vec::new(),
+            turf: Default::default(),
+            pedestrian: Default::default(),
             fuel_index: None,
             water_field: None,
             format: WorldFormat::LuantiWorld,
@@ -1258,6 +1268,33 @@ impl<'a> WorldEditor<'a> {
     /// Every rail block laid so far, clearing the record.
     pub fn take_laid_rails(&mut self) -> Vec<(i32, i32, i32)> {
         std::mem::take(&mut self.laid_rails)
+    }
+
+    /// The bounds blocks may be placed in.
+    pub fn bbox(&self) -> &'a XZBBox {
+        self.xzbbox
+    }
+
+    /// Records the grass of a pitch.
+    pub fn register_turf(&mut self, x: i32, z: i32) {
+        if self.in_bounds(x, z) {
+            self.turf.insert((x, z));
+        }
+    }
+
+    pub fn is_turf(&self, x: i32, z: i32) -> bool {
+        self.turf.contains(&(x, z))
+    }
+
+    /// Records a column of a pedestrian street or square.
+    pub fn register_pedestrian(&mut self, x: i32, z: i32) {
+        if self.in_bounds(x, z) {
+            self.pedestrian.insert((x, z));
+        }
+    }
+
+    pub fn on_pedestrian_street(&self, x: i32, z: i32) -> bool {
+        self.pedestrian.contains(&(x, z))
     }
 
     /// Records a cell of ballasted track whose bed lies at `y`.

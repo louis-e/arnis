@@ -416,8 +416,11 @@ fn level_profile(smooth: &[f64], pins: &[Option<i32>]) -> Vec<i32> {
 /// consistently across the file.
 const DEFAULT_ROAD_MIX: &[Block] = &[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA];
 
-/// A street laid in setts or cobbles.
-const SETTS: &[Block] = &[COBBLESTONE];
+/// The small cut stones of `surface=sett`, laid in courses; rounded cobbles are cobblestone.
+const SETTS: &[Block] = &[STONE_BRICKS];
+
+/// What a street of setts or cobbles is laid in.
+pub(crate) const COBBLED: &[Block] = &[STONE_BRICKS, COBBLESTONE];
 
 /// Bare earth for a road under construction, whatever its final surface.
 const CONSTRUCTION_BED: &[Block] = &[COARSE_DIRT, GRAVEL, DIRT];
@@ -477,7 +480,7 @@ const fn joined<const N: usize>(base: &[Block], extra: &[Block]) -> [Block; N] {
 }
 
 /// What a way no car drives, drawn in path asphalt, must not overwrite: the road list,
-/// another path's asphalt, and the grey of a pedestrian street, driveway, crossing or access
+/// another path's asphalt, and the grey of a driveway, crossing or access
 /// aisle, which wins over a path's asphalt whichever of the two is built first.
 const CAR_FREE_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 2 }>(
     ROAD_PROTECTED_SURFACES,
@@ -533,7 +536,7 @@ const SIDEWALK_PROTECTED_SURFACES: &[Block] =
     );
 
 /// What a sidewalk drawn in path asphalt must not overwrite off the carriageway: the paved
-/// sidewalk's list and the grey of a driveway, crossing or pedestrian street, which wins
+/// sidewalk's list and the grey of a driveway or crossing, which wins
 /// over a path's asphalt whichever is built first.
 const ASPHALT_SIDEWALK_PROTECTED_SURFACES: &[Block] =
     &joined::<{ SIDEWALK_PROTECTED_SURFACES.len() + 1 }>(
@@ -604,8 +607,8 @@ pub(crate) fn is_walkway(highway_type: &str) -> bool {
 }
 
 /// A way no car drives that keeps the surface of what it belongs to: a pedestrian street,
-/// often as wide as the road it replaced, its grey, a crossing the road's surface, and an
-/// access aisle the car park's. Each paves over a path's asphalt as a road does.
+/// often as wide as the road it replaced, its own, a crossing the road's, and an access aisle
+/// the car park's. Each paves over a path's asphalt as a road does.
 fn paves_like_road(highway_type: &str, tags: &HashMap<String, String>) -> bool {
     let tag = |k: &str| tags.get(k).map(String::as_str);
     highway_type == "pedestrian"
@@ -662,6 +665,10 @@ fn car_free_paving(highway_type: &str, tags: &HashMap<String, String>) -> Option
     })
 }
 
+/// Asphalt over the width of a street or square no car drives: grey like a path's, without its
+/// joints, which draw a grid over anything wide.
+const WIDE_ASPHALT: &[Block] = &[ANDESITE];
+
 /// The paving of a square with a mapped surface.
 pub(crate) fn square_paving(surface: &str) -> Option<&'static [Block]> {
     if surface == "sett" {
@@ -669,26 +676,27 @@ pub(crate) fn square_paving(surface: &str) -> Option<&'static [Block]> {
     }
     match hard_surface(surface) {
         Some(HardSurface::Paving) => Some(SIDEWALK_PAVING),
-        Some(HardSurface::Asphalt) => Some(PATH_ASPHALT),
+        Some(HardSurface::Asphalt) => Some(WIDE_ASPHALT),
         None => get_blocks_for_surface(surface),
     }
 }
 
 /// A hard-surfaced footway, pedestrian street or square never takes the road's asphalt mix,
-/// or it reads as part of the road: paving is light grey, sett cobbled, asphalt a path's.
+/// or it reads as part of the road: paving is light grey, setts are in courses, asphalt is a plain grey.
 fn pedestrian_paving(tags: &HashMap<String, String>) -> Option<&'static [Block]> {
     if !is_pedestrian_way_tags(tags) {
         return None;
     }
     let tag = |k: &str| tags.get(k).map(String::as_str);
-    let square = tag("highway") == Some("pedestrian") || tag("area") == Some("yes");
+    let street = tag("highway") == Some("pedestrian");
+    let square = street || tag("area") == Some("yes");
     // A sidewalk or pedestrian street with no surface tagged is paved, as nearly all are.
     let surface = match tag("surface") {
-        Some(surface) if square => return square_paving(surface),
-        Some(surface) => surface,
-        None if tag("footway") == Some("sidewalk") || tag("highway") == Some("pedestrian") => {
-            "paved"
+        Some(surface) if square => {
+            return square_paving(surface).or(street.then_some(SIDEWALK_PAVING))
         }
+        Some(surface) => surface,
+        None if tag("footway") == Some("sidewalk") || street => "paved",
         None => return None,
     };
     Some(match hard_surface(surface)? {
@@ -2454,6 +2462,9 @@ fn generate_highways_internal(
 
             // Fill the area using flood fill cache
             let filled_area = flood_fill_cache.get_or_compute(way, args.timeout.as_ref());
+            // The footways routed over a square leave it whole, whichever is built first.
+            let walked = matches!(highway_type.as_str(), "pedestrian" | "footway");
+            let over = walked.then_some(PATH_ASPHALT);
 
             for &(x, z) in filled_area.iter() {
                 if !editor.nested_area_owns(x, z) {
@@ -2462,7 +2473,10 @@ fn generate_highways_internal(
                     } else {
                         paving[0]
                     };
-                    editor.set_block(block, x, 0, z, None, None);
+                    editor.set_block(block, x, 0, z, over, None);
+                    if walked {
+                        editor.register_pedestrian(x, z);
+                    }
                 }
             }
         } else {
@@ -2731,6 +2745,7 @@ fn generate_highways_internal(
             };
             let bridge_paint = bridge_cable_span.map(|s| s.paint);
 
+            let on_ground = !is_bridge_member && !is_bridge_ramp && layer_value == 0;
             let is_short_isolated_elevated = !is_bridge_member
                 && !is_bridge_ramp
                 && needs_start_slope
@@ -3137,6 +3152,16 @@ fn generate_highways_internal(
                                         race_paint.and_then(|p| p.at(race_deck, set_x, set_z));
                                     let on_street = editor.on_carriageway(set_x, set_z)
                                         || editor.on_sunk_street(set_x, set_z);
+                                    // A footway over a pedestrian street leaves its paving
+                                    // whole, whichever is built first.
+                                    if on_ground {
+                                        if walks_over && editor.on_pedestrian_street(set_x, set_z) {
+                                            continue;
+                                        }
+                                        if highway_type == "pedestrian" {
+                                            editor.register_pedestrian(set_x, set_z);
+                                        }
+                                    }
                                     let palette = if paved_ends && !on_street {
                                         SIDEWALK_PAVING
                                     } else {
@@ -3157,7 +3182,7 @@ fn generate_highways_internal(
                                         sidewalk_protect
                                     } else if walks_over
                                         && on_street
-                                        && editor.get_block_absolute(
+                                        && editor.check_for_block_absolute(
                                             set_x,
                                             if use_absolute_y {
                                                 cell_y
@@ -3165,10 +3190,12 @@ fn generate_highways_internal(
                                                 editor.get_absolute_y(set_x, cell_y, set_z)
                                             },
                                             set_z,
-                                        ) == Some(COBBLESTONE)
+                                            Some(COBBLED),
+                                            None,
+                                        )
                                     {
                                         // A cobbled street keeps its setts under a crossing.
-                                        SETTS
+                                        COBBLED
                                     } else {
                                         surface_protect
                                     };
@@ -4315,7 +4342,7 @@ pub(crate) fn lane_marking_count(highway_type: &str, tags: &HashMap<String, Stri
     // Setts are hardly ever painted.
     let setts = tags
         .get("surface")
-        .is_some_and(|s| get_blocks_for_surface(s) == Some(SETTS));
+        .is_some_and(|s| matches!(s.as_str(), "sett" | "cobblestone" | "unhewn_cobblestone"));
     if setts && painted != Some("yes") {
         return 1;
     }
@@ -7017,11 +7044,14 @@ mod tests {
                 &[("footway", "sidewalk"), ("surface", "asphalt")][..],
                 &[POLISHED_ANDESITE][..],
             ),
-            ("pedestrian", &[("surface", "asphalt")], PATH_ASPHALT),
+            ("pedestrian", &[("surface", "asphalt")], WIDE_ASPHALT),
+            ("pedestrian", &[("surface", "granite")], SIDEWALK_PAVING),
+            ("pedestrian", &[("surface", "gravel")], &[GRAVEL]),
             ("pedestrian", &[], SIDEWALK_PAVING),
-            ("residential", &[("surface", "sett")], &[COBBLESTONE]),
+            ("residential", &[("surface", "sett")], &[STONE_BRICKS]),
+            ("residential", &[("surface", "cobblestone")], &[COBBLESTONE]),
             ("footway", &[("surface", "paved")], SIDEWALK_PAVING),
-            ("pedestrian", &[("surface", "sett")], &[COBBLESTONE]),
+            ("pedestrian", &[("surface", "sett")], &[STONE_BRICKS]),
             ("footway", &[("surface", "sett")], SIDEWALK_PAVING),
             // A footway or steps with no surface tagged are asphalt, as a park's paths are.
             ("footway", &[], &[POLISHED_ANDESITE]),
@@ -7155,6 +7185,75 @@ mod tests {
             ("steps", &[]),
         ] {
             assert!(!paves_like_road(highway, &tags(kv)), "{highway} {kv:?}");
+        }
+    }
+
+    #[test]
+    fn a_footway_leaves_a_pedestrian_street_or_square_whole_in_either_order() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
+        let tagged = |mut way: ProcessedWay, kv: &[(&str, &str)]| {
+            way.tags = kv
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            ProcessedElement::Way(way)
+        };
+        let sett = [("highway", "pedestrian"), ("surface", "sett")];
+        let street = tagged(way_along(1, (10, 50), (90, 50), &[]), &sett);
+        let mut square = way_along(2, (30, 30), (70, 30), &[]);
+        square.nodes = [(30, 30), (70, 30), (70, 70), (30, 70), (30, 30)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: 100 + i as u64 % 4,
+                tags: Default::default(),
+                x,
+                z,
+            })
+            .collect();
+        let square = tagged(square, &[sett[0], sett[1], ("area", "yes")]);
+        let walk = tagged(
+            way_along(3, (50, 10), (50, 90), &[]),
+            &[("highway", "footway"), ("surface", "asphalt")],
+        );
+        for wide in [street, square] {
+            for order in [[&wide, &walk], [&walk, &wide]] {
+                let elements: Vec<ProcessedElement> = order.map(Clone::clone).to_vec();
+                let fills = FloodFillCache::precompute(&elements, None);
+                let mut editor = test_editor(&xzbbox);
+                let outlines =
+                    crate::element_processing::bridge_styles::BridgeOutlineIndex::build(&[]);
+                let structures = BridgeStructureMap::build(
+                    &[],
+                    &editor,
+                    &HighwayConnectivityMap::new(),
+                    &outlines,
+                    1.0,
+                );
+                let surface = BridgeSurfaceMap::build(&[], &structures, 1.0);
+                let empty = CoordinateBitmap::new_empty();
+                for element in &elements {
+                    generate_highways(
+                        &mut editor,
+                        element,
+                        &args,
+                        &HighwayConnectivityMap::new(),
+                        &fills,
+                        &empty,
+                        &structures,
+                        &surface,
+                        &TunnelInternalEndpoints::default(),
+                        &TunnelPortalMap::default(),
+                        &empty,
+                        &mut Vec::new(),
+                        &RoadMarkingIndex::default(),
+                        &empty,
+                    );
+                }
+                assert!(editor.check_for_block(50, 0, 50, Some(SETTS)));
+                assert!(editor.check_for_block(50, 0, 15, Some(PATH_ASPHALT)));
+            }
         }
     }
 

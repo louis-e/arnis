@@ -1,7 +1,7 @@
 use crate::block_definitions::{
     Block, BRICK, COBBLESTONE, CYAN_TERRACOTTA, DIRT, GRASS_BLOCK, GRAVEL, GRAY_CONCRETE_POWDER,
     GREEN_WOOL, IRON_BLOCK, MUD, OAK_PLANKS, PACKED_ICE, PODZOL, RED_CONCRETE, RED_TERRACOTTA,
-    SAND, STONE, TERRACOTTA,
+    SAND, STONE, STONE_BRICKS, TERRACOTTA,
 };
 use crate::osm_parser::ProcessedWay;
 use std::collections::HashMap;
@@ -72,7 +72,8 @@ pub fn get_blocks_for_surface(surface_type: &str) -> Option<&'static [Block]> {
         "dirt" | "ground" | "earth" | "soil" | "unpaved" => Some(&[DIRT]),
         "mud" => Some(&[MUD]),
         "mulch" | "woodchips" => Some(&[PODZOL]),
-        "sett" | "pebblestone" | "cobblestone" | "unhewn_cobblestone" | "stepping_stones" => {
+        "sett" => Some(&[STONE_BRICKS]),
+        "pebblestone" | "cobblestone" | "unhewn_cobblestone" | "stepping_stones" => {
             Some(&[COBBLESTONE])
         }
         "stone" | "rock" => Some(&[STONE]),
