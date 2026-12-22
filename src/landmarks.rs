@@ -2268,33 +2268,80 @@ impl LandmarkPrescan {
         self.placements.iter().map(|p| p.base_y).collect()
     }
 
+    /// World columns holding a block of placement `p`, where that is a drawing.
+    fn drawn_cells(p: &LandmarkPlacement, args: &Args) -> Vec<(i32, i32)> {
+        let Source::Drawing { run, .. } = p.landmark.model else {
+            return Vec::new();
+        };
+        (0..run.size[2])
+            .flat_map(|z| (0..run.size[0]).map(move |x| (x, z)))
+            .filter(|&(x, z)| run.covers(x, z))
+            .map(|(x, z)| {
+                let (wx, wz) = to_world_xz(p, args, f64::from(x) + 0.5, f64::from(z) + 0.5);
+                (wx.floor() as i32, wz.floor() as i32)
+            })
+            .collect()
+    }
+
     /// Per placed drawing, every column holding a block of it and the block round them.
     pub fn drawn_masks(&self, args: &Args) -> Vec<CoordinateBitmap> {
-        let mut masks = Vec::new();
-        for p in &self.placements {
-            let Source::Drawing { run, .. } = p.landmark.model else {
-                continue;
+        let cells = self.placements.iter().map(|p| Self::drawn_cells(p, args));
+        cells.filter_map(|c| held_round(&c)).collect()
+    }
+
+    /// Per placement, the columns of a drawing that also hold a wall of a building still
+    /// `standing` beside it, which would open that building's rooms if it were cleared.
+    pub fn neighbours_kept(
+        &self,
+        elements: &[ProcessedElement],
+        args: &Args,
+        standing: impl Fn(&(&'static str, u64)) -> bool,
+    ) -> Vec<HashSet<(i32, i32)>> {
+        use crate::models_3d::footprint::{Bbox, Standing};
+        let kept_of = |p: &LandmarkPlacement| {
+            let drawn: HashSet<(i32, i32)> = Self::drawn_cells(p, args).into_iter().collect();
+            let mut kept = HashSet::new();
+            let (xs, zs) = (drawn.iter().map(|c| c.0), drawn.iter().map(|c| c.1));
+            let (Some(x0), Some(x1)) = (xs.clone().min(), xs.max()) else {
+                return kept;
             };
-            let cells: Vec<(i32, i32)> = (0..run.size[2])
-                .flat_map(|z| (0..run.size[0]).map(move |x| (x, z)))
-                .filter(|&(x, z)| run.covers(x, z))
-                .map(|(x, z)| {
-                    let (wx, wz) = to_world_xz(p, args, f64::from(x) + 0.5, f64::from(z) + 0.5);
-                    (wx.floor() as i32, wz.floor() as i32)
+            let (Some(z0), Some(z1)) = (zs.clone().min(), zs.max()) else {
+                return kept;
+            };
+            let near = |e: &ProcessedElement| {
+                Bbox::of(e).is_some_and(|b| {
+                    b.min_x <= x1 && b.max_x >= x0 && b.min_z <= z1 && b.max_z >= z0
                 })
-                .collect();
-            masks.extend(held_round(&cells));
-        }
-        masks
+            };
+            for e in elements {
+                let tags = e.tags();
+                if crate::models_3d::may_be_hidden(tags)
+                    && standing(&(e.kind(), e.id()))
+                    && !crate::element_processing::buildings::is_underground_building(tags)
+                    && near(e)
+                {
+                    kept.extend(Standing::of(e).into_iter().flat_map(|s| s.beside(&drawn)));
+                }
+            }
+            kept
+        };
+        self.placements.iter().map(kept_of).collect()
     }
 
     /// Stamp `indices` (ascending), after ground generation so terrain Y is final.
-    pub fn place(&self, editor: &mut WorldEditor, args: &Args, indices: &[usize]) {
+    /// `kept` is what `neighbours_kept` gave.
+    pub fn place(
+        &self,
+        editor: &mut WorldEditor,
+        args: &Args,
+        indices: &[usize],
+        kept: &[HashSet<(i32, i32)>],
+    ) {
         if indices.is_empty() || !editor.place_prop(crate::structures::Prop::Landmark) {
             return;
         }
         for &i in indices {
-            place_one(editor, args, &self.placements[i]);
+            place_one(editor, args, &self.placements[i], kept.get(i));
         }
     }
 }
@@ -2857,7 +2904,12 @@ fn footprint_bounds(
     (min_x, max_x, min_z, max_z)
 }
 
-fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacement) {
+fn place_one(
+    editor: &mut WorldEditor,
+    args: &Args,
+    placement: &LandmarkPlacement,
+    kept: Option<&HashSet<(i32, i32)>>,
+) {
     let landmark = placement.landmark;
     let model = match Model::load(landmark) {
         Ok(m) => m,
@@ -3008,7 +3060,16 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
                 } else {
                     top
                 };
+                // A neighbour's wall in this column stays wherever the drawing holds no block.
+                let beside = kept.is_some_and(|k| k.contains(&(wx, wz)));
+                let drawn = |y: i32| {
+                    let row = usize::try_from(y - column_bottom).ok();
+                    row.and_then(|i| layers.get(i)).is_some_and(Option::is_some)
+                };
                 for y in clear_from.max(world_floor)..top {
+                    if beside && y > terrain && !drawn(y) {
+                        continue;
+                    }
                     if editor.get_block_absolute(wx, y, wz).is_some() {
                         editor.set_block_absolute(AIR, wx, y, wz, None, Some(&[]));
                     }
@@ -4499,7 +4560,7 @@ mod tests {
         };
 
         let mut alone = editor();
-        place_one(&mut alone, &args, &placement);
+        place_one(&mut alone, &args, &placement, None);
         for v in &model.shared {
             let (x, y, z) = cell(v.0, i32::from(v.1), v.2);
             let block = model.palette[v.3 as usize].block;
@@ -4525,7 +4586,7 @@ mod tests {
             }
         }
         let terrain = beside.get_ground_level(cell(0, 0, 0).0, cell(0, 0, 0).2);
-        place_one(&mut beside, &args, &placement);
+        place_one(&mut beside, &args, &placement, None);
         // As placement clears a column with its own blocks: from its foot, or the ground where it
         // reaches down, up to its top.
         let cleared = |x: i16, y: i32, z: i16| {
@@ -4578,7 +4639,7 @@ mod tests {
             let mut editor =
                 WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
             let base = base_ground_y(&editor, &args, &placement);
-            place_one(&mut editor, &args, &placement);
+            place_one(&mut editor, &args, &placement, None);
             let reach = (f64::from(l.reach_m) * 0.5).ceil() as i32 + 2;
             let layer = |dy: i32| (f64::from(dy) * 0.5).round() as i32;
             let mut cells = 0usize;
@@ -4634,7 +4695,7 @@ mod tests {
             let mut editor =
                 WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
             let base = base_ground_y(&editor, &args, &placement);
-            place_one(&mut editor, &args, &placement);
+            place_one(&mut editor, &args, &placement, None);
             let outside = model.outside();
             let reach = (f64::from(l.reach_m) * 0.5).ceil() as i32 + 2;
             for wz in -reach..=reach {
@@ -5104,7 +5165,7 @@ mod tests {
             let mut editor =
                 WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
             let base = editor.get_ground_level(x0, z0) + 1;
-            place_one(&mut editor, &args, &landmarks.placements[0]);
+            place_one(&mut editor, &args, &landmarks.placements[0], None);
             let at = |[x, y, z]: [i16; 3]| {
                 let (x, y, z) = (i32::from(x), i32::from(y), i32::from(z));
                 let (dx, dz) = [(x, z), (-z, x), (-x, -z), (z, -x)][usize::from(quarters)];
@@ -5456,9 +5517,71 @@ mod tests {
         for (x, z) in [(2, 2), (2, 1)] {
             editor.set_block_absolute(BRICK, x0 + x, base + 1, z0 + z, None, None);
         }
-        place_one(&mut editor, &args, placement);
+        place_one(&mut editor, &args, placement, None);
         let at = |x: i32, z: i32| editor.get_block_absolute(x0 + x, base + 1, z0 + z);
         assert_eq!((at(2, 2), at(2, 1)), (Some(BRICK), None));
+    }
+
+    // The wall a neighbour shares with a replaced building stands on where the drawing is low.
+    #[test]
+    fn a_neighbour_keeps_its_wall_in_the_columns_a_drawing_shares_with_it() {
+        use crate::block_definitions::{BRICK, OAK_PLANKS};
+        use crate::element_processing::building_test_support::rect_way;
+        let mut cells: Vec<([i16; 3], &str)> = (0..36)
+            .map(|i| ([i % 6, 0, i / 6], "minecraft:stone"))
+            .collect();
+        cells.push(([0, 3, 0], "minecraft:stone"));
+        cells.push(([5, 1, 2], "minecraft:oak_planks"));
+        let schem = crate::structures::schematic::test_schem([6, 4, 6], &cells);
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let d = drawing_of(&schem, [6, 4, 6], -29.0, "beside");
+        let mut landmarks = LandmarkPrescan::default();
+        landmarks.add_drawing(judged(&d, &args, llbbox).unwrap());
+        let (x0, z0) = (
+            landmarks.placements[0].world_x,
+            landmarks.placements[0].world_z,
+        );
+        let way = |id, xs: (i32, i32), zs: (i32, i32), kind: &str| {
+            let (xs, zs) = ((x0 + xs.0, x0 + xs.1), (z0 + zs.0, z0 + zs.1));
+            ProcessedElement::Way(rect_way(id, xs.0, zs.0, xs.1, zs.1, &[(kind, "yes")]))
+        };
+        let elements = [
+            way(8, (5, 12), (0, 5), "building"),
+            way(9, (0, 5), (5, 12), "building:part"),
+            // Drawn over whole, it is no neighbour.
+            way(10, (1, 4), (1, 4), "building"),
+        ];
+        let bbox = XZBBox::rect_from_min_max(x0 - 9, z0 - 9, x0 + 20, z0 + 20).unwrap();
+        let after = |standing: &dyn Fn(&(&'static str, u64)) -> bool| {
+            let mut editor =
+                WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+            let base = editor.get_ground_level(x0, z0) + 1;
+            let walls = [(5, 2), (2, 5), (1, 2)];
+            for (x, z) in walls {
+                for y in 0..4 {
+                    editor.set_block_absolute(BRICK, x0 + x, base + y, z0 + z, None, None);
+                }
+            }
+            let kept = landmarks.neighbours_kept(&elements, &args, standing);
+            landmarks.place(&mut editor, &args, &[0], &kept);
+            walls.map(|(x, z)| {
+                let at = |y| editor.get_block_absolute(x0 + x, base + y, z0 + z);
+                [at(0), at(1), at(2), at(3)]
+            })
+        };
+        let (brick, stone, planks) = (Some(BRICK), Some(STONE), Some(OAK_PLANKS));
+        let cut = [stone, None, None, None];
+        assert_eq!(
+            after(&|_| true),
+            [
+                [stone, planks, brick, brick],
+                [stone, brick, brick, brick],
+                cut
+            ]
+        );
+        // One that is replaced as well, or that another model stands for, has no wall to keep.
+        assert_eq!(after(&|_| false), [[stone, planks, None, None], cut, cut]);
     }
 
     // Only placed drawings are kept, each file once, within a bound.
@@ -5601,7 +5724,7 @@ mod tests {
         let mut editor =
             WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
         let base = editor.get_ground_level(x0, z0) + 1;
-        place_one(&mut editor, &args, &landmarks.placements[0]);
+        place_one(&mut editor, &args, &landmarks.placements[0], None);
         // A quarter turn on: x runs south.
         let block = editor.get_block_absolute(x0, base, z0 + 1).unwrap();
         assert!(block.beyond_table());

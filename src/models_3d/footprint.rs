@@ -252,6 +252,45 @@ impl Grounds {
     }
 }
 
+/// The columns a building stands in: those its walls run through and those they enclose.
+pub(crate) struct Standing {
+    walls: HashSet<(i32, i32)>,
+    area: Area,
+}
+
+impl Standing {
+    /// `None` when its outline is not known whole.
+    pub fn of(element: &ProcessedElement) -> Option<Self> {
+        let (outers, inners) = rings_of(element)?;
+        let area = Area::of(&outers, &inners)?;
+        let mut walls = HashSet::new();
+        for ring in outers.iter().chain(&inners) {
+            for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                let [a, b] = [a, b].map(|p| (p[0] as i32, p[1] as i32));
+                let line = crate::bresenham::bresenham_line(a.0, 0, a.1, b.0, 0, b.1);
+                walls.extend(line.into_iter().map(|(x, _, z)| (x, z)));
+            }
+        }
+        Some(Self { walls, area })
+    }
+
+    /// Its part of the columns `drawn` where it goes on beside them: its walls and the two
+    /// columns behind, none of them where most of it is drawn over.
+    pub fn beside(&self, drawn: &HashSet<(i32, i32)>) -> Vec<(i32, i32)> {
+        let inside = |(x, z): (i32, i32)| self.area.holds(f64::from(x) + 0.5, z);
+        let own = |c: &(i32, i32)| self.walls.contains(c) || inside(*c);
+        let hit: Vec<(i32, i32)> = drawn.iter().copied().filter(own).collect();
+        if 2.0 * hit.len() as f64 >= self.area.size {
+            return Vec::new();
+        }
+        let goes_on = |&(x, z): &(i32, i32)| {
+            let mut near = (-2..=2).flat_map(|dx| (-2..=2).map(move |dz| (x + dx, z + dz)));
+            near.any(|c| !drawn.contains(&c) && inside(c))
+        };
+        hit.into_iter().filter(goes_on).collect()
+    }
+}
+
 /// The ground of an element a model replaces.
 pub(crate) struct Footprint {
     bbox: Bbox,
@@ -426,6 +465,28 @@ pub(crate) mod tests {
             ring(7, &[(10, 30), (37, 30), (37, 37), (10, 37)], HOUSE),
             ring(8, &off_by_area, HOUSE),
         ]
+    }
+
+    #[test]
+    fn a_building_goes_on_beside_a_drawing_by_its_walls_and_the_columns_behind() {
+        let drawn: HashSet<(i32, i32)> = (0..=20)
+            .flat_map(|x| (0..=20).map(move |z| (x, z)))
+            .collect();
+        let beside = |x0: i32, x1: i32| {
+            let corners = [(x0, 0), (x1, 0), (x1, 20), (x0, 20)];
+            let mut cells = Standing::of(&ring(1, &corners, HOUSE))
+                .unwrap()
+                .beside(&drawn);
+            cells.sort_unstable();
+            cells
+        };
+        // Wall on wall, then one the drawing reaches 5 blocks into: two of them stay.
+        let column = |x: i32| (0..=20).map(move |z| (x, z));
+        assert_eq!(beside(20, 60), column(20).collect::<Vec<_>>());
+        let reached = beside(15, 60);
+        assert_eq!(reached, column(19).chain(column(20)).collect::<Vec<_>>());
+        assert!(beside(21, 60).is_empty(), "it does not touch");
+        assert!(beside(4, 22).is_empty(), "it is drawn over");
     }
 
     #[test]
