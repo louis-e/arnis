@@ -351,12 +351,13 @@ fn painted_pool(
     }
 }
 
-/// A parapet's coping; on a painted house plain grey flashing, never a coloured ring.
-pub(super) fn coping(config: &BuildingConfig) -> Block {
+/// The coping on a parapet's top course; on a painted house plain grey flashing, never a
+/// coloured ring.
+pub(super) fn coping(config: &BuildingConfig, course: Block) -> Option<Block> {
     if config.row.is_some_and(|k| k.painted) {
-        SMOOTH_STONE_SLAB
+        Some(SMOOTH_STONE_SLAB)
     } else {
-        rooftops::coping_for(config.wall_block, config.accent_block, config.style_seed)
+        rooftops::coping_for(course, config.accent_block, config.style_seed)
     }
 }
 

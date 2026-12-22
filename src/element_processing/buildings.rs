@@ -13934,31 +13934,6 @@ fn fanlight_fits(config: &BuildingConfig) -> bool {
         )
 }
 
-/// The slab of a wall's own colour, where there is one.
-fn own_colour_slab(wall: Block) -> Option<Block> {
-    Some(match wall {
-        WHITE_CONCRETE | CALCITE | QUARTZ_BLOCK | QUARTZ_BRICKS | SMOOTH_QUARTZ | MUSHROOM_STEM => {
-            SMOOTH_QUARTZ_SLAB
-        }
-        SANDSTONE | SMOOTH_SANDSTONE | CUT_SANDSTONE => SMOOTH_SANDSTONE_SLAB,
-        BRICK => BRICK_SLAB,
-        MUD_BRICKS => MUD_BRICK_SLAB,
-        STONE_BRICKS => STONE_BRICK_SLAB,
-        SMOOTH_STONE | LIGHT_GRAY_CONCRETE => SMOOTH_STONE_SLAB,
-        ANDESITE => ANDESITE_SLAB,
-        POLISHED_ANDESITE => POLISHED_ANDESITE_SLAB,
-        DIORITE | POLISHED_DIORITE => POLISHED_DIORITE_SLAB,
-        GRANITE | POLISHED_GRANITE => POLISHED_GRANITE_SLAB,
-        END_STONE_BRICKS => END_STONE_BRICK_SLAB,
-        COBBLESTONE => COBBLESTONE_SLAB,
-        POLISHED_BLACKSTONE | POLISHED_BLACKSTONE_BRICKS => POLISHED_BLACKSTONE_SLAB,
-        OAK_PLANKS => OAK_SLAB,
-        SPRUCE_PLANKS => SPRUCE_SLAB,
-        DARK_OAK_PLANKS => DARK_OAK_SLAB,
-        _ => return None,
-    })
-}
-
 /// Categories whose roof aesthetic (pitched / domed / glass) doesn't fit a parapet.
 #[inline]
 fn flat_parapet_excluded(category: BuildingCategory) -> bool {
@@ -20338,6 +20313,9 @@ pub fn generate_buildings(
         category, dressed, roof_ctx, wall_block, trim_block, group_seed,
     );
 
+    // A parapet makes a turret of a kiosk, a pump house or a hut.
+    let small_box = f64::from(effective_building_height) <= 5.0 * scale_factor
+        && (cached_footprint_size as f64) < 70.0 * scale_factor * scale_factor;
     // An old town front of three storeys or more over a plain ground floor stands on a base storey.
     let base_storey = dressed
         && !house_typology
@@ -20415,14 +20393,15 @@ pub fn generate_buildings(
         wall_depth_style: style.wall_depth_style,
         has_parapet: !plain_edge
             && (style.has_parapet
-                || flat_parapet_for(
-                    group_seed,
-                    style.roof_type,
-                    effective_building_height,
-                    category,
-                    condition,
-                    roof_ctx.region,
-                )),
+                || (!small_box
+                    && flat_parapet_for(
+                        group_seed,
+                        style.roof_type,
+                        effective_building_height,
+                        category,
+                        condition,
+                        roof_ctx.region,
+                    ))),
         condition,
         element_id: element.id,
         style_seed: group_seed,
@@ -21760,8 +21739,8 @@ fn is_residential_type(building_type: &str) -> bool {
 /// What tops a parapet course.
 #[derive(Clone, Copy)]
 enum ParapetCap {
-    /// A coping slab.
-    Coping(Block),
+    /// A slab in the course's own stone, where it comes in one.
+    Coping,
     /// A steel railing, where people use the roof.
     Railing,
 }
@@ -21809,12 +21788,6 @@ fn generate_parapet(
     let course_y = surface_y + 1;
     // Modern towers cap the parapet in their accent band's stone.
     let modern = config.category == BuildingCategory::ModernSkyscraper;
-    let cap = match cap {
-        ParapetCap::Coping(_) if modern => {
-            ParapetCap::Coping(get_slab_block_for_material(config.accent_block))
-        }
-        cap => cap,
-    };
     for &(x, z) in cells {
         if dist.get(x, z) != 0 {
             continue;
@@ -21829,14 +21802,24 @@ fn generate_parapet(
             continue;
         }
         match cap {
-            ParapetCap::Coping(slab) => editor.set_block_with_properties_absolute(
-                rooftops::bottom_slab(slab),
-                x,
-                course_y + 1,
-                z,
-                Some(&[AIR]),
-                None,
-            ),
+            ParapetCap::Coping => {
+                let under = editor.get_block_absolute(x, course_y, z).unwrap_or(course);
+                let slab = if modern {
+                    Some(get_slab_block_for_material(config.accent_block))
+                } else {
+                    row_houses::coping(config, under)
+                };
+                if let Some(slab) = slab {
+                    editor.set_block_with_properties_absolute(
+                        rooftops::bottom_slab(slab),
+                        x,
+                        course_y + 1,
+                        z,
+                        Some(&[AIR]),
+                        None,
+                    );
+                }
+            }
             ParapetCap::Railing => crate::element_processing::connected_blocks::place_connected(
                 editor,
                 IRON_BARS,
@@ -21871,33 +21854,32 @@ fn generate_flat_roof_edge_variation(
     config: &BuildingConfig,
     cells: &[(i32, i32)],
     facade: &FacadePlan,
-    coping: Block,
 ) {
     if cells.is_empty()
         || matches!(
             config.category,
             BuildingCategory::Shed | BuildingCategory::Greenhouse
         )
+        || !(config.plain_roof_edge
+            || element_rng(config.style_seed ^ 0xED6E_C0B1_0000_0001).random_bool(0.6))
     {
         return;
     }
-    let coping = if config.plain_roof_edge {
-        match own_colour_slab(config.wall_block) {
-            Some(slab) => slab,
-            None => return,
-        }
-    } else if element_rng(config.style_seed ^ 0xED6E_C0B1_0000_0001).random_bool(0.6) {
-        coping
-    } else {
-        return;
-    };
     let dist = roof_edge_distances(cells);
     let curb_y = config.start_y_offset + config.building_height + config.abs_terrain_offset + 2;
-    let curb = rooftops::bottom_slab(coping);
     for &(x, z) in cells {
-        if dist.get(x, z) == 0 && !facade.is_party(x, z) {
+        if dist.get(x, z) != 0 || facade.is_party(x, z) {
+            continue;
+        }
+        let slab = if config.plain_roof_edge {
+            rooftops::own_colour_slab(config.wall_block)
+        } else {
+            let under = editor.get_block_absolute(x, curb_y - 1, z);
+            row_houses::coping(config, under.unwrap_or(config.wall_block))
+        };
+        if let Some(slab) = slab {
             editor.set_block_with_properties_absolute(
-                curb.clone(),
+                rooftops::bottom_slab(slab),
                 x,
                 curb_y,
                 z,
@@ -21980,15 +21962,7 @@ fn fit_out_flat_roof(
     kit: &FlatRoofKit,
     scale_factor: f64,
 ) {
-    let coping = row_houses::coping(config);
-    generate_parapet(
-        editor,
-        element,
-        config,
-        cells,
-        facade,
-        ParapetCap::Coping(coping),
-    );
+    generate_parapet(editor, element, config, cells, facade, ParapetCap::Coping);
     if should_generate_rooftop_equipment(config, RoofType::Flat, category) {
         plant_flat_roof(
             editor,
@@ -22224,12 +22198,11 @@ fn generate_building_roof(
         && kit.residential
         && should_generate_roof_terrace(element, config, style.roof_type);
     if open_flat_roof {
-        let coping = row_houses::coping(config);
         // People walk out onto a terrace, and onto a residential podium.
         let cap = if terrace || (suppress_flat_extras && kit.residential) {
             ParapetCap::Railing
         } else {
-            ParapetCap::Coping(coping)
+            ParapetCap::Coping
         };
         // A crown screen stands where the parapet would.
         let screen = match kit.crown {
@@ -22241,7 +22214,7 @@ fn generate_building_roof(
         } else if config.has_parapet {
             generate_parapet(editor, element, config, roof_area, kit.facade, cap);
         } else if !modeled_part_roof {
-            generate_flat_roof_edge_variation(editor, config, roof_area, kit.facade, coping);
+            generate_flat_roof_edge_variation(editor, config, roof_area, kit.facade);
         }
 
         // A stepped setback crown, unless a planned tower rises from this roof.
@@ -22781,11 +22754,8 @@ fn generate_crown_screen(
     let top = full.start_y_offset + full.building_height;
     let abs = config.abs_terrain_offset;
     let curtain = is_glass_wall(config.wall_block);
-    let coping = rooftops::bottom_slab(rooftops::coping_for(
-        config.wall_block,
-        config.accent_block,
-        config.style_seed,
-    ));
+    let coping = rooftops::coping_for(config.wall_block, config.accent_block, config.style_seed)
+        .map(rooftops::bottom_slab);
     for wc in columns.iter() {
         let col = wc.facade(facade);
         let flat = config.is_flat_column(wc.x, wc.z);
@@ -22814,7 +22784,7 @@ fn generate_crown_screen(
             config.wall_block
         };
         editor.set_block_absolute(line, wc.x, top + 1 + abs, wc.z, None, None);
-        if !col.party {
+        if let Some(coping) = coping.as_ref().filter(|_| !col.party) {
             editor.set_block_with_properties_absolute(
                 coping.clone(),
                 wc.x,
@@ -30337,8 +30307,11 @@ mod style_tests {
             na,
             false
         ));
-        assert_eq!(own_colour_slab(WHITE_CONCRETE), Some(SMOOTH_QUARTZ_SLAB));
-        assert_eq!(own_colour_slab(GLASS), None);
+        assert_eq!(
+            rooftops::own_colour_slab(WHITE_CONCRETE),
+            Some(SMOOTH_QUARTZ_SLAB)
+        );
+        assert_eq!(rooftops::own_colour_slab(GLASS), None);
     }
 
     #[test]
@@ -36189,10 +36162,10 @@ mod facade_integration_tests {
                 let y = editor.highest_block_between(x, 34, -64, 100).unwrap();
                 let cap = editor.get_block_absolute(x, y, 34).unwrap();
                 let below = editor.get_block_absolute(x, y - 1, 34).unwrap();
-                match own_colour_slab(below) {
+                match rooftops::own_colour_slab(below) {
                     Some(slab) if slab == cap => capped += 1,
                     _ => assert!(
-                        own_colour_slab(cap).is_none() && !cap.name().ends_with("_slab"),
+                        rooftops::own_colour_slab(cap).is_none() && !cap.name().ends_with("_slab"),
                         "way {id} x {x}: {} over {}",
                         cap.name(),
                         below.name()
@@ -36242,6 +36215,21 @@ mod facade_integration_tests {
                 !world.iter().any(|(&(_, _, z), &b)| z == 20 && pane(b)),
                 "way {id}: panes in a dressed front"
             );
+        }
+    }
+
+    #[test]
+    fn a_parapet_ends_in_the_stone_of_its_wall() {
+        for (wall, slab) in [
+            (WHITE_CONCRETE, Some(SMOOTH_QUARTZ_SLAB)),
+            (SANDSTONE, Some(SMOOTH_SANDSTONE_SLAB)),
+            (WHITE_TERRACOTTA, None),
+        ] {
+            assert_eq!(rooftops::coping_for(wall, SMOOTH_STONE, 5), slab);
+        }
+        for seed in 0..40 {
+            let slab = rooftops::coping_for(BRICK, SMOOTH_STONE, seed);
+            assert!(matches!(slab, Some(BRICK_SLAB | STONE_BRICK_SLAB)));
         }
     }
 
@@ -37307,10 +37295,13 @@ mod facade_integration_tests {
                 continue;
             }
             screens += 1;
-            // Walls end at 100, under a roof line and a coping.
+            // Walls end at 100, under a roof line and, where the wall's stone has one, a coping.
             for x in x0 + 1..x1 {
                 let top = editor.highest_block_between(x, z0, -64, 300);
-                assert_eq!(top, Some(102), "way {id}: screen top at x {x}");
+                assert!(
+                    matches!(top, Some(101 | 102)),
+                    "way {id}: screen top {top:?} at x {x}"
+                );
             }
             // The plant stands on a deck sunk inside the screen, not above it.
             let mut above = 0;
