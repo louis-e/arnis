@@ -2395,9 +2395,17 @@ fn overture_class_to_osm_building<'a>(subtype: Option<&'a str>, class: Option<&'
             "shed" => return "shed",
             "school" => return "school",
             "hospital" => return "hospital",
-            "church" | "mosque" | "temple" | "synagogue" => return "church",
+            "church" => return "church",
             "hotel" => return "hotel",
-            "farm" | "barn" => return "farm",
+            "agricultural" => return "farm_auxiliary",
+            // Classes named as in OpenStreetMap.
+            "mosque" | "temple" | "synagogue" | "cathedral" | "chapel" | "farm" | "barn"
+            | "farm_auxiliary" | "stable" | "cowshed" | "sty" | "bungalow" | "terrace"
+            | "semidetached_house" | "cabin" | "hut" | "dormitory" | "carport" | "greenhouse"
+            | "glasshouse" | "hangar" | "factory" | "manufacture" | "supermarket" | "kiosk"
+            | "kindergarten" | "college" | "university" | "public" | "civic" | "government"
+            | "sports_hall" | "sports_centre" | "service" | "toilets" | "outbuilding"
+            | "boathouse" | "transformer_tower" => return class,
             _ => {}
         }
     }
@@ -2408,7 +2416,7 @@ fn overture_class_to_osm_building<'a>(subtype: Option<&'a str>, class: Option<&'
             "residential" => return "residential",
             "commercial" => return "commercial",
             "industrial" => return "industrial",
-            "agricultural" => return "farm",
+            "agricultural" => return "farm_auxiliary",
             "civic" | "government" | "education" => return "public",
             "medical" => return "hospital",
             "religious" => return "church",

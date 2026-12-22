@@ -173,6 +173,7 @@ fn filter_tags(mut tags: HashMap<String, String>) -> HashMap<String, String> {
     {
         tags.remove("natural");
     }
+    settle_building_kind(&mut tags);
     // A pool is a basin, not a lake, to everything that reads the tags.
     if crate::element_processing::swimming_pools::is_swimming_pool(&tags) {
         if tags.get("natural").is_some_and(|n| n == "water") {
@@ -181,6 +182,74 @@ fn filter_tags(mut tags: HashMap<String, String>) -> HashMap<String, String> {
         tags.remove("water");
     }
     tags
+}
+
+/// `building` values that say no building stands there, now or yet.
+const NO_BUILDING: [&str; 9] = [
+    "no",
+    "proposed",
+    "planned",
+    "demolished",
+    "razed",
+    "removed",
+    "dismantled",
+    "destroyed",
+    "vacant_lot",
+];
+
+/// Drops a building that is mapped as not there, takes the first of several types, and types a
+/// plain `yes` by a use that fills the whole building.
+fn settle_building_kind(tags: &mut HashMap<String, String>) {
+    for key in ["building", "building:part"] {
+        let Some(value) = tags.get(key) else { continue };
+        let first = value.split(';').next().unwrap_or_default().trim();
+        if NO_BUILDING.iter().any(|n| first.eq_ignore_ascii_case(n)) {
+            tags.remove(key);
+        } else if first.len() != value.len() && !first.is_empty() {
+            let first = first.to_string();
+            tags.insert(key.to_string(), first);
+        }
+    }
+    if tags.get("building").map(String::as_str) == Some("yes")
+        && !tags.contains_key("building:part")
+    {
+        if let Some(kind) = kind_from_use(tags) {
+            tags.insert("building".to_string(), kind.to_string());
+        }
+    }
+}
+
+/// The building type a use mapped on a plain building gives away, where it is one that takes
+/// up a building of its own: a school, not a shop or an office on one of its floors.
+fn kind_from_use(tags: &HashMap<String, String>) -> Option<&'static str> {
+    const USES: [(&str, &[&str], &str); 15] = [
+        ("tourism", &["hotel", "motel", "hostel"], "hotel"),
+        ("amenity", &["school"], "school"),
+        ("amenity", &["kindergarten"], "kindergarten"),
+        ("amenity", &["college"], "college"),
+        ("amenity", &["university"], "university"),
+        ("amenity", &["hospital"], "hospital"),
+        (
+            "shop",
+            &["supermarket", "wholesale", "doityourself", "trade"],
+            "retail",
+        ),
+        ("shop", &["mall", "department_store"], "commercial"),
+        (
+            "leisure",
+            &["sports_hall", "sports_centre", "ice_rink"],
+            "sports_hall",
+        ),
+        ("building:use", &["industrial"], "industrial"),
+        ("building:use", &["hotel"], "hotel"),
+        ("building:use", &["education"], "school"),
+        ("industrial", &["factory", "warehouse"], "industrial"),
+        ("man_made", &["works"], "industrial"),
+        ("power", &["substation"], "service"),
+    ];
+    USES.iter()
+        .find(|(key, values, _)| tags.get(*key).is_some_and(|v| values.contains(&v.as_str())))
+        .map(|&(_, _, kind)| kind)
 }
 
 /// The piste tags each member way of a `route=piste` relation takes where it has none.
@@ -6832,6 +6901,41 @@ mod lifecycle_tests {
         assert_eq!(kept, tags(&[("leisure", "swimming_pool")]));
         let lake = filter_tags(tags(&[("natural", "water"), ("water", "lake")]));
         assert_eq!(lake.len(), 2, "a lake lost its tags");
+    }
+
+    #[test]
+    fn a_building_mapped_as_not_there_is_none() {
+        for value in ["no", "proposed", "demolished", "No"] {
+            let kept = filter_tags(tags(&[("building", value), ("amenity", "parking")]));
+            assert_eq!(kept, tags(&[("amenity", "parking")]), "building={value}");
+        }
+        for value in ["ruins", "construction", "collapsed"] {
+            assert!(filter_tags(tags(&[("building", value)])).contains_key("building"));
+        }
+        let part = filter_tags(tags(&[("building", "hotel"), ("building:part", "no")]));
+        assert_eq!(part, tags(&[("building", "hotel")]));
+    }
+
+    #[test]
+    fn a_plain_building_takes_the_type_of_the_use_that_fills_it() {
+        let kind = |pairs: &[(&str, &str)]| filter_tags(tags(pairs))["building"].clone();
+        assert_eq!(kind(&[("building", "yes"), ("tourism", "hotel")]), "hotel");
+        assert_eq!(
+            kind(&[("building", "yes"), ("amenity", "school")]),
+            "school"
+        );
+        assert_eq!(
+            kind(&[("building", "yes"), ("shop", "supermarket")]),
+            "retail"
+        );
+        // A shop, an office or a museum may be one tenant, and a mapped type stays.
+        assert_eq!(kind(&[("building", "yes"), ("shop", "bakery")]), "yes");
+        assert_eq!(kind(&[("building", "yes"), ("office", "lawyer")]), "yes");
+        assert_eq!(
+            kind(&[("building", "castle"), ("tourism", "hotel")]),
+            "castle"
+        );
+        assert_eq!(kind(&[("building", "office;retail")]), "office");
     }
 
     #[test]

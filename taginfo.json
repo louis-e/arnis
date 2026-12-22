@@ -174,6 +174,11 @@
         },
         {
             "key": "building",
+            "value": "no",
+            "description": "Generates no building, as do proposed, planned, demolished, razed and removed."
+        },
+        {
+            "key": "building",
             "value": "house",
             "description": "Generates a house of one to three storeys when no height is mapped, usually with a pitched roof following regional roof habits and sometimes a chimney."
         },
@@ -2030,6 +2035,11 @@
         {
             "key": "tourism",
             "description": "Used to place information boards and sign posts at tourism=information nodes."
+        },
+        {
+            "key": "tourism",
+            "value": "hotel",
+            "description": "Makes a building=yes a hotel, as amenity=school and hospital, shop=supermarket and other uses that fill a whole building do for theirs."
         },
         {
             "key": "tourism",
