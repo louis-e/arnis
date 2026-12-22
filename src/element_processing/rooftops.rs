@@ -725,11 +725,29 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
         }
     }
 
-    // Skylights down the middle; industrial halls get rows of them.
-    let skylights = if matches!(
+    // A wide low hall is lit by rows of rooflights over its whole floor.
+    let hall = matches!(
         brief.category,
         BuildingCategory::Industrial | BuildingCategory::Warehouse
-    ) {
+    );
+    let rows_of_lights = !brief.green
+        && !brief.residential
+        && brief.height <= brief.scaled(14)
+        && usable as f64 >= if hall { 600.0 } else { 1500.0 } * brief.scale * brief.scale
+        && (hall
+            || matches!(
+                brief.category,
+                BuildingCategory::Commercial | BuildingCategory::Default
+            ))
+        && rng.random_bool(if hall { 0.75 } else { 0.5 });
+    if rows_of_lights {
+        lay_rooflights(editor, deck, brief, along_x, usable);
+    }
+
+    // Skylights down the middle; industrial halls get rows of them.
+    let skylights = if rows_of_lights {
+        0
+    } else if hall {
         count(120.0, 8)
     } else if usable >= 60 && rng.random_bool(0.4 * density.min(1.0)) {
         1 + usize::from(usable >= 200 && rng.random_bool(0.5))
@@ -900,6 +918,41 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
         };
         let height = brief.scaled(if brief.height >= 40 { 5 } else { 3 });
         place_mast(editor, x, y, z, height);
+    }
+}
+
+/// Rooflights in a regular grid over a hall's roof, their long side across it, spaced wider on
+/// a roof that would take more than a hundred.
+fn lay_rooflights(
+    editor: &mut WorldEditor,
+    deck: &mut RoofDeck,
+    brief: &RooftopBrief,
+    along_x: bool,
+    usable: usize,
+) {
+    let (len, wide) = (brief.scaled(7), brief.scaled(3));
+    let (w, d) = if along_x { (wide, len) } else { (len, wide) };
+    let area = f64::from(brief.scaled(9) * brief.scaled(12));
+    let spread = (usable as f64 / area / 100.0).sqrt().max(1.0);
+    let pitch = |v: i32| (f64::from(brief.scaled(v)) * spread).round() as i32;
+    let (px, pz) = if along_x {
+        (pitch(9), pitch(12))
+    } else {
+        (pitch(12), pitch(9))
+    };
+    let (gw, gh) = (deck.grid.width, deck.grid.height);
+    let first = |size: i32, p: i32, own: i32| ((size - own) % p) / 2;
+    let mut x = first(gw, px, w);
+    while x + w <= gw {
+        let mut z = first(gh, pz, d);
+        while z + d <= gh {
+            let at = (deck.grid.min_x + x, deck.grid.min_z + z);
+            if deck.fits(at.0, at.1, w, d, 3) {
+                place_skylight(editor, deck, at, (w, d));
+            }
+            z += pz;
+        }
+        x += px;
     }
 }
 
