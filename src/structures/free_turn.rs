@@ -1,9 +1,14 @@
 //! A drawing turned by any angle: the nearest quarter turn, then whole columns moved by a
 //! three-shear rotation, which gives every column a cell of its own, and the seams closed.
 
+mod parts;
+mod slopes;
+mod steps;
+
 use super::schematic::rotate_drawing_props;
 use crate::landmarks::sturdy_name;
 use fastnbt::Value;
+use parts::Part;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A drawing's filled cells: x, y, z and the state each holds.
@@ -107,6 +112,8 @@ fn rank_of(name: &str) -> u8 {
 struct State {
     name: String,
     props: BTreeMap<String, String>,
+    /// A stair that lies as its slope has it: turned, it is faced anew.
+    follows: bool,
 }
 
 impl State {
@@ -119,6 +126,7 @@ impl State {
                 .filter_map(|kv| kv.split_once('='))
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
+            follows: false,
         }
     }
 
@@ -364,6 +372,7 @@ impl Shear {
     }
 
     /// Three shears, each rounded, so no two columns meet.
+    #[cfg(test)]
     fn cell(&self, (a, b): Column) -> Column {
         let a = a + round(self.slant * f64::from(b));
         let b = b + round(self.sin * f64::from(a));
@@ -381,12 +390,53 @@ fn split(degrees: f64) -> (u8, f64) {
     (quarters.rem_euclid(4.0) as u8, degrees - 90.0 * quarters)
 }
 
-/// `cells` turned clockwise by `degrees` about their origin.
+/// `cells` turned clockwise by `degrees` about their origin, and dressed to look drawn so.
 pub(crate) fn turned(cells: Cells, degrees: f64) -> Cells {
-    moved(cells, degrees)
+    let (mut source, mut palette, shear) = quartered_and_rest(cells, degrees);
+    slopes::mark(&mut source.grid, &mut palette);
+    let image = steps::plan(&source, &shear, &palette);
+    let width = source.grid.width;
+    let [ox, ground, oz] = source.origin;
+    let place = |(x, z): Column| {
+        let (a, b) = image[(x + z * width) as usize];
+        (a + ox, b + oz)
+    };
+    let parts = parts::round_parts(&source.grid, ground, place);
+    let mut moving = Moving::new(source, image, parts, palette);
+    moving.seal(&shear);
+    moving.seal_edges(&shear);
+    moving.close_under_parts();
+    moving.pair_doors();
+    moving.step_doors_out();
+    moving.clear_ways_in();
+    moving.clear_ways_out();
+    moving.lay_slopes(&shear);
+    moving.dress_steps(true);
+    moving.face_slopes(shear.sin, shear.cos);
+    moving.join();
+    moving.cropped()
 }
 
-fn moved(cells: Cells, degrees: f64) -> Cells {
+/// The bare move: whole columns by three rounded shears, sealed, its states joined.
+#[cfg(test)]
+pub(crate) fn moved(cells: Cells, degrees: f64) -> Cells {
+    let (source, palette, shear) = quartered_and_rest(cells, degrees);
+    let [ox, _, oz] = source.origin;
+    let (w, l) = (source.grid.width, source.grid.length);
+    let all = (0..l).flat_map(|z| (0..w).map(move |x| (x, z)));
+    let image = all.map(|(x, z)| shear.cell((x - ox, z - oz))).collect();
+    let mut moving = Moving::new(source, image, Vec::new(), palette);
+    moving.seal(&shear);
+    moving.pair_doors();
+    moving.step_doors_out();
+    moving.clear_ways_in();
+    moving.dress_steps(false);
+    moving.join();
+    moving.cropped()
+}
+
+/// The drawing after its nearest quarter turn, and the shear that is left to do.
+fn quartered_and_rest(cells: Cells, degrees: f64) -> (Source, Palette, Shear) {
     let (quarters, rest) = split(degrees);
     let mut palette = Palette::new();
     let ids: Vec<u16> = cells
@@ -394,17 +444,7 @@ fn moved(cells: Cells, degrees: f64) -> Cells {
         .iter()
         .map(|s| palette.id(State::read(s).turned(quarters)))
         .collect();
-    let source = quartered(&cells, &ids, quarters);
-    drop(cells.voxels);
-    let shear = Shear::new(rest);
-    let mut moving = Moving::new(source, &shear, palette);
-    moving.seal(&shear);
-    moving.pair_doors();
-    moving.step_doors_out();
-    moving.clear_ways_in();
-    moving.dress_steps();
-    moving.join();
-    moving.cropped()
+    (quartered(&cells, &ids, quarters), palette, Shear::new(rest))
 }
 
 struct Source {
@@ -420,7 +460,11 @@ fn quartered(cells: &Cells, ids: &[u16], quarters: u8) -> Source {
         2 => (w - 1 - x, l - 1 - z),
         _ => (z, w - 1 - x),
     };
-    let (width, length) = if quarters % 2 == 0 { (w, l) } else { (l, w) };
+    let (width, length) = if quarters.is_multiple_of(2) {
+        (w, l)
+    } else {
+        (l, w)
+    };
     let mut grid = Grid::new(width, h, length);
     for &(x, y, z, state) in &cells.voxels {
         let (x, z) = turn(x.into(), z.into());
@@ -444,6 +488,10 @@ struct Moving {
     image: Vec<Column>,
     /// Per column of the grid, the column of the source it came from.
     came: Vec<Option<Column>>,
+    /// Per column of the source, the layers of it that moved with a part, and where to.
+    parts: HashMap<Column, Vec<(i32, Column)>>,
+    /// Per cell a part takes in the grid, the column of the source it came from.
+    part_came: HashMap<Cell, Column>,
     palette: Palette,
 }
 
@@ -461,20 +509,27 @@ fn most_common(found: impl Iterator<Item = u16>) -> Option<u16> {
 }
 
 impl Moving {
-    fn new(source: Source, shear: &Shear, palette: Palette) -> Moving {
-        let (w, l) = (source.grid.width, source.grid.length);
+    fn new(source: Source, mut image: Vec<Column>, parts: Vec<Part>, palette: Palette) -> Moving {
+        let (w, height) = (source.grid.width, source.grid.height);
         let [ox, _, oz] = source.origin;
-        let all = (0..l).flat_map(|z| (0..w).map(move |x| (x, z)));
-        let mut image: Vec<Column> = all.map(|(x, z)| shear.cell((x - ox, z - oz))).collect();
+        let part_cells = || {
+            parts.iter().flat_map(|part| {
+                let by = (part.by.0 - ox, part.by.1 - oz);
+                let layers = part.layers.iter();
+                layers.flat_map(move |(y, columns)| {
+                    let to = move |c: &Column| (*y, *c, (c.0 + by.0, c.1 + by.1));
+                    columns.iter().map(to)
+                })
+            })
+        };
         let (mut low, mut high) = (image[0], image[0]);
-        for &(a, b) in &image {
+        for (a, b) in image.iter().copied().chain(part_cells().map(|c| c.2)) {
             low = (low.0.min(a), low.1.min(b));
             high = (high.0.max(a), high.1.max(b));
         }
         // Two columns of air all round, for what the doors move.
         low = (low.0 - 2, low.1 - 2);
-        let size = (high.0 - low.0 + 3, high.1 - low.1 + 3);
-        let mut grid = Grid::new(size.0, source.grid.height, size.1);
+        let mut grid = Grid::new(high.0 - low.0 + 3, height, high.1 - low.1 + 3);
         let mut came = vec![None; grid.columns.len()];
         for (i, to) in image.iter_mut().enumerate() {
             *to = (to.0 - low.0, to.1 - low.1);
@@ -488,14 +543,54 @@ impl Moving {
                 grid.cells.extend_from_slice(column);
             }
         }
+        let mut placed: HashMap<Column, Vec<(i32, Column)>> = HashMap::new();
+        let mut part_came = HashMap::new();
+        for (y, from, _) in part_cells() {
+            let to = image[(from.0 + from.1 * w) as usize];
+            if grid.column(to.0, to.1).is_some() {
+                grid.set((to.0, y, to.1), AIR);
+            }
+        }
+        for (y, from, to) in part_cells() {
+            let to = (to.0 - low.0, to.1 - low.1);
+            let id = source.grid.get((from.0, y, from.1));
+            if id != AIR || grid.column(to.0, to.1).is_some() {
+                grid.set((to.0, y, to.1), id);
+            }
+            placed.entry(from).or_default().push((y, to));
+            part_came.insert((to.0, y, to.1), from);
+        }
         Moving {
             source,
             grid,
             low,
             image,
             came,
+            parts: placed,
+            part_came,
             palette,
         }
+    }
+
+    /// Whether the cell moved with a part that keeps its plan.
+    fn kept_plan(&self, cell: Cell) -> bool {
+        self.part_came.contains_key(&cell)
+    }
+
+    /// Where layer `y` of a source column went.
+    fn image_at(&self, from: Column, y: i32) -> Column {
+        let part = self.parts.get(&from);
+        let there = part.and_then(|layers| layers.iter().find(|l| l.0 == y));
+        there.map_or_else(|| self.image_of(from), |l| l.1)
+    }
+
+    /// The source column whose layer `y` went to `to`.
+    fn came_to(&self, to: Column, y: i32) -> Option<Column> {
+        let part = self.part_came.get(&(to.0, y, to.1)).copied();
+        part.or_else(|| {
+            let from = self.came[self.grid.at(to.0, to.1)?]?;
+            (self.image_at(from, y) == to).then_some(from)
+        })
     }
 
     fn rank(&self, cell: Cell) -> u8 {
@@ -526,24 +621,28 @@ impl Moving {
         for (dx, dz) in [(1, 0), (0, 1)] {
             for &one in &drawn {
                 let two = (one.0 + dx, one.1 + dz);
-                let (from, to) = match self.source.grid.column(two.0, two.1) {
-                    Some(_) => (self.image_of(one), self.image_of(two)),
-                    None => continue,
-                };
-                let (da, db) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
-                if da + db < 2 {
+                if self.source.grid.column(two.0, two.1).is_none() {
                     continue;
                 }
-                let corner = (da, db) == (1, 1);
-                let walk = self.between(shear, one, two);
+                let mut images = (one, one);
+                let mut walk = Vec::new();
                 for y in 0..self.grid.height {
                     let Some(fill) = self.fill(one, two, y) else {
                         continue;
                     };
+                    let (from, to) = (self.image_at(one, y), self.image_at(two, y));
+                    let (da, db) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
+                    if da + db < 2 {
+                        continue;
+                    }
+                    if images != (from, to) {
+                        images = (from, to);
+                        walk = self.between(shear, (one, two), images);
+                    }
                     let at = |c: Column| (c.0, y, c.1);
                     let open =
                         |m: &Moving, c: Column| m.is_free(at(c)) && !kept_free.contains(&at(c));
-                    if corner {
+                    if (da, db) == (1, 1) {
                         // Either corner joins the two; the one off the true line is second best.
                         let other = (from.0 + to.0 - walk[0].0, from.1 + to.1 - walk[0].1);
                         let corners = [walk[0], other];
@@ -565,6 +664,53 @@ impl Moving {
         }
     }
 
+    /// Closes the seams between blocks that met only along an edge in the drawing, across a
+    /// corner or one a layer over the other, where the turn has pulled them apart.
+    fn seal_edges(&mut self, shear: &Shear) {
+        let drawn: Vec<Column> = self.source.grid.drawn().collect();
+        let across = [(1, 1), (1, -1)].map(|way| (way, 0));
+        let over = BESIDE.map(|way| (way, 1));
+        for &one in &drawn {
+            for &((dx, dz), up) in across.iter().chain(&over) {
+                let two = (one.0 + dx, one.1 + dz);
+                if self.source.grid.column(two.0, two.1).is_none() {
+                    continue;
+                }
+                for y in 0..self.grid.height - up {
+                    let rank =
+                        |c: Column, y: i32| self.palette.rank(self.source.grid.get((c.0, y, c.1)));
+                    let (low, high) = (rank(one, y), rank(two, y + up));
+                    if low.min(high) < SHAPED {
+                        continue;
+                    }
+                    let joined = match up {
+                        0 => rank((one.0, two.1), y).max(rank((two.0, one.1), y)) >= DOOR,
+                        _ => rank(one, y + up).max(rank(two, y)) >= DOOR,
+                    };
+                    if joined {
+                        continue;
+                    }
+                    let (from, to) = (self.image_at(one, y), self.image_at(two, y + up));
+                    let (da, db) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
+                    let plain = up == 1 && low.min(high) >= GLASS;
+                    if da.max(db) < 2 && !(plain && da + db == 2) {
+                        continue;
+                    }
+                    let id = match low >= high || up == 1 {
+                        true => self.source.grid.get((one.0, y, one.1)),
+                        false => self.source.grid.get((two.0, y, two.1)),
+                    };
+                    for c in self.between(shear, (one, two), (from, to)) {
+                        let (here, above) = ((c.0, y, c.1), (c.0, y + up, c.1));
+                        if self.rank(above) < DOOR && self.is_free(here) {
+                            self.grid.set(here, id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// What joins two side-by-side source cells that both close: the plainer, never a door.
     fn fill(&self, one: Column, two: Column, y: i32) -> Option<u16> {
         let [a, b] = [one, two].map(|c| self.source.grid.get((c.0, y, c.1)));
@@ -574,8 +720,12 @@ impl Moving {
 
     /// The columns that join the images of two side-by-side source columns, nearest the line
     /// between where the two truly lie.
-    fn between(&self, shear: &Shear, one: Column, two: Column) -> Vec<Column> {
-        let (from, to) = (self.image_of(one), self.image_of(two));
+    fn between(
+        &self,
+        shear: &Shear,
+        (one, two): (Column, Column),
+        (from, to): (Column, Column),
+    ) -> Vec<Column> {
         let [ox, _, oz] = self.source.origin;
         let low = (f64::from(self.low.0), f64::from(self.low.1));
         let truly = |x: f64, z: f64| {
@@ -668,7 +818,7 @@ impl Moving {
                 continue;
             }
             second_leaves.insert(second);
-            let (one, two) = (self.image_of((x, z)), self.image_of(other));
+            let (one, two) = (self.image_at((x, z), y), self.image_at(other, y));
             let want = (one.0 + side.0, one.1 + side.1);
             let layers: Vec<i32> = (0..self.grid.height)
                 .filter(|&y| is_leaf((other.0, y, other.1)))
@@ -738,44 +888,67 @@ impl Moving {
 
     /// A step still before a door goes, and the wall is closed beside the door instead.
     fn clear_ways_in(&mut self) {
-        let doors = self.doors();
-        for door in doors {
-            if !self.is_barred(door) {
-                continue;
-            }
-            let (x, _, z) = door;
-            let across = self.palette.door_side(self.grid.get(door)).0 == 0;
-            let sides = if across {
-                [(1, 0), (-1, 0)]
-            } else {
-                [(0, 1), (0, -1)]
-            };
+        for door in self.doors() {
             let steps: Vec<Cell> = self
                 .way_in(door)
                 .filter(|&c| self.rank(c) >= SHAPED)
                 .collect();
-            let mut plan: Vec<(Cell, u16)> = Vec::new();
-            for &step in &steps {
-                for (dx, dz) in sides {
-                    let beside = (x + dx, step.1, z + dz);
-                    let joins = self.rank((step.0 + dx, step.1, step.2 + dz)) >= DOOR;
-                    if joins && self.rank(beside) < DOOR {
-                        plan.push((beside, self.grid.get(step)));
-                    }
+            self.clear_way(door, &steps);
+        }
+    }
+
+    /// As `clear_ways_in` behind the doors, where the drawing left the way free.
+    fn clear_ways_out(&mut self) {
+        for door in self.doors() {
+            let (x, y, z) = door;
+            let (dx, dz) = self.palette.door_side(self.grid.get(door));
+            let was_free = self.came_to((x, z), y).is_some_and(|(a, b)| {
+                let old = &self.source.grid;
+                let free = |y: i32| self.palette.rank(old.get((a - dx, y, b - dz))) < SHAPED;
+                old.get((a, y, b)) == self.grid.get(door) && free(y) && free(y + 1)
+            });
+            let behind = [(x - dx, y, z - dz), (x - dx, y + 1, z - dz)];
+            let steps: Vec<Cell> = behind
+                .into_iter()
+                .filter(|&c| was_free && self.rank(c) >= SHAPED)
+                .collect();
+            self.clear_way(door, &steps);
+        }
+    }
+
+    /// Takes `steps` from a door's way if the wall stays closed without them.
+    fn clear_way(&mut self, door: Cell, steps: &[Cell]) {
+        if steps.is_empty() {
+            return;
+        }
+        let (x, _, z) = door;
+        let across = self.palette.door_side(self.grid.get(door)).0 == 0;
+        let sides = if across {
+            [(1, 0), (-1, 0)]
+        } else {
+            [(0, 1), (0, -1)]
+        };
+        let mut plan: Vec<(Cell, u16)> = Vec::new();
+        for &step in steps {
+            for (dx, dz) in sides {
+                let beside = (x + dx, step.1, z + dz);
+                let joins = self.rank((step.0 + dx, step.1, step.2 + dz)) >= DOOR;
+                if joins && self.rank(beside) < DOOR {
+                    plan.push((beside, self.grid.get(step)));
                 }
-                plan.push((step, AIR));
             }
-            if plan.iter().any(|&(c, id)| id != AIR && !self.is_free(c)) {
-                continue;
-            }
-            let before: Vec<(Cell, u16)> = plan.iter().map(|p| (p.0, self.grid.get(p.0))).collect();
-            for &(cell, id) in &plan {
+            plan.push((step, AIR));
+        }
+        if plan.iter().any(|&(c, id)| id != AIR && !self.is_free(c)) {
+            return;
+        }
+        let before: Vec<(Cell, u16)> = plan.iter().map(|p| (p.0, self.grid.get(p.0))).collect();
+        for &(cell, id) in &plan {
+            self.grid.set(cell, id);
+        }
+        if !steps.iter().all(|&step| self.still_joined(step)) {
+            for (cell, id) in before {
                 self.grid.set(cell, id);
-            }
-            if !steps.iter().all(|&step| self.still_joined(step)) {
-                for (cell, id) in before {
-                    self.grid.set(cell, id);
-                }
             }
         }
     }
@@ -803,8 +976,9 @@ impl Moving {
     }
 
     /// Where a step bares what the drawing hid: a window's back becomes the wall round it, and
-    /// a run of stairs that ends there turns its corner.
-    fn dress_steps(&mut self) {
+    /// a run of stairs that ends there turns its corner. With `linings` whatever lay hidden
+    /// behind the outer blocks goes the way of the window's back, and stairs on a slope wait.
+    fn dress_steps(&mut self, linings: bool) {
         let is_glassy = |s: &State| {
             let ends = ["_stained_glass", "_pane"];
             ["glass", "iron_bars"].contains(&s.name.as_str())
@@ -812,28 +986,33 @@ impl Moving {
         };
         let glassy: Vec<bool> = self.palette.states.iter().map(is_glassy).collect();
         let (w, l) = (self.source.grid.width, self.source.grid.length);
-        let columns: Vec<(Column, Column)> = (0..w)
-            .flat_map(|x| (0..l).map(move |z| (x, z)))
-            .map(|from| (from, self.image_of(from)))
-            .filter(|&(_, to)| self.grid.column(to.0, to.1).is_some())
-            .collect();
+        let all: Vec<Column> = (0..w).flat_map(|x| (0..l).map(move |z| (x, z))).collect();
         let (mut was_open, mut open) = (Vec::new(), Vec::new());
         let mut todo = Vec::new();
         for y in 0..self.grid.height {
             self.source.grid.open_air(y, &mut was_open, &mut todo);
             self.grid.open_air(y, &mut open, &mut todo);
             let old = &self.source.grid;
+            let columns: Vec<(Column, Column)> = all
+                .iter()
+                .map(|&from| (from, self.image_at(from, y)))
+                .filter(|&(_, (x, z))| self.grid.get((x, y, z)) != AIR)
+                .collect();
             let is_glass = |(x, z): Column| glassy[usize::from(old.get((x, y, z)))];
+            // Beyond the box all is open.
+            let lines = |(x, z): Column| {
+                let inside = (1..w - 1).contains(&x) && (1..l - 1).contains(&z);
+                let full = self.palette.rank(old.get((x, y, z))) == FULL;
+                inside && full && old.get((x, y + 1, z)) != AIR
+            };
             let behind = |(x, z): Column| {
                 old.get((x, y, z)) != AIR
                     && !is_glass((x, z))
-                    && BESIDE.iter().any(|(dx, dz)| is_glass((x + dx, z + dz)))
+                    && (BESIDE.iter().any(|(dx, dz)| is_glass((x + dx, z + dz)))
+                        || linings && lines((x, z)))
                     && !old.beside(&was_open, x, z)
             };
-            let came_from_behind = |c: Column| {
-                let at = self.grid.at(c.0, c.1);
-                at.and_then(|at| self.came[at]).is_some_and(behind)
-            };
+            let came_from_behind = |c: Column| self.came_to(c, y).is_some_and(behind);
             let mut changed: Vec<(Cell, u16)> = Vec::new();
             for &(from, (x, z)) in &columns {
                 let id = self.grid.get((x, y, z));
@@ -860,7 +1039,7 @@ impl Moving {
             for &(from, (x, z)) in &columns {
                 let state = self.palette.state(self.grid.get((x, y, z)));
                 let straight = state.get("shape").unwrap_or("straight") == "straight";
-                if !state.name.ends_with("_stairs") || !straight {
+                if !state.name.ends_with("_stairs") || !straight || state.follows {
                     continue;
                 }
                 let Some(faces) = state.faces().filter(|_| self.grid.beside(&open, x, z)) else {
@@ -887,6 +1066,61 @@ impl Moving {
                 let id = self.palette.id(state);
                 self.grid.set(cell, id);
             }
+        }
+    }
+
+    /// Closes the seam under a part: its walls go down to what they stood on, and what opens
+    /// beside it over the hole it covered is closed with the blocks round that hole.
+    fn close_under_parts(&mut self) {
+        let mut lowest: HashMap<Column, (i32, Column)> = HashMap::new();
+        for (&from, layers) in &self.parts {
+            if let Some(&low) = layers.iter().min_by_key(|l| l.0) {
+                lowest.insert(from, low);
+            }
+        }
+        let mut froms: Vec<(Column, i32, Column)> = lowest
+            .iter()
+            .map(|(&from, &(y, to))| (from, y, to))
+            .collect();
+        froms.sort_unstable();
+        let mut fills: Vec<(Cell, u16)> = Vec::new();
+        let mut bared: Vec<(Cell, u16)> = Vec::new();
+        for &((x, z), y, to) in &froms {
+            let under = self.source.grid.get((x, y - 1, z));
+            let closes = |id: u16| self.palette.rank(id) >= SHAPED;
+            if y < 1 || !closes(self.source.grid.get((x, y, z))) || !closes(under) {
+                continue;
+            }
+            fills.push(((to.0, y - 1, to.1), under));
+        }
+        for &((x, z), y, _) in &froms {
+            let seen = self.image_of((x, z));
+            let covered = self.grid.get((seen.0, y, seen.1)) != AIR;
+            if y < 1 || covered || self.kept_plan((seen.0, y, seen.1)) {
+                continue;
+            }
+            // The roof round it: what lies open to the sky on that layer.
+            let round = (-5..=5).flat_map(|dx| (-5..=5).map(move |dz| (x + dx, z + dz)));
+            let roof = round
+                .filter(|&(x, z)| {
+                    self.source.grid.get((x, y, z)) == AIR && !self.parts.contains_key(&(x, z))
+                })
+                .map(|(x, z)| self.source.grid.get((x, y - 1, z)))
+                .filter(|&id| self.palette.rank(id) == FULL);
+            if let Some(id) = most_common(roof) {
+                let cell = (seen.0, y - 1, seen.1);
+                if self.is_free(cell) || self.rank(cell) == FULL {
+                    bared.push((cell, id));
+                }
+            }
+        }
+        for (cell, id) in fills {
+            if self.is_free(cell) {
+                self.grid.set(cell, id);
+            }
+        }
+        for (cell, id) in bared {
+            self.grid.set(cell, id);
         }
     }
 
@@ -1000,6 +1234,7 @@ fn joined_state(state: &State, sides: [bool; 4]) -> State {
     State {
         name: name.clone(),
         props,
+        follows: false,
     }
 }
 

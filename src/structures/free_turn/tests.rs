@@ -92,3 +92,359 @@ fn write_turned_drawings() {
         std::fs::write(out, test_schem(got.size.map(|s| s as i16), &filled)).unwrap();
     }
 }
+
+const ANGLES: [f64; 12] = [
+    -90.0, -45.1, -30.0, -3.1, 3.1, 10.0, 20.0, 33.7, 44.9, 45.0, 89.0, 135.0,
+];
+const BRICKS: &str = "minecraft:bricks";
+
+/// Cells of `size` about `origin` from places and states.
+fn drawn(size: [i32; 3], origin: [i32; 3], filled: &[(Cell, &str)]) -> Cells {
+    let mut states: Vec<String> = Vec::new();
+    let voxels = filled
+        .iter()
+        .map(|&((x, y, z), state)| {
+            let slot = states.iter().position(|s| s == state).unwrap_or_else(|| {
+                states.push(state.to_string());
+                states.len() - 1
+            });
+            (x as i16, y as i16, z as i16, slot as u16)
+        })
+        .collect();
+    Cells {
+        size,
+        origin,
+        states,
+        voxels,
+    }
+}
+
+/// The walls of a house of `w` by `l`, `h` high.
+fn ring(w: i32, h: i32, l: i32) -> Vec<(Cell, &'static str)> {
+    let all = (0..h).flat_map(|y| (0..w).flat_map(move |x| (0..l).map(move |z| (x, y, z))));
+    all.filter(|&(x, _, z)| x == 0 || z == 0 || x == w - 1 || z == l - 1)
+        .map(|at| (at, BRICKS))
+        .collect()
+}
+
+/// Per layer how many columns of air the open air round the box does not reach.
+fn shut_in(cells: &Cells) -> Vec<usize> {
+    let [w, h, l] = cells.size;
+    let mut grid = Grid::new(w, h, l);
+    for &(x, y, z, s) in &cells.voxels {
+        grid.set((x.into(), y.into(), z.into()), s + 1);
+    }
+    let (mut open, mut todo) = (Vec::new(), Vec::new());
+    (0..h)
+        .map(|y| {
+            grid.open_air(y, &mut open, &mut todo);
+            let all = (0..w).flat_map(|x| (0..l).map(move |z| (x, z)));
+            all.filter(|&(x, z)| {
+                grid.get((x, y, z)) == AIR && grid.at(x, z).is_some_and(|at| !open[at])
+            })
+            .count()
+        })
+        .collect()
+}
+
+fn named<'a>(cells: &'a Cells, part: &'a str) -> impl Iterator<Item = (Cell, State)> + 'a {
+    let voxels = cells.voxels.iter();
+    voxels
+        .map(|&(x, y, z, s)| {
+            let state = State::read(&cells.states[usize::from(s)]);
+            ((x.into(), y.into(), z.into()), state)
+        })
+        .filter(move |(_, state)| state.name.contains(part))
+}
+
+#[test]
+fn every_column_gets_one_cell_of_its_own() {
+    for degrees in ANGLES {
+        let (_, rest) = split(degrees);
+        assert!(rest.abs() <= 45.0, "{degrees}");
+        let shear = Shear::new(rest);
+        let mut taken = HashSet::new();
+        for a in -90..=90 {
+            for b in -90..=90 {
+                assert!(taken.insert(shear.cell((a, b))), "{degrees}: {a} {b}");
+            }
+        }
+    }
+}
+
+// The planned steps move whole rows, so they keep every column as well.
+#[test]
+fn planned_steps_lose_no_column_and_stay_near_the_true_line() {
+    let mut filled = ring(41, 6, 23);
+    filled.retain(|&((x, y, z), _)| !(z == 22 && (2..4).contains(&y) && x % 5 > 2));
+    for x in (0..41).filter(|x| x % 5 > 2) {
+        filled.extend([
+            ((x, 2, 22), "minecraft:glass"),
+            ((x, 3, 22), "minecraft:glass"),
+        ]);
+    }
+    for degrees in ANGLES {
+        let cells = drawn([41, 6, 23], [7, 0, 11], &filled);
+        let (source, palette, shear) = quartered_and_rest(cells, degrees);
+        let image = steps::plan(&source, &shear, &palette);
+        let taken: HashSet<Column> = image.iter().copied().collect();
+        assert_eq!(taken.len(), image.len(), "{degrees}");
+        let (w, [ox, _, oz]) = (source.grid.width, source.origin);
+        for (i, to) in image.iter().enumerate() {
+            let (x, z) = (i as i32 % w, i as i32 / w);
+            let (a, b) = shear.exact(f64::from(x - ox), f64::from(z - oz));
+            let off = (f64::from(to.0) - a).hypot(f64::from(to.1) - b);
+            assert!(off < 2.6, "{degrees}: {off}");
+        }
+    }
+}
+
+#[test]
+fn planned_steps_go_beside_the_windows() {
+    let mut filled = ring(61, 6, 31);
+    filled.retain(|&((x, y, z), _)| !(z == 30 && (1..5).contains(&y) && x % 6 > 3));
+    for x in (0..61).filter(|x| x % 6 > 3) {
+        filled.extend((1..5).map(|y| ((x, y, 30), "minecraft:glass")));
+    }
+    let cut = |degrees: f64, planned: bool| {
+        let cells = drawn([61, 6, 31], [0, 0, 0], &filled);
+        let (source, palette, shear) = quartered_and_rest(cells, degrees);
+        let bare = (0..31).flat_map(|z| (0..61).map(move |x| (x, z)));
+        let image = match planned {
+            true => steps::plan(&source, &shear, &palette),
+            false => bare.map(|c| shear.cell(c)).collect(),
+        };
+        Moving::new(source, image, Vec::new(), palette).cut_openings()
+    };
+    for degrees in [8.0, 14.0, 20.0] {
+        let (bare, planned) = (cut(degrees, false), cut(degrees, true));
+        assert!(planned * 3 <= bare, "{degrees}: {planned} of {bare}");
+    }
+}
+
+#[test]
+fn a_closed_ring_and_a_floor_stay_closed() {
+    for degrees in ANGLES {
+        for turn in [moved, turned] {
+            let cells = drawn([31, 3, 17], [3, 0, 2], &ring(31, 3, 17));
+            let got = turn(cells, degrees);
+            for (y, shut) in shut_in(&got).into_iter().enumerate() {
+                assert!(shut > 350, "{degrees}, layer {y}: {shut}");
+            }
+            let mut floor = ring(25, 2, 19);
+            floor.extend((1..24).flat_map(|x| (1..18).map(move |z| ((x, 0, z), BRICKS))));
+            let got = turn(drawn([25, 2, 19], [0, 0, 0], &floor), degrees);
+            assert_eq!(shut_in(&got)[0], 0, "{degrees}: a hole in the floor");
+        }
+    }
+}
+
+// Glass that meets the wall only across a corner, and a wall a layer over the edge of a ledge.
+#[test]
+fn walls_that_meet_only_along_an_edge_stay_closed() {
+    for degrees in ANGLES {
+        let mut filled = ring(21, 3, 15);
+        filled.retain(|&((x, _, z), _)| !(z == 14 && (6..=14).contains(&x)));
+        filled.extend((0..3).flat_map(|y| (6..=14).map(move |x| ((x, y, 13), "minecraft:glass"))));
+        let got = turned(drawn([21, 3, 15], [0, 0, 0], &filled), degrees);
+        assert!(shut_in(&got).into_iter().all(|n| n > 150), "{degrees}");
+    }
+}
+
+#[test]
+fn a_double_door_stays_a_pair_one_can_walk_through() {
+    let leaf = |half: &str, hinge: &str| {
+        format!("minecraft:oak_door[facing=south,half={half},hinge={hinge},open=false]")
+    };
+    let leaves = [
+        ((7, 0, 8), leaf("lower", "left")),
+        ((7, 1, 8), leaf("upper", "left")),
+        ((8, 0, 8), leaf("lower", "right")),
+        ((8, 1, 8), leaf("upper", "right")),
+    ];
+    let mut filled = ring(15, 4, 9);
+    filled.retain(|(at, _)| leaves.iter().all(|l| l.0 != *at));
+    filled.extend(leaves.iter().map(|(at, s)| (*at, s.as_str())));
+    for degrees in ANGLES {
+        for turn in [moved, turned] {
+            let got = turn(drawn([15, 4, 9], [7, 0, 8], &filled), degrees);
+            let doors: Vec<(Cell, State)> = named(&got, "_door").collect();
+            assert_eq!(doors.len(), 4, "{degrees}");
+            let lower: Vec<&(Cell, State)> = doors.iter().filter(|d| d.1.is_lower_door()).collect();
+            let ((x, _, z), (a, _, b)) = (lower[0].0, lower[1].0);
+            assert_eq!(
+                (x - a).abs() + (z - b).abs(),
+                1,
+                "{degrees}: the leaves came apart"
+            );
+            let solid: HashSet<Cell> = named(&got, "bricks").map(|b| b.0).collect();
+            for ((x, y, z), state) in &doors {
+                let (dx, dz) = SIDES[state.faces().unwrap()].1;
+                assert!(!solid.contains(&(x + dx, *y, z + dz)), "{degrees}: barred");
+            }
+        }
+    }
+}
+
+// Each key the drawings hold, a clockwise quarter turn of it, and what a rest of a turn keeps.
+#[test]
+fn every_kind_of_state_turns_by_its_rule() {
+    for (drawn_as, quarter) in [
+        (
+            "lever[face=floor,facing=north]",
+            "lever[face=floor,facing=east]",
+        ),
+        ("lightning_rod[facing=up]", "lightning_rod[facing=up]"),
+        (
+            "quartz_stairs[facing=west,half=top,shape=outer_left]",
+            "quartz_stairs[facing=north,half=top,shape=outer_left]",
+        ),
+        (
+            "oak_trapdoor[facing=east,half=top,open=true]",
+            "oak_trapdoor[facing=south,half=top,open=true]",
+        ),
+        (
+            "oak_slab[type=top,waterlogged=false]",
+            "oak_slab[type=top,waterlogged=false]",
+        ),
+        (
+            "oak_door[facing=south,half=lower,hinge=left,open=false,powered=false]",
+            "oak_door[facing=west,half=lower,hinge=left,open=false,powered=false]",
+        ),
+        ("quartz_pillar[axis=x]", "quartz_pillar[axis=z]"),
+        ("quartz_pillar[axis=y]", "quartz_pillar[axis=y]"),
+        (
+            "vine[east=true,north=false,south=false,up=true,west=false]",
+            "vine[east=false,north=false,south=true,up=true,west=false]",
+        ),
+        ("rail[shape=north_east]", "rail[shape=south_east]"),
+        ("rail[shape=ascending_north]", "rail[shape=ascending_east]"),
+        ("white_banner[rotation=14]", "white_banner[rotation=2]"),
+        ("redstone_lamp[lit=true]", "redstone_lamp[lit=true]"),
+        ("lantern[hanging=true]", "lantern[hanging=true]"),
+        ("oak_leaves[persistent=true]", "oak_leaves[persistent=true]"),
+    ] {
+        let state = State::read(&format!("minecraft:{drawn_as}"));
+        assert_eq!(state.to_string(), format!("minecraft:{drawn_as}"));
+        assert_eq!(
+            state.clone().turned(1).to_string(),
+            format!("minecraft:{quarter}")
+        );
+        // Standing alone nothing beside it changes it, and under 45 degrees it keeps its quarter.
+        for (degrees, want) in [
+            (20.0, drawn_as),
+            (-44.9, drawn_as),
+            (89.0, quarter),
+            (70.0, quarter),
+        ] {
+            let block = format!("minecraft:{drawn_as}");
+            let got = turned(drawn([1, 1, 1], [0, 0, 0], &[((0, 0, 0), &block)]), degrees);
+            assert_eq!(got.states, [format!("minecraft:{want}")], "{degrees}");
+        }
+    }
+}
+
+#[test]
+fn a_lone_pane_becomes_glass_and_one_in_a_wall_joins_it() {
+    let filled = [
+        ((0, 0, 1), BRICKS),
+        ((1, 0, 1), "minecraft:glass_pane"),
+        ((2, 0, 1), BRICKS),
+        ((6, 0, 1), "minecraft:glass_pane"),
+    ];
+    let got = turned(drawn([7, 1, 3], [0, 0, 0], &filled), 90.0);
+    assert!(got.states.contains(&"minecraft:glass".to_string()));
+    let panes: Vec<(Cell, State)> = named(&got, "_pane").collect();
+    assert_eq!(panes.len(), 1);
+    let joined = |side: &str| panes[0].1.get(side) == Some("true");
+    assert_eq!(
+        ["north", "east", "south", "west"].map(joined),
+        [true, false, true, false]
+    );
+}
+
+// A drum with a cross on it: at any angle the same cells about its axis.
+#[test]
+fn a_round_part_keeps_its_plan() {
+    let mut filled = Vec::new();
+    let disc = |r: i32| {
+        let all = (-r..=r).flat_map(move |x| (-r..=r).map(move |z| (x, z)));
+        all.filter(move |&(x, z)| x * x + z * z <= r * r + 1)
+    };
+    for (y, r) in [(1, 6), (2, 6), (3, 6), (4, 6), (5, 5), (6, 4), (7, 2)] {
+        filled.extend(disc(r).map(|(x, z)| ((x + 20, y, z + 15), "minecraft:gold_block")));
+    }
+    let plan: HashSet<Cell> = filled.iter().map(|f| f.0).collect();
+    for (x, z) in (0..41).flat_map(|x| (0..31).map(move |z| (x, z))) {
+        filled.push(((x, 0, z), BRICKS));
+    }
+    for degrees in [-33.0, 10.0, 20.0, 45.0] {
+        let got = turned(drawn([41, 8, 31], [3, 0, 4], &filled), degrees);
+        let cells: Vec<Cell> = named(&got, "gold").map(|g| g.0).collect();
+        let low = |cells: &[Cell]| {
+            let x = cells.iter().map(|c| c.0).min().unwrap();
+            (x, cells.iter().map(|c| c.2).min().unwrap())
+        };
+        let (from, to) = (low(&plan.iter().copied().collect::<Vec<_>>()), low(&cells));
+        let back: HashSet<Cell> = cells
+            .iter()
+            .map(|c| (c.0 - to.0 + from.0, c.1, c.2 - to.1 + from.1))
+            .collect();
+        assert!(back == plan, "{degrees}");
+    }
+}
+
+// A roof two blocks up per column: turned, its tops lie within a block of the true slope.
+#[test]
+fn a_slope_is_laid_on_its_true_plane() {
+    let mut filled = Vec::new();
+    for (x, z) in (0..40).flat_map(|x| (0..20).map(move |z| (x, z))) {
+        filled.extend((0..3).map(|y| ((x, 2 * z + y, z), "minecraft:clay")));
+        filled.push(((x, 0, z), BRICKS));
+    }
+    for degrees in [-33.0f64, 10.0, 20.0, 45.0] {
+        let got = turned(drawn([40, 42, 20], [0, 0, 0], &filled), degrees);
+        let mut tops: HashMap<Column, i32> = HashMap::new();
+        for ((x, y, z), _) in named(&got, "clay") {
+            let top = tops
+                .entry((x - got.origin[0], z - got.origin[2]))
+                .or_insert(y);
+            *top = (*top).max(y);
+        }
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        // Past the eaves, the ridge and the sides there is no slope to go by.
+        let on = |c: &Column| {
+            let (a, b) = (f64::from(c.0), f64::from(c.1));
+            let (x, z) = (a * cos + b * sin, b * cos - a * sin);
+            (3.0..36.0).contains(&x) && (3.0..16.0).contains(&z)
+        };
+        let mut plane: Vec<f64> = tops
+            .iter()
+            .filter(|t| on(t.0))
+            .map(|(&(a, b), &y)| f64::from(y) - 2.0 * (f64::from(b) * cos - f64::from(a) * sin))
+            .collect();
+        plane.sort_by(f64::total_cmp);
+        let (low, high) = (plane[plane.len() / 20], plane[plane.len() * 19 / 20]);
+        assert!(high - low <= 1.1, "{degrees}: {low} to {high}");
+    }
+}
+
+#[test]
+fn a_cornice_turns_its_corners_with_the_wall() {
+    let stairs = "minecraft:quartz_stairs[facing=north,half=top,shape=straight]";
+    let mut filled = Vec::new();
+    for x in 0..30 {
+        filled.extend([
+            ((x, 0, 0), BRICKS),
+            ((x, 1, 0), BRICKS),
+            ((x, 1, 1), stairs),
+        ]);
+    }
+    let got = turned(drawn([30, 2, 2], [0, 0, 0], &filled), 20.0);
+    let shapes: HashSet<String> = named(&got, "stairs")
+        .map(|(_, s)| s.get("shape").unwrap_or_default().to_string())
+        .collect();
+    for part in ["straight", "outer", "inner"] {
+        assert!(shapes.iter().any(|s| s.starts_with(part)), "{shapes:?}");
+    }
+}
