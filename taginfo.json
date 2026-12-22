@@ -205,12 +205,12 @@
         {
             "key": "building",
             "value": "residential",
-            "description": "Generates a residential building of three to six storeys when no height is mapped, with a pitched or flat roof following regional and era habits."
+            "description": "Generates a residential building, on a small footprint a house of one to three storeys, else a block of three to six when no height is mapped, with a pitched or flat roof following regional and era habits."
         },
         {
             "key": "building",
             "value": "apartments",
-            "description": "Generates a residential block of three to six storeys when no height is mapped, with a flat, hipped, gabled or mansard roof depending on size, era and region."
+            "description": "Generates a residential block of three to six storeys when no height is mapped, fewer on a very small footprint, with a flat, hipped, gabled or mansard roof depending on size, era and region."
         },
         {
             "key": "building",
@@ -220,7 +220,7 @@
         {
             "key": "building",
             "value": "farm",
-            "description": "Generates a farmhouse in the plain farm building style, with a house's height and a home interior."
+            "description": "Generates a farmhouse like building=house, with a home interior."
         },
         {
             "key": "building",

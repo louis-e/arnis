@@ -1151,6 +1151,36 @@ fn rail_hall_type(building_type: &str) -> bool {
     )
 }
 
+/// Small buildings of one low storey: utilities, conveniences, huts and boxes.
+fn is_utility_building(building_type: &str) -> bool {
+    matches!(
+        building_type,
+        "service"
+            | "substation"
+            | "transformer"
+            | "electricity"
+            | "power"
+            | "pumping_station"
+            | "ventilation_shaft"
+            | "toilets"
+            | "container"
+            | "containers"
+            | "guardhouse"
+            | "security_booth"
+            | "outbuilding"
+            | "allotment_house"
+            | "summer_house"
+            | "beach_hut"
+            | "conservatory"
+            | "boathouse"
+            | "sauna"
+            | "tent"
+            | "waste_disposal"
+            | "parking_entrance"
+            | "elevator"
+    )
+}
+
 /// Smallest footprint, in cells, that gets an interior.
 const MIN_INTERIOR_CELLS: usize = 24;
 
@@ -2319,7 +2349,7 @@ pub enum BuildingCategory {
     // Residential types
     Residential, // Generic residential (apartments, etc.)
     House,       // Single-family homes
-    Farm,        // Farmhouses and agricultural dwellings
+    Farm,        // Barns, stables and other farm buildings
 
     // Commercial types
     Commercial, // Shops, retail, supermarkets
@@ -2357,6 +2387,14 @@ pub(crate) fn is_religious_type(building_type: &str) -> bool {
     matches!(
         building_type,
         "religious" | "church" | "cathedral" | "chapel" | "mosque" | "synagogue" | "temple"
+    )
+}
+
+/// Working buildings of a farm, no homes.
+fn is_farm_building(building_type: &str) -> bool {
+    matches!(
+        building_type,
+        "farm_auxiliary" | "barn" | "stable" | "cowshed" | "sty" | "sheepfold"
     )
 }
 
@@ -2553,16 +2591,17 @@ impl BuildingCategory {
     pub(crate) fn from_building_type(building_type: &str) -> Self {
         match building_type {
             // Single-family homes
-            "house" | "detached" | "semidetached_house" | "terrace" | "bungalow" | "villa"
-            | "cabin" | "hut" => BuildingCategory::House,
+            "house" | "detached" | "semidetached_house" | "terrace" | "townhouse" | "bungalow"
+            | "villa" | "cabin" | "hut" => BuildingCategory::House,
+
+            // The farmhouse; the buildings round its yard have types of their own.
+            "farm" => BuildingCategory::House,
 
             // Multi-family residential
             "residential" | "apartments" | "dormitory" => BuildingCategory::Residential,
 
-            // Farm and agricultural
-            "farm" | "farm_auxiliary" | "barn" | "stable" | "cowshed" | "sty" | "sheepfold" => {
-                BuildingCategory::Farm
-            }
+            // Barns and stables
+            t if is_farm_building(t) => BuildingCategory::Farm,
 
             // Commercial/retail
             "commercial" | "retail" | "supermarket" | "kiosk" | "shop" => {
@@ -5351,8 +5390,18 @@ pub(crate) fn is_underground_building(tags: &HashMap<String, String>) -> bool {
         }
     }
 
-    // Check building:levels:underground, if this is the only levels tag, it's underground
-    tags.contains_key("building:levels:underground") && !tags.contains_key("building:levels")
+    // With underground levels as its only measure a plain building or garage is underground. A
+    // shop or a house, or anything with a height or a roof mapped, just has a cellar.
+    tags.contains_key("building:levels:underground")
+        && !tags.contains_key("building:levels")
+        && !tags.contains_key("height")
+        && !tags.keys().any(|k| k.starts_with("roof:"))
+        && matches!(
+            tags.get("building")
+                .or_else(|| tags.get("building:part"))
+                .map(String::as_str),
+            None | Some("yes" | "garage" | "garages" | "parking" | "bunker" | "service")
+        )
 }
 
 /// Calculates the starting Y offset based on terrain and min_level
@@ -8264,6 +8313,10 @@ fn infer_building_height(
         "house" | "detached" | "villa" | "farm" => (false, &[(1, 25), (2, 55), (3, 20)]),
         "semidetached_house" => (false, &[(2, 70), (3, 30)]),
         "terrace" => (false, &[(2, 50), (3, 40), (4, 10)]),
+        // On a house's footprint `residential` is a house or a small block of flats.
+        "residential" if area_m2 < 150 => (false, &[(1, 10), (2, 60), (3, 30)]),
+        "residential" if area_m2 < 350 => (false, &[(2, 50), (3, 40), (4, 10)]),
+        "apartments" if area_m2 < 150 => (false, &[(2, 35), (3, 45), (4, 20)]),
         "apartments" | "residential" | "dormitory" => {
             (false, &[(3, 30), (4, 30), (5, 25), (6, 15)])
         }
@@ -8284,9 +8337,13 @@ fn infer_building_height(
         "church" | "chapel" | "mosque" | "synagogue" | "temple" | "religious" => {
             (true, &[(10, 50), (12, 30), (14, 20)])
         }
-        "industrial" | "warehouse" | "hangar" | "barn" | "stable" => {
-            (true, &[(5, 20), (7, 50), (9, 30)])
-        }
+        // A small stable or shelter in the yard, else a barn.
+        t if is_farm_building(t) && area_m2 < 100 => (true, &[(3, 40), (4, 60)]),
+        t if is_farm_building(t) => (true, &[(5, 40), (6, 35), (7, 25)]),
+        "industrial" | "warehouse" | "hangar" => (true, &[(5, 20), (7, 50), (9, 30)]),
+        "transformer_tower" => (true, &[(8, 50), (10, 50)]),
+        // Pump houses, substations, huts of a guard or a garden plot: one low room.
+        t if is_utility_building(t) && area_m2 < 150 => (true, &[(3, 70), (4, 30)]),
         "garage" | "garages" | "carport" | "shed" | "hut" => (true, &[(3, 100)]),
         // A garden glasshouse, else a commercial one about 6.5 m to the gutter.
         "greenhouse" | "glasshouse" if area_m2 < 200 => (true, &[(3, 100)]),
@@ -22992,8 +23049,8 @@ struct Home<F: FnOnce() -> bool> {
 /// use mapped on it that stands on residential land or is the size of a house. A part is
 /// one where its building is housing or it is mapped as a home itself. A footprint only
 /// Overture knows is one where Overture calls it a house or flats, or a plain one of a
-/// house's size on residential land: its classes are coarse, a barn comes as a farm. Nothing
-/// with a shop, office, restaurant or other use mapped on it is.
+/// house's size on residential land. Nothing with a shop, office, restaurant or other use mapped
+/// on it is.
 fn is_home(
     category: BuildingCategory,
     tags: &HashMap<String, String>,
@@ -23038,7 +23095,6 @@ fn is_home(
     }
     match category {
         BuildingCategory::House | BuildingCategory::Residential => true,
-        BuildingCategory::Farm => building == "farm",
         BuildingCategory::Historic => building == "farm" || mapped_home,
         BuildingCategory::Default => {
             !NOT_HOMES.contains(&building)
@@ -28004,6 +28060,7 @@ fn generate_bridge(
 #[cfg(test)]
 mod height_tests {
     use super::*;
+    use crate::element_processing::building_test_support::tag_map;
 
     fn ring(points: &[(i32, i32)]) -> Vec<ProcessedNode> {
         let mut nodes: Vec<ProcessedNode> = points
@@ -28110,6 +28167,57 @@ mod height_tests {
             ..RoofContext::default()
         };
         european_default_roof(&way, "apartments", era, 18, 300, seed, ctx)
+    }
+
+    // Storeys guessed for a building of `area` m2, the mean over many seeds.
+    fn mean_guess(kind: &str, area: usize) -> f64 {
+        let tags = tag_map(&[("building", kind)]);
+        let sum: f64 = (0..400u64)
+            .map(
+                |seed| match infer_building_height(kind, &tags, area, 1.0, seed) {
+                    InferredHeight::Levels(l) => l,
+                    InferredHeight::HallBlocks(b) => f64::from(b) / 3.0,
+                },
+            )
+            .sum();
+        sum / 400.0
+    }
+
+    #[test]
+    fn homes_on_a_house_plot_are_no_blocks_of_flats() {
+        assert!((1.8..2.6).contains(&mean_guess("residential", 120)));
+        assert!((2.2..3.0).contains(&mean_guess("residential", 250)));
+        assert!(mean_guess("residential", 600) > 3.8);
+        assert!(mean_guess("apartments", 400) > 3.8);
+        // A pump house and a barn have no storeys to speak of.
+        assert!(mean_guess("service", 60) <= 4.0 / 3.0);
+        assert!(mean_guess("farm_auxiliary", 60) <= 4.0 / 3.0);
+        assert!(mean_guess("barn", 300) <= 7.0 / 3.0);
+        assert!(mean_guess("transformer_tower", 16) > 2.5);
+    }
+
+    #[test]
+    fn a_cellar_alone_does_not_put_a_building_underground() {
+        let cellar = ("building:levels:underground", "1");
+        let below = |pairs: &[(&str, &str)]| is_underground_building(&tag_map(pairs));
+        assert!(below(&[("building", "garages"), cellar]));
+        assert!(below(&[("building", "yes"), cellar]));
+        assert!(!below(&[("building", "retail"), cellar]));
+        assert!(!below(&[("building", "yes"), ("height", "6"), cellar]));
+        assert!(!below(&[
+            ("building", "yes"),
+            ("roof:shape", "flat"),
+            cellar
+        ]));
+    }
+
+    #[test]
+    fn a_farmhouse_is_a_house_and_a_barn_is_not() {
+        use BuildingCategory as C;
+        assert_eq!(C::from_building_type("farm"), C::House);
+        for kind in ["barn", "farm_auxiliary", "stable", "cowshed"] {
+            assert_eq!(C::from_building_type(kind), C::Farm, "{kind}");
+        }
     }
 
     // A European block of eight storeys and more is roofed flat unless a roof is mapped,
@@ -30253,7 +30361,7 @@ mod style_tests {
         for (category, building) in [
             (House, "house"),
             (Residential, "apartments"),
-            (Farm, "farm"),
+            (House, "farm"),
             (Default, "yes"),
             (Default, "static_caravan"),
             (Historic, "house"),
@@ -30369,7 +30477,7 @@ mod style_tests {
         ));
         assert!(!has_garden_grounds(
             Farm,
-            &overture("farm"),
+            &overture("barn"),
             2.0,
             home_on(100.0, true, false)
         ));
