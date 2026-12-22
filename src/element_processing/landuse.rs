@@ -125,7 +125,7 @@ fn landuse_area(
         "farmland" => FARMLAND,
         "construction" => COARSE_DIRT,
         "traffic_island" => STONE_BLOCK_SLAB,
-        "industrial" => STONE,     // Randomized per-block below
+        "industrial" => STONE, // Chosen per block by industrial_ground below
         "military" => GRASS_BLOCK, // Chosen per block by military_ground below
         "railway" => GRAVEL,
         "flowerbed" => DIRT,
@@ -204,7 +204,7 @@ fn landuse_area(
         .then(|| FieldLayout::of_way(args.fields, args.scale, element))
         .flatten();
 
-    let draws_per_cell = matches!(landuse_tag.as_str(), "industrial" | "quarry");
+    let draws_per_cell = landuse_tag == "quarry";
     let plants_here = crate::element_processing::natural::piece_plants_at(args);
     let woods_by_cell = crate::element_processing::natural::woods_by_cell(args);
     // Commercial land and the like are marked from the element list (`garden_areas`).
@@ -236,14 +236,9 @@ fn landuse_area(
         let actual_block = if let Some(p) = &plot {
             p.surface(x, z)
         } else if landuse_tag == "industrial" {
-            // Industrial: primarily stone, with some stone bricks and smooth stone
-            let random_value = rng.random_range(0..100);
-            if random_value < 70 {
-                STONE
-            } else if random_value < 90 {
-                STONE_BRICKS
-            } else {
-                SMOOTH_STONE
+            match industrial_ground(editor, x, z) {
+                Some(block) => block,
+                None => continue,
             }
         } else if is_military {
             match military_ground(editor, climate, x, z, military_rough) {
@@ -586,6 +581,28 @@ fn military_ground(
             })
         }
     }
+}
+
+const SALT_YARD: u32 = 0x9A2D_1D05;
+
+/// Ground of an industrial site: hardstanding with worn and gravelled patches, or None where the
+/// land cover sees green, which draws it.
+fn industrial_ground(editor: &WorldEditor, x: i32, z: i32) -> Option<Block> {
+    use crate::land_cover::{LC_CROPLAND, LC_GRASSLAND, LC_SHRUBLAND, LC_TREE_COVER};
+    if matches!(
+        editor.cover_class(x, z),
+        LC_TREE_COVER | LC_SHRUBLAND | LC_GRASSLAND | LC_CROPLAND
+    ) {
+        return None;
+    }
+    let n = crate::ground_generation::ground_noise(x, z, 9, SALT_YARD);
+    Some(if n < 0.14 {
+        GRAVEL
+    } else if n < 0.42 {
+        ANDESITE
+    } else {
+        STONE
+    })
 }
 
 /// Roads, paved areas and water, which landuse ground must not overwrite. The mask catches
