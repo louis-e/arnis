@@ -71,8 +71,11 @@ pub fn apply_bridge_land_cover_repair(
         ox: 0.0,
         oz: 0.0,
     };
-    // The paving of a square a bridge lands on is no shadow of it.
-    let squares = paved_squares(elements, &map, xzbbox);
+    // A square a bridge lands on keeps its paving, and passes water on to mapped rivers only.
+    let squares = paved_squares(elements, &map, xzbbox)
+        .map(|s| (s, mapped_water_areas(elements, &map, xzbbox)));
+    let on_square = |i: usize| squares.as_ref().is_some_and(|(s, _)| get_bit(s, i));
+    let in_river = |i: usize| squares.as_ref().is_some_and(|(_, r)| get_bit(r, i));
 
     let n = width * height;
     let mut bridge_mask: Vec<u64> = vec![0; n.div_ceil(64)];
@@ -117,14 +120,6 @@ pub fn apply_bridge_land_cover_repair(
         }
     }
 
-    let mut river: Option<Vec<u64>> = None;
-    if let Some(squares) = squares {
-        river = Some(mapped_water_areas(elements, &map, xzbbox));
-        for (b, s) in bridge_mask.iter_mut().zip(&squares) {
-            *b &= !s;
-        }
-        bridge_indices.retain(|&i| get_bit(&bridge_mask, i as usize));
-    }
     if bridge_indices.is_empty() {
         return;
     }
@@ -160,29 +155,6 @@ pub fn apply_bridge_land_cover_repair(
                 water_level.insert(b_idx, level);
                 current.push_back((b_idx, LC_WATER, level));
                 break;
-            }
-        }
-    }
-    // A square left standing on the bank would hand its class to the mapped river beside it.
-    if let Some(river) = river {
-        let mut wave = current.clone();
-        while let Some((idx, cls, level)) = wave.pop_front() {
-            let (x, z) = ((idx as usize % width) as i32, (idx as usize / width) as i32);
-            for (dx, dz) in NEIGHBOURS {
-                let (nx, nz) = (x + dx, z + dz);
-                if nx < 0 || nz < 0 || nx >= width_i32 || nz >= height_i32 {
-                    continue;
-                }
-                let n = nz as usize * width + nx as usize;
-                if !get_bit(&bridge_mask, n) || !get_bit(&river, n) || !water_reachable(n, level) {
-                    continue;
-                }
-                if let Entry::Vacant(e) = assigned.entry(n as u32) {
-                    e.insert(cls);
-                    water_level.insert(n as u32, level);
-                    current.push_back((n as u32, cls, level));
-                    wave.push_back((n as u32, cls, level));
-                }
             }
         }
     }
@@ -234,6 +206,10 @@ pub fn apply_bridge_land_cover_repair(
                 if cls == LC_WATER && !water_reachable(nidx_usize, level) {
                     continue;
                 }
+                let leaves_square = on_square(bi) && !on_square(nidx_usize);
+                if cls == LC_WATER && leaves_square && !in_river(nidx_usize) {
+                    continue;
+                }
                 let nidx = nidx_usize as u32;
                 if let Entry::Vacant(e) = assigned.entry(nidx) {
                     e.insert(cls);
@@ -260,7 +236,7 @@ pub fn apply_bridge_land_cover_repair(
         let x = bi % width;
         let z = bi / width;
         let old_class = land_cover.grid[z][x];
-        if new_class == old_class {
+        if new_class == old_class || on_square(bi) {
             continue;
         }
         land_cover.grid[z][x] = new_class;
