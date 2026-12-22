@@ -1029,10 +1029,9 @@ pub(crate) struct DrawingFile<'a> {
     pub at: (f64, f64),
 }
 
-/// The whole offset beside `at` where `columns` meet fewest of `taken`, the nearest of several.
+/// The whole offset nearest `at`, or of two nearly as near where `columns` meet less of `taken`.
 fn apart(taken: &HashSet<(i32, i32)>, columns: &HashSet<(i32, i32)>, at: (f64, f64)) -> (i32, i32) {
-    // What only a float's last digits keep from a whole number is one.
-    let beside = |v: f64| match (v - v.round()).abs() < 1e-6 {
+    let beside = |v: f64| match (v - v.round()).abs() < 0.4 {
         true => [v.round() as i32; 2],
         false => [v.floor() as i32, v.ceil() as i32],
     };
@@ -1838,9 +1837,9 @@ mod tests {
         let (one, two) = (floor(20, 12), floor(14, 9));
         // Half way it gives way, and what fits wall to wall stays there.
         assert_eq!(apart(&one, &two, (19.45, 1.2)), (20, 1));
-        assert_eq!(apart(&one, &two, (20.4, 1.2)), (20, 1));
-        assert_eq!(apart(&one, &two, (20.0 - 1e-9, 1.0 + 1e-9)), (20, 1));
-        assert_eq!(apart(&one, &two, (-13.4, -0.4)), (-14, 0));
+        assert_eq!(apart(&one, &two, (20.45, 1.2)), (20, 1));
+        assert_eq!(apart(&one, &two, (19.1, 1.2)), (19, 1));
+        assert_eq!(apart(&one, &two, (-13.45, -0.4)), (-14, 0));
         assert_eq!(apart(&HashSet::new(), &one, (0.0, 0.0)), (0, 0));
     }
 

@@ -359,15 +359,41 @@ fn split(degrees: f64) -> (u8, f64) {
 
 /// Drawings that touch turned as one about the first's origin, each given with its offset from it.
 pub(crate) fn turned_together(members: Vec<(Cells, Column)>, degrees: f64) -> Vec<Cells> {
-    let count = members.len();
+    let plans = members
+        .iter()
+        .map(|(cells, at)| Plan::new(cells, *at, degrees));
+    let plans: Vec<Plan> = plans.collect();
     let (cells, owners) = merged(&members);
     drop(members);
-    dressed(cells, degrees, Some(owners), count)
+    dressed(cells, degrees, Some((owners, plans)))
+}
+
+/// Where the columns of one of several drawings go, made from its own cells alone.
+struct Plan {
+    size: Column,
+    /// Its box from the first drawing's origin, after the quarter turn.
+    low: Column,
+    image: Vec<Column>,
+}
+
+impl Plan {
+    fn new(cells: &Cells, (x, z): Column, degrees: f64) -> Plan {
+        let (quarters, rest) = split(degrees);
+        let at = [(x, z), (-z, x), (-x, -z), (z, -x)][usize::from(quarters)];
+        let (mut source, palette, _) = quartered_and_rest(cells, degrees);
+        source.origin[0] -= at.0;
+        source.origin[2] -= at.1;
+        Plan {
+            size: (source.grid.width, source.grid.length),
+            low: (-source.origin[0], -source.origin[2]),
+            image: steps::plan(&source, rest, &palette),
+        }
+    }
 }
 
 /// `cells` turned clockwise by `degrees` about their origin, and dressed to look drawn so.
 pub(crate) fn turned(cells: Cells, degrees: f64) -> Cells {
-    dressed(cells, degrees, None, 1).remove(0)
+    dressed(cells, degrees, None).remove(0)
 }
 
 /// Per column of the merged drawing the member that draws it.
@@ -426,36 +452,36 @@ fn merged(members: &[(Cells, Column)]) -> (Cells, Owners) {
     (cells, owners)
 }
 
-fn dressed(cells: Cells, degrees: f64, owners: Option<Owners>, count: usize) -> Vec<Cells> {
+fn dressed(cells: Cells, degrees: f64, group: Option<(Owners, Vec<Plan>)>) -> Vec<Cells> {
     let box_size = cells.size;
-    let (mut source, mut palette, shear) = quartered_and_rest(cells, degrees);
+    let (mut source, mut palette, shear) = quartered_and_rest(&cells, degrees);
+    drop(cells);
     slopes::mark(&mut source.grid, &mut palette);
     let turn = quarter_of(box_size, split(degrees).0);
-    let owners = owners.map(|owners| -> Owners {
+    let group = group.map(|(owners, plans)| {
         let owners = owners.into_iter().map(|((x, z), i)| (turn(x, z), i));
-        owners.collect()
+        (owners.collect::<Owners>(), plans)
     });
     let rest = split(degrees).1;
-    // Each of several drawings has a plan of its own, all about the one origin.
-    let image = match &owners {
+    let image = match &group {
         None => steps::plan(&source, rest, &palette),
-        Some(owners) => {
-            let members: BTreeSet<u8> = owners.values().copied().collect();
+        Some((owners, plans)) => {
             let mut image: Vec<Column> = (0..source.grid.columns.len() as i32)
                 .map(|i| (i % source.grid.width, i / source.grid.width))
                 .map(|(x, z)| shear.cell((x - source.origin[0], z - source.origin[2])))
                 .collect();
-            for member in members {
-                let own = |c: &Column| owners.get(c) == Some(&member);
-                let (alone, low) = source.only(own);
-                let (w, l) = (alone.grid.width, alone.grid.length);
-                let planned = steps::plan(&alone, rest, &palette);
+            for (member, plan) in (0u8..).zip(plans) {
+                let (w, l) = plan.size;
                 for (x, z) in (0..l).flat_map(|z| (0..w).map(move |x| (x, z))) {
-                    let at = (x + low.0, z + low.1);
+                    let at = (
+                        x + plan.low.0 + source.origin[0],
+                        z + plan.low.1 + source.origin[2],
+                    );
                     // Its open columns too, what is in a court has to know its place.
-                    if own(&at) || !owners.contains_key(&at) {
-                        image[(at.0 + at.1 * source.grid.width) as usize] =
-                            planned[(x + z * w) as usize];
+                    if owners.get(&at).is_none_or(|&owner| owner == member) {
+                        if let Some(at) = source.grid.at(at.0, at.1) {
+                            image[at] = plan.image[(x + z * w) as usize];
+                        }
                     }
                 }
             }
@@ -486,10 +512,10 @@ fn dressed(cells: Cells, degrees: f64, owners: Option<Owners>, count: usize) -> 
     moving.turn_signs(rest);
     moving.join();
     moving.drop_hanging();
-    match owners {
+    match group {
         None => vec![moving.cropped(None)],
-        Some(owners) => moving
-            .shares(&owners, count)
+        Some((owners, plans)) => moving
+            .shares(&owners, plans.len())
             .iter()
             .map(|share| moving.cropped(Some(share)))
             .collect(),
@@ -509,7 +535,7 @@ struct Share {
 /// The bare move: whole columns by three rounded shears, sealed, its states joined.
 #[cfg(test)]
 pub(crate) fn moved(cells: Cells, degrees: f64) -> Cells {
-    let (source, palette, shear) = quartered_and_rest(cells, degrees);
+    let (source, palette, shear) = quartered_and_rest(&cells, degrees);
     let [ox, _, oz] = source.origin;
     let (w, l) = (source.grid.width, source.grid.length);
     let all = (0..l).flat_map(|z| (0..w).map(move |x| (x, z)));
@@ -526,7 +552,7 @@ pub(crate) fn moved(cells: Cells, degrees: f64) -> Cells {
 }
 
 /// The drawing after its nearest quarter turn, and the shear that is left to do.
-fn quartered_and_rest(cells: Cells, degrees: f64) -> (Source, Palette, Shear) {
+fn quartered_and_rest(cells: &Cells, degrees: f64) -> (Source, Palette, Shear) {
     let (quarters, rest) = split(degrees);
     let mut palette = Palette::new();
     // The file lists them in no order, and what is alike is picked by its place.
@@ -536,37 +562,12 @@ fn quartered_and_rest(cells: Cells, degrees: f64) -> (Source, Palette, Shear) {
     for i in order {
         ids[i] = palette.id(State::read(&cells.states[i]).turned(quarters));
     }
-    (quartered(&cells, &ids, quarters), palette, Shear::new(rest))
+    (quartered(cells, &ids, quarters), palette, Shear::new(rest))
 }
 
 struct Source {
     grid: Grid,
     origin: [i32; 3],
-}
-
-impl Source {
-    /// Only the columns `own` holds of, in a box of their own, and where that lies in this one.
-    fn only(&self, own: impl Fn(&Column) -> bool) -> (Source, Column) {
-        let columns: Vec<Column> = self.grid.drawn().filter(own).collect();
-        let xs = || columns.iter().map(|c| c.0);
-        let zs = || columns.iter().map(|c| c.1);
-        let low = (xs().min().unwrap_or(0), zs().min().unwrap_or(0));
-        let high = (xs().max().unwrap_or(0), zs().max().unwrap_or(0));
-        let tops = columns.iter().filter_map(|&(x, z)| self.grid.column(x, z));
-        let top = tops.filter_map(|c| c.iter().rposition(|&id| id != AIR));
-        let height = top.max().map_or(1, |top| top + 1);
-        let mut grid = Grid::new(high.0 - low.0 + 1, height as i32, high.1 - low.1 + 1);
-        for (x, z) in columns {
-            let at = grid.at(x - low.0, z - low.1);
-            if let (Some(at), Some(column)) = (at, self.grid.column(x, z)) {
-                grid.columns[at] = grid.cells.len() as u32;
-                grid.cells.extend_from_slice(&column[..height]);
-            }
-        }
-        let [ox, oy, oz] = self.origin;
-        let origin = [ox - low.0, oy, oz - low.1];
-        (Source { grid, origin }, low)
-    }
 }
 
 /// Where a quarter turn takes a column of a box of `size`.
@@ -846,11 +847,13 @@ impl Moving {
                     continue;
                 };
                 // The placer clears nothing of another's over a column with shared cells.
-                if y > met[&(x, z)] {
-                    shares[usize::from(own)].left.insert((x, y, z));
-                } else {
-                    shares[usize::from(own)].copies.insert((x, y, z));
+                let top = met[&(x, z)];
+                let share = &mut shares[usize::from(own)];
+                if y > top {
+                    share.left.insert((x, y, z));
                 }
+                let marked = (0..=y.min(top)).rev().map(|y| (x, y, z)).find(filled);
+                share.copies.extend(marked);
             }
         }
         for (m, (x, y, z)) in fills {

@@ -211,7 +211,7 @@ fn planned_steps_lose_no_column_and_stay_near_the_true_line() {
     }
     for degrees in ANGLES {
         let cells = drawn([41, 6, 23], [7, 0, 11], &filled);
-        let (source, palette, shear) = quartered_and_rest(cells, degrees);
+        let (source, palette, shear) = quartered_and_rest(&cells, degrees);
         let image = steps::plan(&source, split(degrees).1, &palette);
         let taken: HashSet<Column> = image.iter().copied().collect();
         assert_eq!(taken.len(), image.len(), "{degrees}");
@@ -234,7 +234,7 @@ fn planned_steps_go_beside_the_windows() {
     }
     let cut = |degrees: f64, planned: bool| {
         let cells = drawn([61, 6, 31], [0, 0, 0], &filled);
-        let (source, palette, shear) = quartered_and_rest(cells, degrees);
+        let (source, palette, shear) = quartered_and_rest(&cells, degrees);
         let bare = (0..31).flat_map(|z| (0..61).map(move |x| (x, z)));
         let image = match planned {
             true => steps::plan(&source, split(degrees).1, &palette),
@@ -497,7 +497,7 @@ fn a_drawing_at_an_angle_of_its_own_is_turned_once_from_its_square_plan() {
         filled.push(((a + 50, y, b + 45), state));
     }
     let cells = || drawn([100, 8, 90], [50, 0, 45], &filled);
-    let (source, palette, _) = quartered_and_rest(cells(), 0.0);
+    let (source, palette, _) = quartered_and_rest(&cells(), 0.0);
     // Undone, its walls are the four of a box again.
     let corners = |degrees: f64| {
         let image = steps::plan(&source, degrees, &palette);
@@ -697,6 +697,15 @@ fn a_neighbour_does_not_move_the_steps_of_a_drawing() {
         let alone = by_place(&turned(house(), degrees));
         let both = turned_together(vec![(house(), (0, 0)), (mast(), (60, 40))], degrees);
         assert!(by_place(&both[0]) == alone, "{degrees}");
+        // Nor does one that stands on its corner and is taller.
+        let both = turned_together(vec![(house(), (0, 0)), (mast(), (35, 17))], degrees);
+        let beside = by_place(&both[0]);
+        let same = alone.keys().filter(|at| beside.contains_key(at)).count();
+        assert!(
+            same * 100 >= alone.len() * 98,
+            "{degrees}: {same} of {}",
+            alone.len()
+        );
     }
 }
 
@@ -714,6 +723,35 @@ fn each_of_two_turned_together_is_whole_without_the_other() {
             let shut = shut_in(&cells);
             let whole = shut.iter().filter(|&&n| n * 10 >= room * 8).count();
             assert_eq!(whole, layers as usize, "{degrees}: {shut:?} of {room}");
+        }
+    }
+}
+
+// The placer clears a column to the top of the model but where it is told of a neighbour's.
+#[test]
+fn a_column_two_share_is_marked_in_both() {
+    for degrees in ANGLES.into_iter().filter(|d| d % 90.0 != 0.0) {
+        let low = drawn([20, 4, 12], [2, 0, 3], &ring(20, 4, 12));
+        let tall = drawn([14, 9, 9], [0, 0, 0], &ring(14, 9, 9));
+        let both = turned_together(vec![(low, (0, 0)), (tall, (18, 1))], degrees);
+        let columns = |cells: &Cells, shared: bool| -> HashSet<Column> {
+            let voxels = if shared { &cells.shared } else { &cells.voxels };
+            let at = |v: &(i16, i16, i16, u16)| {
+                (
+                    i32::from(v.0) - cells.origin[0],
+                    i32::from(v.2) - cells.origin[2],
+                )
+            };
+            voxels.iter().map(at).collect()
+        };
+        for (one, two) in [(0, 1), (1, 0)] {
+            let copied = columns(&both[one], true);
+            let own = columns(&both[two], false);
+            let marked = columns(&both[two], true);
+            assert!(
+                copied.intersection(&own).all(|c| marked.contains(c)),
+                "{degrees}"
+            );
         }
     }
 }
