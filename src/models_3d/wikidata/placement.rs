@@ -4,6 +4,7 @@ use crate::args::Args;
 use crate::block_definitions::*;
 use crate::block_palette::closest_blocks;
 use crate::colors::{color_text_to_rgb_tuple, RGBTuple};
+use crate::models_3d::footprint::{hidden_under, Bbox, Footprint};
 use crate::models_3d::voxelize::{
     glb_model_bbox, guarded, voxelize_glb, voxelize_solid_triangles, Work, WorldTransform,
 };
@@ -48,20 +49,6 @@ struct ResolvedLayers {
     blocks: Vec<Vec<Block>>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Bbox {
-    min_x: i32,
-    min_z: i32,
-    max_x: i32,
-    max_z: i32,
-}
-
-impl Bbox {
-    fn contains(&self, x: i32, z: i32) -> bool {
-        x >= self.min_x && x <= self.max_x && z >= self.min_z && z <= self.max_z
-    }
-}
-
 pub struct PrescanResult {
     pub suppressed_ids: HashSet<(&'static str, u64)>,
     placements: Vec<Placement>,
@@ -86,7 +73,7 @@ impl PrescanResult {
 
 struct Candidate {
     placement: Placement,
-    raw_footprint: Option<Bbox>,
+    ground: Option<Footprint>,
     osm_kind: &'static str,
 }
 
@@ -96,6 +83,22 @@ pub fn prescan(
     already_suppressed: &HashSet<(&'static str, u64)>,
     world_rotation: f64,
     args_scale: f64,
+) -> PrescanResult {
+    prescan_with(
+        elements,
+        already_suppressed,
+        world_rotation,
+        args_scale,
+        fetch_model,
+    )
+}
+
+fn prescan_with(
+    elements: &[ProcessedElement],
+    already_suppressed: &HashSet<(&'static str, u64)>,
+    world_rotation: f64,
+    args_scale: f64,
+    fetch: impl Fn(&str) -> Result<Vec<u8>, FetchError> + Sync,
 ) -> PrescanResult {
     let mut candidates: Vec<Candidate> = Vec::new();
 
@@ -114,7 +117,7 @@ pub fn prescan(
         };
 
         // 1-point bbox (node) → no real footprint; fall back to synthetic 16×16.
-        let raw_footprint = osm_bbox(element).filter(|b| b.max_x > b.min_x || b.max_z > b.min_z);
+        let raw_footprint = Bbox::of(element).filter(|b| b.max_x > b.min_x || b.max_z > b.min_z);
         let footprint = raw_footprint.unwrap_or_else(|| Bbox {
             min_x: anchor_x - 8,
             max_x: anchor_x + 8,
@@ -161,7 +164,7 @@ pub fn prescan(
                 osm_height_m,
                 osm_xz_extent_m,
             },
-            raw_footprint,
+            ground: raw_footprint.map(|b| Footprint::of(element, b)),
             osm_kind: element.kind(),
         });
     }
@@ -177,7 +180,7 @@ pub fn prescan(
     };
     let fetched: HashMap<String, Vec<u8>> = unique_urls
         .par_iter()
-        .filter_map(|url| match fetch_model(url) {
+        .filter_map(|url| match fetch(url) {
             Ok(bytes) => Some((url.clone(), bytes)),
             Err(e) => {
                 if matches!(e, FetchError::Failed(_)) {
@@ -194,7 +197,7 @@ pub fn prescan(
 
     let mut suppressed: HashSet<(&'static str, u64)> = HashSet::new();
     let mut placements: Vec<Placement> = Vec::new();
-    let mut footprints: Vec<Bbox> = Vec::new();
+    let mut footprints: Vec<Footprint> = Vec::new();
     for c in candidates {
         let Some(entry) = lookup(&c.placement.qid) else {
             continue;
@@ -203,30 +206,14 @@ pub fn prescan(
             continue;
         }
         suppressed.insert((c.osm_kind, c.placement.osm_id));
-        if let Some(b) = c.raw_footprint {
-            footprints.push(b);
-        }
+        footprints.extend(c.ground);
         placements.push(c.placement);
     }
 
-    if !footprints.is_empty() {
-        for element in elements {
-            let key = (element.kind(), element.id());
-            if suppressed.contains(&key) || already_suppressed.contains(&key) {
-                continue;
-            }
-            let tags = element.tags();
-            if !crate::models_3d::may_be_hidden(tags) {
-                continue;
-            }
-            let Some((cx, cz)) = crate::models_3d::element_anchor(element) else {
-                continue;
-            };
-            if footprints.iter().any(|b| b.contains(cx, cz)) {
-                suppressed.insert(key);
-            }
-        }
-    }
+    let hidden = hidden_under(elements, &footprints, |key| {
+        suppressed.contains(key) || already_suppressed.contains(key)
+    });
+    suppressed.extend(hidden);
 
     PrescanResult {
         suppressed_ids: suppressed,
@@ -908,45 +895,6 @@ fn apply_fit(v: [f32; 3], fit: &ModelFit) -> [f32; 3] {
     out
 }
 
-fn osm_bbox(element: &ProcessedElement) -> Option<Bbox> {
-    if let Some((_, [min_x, min_z, max_x, max_z])) =
-        crate::models_3d::whole_footprint(element.tags())
-    {
-        return Some(Bbox {
-            min_x,
-            min_z,
-            max_x,
-            max_z,
-        });
-    }
-    let mut iter: Box<dyn Iterator<Item = (i32, i32)>> = match element {
-        ProcessedElement::Node(n) => Box::new(std::iter::once((n.x, n.z))),
-        ProcessedElement::Way(w) => Box::new(w.nodes.iter().map(|n| (n.x, n.z))),
-        ProcessedElement::Relation(r) => Box::new(
-            r.members
-                .iter()
-                .flat_map(|m| m.way.nodes.iter().map(|n| (n.x, n.z))),
-        ),
-    };
-    let (x0, z0) = iter.next()?;
-    let mut min_x = x0;
-    let mut max_x = x0;
-    let mut min_z = z0;
-    let mut max_z = z0;
-    for (x, z) in iter {
-        min_x = min_x.min(x);
-        max_x = max_x.max(x);
-        min_z = min_z.min(z);
-        max_z = max_z.max(z);
-    }
-    Some(Bbox {
-        min_x,
-        min_z,
-        max_x,
-        max_z,
-    })
-}
-
 fn parse_direction(raw: &str) -> Option<f64> {
     let s = raw.trim();
     if let Ok(deg) = s.parse::<f64>() {
@@ -1187,5 +1135,17 @@ mod tests {
         assert_eq!(apply_fit([0.0, 0.0, 5.0], &fit), [0.0, 5.0, 0.0]);
         // STL +Y becomes world -Z (handedness preserved)
         assert_eq!(apply_fit([0.0, 3.0, 0.0], &fit), [0.0, 0.0, -3.0]);
+    }
+
+    #[test]
+    fn a_turned_landmark_keeps_its_neighbours() {
+        use crate::models_3d::footprint::tests::{around_turned, ring, TURNED};
+        let mut elements = around_turned();
+        let tags = [("wikidata", "Q35525"), ("building", "yes")];
+        elements.push(ring(1, &TURNED, &tags));
+        let result = prescan_with(&elements, &HashSet::new(), 0.0, 1.0, |_| Ok(Vec::new()));
+        assert_eq!(result.placement_count(), 1);
+        let hidden = [("way", 1), ("way", 2), ("way", 3), ("way", 4)];
+        assert_eq!(result.suppressed_ids, hidden.into());
     }
 }
