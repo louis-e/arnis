@@ -2004,7 +2004,6 @@ pub fn get_stair_block_for_material(material: Block) -> Block {
 
 /// Returns a matching slab block for the given wall material.
 /// Used for floor-level ledges and cornices in building depth features.
-/// Always gives one; `rooftops::own_colour_slab` only where a slab comes in the block's colour.
 pub fn get_slab_block_for_material(material: Block) -> Block {
     match material {
         STONE_BRICKS | CHISELED_STONE_BRICKS | CRACKED_STONE_BRICKS => STONE_BRICK_SLAB,

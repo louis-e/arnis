@@ -351,12 +351,15 @@ fn painted_pool(
     }
 }
 
-/// The coping on a parapet's top course; plain grey flashing on a painted house.
-pub(super) fn coping(config: &BuildingConfig, course: Block) -> Option<Block> {
-    if config.row.is_some_and(|k| k.painted) {
-        Some(SMOOTH_STONE_SLAB)
+/// A parapet's coping: dark felt on a garage, on a painted house plain grey flashing, never a
+/// coloured ring.
+pub(super) fn coping(config: &BuildingConfig) -> Block {
+    if config.category == BuildingCategory::Garage {
+        COBBLED_DEEPSLATE_SLAB
+    } else if config.row.is_some_and(|k| k.painted) {
+        SMOOTH_STONE_SLAB
     } else {
-        rooftops::coping_for(course, config.accent_block, config.style_seed)
+        rooftops::coping_for(config.wall_block, config.accent_block, config.style_seed)
     }
 }
 
