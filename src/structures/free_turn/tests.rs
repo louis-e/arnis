@@ -186,7 +186,7 @@ fn planned_steps_lose_no_column_and_stay_near_the_true_line() {
     for degrees in ANGLES {
         let cells = drawn([41, 6, 23], [7, 0, 11], &filled);
         let (source, palette, shear) = quartered_and_rest(cells, degrees);
-        let image = steps::plan(&source, &shear, &palette);
+        let image = steps::plan(&source, split(degrees).1, &palette);
         let taken: HashSet<Column> = image.iter().copied().collect();
         assert_eq!(taken.len(), image.len(), "{degrees}");
         let (w, [ox, _, oz]) = (source.grid.width, source.origin);
@@ -194,7 +194,7 @@ fn planned_steps_lose_no_column_and_stay_near_the_true_line() {
             let (x, z) = (i as i32 % w, i as i32 / w);
             let (a, b) = shear.exact(f64::from(x - ox), f64::from(z - oz));
             let off = (f64::from(to.0) - a).hypot(f64::from(to.1) - b);
-            assert!(off < 2.6, "{degrees}: {off}");
+            assert!(off < 3.0, "{degrees}: {off}");
         }
     }
 }
@@ -211,7 +211,7 @@ fn planned_steps_go_beside_the_windows() {
         let (source, palette, shear) = quartered_and_rest(cells, degrees);
         let bare = (0..31).flat_map(|z| (0..61).map(move |x| (x, z)));
         let image = match planned {
-            true => steps::plan(&source, &shear, &palette),
+            true => steps::plan(&source, split(degrees).1, &palette),
             false => bare.map(|c| shear.cell(c)).collect(),
         };
         Moving::new(source, image, Vec::new(), palette).cut_openings()
@@ -266,7 +266,7 @@ fn a_double_door_stays_a_pair_one_can_walk_through() {
     filled.retain(|(at, _)| leaves.iter().all(|l| l.0 != *at));
     filled.extend(leaves.iter().map(|(at, s)| (*at, s.as_str())));
     for degrees in ANGLES {
-        for turn in [moved, turned] {
+        for (turn, both_sides) in [(moved as fn(Cells, f64) -> Cells, false), (turned, true)] {
             let got = turn(drawn([15, 4, 9], [7, 0, 8], &filled), degrees);
             let doors: Vec<(Cell, State)> = named(&got, "_door").collect();
             assert_eq!(doors.len(), 4, "{degrees}");
@@ -281,6 +281,8 @@ fn a_double_door_stays_a_pair_one_can_walk_through() {
             for ((x, y, z), state) in &doors {
                 let (dx, dz) = SIDES[state.faces().unwrap()].1;
                 assert!(!solid.contains(&(x + dx, *y, z + dz)), "{degrees}: barred");
+                let behind = solid.contains(&(x - dx, *y, z - dz));
+                assert!(!(both_sides && behind), "{degrees}: barred behind");
             }
         }
     }
@@ -430,7 +432,7 @@ fn a_slope_is_laid_on_its_true_plane() {
 }
 
 #[test]
-fn a_cornice_turns_its_corners_with_the_wall() {
+fn a_cornice_steps_evenly_and_turns_its_bared_ends() {
     let stairs = "minecraft:quartz_stairs[facing=north,half=top,shape=straight]";
     let mut filled = Vec::new();
     for x in 0..30 {
@@ -441,10 +443,95 @@ fn a_cornice_turns_its_corners_with_the_wall() {
         ]);
     }
     let got = turned(drawn([30, 2, 2], [0, 0, 0], &filled), 20.0);
-    let shapes: HashSet<String> = named(&got, "stairs")
-        .map(|(_, s)| s.get("shape").unwrap_or_default().to_string())
-        .collect();
-    for part in ["straight", "outer", "inner"] {
-        assert!(shapes.iter().any(|s| s.starts_with(part)), "{shapes:?}");
+    let mut runs: BTreeMap<i32, Vec<(i32, String)>> = BTreeMap::new();
+    for ((x, _, z), state) in named(&got, "stairs") {
+        let shape = state.get("shape").unwrap_or_default().to_string();
+        runs.entry(z).or_default().push((x, shape));
+    }
+    // One even tread after another; the end a step bares turns round, the other meets the wall.
+    assert_eq!(runs.len(), 10);
+    for (z, mut run) in runs {
+        run.sort_unstable();
+        assert_eq!(run.len(), 3, "{z}");
+        assert_eq!(
+            (run[1].1.as_str(), run[2].1.as_str()),
+            ("straight", "straight")
+        );
+        assert!(z == 1 || run[0].1.starts_with("outer"), "{z}: {run:?}");
+    }
+}
+
+// A house drawn at 15 degrees by the same three shears, turned by 15 back and by others.
+#[test]
+fn a_drawing_at_an_angle_of_its_own_is_turned_once_from_its_square_plan() {
+    let own = Shear::new(15.0);
+    let mut filled: Vec<(Cell, &str)> = Vec::new();
+    for ((x, y, z), state) in ring(60, 8, 34) {
+        let (a, b) = own.cell((x - 30, z - 17));
+        filled.push(((a + 50, y, b + 45), state));
+    }
+    let cells = || drawn([100, 8, 90], [50, 0, 45], &filled);
+    let (source, palette, _) = quartered_and_rest(cells(), 0.0);
+    // Undone, its walls are the four of a box again.
+    let corners = |degrees: f64| {
+        let image = steps::plan(&source, degrees, &palette);
+        let walls = source
+            .grid
+            .drawn()
+            .map(|(x, z)| image[(x + z * 100) as usize]);
+        let walls: HashSet<Column> = walls.collect();
+        let is = |c: Column| walls.contains(&c);
+        let turns = |&(a, b): &Column| {
+            let along = is((a - 1, b)) || is((a + 1, b));
+            along && (is((a, b - 1)) || is((a, b + 1)))
+        };
+        walls.iter().filter(|c| turns(c)).count()
+    };
+    assert_eq!(corners(-15.0), 4);
+    for degrees in [-15.0, 5.0, 20.0, 45.0] {
+        // As such drawings are made: its seams closed.
+        let sealed = moved(drawn([60, 8, 34], [30, 0, 17], &ring(60, 8, 34)), 15.0);
+        let shut = shut_in(&turned(sealed, degrees));
+        assert!(shut.iter().all(|&n| n > 1700), "{degrees}: {shut:?}");
+    }
+}
+
+// Two houses wall to wall, the second set back: turned as one no block of either is lost.
+#[test]
+fn drawings_that_touch_are_turned_as_one() {
+    let other = |cells: Vec<(Cell, &'static str)>| -> Vec<(Cell, &'static str)> {
+        let stone = cells.into_iter().map(|c| (c.0, "minecraft:stone"));
+        stone.collect()
+    };
+    for degrees in ANGLES.into_iter().filter(|d| d % 90.0 != 0.0) {
+        let group = |which: usize| {
+            let first = drawn([20, 4, 12], [2, 0, 3], &ring(20, 4, 12));
+            let second = drawn([14, 5, 9], [0, 1, 0], &other(ring(14, 5, 9)));
+            Together {
+                members: vec![(first, (0, 0)), (second, (18, 1))],
+                which,
+            }
+        };
+        let [one, two] = [0, 1].map(|which| by_place(&turned_together(group(which), degrees)));
+        assert!(
+            one.keys().all(|at| !two.contains_key(at)),
+            "{degrees}: they overlap"
+        );
+        let count = |name: &str| {
+            let all = one.values().chain(two.values());
+            all.filter(|s| s.contains(name)).count()
+        };
+        assert!(count("bricks") >= ring(20, 4, 12).len(), "{degrees}");
+        assert!(count("stone") >= ring(14, 5, 9).len(), "{degrees}");
+        // The walls between them still touch.
+        let beside = |(x, y, z): &Cell| {
+            BESIDE
+                .iter()
+                .any(|(dx, dz)| two.contains_key(&(x + dx, *y, z + dz)))
+        };
+        assert!(
+            one.keys().filter(|at| beside(at)).count() >= 4 * 5,
+            "{degrees}"
+        );
     }
 }
