@@ -312,7 +312,12 @@ pub fn generate_barriers(
             let cells: Vec<(i32, i32)> = run.iter().map(|p| (p.x, p.z)).collect();
             barrier_bases(editor, bridge_surface, &cells)
         };
-        for (post, base) in run.iter().zip(&bases) {
+        let raised = if steps {
+            raised_posts(editor, building_footprints, run, &bases)
+        } else {
+            vec![0; run.len()]
+        };
+        for ((post, base), step) in run.iter().zip(&bases).zip(raised) {
             let (Some(base), None) = (*base, post.gate) else {
                 continue;
             };
@@ -336,7 +341,6 @@ pub fn generate_barriers(
                 editor.register_hedge(bx, bz);
             }
             editor.register_barrier(bx, bz);
-            let step = i32::from(steps && step_beside(editor, building_footprints, bx, base, bz));
             if low {
                 if step == 1 {
                     editor.set_block_absolute(material, bx, base + 1, bz, None, None);
@@ -378,19 +382,48 @@ pub fn generate_barriers(
     }
 }
 
-/// Whether the ground beside a post standing on the ground at `base` is one block higher.
-fn step_beside(
+/// How much higher each post stands than its own ground: by one where the ground beside it is a
+/// block higher, evened out along the run so its top has neither notches nor single peaks.
+fn raised_posts(
     editor: &WorldEditor,
     buildings: &CoordinateBitmap,
-    x: i32,
-    base: i32,
-    z: i32,
-) -> bool {
-    base == editor.get_absolute_y(x, 0, z)
-        && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
-            !buildings.contains(x + dx, z + dz)
-                && editor.get_absolute_y(x + dx, 0, z + dz) == base + 1
+    run: &[Post],
+    bases: &[Option<i32>],
+) -> Vec<i32> {
+    let tops: Vec<Option<i32>> = run
+        .iter()
+        .zip(bases)
+        .map(|(p, &base)| {
+            let base = base?;
+            let higher = base == editor.get_absolute_y(p.x, 0, p.z)
+                && (-1..=1i32).any(|dx| {
+                    (-1..=1i32).any(|dz| {
+                        !buildings.contains(p.x + dx, p.z + dz)
+                            && editor.get_absolute_y(p.x + dx, 0, p.z + dz) == base + 1
+                    })
+                });
+            Some(base + i32::from(higher))
         })
+        .collect();
+    let within = |tops: &[Option<i32>], reach: usize, highest: bool| -> Vec<Option<i32>> {
+        (0..tops.len())
+            .map(|i| {
+                let near = tops[i.saturating_sub(reach)..(i + reach + 1).min(tops.len())].iter();
+                tops[i]?;
+                if highest {
+                    near.flatten().max().copied()
+                } else {
+                    near.flatten().min().copied()
+                }
+            })
+            .collect()
+    };
+    let even = within(&within(&tops, 2, true), 4, false);
+    let even = within(&even, 2, true);
+    even.iter()
+        .zip(bases)
+        .map(|(&top, &base)| top.zip(base).map_or(0, |(t, b)| (t - b).clamp(0, 1)))
+        .collect()
 }
 
 /// The slab a knee-high wall of a material is drawn as.
@@ -905,6 +938,20 @@ impl RoadSegment {
             .clamp(0.0, 1.0);
         (px - t * self.d.0).hypot(pz - t * self.d.1)
     }
+
+    /// Whether the way leads through a line heading `dir` at the cell, or ends on it.
+    fn leads_through(&self, x: f32, z: f32, dir: (f32, f32)) -> bool {
+        let (px, pz) = (x - self.a.0, z - self.a.1);
+        let len = self.d.0.hypot(self.d.1);
+        let t = (px * self.d.0 + pz * self.d.1) / (len * len);
+        let off = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            (t * self.d.1 - pz) * dir.0 - (t * self.d.0 - px) * dir.1
+        };
+        let past = (self.reach + 1.0) / len;
+        let (before, after) = (off(t - past), off(t + past));
+        before * after <= 0.0 || before.abs().min(after.abs()) <= 0.5
+    }
 }
 
 fn bucket(x: i32, z: i32) -> (i32, i32) {
@@ -1153,6 +1200,8 @@ impl RoadClearance {
         if (dir.0 * ux + dir.1 * uz).abs() < ALONG_COS {
             return match (crosses_roads, road.carriageway) {
                 (true, _) => Spot::Post(x, z),
+                // A path that stops short of the barrier opens no gap in it.
+                (_, false) if !road.leads_through(x as f32, z as f32, dir) => Spot::Post(x, z),
                 (false, true) => Spot::RoadGap,
                 (false, false) => Spot::PathGap,
             };
@@ -2053,6 +2102,52 @@ mod tests {
         // Its top is all that shows of a retaining wall.
         let holds = [("barrier", "retaining_wall")];
         assert_eq!(build(&holds), [Some(STONE_BRICK_WALL), None, None]);
+    }
+
+    #[test]
+    fn the_top_of_a_low_wall_has_neither_notches_nor_peaks() {
+        let line = ProcessedElement::Way(way(1, &[("barrier", "wall")], &[(20, 50), (80, 50)]));
+        let tops = |high: &dyn Fn(i32) -> bool| -> Vec<bool> {
+            let raise = |editor: &mut WorldEditor| {
+                for x in (0..100).filter(|&x| high(x)) {
+                    editor.register_road_surface_y(x, 52, 1);
+                    editor.register_road_surface_y(x, 51, 1);
+                }
+            };
+            render_on(
+                100.0,
+                std::slice::from_ref(&line),
+                &[],
+                raise,
+                |editor, _| {
+                    let height = |x: i32| {
+                        (1..6)
+                            .filter(|&y| editor.block_exists_absolute(x, y, 50))
+                            .count()
+                    };
+                    let own = height(22);
+                    (22..79).map(|x| height(x) != own).collect()
+                },
+            )
+        };
+        // Higher ground all along but for a notch, then level but for a single cell of it.
+        assert!(tops(&|x| !(49..=52).contains(&x)).iter().all(|&h| !h));
+        assert!(tops(&|x| x == 50).iter().all(|&h| !h));
+        let from_middle = tops(&|x| x >= 50);
+        assert!(!from_middle[10] && from_middle[40]);
+    }
+
+    #[test]
+    fn a_path_that_stops_short_of_a_wall_opens_no_gap() {
+        let wall = ProcessedElement::Way(way(1, &[("barrier", "wall")], &[(10, 50), (90, 50)]));
+        for (end, whole) in [(48, true), (49, true), (50, false), (70, false)] {
+            let path = way(2, &[("highway", "footway")], &[(50, 10), (50, end)]);
+            let elements = [wall.clone(), ProcessedElement::Way(path)];
+            render(100.0, &elements, |editor, _| {
+                assert_eq!(post(editor, 50, 50), whole, "path to {end}");
+                assert!(post(editor, 30, 50));
+            });
+        }
     }
 
     #[test]
