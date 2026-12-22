@@ -2,7 +2,7 @@
 
 use crate::block_definitions::*;
 use crate::bresenham::bresenham_line;
-use crate::element_processing::connected_blocks::{connected_iron_bars, place_connected};
+use crate::element_processing::connected_blocks::place_connected;
 use crate::element_processing::get_nearest_road_block;
 use crate::floodfill_cache::{CoordinateBitmap, RoadMaskBitmap};
 use crate::map_transformation::rotate::compass_bearing_degrees;
@@ -62,7 +62,7 @@ pub const PIECES: &[Block] = &[
     POLISHED_ANDESITE_STAIRS,
     POLISHED_ANDESITE_SLAB,
     CAULDRON,
-    IRON_BARS,
+    IRON_TRAPDOOR,
 ];
 
 /// The stairs and slab a bench is built of, by its mapped material.
@@ -204,11 +204,12 @@ pub fn generate_bench_line(editor: &mut WorldEditor, way: &ProcessedWay) {
     editor.register_furniture(cells);
 }
 
-/// Most stands one mapped point gets.
-const MAX_BICYCLE_STANDS: u32 = 10;
+/// Most stands one mapped point gets, and the blocks from one to the next.
+const MAX_BICYCLE_STANDS: u32 = 6;
+const STAND_SPACING: i32 = 2;
 
-/// Bicycle stands mapped as a point: a row of low hoops side by side along the street, two
-/// bicycles to a hoop, stepped back until it is clear of the road, or on a wide walk.
+/// Bicycle stands mapped as a point: a row of upright steel frames along the street, two
+/// bicycles to a frame, stepped back until it is clear of the road, or on a wide walk.
 pub fn generate_bicycle_stands(
     editor: &mut WorldEditor,
     node: &ProcessedNode,
@@ -233,6 +234,10 @@ pub fn generate_bicycle_stands(
     {
         return;
     }
+    // Upstairs, as in a station.
+    if tag(tags, "level").is_some_and(|l| !matches!(l.trim(), "" | "0")) {
+        return;
+    }
     let capacity = tag(tags, "capacity").and_then(|c| c.trim().parse::<u32>().ok());
     let hoops = capacity
         .unwrap_or(6)
@@ -240,7 +245,10 @@ pub fn generate_bicycle_stands(
         .clamp(1, MAX_BICYCLE_STANDS) as i32;
     let (along_x, toward) = road_frame(node.x, node.z, road_mask, node.id);
     let row = |d: i32| {
-        (0..hoops).map(move |i| frame_cell(node.x, node.z, along_x, toward, i - (hoops - 1) / 2, d))
+        (0..hoops).map(move |i| {
+            let a = (i - (hoops - 1) / 2) * STAND_SPACING;
+            frame_cell(node.x, node.z, along_x, toward, a, d)
+        })
     };
     // On a wide walk or square there is room to pass them.
     let walk = |x: i32, z: i32| road_mask.contains(x, z) && !editor.on_carriageway(x, z);
@@ -251,31 +259,56 @@ pub fn generate_bicycle_stands(
         return;
     };
     let level = editor.get_absolute_y(node.x, 0, node.z);
-    let cells: Vec<Option<(i32, i32, i32)>> = row(d)
+    // Each on level ground with nothing beside it: no step, wall, lamp or tree.
+    let open = |x: i32, z: i32| {
+        editor.get_absolute_y(x, 0, z) == level
+            && !editor.is_mapped_water(x, z)
+            && !editor.on_wall_footprint(x, z)
+            && !editor.block_exists_absolute(x, level + 1, z)
+    };
+    let clear: Vec<Option<(i32, i32)>> = row(d)
         .map(|(x, z)| {
-            let y = editor.get_absolute_y(x, 1, z);
-            let taken = editor.is_mapped_water(x, z)
-                || editor.wall_footprints().is_some_and(|w| w.contains(x, z))
-                || editor.block_exists_absolute(x, y, z)
-                || (y - 1 - level).abs() > 1;
-            (!taken).then_some((x, y, z))
+            let room = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .all(|&(dx, dz)| open(x + dx, z + dz));
+            room.then_some((x, z))
         })
         .collect();
-    // One unbroken row: a hoop on its own past a lamp or a tree would look lost.
-    let run = cells
+    // One unbroken row: a stand on its own past a lamp or a tree would look lost.
+    let run = clear
         .split(Option::is_none)
         .max_by_key(|r| r.len())
         .unwrap_or_default();
-    if run.len() < 2.min(cells.len()) {
+    if run.len() < 2.min(clear.len()) {
         return;
     }
-    let placed: Vec<(i32, i32, i32)> = run.iter().flatten().copied().collect();
+    let placed: Vec<(i32, i32, i32)> = run
+        .iter()
+        .flatten()
+        .map(|&(x, z)| (x, level + 1, z))
+        .collect();
     for &(x, y, z) in &placed {
-        // The hoop stands across the street, so the bicycles park side by side.
-        let hoop = connected_iron_bars(along_x, along_x, !along_x, !along_x);
-        editor.set_block_with_properties_absolute(hoop, x, y, z, None, None);
+        editor.set_block_with_properties_absolute(bicycle_stand(along_x), x, y, z, None, None);
     }
     editor.register_furniture(placed);
+}
+
+/// An open iron trapdoor: a closed frame a block wide and high, across the row.
+fn bicycle_stand(along_x: bool) -> BlockWithProperties {
+    let word = |s: &str| Value::String(s.to_string());
+    BlockWithProperties::new(
+        IRON_TRAPDOOR,
+        Some(Value::Compound(HashMap::from([
+            (
+                "facing".to_string(),
+                word(if along_x { "east" } else { "south" }),
+            ),
+            ("half".to_string(), word("bottom")),
+            ("open".to_string(), word("true")),
+            ("powered".to_string(), word("false")),
+            ("waterlogged".to_string(), word("false")),
+        ]))),
+    )
 }
 
 /// A parking area keeps its paving, and gets a roof only when it is covered.
@@ -647,7 +680,7 @@ mod tests {
             for x in 0..40 {
                 for z in 0..40 {
                     let y = editor.get_absolute_y(x, 1, z);
-                    if editor.get_block_absolute(x, y, z) == Some(IRON_BARS) {
+                    if editor.get_block_absolute(x, y, z) == Some(IRON_TRAPDOOR) {
                         cells.push((x, z));
                     }
                 }
@@ -664,6 +697,7 @@ mod tests {
             MAX_BICYCLE_STANDS as usize
         );
         assert!(hoops(&[("bicycle_parking", "shed"), ("capacity", "8")]).is_empty());
+        assert!(hoops(&[("capacity", "8"), ("level", "1")]).is_empty());
 
         let mut square = RoadMaskBitmap::new(&xzbbox);
         for x in 0..40 {
@@ -674,7 +708,7 @@ mod tests {
         let mut editor = test_editor(&xzbbox);
         generate_bicycle_stands(&mut editor, &node(1, 20, 20, &[]), &square);
         let y = editor.get_absolute_y(20, 1, 20);
-        assert_eq!(editor.get_block_absolute(20, y, 20), Some(IRON_BARS));
+        assert_eq!(editor.get_block_absolute(20, y, 20), Some(IRON_TRAPDOOR));
     }
 
     #[test]

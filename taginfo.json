@@ -814,7 +814,7 @@
         {
             "key": "surface",
             "value": "sett",
-            "description": "Generates the gray asphalt mix on roads and smooth stone on footways, pedestrian streets and steps."
+            "description": "Generates stone bricks on streets, pedestrian streets and squares, without lane lines, and smooth stone on footways and steps."
         },
         {
             "key": "surface",
@@ -1516,6 +1516,16 @@
         },
         {
             "key": "natural",
+            "value": "shrub",
+            "description": "Plants a garden bush at the node."
+        },
+        {
+            "key": "natural",
+            "value": "scree",
+            "description": "Generates gravel with streaks of tuff running down the slope."
+        },
+        {
+            "key": "natural",
             "value": "water",
             "description": "Generates a lake or pond carved deeper away from the shore, with a sand, gravel or clay bed."
         },
@@ -1763,7 +1773,28 @@
         {
             "key": "amenity",
             "value": "bench",
-            "description": "Places an oak bench of stairs and a slab, aligned with the nearest road."
+            "description": "Places a bench of oak, stone or andesite by material, with a back unless backrest=no, looking along direction or at the nearest road or path; one mapped as a line is drawn along it."
+        },
+        {
+            "key": "direction",
+            "description": "Turns a bench, statue or crane to the mapped bearing."
+        },
+        {
+            "key": "backrest",
+            "description": "Leaves an amenity=bench without a back when no."
+        },
+        {
+            "key": "seats",
+            "description": "Sets the length of an amenity=bench."
+        },
+        {
+            "key": "capacity",
+            "description": "Sets the number of bicycle stands at an amenity=bicycle_parking node."
+        },
+        {
+            "key": "leisure",
+            "value": "picnic_table",
+            "description": "Places an oak picnic table with a bench either side on level open ground."
         },
         {
             "key": "amenity",
@@ -1787,7 +1818,7 @@
         {
             "key": "amenity",
             "value": "bicycle_parking",
-            "description": "Keeps a bicycle parking area's paving, using surface when set, and roofs it on posts when it is covered."
+            "description": "Keeps a bicycle parking area's paving, using surface when set, and roofs it on posts when it is covered. At a node, places a row of stands for its capacity."
         },
         {
             "key": "covered",
@@ -2109,7 +2140,7 @@
         {
             "key": "barrier",
             "value": "bollard",
-            "description": "Generates bollard barriers using cobblestone walls."
+            "description": "Generates one-block posts of andesite wall, or of wood, stone or dark deepslate by material and colour."
         },
         {
             "key": "barrier",
@@ -2124,12 +2155,16 @@
         {
             "key": "barrier",
             "value": "fence",
-            "description": "Generates fence barriers with material determined by fence_type."
+            "description": "Generates fences by fence_type and material: iron bars for metal, wooden fences for wood. One with neither is one block of wooden fence in open country and of iron bars in town."
         },
         {
             "key": "barrier",
             "value": "wall",
-            "description": "Generates wall barriers using stone brick walls."
+            "description": "Generates walls by wall and material, stone brick wall by default, two blocks high with a slab coping where no height is mapped and half a block where it is knee-high."
+        },
+        {
+            "key": "wall",
+            "description": "Picks a wall's blocks: brick, dry stone, concrete, gabion, noise barrier or glass."
         },
         {
             "key": "barrier",
@@ -2144,17 +2179,17 @@
         {
             "key": "barrier",
             "value": "guard_rail",
-            "description": "Generates a one-block-high stone brick wall rail."
+            "description": "Generates a one-block-high rail of iron bars."
         },
         {
             "key": "barrier",
             "value": "handrail",
-            "description": "Generates a one-block-high stone brick wall rail."
+            "description": "Generates a one-block-high rail of iron bars."
         },
         {
             "key": "barrier",
             "value": "cable_barrier",
-            "description": "Generates a one-block-high stone brick wall rail."
+            "description": "Generates a one-block-high rail of iron bars."
         },
         {
             "key": "barrier",

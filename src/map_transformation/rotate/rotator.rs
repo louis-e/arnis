@@ -666,6 +666,7 @@ mod tests {
             node(&[("roof:direction", "350")]),
             node(&[("direction", "350")]),
             node(&[]),
+            node(&[("amenity", "bench"), ("direction", "NW")]),
         ];
         let mut xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
         let mut ground = Ground::new_flat(-62);
@@ -678,6 +679,7 @@ mod tests {
         assert_eq!(tag(0, "roof:direction").as_deref(), Some("35"));
         assert_eq!(tag(1, "direction").as_deref(), Some("350"));
         assert_eq!(tag(2, "roof:direction"), None);
+        assert_eq!(tag(3, "direction").as_deref(), Some("0"), "a bench");
     }
 
     // An unparseable bearing is left alone so the consumer's fallback still runs.
