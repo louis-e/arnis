@@ -253,7 +253,7 @@ struct Arm {
 }
 
 /// Importance class and link flag of a vehicular highway; None for anything else.
-fn road_class(highway: &str) -> Option<(u8, bool)> {
+pub(crate) fn road_class(highway: &str) -> Option<(u8, bool)> {
     Some(match highway {
         "motorway" | "trunk" => (5, false),
         "motorway_link" | "trunk_link" => (4, true),

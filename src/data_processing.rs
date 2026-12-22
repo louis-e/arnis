@@ -2847,6 +2847,12 @@ pub fn generate_world_with_options(
             let mut tile_rail_tunnel_points: Vec<railways::RailTunnelPoint> = Vec::new();
             let mut tile_tunnel_cells: Vec<highways::HighwayTunnelCell> = Vec::new();
 
+            highways::note_squares(
+                &mut tile_editor,
+                tile_assignments[tile_idx].iter().map(|&i| &elements[i]),
+                &flood_fill_cache,
+                args,
+            );
             for &elem_idx in &tile_assignments[tile_idx] {
                 let element = &elements[elem_idx];
                 let suppression_key = (element.kind(), element.id());
@@ -3270,6 +3276,7 @@ pub fn generate_world_with_options(
         // final reader and evict only there; dropping the entry earlier makes
         // the remaining readers refill the same polygon.
         let mut last_fill_use: HashMap<u64, usize> = HashMap::new();
+        highways::note_squares(&mut editor, elements.iter(), &flood_fill_cache, args);
         for (index, element) in elements.iter().enumerate() {
             match element {
                 ProcessedElement::Way(way) => {

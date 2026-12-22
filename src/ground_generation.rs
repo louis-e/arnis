@@ -15,8 +15,9 @@
 
 use crate::args::Args;
 use crate::block_definitions::{
-    create_stair_with_properties, BlockWithProperties, StairFacing, StairShape, IRON_BARS,
-    POLISHED_DEEPSLATE_SLAB, SNOW_LAYER, STONE_BLOCK_SLAB, STONE_STAIRS,
+    create_stair_with_properties, BlockWithProperties, StairFacing, StairShape, COBBLESTONE_SLAB,
+    IRON_BARS, POLISHED_DEEPSLATE_SLAB, SNOW_LAYER, STONE_BLOCK_SLAB, STONE_BRICK_SLAB,
+    STONE_STAIRS,
 };
 use crate::block_definitions::{
     Block, AIR, ANDESITE, ANDESITE_SLAB, BEDROCK, BLACK_CONCRETE, BRICK, CARROTS, COARSE_DIRT,
@@ -1077,7 +1078,8 @@ pub fn generate_ground_region(
                                 // gets buried under andesite/stone bricks by the
                                 // slope-tier rock selector above. Cobbles and pavement are
                                 // also natural rock, so they are told by the road mask.
-                                let paved = editor.surface_is_sealed(x, z)
+                                let paved = (editor.surface_is_sealed(x, z)
+                                    || editor.on_pedestrian_street(x, z))
                                     && editor.check_for_block_absolute(
                                         x,
                                         ground_y,
@@ -1840,6 +1842,20 @@ pub fn generate_ground_region(
                         ]),
                         None,
                     );
+                    let stray_surface = stray_surface
+                        || editor.surface_is_sealed(x, z)
+                            && editor.check_for_block_absolute(
+                                x,
+                                ground_y,
+                                z,
+                                Some(&[
+                                    STONE_BRICKS,
+                                    COBBLESTONE,
+                                    ANDESITE,
+                                    LIGHT_GRAY_CONCRETE_POWDER,
+                                ]),
+                                None,
+                            );
                     // A hedge on the paving is a barrier, not a stray bush.
                     if !editor.is_hedge(x, z)
                         && editor.check_for_block_absolute(
@@ -2478,7 +2494,7 @@ fn street_step(
         let road_y = editor.surface_override(rx, rz)?;
         editor
             .get_block_absolute(rx, road_y, rz)
-            .filter(|b| ROAD_TOPS.contains(b) || editor.was_road_top(rx, road_y, rz))
+            .filter(|&b| road_top(editor, rx, rz, b) || editor.was_road_top(rx, road_y, rz))
             .map(|_| road_y)
     };
     let on_road = road_at(x, z).is_some();
@@ -2586,7 +2602,11 @@ fn street_step(
                     }
                 }
                 let lanes = editor.on_carriageway(x, z);
-                let driven = lanes.then_some(STONE_BLOCK_SLAB);
+                let driven = lanes.then_some(match surface {
+                    STONE_BRICKS => STONE_BRICK_SLAB,
+                    COBBLESTONE => COBBLESTONE_SLAB,
+                    _ => STONE_BLOCK_SLAB,
+                });
                 // Only a level road's lanes keep their dark slab; a walkway or a car park laid
                 // like a road drops in the curb's stone, as one in concrete does.
                 let ramp = ramp_for(surface).map(|r| {
@@ -2598,7 +2618,7 @@ fn street_step(
                 });
                 if let Some(ramp) = ramp.or(driven) {
                     // Its neighbours read it as the road it was, whichever comes first.
-                    if ROAD_TOPS.contains(&surface) {
+                    if road_top(editor, x, z, surface) {
                         editor.mark_slabbed_road_top(x, y, z);
                     }
                     editor.set_block_absolute(ramp, x, top, z, None, Some(&[]));
@@ -2696,6 +2716,11 @@ const ROAD_TOPS: &[Block] = &[
     WHITE_CONCRETE,
     YELLOW_CONCRETE,
 ];
+
+/// Whether `block` on column (x, z) is a road's surface; setts are where lanes run over them.
+fn road_top(editor: &WorldEditor, x: i32, z: i32, block: Block) -> bool {
+    ROAD_TOPS.contains(&block) || COBBLED.contains(&block) && editor.on_carriageway(x, z)
+}
 
 /// The half step where something driven on meets a sunk street: a road's own dark slab, or the
 /// curb's stone dropped at a car park or a path's asphalt. None for paving and ground, which
@@ -3346,7 +3371,7 @@ mod tests {
     fn a_town_sidewalk_high_above_a_level_road_comes_down_to_one_curb_step() {
         use crate::floodfill_cache::CoordinateBitmap;
         let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
-        let build = |lowered: bool| {
+        let build = |lowered: bool, road: Block| {
             let mut editor = street_editor(&bbox);
             let mut sealed = CoordinateBitmap::new(&bbox);
             // A level road x 10..=14 at 0; uphill (x > 14) the sidewalk lies at 2, downhill
@@ -3357,7 +3382,7 @@ mod tests {
                         10..=14 => {
                             sealed.set(x, z);
                             editor.register_road_surface_y(x, z, 0);
-                            (GRAY_CONCRETE_POWDER, 0)
+                            (road, 0)
                         }
                         15.. => (LIGHT_GRAY_CONCRETE_POWDER, 2),
                         _ => (LIGHT_GRAY_CONCRETE_POWDER, 0),
@@ -3365,6 +3390,7 @@ mod tests {
                     editor.set_block_absolute(block, x, y, z, None, None);
                 }
             }
+            editor.set_carriageway(std::sync::Arc::new(sealed.clone()));
             editor.set_sealed_surface(std::sync::Arc::new(sealed));
             if lowered {
                 editor.set_sunk_streets(std::sync::Arc::new(CoordinateBitmap::new(&bbox)));
@@ -3377,7 +3403,11 @@ mod tests {
             }
             editor
         };
-        let e = build(true);
+        let setts = build(true, STONE_BRICKS);
+        assert_eq!(setts.get_block_absolute(15, 1, 5), Some(STONE_STAIRS));
+        assert_eq!(setts.get_block_absolute(18, 2, 5), None);
+        assert_eq!(setts.get_block_absolute(12, 0, 5), Some(STONE_BRICKS));
+        let e = build(true, GRAY_CONCRETE_POWDER);
         assert_eq!(e.get_block_absolute(15, 1, 5), Some(STONE_STAIRS));
         assert_eq!(e.get_block_absolute(15, 2, 5), None);
         for x in 16..=22 {
@@ -3395,7 +3425,7 @@ mod tests {
         );
         assert_eq!(e.get_block_absolute(9, 1, 5), None);
         // Without lowered streets nothing moves.
-        let off = build(false);
+        let off = build(false, GRAY_CONCRETE_POWDER);
         assert_eq!(
             off.get_block_absolute(15, 2, 5),
             Some(LIGHT_GRAY_CONCRETE_POWDER)

@@ -701,6 +701,7 @@ pub fn generate_place(
     for &(x, z) in floor_area.iter() {
         let block = paving.map_or(block_type, |p| highways::paving_block(x, z, p));
         editor.set_block(block, x, 0, z, None, None);
+        editor.register_pedestrian(x, z);
     }
 }
 
