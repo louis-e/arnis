@@ -79,8 +79,8 @@ pub(super) enum Part {
     Double(Block),
     /// A wall or pane, joined to its neighbours when finished.
     Joined(Block),
-    /// An open trapdoor standing against the side opposite the direction.
-    Trapdoor(Block, Dir),
+    /// Half of a closed dark oak door entered toward the direction: hinge on the left, upper half.
+    Door(Dir, bool, bool),
 }
 
 /// A sparse block grid, x east, y up, z south.
@@ -239,12 +239,18 @@ fn resolve(part: Part, ctx: u8) -> BlockWithProperties {
                 connected_fence(block, n, s, e, w)
             }
         }
-        Part::Trapdoor(block, facing) => with_props(
-            block,
+        Part::Door(facing, left, upper) => with_props(
+            if upper {
+                DARK_OAK_DOOR_UPPER
+            } else {
+                DARK_OAK_DOOR_LOWER
+            },
             &[
                 ("facing", facing.name()),
-                ("half", "bottom"),
-                ("open", "true"),
+                ("half", if upper { "upper" } else { "lower" }),
+                ("hinge", if left { "left" } else { "right" }),
+                ("open", "false"),
+                ("powered", "false"),
             ],
         ),
     }
@@ -276,6 +282,58 @@ pub(super) fn finish(grid: &Grid) -> PalettizedSchematic {
         palette,
         voxels,
     }
+}
+
+/// Every level a visitor gets to on foot from `start` without a jump, in half blocks, over a
+/// plain as high as layer `ground`.
+#[cfg(test)]
+pub(super) fn on_foot(
+    model: &PalettizedSchematic,
+    ground: i32,
+    start: (i32, i32, i32),
+) -> std::collections::HashSet<(i32, i32, i32)> {
+    use std::collections::HashSet;
+    let (mut solid, mut steps, mut drawn) = (HashSet::new(), HashSet::new(), HashSet::new());
+    for v in &model.voxels {
+        let part = &model.palette[v.3 as usize];
+        let name = part.block.name();
+        let top = matches!(part.properties.as_deref(), Some(fastnbt::Value::Compound(p))
+            if p.values().any(|v| matches!(v, fastnbt::Value::String(s) if s == "top")));
+        let (x, y, z) = (i32::from(v.0), 2 * i32::from(v.1), i32::from(v.2));
+        let halves = match name {
+            "light" | "dark_oak_door" => 0..0,
+            _ if name.ends_with("_slab") && top => 1..2,
+            _ if name.ends_with("_slab") => 0..1,
+            _ if name.ends_with("_stairs") && !top => {
+                steps.insert((x, y + 2, z));
+                0..1
+            }
+            _ if name.ends_with("_pane") || name.ends_with("_wall") => 0..3,
+            _ => 0..2,
+        };
+        solid.extend(halves.map(|h| (x, y + h, z)));
+        drawn.insert((x, z));
+    }
+    let filled = |x: i32, h: i32, z: i32| {
+        h < 0 || h < 2 * ground && !drawn.contains(&(x, z)) || solid.contains(&(x, h, z))
+    };
+    let free = |x: i32, h: i32, z: i32| (h..h + 4).all(|h| !filled(x, h, z));
+    let mut seen = HashSet::from([start]);
+    let mut stack = vec![start];
+    while let Some((x, h, z)) = stack.pop() {
+        for (dx, dz) in Dir::ALL.map(Dir::step) {
+            for up in -2..=1 {
+                let to = (x + dx, h + up, z + dz);
+                let stands = filled(to.0, to.1 - 1, to.2) || steps.contains(&to);
+                let near = (0..=model.width).contains(&to.0) && (0..=model.length).contains(&to.2);
+                let room = free(x, h.max(to.1), z) && free(to.0, h.max(to.1), to.2);
+                if near && stands && room && seen.insert(to) {
+                    stack.push(to);
+                }
+            }
+        }
+    }
+    seen
 }
 
 // The gate, designed square in its own frame: u runs south along the gate, v east out of

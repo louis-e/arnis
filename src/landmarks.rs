@@ -2840,9 +2840,14 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
         crate::world_editor::WorldFormat::LuantiWorld
             | crate::world_editor::WorldFormat::HytaleWorld
     );
+    let halves_doors = args.scale < 1.0 && matches!(landmark.model, Source::Built(_));
     let left_out: Vec<bool> = palette
         .iter()
-        .map(|b| sources_only && is_flowing_water(b))
+        .map(|b| {
+            sources_only && is_flowing_water(b)
+                // Below full scale a door keeps one half; an open doorway looks better.
+                || halves_doors && b.block.name().ends_with("_door")
+        })
         .collect();
     // A model layer covers `scale` world layers, so nothing gaps at scale > 1.
     let layer = |dy: i32| base_y + (dy as f64 * args.scale).round() as i32;
