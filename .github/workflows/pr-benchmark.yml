@@ -32,7 +32,9 @@ jobs:
       - uses: ./.github/actions/setup-arnis-linux
         with:
           gui-deps: "false"
+      # Without main's program the PR is measured alone.
       - uses: ./.github/actions/benchmark-main
+        continue-on-error: true
         with:
           commit: HEAD^1
 

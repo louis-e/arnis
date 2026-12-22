@@ -27,11 +27,13 @@ runs:
         path: bench/main
         key: ${{ steps.key.outputs.key }}
 
-    - if: steps.saved.outputs.cache-hit != 'true'
+    # The job on main always builds, as it saves the dependencies of that build too.
+    - if: steps.saved.outputs.cache-hit != 'true' || github.event_name == 'push'
       shell: bash
       env:
         COMMIT: ${{ steps.key.outputs.commit }}
       run: |
         git checkout -q "$COMMIT"
-        cargo build --release --no-default-features && cp target/release/arnis bench/main || echo "::warning::main does not build"
-        git checkout -qf "$GITHUB_SHA"
+        trap 'git checkout -qf "$GITHUB_SHA"' EXIT
+        cargo build --release --no-default-features
+        cp target/release/arnis bench/main
