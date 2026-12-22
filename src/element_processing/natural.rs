@@ -85,6 +85,7 @@ fn natural_area(
                 "bare_rock" | "rock" | "stone" => STONE,
                 "shingle" => GRAVEL,
                 "blockfield" => COBBLESTONE,
+                "scree" => GRAVEL,
                 "glacier" => PACKED_ICE,
                 "mud" | "wetland" => MUD,
                 "saddle" | "ridge" => STONE,
@@ -221,6 +222,7 @@ fn natural_area(
                 // Scrub and grassland in dry country keep the region's own ground, not a lawn.
                 let dry_kind = matches!(natural_type.as_str(), "scrub" | "grassland" | "heath");
                 let bare_rock = matches!(natural_type.as_str(), "bare_rock" | "rock" | "stone");
+                let scree = natural_type == "scree";
 
                 let plants_here = piece_plants_at(args);
                 let woods_by_cell = woods_by_cell(args);
@@ -252,7 +254,7 @@ fn natural_area(
                                 | Climate::ColdSteppe
                         );
                     let dry_ground = dry_kind && climate.is_dry();
-                    let needs_rock = dry_ground || bare_rock || block_type == SAND;
+                    let needs_rock = dry_ground || bare_rock || scree || block_type == SAND;
                     // Per cell, so an area on the red earth border matches the ground beside it.
                     let rock = if needs_rock {
                         Rock::at(climate, x, z, |sx, sz| editor.ecoregion(sx, sz))
@@ -275,6 +277,8 @@ fn natural_area(
                             dry_ground_block(editor, climate, x, z, rock).unwrap_or(block_type)
                         } else if bare_rock {
                             rock.bare(x, z).0
+                        } else if scree {
+                            scree_block(rock, x, z)
                         } else if rock_variation {
                             vary_rock_block(block_type, x, z)
                         } else if let Some(floor) = wood_floor {
@@ -896,6 +900,21 @@ fn vary_rock_block(base: Block, x: i32, z: i32) -> Block {
         },
         _ => base,
     }
+}
+
+/// Loose rock debris: gravel with patches of coarser stones, reddish on red earth.
+fn scree_block(rock: Rock, x: i32, z: i32) -> Block {
+    let n = crate::ground_generation::ground_noise(x, z, 5, 0x5C4E_E001);
+    let coarse = if rock == Rock::Red {
+        [RED_SAND, RED_SANDSTONE, TERRACOTTA]
+    } else {
+        [GRAVEL, COBBLESTONE, STONE]
+    };
+    coarse[if n < 0.6 {
+        0
+    } else {
+        1 + usize::from(n >= 0.82)
+    }]
 }
 
 /// A mapped glacier's ice at (x, z), blue where the terrain makes it so.
