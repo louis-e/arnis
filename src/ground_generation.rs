@@ -560,19 +560,20 @@ pub fn generate_ground_region(
                     // with GRASS_BLOCK for no good reason — it's only a 27° hiking
                     // slope, not a cliff.
                     //
-                    // Mapped sand holds up to its angle of repose (~34°, below the
+                    // Mapped sand and scree hold up to their angle of repose (~34°, below the
                     // `slope > 6` tier), so a dune's slip face stays sand, not a stripe of
                     // scree down the dune field.
+                    let lies = |blocks: &[Block]| {
+                        editor.check_for_block_absolute(x, ground_y, z, Some(blocks), None)
+                    };
                     let steep_override = terrain_enabled
                         && slope > 4
                         && (slope > 6
-                            || !editor.check_for_block_absolute(
-                                x,
-                                ground_y,
-                                z,
-                                Some(&[SAND, RED_SAND]),
-                                None,
-                            ));
+                            || !(lies(&[SAND, RED_SAND])
+                                || editor
+                                    .ground_marks(crate::world_editor::GroundMark::Scree)
+                                    .is_some_and(|m| m.contains(x, z))
+                                    && lies(crate::element_processing::natural::SCREE)));
                     let mut did_underfill = false;
                     // A ski run lays groomed snow whatever the ground would be.
                     let piste = editor.piste_ground(x, z);

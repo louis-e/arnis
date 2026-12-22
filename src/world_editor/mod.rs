@@ -250,10 +250,12 @@ pub enum GroundMark {
     /// Footprints of dwellings mapped as houses, whose gardens reach into school and
     /// hospital grounds as well: a caretaker's house, a rectory, a farmhouse.
     House,
+    /// Mapped scree, which lies as steep as sand does.
+    Scree,
 }
 
 impl GroundMark {
-    const COUNT: usize = 5;
+    const COUNT: usize = 6;
 }
 
 /// What the gardens read besides the marks, built once from the element list before
@@ -2532,6 +2534,13 @@ impl<'a> WorldEditor<'a> {
         self.ground
             .as_ref()
             .map(|g| g.slope(self.ground_point(x, z)))
+    }
+
+    /// The rise across the column along x and along z, in blocks.
+    pub fn terrain_gradient(&self, x: i32, z: i32) -> (f64, f64) {
+        self.ground.as_ref().map_or((0.0, 0.0), |g| {
+            g.slope_and_gradient(self.ground_point(x, z)).1
+        })
     }
 
     /// `Ground::convexity` at world (x, z); None without elevation data.

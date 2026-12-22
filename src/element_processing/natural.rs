@@ -278,7 +278,8 @@ fn natural_area(
                         } else if bare_rock {
                             rock.bare(x, z).0
                         } else if scree {
-                            scree_block(rock, x, z)
+                            editor.mark_ground(crate::world_editor::GroundMark::Scree, x, z);
+                            scree_block(rock, x, z, editor.terrain_gradient(x, z))
                         } else if rock_variation {
                             vary_rock_block(block_type, x, z)
                         } else if let Some(floor) = wood_floor {
@@ -902,19 +903,37 @@ fn vary_rock_block(base: Block, x: i32, z: i32) -> Block {
     }
 }
 
-/// Loose rock debris: gravel with patches of coarser stones, reddish on red earth.
-fn scree_block(rock: Rock, x: i32, z: i32) -> Block {
-    let n = crate::ground_generation::ground_noise(x, z, 5, 0x5C4E_E001);
-    let coarse = if rock == Rock::Red {
-        [RED_SAND, RED_SANDSTONE, TERRACOTTA]
+/// What `natural=scree` is laid in, grey or on red earth.
+pub(crate) const SCREE: &[Block] = &[GRAVEL, TUFF, RED_SAND, RED_SANDSTONE];
+
+/// Averaged noise over this is a streak: about a quarter of the ground.
+const SCREE_STREAK: f64 = 0.542;
+
+/// Loose rock debris: gravel with streaks of darker stone running down the slope, reddish on
+/// red earth. Noise averaged along the fall line comes out drawn out along it.
+fn scree_block(rock: Rock, x: i32, z: i32, (gx, gz): (f64, f64)) -> Block {
+    let len = gx.hypot(gz);
+    let (dx, dz) = if len > 0.05 {
+        (gx / len, gz / len)
     } else {
-        [GRAVEL, COBBLESTONE, STONE]
+        (0.0, 0.0)
     };
-    coarse[if n < 0.6 {
-        0
-    } else {
-        1 + usize::from(n >= 0.82)
-    }]
+    const HALF: i32 = 6;
+    const STEP: f64 = 1.5;
+    let sum: f64 = (-HALF..=HALF)
+        .map(|k| {
+            let s = f64::from(k) * STEP;
+            let (sx, sz) = ((dx * s).round() as i32, (dz * s).round() as i32);
+            crate::ground_generation::value_noise_salted(x + sx, z + sz, 2, 0x5C4E_E001)
+        })
+        .sum();
+    let streak = sum / f64::from(2 * HALF + 1) > SCREE_STREAK;
+    match (rock == Rock::Red, streak) {
+        (true, false) => RED_SAND,
+        (true, true) => RED_SANDSTONE,
+        (false, false) => GRAVEL,
+        (false, true) => TUFF,
+    }
 }
 
 /// A mapped glacier's ice at (x, z), blue where the terrain makes it so.
