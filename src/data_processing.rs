@@ -2914,6 +2914,7 @@ pub fn generate_world_with_options(
             );
             piste_index.place(&mut tile_editor);
             christmas_plan.render(&mut tile_editor);
+            railways::lay_ballast(&mut tile_editor, &building_footprints);
 
             // Per-tile ground + ore + ESA-water over strict bounds (parallel);
             // neighbour reads use the editor halo from intersection assignment.
@@ -3404,6 +3405,7 @@ pub fn generate_world_with_options(
         stations.render(&mut editor, &mut station_voids, args.post_apocalyptic);
         piste_index.place(&mut editor);
         christmas_plan.render(&mut editor);
+        railways::lay_ballast(&mut editor, &building_footprints);
         bench.mark("elements_sequential");
     }
 

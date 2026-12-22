@@ -359,6 +359,8 @@ pub struct WorldEditor<'a> {
     stations: Option<Arc<crate::element_processing::stations::StationIndex>>,
     /// Every rail block laid here, halo included, for the clearing of the track's gauge.
     laid_rails: Vec<(i32, i32, i32)>,
+    /// The cells of ballasted track laid here with the level of their bed.
+    ballast: Vec<(i32, i32, i32)>,
     fuel_index: Option<Arc<crate::element_processing::fuel_stations::FuelIndex>>,
     /// Water carve depths, so a bore can keep its cover under the bed it will get.
     water_field: Option<Arc<crate::water_depth::BigWaterField>>,
@@ -528,6 +530,7 @@ impl<'a> WorldEditor<'a> {
             rail_bed: None,
             stations: None,
             laid_rails: Vec::new(),
+            ballast: Vec::new(),
             fuel_index: None,
             water_field: None,
             format: WorldFormat::JavaAnvil,
@@ -635,6 +638,7 @@ impl<'a> WorldEditor<'a> {
             rail_bed: None,
             stations: None,
             laid_rails: Vec::new(),
+            ballast: Vec::new(),
             fuel_index: None,
             water_field: None,
             format,
@@ -742,6 +746,7 @@ impl<'a> WorldEditor<'a> {
             rail_bed: None,
             stations: None,
             laid_rails: Vec::new(),
+            ballast: Vec::new(),
             fuel_index: None,
             water_field: None,
             format: WorldFormat::LuantiWorld,
@@ -1251,6 +1256,16 @@ impl<'a> WorldEditor<'a> {
     /// Every rail block laid so far, clearing the record.
     pub fn take_laid_rails(&mut self) -> Vec<(i32, i32, i32)> {
         std::mem::take(&mut self.laid_rails)
+    }
+
+    /// Records a cell of ballasted track whose bed lies at `y`.
+    pub fn register_ballast(&mut self, x: i32, z: i32, y: i32) {
+        self.ballast.push((x, z, y));
+    }
+
+    /// Every cell of ballasted track so far, clearing the record.
+    pub fn take_ballast(&mut self) -> Vec<(i32, i32, i32)> {
+        std::mem::take(&mut self.ballast)
     }
 
     /// Sets the mapped tree trunks (shared across the main and tile editors).
