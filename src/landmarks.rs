@@ -10,7 +10,7 @@ use fastnbt::Value;
 
 use crate::args::Args;
 use crate::block_definitions::{
-    Block, BlockWithProperties, AIR, LIGHT_GRAY_CONCRETE, POLISHED_BASALT, STONE,
+    Block, BlockWithProperties, AIR, LIGHT, LIGHT_GRAY_CONCRETE, POLISHED_BASALT, STONE,
 };
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::coordinate_system::geographic::{LLBBox, LLPoint};
@@ -2840,14 +2840,9 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
         crate::world_editor::WorldFormat::LuantiWorld
             | crate::world_editor::WorldFormat::HytaleWorld
     );
-    let halves_doors = args.scale < 1.0 && matches!(landmark.model, Source::Built(_));
     let left_out: Vec<bool> = palette
         .iter()
-        .map(|b| {
-            sources_only && is_flowing_water(b)
-                // Below full scale a door keeps one half; an open doorway looks better.
-                || halves_doors && b.block.name().ends_with("_door")
-        })
+        .map(|b| sources_only && is_flowing_water(b))
         .collect();
     // A model layer covers `scale` world layers, so nothing gaps at scale > 1.
     let layer = |dy: i32| base_y + (dy as f64 * args.scale).round() as i32;
@@ -2881,7 +2876,7 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
     // Below full scale a world column merges several model columns; walls win over what's behind.
     let outside = (args.scale < 1.0).then(|| model.outside()).flatten();
     let lay = |columns: &[Column]| {
-        let (low, layers) = column_layers(
+        let (low, layers) = layers_with_doors(
             columns,
             landmark.ground_y,
             args.scale,
@@ -3331,7 +3326,7 @@ fn covering_columns<'m>(
 /// Columns laid out in world layers from their lowest, offset from the ground layer, as for
 /// other landmarks: each model layer covers at least one world layer. Where several share one,
 /// a solid block facing `outside` beats one behind it, then a plain block one with states, that
-/// a plant, that air; then the higher layer, then the later column.
+/// a plant, that an unseen light, that air; then the higher layer, then the later column.
 fn column_layers(
     columns: &[Column],
     ground_y: i32,
@@ -3354,15 +3349,17 @@ fn column_layers(
         let block = &palette[slot as usize];
         let class = if block.block == AIR {
             0
-        } else if crate::ground_decoration::LOOSE_PLANTS.contains(&block.block) {
+        } else if block.block == LIGHT {
             1
-        } else if block.properties.is_some() {
+        } else if crate::ground_decoration::LOOSE_PLANTS.contains(&block.block) {
             2
-        } else {
+        } else if block.properties.is_some() {
             3
+        } else {
+            4
         };
         let class = class
-            + if class >= 2 && outside.is_some_and(|o| o.facade(voxel)) {
+            + if class >= 3 && outside.is_some_and(|o| o.facade(voxel)) {
                 4
             } else {
                 0
@@ -3379,6 +3376,62 @@ fn column_layers(
     }
     let layers = layers.into_iter().map(|l| l.map(|(slot, _)| slot));
     (low, layers.collect())
+}
+
+/// `column_layers` with every door whole at any scale, between the blocks under and over it.
+fn layers_with_doors(
+    columns: &[Column],
+    ground_y: i32,
+    scale: f64,
+    palette: &[BlockWithProperties],
+    outside: Option<&Outside>,
+) -> (i32, Vec<Option<u8>>) {
+    let is_door = |slot: u8| palette[slot as usize].block.name().ends_with("_door");
+    if scale == 1.0 || !columns.iter().any(|c| c.iter().any(|v| is_door(v.3))) {
+        return column_layers(columns, ground_y, scale, palette, outside);
+    }
+    let bare: Vec<Vec<_>> = columns
+        .iter()
+        .map(|c| c.iter().filter(|v| !is_door(v.3)).copied().collect())
+        .filter(|c: &Vec<_>| !c.is_empty())
+        .collect();
+    let bare: Vec<Column> = bare.iter().map(Vec::as_slice).collect();
+    let (mut low, mut layers) = column_layers(&bare, ground_y, scale, palette, outside);
+    let offset = |dy: i32| (f64::from(dy) * scale).round() as i32;
+    // Two door blocks over each other, not the upper of one pair and what stands on it.
+    let halves = |c: Column, i: usize| {
+        c.get(i..i + 2)
+            .is_some_and(|p| is_door(p[0].3) && is_door(p[1].3) && p[1].1 == p[0].1 + 1)
+    };
+    for column in columns {
+        for i in (0..column.len()).filter(|&i| halves(column, i)) {
+            if i > 0 && halves(column, i - 1) {
+                continue;
+            }
+            let (lower, upper) = (column[i], column[i + 1]);
+            let dy = i32::from(lower.1) - ground_y;
+            let foot = offset(dy).max(offset(dy - 1) + 1);
+            let over = column.get(i + 2).filter(|v| v.1 == upper.1 + 1);
+            if layers.is_empty() || foot < low {
+                let gap = if layers.is_empty() { 0 } else { low - foot };
+                layers.splice(0..0, (0..gap).map(|_| None));
+                low = foot;
+            }
+            let at = (foot - low) as usize;
+            let head = (offset(dy + 2) - low).max(0) as usize;
+            layers.resize(layers.len().max(at + 2).max(head), None);
+            let under = i.checked_sub(1).map(|b| column[b]);
+            if let Some(under) = under.filter(|v| at > 0 && v.1 == lower.1 - 1) {
+                layers[at - 1] = Some(under.3);
+            }
+            layers[at] = Some(lower.3);
+            layers[at + 1] = Some(upper.3);
+            for layer in &mut layers[at + 2..head.max(at + 2)] {
+                *layer = over.map(|v| v.3);
+            }
+        }
+    }
+    (low, layers)
 }
 
 /// The cells the base height is read at: a 17 by 17 grid over the suppress box, or over the box
@@ -3662,7 +3715,7 @@ mod tests {
 
     #[test]
     fn joins_read_whole_block_names_and_keep_tall_sides() {
-        use crate::block_definitions::{LANTERN, LIGHT, SEA_LANTERN, STONE_BRICK_WALL, WATER};
+        use crate::block_definitions::{LANTERN, SEA_LANTERN, STONE_BRICK_WALL, WATER};
         assert!(sturdy(LIGHT_GRAY_CONCRETE) && sturdy(SEA_LANTERN) && sturdy(STONE));
         assert!(!sturdy(LIGHT) && !sturdy(LANTERN) && !sturdy(WATER) && !sturdy(AIR));
 
@@ -4596,7 +4649,7 @@ mod tests {
                     }
                     let both = [own.as_slice(), shared.as_slice()].concat();
                     let (low, layers) =
-                        column_layers(&both, l.ground_y, 0.5, &model.palette, outside.as_ref());
+                        layers_with_doors(&both, l.ground_y, 0.5, &model.palette, outside.as_ref());
                     for (y, slot) in (base + low..).zip(layers) {
                         let Some(block) = slot.map(|s| model.palette[s as usize].block) else {
                             continue;
@@ -4744,6 +4797,109 @@ mod tests {
         let columns: [Column; 2] = [&inner, &tuft];
         let merged = column_layers(&columns, 0, 0.5, &palette, Some(&outside));
         assert_eq!(merged, (1, vec![Some(0)]));
+    }
+
+    /// A built landmark placed on flat ground at a scale, and the layer its ground layer lands on.
+    fn placed_at<'a>(l: &'static Landmark, scale: f64, bbox: &'a XZBBox) -> (WorldEditor<'a>, i32) {
+        use clap::Parser;
+        let llbbox = LLBBox::new(48.17, 11.54, 48.18, 11.56).unwrap();
+        let args = Args::parse_from([
+            "arnis".to_string(),
+            "--bbox=48.17,11.54,48.18,11.56".to_string(),
+            format!("--scale={scale}"),
+        ]);
+        let placement = LandmarkPlacement {
+            landmark: l,
+            world_x: 0,
+            world_z: 0,
+            base_y: None,
+        };
+        let mut editor =
+            WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), bbox, llbbox);
+        let base = base_ground_y(&editor, &args, &placement);
+        place_one(&mut editor, &args, &placement);
+        (editor, base)
+    }
+
+    #[test]
+    fn scaled_doors_are_whole_and_free_to_walk_through() {
+        use crate::block_definitions::{DARK_OAK_DOOR_LOWER, DARK_OAK_DOOR_UPPER};
+        let l = landmark("Q151897");
+        let bbox = XZBBox::rect_from_min_max(-600, -600, 600, 600).unwrap();
+        let model = Model::load(l).unwrap();
+        let lower = model
+            .voxels
+            .iter()
+            .filter(|v| model.palette[v.3 as usize].block == DARK_OAK_DOOR_LOWER);
+        for scale in [0.5, 0.75, 0.9, 1.0, 2.0] {
+            let (editor, _) = placed_at(l, scale, &bbox);
+            let at = |x: i32, y: i32, z: i32| editor.get_block_absolute(x, y, z);
+            let is_door = |b: Option<Block>| b.is_some_and(|b| b.name() == "dark_oak_door");
+            let free = |b: Option<Block>| b.is_none() || b == Some(LIGHT) || is_door(b);
+            let reach = (f64::from(l.reach_m) * scale).ceil() as i32;
+            let mut doors = HashSet::new();
+            for x in -reach..=reach {
+                for z in -reach..=reach {
+                    for y in
+                        (-60..=20).filter(|&y| is_door(at(x, y, z)) && !is_door(at(x, y - 1, z)))
+                    {
+                        let here = format!("door at {x} {y} {z}, scale {scale}");
+                        assert_eq!(at(x, y, z), Some(DARK_OAK_DOOR_LOWER), "{here}");
+                        assert_eq!(at(x, y + 1, z), Some(DARK_OAK_DOOR_UPPER), "{here}");
+                        assert!(!is_door(at(x, y + 2, z)), "{here} is stacked");
+                        let under =
+                            at(x, y - 1, z).map(|b| sturdy(b) && !b.name().ends_with("_pane"));
+                        assert_eq!(under, Some(true), "{here} stands on nothing whole");
+                        let Some(Value::Compound(p)) = editor.block_properties_absolute(x, y, z)
+                        else {
+                            panic!("{here} has no facing");
+                        };
+                        let along_x =
+                            matches!(&p["facing"], Value::String(f) if f == "east" || f == "west");
+                        let (dx, dz) = if along_x { (1, 0) } else { (0, 1) };
+                        for side in [-1, 1] {
+                            assert!(
+                                free(at(x + side * dx, y + 1, z + side * dz)),
+                                "{here} is walled up"
+                            );
+                        }
+                        doors.insert((x, z));
+                    }
+                }
+            }
+            for v in lower.clone() {
+                let world = |c: i16, anchor: f64| ((f64::from(c) + 0.5 - anchor) * scale).floor();
+                let at = (world(v.0, l.anchor_x) as i32, world(v.2, l.anchor_z) as i32);
+                assert!(doors.contains(&at), "no door at {at:?}, scale {scale}");
+            }
+        }
+    }
+
+    // Hidden lamps right under a floor once won its layer below full scale.
+    #[test]
+    fn half_scale_floors_keep_their_blocks_over_the_lamps() {
+        let l = landmark("Q673223");
+        let model = Model::load(l).unwrap();
+        let bbox = XZBBox::rect_from_min_max(-600, -600, 600, 600).unwrap();
+        let (editor, base) = placed_at(l, 0.5, &bbox);
+        let lamps = model
+            .voxels
+            .iter()
+            .filter(|v| model.palette[v.3 as usize].block == LIGHT);
+        let mut floors = 0;
+        for &(x, y, z, _) in lamps {
+            let over = model.column(i32::from(x), i32::from(z)).unwrap();
+            if !over.iter().any(|v| v.1 == y + 1) {
+                continue;
+            }
+            let world = |v: i16, anchor: f64| ((f64::from(v) + 0.5 - anchor) * 0.5).floor() as i32;
+            let dy = (f64::from(i32::from(y) + 1 - l.ground_y) * 0.5).round() as i32;
+            let (wx, wz) = (world(x, l.anchor_x), world(z, l.anchor_z));
+            let got = editor.get_block_absolute(wx, base + dy, wz);
+            assert!(got.is_some_and(|b| b != LIGHT), "hole at {wx} {dy} {wz}");
+            floors += 1;
+        }
+        assert!(floors > 500, "{floors}");
     }
 
     // The loader drops a block name it does not know, which would leave a hole in the model.
