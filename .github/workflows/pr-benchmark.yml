@@ -49,11 +49,13 @@ jobs:
         working-directory: bench
         run: |
           lscpu | grep 'Model name' | tee -a "$GITHUB_STEP_SUMMARY"
+          # Every run starts a fresh copy, as a saved and a newly built file can differ in speed.
           run() {
             build=$1; shift
-            rm -rf world && mkdir -p world/region
+            rm -rf world program && mkdir -p world/region
+            cp "$build" program
             ARNIS_CACHE_ROOT="$PWD/cache-$build" /usr/bin/time -f 'peak_kb=%M' \
-              "./$build" --path=./world --mode=geo-terrain --christmas=off \
+              ./program --path=./world --mode=geo-terrain --christmas=off \
               --bbox="48.114370 11.531525 48.159963 11.614609" "$@" > /dev/null 2> log.txt
           }
           fetch() {
@@ -75,7 +77,7 @@ jobs:
             echo "- $build: $ms ms, $((kb / 1024)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
-      # The fastest run counts, as anything else on the machine only adds time, and the middle peak.
+      # The middle run counts, as a single one can be slow or fast by chance.
       - name: Save result
         working-directory: bench
         env:
@@ -88,7 +90,7 @@ jobs:
             echo "sha=$COMMIT_SHA"
             for ms in *.ms; do
               build=${ms%.ms}
-              echo "${build}_ms=$(sort -n "$ms" | sed -n 1p)"
+              echo "${build}_ms=$(sort -n "$ms" | sed -n 2p)"
               echo "${build}_kb=$(sort -n "$build.kb" | sed -n 2p)"
             done
           } | tee result/benchmark.txt
