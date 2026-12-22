@@ -11,7 +11,9 @@ use crate::bresenham::bresenham_line;
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::element_processing::bridges::is_bridge_way;
 use crate::element_processing::highways::highway_block_range;
-use crate::land_cover::osm_land_override::{mapped_water_areas, paved_squares, GridMap};
+use crate::land_cover::osm_land_override::{
+    band_cells, mapped_water_areas, paved_squares, GridMap,
+};
 use crate::land_cover::{
     compute_water_distance, InlandWater, LandCoverData, LC_BUILT_UP, LC_WATER,
 };
@@ -72,7 +74,9 @@ pub fn apply_bridge_land_cover_repair(
         oz: 0.0,
     };
     // A square a bridge lands on keeps its paving, and passes water on to mapped rivers only.
-    let squares = paved_squares(elements, &map, xzbbox)
+    // `area:highway` and car parks get no such care: they are often drawn on the deck itself.
+    let band = band_cells(land_cover.cells_per_meter);
+    let squares = paved_squares(elements, &map, xzbbox, scale, band)
         .map(|s| (s, mapped_water_areas(elements, &map, xzbbox)));
     let on_square = |i: usize| squares.as_ref().is_some_and(|(s, _)| get_bit(s, i));
     let in_river = |i: usize| squares.as_ref().is_some_and(|(_, r)| get_bit(r, i));

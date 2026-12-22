@@ -1,6 +1,6 @@
 //! ESA reads the shadows of towers as water. Water no OSM water accounts for goes back to
 //! land where OSM maps streets and buildings over it, and the ground under it is refilled.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::clipping::clip_water_ring_to_bbox;
 use crate::coordinate_system::cartesian::XZBBox;
@@ -32,6 +32,9 @@ const MAX_RELAX_ROUNDS: usize = 2_000;
 
 /// Largest change in a round, in blocks, at which the refilled ground has settled.
 const RELAX_TOLERANCE: f32 = 0.01;
+
+/// Side of the blocks `refill_dropped` looks for pulled land in, in cells.
+const REFILL_BLOCK: usize = 256;
 
 /// Side of the tiles that tell which OSM elements lie near a patch, in cells.
 const TILE: usize = 64;
@@ -707,28 +710,16 @@ pub(super) fn refill_dropped(
     for &i in cells {
         set_bit(&mut dropped, i as usize);
     }
-    let mut open = dropped.clone();
-    let mut boxes = Vec::new();
-    let mut patch: Vec<u32> = Vec::new();
-    for &start in cells {
-        if !get_bit(&open, start as usize) {
-            continue;
-        }
-        clear_bit(&mut open, start as usize);
-        patch.clear();
-        patch.push(start);
-        let mut k = 0;
-        while k < patch.len() {
-            for j in neighbours(patch[k] as usize, width, height) {
-                if get_bit(&open, j) {
-                    clear_bit(&mut open, j);
-                    patch.push(j as u32);
-                }
-            }
-            k += 1;
-        }
-        boxes.push(Bounds::around(&patch, width));
+    // One box a block of the grid, so a long waterfront needs no window as big as its bounds.
+    let mut blocks: BTreeMap<(usize, usize), Vec<u32>> = BTreeMap::new();
+    for &i in cells {
+        let (x, z) = (i as usize % width, i as usize / width);
+        blocks
+            .entry((x / REFILL_BLOCK, z / REFILL_BLOCK))
+            .or_default()
+            .push(i);
     }
+    let boxes: Vec<Bounds> = blocks.values().map(|b| Bounds::around(b, width)).collect();
     let reach = (crate::elevation::COASTAL_PULL_M * land_cover.cells_per_meter).round();
     let pull = Pull {
         dropped: &dropped,

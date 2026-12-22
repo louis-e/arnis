@@ -3685,9 +3685,9 @@ fn is_water_element(tags: &HashMap<String, String>) -> bool {
         }
     }
 
-    // Check for waterway=dock (also handled as water area)
+    // Docks and old-style river areas are water areas too.
     if let Some(waterway_val) = tags.get("waterway") {
-        if waterway_val == "dock" {
+        if waterway_val == "dock" || waterway_val == "riverbank" {
             return true;
         }
     }
