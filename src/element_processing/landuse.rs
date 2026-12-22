@@ -722,7 +722,7 @@ fn mows(landuse: &str, cells: usize, scale: f64) -> bool {
 /// Calls `span(x0, x1, z)` for the filled row spans inside `bbox` of every closed way and
 /// multipolygon whose tags `pick` takes, holes left out. `pick` is told whether it is
 /// looking at a relation.
-fn area_spans(
+pub(crate) fn area_spans(
     elements: &[crate::osm_parser::ProcessedElement],
     bbox: &crate::coordinate_system::cartesian::XZBBox,
     pick: impl Fn(&std::collections::HashMap<String, String>, bool) -> bool,
