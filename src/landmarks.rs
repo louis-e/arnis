@@ -1746,6 +1746,21 @@ fn is_replaceable(element: &ProcessedElement) -> bool {
     )
 }
 
+/// Whether an element on a building's ground is built on its roof or walls without being a part
+/// of it: a barrier that starts over the ground, a mast, an antenna or a chimney.
+fn stands_on_a_roof(tags: &HashMap<String, String>) -> bool {
+    let is = |key: &str| tags.contains_key(key);
+    if is("building") || is("building:part") {
+        return false;
+    }
+    let raised = || {
+        let metres = tags.get("min_height")?.trim_end_matches('m').trim();
+        metres.parse::<f64>().ok().filter(|m| *m > 0.0)
+    };
+    let kind = tags.get("man_made").map(String::as_str);
+    matches!(kind, Some("mast" | "antenna" | "chimney")) || (is("barrier") && raised().is_some())
+}
+
 /// `ProcessedElement::nodes` is empty for relations, so walk their members.
 fn centroid_xz(element: &ProcessedElement) -> Option<(i32, i32)> {
     let (mut sx, mut sz, mut n) = (0i64, 0i64, 0i64);
@@ -2727,23 +2742,28 @@ impl LandmarkPrescan {
                 ));
             }
         }
-        // A drawing is cut to its building: only what it lists goes, and parts drawn over.
         let drawn_at = |(x, z): (i32, i32)| {
             let (mx, mz) = laid.to_model(x, z);
             run.covers(mx, mz)
         };
-        let covered = |e: &ProcessedElement| centroid_xz(e).is_some_and(drawn_at);
+        let grounds = std::cell::LazyCell::new(|| crate::models_3d::footprint::Grounds::of(&own));
+        let on_building = |at: (i32, i32)| drawn_at(at) || grounds.holds(at);
+        // A drawing is cut to its building: only what it lists goes, parts drawn over, and what
+        // stood on its roof, which would hang in the air.
+        let goes = |e: &ProcessedElement| {
+            let part = e.tags().contains_key("building:part");
+            (part && centroid_xz(e).is_some_and(drawn_at))
+                || (stands_on_a_roof(e.tags()) && centroid_xz(e).is_some_and(on_building))
+        };
         let suppressed: HashSet<_> = elements
             .iter()
-            .filter(|e| replaced(e) || (e.tags().contains_key("building:part") && covered(e)))
+            .filter(|e| replaced(e) || goes(e))
             .map(|e| (e.kind(), e.id()))
             .collect();
-        let grounds = std::cell::LazyCell::new(|| crate::models_3d::footprint::Grounds::of(&own));
         // Where the element stands as mapped, so every piece of a job finds the same ones.
         let same_building = |e: &ProcessedElement| {
             e.tags().get("wikidata").is_some_and(|q| q.trim() == d.id)
-                || crate::models_3d::element_anchor(e)
-                    .is_some_and(|at| drawn_at(at) || grounds.holds(at))
+                || crate::models_3d::element_anchor(e).is_some_and(on_building)
         };
         let models = elements
             .iter()

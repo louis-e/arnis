@@ -2201,3 +2201,63 @@ fn a_drawing_higher_than_the_world_is_left_out_whole() {
     assert!(holds(&[]) && holds(&["--disable-height-limit"]) && holds(&["--bedrock"]));
     assert!(!holds(&["--vanilla-height"]) && !holds(&["--luanti"]) && !holds(&["--hytale"]));
 }
+
+// Railings and masts are mapped beside the building; without its walls they would hang in the air.
+#[test]
+fn what_stands_on_a_replaced_buildings_roof_goes_with_it() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    // Drawn only in the middle and at two corners of the outline.
+    let size = [41, 2, 41];
+    let mid = |v: i16| (16..=24).contains(&v);
+    let columns = (0..41).flat_map(|x| (0..41).map(move |z| (x, z)));
+    let drawn = columns.filter(|&(x, z)| (mid(x) && mid(z)) || (x == z && x % 40 == 0));
+    let schem = floor_of(size, drawn);
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let entry = entry_with(&[("way", 7)], Some((&schem, size, [0, 0, 0])), None, &home);
+    let list = list_of(&[entry], &home);
+    let ring = |id: u64, x: i32, z: i32, r: i32, tags: &[(&str, &str)]| {
+        let (x, z) = (ax + x, az + z);
+        let corners = [
+            (x - r, z - r),
+            (x + r, z - r),
+            (x + r, z + r),
+            (x - r, z + r),
+        ];
+        ProcessedElement::Way(ring_way(id, &corners, tags))
+    };
+    let at = |x: i32, z: i32| (ax + x, az + z);
+    let railing = [
+        ("barrier", "fence"),
+        ("min_height", "21 m"),
+        ("height", "24"),
+    ];
+    let elements = [
+        ring(7, 20, 20, 20, &[("building", "yes"), (ENTRY, "Q1")]),
+        ring(20, 20, 20, 18, &railing),
+        ring(21, 8, 8, 3, &railing),
+        node_at(22, at(8, 30), &[("man_made", "mast")]),
+        node_at(23, at(30, 8), &[("man_made", "chimney")]),
+        // On the ground, on a neighbour, or a building of its own: none of the drawing's.
+        ring(24, 8, 8, 3, &[("barrier", "fence")]),
+        ring(25, 60, 8, 3, &railing),
+        node_at(26, at(60, 8), &[("man_made", "mast")]),
+        ring(27, 8, 30, 3, &[("building", "yes"), ("min_height", "21")]),
+        ring(
+            28,
+            8,
+            30,
+            3,
+            &[("building:part", "yes"), ("min_height", "21")],
+        ),
+    ];
+    let args = world_turned(TURN);
+    let none = Decisions::default();
+    let (placed, _) = Run::new().prescan(&list, &none, &args, &elements);
+    assert_eq!(placed.placement_count(), 1);
+    assert_eq!(replaced(&placed), [7, 20, 21, 22, 23]);
+    // Where the generator builds the building, they stay on it.
+    let turned = world_turned(TURN + 45.0);
+    let (left, _) = Run::new().prescan(&list, &none, &turned, &elements);
+    assert!(replaced(&left).is_empty());
+}
