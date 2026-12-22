@@ -42,6 +42,7 @@ use row_houses::RowKit;
 pub use row_houses::RowRuns;
 mod composition;
 mod facade_kit;
+pub mod levels_around;
 mod outbuildings;
 mod porches;
 
@@ -8450,6 +8451,49 @@ fn infer_building_height(
     scale_factor: f64,
     group_seed: u64,
 ) -> InferredHeight {
+    let around = tags.get(levels_around::TAG).map(String::as_str);
+    let close = around == Some(levels_around::CLOSE);
+    let by_type = type_height(
+        building_type,
+        tags,
+        footprint_area,
+        scale_factor,
+        group_seed,
+        close,
+    );
+    // The storeys mapped around tell more than the type and size.
+    let guess = around
+        .and_then(|l| l.parse::<f64>().ok())
+        .map_or(by_type, InferredHeight::Levels);
+    // No more than a storey over what Overture measured.
+    let Some(measured) = tags
+        .get(crate::overture::MEASURED_LOW_TAG)
+        .and_then(|h| h.parse::<f64>().ok())
+        .map(|h| h + 3.0)
+    else {
+        return guess;
+    };
+    match guess {
+        InferredHeight::HallBlocks(blocks) => {
+            InferredHeight::HallBlocks(blocks.min((measured.ceil() as i32).max(3)))
+        }
+        InferredHeight::Levels(levels) => {
+            let storey = floor_cycle_for(untaken_type(building_type, tags), tags, false);
+            let most = ((measured - f64::from(GROUND_FLOOR_BONUS)) / f64::from(storey)).floor();
+            InferredHeight::Levels(levels.min(most.max(1.0)))
+        }
+    }
+}
+
+/// Height by type and footprint alone; `close` for small flats in a block as tall as big ones.
+fn type_height(
+    building_type: &str,
+    tags: &HashMap<String, String>,
+    footprint_area: usize,
+    scale_factor: f64,
+    group_seed: u64,
+    close: bool,
+) -> InferredHeight {
     let mut rng = element_rng(group_seed ^ 0x48E1_6F00_1EA5_0001);
     let building_type = untaken_type(building_type, tags);
 
@@ -8482,11 +8526,11 @@ fn infer_building_height(
         "semidetached_house" => (false, &[(2, 70), (3, 30)]),
         "terrace" => (false, &[(2, 50), (3, 40), (4, 10)]),
         // On a house's footprint `residential` is a house or a small block of flats.
-        "residential" if area_m2 < 70 => (false, &[(1, 40), (2, 60)]),
-        "residential" if area_m2 < 150 => (false, &[(2, 85), (3, 15)]),
-        "residential" if area_m2 < 250 => (false, &[(2, 75), (3, 25)]),
-        "residential" if area_m2 < 350 => (false, &[(2, 35), (3, 50), (4, 15)]),
-        "apartments" if area_m2 < 150 => (false, &[(2, 35), (3, 45), (4, 20)]),
+        "residential" if !close && area_m2 < 70 => (false, &[(1, 40), (2, 60)]),
+        "residential" if !close && area_m2 < 150 => (false, &[(2, 85), (3, 15)]),
+        "residential" if !close && area_m2 < 250 => (false, &[(2, 75), (3, 25)]),
+        "residential" if !close && area_m2 < 350 => (false, &[(2, 35), (3, 50), (4, 15)]),
+        "apartments" if !close && area_m2 < 150 => (false, &[(2, 35), (3, 45), (4, 20)]),
         "apartments" | "residential" | "dormitory" => {
             (false, &[(3, 30), (4, 30), (5, 25), (6, 15)])
         }
@@ -8546,19 +8590,10 @@ fn infer_building_height(
     };
 
     let value = pick_weighted_value(&mut rng, table);
-    // No more than a storey over what Overture measured.
-    let measured = tags
-        .get(crate::overture::MEASURED_LOW_TAG)
-        .and_then(|h| h.parse::<f64>().ok())
-        .map(|h| h + 3.0);
     if is_hall {
-        let most = measured.map_or(value, |m| m.ceil() as i32);
-        InferredHeight::HallBlocks(value.min(most.max(3)))
+        InferredHeight::HallBlocks(value)
     } else {
-        let bonus = f64::from(GROUND_FLOOR_BONUS);
-        let storey = f64::from(floor_cycle_for(building_type, tags, false));
-        let most = measured.map_or(f64::from(value), |m| ((m - bonus) / storey).floor());
-        InferredHeight::Levels(f64::from(value).min(most.max(1.0)))
+        InferredHeight::Levels(f64::from(value))
     }
 }
 
@@ -19614,7 +19649,28 @@ pub fn generate_buildings(
     } else {
         storeys
     };
-    if storeys >= TALL_STOREYS {
+    // The yards of a guessed block of three storeys and more go by its type, not by the levels around.
+    let grounds_storeys = if storeys >= 3.0
+        && blended_height.is_none()
+        && relation_levels.is_none()
+        && min_level_offset == 0
+        && !has_mapped_height(&element.tags)
+    {
+        match type_height(
+            building_type,
+            &element.tags,
+            cached_footprint_size,
+            scale_factor,
+            group_seed,
+            true,
+        ) {
+            InferredHeight::Levels(levels) => storeys.max(levels),
+            InferredHeight::HallBlocks(_) => storeys,
+        }
+    } else {
+        storeys
+    };
+    if grounds_storeys >= TALL_STOREYS {
         mark_tall(editor, &cached_floor_area);
     }
     if marks_only {
@@ -19680,7 +19736,7 @@ pub fn generate_buildings(
     };
     // Marked once it is known to stay a building, not a town wall or gate.
     let garden_grounds =
-        min_level_offset == 0 && has_garden_grounds(category, &element.tags, storeys, home);
+        min_level_offset == 0 && has_garden_grounds(category, &element.tags, grounds_storeys, home);
 
     if mobile_home
         && super::mobile_homes::generate(
