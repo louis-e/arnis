@@ -15,9 +15,6 @@ const WIDEST: i32 = 64;
 const FEWEST_LAYERS: usize = 3;
 /// Up to this width any plan that is the same after a quarter turn counts as round.
 const SMALL: i32 = 7;
-/// Widest square tower that keeps its plan, where it stands free down to the ground or goes up
-/// by itself for three times its width.
-const WIDEST_TOWER: i32 = 20;
 
 /// What hangs together in one layer, with all it encloses.
 struct Blob {
@@ -142,7 +139,7 @@ fn blobs(grid: &Grid, y: i32) -> Vec<Blob> {
 }
 
 /// The parts of the drawing that keep their plan. `place` is where the turn takes a column.
-pub(super) fn round_parts(grid: &Grid, ground: i32, place: impl Fn(Column) -> Column) -> Vec<Part> {
+pub(super) fn round_parts(grid: &Grid, place: impl Fn(Column) -> Column) -> Vec<Part> {
     let layers: Vec<Vec<Blob>> = (0..grid.height).map(|y| blobs(grid, y)).collect();
     // Runs of even blobs one over another about one axis, as (layer, blob).
     let mut runs: Vec<Vec<(usize, usize)>> = Vec::new();
@@ -180,7 +177,6 @@ pub(super) fn round_parts(grid: &Grid, ground: i32, place: impl Fn(Column) -> Co
             continue;
         }
         let round = run.iter().filter(|at| blob(at).is_round()).count();
-        let widest = run.iter().map(|at| blob(at).size.0).max().unwrap_or(0);
         let (bottom, top) = (run[0].0, run[run.len() - 1].0);
         let mut part: Vec<(i32, Vec<Column>)> = Vec::new();
         let (mut low, mut high) = (blob(&run[0]).low, (0, 0));
@@ -220,9 +216,7 @@ pub(super) fn round_parts(grid: &Grid, ground: i32, place: impl Fn(Column) -> Co
             lowest = y;
         }
         let is_round = round * 10 >= run.len() * 7;
-        let slender = run.len() as i32 >= 3 * widest;
-        let is_tower = widest <= WIDEST_TOWER && (lowest <= ground + 1 || slender);
-        if !is_round && !is_tower {
+        if !is_round {
             continue;
         }
         taken.extend(&run);

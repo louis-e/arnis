@@ -9,7 +9,7 @@ use super::schematic::rotate_drawing_props;
 use crate::landmarks::sturdy_name;
 use fastnbt::Value;
 use parts::Part;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A drawing's filled cells: x, y, z and the state each holds.
 pub(crate) struct Cells {
@@ -390,18 +390,119 @@ fn split(degrees: f64) -> (u8, f64) {
     (quarters.rem_euclid(4.0) as u8, degrees - 90.0 * quarters)
 }
 
+/// Drawings that touch, as one: each with where its origin lies from the first one's.
+pub(crate) struct Together {
+    pub members: Vec<(Cells, Column)>,
+    /// The member asked for.
+    pub which: usize,
+}
+
+/// The member asked for of drawings turned as one clockwise by `degrees` about the first one's
+/// origin, so that what stood side by side still does. Its origin is the first one's.
+pub(crate) fn turned_together(group: Together, degrees: f64) -> Cells {
+    let (cells, owners) = group.merged();
+    dressed(cells, degrees, Some((owners, group.which as u8)))
+}
+
 /// `cells` turned clockwise by `degrees` about their origin, and dressed to look drawn so.
 pub(crate) fn turned(cells: Cells, degrees: f64) -> Cells {
+    dressed(cells, degrees, None)
+}
+
+/// Per column of the merged drawing the member that draws it.
+type Owners = HashMap<Column, u8>;
+
+impl Together {
+    /// One drawing of all, their ground layers level, and whose each column is. Where two draw
+    /// a cell the first has it.
+    fn merged(&self) -> (Cells, Owners) {
+        let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+        let base = |(cells, at): &(Cells, Column)| {
+            let [ox, oy, oz] = cells.origin;
+            [at.0 - ox, -oy, at.1 - oz]
+        };
+        for member in &self.members {
+            let from = base(member);
+            for i in 0..3 {
+                low[i] = low[i].min(from[i]);
+                high[i] = high[i].max(from[i] + member.0.size[i]);
+            }
+        }
+        let (mut states, mut slots) = (Vec::new(), HashMap::new());
+        let mut taken: HashSet<(i16, i16, i16)> = HashSet::new();
+        let (mut voxels, mut owners) = (Vec::new(), Owners::new());
+        for (i, member) in self.members.iter().enumerate() {
+            let from = base(member);
+            let [dx, dy, dz] = [0, 1, 2].map(|k| (from[k] - low[k]) as i16);
+            let ids: Vec<u16> = member
+                .0
+                .states
+                .iter()
+                .map(|state| {
+                    *slots.entry(state.clone()).or_insert_with(|| {
+                        states.push(state.clone());
+                        (states.len() - 1) as u16
+                    })
+                })
+                .collect();
+            for &(x, y, z, state) in &member.0.voxels {
+                let at = (x + dx, y + dy, z + dz);
+                if taken.insert(at) {
+                    voxels.push((at.0, at.1, at.2, ids[usize::from(state)]));
+                    owners.entry((at.0.into(), at.2.into())).or_insert(i as u8);
+                }
+            }
+        }
+        let cells = Cells {
+            size: [0, 1, 2].map(|i| high[i] - low[i]),
+            origin: low.map(|v| -v),
+            states,
+            voxels,
+        };
+        (cells, owners)
+    }
+}
+
+fn dressed(cells: Cells, degrees: f64, whose: Option<(Owners, u8)>) -> Cells {
+    let box_size = cells.size;
     let (mut source, mut palette, shear) = quartered_and_rest(cells, degrees);
     slopes::mark(&mut source.grid, &mut palette);
-    let image = steps::plan(&source, &shear, &palette);
+    let turn = quarter_of(box_size, split(degrees).0);
+    let whose = whose.map(|(owners, which)| {
+        let owners = owners.into_iter().map(|((x, z), i)| (turn(x, z), i));
+        (owners.collect::<Owners>(), which)
+    });
+    let rest = split(degrees).1;
+    // Each of several drawings has a plan of its own, all about the one origin.
+    let image = match &whose {
+        None => steps::plan(&source, rest, &palette),
+        Some((owners, _)) => {
+            let members: BTreeSet<u8> = owners.values().copied().collect();
+            let mut image: Vec<Column> = Vec::new();
+            for member in members {
+                let own = |c: &Column| owners.get(c) == Some(&member);
+                let planned = steps::plan(&source.only(own), rest, &palette);
+                if image.is_empty() {
+                    image = planned;
+                    continue;
+                }
+                for (i, to) in planned.into_iter().enumerate() {
+                    let w = source.grid.width;
+                    if own(&(i as i32 % w, i as i32 / w)) {
+                        image[i] = to;
+                    }
+                }
+            }
+            image
+        }
+    };
     let width = source.grid.width;
-    let [ox, ground, oz] = source.origin;
+    let [ox, _, oz] = source.origin;
     let place = |(x, z): Column| {
         let (a, b) = image[(x + z * width) as usize];
         (a + ox, b + oz)
     };
-    let parts = parts::round_parts(&source.grid, ground, place);
+    let parts = parts::round_parts(&source.grid, place);
     let mut moving = Moving::new(source, image, parts, palette);
     moving.seal(&shear);
     moving.seal_edges(&shear);
@@ -409,12 +510,15 @@ pub(crate) fn turned(cells: Cells, degrees: f64) -> Cells {
     moving.pair_doors();
     moving.step_doors_out();
     moving.clear_ways_in();
-    moving.clear_ways_out();
+    moving.open_doors(true);
     moving.lay_slopes(&shear);
     moving.dress_steps(true);
     moving.face_slopes(shear.sin, shear.cos);
+    // What one door had closed beside it may stand before the next.
+    moving.open_doors(false);
     moving.join();
-    moving.cropped()
+    let whose = whose.map(|(owners, which)| (moving.shared_out(&owners), which));
+    moving.cropped(whose)
 }
 
 /// The bare move: whole columns by three rounded shears, sealed, its states joined.
@@ -432,7 +536,7 @@ pub(crate) fn moved(cells: Cells, degrees: f64) -> Cells {
     moving.clear_ways_in();
     moving.dress_steps(false);
     moving.join();
-    moving.cropped()
+    moving.cropped(None)
 }
 
 /// The drawing after its nearest quarter turn, and the shear that is left to do.
@@ -452,14 +556,36 @@ struct Source {
     origin: [i32; 3],
 }
 
-fn quartered(cells: &Cells, ids: &[u16], quarters: u8) -> Source {
-    let [w, h, l] = cells.size;
-    let turn = |x: i32, z: i32| match quarters {
+impl Source {
+    /// The same box with only the columns `own` holds of.
+    fn only(&self, own: impl Fn(&Column) -> bool) -> Source {
+        let mut grid = Grid::new(self.grid.width, self.grid.height, self.grid.length);
+        for (x, z) in self.grid.drawn().filter(own) {
+            if let (Some(at), Some(column)) = (grid.at(x, z), self.grid.column(x, z)) {
+                grid.columns[at] = grid.cells.len() as u32;
+                grid.cells.extend_from_slice(column);
+            }
+        }
+        Source {
+            grid,
+            origin: self.origin,
+        }
+    }
+}
+
+/// Where a quarter turn takes a column of a box of `size`.
+fn quarter_of([w, _, l]: [i32; 3], quarters: u8) -> impl Fn(i32, i32) -> Column {
+    move |x, z| match quarters {
         0 => (x, z),
         1 => (l - 1 - z, x),
         2 => (w - 1 - x, l - 1 - z),
         _ => (z, w - 1 - x),
-    };
+    }
+}
+
+fn quartered(cells: &Cells, ids: &[u16], quarters: u8) -> Source {
+    let [w, h, l] = cells.size;
+    let turn = quarter_of(cells.size, quarters);
     let (width, length) = if quarters.is_multiple_of(2) {
         (w, l)
     } else {
@@ -537,10 +663,21 @@ impl Moving {
             let Some(at) = grid.at(to.0, to.1) else {
                 continue;
             };
-            came[at] = Some(from);
-            if let Some(column) = source.grid.column(from.0, from.1) {
+            let Some(column) = source.grid.column(from.0, from.1) else {
+                came[at] = came[at].or(Some(from));
+                continue;
+            };
+            if grid.columns[at] == EMPTY {
+                came[at] = Some(from);
                 grid.columns[at] = grid.cells.len() as u32;
                 grid.cells.extend_from_slice(column);
+                continue;
+            }
+            // Two drawings that touch can meet in a column: the later fills what the first leaves.
+            for (y, &id) in (0..).zip(column) {
+                if grid.get((to.0, y, to.1)) == AIR {
+                    grid.set((to.0, y, to.1), id);
+                }
             }
         }
         let mut placed: HashMap<Column, Vec<(i32, Column)>> = HashMap::new();
@@ -897,22 +1034,28 @@ impl Moving {
         }
     }
 
-    /// As `clear_ways_in` behind the doors, where the drawing left the way free.
-    fn clear_ways_out(&mut self) {
+    /// Leaves no door barred on either side: what still stands there goes, and with `closing`
+    /// the wall is closed beside the door, where the step met it.
+    fn open_doors(&mut self, closing: bool) {
         for door in self.doors() {
             let (x, y, z) = door;
             let (dx, dz) = self.palette.door_side(self.grid.get(door));
-            let was_free = self.came_to((x, z), y).is_some_and(|(a, b)| {
-                let old = &self.source.grid;
-                let free = |y: i32| self.palette.rank(old.get((a - dx, y, b - dz))) < SHAPED;
-                old.get((a, y, b)) == self.grid.get(door) && free(y) && free(y + 1)
-            });
-            let behind = [(x - dx, y, z - dz), (x - dx, y + 1, z - dz)];
-            let steps: Vec<Cell> = behind
-                .into_iter()
-                .filter(|&c| was_free && self.rank(c) >= SHAPED)
-                .collect();
-            self.clear_way(door, &steps);
+            for way in [1, -1] {
+                for y in [y, y + 1] {
+                    let step = (x + way * dx, y, z + way * dz);
+                    let id = self.grid.get(step);
+                    if self.palette.rank(id) < SHAPED {
+                        continue;
+                    }
+                    self.grid.set(step, AIR);
+                    for side in [1, -1] {
+                        let beside = (x + side * dz, y, z + side * dx);
+                        if closing && self.is_free(beside) {
+                            self.grid.set(beside, id);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1039,7 +1182,7 @@ impl Moving {
             for &(from, (x, z)) in &columns {
                 let state = self.palette.state(self.grid.get((x, y, z)));
                 let straight = state.get("shape").unwrap_or("straight") == "straight";
-                if !state.name.ends_with("_stairs") || !straight || state.follows {
+                if !state.name.ends_with("_stairs") || !straight {
                     continue;
                 }
                 let Some(faces) = state.faces().filter(|_| self.grid.beside(&open, x, z)) else {
@@ -1165,19 +1308,54 @@ impl Moving {
         }
     }
 
-    /// The box drawn in, its origin inside it. What only a corner held and the turn let go is
-    /// left out, unless the drawing had loose cells of its own.
-    fn cropped(mut self) -> Cells {
-        let ground = self.source.origin[1];
-        let origin = (-self.low.0, -self.low.1);
-        let (mut low, mut high) = (origin, origin);
+    /// Per column of the grid whose it is: whose most of its cells came from, and for what was
+    /// filled in, whose stands beside it.
+    fn shared_out(&self, owners: &Owners) -> Owners {
+        let mut out = Owners::new();
+        let mut left = Vec::new();
         for (x, z) in self.grid.drawn() {
-            let column = self.grid.column(x, z).unwrap_or_default();
-            if column.iter().any(|&id| id != AIR) {
-                low = (low.0.min(x), low.1.min(z));
-                high = (high.0.max(x), high.1.max(z));
+            let layers = (0..self.grid.height).filter(|&y| self.grid.get((x, y, z)) != AIR);
+            let whose = layers
+                .filter_map(|y| owners.get(&self.came_to((x, z), y)?))
+                .map(|&i| u16::from(i));
+            match most_common(whose) {
+                Some(i) => {
+                    out.insert((x, z), i as u8);
+                }
+                None => left.push((x, z)),
             }
         }
+        for (x, z) in left {
+            let near = |r: i32| {
+                let round = (-r..=r).flat_map(move |dx| (-r..=r).map(move |dz| (x + dx, z + dz)));
+                most_common(round.filter_map(|c| out.get(&c)).map(|&i| u16::from(i)))
+            };
+            if let Some(i) = (1..=3).find_map(near) {
+                out.insert((x, z), i as u8);
+            }
+        }
+        out
+    }
+
+    /// The box drawn in, its origin inside it. What only a corner held and the turn let go is
+    /// left out, unless the drawing had loose cells of its own.
+    fn cropped(mut self, whose: Option<(Owners, u8)>) -> Cells {
+        let ground = self.source.origin[1];
+        let origin = (-self.low.0, -self.low.1);
+        let own = |c: &Column| {
+            let is = |(owners, which): &(Owners, u8)| owners.get(c) == Some(which);
+            whose.as_ref().is_none_or(is)
+        };
+        // One of several may lie apart from the origin it shares.
+        let mut ends = whose.is_none().then_some((origin, origin));
+        for (x, z) in self.grid.drawn().filter(own) {
+            let column = self.grid.column(x, z).unwrap_or_default();
+            if column.iter().any(|&id| id != AIR) {
+                let (low, high) = ends.unwrap_or(((x, z), (x, z)));
+                ends = Some(((low.0.min(x), low.1.min(z)), (high.0.max(x), high.1.max(z))));
+            }
+        }
+        let (low, high) = ends.unwrap_or((origin, origin));
         if self.source.grid.hanging(ground).is_empty() {
             for cell in self.grid.hanging(ground) {
                 self.grid.set(cell, AIR);
@@ -1186,7 +1364,7 @@ impl Moving {
         drop(self.source);
         let mut slots: HashMap<u16, u16> = HashMap::new();
         let (mut states, mut voxels) = (Vec::new(), Vec::new());
-        for (x, z) in self.grid.drawn() {
+        for (x, z) in self.grid.drawn().filter(own) {
             let column = self.grid.column(x, z).unwrap_or_default();
             for (y, &id) in (0i16..).zip(column).filter(|c| *c.1 != AIR) {
                 let slot = *slots.entry(id).or_insert_with(|| {

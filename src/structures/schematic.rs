@@ -1021,29 +1021,48 @@ pub fn load_drawing(
     Ok((drawing, height, beyond))
 }
 
-/// A drawing of `size` turned about `origin` by any angle, with its size and origin then and
-/// whether it goes beyond the table.
+/// A drawing's file with its listed size and origin, and where that origin lies from the
+/// first's of the drawings it is turned together with.
+pub(crate) struct DrawingFile<'a> {
+    pub schem: &'a [u8],
+    pub size: [i32; 3],
+    pub origin: [i32; 3],
+    pub at: (i32, i32),
+}
+
+/// The drawing `which` of `files` turned by any angle, all as one about the first's origin,
+/// with its size, where that origin lies in it, and whether it goes beyond the table.
 pub(crate) fn load_turned_drawing(
-    gz_bytes: &[u8],
-    max_unpacked: u64,
+    files: &[DrawingFile],
+    which: usize,
+    max_unpacked: impl Fn([i32; 3]) -> u64,
     named: bool,
-    (size, origin): ([i32; 3], [i32; 3]),
     degrees: f64,
 ) -> Result<(PalettizedSchematic, [i32; 3], [i32; 3], bool), String> {
-    use super::free_turn::{turned, Cells};
+    use super::free_turn::{turned, turned_together, Cells, Together};
     // Only the turned one is placed, so only its blocks are named.
-    let (drawing, height, states, _) = read_drawing(gz_bytes, max_unpacked, false)?;
-    if [drawing.width, height, drawing.length] != size {
-        return Err(OTHER_SIZE.to_string());
-    }
-    let voxels = drawing.voxels.into_iter();
-    let cells = Cells {
-        size,
-        origin,
-        states,
-        voxels: voxels.map(|(x, y, z, s)| (x, y, z, s.into())).collect(),
+    let read = |file: &DrawingFile| -> Result<Cells, String> {
+        let most = max_unpacked(file.size);
+        let (drawing, height, states, _) = read_drawing(file.schem, most, false)?;
+        if [drawing.width, height, drawing.length] != file.size {
+            return Err(OTHER_SIZE.to_string());
+        }
+        let voxels = drawing.voxels.into_iter();
+        Ok(Cells {
+            size: file.size,
+            origin: file.origin,
+            states,
+            voxels: voxels.map(|(x, y, z, s)| (x, y, z, s.into())).collect(),
+        })
     };
-    let cells = turned(cells, degrees);
+    let cells = match files {
+        [alone] => turned(read(alone)?, degrees),
+        _ => {
+            let members = files.iter().map(|file| Ok((read(file)?, file.at)));
+            let members = members.collect::<Result<_, String>>()?;
+            turned_together(Together { members, which }, degrees)
+        }
+    };
     let [width, height, length] = cells.size;
     if (width * height * length) as usize > MAX_DRAWN_VOLUME
         || cells.voxels.len() > MAX_DRAWN_CELLS
@@ -1067,7 +1086,7 @@ pub(crate) fn load_turned_drawing(
         palette,
         voxels: voxels.map(|(x, y, z, s)| (x, y, z, s as u8)).collect(),
     };
-    nothing_falls(&drawing, &cells.states, origin[1])?;
+    nothing_falls(&drawing, &cells.states, cells.origin[1])?;
     Ok((drawing, cells.size, cells.origin, beyond.get()))
 }
 

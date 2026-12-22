@@ -18,7 +18,7 @@ use crate::floodfill_cache::CoordinateBitmap;
 use crate::osm_parser::ProcessedElement;
 use crate::structures::schematic::{
     load_drawing, load_palettized, load_palettized_in_box, load_turned_drawing,
-    rotate_drawing_props, rotate_props, PalettizedSchematic, OTHER_SIZE,
+    rotate_drawing_props, rotate_props, DrawingFile, PalettizedSchematic, OTHER_SIZE,
 };
 use crate::world_editor::WorldEditor;
 
@@ -63,11 +63,23 @@ struct RunDrawing {
     ground_y: i32,
 }
 
-/// Degrees a drawing's file is turned by about its origin, and the file's own size and origin.
+/// Degrees a drawing's file is turned by, and the files of those that touch it, turned with it
+/// as one about the first one's origin; the drawing's own is `which` of them.
 struct FreeTurn {
     degrees: f64,
-    size: [i32; 3],
-    origin: [i32; 3],
+    group: Vec<GroupFile>,
+    which: usize,
+}
+
+/// The file of one drawing of a group.
+#[derive(Clone)]
+pub(crate) struct GroupFile {
+    pub schem: Arc<Vec<u8>>,
+    pub sha256: String,
+    pub size: [i32; 3],
+    pub origin: [i32; 3],
+    /// Where its origin lies from the first one's, in the world it was drawn in.
+    pub at: (i32, i32),
 }
 
 /// One bundled landmark model.
@@ -1672,6 +1684,17 @@ fn entrances(element: &ProcessedElement, mut found: impl FnMut(u64)) {
 
 /// Project an anchor into world XZ the way the parser projects node coords.
 pub(crate) fn world_anchor(lat: f64, lon: f64, llbbox: LLBBox, args: &Args) -> Option<(i32, i32)> {
+    anchor_turned(lat, lon, llbbox, args, args.rotation)
+}
+
+/// As `world_anchor` in the same world turned by `rotation`.
+pub(crate) fn anchor_turned(
+    lat: f64,
+    lon: f64,
+    llbbox: LLBBox,
+    args: &Args,
+    rotation: f64,
+) -> Option<(i32, i32)> {
     let llpoint = LLPoint::new(lat, lon).ok()?;
     let (transformer, pre_rotation_bbox) = crate::projection::ProjectionSpec::from_args(args)
         .transformer(&llbbox)
@@ -1681,7 +1704,7 @@ pub(crate) fn world_anchor(lat: f64, lon: f64, llbbox: LLBBox, args: &Args) -> O
     Some(crate::map_transformation::rotate::rotate_xz_point(
         xzpoint.x,
         xzpoint.z,
-        args.rotation,
+        rotation,
         &pre_rotation_bbox,
     ))
 }
@@ -2323,6 +2346,9 @@ pub(crate) struct Drawing<'a> {
     pub turn: f64,
     /// Whether it goes into a world at any other turn too, its cells moved to it.
     pub turns_freely: bool,
+    /// Those it touches that turn freely too, itself among them, and where the first one's
+    /// anchor is; none where it stands alone.
+    pub group: Option<(&'a [GroupFile], (f64, f64))>,
     /// Blocks along x, y and z.
     pub size: [i32; 3],
     /// The cell that sits on (`lat`, `lon`), in the layer that stands on the ground.
@@ -2383,6 +2409,16 @@ const NEAR_BUILDING: i32 = 6;
 /// No drawn column lies farther from the building's box.
 pub(crate) const FAR_FROM_BUILDING: i32 = 24;
 
+/// The columns a drawing's file draws, from its origin.
+pub(crate) fn drawn_columns(file: &GroupFile) -> Result<Vec<(i32, i32)>, String> {
+    let run = RunDrawing::read(&file.schem, file.size, file.origin[1])?;
+    let all = (0..run.size[2]).flat_map(|z| (0..run.size[0]).map(move |x| (x, z)));
+    let drawn = all.filter(|&(x, z)| run.covers(x, z));
+    Ok(drawn
+        .map(|(x, z)| (x - file.origin[0], z - file.origin[2]))
+        .collect())
+}
+
 /// Most bytes a drawing's file of `size` may unpack to.
 fn most_unpacked(size: [i32; 3]) -> u64 {
     let cells: u64 = size.iter().map(|&s| s.max(0) as u64).product();
@@ -2391,13 +2427,18 @@ fn most_unpacked(size: [i32; 3]) -> u64 {
 
 impl FreeTurn {
     /// The turned blocks, their box and origin, and whether any lies beyond the table.
-    fn load(
-        &self,
-        schem: &[u8],
-        named: bool,
-    ) -> Result<(PalettizedSchematic, [i32; 3], [i32; 3], bool), String> {
-        let (most, file) = (most_unpacked(self.size), (self.size, self.origin));
-        load_turned_drawing(schem, most, named, file, self.degrees)
+    fn load(&self, named: bool) -> Result<(PalettizedSchematic, [i32; 3], [i32; 3], bool), String> {
+        let files: Vec<DrawingFile> = self
+            .group
+            .iter()
+            .map(|file| DrawingFile {
+                schem: &file.schem,
+                size: file.size,
+                origin: file.origin,
+                at: file.at,
+            })
+            .collect();
+        load_turned_drawing(&files, self.which, most_unpacked, named, self.degrees)
     }
 }
 
@@ -2418,20 +2459,19 @@ impl RunDrawing {
     }
 
     /// As `read`, the file turned by `free`; also where its origin comes to lie.
-    fn read_turned(schem: &[u8], free: FreeTurn) -> Result<(RunDrawing, [i32; 3]), String> {
-        let ground_y = free.origin[1];
-        let (parsed, size, origin, beyond) = free.load(schem, false)?;
+    fn read_turned(free: FreeTurn) -> Result<(RunDrawing, [i32; 3]), String> {
+        let (parsed, size, origin, beyond) = free.load(false)?;
         if !(size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| *s <= most) {
             return Err("turned with this world it is larger than a building".to_string());
         }
         let run = RunDrawing {
-            schem: schem.to_vec(),
+            schem: Vec::new(),
             size,
             free: Some(free),
             footing: Vec::new(),
             columns: Vec::new(),
             beyond_table: false,
-            ground_y,
+            ground_y: origin[1],
         };
         Ok((run.with_columns(&parsed, beyond)?, origin))
     }
@@ -2479,7 +2519,7 @@ impl RunDrawing {
     /// The file's blocks, and whether any lies beyond the table; `named` gives those their names.
     fn load(&self, named: bool) -> Result<(PalettizedSchematic, bool), String> {
         if let Some(free) = &self.free {
-            let (parsed, _, _, beyond) = free.load(&self.schem, named)?;
+            let (parsed, _, _, beyond) = free.load(named)?;
             return Ok((parsed, beyond));
         }
         let most = most_unpacked(self.size);
@@ -2496,7 +2536,9 @@ impl RunDrawing {
     }
 
     fn bytes(&self) -> usize {
-        self.schem.len() + 4 * self.footing.len() + 8 * self.columns.len() + 256
+        let group = self.free.iter().flat_map(|free| &free.group);
+        let group: usize = group.map(|file| file.schem.len()).sum();
+        self.schem.len() + group + 4 * self.footing.len() + 8 * self.columns.len() + 256
     }
 }
 
@@ -2598,8 +2640,11 @@ impl ReadyDrawing {
 
     /// A file as read for its origin and turn: the footing hangs on the layer on the ground.
     fn file_key(&self) -> String {
-        let degrees = self.run.free.as_ref().map(|free| free.degrees);
-        format!("{} {:?} {degrees:?}", self.sha256, self.origin)
+        let free = self.run.free.as_ref().map(|free| {
+            let group = free.group.iter().map(|file| (&file.sha256, file.at));
+            (free.degrees, group.collect::<Vec<_>>())
+        });
+        format!("{} {:?} {free:?}", self.sha256, self.origin)
     }
 
     /// Tells one entry's landmark from another's of the same file.
@@ -2727,20 +2772,36 @@ impl LandmarkPrescan {
                 (run, d.origin, d.turn, quarters)
             }
             None => {
-                let free = FreeTurn {
-                    degrees: args.rotation - d.turn,
+                let alone = || GroupFile {
+                    schem: Arc::new(d.schem.to_vec()),
+                    sha256: d.sha256.to_string(),
                     size: d.size,
                     origin: d.origin,
+                    at: (0, 0),
                 };
-                let (run, origin) = RunDrawing::read_turned(d.schem, free)?;
+                let group = d
+                    .group
+                    .map_or_else(|| vec![alone()], |(files, _)| files.to_vec());
+                let which = group.iter().position(|file| file.sha256 == d.sha256);
+                let free = FreeTurn {
+                    degrees: args.rotation - d.turn,
+                    which: which.ok_or("it is not of its own group")?,
+                    group,
+                };
+                let (run, origin) = RunDrawing::read_turned(free)?;
                 (run, origin, args.rotation, 0)
             }
         };
         if run.beyond_table && !takes_blocks_beyond_table(args) {
             return Err(BEYOND_TABLE.to_string());
         }
-        let world = world_anchor(d.lat, d.lon, llbbox, args)
-            .ok_or("its anchor is no place in this world")?;
+        // Drawings turned as one stand on one anchor.
+        let (lat, lon) = match (d.group, &run.free) {
+            (Some((_, first)), Some(_)) => first,
+            _ => (d.lat, d.lon),
+        };
+        let world =
+            world_anchor(lat, lon, llbbox, args).ok_or("its anchor is no place in this world")?;
         let laid = Laid {
             quarters,
             origin,
@@ -5078,6 +5139,7 @@ mod tests {
             sha256: name,
             levelled: false,
             turns_freely: false,
+            group: None,
         }
     }
 
@@ -5249,7 +5311,7 @@ mod tests {
             let ready = judge(&d, &flat).unwrap();
             let mut landmarks = LandmarkPrescan::default();
             landmarks.add_drawing(ready);
-            // Every column of it lies within two blocks of the turned house.
+            // Every column of it lies within three blocks of the turned house, the mask one wider.
             let masks = landmarks.drawn_masks(&args);
             let (mut on, mut off) = (0, 0);
             for (x, z) in (-40..=40).flat_map(|a| (-40..=40).map(move |b| (ax + a, az + b))) {
@@ -5258,7 +5320,7 @@ mod tests {
                 }
                 let (a, b) = (f64::from(x - ax), f64::from(z - az));
                 let (mx, mz) = (a * cos + b * sin + 4.0, b * cos - a * sin + 3.0);
-                let near = (-3.0..=26.0).contains(&mx) && (-3.0..=16.0).contains(&mz);
+                let near = (-4.0..=27.0).contains(&mx) && (-4.0..=17.0).contains(&mz);
                 (on, off) = (on + i32::from(near), off + i32::from(!near));
             }
             assert!(on >= 26 * 16 && off == 0, "{rotation}: {on} on, {off} off");

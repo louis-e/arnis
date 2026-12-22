@@ -217,7 +217,9 @@ impl Moving {
                 .parts
                 .get(&from)
                 .is_some_and(|p| p.iter().any(|l| l.0 == y));
-            if sloped == 0 || whole || self.kept_plan((to.0, y, to.1)) {
+            let column = self.grid.column(to.0, to.1).unwrap_or_default();
+            let over_door = column.iter().any(|&id| self.palette.is_door(id));
+            if sloped == 0 || over_door || whole || self.kept_plan((to.0, y, to.1)) {
                 continue;
             }
             let (a, b) = (f64::from(to.0 + self.low.0), f64::from(to.1 + self.low.1));
@@ -312,6 +314,11 @@ impl Moving {
                 continue;
             }
             if let Some((facing, shape)) = faced(slope) {
+                // The end of a run that a step has bared turns its corner already.
+                let ends = state.get("shape").is_some_and(|s| s.starts_with("outer"));
+                if ends && shape == "straight" && state.faces() == Some(facing) {
+                    continue;
+                }
                 let mut state = state.clone();
                 state
                     .props

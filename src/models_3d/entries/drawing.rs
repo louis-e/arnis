@@ -293,7 +293,7 @@ fn prescan_with(
         let drawn = entry
             .drawing
             .as_ref()
-            .map(|d| draw(entry, d, job, fetch, world, &on, landmarks));
+            .map(|d| draw(list, entry, d, job, fetch, world, &on, landmarks));
         let why = match drawn {
             Some(Ok(())) => continue,
             Some(Err(why)) => Some(why),
@@ -344,6 +344,105 @@ fn credits(entry: &Entry) -> String {
     }
 }
 
+/// Blocks between two drawings that count as touching, and most that are turned as one.
+const TOUCHING: i32 = 2;
+const MOST_TOGETHER: usize = 6;
+
+/// The files of drawings turned as one, and the first one's anchor.
+type Group = (Vec<landmarks::GroupFile>, (f64, f64));
+
+/// The drawings that turn freely and touch `entry`'s, itself among them, in the list's order.
+/// It goes by the list alone, so every piece of a job agrees.
+fn group_of(
+    list: &Entries,
+    entry: &Entry,
+    drawing: &list::Drawing,
+    fetch: Fetch,
+    world: &World,
+) -> Option<Group> {
+    let bounds = |at: (i32, i32), d: &list::Drawing| {
+        let (x, z) = (at.0 - d.origin[0], at.1 - d.origin[2]);
+        [x, z, x + d.size[0], z + d.size[2]]
+    };
+    let near = |e: &&Entry| (e.lat - entry.lat).abs() < 0.02 && (e.lon - entry.lon).abs() < 0.05;
+    let others: Vec<(&Entry, &list::Drawing, (i32, i32))> = list
+        .entries
+        .iter()
+        .filter(near)
+        .filter_map(|e| Some((e, e.drawing.as_ref()?)))
+        .filter(|(_, d)| d.turns_freely && d.turn == drawing.turn)
+        .filter_map(|(e, d)| {
+            // Where it lies in the world the drawings were made in.
+            let (llbbox, args) = (world.llbbox, world.args);
+            let at = landmarks::anchor_turned(e.lat, e.lon, llbbox, args, d.turn)?;
+            Some((e, d, at))
+        })
+        .collect();
+    let boxes_touch = |i: usize, j: usize| {
+        let (a, b) = (
+            bounds(others[i].2, others[i].1),
+            bounds(others[j].2, others[j].1),
+        );
+        let apart = |k: usize| (a[k] - b[k + 2]).max(b[k] - a[k + 2]);
+        apart(0).max(apart(1)) <= TOUCHING
+    };
+    let own = others.iter().position(|o| o.0.id == entry.id)?;
+    if !(0..others.len()).any(|i| i != own && boxes_touch(i, own)) {
+        return None;
+    }
+    let mut files = Vec::new();
+    let mut columns: Vec<HashSet<(i32, i32)>> = Vec::new();
+    for (e, d, at) in &others {
+        let file = fetch(e, d).ok().map(|schem| landmarks::GroupFile {
+            schem: Arc::new(schem),
+            sha256: d.sha256.clone(),
+            size: d.size,
+            origin: d.origin,
+            at: *at,
+        });
+        let drawn = file
+            .as_ref()
+            .and_then(|file| landmarks::drawn_columns(file).ok());
+        let drawn = drawn.unwrap_or_default().into_iter();
+        columns.push(drawn.map(|(x, z)| (x + at.0, z + at.1)).collect());
+        files.push(file);
+    }
+    let touch = |i: usize, j: usize| {
+        let round = |&(x, z): &(i32, i32)| {
+            let r = -TOUCHING..=TOUCHING;
+            r.clone()
+                .flat_map(move |dx| r.clone().map(move |dz| (x + dx, z + dz)))
+                .any(|c| columns[j].contains(&c))
+        };
+        boxes_touch(i, j) && columns[i].iter().any(round)
+    };
+    let mut within = vec![false; others.len()];
+    within[own] = true;
+    while let Some(next) = (0..others.len())
+        .find(|&i| !within[i] && (0..others.len()).any(|j| within[j] && touch(i, j)))
+    {
+        within[next] = true;
+    }
+    let members: Vec<usize> = (0..others.len()).filter(|&i| within[i]).collect();
+    let span = |k: usize| {
+        let of = |i: &usize| bounds(others[*i].2, others[*i].1);
+        let low = members.iter().map(|i| of(i)[k]).min().unwrap_or(0);
+        members.iter().map(|i| of(i)[k + 2]).max().unwrap_or(0) - low
+    };
+    let most = landmarks::MAX_DRAWING_SIZE[0];
+    if !(2..=MOST_TOGETHER).contains(&members.len()) || span(0).max(span(1)) > most {
+        return None;
+    }
+    let (first, _, origin) = others[members[0]];
+    let mut group = Vec::new();
+    for i in members {
+        let mut file = files[i].take()?;
+        file.at = (file.at.0 - origin.0, file.at.1 - origin.1);
+        group.push(file);
+    }
+    Some((group, (first.lat, first.lon)))
+}
+
 /// Says how far a drawing was turned to go into this world.
 fn turned_by(degrees: f64) -> String {
     let degrees = degrees - 360.0 * (degrees / 360.0).round();
@@ -351,7 +450,9 @@ fn turned_by(degrees: f64) -> String {
 }
 
 /// Fetches and judges `drawing` and, if the job agrees, adds it to `landmarks`; else why not.
+#[allow(clippy::too_many_arguments)]
 fn draw(
+    list: &Entries,
     entry: &Entry,
     drawing: &list::Drawing,
     job: &Decisions,
@@ -391,6 +492,10 @@ fn draw(
     };
     let credits = format!(" from its building entry{moved}{}", credits(entry));
     let outlines = world.job.map(|_| &on.all[..]);
+    let group = match moved.is_empty() {
+        true => None,
+        false => group_of(list, entry, drawing, fetch, world),
+    };
     let judge = |landmarks: &LandmarkPrescan, ground: Option<&dyn Fn(i32, i32) -> i32>| {
         let schem = fetch(entry, drawing)?;
         let drawing = landmarks::Drawing {
@@ -402,6 +507,7 @@ fn draw(
             lon: entry.lon,
             turn: drawing.turn,
             turns_freely: drawing.turns_freely,
+            group: group.as_ref().map(|(files, first)| (&files[..], *first)),
             size: drawing.size,
             origin: drawing.origin,
             schem: &schem,
