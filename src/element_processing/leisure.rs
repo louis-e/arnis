@@ -61,13 +61,19 @@ fn leisure_area(
         let mut block_type: Block = match leisure_type.as_str() {
             "park" | "garden" | "disc_golf_course" | "golf_course" => GRASS_BLOCK,
             "schoolyard" => BLACK_CONCRETE,
-            "playground" | "recreation_ground" | "dog_park" => {
-                if editor.climate().is_dry() {
+            "playground" | "dog_park" => {
+                let dry = element.nodes.first().is_some_and(|n| {
+                    let here = editor.local_climate(n.x, n.z);
+                    here.unwrap_or_else(|| editor.climate()).is_dry()
+                });
+                if dry {
                     SAND
                 } else {
                     GRASS_BLOCK
                 }
             }
+            // Watered even in dry country.
+            "recreation_ground" => GRASS_BLOCK,
             "pitch" => GREEN_STAINED_HARDENED_CLAY,
             "beach_resort" => SAND,
             // Area in a larger body of water. Pools have their own basin in swimming_pools.rs.
@@ -107,6 +113,10 @@ fn leisure_area(
             return;
         }
 
+        // Smaller areas come first, so a pitch's grass is down before the ground round it.
+        let turf = leisure_type == "pitch" && block_type == GRASS_BLOCK;
+        let repaves = block_type != GRASS_BLOCK;
+
         // Process leisure area nodes
         for node in &element.nodes {
             if let Some(prev) = previous_node {
@@ -114,7 +124,7 @@ fn leisure_area(
                 let bresenham_points: Vec<(i32, i32, i32)> =
                     bresenham_line(prev.0, 0, prev.1, node.x, 0, node.z);
                 for (bx, _, bz) in bresenham_points {
-                    if edge_in_hole(holes, bx, bz) {
+                    if edge_in_hole(holes, bx, bz) || repaves && editor.is_turf(bx, bz) {
                         continue;
                     }
                     // On a mapped road or path the edge goes only over grass, so a path it runs
@@ -159,6 +169,12 @@ fn leisure_area(
                 }
                 if spares_nested_turf && editor.surface_is_sealed(x, z) {
                     continue;
+                }
+                if repaves && editor.is_turf(x, z) {
+                    continue;
+                }
+                if turf {
+                    editor.register_turf(x, z);
                 }
                 editor.set_block(block_type, x, 0, z, Some(&[GRASS_BLOCK]), None);
                 let park = matches!(leisure_type.as_str(), "park" | "garden");
@@ -327,6 +343,59 @@ pub fn generate_leisure_from_relation(
                     road_mask,
                     holes.as_ref(),
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordinate_system::cartesian::XZBBox;
+    use crate::element_processing::building_test_support::{rect_way, test_editor};
+    use crate::osm_parser::ProcessedElement;
+    use clap::Parser;
+
+    #[test]
+    fn a_grass_pitch_keeps_its_grass_inside_a_track_or_dry_ground() {
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 100, 100).unwrap();
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
+        for (outer, surface) in [
+            (
+                &[("leisure", "track"), ("sport", "running")][..],
+                RED_TERRACOTTA,
+            ),
+            (
+                &[("leisure", "recreation_ground"), ("surface", "sand")],
+                SAND,
+            ),
+        ] {
+            for pitch in [
+                &[("leisure", "pitch"), ("sport", "soccer")][..],
+                &[("leisure", "pitch"), ("surface", "grass")],
+            ] {
+                let pitch = rect_way(1, 30, 30, 70, 60, pitch);
+                let outer = rect_way(2, 10, 10, 90, 90, outer);
+                let elements = [
+                    ProcessedElement::Way(pitch.clone()),
+                    ProcessedElement::Way(outer.clone()),
+                ];
+                let fills = FloodFillCache::precompute(&elements, None);
+                let mut editor = test_editor(&xzbbox);
+                let none = CoordinateBitmap::new(&xzbbox);
+                for way in [&pitch, &outer] {
+                    generate_leisure(
+                        &mut editor,
+                        way,
+                        &args,
+                        &fills,
+                        &none,
+                        &BridgeSurfaceMap::empty(),
+                        &none,
+                    );
+                }
+                assert!(editor.check_for_block(33, 0, 33, Some(&[GRASS_BLOCK, MOSS_BLOCK])));
+                assert!(editor.check_for_block(15, 0, 15, Some(&[surface])));
             }
         }
     }
