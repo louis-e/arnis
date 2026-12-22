@@ -64,8 +64,8 @@ fn has_room(d: &list::Drawing, args: &Args) -> bool {
     crate::landmarks::cut_allowed(height - room, height)
 }
 
-/// Where a drawing at (`lat`, `lon`) counts in `area`: at its anchor or the edge nearest to it, and
-/// nowhere if it cannot be placed. Its building ends `pad` past the edge unless it is held `whole`.
+/// Where a drawing at (`lat`, `lon`) counts in `area`: at its anchor, or for one outside at the nearest
+/// edge if it can be placed. Its building ends `pad` past the edge unless it is held `whole`.
 fn counted_at(
     d: &list::Drawing,
     (lat, lon): (f64, f64),
@@ -74,6 +74,9 @@ fn counted_at(
     whole: bool,
 ) -> Option<(f64, f64)> {
     use crate::landmarks::{FAR_FROM_BUILDING, MOST_BEYOND_PERCENT, NEAR_BUILDING};
+    if crate::elevation::peaks::inside(area, lat, lon) {
+        return Some((lat, lon));
+    }
     let (lo, hi) = (area.min(), area.max());
     let k = 111_195.0;
     let kx = k * lat.to_radians().cos();
@@ -101,6 +104,15 @@ fn counted_at(
         .then(|| (lat.clamp(lo.lat(), hi.lat()), lon.clamp(lo.lng(), hi.lng())))
 }
 
+/// Whether `data` holds a building of `entry` as a multipolygon, whose members no edge cuts.
+fn held_whole(entry: &list::Entry, data: &OsmData) -> bool {
+    data.elements().iter().any(|e| {
+        e.r#type == "relation"
+            && entry.replaces.contains(&("relation", e.id))
+            && e.tags.as_ref().is_some_and(keeps_members_whole)
+    })
+}
+
 /// The drawings this world may take, each as high as it stands, for the build height.
 /// `rotation` is the world's, or `None` while it is not settled, which counts every drawing.
 pub fn tall_models_in(
@@ -115,14 +127,6 @@ pub fn tall_models_in(
     if list.entries.is_empty() {
         return Vec::new();
     }
-    // The area's edge cuts a building's ways, not the members of its multipolygon.
-    let held_whole = |entry: &list::Entry| {
-        data.elements().iter().any(|e| {
-            e.r#type == "relation"
-                && entry.replaces.contains(&("relation", e.id))
-                && e.tags.as_ref().is_some_and(keeps_members_whole)
-        })
-    };
     let pad = crate::projection::ProjectionSpec::from_args(args).clip_pad;
     let entries = present(&list, data).into_iter().map(|i| &list.entries[i]);
     entries
@@ -133,7 +137,7 @@ pub fn tall_models_in(
         })
         .filter_map(|(e, d)| {
             let (lat, lon) = match &args.bbox {
-                Some(area) => counted_at(d, (e.lat, e.lon), area, pad, held_whole(e))?,
+                Some(area) => counted_at(d, (e.lat, e.lon), area, pad, held_whole(e, data))?,
                 None => (e.lat, e.lon),
             };
             Some(crate::elevation::TallModel {

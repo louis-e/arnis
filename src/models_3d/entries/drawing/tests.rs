@@ -2460,6 +2460,61 @@ fn a_drawing_anchored_outside_the_area_counts_only_where_it_can_be_placed() {
     assert_eq!(run(90), (0, false, false), "wholly outside");
 }
 
+// Its box says nothing of the columns it draws, so one anchored inside counts wherever it reaches.
+#[test]
+fn a_sparse_drawing_anchored_inside_and_cut_by_the_edge_counts() {
+    let _floor = floor();
+    // A floor of 20 by 20 at the anchor and one post 14 blocks past it.
+    let size = [34, 2, 34];
+    let floor = (0..20).flat_map(|x| (0..20).map(move |z| (x, z)));
+    let schem = floor_of(size, floor.chain([(33, 33)]));
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let area = llbbox();
+    let args = world_turned(0.0);
+    // The south edge runs 17 blocks past the anchor.
+    let lat = area.min().lat() + 17.0 / 111_195.0;
+    let entry = entry_with(&[("way", 7)], Some((&schem, size, [0, 0, 0])), None, &home)
+        .replace(&format!("\"turn\": {TURN}"), "\"turn\": 0")
+        .replace(&format!("\"lat\": {LAT}"), &format!("\"lat\": {lat}"));
+    let list = list_of(&[entry], &home);
+    let (x, z) = landmarks::world_anchor(lat, LON, area, &args).unwrap();
+    let cut = rect_way(7, x, z, x + 19, z + 17, &[("building", "yes")]);
+    let elements = [ProcessedElement::Way(cut)];
+    let (placed, _) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!(placed.placement_count(), 1);
+    let d = list.entries[0].drawing.as_ref().unwrap();
+    let at = crate::models_3d::entries::counted_at(d, (lat, LON), &area, 0, false);
+    assert_eq!(at, Some((lat, LON)));
+}
+
+#[test]
+fn a_one_worlds_wider_cut_and_a_whole_multipolygon_count_a_drawing_farther_out() {
+    let home = "https://example.org/";
+    let schem = house("minecraft:glass");
+    let drawing = Some((&schem[..], [60, 2, 60], [0, 0, 0]));
+    let entry = entry_with(&[("relation", 9), ("way", 7)], drawing, None, home)
+        .replace(&format!("\"turn\": {TURN}"), "\"turn\": 0");
+    let list = list_of(&[entry], home);
+    let entry = &list.entries[0];
+    let area = llbbox();
+    let north = area.max().lat() + 40.0 / 111_195.0;
+    let counts = |pad: i32| {
+        let d = entry.drawing.as_ref().unwrap();
+        crate::models_3d::entries::counted_at(d, (north, LON), &area, pad, false).is_some()
+    };
+    assert!(!counts(0) && counts(crate::one_world::CLIP_PAD_BLOCKS));
+    let whole = |id: u64, kind: &str| {
+        let raw = format!(
+            r#"{{"elements": [{{"type": "relation", "id": {id}, "members": [],
+                "tags": {{"type": "{kind}", "building": "yes"}}}}]}}"#
+        );
+        let data: crate::osm_parser::OsmData = serde_json::from_str(&raw).unwrap();
+        crate::models_3d::entries::held_whole(entry, &data)
+    };
+    assert!(whole(9, "multipolygon"));
+    assert!(!whole(9, "building") && !whole(8, "multipolygon"));
+}
+
 // The same at the turn the drawing was made in: its cells are turned back onto the map.
 #[test]
 fn a_turned_drawing_counts_by_where_its_cells_lie_on_the_map() {
