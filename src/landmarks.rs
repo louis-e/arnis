@@ -3229,7 +3229,7 @@ fn stand_on_terrain(
             };
             let base = ground + 1 + scaled_offset(landmark, args);
             let (low, layers) =
-                column_layers(&columns, landmark.ground_y, args.scale, palette, None);
+                layers_with_doors(&columns, landmark.ground_y, args.scale, palette, None);
             let bottom = base + low;
             let top = bottom + layers.len() as i32;
             let clear_top = top.max(base + (f64::from(height) * args.scale).round() as i32);
@@ -3390,6 +3390,7 @@ fn layers_with_doors(
     if scale == 1.0 || !columns.iter().any(|c| c.iter().any(|v| is_door(v.3))) {
         return column_layers(columns, ground_y, scale, palette, outside);
     }
+    // A door block without its other half is dropped here, as it opens nothing.
     let bare: Vec<Vec<_>> = columns
         .iter()
         .map(|c| c.iter().filter(|v| !is_door(v.3)).copied().collect())
@@ -4799,14 +4800,20 @@ mod tests {
         assert_eq!(merged, (1, vec![Some(0)]));
     }
 
-    /// A built landmark placed on flat ground at a scale, and the layer its ground layer lands on.
-    fn placed_at<'a>(l: &'static Landmark, scale: f64, bbox: &'a XZBBox) -> (WorldEditor<'a>, i32) {
+    /// A landmark placed on flat ground, and the layer its ground layer lands on.
+    fn placed_at<'a>(
+        l: &'static Landmark,
+        scale: f64,
+        rotation: f64,
+        bbox: &'a XZBBox,
+    ) -> (WorldEditor<'a>, i32) {
         use clap::Parser;
         let llbbox = LLBBox::new(48.17, 11.54, 48.18, 11.56).unwrap();
         let args = Args::parse_from([
             "arnis".to_string(),
             "--bbox=48.17,11.54,48.18,11.56".to_string(),
             format!("--scale={scale}"),
+            format!("--rotation={rotation}"),
         ]);
         let placement = LandmarkPlacement {
             landmark: l,
@@ -4821,9 +4828,53 @@ mod tests {
         (editor, base)
     }
 
+    /// Every door of a placed landmark, checked to be whole, and whether both its sides are free.
+    fn whole_doors(editor: &WorldEditor, l: &Landmark, scale: f64) -> Vec<((i32, i32, i32), bool)> {
+        let at = |x: i32, y: i32, z: i32| editor.get_block_absolute(x, y, z);
+        let is_door = |b: Option<Block>| b.is_some_and(|b| b.name().ends_with("_door"));
+        let state =
+            |x: i32, y: i32, z: i32, key: &str| match editor.block_properties_absolute(x, y, z) {
+                Some(Value::Compound(p)) => match p.get(key) {
+                    Some(Value::String(v)) => v.clone(),
+                    _ => panic!("{x} {y} {z} has no {key}"),
+                },
+                _ => panic!("{x} {y} {z} has no states"),
+            };
+        let free = |b: Option<Block>| b.is_none() || b == Some(LIGHT) || is_door(b);
+        let reach = (f64::from(l.reach_m) * scale).ceil() as i32;
+        let mut doors = Vec::new();
+        for x in -reach..=reach {
+            for z in -reach..=reach {
+                for y in (0..=100).filter(|&y| is_door(at(x, y, z)) && !is_door(at(x, y - 1, z))) {
+                    let here = format!("{} at {x} {y} {z}, scale {scale}", l.name);
+                    assert_eq!(state(x, y, z, "half"), "lower", "{here}");
+                    assert!(is_door(at(x, y + 1, z)), "half a door: {here}");
+                    assert_eq!(state(x, y + 1, z, "half"), "upper", "{here}");
+                    assert!(!is_door(at(x, y + 2, z)), "stacked: {here}");
+                    let under = at(x, y - 1, z).map(|b| sturdy(b) && !b.name().ends_with("_pane"));
+                    assert_eq!(under, Some(true), "nothing whole under it: {here}");
+                    let (dx, dz) = match state(x, y, z, "facing").as_str() {
+                        "east" | "west" => (1, 0),
+                        _ => (0, 1),
+                    };
+                    let open = [-1, 1].iter().all(|side| {
+                        let (x, z) = (x + side * dx, z + side * dz);
+                        let foot = at(x, y, z);
+                        // A lower slab is a step.
+                        let step = foot.is_some_and(|b| b.name().ends_with("_slab"))
+                            && state(x, y, z, "type") == "bottom";
+                        (free(foot) || step) && free(at(x, y + 1, z))
+                    });
+                    doors.push(((x, y, z), open));
+                }
+            }
+        }
+        doors
+    }
+
     #[test]
     fn scaled_doors_are_whole_and_free_to_walk_through() {
-        use crate::block_definitions::{DARK_OAK_DOOR_LOWER, DARK_OAK_DOOR_UPPER};
+        use crate::block_definitions::DARK_OAK_DOOR_LOWER;
         let l = landmark("Q151897");
         let bbox = XZBBox::rect_from_min_max(-600, -600, 600, 600).unwrap();
         let model = Model::load(l).unwrap();
@@ -4832,46 +4883,40 @@ mod tests {
             .iter()
             .filter(|v| model.palette[v.3 as usize].block == DARK_OAK_DOOR_LOWER);
         for scale in [0.5, 0.75, 0.9, 1.0, 2.0] {
-            let (editor, _) = placed_at(l, scale, &bbox);
-            let at = |x: i32, y: i32, z: i32| editor.get_block_absolute(x, y, z);
-            let is_door = |b: Option<Block>| b.is_some_and(|b| b.name() == "dark_oak_door");
-            let free = |b: Option<Block>| b.is_none() || b == Some(LIGHT) || is_door(b);
-            let reach = (f64::from(l.reach_m) * scale).ceil() as i32;
-            let mut doors = HashSet::new();
-            for x in -reach..=reach {
-                for z in -reach..=reach {
-                    for y in
-                        (-60..=20).filter(|&y| is_door(at(x, y, z)) && !is_door(at(x, y - 1, z)))
-                    {
-                        let here = format!("door at {x} {y} {z}, scale {scale}");
-                        assert_eq!(at(x, y, z), Some(DARK_OAK_DOOR_LOWER), "{here}");
-                        assert_eq!(at(x, y + 1, z), Some(DARK_OAK_DOOR_UPPER), "{here}");
-                        assert!(!is_door(at(x, y + 2, z)), "{here} is stacked");
-                        let under =
-                            at(x, y - 1, z).map(|b| sturdy(b) && !b.name().ends_with("_pane"));
-                        assert_eq!(under, Some(true), "{here} stands on nothing whole");
-                        let Some(Value::Compound(p)) = editor.block_properties_absolute(x, y, z)
-                        else {
-                            panic!("{here} has no facing");
-                        };
-                        let along_x =
-                            matches!(&p["facing"], Value::String(f) if f == "east" || f == "west");
-                        let (dx, dz) = if along_x { (1, 0) } else { (0, 1) };
-                        for side in [-1, 1] {
-                            assert!(
-                                free(at(x + side * dx, y + 1, z + side * dz)),
-                                "{here} is walled up"
-                            );
-                        }
-                        doors.insert((x, z));
-                    }
-                }
+            let (editor, _) = placed_at(l, scale, 0.0, &bbox);
+            let doors = whole_doors(&editor, l, scale);
+            for (at, open) in &doors {
+                assert!(open, "walled up at {at:?}, scale {scale}");
             }
             for v in lower.clone() {
                 let world = |c: i16, anchor: f64| ((f64::from(c) + 0.5 - anchor) * scale).floor();
                 let at = (world(v.0, l.anchor_x) as i32, world(v.2, l.anchor_z) as i32);
-                assert!(doors.contains(&at), "no door at {at:?}, scale {scale}");
+                assert!(
+                    doors.iter().any(|((x, _, z), _)| (*x, *z) == at),
+                    "no door at {at:?}, scale {scale}"
+                );
             }
+        }
+    }
+
+    // Turning takes the nearest column of the model, which can leave a wall before a door.
+    #[test]
+    fn a_turned_world_keeps_doors_whole_but_may_wall_one_up() {
+        let l = landmark("Q151897");
+        let bbox = XZBBox::rect_from_min_max(-600, -600, 600, 600).unwrap();
+        let (editor, _) = placed_at(l, 1.0, 30.0, &bbox);
+        let doors = whole_doors(&editor, l, 1.0);
+        let shut = doors.iter().filter(|(_, open)| !open).count();
+        assert!(doors.len() >= 12 && shut <= 1, "{shut} of {}", doors.len());
+    }
+
+    #[test]
+    fn a_landmark_on_terrain_keeps_its_doors_whole_too() {
+        let l = landmark("Q79961");
+        let bbox = XZBBox::rect_from_min_max(-600, -600, 600, 600).unwrap();
+        for scale in [0.5, 0.75, 1.0, 2.0] {
+            let (editor, _) = placed_at(l, scale, 0.0, &bbox);
+            assert!(!whole_doors(&editor, l, scale).is_empty(), "scale {scale}");
         }
     }
 
@@ -4881,7 +4926,7 @@ mod tests {
         let l = landmark("Q673223");
         let model = Model::load(l).unwrap();
         let bbox = XZBBox::rect_from_min_max(-600, -600, 600, 600).unwrap();
-        let (editor, base) = placed_at(l, 0.5, &bbox);
+        let (editor, base) = placed_at(l, 0.5, 0.0, &bbox);
         let lamps = model
             .voxels
             .iter()

@@ -34,7 +34,7 @@ const CONCRETE: Block = MUSHROOM_STEM;
 /// Ring of the Plaza's inner glazing, counted in from the facade.
 const LOBBY: i32 = 4;
 
-/// NW, NE, SE, SW as mapped, but the west squared and the south at exactly 1:2, so its steps come evenly.
+/// NW, NE, SE, SW as mapped, but the west squared and the south at exactly 1:2 for even steps.
 const CORNERS: [(f64, f64); 4] = [
     (-62.0, -14.40),
     (44.51, -22.58),
