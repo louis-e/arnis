@@ -7,68 +7,81 @@ permissions:
 on:
   pull_request:
     types: [opened, reopened, synchronize]
+    paths:
+      - '.github/actions/**'
+      - '.github/workflows/pr-benchmark.yml'
+      - 'assets/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+
+concurrency:
+  group: pr-benchmark-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
+  # GitHub's machines differ in speed by more than half, so a time only means something
+  # next to that of main from the same machine.
   benchmark:
     runs-on: ubuntu-latest
     steps:
+      # The PR merged into main; main is its first parent.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
       - uses: ./.github/actions/setup-arnis-linux
         with:
           gui-deps: "false"
 
-      - name: Create dummy Minecraft world directory
+      - name: Build main and the PR
         run: |
-          mkdir -p "./world/region"
-
-      - name: Build for release
-        run: cargo build --release --no-default-features
-
-      - name: Start timer
-        id: start_time
-        run: echo "start_time=$(date +%s)" >> $GITHUB_OUTPUT
+          mkdir bench
+          git checkout -q HEAD^1
+          cargo build --release --no-default-features
+          cp target/release/arnis bench/main
+          git checkout -q "$GITHUB_SHA"
+          cargo build --release --no-default-features
+          cp target/release/arnis bench/pr
 
       # Christmas pinned off, so the numbers do not change with the month.
-      - name: Run benchmark command with memory tracking
-        id: benchmark
+      - name: Measure both in turns
+        working-directory: bench
         run: |
-          /usr/bin/time -v ./target/release/arnis --path="./world" --mode=geo-terrain --christmas=off --benchmark --bbox="48.114370 11.531525 48.159963 11.614609" 2> benchmark_log.txt
-          grep "Maximum resident set size" benchmark_log.txt | awk '{print $6}' > peak_mem_kb.txt
-          peak_kb=$(cat peak_mem_kb.txt)
-          peak_mb=$((peak_kb / 1024))
-          echo "peak_memory=${peak_mb}" >> $GITHUB_OUTPUT
-          gen_time_ms=$(grep -oP '(?<=generation_time_ms=)\d+' benchmark_log.txt || echo "")
-          gen_time=""
-          if [ -n "$gen_time_ms" ]; then
-            gen_time=$(( (gen_time_ms + 500) / 1000 ))
-          fi
-          echo "gen_time=${gen_time}" >> $GITHUB_OUTPUT
+          lscpu | grep 'Model name' | tee -a "$GITHUB_STEP_SUMMARY"
+          measure() {
+            rm -rf world && mkdir -p world/region
+            if ! /usr/bin/time -f 'peak_kb=%M' "./$1" --path=./world --mode=geo-terrain --christmas=off --benchmark \
+              --bbox="48.114370 11.531525 48.159963 11.614609" > /dev/null 2> log.txt; then
+              tail -n 40 log.txt
+              exit 1
+            fi
+            ms=$(grep -oP '(?<=generation_time_ms=)\d+' log.txt)
+            kb=$(grep -oP '(?<=peak_kb=)\d+' log.txt)
+            echo "$ms" >> "$1.ms"
+            echo "$kb" >> "$1.kb"
+            echo "- $1: $ms ms, $((kb / 1024)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          for build in main pr pr main main pr; do measure "$build"; done
 
-      - name: End timer and calculate duration
-        id: end_time
-        run: |
-          end_time=$(date +%s)
-          start_time=${{ steps.start_time.outputs.start_time }}
-          duration=$((end_time - start_time))
-          echo "duration=$duration" >> $GITHUB_OUTPUT
-
+      # The fastest run counts, as anything else on the machine only adds time, and the middle peak.
       - name: Save result
+        working-directory: bench
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
-          DURATION: ${{ steps.end_time.outputs.duration }}
-          GEN_TIME: ${{ steps.benchmark.outputs.gen_time }}
-          PEAK_MEMORY: ${{ steps.benchmark.outputs.peak_memory }}
         run: |
-          mkdir -p result
-          printf 'pr=%s\nsha=%s\nduration=%s\ngen_time=%s\npeak_memory=%s\n' \
-            "$PR_NUMBER" "$COMMIT_SHA" "$DURATION" "$GEN_TIME" "$PEAK_MEMORY" > result/benchmark.txt
-          echo "Generation time: ${GEN_TIME:-?}s, peak memory: ${PEAK_MEMORY} MB, total: ${DURATION}s" >> "$GITHUB_STEP_SUMMARY"
+          mkdir result
+          {
+            echo "pr=$PR_NUMBER"
+            echo "sha=$COMMIT_SHA"
+            for build in main pr; do
+              echo "${build}_ms=$(sort -n $build.ms | sed -n 1p)"
+              echo "${build}_kb=$(sort -n $build.kb | sed -n 2p)"
+            done
+          } | tee result/benchmark.txt
 
       - uses: actions/upload-artifact@v7
         with:
-          name: benchmark-result
-          path: result/benchmark.txt
+          name: benchmark-comparison
+          path: bench/result/benchmark.txt
           retention-days: 7
