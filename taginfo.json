@@ -64,6 +64,10 @@
             "description": "Used to give a building the facade of its architectural style, such as ornate stone fronts for gothic, baroque or art deco and post-war fronts for brutalist buildings."
         },
         {
+            "key": "building:use",
+            "description": "Used to tell homes from other buildings, and to make a building=yes a hotel, a school or an industrial building."
+        },
+        {
             "key": "start_date",
             "description": "Used to date a building, so that its era picks the wall palette, window style and ornament."
         },
@@ -2044,7 +2048,7 @@
         {
             "key": "tourism",
             "value": "hotel",
-            "description": "Makes a building=yes a hotel, as amenity=school and hospital, shop=supermarket and other uses that fill a whole building do for theirs."
+            "description": "Makes a building=yes of 150 m2 and more a hotel, as amenity=school and hospital, shop=supermarket and other uses that fill a whole building do for theirs. Its height is still guessed as that of a building=yes."
         },
         {
             "key": "tourism",

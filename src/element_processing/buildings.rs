@@ -3302,7 +3302,10 @@ impl BuildingStyle {
             .filter(|_| !roof_ctx.enclosed && !element.tags.contains_key("building:part"))
             .map(|s| parse_roof_type(s));
         // A part that took its building's type is roofed as it is mapped: an untyped part.
-        let kind_taken = element.tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG);
+        let kind_taken = element.tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG)
+            || element
+                .tags
+                .contains_key(crate::osm_parser::KIND_FROM_USE_TAG);
         let roof_kind = untaken_type(building_type, &element.tags);
         let mapped_shape = element
             .tags
@@ -8277,6 +8280,7 @@ fn floor_cycle_for(
         // commercial default.
         return if housing_group { 3 } else { 4 };
     }
+    let building_type = untaken_type(building_type, tags);
     // Both mapped: the storeys are as tall as the building says. Under the
     // usual 3 a 25 m five-storey office would show seven rows of windows.
     let levels = tags
@@ -8367,10 +8371,12 @@ fn pick_weighted_value(rng: &mut impl RngExt, options: &[(i32, u32)]) -> i32 {
     options[options.len() - 1].0
 }
 
-/// A part's type as mapped, `yes` where it took its building's: the type its size is
-/// guessed from.
+/// The type a building's size and roof are guessed from: `yes` for a part that took its
+/// building's type and for a plain building that took the type of its use.
 fn untaken_type<'a>(building_type: &'a str, tags: &HashMap<String, String>) -> &'a str {
-    if tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG) {
+    if tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG)
+        || tags.contains_key(crate::osm_parser::KIND_FROM_USE_TAG)
+    {
         "yes"
     } else {
         building_type
@@ -8419,8 +8425,10 @@ fn infer_building_height(
         "semidetached_house" => (false, &[(2, 70), (3, 30)]),
         "terrace" => (false, &[(2, 50), (3, 40), (4, 10)]),
         // On a house's footprint `residential` is a house or a small block of flats.
-        "residential" if area_m2 < 150 => (false, &[(1, 10), (2, 60), (3, 30)]),
-        "residential" if area_m2 < 350 => (false, &[(2, 50), (3, 40), (4, 10)]),
+        "residential" if area_m2 < 70 => (false, &[(1, 40), (2, 60)]),
+        "residential" if area_m2 < 150 => (false, &[(2, 85), (3, 15)]),
+        "residential" if area_m2 < 250 => (false, &[(2, 75), (3, 25)]),
+        "residential" if area_m2 < 350 => (false, &[(2, 35), (3, 50), (4, 15)]),
         "apartments" if area_m2 < 150 => (false, &[(2, 35), (3, 45), (4, 20)]),
         "apartments" | "residential" | "dormitory" => {
             (false, &[(3, 30), (4, 30), (5, 25), (6, 15)])
@@ -8481,10 +8489,18 @@ fn infer_building_height(
     };
 
     let value = pick_weighted_value(&mut rng, table);
+    // No more than a storey over what Overture measured.
+    let measured = tags
+        .get(crate::overture::MEASURED_LOW_TAG)
+        .and_then(|h| h.parse::<f64>().ok())
+        .map(|h| h + 3.0);
     if is_hall {
-        InferredHeight::HallBlocks(value)
+        let most = measured.map_or(value, |m| m.ceil() as i32);
+        InferredHeight::HallBlocks(value.min(most.max(3)))
     } else {
-        InferredHeight::Levels(value as f64)
+        let bonus = f64::from(GROUND_FLOOR_BONUS);
+        let most = measured.map_or(f64::from(value), |m| ((m - bonus) / 3.0).floor());
+        InferredHeight::Levels(f64::from(value).min(most.max(1.0)))
     }
 }
 
@@ -8525,7 +8541,7 @@ const MIN_RISING_M2: f64 = 40.0;
 /// block, boathouse, ruin or building site is as low as it is beside them.
 fn may_rise_to_neighbours(building_type: &str, tags: &HashMap<String, String>) -> bool {
     matches!(
-        building_type,
+        untaken_type(building_type, tags),
         "yes"
             | "house"
             | "detached"
@@ -9359,8 +9375,18 @@ fn rising_storeys(
     }
 }
 
+/// Fewest storeys the reach of an untagged building is reckoned from. `residential` in a dense
+/// town is a block of flats however small its plot, though its guess is a house's.
+fn least_reach_storeys(building_type: &str) -> f64 {
+    match building_type {
+        "residential" | "apartments" => 3.0,
+        _ => 1.0,
+    }
+}
+
 /// The row an untagged building of `own` rows rises to: the neighbours within its reach.
 fn near_row(
+    building_type: &str,
     own: i32,
     neighbours: &[NeighbourWall],
     floor_cycle: i32,
@@ -9368,7 +9394,9 @@ fn near_row(
 ) -> Option<NeighbourWall> {
     let bonus = f64::from(GROUND_FLOOR_BONUS);
     let own_m = f64::from(own) / scale_factor;
-    let own_storeys = ((own_m - bonus) / f64::from(floor_cycle)).round().max(1.0);
+    let own_storeys = ((own_m - bonus) / f64::from(floor_cycle))
+        .round()
+        .max(least_reach_storeys(building_type));
     let reach = 2.0 * (own_storeys * 4.0 + bonus);
     let near: Vec<NeighbourWall> = neighbours
         .iter()
@@ -9388,18 +9416,19 @@ fn takes_row(
     let levels = rising_storeys(kind, &way.tags, ring_inner_cells(&way.nodes), scale, way.id)?;
     let cycle = floor_cycle_for(kind, &way.tags, false);
     let own = (((levels * f64::from(cycle) + f64::from(GROUND_FLOOR_BONUS)) * scale) as i32).max(3);
-    near_row(own, neighbours, cycle, scale)
+    near_row(kind, own, neighbours, cycle, scale)
 }
 
 /// Height and floor cycle an untagged house takes from its row: their storeys, sized to their eave.
 fn agree_with_row(
+    building_type: &str,
     own: i32,
     neighbours: &[NeighbourWall],
     floor_cycle: i32,
     scale_factor: f64,
 ) -> Option<(i32, i32)> {
     let bonus = f64::from(GROUND_FLOOR_BONUS);
-    let row = near_row(own, neighbours, floor_cycle, scale_factor)?;
+    let row = near_row(building_type, own, neighbours, floor_cycle, scale_factor)?;
     let storeys = row.storeys.clamp(1.0, MAX_RISEN_STOREYS);
     // Homes' storeys are four metres at most, as `floor_cycle_for` has them.
     let tallest = if floor_cycle <= 3 { 4.0 } else { 5.0 };
@@ -9528,7 +9557,7 @@ fn takes_commercial_rhythm(
     tags: &HashMap<String, String>,
 ) -> bool {
     is_tall_building
-        && building_type == "yes"
+        && untaken_type(building_type, tags) == "yes"
         && floor_cycle == 3
         && !tags.contains_key("building:part")
 }
@@ -19248,7 +19277,13 @@ pub fn generate_buildings(
                 )
                 .is_some() =>
         {
-            agree_with_row(building_height, neighbours, floor_cycle, scale_factor)
+            agree_with_row(
+                building_type,
+                building_height,
+                neighbours,
+                floor_cycle,
+                scale_factor,
+            )
         }
         _ => None,
     };
@@ -28212,8 +28247,10 @@ mod height_tests {
 
     #[test]
     fn homes_on_a_house_plot_are_no_blocks_of_flats() {
-        assert!((1.8..2.6).contains(&mean_guess("residential", 120)));
-        assert!((2.2..3.0).contains(&mean_guess("residential", 250)));
+        assert!((1.0..1.9).contains(&mean_guess("residential", 60)));
+        assert!((2.0..2.3).contains(&mean_guess("residential", 120)));
+        assert!((2.0..2.5).contains(&mean_guess("residential", 200)));
+        assert!((2.5..3.1).contains(&mean_guess("residential", 300)));
         assert!(mean_guess("residential", 600) > 3.8);
         assert!(mean_guess("apartments", 400) > 3.8);
         // A pump house and a barn have no storeys to speak of.
@@ -28221,6 +28258,69 @@ mod height_tests {
         assert!(mean_guess("farm_auxiliary", 60) <= 4.0 / 3.0);
         assert!(mean_guess("barn", 300) <= 7.0 / 3.0);
         assert!(mean_guess("transformer_tower", 16) > 2.5);
+    }
+
+    // A building typed by its use is sized as the plain one it is mapped as, on every footprint.
+    #[test]
+    fn a_type_from_a_use_changes_no_size() {
+        let marker = crate::osm_parser::KIND_FROM_USE_TAG;
+        for kind in ["hotel", "hospital", "school", "retail", "sports_hall"] {
+            let used = tag_map(&[("building", kind), (marker, "yes")]);
+            let plain = tag_map(&[("building", "yes")]);
+            assert!(may_rise_to_neighbours(kind, &used), "{kind}");
+            assert_eq!(floor_cycle_for(kind, &used, false), 3, "{kind}");
+            for seed in 0..30 {
+                for area in [80, 300, 1200] {
+                    let size = |kind, tags| match infer_building_height(kind, tags, area, 1.0, seed)
+                    {
+                        InferredHeight::Levels(l) => (l, 0),
+                        InferredHeight::HallBlocks(b) => (0.0, b),
+                    };
+                    assert_eq!(size(kind, &used), size("yes", &plain), "{kind} {area}");
+                }
+            }
+        }
+        let mapped = tag_map(&[("building", "retail"), ("building:levels", "6")]);
+        assert_eq!(floor_cycle_for("retail", &mapped, false), 4);
+    }
+
+    #[test]
+    fn a_small_block_of_flats_still_rises_to_a_tall_row() {
+        let row = [NeighbourWall {
+            walls_m: 24.0,
+            storeys: 7.0,
+        }];
+        // One guessed storey: 5 blocks of wall.
+        assert!(agree_with_row("residential", 5, &row, 3, 1.0).is_some());
+        assert!(agree_with_row("apartments", 5, &row, 3, 1.0).is_some());
+        assert!(agree_with_row("house", 5, &row, 3, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_guess_keeps_to_what_was_measured() {
+        let guess = |kind: &str, metres: &str, seed: u64| {
+            let tags = tag_map(&[
+                ("building", kind),
+                (crate::overture::MEASURED_LOW_TAG, metres),
+            ]);
+            match infer_building_height(kind, &tags, 400, 1.0, seed) {
+                InferredHeight::Levels(l) => l * 3.0 + 2.0,
+                InferredHeight::HallBlocks(b) => f64::from(b),
+            }
+        };
+        for seed in 0..60 {
+            for (kind, metres) in [
+                ("cathedral", "9.0"),
+                ("apartments", "6.0"),
+                ("yes", "4.0"),
+                ("house", "3.0"),
+            ] {
+                let measured: f64 = metres.parse().unwrap();
+                let built = guess(kind, metres, seed);
+                assert!(built <= measured + 3.0, "{kind} {metres}: {built}");
+                assert!(built >= 3.0);
+            }
+        }
     }
 
     #[test]
@@ -29370,28 +29470,40 @@ mod height_tests {
     fn an_untagged_house_takes_the_storeys_and_eave_of_its_row() {
         let wall = |walls_m, storeys| NeighbourWall { walls_m, storeys };
         // Two mapped storeys of 8 m beside a guessed three of 11 m: two, at three metres.
-        assert_eq!(agree_with_row(11, &[wall(8.0, 2.0)], 3, 1.0), Some((8, 3)));
+        assert_eq!(
+            agree_with_row("house", 11, &[wall(8.0, 2.0)], 3, 1.0),
+            Some((8, 3))
+        );
         // Five storeys of 17 m beside a guessed two: five, three-metre storeys meeting 17 m.
-        assert_eq!(agree_with_row(8, &[wall(17.0, 5.0)], 3, 1.0), Some((17, 3)));
+        assert_eq!(
+            agree_with_row("house", 8, &[wall(17.0, 5.0)], 3, 1.0),
+            Some((17, 3))
+        );
         // Three tall storeys of 14 m: three of four metres, the eave met.
-        assert_eq!(agree_with_row(8, &[wall(14.0, 3.0)], 3, 1.0), Some((14, 4)));
+        assert_eq!(
+            agree_with_row("house", 8, &[wall(14.0, 3.0)], 3, 1.0),
+            Some((14, 4))
+        );
         // Already as its row: nothing to change.
-        assert_eq!(agree_with_row(8, &[wall(8.0, 2.0)], 3, 1.0), None);
+        assert_eq!(agree_with_row("house", 8, &[wall(8.0, 2.0)], 3, 1.0), None);
         // A tower over twice its height stands out of the row; the median of the rest counts.
-        assert_eq!(agree_with_row(8, &[wall(60.0, 18.0)], 3, 1.0), None);
+        assert_eq!(
+            agree_with_row("house", 8, &[wall(60.0, 18.0)], 3, 1.0),
+            None
+        );
         let row = [wall(11.0, 3.0), wall(60.0, 18.0), wall(11.0, 3.0)];
-        assert_eq!(agree_with_row(8, &row, 3, 1.0), Some((11, 3)));
+        assert_eq!(agree_with_row("house", 8, &row, 3, 1.0), Some((11, 3)));
         // Of two that differ, the lower; at twice the scale twice the blocks.
         assert_eq!(
-            agree_with_row(8, &[wall(8.0, 2.0), wall(11.0, 3.0)], 3, 1.0),
+            agree_with_row("house", 8, &[wall(8.0, 2.0), wall(11.0, 3.0)], 3, 1.0),
             None
         );
         assert_eq!(
-            agree_with_row(16, &[wall(11.0, 3.0)], 3, 2.0),
+            agree_with_row("house", 16, &[wall(11.0, 3.0)], 3, 2.0),
             Some((22, 3))
         );
         // Never past seven storeys, which would make it tall.
-        let (risen, cycle) = agree_with_row(26, &[wall(40.0, 9.0)], 4, 1.0).unwrap();
+        let (risen, cycle) = agree_with_row("house", 26, &[wall(40.0, 9.0)], 4, 1.0).unwrap();
         assert_eq!((risen - GROUND_FLOOR_BONUS) / cycle, 7);
     }
 
