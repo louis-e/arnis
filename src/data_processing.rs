@@ -1675,7 +1675,7 @@ pub fn generate_world_with_options(
     allotments::prepare(&mut elements, args.scale);
     mobile_homes::prepare(&mut elements, args.scale);
     fortifications::mark_castle_grounds(&mut elements, args.scale);
-    buildings::levels_around::mark(&mut elements, args.scale);
+    buildings::levels_around::mark(&mut elements, args.scale, one_world.is_some());
     // Nested areas render correctly only if the smallest one writes first.
     sort_ground_fill_areas(&mut elements);
 

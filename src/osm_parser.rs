@@ -200,7 +200,7 @@ const NO_BUILDING: [&str; 9] = [
 /// Set on what is mapped as a building that is gone, so Overture's copy of it is not built.
 pub(crate) const BUILDING_GONE_TAG: &str = "arnis:building_gone";
 
-/// Set on a plain `yes` typed by its use, whose size and roof stay an untyped building's.
+/// Set on a plain `yes` typed by its use, whose size and look stay an untyped building's.
 pub(crate) const KIND_FROM_USE_TAG: &str = "arnis:kind_from_use";
 
 /// The first type of a `building` value, None where it says nothing stands there.

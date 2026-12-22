@@ -132,21 +132,23 @@ impl EraIndex {
 /// Whether a building may take its neighbours' era: houses, flats and small mixed-use
 /// fabric of five storeys or fewer on a modest plot, not towers, halls or institutions.
 pub fn takes_neighbours_era(tags: &HashMap<String, String>, footprint_m2: f64) -> bool {
-    let kind = tags.get("building").is_some_and(|b| {
-        matches!(
-            b.as_str(),
-            "yes"
-                | "house"
-                | "detached"
-                | "semidetached_house"
-                | "terrace"
-                | "townhouse"
-                | "residential"
-                | "apartments"
-                | "commercial"
-                | "retail"
-        )
-    });
+    // One typed by its use looks like the plain building it is mapped as.
+    let kind = tags.contains_key(crate::osm_parser::KIND_FROM_USE_TAG)
+        || tags.get("building").is_some_and(|b| {
+            matches!(
+                b.as_str(),
+                "yes"
+                    | "house"
+                    | "detached"
+                    | "semidetached_house"
+                    | "terrace"
+                    | "townhouse"
+                    | "residential"
+                    | "apartments"
+                    | "commercial"
+                    | "retail"
+            )
+        });
     let number = |k: &str| {
         tags.get(k)
             .and_then(|v| v.trim().trim_end_matches('m').trim().parse::<f64>().ok())

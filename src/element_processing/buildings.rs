@@ -5373,7 +5373,7 @@ const OLD_SHOP_FRAMES: [Block; 12] = [
     POLISHED_DEEPSLATE,
     POLISHED_DEEPSLATE,
     GRAY_CONCRETE,
-    SMOOTH_QUARTZ,
+    GRAY_CONCRETE,
     POLISHED_BLACKSTONE,
 ];
 
@@ -5411,6 +5411,18 @@ const LOBBY_FRAMES: [Block; 5] = [
     POLISHED_ANDESITE,
 ];
 const PALE_LOBBY_FRAMES: [Block; 2] = [POLISHED_ANDESITE, SMOOTH_STONE];
+
+/// A frame that stands off its wall; red goes with a wall of some colour only.
+fn pick_shop_frame(options: &[Block], wall: Block, seed: u64) -> Block {
+    let mut rng = element_rng(seed ^ 0x5409_F2A3_0000_0003);
+    let pick = options[rng.random_range(0..options.len())];
+    let red = matches!(pick, MANGROVE_PLANKS | RED_TERRACOTTA);
+    if pick == wall || (red && !crate::block_palette::has_hue(wall)) {
+        POLISHED_DEEPSLATE
+    } else {
+        pick
+    }
+}
 
 fn shop_frame_options(
     region: BuildingRegion,
@@ -20961,16 +20973,7 @@ pub fn generate_buildings(
         shop_frame: {
             let lobby = ground == GroundFloor::Lobby;
             let options = shop_frame_options(roof_ctx.region, lobby, dressed, wall_block);
-            let mut rng = element_rng(group_seed ^ 0x5409_F2A3_0000_0003);
-            let pick = options[rng.random_range(0..options.len())];
-            // The frame stands off its wall, and red goes with a wall of some colour only.
-            let wall = paint.unwrap_or(wall_block);
-            let red = matches!(pick, MANGROVE_PLANKS | RED_TERRACOTTA);
-            if pick == wall || (red && !crate::block_palette::has_hue(wall)) {
-                POLISHED_DEEPSLATE
-            } else {
-                pick
-            }
+            pick_shop_frame(options, paint.unwrap_or(wall_block), group_seed)
         },
         recess_windows: has_windows && !args.interior,
         shell_glass: shell_glass_for(element, category, building_type, wall_block, args.interior),
@@ -33989,6 +33992,31 @@ mod style_tests {
         }
     }
 
+    #[test]
+    fn a_shop_frame_is_red_on_a_coloured_wall_alone() {
+        let frames = |wall: Block| -> FnvHashSet<Block> {
+            (0..300)
+                .flat_map(|seed| {
+                    [&OLD_SHOP_FRAMES[..], &BRIGHT_SHOP_FRAMES]
+                        .map(|options| pick_shop_frame(options, wall, seed))
+                })
+                .collect()
+        };
+        let red = |wall| {
+            let all = frames(wall);
+            assert!(!all.contains(&wall) && !all.contains(&SMOOTH_QUARTZ));
+            all.contains(&MANGROVE_PLANKS) || all.contains(&RED_TERRACOTTA)
+        };
+        assert!([BRICK, SANDSTONE, YELLOW_TERRACOTTA].into_iter().all(red));
+        let plain = [
+            WHITE_CONCRETE,
+            STONE_BRICKS,
+            GRAY_CONCRETE,
+            POLISHED_DIORITE,
+        ];
+        assert!(!plain.into_iter().any(red));
+    }
+
     // The Luanti stone fallback would silently break the export.
     #[test]
     fn every_reachable_building_block_maps_to_luanti() {
@@ -36917,7 +36945,8 @@ mod facade_integration_tests {
         }
     }
 
-    // A small roof hangs one block past its eaves, a slab on a smaller one, and none past its gables.
+    // A small roof hangs one block past its eaves and gables; under five blocks wide a slab past its
+    // eaves alone.
     #[test]
     fn small_roofs_hang_little_over_their_walls() {
         use crate::element_processing::building_test_support::{bitmap_with_rect, test_editor_at};
@@ -36953,6 +36982,7 @@ mod facade_integration_tests {
         };
         for id in 1..6 {
             assert_eq!(reach(4, 9, id), (0, 1), "way {id}");
+            assert_eq!(reach(5, 9, id), (1, 1), "way {id}");
             assert_eq!(reach(8, 13, id), (1, 1), "way {id}");
         }
         // Off the grid too, where the roof is laid in slabs.
@@ -37159,6 +37189,22 @@ mod facade_integration_tests {
         };
         for id in 1..6u64 {
             assert!(doors(&[("building", "garages")], id) >= 7, "way {id}");
+        }
+    }
+
+    #[test]
+    fn a_big_barn_has_gates_on_both_long_sides() {
+        // Boards a block behind an open wall cell at the ground.
+        for id in 1..6u64 {
+            let world = dwelling_world(berlin(), id, &[("building", "barn")]);
+            let open = |x: i32, z: i32| world.get(&(x, 1, z)).is_none_or(|&b| b == AIR);
+            for (wall, inner) in [(20, 21), (36, 35)] {
+                let gate = (12..44)
+                    .filter(|&x| open(x, wall))
+                    .filter(|&x| world.get(&(x, 1, inner)).is_some_and(|&b| is_timber(b)))
+                    .count();
+                assert!(gate >= 3, "way {id} side {wall}: {gate}");
+            }
         }
     }
 

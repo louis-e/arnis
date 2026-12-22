@@ -35,6 +35,7 @@ impl Kind {
     fn of(tags: &HashMap<String, String>) -> Self {
         let kind = tags.get("building").map_or("yes", String::as_str);
         match untaken_type(kind, tags) {
+            "yes" if whole_for_a_use(tags) => Kind::Other,
             "house" | "detached" | "semidetached_house" | "terrace" | "bungalow" | "villa"
             | "farm" => Kind::House,
             "residential" | "apartments" | "dormitory" => Kind::Flats,
@@ -50,6 +51,67 @@ impl Kind {
     fn goes_by_plain(self) -> bool {
         matches!(self, Kind::House | Kind::Flats)
     }
+}
+
+/// Whether an untyped building is all of a use that needs its own height, not storeys of flats
+/// over a shop, an office or a hotel.
+fn whole_for_a_use(tags: &HashMap<String, String>) -> bool {
+    const OWN_HEIGHT: [&str; 7] = [
+        "leisure",
+        "power",
+        "industrial",
+        "man_made",
+        "railway",
+        "aeroway",
+        "military",
+    ];
+    let one_of = |key: &str, values: &[&str]| tags.get(key).is_some_and(|v| values.contains(&&**v));
+    let other_than = |key: &str, values: &[&str]| tags.contains_key(key) && !one_of(key, values);
+    OWN_HEIGHT.iter().any(|k| tags.contains_key(*k))
+        || one_of(
+            "shop",
+            &[
+                "supermarket",
+                "wholesale",
+                "doityourself",
+                "trade",
+                "mall",
+                "department_store",
+                "car",
+                "garden_centre",
+            ],
+        )
+        || other_than(
+            "amenity",
+            &[
+                "restaurant",
+                "cafe",
+                "bar",
+                "pub",
+                "fast_food",
+                "ice_cream",
+                "bank",
+                "pharmacy",
+                "doctors",
+                "dentist",
+            ],
+        )
+        || other_than(
+            "tourism",
+            &["hotel", "hostel", "guest_house", "apartment", "chalet"],
+        )
+        || other_than(
+            "building:use",
+            &[
+                "residential",
+                "apartments",
+                "house",
+                "commercial",
+                "retail",
+                "office",
+                "hotel",
+            ],
+        )
 }
 
 struct Site {
@@ -163,11 +225,12 @@ fn storeys_around(grid: &Grid, site: &Site, seed: u64) -> Option<f64> {
     None
 }
 
-/// Tags every untagged home, office and hotel with the storeys mapped around it.
-pub fn mark(elements: &mut [ProcessedElement], scale: f64) {
+/// Tags every untagged home, office and hotel with the storeys mapped around it. `pieces` for a
+/// One World, whose pieces each see other neighbours: there a home goes by its outline alone.
+pub fn mark(elements: &mut [ProcessedElement], scale: f64, pieces: bool) {
     let m2 = scale * scale;
     let mut sites: Vec<Site> = Vec::new();
-    // Untagged ones: the site and whether the area cuts the outline.
+    // Untagged ones: the site and whether another area may build a part of it.
     let mut untagged: Vec<(u32, bool)> = Vec::new();
     for (element, e) in elements.iter().enumerate() {
         let tags = match e {
@@ -207,7 +270,7 @@ pub fn mark(elements: &mut [ProcessedElement], scale: f64) {
             && !has_mapped_height(tags)
             && may_rise_to_neighbours(kind, tags)
         {
-            let cut = crate::models_3d::whole_footprint(tags).is_some();
+            let cut = pieces || crate::models_3d::whole_footprint(tags).is_some();
             untagged.push((sites.len() as u32, cut));
         }
         sites.push(site);
@@ -220,7 +283,7 @@ pub fn mark(elements: &mut [ProcessedElement], scale: f64) {
     let mut open: Vec<u32> = Vec::new();
     for (i, cut) in untagged {
         let site = &sites[i as usize];
-        // Pieces of one outline see other neighbours in each area, so they go by no neighbour.
+        // Both parts of an outline must come out alike, so they go by no neighbour.
         if cut {
             if site.kind == Kind::Flats {
                 marks.push((site.element, CLOSE.to_string()));
@@ -383,7 +446,7 @@ mod tests {
                 })
                 .collect();
             map.extend((9..30).map(|id| lot(id, 70, 0, (10, 11), &[("building", kind)])));
-            mark(&mut map, 1.0);
+            mark(&mut map, 1.0, false);
             for home in &map[5..] {
                 let storeys = guess(home, 90);
                 assert!(range.contains(&storeys), "{kind} {storeys}");
@@ -399,7 +462,7 @@ mod tests {
                 .map(|i| lot(i, 40 * i as i32, 0, size, near))
                 .collect();
             map.push(lot(9, 60, 40, (10, 10), home));
-            mark(&mut map, 1.0);
+            mark(&mut map, 1.0, false);
             map[4].tags().get(TAG).cloned()
         };
         let six = [("building", "apartments"), ("building:levels", "6")];
@@ -418,7 +481,7 @@ mod tests {
                 })
                 .collect();
             map.push(lot(100 + id, 40, 40, (10, 10), &[("building", "yes")]));
-            mark(&mut map, 1.0);
+            mark(&mut map, 1.0, false);
             assert_eq!(map[3].tags().get(TAG).map(String::as_str), Some("6"));
         }
         let hall = [("building", "warehouse"), ("building:levels", "6")];
@@ -438,7 +501,7 @@ mod tests {
                     lot(i as u64 + 1, x, z, (10, 12), &flats)
                 })
                 .collect();
-            mark(&mut map, 1.0);
+            mark(&mut map, 1.0, false);
             map
         };
         let dense = row(6);
@@ -460,7 +523,79 @@ mod tests {
                 )
             })
             .collect();
-        mark(&mut blocks, 1.0);
+        mark(&mut blocks, 1.0, false);
         assert!(blocks.iter().all(|b| guess(b, 270) >= 3.0));
+    }
+
+    // A house over the seam of two pieces, low homes on one side and tall ones on the other.
+    #[test]
+    fn a_house_over_a_seam_is_one_height_in_both_pieces() {
+        for kind in ["yes", "residential", "apartments", "house"] {
+            let mut map = vec![lot(1, 500, 100, (24, 10), &[("building", kind)])];
+            for i in 0..5 {
+                let low = [("building", kind), ("building:levels", "1")];
+                let tall = [("building", kind), ("building:levels", "7")];
+                map.push(lot(10 + i, 440, 60 + 20 * i as i32, (24, 10), &low));
+                map.push(lot(20 + i, 560, 60 + 20 * i as i32, (24, 10), &tall));
+            }
+            // What each piece loads: its own side of the seam at 512 and 32 blocks past it.
+            let storeys = |pieces: bool| {
+                [(0, 544), (480, 1024)].map(|(from, to)| {
+                    let inside = |e: &&ProcessedElement| {
+                        rings(e)[0].iter().any(|n| (from..=to).contains(&n.x))
+                    };
+                    let mut piece: Vec<_> = map.iter().filter(inside).cloned().collect();
+                    mark(&mut piece, 1.0, pieces);
+                    guess(&piece[0], 200)
+                })
+            };
+            let [west, east] = storeys(true);
+            assert_eq!(west, east, "{kind}");
+            // The same pieces taken for whole areas would tear it apart.
+            assert_eq!(storeys(false), [1.0, 7.0], "{kind}");
+        }
+    }
+
+    // An arena or a substation among like-sized blocks keeps a height of its own.
+    #[test]
+    fn a_use_of_its_own_takes_no_storeys_from_blocks_around() {
+        let marked = |own: &[(&str, &str)]| {
+            let six = [("building", "yes"), ("building:levels", "6")];
+            let mut map: Vec<_> = (0..4)
+                .map(|i| lot(i, 40 * i as i32, 0, (20, 20), &six))
+                .collect();
+            map.push(lot(9, 60, 40, (20, 20), own));
+            mark(&mut map, 1.0, false);
+            map[4].tags().get(TAG).cloned()
+        };
+        for (key, value) in [
+            ("leisure", "stadium"),
+            ("leisure", "sports_centre"),
+            ("power", "substation"),
+            ("man_made", "works"),
+            ("amenity", "school"),
+            ("shop", "supermarket"),
+            ("building:use", "industrial"),
+        ] {
+            assert_eq!(
+                marked(&[("building", "yes"), (key, value)]),
+                None,
+                "{value}"
+            );
+        }
+        let typed = [
+            ("building", "sports_hall"),
+            ("leisure", "sports_centre"),
+            (crate::osm_parser::KIND_FROM_USE_TAG, "yes"),
+        ];
+        assert_eq!(marked(&typed), None);
+        for (key, value) in [
+            ("tourism", "hotel"),
+            ("shop", "bakery"),
+            ("amenity", "cafe"),
+        ] {
+            let tags = [("building", "yes"), (key, value)];
+            assert_eq!(marked(&tags).as_deref(), Some("6"), "{value}");
+        }
     }
 }
