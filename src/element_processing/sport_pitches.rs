@@ -82,6 +82,22 @@ pub(crate) fn default_surface(tags: &std::collections::HashMap<String, String>) 
         "athletics" | "running" => Some(RED_TERRACOTTA),
         "boules" | "petanque" | "bocce" => Some(GRAVEL),
         "skateboard" => Some(SMOOTH_STONE),
+        "soccer"
+        | "football"
+        | "association_football"
+        | "american_football"
+        | "canadian_football"
+        | "rugby"
+        | "rugby_union"
+        | "rugby_league"
+        | "baseball"
+        | "softball"
+        | "australian_football"
+        | "gaelic_games"
+        | "gaelic_football"
+        | "hurling"
+        | "cricket"
+        | "archery" => Some(GRASS_BLOCK),
         _ => None,
     })
 }
@@ -904,7 +920,8 @@ mod tests {
         };
         assert_eq!(default_surface(&tags("beachvolleyball")), Some(SAND));
         assert_eq!(default_surface(&tags("athletics")), Some(RED_TERRACOTTA));
-        assert_eq!(default_surface(&tags("soccer")), None);
+        assert_eq!(default_surface(&tags("soccer")), Some(GRASS_BLOCK));
+        assert_eq!(default_surface(&tags("tennis")), None);
     }
 
     #[test]

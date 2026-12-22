@@ -61,9 +61,15 @@ fn leisure_area(
         let mut block_type: Block = match leisure_type.as_str() {
             "park" | "garden" | "disc_golf_course" | "golf_course" => GRASS_BLOCK,
             "schoolyard" => BLACK_CONCRETE,
-            "playground" | "recreation_ground" | "pitch" | "beach_resort" | "dog_park" => {
-                GREEN_STAINED_HARDENED_CLAY
+            "playground" | "recreation_ground" | "dog_park" => {
+                if editor.climate().is_dry() {
+                    SAND
+                } else {
+                    GRASS_BLOCK
+                }
             }
+            "pitch" => GREEN_STAINED_HARDENED_CLAY,
+            "beach_resort" => SAND,
             // Area in a larger body of water. Pools have their own basin in swimming_pools.rs.
             "swimming_area" => WATER,
             "marina" => WATER, // A sort of parking lot for small watercraft
