@@ -1058,6 +1058,34 @@ mod tests {
     }
 
     #[test]
+    fn the_outline_of_scree_is_laid_and_marked_like_the_rest() {
+        use crate::element_processing::building_test_support::{rect_way, test_editor};
+        use clap::Parser;
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
+        let scree = rect_way(1, 5, 5, 58, 58, &[("natural", "scree")]);
+        let element = ProcessedElement::Way(scree);
+        let fills = FloodFillCache::precompute(std::slice::from_ref(&element), None);
+        let none = BuildingFootprintBitmap::new(&bbox);
+        let mut editor = test_editor(&bbox);
+        let bridges = BridgeSurfaceMap::empty();
+        natural_area(&mut editor, &element, &args, &fills, &none, &bridges, None);
+        let marks = editor
+            .ground_marks(crate::world_editor::GroundMark::Scree)
+            .expect("scree is marked");
+        let mut streaks = 0;
+        for a in 5..=58 {
+            for (x, z) in [(a, 5), (a, 58), (5, a), (58, a)] {
+                let laid = scree_block(Rock::Grey, x, z, (0.0, 0.0));
+                assert!(editor.check_for_block(x, 0, z, Some(&[laid])), "{x} {z}");
+                assert!(marks.contains(x, z), "{x} {z}");
+                streaks += i32::from(laid == TUFF);
+            }
+        }
+        assert!(streaks > 0);
+    }
+
+    #[test]
     fn tall_grass_takes_both_cells_or_none() {
         let xzbbox = XZBBox::rect_from_min_max(0, 0, 15, 15).unwrap();
         let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();

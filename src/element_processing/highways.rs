@@ -1893,7 +1893,6 @@ pub fn generate_highway_tunnel_shell(
     true
 }
 
-/// Unit step pointing from `inner` away from `from`, i.e. out of the bore.
 /// Notes the squares among `elements` before anything is laid, so the footways routed over one
 /// leave it whole whichever is built first.
 pub fn note_squares<'a>(
@@ -1924,6 +1923,7 @@ pub fn note_squares<'a>(
     }
 }
 
+/// Unit step pointing from `inner` away from `from`, i.e. out of the bore.
 pub(crate) fn step_towards(from: (i32, i32), inner: (i32, i32)) -> (i32, i32) {
     ((from.0 - inner.0).signum(), (from.1 - inner.1).signum())
 }
@@ -3329,6 +3329,13 @@ fn generate_highways_internal(
                                     }
                                     if !strip.is_empty() {
                                         levels.insert((set_x, set_z), (cell_y, use_absolute_y));
+                                    }
+                                    if parking_row
+                                        && on_ground
+                                        && COBBLED.contains(&effective_block)
+                                        && !editor.on_mapped_path(set_x, set_z)
+                                    {
+                                        editor.register_sett_row(set_x, set_z);
                                     }
                                     if crossing_way {
                                         editor.mark_crossing(set_x, set_z);

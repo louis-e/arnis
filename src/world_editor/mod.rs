@@ -367,6 +367,8 @@ pub struct WorldEditor<'a> {
     turf: fnv::FnvHashSet<(i32, i32)>,
     /// The columns of pedestrian streets and squares laid here, which footways over them leave alone.
     pedestrian: fnv::FnvHashSet<(i32, i32)>,
+    /// Columns of parking rows laid in setts or cobbles beside the lanes.
+    sett_rows: fnv::FnvHashSet<(i32, i32)>,
     fuel_index: Option<Arc<crate::element_processing::fuel_stations::FuelIndex>>,
     /// Water carve depths, so a bore can keep its cover under the bed it will get.
     water_field: Option<Arc<crate::water_depth::BigWaterField>>,
@@ -539,6 +541,7 @@ impl<'a> WorldEditor<'a> {
             ballast: Vec::new(),
             turf: Default::default(),
             pedestrian: Default::default(),
+            sett_rows: Default::default(),
             fuel_index: None,
             water_field: None,
             format: WorldFormat::JavaAnvil,
@@ -649,6 +652,7 @@ impl<'a> WorldEditor<'a> {
             ballast: Vec::new(),
             turf: Default::default(),
             pedestrian: Default::default(),
+            sett_rows: Default::default(),
             fuel_index: None,
             water_field: None,
             format,
@@ -759,6 +763,7 @@ impl<'a> WorldEditor<'a> {
             ballast: Vec::new(),
             turf: Default::default(),
             pedestrian: Default::default(),
+            sett_rows: Default::default(),
             fuel_index: None,
             water_field: None,
             format: WorldFormat::LuantiWorld,
@@ -1290,6 +1295,18 @@ impl<'a> WorldEditor<'a> {
 
     pub fn on_pedestrian_street(&self, x: i32, z: i32) -> bool {
         self.pedestrian.contains(&(x, z))
+    }
+
+    /// Records a column of a street's parking row laid in setts or cobbles.
+    pub fn register_sett_row(&mut self, x: i32, z: i32) {
+        if self.in_bounds(x, z) {
+            self.sett_rows.insert((x, z));
+        }
+    }
+
+    /// Whether setts on this column are a street's: its lanes or a parking row beside them.
+    pub fn on_sett_street(&self, x: i32, z: i32) -> bool {
+        self.on_carriageway(x, z) || self.sett_rows.contains(&(x, z))
     }
 
     /// Records a cell of ballasted track whose bed lies at `y`.

@@ -2362,12 +2362,12 @@ fn beside_asphalt(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
 }
 
 /// Whether a street's surface lies at (x, y, z). A sunk street counts wherever its column has
-/// got to; setts by the lanes under them, since they are also laid as plain paving.
+/// got to; setts by the street under them, since they are also laid as plain paving.
 fn street_top(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
     editor.on_sunk_street(x, z)
         || editor.was_road_top(x, y, z)
         || editor.check_for_block_absolute(x, y, z, Some(STREET), None)
-        || (editor.on_carriageway(x, z)
+        || (editor.on_sett_street(x, z)
             && editor.check_for_block_absolute(x, y, z, Some(COBBLED), None))
 }
 
@@ -2602,7 +2602,7 @@ fn street_step(
                     }
                 }
                 let lanes = editor.on_carriageway(x, z);
-                let driven = lanes.then_some(match surface {
+                let driven = (lanes || road_top(editor, x, z, surface)).then_some(match surface {
                     STONE_BRICKS => STONE_BRICK_SLAB,
                     COBBLESTONE => COBBLESTONE_SLAB,
                     _ => STONE_BLOCK_SLAB,
@@ -2717,9 +2717,9 @@ const ROAD_TOPS: &[Block] = &[
     YELLOW_CONCRETE,
 ];
 
-/// Whether `block` on column (x, z) is a road's surface; setts are where lanes run over them.
+/// Whether `block` on column (x, z) is a road's surface; setts are where a street is.
 fn road_top(editor: &WorldEditor, x: i32, z: i32, block: Block) -> bool {
-    ROAD_TOPS.contains(&block) || COBBLED.contains(&block) && editor.on_carriageway(x, z)
+    ROAD_TOPS.contains(&block) || COBBLED.contains(&block) && editor.on_sett_street(x, z)
 }
 
 /// The half step where something driven on meets a sunk street: a road's own dark slab, or the
@@ -3310,6 +3310,9 @@ mod tests {
             0..=9 => (GRAY_CONCRETE_POWDER, 1),
             10..=13 => (CYAN_TERRACOTTA, 1),
             20..=29 => (GRAY_CONCRETE, 3),
+            // Lanes in setts and in cobbles, then a parking row in setts.
+            30..=32 | 36..=38 => (STONE_BRICKS, 1),
+            33..=35 => (COBBLESTONE, 1),
             _ => (LIGHT_GRAY_CONCRETE_POWDER, 1),
         };
         for x in 0..64 {
@@ -3322,9 +3325,13 @@ mod tests {
                     if !(14..20).contains(&z) {
                         sealed.set(x, z);
                     }
-                    if z < 10 {
-                        lanes.set(x, z);
+                    if z < 10 || (30..=38).contains(&z) {
                         editor.register_road_surface_y(x, z, 1);
+                        if z < 36 {
+                            lanes.set(x, z);
+                        } else {
+                            editor.register_sett_row(x, z);
+                        }
                     }
                     east(z)
                 } else {
@@ -3349,6 +3356,9 @@ mod tests {
         assert_eq!(editor.get_block_absolute(15, 1, 12), Some(STONE_BLOCK_SLAB));
         assert_eq!(editor.get_block_absolute(15, 1, 25), Some(STONE_BLOCK_SLAB));
         assert_eq!(editor.get_block_absolute(15, 1, 40), Some(STONE_STAIRS));
+        assert_eq!(editor.get_block_absolute(15, 1, 31), Some(STONE_BRICK_SLAB));
+        assert_eq!(editor.get_block_absolute(15, 1, 34), Some(COBBLESTONE_SLAB));
+        assert_eq!(editor.get_block_absolute(15, 1, 37), Some(STONE_BRICK_SLAB));
         for x in 16..=20 {
             assert_eq!(
                 editor.get_block_absolute(x, 1, 25),
@@ -3390,7 +3400,18 @@ mod tests {
                     editor.set_block_absolute(block, x, y, z, None, None);
                 }
             }
-            editor.set_carriageway(std::sync::Arc::new(sealed.clone()));
+            // Cobbles stand for a street with parking rows at both kerbs, off its lanes.
+            let mut lanes = CoordinateBitmap::new(&bbox);
+            for z in 0..64 {
+                for x in 10..=14 {
+                    if road == COBBLESTONE && (x == 10 || x == 14) {
+                        editor.register_sett_row(x, z);
+                    } else {
+                        lanes.set(x, z);
+                    }
+                }
+            }
+            editor.set_carriageway(std::sync::Arc::new(lanes));
             editor.set_sealed_surface(std::sync::Arc::new(sealed));
             if lowered {
                 editor.set_sunk_streets(std::sync::Arc::new(CoordinateBitmap::new(&bbox)));
@@ -3403,10 +3424,12 @@ mod tests {
             }
             editor
         };
-        let setts = build(true, STONE_BRICKS);
-        assert_eq!(setts.get_block_absolute(15, 1, 5), Some(STONE_STAIRS));
-        assert_eq!(setts.get_block_absolute(18, 2, 5), None);
-        assert_eq!(setts.get_block_absolute(12, 0, 5), Some(STONE_BRICKS));
+        for street in [STONE_BRICKS, COBBLESTONE] {
+            let setts = build(true, street);
+            assert_eq!(setts.get_block_absolute(15, 1, 5), Some(STONE_STAIRS));
+            assert_eq!(setts.get_block_absolute(18, 2, 5), None);
+            assert_eq!(setts.get_block_absolute(12, 0, 5), Some(street));
+        }
         let e = build(true, GRAY_CONCRETE_POWDER);
         assert_eq!(e.get_block_absolute(15, 1, 5), Some(STONE_STAIRS));
         assert_eq!(e.get_block_absolute(15, 2, 5), None);
@@ -4142,7 +4165,8 @@ mod tests {
         let last = SIDE as i32 - 1;
         let bbox = XZBBox::rect_from_min_max(0, 0, last, last).unwrap();
         let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
-        // Streets at z 20..=24, scree at z 40..=59, over ground rising `rise` a block.
+        // A square at z 6..=10, not under the road mask, streets at z 20..=24 with a plant left
+        // on them, scree at z 40..=59, over ground rising `rise` a block.
         let lay = |rise: f32, street: Block| {
             let ground = crate::ground::Ground::new_elevation_test(
                 vec![(0..SIDE).map(|x| x as f32 * rise).collect(); SIDE],
@@ -4157,6 +4181,11 @@ mod tests {
                     editor.set_block(street, x, 0, z, None, None);
                     road.set(x, z);
                 }
+                for z in 6..=10 {
+                    editor.set_block(street, x, 0, z, None, None);
+                    editor.register_pedestrian(x, z);
+                }
+                editor.set_block(crate::block_definitions::GRASS, x, 1, 22, None, None);
                 for z in 40..=59 {
                     editor.set_block(GRAVEL, x, 0, z, None, None);
                     editor.mark_ground(GroundMark::Scree, x, z);
@@ -4180,12 +4209,24 @@ mod tests {
                 false,
             );
             let at = |z: i32, b: Block| editor.check_for_block(32, 0, z, Some(&[b]));
-            (at(22, street), at(30, COBBLESTONE), at(50, GRAVEL))
+            let plants = Some(crate::ground_decoration::LOOSE_PLANTS);
+            assert!(
+                !editor.check_for_block(32, 1, 22, plants),
+                "a plant stays on the street"
+            );
+            (
+                at(22, street) && at(8, street),
+                at(30, COBBLESTONE),
+                at(50, GRAVEL),
+            )
         };
         for street in [STONE_BRICKS, COBBLESTONE, ANDESITE] {
             let (street, loose, scree) = lay(1.0, street);
-            assert!(street, "the street stays on a cliff");
+            assert!(street, "the street and the square stay on a cliff");
             assert!(!loose && !scree, "loose stone turns to rock on a cliff");
+        }
+        for street in [STONE_BRICKS, COBBLESTONE] {
+            lay(0.0, street);
         }
         assert!(
             lay(0.69, STONE_BRICKS).2,

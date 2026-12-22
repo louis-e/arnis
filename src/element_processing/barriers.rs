@@ -1179,6 +1179,19 @@ impl RoadClearance {
             .min_by(|a, b| a.distance(fx, fz).total_cmp(&b.distance(fx, fz)))
     }
 
+    /// Whether any path over the cell crosses a barrier heading `dir` there.
+    fn path_leads_through(&self, x: i32, z: i32, dir: (f32, f32)) -> bool {
+        let (fx, fz) = (x as f32, z as f32);
+        self.buckets.get(&bucket(x, z)).is_some_and(|list| {
+            list.iter().map(|&i| &self.segments[i as usize]).any(|s| {
+                let (ux, uz) = s.unit();
+                s.distance(fx, fz) <= s.reach
+                    && (dir.0 * ux + dir.1 * uz).abs() < ALONG_COS
+                    && s.leads_through(fx, fz, dir)
+            })
+        })
+    }
+
     /// Where a barrier cell heading `dir` goes. Beside a road it moves off the surface,
     /// away from the centreline; across one it leaves the road open unless the barrier
     /// is meant to stand on roads.
@@ -1201,7 +1214,7 @@ impl RoadClearance {
             return match (crosses_roads, road.carriageway) {
                 (true, _) => Spot::Post(x, z),
                 // A path that stops short of the barrier opens no gap in it.
-                (_, false) if !road.leads_through(x as f32, z as f32, dir) => Spot::Post(x, z),
+                (_, false) if !self.path_leads_through(x, z, dir) => Spot::Post(x, z),
                 (false, true) => Spot::RoadGap,
                 (false, false) => Spot::PathGap,
             };
@@ -1248,6 +1261,9 @@ const SETTING_SIDE: f32 = 4.0;
 const NEAR_BUILDINGS: [i32; 6] = [8, 24, 40, 56, 76, 96];
 /// One World areas share this much past their seams, so both read the same land for a stretch.
 const _: () = assert!(STRETCH + STRETCH_MARGIN + 4 <= crate::one_world::PIECE_HALO_BLOCKS);
+/// The buildings beyond are known as far as a piece's map data reaches.
+const _: () =
+    assert!(STRETCH + STRETCH_MARGIN + 4 + NEAR_BUILDINGS[5] <= crate::one_world::CLIP_PAD_BLOCKS);
 
 /// Ground whose fences are metal however green it is: parks, schools, works and installations.
 fn is_town(tags: &HashMap<String, String>) -> bool {
@@ -1370,7 +1386,8 @@ fn country_stretches(
         let mut votes: FnvHashMap<(i32, i32), i32> = FnvHashMap::default();
         for (&(x, z), &(dx, dz)) in trace.cells.iter().zip(&trace.dirs) {
             // Every fourth cell, told by where it lies, so a clipped fence reads the same ones.
-            if (x + z).rem_euclid(4) != 0 {
+            let along = if dx.abs() >= dz.abs() { x } else { z };
+            if along.rem_euclid(4) != 0 {
                 continue;
             }
             let vote: i32 = [-SETTING_SIDE, SETTING_SIDE]
@@ -2148,6 +2165,13 @@ mod tests {
                 assert!(post(editor, 30, 50));
             });
         }
+        // A bend just short of the wall it then crosses.
+        let nodes = [(50, 10), (50, 49), (62, 59)];
+        let path = way(2, &[("highway", "footway")], &nodes);
+        let elements = [wall, ProcessedElement::Way(path)];
+        render(100.0, &elements, |editor, _| {
+            assert!(!post(editor, 49, 50) && !post(editor, 51, 50));
+        });
     }
 
     #[test]
@@ -2215,6 +2239,12 @@ mod tests {
         );
         let court = [("leisure", "pitch"), ("sport", "tennis")];
         assert_eq!(block(&[meadow.clone(), area(5, &court)]), Some(IRON_BARS));
+        // Diagonals, along which x + z or x - z stays the same.
+        for ends in [[(20, 81), (81, 20)], [(20, 21), (80, 81)]] {
+            render(100.0, &[meadow.clone(), fence(9, &ends)], |editor, _| {
+                assert_eq!(editor.get_block_absolute(50, 1, 51), Some(SPRUCE_FENCE));
+            });
+        }
         let sand = [("leisure", "pitch"), ("surface", "sand")];
         assert_eq!(block(&[meadow, area(6, &sand)]), Some(SPRUCE_FENCE));
     }

@@ -839,21 +839,21 @@ fn ballast_cell(
     if laid.is_some_and(|b| !BALLAST_GROUND.contains(&b)) || (ground - bed).abs() > 2 {
         return;
     }
-    // Both halves of a tall plant.
-    for y in [ground + 1, ground + 2] {
-        let plants = Some(crate::ground_decoration::LOOSE_PLANTS);
-        editor.set_block_absolute(AIR, x, y, z, plants, None);
-    }
-    if (1..=3).any(|dy| {
-        editor
-            .get_block_absolute(x, ground + dy, z)
-            .is_some_and(|b| b != AIR)
-    }) {
-        return;
-    }
     // Where the ground falls away the bed ends a block sooner, not in a gravel face.
     if !near && ground < bed {
         return;
+    }
+    let plants = crate::ground_decoration::LOOSE_PLANTS;
+    if (1..=3).any(|dy| {
+        editor
+            .get_block_absolute(x, ground + dy, z)
+            .is_some_and(|b| b != AIR && !(dy <= 2 && plants.contains(&b)))
+    }) {
+        return;
+    }
+    // Both halves of a tall plant.
+    for y in [ground + 1, ground + 2] {
+        editor.set_block_absolute(AIR, x, y, z, Some(plants), None);
     }
     let level = if near { bed } else { ground };
     if near {
@@ -2779,6 +2779,22 @@ mod tests {
             .get_block_absolute(25, 0, 51)
             .is_none_or(|b| b == AIR));
         assert_eq!(editor.surface_override(25, 51), Some(-1));
+
+        // On a bank the bed ends at the edge, and what grows below it stays.
+        let mut editor = test_editor(&xzbbox);
+        editor.set_block_absolute(GRASS_BLOCK, 25, 0, 52, None, None);
+        editor.set_block_absolute(TALL_GRASS_BOTTOM, 25, 1, 52, None, None);
+        editor.set_block_absolute(TALL_GRASS_TOP, 25, 2, 52, None, None);
+        for x in 20..=60 {
+            editor.register_ballast(x, 50, 1);
+        }
+        lay_ballast(&mut editor, &CoordinateBitmap::new(&xzbbox));
+        assert_eq!(editor.get_block_absolute(25, 1, 51), Some(GRAVEL));
+        assert_eq!(editor.get_block_absolute(25, 0, 52), Some(GRASS_BLOCK));
+        assert_eq!(
+            editor.get_block_absolute(25, 1, 52),
+            Some(TALL_GRASS_BOTTOM)
+        );
 
         for bare in [
             &[("railway", "tram")][..],
