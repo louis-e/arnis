@@ -1,0 +1,27 @@
+name: Benchmark Main Build
+
+# Saves main's program and its dependencies, so the benchmark of a PR only has to build the PR.
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: benchmark-main
+  cancel-in-progress: true
+
+jobs:
+  # Saved dependencies go by the job's name, so it is the same as in pr-benchmark.yml.
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-arnis-linux
+        with:
+          gui-deps: "false"
+      - uses: ./.github/actions/benchmark-main
+        with:
+          commit: HEAD

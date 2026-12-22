@@ -1,0 +1,37 @@
+name: Build main for the benchmark
+description: Puts the program of a commit of main at bench/main, built here or saved by an earlier run.
+
+inputs:
+  commit:
+    description: The commit of main
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # A saved program only counts for the same commit, compilers and build steps.
+    - id: key
+      shell: bash
+      env:
+        COMMIT: ${{ inputs.commit }}
+      run: |
+        mkdir -p bench
+        commit=$(git rev-parse "$COMMIT")
+        tools=$({ rustc -vV; cc --version; git rev-parse HEAD:.github/actions; } | sha256sum | cut -c1-16)
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        echo "key=benchmark-main-$commit-$tools" >> "$GITHUB_OUTPUT"
+
+    - id: saved
+      uses: actions/cache@v6
+      with:
+        path: bench/main
+        key: ${{ steps.key.outputs.key }}
+
+    - if: steps.saved.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        COMMIT: ${{ steps.key.outputs.commit }}
+      run: |
+        git checkout -q "$COMMIT"
+        cargo build --release --no-default-features && cp target/release/arnis bench/main || echo "::warning::main does not build"
+        git checkout -qf "$GITHUB_SHA"

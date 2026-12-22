@@ -32,13 +32,12 @@ jobs:
       - uses: ./.github/actions/setup-arnis-linux
         with:
           gui-deps: "false"
+      - uses: ./.github/actions/benchmark-main
+        with:
+          commit: HEAD^1
 
-      - name: Build main and the PR
+      - name: Build the PR
         run: |
-          mkdir bench
-          git checkout -q HEAD^1
-          cargo build --release --no-default-features && cp target/release/arnis bench/main || echo "::warning::main does not build"
-          git checkout -qf "$GITHUB_SHA"
           cargo build --release --no-default-features
           cp target/release/arnis bench/pr
 
