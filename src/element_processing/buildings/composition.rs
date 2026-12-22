@@ -54,6 +54,7 @@ pub(super) fn civic(tags: &HashMap<String, String>, category: BuildingCategory) 
                 | "courthouse"
                 | "library"
                 | "school"
+                | "kindergarten"
                 | "university"
                 | "college"
                 | "place_of_worship"

@@ -2459,12 +2459,7 @@ impl BuildingCategory {
         region: BuildingRegion,
     ) -> Self {
         let building_type = Self::building_type(element);
-        let mapped = if typed_by_use(&element.tags) {
-            "yes"
-        } else {
-            building_type
-        };
-        if let Some(category) = Self::fixed(element, mapped) {
+        if let Some(category) = Self::fixed(element, building_type) {
             return category;
         }
 
@@ -2596,14 +2591,28 @@ impl BuildingCategory {
         )
     }
 
-    /// The `building` value, else the `building:part` one.
+    /// The `building` value, else the `building:part` one; `yes` for one typed by its use,
+    /// which keeps the look of the plain building it is mapped as.
     fn building_type(element: &ProcessedWay) -> &str {
+        if typed_by_use(&element.tags) {
+            return "yes";
+        }
         element
             .tags
             .get("building")
             .or_else(|| element.tags.get("building:part"))
             .map(|s| s.as_str())
             .unwrap_or("yes")
+    }
+
+    /// The category a building is used as, where it differs from how it looks.
+    fn used_as(self, tags: &HashMap<String, String>) -> Self {
+        match tags.get("building") {
+            Some(kind) if typed_by_use(tags) && self == BuildingCategory::Default => {
+                Self::from_building_type(kind)
+            }
+            _ => self,
+        }
     }
 
     /// Category of a building type value.
@@ -3317,8 +3326,7 @@ impl BuildingStyle {
             .filter(|_| !roof_ctx.enclosed && !element.tags.contains_key("building:part"))
             .map(|s| parse_roof_type(s));
         // A part that took its building's type is roofed as it is mapped: an untyped part.
-        let kind_taken = element.tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG)
-            || typed_by_use(&element.tags);
+        let kind_taken = element.tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG);
         let roof_kind = untaken_type(building_type, &element.tags);
         let mapped_shape = element
             .tags
@@ -3550,7 +3558,6 @@ impl BuildingStyle {
             .then(|| outbuildings::shed_roof(wall_block, style_seed));
         let roof_block = shed_roof.or(preset.roof_block).or_else(|| {
             (generate_roof && roof_type != RoofType::Flat).then(|| {
-                let category = roof_category(category, &element.tags);
                 pitched_roof_block(category, era, roof_type, wall_block, roof_ctx, style_seed)
             })
         });
@@ -3621,11 +3628,10 @@ impl BuildingStyle {
         });
 
         // Parapet: flat-roofed multi-floor non-residential buildings
-        let preset_parapet = preset.has_parapet.filter(|_| !typed_by_use(&element.tags));
-        let has_parapet = preset_parapet.unwrap_or_else(|| {
+        let has_parapet = preset.has_parapet.unwrap_or_else(|| {
             let is_flat = roof_type == RoofType::Flat;
             let suitable = matches!(
-                roof_category(category, &element.tags),
+                category,
                 BuildingCategory::Commercial
                     | BuildingCategory::Office
                     | BuildingCategory::Hotel
@@ -3717,6 +3723,8 @@ struct BuildingConfig {
     has_garage_door: bool,
     has_single_door: bool,
     category: BuildingCategory,
+    /// What a building typed by its use is, for its doors and rooflights.
+    use_category: Option<BuildingCategory>,
     /// Architectural era from tags (weathering, and style decisions upstream).
     era: ArchEra,
     /// Decorative budget from prominence (shutters, rooftop bits, two-tone).
@@ -4090,6 +4098,10 @@ fn pick_window_frame(
 }
 
 impl BuildingConfig {
+    fn used_as(&self) -> BuildingCategory {
+        self.use_category.unwrap_or(self.category)
+    }
+
     /// The wall main builds, under any row-house paint.
     fn own_wall(&self) -> Block {
         self.row.map_or(self.wall_block, |k| k.main_wall)
@@ -4600,6 +4612,15 @@ fn pick_ground_floor(
     }
     // Nor has a town hall, a library or a school, unless one is mapped inside.
     if !street_shop && composition::civic(&element.tags, category) {
+        return GroundFloor::Plain;
+    }
+    // A school's canteen or a works' shop makes no front of it.
+    if typed_by_use(&element.tags)
+        && matches!(
+            category.used_as(&element.tags),
+            BuildingCategory::School | BuildingCategory::Hospital | BuildingCategory::Industrial
+        )
+    {
         return GroundFloor::Plain;
     }
     // A North American house keeps its front door, and so do flats set back from the street.
@@ -8425,22 +8446,6 @@ fn typed_by_use(tags: &HashMap<String, String>) -> bool {
     tags.contains_key(crate::osm_parser::KIND_FROM_USE_TAG)
 }
 
-/// The category a building is roofed as: a type from a use changes the walls alone.
-fn roof_category(category: BuildingCategory, tags: &HashMap<String, String>) -> BuildingCategory {
-    match category {
-        BuildingCategory::Hotel
-        | BuildingCategory::School
-        | BuildingCategory::Hospital
-        | BuildingCategory::Commercial
-        | BuildingCategory::Industrial
-            if typed_by_use(tags) =>
-        {
-            BuildingCategory::Default
-        }
-        _ => category,
-    }
-}
-
 /// Storey inference for buildings without any OSM height data, following
 /// real-world typology per type and footprint. Seeded on the group seed so
 /// parts of one building agree (#1197, #935, #1220).
@@ -10728,7 +10733,7 @@ fn plan_synthetic_entrance(
     // Corner buildings of public categories put the door right at the corner.
     let corner_pick = facade.corner.as_ref().filter(|_| {
         matches!(
-            config.category,
+            config.used_as(),
             BuildingCategory::Commercial | BuildingCategory::Hotel | BuildingCategory::Office
         )
     });
@@ -10838,7 +10843,7 @@ fn entrance_on_segment(
     let wants_double = axis_door.is_some_and(|(_, pair)| pair)
         || ((config.ground == GroundFloor::Lobby
             || matches!(
-                config.category,
+                config.used_as(),
                 BuildingCategory::Commercial
                     | BuildingCategory::Office
                     | BuildingCategory::Hotel
@@ -10898,14 +10903,14 @@ fn entrance_on_segment(
     } else if row_houses::painted_door(config, group_seed) {
         DoorStyle::Crimson
     } else {
-        door_style_for(config.category, config.own_wall(), group_seed)
+        door_style_for(config.used_as(), config.own_wall(), group_seed)
     };
     let mut dress_rng = element_rng(group_seed ^ 0xD00E_57E9_0000_0013);
     // A shopfront has its awnings instead, an axis door its pediment.
     let canopy = axis_door.is_none()
         && (double
             || matches!(
-                config.category,
+                config.used_as(),
                 BuildingCategory::Commercial | BuildingCategory::Hotel
             ))
         && config.ground != GroundFloor::Shopfront
@@ -19236,12 +19241,7 @@ pub fn generate_buildings(
     };
 
     // Get building type (tags only; also drives the floor cycle used below)
-    let building_type = element
-        .tags
-        .get("building")
-        .or_else(|| element.tags.get("building:part"))
-        .map(|s| s.as_str())
-        .unwrap_or("yes");
+    let building_type = BuildingCategory::building_type(element);
     // A part of a housing block carries that in its group seed; the mark is
     // taken off every seed again, so all members of a building roll alike.
     let housing_group = element.tags.contains_key("building:part")
@@ -19554,12 +19554,7 @@ pub fn generate_buildings(
         cached_footprint_size,
         group_seed,
     );
-    let mapped_type = if typed_by_use(&element.tags) {
-        "yes"
-    } else {
-        building_type
-    };
-    let low_rise = BuildingCategory::fixed(element, mapped_type)
+    let low_rise = BuildingCategory::fixed(element, building_type)
         .is_some_and(BuildingCategory::keeps_its_look_when_tall);
     let (floor_cycle, building_height, is_tall_building, min_level_offset) = if !low_rise
         && takes_commercial_rhythm(is_tall_building, building_type, floor_cycle, &element.tags)
@@ -19965,8 +19960,8 @@ pub fn generate_buildings(
     // Massing the data does not show (a podium and tower, a setback crown)
     // stays with the skyscraper presets and mapped roof shapes, which ran the
     // roof pass before every flat roof did.
-    let invented_massing = (preset.generate_roof == Some(true) && !typed_by_use(&element.tags))
-        || element.tags.contains_key("roof:shape");
+    let invented_massing =
+        preset.generate_roof == Some(true) || element.tags.contains_key("roof:shape");
 
     let condition = BuildingCondition::from_tags(&element.tags);
     let is_abandoned_building = matches!(
@@ -20101,7 +20096,7 @@ pub fn generate_buildings(
 
     // Decided on the walls as mapped, before a roof's rise comes off them.
     let low_pitch_roof = takes_low_pitch_roof(
-        roof_category(category, &element.tags),
+        category,
         roof_ctx.materials,
         effective_building_height,
         floor_cycle,
@@ -20773,6 +20768,7 @@ pub fn generate_buildings(
     );
     let config = BuildingConfig {
         is_ground_level: min_level_offset == 0,
+        use_category: typed_by_use(&element.tags).then(|| category.used_as(&element.tags)),
         basement_storeys: element
             .tags
             .get("building:levels:underground")
@@ -20834,7 +20830,7 @@ pub fn generate_buildings(
                         group_seed,
                         style.roof_type,
                         effective_building_height,
-                        roof_category(category, &element.tags),
+                        category,
                         condition,
                         roof_ctx.region,
                     ))),
@@ -22398,7 +22394,11 @@ fn rooftop_brief(
     RooftopBrief {
         region: kit.region,
         materials: kit.materials,
-        category,
+        // A works keeps its rooflights on a plain building's walls.
+        category: match config.used_as() {
+            BuildingCategory::Industrial => BuildingCategory::Industrial,
+            _ => category,
+        },
         era: config.era,
         height: config.building_height,
         floor_cycle: config.floor_cycle,
@@ -22540,11 +22540,10 @@ fn generate_building_roof(
     party_edge: FnvHashSet<(i32, i32)>,
     outline_turned: bool,
 ) {
-    let roofed_as = roof_category(category, &element.tags);
     // Dormers by region and kind: most pre-war European town roofs and
     // nearly every mansard carry a row, American roofs far fewer (Cape Cods).
     let storeys = config.building_height / config.floor_cycle.max(1);
-    let town_block = roofed_as != BuildingCategory::House && storeys >= 3;
+    let town_block = category != BuildingCategory::House && storeys >= 3;
     let pre_war = matches!(
         config.era,
         ArchEra::Unknown | ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar
@@ -22557,22 +22556,22 @@ fn generate_building_roof(
     let big_roof = (max_x - min_x + 1).min(max_z - min_z + 1) >= 10
         && pre_war
         && !config.low_pitch_roof
-        && roofed_as != BuildingCategory::House
+        && category != BuildingCategory::House
         && storeys >= 2;
     let dormer_chance = match (style.roof_type, region) {
         (RoofType::Mansard, _) => 1.0,
         _ if big_roof => 1.0,
         (_, BuildingRegion::Europe) if !pre_war => 0.15,
         (_, BuildingRegion::Europe) if town_block => 0.65,
-        (_, BuildingRegion::Europe) if roofed_as == BuildingCategory::House => 0.3,
+        (_, BuildingRegion::Europe) if category == BuildingCategory::House => 0.3,
         (_, BuildingRegion::Europe) => 0.25,
-        (_, BuildingRegion::NorthAmerica) if roofed_as == BuildingCategory::House => 0.12,
+        (_, BuildingRegion::NorthAmerica) if category == BuildingCategory::House => 0.12,
         (_, BuildingRegion::NorthAmerica) => 0.06,
         _ => 0.15,
     };
     let add_dormers = config.condition == BuildingCondition::Normal
         && matches!(
-            roofed_as,
+            category,
             BuildingCategory::House
                 | BuildingCategory::Residential
                 | BuildingCategory::Commercial
@@ -22592,7 +22591,7 @@ fn generate_building_roof(
             || element_rng(config.style_seed ^ 0xD0E4_0000_5EED_0001).random_bool(dormer_chance));
 
     // Churches carry visibly steeper gables than houses.
-    let steep_gable = roofed_as == BuildingCategory::Religious;
+    let steep_gable = category == BuildingCategory::Religious;
 
     // roof:colour/material on a part means the mapper modeled this surface, keep it clean
     let modeled_part_roof = element.tags.contains_key("building:part")
@@ -28546,7 +28545,7 @@ fn generate_bridge(
 #[cfg(test)]
 mod height_tests {
     use super::*;
-    use crate::element_processing::building_test_support::tag_map;
+    use crate::element_processing::building_test_support::{rect_way, tag_map};
 
     fn ring(points: &[(i32, i32)]) -> Vec<ProcessedNode> {
         let mut nodes: Vec<ProcessedNode> = points
@@ -28708,31 +28707,27 @@ mod height_tests {
         assert_eq!(floor_cycle_for("retail", &mapped, false), 4);
     }
 
-    // Nor its roof: the pitch, the covering and the parapet are the plain building's.
+    // Nor its look: walls, windows and roof are the plain building's, only its door is its own.
     #[test]
-    fn a_type_from_a_use_changes_no_roof() {
+    fn a_type_from_a_use_keeps_the_plain_look() {
         use BuildingCategory as C;
-        let used = tag_map(&[
-            ("building", "school"),
-            (crate::osm_parser::KIND_FROM_USE_TAG, "yes"),
-        ]);
-        let mapped = tag_map(&[("building", "school")]);
-        for category in [
-            C::Hotel,
-            C::School,
-            C::Hospital,
-            C::Commercial,
-            C::Industrial,
+        let eu = BuildingRegion::Europe;
+        let marker = (crate::osm_parser::KIND_FROM_USE_TAG, "yes");
+        for (kind, used_as) in [
+            ("hotel", C::Hotel),
+            ("school", C::School),
+            ("hospital", C::Hospital),
+            ("retail", C::Commercial),
+            ("industrial", C::Industrial),
         ] {
-            assert_eq!(roof_category(category, &used), C::Default);
-            assert_eq!(roof_category(category, &mapped), category);
+            let used = rect_way(1, 0, 0, 30, 20, &[("building", kind), marker]);
+            let look = C::from_element(&used, false, 11, 1, 1.0, eu);
+            assert_eq!(look, C::Default, "{kind}");
+            assert_eq!(BuildingCategory::building_type(&used), "yes");
+            assert_eq!(look.used_as(&used.tags), used_as, "{kind}");
+            let mapped = rect_way(1, 0, 0, 30, 20, &[("building", kind)]);
+            assert_eq!(C::from_element(&mapped, false, 11, 1, 1.0, eu), used_as);
         }
-        assert_eq!(roof_category(C::Historic, &used), C::Historic);
-        let low = |tags| {
-            let category = roof_category(C::School, tags);
-            takes_low_pitch_roof(category, MaterialRegion::NorthAmerica, 8, 3)
-        };
-        assert!(low(&used) && !low(&mapped));
     }
 
     #[test]
@@ -32894,6 +32889,7 @@ mod style_tests {
             element_id: 1,
             style_seed: 1,
             window_phase: 0,
+            use_category: None,
             window_archetype: WindowArchetype::Portrait,
             bays: WindowArchetype::Portrait.rhythm(),
             eave_outline: None,
@@ -34750,6 +34746,12 @@ mod style_tests {
         assert!((0..40).any(|s| ground(&[("building", "yes")], s) == GroundFloor::Shopfront));
         let no_shop = [("building", "yes"), ("shop", "no")];
         assert!((0..40).all(|s| ground(&no_shop, s) == GroundFloor::Plain));
+        // Nor does a canteen inside make one of a school typed by its use.
+        let school = [
+            ("building", "school"),
+            (crate::osm_parser::KIND_FROM_USE_TAG, "yes"),
+        ];
+        assert!((0..40).all(|s| ground(&school, s) == GroundFloor::Plain));
         // Nor has a town hall or a library one, where no shop is mapped inside.
         for civic in ["townhall", "library"] {
             let tags = [("building", "yes"), ("amenity", civic)];

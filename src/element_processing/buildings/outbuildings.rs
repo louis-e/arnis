@@ -485,7 +485,7 @@ pub(super) fn loading_doors(
 ) -> Vec<(i32, i32)> {
     let barn = config.category == BuildingCategory::Farm;
     let hall = matches!(
-        config.category,
+        config.used_as(),
         BuildingCategory::Industrial | BuildingCategory::Warehouse
     );
     let rows = (config.building_height - if barn { 1 } else { 2 }).min(if barn { 4 } else { 5 });
