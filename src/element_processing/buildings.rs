@@ -22251,6 +22251,8 @@ fn rooftop_brief(
         sparse: config.detail == DetailTier::Minimal
             || config.condition != BuildingCondition::Normal,
         green: kit.cover.is_green(),
+        car_deck: element.tags.get("parking").map(String::as_str) == Some("rooftop"),
+        whole: crate::models_3d::whole_footprint(&element.tags).map(|(_, bounds)| bounds),
     }
 }
 

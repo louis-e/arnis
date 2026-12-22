@@ -2004,6 +2004,7 @@ pub fn get_stair_block_for_material(material: Block) -> Block {
 
 /// Returns a matching slab block for the given wall material.
 /// Used for floor-level ledges and cornices in building depth features.
+/// Always gives one; `rooftops::own_colour_slab` only where a slab comes in the block's colour.
 pub fn get_slab_block_for_material(material: Block) -> Block {
     match material {
         STONE_BRICKS | CHISELED_STONE_BRICKS | CRACKED_STONE_BRICKS => STONE_BRICK_SLAB,
@@ -2016,11 +2017,10 @@ pub fn get_slab_block_for_material(material: Block) -> Block {
         QUARTZ_BLOCK | QUARTZ_BRICKS | WHITE_CONCRETE | MUSHROOM_STEM | CALCITE
         | PINK_TERRACOTTA | LIME_TERRACOTTA => QUARTZ_SLAB_TOP,
         POLISHED_ANDESITE => POLISHED_ANDESITE_SLAB,
-        SMOOTH_STONE
-        | ANDESITE
-        | GRAY_CONCRETE
-        | LIGHT_GRAY_CONCRETE
-        | LIGHT_GRAY_CONCRETE_POWDER => SMOOTH_STONE_SLAB,
+        ANDESITE => ANDESITE_SLAB,
+        SMOOTH_STONE | GRAY_CONCRETE | LIGHT_GRAY_CONCRETE | LIGHT_GRAY_CONCRETE_POWDER => {
+            SMOOTH_STONE_SLAB
+        }
         // Roof coverings: the slab of the same texture as the stair.
         DEEPSLATE_BRICKS | POLISHED_DEEPSLATE => POLISHED_DEEPSLATE_SLAB,
         DEEPSLATE_TILES => DEEPSLATE_TILE_SLAB,
@@ -2035,7 +2035,7 @@ pub fn get_slab_block_for_material(material: Block) -> Block {
         CHERRY_PLANKS => CHERRY_SLAB,
         BIRCH_PLANKS => CUT_SANDSTONE_SLAB,
         PALE_OAK_PLANKS => SMOOTH_QUARTZ_SLAB,
-        SANDSTONE | SMOOTH_SANDSTONE => STONE_BLOCK_SLAB,
+        SANDSTONE | SMOOTH_SANDSTONE => SMOOTH_SANDSTONE_SLAB,
         _ => STONE_BRICK_SLAB,
     }
 }

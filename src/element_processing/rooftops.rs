@@ -536,6 +536,10 @@ pub(crate) struct RooftopBrief {
     pub sparse: bool,
     /// A planted roof, which carries hardly any plant.
     pub green: bool,
+    /// Mapped as a car park.
+    pub car_deck: bool,
+    /// Bounds of the whole outline, `[min_x, min_z, max_x, max_z]`, where the area's edge cut it.
+    pub whole: Option<[i32; 4]>,
 }
 
 impl RooftopBrief {
@@ -562,7 +566,7 @@ impl RooftopBrief {
 pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief: &RooftopBrief) {
     let mut rng = element_rng(brief.seed ^ 0x2F0F_70F5_0000_0001);
     let usable = deck.count_at_least(2);
-    if usable == 0 {
+    if usable == 0 || brief.car_deck {
         return;
     }
     let na = brief.region == BuildingRegion::NorthAmerica;
@@ -730,18 +734,9 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
         brief.category,
         BuildingCategory::Industrial | BuildingCategory::Warehouse
     );
-    let rows_of_lights = !brief.green
-        && !brief.residential
-        && brief.height <= brief.scaled(14)
-        && usable as f64 >= if hall { 600.0 } else { 1500.0 } * brief.scale * brief.scale
-        && (hall
-            || matches!(
-                brief.category,
-                BuildingCategory::Commercial | BuildingCategory::Default
-            ))
-        && rng.random_bool(if hall { 0.75 } else { 0.5 });
+    let rows_of_lights = has_rooflights(brief, hall, usable);
     if rows_of_lights {
-        lay_rooflights(editor, deck, brief, along_x, usable);
+        lay_rooflights(editor, deck, brief);
     }
 
     // Skylights down the middle; industrial halls get rows of them.
@@ -754,7 +749,7 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
     } else {
         0
     };
-    let (sw, sd) = oriented(brief.scaled(4), brief.scaled(3));
+    let (sw, sd) = oriented(brief.scaled(4), brief.scaled(4));
     for i in 0..skylights as i32 {
         let along = if i % 2 == 0 {
             i / 2 * 6
@@ -921,34 +916,62 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
     }
 }
 
+/// Whether a flat roof is a low hall's, lit by rows of rooflights. Both pieces of a hall the
+/// area's edge cuts agree, by the size of its whole box.
+fn has_rooflights(brief: &RooftopBrief, hall: bool, usable: usize) -> bool {
+    let cells = brief.whole.map_or(usable as f64, |[x0, z0, x1, z1]| {
+        f64::from(x1 - x0) * f64::from(z1 - z0)
+    });
+    let least = if hall { 600.0 } else { 1500.0 };
+    let kind = hall
+        || matches!(
+            brief.category,
+            BuildingCategory::Commercial | BuildingCategory::Default
+        );
+    kind && !brief.green
+        && !brief.residential
+        && brief.height <= brief.scaled(14)
+        && cells >= least * brief.scale * brief.scale
+        && element_rng(brief.seed ^ 0x2F0F_70F5_0000_0002).random_bool(if hall {
+            0.75
+        } else {
+            0.5
+        })
+}
+
 /// Rooflights in a regular grid over a hall's roof, their long side across it, spaced wider on
 /// a roof that would take more than a hundred.
-fn lay_rooflights(
-    editor: &mut WorldEditor,
-    deck: &mut RoofDeck,
-    brief: &RooftopBrief,
-    along_x: bool,
-    usable: usize,
-) {
-    let (len, wide) = (brief.scaled(7), brief.scaled(3));
+fn lay_rooflights(editor: &mut WorldEditor, deck: &mut RoofDeck, brief: &RooftopBrief) {
+    let [x0, z0, x1, z1] = brief.whole.unwrap_or([
+        deck.grid.min_x,
+        deck.grid.min_z,
+        deck.grid.min_x + deck.grid.width - 1,
+        deck.grid.min_z + deck.grid.height - 1,
+    ]);
+    let (gw, gh) = (x1 - x0 + 1, z1 - z0 + 1);
+    let along_x = gw >= gh;
+    let (len, wide) = (brief.scaled(6), brief.scaled(4));
     let (w, d) = if along_x { (wide, len) } else { (len, wide) };
     let area = f64::from(brief.scaled(9) * brief.scaled(12));
-    let spread = (usable as f64 / area / 100.0).sqrt().max(1.0);
+    let spread = (f64::from(gw) * f64::from(gh) / area / 100.0)
+        .sqrt()
+        .max(1.0);
     let pitch = |v: i32| (f64::from(brief.scaled(v)) * spread).round() as i32;
     let (px, pz) = if along_x {
         (pitch(9), pitch(12))
     } else {
         (pitch(12), pitch(9))
     };
-    let (gw, gh) = (deck.grid.width, deck.grid.height);
-    let first = |size: i32, p: i32, own: i32| ((size - own) % p) / 2;
+    let first = |size: i32, p: i32, own: i32| (size - own).rem_euclid(p) / 2;
     let mut x = first(gw, px, w);
     while x + w <= gw {
         let mut z = first(gh, pz, d);
         while z + d <= gh {
-            let at = (deck.grid.min_x + x, deck.grid.min_z + z);
+            let at = (x0 + x, z0 + z);
             if deck.fits(at.0, at.1, w, d, 3) {
                 place_skylight(editor, deck, at, (w, d));
+                // Everything else keeps two blocks off.
+                deck.reserve(at.0 - 1, at.1 - 1, w + 2, d + 2);
             }
             z += pz;
         }
@@ -1616,6 +1639,8 @@ mod tests {
             whole_building: true,
             sparse: false,
             green: false,
+            car_deck: false,
+            whole: None,
         };
         let kind = |m, c| home_water(&brief(m, c)).map(|(k, _)| k);
         assert!(matches!(
@@ -1715,6 +1740,8 @@ mod tests {
             whole_building: true,
             sparse: false,
             green: false,
+            car_deck: false,
+            whole: None,
         };
         let cells: Vec<(i32, i32)> = (0..40).flat_map(|x| (0..40).map(move |z| (x, z))).collect();
         let xzbbox = XZBBox::rect_from_xz_lengths(50.0, 50.0).unwrap();
@@ -1731,5 +1758,95 @@ mod tests {
         for (x, z) in [(20, 20), (17, 17), (23, 23)] {
             assert!(editor.get_block_absolute(x, 11 + 4, z).is_none());
         }
+    }
+
+    fn hall_brief(seed: u64) -> RooftopBrief {
+        RooftopBrief {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::Central,
+            category: BuildingCategory::Industrial,
+            era: ArchEra::Unknown,
+            height: 8,
+            floor_cycle: 4,
+            wall: WHITE_CONCRETE,
+            scale: 1.0,
+            seed,
+            residential: false,
+            whole_building: true,
+            sparse: false,
+            green: false,
+            car_deck: false,
+            whole: None,
+        }
+    }
+
+    #[test]
+    fn big_low_halls_are_lit_from_the_roof() {
+        let share = |hall: bool, usable: usize, change: &dyn Fn(&mut RooftopBrief)| {
+            (0..400u64)
+                .filter(|&seed| {
+                    let mut brief = hall_brief(seed);
+                    if !hall {
+                        brief.category = BuildingCategory::Commercial;
+                    }
+                    change(&mut brief);
+                    has_rooflights(&brief, hall, usable)
+                })
+                .count()
+        };
+        assert!((260..340).contains(&share(true, 900, &|_| {})));
+        assert!((160..240).contains(&share(false, 2000, &|_| {})));
+        assert_eq!(share(true, 400, &|_| {}), 0);
+        assert_eq!(share(false, 900, &|_| {}), 0);
+        assert_eq!(share(true, 900, &|b| b.green = true), 0);
+        assert_eq!(share(true, 900, &|b| b.residential = true), 0);
+        assert_eq!(share(true, 900, &|b| b.height = 30), 0);
+    }
+
+    // The two pieces of a hall the area's edge cuts lay one grid.
+    #[test]
+    fn rooflights_run_on_across_a_cut() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_test_support::test_editor;
+        let xz = XZBBox::rect_from_xz_lengths(100.0, 60.0).unwrap();
+        let lights = |x0: i32, x1: i32, whole| {
+            let cells: Vec<(i32, i32)> = (x0..x1)
+                .flat_map(|x| (5..45).map(move |z| (x, z)))
+                .collect();
+            let mut editor = test_editor(&xz);
+            let mut deck = RoofDeck::new(&cells, 10).unwrap();
+            let brief = RooftopBrief {
+                whole,
+                ..hall_brief(3)
+            };
+            lay_rooflights(&mut editor, &mut deck, &brief);
+            let glass = |&(x, z): &(i32, i32)| editor.get_block_absolute(x, 10, z) == Some(GLASS);
+            cells.iter().copied().filter(glass).collect::<Vec<_>>()
+        };
+        let all = lights(5, 85, None);
+        assert!(all.len() >= 8 * 12, "{}", all.len());
+        let whole = Some([5, 5, 84, 44]);
+        for (from, to) in [(5, 41), (41, 85)] {
+            let piece = lights(from, to, whole);
+            assert!(!piece.is_empty() && piece.iter().all(|c| all.contains(c)));
+        }
+    }
+
+    #[test]
+    fn a_car_deck_carries_no_plant() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_test_support::test_editor;
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let cells: Vec<(i32, i32)> = (5..45).flat_map(|x| (5..45).map(move |z| (x, z))).collect();
+        let mut editor = test_editor(&xz);
+        let mut deck = RoofDeck::new(&cells, 10).unwrap();
+        let brief = RooftopBrief {
+            car_deck: true,
+            ..hall_brief(3)
+        };
+        fit_out_roof(&mut editor, &mut deck, &brief);
+        let placed =
+            |&(x, z): &(i32, i32)| (10..20).any(|y| editor.get_block_absolute(x, y, z).is_some());
+        assert!(!cells.iter().any(placed));
     }
 }
