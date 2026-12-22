@@ -142,7 +142,14 @@ fn natural_area(
                                 ]),
                             )
                         {
-                            let b = if rock_variation {
+                            let b = if natural_type == "scree" {
+                                let climate = editor.local_climate(bx, bz);
+                                let climate = climate.unwrap_or_else(|| editor.climate());
+                                let rock =
+                                    Rock::at(climate, bx, bz, |sx, sz| editor.ecoregion(sx, sz));
+                                editor.mark_ground(crate::world_editor::GroundMark::Scree, bx, bz);
+                                scree_block(rock, bx, bz, editor.terrain_gradient(bx, bz))
+                            } else if rock_variation {
                                 vary_rock_block(block_type, bx, bz)
                             } else {
                                 block_type

@@ -795,9 +795,7 @@ const BALLAST_GROUND: &[Block] = &[
 /// How far a single track's ballast reaches, squared: two blocks, with rounded corners.
 const BALLAST_REACH_SQ: i32 = 5;
 
-/// Lays the ballast either side of the open tracks, over open ground only: not on roads,
-/// platforms, water or another track, nor under anything that stands there. Beside the rail the
-/// ground takes the level of the bed, so no track lies in a slot one block wide.
+/// Lays the ballast either side of the open tracks, over open ground only.
 pub fn lay_ballast(editor: &mut WorldEditor, building_footprints: &CoordinateBitmap) {
     let beds = editor.take_ballast();
     // The first rail to reach a cell lays it, those beside it before those a block further.
@@ -851,6 +849,10 @@ fn ballast_cell(
             .get_block_absolute(x, ground + dy, z)
             .is_some_and(|b| b != AIR)
     }) {
+        return;
+    }
+    // Where the ground falls away the bed ends a block sooner, not in a gravel face.
+    if !near && ground < bed {
         return;
     }
     let level = if near { bed } else { ground };
