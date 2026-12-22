@@ -1021,8 +1021,7 @@ pub fn load_drawing(
     Ok((drawing, height, beyond))
 }
 
-/// A drawing's file with its listed size and origin, and where that origin lies from the
-/// first's of the drawings it is turned together with.
+/// A drawing's file, size and origin, and where that lies from the first's of its group.
 pub(crate) struct DrawingFile<'a> {
     pub schem: &'a [u8],
     pub size: [i32; 3],
@@ -1030,17 +1029,13 @@ pub(crate) struct DrawingFile<'a> {
     pub at: (i32, i32),
 }
 
-/// The drawing `which` of `files` turned by any angle, all as one about the first's origin,
-/// with its size, where that origin lies in it, and whether it goes beyond the table.
-pub(crate) fn load_turned_drawing(
+/// `files` turned by any angle, all as one about the first's origin.
+pub(crate) fn turn_drawings(
     files: &[DrawingFile],
-    which: usize,
     max_unpacked: impl Fn([i32; 3]) -> u64,
-    named: bool,
     degrees: f64,
-) -> Result<(PalettizedSchematic, [i32; 3], [i32; 3], bool), String> {
-    use super::free_turn::{turned, turned_together, Cells, Together};
-    // Only the turned one is placed, so only its blocks are named.
+) -> Result<Vec<super::free_turn::Cells>, String> {
+    use super::free_turn::{turned, turned_together, Cells};
     let read = |file: &DrawingFile| -> Result<Cells, String> {
         let most = max_unpacked(file.size);
         let (drawing, height, states, _) = read_drawing(file.schem, most, false)?;
@@ -1055,14 +1050,19 @@ pub(crate) fn load_turned_drawing(
             voxels: voxels.map(|(x, y, z, s)| (x, y, z, s.into())).collect(),
         })
     };
-    let cells = match files {
-        [alone] => turned(read(alone)?, degrees),
-        _ => {
-            let members = files.iter().map(|file| Ok((read(file)?, file.at)));
-            let members = members.collect::<Result<_, String>>()?;
-            turned_together(Together { members, which }, degrees)
-        }
-    };
+    if let [alone] = files {
+        return Ok(vec![turned(read(alone)?, degrees)]);
+    }
+    let members = files.iter().map(|file| Ok((read(file)?, file.at)));
+    let members = members.collect::<Result<_, String>>()?;
+    Ok(turned_together(members, degrees))
+}
+
+/// The blocks of turned cells, and whether any lies beyond the table.
+pub(crate) fn turned_blocks(
+    cells: &super::free_turn::Cells,
+    named: bool,
+) -> Result<(PalettizedSchematic, bool), String> {
     let [width, height, length] = cells.size;
     if (width * height * length) as usize > MAX_DRAWN_VOLUME
         || cells.voxels.len() > MAX_DRAWN_CELLS
@@ -1079,15 +1079,15 @@ pub(crate) fn load_turned_drawing(
     for state in &cells.states {
         palette.push(map_drawing_block(state, &name)?.ok_or("schem: a block turned to air")?);
     }
-    let voxels = cells.voxels.into_iter();
+    let voxels = cells.voxels.iter();
     let drawing = PalettizedSchematic {
         width,
         length,
         palette,
-        voxels: voxels.map(|(x, y, z, s)| (x, y, z, s as u8)).collect(),
+        voxels: voxels.map(|&(x, y, z, s)| (x, y, z, s as u8)).collect(),
     };
     nothing_falls(&drawing, &cells.states, cells.origin[1])?;
-    Ok((drawing, cells.size, cells.origin, beyond.get()))
+    Ok((drawing, beyond.get()))
 }
 
 /// Why a file that is not as its entry lists it is left out.
@@ -1101,8 +1101,7 @@ fn drawn_name(named: bool) -> impl Fn(&str) -> Option<Block> {
     }
 }
 
-/// A drawing's blocks, its box's height, the state each palette slot was drawn as, and whether
-/// it goes beyond the table.
+/// A drawing's blocks, height and states as drawn, and whether it goes beyond the table.
 fn read_drawing(
     gz_bytes: &[u8],
     max_unpacked: u64,

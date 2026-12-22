@@ -28,8 +28,7 @@ impl Wish {
     }
 }
 
-/// The shifts of least cost: a table of whole steps from the wishes, `cut[i]` the cost of a
-/// step between `i` and `i + 1`, and `line` what an index without a wall takes.
+/// The shifts of least cost; `cut[i]` is what a step after `i` costs, `line` a wall-less shift.
 fn shifts(wishes: &[Wish], cut: &[f64], line: impl Fn(usize) -> f64) -> (Vec<i32>, f64) {
     let mean = |i: usize| match wishes[i].walls {
         w if w > 0.0 => wishes[i].shift / w,
@@ -55,7 +54,7 @@ fn shifts(wishes: &[Wish], cut: &[f64], line: impl Fn(usize) -> f64) -> (Vec<i32
                 let back = step != 0 && (step < 0) != falls;
                 let jump = f64::from((step.abs() - 1).max(0) + i32::from(back));
                 let total = cost + own + through + JUMP * jump;
-                if total < next[k] {
+                if total < next[k] - super::SAME {
                     (next[k], came[k]) = (total, j);
                 }
             }
@@ -63,7 +62,13 @@ fn shifts(wishes: &[Wish], cut: &[f64], line: impl Fn(usize) -> f64) -> (Vec<i32
         costs = next;
         from.push(came);
     }
-    let mut k = (0..3).fold(1, |best, k| if costs[k] < costs[best] { k } else { best });
+    let mut k = (0..3).fold(1, |best, k| {
+        if costs[k] < costs[best] - super::SAME {
+            k
+        } else {
+            best
+        }
+    });
     let cost = costs[k];
     let mut out = vec![0; base.len()];
     for i in (0..base.len()).rev() {
@@ -73,8 +78,7 @@ fn shifts(wishes: &[Wish], cut: &[f64], line: impl Fn(usize) -> f64) -> (Vec<i32
     (out, cost)
 }
 
-/// Shifts in one even rhythm from end to end: of the slopes that repeat within a few columns
-/// and end within a block of the true one, and their phases, the one that cuts the least.
+/// Shifts in one even rhythm: of the slopes near the true one the one that cuts the least.
 fn rhythm(count: usize, slope: f64, low: i32, cut: &[f64]) -> (Vec<i32>, f64) {
     let half = count as f64 / 2.0;
     let mut slopes = vec![slope];
@@ -95,7 +99,7 @@ fn rhythm(count: usize, slope: f64, low: i32, cut: &[f64]) -> (Vec<i32>, f64) {
             let steps = shifts.windows(2).zip(cut).filter(|(s, _)| s[0] != s[1]);
             let through: f64 = steps.map(|(_, cut)| cut).sum();
             let cost = (through + 1.0) * (1.0 + 0.3 * even as f64);
-            if best.as_ref().is_none_or(|b| cost < b.0) {
+            if best.as_ref().is_none_or(|b| cost < b.0 - super::SAME) {
                 best = Some((cost, shifts, through));
             }
         }
@@ -103,8 +107,7 @@ fn rhythm(count: usize, slope: f64, low: i32, cut: &[f64]) -> (Vec<i32>, f64) {
     best.map(|b| (b.1, b.2)).unwrap_or_default()
 }
 
-/// Per column of the drawing: the wall that runs on along x and along z, and what a step
-/// between it and the next column that way cuts.
+/// Per column the wall that runs on along x and along z, and what a step after it cuts.
 struct Walls {
     wall: [Vec<f64>; 2],
     cut: [Vec<f64>; 2],
@@ -182,8 +185,7 @@ impl Slides {
         i.and_then(|i| self.by.get(i)).copied().unwrap_or(0)
     }
 
-    /// The slides, one block at most, that lay the walls of `layers` straight across the rows;
-    /// a cell is its row and its place in it.
+    /// The slides, a block at most, that lay the walls of `layers` (row, place) straight.
     fn lined_up(layers: &[Vec<Column>]) -> Slides {
         let rows = || layers.iter().flatten().map(|c| c.0);
         let (Some(first), Some(last)) = (rows().min(), rows().max()) else {
@@ -374,8 +376,7 @@ fn own_turn(source: &Source) -> Option<Own> {
     worth.then_some(own)
 }
 
-/// Where each column goes under a turn by `degrees`, at most 45, as an offset from the origin.
-/// A drawing made at an angle of its own is turned from its square plan, once and not twice.
+/// Where each column goes, from the origin; a drawing with an angle of its own turns only once.
 pub(super) fn plan(source: &Source, degrees: f64, palette: &Palette) -> Vec<Column> {
     let Some(own) = own_turn(source) else {
         return plan_square(source, &Shear::new(degrees), palette);
@@ -424,7 +425,7 @@ fn plan_square(source: &Source, shear: &Shear, palette: &Palette) -> Vec<Column>
             let steps = shifts.windows(2).zip(cut).filter(|(s, _)| s[0] != s[1]);
             steps.map(|(_, cut)| cut).sum()
         };
-        match even.1 <= UNEVEN_WORTH * through(&planned) {
+        match even.1 <= UNEVEN_WORTH * through(&planned) + super::SAME {
             true => even.0,
             false => planned,
         }
@@ -443,7 +444,7 @@ fn plan_square(source: &Source, shear: &Shear, palette: &Palette) -> Vec<Column>
         });
         let least = tried
             .into_iter()
-            .reduce(|a, b| if b.1 < a.1 { b } else { a });
+            .reduce(|a, b| if b.1 < a.1 - super::SAME { b } else { a });
         least.map(|t| t.0).unwrap_or_default()
     };
 

@@ -1,5 +1,4 @@
-//! Parts that look the same from every side, a dome, a drum, a spire: found in the drawing and
-//! moved whole, so that the turn leaves their plan as it was drawn.
+//! Domes, drums and spires, alike from every side: found and moved whole, their plan kept.
 
 use super::{Column, Grid, AIR, BESIDE};
 use std::collections::{HashMap, HashSet};
@@ -15,6 +14,8 @@ const WIDEST: i32 = 64;
 const FEWEST_LAYERS: usize = 3;
 /// Up to this width any plan that is the same after a quarter turn counts as round.
 const SMALL: i32 = 7;
+/// Side of the squares blobs are looked up by.
+const SQUARE: i32 = 16;
 
 /// What hangs together in one layer, with all it encloses.
 struct Blob {
@@ -143,24 +144,23 @@ pub(super) fn round_parts(grid: &Grid, place: impl Fn(Column) -> Column) -> Vec<
     let layers: Vec<Vec<Blob>> = (0..grid.height).map(|y| blobs(grid, y)).collect();
     // Runs of even blobs one over another about one axis, as (layer, blob).
     let mut runs: Vec<Vec<(usize, usize)>> = Vec::new();
-    let mut open: Vec<usize> = Vec::new();
+    // The runs that reached the layer below, by the middle they had there.
+    let mut open: HashMap<Column, usize> = HashMap::new();
     for (y, layer) in layers.iter().enumerate() {
-        let mut next = Vec::new();
+        let mut next = HashMap::new();
         for (i, blob) in layer.iter().enumerate() {
             if blob.size.0 < 3 || !blob.is_even() {
                 continue;
             }
-            let on = open.iter().copied().find(|&r| {
-                let &(below, j) = runs[r].last().unwrap_or(&(0, 0));
-                let (a, b) = (layers[below][j].middle(), blob.middle());
-                below + 1 == y && (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1
-            });
+            let (a, b) = blob.middle();
+            let near = (-1..=1).flat_map(|da| (-1..=1).map(move |db| (a + da, b + db)));
+            let on = near.filter_map(|c| open.get(&c).copied()).min();
             let run = on.unwrap_or_else(|| {
                 runs.push(Vec::new());
                 runs.len() - 1
             });
             runs[run].push((y, i));
-            next.push(run);
+            next.insert((a, b), run);
         }
         open = next;
     }
@@ -169,6 +169,18 @@ pub(super) fn round_parts(grid: &Grid, place: impl Fn(Column) -> Column) -> Vec<
         run.drain(..clear);
     }
     runs.sort_by_key(|run| std::cmp::Reverse(run.len()));
+    // Each layer's blobs by the square of the plan their corner lies in.
+    let squares: Vec<HashMap<Column, Vec<usize>>> = layers
+        .iter()
+        .map(|layer| {
+            let mut squares: HashMap<Column, Vec<usize>> = HashMap::new();
+            for (i, blob) in layer.iter().enumerate() {
+                let square = (blob.low.0 / SQUARE, blob.low.1 / SQUARE);
+                squares.entry(square).or_default().push(i);
+            }
+            squares
+        })
+        .collect();
     let mut taken: HashSet<(usize, usize)> = HashSet::new();
     let mut parts = Vec::new();
     for run in runs {
@@ -222,9 +234,15 @@ pub(super) fn round_parts(grid: &Grid, place: impl Fn(Column) -> Column) -> Vec<
         taken.extend(&run);
         // Up to its finial: whatever stands on it and nowhere else.
         for (y, layer) in layers.iter().enumerate().skip(top + 1) {
-            let on: Vec<usize> = (0..layer.len())
+            let across = low.0 / SQUARE..=high.0 / SQUARE;
+            let near = across.flat_map(|a| (low.1 / SQUARE..=high.1 / SQUARE).map(move |b| (a, b)));
+            let mut on: Vec<usize> = near
+                .filter_map(|square| squares[y].get(&square))
+                .flatten()
+                .copied()
                 .filter(|&i| layer[i].within(low, high) && !taken.contains(&(y, i)))
                 .collect();
+            on.sort_unstable();
             if on.is_empty() {
                 break;
             }
@@ -243,8 +261,7 @@ pub(super) fn round_parts(grid: &Grid, place: impl Fn(Column) -> Column) -> Vec<
     parts
 }
 
-/// Where from the run goes up by itself: nothing beside it stands on a layer of it, and no
-/// layer of it stands on what is beside it.
+/// Where from the run goes up by itself, holding nothing beside it and held by nothing there.
 fn clear_from(grid: &Grid, layers: &[Vec<Blob>], run: &[(usize, usize)]) -> usize {
     for i in (1..run.len()).rev() {
         let (y, upper) = (run[i].0 as i32, &layers[run[i].0][run[i].1]);

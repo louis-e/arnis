@@ -1,5 +1,4 @@
-//! Stairs of roofs and cornices faced anew: up the slope they lie on now, with inner and outer
-//! corners where it turns.
+//! Stairs of roofs and cornices faced up the slope they lie on now, corners included.
 
 use super::{Cell, Column, Grid, Moving, Palette, Shear, State, AIR, FULL, GLASS, SIDES};
 
@@ -54,8 +53,7 @@ fn agree(a: (f64, f64), b: (f64, f64)) -> f64 {
     }
 }
 
-/// The quarters a stair at `cell` has to raise to join what stands beside it: higher ground
-/// raises, open air lowers, and another stair of the row leaves it to the other sides.
+/// The quarters a stair at `cell` has to raise to join what stands beside it.
 fn wanted(grid: &Grid, palette: &Palette, cell: Cell) -> Option<Quarters> {
     let (x, y, z) = cell;
     let half = |s: &State| s.get("half").unwrap_or("bottom") == "top";
@@ -136,8 +134,7 @@ struct Top {
     stair: bool,
 }
 
-/// Rise per column of a slope along one way and how far `at` lies off its line, both in half
-/// blocks; none where the tops beside it make no slope.
+/// Rise per column of a slope and how far `at` lies off its line, both in half blocks.
 fn slope(at: Top, beside: impl Fn(i32) -> Option<Top>) -> Option<(f64, f64)> {
     let twice = |i: i32| {
         let top = if i == 0 { Some(at) } else { beside(i) };
@@ -195,8 +192,7 @@ impl Moving {
         .collect()
     }
 
-    /// Lays sloping roofs anew. The steps of the turn shake their courses; each column gets
-    /// the height its slope has where the column truly lies.
+    /// Gives each column of a sloping roof the height its slope has where the column truly lies.
     pub(super) fn lay_slopes(&mut self, shear: &Shear) {
         let tops = self.roof_tops();
         let old = &self.source.grid;

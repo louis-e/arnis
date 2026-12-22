@@ -215,6 +215,7 @@ impl Run {
         let fetches = Fetches {
             drawing: &fetch,
             relief: &fetch_relief,
+            groups: Default::default(),
         };
         let mut landmarks = LandmarkPrescan::default();
         let out = prescan_with(list, job, &fetches, world, &mut landmarks);
@@ -1999,4 +2000,189 @@ fn a_piece_near_an_entry_whose_blocks_it_cannot_write_follows_its_job_and_never_
     assert_eq!((placed(&band), decisions.get("entry/Q1")), (0, None));
     assert_eq!((placed(&near), decisions.get("entry/Q1")), (1, Some(true)));
     assert_eq!(placed(&band), 1, "it follows the job");
+}
+
+/// A One World run, its origin at the anchor whatever area it builds.
+fn one_world() -> Args {
+    let mut args = world_turned(0.0);
+    args.one_world_run = Some(crate::one_world::RunContext {
+        world_dir: std::path::PathBuf::from("unused"),
+        origin_lat: LAT,
+        origin_lon: LON,
+        extending: false,
+        elevation: None,
+        replaced_chunks: 0,
+        area_id: 0,
+        piece: None,
+        unit: None,
+    });
+    args
+}
+
+const HOUSE: [i32; 3] = [24, 5, 14];
+
+/// Two houses of `HOUSE` wall to wall, drawn at `TURN` and turning freely, with their buildings.
+struct Pair {
+    entries: Vec<String>,
+    elements: Vec<ProcessedElement>,
+}
+
+/// A house whose walls are of `wall`.
+fn house_of(wall: &str) -> Vec<u8> {
+    let mut cells = Vec::new();
+    for (x, z) in (0..24i16).flat_map(|x| (0..14).map(move |z| (x, z))) {
+        cells.push(([x, 0, z], "minecraft:stone"));
+        if x == 0 || z == 0 || x == 23 || z == 13 {
+            cells.extend((1..5).map(|y| ([x, y, z], wall)));
+        }
+    }
+    test_schem(HOUSE.map(|s| s as i16), &cells)
+}
+
+fn pair(args: &Args, schems: [&[u8]; 2], home: &str) -> Pair {
+    let proj = crate::projection::ProjectionSpec::from_args(args).mercator(&llbbox());
+    let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), args).unwrap();
+    // What was drawn in a world turned by `TURN` lies turned back by it here.
+    let (sin, cos) = (-TURN).to_radians().sin_cos();
+    let here = |x: f64, z: f64| {
+        let (a, b) = (x * cos - z * sin, x * sin + z * cos);
+        (f64::from(ax) + a, f64::from(az) + b)
+    };
+    let mut made = Pair {
+        entries: Vec::new(),
+        elements: Vec::new(),
+    };
+    for (i, schem) in schems.into_iter().enumerate() {
+        let from = f64::from(HOUSE[0]) * i as f64;
+        let (x, z) = here(from, 0.0);
+        let (lat, lon) = (proj.lat_for_z(z + 0.5), proj.lon_for_x(x + 0.5));
+        let way = 9_200 + i as u64;
+        made.entries.push(format!(
+            r#"{{"id": "Q{way}", "name": "House {i}", "level": 1,
+            "replaces": [{{"type": "way", "id": {way}}}], "anchor": {{"lat": {lat}, "lon": {lon}}},
+            "drawing": {{"level": 1, "turn": {TURN}, "turns": "any",
+            "url": "{home}files/{sum}.schem", "sha256": "{sum}", "bytes": {bytes},
+            "size": {HOUSE:?}, "origin": [0, 0, 0]}}}}"#,
+            sum = sha256_hex(schem),
+            bytes = schem.len()
+        ));
+        let corners = [(0.0, 0.0), (23.0, 0.0), (23.0, 13.0), (0.0, 13.0)];
+        let corners = corners.map(|(a, b)| {
+            let (x, z) = here(from + a, b);
+            (x.round() as i32, z.round() as i32)
+        });
+        let ring = ring_way(way, &corners, &[("building", "yes")]);
+        made.elements.push(ProcessedElement::Way(ring));
+    }
+    made
+}
+
+type PlacedCell = ((i32, i32, i32), String);
+
+/// What a piece building `area` places of the listed drawings about the anchor, by cell.
+fn placed_in(
+    run: &Run,
+    list: &Entries,
+    args: &Args,
+    elements: &[ProcessedElement],
+    area: LLBBox,
+) -> (usize, Vec<PlacedCell>) {
+    let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
+    let world = World {
+        elements,
+        llbbox: area,
+        xzbbox: &xzbbox,
+        outlines: &HashSet::new(),
+        args,
+        ground: &|_, _| 0,
+        job: None,
+    };
+    let (landmarks, _) = run.prescan_in(list, &Decisions::default(), &world);
+    let count = landmarks.placement_count();
+    let (ax, az) = landmarks::world_anchor(LAT, LON, area, args).unwrap();
+    let bbox = XZBBox::rect_from_min_max(ax - 70, az - 70, ax + 70, az + 70).unwrap();
+    let path = std::path::PathBuf::from("/dev/null/unused");
+    let mut editor = crate::world_editor::WorldEditor::new(path, &bbox, area);
+    let base = editor.get_ground_level(ax, az);
+    landmarks.place(&mut editor, args, &(0..count).collect::<Vec<_>>());
+    let mut cells = Vec::new();
+    for (x, z) in (-70..=70).flat_map(|x| (-70..=70).map(move |z| (ax + x, az + z))) {
+        for y in base..base + 9 {
+            if let Some(block) = editor.get_block_absolute(x, y, z) {
+                cells.push(((x, y, z), block.name().to_string()));
+            }
+        }
+    }
+    (count, cells)
+}
+
+/// Areas about the anchor, no two with the same middle.
+fn pieces() -> Vec<LLBBox> {
+    let step = |i: i32| f64::from(i) * 0.000_013_7;
+    (0..12)
+        .map(|i| {
+            let (south, west) = (40.7432 - step(i * 5 % 12), -73.9983 + step(i * 7 % 12));
+            LLBBox::new(south, west, 40.7454 + step(i), -73.9953 + step(i * 11 % 12)).unwrap()
+        })
+        .collect()
+}
+
+// Each piece has a middle of its own: neither it nor the order of the list may move a block.
+#[test]
+fn drawings_that_touch_are_placed_alike_in_every_piece() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (home, _) = serve_files(vec![one.clone(), two.clone()]);
+    let (run, args) = (Run::new(), one_world());
+    let mut made = pair(&args, [&one, &two], &home);
+    let mut first = None;
+    for area in pieces() {
+        let list = list_of(&made.entries, &home);
+        made.entries.reverse();
+        let (count, cells) = placed_in(&run, &list, &args, &made.elements, area);
+        assert_eq!(count, 2);
+        let of = |name: &str| cells.iter().filter(|c| c.1.contains(name)).count();
+        assert!(of("brick") >= 70 * 4 && of("glass") >= 70 * 4);
+        let first = first.get_or_insert_with(|| cells.clone());
+        assert!(*first == cells, "a piece places them otherwise");
+    }
+}
+
+// The same file for both: each stands on its own building.
+#[test]
+fn two_touching_drawings_of_one_file_both_stand() {
+    let _floor = floor();
+    let schem = house_of("minecraft:bricks");
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let (run, args) = (Run::new(), one_world());
+    let made = pair(&args, [&schem, &schem], &home);
+    let list = list_of(&made.entries, &home);
+    let (count, cells) = placed_in(&run, &list, &args, &made.elements, llbbox());
+    assert_eq!(count, 2);
+    let walls = cells.iter().filter(|c| c.1.contains("brick")).count();
+    assert!(walls >= 2 * 70 * 4, "{walls}");
+}
+
+#[test]
+fn a_neighbour_that_cannot_be_had_keeps_both_out_and_a_far_one_neither() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (home, _) = serve_files(vec![one.clone()]);
+    let args = one_world();
+    let made = pair(&args, [&one, &two], &home);
+    let list = list_of(&made.entries, &home);
+    let (count, _) = placed_in(&Run::new(), &list, &args, &made.elements, llbbox());
+    assert_eq!(count, 0, "never one of them turned on its own");
+    // The group is the list's matter, in either's eyes the same.
+    let group = |list: &Entries, i: usize| -> Vec<String> {
+        let entry = &list.entries[i];
+        let drawing = entry.drawing.as_ref().unwrap();
+        let group = group_of(list, entry, drawing, llbbox(), &args);
+        group.iter().map(|m| m.entry.id.clone()).collect()
+    };
+    assert_eq!(group(&list, 0), ["Q9200", "Q9201"]);
+    assert_eq!(group(&list, 1), ["Q9200", "Q9201"]);
+    let bound = made.entries[1].replace(r#""turns": "any","#, "");
+    let list = list_of(&[made.entries[0].clone(), bound], &home);
+    assert!(group(&list, 0).is_empty(), "the other does not turn freely");
 }
