@@ -248,6 +248,11 @@
         },
         {
             "key": "building",
+            "value": "carport",
+            "description": "Generates a flat roof on posts, 3 m tall when no height is mapped, open on every side."
+        },
+        {
+            "key": "building",
             "value": "garage",
             "description": "Generates a garage with a flat roof and no windows, 3 m tall when no height is mapped, with one garage door or two on a wide front."
         },

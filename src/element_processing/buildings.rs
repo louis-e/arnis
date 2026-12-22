@@ -3543,7 +3543,9 @@ impl BuildingStyle {
 
         // Roof covering: the preset's, else a regional family for pitched
         // roofs. Mapped roof:material / roof:colour still win in generate_roof.
-        let roof_block = preset.roof_block.or_else(|| {
+        let shed_roof = (category == BuildingCategory::Shed)
+            .then(|| outbuildings::shed_roof(wall_block, style_seed));
+        let roof_block = shed_roof.or(preset.roof_block).or_else(|| {
             (generate_roof && roof_type != RoofType::Flat).then(|| {
                 pitched_roof_block(category, era, roof_type, wall_block, roof_ctx, style_seed)
             })
@@ -10235,6 +10237,14 @@ fn generate_roof_only_structure(
 
     let start_y_offset = calculate_start_y_offset(editor, element, args, min_level_offset);
 
+    let carport = element.tags.get("building").map(String::as_str) == Some("carport");
+    let carport_height = multiply_scale(ACCESSORY_WALLS_M, scale_factor).max(3);
+    let post = if carport {
+        SPRUCE_FENCE
+    } else {
+        COBBLESTONE_WALL
+    };
+
     // Determine roof thickness / height.
     let roof_thickness: i32 = if let Some(h) = parse_building_height_tag(&element.tags) {
         let total = (h * scale_factor) as i32;
@@ -10250,8 +10260,11 @@ fn generate_roof_only_structure(
         levels
             .parse::<i32>()
             .ok()
+            .filter(|l| !carport || *l > 1)
             .map(|l| multiply_scale(l * floor_cycle + GROUND_FLOOR_BONUS, scale_factor).max(3))
-            .unwrap_or(5)
+            .unwrap_or(if carport { carport_height } else { 5 })
+    } else if carport {
+        carport_height
     } else {
         5 // Default thickness for thin roof / canopy structures
     };
@@ -10273,7 +10286,11 @@ fn generate_roof_only_structure(
                 .and_then(|c| color_text_to_rgb_tuple(c))
                 .map(|rgb| crate::block_palette::roof_block_for_color(rgb, &mut rng))
         })
-        .unwrap_or(STONE_BRICK_SLAB);
+        .unwrap_or_else(|| match carport {
+            true if element_rng(group_seed ^ 0xCA29_0000_0000_0001).random_bool(0.5) => SPRUCE_SLAB,
+            true => SMOOTH_STONE_SLAB,
+            false => STONE_BRICK_SLAB,
+        });
 
     // Determine the roof shape from tags.
     let roof_type = element
@@ -10324,7 +10341,7 @@ fn generate_roof_only_structure(
                     };
                     for y in (pillar_base + 1)..springing {
                         editor.set_block_absolute(
-                            COBBLESTONE_WALL,
+                            post,
                             node.x,
                             y + abs_terrain_offset,
                             node.z,
@@ -10369,6 +10386,18 @@ fn generate_roof_only_structure(
         _ => {
             // Flat / unsupported shape: pillars at outline nodes + slab fill.
             let slab_y = start_y_offset + roof_thickness;
+            // The pillar base is in the same coordinate system as slab_y: with terrain both are
+            // absolute, without it both are relative to the ground.
+            let pillar = |editor: &mut WorldEditor, x: i32, z: i32| {
+                let base = if args.terrain() {
+                    editor.get_ground_level(x, z)
+                } else {
+                    0
+                };
+                for y in (base + 1)..slab_y {
+                    editor.set_block_absolute(post, x, y + abs_terrain_offset, z, None, None);
+                }
+            };
 
             // Outline pillars and edge slabs.
             let mut previous_node: Option<(i32, i32)> = None;
@@ -10378,6 +10407,16 @@ fn generate_roof_only_structure(
 
                 if let Some(prev) = previous_node {
                     let pts = bresenham_line(prev.0, slab_y, prev.1, x, slab_y, z);
+                    // Posts between two parking spaces along a long side.
+                    let bays = if carport {
+                        (pts.len() as i32 - 1) / 5
+                    } else {
+                        0
+                    };
+                    for b in 1..bays {
+                        let (bx, _, bz) = pts[(b * (pts.len() as i32 - 1) / bays) as usize];
+                        pillar(editor, bx, bz);
+                    }
                     for (bx, _, bz) in pts {
                         editor.set_block_absolute(
                             roof_block,
@@ -10390,25 +10429,7 @@ fn generate_roof_only_structure(
                     }
                 }
 
-                // Determine the pillar base in the same coordinate system as
-                // slab_y.  When terrain is enabled, both values are absolute
-                // world coordinates.  When terrain is disabled, both are
-                // relative to ground (abs_terrain_offset is added separately).
-                let pillar_base = if args.terrain() {
-                    editor.get_ground_level(x, z)
-                } else {
-                    0
-                };
-                for y in (pillar_base + 1)..slab_y {
-                    editor.set_block_absolute(
-                        COBBLESTONE_WALL,
-                        x,
-                        y + abs_terrain_offset,
-                        z,
-                        None,
-                        None,
-                    );
-                }
+                pillar(editor, x, z);
 
                 previous_node = Some((x, z));
             }
@@ -12867,6 +12888,7 @@ fn report_wall_segments(
 }
 
 /// The gates of a garage, or a double door where none fits, and the single door of a shed.
+#[allow(clippy::too_many_arguments)]
 fn generate_special_doors(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -12875,6 +12897,7 @@ fn generate_special_doors(
     wall_outline: &[(i32, i32)],
     building_passages: &CoordinateBitmap,
     scale: f64,
+    built: &dyn Fn(i32, i32) -> bool,
 ) {
     let nodes = &element.nodes;
     if wall_outline.is_empty() || nodes.len() < 2 {
@@ -12919,14 +12942,23 @@ fn generate_special_doors(
             }
         };
 
-    if config.has_garage_door
-        && outbuildings::garage_doors(editor, element, config, facade, building_passages, scale)
-    {
-        return;
-    }
-    if config.has_garage_door {
+    let garage = config.has_garage_door.then(|| {
+        outbuildings::garage_doors(
+            editor,
+            element,
+            config,
+            facade,
+            building_passages,
+            scale,
+            built,
+        )
+    });
+    if let Some(garage) = garage {
+        // Without a gate a double door where a straight wall takes one, else a plain door.
+        let double = !garage.gated;
         // The street wall first, then the ring in order; the pair as near the middle of its wall as fits.
-        for seg in facade.front_segment.into_iter().chain(0..nodes.len() - 1) {
+        let segs = facade.front_segment.into_iter().chain(0..nodes.len() - 1);
+        for seg in segs.filter(|_| double) {
             let run: Vec<&WallColumn> = columns
                 .iter()
                 .filter(|c| c.seg == seg && c.normal != (0, 0))
@@ -12960,8 +12992,11 @@ fn generate_special_doors(
                     n,
                     "right",
                 );
-                break;
+                return;
             }
+        }
+        if let Some((at, n)) = garage.door {
+            place(editor, SPRUCE_DOOR_LOWER, at, n, "left");
         }
     } else if config.has_single_door {
         let spots: Vec<&WallColumn> = columns
@@ -19173,7 +19208,8 @@ pub fn generate_buildings(
                 );
                 return None;
             }
-            "roof" => {
+            // A carport is a roof on posts, open on every side.
+            "roof" | "carport" => {
                 if marks_only {
                     return None;
                 }
@@ -21133,6 +21169,7 @@ pub fn generate_buildings(
             &wall_outline,
             effective_passages,
             scale_factor,
+            &|x, z| ctx.building_footprints.contains(x, z) && !own_fill.contains(&(x, z)),
         );
     }
 
@@ -36533,6 +36570,40 @@ mod facade_integration_tests {
         }
     }
 
+    // A garage has a way in however its walls are turned.
+    #[test]
+    fn a_turned_garage_can_be_entered() {
+        let rect = [(0.0, 0.0), (9.0, 0.0), (9.0, 6.0), (0.0, 6.0)];
+        for (id, degrees) in [(1u64, 8.0), (2, 17.0), (3, 30.0), (4, 41.0)] {
+            let way = tilted_way(id, degrees, &rect, &[("building", "garage")]);
+            let world = built_world(berlin(), &way);
+            let open = |x: i32, z: i32| world.get(&(x, 1, z)).is_none_or(|&b| b == AIR);
+            let ways = world
+                .iter()
+                .filter(|&(&(x, y, z), b)| {
+                    y == 1
+                        && b.name().ends_with("_door")
+                        && (open(x - 1, z) && open(x + 1, z) || open(x, z - 1) && open(x, z + 1))
+                })
+                .count();
+            assert!(ways >= 1, "turned {degrees}: no way in");
+        }
+    }
+
+    #[test]
+    fn a_carport_stands_open_on_posts() {
+        for id in 1..6 {
+            let world = dwelling_world(berlin(), id, &[("building", "carport")]);
+            let solid = |x: i32, z: i32| world.contains_key(&(x, 2, z));
+            // Posts five blocks and more apart along the front, no wall.
+            let front: Vec<i32> = (10..=45).filter(|&x| solid(x, 20)).collect();
+            assert!((6..=8).contains(&front.len()), "way {id}: {front:?}");
+            assert!(front.windows(2).all(|p| p[1] - p[0] >= 5), "{front:?}");
+            assert!(solid(10, 20) && solid(45, 36), "way {id}: no posts");
+            assert!(world.contains_key(&(25, 3, 28)), "way {id}: no roof");
+        }
+    }
+
     #[test]
     fn a_row_of_garages_has_a_door_per_bay() {
         // Openings a block deep in the long front or back, two rows over the floor.
@@ -41031,7 +41102,11 @@ mod facade_integration_tests {
                 })
                 .count();
             if kind == "garage" {
-                assert_eq!((leaves, gates), (0, 3), "{kind} {id}");
+                assert_eq!(
+                    (leaves, gates),
+                    (2, 3),
+                    "{kind} {id}: a gate and a side door"
+                );
             } else {
                 assert!(leaves >= 2, "{kind} {id}: no door");
             }
