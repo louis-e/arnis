@@ -455,6 +455,8 @@ pub fn generate_ground_region(
             });
 
             let mut water_memo = WaterColumnMemo::new(chunk_x, chunk_z);
+            // The columns that get bedrock, bit x of row z, laid in one go at the end.
+            let mut bedrock = [0u16; 16];
 
             // --fillground fast path: bulk-fill fully-buried sections to
             // Uniform(STONE) so the per-column loop only walks the boundary
@@ -623,18 +625,7 @@ pub fn generate_ground_region(
                                 Some(ref cache) => cache.get(editor, wx, wz),
                                 None => args.ground_level,
                             };
-                            for dy in 0..=2 {
-                                if editor.check_for_block_absolute(
-                                    wx,
-                                    gy + dy,
-                                    wz,
-                                    Some(&[WATER]),
-                                    None,
-                                ) {
-                                    return true;
-                                }
-                            }
-                            false
+                            editor.column_holds(WATER, wx, wz, gy, gy + 2)
                         };
                         let mut water_at = |wx: i32, wz: i32| {
                             water_memo.get(wx, wz, || has_water_in_column(wx, wz))
@@ -1168,8 +1159,8 @@ pub fn generate_ground_region(
                                 && survey_ground.is_none()
                                 && snow == terrain_surface::Snow::None
                                 && top.is_some_and(|b| SIDEWALK_PAVING.contains(&b))
-                                && !editor.near_crossing(x, z)
                                 && kerb_slab(editor, x, ground_y, z)
+                                && !editor.near_crossing(x, z)
                             {
                                 editor.set_block_if_absent_absolute(
                                     ANDESITE_SLAB,
@@ -1911,15 +1902,7 @@ pub fn generate_ground_region(
                             true, // skip_existing: don't overwrite blocks placed by element processing
                         );
                     }
-                    // Bedrock is a flat plane at the terrain floor, as in vanilla.
-                    editor.set_block_absolute(
-                        BEDROCK,
-                        x,
-                        terrain_floor_y(),
-                        z,
-                        None,
-                        Some(&[BEDROCK]),
-                    );
+                    bedrock[(z & 15) as usize] |= 1 << (x & 15);
 
                     water_memo.forget(x, z);
                     block_counter += 1;
@@ -1937,6 +1920,8 @@ pub fn generate_ground_region(
                     }
                 }
             }
+            // Bedrock is a flat plane at the terrain floor, as in vanilla.
+            editor.set_chunk_layer_absolute(BEDROCK, chunk_x, chunk_z, terrain_floor_y(), &bedrock);
         }
 
         // Regions stay in memory and are saved in parallel by save_java()
@@ -2451,14 +2436,15 @@ fn street_step(
     }
     // A level road keeps its height; its mouth on a sunk street may be a slab already.
     let road_at = |rx: i32, rz: i32| -> Option<i32> {
-        if !editor.surface_is_sealed(rx, rz) || walked_by_sunk(editor, rx, rz) {
+        if !editor.surface_is_sealed(rx, rz) {
             return None;
         }
         let road_y = editor.surface_override(rx, rz)?;
-        editor
-            .get_block_absolute(rx, road_y, rz)
-            .filter(|b| ROAD_TOPS.contains(b) || editor.was_road_top(rx, road_y, rz))
-            .map(|_| road_y)
+        let top = editor.get_block_absolute(rx, road_y, rz)?;
+        // The searches for what is walked on come last, as few cells get that far.
+        ((ROAD_TOPS.contains(&top) || editor.was_road_top(rx, road_y, rz))
+            && !walked_by_sunk(editor, rx, rz))
+        .then_some(road_y)
     };
     let on_road = road_at(x, z).is_some();
     // Level roads shape the town sidewalks beside them, never another road.

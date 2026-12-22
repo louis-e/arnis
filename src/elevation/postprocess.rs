@@ -2,6 +2,7 @@ use crate::land_cover::{LandCoverData, LC_BUILT_UP, LC_WATER};
 use fnv::{FnvHashMap, FnvHashSet};
 use rayon::prelude::*;
 use std::collections::VecDeque;
+use std::ops::Range;
 
 /// Maximum Y coordinate in Minecraft (vanilla build height limit).
 const MAX_Y: i32 = 319;
@@ -625,7 +626,7 @@ pub fn apply_land_cover_repair(
         report,
     );
     if coastal_pull_distance_cells > 0 {
-        pull_coastal_land_toward_water(heights, &is_water_surface, coastal_pull_distance_cells);
+        pull_coastal_land_toward_water(heights, is_water_surface, coastal_pull_distance_cells);
     }
 }
 
@@ -738,7 +739,7 @@ fn level_water_surfaces_with(
     let level_run = (LEVEL_RUN_M / m_per_cell).max(2.0);
     // Local surface of each cell of a flowing body, and the count of channel walls that left it.
     let mut flowing_surfaces = |heights: &[Vec<f64>],
-                                cells: &[(usize, usize)],
+                                cells: &[Cell],
                                 members: &mut [u64],
                                 fallback: f64,
                                 reach: bool|
@@ -750,7 +751,8 @@ fn level_water_surfaces_with(
             let members: &[u64] = members;
             cells
                 .par_iter()
-                .map(|&(x, y)| {
+                .map(|&c| {
+                    let (x, y) = at(c);
                     let walk = walk_from_bank(bank_dist, members, w, x, y, wall_step);
                     on_channel_wall(heights, &walk, x, y, m_per_cell)
                         && !from_body
@@ -759,8 +761,9 @@ fn level_water_surfaces_with(
                 })
                 .collect()
         };
-        for (&(x, y), &f) in cells.iter().zip(&falls) {
+        for (&c, &f) in cells.iter().zip(&falls) {
             if f {
+                let (x, y) = at(c);
                 set_bit(&mut walls_mask, y * w + x);
             }
         }
@@ -770,20 +773,23 @@ fn level_water_surfaces_with(
             cells
                 .par_iter()
                 .zip(&falls)
-                .map(|(&(x, y), &f)| {
+                .map(|(&c, &f)| {
+                    let (x, y) = at(c);
                     f && !under_level_water(heights, lc_grid, bank_dist, falling, x, y, level_run)
                 })
                 .collect()
         };
-        for ((&(x, y), &f), &wall) in cells.iter().zip(&falls).zip(&walls) {
+        for ((&c, &f), &wall) in cells.iter().zip(&falls).zip(&walls) {
             if f && !wall {
+                let (x, y) = at(c);
                 clear_bit(&mut walls_mask, y * w + x);
             }
         }
         keep_anchored_walls(&mut walls_mask, lc_grid, cells, &mut walls);
         let mut wall_count = 0;
-        for (&(x, y), &wall) in cells.iter().zip(&walls) {
+        for (&c, &wall) in cells.iter().zip(&walls) {
             if wall {
+                let (x, y) = at(c);
                 clear_bit(members, y * w + x);
                 wall_count += 1;
             }
@@ -792,7 +798,8 @@ fn level_water_surfaces_with(
         let surfaces = cells
             .par_iter()
             .zip(&walls)
-            .filter_map(|(&(cx, cy), &wall)| {
+            .filter_map(|(&c, &wall)| {
+                let (cx, cy) = at(c);
                 (!wall && heights[cy][cx].is_finite()).then(|| {
                     let (r, n) = (LOCAL_SURFACE_RADIUS, MIN_LOCAL_SAMPLES);
                     let surface = if reach {
@@ -825,13 +832,13 @@ fn level_water_surfaces_with(
             }
 
             // Flood-fill this water component (4-connected).
-            let mut component: Vec<(usize, usize)> = Vec::new();
+            let mut component: Vec<Cell> = Vec::new();
             let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
             queue.push_back((start_x, start_y));
             set_bit(&mut visited, start_y * w + start_x);
 
             while let Some((x, y)) = queue.pop_front() {
-                component.push((x, y));
+                component.push((x as u32, y as u32));
                 for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
                     let nx = x as i32 + dx;
                     let ny = y as i32 + dy;
@@ -848,17 +855,12 @@ fn level_water_surfaces_with(
             }
 
             // Collect finite elevations.
-            let mut values: Vec<f64> = component
-                .iter()
-                .filter_map(|&(x, y)| {
-                    let v = heights[y][x];
-                    if v.is_finite() {
-                        Some(v)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let mut values: Vec<f64> = Vec::with_capacity(component.len());
+            values.extend(component.iter().filter_map(|&c| {
+                let (x, y) = at(c);
+                let v = heights[y][x];
+                v.is_finite().then_some(v)
+            }));
             if values.is_empty() {
                 continue;
             }
@@ -879,7 +881,7 @@ fn level_water_surfaces_with(
             };
 
             let mut body = component;
-            for &(x, y) in &body {
+            for (x, y) in body.iter().copied().map(at) {
                 set_bit(&mut in_body, y * w + x);
             }
             if iqr > FLOWING_IQR_THRESHOLD_M {
@@ -923,7 +925,10 @@ fn level_water_surfaces_with(
                     m_per_cell,
                 );
                 if !other.reaches.is_empty() || !other.shadow.is_empty() {
-                    body.retain(|&(x, y)| get_bit(&in_body, y * w + x));
+                    body.retain(|&c| {
+                        let (x, y) = at(c);
+                        get_bit(&in_body, y * w + x)
+                    });
                 }
                 // Clamped by its own shore only, not by the banks of what split off.
                 let surface =
@@ -936,10 +941,13 @@ fn level_water_surfaces_with(
                         heights,
                         &mut in_body,
                     );
-                    body.retain(|&(x, y)| get_bit(&in_body, y * w + x));
+                    body.retain(|&c| {
+                        let (x, y) = at(c);
+                        get_bit(&in_body, y * w + x)
+                    });
                 }
 
-                for &(cx, cy) in &body {
+                for (cx, cy) in body.iter().copied().map(at) {
                     let orig = heights[cy][cx];
                     if !orig.is_finite() {
                         continue;
@@ -960,12 +968,17 @@ fn level_water_surfaces_with(
                 // A reach of a waterfall is part of a river, so it keeps its gradient.
                 for Reach { cells: reach, .. } in other.reaches {
                     split_reaches += 1;
-                    for &(x, y) in &reach {
+                    for (x, y) in reach.iter().copied().map(at) {
                         set_bit(&mut marks, y * w + x);
                     }
                     // Every cell of a reach is finite: it was picked by its height.
                     let reach_median = {
-                        let mut v: Vec<f64> = reach.iter().map(|&(x, y)| heights[y][x]).collect();
+                        let mut v: Vec<f64> = reach
+                            .iter()
+                            .copied()
+                            .map(at)
+                            .map(|(x, y)| heights[y][x])
+                            .collect();
                         let mid = v.len() / 2;
                         v.select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap());
                         v[mid]
@@ -974,12 +987,12 @@ fn level_water_surfaces_with(
                         flowing_surfaces(heights, &reach, &mut marks, reach_median, true);
                     flowing_cells.push(surfaces);
                     cells_skipped += walls;
-                    for &(x, y) in &reach {
+                    for (x, y) in reach.iter().copied().map(at) {
                         clear_bit(&mut marks, y * w + x);
                     }
                 }
             }
-            for &(x, y) in &body {
+            for (x, y) in body.iter().copied().map(at) {
                 clear_bit(&mut in_body, y * w + x);
             }
 
@@ -1223,7 +1236,7 @@ fn local_water_median(
 
 /// Steps from each cell of a reach (set bits of `members`) to water outside it, up to `cap`.
 fn steps_from_other_water(
-    reach: &[(usize, usize)],
+    reach: &[Cell],
     members: &[u64],
     lc_grid: &[Vec<u8>],
     cap: u16,
@@ -1244,6 +1257,7 @@ fn steps_from_other_water(
     let mut frontier: Vec<(usize, usize)> = reach
         .iter()
         .copied()
+        .map(at)
         .filter(|&(x, y)| {
             neighbours(x, y)
                 .any(|(nx, ny)| lc_grid[ny][nx] == LC_WATER && !get_bit(members, ny * w + nx))
@@ -1360,12 +1374,7 @@ fn walk_from_bank(bank_dist: &[u8], body: &[u64], w: usize, x: usize, y: usize, 
 }
 
 /// Drop the walls of `cells` no chain of walls ties to land, as a wall hangs from its bank.
-fn keep_anchored_walls(
-    mask: &mut [u64],
-    lc_grid: &[Vec<u8>],
-    cells: &[(usize, usize)],
-    walls: &mut [bool],
-) {
+fn keep_anchored_walls(mask: &mut [u64], lc_grid: &[Vec<u8>], cells: &[Cell], walls: &mut [bool]) {
     let h = lc_grid.len();
     let w = lc_grid[0].len();
     let neighbours = |x: usize, y: usize| {
@@ -1376,7 +1385,8 @@ fn keep_anchored_walls(
     };
     let mut reached: FnvHashSet<u32> = FnvHashSet::default();
     let mut queue: Vec<(usize, usize)> = Vec::new();
-    for (&(x, y), _) in cells.iter().zip(walls.iter()).filter(|(_, &wall)| wall) {
+    for (&c, _) in cells.iter().zip(walls.iter()).filter(|(_, &wall)| wall) {
+        let (x, y) = at(c);
         // The grid edge counts as land, as the bank may lie beyond it.
         let on_land = neighbours(x, y).any(|(nx, ny)| {
             nx < 0
@@ -1400,7 +1410,8 @@ fn keep_anchored_walls(
             }
         }
     }
-    for (&(x, y), wall) in cells.iter().zip(walls.iter_mut()) {
+    for (&c, wall) in cells.iter().zip(walls.iter_mut()) {
+        let (x, y) = at(c);
         if *wall && !reached.contains(&((y * w + x) as u32)) {
             *wall = false;
             clear_bit(mask, y * w + x);
@@ -1741,7 +1752,7 @@ fn histogram_mode(values: &[f64], bin_size: f64) -> f64 {
 /// mode estimate.
 fn clamp_by_adjacent_land(
     proposed: f64,
-    component: &[(usize, usize)],
+    component: &[Cell],
     heights: &[Vec<f64>],
     lc_grid: &[Vec<u8>],
     seen: &mut [u64],
@@ -1754,7 +1765,7 @@ fn clamp_by_adjacent_land(
 
     let mut adjacent: Vec<u32> = Vec::new();
     let mut adjacent_land: Vec<f64> = Vec::new();
-    for &(x, y) in component {
+    for (x, y) in component.iter().copied().map(at) {
         for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
             let nx = x as i32 + dx;
             let ny = y as i32 + dy;
@@ -1793,23 +1804,31 @@ fn clamp_by_adjacent_land(
     proposed.min(land_p25)
 }
 
+/// A water cell as (x, y), at half the size of two `usize`: a sea has one for most of the area.
+type Cell = (u32, u32);
+
+#[inline(always)]
+fn at((x, y): Cell) -> (usize, usize) {
+    (x as usize, y as usize)
+}
+
 /// Water of a still body that lies at another level than the body.
 struct OtherLevels {
     /// Reaches below or above a waterfall, leveled as flowing water.
     reaches: Vec<Reach>,
     /// Steep patches above the level: shadow, kept as terrain.
-    shadow: Vec<(usize, usize)>,
+    shadow: Vec<Cell>,
 }
 
 struct Reach {
     below: bool,
-    cells: Vec<(usize, usize)>,
+    cells: Vec<Cell>,
 }
 
 /// Take water at other levels out of a still body (`in_body`): below it where the body would
 /// spill over the banks, above it where its own banks hold it.
 fn split_off_other_levels(
-    body: &[(usize, usize)],
+    body: &[Cell],
     level: f64,
     heights: &[Vec<f64>],
     lc_grid: &[Vec<u8>],
@@ -1846,9 +1865,9 @@ fn split_off_other_levels(
         reaches: Vec::new(),
         shadow: Vec::new(),
     };
-    let mut part: Vec<(usize, usize)> = Vec::new();
+    let mut part: Vec<Cell> = Vec::new();
     let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
-    for &(sx, sy) in body {
+    for (sx, sy) in body.iter().copied().map(at) {
         let s = side(heights[sy][sx]);
         if s == 0 || get_bit(marks, sy * w + sx) {
             continue;
@@ -1859,7 +1878,7 @@ fn split_off_other_levels(
         // Edges from the patch to land, to land under the spill line, and to other water.
         let (mut land, mut spill, mut water) = (0usize, 0usize, 0usize);
         while let Some((x, y)) = queue.pop_front() {
-            part.push((x, y));
+            part.push((x as u32, y as u32));
             for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
                 let nx = x as i32 + dx;
                 let ny = y as i32 + dy;
@@ -1902,7 +1921,8 @@ fn split_off_other_levels(
         let steep = part.len() <= max_shadow_cells && {
             let mut slopes: Vec<f64> = part
                 .iter()
-                .filter_map(|&(x, y)| {
+                .filter_map(|&c| {
+                    let (x, y) = at(c);
                     water_surface_slope(heights, x, y, step, m_per_cell, |nx, ny| {
                         get_bit(in_body, ny * w + nx)
                     })
@@ -1923,11 +1943,12 @@ fn split_off_other_levels(
             });
         }
     }
-    for &(x, y) in body {
+    for (x, y) in body.iter().copied().map(at) {
         clear_bit(marks, y * w + x);
     }
 
-    for &(x, y) in out.reaches.iter().flat_map(|r| &r.cells).chain(&out.shadow) {
+    for &c in out.reaches.iter().flat_map(|r| &r.cells).chain(&out.shadow) {
+        let (x, y) = at(c);
         clear_bit(in_body, y * w + x);
     }
     out
@@ -1951,7 +1972,7 @@ fn grow_reaches(
     for reach in reaches {
         let mut i = 0;
         while i < reach.cells.len() {
-            let (x, y) = reach.cells[i];
+            let (x, y) = at(reach.cells[i]);
             i += 1;
             for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
                 let nx = x as i32 + dx;
@@ -1969,7 +1990,7 @@ fn grow_reaches(
                 };
                 if past && get_bit(in_body, idx) {
                     clear_bit(in_body, idx);
-                    reach.cells.push((nxu, nyu));
+                    reach.cells.push((nxu as u32, nyu as u32));
                 }
             }
         }
@@ -2298,7 +2319,7 @@ fn reclassify_non_surface_water_cells(
 // Linearly pull land cells within max_distance toward the local water surface; skip > MAX_PULL_DROP_M above water (real cliffs).
 fn pull_coastal_land_toward_water(
     heights: &mut [Vec<f64>],
-    is_water_surface: &[Vec<bool>],
+    is_water_surface: Vec<Vec<bool>>,
     max_distance: u32,
 ) {
     if max_distance == 0 {
@@ -2307,43 +2328,26 @@ fn pull_coastal_land_toward_water(
     let h = heights.len();
     let w = heights[0].len();
     use super::MAX_PULL_DROP_M;
+    let neighbours = |x: usize, y: usize| {
+        [
+            (x + 1 < w).then(|| (x + 1, y)),
+            x.checked_sub(1).map(|x| (x, y)),
+            (y + 1 < h).then(|| (x, y + 1)),
+            y.checked_sub(1).map(|y| (x, y)),
+        ]
+        .into_iter()
+        .flatten()
+    };
 
-    // Multi-source BFS: seed with confirmed water-surface cells (not just
-    // LC_WATER, so a canyon-wall cell misclassified as water doesn't
-    // propagate its wall elevation as the pull-down target), propagate
-    // (distance, water_level) outward to at most `max_distance` steps.
-    let mut dist = vec![vec![u32::MAX; w]; h];
-    let mut water_level = vec![vec![f64::NAN; w]; h];
-    let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
-
+    // Ring after ring outward from the confirmed water surface (not just LC_WATER, so a
+    // canyon-wall cell misclassified as water doesn't pass its wall elevation on as the
+    // pull-down target). A cell takes the level that reaches it first; only one ring is held.
+    let mut reached = is_water_surface;
+    let mut ring: Vec<(usize, usize, f64)> = Vec::new();
     for y in 0..h {
         for x in 0..w {
-            if is_water_surface[y][x] {
-                dist[y][x] = 0;
-                water_level[y][x] = heights[y][x];
-                queue.push_back((x, y));
-            }
-        }
-    }
-
-    while let Some((x, y)) = queue.pop_front() {
-        let d = dist[y][x];
-        if d >= max_distance {
-            continue;
-        }
-        let wl = water_level[y][x];
-        for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
-            let nx = x as i32 + dx;
-            let ny = y as i32 + dy;
-            if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
-                continue;
-            }
-            let nxu = nx as usize;
-            let nyu = ny as usize;
-            if d + 1 < dist[nyu][nxu] {
-                dist[nyu][nxu] = d + 1;
-                water_level[nyu][nxu] = wl;
-                queue.push_back((nxu, nyu));
+            if reached[y][x] && neighbours(x, y).any(|(nx, ny)| !reached[ny][nx]) {
+                ring.push((x, y, heights[y][x]));
             }
         }
     }
@@ -2351,25 +2355,28 @@ fn pull_coastal_land_toward_water(
     let mut affected = 0usize;
     let mut skipped_cliff = 0usize;
     let denom = max_distance as f64;
-    for y in 0..h {
-        for x in 0..w {
-            let d = dist[y][x];
-            if d == 0 || d > max_distance {
-                continue;
+    for d in 1..=max_distance {
+        let weight = ((max_distance - d) as f64 / denom).clamp(0.0, 1.0);
+        let mut next = Vec::new();
+        for &(x, y, wl) in &ring {
+            for (nx, ny) in neighbours(x, y) {
+                if std::mem::replace(&mut reached[ny][nx], true) {
+                    continue;
+                }
+                next.push((nx, ny, wl));
+                let orig = heights[ny][nx];
+                if !wl.is_finite() || !orig.is_finite() {
+                    continue;
+                }
+                if orig - wl > MAX_PULL_DROP_M {
+                    skipped_cliff += 1;
+                    continue;
+                }
+                heights[ny][nx] = orig * (1.0 - weight) + wl * weight;
+                affected += 1;
             }
-            let wl = water_level[y][x];
-            let orig = heights[y][x];
-            if !wl.is_finite() || !orig.is_finite() {
-                continue;
-            }
-            if orig - wl > MAX_PULL_DROP_M {
-                skipped_cliff += 1;
-                continue;
-            }
-            let weight = ((max_distance - d) as f64 / denom).clamp(0.0, 1.0);
-            heights[y][x] = orig * (1.0 - weight) + wl * weight;
-            affected += 1;
         }
+        ring = next;
     }
 
     if affected > 0 || skipped_cliff > 0 {
@@ -2496,13 +2503,13 @@ fn blend_built_up_blur(
         // Each output reads only its own window, so a band's columns give what the
         // whole grid's would.
         let band = (y0 - lo)..(y1 - lo);
-        let groups: Vec<(usize, Vec<f64>, Vec<f64>)> = (0..w)
+        let groups: Vec<BlurredGroup> = (0..w)
             .step_by(BLUR_GROUP)
             .collect::<Vec<_>>()
             .into_par_iter()
             .map(|gx| {
                 let gw = BLUR_GROUP.min(w - gx);
-                let gather = |rows: &VecDeque<Vec<f64>>, binary: bool| {
+                let gather = |rows: &VecDeque<Vec<f64>>, binary: bool, range: Range<usize>| {
                     let mut cols: Vec<Vec<f64>> = vec![Vec::with_capacity(rows.len()); gw];
                     for row in rows {
                         for (c, col) in cols.iter_mut().enumerate() {
@@ -2511,38 +2518,52 @@ fn blend_built_up_blur(
                     }
                     let cols: Vec<Vec<f64>> = cols
                         .iter()
-                        .map(|col| blur_values_range(col, &kernel, half, binary, band.clone()))
+                        .map(|col| blur_values_range(col, &kernel, half, binary, range.clone()))
                         .collect();
-                    let mut out = Vec::with_capacity(band.len() * gw);
-                    for y in 0..band.len() {
+                    let mut out = Vec::with_capacity(range.len() * gw);
+                    for y in 0..range.len() {
                         out.extend(cols.iter().map(|col| col[y]));
                     }
                     out
                 };
-                (gx, gather(&rows_h, false), gather(&rows_m, true))
+                // The heights only from the first to the last row the mask blends them into.
+                let built = gather(&rows_m, true, band.clone());
+                let blends = |row: &[f64]| row.iter().any(|&m| blend_weight(m).is_some());
+                let from = built.chunks(gw).position(blends).unwrap_or(band.len());
+                let to = built.chunks(gw).rposition(blends).map_or(from, |r| r + 1);
+                let rows = (band.start + from)..(band.start + to);
+                let blurred = if rows.is_empty() {
+                    Vec::new()
+                } else {
+                    gather(&rows_h, false, rows)
+                };
+                BlurredGroup {
+                    gx,
+                    gw,
+                    built,
+                    from,
+                    blurred,
+                }
             })
             .collect();
 
-        // Blend through the feathered mask, kept as f32 as before; the leveled water
-        // surface is left as it is.
+        // Blend through the feathered mask; the leveled water surface is left as it is.
         total_influenced += heights[y0..y1]
             .par_iter_mut()
             .enumerate()
             .map(|(r, row)| {
                 let water = &is_water_surface[y0 + r];
                 let mut n = 0usize;
-                for (gx, blurred, built) in &groups {
-                    let gw = blurred.len() / band.len();
-                    for c in 0..gw {
-                        let x = gx + c;
+                for group in &groups {
+                    for c in 0..group.gw {
+                        let x = group.gx + c;
                         if water[x] {
                             continue;
                         }
-                        let m = f64::from(built[r * gw + c] as f32).clamp(0.0, 1.0);
-                        if m <= 1.0e-4 {
+                        let Some(m) = blend_weight(group.built[r * group.gw + c]) else {
                             continue;
-                        }
-                        let (orig, blur) = (row[x], blurred[r * gw + c]);
+                        };
+                        let (orig, blur) = (row[x], group.blurred[(r - group.from) * group.gw + c]);
                         if !orig.is_finite() || !blur.is_finite() {
                             continue;
                         }
@@ -2557,6 +2578,24 @@ fn blend_built_up_blur(
         report(y0 as f64 / h as f64);
     }
     total_influenced
+}
+
+/// A band's blurs over up to `BLUR_GROUP` columns, row after row.
+struct BlurredGroup {
+    gx: usize,
+    gw: usize,
+    /// The mask, for every row of the band.
+    built: Vec<f64>,
+    /// The heights, from row `from` of the band to the last one the mask blends into.
+    from: usize,
+    blurred: Vec<f64>,
+}
+
+/// How much of the blurred height a mask value takes, kept as f32 as before; `None` for none.
+#[inline]
+fn blend_weight(built: f64) -> Option<f64> {
+    let m = f64::from(built as f32).clamp(0.0, 1.0);
+    (m > 1.0e-4).then_some(m)
 }
 
 /// 2D Gaussian blur (separable: horizontal then vertical pass).
@@ -2690,6 +2729,7 @@ fn blur_values_range(
     range: std::ops::Range<usize>,
 ) -> Vec<f64> {
     let len = vals.len();
+    let h = half as usize;
     let bad = prefix_counts(vals, |v| !v.is_finite());
     let uniform = binary.then(|| {
         (
@@ -2697,12 +2737,23 @@ fn blur_values_range(
             prefix_counts(vals, |&v| v == 0.0),
         )
     });
-    // Same additions in the same order as the edge path's `wsum`, so interior output is bit-identical.
+    // Same additions in the same order as `wsum` below, so interior output is bit-identical.
     let full_wsum = kernel.iter().fold(0.0, |acc, &k| acc + k);
-    let h = half as usize;
-    // Interior cells are summed LANES at a time, each with its own accumulator and tap
-    // order, so the output is unchanged but the add chains overlap instead of queueing.
-    const LANES: usize = 8;
+    // For a window with a gap or past an end: its samples with 0.0 for the missing ones, and
+    // 1.0 or 0.0 for whether each is there. Adding a 0.0 leaves a sum as it is, to the bit.
+    let (first, last) = (range.start.saturating_sub(h), (range.end + h).min(len));
+    let gaps = range.start < h || range.end + h > len || bad[last] != bad[first];
+    let padded = |of: fn(f64) -> f64| -> Vec<f64> {
+        let mut out = vec![0.0; if gaps { len + 2 * h } else { 0 }];
+        if gaps {
+            for (out, &v) in out[h..].iter_mut().zip(vals) {
+                *out = if v.is_finite() { of(v) } else { 0.0 };
+            }
+        }
+        out
+    };
+    let (there, weight) = (padded(|v| v), padded(|_| 1.0));
+
     let mut out = Vec::with_capacity(range.len());
     let mut i = range.start;
     while i < range.end {
@@ -2720,52 +2771,62 @@ fn blur_values_range(
                 continue;
             }
         }
-        if i >= h
-            && i + LANES + h <= len
-            && i + LANES <= range.end
-            && bad[i + LANES + h] == bad[i - h]
-        {
-            let window = &vals[i - h..i + LANES + h];
-            let mut sums = [0.0f64; LANES];
-            for (j, &k) in kernel.iter().enumerate() {
-                for (sum, &v) in sums.iter_mut().zip(&window[j..j + LANES]) {
-                    *sum += v * k;
-                }
-            }
+        // As many cells at once as are left, down to one.
+        let whole = |n: usize| i >= h && i + n + h <= len && bad[i + n + h] == bad[i - h];
+        let left = range.end - i;
+        if left >= LANES && whole(LANES) {
+            let sums = weighed::<LANES>(&vals[i - h..], kernel);
             out.extend(sums.map(|sum| sum / full_wsum));
             i += LANES;
-            continue;
-        }
-        if i >= h && i + h < len && bad[i + h + 1] == bad[i - h] {
-            let mut sum = 0.0;
-            for (&k, &v) in kernel.iter().zip(&vals[i - h..=i + h]) {
-                sum += v * k;
-            }
-            out.push(sum / full_wsum);
+        } else if left >= LANES && uniform.is_none() {
+            let sums = weighed::<LANES>(&there[i..], kernel);
+            let wsums = weighed::<LANES>(&weight[i..], kernel);
+            out.extend(sums.iter().zip(wsums).map(|(sum, w)| over(*sum, w)));
+            i += LANES;
+        } else if whole(1) {
+            out.push(weighed::<1>(&vals[i - h..], kernel)[0] / full_wsum);
             i += 1;
-            continue;
+        } else {
+            let [sum] = weighed::<1>(&there[i..], kernel);
+            let [wsum] = weighed::<1>(&weight[i..], kernel);
+            out.push(over(sum, wsum));
+            i += 1;
         }
-        let mut sum = 0.0;
-        let mut wsum = 0.0;
-        for (j, &k) in kernel.iter().enumerate() {
-            let idx = i as i32 + j as i32 - half;
-            if idx >= 0 && (idx as usize) < len {
-                let v = vals[idx as usize];
-                if v.is_finite() {
-                    sum += v * k;
-                    wsum += k;
-                }
-            }
-        }
-        out.push(if wsum > 0.0 { sum / wsum } else { f64::NAN });
-        i += 1;
     }
     out
 }
 
-/// Blurs columns `x0..x1` of `src` as (first column, row-major values of up to eight
-/// columns). Columns are gathered eight at a time: one cache line per row instead of one
-/// per cell.
+/// Cells `weighed` sums at once.
+const LANES: usize = 16;
+
+/// The kernel's sums over the windows starting at the first `N` of `vals`, each in tap order.
+/// Not inlined, as the sums then went to memory at every tap.
+#[inline(never)]
+fn weighed<const N: usize>(vals: &[f64], kernel: &[f64]) -> [f64; N] {
+    let mut sums = [0.0f64; N];
+    let vals = &vals[..kernel.len() + N - 1];
+    for (&k, window) in kernel.iter().zip(vals.windows(N)) {
+        let window: &[f64; N] = window.try_into().unwrap();
+        for (sum, &v) in sums.iter_mut().zip(window) {
+            *sum += v * k;
+        }
+    }
+    sums
+}
+
+/// A window's mean over the weights that were there; NaN without any.
+#[inline]
+fn over(sum: f64, wsum: f64) -> f64 {
+    if wsum > 0.0 {
+        sum / wsum
+    } else {
+        f64::NAN
+    }
+}
+
+/// Blurs `rows` of the columns `x0..x1` of `src` as (first column, row-major values of up to
+/// eight columns). Columns are gathered eight at a time: one cache line per row instead of
+/// one per cell.
 fn blur_column_chunk(
     src: &[Vec<f64>],
     x0: usize,
@@ -2773,6 +2834,7 @@ fn blur_column_chunk(
     kernel: &[f64],
     half: i32,
     binary: bool,
+    rows: Range<usize>,
 ) -> Vec<(usize, Vec<f64>)> {
     (x0..x1)
         .step_by(BLUR_GROUP)
@@ -2788,13 +2850,13 @@ fn blur_column_chunk(
             }
             let cols: Vec<Vec<f64>> = cols
                 .iter()
-                .map(|col| blur_values(col, kernel, half, binary))
+                .map(|col| blur_values_range(col, kernel, half, binary, rows.clone()))
                 .collect();
-            let mut rows = Vec::with_capacity(src.len() * gw);
-            for y in 0..src.len() {
-                rows.extend(cols.iter().map(|col| col[y]));
+            let mut out = Vec::with_capacity(rows.len() * gw);
+            for y in 0..rows.len() {
+                out.extend(cols.iter().map(|col| col[y]));
             }
-            (gx, rows)
+            (gx, out)
         })
         .collect()
 }
@@ -2834,81 +2896,82 @@ fn gaussian_blur_vertical_in_place(
     let mut x0 = 0usize;
     while x0 < w {
         let x1 = (x0 + col_chunk).min(w);
-        let groups = blur_column_chunk(after_h, x0, x1, kernel, half, false);
+        let groups = blur_column_chunk(after_h, x0, x1, kernel, half, false, 0..after_h.len());
         store_column_chunk(after_h, &groups, |v| v);
         x0 = x1;
         report(0.5 + 0.5 * (x0 as f64 / w as f64));
     }
 }
 
-/// Blur a binary `grid == target` mask straight to f32. Same kernel and f64
-/// arithmetic as `gaussian_blur_grid` on the equivalent mask, so it is bit-identical;
-/// it just skips the full-grid f64 copies that were the process memory peak.
+/// Blurs a binary `grid == target` mask to f32, some rows at a time. Same kernel and f64
+/// arithmetic as `gaussian_blur_grid` on the equivalent mask, so it is bit-identical; only the
+/// rows within the kernel's reach are held, as the whole blurred grid was a memory peak.
 /// `width`/`height` clamp per row exactly as the caller's `.take()` did, which the
 /// edge renormalisation depends on.
-pub(crate) fn gaussian_blur_mask_to_f32(
-    grid: &[Vec<u8>],
+pub(crate) struct MaskBlur<'a> {
+    grid: &'a [Vec<u8>],
     target: u8,
     width: usize,
-    height: usize,
-    sigma: f64,
-) -> Vec<Vec<f32>> {
-    gaussian_blur_mask_to_f32_reported(grid, target, width, height, sigma, &|_| {})
+    kernel: Vec<f64>,
+    half: i32,
+    /// Horizontal blurs of the rows from `first` on.
+    rows_h: Vec<Vec<f64>>,
+    first: usize,
 }
 
-/// `gaussian_blur_mask_to_f32` with the same progress reporting as
-/// `gaussian_blur_grid_reported`.
-pub(crate) fn gaussian_blur_mask_to_f32_reported(
-    grid: &[Vec<u8>],
-    target: u8,
-    width: usize,
-    height: usize,
-    sigma: f64,
-    report: &dyn Fn(f64),
-) -> Vec<Vec<f32>> {
-    let kernel_size: usize = (sigma * 3.0).ceil() as usize * 2 + 1;
-    let kernel = create_gaussian_kernel(kernel_size, sigma);
-    let half = kernel_size as i32 / 2;
-
-    let h = grid.len().min(height);
-    if h == 0 {
-        return Vec::new();
-    }
-    let w = grid[0].len().min(width);
-    if w == 0 {
-        return vec![Vec::new(); h];
+impl<'a> MaskBlur<'a> {
+    pub(crate) fn new(
+        grid: &'a [Vec<u8>],
+        target: u8,
+        width: usize,
+        height: usize,
+        sigma: f64,
+    ) -> Self {
+        let kernel_size: usize = (sigma * 3.0).ceil() as usize * 2 + 1;
+        Self {
+            grid: &grid[..grid.len().min(height)],
+            target,
+            width: grid.first().map_or(0, |row| row.len().min(width)),
+            kernel: create_gaussian_kernel(kernel_size, sigma),
+            half: kernel_size as i32 / 2,
+            rows_h: Vec::new(),
+            first: 0,
+        }
     }
 
-    // Horizontal pass: rows are independent.
-    let row_chunk = h.div_ceil(BLUR_CHUNKS);
-    let mut after_h: Vec<Vec<f64>> = Vec::with_capacity(h);
-    for rows in grid[..h].chunks(row_chunk) {
-        let mut part: Vec<Vec<f64>> = rows
-            .par_iter()
-            .map(|row| {
-                let vals: Vec<f64> = row[..row.len().min(width)]
+    /// The blurred `rows`. They must not start before the ones asked for last.
+    pub(crate) fn rows(&mut self, rows: Range<usize>) -> Vec<Vec<f32>> {
+        let reach = self.half as usize;
+        let lo = rows.start.saturating_sub(reach);
+        let hi = (rows.end + reach).min(self.grid.len());
+        self.rows_h
+            .drain(..(lo - self.first).min(self.rows_h.len()));
+        self.first = lo;
+        let made: Vec<Vec<f64>> = (lo + self.rows_h.len()..hi)
+            .into_par_iter()
+            .map(|y| {
+                let vals: Vec<f64> = self.grid[y][..self.width]
                     .iter()
-                    .map(|&c| if c == target { 1.0 } else { 0.0 })
+                    .map(|&c| if c == self.target { 1.0 } else { 0.0 })
                     .collect();
-                blur_values(&vals, &kernel, half, true)
+                blur_values(&vals, &self.kernel, self.half, true)
             })
             .collect();
-        after_h.append(&mut part);
-        report(0.5 * (after_h.len() as f64 / h as f64));
-    }
+        self.rows_h.extend(made);
 
-    // Vertical pass: f64 throughout, cast only on store.
-    let col_chunk = w.div_ceil(BLUR_CHUNKS);
-    let mut out: Vec<Vec<f32>> = vec![vec![0.0; w]; h];
-    let mut x0 = 0usize;
-    while x0 < w {
-        let x1 = (x0 + col_chunk).min(w);
-        let groups = blur_column_chunk(&after_h, x0, x1, &kernel, half, true);
+        let mut out = vec![vec![0.0f32; self.width]; rows.len()];
+        let groups = blur_column_chunk(
+            &self.rows_h,
+            0,
+            self.width,
+            &self.kernel,
+            self.half,
+            true,
+            rows.start - lo..rows.end - lo,
+        );
         store_column_chunk(&mut out, &groups, |v| v as f32);
-        x0 = x1;
-        report(0.5 + 0.5 * (x0 as f64 / w as f64));
+        out
     }
-    out
 }
 
 /// `out[i]` = how many of `values[..i]` satisfy `hit`.
@@ -3761,13 +3824,19 @@ mod mask_blur_tests {
     }
 
     fn check(grid: &[Vec<u8>], width: usize, height: usize, sigma: f64) {
-        let got = gaussian_blur_mask_to_f32(grid, 1, width, height, sigma);
         let want = reference(grid, 1, width, height, sigma);
-        assert_eq!(got.len(), want.len());
-        for (y, (a, b)) in got.iter().zip(want.iter()).enumerate() {
-            assert_eq!(a.len(), b.len(), "row {y} length");
-            for (x, (p, q)) in a.iter().zip(b.iter()).enumerate() {
-                assert_eq!(p.to_bits(), q.to_bits(), "cell ({x},{y})");
+        for band in [1, 7, want.len()] {
+            let mut blur = MaskBlur::new(grid, 1, width, height, sigma);
+            let got: Vec<Vec<f32>> = (0..want.len())
+                .step_by(band)
+                .flat_map(|y| blur.rows(y..(y + band).min(want.len())))
+                .collect();
+            assert_eq!(got.len(), want.len());
+            for (y, (a, b)) in got.iter().zip(want.iter()).enumerate() {
+                assert_eq!(a.len(), b.len(), "row {y} length");
+                for (x, (p, q)) in a.iter().zip(b.iter()).enumerate() {
+                    assert_eq!(p.to_bits(), q.to_bits(), "cell ({x},{y}), {band} rows");
+                }
             }
         }
     }
@@ -4605,6 +4674,84 @@ mod tests {
         );
     }
 
+    /// The pull as it was first written, with a distance and a water level for every cell.
+    fn pull_with_full_tables(heights: &[Vec<f64>], water: &[Vec<bool>], max: u32) -> Vec<Vec<f64>> {
+        let (w, h) = (heights[0].len(), heights.len());
+        let mut dist = vec![vec![u32::MAX; w]; h];
+        let mut level = vec![vec![f64::NAN; w]; h];
+        let mut queue = VecDeque::new();
+        for y in 0..h {
+            for x in 0..w {
+                if water[y][x] {
+                    (dist[y][x], level[y][x]) = (0, heights[y][x]);
+                    queue.push_back((x, y));
+                }
+            }
+        }
+        while let Some((x, y)) = queue.pop_front() {
+            let d = dist[y][x] + 1;
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                let inside = nx >= 0 && ny >= 0 && nx < w as i32 && ny < h as i32;
+                if d <= max && inside && d < dist[ny as usize][nx as usize] {
+                    let (nx, ny) = (nx as usize, ny as usize);
+                    (dist[ny][nx], level[ny][nx]) = (d, level[y][x]);
+                    queue.push_back((nx, ny));
+                }
+            }
+        }
+        let mut out = heights.to_vec();
+        for y in 0..h {
+            for x in 0..w {
+                let (d, wl, orig) = (dist[y][x], level[y][x], heights[y][x]);
+                let cliff = orig - wl > super::super::MAX_PULL_DROP_M;
+                if d == 0 || d > max || !wl.is_finite() || !orig.is_finite() || cliff {
+                    continue;
+                }
+                let weight = f64::from(max - d) / f64::from(max);
+                out[y][x] = orig * (1.0 - weight) + wl * weight;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_coastal_pull_matches_one_with_a_table_for_every_cell() {
+        let mut moved = 0;
+        for (w, h) in [(53, 47), (1, 60), (60, 1)] {
+            let noise = |x: usize, y: usize| (x * 73 + y * 151 + x * y * 7) % 97;
+            // Gaps, and relief on both sides of the cliff limit.
+            let heights: Vec<Vec<f64>> = (0..h)
+                .map(|y| {
+                    (0..w)
+                        .map(|x| match noise(x, y) {
+                            0..=3 => f64::NAN,
+                            n => n as f64 * 0.31,
+                        })
+                        .collect()
+                })
+                .collect();
+            // From all water over patches to a single one, and none.
+            for (every, max) in [(1, 5), (2, 3), (5, 1), (23, 25), (1000, 9), (0, 4)] {
+                let water: Vec<Vec<bool>> = (0..h)
+                    .map(|y| {
+                        (0..w)
+                            .map(|x| every > 0 && (x / 5 * 7 + y / 4 * 3) % every == 0)
+                            .collect()
+                    })
+                    .collect();
+                let want = pull_with_full_tables(&heights, &water, max);
+                let mut got = heights.clone();
+                pull_coastal_land_toward_water(&mut got, water, max);
+                assert_bits_eq(&got, &want);
+                let changed = |(a, b): (&f64, &f64)| a.to_bits() != b.to_bits();
+                let cells = want.iter().flatten().zip(heights.iter().flatten());
+                moved += cells.filter(|&c| changed(c)).count();
+            }
+        }
+        assert!(moved > 1000, "the areas test something: {moved}");
+    }
+
     #[test]
     fn blurring_through_a_mask_matches_blurring_a_masked_copy() {
         let heights = wobbly(41, 33);
@@ -4627,32 +4774,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_reported_mask_blur_returns_the_same_grid_and_a_monotone_fraction() {
-        let lc: Vec<Vec<u8>> = (0..29)
-            .map(|y| {
-                (0..37)
-                    .map(|x| {
-                        if (x + y) % 3 == 0 {
-                            LC_BUILT_UP
-                        } else {
-                            LC_GRASSLAND
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        let seen = std::cell::RefCell::new(Vec::new());
-        let got = gaussian_blur_mask_to_f32_reported(&lc, LC_BUILT_UP, 37, 29, 2.0, &|f| {
-            seen.borrow_mut().push(f)
-        });
-        let want = gaussian_blur_mask_to_f32(&lc, LC_BUILT_UP, 37, 29, 2.0);
-        assert_eq!(got, want);
-        let seen = seen.into_inner();
-        assert!(seen.windows(2).all(|p| p[0] <= p[1]), "{seen:?}");
-        assert_eq!(seen.last().copied(), Some(1.0));
-    }
-
     /// The whole-grid blend the banded one replaced.
     fn blend_whole_grid(
         heights: &mut [Vec<f64>],
@@ -4661,7 +4782,7 @@ mod tests {
         sigma: f64,
     ) -> usize {
         let (h, w) = (heights.len(), heights[0].len());
-        let mask = gaussian_blur_mask_to_f32(lc, LC_BUILT_UP, w, h, sigma);
+        let mask = MaskBlur::new(lc, LC_BUILT_UP, w, h, sigma).rows(0..h);
         let blurred = gaussian_blur_heights_masked(heights, water, sigma, &|_| {});
         let mut n = 0;
         for y in 0..h {

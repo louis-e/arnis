@@ -1,6 +1,7 @@
 //! Sponge .schem loader: parses a gzipped v2/v3 schematic into log/leaf voxels for tree stamping.
 
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use std::io::Read;
 
 use fastnbt::Value;
@@ -13,6 +14,8 @@ use crate::block_definitions::{
     SPRUCE_LOG, WATER,
 };
 use crate::ground_decoration::{LOOSE_PLANTS, PLANT_LOWER_HALVES};
+use crate::structures::schematic::ByIndex;
+use crate::world_editor::common::CoordHasher;
 use crate::world_editor::WorldEditor;
 
 /// A parsed schematic: dimensions plus the non-air log/leaf voxels. The origin is the
@@ -185,7 +188,7 @@ pub fn load_schem_within(
         .ok_or("schem: missing Palette")?;
 
     // Palette maps block-state string -> index; invert to index -> our Block (drops skipped).
-    let mut idx_to_block: HashMap<i32, Block> = HashMap::new();
+    let mut idx_to_block: ByIndex<Block> = ByIndex::new();
     for (name, v) in palette {
         if let Value::Int(i) = v {
             if let Some(block) = map_block(name) {
@@ -217,7 +220,7 @@ pub fn load_schem_within(
     let mut voxels: Vec<(i16, i16, i16, Block)> = Vec::new();
     for (i, &idx) in indices.iter().enumerate() {
         let i = i as i32;
-        if let Some(block) = idx_to_block.get(&idx).cloned() {
+        if let Some(block) = idx_to_block.get(idx) {
             let x = i % width;
             let z = (i / width) % length;
             let y = i / wl;
@@ -760,9 +763,9 @@ fn prune_cut_wood(
     wrote: &[Replaced],
     root_top: i32,
 ) {
-    use std::collections::HashSet;
-    let nodes: HashSet<(i32, i32, i32)> = model.iter().copied().collect();
-    let standing: HashSet<(i32, i32, i32)> = nodes
+    type Cells = std::collections::HashSet<(i32, i32, i32), BuildHasherDefault<CoordHasher>>;
+    let nodes: Cells = model.iter().copied().collect();
+    let standing: Cells = nodes
         .iter()
         .copied()
         .filter(|&(x, y, z)| editor.get_block_absolute(x, y, z).is_some_and(is_log))
@@ -790,8 +793,8 @@ fn prune_cut_wood(
         .copied()
         .filter(|p| p.1 <= root_top || rests(p))
         .collect();
-    let reach = |over: &HashSet<(i32, i32, i32)>, seeds: Vec<(i32, i32, i32)>| {
-        let mut seen: HashSet<(i32, i32, i32)> = seeds.into_iter().collect();
+    let reach = |over: &Cells, seeds: Vec<(i32, i32, i32)>| {
+        let mut seen: Cells = seeds.into_iter().collect();
         let mut todo: Vec<(i32, i32, i32)> = seen.iter().copied().collect();
         while let Some((x, y, z)) = todo.pop() {
             for dx in -1..=1 {

@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use colored::Colorize;
 use fastnbt::Value;
+use fnv::FnvHashMap;
+use rayon::prelude::*;
 
 use crate::args::Args;
 use crate::block_definitions::{
@@ -1451,9 +1453,9 @@ impl LandmarkPrescan {
     /// Regions each landmark reads or writes, so stream-to-disk keeps them resident until it is in.
     pub fn placement_regions(&self, args: &Args) -> Vec<Vec<(i32, i32)>> {
         self.placements
-            .iter()
-            .map(|p| match Model::load(p.landmark) {
-                Ok(model) => held_regions(p, args, &model),
+            .par_iter()
+            .map(|p| match Model::extent(p.landmark) {
+                Ok(extent) => held_regions(p, args, extent),
                 Err(_) => {
                     let r = (p.landmark.reach_m as f64 * args.scale).ceil() as i32;
                     crate::models_3d::region_keys_around(p.world_x, p.world_z, r)
@@ -1472,15 +1474,6 @@ pub fn tall_models_in(
     bbox: Option<&LLBBox>,
     rotation: Option<f64>,
 ) -> Vec<crate::elevation::TallModel> {
-    let in_data = |landmark: &Landmark| {
-        data.elements().iter().any(|e| {
-            landmark.osm_ids.contains(&(e.r#type.as_str(), e.id))
-                || e.tags
-                    .as_ref()
-                    .and_then(|t| t.get("wikidata"))
-                    .is_some_and(|q| landmark.is_qid(q))
-        })
-    };
     let in_reach = |landmark: &Landmark| {
         bbox.is_some_and(|b| {
             let lat_m = 111_320.0;
@@ -1492,10 +1485,32 @@ pub fn tall_models_in(
                 && landmark.lon - reach / lon_m <= b.max().lng()
         })
     };
-    LANDMARKS
+    let rows: Vec<&Landmark> = LANDMARKS
         .iter()
-        .filter(|l| rotation.is_none_or(|r| l.fits(r)) && (in_data(l) || in_reach(l)))
-        .map(|l| crate::elevation::TallModel {
+        .filter(|l| rotation.is_none_or(|r| l.fits(r)))
+        .collect();
+    let mut found: Vec<bool> = rows.iter().map(|l| in_reach(l)).collect();
+    // One pass over the map for all of them.
+    let mut by_id: FnvHashMap<u64, Vec<usize>> = FnvHashMap::default();
+    for (i, landmark) in rows.iter().enumerate() {
+        for &(_, id) in landmark.osm_ids {
+            by_id.entry(id).or_default().push(i);
+        }
+    }
+    for e in data.elements() {
+        for &i in by_id.get(&e.id).into_iter().flatten() {
+            found[i] |= rows[i].lists(e.r#type.as_str(), e.id);
+        }
+        if let Some(qid) = e.tags.as_ref().and_then(|t| t.get("wikidata")) {
+            for (found, landmark) in found.iter_mut().zip(&rows) {
+                *found |= landmark.is_qid(qid);
+            }
+        }
+    }
+    rows.iter()
+        .zip(found)
+        .filter(|(_, found)| *found)
+        .map(|(l, _)| crate::elevation::TallModel {
             lat: l.lat,
             lon: l.lon,
             height_m: f64::from(l.height),
@@ -1509,7 +1524,7 @@ pub fn builds(args: &Args, kind: &str, id: u64) -> bool {
     placed(args)
         && LANDMARKS
             .iter()
-            .any(|l| l.fits(args.rotation) && l.osm_ids.contains(&(kind, id)))
+            .any(|l| l.fits(args.rotation) && l.lists(kind, id))
 }
 
 /// Whether a bundled landmark model stands for this Wikidata QID.
@@ -1519,8 +1534,7 @@ pub fn has_landmark(qid: &str) -> bool {
 
 /// Whether a bundled landmark model lists this element among those it replaces.
 pub(crate) fn lists(kind: &str, id: u64) -> bool {
-    let listed = |l: &Landmark| l.osm_ids.iter().any(|&(k, i)| k == kind && i == id);
-    LANDMARKS.iter().any(listed)
+    LANDMARKS.iter().any(|l| l.lists(kind, id))
 }
 
 /// Where the bundled landmark models stand: latitude and longitude.
@@ -1531,6 +1545,11 @@ pub(crate) fn anchors() -> impl Iterator<Item = (f64, f64)> {
 impl Landmark {
     fn is_qid(&self, qid: &str) -> bool {
         !self.qid.is_empty() && qid.trim() == self.qid
+    }
+
+    /// Whether it lists this element among those it replaces.
+    fn lists(&self, kind: &str, id: u64) -> bool {
+        self.osm_ids.iter().any(|&(k, i)| i == id && k == kind)
     }
 
     /// Whether a world with this rotation suits the model.
@@ -1586,13 +1605,9 @@ pub fn prescan(
     relief: Option<f64>,
 ) -> LandmarkPrescan {
     let mut placements: Vec<LandmarkPlacement> = Vec::new();
-    let mut suppressed: HashSet<(&'static str, u64)> = HashSet::new();
 
     if !placed(args) {
-        return LandmarkPrescan {
-            placements,
-            suppressed,
-        };
+        return LandmarkPrescan::default();
     }
 
     for landmark in LANDMARKS.iter().filter(|l| l.fits(args.rotation)) {
@@ -1624,13 +1639,12 @@ pub fn prescan(
             world_z,
             base_y: None,
         };
-        suppressed.extend(suppressed_by(&placement, elements, args));
         placements.push(placement);
     }
 
     LandmarkPrescan {
+        suppressed: suppressed_by(&placements, elements, args),
         placements,
-        suppressed,
     }
 }
 
@@ -1698,35 +1712,39 @@ pub(crate) fn world_point(
     ))
 }
 
-/// The landmark's own elements plus what stands where the model goes.
+/// The landmarks' own elements plus what stands where their models go.
 fn suppressed_by(
-    placement: &LandmarkPlacement,
+    placements: &[LandmarkPlacement],
     elements: &[ProcessedElement],
     args: &Args,
 ) -> HashSet<(&'static str, u64)> {
-    let landmark = placement.landmark;
     let mut out: HashSet<(&'static str, u64)> = HashSet::new();
+    if placements.is_empty() {
+        return out;
+    }
 
     for element in elements {
-        let key = (element.kind(), element.id());
-        let tags = element.tags();
-        let is_landmark = tags.get("wikidata").is_some_and(|q| landmark.is_qid(q))
-            || landmark.osm_ids.contains(&key);
-        if is_landmark {
-            out.insert(key);
-            continue;
-        }
-        if !is_replaceable(element) {
-            continue;
-        }
-        let Some((x, z)) = centroid_xz(element) else {
-            continue;
-        };
-        let (mx, mz) = to_model_xz(placement, args, x as f64, z as f64);
-        if (mx - landmark.anchor_x).abs() <= landmark.suppress_half_x
-            && (mz - landmark.anchor_z).abs() <= landmark.suppress_half_z
-        {
-            out.insert(key);
+        let (kind, id) = (element.kind(), element.id());
+        let qid = element.tags().get("wikidata");
+        let mut centre = None;
+        let replaced = placements.iter().any(|placement| {
+            let landmark = placement.landmark;
+            if qid.is_some_and(|q| landmark.is_qid(q)) || landmark.lists(kind, id) {
+                return true;
+            }
+            let centre = *centre.get_or_insert_with(|| {
+                is_replaceable(element)
+                    .then(|| centroid_xz(element))
+                    .flatten()
+            });
+            centre.is_some_and(|(x, z)| {
+                let (mx, mz) = to_model_xz(placement, args, x as f64, z as f64);
+                (mx - landmark.anchor_x).abs() <= landmark.suppress_half_x
+                    && (mz - landmark.anchor_z).abs() <= landmark.suppress_half_z
+            })
+        });
+        if replaced {
+            out.insert((kind, id));
         }
     }
 
@@ -1828,8 +1846,9 @@ struct Model {
 }
 
 impl Model {
-    fn load(landmark: &Landmark) -> Result<Self, String> {
-        let (mut parsed, own) = match (&landmark.model, landmark.shared_walls) {
+    /// The landmark's blocks as drawn, shared walls last, and how many come before those.
+    fn parse(landmark: &Landmark) -> Result<(PalettizedSchematic, usize), String> {
+        Ok(match (&landmark.model, landmark.shared_walls) {
             (&Source::Schem(bytes), Some(walls)) => with_shared_walls(bytes, walls)?,
             (Source::Schem(bytes) | Source::SchemOnTerrain(bytes) | Source::Terrain(bytes), _) => {
                 let parsed = load_palettized(bytes)?;
@@ -1846,7 +1865,31 @@ impl Model {
                 let own = parsed.voxels.len();
                 (parsed, own)
             }
+        })
+    }
+
+    /// First and last column along x, then along z, without laying the model out.
+    fn extent(landmark: &Landmark) -> Result<[i32; 4], String> {
+        let of = |columns: &mut dyn Iterator<Item = (i32, i32)>| {
+            columns.fold(
+                [i32::MAX, i32::MIN, i32::MAX, i32::MIN],
+                |[x0, x1, z0, z1], (x, z)| [x0.min(x), x1.max(x), z0.min(z), z1.max(z)],
+            )
         };
+        if let Source::Drawing { run, .. } = &landmark.model {
+            let cells = (0..run.size[2]).flat_map(|z| (0..run.size[0]).map(move |x| (x, z)));
+            return Ok(of(&mut cells.filter(|&(x, z)| run.covers(x, z))));
+        }
+        let (parsed, own) = Self::parse(landmark)?;
+        if own == 0 {
+            return Err("no mapped blocks".to_string());
+        }
+        let voxels = parsed.voxels.iter();
+        Ok(of(&mut voxels.map(|v| (i32::from(v.0), i32::from(v.2)))))
+    }
+
+    fn load(landmark: &Landmark) -> Result<Self, String> {
+        let (mut parsed, own) = Self::parse(landmark)?;
         join_connectables(&mut parsed);
         let mut voxels = parsed.voxels;
         let mut shared = voxels.split_off(own);
@@ -2385,17 +2428,17 @@ impl RunDrawing {
         };
         let (parsed, beyond) = run.load(false)?;
         run.beyond_table = beyond;
-        let mut lowest: HashMap<(i16, i16), i16> = HashMap::new();
+        let mut lowest = vec![i16::MAX; (size[0] * size[2]) as usize];
         for &(x, y, z, _) in &parsed.voxels {
-            let low = lowest.entry((x, z)).or_insert(y);
-            *low = (*low).min(y);
-            let column = i32::from(x) + i32::from(z) * size[0];
-            set_bit(&mut run.columns, column as usize);
+            let column = (i32::from(x) + i32::from(z) * size[0]) as usize;
+            lowest[column] = lowest[column].min(y);
+            set_bit(&mut run.columns, column);
         }
         let mut footing: Vec<(i16, i16)> = lowest
             .iter()
-            .filter(|(_, &low)| i32::from(low) <= ground_y)
-            .map(|(&column, _)| column)
+            .enumerate()
+            .filter(|(_, &low)| low != i16::MAX && i32::from(low) <= ground_y)
+            .map(|(i, _)| ((i as i32 % size[0]) as i16, (i as i32 / size[0]) as i16))
             .collect();
         if footing.is_empty() {
             return Err("nothing of it stands on its ground layer".to_string());
@@ -2744,8 +2787,8 @@ impl LandmarkPrescan {
 }
 
 /// Regions under the model's footprint, which `place_one` stamps, and under its base-height sample.
-fn held_regions(placement: &LandmarkPlacement, args: &Args, model: &Model) -> Vec<(i32, i32)> {
-    let (fx0, fx1, fz0, fz1) = footprint_bounds(placement, args, model);
+fn held_regions(placement: &LandmarkPlacement, args: &Args, extent: [i32; 4]) -> Vec<(i32, i32)> {
+    let (fx0, fx1, fz0, fz1) = footprint_bounds(placement, args, extent);
     let (sx0, sx1, sz0, sz1) = sample_bounds(placement, args);
     let (x0, x1, z0, z1) = (fx0.min(sx0), fx1.max(sx1), fz0.min(sz0), fz1.max(sz1));
     ((x0 >> 9)..=(x1 >> 9))
@@ -2773,19 +2816,14 @@ fn sample_bounds(placement: &LandmarkPlacement, args: &Args) -> (i32, i32, i32, 
     (min_x, max_x, min_z, max_z)
 }
 
-/// World AABB of the model's footprint, its four corners turned into the world: all it writes.
+/// World AABB of a model's columns, its four corners turned into the world: all it writes.
 fn footprint_bounds(
     placement: &LandmarkPlacement,
     args: &Args,
-    model: &Model,
+    [x0, x1, z0, z1]: [i32; 4],
 ) -> (i32, i32, i32, i32) {
     let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
-    for (cx, cz) in [
-        (model.min_x, model.min_z),
-        (model.max_x + 1, model.min_z),
-        (model.min_x, model.max_z + 1),
-        (model.max_x + 1, model.max_z + 1),
-    ] {
+    for (cx, cz) in [(x0, z0), (x1 + 1, z0), (x0, z1 + 1), (x1 + 1, z1 + 1)] {
         let (wx, wz) = to_world_xz(placement, args, cx as f64, cz as f64);
         min_x = min_x.min(wx.floor() as i32);
         max_x = max_x.max(wx.ceil() as i32);
@@ -2853,7 +2891,8 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
         _ => landmark.ground_y + 2,
     };
 
-    let (mut min_x, mut max_x, mut min_z, mut max_z) = footprint_bounds(placement, args, &model);
+    let extent = [model.min_x, model.max_x, model.min_z, model.max_z];
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = footprint_bounds(placement, args, extent);
     let (world_min_x, world_min_z) = editor.get_min_coords();
     let (world_max_x, world_max_z) = editor.get_max_coords();
     min_x = min_x.max(world_min_x);
@@ -4303,6 +4342,9 @@ mod tests {
         use rayon::prelude::*;
         LANDMARKS.par_iter().for_each(|l| {
             let model = Model::load(l).unwrap_or_else(|e| panic!("{}: {e}", l.name));
+            let extent = Model::extent(l).unwrap();
+            let laid_out = [model.min_x, model.max_x, model.min_z, model.max_z];
+            assert_eq!(extent, laid_out, "{}", l.name);
             let turns: Vec<f64> = match l.turn {
                 Some(t) => vec![t - 3.0, t, t + 3.0],
                 None => vec![0.0, 17.0, 45.0, -33.0],
@@ -4321,13 +4363,13 @@ mod tests {
                         world_z: 1020,
                         base_y: None,
                     };
-                    let regions = held_regions(&placement, &args, &model);
+                    let regions = held_regions(&placement, &args, extent);
                     let held = |x: i32, z: i32| regions.contains(&(x >> 9, z >> 9));
                     let what = format!("{} at {turn} x{scale}", l.name);
                     for (x, z) in ground_samples(&placement, &args) {
                         assert!(held(x, z), "{what}: sample {x} {z}");
                     }
-                    let (x0, x1, z0, z1) = footprint_bounds(&placement, &args, &model);
+                    let (x0, x1, z0, z1) = footprint_bounds(&placement, &args, extent);
                     for wz in z0 - 2..=z1 + 2 {
                         for wx in x0 - 2..=x1 + 2 {
                             let stamped =

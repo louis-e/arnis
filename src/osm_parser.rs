@@ -3,12 +3,17 @@ use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::coordinate_system::geographic::{LLBBox, LLPoint};
 use crate::mapillary::geometry::parse_length_m;
 use crate::progress::emit_gui_progress_update;
+use crate::world_editor::common::CoordHasher;
 use colored::Colorize;
-use fnv::{FnvHashMap, FnvHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasherDefault;
 use std::sync::Arc;
+
+/// Keyed by an OSM id.
+pub(crate) type IdMap<V> = HashMap<u64, V, BuildHasherDefault<CoordHasher>>;
+pub(crate) type IdSet = HashSet<u64, BuildHasherDefault<CoordHasher>>;
 
 // Tags Arnis never reads. Filtered at parse time to save memory.
 const IGNORED_TAGS: &[&str] = &[
@@ -180,12 +185,14 @@ fn filter_tags(mut tags: HashMap<String, String>) -> HashMap<String, String> {
         }
         tags.remove("water");
     }
+    // The element keeps this table to the end, so it takes no more room than it needs.
+    tags.shrink_to_fit();
     tags
 }
 
 /// The piste tags each member way of a `route=piste` relation takes where it has none.
-fn piste_route_tags(relations: &[OsmElement]) -> HashMap<u64, Vec<(String, String)>> {
-    let mut out: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+fn piste_route_tags(relations: &[OsmElement]) -> IdMap<Vec<(String, String)>> {
+    let mut out: IdMap<Vec<(String, String)>> = IdMap::default();
     for rel in relations {
         let Some(tags) = &rel.tags else { continue };
         if tags.get("type").map(String::as_str) != Some("route")
@@ -310,7 +317,7 @@ impl OsmData {
         meets: impl Fn([f64; 4]) -> bool,
         inside: impl Fn(f64, f64) -> bool,
     ) {
-        let coords: HashMap<u64, (f64, f64)> = self
+        let coords: IdMap<(f64, f64)> = self
             .elements
             .iter()
             .filter(|e| e.r#type == "node")
@@ -324,7 +331,7 @@ impl OsmData {
                 })
             })
         };
-        let way_nodes: HashMap<u64, &[u64]> = self
+        let way_nodes: IdMap<&[u64]> = self
             .elements
             .iter()
             .filter(|e| e.r#type == "way")
@@ -332,12 +339,12 @@ impl OsmData {
             .collect();
         let way_extent =
             |refs: &[u64]| extent(&mut refs.iter().filter_map(|r| coords.get(r).copied()));
-        let mut kept_ways: HashSet<u64> = way_nodes
+        let mut kept_ways: IdSet = way_nodes
             .iter()
             .filter(|(_, refs)| way_extent(refs).is_some_and(&meets))
             .map(|(&id, _)| id)
             .collect();
-        let mut kept_relations: HashSet<u64> = HashSet::new();
+        let mut kept_relations: IdSet = IdSet::default();
         for e in self.elements.iter().filter(|e| e.r#type == "relation") {
             // A relation of relations is kept whole, as its parts are not looked into here.
             let nested = e.members.iter().any(|m| m.r#type == "relation");
@@ -352,7 +359,7 @@ impl OsmData {
                 kept_relations.insert(e.id);
             }
         }
-        let mut kept_nodes: HashSet<u64> = HashSet::new();
+        let mut kept_nodes: IdSet = IdSet::default();
         for e in &self.elements {
             if e.r#type == "relation" && kept_relations.contains(&e.id) {
                 for m in &e.members {
@@ -681,9 +688,17 @@ impl SplitOsmData {
         self.nodes.len() + self.ways.len() + self.relations.len() + self.others.len()
     }
     fn from_raw_osm_data(osm_data: OsmData) -> Self {
-        let mut nodes = Vec::new();
-        let mut ways = Vec::new();
-        let mut relations = Vec::new();
+        // Counted first: grown by doubling, the lists would hold room for twice as many.
+        let count = |kind: &str| {
+            osm_data
+                .elements
+                .iter()
+                .filter(|e| e.r#type == kind)
+                .count()
+        };
+        let mut nodes = Vec::with_capacity(count("node"));
+        let mut ways = Vec::with_capacity(count("way"));
+        let mut relations = Vec::with_capacity(count("relation"));
         let mut others = Vec::new();
         for element in osm_data.elements {
             match element.r#type.as_str() {
@@ -1378,20 +1393,20 @@ pub fn parse_osm_data(
         &part_groups,
     );
 
-    let mut nodes_map: FnvHashMap<u64, ProcessedNode> =
-        FnvHashMap::with_capacity_and_hasher(data.nodes.len(), Default::default());
+    let mut nodes_map: IdMap<ProcessedNode> =
+        IdMap::with_capacity_and_hasher(data.nodes.len(), Default::default());
     // Only relation members are looked up again, so only they keep an unclipped copy.
-    let relation_way_ids: FnvHashSet<u64> = data
+    let relation_way_ids: IdSet = data
         .relations
         .iter()
         .flat_map(|r| r.members.iter())
         .filter(|m| m.r#type == "way")
         .map(|m| m.r#ref)
         .collect();
-    let mut ways_map: HashMap<u64, Arc<ProcessedWay>> = HashMap::new();
-    let mut seen_ways: FnvHashSet<u64> = FnvHashSet::default();
+    let mut ways_map: IdMap<Arc<ProcessedWay>> = IdMap::default();
+    let mut seen_ways: IdSet = IdSet::default();
     // Outer ways tagged like the relation that draws them less its holes.
-    let mut repeated_outers: FnvHashSet<u64> = FnvHashSet::default();
+    let mut repeated_outers: IdSet = IdSet::default();
 
     let mut processed_elements: Vec<ProcessedElement> = Vec::new();
     // In a piece, what building entries replace, uncut, for the job's single-run view of it.
@@ -1444,7 +1459,7 @@ pub fn parse_osm_data(
 
     // Surface lots as mapped and the parking aisles, unclipped: a lot is laid out from the
     // whole of it, so every piece of a One World draws its rows alike.
-    let mut lot_ways: HashMap<u64, Vec<ProcessedNode>> = HashMap::new();
+    let mut lot_ways: IdMap<Vec<ProcessedNode>> = IdMap::default();
     let mut lot_aisles: Vec<ProcessedWay> = Vec::new();
 
     // Second pass: process ways and clip them to bbox
@@ -1597,7 +1612,7 @@ pub fn parse_osm_data(
     drop(nodes_map);
 
     // Third pass: process relations and clip member ways
-    let mut seen_relations: HashSet<u64> = HashSet::new();
+    let mut seen_relations: IdSet = IdSet::default();
     for element in data.relations {
         if !seen_relations.insert(element.id) {
             continue;
@@ -1893,7 +1908,7 @@ fn suppress_outlines<E: Borrow<OsmElement>>(
         compute_outline_suppression(relations, ways, nodes, part_groups, relation_parts);
     // Ways owned by a type=building relation are handled above; the spatial pass must
     // not re-judge them against unrelated parts that merely fall inside their footprint.
-    let relation_ways: HashSet<u64> = elements(relations)
+    let relation_ways: IdSet = elements(relations)
         .filter(|r| {
             r.tags
                 .as_ref()
@@ -2338,7 +2353,7 @@ fn mark_grounds_area(
 pub(crate) struct PartInheritance<'a> {
     part_groups: &'a PartGroups,
     relation_parts: &'a RelationPartGroups,
-    groups: HashMap<u64, Inherited>,
+    groups: IdMap<Inherited>,
 }
 
 impl<'a> PartInheritance<'a> {
@@ -2348,12 +2363,12 @@ impl<'a> PartInheritance<'a> {
         part_groups: &'a PartGroups,
         relation_parts: &'a RelationPartGroups,
     ) -> Self {
-        let keys: HashSet<u64> = part_groups
+        let keys: IdSet = part_groups
             .values()
             .chain(relation_parts.values())
             .map(|&s| group_key(s))
             .collect();
-        let mut sources: HashMap<u64, Vec<&HashMap<String, String>>> = HashMap::new();
+        let mut sources: IdMap<Vec<&HashMap<String, String>>> = IdMap::default();
         if !keys.is_empty() {
             let outline_role = |m: &OsmMember| {
                 let role = m.role.trim();
@@ -2361,11 +2376,11 @@ impl<'a> PartInheritance<'a> {
             };
             // A building relation's tags come first, then its outline's, then those of the
             // multipolygon building an outline ring bounds.
-            let mut outline_of: HashMap<u64, Vec<u64>> = HashMap::new();
+            let mut outline_of: IdMap<Vec<u64>> = IdMap::default();
             // Each relation's outline ways, in member order.
             let mut outlines: Vec<(u64, u64)> = Vec::new();
-            let mut ring_owner: HashMap<u64, &HashMap<String, String>> = HashMap::new();
-            let mut multipolygons: HashMap<u64, &HashMap<String, String>> = HashMap::new();
+            let mut ring_owner: IdMap<&HashMap<String, String>> = IdMap::default();
+            let mut multipolygons: IdMap<&HashMap<String, String>> = IdMap::default();
             for rel in relations {
                 let Some(tags) = &rel.tags else { continue };
                 if tags.get("type").map(String::as_str) == Some("multipolygon")
@@ -2454,7 +2469,7 @@ fn compute_outline_suppression<E: Borrow<OsmElement>>(
 ) -> OutlineSuppression {
     let is_outline = |r: &str| r.eq_ignore_ascii_case("outline") || r.eq_ignore_ascii_case("outer");
 
-    let mut needed_ways: HashSet<u64> = HashSet::new();
+    let mut needed_ways: IdSet = IdSet::default();
     for rel in elements(relations) {
         let Some(tags) = &rel.tags else { continue };
         if tags.get("type").map(|t| t.as_str()) != Some("building") {
@@ -2473,13 +2488,13 @@ fn compute_outline_suppression<E: Borrow<OsmElement>>(
 
     // Single pass over member ways: geometry (way_nodes) plus style hint (way_hint,
     // so the group seed carries the building's decision).
-    let mut way_nodes: HashMap<u64, &Vec<u64>> = HashMap::new();
-    let mut way_hint: HashMap<u64, StyleHint> = HashMap::new();
-    let mut way_year: HashMap<u64, i32> = HashMap::new();
-    let mut way_ground: HashMap<u64, bool> = HashMap::new();
-    let mut housing_ways: HashSet<u64> = HashSet::new();
-    let mut tagged_parts: HashSet<u64> = HashSet::new();
-    let mut way_height: HashMap<u64, f64> = HashMap::new();
+    let mut way_nodes: IdMap<&Vec<u64>> = IdMap::default();
+    let mut way_hint: IdMap<StyleHint> = IdMap::default();
+    let mut way_year: IdMap<i32> = IdMap::default();
+    let mut way_ground: IdMap<bool> = IdMap::default();
+    let mut housing_ways: IdSet = IdSet::default();
+    let mut tagged_parts: IdSet = IdSet::default();
+    let mut way_height: IdMap<f64> = IdMap::default();
     for w in elements(ways).filter(|w| needed_ways.contains(&w.id)) {
         if let Some(ns) = w.nodes.as_ref() {
             way_nodes.insert(w.id, ns);
@@ -2503,11 +2518,11 @@ fn compute_outline_suppression<E: Borrow<OsmElement>>(
             }
         }
     }
-    let mut needed_nodes: HashSet<u64> = HashSet::new();
+    let mut needed_nodes: IdSet = IdSet::default();
     for ns in way_nodes.values() {
         needed_nodes.extend(ns.iter().copied());
     }
-    let node_ll: HashMap<u64, (f64, f64)> = elements(nodes)
+    let node_ll: IdMap<(f64, f64)> = elements(nodes)
         .filter(|n| needed_nodes.contains(&n.id))
         .filter_map(|n| Some((n.id, (n.lat?, n.lon?))))
         .collect();
@@ -2525,9 +2540,9 @@ fn compute_outline_suppression<E: Borrow<OsmElement>>(
     // A building relation may give as its outline the outer ring of a multipolygon building,
     // and that multipolygon carries the building's tags: Philadelphia City Hall's listing and
     // type sit on it, not on the relation of its parts.
-    let mut ring_owner: HashMap<u64, &HashMap<String, String>> = HashMap::new();
+    let mut ring_owner: IdMap<&HashMap<String, String>> = IdMap::default();
     // So may a multipolygon building given as the outline itself.
-    let mut multipolygons: HashMap<u64, &HashMap<String, String>> = HashMap::new();
+    let mut multipolygons: IdMap<&HashMap<String, String>> = IdMap::default();
     for rel in elements(relations) {
         let Some(tags) = &rel.tags else { continue };
         if tags.get("type").map(|t| t.as_str()) != Some("multipolygon")
@@ -2710,12 +2725,12 @@ fn suppress_ride_parts<E: Borrow<OsmElement>>(
         return;
     }
     // Only the rides' and parts' own nodes, not every node in the area.
-    let wanted: FnvHashSet<u64> = rides
+    let wanted: IdSet = rides
         .iter()
         .chain(&parts)
         .flat_map(|w| w.nodes.iter().flatten().copied())
         .collect();
-    let coords: FnvHashMap<u64, (f64, f64)> = elements(nodes)
+    let coords: IdMap<(f64, f64)> = elements(nodes)
         .filter(|n| wanted.contains(&n.id))
         .filter_map(|n| Some((n.id, (n.lat?, n.lon?))))
         .collect();
@@ -2771,7 +2786,7 @@ pub(crate) fn point_in_ring(lat: f64, lon: f64, r: &[(f64, f64)]) -> bool {
 /// nodes lack coordinates, are dropped (degenerate geometry is skipped, never panics).
 pub(crate) fn stitch_rings(
     segments: Vec<Vec<u64>>,
-    node_ll: &HashMap<u64, (f64, f64)>,
+    node_ll: &IdMap<(f64, f64)>,
 ) -> Vec<Vec<(f64, f64)>> {
     let mut open: Vec<Vec<u64>> = segments.into_iter().filter(|s| s.len() >= 2).collect();
     let mut rings: Vec<Vec<(f64, f64)>> = Vec::new();
@@ -2831,7 +2846,7 @@ pub(crate) fn stitch_rings(
 fn compute_spatial_part_suppression<E: Borrow<OsmElement>>(
     ways: &[E],
     nodes: &[E],
-    relation_ways: &HashSet<u64>,
+    relation_ways: &IdSet,
     part_group: &mut PartGroups,
 ) -> OutlineSuppression {
     spatial_part_suppression(
@@ -2851,7 +2866,7 @@ fn spatial_part_suppression<E: Borrow<OsmElement>>(
     ways: &[E],
     nodes: &[E],
     relations: &[E],
-    relation_ways: &HashSet<u64>,
+    relation_ways: &IdSet,
     part_group: &mut PartGroups,
     relation_parts: &mut RelationPartGroups,
 ) -> OutlineSuppression {
@@ -2859,7 +2874,7 @@ fn spatial_part_suppression<E: Borrow<OsmElement>>(
         tags.get("building:part")
             .is_some_and(|v| !v.eq_ignore_ascii_case("no"))
     };
-    let listed: HashSet<u64> = elements(relations)
+    let listed: IdSet = elements(relations)
         .filter(|r| {
             r.tags
                 .as_ref()
@@ -2899,21 +2914,21 @@ fn spatial_part_suppression<E: Borrow<OsmElement>>(
             })
         })
         .collect();
-    let member_ways: HashSet<u64> = part_relations
+    let member_ways: IdSet = part_relations
         .iter()
         .flat_map(|(_, ws, _, _)| ws.iter().copied())
         .collect();
-    let mut member_nodes: HashMap<u64, &Vec<u64>> = HashMap::new();
+    let mut member_nodes: IdMap<&Vec<u64>> = IdMap::default();
 
     // split building ways into candidate outlines and parts
     let mut outline_ids: Vec<u64> = Vec::new();
     let mut part_ids: Vec<u64> = Vec::new();
-    let mut way_nodes: HashMap<u64, &Vec<u64>> = HashMap::new();
-    let mut way_hint: HashMap<u64, StyleHint> = HashMap::new();
-    let mut way_year: HashMap<u64, i32> = HashMap::new();
-    let mut way_ground: HashMap<u64, bool> = HashMap::new();
-    let mut housing_outlines: HashSet<u64> = HashSet::new();
-    let mut needed_nodes: HashSet<u64> = HashSet::new();
+    let mut way_nodes: IdMap<&Vec<u64>> = IdMap::default();
+    let mut way_hint: IdMap<StyleHint> = IdMap::default();
+    let mut way_year: IdMap<i32> = IdMap::default();
+    let mut way_ground: IdMap<bool> = IdMap::default();
+    let mut housing_outlines: IdSet = IdSet::default();
+    let mut needed_nodes: IdSet = IdSet::default();
     for w in elements(ways) {
         if let Some(ns) = w.nodes.as_ref().filter(|_| member_ways.contains(&w.id)) {
             member_nodes.insert(w.id, ns);
@@ -2951,7 +2966,7 @@ fn spatial_part_suppression<E: Borrow<OsmElement>>(
         return HashSet::new();
     }
 
-    let node_ll: HashMap<u64, (f64, f64)> = elements(nodes)
+    let node_ll: IdMap<(f64, f64)> = elements(nodes)
         .filter(|n| needed_nodes.contains(&n.id))
         .filter_map(|n| Some((n.id, (n.lat?, n.lon?))))
         .collect();
@@ -3172,7 +3187,7 @@ fn spatial_relation_part_suppression<E: Borrow<OsmElement>>(
 
     // Resolve only the geometry we need: the outer member ways of every building /
     // building:part relation, plus the nodes those ways reference.
-    let mut needed_ways: HashSet<u64> = HashSet::new();
+    let mut needed_ways: IdSet = IdSet::default();
     for rel in elements(relations) {
         let Some(tags) = &rel.tags else { continue };
         if !is_renderable(tags) || !(tags.contains_key("building") || is_part(tags)) {
@@ -3201,8 +3216,8 @@ fn spatial_relation_part_suppression<E: Borrow<OsmElement>>(
         })
         .collect();
 
-    let mut way_nodes: HashMap<u64, &Vec<u64>> = HashMap::new();
-    let mut needed_nodes: HashSet<u64> = HashSet::new();
+    let mut way_nodes: IdMap<&Vec<u64>> = IdMap::default();
+    let mut needed_nodes: IdSet = IdSet::default();
     for w in elements(ways).filter(|w| needed_ways.contains(&w.id)) {
         if let Some(ns) = w.nodes.as_ref() {
             way_nodes.insert(w.id, ns);
@@ -3214,7 +3229,7 @@ fn spatial_relation_part_suppression<E: Borrow<OsmElement>>(
             needed_nodes.extend(ns.iter().copied());
         }
     }
-    let node_ll: HashMap<u64, (f64, f64)> = elements(nodes)
+    let node_ll: IdMap<(f64, f64)> = elements(nodes)
         .filter(|n| needed_nodes.contains(&n.id))
         .filter_map(|n| Some((n.id, (n.lat?, n.lon?))))
         .collect();
@@ -3256,7 +3271,7 @@ fn spatial_relation_part_suppression<E: Borrow<OsmElement>>(
     }
 
     // The membership pass already judged the part relations a type=building relation lists.
-    let listed_parts: HashSet<u64> = elements(relations)
+    let listed_parts: IdSet = elements(relations)
         .filter(|r| {
             r.tags
                 .as_ref()
@@ -3479,8 +3494,8 @@ fn lower_outlines_under_parts(
     relations: &[OsmElement],
     suppressed: &OutlineSuppression,
     part_groups: &PartGroups,
-) -> HashMap<u64, String> {
-    let mut tops = HashMap::new();
+) -> IdMap<String> {
+    let mut tops = IdMap::default();
     use crate::element_processing::buildings::is_underground_building;
     let mut outline_ids: Vec<usize> = Vec::new();
     let mut part_ids: Vec<usize> = Vec::new();
@@ -3505,12 +3520,12 @@ fn lower_outlines_under_parts(
     if outline_ids.is_empty() || part_ids.is_empty() {
         return tops;
     }
-    let wanted: HashSet<u64> = outline_ids
+    let wanted: IdSet = outline_ids
         .iter()
         .chain(&part_ids)
         .flat_map(|&i| ways[i].nodes.iter().flatten().copied())
         .collect();
-    let node_ll: HashMap<u64, (f64, f64)> = nodes
+    let node_ll: IdMap<(f64, f64)> = nodes
         .iter()
         .filter(|n| wanted.contains(&n.id))
         .filter_map(|n| Some((n.id, (n.lat?, n.lon?))))
@@ -3525,8 +3540,8 @@ fn lower_outlines_under_parts(
     };
     let mut outlines: HashMap<usize, (Vec<(f64, f64)>, f64)> = HashMap::new();
     // The outlines a part's group stands for: its way, or a building relation's outlines.
-    let mut by_group: HashMap<u64, Vec<usize>> = HashMap::new();
-    let mut by_id: HashMap<u64, usize> = HashMap::new();
+    let mut by_group: IdMap<Vec<usize>> = IdMap::default();
+    let mut by_id: IdMap<usize> = IdMap::default();
     for &i in &outline_ids {
         let r = ring(i);
         let area = ring_area(&r);
@@ -3725,7 +3740,7 @@ fn is_filled_area_relation(tags: &HashMap<String, String>) -> bool {
 /// Anything else, like a stray line, stays out, as it did before blank roles were read.
 fn member_roles(
     members: &[OsmMember],
-    ways_map: &HashMap<u64, Arc<ProcessedWay>>,
+    ways_map: &IdMap<Arc<ProcessedWay>>,
     building_type: bool,
     building: bool,
 ) -> Vec<Option<ProcessedMemberRole>> {
@@ -3757,8 +3772,8 @@ fn member_roles(
         .collect();
 
     // Open pieces: end node degrees, and which explicit roles end at each node.
-    let mut degree: FnvHashMap<u64, usize> = FnvHashMap::default();
-    let mut role_at: FnvHashMap<u64, Vec<ProcessedMemberRole>> = FnvHashMap::default();
+    let mut degree: IdMap<usize> = IdMap::default();
+    let mut role_at: IdMap<Vec<ProcessedMemberRole>> = IdMap::default();
     for &i in &candidates {
         let w = way(i).unwrap();
         if is_closed_way(w) {
@@ -3852,7 +3867,7 @@ fn repeating_outers<'a>(
     raw: &'a [OsmMember],
     roles: &'a [Option<ProcessedMemberRole>],
     members: &[ProcessedMember],
-    ways_map: &'a HashMap<u64, Arc<ProcessedWay>>,
+    ways_map: &'a IdMap<Arc<ProcessedWay>>,
 ) -> impl Iterator<Item = u64> + 'a {
     let holed = members.iter().any(|m| m.role == ProcessedMemberRole::Inner)
         && crate::element_processing::RelationArea::of(tags)
@@ -3920,7 +3935,7 @@ fn assemble_area_rings(
     relation_id: u64,
     members: &[OsmMember],
     roles: &[Option<ProcessedMemberRole>],
-    ways_map: &HashMap<u64, Arc<ProcessedWay>>,
+    ways_map: &IdMap<Arc<ProcessedWay>>,
     clip_bbox: &XZBBox,
     touches_world: impl Fn(&[ProcessedNode]) -> bool,
     field: bool,
@@ -3988,7 +4003,7 @@ fn whole_area_rings(
     relation_id: u64,
     members: &[OsmMember],
     roles: &[Option<ProcessedMemberRole>],
-    ways_map: &HashMap<u64, Arc<ProcessedWay>>,
+    ways_map: &IdMap<Arc<ProcessedWay>>,
 ) -> Vec<ProcessedMember> {
     let (x0, z0, x1, z1) = members
         .iter()
@@ -4021,7 +4036,7 @@ fn whole_area_rings(
 fn model_outline(
     members: &[OsmMember],
     roles: &[Option<ProcessedMemberRole>],
-    ways_map: &HashMap<u64, Arc<ProcessedWay>>,
+    ways_map: &IdMap<Arc<ProcessedWay>>,
 ) -> Option<(String, String)> {
     let ways = |wanted: ProcessedMemberRole| {
         members
@@ -4045,7 +4060,7 @@ fn model_parts(
     let replaced = |e: &&OsmElement| e.tags.as_ref().is_some_and(crate::models_3d::may_replace);
     let of_relation = |id: u64| group_key(RELATION_SEED_BIT | id);
     // The landmarks each group of parts belongs to, and those a way or relation outlines.
-    let mut groups: HashMap<u64, HashSet<String>> = HashMap::new();
+    let mut groups: IdMap<HashSet<String>> = IdMap::default();
     let mut outlines: HashMap<(&str, u64), HashSet<String>> = HashMap::new();
     let outer = |m: &&OsmMember| {
         ["outline", "outer"]
@@ -4424,7 +4439,7 @@ mod outline_suppression_tests {
         let s = compute_spatial_part_suppression(
             &ways,
             &nodes,
-            &HashSet::new(),
+            &IdSet::default(),
             &mut PartGroups::new(),
         );
         assert!(s.contains(&("way", 100)));
@@ -4441,7 +4456,7 @@ mod outline_suppression_tests {
         let s = compute_spatial_part_suppression(
             &ways,
             &nodes,
-            &HashSet::new(),
+            &IdSet::default(),
             &mut PartGroups::new(),
         );
         assert!(!s.contains(&("way", 100)));
@@ -4458,7 +4473,7 @@ mod outline_suppression_tests {
             tagged(p, "building:part", "yes"),
         ];
         let nodes: Vec<OsmElement> = on.into_iter().chain(pn).collect();
-        let relation_ways = HashSet::from([100u64]);
+        let relation_ways = IdSet::from_iter([100]);
         let s =
             compute_spatial_part_suppression(&ways, &nodes, &relation_ways, &mut PartGroups::new());
         assert!(!s.contains(&("way", 100)));
@@ -4479,7 +4494,7 @@ mod outline_suppression_tests {
         let s = compute_spatial_part_suppression(
             &ways,
             &nodes,
-            &HashSet::new(),
+            &IdSet::default(),
             &mut PartGroups::new(),
         );
         assert!(!s.contains(&("way", 100)));
@@ -4498,7 +4513,7 @@ mod outline_suppression_tests {
         let s = compute_spatial_part_suppression(
             &ways,
             &nodes,
-            &HashSet::new(),
+            &IdSet::default(),
             &mut PartGroups::new(),
         );
         assert!(!s.contains(&("way", 100)));
@@ -4510,7 +4525,7 @@ mod outline_suppression_tests {
         let (o, on) = square_way(100, 1000, 1.0);
         let ways = [tagged(o, "building", "commercial")];
         let s =
-            compute_spatial_part_suppression(&ways, &on, &HashSet::new(), &mut PartGroups::new());
+            compute_spatial_part_suppression(&ways, &on, &IdSet::default(), &mut PartGroups::new());
         assert!(s.is_empty());
     }
 
@@ -4525,7 +4540,7 @@ mod outline_suppression_tests {
         ];
         let nodes: Vec<OsmElement> = on.into_iter().chain(pn).collect();
         let mut groups = PartGroups::new();
-        compute_spatial_part_suppression(&ways, &nodes, &HashSet::new(), &mut groups);
+        compute_spatial_part_suppression(&ways, &nodes, &IdSet::default(), &mut groups);
         assert_eq!(groups.get(&200), Some(&100));
     }
 
@@ -4542,7 +4557,7 @@ mod outline_suppression_tests {
         let ways = [outline, tagged(p, "building:part", "yes")];
         let nodes: Vec<OsmElement> = on.into_iter().chain(pn).collect();
         let mut groups = PartGroups::new();
-        compute_spatial_part_suppression(&ways, &nodes, &HashSet::new(), &mut groups);
+        compute_spatial_part_suppression(&ways, &nodes, &IdSet::default(), &mut groups);
         let seed = groups[&200];
         assert_eq!(year_from_seed(seed), Some(1962));
         assert_eq!(group_key(seed), 100);
@@ -4563,7 +4578,7 @@ mod outline_suppression_tests {
         let ways = [outline, tagged(p, "building:part", "tower")];
         let nodes: Vec<OsmElement> = on.into_iter().chain(pn).collect();
         let mut groups = PartGroups::new();
-        compute_spatial_part_suppression(&ways, &nodes, &HashSet::new(), &mut groups);
+        compute_spatial_part_suppression(&ways, &nodes, &IdSet::default(), &mut groups);
         let seed = groups[&200];
         assert_eq!(year_from_seed(seed), None);
         assert_eq!(style_hint_from_seed(seed), StyleHint::Masonry);
@@ -4601,7 +4616,7 @@ mod outline_suppression_tests {
         let mut ways = vec![outline, tagged(p, "building:part", "yes"), own];
         let nodes: Vec<OsmElement> = on.into_iter().chain(pn).chain(qn).collect();
         let mut groups = PartGroups::new();
-        compute_spatial_part_suppression(&ways, &nodes, &HashSet::new(), &mut groups);
+        compute_spatial_part_suppression(&ways, &nodes, &IdSet::default(), &mut groups);
         inherit(&mut ways, &groups);
         let part = ways[1].tags.as_ref().unwrap();
         assert_eq!(
@@ -4656,7 +4671,7 @@ mod outline_suppression_tests {
             }
             let mut ways = vec![outline, tagged(p.clone(), "building:part", "yes")];
             let mut groups = PartGroups::new();
-            compute_spatial_part_suppression(&ways, &nodes, &HashSet::new(), &mut groups);
+            compute_spatial_part_suppression(&ways, &nodes, &IdSet::default(), &mut groups);
             inherit(&mut ways, &groups);
             let part = ways[1].tags.as_ref().unwrap();
             for (k, v) in facade {
@@ -4691,7 +4706,7 @@ mod outline_suppression_tests {
         let mut ways = vec![outline, part, own];
         let nodes: Vec<OsmElement> = on.into_iter().chain(pn).chain(qn).collect();
         let mut groups = PartGroups::new();
-        compute_spatial_part_suppression(&ways, &nodes, &HashSet::new(), &mut groups);
+        compute_spatial_part_suppression(&ways, &nodes, &IdSet::default(), &mut groups);
         inherit(&mut ways, &groups);
         let colour = |i: usize| {
             ways[i]
@@ -4717,7 +4732,7 @@ mod outline_suppression_tests {
         ];
         let nodes: Vec<OsmElement> = on.into_iter().chain(pn).collect();
         let mut groups = PartGroups::new();
-        compute_spatial_part_suppression(&ways, &nodes, &HashSet::new(), &mut groups);
+        compute_spatial_part_suppression(&ways, &nodes, &IdSet::default(), &mut groups);
         let seed = groups[&200];
         assert!(residential_group_from_seed(seed));
         assert_eq!(seed_without_hint(seed), 100);
@@ -5049,7 +5064,7 @@ mod outline_suppression_tests {
             &ways,
             &nodes,
             &relations,
-            &HashSet::new(),
+            &IdSet::default(),
             &mut PartGroups::new(),
             &mut groups,
         );
