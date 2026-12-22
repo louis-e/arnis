@@ -409,7 +409,6 @@ fn north_portal(m: &mut Model) {
     };
     let pilasters = [51, 52, 55, 56, 64, 65, 68, 69];
     wing(m, r, &pilasters, Storeys::Three);
-    // The tall arched opening in the middle bay, two doors under its glass.
     arched_window(m, &r, 58, 62, 1, 15);
     for along in 58..=62 {
         m.put(&r, along, -1, 0, stair(MOULDING, r.out.back()));
@@ -432,8 +431,7 @@ fn north_portal(m: &mut Model) {
     pediment(m, &r, 50, 70, -1, 2);
 }
 
-/// A triangular pediment on the cornice along `r` from `lo` to `hi`, rising half a block a cell,
-/// from depth `d` back to `back`: a raking cornice round a field two blocks deep, and the roof.
+/// A pediment on the cornice along `r`, its field sunk two blocks, and the roof back to `back`.
 fn pediment(m: &mut Model, r: &Run, lo: i32, hi: i32, d: i32, back: i32) {
     let (left, right) = along_dirs(r);
     for k in 0..=(hi - lo) / 4 {
@@ -566,8 +564,7 @@ fn pavilion(m: &mut Model, east: bool) {
     tower(m, span(18, 32), (4, 18));
 }
 
-/// A giant column a block proud of the face, on its own pedestal, the entablature breaking
-/// forward over it.
+/// A giant column a block proud of the face, the entablature breaking forward over it.
 fn engaged(m: &mut Model, r: &Run, along: i32) {
     for y in 0..CORNICE {
         m.put(r, along, -1, y, ASHLAR);
@@ -637,7 +634,6 @@ fn tower(m: &mut Model, xs: (i32, i32), zs: (i32, i32)) {
         let (left, right) = along_dirs(r);
         for along in r.from..=r.to {
             let i = along - r.from;
-            // Cornice and parapet.
             m.put(r, along, -1, top, hung(MOULDING, r.out.back()));
             m.put(r, along, -1, top + 1, Part::Slab(LIP, false));
             m.put(r, along, 0, top + 1, ASHLAR);
@@ -645,7 +641,6 @@ fn tower(m: &mut Model, xs: (i32, i32), zs: (i32, i32)) {
             if i == 0 || i == n || i == n / 2 {
                 m.put(r, along, 0, top + 3, Part::Slab(LIP, false));
             }
-            // Three round-headed windows a side, glazed a block back.
             if (2..n - 1).contains(&i) && i % 4 != 1 {
                 for y in 31..=35 {
                     m.clear(r, along, 0, y);
@@ -684,7 +679,6 @@ fn tower(m: &mut Model, xs: (i32, i32), zs: (i32, i32)) {
     for y in top + 3..=top + 11 {
         m.g.set((xs.0 + xs.1) / 2, y, (zs.0 + zs.1) / 2, POLE);
     }
-    // A way in from the roof terrace.
     for x in (xs.0 + xs.1) / 2 - 1..=(xs.0 + xs.1) / 2 + 1 {
         for z in zs.1 - 1..=zs.1 + 1 {
             for y in 30..=32 {
@@ -765,7 +759,7 @@ fn skylights(m: &mut Model) {
         (20, 32, 22, 48),
         (88, 100, 22, 48),
     ];
-    // Raised a storey over the deck, so they show above the balustrade as they do.
+    // Raised a storey over the deck, so they show above the parapet as they do.
     for (x0, x1, z0, z1) in lights {
         for x in x0..=x1 {
             for z in z0..=z1 {
@@ -838,8 +832,6 @@ fn west_portico(m: &mut Model) {
             }
         }
     }
-    // Back wall: three tall glazed bays between the inner columns, doors under them, and carved
-    // panels either side.
     for z in 53..=68 {
         for y in SOCLE + 1..ARCHITRAVE {
             let bay = (61..=64).contains(&z) || z >= 67;
@@ -869,7 +861,6 @@ fn west_portico(m: &mut Model) {
             m.g.set(x, ARCHITRAVE - 1, z, ASHLAR);
         }
     }
-    // Entablature with the sunk band of the inscription, then the pediment and the roof behind it.
     for x in 8..=17 {
         for z in 53..=68 {
             m.g.set(x, ARCHITRAVE, z, ASHLAR);
@@ -933,7 +924,8 @@ fn west_portico(m: &mut Model) {
                 m.g.set(x, 35, z, ASHLAR);
             } else {
                 m.g.clear(x, DECK_Y, z);
-                m.g.set(x, 35, z, b(SKYLIGHT));
+                let beam = x % 4 == 2 || (68 - z) % 5 == 2;
+                m.g.set(x, 35, z, b(if beam { DECK } else { SKYLIGHT }));
             }
         }
     }
@@ -1073,8 +1065,7 @@ fn restaurant(m: &mut Model) {
     }
 }
 
-/// Plan cells inside the outer walls, two blocks thick, and the courtyard's one, folded over the
-/// mirror axis.
+/// Cells inside the outer walls, two blocks thick, and the courtyard's, one block.
 fn indoors(x: i32, z: i32) -> bool {
     let fold = |z: i32| z.min(MIRROR_SUM - z);
     let round =
@@ -1231,7 +1222,6 @@ fn stairs(m: &mut Model) {
                 }
             }
         }
-        // The rail over the foot of the flight.
         let foot = row((climb - 4).max(1))
             + if climb > 4 {
                 0
@@ -1244,7 +1234,6 @@ fn stairs(m: &mut Model) {
             m.g.set(xx, next + 1, foot, RAILING);
         }
     }
-    // The glass house over the last flight.
     for x in 39..=42 {
         for z in 30..=39 {
             for y in DECK_Y + 1..=33 {
@@ -1301,8 +1290,7 @@ fn dome_height(d: f64) -> Option<f64> {
     (d <= DOME_R).then(|| f64::from(DOME_BASE) + DOME_H * (1.0 - (d / DOME_R).powi(2)).sqrt())
 }
 
-/// Foster's dome: a glass skin with its 24 ribs and its rings in grey steel, the open crown, two
-/// helical ramps inside, the mirror cone down the middle and the platform on top.
+/// Foster's dome: glass between grey ribs and rings, two ramps and the mirror cone inside.
 fn dome(m: &mut Model) {
     let inside = |x: f64, y: f64, z: f64| -> bool {
         let d = (x - DOME_X).hypot(z - DOME_Z);
@@ -1498,6 +1486,49 @@ mod tests {
         };
         assert_eq!(doors(17, SOCLE + 1), 6, "the portico's three double doors");
         assert_eq!(doors(110, 1), 2, "the east portal");
+        let pair = |x: i32, z: i32| {
+            cells.get(&(x, 1, z)) == Some(&DARK_OAK_DOOR_LOWER)
+                && cells.get(&(x, 2, z)) == Some(&DARK_OAK_DOOR_UPPER)
+        };
+        let south = |z: i32| MIRROR_SUM - z + SHIFT_Z;
+        for z in [5 + SHIFT_Z, south(5)] {
+            assert!(pair(59, z) && pair(61, z), "north and south portals");
+        }
+        assert!(
+            pair(45, 34 + SHIFT_Z) && pair(45, south(34)),
+            "the courtyards"
+        );
+    }
+
+    #[test]
+    fn the_inscription_is_a_sunk_band() {
+        let model = build();
+        let has = |x: i32, y: i32, z: i32| {
+            let at = (x as i16, y as i16, (z + SHIFT_Z) as i16);
+            model.voxels.iter().any(|v| (v.0, v.1, v.2) == at)
+        };
+        let y = ARCHITRAVE + 1;
+        for z in [60, 68, 69, MIRROR_SUM - 60] {
+            assert!(!has(8, y, z) && has(9, y, z), "{z}");
+            assert!(has(8, y - 1, z) && has(8, y + 1, z), "{z}");
+        }
+        assert!(has(8, y, 59) && has(8, y, MIRROR_SUM - 59));
+    }
+
+    #[test]
+    fn a_pole_stands_on_every_tower() {
+        let model = build();
+        let mut poles = std::collections::BTreeMap::new();
+        for v in &model.voxels {
+            if model.palette[v.3 as usize].block == IRON_BARS {
+                poles.entry((v.0, v.2)).or_insert_with(Vec::new).push(v.1);
+            }
+        }
+        assert_eq!(poles.len(), 4);
+        for (at, mut layers) in poles {
+            layers.sort_unstable();
+            assert_eq!(layers, (40..=48).collect::<Vec<i16>>(), "{at:?}");
+        }
     }
 
     #[test]

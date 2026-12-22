@@ -284,8 +284,7 @@ pub(super) fn finish(grid: &Grid) -> PalettizedSchematic {
     }
 }
 
-/// Every level a visitor gets to on foot from `start` without a jump, in half blocks, over a
-/// plain as high as layer `ground`.
+/// Levels, in half blocks, reached on foot without a jump; corner stairs count as straight ones.
 #[cfg(test)]
 pub(super) fn on_foot(
     model: &PalettizedSchematic,
@@ -293,19 +292,28 @@ pub(super) fn on_foot(
     start: (i32, i32, i32),
 ) -> std::collections::HashSet<(i32, i32, i32)> {
     use std::collections::HashSet;
-    let (mut solid, mut steps, mut drawn) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let (mut solid, mut drawn) = (HashSet::new(), HashSet::new());
+    // The upper level of a stair block and the side its tall back is on.
+    let mut steps = std::collections::HashMap::new();
     for v in &model.voxels {
         let part = &model.palette[v.3 as usize];
         let name = part.block.name();
-        let top = matches!(part.properties.as_deref(), Some(fastnbt::Value::Compound(p))
-            if p.values().any(|v| matches!(v, fastnbt::Value::String(s) if s == "top")));
+        let state = |key: &str| match part.properties.as_deref() {
+            Some(fastnbt::Value::Compound(p)) => match p.get(key) {
+                Some(fastnbt::Value::String(v)) => v.as_str(),
+                _ => "",
+            },
+            _ => "",
+        };
+        let top = state("type") == "top" || state("half") == "top";
         let (x, y, z) = (i32::from(v.0), 2 * i32::from(v.1), i32::from(v.2));
         let halves = match name {
             "light" | "dark_oak_door" => 0..0,
             _ if name.ends_with("_slab") && top => 1..2,
             _ if name.ends_with("_slab") => 0..1,
             _ if name.ends_with("_stairs") && !top => {
-                steps.insert((x, y + 2, z));
+                let back = Dir::ALL.into_iter().find(|d| d.name() == state("facing"));
+                steps.insert((x, y + 2, z), back.expect("stairs face a side"));
                 0..1
             }
             _ if name.ends_with("_pane") || name.ends_with("_wall") => 0..3,
@@ -318,20 +326,39 @@ pub(super) fn on_foot(
         h < 0 || h < 2 * ground && !drawn.contains(&(x, z)) || solid.contains(&(x, h, z))
     };
     let free = |x: i32, h: i32, z: i32| (h..h + 4).all(|h| !filled(x, h, z));
+    // A stair is left and entered low at its foot and high at its back.
+    let meets = |(x, h, z): (i32, i32, i32), side: Dir| match (
+        steps.get(&(x, h, z)),
+        steps.get(&(x, h + 1, z)),
+    ) {
+        (Some(&back), _) => side != back.back(),
+        (_, Some(&back)) => side != back,
+        _ => true,
+    };
     let mut seen = HashSet::from([start]);
     let mut stack = vec![start];
-    while let Some((x, h, z)) = stack.pop() {
-        for (dx, dz) in Dir::ALL.map(Dir::step) {
+    while let Some(at @ (x, h, z)) = stack.pop() {
+        let mut reach = Vec::new();
+        for d in Dir::ALL {
+            let (dx, dz) = d.step();
             for up in -2..=1 {
                 let to = (x + dx, h + up, z + dz);
-                let stands = filled(to.0, to.1 - 1, to.2) || steps.contains(&to);
+                let stands = filled(to.0, to.1 - 1, to.2) || steps.contains_key(&to);
                 let near = (0..=model.width).contains(&to.0) && (0..=model.length).contains(&to.2);
                 let room = free(x, h.max(to.1), z) && free(to.0, h.max(to.1), to.2);
-                if near && stands && room && seen.insert(to) {
-                    stack.push(to);
+                if near && stands && room && meets(at, d) && meets(to, d.back()) {
+                    reach.push(to);
                 }
             }
         }
+        // Up or down within one stair block.
+        if steps.contains_key(&(x, h + 1, z)) && free(x, h + 1, z) {
+            reach.push((x, h + 1, z));
+        }
+        if steps.contains_key(&at) {
+            reach.push((x, h - 1, z));
+        }
+        stack.extend(reach.into_iter().filter(|&to| seen.insert(to)));
     }
     seen
 }
