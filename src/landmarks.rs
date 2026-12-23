@@ -61,8 +61,9 @@ struct RunDrawing {
     columns: Vec<u64>,
     /// Whether it holds a block beyond the generator's table.
     beyond_table: bool,
-    /// Its layer that stands on the ground.
+    /// Its layer that stands on the ground, and the highest that holds a block.
     ground_y: i32,
+    top_y: i32,
 }
 
 /// Degrees to turn by, the files turned as one and which of them is meant.
@@ -1809,6 +1810,20 @@ fn is_replaceable(element: &ProcessedElement) -> bool {
     )
 }
 
+/// Whether an element stands on a roof: a raised barrier, a mast, an antenna or a chimney.
+pub(crate) fn stands_on_a_roof(tags: &HashMap<String, String>) -> bool {
+    let is = |key: &str| tags.contains_key(key);
+    if is("building") || is("building:part") {
+        return false;
+    }
+    let raised = || {
+        let metres = tags.get("min_height")?.trim_end_matches('m').trim();
+        metres.parse::<f64>().ok().filter(|m| *m > 0.0)
+    };
+    let kind = tags.get("man_made").map(String::as_str);
+    matches!(kind, Some("mast" | "antenna" | "chimney")) || (is("barrier") && raised().is_some())
+}
+
 /// `ProcessedElement::nodes` is empty for relations, so walk their members.
 fn centroid_xz(element: &ProcessedElement) -> Option<(i32, i32)> {
     let (mut sx, mut sz, mut n) = (0i64, 0i64, 0i64);
@@ -2340,33 +2355,79 @@ impl LandmarkPrescan {
         self.placements.iter().map(|p| p.base_y).collect()
     }
 
+    /// World columns holding a block of placement `p`, where that is a drawing.
+    fn drawn_cells(p: &LandmarkPlacement, args: &Args) -> Vec<(i32, i32)> {
+        let Source::Drawing { run, .. } = p.landmark.model else {
+            return Vec::new();
+        };
+        (0..run.size[2])
+            .flat_map(|z| (0..run.size[0]).map(move |x| (x, z)))
+            .filter(|&(x, z)| run.covers(x, z))
+            .map(|(x, z)| {
+                let (wx, wz) = to_world_xz(p, args, f64::from(x) + 0.5, f64::from(z) + 0.5);
+                (wx.floor() as i32, wz.floor() as i32)
+            })
+            .collect()
+    }
+
     /// Per placed drawing, every column holding a block of it and the block round them.
     pub fn drawn_masks(&self, args: &Args) -> Vec<CoordinateBitmap> {
-        let mut masks = Vec::new();
-        for p in &self.placements {
-            let Source::Drawing { run, .. } = p.landmark.model else {
-                continue;
+        let cells = self.placements.iter().map(|p| Self::drawn_cells(p, args));
+        cells.filter_map(|c| held_round(&c)).collect()
+    }
+
+    /// Per placement, a drawing's columns that also hold a wall of a building still `standing`.
+    pub fn neighbours_kept(
+        &self,
+        elements: &[ProcessedElement],
+        args: &Args,
+        standing: impl Fn(&(&'static str, u64)) -> bool,
+    ) -> Vec<HashSet<(i32, i32)>> {
+        use crate::models_3d::footprint::{walls_among, Bbox};
+        let kept_of = |p: &LandmarkPlacement| {
+            let drawn: HashSet<(i32, i32)> = Self::drawn_cells(p, args).into_iter().collect();
+            let mut kept = HashSet::new();
+            let (xs, zs) = (drawn.iter().map(|c| c.0), drawn.iter().map(|c| c.1));
+            let (Some(x0), Some(x1)) = (xs.clone().min(), xs.max()) else {
+                return kept;
             };
-            let cells: Vec<(i32, i32)> = (0..run.size[2])
-                .flat_map(|z| (0..run.size[0]).map(move |x| (x, z)))
-                .filter(|&(x, z)| run.covers(x, z))
-                .map(|(x, z)| {
-                    let (wx, wz) = to_world_xz(p, args, f64::from(x) + 0.5, f64::from(z) + 0.5);
-                    (wx.floor() as i32, wz.floor() as i32)
+            let (Some(z0), Some(z1)) = (zs.clone().min(), zs.max()) else {
+                return kept;
+            };
+            let near = |e: &ProcessedElement| {
+                Bbox::of(e).is_some_and(|b| {
+                    b.min_x <= x1 && b.max_x >= x0 && b.min_z <= z1 && b.max_z >= z0
                 })
-                .collect();
-            masks.extend(held_round(&cells));
-        }
-        masks
+            };
+            for e in elements {
+                let tags = e.tags();
+                if crate::models_3d::may_be_hidden(tags)
+                    && near(e)
+                    && standing(&(e.kind(), e.id()))
+                    && !crate::element_processing::buildings::is_underground_building(tags)
+                {
+                    kept.extend(walls_among(e, &drawn));
+                }
+            }
+            kept
+        };
+        self.placements.iter().map(kept_of).collect()
     }
 
     /// Stamp `indices` (ascending), after ground generation so terrain Y is final.
-    pub fn place(&self, editor: &mut WorldEditor, args: &Args, indices: &[usize]) {
+    /// `kept` is what `neighbours_kept` gave.
+    pub fn place(
+        &self,
+        editor: &mut WorldEditor,
+        args: &Args,
+        indices: &[usize],
+        kept: &[HashSet<(i32, i32)>],
+    ) {
         if indices.is_empty() || !editor.place_prop(crate::structures::Prop::Landmark) {
             return;
         }
         for &i in indices {
-            place_one(editor, args, &self.placements[i]);
+            place_beside(editor, args, &self.placements[i], kept.get(i));
         }
     }
 }
@@ -2390,6 +2451,10 @@ pub(crate) fn held_round(cells: &[(i32, i32)]) -> Option<CoordinateBitmap> {
 
 /// A building's drawing as its entry lists it.
 pub(crate) struct Drawing<'a> {
+    /// The entry's id, a building's Wikidata item where it has one.
+    pub id: &'a str,
+    /// Whether a downloaded 3D model may stand for an element.
+    pub modelled: &'a dyn Fn(&ProcessedElement) -> bool,
     pub name: &'a str,
     /// Said after the line that places it.
     pub credits: &'a str,
@@ -2427,7 +2492,11 @@ pub(crate) struct ReadyDrawing {
     origin: [i32; 3],
     world: (i32, i32),
     suppressed: HashSet<(&'static str, u64)>,
+    /// Elements whose downloaded 3D model is this building too.
+    models: HashSet<(&'static str, u64)>,
     levelled: bool,
+    /// Its top layers the world's ceiling cuts off.
+    pub cut: i32,
     /// The layer it stands on, where its job settled one.
     pub base: Option<i32>,
 }
@@ -2442,9 +2511,22 @@ pub(crate) fn takes_blocks_beyond_table(args: &Args) -> bool {
 pub(crate) const BEYOND_TABLE: &str =
     "it holds blocks only a Java world for the newest version can take";
 
-/// Most blocks a drawing spans along x, y and z, and most layers of it under the ground.
-pub(crate) const MAX_DRAWING_SIZE: [i32; 3] = [512, 384, 512];
+/// Most blocks a drawing spans along x, y and z: as high as the tall world from flat ground at Y -62.
+pub(crate) const MAX_DRAWING_SIZE: [i32; 3] = [
+    512,
+    crate::world_utils::TALL_DATAPACK_FULL_RANGE.1 + 62,
+    512,
+];
+/// Most layers of a drawing under the ground.
 pub(crate) const MAX_CELLAR: i32 = 8;
+/// Most layers the world's ceiling may cut off a drawing, and most percent of its height.
+const MOST_CUT: i32 = 16;
+const MOST_CUT_PERCENT: i32 = 5;
+
+/// Whether a drawing `height` blocks over the ground still goes in with `over` of them cut off.
+pub(crate) fn cut_allowed(over: i32, height: i32) -> bool {
+    over <= 0 || (over <= MOST_CUT && over * 100 <= height * MOST_CUT_PERCENT)
+}
 /// Most a drawing's file unpacks to, whatever its size.
 const MAX_UNPACKED: u64 = 32 * 1024 * 1024;
 /// Most bytes of placed drawings a process keeps; past it no further drawing is placed.
@@ -2459,8 +2541,8 @@ pub(crate) const MAX_LEVELLED_SPREAD: i32 = 16;
 /// Most footing columns the ground is read at.
 const FOOTING_SAMPLES: usize = 512;
 /// Percent of drawn columns that may lie past the building's box widened by `NEAR_BUILDING`.
-const MOST_BEYOND_PERCENT: usize = 15;
-const NEAR_BUILDING: i32 = 6;
+pub(crate) const MOST_BEYOND_PERCENT: usize = 15;
+pub(crate) const NEAR_BUILDING: i32 = 6;
 /// No drawn column lies farther from the building's box.
 pub(crate) const FAR_FROM_BUILDING: i32 = 24;
 
@@ -2562,6 +2644,7 @@ impl RunDrawing {
             columns: Vec::new(),
             beyond_table: false,
             ground_y,
+            top_y: 0,
         };
         let (parsed, _, beyond) = run.load(false)?;
         run.with_columns(&parsed, beyond)
@@ -2582,11 +2665,12 @@ impl RunDrawing {
             columns: Vec::new(),
             beyond_table: false,
             ground_y: origin[1],
+            top_y: 0,
         };
         Ok((run.with_columns(&parsed, beyond)?, origin))
     }
 
-    /// Notes the columns `parsed` draws and those it stands on.
+    /// Notes the columns `parsed` draws, those it stands on and how high it goes.
     fn with_columns(
         mut self,
         parsed: &PalettizedSchematic,
@@ -2594,6 +2678,7 @@ impl RunDrawing {
     ) -> Result<RunDrawing, String> {
         let (size, ground_y) = (self.size, self.ground_y);
         self.beyond_table = beyond_table;
+        self.top_y = parsed.voxels.iter().map(|v| v.1.into()).max().unwrap_or(0);
         self.columns = vec![0; (size[0] as usize * size[2] as usize).div_ceil(64)];
         let mut lowest = vec![i16::MAX; (size[0] * size[2]) as usize];
         for &(x, y, z, _) in &parsed.voxels {
@@ -2739,6 +2824,11 @@ static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept {
 });
 
 impl ReadyDrawing {
+    /// Elements whose downloaded 3D model would stand for the same building.
+    pub(crate) fn models(self) -> HashSet<(&'static str, u64)> {
+        self.models
+    }
+
     /// The layer it stands on over `ground`, read as `base_ground_y` reads it on placing.
     pub(crate) fn base_on(&self, ground: &dyn Fn(i32, i32) -> i32, args: &Args) -> i32 {
         let laid = Laid {
@@ -2921,6 +3011,11 @@ impl LandmarkPrescan {
             world,
         };
         let replaced = |e: &&ProcessedElement| d.replaces.contains(&(e.kind(), e.id()));
+        let own: Vec<&ProcessedElement> = match d.outlines {
+            Some(on) => on.to_vec(),
+            None => elements.iter().filter(replaced).collect(),
+        };
+        let mut cut = 0;
         if let Some(ground) = ground {
             let points = |e: &ProcessedElement| -> Vec<(i32, i32)> {
                 match e {
@@ -2932,10 +3027,7 @@ impl LandmarkPrescan {
                     }
                 }
             };
-            let outlines: Vec<(i32, i32)> = match d.outlines {
-                Some(on) => on.iter().flat_map(|e| points(e)).collect(),
-                None => elements.iter().filter(replaced).flat_map(points).collect(),
-            };
+            let outlines: Vec<(i32, i32)> = own.iter().flat_map(|e| points(e)).collect();
             // A wrong anchor would take the building out and stand the drawing elsewhere.
             if !laid.lies_on(&run, &outlines) {
                 return Err("it does not lie on the building it replaces".to_string());
@@ -2954,18 +3046,55 @@ impl LandmarkPrescan {
             if levels[levels.len() - 1 - tenth] - levels[tenth] > most {
                 return Err("the ground under it is too uneven".to_string());
             }
+            // The editor drops what lies over the ceiling: a mast's tip may go, not more.
+            let height = run.top_y - run.ground_y + 1;
+            let top = base_of(levels, 0, d.levelled) + height - 1;
+            let ceiling = crate::world_editor::world_max_y();
+            cut = (top - ceiling).max(0);
+            if !cut_allowed(cut, height) {
+                return Err(format!(
+                    "it reaches Y {top} and this world ends at Y {ceiling}"
+                ));
+            }
         }
-        // A drawing is cut to its building: only what it lists goes, and parts drawn over.
-        let covered = |e: &ProcessedElement| {
-            centroid_xz(e).is_some_and(|(x, z)| {
-                let (mx, mz) = laid.to_model(x, z);
-                run.covers(mx, mz)
-            })
+        let drawn_at = |(x, z): (i32, i32)| {
+            let (mx, mz) = laid.to_model(x, z);
+            run.covers(mx, mz)
         };
-        let suppressed = elements
+        let grounds = std::cell::LazyCell::new(|| crate::models_3d::footprint::Grounds::of(&own));
+        let on_building = |at: (i32, i32)| drawn_at(at) || grounds.holds(at);
+        // By its nodes: the middle of a railing round a courtyard lies on no roof.
+        let on_roof = |e: &ProcessedElement| {
+            let reach = i32::from(e.tags().contains_key("barrier"));
+            let near = |&(x, z): &(i32, i32)| {
+                let mut round =
+                    (-reach..=reach).flat_map(|a| (-reach..=reach).map(move |b| (a, b)));
+                round.any(|(a, b)| on_building((x + a, z + b)))
+            };
+            let line = crate::models_3d::footprint::line_of(e);
+            2 * line.iter().filter(|at| near(at)).count() > line.len()
+        };
+        // Only what it lists goes, parts drawn over, and what would hang without the roof under it.
+        let goes = |e: &ProcessedElement| {
+            let part = e.tags().contains_key("building:part");
+            (part && centroid_xz(e).is_some_and(drawn_at))
+                || (stands_on_a_roof(e.tags()) && on_roof(e))
+        };
+        let suppressed: HashSet<_> = elements
             .iter()
-            .filter(|e| replaced(e) || (e.tags().contains_key("building:part") && covered(e)))
+            .filter(|e| replaced(e) || goes(e))
             .map(|e| (e.kind(), e.id()))
+            .collect();
+        // Where the element stands as mapped, so every piece of a job finds the same ones.
+        let same_building = |e: &ProcessedElement| {
+            e.tags().get("wikidata").is_some_and(|q| q.trim() == d.id)
+                || crate::models_3d::element_anchor(e).is_some_and(on_building)
+        };
+        let models = elements
+            .iter()
+            .filter(|e| (d.modelled)(e) && same_building(e))
+            .map(|e| (e.kind(), e.id()))
+            .filter(|key| !suppressed.contains(key))
             .collect();
         let ready = ReadyDrawing {
             run,
@@ -2978,7 +3107,9 @@ impl LandmarkPrescan {
             origin,
             world,
             suppressed,
+            models,
             levelled: d.levelled,
+            cut,
             base: None,
         };
         let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
@@ -2988,12 +3119,14 @@ impl LandmarkPrescan {
         Ok(ready)
     }
 
-    /// Places a judged drawing after the landmarks already here, and keeps it for the process.
-    pub(crate) fn add_drawing(&mut self, mut ready: ReadyDrawing) {
+    /// Places a judged drawing, kept for the process, and returns the elements whose model it stands for.
+    pub(crate) fn add_drawing(&mut self, mut ready: ReadyDrawing) -> HashSet<(&'static str, u64)> {
+        let models = std::mem::take(&mut ready.models);
         self.suppressed
             .extend(std::mem::take(&mut ready.suppressed));
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         self.placements.push(kept.keep(ready));
+        models
     }
 }
 
@@ -3044,7 +3177,18 @@ fn footprint_bounds(
     (min_x, max_x, min_z, max_z)
 }
 
+/// `place_beside` with no neighbour to keep.
+#[cfg(test)]
 fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacement) {
+    place_beside(editor, args, placement, None);
+}
+
+fn place_beside(
+    editor: &mut WorldEditor,
+    args: &Args,
+    placement: &LandmarkPlacement,
+    kept: Option<&HashSet<(i32, i32)>>,
+) {
     let landmark = placement.landmark;
     let model = match Model::load(landmark) {
         Ok(m) => m,
@@ -3196,7 +3340,16 @@ fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacemen
                 } else {
                     top
                 };
+                // A neighbour's wall stays wherever the drawing holds no block, in a doorway too.
+                let beside = kept.is_some_and(|k| k.contains(&(wx, wz)));
+                let drawn = |y: i32| {
+                    let row = usize::try_from(y - column_bottom).ok();
+                    row.and_then(|i| layers.get(i)).is_some_and(Option::is_some)
+                };
                 for y in clear_from.max(world_floor)..top {
+                    if beside && y > terrain && !drawn(y) {
+                        continue;
+                    }
                     if editor.get_block_absolute(wx, y, wz).is_some() {
                         editor.set_block_absolute(AIR, wx, y, wz, None, Some(&[]));
                     }
@@ -5238,6 +5391,8 @@ mod tests {
 
     fn drawing_of<'a>(schem: &'a [u8], size: [i32; 3], turn: f64, name: &'a str) -> Drawing<'a> {
         Drawing {
+            id: name,
+            modelled: &|e| crate::models_3d::may_replace(e.tags()),
             name,
             credits: "",
             replaces: &[("way", 7)],
@@ -5593,7 +5748,7 @@ mod tests {
         // Larger than a building, or more than a cellar's depth under the ground.
         for (size, origin) in [
             ([513, 2, 3], [0, 0, 0]),
-            ([5, 385, 3], [0, 0, 0]),
+            ([5, 2094, 3], [0, 0, 0]),
             ([5, 12, 3], [0, 9, 0]),
         ] {
             let big = Drawing { size, origin, ..d };
@@ -5782,6 +5937,100 @@ mod tests {
         place_one(&mut editor, &args, placement);
         let at = |x: i32, z: i32| editor.get_block_absolute(x0 + x, base + 1, z0 + z);
         assert_eq!((at(2, 2), at(2, 1)), (Some(BRICK), None));
+    }
+
+    // The wall a neighbour shares with a replaced building stands on where the drawing is low.
+    #[test]
+    fn a_neighbour_keeps_its_wall_in_the_columns_a_drawing_shares_with_it() {
+        use crate::block_definitions::{BRICK, OAK_PLANKS};
+        use crate::element_processing::building_test_support::rect_way;
+        let mut cells: Vec<([i16; 3], &str)> = (0..36)
+            .map(|i| ([i % 6, 0, i / 6], "minecraft:stone"))
+            .collect();
+        cells.push(([0, 3, 0], "minecraft:stone"));
+        cells.push(([5, 1, 2], "minecraft:oak_planks"));
+        let schem = crate::structures::schematic::test_schem([6, 4, 6], &cells);
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let d = drawing_of(&schem, [6, 4, 6], -29.0, "beside");
+        let mut landmarks = LandmarkPrescan::default();
+        landmarks.add_drawing(judged(&d, &args, llbbox).unwrap());
+        let (x0, z0) = (
+            landmarks.placements[0].world_x,
+            landmarks.placements[0].world_z,
+        );
+        let way = |id, xs: (i32, i32), zs: (i32, i32), kind: &str| {
+            let (xs, zs) = ((x0 + xs.0, x0 + xs.1), (z0 + zs.0, z0 + zs.1));
+            ProcessedElement::Way(rect_way(id, xs.0, zs.0, xs.1, zs.1, &[(kind, "yes")]))
+        };
+        let elements = [
+            way(8, (5, 12), (0, 5), "building"),
+            way(9, (0, 5), (5, 12), "building:part"),
+            // Drawn over whole, it is no neighbour.
+            way(10, (1, 4), (1, 4), "building"),
+        ];
+        let bbox = XZBBox::rect_from_min_max(x0 - 9, z0 - 9, x0 + 20, z0 + 20).unwrap();
+        let after = |standing: &dyn Fn(&(&'static str, u64)) -> bool| {
+            let mut editor =
+                WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+            let base = editor.get_ground_level(x0, z0) + 1;
+            let walls = [(5, 2), (2, 5), (1, 2)];
+            for (x, z) in walls {
+                for y in 0..4 {
+                    editor.set_block_absolute(BRICK, x0 + x, base + y, z0 + z, None, None);
+                }
+            }
+            let kept = landmarks.neighbours_kept(&elements, &args, standing);
+            landmarks.place(&mut editor, &args, &[0], &kept);
+            walls.map(|(x, z)| {
+                let at = |y| editor.get_block_absolute(x0 + x, base + y, z0 + z);
+                [at(0), at(1), at(2), at(3)]
+            })
+        };
+        let (brick, stone, planks) = (Some(BRICK), Some(STONE), Some(OAK_PLANKS));
+        let cut = [stone, None, None, None];
+        assert_eq!(
+            after(&|_| true),
+            [
+                [stone, planks, brick, brick],
+                [stone, brick, brick, brick],
+                cut
+            ]
+        );
+        // One that is replaced as well, or that another model stands for, has no wall to keep.
+        assert_eq!(after(&|_| false), [[stone, planks, None, None], cut, cut]);
+    }
+
+    // A neighbour the drawing reaches into keeps its wall there and none of the room behind it.
+    #[test]
+    fn a_neighbour_drawn_into_keeps_its_wall_and_no_floor() {
+        use crate::block_definitions::BRICK;
+        use crate::element_processing::building_test_support::rect_way;
+        let mut cells: Vec<([i16; 3], &str)> = (0..36)
+            .map(|i| ([i % 6, 0, i / 6], "minecraft:stone"))
+            .collect();
+        cells.push(([0, 3, 0], "minecraft:stone"));
+        let schem = crate::structures::schematic::test_schem([6, 4, 6], &cells);
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let d = drawing_of(&schem, [6, 4, 6], -29.0, "into");
+        let mut landmarks = LandmarkPrescan::default();
+        landmarks.add_drawing(judged(&d, &args, llbbox).unwrap());
+        let p = &landmarks.placements[0];
+        let (x0, z0) = (p.world_x, p.world_z);
+        let house = rect_way(8, x0 + 3, z0, x0 + 12, z0 + 5, &[("building", "yes")]);
+        let elements = [ProcessedElement::Way(house)];
+        let bbox = XZBBox::rect_from_min_max(x0 - 9, z0 - 9, x0 + 20, z0 + 20).unwrap();
+        let mut editor =
+            WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+        let high = editor.get_ground_level(x0, z0) + 3;
+        for x in 2..=7 {
+            editor.set_block_absolute(BRICK, x0 + x, high, z0 + 2, None, None);
+        }
+        let kept = landmarks.neighbours_kept(&elements, &args, |_| true);
+        landmarks.place(&mut editor, &args, &[0], &kept);
+        let left = (2..=7).filter(|x| editor.get_block_absolute(x0 + x, high, z0 + 2).is_some());
+        assert_eq!(left.collect::<Vec<_>>(), [3, 6, 7]);
     }
 
     // Only placed drawings are kept, each file once, within a bound.

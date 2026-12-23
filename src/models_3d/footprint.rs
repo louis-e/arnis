@@ -235,6 +235,101 @@ fn count_steps(_: usize) {}
 #[cfg(test)]
 use tests::count_steps;
 
+/// The columns of a building: those its walls run through and those they enclose.
+struct Standing {
+    walls: HashSet<(i32, i32)>,
+    area: Area,
+}
+
+impl Standing {
+    /// `None` when its outline is not known whole.
+    fn of(element: &ProcessedElement) -> Option<Self> {
+        let (outers, inners) = rings_of(element)?;
+        let area = Area::of(&outers, &inners)?;
+        let mut walls = HashSet::new();
+        for ring in outers.iter().chain(&inners) {
+            for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                let [a, b] = [a, b].map(|p| (p[0] as i32, p[1] as i32));
+                let line = crate::bresenham::bresenham_line(a.0, 0, a.1, b.0, 0, b.1);
+                walls.extend(line.into_iter().map(|(x, _, z)| (x, z)));
+            }
+        }
+        Some(Self { walls, area })
+    }
+
+    fn holds(&self, (x, z): (i32, i32)) -> bool {
+        self.walls.contains(&(x, z)) || self.area.holds(f64::from(x) + 0.5, z)
+    }
+}
+
+/// The columns of `drawn` in which `element` keeps its walls, and a room column where only it lies
+/// between such a wall and a room not drawn over; none where most of it is drawn over.
+pub(crate) fn walls_among(
+    element: &ProcessedElement,
+    drawn: &HashSet<(i32, i32)>,
+) -> Vec<(i32, i32)> {
+    let Some(own) = Standing::of(element) else {
+        return Vec::new();
+    };
+    let hit: Vec<(i32, i32)> = drawn.iter().copied().filter(|&c| own.holds(c)).collect();
+    if 2.0 * hit.len() as f64 >= own.area.size {
+        return Vec::new();
+    }
+    let wall = |c: (i32, i32)| own.walls.contains(&c);
+    let shut = |(x, z): (i32, i32)| {
+        [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
+            let (before, behind) = ((x - dx, z - dz), (x + dx, z + dz));
+            let kept = wall(before) && drawn.contains(&before);
+            kept && !drawn.contains(&behind) && !wall(behind) && own.holds(behind)
+        })
+    };
+    hit.into_iter().filter(|&c| wall(c) || shut(c)).collect()
+}
+
+/// The ground of the buildings a drawing replaces, their courtyards left out.
+pub(crate) struct Grounds(Vec<Standing>);
+
+impl Grounds {
+    pub fn of(replaced: &[&ProcessedElement]) -> Self {
+        Self(replaced.iter().filter_map(|e| Standing::of(e)).collect())
+    }
+
+    pub fn holds(&self, at: (i32, i32)) -> bool {
+        self.0.iter().any(|s| s.holds(at))
+    }
+}
+
+/// Every node as mapped of a roof piece the area cuts: "x,z x,z ...".
+const LINE_TAG: &str = "arnis:whole_line";
+
+/// `LINE_TAG` for an element of `nodes`.
+pub(crate) fn line_tag(nodes: &[ProcessedNode]) -> (String, String) {
+    let points: Vec<String> = nodes.iter().map(|n| format!("{},{}", n.x, n.z)).collect();
+    (LINE_TAG.to_string(), points.join(" "))
+}
+
+/// An element's nodes, as mapped where the parser left them for a cut way; a closed line's first one once.
+pub(crate) fn line_of(element: &ProcessedElement) -> Vec<(i32, i32)> {
+    let point = |p: &str| {
+        let (x, z) = p.split_once(',')?;
+        Some((x.parse().ok()?, z.parse().ok()?))
+    };
+    let whole = element.tags().get(LINE_TAG);
+    let whole = whole.and_then(|t| t.split(' ').map(point).collect::<Option<Vec<_>>>());
+    let mut line = whole.unwrap_or_else(|| match element {
+        ProcessedElement::Node(n) => vec![(n.x, n.z)],
+        ProcessedElement::Way(w) => w.nodes.iter().map(|n| (n.x, n.z)).collect(),
+        ProcessedElement::Relation(r) => {
+            let nodes = r.members.iter().flat_map(|m| m.way.nodes.iter());
+            nodes.map(|n| (n.x, n.z)).collect()
+        }
+    });
+    if line.len() > 1 && line.first() == line.last() {
+        line.pop();
+    }
+    line
+}
+
 /// The ground of an element a model replaces.
 pub(crate) struct Footprint {
     bbox: Bbox,
@@ -409,6 +504,58 @@ pub(crate) mod tests {
             ring(7, &[(10, 30), (37, 30), (37, 37), (10, 37)], HOUSE),
             ring(8, &off_by_area, HOUSE),
         ]
+    }
+
+    #[test]
+    fn a_neighbour_keeps_its_wall_columns_alone_among_those_drawn() {
+        let drawn: HashSet<(i32, i32)> = (0..=20)
+            .flat_map(|x| (0..=20).map(move |z| (x, z)))
+            .collect();
+        let kept = |x0: i32, x1: i32| {
+            let corners = [(x0, 2), (x1, 2), (x1, 18), (x0, 18)];
+            walls_among(&ring(1, &corners, HOUSE), &drawn)
+        };
+        // Wall on wall, then one the drawing reaches 5 blocks into: its floors go.
+        let shared: HashSet<_> = kept(20, 60).into_iter().collect();
+        assert_eq!(shared, (2..=18).map(|z| (20, z)).collect());
+        let reached = kept(15, 60);
+        assert_eq!(reached.len(), 17 + 5 + 5);
+        let wall = |c: &(i32, i32)| c.0 == 15 || c.1 == 2 || c.1 == 18;
+        assert!(reached.iter().all(wall));
+        // A column deep the room lies behind the wall and stays shut.
+        assert_eq!(kept(19, 60).len(), 17 + 2 + 15);
+        // A wing two blocks deep in the drawing between its walls, entered five deep: walls alone.
+        let wing = [(15, 6), (60, 6), (60, 9), (15, 9)];
+        let kept_wing = walls_among(&ring(1, &wing, HOUSE), &drawn);
+        assert_eq!(kept_wing.len(), 4 + 5 + 5);
+        assert!(kept_wing.iter().all(|c| c.0 == 15 || c.1 == 6 || c.1 == 9));
+        assert!(kept(21, 60).is_empty(), "it does not touch");
+        assert!(kept(4, 22).is_empty(), "it is drawn over");
+    }
+
+    #[test]
+    fn a_line_the_area_cuts_keeps_its_nodes_as_mapped() {
+        let whole = open_way(1, &[(0, 0), (90, 0), (90, 9), (0, 0)], &[]);
+        let mut cut = open_way(1, &[(0, 0), (40, 0)], &[]);
+        assert_eq!(line_of(&ProcessedElement::Way(cut.clone())).len(), 2);
+        cut.tags.extend([line_tag(&whole.nodes)]);
+        let line = line_of(&ProcessedElement::Way(cut));
+        assert_eq!(line, [(0, 0), (90, 0), (90, 9)]);
+    }
+
+    #[test]
+    fn a_replaced_buildings_ground_leaves_its_courtyard_out() {
+        let square = |id, a, b| open_way(id, &[(a, a), (b, a), (b, b), (a, b), (a, a)], &[]);
+        let ways = vec![
+            (ProcessedMemberRole::Outer, square(1, 0, 100)),
+            (ProcessedMemberRole::Inner, square(2, 40, 60)),
+        ];
+        let court = relation(3, ways, HOUSE);
+        let wing = ring(4, &[(200, 0), (220, 0), (220, 20)], PART);
+        let grounds = Grounds::of(&[&court, &wing]);
+        assert!(grounds.holds((20, 50)) && grounds.holds((215, 5)));
+        assert!(!grounds.holds((50, 50)) && !grounds.holds((150, 5)));
+        assert!(!Grounds::of(&[]).holds((0, 0)));
     }
 
     #[test]
