@@ -584,46 +584,6 @@ fn pick_stripes(config: &BuildingConfig, inp: &KitInputs) -> Option<[Block; 2]> 
     Some(PAIRS[rng.random_range(0..PAIRS.len())])
 }
 
-/// A striped awning at a shop window column, two rows where the storey allows.
-pub(super) fn striped_awning(
-    editor: &mut WorldEditor,
-    config: &BuildingConfig,
-    wc: &WallColumn,
-    stripes: [Block; 2],
-    y: i32,
-) -> bool {
-    // Narrow windows, and those a corner cuts short, keep the plain awning.
-    let BaySlot::Window { k, width, .. } = wc.shop_slot() else {
-        return false;
-    };
-    let first = wc.pos - k;
-    if width < 3 || first < 1 || first + width > wc.shop.len - 1 {
-        return false;
-    }
-    let block = stripes[(k % 2) as usize];
-    let (nx, nz) = wc.normal;
-    let facing = facing_for_normal(nx, nz);
-    editor.set_block_with_properties_absolute(
-        make_closed_trapdoor(block, facing, "top"),
-        wc.x + nx,
-        y,
-        wc.z + nz,
-        Some(&[AIR]),
-        None,
-    );
-    if config.floor_cycle >= 4 {
-        editor.set_block_with_properties_absolute(
-            make_closed_trapdoor(block, facing, "top"),
-            wc.x + 2 * nx,
-            y - 1,
-            wc.z + 2 * nz,
-            Some(&[AIR]),
-            None,
-        );
-    }
-    true
-}
-
 /// Segmental arched heads on a share of pre-1914 European masonry fronts.
 fn pick_segmental(config: &BuildingConfig, inp: &KitInputs) -> bool {
     if inp.roof_ctx.region != BuildingRegion::Europe

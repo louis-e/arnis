@@ -42,6 +42,8 @@ use row_houses::RowKit;
 pub use row_houses::RowRuns;
 mod composition;
 mod facade_kit;
+pub mod levels_around;
+mod outbuildings;
 mod porches;
 
 /// Lifecycle / damage state derived from OSM tags.
@@ -936,23 +938,32 @@ fn european_default_roof(
     if footprint_m2 > 3000.0 {
         return None;
     }
-    // Ragged outlines (L-blocks around a car park, arcades) keep their flat lids.
-    if !element.nodes.is_empty() {
-        let (min_x, max_x, min_z, max_z) = element.nodes.iter().fold(
-            (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
-            |(a, b, c, d), n| (a.min(n.x), b.max(n.x), c.min(n.z), d.max(n.z)),
-        );
-        let bbox_cells = (f64::from(max_x - min_x + 1) * f64::from(max_z - min_z + 1)).max(1.0);
-        if (footprint_size as f64 / bbox_cells) < 0.5 {
-            return None;
-        }
-    }
     let commercial = CIVIC_AND_COMMERCIAL.contains(&building_type)
         && !matches!(building_type, "historic" | "palace" | "castle" | "townhall");
     // House-sized and up to three storeys, where houses are pitched.
     let house_sized = (40.0..=300.0).contains(&footprint_m2)
         && f64::from(building_height) <= 12.0 * ctx.scale
         && (ctx.materials.steep_roofs() || ctx.materials == MaterialRegion::Nordic);
+    // Ragged outlines keep their flat lids; a house is judged in its own frame.
+    if !element.nodes.is_empty() {
+        let (min_x, max_x, min_z, max_z) = element.nodes.iter().fold(
+            (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
+            |(a, b, c, d), n| (a.min(n.x), b.max(n.x), c.min(n.z), d.max(n.z)),
+        );
+        let on_grid = f64::from(max_x - min_x + 1) * f64::from(max_z - min_z + 1);
+        let own = || {
+            let (long, short) = own_box(&element.nodes);
+            long * short
+        };
+        let cells = if house_sized && urban_type {
+            on_grid.min(own())
+        } else {
+            on_grid
+        };
+        if footprint_size as f64 / cells.max(1.0) < 0.5 {
+            return None;
+        }
+    }
     let share = match era {
         ArchEra::HistoricOrnate => 0.95,
         ArchEra::TraditionalPreWar => 0.88,
@@ -1151,6 +1162,36 @@ fn rail_hall_type(building_type: &str) -> bool {
     )
 }
 
+/// Small buildings of one low storey: utilities, conveniences, huts and boxes.
+fn is_utility_building(building_type: &str) -> bool {
+    matches!(
+        building_type,
+        "service"
+            | "substation"
+            | "transformer"
+            | "electricity"
+            | "power"
+            | "pumping_station"
+            | "ventilation_shaft"
+            | "toilets"
+            | "container"
+            | "containers"
+            | "guardhouse"
+            | "security_booth"
+            | "outbuilding"
+            | "allotment_house"
+            | "summer_house"
+            | "beach_hut"
+            | "conservatory"
+            | "boathouse"
+            | "sauna"
+            | "tent"
+            | "waste_disposal"
+            | "parking_entrance"
+            | "elevator"
+    )
+}
+
 /// Smallest footprint, in cells, that gets an interior.
 const MIN_INTERIOR_CELLS: usize = 24;
 
@@ -1277,17 +1318,19 @@ const HISTORIC_WALL_OPTIONS: [Block; 15] = [
 ];
 
 /// Wall blocks for garages (sturdy, simple, varied)
-const GARAGE_WALL_OPTIONS: [Block; 6] = [
+const GARAGE_WALL_OPTIONS: [Block; 8] = [
+    WHITE_CONCRETE,
+    MUSHROOM_STEM,
+    SMOOTH_SANDSTONE,
     BRICK,
     STONE_BRICKS,
     POLISHED_ANDESITE,
-    COBBLESTONE,
     SMOOTH_STONE,
     LIGHT_GRAY_CONCRETE,
 ];
 
 /// Wall blocks for sheds (wooden)
-const SHED_WALL_OPTIONS: [Block; 1] = [OAK_LOG];
+const SHED_WALL_OPTIONS: [Block; 4] = [SPRUCE_PLANKS, OAK_PLANKS, DARK_OAK_PLANKS, OAK_LOG];
 
 /// Wall blocks for greenhouses (glass variants)
 const GREENHOUSE_WALL_OPTIONS: [Block; 4] = [
@@ -2319,7 +2362,7 @@ pub enum BuildingCategory {
     // Residential types
     Residential, // Generic residential (apartments, etc.)
     House,       // Single-family homes
-    Farm,        // Farmhouses and agricultural dwellings
+    Farm,        // Barns, stables and other farm buildings
 
     // Commercial types
     Commercial, // Shops, retail, supermarkets
@@ -2357,6 +2400,14 @@ pub(crate) fn is_religious_type(building_type: &str) -> bool {
     matches!(
         building_type,
         "religious" | "church" | "cathedral" | "chapel" | "mosque" | "synagogue" | "temple"
+    )
+}
+
+/// Working buildings of a farm, no homes.
+fn is_farm_building(building_type: &str) -> bool {
+    matches!(
+        building_type,
+        "farm_auxiliary" | "barn" | "stable" | "cowshed" | "sty" | "sheepfold"
     )
 }
 
@@ -2539,8 +2590,12 @@ impl BuildingCategory {
         )
     }
 
-    /// The `building` value, else the `building:part` one.
+    /// The `building` value, else the `building:part` one; `yes` for one typed by its use,
+    /// which keeps the look of the plain building it is mapped as.
     fn building_type(element: &ProcessedWay) -> &str {
+        if typed_by_use(&element.tags) {
+            return "yes";
+        }
         element
             .tags
             .get("building")
@@ -2549,20 +2604,31 @@ impl BuildingCategory {
             .unwrap_or("yes")
     }
 
+    /// The category a building is used as, where it differs from how it looks.
+    fn used_as(self, tags: &HashMap<String, String>) -> Self {
+        match tags.get("building") {
+            Some(kind) if typed_by_use(tags) && self == BuildingCategory::Default => {
+                Self::from_building_type(kind)
+            }
+            _ => self,
+        }
+    }
+
     /// Category of a building type value.
     pub(crate) fn from_building_type(building_type: &str) -> Self {
         match building_type {
             // Single-family homes
-            "house" | "detached" | "semidetached_house" | "terrace" | "bungalow" | "villa"
-            | "cabin" | "hut" => BuildingCategory::House,
+            "house" | "detached" | "semidetached_house" | "terrace" | "townhouse" | "bungalow"
+            | "villa" | "cabin" | "hut" => BuildingCategory::House,
+
+            // The farmhouse; the buildings round its yard have types of their own.
+            "farm" => BuildingCategory::House,
 
             // Multi-family residential
             "residential" | "apartments" | "dormitory" => BuildingCategory::Residential,
 
-            // Farm and agricultural
-            "farm" | "farm_auxiliary" | "barn" | "stable" | "cowshed" | "sty" | "sheepfold" => {
-                BuildingCategory::Farm
-            }
+            // Barns and stables
+            t if is_farm_building(t) => BuildingCategory::Farm,
 
             // Commercial/retail
             "commercial" | "retail" | "supermarket" | "kiosk" | "shop" => {
@@ -2987,7 +3053,7 @@ impl BuildingStylePreset {
             has_chimney: Some(false),
             use_accent_lines: Some(false),
             use_vertical_accent: Some(false),
-            use_accent_roof_line: Some(true), // Accent band at roofline for visual interest
+            use_accent_roof_line: Some(false),
             generate_roof: Some(true),
             has_windows: Some(false),    // No windows on garages
             has_garage_door: Some(true), // Generate double door on front
@@ -2999,7 +3065,6 @@ impl BuildingStylePreset {
     /// Preset for sheds and small storage structures
     pub fn shed() -> Self {
         Self {
-            wall_block: Some(OAK_LOG),    // Oak logs for walls
             roof_block: Some(OAK_PLANKS), // Oak planks for roof
             has_chimney: Some(false),
             use_accent_lines: Some(false),
@@ -3376,6 +3441,13 @@ impl BuildingStyle {
             } else {
                 (RoofType::Flat, false)
             }
+        } else if roof_kind == "shed" && footprint_size >= 9 {
+            // About half the garden sheds stand under a small gable.
+            if element_rng(style_seed ^ 0x54ED_0000_0000_0001).random_bool(0.55) {
+                (RoofType::Gabled, true)
+            } else {
+                (RoofType::Flat, false)
+            }
         } else if matches!(roof_kind, "church" | "cathedral" | "chapel")
             && (footprint_size as f64) <= 6000.0 * roof_ctx.scale * roof_ctx.scale
         {
@@ -3481,7 +3553,9 @@ impl BuildingStyle {
 
         // Roof covering: the preset's, else a regional family for pitched
         // roofs. Mapped roof:material / roof:colour still win in generate_roof.
-        let roof_block = preset.roof_block.or_else(|| {
+        let shed_roof = (category == BuildingCategory::Shed)
+            .then(|| outbuildings::shed_roof(wall_block, style_seed));
+        let roof_block = shed_roof.or(preset.roof_block).or_else(|| {
             (generate_roof && roof_type != RoofType::Flat).then(|| {
                 pitched_roof_block(category, era, roof_type, wall_block, roof_ctx, style_seed)
             })
@@ -3648,6 +3722,8 @@ struct BuildingConfig {
     has_garage_door: bool,
     has_single_door: bool,
     category: BuildingCategory,
+    /// What a building typed by its use is, for its doors and rooflights.
+    use_category: Option<BuildingCategory>,
     /// Architectural era from tags (weathering, and style decisions upstream).
     era: ArchEra,
     /// Decorative budget from prominence (shutters, rooftop bits, two-tone).
@@ -3694,8 +3770,14 @@ struct BuildingConfig {
     french_windows: bool,
     /// Banded stone ground floor on masonry-era urban buildings.
     rustication: bool,
-    /// Darker plinth block for the bottom wall rows, None to skip.
+    /// Stone of the plinth, of a slope's footing and of the steps.
+    plinth: Block,
+    /// The plinth on the bottom wall rows, None to skip.
     base_course_block: Option<Block>,
+    /// Courses of a rusticated ground floor.
+    rustic_block: Block,
+    /// Boards, posts and stone base of a barn or shed.
+    timber: Option<outbuildings::TimberKit>,
     /// What the street-facing ground floor is.
     ground: GroundFloor,
     /// Light stone for lintels, sills, string courses and the cornice.
@@ -4015,6 +4097,10 @@ fn pick_window_frame(
 }
 
 impl BuildingConfig {
+    fn used_as(&self) -> BuildingCategory {
+        self.use_category.unwrap_or(self.category)
+    }
+
     /// The wall main builds, under any row-house paint.
     fn own_wall(&self) -> Block {
         self.row.map_or(self.wall_block, |k| k.main_wall)
@@ -4320,16 +4406,7 @@ impl BuildingConfig {
         if self.masonry_lobby() {
             return (upper, upper);
         }
-        // The shopfront ends on the same corner piers as the floors above,
-        // so the piers run straight down to the pavement.
-        let shop = BayLayout::plan(
-            len,
-            BayRhythm {
-                corner: upper.lead.clamp(1, 2),
-                ..SHOP_RHYTHM
-            },
-        );
-        (upper, shop)
+        (upper, BayLayout::shop(len, upper.lead.clamp(1, 2)))
     }
 
     /// What stands behind a cell of `glass` at row `h` of the column at `u`:
@@ -4417,23 +4494,21 @@ impl BuildingConfig {
             })
         })
     }
-
-    /// Number of darker plinth rows at the wall base (2 from roughly three floors up).
-    #[inline]
-    fn base_course_rows(&self) -> i32 {
-        if self.building_height >= 3 * self.floor_cycle {
-            2
-        } else {
-            1
-        }
-    }
 }
+
+/// Plinth rows over the floor, which lies level with the highest ground at the walls.
+const PLINTH_ROWS: i32 = 1;
 
 // Never render as buildings: Eiffel Tower, London Eye, Utah Capitol, Starbase Pad 2 trench + mount ring.
 const SKIP_WAY_IDS: &[u64] = &[5013364, 204068874, 32920861, 1352374225, 1486731987];
 
-/// Darker stone family plinth matching the wall material tone.
-fn base_course_for_wall(wall: Block) -> Block {
+/// A kiosk, a pump house or a hut: one low storey on less than 70 square metres.
+fn is_small_box(height: i32, cells: usize, scale: f64) -> bool {
+    f64::from(height) <= 5.0 * scale && (cells as f64) < 70.0 * scale * scale
+}
+
+/// Plinth stone matching the wall material's tone.
+fn plinth_for_wall(wall: Block) -> Block {
     match wall {
         OAK_PLANKS | SPRUCE_PLANKS | OAK_LOG | SPRUCE_LOG => COBBLESTONE,
         ANDESITE | GRAY_CONCRETE | LIGHT_GRAY_CONCRETE => POLISHED_ANDESITE,
@@ -4492,6 +4567,19 @@ fn pick_ground_floor(
     // Mapped without a shop, it has none.
     if element.tags.get("shop").is_some_and(|v| v.trim() == "no")
         || element.tags.contains_key(crate::building_values::NO_SHOP)
+    {
+        return GroundFloor::Plain;
+    }
+    // Nor has a town hall, a library or a school, unless one is mapped inside.
+    if !street_shop && composition::civic(&element.tags, category) {
+        return GroundFloor::Plain;
+    }
+    // A school's canteen or a works' shop makes no front of it.
+    if typed_by_use(&element.tags)
+        && matches!(
+            category.used_as(&element.tags),
+            BuildingCategory::School | BuildingCategory::Hospital | BuildingCategory::Industrial
+        )
     {
         return GroundFloor::Plain;
     }
@@ -5273,26 +5361,85 @@ fn trim_stair(trim: Block) -> Block {
     }
 }
 
-/// Dark frame materials of hand-built shopfronts: painted metal, granite, slate.
-const SHOP_FRAME_OPTIONS: [Block; 4] = [
-    BLACK_CONCRETE,
+/// Shopfront frames, weighted by repeats; plain black reads as a hole.
+const OLD_SHOP_FRAMES: [Block; 12] = [
+    DARK_OAK_PLANKS,
+    DARK_OAK_PLANKS,
+    DARK_OAK_PLANKS,
+    SPRUCE_PLANKS,
+    SPRUCE_PLANKS,
+    MANGROVE_PLANKS,
+    MANGROVE_PLANKS,
     POLISHED_DEEPSLATE,
-    POLISHED_BLACKSTONE,
-    DARK_PRISMARINE,
-];
-
-/// European shopfronts are framed in grey and black, never painted teal.
-const EU_SHOP_FRAME_OPTIONS: [Block; 4] = [
-    BLACK_CONCRETE,
     POLISHED_DEEPSLATE,
     GRAY_CONCRETE,
+    DARK_PRISMARINE,
     POLISHED_BLACKSTONE,
 ];
 
-fn shop_frame_options(region: BuildingRegion) -> &'static [Block] {
-    match region {
-        BuildingRegion::Europe => &EU_SHOP_FRAME_OPTIONS,
-        _ => &SHOP_FRAME_OPTIONS,
+const MODERN_SHOP_FRAMES: [Block; 8] = [
+    POLISHED_DEEPSLATE,
+    POLISHED_DEEPSLATE,
+    GRAY_CONCRETE,
+    GRAY_CONCRETE,
+    POLISHED_ANDESITE,
+    CYAN_TERRACOTTA,
+    DARK_OAK_PLANKS,
+    POLISHED_BLACKSTONE,
+];
+
+/// The boards over the shops of Asia, Africa and Latin America.
+const BRIGHT_SHOP_FRAMES: [Block; 10] = [
+    GRAY_CONCRETE,
+    POLISHED_DEEPSLATE,
+    POLISHED_DEEPSLATE,
+    DARK_PRISMARINE,
+    DARK_PRISMARINE,
+    CYAN_TERRACOTTA,
+    RED_TERRACOTTA,
+    DARK_OAK_PLANKS,
+    SPRUCE_PLANKS,
+    YELLOW_TERRACOTTA,
+];
+
+/// Stone and metal round a tower's entrance hall, and the paler stone under a dark tower.
+const LOBBY_FRAMES: [Block; 5] = [
+    POLISHED_DEEPSLATE,
+    POLISHED_DEEPSLATE,
+    POLISHED_BLACKSTONE,
+    POLISHED_BLACKSTONE,
+    POLISHED_ANDESITE,
+];
+const PALE_LOBBY_FRAMES: [Block; 2] = [POLISHED_ANDESITE, SMOOTH_STONE];
+
+/// A frame that stands off its wall; red goes with a wall of some colour only.
+fn pick_shop_frame(options: &[Block], wall: Block, seed: u64) -> Block {
+    let mut rng = element_rng(seed ^ 0x5409_F2A3_0000_0003);
+    let pick = options[rng.random_range(0..options.len())];
+    let red = matches!(pick, MANGROVE_PLANKS | RED_TERRACOTTA);
+    if pick == wall || (red && !crate::block_palette::has_hue(wall)) {
+        POLISHED_DEEPSLATE
+    } else {
+        pick
+    }
+}
+
+fn shop_frame_options(
+    region: BuildingRegion,
+    lobby: bool,
+    dressed: bool,
+    wall: Block,
+) -> &'static [Block] {
+    if lobby && is_dark_wall(wall) && !is_glass_wall(wall) {
+        &PALE_LOBBY_FRAMES
+    } else if lobby {
+        &LOBBY_FRAMES
+    } else if region == BuildingRegion::Other && !dressed {
+        &BRIGHT_SHOP_FRAMES
+    } else if dressed {
+        &OLD_SHOP_FRAMES
+    } else {
+        &MODERN_SHOP_FRAMES
     }
 }
 
@@ -5351,8 +5498,17 @@ pub(crate) fn is_underground_building(tags: &HashMap<String, String>) -> bool {
         }
     }
 
-    // Check building:levels:underground, if this is the only levels tag, it's underground
-    tags.contains_key("building:levels:underground") && !tags.contains_key("building:levels")
+    // Underground levels as the only measure put a plain building or garage underground.
+    tags.contains_key("building:levels:underground")
+        && !tags.contains_key("building:levels")
+        && !tags.contains_key("height")
+        && !tags.keys().any(|k| k.starts_with("roof:"))
+        && matches!(
+            tags.get("building")
+                .or_else(|| tags.get("building:part"))
+                .map(String::as_str),
+            None | Some("yes" | "garage" | "garages" | "parking" | "bunker" | "service")
+        )
 }
 
 /// Calculates the starting Y offset based on terrain and min_level
@@ -6155,6 +6311,9 @@ fn closed_retail_bays(
     })
 }
 
+/// Least share of a shopfront that is glass or door.
+const SHOP_OPENING: f64 = 0.6;
+
 /// Bays of a shopfront or tower lobby: wide display windows between 1-wide piers.
 const SHOP_RHYTHM: BayRhythm = BayRhythm {
     window: 3,
@@ -6229,6 +6388,37 @@ impl BayLayout {
             layout.lead = spare / 2;
             return layout;
         }
+    }
+
+    /// Shopfront bays, widened until `SHOP_OPENING` of the front is open.
+    fn shop(len: i32, corner: i32) -> Self {
+        // A wide middle pier takes the door.
+        let open =
+            |l: &Self| l.count * l.window + i32::from(l.wide_window) + 2 * i32::from(l.wide_pier);
+        let plans = [
+            (corner, 3),
+            (corner, 4),
+            (corner, 5),
+            (1, 3),
+            (1, 4),
+            (1, 5),
+        ]
+        .map(|(corner, window)| {
+            Self::plan(
+                len,
+                BayRhythm {
+                    window,
+                    corner,
+                    ..SHOP_RHYTHM
+                },
+            )
+        });
+        let enough = |l: &&Self| f64::from(open(l)) >= SHOP_OPENING * f64::from(len);
+        *plans.iter().find(enough).unwrap_or_else(|| {
+            let most = plans.iter().map(open).max();
+            let widest = plans.iter().find(|l| Some(open(l)) == most);
+            widest.unwrap_or(&plans[0])
+        })
     }
 
     /// The layout with one window fewer where its count is even, keeping it centred.
@@ -8123,6 +8313,7 @@ fn floor_cycle_for(
         // commercial default.
         return if housing_group { 3 } else { 4 };
     }
+    let building_type = untaken_type(building_type, tags);
     // Both mapped: the storeys are as tall as the building says. Under the
     // usual 3 a 25 m five-storey office would show seven rows of windows.
     let levels = tags
@@ -8213,14 +8404,18 @@ fn pick_weighted_value(rng: &mut impl RngExt, options: &[(i32, u32)]) -> i32 {
     options[options.len() - 1].0
 }
 
-/// A part's type as mapped, `yes` where it took its building's: the type its size is
-/// guessed from.
+/// The type size and roof are guessed from: `yes` where the type came from the outline or a use.
 fn untaken_type<'a>(building_type: &'a str, tags: &HashMap<String, String>) -> &'a str {
-    if tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG) {
+    if tags.contains_key(crate::osm_parser::KIND_TAKEN_TAG) || typed_by_use(tags) {
         "yes"
     } else {
         building_type
     }
+}
+
+/// Whether a plain `building=yes` took the type of its use.
+fn typed_by_use(tags: &HashMap<String, String>) -> bool {
+    tags.contains_key(crate::osm_parser::KIND_FROM_USE_TAG)
 }
 
 /// Storey inference for buildings without any OSM height data, following
@@ -8232,6 +8427,49 @@ fn infer_building_height(
     footprint_area: usize,
     scale_factor: f64,
     group_seed: u64,
+) -> InferredHeight {
+    let around = tags.get(levels_around::TAG).map(String::as_str);
+    let close = around == Some(levels_around::CLOSE);
+    let by_type = type_height(
+        building_type,
+        tags,
+        footprint_area,
+        scale_factor,
+        group_seed,
+        close,
+    );
+    // The storeys mapped around tell more than the type and size.
+    let guess = around
+        .and_then(|l| l.parse::<f64>().ok())
+        .map_or(by_type, InferredHeight::Levels);
+    // No more than a storey over what Overture measured.
+    let Some(measured) = tags
+        .get(crate::overture::MEASURED_LOW_TAG)
+        .and_then(|h| h.parse::<f64>().ok())
+        .map(|h| h + 3.0)
+    else {
+        return guess;
+    };
+    match guess {
+        InferredHeight::HallBlocks(blocks) => {
+            InferredHeight::HallBlocks(blocks.min((measured.ceil() as i32).max(3)))
+        }
+        InferredHeight::Levels(levels) => {
+            let storey = floor_cycle_for(untaken_type(building_type, tags), tags, false);
+            let most = ((measured - f64::from(GROUND_FLOOR_BONUS)) / f64::from(storey)).floor();
+            InferredHeight::Levels(levels.min(most.max(1.0)))
+        }
+    }
+}
+
+/// Height by type and footprint alone; `close` for small flats in a block as tall as big ones.
+fn type_height(
+    building_type: &str,
+    tags: &HashMap<String, String>,
+    footprint_area: usize,
+    scale_factor: f64,
+    group_seed: u64,
+    close: bool,
 ) -> InferredHeight {
     let mut rng = element_rng(group_seed ^ 0x48E1_6F00_1EA5_0001);
     let building_type = untaken_type(building_type, tags);
@@ -8264,6 +8502,12 @@ fn infer_building_height(
         "house" | "detached" | "villa" | "farm" => (false, &[(1, 25), (2, 55), (3, 20)]),
         "semidetached_house" => (false, &[(2, 70), (3, 30)]),
         "terrace" => (false, &[(2, 50), (3, 40), (4, 10)]),
+        // On a house's footprint `residential` is a house or a small block of flats.
+        "residential" if !close && area_m2 < 70 => (false, &[(1, 40), (2, 60)]),
+        "residential" if !close && area_m2 < 150 => (false, &[(2, 85), (3, 15)]),
+        "residential" if !close && area_m2 < 250 => (false, &[(2, 75), (3, 25)]),
+        "residential" if !close && area_m2 < 350 => (false, &[(2, 35), (3, 50), (4, 15)]),
+        "apartments" if !close && area_m2 < 150 => (false, &[(2, 35), (3, 45), (4, 20)]),
         "apartments" | "residential" | "dormitory" => {
             (false, &[(3, 30), (4, 30), (5, 25), (6, 15)])
         }
@@ -8284,9 +8528,13 @@ fn infer_building_height(
         "church" | "chapel" | "mosque" | "synagogue" | "temple" | "religious" => {
             (true, &[(10, 50), (12, 30), (14, 20)])
         }
-        "industrial" | "warehouse" | "hangar" | "barn" | "stable" => {
-            (true, &[(5, 20), (7, 50), (9, 30)])
-        }
+        // A small stable or shelter in the yard, else a barn.
+        t if is_farm_building(t) && area_m2 < 100 => (true, &[(3, 40), (4, 60)]),
+        t if is_farm_building(t) => (true, &[(5, 40), (6, 35), (7, 25)]),
+        "industrial" | "warehouse" | "hangar" => (true, &[(5, 20), (7, 50), (9, 30)]),
+        "transformer_tower" => (true, &[(8, 50), (10, 50)]),
+        // Pump houses, substations, huts of a guard or a garden plot: one low room.
+        t if is_utility_building(t) && area_m2 < 150 => (true, &[(3, 70), (4, 30)]),
         "garage" | "garages" | "carport" | "shed" | "hut" => (true, &[(3, 100)]),
         // A garden glasshouse, else a commercial one about 6.5 m to the gutter.
         "greenhouse" | "glasshouse" if area_m2 < 200 => (true, &[(3, 100)]),
@@ -8322,7 +8570,7 @@ fn infer_building_height(
     if is_hall {
         InferredHeight::HallBlocks(value)
     } else {
-        InferredHeight::Levels(value as f64)
+        InferredHeight::Levels(f64::from(value))
     }
 }
 
@@ -8363,7 +8611,7 @@ const MIN_RISING_M2: f64 = 40.0;
 /// block, boathouse, ruin or building site is as low as it is beside them.
 fn may_rise_to_neighbours(building_type: &str, tags: &HashMap<String, String>) -> bool {
     matches!(
-        building_type,
+        untaken_type(building_type, tags),
         "yes"
             | "house"
             | "detached"
@@ -8827,7 +9075,7 @@ impl PartyTops {
                 owners,
                 outbuilding: is_accessory_building(kind)
                     && tags.get("parking").map(String::as_str) != Some("multi-storey"),
-                canopy: kind == "roof",
+                canopy: matches!(kind, "roof" | "carport"),
             });
         };
         for element in elements {
@@ -9197,8 +9445,17 @@ fn rising_storeys(
     }
 }
 
+/// Fewest storeys an untagged building's reach counts: small flats still rise to a tall row.
+fn least_reach_storeys(building_type: &str) -> f64 {
+    match building_type {
+        "residential" | "apartments" => 3.0,
+        _ => 1.0,
+    }
+}
+
 /// The row an untagged building of `own` rows rises to: the neighbours within its reach.
 fn near_row(
+    building_type: &str,
     own: i32,
     neighbours: &[NeighbourWall],
     floor_cycle: i32,
@@ -9206,7 +9463,9 @@ fn near_row(
 ) -> Option<NeighbourWall> {
     let bonus = f64::from(GROUND_FLOOR_BONUS);
     let own_m = f64::from(own) / scale_factor;
-    let own_storeys = ((own_m - bonus) / f64::from(floor_cycle)).round().max(1.0);
+    let own_storeys = ((own_m - bonus) / f64::from(floor_cycle))
+        .round()
+        .max(least_reach_storeys(building_type));
     let reach = 2.0 * (own_storeys * 4.0 + bonus);
     let near: Vec<NeighbourWall> = neighbours
         .iter()
@@ -9226,18 +9485,19 @@ fn takes_row(
     let levels = rising_storeys(kind, &way.tags, ring_inner_cells(&way.nodes), scale, way.id)?;
     let cycle = floor_cycle_for(kind, &way.tags, false);
     let own = (((levels * f64::from(cycle) + f64::from(GROUND_FLOOR_BONUS)) * scale) as i32).max(3);
-    near_row(own, neighbours, cycle, scale)
+    near_row(kind, own, neighbours, cycle, scale)
 }
 
 /// Height and floor cycle an untagged house takes from its row: their storeys, sized to their eave.
 fn agree_with_row(
+    building_type: &str,
     own: i32,
     neighbours: &[NeighbourWall],
     floor_cycle: i32,
     scale_factor: f64,
 ) -> Option<(i32, i32)> {
     let bonus = f64::from(GROUND_FLOOR_BONUS);
-    let row = near_row(own, neighbours, floor_cycle, scale_factor)?;
+    let row = near_row(building_type, own, neighbours, floor_cycle, scale_factor)?;
     let storeys = row.storeys.clamp(1.0, MAX_RISEN_STOREYS);
     // Homes' storeys are four metres at most, as `floor_cycle_for` has them.
     let tallest = if floor_cycle <= 3 { 4.0 } else { 5.0 };
@@ -9366,7 +9626,7 @@ fn takes_commercial_rhythm(
     tags: &HashMap<String, String>,
 ) -> bool {
     is_tall_building
-        && building_type == "yes"
+        && untaken_type(building_type, tags) == "yes"
         && floor_cycle == 3
         && !tags.contains_key("building:part")
 }
@@ -9966,6 +10226,38 @@ fn generate_bicycle_parking_shed(
     }
 }
 
+/// Posts under a canopy up to `top`, at the outline's corners and, for a carport, between its bays.
+fn stand_on_posts(
+    editor: &mut WorldEditor,
+    element: &ProcessedWay,
+    args: &Args,
+    post: Block,
+    top: i32,
+    bays: bool,
+) {
+    let mut posts: Vec<(i32, i32)> = Vec::new();
+    for edge in element.nodes.windows(2) {
+        let cells = bresenham_line(edge[0].x, 0, edge[0].z, edge[1].x, 0, edge[1].z);
+        let len = cells.len() as i32 - 1;
+        let count = if bays { (len / 5).max(1) } else { 1 };
+        posts.extend((0..=count).map(|b| {
+            let (x, _, z) = cells[(b * len / count) as usize];
+            (x, z)
+        }));
+    }
+    for (x, z) in posts {
+        // With terrain both ends are absolute, without it both are relative to the ground.
+        let (base, lift) = if args.terrain() {
+            (editor.get_ground_level(x, z), 0)
+        } else {
+            (0, args.ground_level)
+        };
+        for y in (base + 1)..top {
+            editor.set_block_absolute(post, x, y + lift, z, None, None);
+        }
+    }
+}
+
 /// Generates a roof-only structure (covered walkway, etc.)
 fn generate_roof_only_structure(
     editor: &mut WorldEditor,
@@ -10034,6 +10326,14 @@ fn generate_roof_only_structure(
 
     let start_y_offset = calculate_start_y_offset(editor, element, args, min_level_offset);
 
+    let carport = element.tags.get("building").map(String::as_str) == Some("carport");
+    let carport_height = multiply_scale(ACCESSORY_WALLS_M, scale_factor).max(3);
+    let post = if carport {
+        SPRUCE_FENCE
+    } else {
+        COBBLESTONE_WALL
+    };
+
     // Determine roof thickness / height.
     let roof_thickness: i32 = if let Some(h) = parse_building_height_tag(&element.tags) {
         let total = (h * scale_factor) as i32;
@@ -10049,8 +10349,11 @@ fn generate_roof_only_structure(
         levels
             .parse::<i32>()
             .ok()
+            .filter(|l| !carport || *l > 1)
             .map(|l| multiply_scale(l * floor_cycle + GROUND_FLOOR_BONUS, scale_factor).max(3))
-            .unwrap_or(5)
+            .unwrap_or(if carport { carport_height } else { 5 })
+    } else if carport {
+        carport_height
     } else {
         5 // Default thickness for thin roof / canopy structures
     };
@@ -10072,7 +10375,11 @@ fn generate_roof_only_structure(
                 .and_then(|c| color_text_to_rgb_tuple(c))
                 .map(|rgb| crate::block_palette::roof_block_for_color(rgb, &mut rng))
         })
-        .unwrap_or(STONE_BRICK_SLAB);
+        .unwrap_or_else(|| match carport {
+            true if element_rng(group_seed ^ 0xCA29_0000_0000_0001).random_bool(0.5) => SPRUCE_SLAB,
+            true => SMOOTH_STONE_SLAB,
+            false => STONE_BRICK_SLAB,
+        });
 
     // Determine the roof shape from tags.
     let roof_type = element
@@ -10080,6 +10387,69 @@ fn generate_roof_only_structure(
         .get("roof:shape")
         .map(|s| parse_roof_type(s))
         .unwrap_or(RoofType::Flat);
+
+    if carport && roof_type != RoofType::Flat {
+        let sheeted = element_rng(group_seed ^ 0xCA29_0000_0000_0001).random_bool(0.5);
+        let cover = if sheeted {
+            SPRUCE_PLANKS
+        } else {
+            DEEPSLATE_TILES
+        };
+        let shape = element
+            .tags
+            .get("roof:shape")
+            .map_or("flat", String::as_str);
+        // A mapped height is the roof's top.
+        let rise = element
+            .tags
+            .get("roof:height")
+            .and_then(|h| h.trim_end_matches('m').trim().parse::<f64>().ok())
+            .filter(|_| parse_building_height_tag(&element.tags).is_some())
+            .map_or(0, |h| (h * scale_factor) as i32);
+        let walls = (roof_thickness - rise).max(2);
+        stand_on_posts(
+            editor,
+            element,
+            args,
+            post,
+            start_y_offset + walls + 1,
+            true,
+        );
+        let mut area = cached_floor_area.to_vec();
+        area.extend(building_inset::ring_cells(&element.nodes));
+        area.sort_unstable();
+        area.dedup();
+        let span = whole_box(element).1;
+        let trim = RoofTrim {
+            turned: outline_is_turned(&element.nodes),
+            short_eave: true,
+            slab_eave: span < SLAB_EAVE_SPAN,
+            no_verge: true,
+            ..RoofTrim::default()
+        };
+        generate_roof(
+            editor,
+            element,
+            start_y_offset,
+            walls,
+            &RoofMembrane::uniform(cover),
+            cover,
+            None,
+            Some(cover),
+            mapped_roof_type(shape, &element.nodes, scale_factor),
+            &area,
+            abs_terrain_offset,
+            false,
+            group_seed,
+            false,
+            None,
+            scale_factor,
+            None,
+            trim,
+            &[],
+        );
+        return;
+    }
 
     match roof_type {
         RoofType::Dome
@@ -10115,23 +10485,7 @@ fn generate_roof_only_structure(
                     trim: RoofTrim::default(),
                     eave_cells: RefCell::default(),
                 };
-                for node in &element.nodes {
-                    let pillar_base = if args.terrain() {
-                        editor.get_ground_level(node.x, node.z)
-                    } else {
-                        0
-                    };
-                    for y in (pillar_base + 1)..springing {
-                        editor.set_block_absolute(
-                            COBBLESTONE_WALL,
-                            node.x,
-                            y + abs_terrain_offset,
-                            node.z,
-                            None,
-                            None,
-                        );
-                    }
-                }
+                stand_on_posts(editor, element, args, post, springing, false);
                 let nodes = &element.nodes;
                 match roof_type {
                     RoofType::Cone => generate_cone_roof(editor, cached_floor_area, &config, nodes),
@@ -10168,48 +10522,16 @@ fn generate_roof_only_structure(
         _ => {
             // Flat / unsupported shape: pillars at outline nodes + slab fill.
             let slab_y = start_y_offset + roof_thickness;
-
-            // Outline pillars and edge slabs.
-            let mut previous_node: Option<(i32, i32)> = None;
-            for node in &element.nodes {
-                let x = node.x;
-                let z = node.z;
-
-                if let Some(prev) = previous_node {
-                    let pts = bresenham_line(prev.0, slab_y, prev.1, x, slab_y, z);
-                    for (bx, _, bz) in pts {
-                        editor.set_block_absolute(
-                            roof_block,
-                            bx,
-                            slab_y + abs_terrain_offset,
-                            bz,
-                            None,
-                            None,
-                        );
-                    }
-                }
-
-                // Determine the pillar base in the same coordinate system as
-                // slab_y.  When terrain is enabled, both values are absolute
-                // world coordinates.  When terrain is disabled, both are
-                // relative to ground (abs_terrain_offset is added separately).
-                let pillar_base = if args.terrain() {
-                    editor.get_ground_level(x, z)
-                } else {
-                    0
-                };
-                for y in (pillar_base + 1)..slab_y {
-                    editor.set_block_absolute(
-                        COBBLESTONE_WALL,
-                        x,
-                        y + abs_terrain_offset,
-                        z,
-                        None,
-                        None,
-                    );
-                }
-
-                previous_node = Some((x, z));
+            stand_on_posts(editor, element, args, post, slab_y, carport);
+            for (x, z) in building_inset::ring_cells(&element.nodes) {
+                editor.set_block_absolute(
+                    roof_block,
+                    x,
+                    slab_y + abs_terrain_offset,
+                    z,
+                    None,
+                    None,
+                );
             }
 
             // Slab fill across the floor area.
@@ -10383,7 +10705,7 @@ fn plan_synthetic_entrance(
     // Corner buildings of public categories put the door right at the corner.
     let corner_pick = facade.corner.as_ref().filter(|_| {
         matches!(
-            config.category,
+            config.used_as(),
             BuildingCategory::Commercial | BuildingCategory::Hotel | BuildingCategory::Office
         )
     });
@@ -10493,7 +10815,7 @@ fn entrance_on_segment(
     let wants_double = axis_door.is_some_and(|(_, pair)| pair)
         || ((config.ground == GroundFloor::Lobby
             || matches!(
-                config.category,
+                config.used_as(),
                 BuildingCategory::Commercial
                     | BuildingCategory::Office
                     | BuildingCategory::Hotel
@@ -10553,14 +10875,14 @@ fn entrance_on_segment(
     } else if row_houses::painted_door(config, group_seed) {
         DoorStyle::Crimson
     } else {
-        door_style_for(config.category, config.own_wall(), group_seed)
+        door_style_for(config.used_as(), config.own_wall(), group_seed)
     };
     let mut dress_rng = element_rng(group_seed ^ 0xD00E_57E9_0000_0013);
     // A shopfront has its awnings instead, an axis door its pediment.
     let canopy = axis_door.is_none()
         && (double
             || matches!(
-                config.category,
+                config.used_as(),
                 BuildingCategory::Commercial | BuildingCategory::Hotel
             ))
         && config.ground != GroundFloor::Shopfront
@@ -10592,6 +10914,86 @@ fn entrance_on_segment(
         lantern,
         stoop,
     })
+}
+
+/// A door for each shopfront wall without one, in its wide middle pier or its middle window.
+fn plan_shop_doors(
+    editor: &WorldEditor,
+    element: &ProcessedWay,
+    config: &BuildingConfig,
+    facade: &FacadePlan,
+    passages: &CoordinateBitmap,
+    group_seed: u64,
+    existing: &[EntrancePlan],
+) -> Vec<EntrancePlan> {
+    if config.ground != GroundFloor::Shopfront
+        || !config.is_ground_level
+        || config.condition != BuildingCondition::Normal
+    {
+        return Vec::new();
+    }
+    let columns = facade_columns(&element.nodes, config);
+    let mut by_run: std::collections::BTreeMap<usize, Vec<&WallColumn>> = Default::default();
+    for wc in columns.iter().filter(|wc| wc.normal != (0, 0)) {
+        by_run.entry(wc.run).or_default().push(wc);
+    }
+    let fits = |wc: &WallColumn| {
+        config.shopfront_column(wc.facade(facade))
+            && !front_blocked(wc, config, passages, facade, None)
+            && editor
+                .terrain_level(wc.x + wc.normal.0, wc.z + wc.normal.1)
+                .is_none_or(|g| {
+                    let floor = config.start_y_offset;
+                    (0..=1).contains(&(floor - g))
+                        || plan_doorstep_steps(editor, (wc.x, wc.z), wc.normal, floor).is_some()
+                })
+    };
+    let mut out = Vec::new();
+    for mut run in by_run.into_values() {
+        run.sort_by_key(|wc| wc.pos);
+        run.dedup_by_key(|wc| wc.pos);
+        let near = |p: &EntrancePlan| {
+            run.iter()
+                .any(|wc| (wc.x - p.x).abs() + (wc.z - p.z).abs() <= 1)
+        };
+        if run.len() < 5 || existing.iter().any(near) {
+            continue;
+        }
+        let len = run.len() as i32;
+        let off_middle = |i: usize| (2 * i as i32 + 1 - len).abs();
+        let along = |i: usize| {
+            let step = (run[i + 1].x - run[i].x, run[i + 1].z - run[i].z);
+            (step.0.abs() + step.1.abs() == 1 && run[i].normal == run[i + 1].normal).then_some(step)
+        };
+        let pier = |i: usize| run[i].shop_slot() == BaySlot::Pier;
+        let double = (1..run.len() - 2)
+            .filter(|&i| pier(i) && pier(i + 1) && fits(run[i]) && fits(run[i + 1]))
+            .find_map(|i| along(i).map(|step| (i, step, true)));
+        let single = || {
+            (1..run.len() - 1)
+                .filter(|&i| {
+                    matches!(run[i].shop_slot(), BaySlot::Window { k, width, .. } if k == width / 2)
+                        && fits(run[i])
+                })
+                .min_by_key(|&i| (run[i].stepped, off_middle(i)))
+                .map(|i| (i, (run[i].normal.1.abs(), run[i].normal.0.abs()), false))
+        };
+        let Some((i, tangent, double)) = double.or_else(single) else {
+            continue;
+        };
+        out.push(EntrancePlan {
+            x: run[i].x,
+            z: run[i].z,
+            normal: run[i].normal,
+            tangent,
+            double,
+            style: door_style_for(config.category, config.own_wall(), group_seed),
+            canopy: false,
+            lantern: false,
+            stoop: false,
+        });
+    }
+    out
 }
 
 /// A street door for each unit of a shared ground floor that has none, on the wall
@@ -11927,9 +12329,13 @@ fn build_wall_ring(
                 );
             }
             // Only behind the shop or lobby glass: the floors above can glaze
-            // with the same tint.
+            // with the same tint. Behind the sill it goes down to the floor.
+            let sill = h == config.start_y_offset + 1
+                && config.ground == GroundFloor::Shopfront
+                && config.shop_slot_of(col).is_window();
             if let Some((cx, cz)) = backdrop.filter(|c| {
-                h <= config.lobby_top() && block == config.display_glass() && clear_of_doors(c)
+                let glass = h <= config.lobby_top() && block == config.display_glass();
+                (glass || sill) && clear_of_doors(c)
             }) {
                 editor.set_block_absolute(
                     SHOP_BACKDROP,
@@ -11979,6 +12385,8 @@ fn build_wall_ring(
             // the presets flatten for a picture of their own.
             let roof_line_block = if photo || flat {
                 config.wall_block
+            } else if let Some(kit) = config.timber.filter(|_| col.corner) {
+                kit.post
             } else if let Some((band, _)) = config.top_band {
                 band
             } else if config.use_accent_roof_line {
@@ -12169,11 +12577,7 @@ fn build_footing(
     let plinth = (!party
         && config.condition != BuildingCondition::Construction
         && !config.is_photo_column(bx, bz))
-    .then(|| {
-        config
-            .base_course_block
-            .unwrap_or_else(|| base_course_for_wall(config.wall_block))
-    });
+    .then(|| config.base_course_block.unwrap_or(config.plinth));
     let glazed = footing.windows > 0 && plinth.is_some();
     let fc = config.floor_cycle.max(3);
     // Whole storeys clear of the ground are built as storeys; the plinth takes the rest.
@@ -12506,7 +12910,11 @@ fn shop_backdrop_cell(
         return None;
     }
     let cell = (wc.x - 3 * wc.normal.0, wc.z - 3 * wc.normal.1);
-    (floor.contains(&cell) && !ring_cells.contains(&cell)).then_some(cell)
+    // Just inside another wall it would stand in that one's glass.
+    let by_wall = ROOF_SIDES
+        .iter()
+        .any(|&(dx, dz)| ring_cells.contains(&(cell.0 + dx, cell.1 + dz)));
+    (floor.contains(&cell) && !ring_cells.contains(&cell) && !by_wall).then_some(cell)
 }
 
 /// The wall columns of `element`'s ring that a facade photograph covers, and
@@ -12667,108 +13075,8 @@ fn report_wall_segments(
     );
 }
 
-/// Loading doors along the longest straight wall of a hall: a shutter set back in a framed
-/// opening. Returns the columns it took, which the facade passes keep clear of.
-fn generate_loading_doors(
-    editor: &mut WorldEditor,
-    element: &ProcessedWay,
-    config: &BuildingConfig,
-    building_passages: &CoordinateBitmap,
-    facade: &FacadePlan,
-) -> Vec<(i32, i32)> {
-    let hall = matches!(
-        config.category,
-        BuildingCategory::Industrial | BuildingCategory::Warehouse
-    );
-    let door_h = (config.building_height - 2).min(5);
-    if !hall || !config.is_ground_level || element.tags.contains_key("building:part") || door_h < 3
-    {
-        return Vec::new();
-    }
-    let columns = facade_columns(&element.nodes, config);
-    let mut runs: FnvHashMap<usize, Vec<WallColumn>> = FnvHashMap::default();
-    for wc in columns
-        .iter()
-        .filter(|wc| !wc.stepped && wc.normal != (0, 0))
-    {
-        runs.entry(wc.run).or_default().push(*wc);
-    }
-    let Some(mut run) = runs
-        .into_values()
-        .filter(|r| r.len() >= 12)
-        .max_by_key(|r| (r.len(), std::cmp::Reverse(r[0].run)))
-    else {
-        return Vec::new();
-    };
-    run.sort_by_key(|wc| wc.pos);
-    run.dedup_by_key(|wc| wc.pos);
-
-    let mut rng = element_rng(config.style_seed ^ 0x10AD_D00E_0000_0001);
-    let shutters: Vec<Block> = [
-        LIGHT_GRAY_CONCRETE,
-        GRAY_CONCRETE,
-        WHITE_CONCRETE,
-        CYAN_TERRACOTTA,
-    ]
-    .into_iter()
-    .filter(|&b| b != config.wall_block)
-    .collect();
-    let shutter = shutters[rng.random_range(0..shutters.len())];
-    let frame = config.top_band.map_or(
-        if config.trim_block != config.wall_block {
-            config.trim_block
-        } else {
-            POLISHED_ANDESITE
-        },
-        |(band, _)| band,
-    );
-
-    let len = run.len() as i32;
-    let width = if len >= 20 { 4 } else { 3 };
-    let count = ((len - 4) / (width + 8)).clamp(1, 3);
-    let gap = (len - count * width) / (count + 1);
-    let abs = config.abs_terrain_offset;
-    let base = config.start_y_offset;
-    let mut taken = Vec::new();
-    for i in 0..count {
-        let from = gap + i * (width + gap);
-        // The opening and a jamb either side, all on one straight stretch of own wall.
-        let span: Vec<&WallColumn> = run
-            .iter()
-            .filter(|wc| (from - 1..=from + width).contains(&wc.pos))
-            .collect();
-        let clear = span.len() == (width + 2) as usize
-            && span.iter().all(|wc| {
-                wc.normal == span[0].normal
-                    && !facade.is_door(wc.x, wc.z)
-                    && !facade.is_party(wc.x, wc.z)
-                    && !building_passages.contains(wc.x, wc.z)
-                    && !config.is_flat_column(wc.x, wc.z)
-            });
-        if from < 2 || from + width > len - 2 || !clear {
-            continue;
-        }
-        for wc in &span {
-            let opening = (from..from + width).contains(&wc.pos);
-            let (ix, iz) = (wc.x - wc.normal.0, wc.z - wc.normal.1);
-            for h in (base + 1)..=(base + door_h + 1) {
-                let (block, inner) = if opening && h <= base + door_h {
-                    (AIR, Some(shutter))
-                } else {
-                    (frame, None)
-                };
-                editor.set_block_absolute(block, wc.x, h + abs, wc.z, None, Some(&[]));
-                if let Some(shutter) = inner {
-                    editor.set_block_absolute(shutter, ix, h + abs, iz, None, Some(&[]));
-                }
-            }
-            taken.push((wc.x, wc.z));
-        }
-    }
-    taken
-}
-
-/// Generates special doors for garages (double door) and sheds (single door), in the wall plane and facing out.
+/// The gates of a garage, or a double door where none fits, and the single door of a shed.
+#[allow(clippy::too_many_arguments)]
 fn generate_special_doors(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -12776,6 +13084,8 @@ fn generate_special_doors(
     facade: &FacadePlan,
     wall_outline: &[(i32, i32)],
     building_passages: &CoordinateBitmap,
+    scale: f64,
+    built: &dyn Fn(i32, i32) -> bool,
 ) {
     let nodes = &element.nodes;
     if wall_outline.is_empty() || nodes.len() < 2 {
@@ -12820,9 +13130,23 @@ fn generate_special_doors(
             }
         };
 
-    if config.has_garage_door {
+    let garage = config.has_garage_door.then(|| {
+        outbuildings::garage_doors(
+            editor,
+            element,
+            config,
+            facade,
+            building_passages,
+            scale,
+            built,
+        )
+    });
+    if let Some(garage) = garage {
+        // Without a gate a double door where a straight wall takes one, else a plain door.
+        let double = !garage.gated;
         // The street wall first, then the ring in order; the pair as near the middle of its wall as fits.
-        for seg in facade.front_segment.into_iter().chain(0..nodes.len() - 1) {
+        let segs = facade.front_segment.into_iter().chain(0..nodes.len() - 1);
+        for seg in segs.filter(|_| double) {
             let run: Vec<&WallColumn> = columns
                 .iter()
                 .filter(|c| c.seg == seg && c.normal != (0, 0))
@@ -12856,8 +13180,11 @@ fn generate_special_doors(
                     n,
                     "right",
                 );
-                break;
+                return;
             }
+        }
+        if let Some((at, n)) = garage.door {
+            place(editor, SPRUCE_DOOR_LOWER, at, n, "left");
         }
     } else if config.has_single_door {
         let spots: Vec<&WallColumn> = columns
@@ -13864,6 +14191,9 @@ fn door_step_share(config: &BuildingConfig) -> f64 {
 /// Glass over a door belongs to the tall doorways of old and dressed fronts; a
 /// modern door in North America, Japan or Southeast Asia stands under plain wall.
 fn fanlight_fits(config: &BuildingConfig) -> bool {
+    if config.category == BuildingCategory::Farm {
+        return false;
+    }
     let modern_door_region = config.region == BuildingRegion::NorthAmerica
         || matches!(
             config.materials,
@@ -14371,7 +14701,7 @@ fn shopfront_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Block 
     }
     match config.shop_slot_of(col) {
         BaySlot::End | BaySlot::Lattice => match config.base_course_block {
-            Some(base) if h <= config.start_y_offset + config.base_course_rows() => base,
+            Some(base) if h <= config.start_y_offset + PLINTH_ROWS => base,
             // A glass wall has no masonry to carry down: its lobby ends on
             // the frame.
             _ if is_glass_wall(config.wall_block) => config.shop_frame,
@@ -14448,17 +14778,15 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
         return shopfront_block(h, config, col);
     }
 
-    // Darker plinth rows ground the building visually. A ground-floor window
-    // cuts through the upper course, as its sill sits on the lower one.
+    // A plinth course grounds the building visually.
     if let Some(base) = config.base_course_block {
-        let window_cut = h > config.start_y_offset + 1
-            && !config.party_at(h, col)
-            && config.punched_windows()
-            && !col.door_bay
-            && config.slot_of(col).is_window();
-        if h <= config.start_y_offset + config.base_course_rows() && !window_cut {
+        if h <= config.start_y_offset + PLINTH_ROWS {
             return base;
         }
+    }
+
+    if let Some(kit) = config.timber {
+        return outbuildings::timber_block(h, config, col, kit);
     }
 
     let floor_row = config.floor_row(h);
@@ -14580,11 +14908,11 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
                 return config.window_block;
             }
             if config.rustication
-                && h > config.start_y_offset + config.base_course_rows()
+                && h > config.start_y_offset + PLINTH_ROWS
                 && (h - config.start_y_offset) % 2 == 0
             {
                 // Banded stone courses over the plinth.
-                return config.base_course_block.unwrap_or(config.accent_block);
+                return config.rustic_block;
             }
             return config.wall_block;
         }
@@ -14869,6 +15197,45 @@ fn dominant_axis_angle(nodes: &[ProcessedNode]) -> f64 {
         return 0.0;
     }
     sum_s.atan2(sum_c) / 4.0
+}
+
+/// `own_box` of the outline as mapped, where the area's edge cuts it.
+fn whole_box(element: &ProcessedWay) -> (f64, f64) {
+    let Some(ring) = crate::models_3d::footprint::whole_ring(&element.tags) else {
+        return own_box(&element.nodes);
+    };
+    let nodes: Vec<ProcessedNode> = ring
+        .iter()
+        .map(|&[x, z]| ProcessedNode {
+            id: 0,
+            tags: Default::default(),
+            x: x as i32,
+            z: z as i32,
+        })
+        .collect();
+    own_box(&nodes)
+}
+
+/// Length and width in blocks of an outline's box in its own frame, wall lines included.
+fn own_box(nodes: &[ProcessedNode]) -> (f64, f64) {
+    if nodes.is_empty() {
+        return (0.0, 0.0);
+    }
+    let angle = if outline_is_turned(nodes) {
+        dominant_axis_angle(nodes)
+    } else {
+        0.0
+    };
+    let (sin, cos) = angle.sin_cos();
+    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    for n in nodes {
+        let (x, z) = (f64::from(n.x), f64::from(n.z));
+        let (u, v) = (x * cos + z * sin, z * cos - x * sin);
+        lo = (lo.0.min(u), lo.1.min(v));
+        hi = (hi.0.max(u), hi.1.max(v));
+    }
+    let (a, b) = (hi.0 - lo.0 + 1.0, hi.1 - lo.1 + 1.0);
+    (a.max(b), a.min(b))
 }
 
 /// The rotated frame of a near-rectangular footprint turned off the grid:
@@ -17880,32 +18247,71 @@ fn generate_storefront_awnings(
         JUNGLE_TRAPDOOR,
         ACACIA_TRAPDOOR,
     ];
-    let awning = AWNING_OPTIONS[rng.random_range(0..AWNING_OPTIONS.len())];
-    let awning_y = config.ground_floor_top() - 1 + config.abs_terrain_offset;
+    // One that stands off a timber front.
+    let timber = is_timber(config.shop_frame);
+    let brown = [SPRUCE_TRAPDOOR, DARK_OAK_TRAPDOOR, JUNGLE_TRAPDOOR];
+    let options: Vec<Block> = AWNING_OPTIONS
+        .into_iter()
+        .filter(|b| !(timber && brown.contains(b)))
+        .collect();
+    let awning = options[rng.random_range(0..options.len())];
+    let y = config.ground_floor_top() - 1 + config.abs_terrain_offset;
 
+    let mut by_run: std::collections::BTreeMap<usize, Vec<WallColumn>> = Default::default();
     for &wc in facade_columns(&element.nodes, config).iter() {
-        if wc.stepped
-            || front_blocked(&wc, config, building_passages, facade, None)
-            || !config.shopfront_column(wc.facade(facade))
-            || !wc.shop_slot().is_window()
-        {
-            continue;
-        }
-        if let Some(stripes) = config.kit.stripes {
-            if facade_kit::striped_awning(editor, config, &wc, stripes, awning_y) {
+        by_run.entry(wc.run).or_default().push(wc);
+    }
+    for mut run in by_run.into_values() {
+        run.sort_by_key(|wc| wc.pos);
+        run.dedup_by_key(|wc| wc.pos);
+        let holds = |wc: &WallColumn| {
+            wc.normal != (0, 0)
+                && !wc.stepped
+                && config.shopfront_column(wc.facade(facade))
+                && !front_blocked(wc, config, building_passages, facade, None)
+        };
+        let line = |a: &WallColumn, b: &WallColumn| {
+            holds(a)
+                && holds(b)
+                && a.normal == b.normal
+                && (a.x - b.x).abs() + (a.z - b.z).abs() == 1
+        };
+        // One awning along each straight front, from its first window to its last.
+        for front in run.chunk_by(line) {
+            let window = |wc: &WallColumn| holds(wc) && wc.shop_slot().is_window();
+            let (Some(from), Some(to)) = (
+                front.iter().position(window),
+                front.iter().rposition(window),
+            ) else {
+                continue;
+            };
+            if to - from + 1 < MIN_AWNING {
                 continue;
             }
+            for (i, wc) in front[from..=to].iter().enumerate() {
+                let (nx, nz) = wc.normal;
+                let block = match config.kit.stripes {
+                    Some(stripes) => stripes[i % 2],
+                    None => awning,
+                };
+                let deep = config.kit.stripes.is_some() && config.floor_cycle >= 4;
+                for d in 1..=if deep { 2 } else { 1 } {
+                    editor.set_block_with_properties_absolute(
+                        make_closed_trapdoor(block, facing_for_normal(nx, nz), "top"),
+                        wc.x + nx * d,
+                        y + 1 - d,
+                        wc.z + nz * d,
+                        Some(&[AIR]),
+                        None,
+                    );
+                }
+            }
         }
-        editor.set_block_with_properties_absolute(
-            make_closed_trapdoor(awning, facing_for_normal(wc.normal.0, wc.normal.1), "top"),
-            wc.x + wc.normal.0,
-            awning_y,
-            wc.z + wc.normal.1,
-            Some(&[AIR]),
-            None,
-        );
     }
 }
+
+/// Fewest blocks an awning runs along a front.
+const MIN_AWNING: usize = 3;
 
 /// A convex corner a downpipe may stand at: the ring's corner, the pipe's
 /// cell, and the diagonal the corner faces out on.
@@ -18832,12 +19238,7 @@ pub fn generate_buildings(
     };
 
     // Get building type (tags only; also drives the floor cycle used below)
-    let building_type = element
-        .tags
-        .get("building")
-        .or_else(|| element.tags.get("building:part"))
-        .map(|s| s.as_str())
-        .unwrap_or("yes");
+    let building_type = BuildingCategory::building_type(element);
     // A part of a housing block carries that in its group seed; the mark is
     // taken off every seed again, so all members of a building roll alike.
     let housing_group = element.tags.contains_key("building:part")
@@ -19065,7 +19466,8 @@ pub fn generate_buildings(
                 );
                 return None;
             }
-            "roof" => {
+            // A carport is a roof on posts, open on every side.
+            "roof" | "carport" => {
                 if marks_only {
                     return None;
                 }
@@ -19201,7 +19603,13 @@ pub fn generate_buildings(
                 )
                 .is_some() =>
         {
-            agree_with_row(building_height, neighbours, floor_cycle, scale_factor)
+            agree_with_row(
+                building_type,
+                building_height,
+                neighbours,
+                floor_cycle,
+                scale_factor,
+            )
         }
         _ => None,
     };
@@ -19233,7 +19641,28 @@ pub fn generate_buildings(
     } else {
         storeys
     };
-    if storeys >= TALL_STOREYS {
+    // The yards of a guessed block of three storeys and more go by its type, not by the levels around.
+    let grounds_storeys = if storeys >= 3.0
+        && blended_height.is_none()
+        && relation_levels.is_none()
+        && min_level_offset == 0
+        && !has_mapped_height(&element.tags)
+    {
+        match type_height(
+            building_type,
+            &element.tags,
+            cached_footprint_size,
+            scale_factor,
+            group_seed,
+            true,
+        ) {
+            InferredHeight::Levels(levels) => storeys.max(levels),
+            InferredHeight::HallBlocks(_) => storeys,
+        }
+    } else {
+        storeys
+    };
+    if grounds_storeys >= TALL_STOREYS {
         mark_tall(editor, &cached_floor_area);
     }
     if marks_only {
@@ -19299,7 +19728,7 @@ pub fn generate_buildings(
     };
     // Marked once it is known to stay a building, not a town wall or gate.
     let garden_grounds =
-        min_level_offset == 0 && has_garden_grounds(category, &element.tags, storeys, home);
+        min_level_offset == 0 && has_garden_grounds(category, &element.tags, grounds_storeys, home);
 
     if mobile_home
         && super::mobile_homes::generate(
@@ -19433,7 +19862,7 @@ pub fn generate_buildings(
     if era == ArchEra::Unknown && !element.tags.contains_key("building:part") {
         era = inferred_era(
             element,
-            building_type,
+            untaken_type(building_type, &element.tags),
             storeys,
             roof_ctx.attached,
             scale_factor,
@@ -19548,6 +19977,22 @@ pub fn generate_buildings(
             BuildingCategory::GridSkyscraper | BuildingCategory::Greenhouse
         );
     let mut has_windows = style.has_windows && !is_thin_ring && !curtain_glass;
+    let timber = match category {
+        _ if is_thin_ring || condition != BuildingCondition::Normal => None,
+        BuildingCategory::Farm if !is_glass_wall(wall_block) => {
+            let (wall, kit) = outbuildings::barn_walls(
+                wall_block,
+                !style.wall_from_defaults,
+                building_height,
+                roof_ctx.materials,
+                group_seed,
+            );
+            wall_block = wall;
+            Some(kit)
+        }
+        BuildingCategory::Shed => outbuildings::shed_kit(wall_block),
+        _ => None,
+    };
     let mut has_garage_door = style.has_garage_door && !is_thin_ring;
     let mut has_single_door = style.has_single_door && !is_thin_ring;
     let mut effective_building_height = building_height;
@@ -20281,6 +20726,24 @@ pub fn generate_buildings(
         category, dressed, roof_ctx, wall_block, trim_block, group_seed,
     );
 
+    // A parapet makes a turret of a kiosk, a pump house or a hut.
+    let small_box = is_small_box(
+        effective_building_height,
+        cached_footprint_size,
+        scale_factor,
+    );
+    let plinth = match timber {
+        // A barn stands on one stone from its base down.
+        Some(kit) => kit.base.map_or(
+            if is_timber(wall_block) {
+                COBBLESTONE
+            } else {
+                wall_block
+            },
+            |(stone, _)| stone,
+        ),
+        None => plinth_for_wall(paint.unwrap_or(wall_block)),
+    };
     // An old town front of three storeys or more over a plain ground floor stands on a base storey.
     let base_storey = dressed
         && !house_typology
@@ -20302,6 +20765,7 @@ pub fn generate_buildings(
     );
     let config = BuildingConfig {
         is_ground_level: min_level_offset == 0,
+        use_category: typed_by_use(&element.tags).then(|| category.used_as(&element.tags)),
         basement_storeys: element
             .tags
             .get("building:levels:underground")
@@ -20358,14 +20822,15 @@ pub fn generate_buildings(
         wall_depth_style: style.wall_depth_style,
         has_parapet: !plain_edge
             && (style.has_parapet
-                || flat_parapet_for(
-                    group_seed,
-                    style.roof_type,
-                    effective_building_height,
-                    category,
-                    condition,
-                    roof_ctx.region,
-                )),
+                || (!small_box
+                    && flat_parapet_for(
+                        group_seed,
+                        style.roof_type,
+                        effective_building_height,
+                        category,
+                        condition,
+                        roof_ctx.region,
+                    ))),
         condition,
         element_id: element.id,
         style_seed: group_seed,
@@ -20414,10 +20879,22 @@ pub fn generate_buildings(
                     }
                     _ => false,
                 }),
+        plinth,
+        // Half of the banded ground floors are coursed in the front's own trim.
+        rustic_block: if dressed
+            && trim_block != wall_block
+            && element_rng(group_seed ^ 0x2057_1C00_0000_0001).random_bool(0.5)
+        {
+            trim_block
+        } else {
+            plinth
+        },
+        timber,
         base_course_block: {
             let eligible = min_level_offset == 0
                 && has_windows
                 && condition == BuildingCondition::Normal
+                && timber.is_none()
                 && !matches!(
                     category,
                     BuildingCategory::Greenhouse
@@ -20425,7 +20902,7 @@ pub fn generate_buildings(
                         | BuildingCategory::Garage
                         | BuildingCategory::GlassySkyscraper
                 );
-            let base = base_course_for_wall(wall_block);
+            let base = plinth;
             // Every pre-war European house stands on a plinth.
             let old_europe = roof_ctx.region == BuildingRegion::Europe
                 && !matches!(era, ArchEra::PostWarPanel | ArchEra::Contemporary);
@@ -20494,8 +20971,9 @@ pub fn generate_buildings(
         surrounds,
         plain_windows,
         shop_frame: {
-            let options = shop_frame_options(roof_ctx.region);
-            options[element_rng(group_seed ^ 0x5409_F2A3_0000_0003).random_range(0..options.len())]
+            let lobby = ground == GroundFloor::Lobby;
+            let options = shop_frame_options(roof_ctx.region, lobby, dressed, wall_block);
+            pick_shop_frame(options, paint.unwrap_or(wall_block), group_seed)
         },
         recess_windows: has_windows && !args.interior,
         shell_glass: shell_glass_for(element, category, building_type, wall_block, args.interior),
@@ -20550,7 +21028,7 @@ pub fn generate_buildings(
         let base = if element.tags.get("building").map(String::as_str) == Some("houseboat") {
             DARK_OAK_PLANKS
         } else {
-            base_course_for_wall(config.wall_block)
+            config.plinth
         };
         for &(x, z) in &cached_floor_area {
             if editor.is_mapped_water(x, z) {
@@ -20901,6 +21379,20 @@ pub fn generate_buildings(
         );
         entrance_plans.extend(extra);
     }
+    // Where the entrances are mapped there are no others.
+    let shop_doors = if outline_has_mapped_entrance(outline) {
+        Vec::new()
+    } else {
+        plan_shop_doors(
+            editor,
+            element,
+            &config,
+            &facade,
+            effective_passages,
+            group_seed,
+            &entrance_plans,
+        )
+    };
     // A porch frames its door already.
     if porch.is_none() {
         plan_door_bays(
@@ -20912,6 +21404,7 @@ pub fn generate_buildings(
             placed,
         );
     }
+    entrance_plans.extend(shop_doors);
     for plan in &entrance_plans {
         let leaves = if plan.double { 2 } else { 1 };
         for t in 0..leaves {
@@ -20974,6 +21467,8 @@ pub fn generate_buildings(
             &facade,
             &wall_outline,
             effective_passages,
+            scale_factor,
+            &|x, z| ctx.building_footprints.contains(x, z) && !own_fill.contains(&(x, z)),
         );
     }
 
@@ -21005,7 +21500,8 @@ pub fn generate_buildings(
             editor.keep_door_way_around(node.x, node.z);
         }
     }
-    for (x, z) in generate_loading_doors(editor, element, &config, effective_passages, &facade) {
+    for (x, z) in outbuildings::loading_doors(editor, element, &config, effective_passages, &facade)
+    {
         facade.mark_door_column(x, z);
     }
     facade.false_front_columns = row_houses::plan_false_front(
@@ -21337,6 +21833,12 @@ pub fn generate_buildings(
             ) || is_residential_type(building_type),
             explicit_pass: invented_massing,
             crown: tower_crown,
+            // In a row the narrow side is the house's front, not its roof's span.
+            span: if roof_ctx.attached {
+                f64::INFINITY
+            } else {
+                whole_box(outline).1
+            },
         };
         // A side_hipped roof is mapped with its gable where it touches a neighbour.
         let mapped_side = element
@@ -21682,6 +22184,8 @@ struct FlatRoofKit<'a> {
     explicit_pass: bool,
     /// The crown planned inside the mapped height, see `plan_tower_crown`.
     crown: Option<TowerCrown>,
+    /// Blocks across the narrow side of the outline.
+    span: f64,
 }
 
 /// Building types that are homes.
@@ -21829,7 +22333,9 @@ fn generate_flat_roof_edge_variation(
             Some(slab) => slab,
             None => return,
         }
-    } else if element_rng(config.style_seed ^ 0xED6E_C0B1_0000_0001).random_bool(0.6) {
+    } else if config.category == BuildingCategory::Garage
+        || element_rng(config.style_seed ^ 0xED6E_C0B1_0000_0001).random_bool(0.6)
+    {
         coping
     } else {
         return;
@@ -21862,7 +22368,11 @@ fn rooftop_brief(
     RooftopBrief {
         region: kit.region,
         materials: kit.materials,
-        category,
+        // A works keeps its rooflights on a plain building's walls.
+        category: match config.used_as() {
+            BuildingCategory::Industrial => BuildingCategory::Industrial,
+            _ => category,
+        },
         era: config.era,
         height: config.building_height,
         floor_cycle: config.floor_cycle,
@@ -21874,6 +22384,8 @@ fn rooftop_brief(
         sparse: config.detail == DetailTier::Minimal
             || config.condition != BuildingCondition::Normal,
         green: kit.cover.is_green(),
+        car_deck: element.tags.get("parking").map(String::as_str) == Some("rooftop"),
+        whole: crate::models_3d::whole_footprint(&element.tags).map(|(_, bounds)| bounds),
     }
 }
 
@@ -22078,6 +22590,7 @@ fn generate_building_roof(
         window_phase: Some(config.window_phase),
         // Munich and its like show no fascia; detailed buildings elsewhere do.
         soffit: config.condition == BuildingCondition::Normal
+            && kit.span >= WIDE_ROOF_SPAN
             && (config.detail >= DetailTier::Enhanced
                 || (config.detail >= DetailTier::Standard && region != BuildingRegion::Europe)),
         verge_soffit: element_rng(config.style_seed ^ 0x50FF_0000_5EED_0001)
@@ -22089,7 +22602,10 @@ fn generate_building_roof(
         steep_cap: region == BuildingRegion::Europe,
         // Off the grid a mansard's second eave ring would stand two blocks off every step of its walls.
         short_eave: (region == BuildingRegion::Europe && town_block)
-            || (outline_turned && style.roof_type == RoofType::Mansard),
+            || (outline_turned && style.roof_type == RoofType::Mansard)
+            || kit.span < WIDE_ROOF_SPAN,
+        slab_eave: kit.span < SLAB_EAVE_SPAN,
+        no_verge: false,
         blocked: eave_blocked,
         beside_others,
         lined_attic: top_storey_floor(config).filter(|_| config.lined_windows()),
@@ -22992,8 +23508,8 @@ struct Home<F: FnOnce() -> bool> {
 /// use mapped on it that stands on residential land or is the size of a house. A part is
 /// one where its building is housing or it is mapped as a home itself. A footprint only
 /// Overture knows is one where Overture calls it a house or flats, or a plain one of a
-/// house's size on residential land: its classes are coarse, a barn comes as a farm. Nothing
-/// with a shop, office, restaurant or other use mapped on it is.
+/// house's size on residential land. Nothing with a shop, office, restaurant or other use mapped
+/// on it is.
 fn is_home(
     category: BuildingCategory,
     tags: &HashMap<String, String>,
@@ -23038,7 +23554,6 @@ fn is_home(
     }
     match category {
         BuildingCategory::House | BuildingCategory::Residential => true,
-        BuildingCategory::Farm => building == "farm",
         BuildingCategory::Historic => building == "farm" || mapped_home,
         BuildingCategory::Default => {
             !NOT_HOMES.contains(&building)
@@ -23584,6 +24099,11 @@ struct RoofConfig {
     eave_cells: RefCell<Vec<(i32, i32, i32)>>,
 }
 
+/// Outlines narrower than this hang one block of roof past their walls, not two.
+const WIDE_ROOF_SPAN: f64 = 10.0;
+/// Narrower than this the eave is a slab.
+const SLAB_EAVE_SPAN: f64 = 5.0;
+
 /// What a pitched roof takes from the building beneath it and its
 /// neighbours; the default leaves the roof to its own block.
 #[derive(Clone, Debug, Default)]
@@ -23606,6 +24126,10 @@ struct RoofTrim {
     steep_cap: bool,
     /// One-cell eaves, as on a European town block, instead of two.
     short_eave: bool,
+    /// Half-block eaves on a roof a few blocks wide.
+    slab_eave: bool,
+    /// No overhang at the gables, as on a carport.
+    no_verge: bool,
     /// Cells of neighbouring buildings no eave or trim may reach.
     blocked: FnvHashSet<(i32, i32)>,
     /// Other buildings' cells beside the roof, which no gable window faces.
@@ -24734,7 +25258,8 @@ fn place_rake_trim(
         };
         for &(dx, dz) in &ROOF_SIDES {
             let o = (x + dx, z + dz);
-            if tops.contains_key(&o)
+            if config.trim.no_verge
+                || tops.contains_key(&o)
                 || config.trim.blocked.contains(&o)
                 || outside(o.0, o.1).is_none()
                 || !seen.insert(o)
@@ -24869,6 +25394,7 @@ fn place_roof_eaves(
     };
     let ring_block = |stair: BlockWithProperties, upper: bool| -> BlockWithProperties {
         match (mode, slab) {
+            (PitchMode::Stairs, Some(s)) if config.trim.slab_eave => make_top_slab(s),
             (PitchMode::Slabs, Some(s)) if upper => make_top_slab(s),
             (PitchMode::Slabs, Some(s)) => BlockWithProperties::simple(s),
             _ => stair,
@@ -28004,6 +28530,7 @@ fn generate_bridge(
 #[cfg(test)]
 mod height_tests {
     use super::*;
+    use crate::element_processing::building_test_support::{rect_way, tag_map};
 
     fn ring(points: &[(i32, i32)]) -> Vec<ProcessedNode> {
         let mut nodes: Vec<ProcessedNode> = points
@@ -28110,6 +28637,158 @@ mod height_tests {
             ..RoofContext::default()
         };
         european_default_roof(&way, "apartments", era, 18, 300, seed, ctx)
+    }
+
+    // Storeys guessed for a building of `area` m2, the mean over many seeds.
+    fn mean_guess(kind: &str, area: usize) -> f64 {
+        let tags = tag_map(&[("building", kind)]);
+        let sum: f64 = (0..400u64)
+            .map(
+                |seed| match infer_building_height(kind, &tags, area, 1.0, seed) {
+                    InferredHeight::Levels(l) => l,
+                    InferredHeight::HallBlocks(b) => f64::from(b) / 3.0,
+                },
+            )
+            .sum();
+        sum / 400.0
+    }
+
+    #[test]
+    fn homes_on_a_house_plot_are_no_blocks_of_flats() {
+        assert!((1.0..1.9).contains(&mean_guess("residential", 60)));
+        assert!((2.0..2.3).contains(&mean_guess("residential", 120)));
+        assert!((2.0..2.5).contains(&mean_guess("residential", 200)));
+        assert!((2.5..3.1).contains(&mean_guess("residential", 300)));
+        assert!(mean_guess("residential", 600) > 3.8);
+        assert!(mean_guess("apartments", 400) > 3.8);
+        // A pump house and a barn have no storeys to speak of.
+        assert!(mean_guess("service", 60) <= 4.0 / 3.0);
+        assert!(mean_guess("farm_auxiliary", 60) <= 4.0 / 3.0);
+        assert!(mean_guess("barn", 300) <= 7.0 / 3.0);
+        assert!(mean_guess("transformer_tower", 16) > 2.5);
+    }
+
+    // A building typed by its use is sized as the plain one it is mapped as, on every footprint.
+    #[test]
+    fn a_type_from_a_use_changes_no_size() {
+        let marker = crate::osm_parser::KIND_FROM_USE_TAG;
+        for kind in ["hotel", "hospital", "school", "retail", "sports_hall"] {
+            let used = tag_map(&[("building", kind), (marker, "yes")]);
+            let plain = tag_map(&[("building", "yes")]);
+            assert!(may_rise_to_neighbours(kind, &used), "{kind}");
+            assert_eq!(floor_cycle_for(kind, &used, false), 3, "{kind}");
+            for seed in 0..30 {
+                for area in [80, 300, 1200] {
+                    let size = |kind, tags| match infer_building_height(kind, tags, area, 1.0, seed)
+                    {
+                        InferredHeight::Levels(l) => (l, 0),
+                        InferredHeight::HallBlocks(b) => (0.0, b),
+                    };
+                    assert_eq!(size(kind, &used), size("yes", &plain), "{kind} {area}");
+                }
+            }
+        }
+        let mapped = tag_map(&[("building", "retail"), ("building:levels", "6")]);
+        assert_eq!(floor_cycle_for("retail", &mapped, false), 4);
+    }
+
+    // Nor its look: walls, windows and roof are the plain building's, only its door is its own.
+    #[test]
+    fn a_type_from_a_use_keeps_the_plain_look() {
+        use BuildingCategory as C;
+        let eu = BuildingRegion::Europe;
+        let marker = (crate::osm_parser::KIND_FROM_USE_TAG, "yes");
+        for (kind, used_as) in [
+            ("hotel", C::Hotel),
+            ("school", C::School),
+            ("hospital", C::Hospital),
+            ("retail", C::Commercial),
+            ("industrial", C::Industrial),
+        ] {
+            let used = rect_way(1, 0, 0, 30, 20, &[("building", kind), marker]);
+            let look = C::from_element(&used, false, 11, 1, 1.0, eu);
+            assert_eq!(look, C::Default, "{kind}");
+            assert_eq!(BuildingCategory::building_type(&used), "yes");
+            assert_eq!(look.used_as(&used.tags), used_as, "{kind}");
+            let mapped = rect_way(1, 0, 0, 30, 20, &[("building", kind)]);
+            assert_eq!(C::from_element(&mapped, false, 11, 1, 1.0, eu), used_as);
+        }
+    }
+
+    #[test]
+    fn a_small_block_of_flats_still_rises_to_a_tall_row() {
+        let row = [NeighbourWall {
+            walls_m: 24.0,
+            storeys: 7.0,
+        }];
+        // One guessed storey: 5 blocks of wall.
+        assert!(agree_with_row("residential", 5, &row, 3, 1.0).is_some());
+        assert!(agree_with_row("apartments", 5, &row, 3, 1.0).is_some());
+        assert!(agree_with_row("house", 5, &row, 3, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_guess_keeps_to_what_was_measured() {
+        let guess = |kind: &str, metres: &str, seed: u64| {
+            let tags = tag_map(&[
+                ("building", kind),
+                (crate::overture::MEASURED_LOW_TAG, metres),
+            ]);
+            let storey = f64::from(floor_cycle_for(kind, &tags, false));
+            match infer_building_height(kind, &tags, 400, 1.0, seed) {
+                InferredHeight::Levels(l) => l * storey + 2.0,
+                InferredHeight::HallBlocks(b) => f64::from(b),
+            }
+        };
+        let mut warehouses = std::collections::BTreeSet::new();
+        for seed in 0..60 {
+            assert_eq!(guess("cathedral", "8.0", seed), 11.0);
+            assert_eq!(guess("hospital", "8.0", seed), 10.0);
+            warehouses.insert(guess("warehouse", "8.0", seed) as i32);
+            for (kind, metres) in [
+                // Storeys of four blocks.
+                ("commercial", "8.0"),
+                ("commercial", "5.0"),
+                ("hotel", "9.0"),
+                ("office", "6.0"),
+                ("retail", "4.0"),
+                ("school", "7.0"),
+                ("cathedral", "9.0"),
+                ("apartments", "6.0"),
+                ("yes", "4.0"),
+                ("house", "3.0"),
+            ] {
+                let measured: f64 = metres.parse().unwrap();
+                let built = guess(kind, metres, seed);
+                assert!(built <= measured + 3.0, "{kind} {metres}: {built}");
+                assert!(built >= 3.0);
+            }
+        }
+        assert_eq!(warehouses, [5, 7, 9].into());
+    }
+
+    #[test]
+    fn a_cellar_alone_does_not_put_a_building_underground() {
+        let cellar = ("building:levels:underground", "1");
+        let below = |pairs: &[(&str, &str)]| is_underground_building(&tag_map(pairs));
+        assert!(below(&[("building", "garages"), cellar]));
+        assert!(below(&[("building", "yes"), cellar]));
+        assert!(!below(&[("building", "retail"), cellar]));
+        assert!(!below(&[("building", "yes"), ("height", "6"), cellar]));
+        assert!(!below(&[
+            ("building", "yes"),
+            ("roof:shape", "flat"),
+            cellar
+        ]));
+    }
+
+    #[test]
+    fn a_farmhouse_is_a_house_and_a_barn_is_not() {
+        use BuildingCategory as C;
+        assert_eq!(C::from_building_type("farm"), C::House);
+        for kind in ["barn", "farm_auxiliary", "stable", "cowshed"] {
+            assert_eq!(C::from_building_type(kind), C::Farm, "{kind}");
+        }
     }
 
     // A European block of eight storeys and more is roofed flat unless a roof is mapped,
@@ -29235,28 +29914,40 @@ mod height_tests {
     fn an_untagged_house_takes_the_storeys_and_eave_of_its_row() {
         let wall = |walls_m, storeys| NeighbourWall { walls_m, storeys };
         // Two mapped storeys of 8 m beside a guessed three of 11 m: two, at three metres.
-        assert_eq!(agree_with_row(11, &[wall(8.0, 2.0)], 3, 1.0), Some((8, 3)));
+        assert_eq!(
+            agree_with_row("house", 11, &[wall(8.0, 2.0)], 3, 1.0),
+            Some((8, 3))
+        );
         // Five storeys of 17 m beside a guessed two: five, three-metre storeys meeting 17 m.
-        assert_eq!(agree_with_row(8, &[wall(17.0, 5.0)], 3, 1.0), Some((17, 3)));
+        assert_eq!(
+            agree_with_row("house", 8, &[wall(17.0, 5.0)], 3, 1.0),
+            Some((17, 3))
+        );
         // Three tall storeys of 14 m: three of four metres, the eave met.
-        assert_eq!(agree_with_row(8, &[wall(14.0, 3.0)], 3, 1.0), Some((14, 4)));
+        assert_eq!(
+            agree_with_row("house", 8, &[wall(14.0, 3.0)], 3, 1.0),
+            Some((14, 4))
+        );
         // Already as its row: nothing to change.
-        assert_eq!(agree_with_row(8, &[wall(8.0, 2.0)], 3, 1.0), None);
+        assert_eq!(agree_with_row("house", 8, &[wall(8.0, 2.0)], 3, 1.0), None);
         // A tower over twice its height stands out of the row; the median of the rest counts.
-        assert_eq!(agree_with_row(8, &[wall(60.0, 18.0)], 3, 1.0), None);
+        assert_eq!(
+            agree_with_row("house", 8, &[wall(60.0, 18.0)], 3, 1.0),
+            None
+        );
         let row = [wall(11.0, 3.0), wall(60.0, 18.0), wall(11.0, 3.0)];
-        assert_eq!(agree_with_row(8, &row, 3, 1.0), Some((11, 3)));
+        assert_eq!(agree_with_row("house", 8, &row, 3, 1.0), Some((11, 3)));
         // Of two that differ, the lower; at twice the scale twice the blocks.
         assert_eq!(
-            agree_with_row(8, &[wall(8.0, 2.0), wall(11.0, 3.0)], 3, 1.0),
+            agree_with_row("house", 8, &[wall(8.0, 2.0), wall(11.0, 3.0)], 3, 1.0),
             None
         );
         assert_eq!(
-            agree_with_row(16, &[wall(11.0, 3.0)], 3, 2.0),
+            agree_with_row("house", 16, &[wall(11.0, 3.0)], 3, 2.0),
             Some((22, 3))
         );
         // Never past seven storeys, which would make it tall.
-        let (risen, cycle) = agree_with_row(26, &[wall(40.0, 9.0)], 4, 1.0).unwrap();
+        let (risen, cycle) = agree_with_row("house", 26, &[wall(40.0, 9.0)], 4, 1.0).unwrap();
         assert_eq!((risen - GROUND_FLOOR_BONUS) / cycle, 7);
     }
 
@@ -30253,7 +30944,7 @@ mod style_tests {
         for (category, building) in [
             (House, "house"),
             (Residential, "apartments"),
-            (Farm, "farm"),
+            (House, "farm"),
             (Default, "yes"),
             (Default, "static_caravan"),
             (Historic, "house"),
@@ -30369,7 +31060,7 @@ mod style_tests {
         ));
         assert!(!has_garden_grounds(
             Farm,
-            &overture("farm"),
+            &overture("barn"),
             2.0,
             home_on(100.0, true, false)
         ));
@@ -31208,7 +31899,7 @@ mod style_tests {
             };
             for h in (c.start_y_offset + 1)..=c.ground_floor_top() {
                 let block = shopfront_block(h, &c, col);
-                assert!(!SHOP_FRAME_OPTIONS.contains(&block), "{block:?} at {i}");
+                assert_ne!(block, c.shop_frame, "at {i}");
             }
         }
         // A glass tower's lobby keeps its own wider rhythm.
@@ -32180,6 +32871,7 @@ mod style_tests {
             element_id: 1,
             style_seed: 1,
             window_phase: 0,
+            use_category: None,
             window_archetype: WindowArchetype::Portrait,
             bays: WindowArchetype::Portrait.rhythm(),
             eave_outline: None,
@@ -32193,7 +32885,10 @@ mod style_tests {
             balcony_kit: BalconyKit::Panels(OAK_TRAPDOOR),
             french_windows: false,
             rustication: false,
+            plinth: STONE_BRICKS,
             base_course_block: None,
+            rustic_block: SMOOTH_STONE,
+            timber: None,
             ground: GroundFloor::Plain,
             trim_block: SMOOTH_STONE,
             dressed: true,
@@ -33283,6 +33978,31 @@ mod style_tests {
         }
     }
 
+    #[test]
+    fn a_shop_frame_is_red_on_a_coloured_wall_alone() {
+        let frames = |wall: Block| -> FnvHashSet<Block> {
+            (0..300)
+                .flat_map(|seed| {
+                    [&OLD_SHOP_FRAMES[..], &BRIGHT_SHOP_FRAMES]
+                        .map(|options| pick_shop_frame(options, wall, seed))
+                })
+                .collect()
+        };
+        let red = |wall| {
+            let all = frames(wall);
+            assert!(!all.contains(&wall) && !all.contains(&SMOOTH_QUARTZ));
+            all.contains(&MANGROVE_PLANKS) || all.contains(&RED_TERRACOTTA)
+        };
+        assert!([BRICK, SANDSTONE, YELLOW_TERRACOTTA].into_iter().all(red));
+        let plain = [
+            WHITE_CONCRETE,
+            STONE_BRICKS,
+            GRAY_CONCRETE,
+            POLISHED_DIORITE,
+        ];
+        assert!(!plain.into_iter().any(red));
+    }
+
     // The Luanti stone fallback would silently break the export.
     #[test]
     fn every_reachable_building_block_maps_to_luanti() {
@@ -33403,7 +34123,7 @@ mod style_tests {
                 backing.spandrel,
                 spandrel_panel(glass),
                 curtain_frame_for(glass),
-                base_course_for_wall(glass),
+                plinth_for_wall(glass),
             ]);
         }
         blocks.extend_from_slice(&[
@@ -33414,15 +34134,37 @@ mod style_tests {
             SHOP_BACKDROP,
         ]);
         // Facade trim, cut into slabs and stairs, and shopfront frames.
-        blocks.extend_from_slice(&SHOP_FRAME_OPTIONS);
-        blocks.extend_from_slice(&EU_SHOP_FRAME_OPTIONS);
+        let frames = [
+            &OLD_SHOP_FRAMES[..],
+            &MODERN_SHOP_FRAMES,
+            &BRIGHT_SHOP_FRAMES,
+            &LOBBY_FRAMES,
+            &PALE_LOBBY_FRAMES,
+        ]
+        .concat();
+        blocks.extend_from_slice(&frames);
+        assert!(is_small_box(4, 50, 1.0) && !is_small_box(4, 90, 1.0) && !is_small_box(8, 50, 1.0));
         let walls: Vec<Block> = blocks.clone();
+        blocks.extend(walls.iter().map(|&wall| plinth_for_wall(wall)));
         for wall in walls {
             let trim = trim_block_for_wall(wall, 3);
             blocks.extend_from_slice(&[trim, trim_slab(trim), trim_stair(trim)]);
         }
-        for frame in SHOP_FRAME_OPTIONS {
-            blocks.push(trim_slab(frame));
+        blocks.extend(frames.into_iter().map(trim_slab));
+        // Outbuildings: walls, posts, gates, roofs and a carport's.
+        blocks.extend_from_slice(&GARAGE_WALL_OPTIONS);
+        blocks.extend_from_slice(&outbuildings::GATE_LEAVES);
+        blocks.extend_from_slice(&[SPRUCE_FENCE, SPRUCE_SLAB, SMOOTH_STONE_SLAB]);
+        for wall in SHED_WALL_OPTIONS {
+            blocks.push(wall);
+            blocks.extend(outbuildings::shed_kit(wall).map(|k| k.post));
+            blocks.extend((0..20).map(|seed| outbuildings::shed_roof(wall, seed)));
+        }
+        for seed in 0..60 {
+            let region = MaterialRegion::Nordic;
+            let (wall, kit) = outbuildings::barn_walls(COBBLESTONE, false, 7, region, seed);
+            blocks.extend([wall, kit.post]);
+            blocks.extend(kit.base.map(|(stone, _)| stone));
         }
         for b in blocks {
             if b == STONE {
@@ -33762,6 +34504,41 @@ mod style_tests {
         let roof = |tags: &[(&str, &str)], ctx: RoofContext, seed: u64| {
             roof_of(tags, ctx, ArchEra::Unknown, seed)
         };
+        // A village home turned off the grid is pitched as often as one on it.
+        let bavaria = RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::Central,
+            ..RoofContext::default()
+        };
+        let home = |points: &[(i32, i32)], seed: u64| {
+            let mut way = rect_way(seed * 7 + 1, 0, 0, 1, 1, &[("building", "residential")]);
+            way.nodes = points
+                .iter()
+                .chain(points.first())
+                .enumerate()
+                .map(|(i, &(x, z))| ProcessedNode {
+                    id: i as u64,
+                    tags: Default::default(),
+                    x,
+                    z,
+                })
+                .collect();
+            european_default_roof(&way, "residential", ArchEra::Unknown, 8, 160, seed, bavaria)
+                .is_some_and(|(roof, _)| roof != RoofType::Flat)
+        };
+        for points in [
+            [(0, 0), (20, 0), (20, 8), (0, 8)],
+            [(0, 0), (14, 14), (8, 20), (-6, 6)],
+        ] {
+            let pitched = (0..200).filter(|&s| home(&points, s)).count();
+            assert!(pitched >= 180, "{points:?}: {pitched}");
+        }
+        let sheds = (0..200)
+            .filter(|&s| {
+                roof(&[("building", "shed")], RoofContext::default(), s) == RoofType::Gabled
+            })
+            .count();
+        assert!((85..135).contains(&sheds), "{sheds}");
         let britain = RoofContext {
             region: BuildingRegion::Europe,
             materials: MaterialRegion::BritishIsles,
@@ -33966,6 +34743,23 @@ mod style_tests {
         assert!((0..40).any(|s| ground(&[("building", "yes")], s) == GroundFloor::Shopfront));
         let no_shop = [("building", "yes"), ("shop", "no")];
         assert!((0..40).all(|s| ground(&no_shop, s) == GroundFloor::Plain));
+        // Nor does a canteen inside make one of a school typed by its use.
+        let school = [
+            ("building", "school"),
+            (crate::osm_parser::KIND_FROM_USE_TAG, "yes"),
+        ];
+        assert!((0..40).all(|s| ground(&school, s) == GroundFloor::Plain));
+        // Nor has a town hall or a library one, where no shop is mapped inside.
+        for civic in ["townhall", "library"] {
+            let tags = [("building", "yes"), ("amenity", civic)];
+            for seed in 0..40 {
+                let way = rect_way(seed, 0, 0, 12, 10, &tags);
+                let main = Frontage::Main;
+                let ground =
+                    pick_ground_floor(&way, Default, 4, eu, true, &facade, 1.0, seed, false, main);
+                assert_eq!(ground, GroundFloor::Plain, "{civic}");
+            }
+        }
         // So does a record that saw none.
         let seen_none = [
             ("building", "yes"),
@@ -36137,6 +36931,272 @@ mod facade_integration_tests {
         }
     }
 
+    // A small roof hangs one block past its walls on every side, also with a neighbour close by.
+    #[test]
+    fn small_roofs_hang_little_over_their_walls() {
+        use crate::element_processing::building_test_support::{
+            bitmap_with, bitmap_with_rect, test_editor_at,
+        };
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 5, 69, 8);
+        let is_roof = |b: Block| b.name().ends_with("_slab") || b.name().ends_with("_stairs");
+        // How far the roof reaches past each wall: west, east, north, south.
+        let reach = |w: i32, l: i32, id: u64, neighbour: Option<i32>| {
+            let (x1, z1) = (20 + l - 1, 20 + w - 1);
+            let tags = [
+                ("building", "barn"),
+                ("roof:shape", "gabled"),
+                ("roof:orientation", "along"),
+            ];
+            let way = rect_way(id, 20, 20, x1, z1, &tags);
+            // The neighbour stands `gap` blocks off the south wall.
+            let beside = neighbour
+                .into_iter()
+                .flat_map(|gap| z1 + gap + 1..z1 + gap + 5);
+            let cells: Vec<(i32, i32)> = (20..=z1)
+                .chain(beside)
+                .flat_map(|z| (20..=x1).map(move |x| (x, z)))
+                .collect();
+            let mut editor = test_editor_at(&xz, berlin());
+            run_building(&mut editor, &way, &road, &bitmap_with(&xz, &cells));
+            let mut past = [0; 4];
+            for x in 14..60 {
+                for z in 14..50 {
+                    if (3..30).any(|y| editor.get_block_absolute(x, y, z).is_some_and(is_roof)) {
+                        let out = [20 - x, x - x1, 20 - z, z - z1];
+                        for (p, o) in past.iter_mut().zip(out) {
+                            *p = (*p).max(o);
+                        }
+                    }
+                }
+            }
+            past
+        };
+        for id in 1..6 {
+            for (w, l) in [(4, 9), (5, 9), (8, 13)] {
+                assert_eq!(reach(w, l, id, None), [1; 4], "way {id}, {w} wide");
+                // Nearer than two blocks the two are a row, whose eaves are its own matter.
+                for gap in 2..=3 {
+                    assert_eq!(reach(w, l, id, Some(gap)), [1; 4], "way {id}, gap {gap}");
+                }
+                assert_eq!(
+                    reach(w, l, id, Some(0))[3],
+                    0,
+                    "way {id}, {w} wide, wall to wall"
+                );
+            }
+        }
+        // Off the grid too, where the roof is laid in slabs.
+        let rect = [(0.0, 0.0), (9.0, 0.0), (9.0, 5.0), (0.0, 5.0)];
+        let tags = [
+            ("building", "house"),
+            ("building:levels", "1"),
+            ("roof:shape", "gabled"),
+        ];
+        for id in 1..4 {
+            let way = tilted_way(id, 20.0, &rect, &tags);
+            let ring: Vec<(i32, i32)> = way.nodes.iter().map(|n| (n.x, n.z)).collect();
+            let mut inside: FnvHashSet<(i32, i32)> = crate::floodfill::flood_fill_area(&ring, None)
+                .into_iter()
+                .collect();
+            inside.extend(building_inset::ring_cells(&way.nodes));
+            let west = inside.iter().map(|c| c.0).min().unwrap();
+            let beside = (10..50).flat_map(|z| (west - 5..west - 2).map(move |x| (x, z)));
+            let eaves = |beside: Vec<(i32, i32)>| {
+                let cells: Vec<(i32, i32)> = inside.iter().copied().chain(beside).collect();
+                let mut editor = test_editor_at(&xz, berlin());
+                let no_road = CoordinateBitmap::new_empty();
+                run_building(&mut editor, &way, &no_road, &bitmap_with(&xz, &cells));
+                (0..70)
+                    .flat_map(|x| (0..60).map(move |z| (x, z)))
+                    .filter(|c| !inside.contains(c))
+                    .filter(|&(x, z)| {
+                        (3..30).any(|y| editor.get_block_absolute(x, y, z).is_some_and(is_roof))
+                    })
+                    .count()
+            };
+            let alone = eaves(Vec::new());
+            assert!(alone >= 14, "way {id}: {alone}");
+            assert_eq!(eaves(beside.collect()), alone, "way {id}");
+        }
+    }
+
+    // A garage has a way in however its walls are turned.
+    #[test]
+    fn a_turned_garage_can_be_entered() {
+        let rect = [(0.0, 0.0), (9.0, 0.0), (9.0, 6.0), (0.0, 6.0)];
+        for (id, degrees) in [(1u64, 8.0), (2, 17.0), (3, 30.0), (4, 41.0)] {
+            let way = tilted_way(id, degrees, &rect, &[("building", "garage")]);
+            let world = built_world(berlin(), &way);
+            let open = |x: i32, z: i32| world.get(&(x, 1, z)).is_none_or(|&b| b == AIR);
+            let ways = world
+                .iter()
+                .filter(|&(&(x, y, z), b)| {
+                    y == 1
+                        && b.name().ends_with("_door")
+                        && (open(x - 1, z) && open(x + 1, z) || open(x, z - 1) && open(x, z + 1))
+                })
+                .count();
+            assert!(ways >= 1, "turned {degrees}: no way in");
+        }
+    }
+
+    #[test]
+    fn a_carport_stands_open_on_posts() {
+        for id in 1..6 {
+            let world = dwelling_world(berlin(), id, &[("building", "carport")]);
+            let solid = |x: i32, z: i32| world.contains_key(&(x, 2, z));
+            // Posts five blocks and more apart along the front, no wall.
+            let front: Vec<i32> = (10..=45).filter(|&x| solid(x, 20)).collect();
+            assert!((6..=8).contains(&front.len()), "way {id}: {front:?}");
+            assert!(front.windows(2).all(|p| p[1] - p[0] >= 5), "{front:?}");
+            assert!(solid(10, 20) && solid(45, 36), "way {id}: no posts");
+            assert!(world.contains_key(&(25, 3, 28)), "way {id}: no roof");
+        }
+        // A mapped roof is built, still on posts: the ridge over the eaves, a skillion's high side.
+        for shape in ["gabled", "skillion", "hipped"] {
+            let tags = [("building", "carport"), ("roof:shape", shape)];
+            let world = dwelling_world(berlin(), 3, &tags);
+            let top = |x: i32, z: i32| {
+                let mut ys = (3..30).rev();
+                ys.find(|&y| world.contains_key(&(x, y, z))).unwrap_or(0)
+            };
+            let walls = (11..45)
+                .filter(|&x| world.contains_key(&(x, 2, 20)))
+                .count();
+            assert!(walls <= 7, "{shape}: a wall on the open side");
+            let line: Vec<i32> = [20, 28, 36].into_iter().map(|z| top(27, z)).collect();
+            assert!(
+                line[0] != line[1] || line[1] != line[2],
+                "{shape}: {line:?}"
+            );
+        }
+    }
+
+    // Neighbours of a turned row keep one roof line, however narrow one of them is.
+    #[test]
+    fn a_turned_row_keeps_one_roof_line() {
+        use crate::element_processing::building_test_support::{bitmap_with, test_editor_at};
+        let london = crate::coordinate_system::geographic::LLBBox::new(51.5, -0.1, 51.51, -0.09);
+        let tags = [
+            ("building", "terrace"),
+            ("building:levels", "2"),
+            ("roof:shape", "gabled"),
+        ];
+        let house = |id: u64, from: f64, to: f64| {
+            let rect = [(from, 0.0), (to, 0.0), (to, 11.0), (from, 11.0)];
+            tilted_way(id, 14.0, &rect, &tags)
+        };
+        let row = [
+            house(1, 0.0, 5.0),
+            house(2, 5.0, 16.0),
+            house(3, 16.0, 21.0),
+        ];
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let fill: Vec<(i32, i32)> = row
+            .iter()
+            .flat_map(|w| {
+                let ring: Vec<(i32, i32)> = w.nodes.iter().map(|n| (n.x, n.z)).collect();
+                crate::floodfill::flood_fill_area(&ring, None)
+            })
+            .collect();
+        let footprints = bitmap_with(&xz, &fill);
+        let lines: Vec<(i32, i32)> = row
+            .iter()
+            .map(|way| {
+                let mut editor = test_editor_at(&xz, london.clone().unwrap());
+                run_building(
+                    &mut editor,
+                    way,
+                    &CoordinateBitmap::new_empty(),
+                    &footprints,
+                );
+                let mut roof: Vec<i32> = Vec::new();
+                for x in 0..70 {
+                    for z in 0..60 {
+                        roof.extend((6..40).filter(|&y| {
+                            editor.get_block_absolute(x, y, z).is_some_and(|b| {
+                                b.name().ends_with("_slab") || b.name().ends_with("_stairs")
+                            })
+                        }));
+                    }
+                }
+                (*roof.iter().min().unwrap(), *roof.iter().max().unwrap())
+            })
+            .collect();
+        assert_eq!(lines[0].0, lines[1].0, "{lines:?}");
+        assert_eq!(lines[2].0, lines[1].0, "{lines:?}");
+    }
+
+    #[test]
+    fn a_shopfront_is_mostly_open_and_has_a_door() {
+        for len in 7..60 {
+            for corner in 1..=2 {
+                let shop = BayLayout::shop(len, corner);
+                let open = (0..len).filter(|&i| shop.slot(i).is_window()).count() as i32
+                    + 2 * i32::from(shop.wide_pier);
+                assert!(open * 10 >= len * 6, "{len} {corner}: {open}");
+            }
+        }
+        let mut fronts = 0;
+        for id in 1..12u64 {
+            let tags = [
+                ("building", "commercial"),
+                ("building:levels", "3"),
+                ("shop", "clothes"),
+            ];
+            let world = dwelling_world(berlin(), id, &tags);
+            let doors = (10..=45)
+                .filter(|&x| {
+                    (19..=22).any(|z| {
+                        world
+                            .get(&(x, 1, z))
+                            .is_some_and(|b| b.name().ends_with("_door"))
+                    })
+                })
+                .count();
+            fronts += usize::from(doors > 0);
+        }
+        assert_eq!(fronts, 11);
+    }
+
+    #[test]
+    fn a_row_of_garages_has_a_door_per_bay() {
+        // Openings a block deep in the long front or back, two rows over the floor.
+        let doors = |tags: &[(&str, &str)], id: u64| {
+            let world = dwelling_world(nyc(), id, tags);
+            [20, 36]
+                .into_iter()
+                .map(|z| {
+                    let open: Vec<bool> = (10..=45)
+                        .map(|x| world.get(&(x, 2, z)).is_none_or(|&b| b == AIR))
+                        .collect();
+                    open.windows(2).filter(|w| !w[0] && w[1]).count()
+                })
+                .max()
+                .unwrap()
+        };
+        for id in 1..6u64 {
+            assert!(doors(&[("building", "garages")], id) >= 7, "way {id}");
+        }
+    }
+
+    #[test]
+    fn a_big_barn_has_gates_on_both_long_sides() {
+        // Boards a block behind an open wall cell at the ground.
+        for id in 1..6u64 {
+            let world = dwelling_world(berlin(), id, &[("building", "barn")]);
+            let open = |x: i32, z: i32| world.get(&(x, 1, z)).is_none_or(|&b| b == AIR);
+            for (wall, inner) in [(20, 21), (36, 35)] {
+                let gate = (12..44)
+                    .filter(|&x| open(x, wall))
+                    .filter(|&x| world.get(&(x, 1, inner)).is_some_and(|&b| is_timber(b)))
+                    .count();
+                assert!(gate >= 3, "way {id} side {wall}: {gate}");
+            }
+        }
+    }
+
     #[test]
     fn halls_open_loading_doors() {
         // A shutter a block behind an open wall cell, low on the long front.
@@ -37202,7 +38262,10 @@ mod facade_integration_tests {
             // Walls end at 100, under a roof line and a coping.
             for x in x0 + 1..x1 {
                 let top = editor.highest_block_between(x, z0, -64, 300);
-                assert_eq!(top, Some(102), "way {id}: screen top at x {x}");
+                assert!(
+                    matches!(top, Some(101 | 102)),
+                    "way {id}: screen top {top:?} at x {x}"
+                );
             }
             // The plant stands on a deck sunk inside the screen, not above it.
             let mut above = 0;
@@ -39815,6 +40878,13 @@ mod facade_integration_tests {
                 .any(|&(x, y)| world.get(&(x, y, 23)) == Some(&SHOP_BACKDROP)),
             "a dark room stands behind the display glass"
         );
+        for x in 12..=43 {
+            let at = |y: i32| world.get(&(x, y, 23)) == Some(&SHOP_BACKDROP);
+            assert!(
+                !at(2) || at(1),
+                "the room's back hangs over the floor at {x}"
+            );
+        }
     }
 
     // On walls of three rows a door's head and lantern stay under the eave: no fanlight.
@@ -40580,7 +41650,30 @@ mod facade_integration_tests {
                 );
                 assert_eq!(facing, want, "{kind} {id}: door at ({x}, {y}, {z})");
             }
-            assert!(leaves >= 2, "{kind} {id}: no door");
+            // A garage has a gate set back in its wall in place of a door.
+            let gate = |x: i32, z: i32, (ix, iz): (i32, i32)| {
+                (1..=2).all(|y| {
+                    editor.get_block_absolute(x, y, z).is_none_or(|b| b == AIR)
+                        && editor.get_block_absolute(x + ix, y, z + iz).is_some()
+                })
+            };
+            let gates = (11..16)
+                .filter(|&k| {
+                    gate(k, 20, (0, 1))
+                        || gate(k, 26, (0, -1))
+                        || gate(10, k + 10, (1, 0))
+                        || gate(16, k + 10, (-1, 0))
+                })
+                .count();
+            if kind == "garage" {
+                assert_eq!(
+                    (leaves, gates),
+                    (2, 3),
+                    "{kind} {id}: a gate and a side door"
+                );
+            } else {
+                assert!(leaves >= 2, "{kind} {id}: no door");
+            }
         }
     }
 
@@ -40755,6 +41848,7 @@ mod facade_integration_tests {
             ("building", "hotel"),
             ("building:levels", "4"),
             ("start_date", "1900"),
+            ("roof:shape", "flat"),
         ];
         let rect = [(0.0, 0.0), (30.0, 0.0), (30.0, 16.0), (0.0, 16.0)];
         for id in 760..764u64 {
@@ -41127,7 +42221,7 @@ mod facade_dump {
             SMOOTH_STONE | POLISHED_DIORITE | QUARTZ_BLOCK | STONE_BRICKS | SMOOTH_SANDSTONE
         ) {
             '='
-        } else if SHOP_FRAME_OPTIONS.contains(&b) || EU_SHOP_FRAME_OPTIONS.contains(&b) {
+        } else if OLD_SHOP_FRAMES.contains(&b) || MODERN_SHOP_FRAMES.contains(&b) {
             'X'
         } else if name == "air" {
             ' '

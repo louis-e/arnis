@@ -178,6 +178,7 @@ fn filter_tags(mut tags: HashMap<String, String>) -> HashMap<String, String> {
     {
         tags.remove("natural");
     }
+    settle_building_kind(&mut tags);
     // A pool is a basin, not a lake, to everything that reads the tags.
     if crate::element_processing::swimming_pools::is_swimming_pool(&tags) {
         if tags.get("natural").is_some_and(|n| n == "water") {
@@ -188,6 +189,129 @@ fn filter_tags(mut tags: HashMap<String, String>) -> HashMap<String, String> {
     // The element keeps this table to the end, so it takes no more room than it needs.
     tags.shrink_to_fit();
     tags
+}
+
+/// `building` values that say no building stands there, now or yet.
+const NO_BUILDING: [&str; 9] = [
+    "no",
+    "proposed",
+    "planned",
+    "demolished",
+    "razed",
+    "removed",
+    "dismantled",
+    "destroyed",
+    "vacant_lot",
+];
+
+/// Set on what is mapped as a building that is gone, so Overture's copy of it is not built.
+pub(crate) const BUILDING_GONE_TAG: &str = "arnis:building_gone";
+
+/// Set on a plain `yes` typed by its use, whose size and look stay an untyped building's.
+pub(crate) const KIND_FROM_USE_TAG: &str = "arnis:kind_from_use";
+
+/// The first type of a `building` value, None where it says nothing stands there.
+fn settled_kind(value: &str) -> Option<&str> {
+    let first = value
+        .split(';')
+        .map(str::trim)
+        .find(|v| !v.is_empty())
+        .unwrap_or_default();
+    (!NO_BUILDING.iter().any(|n| first.eq_ignore_ascii_case(n))).then_some(first)
+}
+
+/// `building` values, and prefixes of the key, of a building that stood there.
+const GONE: [&str; 5] = ["demolished", "razed", "removed", "destroyed", "dismantled"];
+
+/// Whether a `building` value, by its first type, is of a building that is gone.
+fn is_gone(value: &str) -> bool {
+    let first = value.split(';').map(str::trim).find(|v| !v.is_empty());
+    first.is_some_and(|v| GONE.iter().any(|g| v.eq_ignore_ascii_case(g)))
+}
+
+/// Drops a building that is mapped as not there and takes the first of several types.
+fn settle_building_kind(tags: &mut HashMap<String, String>) {
+    for key in ["building", "building:part"] {
+        let Some(value) = tags.get(key) else { continue };
+        match settled_kind(value).map(str::to_string) {
+            Some(kind) if kind != *value && !kind.is_empty() => {
+                tags.insert(key.to_string(), kind);
+            }
+            Some(_) => {}
+            None => {
+                let gone = key == "building" && is_gone(value);
+                tags.remove(key);
+                if gone {
+                    tags.insert(BUILDING_GONE_TAG.to_string(), "yes".to_string());
+                }
+            }
+        }
+    }
+    let was = |prefix: &str| {
+        tags.get(&format!("{prefix}:building"))
+            .is_some_and(|v| !v.trim().eq_ignore_ascii_case("no"))
+    };
+    if !tags.contains_key("building") && GONE.into_iter().any(was) {
+        tags.insert(BUILDING_GONE_TAG.to_string(), "yes".to_string());
+    }
+}
+
+/// Types a plain `building=yes` by a use that fills it, on a footprint such a building has.
+fn type_by_use(tags: &mut HashMap<String, String>, area_m2: impl FnOnce() -> f64) {
+    if tags.get("building").map(String::as_str) != Some("yes") || tags.contains_key("building:part")
+    {
+        return;
+    }
+    if let Some((kind, least_m2)) = kind_from_use(tags) {
+        if area_m2() >= least_m2 {
+            tags.insert("building".to_string(), kind.to_string());
+            tags.insert(KIND_FROM_USE_TAG.to_string(), "yes".to_string());
+        }
+    }
+}
+
+/// The type a whole-building use gives away, and the least square metres it is believed on.
+fn kind_from_use(tags: &HashMap<String, String>) -> Option<(&'static str, f64)> {
+    const USES: [(&str, &[&str], &str, f64); 15] = [
+        ("tourism", &["hotel", "hostel"], "hotel", 150.0),
+        ("amenity", &["school"], "school", 150.0),
+        ("amenity", &["kindergarten"], "kindergarten", 80.0),
+        ("amenity", &["college"], "college", 200.0),
+        ("amenity", &["university"], "university", 200.0),
+        ("amenity", &["hospital"], "hospital", 400.0),
+        (
+            "shop",
+            &["supermarket", "wholesale", "doityourself", "trade"],
+            "retail",
+            500.0,
+        ),
+        ("shop", &["mall", "department_store"], "commercial", 600.0),
+        (
+            "leisure",
+            &["sports_hall", "sports_centre", "ice_rink"],
+            "sports_hall",
+            300.0,
+        ),
+        ("building:use", &["industrial"], "industrial", 100.0),
+        ("building:use", &["hotel"], "hotel", 150.0),
+        ("building:use", &["education"], "school", 150.0),
+        ("industrial", &["factory", "warehouse"], "industrial", 100.0),
+        ("man_made", &["works"], "industrial", 100.0),
+        ("power", &["substation"], "service", 0.0),
+    ];
+    USES.iter()
+        .find(|(key, values, ..)| tags.get(*key).is_some_and(|v| values.contains(&v.as_str())))
+        .map(|&(_, _, kind, least)| (kind, least))
+}
+
+/// Area of a way's ring in square blocks.
+fn blocks_inside(nodes: &[ProcessedNode]) -> f64 {
+    let twice: i64 = nodes
+        .iter()
+        .zip(nodes.iter().cycle().skip(1))
+        .map(|(a, b)| i64::from(a.x) * i64::from(b.z) - i64::from(b.x) * i64::from(a.z))
+        .sum();
+    twice.unsigned_abs() as f64 / 2.0
 }
 
 /// The piste tags each member way of a `route=piste` relation takes where it has none.
@@ -1459,6 +1583,7 @@ pub fn parse_osm_data(
 
     // Surface lots as mapped and the parking aisles, unclipped: a lot is laid out from the
     // whole of it, so every piece of a One World draws its rows alike.
+    let blocks_per_m2 = (projection.scale * projection.scale).max(1e-6);
     let mut lot_ways: IdMap<Vec<ProcessedNode>> = IdMap::default();
     let mut lot_aisles: Vec<ProcessedWay> = Vec::new();
 
@@ -1487,6 +1612,8 @@ pub fn parse_osm_data(
         // Clip the way to bbox to reduce node count dramatically
         let mut tags = filter_tags(element.tags.unwrap_or_default());
         inheritance.apply_to_way(element.id, &mut tags);
+        // From the whole outline, so every piece of a One World types it alike.
+        type_by_use(&mut tags, || blocks_inside(&nodes) / blocks_per_m2);
         if let Some(route) = piste_routes.get(&element.id) {
             for (k, v) in route {
                 tags.entry(k.clone()).or_insert_with(|| v.clone());
@@ -1630,6 +1757,26 @@ pub fn parse_osm_data(
         };
         let mut tags = filter_tags(raw_tags.clone());
         inheritance.apply_to_relation(element.id, &mut tags);
+        type_by_use(&mut tags, || {
+            // A ring split over several ways has no area of its own: half the box of them all.
+            let outers: Vec<_> = element
+                .members
+                .iter()
+                .filter(|m| m.r#type == "way" && !m.role.trim().eq_ignore_ascii_case("inner"))
+                .filter_map(|m| ways_map.get(&m.r#ref))
+                .collect();
+            let blocks = if outers.iter().all(|w| is_closed_way(w)) {
+                outers.iter().map(|w| blocks_inside(&w.nodes)).sum()
+            } else {
+                let (mut lo, mut hi) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+                for n in outers.iter().flat_map(|w| &w.nodes) {
+                    lo = (lo.0.min(n.x), lo.1.min(n.z));
+                    hi = (hi.0.max(n.x), hi.1.max(n.z));
+                }
+                f64::from(hi.0.saturating_sub(lo.0)) * f64::from(hi.1.saturating_sub(lo.1)) / 2.0
+            };
+            blocks / blocks_per_m2
+        });
         mark_grounds_area(&mut tags, || {
             let (mut outer, mut inner) = (Vec::new(), Vec::new());
             for m in element.members.iter().filter(|m| m.r#type == "way") {
@@ -2213,6 +2360,8 @@ struct Inherited {
     glass: bool,
     /// Tags a part takes where it has none of its own.
     rest: Vec<(String, String)>,
+    /// Whether the building is mapped as not there: neither are its untyped parts.
+    gone: bool,
 }
 
 impl Inherited {
@@ -2223,14 +2372,15 @@ impl Inherited {
                 .iter()
                 .find_map(|t| t.get(key).filter(|v| !v.trim().is_empty()))
         };
-        let kind = sources
-            .iter()
-            .filter_map(|t| t.get("building"))
-            .find(|v| {
-                let v = v.trim();
-                !v.is_empty() && !v.eq_ignore_ascii_case("yes") && !v.eq_ignore_ascii_case("no")
-            })
-            .cloned();
+        let types = || sources.iter().filter_map(|t| t.get("building"));
+        let kind = types()
+            .filter_map(|v| settled_kind(v))
+            .find(|v| !v.is_empty() && !v.eq_ignore_ascii_case("yes"))
+            .map(str::to_string);
+        // A relation may say no where its outline has the type.
+        let gone = types()
+            .any(|v| !v.trim().eq_ignore_ascii_case("no") && settled_kind(v).is_none())
+            && !types().any(|v| settled_kind(v).is_some_and(|k| !k.is_empty()));
         let mut rest = Vec::new();
         for key in OUTLINE_IDENTITY_KEYS {
             let value = if key == "building" {
@@ -2276,17 +2426,25 @@ impl Inherited {
                 .unwrap_or_default(),
             glass,
             rest,
+            gone,
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.kind.is_none()
+        !self.gone
+            && self.kind.is_none()
             && self.material.is_empty()
             && self.colour.is_empty()
             && self.rest.is_empty()
     }
 
     fn apply(&self, tags: &mut HashMap<String, String>) {
+        if self.gone {
+            if tags.get("building:part").is_some_and(|v| v == "yes") {
+                tags.remove("building:part");
+            }
+            return;
+        }
         if let Some(kind) = self
             .kind
             .as_ref()
@@ -6860,6 +7018,103 @@ mod lifecycle_tests {
         assert_eq!(kept, tags(&[("leisure", "swimming_pool")]));
         let lake = filter_tags(tags(&[("natural", "water"), ("water", "lake")]));
         assert_eq!(lake.len(), 2, "a lake lost its tags");
+    }
+
+    #[test]
+    fn a_building_mapped_as_not_there_is_none() {
+        let parking = ("amenity", "parking");
+        for value in ["demolished", "Razed", "razed;yes"] {
+            let kept = filter_tags(tags(&[("building", value), parking]));
+            let gone = tags(&[parking, (BUILDING_GONE_TAG, "yes")]);
+            assert_eq!(kept, gone, "building={value}");
+        }
+        // Something else may stand inside an outline that is no building, or not one yet.
+        for value in [
+            "no",
+            "No",
+            "proposed",
+            "Proposed",
+            "proposed;yes",
+            "planned",
+        ] {
+            let kept = filter_tags(tags(&[("building", value), parking]));
+            assert_eq!(kept, tags(&[parking]), "building={value}");
+        }
+        let marked =
+            |pairs: &[(&str, &str)]| filter_tags(tags(pairs)).contains_key(BUILDING_GONE_TAG);
+        assert!(marked(&[("demolished:building", "yes")]));
+        assert!(marked(&[("razed:building", "church")]));
+        assert!(!marked(&[("demolished:building", "no")]));
+        assert!(!marked(&[
+            ("demolished:building", "yes"),
+            ("building", "house")
+        ]));
+        for value in ["ruins", "construction", "collapsed"] {
+            assert!(filter_tags(tags(&[("building", value)])).contains_key("building"));
+        }
+        let part = filter_tags(tags(&[("building", "hotel"), ("building:part", "no")]));
+        assert_eq!(part, tags(&[("building", "hotel")]));
+        let first = filter_tags(tags(&[("building", "office;retail")]));
+        assert_eq!(first["building"], "office");
+    }
+
+    #[test]
+    fn a_plain_building_takes_the_type_of_the_use_that_fills_it() {
+        let kind = |use_: (&str, &str), m2: f64| {
+            let mut t = tags(&[("building", "yes"), use_]);
+            type_by_use(&mut t, || m2);
+            let sized_as_yes = t.contains_key(KIND_FROM_USE_TAG);
+            (t["building"].clone(), sized_as_yes)
+        };
+        for (use_, m2, expected) in [
+            (("tourism", "hotel"), 400.0, "hotel"),
+            (("tourism", "hostel"), 100.0, "yes"),
+            // A motel is a low row of rooms, no hotel block.
+            (("tourism", "motel"), 900.0, "yes"),
+            (("amenity", "school"), 700.0, "school"),
+            (("amenity", "hospital"), 80.0, "yes"),
+            (("amenity", "hospital"), 2000.0, "hospital"),
+            (("leisure", "sports_centre"), 60.0, "yes"),
+            (("shop", "supermarket"), 300.0, "yes"),
+            (("shop", "supermarket"), 1200.0, "retail"),
+            // A bakery or an office may be one tenant.
+            (("shop", "bakery"), 1200.0, "yes"),
+            (("office", "lawyer"), 1200.0, "yes"),
+        ] {
+            assert_eq!(
+                kind(use_, m2),
+                (expected.into(), expected != "yes"),
+                "{use_:?} {m2}"
+            );
+        }
+        assert_eq!(
+            kind(("power", "substation"), 20.0),
+            ("service".into(), true)
+        );
+        let mut castle = tags(&[("building", "castle"), ("tourism", "hotel")]);
+        type_by_use(&mut castle, || 900.0);
+        assert_eq!(castle["building"], "castle");
+    }
+
+    #[test]
+    fn parts_take_a_settled_type_and_go_with_a_building_that_is_gone() {
+        let part = |outline: &[(&str, &str)]| {
+            let mut t = tags(&[("building:part", "yes")]);
+            Inherited::of(&[&tags(outline)]).apply(&mut t);
+            t.get("building:part").cloned()
+        };
+        assert_eq!(
+            part(&[("building", "office;retail")]).as_deref(),
+            Some("office")
+        );
+        assert_eq!(part(&[("building", "demolished")]), None);
+        assert_eq!(part(&[("building", "yes")]).as_deref(), Some("yes"));
+        assert_eq!(part(&[("building", "no")]).as_deref(), Some("yes"));
+        let relation = tags(&[("building", "no")]);
+        let outline = tags(&[("building", "church")]);
+        let mut t = tags(&[("building:part", "yes")]);
+        Inherited::of(&[&relation, &outline]).apply(&mut t);
+        assert_eq!(t["building:part"], "church");
     }
 
     #[test]

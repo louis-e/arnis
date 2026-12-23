@@ -64,6 +64,14 @@
             "description": "Used to give a building the facade of its architectural style, such as ornate stone fronts for gothic, baroque or art deco and post-war fronts for brutalist buildings."
         },
         {
+            "key": "demolished:building",
+            "description": "Keeps the building from being added from Overture Maps, as razed:building, removed:building, destroyed:building and dismantled:building do."
+        },
+        {
+            "key": "building:use",
+            "description": "Used to tell homes from other buildings, and to make a building=yes a hotel, a school or an industrial building."
+        },
+        {
             "key": "start_date",
             "description": "Used to date a building, so that its era picks the wall palette, window style and ornament."
         },
@@ -174,6 +182,11 @@
         },
         {
             "key": "building",
+            "value": "no",
+            "description": "Generates no building, as do proposed, planned, demolished, razed and removed."
+        },
+        {
+            "key": "building",
             "value": "house",
             "description": "Generates a house of one to three storeys when no height is mapped, usually with a pitched roof following regional roof habits and sometimes a chimney."
         },
@@ -200,12 +213,12 @@
         {
             "key": "building",
             "value": "residential",
-            "description": "Generates a residential building of three to six storeys when no height is mapped, with a pitched or flat roof following regional and era habits."
+            "description": "Generates a residential building, on a small footprint a house of one to three storeys, else a block of three to six when no height is mapped, with a pitched or flat roof following regional and era habits."
         },
         {
             "key": "building",
             "value": "apartments",
-            "description": "Generates a residential block of three to six storeys when no height is mapped, with a flat, hipped, gabled or mansard roof depending on size, era and region."
+            "description": "Generates a residential block of three to six storeys when no height is mapped, fewer on a very small footprint, with a flat, hipped, gabled or mansard roof depending on size, era and region."
         },
         {
             "key": "building",
@@ -215,22 +228,22 @@
         {
             "key": "building",
             "value": "farm",
-            "description": "Generates a farmhouse in the plain farm building style, with a house's height and a home interior."
+            "description": "Generates a farmhouse like building=house, with a home interior."
         },
         {
             "key": "building",
             "value": "farm_auxiliary",
-            "description": "Generates a plain farm building, usually with a gabled roof, furnished as a barn when interiors are generated."
+            "description": "Generates a barn of one tall storey when no height is mapped, usually boarded over a stone base under a pitched roof, with a wide barn door and a low band of windows."
         },
         {
             "key": "building",
             "value": "barn",
-            "description": "Generates a farm building like building=farm_auxiliary, 5 to 9 m tall when no height is mapped."
+            "description": "Generates a barn like building=farm_auxiliary."
         },
         {
             "key": "building",
             "value": "stable",
-            "description": "Generates a farm building like building=farm_auxiliary, 5 to 9 m tall when no height is mapped."
+            "description": "Generates a barn like building=farm_auxiliary."
         },
         {
             "key": "building",
@@ -239,18 +252,28 @@
         },
         {
             "key": "building",
+            "value": "carport",
+            "description": "Generates a roof on posts, open on every side, flat unless roof:shape is mapped and 3 m tall when no height is."
+        },
+        {
+            "key": "building",
             "value": "garage",
-            "description": "Generates a garage with a flat roof, no windows and a double door, 3 m tall when no height is mapped."
+            "description": "Generates a garage with a flat roof and no windows, 3 m tall when no height is mapped, with one garage door or two on a wide front."
         },
         {
             "key": "building",
             "value": "garages",
-            "description": "Generates garages like building=garage."
+            "description": "Generates a row of garages like building=garage, with a door per bay along its front."
         },
         {
             "key": "building",
             "value": "shed",
-            "description": "Generates a small shed with oak log walls, a plank roof and a door, or an open bicycle shelter when bicycle_parking is also tagged."
+            "description": "Generates a small wooden shed with corner posts and a door under a flat or gabled plank roof, or an open bicycle shelter when bicycle_parking is also tagged."
+        },
+        {
+            "key": "building",
+            "value": "transformer_tower",
+            "description": "Generates a tower 8 to 10 m tall when no height is mapped."
         },
         {
             "key": "building",
@@ -2057,6 +2080,11 @@
         {
             "key": "tourism",
             "description": "Used to place information boards and sign posts at tourism=information nodes."
+        },
+        {
+            "key": "tourism",
+            "value": "hotel",
+            "description": "Makes a building=yes of 150 m2 and more a hotel, as amenity=school and hospital, shop=supermarket and other uses that fill a whole building do for theirs. Its height is still guessed as that of a building=yes."
         },
         {
             "key": "tourism",

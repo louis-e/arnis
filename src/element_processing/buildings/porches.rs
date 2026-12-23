@@ -425,7 +425,7 @@ pub(super) fn generate(
         PorchKind::Porch | PorchKind::Veranda => (SPRUCE_SLAB, BIRCH_FENCE),
         PorchKind::Engawa => (DARK_OAK_SLAB, DARK_OAK_FENCE),
     };
-    let plinth = base_course_for_wall(config.wall_block);
+    let plinth = config.plinth;
     let rows = porch_rows(outline, porch, strip);
     if rows.iter().all(|(line, _)| line.is_empty()) {
         return;

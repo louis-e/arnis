@@ -121,6 +121,12 @@ fn tagged_rings(tags: &HashMap<String, String>) -> Option<(Vec<Ring>, Vec<Ring>)
     }
 }
 
+/// The one outer ring as mapped of a building the area's edge cuts.
+pub(crate) fn whole_ring(tags: &HashMap<String, String>) -> Option<Ring> {
+    let (mut outers, _) = tagged_rings(tags)?;
+    (outers.len() == 1).then(|| outers.remove(0))
+}
+
 /// The outer and inner rings of an element; `None` when its outline is not known whole.
 fn rings_of(element: &ProcessedElement) -> Option<(Vec<Ring>, Vec<Ring>)> {
     if whole_footprint(element.tags()).is_some() {

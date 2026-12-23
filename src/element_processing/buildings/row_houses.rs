@@ -351,9 +351,12 @@ fn painted_pool(
     }
 }
 
-/// A parapet's coping; on a painted house plain grey flashing, never a coloured ring.
+/// A parapet's coping: dark felt on a garage, on a painted house plain grey flashing, never a
+/// coloured ring.
 pub(super) fn coping(config: &BuildingConfig) -> Block {
-    if config.row.is_some_and(|k| k.painted) {
+    if config.category == BuildingCategory::Garage {
+        COBBLED_DEEPSLATE_SLAB
+    } else if config.row.is_some_and(|k| k.painted) {
         SMOOTH_STONE_SLAB
     } else {
         rooftops::coping_for(config.wall_block, config.accent_block, config.style_seed)
@@ -1106,7 +1109,7 @@ pub(super) fn plan_bays(
             }
             h = storey_top + 1;
         }
-        let from = bottom.max(config.start_y_offset + config.base_course_rows() + 1);
+        let from = bottom.max(config.start_y_offset + PLINTH_ROWS + 1);
         let glazed = (from..=top).filter(|&y| glazed_at(y, config, col)).count() as i32;
         2 * glazed > top - from
     };
@@ -1211,7 +1214,7 @@ pub(super) fn build_bays(
             for h in bay.bottom..=bay.top {
                 let glazed = !end && glazed_at(h, config, col);
                 let plinth = bay.bottom == config.start_y_offset + 1
-                    && h <= config.start_y_offset + config.base_course_rows()
+                    && h <= config.start_y_offset + PLINTH_ROWS
                     && !glazed;
                 let block = if plinth {
                     base

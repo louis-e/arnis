@@ -681,7 +681,34 @@ pub fn deduplicate_against_osm(
         })
         .collect();
 
-    if osm_building_bboxes.is_empty() {
+    // Buildings mapped as gone, by their ring: such a tag may sit on a large plot.
+    type Boxed = (((i32, i32), (i32, i32)), Vec<(f64, f64)>);
+    let gone: Vec<Boxed> = osm_elements
+        .iter()
+        .filter(|el| el.tags().contains_key(crate::osm_parser::BUILDING_GONE_TAG))
+        .flat_map(|el| match el {
+            ProcessedElement::Way(way) => vec![way.nodes.as_slice()],
+            ProcessedElement::Relation(rel) => rel
+                .members
+                .iter()
+                .filter(|m| m.role == ProcessedMemberRole::Outer)
+                .map(|m| m.way.nodes.as_slice())
+                .collect(),
+            ProcessedElement::Node(_) => Vec::new(),
+        })
+        .filter(|ring| ring.len() >= 3)
+        .map(|ring| {
+            let (mut lo, mut hi) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+            for n in ring {
+                lo = (lo.0.min(n.x), lo.1.min(n.z));
+                hi = (hi.0.max(n.x), hi.1.max(n.z));
+            }
+            let points = ring.iter().map(|n| (n.z as f64, n.x as f64)).collect();
+            ((lo, hi), points)
+        })
+        .collect();
+
+    if osm_building_bboxes.is_empty() && gone.is_empty() {
         return overture_elements;
     }
 
@@ -690,8 +717,8 @@ pub fn deduplicate_against_osm(
     // good spatial filtering.
     const CELL_SIZE: i32 = 64;
 
-    let grid_min_x = osm_building_bboxes.iter().map(|b| b.0).min().unwrap();
-    let grid_min_z = osm_building_bboxes.iter().map(|b| b.1).min().unwrap();
+    let grid_min_x = osm_building_bboxes.iter().map(|b| b.0).min().unwrap_or(0);
+    let grid_min_z = osm_building_bboxes.iter().map(|b| b.1).min().unwrap_or(0);
 
     let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
     for (idx, &(min_x, min_z, max_x, max_z)) in osm_building_bboxes.iter().enumerate() {
@@ -719,6 +746,14 @@ pub fn deduplicate_against_osm(
                 let cz = way.nodes.iter().map(|n| n.z as i64).sum::<i64>() / way.nodes.len() as i64;
                 let cx = cx as i32;
                 let cz = cz as i32;
+                let inside = |((lo, hi), ring): &Boxed| {
+                    (lo.0..=hi.0).contains(&cx)
+                        && (lo.1..=hi.1).contains(&cz)
+                        && point_in_ring(cz as f64, cx as f64, ring)
+                };
+                if gone.iter().any(inside) {
+                    return false;
+                }
 
                 // Look up grid cell
                 let cell_key = ((cx - grid_min_x) / CELL_SIZE, (cz - grid_min_z) / CELL_SIZE);
@@ -2314,6 +2349,13 @@ fn building_to_processed_way(
             // Otherwise: omit height, let the pipeline default apply.
         }
     }
+    if !tags.contains_key("height") && !has_useful_floors {
+        let low = building.height.filter(|h| *h > 0.0 && *h < 10.0);
+        let low = low.or(building.num_floors.filter(|f| *f == 1).map(|_| ONE_FLOOR_M));
+        if let Some(h) = low {
+            tags.insert(MEASURED_LOW_TAG.to_string(), format!("{h:.1}"));
+        }
+    }
 
     // Min height (for elevated building parts)
     if let Some(h) = building.min_height {
@@ -2378,6 +2420,11 @@ fn building_to_processed_way(
     })
 }
 
+/// A measured height too low to be built to, in metres, which caps what the generator guesses.
+pub(crate) const MEASURED_LOW_TAG: &str = "arnis:measured_low";
+/// Height of a building Overture gives one floor and no metres.
+const ONE_FLOOR_M: f64 = 4.0;
+
 /// Map Overture subtype/class to OSM building tag value.
 fn overture_class_to_osm_building<'a>(subtype: Option<&'a str>, class: Option<&'a str>) -> &'a str {
     // Try class first (more specific)
@@ -2395,9 +2442,17 @@ fn overture_class_to_osm_building<'a>(subtype: Option<&'a str>, class: Option<&'
             "shed" => return "shed",
             "school" => return "school",
             "hospital" => return "hospital",
-            "church" | "mosque" | "temple" | "synagogue" => return "church",
+            "church" => return "church",
             "hotel" => return "hotel",
-            "farm" | "barn" => return "farm",
+            "agricultural" => return "farm_auxiliary",
+            // Classes named as in OpenStreetMap.
+            "mosque" | "temple" | "synagogue" | "cathedral" | "chapel" | "farm" | "barn"
+            | "farm_auxiliary" | "stable" | "cowshed" | "sty" | "bungalow" | "terrace"
+            | "semidetached_house" | "cabin" | "hut" | "dormitory" | "carport" | "greenhouse"
+            | "glasshouse" | "hangar" | "factory" | "manufacture" | "supermarket" | "kiosk"
+            | "kindergarten" | "college" | "university" | "public" | "civic" | "government"
+            | "sports_hall" | "sports_centre" | "service" | "toilets" | "outbuilding"
+            | "boathouse" | "transformer_tower" => return class,
             _ => {}
         }
     }
@@ -2408,7 +2463,7 @@ fn overture_class_to_osm_building<'a>(subtype: Option<&'a str>, class: Option<&'
             "residential" => return "residential",
             "commercial" => return "commercial",
             "industrial" => return "industrial",
-            "agricultural" => return "farm",
+            "agricultural" => return "farm_auxiliary",
             "civic" | "government" | "education" => return "public",
             "medical" => return "hospital",
             "religious" => return "church",
@@ -3309,6 +3364,58 @@ mod tests {
     }
 
     #[test]
+    fn a_building_mapped_as_gone_stays_gone() {
+        use crate::element_processing::building_test_support::rect_way;
+        let way = |id: u64, x: i32, tags: &[(&str, &str)]| {
+            ProcessedElement::Way(rect_way(id, x, 10, x + 8, 18, tags))
+        };
+        let kept = |osm: &[(&str, &str)]| {
+            let found = vec![
+                way(1, 10, &[("building", "yes")]),
+                way(2, 40, &[("building", "yes")]),
+            ];
+            deduplicate_against_osm(found, &[way(3, 10, osm)]).len()
+        };
+        assert_eq!(kept(&[(crate::osm_parser::BUILDING_GONE_TAG, "yes")]), 1);
+        assert_eq!(kept(&[("amenity", "parking")]), 2);
+        // Buildings on the grounds of a school mapped `building=no` stay.
+        let raw = r#"{"elements":[
+            {"type":"node","id":1,"lat":54.601,"lon":9.901},
+            {"type":"node","id":2,"lat":54.601,"lon":9.909},
+            {"type":"node","id":3,"lat":54.609,"lon":9.909},
+            {"type":"node","id":4,"lat":54.609,"lon":9.901},
+            {"type":"way","id":5,"nodes":[1,2,3,4,1],"tags":{"amenity":"school","building":"BUILDING"}}]}"#;
+        let on_grounds = |value: &str| {
+            let data = serde_json::from_str(&raw.replace("BUILDING", value)).unwrap();
+            let bbox =
+                crate::coordinate_system::geographic::LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+            let spec = crate::projection::ProjectionSpec::local(1.0);
+            let parsed = crate::osm_parser::parse_osm_data(data, bbox, false, &spec).0;
+            let grounds = parsed
+                .iter()
+                .find(|e| e.tags().contains_key("amenity"))
+                .expect("the school");
+            let ProcessedElement::Way(grounds) = grounds else {
+                panic!("a way")
+            };
+            let (x, z) = (grounds.nodes[0].x, grounds.nodes[0].z);
+            let (x2, z2) = (grounds.nodes[2].x, grounds.nodes[2].z);
+            let (cx, cz) = ((x + x2) / 2, (z + z2) / 2);
+            let hall = ProcessedElement::Way(rect_way(
+                9,
+                cx,
+                cz,
+                cx + 20,
+                cz + 12,
+                &[("building", "yes")],
+            ));
+            deduplicate_against_osm(vec![hall], &parsed).len()
+        };
+        assert_eq!(on_grounds("no"), 1);
+        assert_eq!(on_grounds("demolished"), 0);
+    }
+
+    #[test]
     fn test_gers_id_to_u64_high_bit() {
         let id = gers_id_to_u64("08b2a100d2ca5fff0200c4ba4fb6e40a");
         assert!(id & OVERTURE_ID_HIGH_BIT != 0, "High bit must be set");
@@ -3334,6 +3441,26 @@ mod tests {
             "retail" // class takes precedence
         );
         assert_eq!(overture_class_to_osm_building(None, None), "yes");
+        for (class, kind) in [
+            ("mosque", "mosque"),
+            ("cathedral", "cathedral"),
+            ("barn", "barn"),
+            ("farm", "farm"),
+            ("agricultural", "farm_auxiliary"),
+            ("carport", "carport"),
+            ("sports_hall", "sports_hall"),
+            ("garages", "garage"),
+        ] {
+            assert_eq!(overture_class_to_osm_building(None, Some(class)), kind);
+        }
+        assert_eq!(
+            overture_class_to_osm_building(Some("agricultural"), None),
+            "farm_auxiliary"
+        );
+        assert_eq!(
+            overture_class_to_osm_building(Some("religious"), Some("parish")),
+            "church"
+        );
     }
 
     #[test]

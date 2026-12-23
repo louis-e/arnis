@@ -143,6 +143,13 @@ fn palette_lab() -> impl Iterator<Item = (&'static (f32, f32, f32), Block, u8)> 
     lab.iter().zip(PALETTE).map(|(l, &(_, b, f))| (l, b, f))
 }
 
+/// Whether a wall block has a hue of its own, unlike white, grey and black.
+pub(crate) fn has_hue(block: Block) -> bool {
+    PALETTE
+        .iter()
+        .any(|&((r, g, b), wall, _)| wall == block && r.max(g).max(b) - r.min(g).min(b) > 30)
+}
+
 /// Palette block whose color is perceptually closest (Oklab) to the input.
 pub fn closest_block(color: RGBTuple) -> Block {
     let target = oklab_components(&color);
