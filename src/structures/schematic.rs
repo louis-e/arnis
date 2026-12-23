@@ -740,8 +740,9 @@ fn map_drawing_block(
     Ok(Some(BlockWithProperties::new(block, states)))
 }
 
-/// Most cells a drawing's box spans, and most of them that hold a block.
-pub(crate) const MAX_DRAWN_VOLUME: usize = 1 << 24;
+/// Most cells a drawing's box spans, as many as its file may unpack to, and most of them that
+/// hold a block.
+pub(crate) const MAX_DRAWN_VOLUME: usize = 32 << 20;
 const MAX_DRAWN_CELLS: usize = 2_000_000;
 /// Most a tag of a drawing's file may nest, most tags it may hold, most bytes a name or text.
 const MAX_NBT_DEPTH: usize = 16;
@@ -2152,9 +2153,11 @@ mod tests {
         }
     }
 
-    /// A box of `size` filled with stone.
-    fn solid_schem(size: [i16; 3]) -> Vec<u8> {
-        let volume = size.iter().map(|&s| s as usize).product();
+    /// A box of `size` with stone in its lowest `layers`.
+    fn stone_schem(size: [i16; 3], layers: i16) -> Vec<u8> {
+        let [width, height, length] = size.map(|s| s as usize);
+        let mut cells = vec![0; width * height * length];
+        cells[..width * layers as usize * length].fill(1);
         let palette = [
             ("minecraft:air", Value::Int(0)),
             ("minecraft:stone", Value::Int(1)),
@@ -2166,7 +2169,7 @@ mod tests {
             ),
             (
                 "Data".to_string(),
-                Value::ByteArray(fastnbt::ByteArray::new(vec![1; volume])),
+                Value::ByteArray(fastnbt::ByteArray::new(cells)),
             ),
         ]);
         let schematic = HashMap::from([
@@ -2182,12 +2185,17 @@ mod tests {
     // A small file of a large solid box would cost gigabytes at placing.
     #[test]
     fn a_drawing_holds_a_bounded_box_and_count_of_blocks() {
-        let load = |size: [i16; 3]| load_drawing(&solid_schem(size), 32 << 20, false, 0);
-        let why = load([256, 384, 256]).err().unwrap();
+        let load = |size: [i16; 3], layers: i16| {
+            let file = stone_schem(size, layers);
+            load_drawing(&file, 48 << 20, false, 0).map(|d| d.0.voxels.len())
+        };
+        let why = load([256, 520, 256], 1).err().unwrap();
         assert!(why.contains("box is larger"), "{why}");
-        let why = load([200, 60, 200]).err().unwrap();
+        let why = load([200, 60, 200], 60).err().unwrap();
         assert!(why.contains("more blocks"), "{why}");
-        assert_eq!(load([100, 60, 100]).unwrap().0.voxels.len(), 600_000);
+        assert_eq!(load([100, 60, 100], 60), Ok(600_000));
+        // The box of the tallest tower there is.
+        assert_eq!(load([150, 830, 150], 2), Ok(45_000));
     }
 
     fn kept_states(name: &str) -> Option<Vec<String>> {

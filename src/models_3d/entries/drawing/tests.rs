@@ -2993,6 +2993,24 @@ fn a_one_worlds_wider_cut_and_a_whole_multipolygon_count_a_drawing_farther_out()
     assert!(!whole(9, "building") && !whole(8, "multipolygon"));
 }
 
+#[test]
+fn a_big_drawing_that_reaches_in_by_its_last_row_counts() {
+    let home = "https://example.org/";
+    let schem = house("minecraft:glass");
+    let drawing = Some((&schem[..], [190, 2, 190], [0, 0, 0]));
+    let entry = entry_with(&[("way", 7)], drawing, None, home)
+        .replace(&format!("\"turn\": {TURN}"), "\"turn\": 0");
+    let list = list_of(&[entry], home);
+    let d = list.entries[0].drawing.as_ref().unwrap();
+    let area = llbbox();
+    // It lies south of its anchor, which stands `out` metres north of the area.
+    let counts = |out: f64| {
+        let lat = area.max().lat() + out / 111_195.0;
+        crate::models_3d::entries::counted_at(d, (lat, LON), &area, 0, true).is_some()
+    };
+    assert!(counts(187.5) && counts(188.5) && !counts(189.5));
+}
+
 // The same at the turn the drawing was made in: its cells are turned back onto the map.
 #[test]
 fn a_turned_drawing_counts_by_where_its_cells_lie_on_the_map() {
