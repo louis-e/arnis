@@ -9,7 +9,9 @@ use crate::bresenham::bresenham_line;
 use crate::clipping::is_invented_node_id;
 use crate::element_processing::surfaces::{get_blocks_for_surface, semirandom_surface};
 use crate::floodfill_cache::{in_hole, FloodFillCache, Holes};
-use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedNode, ProcessedWay};
+use crate::osm_parser::{
+    IdMap, ProcessedElement, ProcessedMemberRole, ProcessedNode, ProcessedWay,
+};
 use crate::world_editor::WorldEditor;
 use fnv::{FnvHashMap, FnvHashSet};
 use rayon::prelude::*;
@@ -282,9 +284,9 @@ fn stall_layout(way: &ProcessedWay) -> Option<(StallGrid, bool)> {
 /// grid goes in `GRID_TAG`.
 pub(crate) fn lay_out_whole_lots(
     elements: &mut [ProcessedElement],
-    lot_ways: &HashMap<u64, Vec<ProcessedNode>>,
+    lot_ways: &IdMap<Vec<ProcessedNode>>,
     aisles: Vec<ProcessedWay>,
-    unclipped: &HashMap<u64, std::sync::Arc<ProcessedWay>>,
+    unclipped: &IdMap<std::sync::Arc<ProcessedWay>>,
 ) {
     let aisles: Vec<ProcessedElement> = aisles.into_iter().map(ProcessedElement::Way).collect();
     let index = AisleIndex::build(&aisles);
@@ -969,10 +971,10 @@ mod tests {
                 tags: HashMap::from([("amenity".to_string(), "parking".to_string())]),
             })
         };
-        let lot_ways = HashMap::from([(7u64, whole.clone())]);
+        let lot_ways = IdMap::from_iter([(7, whole.clone())]);
         let layout = |nodes: Vec<ProcessedNode>| {
             let mut elements = vec![lot(nodes)];
-            lay_out_whole_lots(&mut elements, &lot_ways, Vec::new(), &HashMap::new());
+            lay_out_whole_lots(&mut elements, &lot_ways, Vec::new(), &IdMap::default());
             match &elements[0] {
                 ProcessedElement::Way(w) => stall_layout(w).unwrap(),
                 _ => unreachable!(),
@@ -1038,8 +1040,8 @@ mod tests {
                 member(kiosk, ProcessedMemberRole::Inner),
             ],
         })];
-        let unclipped = HashMap::from([(11u64, Arc::clone(&outer))]);
-        lay_out_whole_lots(&mut elements, &HashMap::new(), Vec::new(), &unclipped);
+        let unclipped = IdMap::from_iter([(11, Arc::clone(&outer))]);
+        lay_out_whole_lots(&mut elements, &IdMap::default(), Vec::new(), &unclipped);
         let ProcessedElement::Relation(rel) = &elements[0] else {
             unreachable!()
         };
