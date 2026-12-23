@@ -7,28 +7,37 @@ use crate::block_definitions::*;
 
 // Model x runs east, z south. The plan is mirrored north to south about z = 69.
 
-const RUSTIC: Block = SANDSTONE;
-const ASHLAR: Part = Part::Double(CUT_SANDSTONE_SLAB);
-const TRIM: Block = SMOOTH_SANDSTONE;
-const MOULDING: Block = SMOOTH_SANDSTONE_STAIRS;
-const LIP: Block = CUT_SANDSTONE_SLAB;
-const BALUSTER: Block = SANDSTONE_WALL;
+/// Courses of the socle and the carved panels.
+const RUSTIC: Block = QUARTZ_BRICKS;
+const ASHLAR: Part = Part::Block(MUSHROOM_STEM);
+/// Dressed stone: the portico's shafts, raking cornices, carving and the rooms inside.
+const SMOOTH: Part = Part::Block(SMOOTH_QUARTZ);
+const MOULDING: Block = QUARTZ_STAIRS;
+const LIP: Block = SMOOTH_QUARTZ_SLAB;
+/// Weathered figures.
+const FIGURE: Block = STONE_BRICK_WALL;
 const WINDOW: Part = Part::Joined(GRAY_STAINED_GLASS_PANE);
 const DECK: Block = SMOOTH_STONE;
 const SKYLIGHT: Block = LIGHT_GRAY_STAINED_GLASS;
 const DOME_GLASS: Block = GLASS;
-/// The dome's ribs and rings, a whiter glass so the steel shows faintly through the skin.
-const DOME_FRAME: Block = WHITE_STAINED_GLASS;
+/// The dome's steel ribs and rings.
+const DOME_FRAME: Block = GRAY_STAINED_GLASS;
+const DOME_RING: Block = SMOOTH_STONE;
 const MIRROR: Block = IRON_BLOCK;
-const RAMP: Block = SMOOTH_QUARTZ_SLAB;
-/// Bronze letters, thin plates on the frieze.
-const LETTER: Part = Part::Trapdoor(DARK_OAK_TRAPDOOR, Dir::W);
+const RAMP: Block = SMOOTH_STONE_SLAB;
+const POLE: Part = Part::Joined(IRON_BARS);
+const PAVING: Block = POLISHED_DIORITE;
+const CARPET: Block = LIGHT_GRAY_WOOL;
+const SEAT: Block = BLUE_TERRACOTTA;
+const RAILING: Part = Part::Joined(GLASS_PANE);
 
 /// Layers: socle top, main order, entablature, cornice, roof deck.
 const SOCLE: i32 = 5;
 const ARCHITRAVE: i32 = 24;
 const CORNICE: i32 = 26;
 const DECK_Y: i32 = 29;
+/// Floors under the roof deck; the main one is level with the portico.
+const FLOORS: [i32; 4] = [0, SOCLE, 15, 22];
 /// The cell column the building is symmetric about east to west; x mirrors to 2 * AXIS - x.
 const AXIS: i32 = 60;
 /// Dome: centre, base layer, radius and height.
@@ -103,8 +112,9 @@ pub fn build() -> PalettizedSchematic {
     for ((x, y, z), part) in half {
         m.g.set(x, y, MIRROR_SUM - z, mirrored(part));
     }
-    inscription(&mut m);
+    colours(&mut m);
     dome(&mut m);
+    lights(&mut m);
     // Clear of the grid's edge for the north front's columns and cornice.
     let mut grid = Grid::default();
     for (&(x, y, z), &part) in &m.g.cells {
@@ -124,7 +134,7 @@ fn flip(d: Dir) -> Dir {
 fn mirrored(part: Part) -> Part {
     match part {
         Part::Stair(block, d, top) => Part::Stair(block, flip(d), top),
-        Part::Trapdoor(block, d) => Part::Trapdoor(block, flip(d)),
+        Part::Door(d, left, upper) => Part::Door(flip(d), !left, upper),
         other => other,
     }
 }
@@ -148,8 +158,11 @@ const PLAN: [(i32, i32, i32, i32); 9] = [
 const COURT: (i32, i32, i32, i32) = (46, 74, 28, 43);
 
 fn in_plan(x: i32, z: i32) -> bool {
-    let inside = |r: &(i32, i32, i32, i32)| r.0 <= x && x <= r.1 && r.2 <= z && z <= r.3;
-    PLAN.iter().any(inside) && !inside(&COURT)
+    PLAN.iter().any(|r| within(r, x, z)) && !within(&COURT, x, z)
+}
+
+fn within(r: &(i32, i32, i32, i32), x: i32, z: i32) -> bool {
+    (r.0..=r.1).contains(&x) && (r.2..=r.3).contains(&z)
 }
 
 fn north_half(m: &mut Model) {
@@ -239,10 +252,12 @@ fn north_half(m: &mut Model) {
     west_portico(m);
     east_portal(m);
     restaurant(m);
+    interior(m);
+    stairs(m);
 }
 
 /// One run of facade: rusticated socle, giant pilasters with windows between, entablature,
-/// cornice and balustrade, and the wall the windows sit in one block back.
+/// cornice and parapet, and the wall the windows sit in one block back.
 fn wing(m: &mut Model, r: Run, pilasters: &[i32], storeys: Storeys) {
     for along in r.from..=r.to {
         let pil = pilasters.contains(&along);
@@ -252,47 +267,24 @@ fn wing(m: &mut Model, r: Run, pilasters: &[i32], storeys: Storeys) {
             m.put(&r, along, 0, y, part);
             m.put(&r, along, 1, y, ASHLAR);
         }
-        m.put(&r, along, 1, SOCLE, ASHLAR);
-        m.put(&r, along, 0, SOCLE, b(TRIM));
+        m.put(&r, along, 0, SOCLE, ASHLAR);
         m.put(&r, along, -1, SOCLE, stair(MOULDING, r.out.back()));
-        for y in SOCLE + 1..ARCHITRAVE {
-            if pil {
-                m.put(&r, along, 0, y, b(TRIM));
-            }
+        // The wall and its parapet in one, the pilasters and the entablature a block before it.
+        for y in SOCLE..=CORNICE + 4 {
             m.put(&r, along, 1, y, ASHLAR);
+        }
+        for y in SOCLE + 1..=CORNICE + 4 {
+            if pil || (ARCHITRAVE..=CORNICE + 1).contains(&y) {
+                m.put(&r, along, 0, y, ASHLAR);
+            } else if y > CORNICE {
+                m.clear(&r, along, 0, y);
+            }
         }
         if pil {
             m.put(&r, along, -1, ARCHITRAVE - 1, hung(MOULDING, r.out.back()));
         }
-        for d in 0..=1 {
-            m.put(&r, along, d, ARCHITRAVE, b(TRIM));
-            m.put(
-                &r,
-                along,
-                d,
-                ARCHITRAVE + 1,
-                b(if d == 0 { RUSTIC } else { TRIM }),
-            );
-            m.put(&r, along, d, CORNICE, b(TRIM));
-            m.put(&r, along, d, CORNICE + 1, b(TRIM));
-        }
         m.put(&r, along, -1, CORNICE, hung(MOULDING, r.out.back()));
         m.put(&r, along, -1, CORNICE + 1, Part::Slab(LIP, false));
-        // Balustrade on the cornice, pedestals with finials over the pilasters.
-        m.put(&r, along, 1, CORNICE + 2, b(TRIM));
-        for y in CORNICE + 2..=CORNICE + 4 {
-            let part = if pil {
-                b(TRIM)
-            } else if y == CORNICE + 4 {
-                Part::Slab(LIP, false)
-            } else {
-                Part::Joined(BALUSTER)
-            };
-            m.put(&r, along, 0, y, part);
-        }
-        if pil {
-            m.put(&r, along, 0, CORNICE + 5, Part::Joined(BALUSTER));
-        }
     }
     // Windows, centred in each bay.
     for pair in pilasters.windows(2) {
@@ -301,12 +293,10 @@ fn wing(m: &mut Model, r: Run, pilasters: &[i32], storeys: Storeys) {
         if width < 1 {
             continue;
         }
-        let w = if width >= 5 {
-            3
-        } else if width >= 3 {
-            width - 2
-        } else {
-            width
+        let w = match width {
+            1 | 2 => width,
+            3 | 4 => 2 + width % 2,
+            _ => 4 - width % 2,
         };
         let lo = a + (width - w) / 2;
         let hi = lo + w - 1;
@@ -321,11 +311,11 @@ fn wing(m: &mut Model, r: Run, pilasters: &[i32], storeys: Storeys) {
         }
         match storeys {
             Storeys::Arched => {
-                arched_window(m, &r, lo, hi, 7, 13);
+                arched_window(m, &r, lo, hi, 7, 14);
                 square_window(m, &r, lo, hi, 17, 20, true);
             }
             Storeys::Three => {
-                for (y0, y1) in [(7, 9), (12, 15), (18, 20)] {
+                for (y0, y1) in [(7, 9), (11, 14), (18, 20)] {
                     square_window(m, &r, lo, hi, y0, y1, y0 == 18);
                 }
             }
@@ -334,40 +324,70 @@ fn wing(m: &mut Model, r: Run, pilasters: &[i32], storeys: Storeys) {
     }
 }
 
-/// A round-headed window in the wall plane between `y0` and `y1`, its corners closed.
-fn arched_window(m: &mut Model, r: &Run, lo: i32, hi: i32, y0: i32, y1: i32) {
-    for along in lo..=hi {
-        for y in y0..=y1 {
-            let corner = y == y1 && hi > lo && (along == lo || along == hi);
-            if !corner {
-                m.put(r, along, 1, y, WINDOW);
+/// An opening in the wall plane with its dressed frame, glazed a block behind it.
+fn opening(m: &mut Model, r: &Run, lo: i32, hi: i32, y0: i32, y1: i32) {
+    for along in lo - 1..=hi + 1 {
+        let within = (lo..=hi).contains(&along);
+        for y in y0..=y1 + 1 {
+            let hole = within && y <= y1;
+            m.put(r, along, 1, y, ASHLAR);
+            m.put(r, along, 2, y, if hole { WINDOW } else { ASHLAR });
+            if hole {
+                m.clear(r, along, 1, y);
             }
         }
-        m.put(r, along, 0, y0 - 1, Part::Slab(LIP, true));
+        if within {
+            m.put(r, along, 0, y0 - 1, Part::Slab(LIP, true));
+        }
+    }
+}
+
+/// A round-headed window between `y0` and `y1`, its shoulders rounded with hung stairs.
+fn arched_window(m: &mut Model, r: &Run, lo: i32, hi: i32, y0: i32, y1: i32) {
+    opening(m, r, lo, hi, y0, y1);
+    let (left, right) = along_dirs(r);
+    let steps = if hi - lo >= 5 { 2 } else { 1 };
+    for k in 0..steps {
+        let (a, z, y) = (lo + k, hi - k, y1 + 1 - steps + k);
+        m.put(r, a, 1, y, hung(MOULDING, left));
+        m.put(r, z, 1, y, hung(MOULDING, right));
+        for yy in y + 1..=y1 {
+            m.put(r, a, 1, yy, ASHLAR);
+            m.put(r, z, 1, yy, ASHLAR);
+        }
     }
     // The keystone over the arch.
-    if hi - lo == 2 {
-        m.put(r, lo + 1, 0, y1 + 1, b(RUSTIC));
+    for along in (lo + hi) / 2..=(lo + hi + 1) / 2 {
+        m.put(r, along, 0, y1 + 1, hung(MOULDING, r.out.back()));
     }
 }
 
 /// A square-headed window with a sill and a hood, pedimented if `pediment`.
 fn square_window(m: &mut Model, r: &Run, lo: i32, hi: i32, y0: i32, y1: i32, pediment: bool) {
+    opening(m, r, lo, hi, y0, y1);
     for along in lo..=hi {
-        for y in y0..=y1 {
-            m.put(r, along, 1, y, WINDOW);
-        }
-        m.put(r, along, 0, y0 - 1, Part::Slab(LIP, true));
+        m.put(r, along, 0, y1 + 1, Part::Slab(LIP, false));
     }
+    if pediment && hi > lo {
+        gable(m, r, lo, hi, y1 + 1);
+    }
+}
+
+/// A small gable of stairs over an opening.
+fn gable(m: &mut Model, r: &Run, lo: i32, hi: i32, y: i32) {
     let (left, right) = along_dirs(r);
-    if pediment && hi - lo == 2 {
-        m.put(r, lo, 0, y1 + 1, stair(MOULDING, right));
-        m.put(r, lo + 1, 0, y1 + 1, b(TRIM));
-        m.put(r, hi, 0, y1 + 1, stair(MOULDING, left));
-    } else {
-        for along in lo..=hi {
-            m.put(r, along, 0, y1 + 1, Part::Slab(LIP, false));
-        }
+    for along in lo + 1..hi {
+        m.put(r, along, 0, y, ASHLAR);
+    }
+    m.put(r, lo, 0, y, stair(MOULDING, right));
+    m.put(r, hi, 0, y, stair(MOULDING, left));
+}
+
+/// A door in the glass, entered into the building.
+fn door(m: &mut Model, r: &Run, along: i32, d: i32, y: i32, left: bool) {
+    for upper in [false, true] {
+        let part = Part::Door(r.out.back(), left, upper);
+        m.put(r, along, d, y + i32::from(upper), part);
     }
 }
 
@@ -389,51 +409,53 @@ fn north_portal(m: &mut Model) {
     };
     let pilasters = [51, 52, 55, 56, 64, 65, 68, 69];
     wing(m, r, &pilasters, Storeys::Three);
-    // The tall arched opening in the middle bay.
+    arched_window(m, &r, 58, 62, 1, 15);
     for along in 58..=62 {
+        m.put(&r, along, -1, 0, stair(MOULDING, r.out.back()));
+        m.clear(&r, along, -1, SOCLE);
         for y in 1..=15 {
-            m.put(&r, along, 1, y, WINDOW);
+            m.clear(&r, along, 0, y);
         }
-        m.clear(&r, along, 0, 1);
-        m.clear(&r, along, 0, 2);
-        m.clear(&r, along, 0, 3);
+        for d in 0..=2 {
+            m.put(&r, along, d, 0, ASHLAR);
+        }
+        for y in 1..=3 {
+            m.put(&r, along, 2, y, ASHLAR);
+        }
     }
-    for along in [58, 62] {
-        m.put(&r, along, 1, 15, ASHLAR);
-    }
+    door(m, &r, 59, 2, 1, true);
+    door(m, &r, 61, 2, 1, false);
     // Engaged columns stand a block proud of the pilasters.
     for along in pilasters {
         engaged(m, &r, along);
     }
-    pediment(m, &r, 50, 70, CORNICE + 1, -1, 2);
+    pediment(m, &r, 50, 70, -1, 2);
 }
 
-/// A triangular pediment along `r` from `lo` to `hi`, rising half a block a cell, from depth
-/// `d` back to `back`: the gable and the roof behind it in one.
-fn pediment(m: &mut Model, r: &Run, lo: i32, hi: i32, y0: i32, d: i32, back: i32) {
+/// A pediment on the cornice along `r`, its field sunk two blocks, and the roof back to `back`.
+fn pediment(m: &mut Model, r: &Run, lo: i32, hi: i32, d: i32, back: i32) {
     let (left, right) = along_dirs(r);
-    let mut k = 0;
-    loop {
+    for k in 0..=(hi - lo) / 4 {
         let (a, z) = (lo + 2 * k, hi - 2 * k);
-        if a > z {
-            break;
-        }
-        let y = y0 + k;
         for dd in d..=back {
             for along in a..=z {
-                let part = if along == a || along == z {
+                let i = (along - a).min(z - along);
+                let part = if i == 0 {
                     Part::Slab(LIP, false)
-                } else if along == a + 1 && a + 1 < z {
-                    stair(MOULDING, right)
-                } else if along == z - 1 && z - 1 > a {
-                    stair(MOULDING, left)
+                } else if i == 1 && z - a > 2 {
+                    stair(MOULDING, if along == a + 1 { right } else { left })
+                } else if i > 3 && dd < d + 2 {
+                    continue;
+                } else if i == 3 && dd < d + 2 {
+                    hung(MOULDING, if along == a + 3 { left } else { right })
+                } else if i == 2 && dd < d + 2 {
+                    SMOOTH
                 } else {
-                    b(TRIM)
+                    ASHLAR
                 };
-                m.put(r, along, dd, y, part);
+                m.put(r, along, dd, CORNICE + 1 + k, part);
             }
         }
-        k += 1;
     }
 }
 
@@ -467,7 +489,7 @@ fn pavilion(m: &mut Model, east: bool) {
     };
     let pil = [n0, n0 + 1, n1 - 1, n1];
     wing(m, front, &pil, Storeys::Blank);
-    big_window(m, &front, n0 + 4, n1 - 4);
+    big_window(m, &front, n0 + 3, n1 - 3);
     for along in [6, 7, 16, 17] {
         engaged(m, &side, along);
     }
@@ -543,34 +565,31 @@ fn pavilion(m: &mut Model, east: bool) {
     tower(m, span(18, 32), (4, 18));
 }
 
-/// A giant column a block proud of the face, on its own pedestal, the entablature breaking
-/// forward over it.
+/// A giant column a block proud of the face, the entablature breaking forward over it.
 fn engaged(m: &mut Model, r: &Run, along: i32) {
-    for y in 0..SOCLE {
-        m.put(r, along, -1, y, b(RUSTIC));
-    }
-    m.put(r, along, -1, SOCLE, b(TRIM));
-    for y in SOCLE + 1..ARCHITRAVE - 1 {
-        m.put(r, along, -1, y, b(RUSTIC));
-    }
-    for y in ARCHITRAVE - 1..CORNICE {
-        m.put(r, along, -1, y, b(TRIM));
+    for y in 0..CORNICE {
+        m.put(r, along, -1, y, ASHLAR);
     }
 }
 
-/// The pavilions' tall round-headed window over an aedicule.
+/// The pavilions' wide round-headed window over a small one framed as a temple front.
 fn big_window(m: &mut Model, r: &Run, lo: i32, hi: i32) {
-    for along in lo..=hi {
-        for y in SOCLE + 1..ARCHITRAVE - 1 {
-            m.put(r, along, 1, y, ASHLAR);
+    arched_window(m, r, lo, hi, 16, 21);
+    let (a, z) = (lo + 2, hi - 2);
+    square_window(m, r, a, z, 7, 10, false);
+    for along in a - 1..=z + 1 {
+        if along < a || along > z {
+            for y in SOCLE + 1..=10 {
+                m.put(r, along, 0, y, ASHLAR);
+            }
         }
+        m.put(r, along, 0, 11, ASHLAR);
     }
-    let mid = (lo + hi) / 2;
-    arched_window(m, r, mid - 1, mid + 1, 15, 21);
-    square_window(m, r, mid - 1, mid + 1, 7, 11, true);
+    gable(m, r, a - 1, z + 1, 12);
+    gable(m, r, a, z, 13);
 }
 
-/// A corner tower: three round-headed windows a side, cornice, balustrade and a glass lantern.
+/// A corner tower: three round-headed windows a side, cornice, parapet and a glass lantern.
 fn tower(m: &mut Model, xs: (i32, i32), zs: (i32, i32)) {
     let top = 37;
     for x in xs.0..=xs.1 {
@@ -613,52 +632,31 @@ fn tower(m: &mut Model, xs: (i32, i32), zs: (i32, i32)) {
     ];
     for r in &runs {
         let n = r.to - r.from;
+        let (left, right) = along_dirs(r);
         for along in r.from..=r.to {
             let i = along - r.from;
-            // Corner pilasters, the base course and the cornice.
-            if i == 0 || i == n {
-                for y in CORNICE + 2..=top {
-                    m.put(r, along, 0, y, b(TRIM));
-                }
-            }
-            m.put(r, along, 0, CORNICE + 2, b(RUSTIC));
-            m.put(r, along, 0, top - 1, b(TRIM));
             m.put(r, along, -1, top, hung(MOULDING, r.out.back()));
             m.put(r, along, -1, top + 1, Part::Slab(LIP, false));
-            m.put(r, along, 0, top + 1, b(TRIM));
-            let post = i == 0 || i == n || i == n / 2;
-            m.put(
-                r,
-                along,
-                0,
-                top + 2,
-                if post {
-                    b(TRIM)
-                } else {
-                    Part::Joined(BALUSTER)
-                },
-            );
-            m.put(
-                r,
-                along,
-                0,
-                top + 3,
-                if post {
-                    Part::Joined(BALUSTER)
-                } else {
-                    Part::Slab(LIP, false)
-                },
-            );
-            // Three round-headed windows a side.
-            let w = i % 4;
-            if (2..n - 1).contains(&i) && w != 1 {
-                for y in 31..=34 {
-                    m.put(r, along, 0, y, WINDOW);
+            m.put(r, along, 0, top + 1, ASHLAR);
+            m.put(r, along, 0, top + 2, ASHLAR);
+            if i == 0 || i == n || i == n / 2 {
+                m.put(r, along, 0, top + 3, Part::Slab(LIP, false));
+            }
+            if (2..n - 1).contains(&i) && i % 4 != 1 {
+                for y in 31..=35 {
+                    m.clear(r, along, 0, y);
+                    m.put(r, along, 1, y, WINDOW);
                 }
-                if w == 3 {
-                    m.put(r, along, 0, 35, WINDOW);
+                match i % 4 {
+                    2 => m.put(r, along, 0, 35, hung(MOULDING, left)),
+                    0 => m.put(r, along, 0, 35, hung(MOULDING, right)),
+                    _ => {}
                 }
                 m.put(r, along, -1, 30, Part::Slab(LIP, true));
+            } else if i > 0 && i < n {
+                for y in 30..=36 {
+                    m.put(r, along, 1, y, ASHLAR);
+                }
             }
         }
     }
@@ -678,18 +676,31 @@ fn tower(m: &mut Model, xs: (i32, i32), zs: (i32, i32)) {
             }
         }
     }
+    // The flagpole; a flag would need finer blocks.
+    for y in top + 3..=top + 11 {
+        m.g.set((xs.0 + xs.1) / 2, y, (zs.0 + zs.1) / 2, POLE);
+    }
+    for x in (xs.0 + xs.1) / 2 - 1..=(xs.0 + xs.1) / 2 + 1 {
+        for z in zs.1 - 1..=zs.1 + 1 {
+            for y in 30..=32 {
+                m.g.clear(x, y, z);
+            }
+        }
+        m.g.set(x, 33, zs.1, ASHLAR);
+        m.g.set(x, 33, zs.1 - 1, ASHLAR);
+    }
     // Statues on the pavilion's corners at the foot of the tower.
     for (x, z) in [(xs.0 - 1, zs.0 - 1), (xs.1 + 1, zs.0 - 1)] {
         statue(m, x, z);
     }
 }
 
-/// A figure on a pedestal: base, body and head.
+/// A figure on a pedestal: base, robed body and head.
 fn statue(m: &mut Model, x: i32, z: i32) {
-    m.g.set(x, CORNICE + 2, z, b(TRIM));
-    m.g.set(x, CORNICE + 3, z, Part::Joined(BALUSTER));
-    m.g.set(x, CORNICE + 4, z, Part::Joined(BALUSTER));
-    m.g.set(x, CORNICE + 5, z, b(RUSTIC));
+    m.g.set(x, CORNICE + 2, z, ASHLAR);
+    m.g.set(x, CORNICE + 3, z, ASHLAR);
+    m.g.set(x, CORNICE + 4, z, b(STONE_BRICKS));
+    m.g.set(x, CORNICE + 5, z, Part::Joined(FIGURE));
 }
 
 /// The north courtyard's four walls, windowed in rows.
@@ -726,19 +737,19 @@ fn courtyard(m: &mut Model) {
             let bay = (along - r.from) % 4;
             for y in 0..DECK_Y {
                 let window = bay != 0 && y % 4 != 0 && y > 0 && y < 24;
-                let part = if y == SOCLE || y == CORNICE {
-                    b(TRIM)
-                } else if window {
-                    WINDOW
-                } else {
-                    ASHLAR
-                };
-                m.put(r, along, 0, y, part);
+                m.put(r, along, 0, y, if window { WINDOW } else { ASHLAR });
             }
-            m.put(r, along, 0, DECK_Y, b(TRIM));
-            m.put(r, along, 0, DECK_Y + 1, Part::Joined(BALUSTER));
+            m.put(r, along, 0, DECK_Y, ASHLAR);
+            m.put(r, along, 0, DECK_Y + 1, RAILING);
         }
     }
+    for x in x0..=x1 {
+        for z in z0..=z1 {
+            m.g.set(x, 0, z, b(DECK));
+        }
+    }
+    door(m, &runs[2], 34, 0, 1, true);
+    m.put(&runs[2], 34, 0, 3, ASHLAR);
 }
 
 /// Glazed roof lights over the wings, framed by the deck.
@@ -749,7 +760,7 @@ fn skylights(m: &mut Model) {
         (20, 32, 22, 48),
         (88, 100, 22, 48),
     ];
-    // Raised a storey over the deck, so they show above the balustrade as they do.
+    // Raised a storey over the deck, so they show above the parapet as they do.
     for (x0, x1, z0, z1) in lights {
         for x in x0..=x1 {
             for z in z0..=z1 {
@@ -771,7 +782,7 @@ fn west_portico(m: &mut Model) {
     for x in 8..=16 {
         for z in 53..=68 {
             for y in 0..=SOCLE {
-                m.g.set(x, y, z, b(if y % 2 == 0 { RUSTIC } else { TRIM }));
+                m.g.set(x, y, z, if y % 2 == 0 { b(RUSTIC) } else { ASHLAR });
             }
         }
     }
@@ -779,7 +790,7 @@ fn west_portico(m: &mut Model) {
         let y = i as i32;
         for z in 55..=68 {
             for yy in 0..y {
-                m.g.set(x, yy, z, b(TRIM));
+                m.g.set(x, yy, z, ASHLAR);
             }
             m.g.set(x, y, z, stair(MOULDING, Dir::E));
         }
@@ -787,7 +798,7 @@ fn west_portico(m: &mut Model) {
     for x in 4..=7 {
         for z in 53..=54 {
             for y in 0..=SOCLE {
-                m.g.set(x, y, z, b(RUSTIC));
+                m.g.set(x, y, z, ASHLAR);
             }
             m.g.set(x, SOCLE + 1, z, Part::Slab(LIP, false));
         }
@@ -795,39 +806,40 @@ fn west_portico(m: &mut Model) {
     // Free columns in front, engaged ones against the back wall.
     for z in [53, 59, 65] {
         for x in [8, 15] {
-            for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let (cx, cz) = (x + dx, z + dz);
-                m.g.set(cx, SOCLE + 1, cz, b(TRIM));
-                for y in SOCLE + 2..ARCHITRAVE - 2 {
-                    m.g.set(cx, y, cz, b(RUSTIC));
-                }
-                m.g.set(cx, ARCHITRAVE - 2, cz, b(TRIM));
-                m.g.set(cx, ARCHITRAVE - 1, cz, b(TRIM));
-            }
-            // Acanthus capitals flaring out.
-            for (cx, cz, d) in [
-                (x - 1, z, Dir::E),
-                (x - 1, z + 1, Dir::E),
-                (x + 2, z, Dir::W),
-                (x + 2, z + 1, Dir::W),
-                (x, z - 1, Dir::S),
-                (x + 1, z - 1, Dir::S),
-                (x, z + 2, Dir::N),
-                (x + 1, z + 2, Dir::N),
-            ] {
-                if cx < 17 && m.g.get(cx, ARCHITRAVE - 1, cz).is_none() {
-                    m.g.set(cx, ARCHITRAVE - 1, cz, hung(MOULDING, d));
+            let back = if x == 15 { 0 } else { 1 };
+            for cx in x - 1..=x + 1 + back {
+                for cz in z - 1..=z + 2 {
+                    let shaft = (x..=x + 1).contains(&cx) && (z..=z + 1).contains(&cz);
+                    if shaft {
+                        for y in SOCLE + 1..ARCHITRAVE {
+                            m.g.set(cx, y, cz, SMOOTH);
+                        }
+                    } else {
+                        // Base and abacus, the bell of the capital between them and the shaft.
+                        m.g.set(cx, SOCLE + 1, cz, Part::Slab(LIP, false));
+                        m.g.set(cx, ARCHITRAVE - 1, cz, SMOOTH);
+                        let d = if cz < z {
+                            Dir::S
+                        } else if cz > z + 1 {
+                            Dir::N
+                        } else if cx < x {
+                            Dir::E
+                        } else {
+                            Dir::W
+                        };
+                        m.g.set(cx, ARCHITRAVE - 2, cz, hung(MOULDING, d));
+                    }
                 }
             }
         }
     }
-    // Back wall: the glazed entrance hall between the inner columns, carved coats of arms
-    // either side.
     for z in 53..=68 {
         for y in SOCLE + 1..ARCHITRAVE {
-            let part = if z >= 61 && y < ARCHITRAVE - 2 {
+            let bay = (61..=64).contains(&z) || z >= 67;
+            let lintel = y == SOCLE + 4 || y == ARCHITRAVE - 2;
+            let part = if bay && y < ARCHITRAVE - 1 && !lintel {
                 WINDOW
-            } else if (56..=58).contains(&z) && (8..=19).contains(&y) {
+            } else if (56..=58).contains(&z) && (8..=20).contains(&y) {
                 b(RUSTIC)
             } else {
                 ASHLAR
@@ -835,18 +847,26 @@ fn west_portico(m: &mut Model) {
             m.g.set(17, y, z, part);
         }
     }
+    let glass = Run {
+        out: Dir::W,
+        row: 17,
+        from: 61,
+        to: 68,
+    };
+    door(m, &glass, 62, 0, SOCLE + 1, true);
+    door(m, &glass, 63, 0, SOCLE + 1, false);
+    door(m, &glass, 68, 0, SOCLE + 1, true);
     // The portico's ceiling.
     for x in 9..=16 {
         for z in 53..=68 {
-            m.g.set(x, ARCHITRAVE - 1, z, b(TRIM));
+            m.g.set(x, ARCHITRAVE - 1, z, ASHLAR);
         }
     }
-    // Entablature, then the pediment and the roof behind it.
     for x in 8..=17 {
         for z in 53..=68 {
-            m.g.set(x, ARCHITRAVE, z, b(TRIM));
-            m.g.set(x, ARCHITRAVE + 1, z, b(TRIM));
-            m.g.set(x, CORNICE, z, b(TRIM));
+            m.g.set(x, ARCHITRAVE, z, ASHLAR);
+            m.g.set(x, ARCHITRAVE + 1, z, ASHLAR);
+            m.g.set(x, CORNICE, z, ASHLAR);
         }
         m.g.set(x, CORNICE, 52, hung(MOULDING, Dir::S));
         m.g.set(x, CORNICE + 1, 52, Part::Slab(LIP, false));
@@ -855,31 +875,60 @@ fn west_portico(m: &mut Model) {
         m.g.set(7, CORNICE, z, hung(MOULDING, Dir::E));
         m.g.set(7, CORNICE + 1, z, Part::Slab(LIP, false));
     }
+    // "DEM DEUTSCHEN VOLKE" is too fine for blocks; its shadow line stands for it.
+    for z in 60..=68 {
+        m.g.clear(8, ARCHITRAVE + 1, z);
+    }
     let front = Run {
         out: Dir::W,
         row: 8,
         from: 52,
         to: 85,
     };
-    pediment(m, &front, 52, 85, CORNICE + 1, -1, 8);
-    // The coat of arms carved in the tympanum.
-    for z in 64..=68 {
-        for y in CORNICE + 2..=CORNICE + 4 {
-            m.g.set(7, y, z, b(RUSTIC));
+    pediment(m, &front, 52, 85, -1, 8);
+    // The carved group in the field: a crowned shield between standing and seated figures.
+    for (z, tall) in [
+        (60, 1),
+        (61, 1),
+        (62, 2),
+        (63, 1),
+        (64, 3),
+        (65, 2),
+        (66, 4),
+        (67, 1),
+        (68, 5),
+    ] {
+        for y in 0..tall {
+            m.g.set(8, CORNICE + 2 + y, z, SMOOTH);
         }
     }
-    // The raised west hall with its glass roof.
+    for y in 1..=3 {
+        m.g.set(7, CORNICE + 2 + y, 68, SMOOTH);
+    }
+    // The raised west hall under one glass roof, open from the main floor up.
     for x in 17..=35 {
         for z in 50..=68 {
             let edge = x == 17 || x == 35 || z == 50;
             if edge {
-                for y in CORNICE + 1..=34 {
-                    m.g.set(x, y, z, ASHLAR);
+                for y in SOCLE + 1..=34 {
+                    // The last windows of the front end on this wall's line and stay whole.
+                    let window = z == 50 && x < 20 && matches!(y, 7..=14 | 17..=20);
+                    if x > 17 && !window || y > CORNICE {
+                        let bay = x == 35 && HALL_BAYS.iter().any(|&(a, c)| a <= z && z <= c);
+                        let part = match y {
+                            6..=10 if bay && z > 60 => continue,
+                            16..=20 | 23..=27 if bay => WINDOW,
+                            _ if bay && y < 28 => SMOOTH,
+                            _ => ASHLAR,
+                        };
+                        m.g.set(x, y, z, part);
+                    }
                 }
-                m.g.set(x, 33, z, b(TRIM));
-                m.g.set(x, 35, z, b(TRIM));
+                m.g.set(x, 35, z, ASHLAR);
             } else {
-                m.g.set(x, 35, z, b(if (x + z) % 4 == 0 { DECK } else { SKYLIGHT }));
+                m.g.clear(x, DECK_Y, z);
+                let beam = x % 4 == 2 || (68 - z) % 5 == 2;
+                m.g.set(x, 35, z, b(if beam { DECK } else { SKYLIGHT }));
             }
         }
     }
@@ -908,38 +957,50 @@ fn west_portico(m: &mut Model) {
             m.put(r, along, -1, 34, hung(MOULDING, r.out.back()));
         }
     }
-    turret(m, 16, 49);
+    turret(m, 17, 49, 2, 43);
 }
 
-/// A corner turret: a square shaft with an open lantern and a finial.
-fn turret(m: &mut Model, x0: i32, z0: i32) {
-    for x in x0..=x0 + 2 {
-        for z in z0..=z0 + 2 {
-            for y in CORNICE + 1..=36 {
-                let corner = (x == x0 || x == x0 + 2) && (z == z0 || z == z0 + 2);
-                let part = if corner || y < 30 || y == 36 {
-                    b(TRIM)
-                } else {
-                    ASHLAR
-                };
-                m.g.set(x, y, z, part);
+/// A corner turret round (`cx`, `cz`): a square shaft, a pillared lantern and a finial at `top`.
+fn turret(m: &mut Model, cx: i32, cz: i32, half: i32, top: i32) {
+    let cap = top - 4 - half;
+    for x in cx - half..=cx + half {
+        for z in cz - half..=cz + half {
+            for y in CORNICE + 1..=cap {
+                m.g.set(x, y, z, ASHLAR);
             }
-            m.g.set(x, 37, z, Part::Slab(LIP, false));
+            m.g.set(x, cap + 1, z, Part::Slab(LIP, false));
         }
     }
-    for (x, z, d) in [
-        (x0 - 1, z0 + 1, Dir::E),
-        (x0 + 3, z0 + 1, Dir::W),
-        (x0 + 1, z0 - 1, Dir::S),
-        (x0 + 1, z0 + 3, Dir::N),
-    ] {
-        m.g.set(x, 36, z, hung(MOULDING, d));
+    for i in -half..=half {
+        for (x, z, d) in [
+            (cx - half - 1, cz + i, Dir::E),
+            (cx + half + 1, cz + i, Dir::W),
+            (cx + i, cz - half - 1, Dir::S),
+            (cx + i, cz + half + 1, Dir::N),
+        ] {
+            m.g.set(x, cap, z, hung(MOULDING, d));
+        }
     }
-    let (cx, cz) = (x0 + 1, z0 + 1);
-    m.g.set(cx, 37, cz, b(TRIM));
-    m.g.set(cx, 38, cz, Part::Joined(BALUSTER));
-    m.g.set(cx, 39, cz, b(RUSTIC));
-    m.g.set(cx, 40, cz, Part::Joined(BALUSTER));
+    // The lantern: a core with a pillar on each side under its own small roof.
+    for y in cap + 1..top {
+        m.g.set(cx, y, cz, ASHLAR);
+    }
+    m.g.set(cx, top, cz, Part::Joined(FIGURE));
+    for d in Dir::ALL {
+        let (dx, dz) = d.step();
+        for y in cap + 1..top - 1 {
+            let part = if half < 2 {
+                continue;
+            } else if y == cap + 1 {
+                ASHLAR
+            } else if y == top - 2 {
+                hung(MOULDING, d.back())
+            } else {
+                Part::Joined(FIGURE)
+            };
+            m.g.set(cx + dx, y, cz + dz, part);
+        }
+    }
 }
 
 /// The east entrance: giant columns round a high arched portal, an attic over, turrets behind.
@@ -954,16 +1015,28 @@ fn east_portal(m: &mut Model) {
     for along in [55, 56, 60, 61] {
         engaged(m, &r, along);
     }
-    for along in 66..=68 {
-        for y in 0..=16 {
-            m.put(&r, along, 1, y, WINDOW);
-            m.clear(&r, along, 0, y);
+    for along in 65..=68 {
+        for y in 0..=17 {
+            let part = match (along, y) {
+                (65, _) | (_, 0 | 3 | 17) => ASHLAR,
+                _ => WINDOW,
+            };
+            m.put(&r, along, 1, y, part);
+            if along > 65 && y > 0 {
+                m.clear(&r, along, 0, y);
+            }
         }
-        m.put(&r, along, 0, 17, b(TRIM));
+        m.put(&r, along, 0, 17, ASHLAR);
+        if along > 65 {
+            m.put(&r, along, -1, 0, stair(MOULDING, Dir::W));
+            m.clear(&r, along, -1, SOCLE);
+        }
     }
+    m.put(&r, 66, 0, 16, hung(MOULDING, Dir::N));
+    door(m, &r, 68, 1, 1, false);
     for along in 55..=68 {
         for y in CORNICE + 2..=30 {
-            m.put(&r, along, 0, y, if y == 30 { b(TRIM) } else { ASHLAR });
+            m.put(&r, along, 0, y, ASHLAR);
         }
         m.put(&r, along, -1, 30, hung(MOULDING, Dir::W));
     }
@@ -974,7 +1047,7 @@ fn east_portal(m: &mut Model) {
         to: 111,
     };
     wing(m, side, &[104, 111], Storeys::Blank);
-    turret(m, 97, 51);
+    turret(m, 98, 52, 1, 40);
 }
 
 /// The roof restaurant: a glass pavilion east of the dome.
@@ -991,16 +1064,228 @@ fn restaurant(m: &mut Model) {
             m.g.set(x, 35, z, Part::Slab(SMOOTH_STONE_SLAB, false));
         }
     }
+    for y in DECK_Y + 1..=DECK_Y + 2 {
+        m.g.clear(81, y, 68);
+    }
 }
 
-/// "DEM DEUTSCHEN VOLKE" in bronze letters on the portico frieze.
-fn inscription(m: &mut Model) {
-    let text = "DEM DEUTSCHEN VOLKE";
-    let start = 69 - text.len() as i32 / 2;
-    for (i, c) in text.chars().enumerate() {
-        if c != ' ' {
-            m.g.set(7, ARCHITRAVE + 1, start + i as i32, LETTER);
+/// Cells inside the outer walls, two blocks thick, and the courtyard's, one block.
+fn indoors(x: i32, z: i32) -> bool {
+    let fold = |z: i32| z.min(MIRROR_SUM - z);
+    let round =
+        |r: i32| (-r..=r).flat_map(move |dx| (-r..=r).map(move |dz| (x + dx, fold(z + dz))));
+    round(2).all(|(x, z)| in_plan(x, z) || within(&COURT, x, z))
+        && round(1).all(|(x, z)| in_plan(x, z))
+}
+
+/// Bays of the hall's inner wall: passages below, windows on the upper floors.
+const HALL_BAYS: [(i32, i32); 4] = [(52, 54), (57, 59), (62, 64), (67, 68)];
+
+/// The west hall, open from the main floor to its glass roof.
+fn in_hall(x: i32, z: i32) -> bool {
+    (18..=34).contains(&x) && z > 50
+}
+
+/// The plenary chamber, open from the main floor to the dome's floor.
+fn in_chamber(x: i32, z: i32) -> bool {
+    (41..=79).contains(&x) && z > 47
+}
+
+/// Storey floors, the hall, the plenary chamber under the dome and the rooms along the fronts.
+fn interior(m: &mut Model) {
+    for x in 0..=115 {
+        for z in 0..=68 {
+            // The outer walls all stand on the ground layer already.
+            if !in_plan(x, z) || m.g.get(x, 0, z).is_some() {
+                continue;
+            }
+            let vestibule = x > 99 && z > 63;
+            for y in 1..DECK_Y {
+                if let Some(part) = partition(x, y, z) {
+                    m.g.cells.entry((x, y, z)).or_insert(part);
+                }
+            }
+            for y in FLOORS {
+                let part = match y {
+                    15 if in_chamber(x, z) && x < 45 => b(PAVING),
+                    15 | 22 if in_hall(x, z) || in_chamber(x, z) => continue,
+                    5 | 15 if vestibule => continue,
+                    5 if in_chamber(x, z) => b(CARPET),
+                    5 => b(PAVING),
+                    _ => b(DECK),
+                };
+                m.g.cells.entry((x, y, z)).or_insert(part);
+            }
         }
+    }
+    chamber(m);
+    // The members' stair up from the east portal.
+    for k in 1..=SOCLE {
+        for z in 66..=68 {
+            for y in 1..k {
+                m.g.set(104 - k, y, z, SMOOTH);
+            }
+            m.g.set(104 - k, k, z, stair(MOULDING, Dir::W));
+        }
+    }
+}
+
+/// Inner walls: rooms along the fronts with their doorways, and the plenary chamber's own.
+fn partition(x: i32, y: i32, z: i32) -> Option<Part> {
+    let floor = *FLOORS.iter().rev().find(|&&f| f <= y)?;
+    let west = x.min(2 * AXIS - x);
+    let near = |v: i32, at: i32| (v - at).abs() <= 1;
+    if z >= 47 && west >= 40 {
+        if z > 47 && west > 40 {
+            return None;
+        }
+        let bay = if z == 47 {
+            [44, 50, 55, 60].iter().any(|&at| near(west, at))
+        } else {
+            near(z, 56) || x == 40 && (near(z, 62) || z >= 67)
+        };
+        let gallery = x == 40 && floor == 15;
+        return match y - floor {
+            1..=4 if bay && (floor <= SOCLE || gallery) => None,
+            1..=4 if bay && floor > SOCLE => Some(WINDOW),
+            _ => Some(SMOOTH),
+        };
+    }
+    let (wall, doorway) = if west == 34 && (19..50).contains(&z) {
+        (true, near(z, 27) || near(z, 40))
+    } else if z == 19 && west > 17 {
+        (true, [26, 42, 60].iter().any(|&at| near(west, at)))
+    } else if z < 19 && (west == 34 || west == 51) {
+        (true, near(z, 12))
+    } else {
+        (west < 34 && z == 33, near(west, 26))
+    };
+    (wall && y > floor && !(doorway && y <= floor + 3)).then_some(SMOOTH)
+}
+
+/// Seats in arcs round the lectern, the presidium and the federal eagle over it.
+fn chamber(m: &mut Model) {
+    let floor = SOCLE + 1;
+    for x in 42..=76 {
+        for z in 49..=68 {
+            let (dx, dz) = (73.5 - f64::from(x), 69.0 - f64::from(z) - 0.5);
+            let d = dx.hypot(dz);
+            let aisle = (dz.atan2(dx) / 0.5 + 0.55).rem_euclid(1.0) * 0.5 * d < 1.5;
+            if (9.0..=27.0).contains(&d) && dx > 1.0 && d.rem_euclid(3.0) < 1.0 && !aisle {
+                m.g.set(x, floor, z, b(SEAT));
+            }
+        }
+    }
+    for z in 65..=68 {
+        m.g.set(74, floor, z, SMOOTH);
+        m.g.set(76, floor, z, stair(MOULDING, Dir::E));
+    }
+    m.g.set(72, floor, 68, SMOOTH);
+    // Half the eagle, from its middle outward.
+    const EAGLE: [&str; 10] = [
+        "#......", "##..##.", "#######", "#######", "#######", "####.#.", "###..#.", "##.....",
+        "###....", "#.#....",
+    ];
+    for (row, line) in EAGLE.iter().enumerate() {
+        for (i, c) in line.chars().enumerate() {
+            if c == '#' {
+                m.g.set(79, 21 - row as i32, 68 - i as i32, b(LIGHT_GRAY_CONCRETE));
+            }
+        }
+    }
+    for z in 48..=68 {
+        m.g.set(44, 16, z, RAILING);
+    }
+}
+
+/// Two lanes of stairs by the courtyard, from the ground floor to the roof terrace.
+fn stairs(m: &mut Model) {
+    // Lane, floor, rows of the first step and the climb along z.
+    for (x, floor, first, south) in [
+        (37, 0, 42, false),
+        (40, 5, 30, true),
+        (37, 15, 40, false),
+        (40, 22, 31, true),
+    ] {
+        let next = FLOORS.into_iter().find(|&f| f > floor).unwrap_or(DECK_Y);
+        let climb = next - floor;
+        let row = |k: i32| if south { first + k - 1 } else { first - k + 1 };
+        for k in 1..=climb {
+            let open = floor + k + 3 >= next;
+            for xx in x..=x + 1 {
+                if open {
+                    m.g.clear(xx, next, row(k));
+                }
+                m.g.set(xx, floor + k - 1, row(k), SMOOTH);
+                let up = if south { Dir::S } else { Dir::N };
+                m.g.set(xx, floor + k, row(k), stair(MOULDING, up));
+            }
+            if open {
+                for xx in [x - 1, x + 2] {
+                    m.g.set(xx, next + 1, row(k), RAILING);
+                }
+            }
+        }
+        let foot = row((climb - 4).max(1))
+            + if climb > 4 {
+                0
+            } else if south {
+                -1
+            } else {
+                1
+            };
+        for xx in x - 1..=x + 2 {
+            m.g.set(xx, next + 1, foot, RAILING);
+        }
+    }
+    for x in 39..=42 {
+        for z in 30..=39 {
+            for y in DECK_Y + 1..=33 {
+                if x == 39 || x == 42 || z == 30 {
+                    m.g.set(
+                        x,
+                        y,
+                        z,
+                        b(if z == 30 && (x == 39 || x == 42) {
+                            DECK
+                        } else {
+                            DOME_GLASS
+                        }),
+                    );
+                }
+            }
+            m.g.set(x, 34, z, Part::Slab(SMOOTH_STONE_SLAB, false));
+        }
+    }
+}
+
+/// Hidden lamps through every room, off the walls.
+fn lights(m: &mut Model) {
+    for x in (18..=102).step_by(6) {
+        for z in (6..=132).step_by(6) {
+            if !indoors(x, z) {
+                continue;
+            }
+            for y in [3, 9, 18, 25, 32] {
+                let free =
+                    (-1..=1).all(|dx| (-1..=1).all(|dz| m.g.get(x + dx, y, z + dz).is_none()));
+                let roofed = (y + 1..=36).any(|yy| m.g.get(x, yy, z).is_some());
+                if free && roofed {
+                    m.g.set(x, y, z, b(LIGHT));
+                }
+            }
+        }
+    }
+}
+
+/// Black, red and gold, the tall glass picture in the west hall.
+fn colours(m: &mut Model) {
+    for (y0, block) in [
+        (8, YELLOW_CONCRETE),
+        (14, RED_CONCRETE),
+        (20, BLACK_CONCRETE),
+    ] {
+        m.g.fill((25, 27), (y0, y0 + 5), (51, 51), b(block));
     }
 }
 
@@ -1009,8 +1294,7 @@ fn dome_height(d: f64) -> Option<f64> {
     (d <= DOME_R).then(|| f64::from(DOME_BASE) + DOME_H * (1.0 - (d / DOME_R).powi(2)).sqrt())
 }
 
-/// Foster's dome: a glass skin with its 24 ribs and its rings in whiter glass, the open
-/// crown, two helical ramps inside, the mirror cone down the middle and the platform on top.
+/// Foster's dome: glass between grey ribs and rings, two ramps and the mirror cone inside.
 fn dome(m: &mut Model) {
     let inside = |x: f64, y: f64, z: f64| -> bool {
         let d = (x - DOME_X).hypot(z - DOME_Z);
@@ -1025,7 +1309,7 @@ fn dome(m: &mut Model) {
             let d = (cx - DOME_X).hypot(cz - DOME_Z);
             // Floor of the dome: stone round the glass over the plenary hall.
             if d < DOME_R {
-                let floor = if d < 8.0 { b(SKYLIGHT) } else { b(DECK) };
+                let floor = if d < 12.0 { b(SKYLIGHT) } else { b(DECK) };
                 m.g.set(x, DECK_Y, z, floor);
             }
             for y in DOME_BASE..=top {
@@ -1036,52 +1320,63 @@ fn dome(m: &mut Model) {
                 // Skin where a cell beside it, or beside the cell above, is outside, so the
                 // flat crown has no gaps between its layers.
                 let around = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.0, 0.0)];
-                let skin = around.iter().any(|&(dx, dz)| {
-                    !inside(cx + dx, cy, cz + dz) || !inside(cx + dx, cy + 1.0, cz + dz)
-                });
-                if !skin {
+                let rim = |up: f64| {
+                    around
+                        .iter()
+                        .any(|&(dx, dz)| !inside(cx + dx, cy + up, cz + dz))
+                };
+                if !rim(0.0) && !rim(1.0) {
                     continue;
                 }
                 let angle = (cz - DOME_Z).atan2(cx - DOME_X);
-                let step = std::f64::consts::TAU / 24.0;
+                // Every other rib ends where they would close up.
+                let step = std::f64::consts::TAU / if d > 11.0 { 24.0 } else { 12.0 };
                 let off = (angle / step - (angle / step).round()).abs() * step * d;
-                let rib = off < 0.5;
-                let ring = (y - DOME_BASE) % 4 == 0 || d < 5.0;
-                m.g.set(
-                    x,
-                    y,
-                    z,
-                    b(if rib || ring { DOME_FRAME } else { DOME_GLASS }),
-                );
+                let ring = (y - DOME_BASE) % 4 == 0 && rim(0.0) || d < 5.0;
+                let part = if ring {
+                    DOME_RING
+                } else if off < 0.5 {
+                    DOME_FRAME
+                } else {
+                    DOME_GLASS
+                };
+                m.g.set(x, y, z, b(part));
             }
         }
     }
     ramps(m);
     cone(m);
+    // The way in from the terrace, and one out to the restaurant.
+    for z in 67..=70 {
+        for x in [41, 42, 78, 79] {
+            for y in DECK_Y + 1..=DECK_Y + 3 {
+                m.g.clear(x, y, z);
+            }
+        }
+    }
 }
 
 /// The two ramps winding up inside the skin from the floor to the platform, half a turn apart.
 fn ramps(m: &mut Model) {
-    let (bottom, platform) = (f64::from(DOME_BASE) + 0.5, 46.0);
-    let turns = 2.2;
-    for k in 0..2 {
-        let steps = 4000;
-        for i in 0..=steps {
-            let t = f64::from(i) / f64::from(steps);
-            let h = bottom + t * (platform - bottom);
-            let angle = f64::from(k) * std::f64::consts::PI + t * turns * std::f64::consts::TAU;
-            let skin = dome_height_inverse(h);
-            for w in [1.2, 2.0, 2.8] {
-                let r = skin - w;
-                let (x, z) = (DOME_X + r * angle.cos(), DOME_Z + r * angle.sin());
-                let y = h.floor() as i32;
-                let upper = h - h.floor() >= 0.5;
-                m.g.set(
-                    x.floor() as i32,
-                    y,
-                    z.floor() as i32,
-                    Part::Slab(RAMP, upper),
-                );
+    use std::f64::consts::{PI, TAU};
+    let (bottom, platform) = (f64::from(DOME_BASE), 46.0);
+    let turns = 1.5;
+    for x in 40..=80 {
+        for z in 49..=89 {
+            let (dx, dz) = (f64::from(x) + 0.5 - DOME_X, f64::from(z) + 0.5 - DOME_Z);
+            // Both start beside the doors at either end of the axis.
+            for start in [0.4, PI + 0.4] {
+                let mut wound = (dz.atan2(dx) - start).rem_euclid(TAU);
+                while wound <= turns * TAU {
+                    let h = bottom + wound / (turns * TAU) * (platform - bottom);
+                    // Headroom under the skin, which leans in over the ramp.
+                    let from_skin = dome_height_inverse(h + 3.0) - dx.hypot(dz);
+                    if (0.9..3.6).contains(&from_skin) {
+                        let upper = h - h.floor() >= 0.5;
+                        m.g.set(x, h.floor() as i32, z, Part::Slab(RAMP, upper));
+                    }
+                    wound += TAU;
+                }
             }
         }
     }
@@ -1090,8 +1385,10 @@ fn ramps(m: &mut Model) {
     for x in 40..=80 {
         for z in 49..=89 {
             let d = (f64::from(x) + 0.5 - DOME_X).hypot(f64::from(z) + 0.5 - DOME_Z);
-            if (2.5..dome_height_inverse(platform) - 1.0).contains(&d) {
-                m.g.set(x, y, z, Part::Slab(RAMP, true));
+            // Left open where a ramp comes up.
+            let ramp = (y - 3..y).any(|yy| m.g.get(x, yy, z).is_some());
+            if (2.0..dome_height_inverse(platform) - 1.0).contains(&d) && !ramp {
+                m.g.set(x, y, z, Part::Slab(RAMP, false));
             }
         }
     }
@@ -1107,7 +1404,11 @@ fn dome_height_inverse(h: f64) -> f64 {
 fn cone(m: &mut Model) {
     for y in DOME_BASE..=47 {
         let t = f64::from(y - DOME_BASE) / 16.0;
-        let r = if y >= 46 { 2.0 } else { 1.2 + t * 4.8 };
+        let r = if y >= 46 {
+            2.0
+        } else {
+            1.6 + (t * 4.0).floor() * 1.2
+        };
         for x in 50..=70 {
             for z in 59..=79 {
                 let d = (f64::from(x) + 0.5 - DOME_X).hypot(f64::from(z) + 0.5 - DOME_Z);
@@ -1121,6 +1422,7 @@ fn cone(m: &mut Model) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::brandenburger_tor::on_foot;
     use super::*;
 
     #[test]
@@ -1158,6 +1460,101 @@ mod tests {
     }
 
     #[test]
+    fn stone_floors_and_doors_not_grass_inside() {
+        let model = build();
+        let at = |v: &(i16, i16, i16, u8)| (i32::from(v.0), i32::from(v.1), i32::from(v.2));
+        let cells: std::collections::HashMap<_, Block> = model
+            .voxels
+            .iter()
+            .map(|v| (at(v), model.palette[v.3 as usize].block))
+            .collect();
+        for x in 0..=115 {
+            for z in 0..=MIRROR_SUM {
+                if in_plan(x, z.min(MIRROR_SUM - z)) || within(&COURT, x, z) {
+                    assert!(
+                        cells.contains_key(&(x, 0, z + SHIFT_Z)),
+                        "open ground {x},{z}"
+                    );
+                }
+            }
+        }
+        let doors = |x: i32, y: i32| {
+            let half = |up: i32, block: Block| {
+                (0..=MIRROR_SUM)
+                    .filter(|&z| cells.get(&(x, y + up, z)) == Some(&block))
+                    .count()
+            };
+            let lower = half(0, DARK_OAK_DOOR_LOWER);
+            assert_eq!(lower, half(1, DARK_OAK_DOOR_UPPER));
+            lower
+        };
+        assert_eq!(doors(17, SOCLE + 1), 6, "the portico's three double doors");
+        assert_eq!(doors(110, 1), 2, "the east portal");
+        let pair = |x: i32, z: i32| {
+            cells.get(&(x, 1, z)) == Some(&DARK_OAK_DOOR_LOWER)
+                && cells.get(&(x, 2, z)) == Some(&DARK_OAK_DOOR_UPPER)
+        };
+        let south = |z: i32| MIRROR_SUM - z + SHIFT_Z;
+        for z in [5 + SHIFT_Z, south(5)] {
+            assert!(pair(59, z) && pair(61, z), "north and south portals");
+        }
+        assert!(
+            pair(45, 34 + SHIFT_Z) && pair(45, south(34)),
+            "the courtyards"
+        );
+    }
+
+    #[test]
+    fn the_inscription_is_a_sunk_band() {
+        let model = build();
+        let has = |x: i32, y: i32, z: i32| {
+            let at = (x as i16, y as i16, (z + SHIFT_Z) as i16);
+            model.voxels.iter().any(|v| (v.0, v.1, v.2) == at)
+        };
+        let y = ARCHITRAVE + 1;
+        for z in [60, 68, 69, MIRROR_SUM - 60] {
+            assert!(!has(8, y, z) && has(9, y, z), "{z}");
+            assert!(has(8, y - 1, z) && has(8, y + 1, z), "{z}");
+        }
+        assert!(has(8, y, 59) && has(8, y, MIRROR_SUM - 59));
+    }
+
+    #[test]
+    fn a_pole_stands_on_every_tower() {
+        let model = build();
+        let mut poles = std::collections::BTreeMap::new();
+        for v in &model.voxels {
+            if model.palette[v.3 as usize].block == IRON_BARS {
+                poles.entry((v.0, v.2)).or_insert_with(Vec::new).push(v.1);
+            }
+        }
+        assert_eq!(poles.len(), 4);
+        for (at, mut layers) in poles {
+            layers.sort_unstable();
+            assert_eq!(layers, (40..=48).collect::<Vec<i16>>(), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn the_forecourt_leads_to_every_floor_and_up_the_dome() {
+        let seen = on_foot(&build(), 0, (0, 0, 70));
+        for (what, x, y2, z) in [
+            ("hall", 26, 12, 60),
+            ("chamber", 60, 12, 55),
+            ("gallery", 42, 32, 60),
+            ("ground floor", 26, 2, 30),
+            ("upper floor", 26, 32, 28),
+            ("top floor", 26, 46, 28),
+            ("roof terrace", 37, 60, 60),
+            ("tower", 25, 60, 10),
+            ("dome", 50, 60, 60),
+            ("platform", 60, 93, 62),
+        ] {
+            assert!(seen.contains(&(x, y2, z)), "{what}");
+        }
+    }
+
+    #[test]
     fn four_towers_rise_to_41_metres() {
         let model = build();
         let top = |x0: i16, z0: i16| {
@@ -1165,6 +1562,7 @@ mod tests {
                 .voxels
                 .iter()
                 .filter(|v| (x0..x0 + 15).contains(&v.0) && (z0..z0 + 15).contains(&v.2))
+                .filter(|v| model.palette[v.3 as usize].block != IRON_BARS)
                 .map(|v| v.1)
                 .max()
         };
@@ -1173,17 +1571,5 @@ mod tests {
         for (x, z) in [(18, z), (88, z), (18, south), (88, south)] {
             assert_eq!(top(x, z), Some(40), "tower at {x},{z}");
         }
-    }
-
-    #[test]
-    fn the_portico_frieze_reads_dem_deutschen_volke() {
-        let model = build();
-        let letters = model
-            .voxels
-            .iter()
-            .filter(|v| v.0 == 7 && i32::from(v.1) == ARCHITRAVE + 1)
-            .filter(|v| model.palette[v.3 as usize].block == DARK_OAK_TRAPDOOR)
-            .count();
-        assert_eq!(letters, "DEMDEUTSCHENVOLKE".len());
     }
 }

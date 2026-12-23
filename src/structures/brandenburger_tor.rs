@@ -79,8 +79,8 @@ pub(super) enum Part {
     Double(Block),
     /// A wall or pane, joined to its neighbours when finished.
     Joined(Block),
-    /// An open trapdoor standing against the side opposite the direction.
-    Trapdoor(Block, Dir),
+    /// Half of a closed dark oak door entered toward the direction: hinge on the left, upper half.
+    Door(Dir, bool, bool),
 }
 
 /// A sparse block grid, x east, y up, z south.
@@ -239,12 +239,18 @@ fn resolve(part: Part, ctx: u8) -> BlockWithProperties {
                 connected_fence(block, n, s, e, w)
             }
         }
-        Part::Trapdoor(block, facing) => with_props(
-            block,
+        Part::Door(facing, left, upper) => with_props(
+            if upper {
+                DARK_OAK_DOOR_UPPER
+            } else {
+                DARK_OAK_DOOR_LOWER
+            },
             &[
                 ("facing", facing.name()),
-                ("half", "bottom"),
-                ("open", "true"),
+                ("half", if upper { "upper" } else { "lower" }),
+                ("hinge", if left { "left" } else { "right" }),
+                ("open", "false"),
+                ("powered", "false"),
             ],
         ),
     }
@@ -276,6 +282,85 @@ pub(super) fn finish(grid: &Grid) -> PalettizedSchematic {
         palette,
         voxels,
     }
+}
+
+/// Levels, in half blocks, reached on foot without a jump; corner stairs count as straight ones.
+#[cfg(test)]
+pub(super) fn on_foot(
+    model: &PalettizedSchematic,
+    ground: i32,
+    start: (i32, i32, i32),
+) -> std::collections::HashSet<(i32, i32, i32)> {
+    use std::collections::HashSet;
+    let (mut solid, mut drawn) = (HashSet::new(), HashSet::new());
+    // The upper level of a stair block and the side its tall back is on.
+    let mut steps = std::collections::HashMap::new();
+    for v in &model.voxels {
+        let part = &model.palette[v.3 as usize];
+        let name = part.block.name();
+        let state = |key: &str| match part.properties.as_deref() {
+            Some(fastnbt::Value::Compound(p)) => match p.get(key) {
+                Some(fastnbt::Value::String(v)) => v.as_str(),
+                _ => "",
+            },
+            _ => "",
+        };
+        let top = state("type") == "top" || state("half") == "top";
+        let (x, y, z) = (i32::from(v.0), 2 * i32::from(v.1), i32::from(v.2));
+        let halves = match name {
+            "light" | "dark_oak_door" => 0..0,
+            _ if name.ends_with("_slab") && top => 1..2,
+            _ if name.ends_with("_slab") => 0..1,
+            _ if name.ends_with("_stairs") && !top => {
+                let back = Dir::ALL.into_iter().find(|d| d.name() == state("facing"));
+                steps.insert((x, y + 2, z), back.expect("stairs face a side"));
+                0..1
+            }
+            _ if name.ends_with("_pane") || name.ends_with("_wall") => 0..3,
+            _ => 0..2,
+        };
+        solid.extend(halves.map(|h| (x, y + h, z)));
+        drawn.insert((x, z));
+    }
+    let filled = |x: i32, h: i32, z: i32| {
+        h < 0 || h < 2 * ground && !drawn.contains(&(x, z)) || solid.contains(&(x, h, z))
+    };
+    let free = |x: i32, h: i32, z: i32| (h..h + 4).all(|h| !filled(x, h, z));
+    // A stair is left and entered low at its foot and high at its back.
+    let meets = |(x, h, z): (i32, i32, i32), side: Dir| match (
+        steps.get(&(x, h, z)),
+        steps.get(&(x, h + 1, z)),
+    ) {
+        (Some(&back), _) => side != back.back(),
+        (_, Some(&back)) => side != back,
+        _ => true,
+    };
+    let mut seen = HashSet::from([start]);
+    let mut stack = vec![start];
+    while let Some(at @ (x, h, z)) = stack.pop() {
+        let mut reach = Vec::new();
+        for d in Dir::ALL {
+            let (dx, dz) = d.step();
+            for up in -2..=1 {
+                let to = (x + dx, h + up, z + dz);
+                let stands = filled(to.0, to.1 - 1, to.2) || steps.contains_key(&to);
+                let near = (0..=model.width).contains(&to.0) && (0..=model.length).contains(&to.2);
+                let room = free(x, h.max(to.1), z) && free(to.0, h.max(to.1), to.2);
+                if near && stands && room && meets(at, d) && meets(to, d.back()) {
+                    reach.push(to);
+                }
+            }
+        }
+        // Up or down within one stair block.
+        if steps.contains_key(&(x, h + 1, z)) && free(x, h + 1, z) {
+            reach.push((x, h + 1, z));
+        }
+        if steps.contains_key(&at) {
+            reach.push((x, h - 1, z));
+        }
+        stack.extend(reach.into_iter().filter(|&to| seen.insert(to)));
+    }
+    seen
 }
 
 // The gate, designed square in its own frame: u runs south along the gate, v east out of
