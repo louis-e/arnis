@@ -3443,6 +3443,13 @@ fn layers_with_doors(
         c.get(i..i + 2)
             .is_some_and(|p| is_door(p[0].3) && is_door(p[1].3) && p[1].1 == p[0].1 + 1)
     };
+    let open = |layer: Option<&Option<u8>>| {
+        layer.copied().flatten().is_none_or(|s| {
+            let block = palette[s as usize].block;
+            block == AIR || block == LIGHT
+        })
+    };
+    let mut feet: Vec<i32> = Vec::new();
     for column in columns {
         for i in (0..column.len()).filter(|&i| halves(column, i)) {
             if i > 0 && halves(column, i - 1) {
@@ -3451,6 +3458,11 @@ fn layers_with_doors(
             let (lower, upper) = (column[i], column[i + 1]);
             let dy = i32::from(lower.1) - ground_y;
             let foot = offset(dy).max(offset(dy - 1) + 1);
+            // Right over another door or half in it, it has no room at this scale.
+            if feet.iter().any(|f| matches!((foot - f).abs(), 1 | 2)) {
+                continue;
+            }
+            feet.push(foot);
             let over = column.get(i + 2).filter(|v| v.1 == upper.1 + 1);
             if layers.is_empty() || foot < low {
                 let gap = if layers.is_empty() { 0 } else { low - foot };
@@ -3458,15 +3470,19 @@ fn layers_with_doors(
                 low = foot;
             }
             let at = (foot - low) as usize;
-            let head = (offset(dy + 2) - low).max(0) as usize;
-            layers.resize(layers.len().max(at + 2).max(head), None);
+            let mut head = ((offset(dy + 2) - low).max(0) as usize).max(at + 2);
+            // A thin floor that shared the layer of its upper half goes on over it.
+            if over.is_some() && open(layers.get(at + 2)) {
+                head = head.max(at + 3);
+            }
+            layers.resize(layers.len().max(head), None);
             let under = i.checked_sub(1).map(|b| column[b]);
             if let Some(under) = under.filter(|v| at > 0 && v.1 == lower.1 - 1) {
                 layers[at - 1] = Some(under.3);
             }
             layers[at] = Some(lower.3);
             layers[at + 1] = Some(upper.3);
-            for layer in &mut layers[at + 2..head.max(at + 2)] {
+            for layer in &mut layers[at + 2..head] {
                 *layer = over.map(|v| v.3);
             }
         }
@@ -4962,31 +4978,35 @@ mod tests {
         }
     }
 
-    // Hidden lamps right under a floor once won its layer below full scale.
+    // A hidden lamp right by a floor once won its layer below full scale.
     #[test]
-    fn half_scale_floors_keep_their_blocks_over_the_lamps() {
-        let l = landmark("Q673223");
-        let model = Model::load(l).unwrap();
-        let bbox = XZBBox::rect_from_min_max(-600, -600, 600, 600).unwrap();
-        let (editor, base) = placed_at(l, 0.5, 0.0, &bbox);
-        let lamps = model
-            .voxels
-            .iter()
-            .filter(|v| model.palette[v.3 as usize].block == LIGHT);
-        let mut floors = 0;
-        for &(x, y, z, _) in lamps {
-            let over = model.column(i32::from(x), i32::from(z)).unwrap();
-            if !over.iter().any(|v| v.1 == y + 1) {
-                continue;
-            }
-            let world = |v: i16, anchor: f64| ((f64::from(v) + 0.5 - anchor) * 0.5).floor() as i32;
-            let dy = (f64::from(i32::from(y) + 1 - l.ground_y) * 0.5).round() as i32;
-            let (wx, wz) = (world(x, l.anchor_x), world(z, l.anchor_z));
-            let got = editor.get_block_absolute(wx, base + dy, wz);
-            assert!(got.is_some_and(|b| b != LIGHT), "hole at {wx} {dy} {wz}");
-            floors += 1;
+    fn a_floor_keeps_the_layer_it_shares_with_a_hidden_lamp() {
+        use crate::block_definitions::STONE_BLOCK_SLAB;
+        let palette = [STONE_BLOCK_SLAB, LIGHT]
+            .map(|b| BlockWithProperties::new(b, Some(Value::Compound(Default::default()))));
+        for (lower, upper) in [(0, 1), (1, 0)] {
+            let column = [(0, 1, 0, lower), (0, 2, 0, upper)];
+            let merged = column_layers(&[&column], 0, 0.5, &palette, None);
+            assert_eq!(merged, (1, vec![Some(0)]));
         }
-        assert!(floors > 500, "{floors}");
+    }
+
+    #[test]
+    fn a_scaled_door_keeps_the_floor_over_it_and_gives_way_to_the_one_below() {
+        use crate::block_definitions::{DARK_OAK_DOOR_LOWER, DARK_OAK_DOOR_UPPER};
+        let palette = [STONE, DARK_OAK_DOOR_LOWER, DARK_OAK_DOOR_UPPER]
+            .map(|b| BlockWithProperties::new(b, None));
+        let half = |slots: &[(i16, u8)]| {
+            let column: Vec<_> = slots.iter().map(|&(y, slot)| (0, y, 0, slot)).collect();
+            layers_with_doors(&[&column], 0, 0.5, &palette, None)
+        };
+        let door = [(0, 0), (1, 1), (2, 2), (3, 0)];
+        let whole = [Some(0), Some(1), Some(2), Some(0)];
+        assert_eq!(half(&door), (0, whole.to_vec()));
+        // One in the storey over it, four blocks up, has no room of its own.
+        let (_, layers) = half(&[&door[..], &[(4, 0), (5, 1), (6, 2), (7, 0)]].concat());
+        assert_eq!(layers[..3], whole[..3]);
+        assert!(layers[3..].iter().all(|s| matches!(s, None | Some(0))));
     }
 
     // The loader drops a block name it does not know, which would leave a hole in the model.

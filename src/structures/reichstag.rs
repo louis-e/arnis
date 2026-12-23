@@ -412,6 +412,7 @@ fn north_portal(m: &mut Model) {
     arched_window(m, &r, 58, 62, 1, 15);
     for along in 58..=62 {
         m.put(&r, along, -1, 0, stair(MOULDING, r.out.back()));
+        m.clear(&r, along, -1, SOCLE);
         for y in 1..=15 {
             m.clear(&r, along, 0, y);
         }
@@ -910,7 +911,9 @@ fn west_portico(m: &mut Model) {
             let edge = x == 17 || x == 35 || z == 50;
             if edge {
                 for y in SOCLE + 1..=34 {
-                    if x > 17 || y > CORNICE {
+                    // The last windows of the front end on this wall's line and stay whole.
+                    let window = z == 50 && x < 20 && matches!(y, 7..=14 | 17..=20);
+                    if x > 17 && !window || y > CORNICE {
                         let bay = x == 35 && HALL_BAYS.iter().any(|&(a, c)| a <= z && z <= c);
                         let part = match y {
                             6..=10 if bay && z > 60 => continue,
@@ -1026,6 +1029,7 @@ fn east_portal(m: &mut Model) {
         m.put(&r, along, 0, 17, ASHLAR);
         if along > 65 {
             m.put(&r, along, -1, 0, stair(MOULDING, Dir::W));
+            m.clear(&r, along, -1, SOCLE);
         }
     }
     m.put(&r, 66, 0, 16, hung(MOULDING, Dir::N));
@@ -1383,7 +1387,7 @@ fn ramps(m: &mut Model) {
             let d = (f64::from(x) + 0.5 - DOME_X).hypot(f64::from(z) + 0.5 - DOME_Z);
             // Left open where a ramp comes up.
             let ramp = (y - 3..y).any(|yy| m.g.get(x, yy, z).is_some());
-            if (2.5..dome_height_inverse(platform) - 1.0).contains(&d) && !ramp {
+            if (2.0..dome_height_inverse(platform) - 1.0).contains(&d) && !ramp {
                 m.g.set(x, y, z, Part::Slab(RAMP, false));
             }
         }
