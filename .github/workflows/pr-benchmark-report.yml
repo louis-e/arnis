@@ -26,18 +26,20 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          # Runs from before this split upload no result.
-          if ! gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n benchmark-result -D result; then
+          # Runs from before main was measured along with the PR have no comparison.
+          if ! gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n benchmark-comparison -D result; then
             echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           # The file was written by PR code, so accept only well-formed values.
           field() { grep -m1 -E "^$1=$2\$" result/benchmark.txt | cut -d= -f2; }
-          pr=$(field pr '[0-9]+')
+          number='[1-9][0-9]{0,8}'
+          pr=$(field pr "$number")
           sha=$(field sha '[0-9a-f]{40}')
-          duration=$(field duration '[0-9]+')
-          gen_time=$(field gen_time '[0-9]*')
-          peak_mem=$(field peak_memory '[0-9]+')
-          if [ -z "$pr" ] || [ -z "$duration" ] || [ -z "$peak_mem" ] || [ "$sha" != "$HEAD_SHA" ]; then
+          main_ms=$(field main_ms "$number")
+          pr_ms=$(field pr_ms "$number")
+          main_kb=$(field main_kb "$number")
+          pr_kb=$(field pr_kb "$number")
+          if [ -z "$pr" ] || [ -z "$pr_ms" ] || [ -z "$pr_kb" ] || [ "$sha" != "$HEAD_SHA" ]; then
             echo "::error::Malformed benchmark result"; exit 1
           fi
           # Also stops a result being posted on another PR, and skips stale results after a push.
@@ -47,80 +49,61 @@ jobs:
           fi
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
 
-          minutes=$((duration / 60))
-          seconds=$((duration % 60))
+          tenths() { echo "$(($1 / 10)).$(($1 % 10))"; }
+          percent() {
+            if [ "$1" -lt 0 ]; then echo "-$(tenths "${1#-}")%"; else echo "+$(tenths "$1")%"; fi
+          }
+          seconds() { tenths $((($1 + 50) / 100)); }
 
-          baseline_time=50
-          diff=$((duration - baseline_time))
-          abs_diff=${diff#-}
-
-          # Use generation-only time for the verdict and reported delta when available,
-          # so the two stay consistent instead of mixing wall-clock and generation-only time.
-          if [ -n "$gen_time" ]; then
-            eval_diff=$((gen_time - baseline_time))
-            diff=$eval_diff
-            abs_diff=${diff#-}
+          time_line="🏗️ Generation time: **$(seconds "$pr_ms")s**"
+          mem_line="🧠 Peak memory: **$((pr_kb / 1024)) MB**"
+          note="_Both ran three times in turns on one machine, without downloads. The seconds depend on the machine GitHub picks, the difference does not."
+          if [ -z "$main_ms" ] || [ -z "$main_kb" ]; then
+            verdict="⚪ main did not run here, so there is nothing to compare."
+            mem_verdict=""
+            note="_The seconds depend on the machine GitHub picks."
           else
-            eval_diff=$diff
-          fi
-          eval_abs_diff=${eval_diff#-}
+            # Changes in tenths of a percent.
+            time_change=$(( (pr_ms - main_ms) * 1000 / main_ms ))
+            mem_change=$(( (pr_kb - main_kb) * 1000 / main_kb ))
+            time_line+=", main **$(seconds "$main_ms")s** (**$(percent "$time_change")**)"
+            mem_line+=", main **$((main_kb / 1024)) MB** (**$(percent "$mem_change")**)"
 
-          if [ "$eval_diff" -le -5 ]; then
-            verdict="✅ This PR **improves generation time**."
-          elif [ "$eval_abs_diff" -le 4 ]; then
-            verdict="🟢 Generation time is unchanged."
-          elif [ "$eval_diff" -le 10 ]; then
-            verdict="⚠️ This PR **worsens generation time**."
-          else
-            verdict="🚨 This PR **drastically worsens generation time**."
-          fi
-
-          baseline_mem=1360
-          mem_diff=$((peak_mem - baseline_mem))
-          mem_abs_diff=${mem_diff#-}
-          mem_annotation=""
-          if [ "$mem_abs_diff" -gt 30 ]; then
-            mem_percent=$((mem_diff * 100 / baseline_mem))
-            mem_abs_percent=${mem_percent#-}
-            if [ "$mem_diff" -gt 0 ]; then
-              mem_annotation=" (↗ ${mem_abs_percent}% more)"
+            if [ "$time_change" -le -30 ]; then
+              verdict="✅ This PR **improves generation time**."
+            elif [ "$time_change" -lt 30 ]; then
+              verdict="🟢 Generation time is unchanged."
+            elif [ "$time_change" -lt 100 ]; then
+              verdict="⚠️ This PR **worsens generation time**."
             else
-              mem_annotation=" (↘ ${mem_abs_percent}% less)"
+              verdict="🚨 This PR **drastically worsens generation time**."
+            fi
+
+            if [ "$mem_change" -le -100 ]; then
+              mem_verdict="✅ This PR **drastically reduces peak memory**."
+            elif [ "$mem_change" -le -30 ]; then
+              mem_verdict="🌱 This PR **reduces peak memory**."
+            elif [ "$mem_change" -lt 30 ]; then
+              mem_verdict="🟢 Peak memory is unchanged."
+            elif [ "$mem_change" -lt 150 ]; then
+              mem_verdict="⚠️ This PR **increases peak memory**."
+            else
+              mem_verdict="🚨 This PR **drastically increases peak memory**."
             fi
           fi
-
-          if [ "$mem_diff" -lt -100 ]; then
-            mem_verdict="✅ This PR **drastically reduces peak memory**."
-          elif [ "$mem_diff" -lt -30 ]; then
-            mem_verdict="🌱 This PR **reduces peak memory**."
-          elif [ "$mem_abs_diff" -le 30 ]; then
-            mem_verdict="🟢 Peak memory is unchanged."
-          elif [ "$mem_diff" -le 200 ]; then
-            mem_verdict="⚠️ This PR **increases peak memory**."
-          else
-            mem_verdict="🚨 This PR **drastically increases peak memory**."
-          fi
-
-          benchmark_time=$(date -u "+%Y-%m-%d %H:%M:%S UTC")
 
           {
             echo "summary<<EOF"
-            echo "⏱️ Benchmark run finished in **${minutes}m ${seconds}s**"
-            if [ -n "$gen_time" ]; then
-              echo "🏗️ Generation time: **${gen_time}s** (excl. data fetching)"
-            fi
-            echo "🧠 Peak memory usage: **${peak_mem} MB**${mem_annotation}"
-            echo ""
-            echo "📈 Compared against baseline: **${baseline_time}s** time, **${baseline_mem} MB** memory"
-            echo "🧮 Delta: **${diff}s** time, **${mem_diff} MB** memory"
-            echo "🔢 Commit: [\`${sha:0:7}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${sha})"
+            echo "${time_line}"
+            echo "${mem_line}"
             echo ""
             echo "${verdict}"
-            echo "${mem_verdict}"
+            [ -z "$mem_verdict" ] || echo "${mem_verdict}"
             echo ""
-            echo "📅 **Last benchmark:** ${benchmark_time}"
+            echo "🔢 Commit: [\`${sha:0:7}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${sha})"
+            echo "📅 **Last benchmark:** $(date -u "+%Y-%m-%d %H:%M:%S UTC")"
             echo ""
-            echo "_You can retrigger the benchmark by commenting \`retrigger-benchmark\`._"
+            echo "${note} You can retrigger the benchmark by commenting \`retrigger-benchmark\`._"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
