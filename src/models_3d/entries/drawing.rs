@@ -120,6 +120,12 @@ const UNFIT: [&str; 3] = [
     "it is drawn for another turn of the world",
 ];
 
+/// Why a piece leaves out what its job left out.
+const ELSEWHERE: &str = "another piece of this world left it out";
+
+/// Why an entry gives way to one of the app's own landmarks.
+const BUILT_IN: &str = "a landmark built into the app stands there";
+
 /// What the entries hold of an area beside the drawings placed.
 #[derive(Default)]
 pub struct Prescan {
@@ -127,7 +133,7 @@ pub struct Prescan {
 }
 
 impl Prescan {
-    /// Buildings the generator builds from an entry's values: no later source takes them.
+    /// What no later source takes: buildings built from values, and models a placed drawing stands for.
     pub fn held(&self) -> &HashSet<ElementKey> {
         &self.held
     }
@@ -170,6 +176,7 @@ pub fn prescan(
     let fetch_relief =
         |e: &Entry, r: &list::Variant| fetch_relief(&dir, e, r, &file_rules(r.bytes, &RELIEF));
     let job = whole::take().and_then(|kept| Job::of(kept, args));
+    let catalogue = std::cell::LazyCell::new(crate::models_3d::catalogue::listed);
     let world = World {
         elements,
         llbbox,
@@ -177,6 +184,7 @@ pub fn prescan(
         outlines,
         args,
         ground,
+        catalogued: &|kind, id| (*catalogue)(kind, id),
         job: job.as_ref(),
     };
     let fetches = Fetches {
@@ -201,6 +209,8 @@ struct World<'a> {
     outlines: &'a HashSet<ElementKey>,
     args: &'a Args,
     ground: &'a dyn Fn(i32, i32) -> i32,
+    /// Whether a model of the catalogue replaces an element.
+    catalogued: &'a dyn Fn(&str, u64) -> bool,
     /// In a piece of a job, the replaced elements as the job's single run holds them.
     job: Option<&'a Job>,
 }
@@ -257,6 +267,7 @@ fn prescan_with(
         .map(String::as_str)
         .collect();
     let mut out = Prescan::default();
+    let built_in = landmarks.suppressed().clone();
     let mut present = present(list, world.elements);
     // A piece may reach an entry none of whose elements reaches its build area.
     for e in world.job.iter().flat_map(|job| &job.views) {
@@ -271,6 +282,15 @@ fn prescan_with(
         keys.dedup();
         // A landmark of this run has the building.
         if keys.iter().any(|k| landmarks.suppressed().contains(k)) {
+            // The first piece of a job says it for all; an earlier entry's drawing goes unsaid.
+            let key = format!("built-in/{}", entry.id);
+            if keys.iter().any(|k| built_in.contains(k)) && job.get(&key).is_none() {
+                job.settle(&key, false, BUILT_IN);
+                let name = shown(&entry.name);
+                say(format!(
+                    "  Left the building entry of {name} out: {BUILT_IN}"
+                ));
+            }
             continue;
         }
         let all = replaced_by(entry, &own, world);
@@ -279,6 +299,11 @@ fn prescan_with(
             .is_some_and(|job| !job.near(&all, whole::ENTRY_REACH))
         {
             out.held.extend(keys);
+            if let Some(drawing) = &entry.drawing {
+                out.held.extend(models_from_afar(
+                    entry, drawing, job, fetch, world, &all, landmarks,
+                ));
+            }
             continue;
         }
         // One nearby that writes none of its blocks follows the job, or judges it for itself alone.
@@ -295,7 +320,10 @@ fn prescan_with(
             .as_ref()
             .map(|d| draw(entry, d, job, fetch, world, &on, landmarks));
         let why = match drawn {
-            Some(Ok(())) => continue,
+            Some(Ok(models)) => {
+                out.held.extend(models);
+                continue;
+            }
             Some(Err(why)) => Some(why),
             None => None,
         };
@@ -307,6 +335,11 @@ fn prescan_with(
             .map(|r| lay_relief(entry, r, job, fetches.relief, world, &on));
         // Its line is said when the generator lays it, not for a building it does not build.
         if let Some(Ok(())) = &relieved {
+            // Why the relief stands in for the drawing, unless this world is none for it.
+            let why = why.filter(|w| !UNFIT.contains(&w.as_str()) && w != ELSEWHERE);
+            if let Some(why) = why {
+                say(format!("  Left the drawing of {name} out: {}", shown(&why)));
+            }
             out.held.extend(keys);
             continue;
         }
@@ -344,7 +377,69 @@ fn credits(entry: &Entry) -> String {
     }
 }
 
+/// Whether a downloaded 3D model may stand for `e`.
+fn modelled(e: &ProcessedElement, world: &World) -> bool {
+    crate::models_3d::may_replace(e.tags()) || (world.catalogued)(e.kind(), e.id())
+}
+
+/// Fetches `drawing` and judges it for this world, on `ground` unless another piece did.
+fn judge(
+    entry: &Entry,
+    drawing: &list::Drawing,
+    fetch: Fetch,
+    world: &World,
+    all: &[&ProcessedElement],
+    landmarks: &LandmarkPrescan,
+    ground: Option<&dyn Fn(i32, i32) -> i32>,
+) -> Result<landmarks::ReadyDrawing, String> {
+    let schem = fetch(entry, drawing)?;
+    let credits = format!(" from its building entry{}", credits(entry));
+    let drawing = landmarks::Drawing {
+        id: &entry.id,
+        modelled: &|e| modelled(e, world),
+        name: &entry.name,
+        credits: &credits,
+        replaces: &entry.replaces,
+        outlines: world.job.map(|_| all),
+        lat: entry.lat,
+        lon: entry.lon,
+        turn: drawing.turn,
+        size: drawing.size,
+        origin: drawing.origin,
+        schem: &schem,
+        sha256: &drawing.sha256,
+        levelled: drawing.levelled,
+    };
+    landmarks.judge_drawing(&drawing, world.elements, world.llbbox, world.args, ground)
+}
+
+/// In a piece out of the drawing's reach, whose ground it cannot read: the elements it stands for.
+fn models_from_afar(
+    entry: &Entry,
+    drawing: &list::Drawing,
+    job: &Decisions,
+    fetch: Fetch,
+    world: &World,
+    all: &[&ProcessedElement],
+    landmarks: &LandmarkPrescan,
+) -> HashSet<ElementKey> {
+    let mut others = world
+        .elements
+        .iter()
+        .filter(|e| modelled(e, world) && !entry.replaces.contains(&(e.kind(), e.id())));
+    if others.next().is_none()
+        || !placed(world.args)
+        || quarter_turns(drawing.turn, world.args.rotation).is_none()
+        || job.get(&format!("entry/{}", entry.id)) == Some(false)
+    {
+        return HashSet::new();
+    }
+    judge(entry, drawing, fetch, world, all, landmarks, None)
+        .map_or_else(|_| HashSet::new(), landmarks::ReadyDrawing::models)
+}
+
 /// Fetches and judges `drawing` and, if the job agrees, adds it to `landmarks`; else why not.
+/// Returns the elements whose downloaded model it stands for.
 fn draw(
     entry: &Entry,
     drawing: &list::Drawing,
@@ -353,7 +448,7 @@ fn draw(
     world: &World,
     on: &Replaced,
     landmarks: &mut LandmarkPrescan,
-) -> Result<(), String> {
+) -> Result<HashSet<ElementKey>, String> {
     let args = world.args;
     // Before anything is fetched: a world the drawing cannot go into asks for nothing.
     if !placed(args) {
@@ -373,31 +468,13 @@ fn draw(
             return Err(landmarks::BEYOND_TABLE.to_string());
         }
     }
-    let elsewhere = "another piece of this world left it out";
     let key = format!("entry/{}", entry.id);
     let decided = job.get_with_base(&key);
     if decided.is_some_and(|d| !d.0) {
-        return Err(elsewhere.to_string());
+        return Err(ELSEWHERE.to_string());
     }
-    let credits = format!(" from its building entry{}", credits(entry));
-    let outlines = world.job.map(|_| &on.all[..]);
     let judge = |landmarks: &LandmarkPrescan, ground: Option<&dyn Fn(i32, i32) -> i32>| {
-        let schem = fetch(entry, drawing)?;
-        let drawing = landmarks::Drawing {
-            name: &entry.name,
-            credits: &credits,
-            replaces: &entry.replaces,
-            outlines,
-            lat: entry.lat,
-            lon: entry.lon,
-            turn: drawing.turn,
-            size: drawing.size,
-            origin: drawing.origin,
-            schem: &schem,
-            sha256: &drawing.sha256,
-            levelled: drawing.levelled,
-        };
-        landmarks.judge_drawing(&drawing, world.elements, world.llbbox, args, ground)
+        judge(entry, drawing, fetch, world, &on.all, landmarks, ground)
     };
     // Once the job says "placed" every piece places it, or a building would be half generated.
     let mut ready = judge(landmarks, decided.is_none().then_some(world.ground));
@@ -412,13 +489,22 @@ fn draw(
         base = stood;
         match (placed, ready.is_ok()) {
             (true, false) => ready = judge(landmarks, None),
-            (false, true) => return Err(elsewhere.to_string()),
+            (false, true) => return Err(ELSEWHERE.to_string()),
             _ => {}
         }
     }
     // Every piece of a job stands it on the layer the deciding piece read, or a seam would step.
     ready.map(|mut ready| {
         ready.base = base.filter(|_| world.job.is_some());
+        if ready.cut > 0 {
+            say(format!(
+                "  The ceiling at Y {} cuts {} layer{} off the top of {}",
+                crate::world_editor::world_max_y(),
+                ready.cut,
+                if ready.cut == 1 { "" } else { "s" },
+                shown(&entry.name)
+            ));
+        }
         landmarks.add_drawing(ready)
     })
 }
@@ -538,11 +624,10 @@ fn lay_relief(
         ));
     }
     // Past the world's own checks the first piece to judge decides for every piece.
-    let elsewhere = "another piece of this world left it out";
     let key = format!("relief/{}", entry.id);
     let decided = job.get(&key);
     if decided == Some(false) {
-        return Err(elsewhere.to_string());
+        return Err(ELSEWHERE.to_string());
     }
     let rings = rings_of(on, world);
     let judge = |ground: Option<&dyn Fn(i32, i32) -> i32>| -> Result<(Option<u64>, Plan), String> {
@@ -584,7 +669,7 @@ fn lay_relief(
                 laid_by_job = true;
                 ready = judge(None);
             }
-            (false, true) => return Err(elsewhere.to_string()),
+            (false, true) => return Err(ELSEWHERE.to_string()),
             _ => {}
         }
     }

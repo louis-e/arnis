@@ -2108,7 +2108,7 @@ pub(crate) fn min_ground_level_for(args: &Args) -> i32 {
     min_ground_level(args, args.disable_height_limit)
 }
 
-fn min_ground_level(args: &Args, extended: bool) -> i32 {
+pub(crate) fn min_ground_level(args: &Args, extended: bool) -> i32 {
     let floor = world_min_y(args, extended);
     if floor >= crate::world_editor::DEFAULT_MIN_Y {
         args.ground_level
@@ -2291,7 +2291,7 @@ pub fn settle_build_height(
         (false, _) => "",
         (true, true) => " Use --vanilla-height to compress the terrain instead.",
         (true, false) => {
-            " Use --vanilla-height to keep the vanilla height, which cuts taller buildings off at Y 319."
+            " Use --vanilla-height to keep the vanilla height, which cuts taller buildings off at Y 319 and leaves out landmarks far over it."
         }
     };
     if auto {

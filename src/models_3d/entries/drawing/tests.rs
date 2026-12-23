@@ -174,6 +174,7 @@ impl Run {
             outlines,
             args,
             ground,
+            catalogued: &|_, _| false,
             job: None,
         };
         self.prescan_in(list, job, &world)
@@ -194,6 +195,7 @@ impl Run {
             outlines: &HashSet::new(),
             args,
             ground: &area.ground,
+            catalogued: &|_, _| false,
             job: area.job.as_ref(),
         };
         self.prescan_in(list, job, &world)
@@ -204,6 +206,17 @@ impl Run {
         list: &Entries,
         job: &Decisions,
         world: &World,
+    ) -> (LandmarkPrescan, Vec<u64>) {
+        self.prescan_after(list, job, world, LandmarkPrescan::default())
+    }
+
+    /// As `prescan_in`, after the app's own `landmarks`.
+    fn prescan_after(
+        &self,
+        list: &Entries,
+        job: &Decisions,
+        world: &World,
+        mut landmarks: LandmarkPrescan,
     ) -> (LandmarkPrescan, Vec<u64>) {
         let fetch = |e: &Entry, d: &list::Drawing| fetch(self.cache.path(), e, d, &self.rules());
         let relief_rules = Rules {
@@ -216,7 +229,6 @@ impl Run {
             drawing: &fetch,
             relief: &fetch_relief,
         };
-        let mut landmarks = LandmarkPrescan::default();
         let out = prescan_with(list, job, &fetches, world, &mut landmarks);
         let mut held: Vec<u64> = out.held().iter().map(|k| k.1).collect();
         held.sort_unstable();
@@ -958,6 +970,32 @@ fn the_drawing_where_its_turn_fits_else_the_relief_else_the_values() {
         let fetched = asked.load(Ordering::SeqCst) - before;
         assert_eq!(fetched, usize::from(drawn == 1 || relieved), "{rotation}");
     }
+}
+
+#[test]
+fn a_relief_laid_for_a_drawing_the_ceiling_keeps_out_says_why() {
+    let _floor = floor();
+    let (schem, relief) = (floor_drawing(), front_relief(11.0));
+    let (home, _) = serve_any(vec![schem.clone(), relief.clone()]);
+    let args = world_turned(TURN);
+    let laid = |id: &str, way: u64, ground: i32| {
+        let list = list_of(
+            &[relieved_json(id, way, Some(&schem), &relief, &home)],
+            &home,
+        );
+        let elements = [outlined(way, &args, Some(id))];
+        let none = Decisions::default();
+        let (landmarks, _) = Run::new().prescan_on(&list, &none, &args, &elements, &|_, _| ground);
+        let why = "it reaches Y 320 and this world ends at Y 319";
+        let said = !say(format!("  Left the drawing of {id} out: {why}"));
+        (
+            landmarks.placement_count(),
+            relief::plan_for(way).is_some(),
+            said,
+        )
+    };
+    assert_eq!(laid("Q906401", 8_811, 0), (1, false, false));
+    assert_eq!(laid("Q906402", 8_812, 318), (0, true, true));
 }
 
 #[test]
@@ -1802,6 +1840,7 @@ fn a_pieces_views_are_its_single_runs_parse_and_its_rings_go_by_its_generators_i
         outlines: &HashSet::new(),
         args: &args,
         ground: &|_, _| 0,
+        catalogued: &|_, _| false,
         job: Some(&views),
     };
     let own: Vec<&ProcessedElement> = piece
@@ -1891,6 +1930,7 @@ fn a_relations_rings_go_by_the_corners_the_piece_builds_of_them() {
         outlines: &HashSet::new(),
         args: &args,
         ground: &|_, _| 0,
+        catalogued: &|_, _| false,
         job: Some(&views),
     };
     let corners = |ring: &[(i32, i32)]| -> std::collections::BTreeSet<(i32, i32)> {
@@ -1969,4 +2009,599 @@ fn a_piece_near_an_entry_whose_blocks_it_cannot_write_follows_its_job_and_never_
     assert_eq!((placed(&band), decisions.get("entry/Q1")), (0, None));
     assert_eq!((placed(&near), decisions.get("entry/Q1")), (1, Some(true)));
     assert_eq!(placed(&band), 1, "it follows the job");
+}
+
+fn node_at(id: u64, (x, z): (i32, i32), tags: &[(&str, &str)]) -> ProcessedElement {
+    ProcessedElement::Node(crate::osm_parser::ProcessedNode {
+        id,
+        tags: crate::element_processing::building_test_support::tag_map(tags).into(),
+        x,
+        z,
+    })
+}
+
+/// The 3DMR models a run of `elements` places beside what the entries placed and held.
+fn models_left(elements: &[ProcessedElement], landmarks: &LandmarkPrescan, held: &[u64]) -> usize {
+    let mut taken = landmarks.suppressed().clone();
+    for e in elements.iter().filter(|e| held.contains(&e.id())) {
+        taken.insert((e.kind(), e.id()));
+    }
+    crate::models_3d::three_dmr::prescan(elements, &taken, 0.0).placement_count()
+}
+
+// A model on a node or on an unlisted element of the same building is not placed with a drawing.
+#[test]
+fn a_placed_drawing_keeps_the_same_buildings_downloaded_model_out() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    // A ring of columns: its middle is drawn by none and lies on the building.
+    let size = [21, 2, 21];
+    let rim = |v: i16| v == 0 || v == 20;
+    let columns = (0..21).flat_map(|x| (0..21).map(move |z| (x, z)));
+    let schem = floor_of(size, columns.filter(|&(x, z)| rim(x) || rim(z)));
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let entry = entry_with(&[("way", 7)], Some((&schem, size, [0, 0, 0])), None, &home)
+        .replace("\"Q1\"", "\"Q35525\"");
+    let list = list_of(&[entry], &home);
+    let corners = [(ax, az), (ax + 20, az), (ax + 20, az + 20), (ax, az + 20)];
+    let house = [("building", "yes"), (ENTRY, "Q35525")];
+    let beside = [(ax + 40, az), (ax + 50, az), (ax + 50, az + 9)];
+    // The first corner counts twice, so the middle is 10 blocks from the anchor both ways.
+    let around = [
+        (ax + 10, az - 90),
+        (ax + 110, az - 90),
+        (ax + 110, az + 210),
+        (ax - 90, az + 210),
+        (ax - 90, az - 90),
+    ];
+    let elements = [
+        ProcessedElement::Way(ring_way(7, &corners, &house)),
+        node_at(20, (ax + 10, az + 9), &[("3dmr", "129")]),
+        node_at(21, (ax + 20, az + 4), &[("3dmr", "130")]),
+        ProcessedElement::Way(ring_way(22, &around, &[("3dmr", "131")])),
+        node_at(
+            23,
+            (ax + 70, az),
+            &[("wikidata", "Q35525"), ("3dmr", "132")],
+        ),
+        node_at(24, (ax + 30, az + 9), &[("3dmr", "133")]),
+        ProcessedElement::Way(ring_way(25, &beside, &[("3dmr", "134")])),
+        node_at(26, (ax + 10, az + 9), &[("amenity", "bench")]),
+    ];
+    let args = world_turned(TURN);
+    let none = Decisions::default();
+    let (placed, held) = Run::new().prescan(&list, &none, &args, &elements);
+    assert_eq!(
+        (placed.placement_count(), &held[..]),
+        (1, &[20, 21, 22, 23][..])
+    );
+    assert_eq!(models_left(&elements, &placed, &held), 2);
+    // Without the drawing every model is placed as before: the values hold their building alone.
+    let turned = world_turned(TURN + 45.0);
+    let (left, held) = Run::new().prescan(&list, &none, &turned, &elements);
+    assert_eq!((left.placement_count(), &held[..]), (0, &[7][..]));
+    assert_eq!(models_left(&elements, &left, &held), 6);
+}
+
+#[test]
+fn every_piece_of_a_job_keeps_the_same_models_out() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let schem = house("minecraft:glass");
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let entry = entry_with(
+        &[("way", 7)],
+        Some((&schem, [3, 2, 3], [0, 0, 0])),
+        None,
+        &home,
+    );
+    let list = list_of(&[entry], &home);
+    let args = world_turned(TURN);
+    // Its middle on the drawing, it reaches 150 blocks each way, into a piece far from the house.
+    let wide = [
+        (ax + 1, az - 20),
+        (ax + 151, az - 20),
+        (ax + 151, az + 43),
+        (ax - 149, az + 43),
+        (ax - 149, az - 20),
+    ];
+    let mut whole = ring_way(20, &wide, &[("3dmr", "129")]);
+    let (key, value) = crate::models_3d::footprint_tag(whole.nodes.iter()).unwrap();
+    whole.tags.insert(key, value);
+    let house = building(7, &args, Some("Q1"));
+    let areas = job_areas(&[house, ProcessedElement::Way(whole)], ax - 100);
+    let held = |run: &Run, job: &Decisions, i: usize| {
+        let (landmarks, held) = run.prescan_area(&list, job, &args, &areas[i]);
+        (landmarks.placement_count(), held.contains(&20))
+    };
+    let single = held(&Run::new(), &Decisions::default(), 0);
+    assert_eq!(single, (1, true));
+    for order in [[1, 2], [2, 1]] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (run, job) = (Run::new(), Decisions::in_dir(tmp.path()));
+        for i in order {
+            assert_eq!(
+                held(&run, &job, i),
+                (usize::from(i == 2), true),
+                "{order:?}"
+            );
+        }
+    }
+    // Where the job left the drawing out, the far piece leaves the model to the map.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(tmp.path());
+    job.settle("entry/Q1", false, "a test");
+    for i in [1, 2] {
+        assert_eq!(held(&Run::new(), &job, i), (0, false));
+    }
+}
+
+// Way 264650642 is the Hotel Chelsea, which the app builds itself.
+#[test]
+fn an_entry_that_gives_way_to_a_built_in_landmark_says_so_once() {
+    let _floor = floor();
+    const CHELSEA: u64 = 264_650_642;
+    let schem = house("minecraft:glass");
+    let (home, asked) = serve_files(vec![schem.clone()]);
+    let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
+    let prescan = |id: &str, args: &Args, job: &Decisions| {
+        let list = list_of(&[entry_json(id, CHELSEA, &schem, &home)], &home);
+        let elements = [building(CHELSEA, args, None)];
+        let world = World {
+            elements: &elements,
+            llbbox: llbbox(),
+            xzbbox: &xzbbox,
+            outlines: &HashSet::new(),
+            args,
+            ground: &|_, _| 0,
+            catalogued: &|_, _| false,
+            job: None,
+        };
+        let own = landmarks::prescan(&elements, &xzbbox, llbbox(), args, None);
+        let taken = own.suppressed().contains(&("way", CHELSEA));
+        let before = own.placement_count();
+        let (after, held) = Run::new().prescan_after(&list, job, &world, own);
+        assert_eq!((after.placement_count(), held), (before, vec![]));
+        taken
+    };
+    let line = |id: &str| format!("  Left the building entry of House {id} out: {BUILT_IN}");
+    let args = world_turned(TURN);
+    assert!(prescan("Q906201", &args, &Decisions::default()));
+    assert!(!say(line("Q906201")), "said");
+    // The next piece of a job, a run of its own, does not say it again.
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(tmp.path());
+    job.settle("built-in/Q906202", false, "the first piece said it");
+    assert!(prescan("Q906202", &args, &job));
+    assert!(say(line("Q906202")), "not said");
+    let mut none = world_turned(TURN);
+    none.props = Some(crate::structures::PropSet::NONE);
+    assert!(!prescan("Q906203", &none, &Decisions::default()));
+    assert!(say(line("Q906203")), "not said");
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+/// A 3 by 3 floor with a post `height` blocks high on its corner.
+fn tower(height: i16) -> Vec<u8> {
+    let mut cells: Vec<([i16; 3], &str)> = (0..9)
+        .map(|i| ([i % 3, 0, i / 3], "minecraft:bricks"))
+        .collect();
+    cells.extend((1..height).map(|y| ([0, y, 0], "minecraft:bricks")));
+    test_schem([3, height, 3], &cells)
+}
+
+// The world's ceiling may cut off a drawing's tip: 16 blocks and 5 percent of it, not more.
+#[test]
+fn a_drawing_loses_its_tip_to_the_ceiling_or_is_left_out_whole() {
+    use crate::world_editor::{set_world_bounds, DEFAULT_MAX_Y, DEFAULT_MIN_Y};
+    let _floor = floor();
+    let args = world_turned(TURN);
+    // Id, height, ground, ceiling, layers over it; the first block stands a layer over the ground.
+    let cases = [
+        ("Q906301", 381, -62, DEFAULT_MAX_Y, 0),
+        ("Q906302", 381, -58, DEFAULT_MAX_Y, 4),
+        ("Q906303", 381, -46, DEFAULT_MAX_Y, 16),
+        ("Q906304", 381, -45, DEFAULT_MAX_Y, 17),
+        ("Q906305", 100, 224, DEFAULT_MAX_Y, 5),
+        ("Q906306", 100, 225, DEFAULT_MAX_Y, 6),
+        ("Q906307", 557, -62, DEFAULT_MAX_Y, 176),
+        ("Q906308", 557, -62, 703, 0),
+        ("Q906309", 557, 162, 703, 16),
+        ("Q906310", 557, 163, 703, 17),
+    ];
+    let files: Vec<Vec<u8>> = [100, 381, 557].map(tower).to_vec();
+    let (home, _) = serve_files(files.clone());
+    let done = cases.map(|(id, height, ground, ceiling, _)| {
+        let schem = &files[[100, 381, 557].iter().position(|&h| h == height).unwrap()];
+        let sized = format!("[3, {height}, 3]");
+        let entry = entry_json(id, 7, schem, &home).replace("[3, 2, 3]", &sized);
+        let list = list_of(&[entry], &home);
+        let elements = [building(7, &args, None)];
+        // `floor` holds the world's bounds against the other tests.
+        set_world_bounds(DEFAULT_MIN_Y, ceiling);
+        let (landmarks, _) =
+            Run::new().prescan_on(&list, &Decisions::default(), &args, &elements, &|_, _| {
+                ground
+            });
+        set_world_bounds(DEFAULT_MIN_Y, DEFAULT_MAX_Y);
+        landmarks.placement_count()
+    });
+    for ((id, height, _, ceiling, over), placed) in cases.into_iter().zip(done) {
+        let left = over > 16 || over * 100 > height * 5;
+        assert_eq!(placed, usize::from(!left), "{id}");
+        let top = ceiling + over;
+        let cut =
+            format!("  The ceiling at Y {ceiling} cuts {over} layers off the top of House {id}");
+        let out = format!(
+            "  Left the drawing of House {id} out: it reaches Y {top} and this world ends at Y {ceiling}"
+        );
+        // One decision and one line; none for a drawing that fits.
+        assert_eq!((!say(cut), !say(out)), (!left && over > 0, left), "{id}");
+    }
+}
+
+#[test]
+fn only_a_world_that_can_hold_a_drawing_makes_room_for_it() {
+    let home = "https://example.org/";
+    let holds = |height: i32, flags: &[&str]| {
+        let sized = format!("[3, {height}, 3]");
+        let entry = entry_json("Q1", 7, &house("minecraft:glass"), home);
+        let list = list_of(&[entry.replace("[3, 2, 3]", &sized)], home);
+        let bbox = format!("--bbox={BBOX}");
+        let args = ["arnis", bbox.as_str()].into_iter();
+        let args = Args::parse_from(args.chain(flags.iter().copied()));
+        crate::models_3d::entries::has_room(list.entries[0].drawing.as_ref().unwrap(), &args)
+    };
+    for flags in [&[][..], &["--disable-height-limit"], &["--bedrock"]] {
+        assert!(holds(557, flags), "{flags:?}");
+    }
+    for flags in [&["--vanilla-height"][..], &["--luanti"], &["--hytale"]] {
+        assert!(!holds(557, flags), "{flags:?}");
+    }
+    // Y -62 to 319 are 381 layers over the ground, and a tip may go.
+    let vanilla = &["--vanilla-height"];
+    assert!(holds(381 + 16, vanilla) && !holds(381 + 17, vanilla));
+}
+
+// Railings and masts are mapped beside the building; without its walls they would hang in the air.
+#[test]
+fn what_stands_on_a_replaced_buildings_roof_goes_with_it() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    // Drawn only in the middle and at two corners of the outline.
+    let size = [41, 2, 41];
+    let mid = |v: i16| (16..=24).contains(&v);
+    let columns = (0..41).flat_map(|x| (0..41).map(move |z| (x, z)));
+    let drawn = columns.filter(|&(x, z)| (mid(x) && mid(z)) || (x == z && x % 40 == 0));
+    let schem = floor_of(size, drawn);
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let entry = entry_with(&[("way", 7)], Some((&schem, size, [0, 0, 0])), None, &home);
+    let list = list_of(&[entry], &home);
+    let ring = |id: u64, x: i32, z: i32, r: i32, tags: &[(&str, &str)]| {
+        let (x, z) = (ax + x, az + z);
+        let corners = [
+            (x - r, z - r),
+            (x + r, z - r),
+            (x + r, z + r),
+            (x - r, z + r),
+        ];
+        ProcessedElement::Way(ring_way(id, &corners, tags))
+    };
+    let at = |x: i32, z: i32| (ax + x, az + z);
+    let railing = [
+        ("barrier", "fence"),
+        ("min_height", "21 m"),
+        ("height", "24"),
+    ];
+    let elements = [
+        ring(7, 20, 20, 20, &[("building", "yes"), (ENTRY, "Q1")]),
+        ring(20, 20, 20, 18, &railing),
+        ring(21, 8, 8, 3, &railing),
+        node_at(22, at(8, 30), &[("man_made", "mast")]),
+        node_at(23, at(30, 8), &[("man_made", "chimney")]),
+        // On the ground, on a neighbour, or a building of its own: none of the drawing's.
+        ring(24, 8, 8, 3, &[("barrier", "fence")]),
+        ring(25, 60, 8, 3, &railing),
+        node_at(26, at(60, 8), &[("man_made", "mast")]),
+        ring(27, 8, 30, 3, &[("building", "yes"), ("min_height", "21")]),
+        ring(
+            28,
+            8,
+            30,
+            3,
+            &[("building:part", "yes"), ("min_height", "21")],
+        ),
+    ];
+    let args = world_turned(TURN);
+    let none = Decisions::default();
+    let (placed, _) = Run::new().prescan(&list, &none, &args, &elements);
+    assert_eq!(placed.placement_count(), 1);
+    assert_eq!(replaced(&placed), [7, 20, 21, 22, 23]);
+    // Where the generator builds the building, they stay on it.
+    let turned = world_turned(TURN + 45.0);
+    let (left, _) = Run::new().prescan(&list, &none, &turned, &elements);
+    assert!(replaced(&left).is_empty());
+}
+
+/// An entry's building with a courtyard, 41 blocks a side, the yard from 12 to 28.
+fn courtyard(id: u64) -> ProcessedElement {
+    let (ax, az) = anchor();
+    let member = |role, way: u64, a: i32, b: i32| {
+        let corners = [(a, a), (b, a), (b, b), (a, b)].map(|(x, z)| (ax + x, az + z));
+        crate::osm_parser::ProcessedMember {
+            role,
+            way: Arc::new(ring_way(way, &corners, &[])),
+        }
+    };
+    use crate::osm_parser::ProcessedMemberRole::{Inner, Outer};
+    ProcessedElement::Relation(crate::osm_parser::ProcessedRelation {
+        id,
+        tags: crate::element_processing::building_test_support::tag_map(&[
+            ("type", "multipolygon"),
+            ("building", "yes"),
+        ]),
+        members: vec![member(Outer, 9_201, 0, 40), member(Inner, 9_202, 12, 28)],
+    })
+}
+
+#[test]
+fn a_railing_round_a_courtyard_goes_with_the_roof_it_stands_on() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let size = [41, 2, 41];
+    let schem = floor_of(size, (0..41).flat_map(|x| [(x, 0), (x, 40)]));
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let drawing = Some((&schem[..], size, [0, 0, 0]));
+    let list = list_of(
+        &[entry_with(&[("relation", 9_200)], drawing, None, &home)],
+        &home,
+    );
+    let ring = |id: u64, a: i32, b: i32, tags: &[(&str, &str)]| {
+        let corners = [(a, a), (b, a), (b, b), (a, b)].map(|(x, z)| (ax + x, az + z));
+        ProcessedElement::Way(ring_way(id, &corners, tags))
+    };
+    let raised = [("barrier", "fence"), ("min_height", "21"), ("height", "22")];
+    let elements = [
+        courtyard(9_200),
+        ring(20, 12, 28, &raised),
+        ring(21, 13, 27, &raised),
+        ring(22, 6, 34, &raised),
+        // In the yard itself nothing of the building's stood under them.
+        ring(23, 18, 22, &raised),
+        ring(24, 12, 28, &[("barrier", "fence")]),
+        node_at(25, (ax + 20, az + 20), &[("man_made", "mast")]),
+    ];
+    let args = world_turned(TURN);
+    let (placed, _) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!(placed.placement_count(), 1);
+    assert_eq!(replaced(&placed), [20, 21, 22, 9_200]);
+}
+
+#[test]
+fn a_railing_a_piece_cuts_goes_or_stays_in_every_piece() {
+    let _floor = floor();
+    let (ax, az) = anchor();
+    let size = [221, 2, 8];
+    let schem = floor_of(size, (0..221).flat_map(|x| (0..8).map(move |z| (x, z))));
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let drawing = Some((&schem[..], size, [10, 0, 0]));
+    let list = list_of(&[entry_with(&[("way", 7)], drawing, None, &home)], &home);
+    // Three nodes west of the building, six on it past the west piece's clip box.
+    let xs = [-40, -30, -20, 180, 185, 190, 195, 200, 205];
+    let nodes = xs.map(|x| (ax + x, az + 3));
+    let mut railing = ring_way(20, &nodes, &[("barrier", "fence"), ("min_height", "21")]);
+    railing.nodes.pop();
+    let mut marked = railing.clone();
+    let line = crate::models_3d::footprint::line_tag(&railing.nodes);
+    marked.tags.extend([line]);
+    let gone = |railing: ProcessedWay| {
+        let whole = [long_building(7, ax - 10), railing].map(ProcessedElement::Way);
+        let areas = job_areas(&whole, ax + 10);
+        let args = world_turned(TURN);
+        [0, 1, 2].map(|i| {
+            let none = Decisions::default();
+            let (placed, _) = Run::new().prescan_area(&list, &none, &args, &areas[i]);
+            assert_eq!(placed.placement_count(), 1);
+            replaced(&placed).contains(&20)
+        })
+    };
+    assert_eq!(gone(marked), [true, true, true]);
+    // By the nodes it is left with, the west piece would keep it.
+    assert_eq!(gone(railing), [true, false, true]);
+}
+
+// A drawing counts for the build height just where it is placed: the area's edge cuts its building.
+#[test]
+fn a_drawing_anchored_outside_the_area_counts_only_where_it_can_be_placed() {
+    let _floor = floor();
+    let size = [60, 2, 60];
+    let schem = floor_of(size, (0..60).flat_map(|x| (0..60).map(move |z| (x, z))));
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let area = llbbox();
+    let edge = area.max().lat();
+    let args = world_turned(0.0);
+    // It lies south of its anchor, which stands `out` metres north of the area.
+    let run = |out: i32| {
+        let lat = edge + f64::from(out) / 111_195.0;
+        let entry = entry_with(&[("way", 7)], Some((&schem, size, [0, 0, 0])), None, &home)
+            .replace(&format!("\"turn\": {TURN}"), "\"turn\": 0")
+            .replace(&format!("\"lat\": {LAT}"), &format!("\"lat\": {lat}"));
+        let list = list_of(&[entry], &home);
+        let d = list.entries[0].drawing.as_ref().unwrap();
+        let at = |whole| crate::models_3d::entries::counted_at(d, (lat, LON), &area, 0, whole);
+        let inside = |at: Option<(f64, f64)>| {
+            at.is_some_and(|at| crate::elevation::peaks::inside(&area, at.0, at.1))
+        };
+        let (x, z) = landmarks::world_anchor(lat, LON, area, &args).unwrap();
+        let cut = rect_way(7, x, z + out, x + 59, z + 59, &[("building", "yes")]);
+        let elements: Vec<_> = (out < 60)
+            .then_some(ProcessedElement::Way(cut))
+            .into_iter()
+            .collect();
+        let none = Decisions::default();
+        let (placed, _) = Run::new().prescan(&list, &none, &args, &elements);
+        (
+            placed.placement_count(),
+            inside(at(false)),
+            inside(at(true)),
+        )
+    };
+    assert_eq!(run(12), (1, true, true), "placed");
+    assert_eq!(
+        run(18),
+        (0, false, true),
+        "a fifth of it too far over the edge"
+    );
+    assert_eq!(
+        run(40),
+        (0, false, true),
+        "farther over it than a drawing may lie"
+    );
+    assert_eq!(run(90), (0, false, false), "wholly outside");
+}
+
+// Its box says nothing of the columns it draws, so one anchored inside counts wherever it reaches.
+#[test]
+fn a_sparse_drawing_anchored_inside_and_cut_by_the_edge_counts() {
+    let _floor = floor();
+    // A floor of 20 by 20 at the anchor and one post 14 blocks past it.
+    let size = [34, 2, 34];
+    let floor = (0..20).flat_map(|x| (0..20).map(move |z| (x, z)));
+    let schem = floor_of(size, floor.chain([(33, 33)]));
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let area = llbbox();
+    let args = world_turned(0.0);
+    // The south edge runs 17 blocks past the anchor.
+    let lat = area.min().lat() + 17.0 / 111_195.0;
+    let entry = entry_with(&[("way", 7)], Some((&schem, size, [0, 0, 0])), None, &home)
+        .replace(&format!("\"turn\": {TURN}"), "\"turn\": 0")
+        .replace(&format!("\"lat\": {LAT}"), &format!("\"lat\": {lat}"));
+    let list = list_of(&[entry], &home);
+    let (x, z) = landmarks::world_anchor(lat, LON, area, &args).unwrap();
+    let cut = rect_way(7, x, z, x + 19, z + 17, &[("building", "yes")]);
+    let elements = [ProcessedElement::Way(cut)];
+    let (placed, _) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!(placed.placement_count(), 1);
+    let d = list.entries[0].drawing.as_ref().unwrap();
+    let at = crate::models_3d::entries::counted_at(d, (lat, LON), &area, 0, false);
+    assert_eq!(at, Some((lat, LON)));
+}
+
+#[test]
+fn a_one_worlds_wider_cut_and_a_whole_multipolygon_count_a_drawing_farther_out() {
+    let home = "https://example.org/";
+    let schem = house("minecraft:glass");
+    let drawing = Some((&schem[..], [60, 2, 60], [0, 0, 0]));
+    let entry = entry_with(&[("relation", 9), ("way", 7)], drawing, None, home)
+        .replace(&format!("\"turn\": {TURN}"), "\"turn\": 0");
+    let list = list_of(&[entry], home);
+    let entry = &list.entries[0];
+    let area = llbbox();
+    let north = area.max().lat() + 40.0 / 111_195.0;
+    let counts = |pad: i32| {
+        let d = entry.drawing.as_ref().unwrap();
+        crate::models_3d::entries::counted_at(d, (north, LON), &area, pad, false).is_some()
+    };
+    assert!(!counts(0) && counts(crate::one_world::CLIP_PAD_BLOCKS));
+    let whole = |id: u64, kind: &str| {
+        let raw = format!(
+            r#"{{"elements": [{{"type": "relation", "id": {id}, "members": [],
+                "tags": {{"type": "{kind}", "building": "yes"}}}}]}}"#
+        );
+        let data: crate::osm_parser::OsmData = serde_json::from_str(&raw).unwrap();
+        crate::models_3d::entries::held_whole(entry, &data)
+    };
+    assert!(whole(9, "multipolygon"));
+    assert!(!whole(9, "building") && !whole(8, "multipolygon"));
+}
+
+#[test]
+fn a_big_drawing_that_reaches_in_by_its_last_row_counts() {
+    let home = "https://example.org/";
+    let schem = house("minecraft:glass");
+    let drawing = Some((&schem[..], [190, 2, 190], [0, 0, 0]));
+    let entry = entry_with(&[("way", 7)], drawing, None, home)
+        .replace(&format!("\"turn\": {TURN}"), "\"turn\": 0");
+    let list = list_of(&[entry], home);
+    let d = list.entries[0].drawing.as_ref().unwrap();
+    let area = llbbox();
+    // It lies south of its anchor, which stands `out` metres north of the area.
+    let counts = |out: f64| {
+        let lat = area.max().lat() + out / 111_195.0;
+        crate::models_3d::entries::counted_at(d, (lat, LON), &area, 0, true).is_some()
+    };
+    assert!(counts(187.5) && counts(188.5) && !counts(189.5));
+}
+
+// The same at the turn the drawing was made in: its cells are turned back onto the map.
+#[test]
+fn a_turned_drawing_counts_by_where_its_cells_lie_on_the_map() {
+    let home = "https://example.org/";
+    let schem = house("minecraft:glass");
+    let entry = |turn: f64| {
+        let entry = entry_json("Q1", 7, &schem, home).replace("[3, 2, 3]", "[60, 2, 60]");
+        let turned = format!("\"turn\": {turn}");
+        list_of(
+            &[entry.replace(&format!("\"turn\": {TURN}"), &turned)],
+            home,
+        )
+    };
+    let area = llbbox();
+    let counts = |turn: f64, lat: f64, lon: f64| {
+        let list = entry(turn);
+        let d = list.entries[0].drawing.as_ref().unwrap();
+        crate::models_3d::entries::counted_at(d, (lat, lon), &area, 0, true).is_some()
+    };
+    // Drawn east and south of its anchor; in a world turned a quarter those are other sides.
+    let (north, west) = (area.max().lat() + 0.0001, area.min().lng() - 0.0002);
+    assert!(counts(0.0, north, LON) && counts(0.0, LAT, west));
+    let world = |turn: f64, lat: f64, lon: f64| {
+        let args = world_turned(turn);
+        let (x, z) = landmarks::world_anchor(lat, lon, area, &args).unwrap();
+        let of = |lat, lon| landmarks::world_anchor(lat, lon, area, &args).unwrap();
+        let (a, b) = (area.min(), area.max());
+        let (p, q) = (of(a.lat(), a.lng()), of(b.lat(), b.lng()));
+        let (xs, zs) = ((p.0.min(q.0), p.0.max(q.0)), (p.1.min(q.1), p.1.max(q.1)));
+        x <= xs.1 && x + 59 >= xs.0 && z <= zs.1 && z + 59 >= zs.0
+    };
+    for turn in [0.0, 90.0, 180.0, -90.0] {
+        for (lat, lon) in [(north, LON), (LAT, west)] {
+            assert_eq!(
+                counts(turn, lat, lon),
+                world(turn, lat, lon),
+                "{turn} {lat} {lon}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_catalogue_model_of_the_same_building_is_held_off_too() {
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
+    let args = world_turned(TURN);
+    let (ax, az) = anchor();
+    let outline = |id: u64, x: i32| {
+        ProcessedElement::Way(rect_way(id, x, az, x + 2, az + 2, &[("building", "yes")]))
+    };
+    let elements = [
+        building(7, &args, None),
+        outline(8, ax),
+        outline(9, ax + 30),
+    ];
+    let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
+    let world = World {
+        elements: &elements,
+        llbbox: llbbox(),
+        xzbbox: &xzbbox,
+        outlines: &HashSet::new(),
+        args: &args,
+        ground: &|_, _| 0,
+        catalogued: &|_, id| id >= 8,
+        job: None,
+    };
+    let (placed, held) = Run::new().prescan_in(&list, &Decisions::default(), &world);
+    assert_eq!((placed.placement_count(), held), (1, vec![8]));
 }

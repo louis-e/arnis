@@ -443,6 +443,12 @@ fn wall_openings(out: &[([i32; 3], Block)], glass: &[bool], reach: (i32, i32)) -
     (walls, lit)
 }
 
+/// Whether a model of this run's list replaces an element.
+pub(crate) fn listed() -> impl Fn(&str, u64) -> bool {
+    let list = super::list::snapshot();
+    move |kind, id| !list.index.models_for(kind, id).is_empty()
+}
+
 /// Places the listed models whose buildings stand in the area, and claims those buildings.
 pub fn prescan(
     elements: &[ProcessedElement],

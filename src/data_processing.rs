@@ -2497,12 +2497,14 @@ pub fn generate_world_with_options(
     };
     let stadium_suppressed = stadiums.suppressed();
     // Entrances on what a landmark replaces set no door, unless a building still drawn shares them.
-    let replaced_doors = landmarks.replaced_doors(&elements, |key| {
+    let standing = |key: &(&'static str, u64)| {
         !(landmark_suppressed.contains(key)
             || outline_suppression.contains(key)
             || models_3d_suppressed.contains(key)
             || stadium_suppressed.contains(key))
-    });
+    };
+    let replaced_doors = landmarks.replaced_doors(&elements, standing);
+    let neighbours_kept = landmarks.neighbours_kept(&elements, args, standing);
 
     // Post-merge placements, numbered in the order they go in: 3D models, planes, then
     // landmarks, last because they clear their own footprint.
@@ -2533,7 +2535,8 @@ pub fn generate_world_with_options(
             &stadiums,
             &pick(stadium_from, landmark_from),
         );
-        landmarks.place(editor, args, &pick(landmark_from, placement_total));
+        let picked = pick(landmark_from, placement_total);
+        landmarks.place(editor, args, &picked, &neighbours_kept);
     };
     // Filled in by the streaming tile path; otherwise everything is placed after the merge.
     let mut deferred = crate::deferred_placement::DeferredPlacements::new(Vec::new(), |_| false);
