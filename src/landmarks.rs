@@ -20,7 +20,7 @@ use crate::floodfill_cache::CoordinateBitmap;
 use crate::osm_parser::ProcessedElement;
 use crate::structures::schematic::{
     load_drawing, load_palettized, load_palettized_in_box, rotate_drawing_props, rotate_props,
-    PalettizedSchematic,
+    turn_drawings, turned_blocks, DrawingFile, PalettizedSchematic, OTHER_SIZE,
 };
 use crate::world_editor::WorldEditor;
 
@@ -53,6 +53,8 @@ enum Source {
 struct RunDrawing {
     schem: Vec<u8>,
     size: [i32; 3],
+    /// How its file is turned to it, where no quarter turn fits the world.
+    free: Option<FreeTurn>,
     /// Columns that stand on the ground, a sample of them: model x and z.
     footing: Vec<(i16, i16)>,
     /// One bit per column that holds a block, x fastest.
@@ -62,6 +64,30 @@ struct RunDrawing {
     /// Its layer that stands on the ground, and the highest that holds a block.
     ground_y: i32,
     top_y: i32,
+}
+
+/// Degrees to turn by, the files turned as one and which of them is meant.
+struct FreeTurn {
+    degrees: f64,
+    group: Arc<Vec<GroupFile>>,
+    which: usize,
+}
+
+/// Drawings that touch: their files, which of them is meant, and the first one's anchor.
+pub(crate) struct Group {
+    pub files: Arc<Vec<GroupFile>>,
+    pub which: usize,
+    pub first: (f64, f64),
+}
+
+/// The file of one drawing of a group.
+pub(crate) struct GroupFile {
+    pub schem: Vec<u8>,
+    pub sha256: String,
+    pub size: [i32; 3],
+    pub origin: [i32; 3],
+    /// Where its origin lies from the first one's, in the world it was drawn in.
+    pub at: (f64, f64),
 }
 
 /// One bundled landmark model.
@@ -1678,18 +1704,38 @@ fn entrances(element: &ProcessedElement, mut found: impl FnMut(u64)) {
 
 /// Project an anchor into world XZ the way the parser projects node coords.
 pub(crate) fn world_anchor(lat: f64, lon: f64, llbbox: LLBBox, args: &Args) -> Option<(i32, i32)> {
+    let ((x, z), frame) = unturned(lat, lon, llbbox, args)?;
+    let turn = crate::map_transformation::rotate::rotate_xz_point;
+    Some(turn(x, z, args.rotation, &frame))
+}
+
+/// The block of a point before the world is turned, and the box it is turned about.
+fn unturned(lat: f64, lon: f64, llbbox: LLBBox, args: &Args) -> Option<((i32, i32), XZBBox)> {
     let llpoint = LLPoint::new(lat, lon).ok()?;
-    let (transformer, pre_rotation_bbox) = crate::projection::ProjectionSpec::from_args(args)
+    let (transformer, frame) = crate::projection::ProjectionSpec::from_args(args)
         .transformer(&llbbox)
         .ok()?;
+    let point = transformer.transform_point(llpoint);
+    Some(((point.x, point.z), frame))
+}
 
-    let xzpoint = transformer.transform_point(llpoint);
-    Some(crate::map_transformation::rotate::rotate_xz_point(
-        xzpoint.x,
-        xzpoint.z,
-        args.rotation,
-        &pre_rotation_bbox,
-    ))
+/// Where a point lies turned about the frame's zero, which every piece of a job shares.
+pub(crate) fn drawn_at(
+    lat: f64,
+    lon: f64,
+    llbbox: LLBBox,
+    args: &Args,
+    turn: f64,
+) -> Option<(f64, f64)> {
+    let llpoint = LLPoint::new(lat, lon).ok()?;
+    let spec = crate::projection::ProjectionSpec::from_args(args);
+    let (x, z) = spec
+        .transformer(&llbbox)
+        .ok()?
+        .0
+        .transform_point_f64(llpoint);
+    let (sin, cos) = turn.to_radians().sin_cos();
+    Some((x * cos - z * sin, x * sin + z * cos))
 }
 
 /// Where `lat`, `lon` lies in this world before it is rounded to a block, and the block a map
@@ -1876,8 +1922,7 @@ impl Model {
                 (parsed, own)
             }
             (Source::Drawing { run, .. }, _) => {
-                let (parsed, _) = run.load(true)?;
-                let own = parsed.voxels.len();
+                let (parsed, own, _) = run.load(true)?;
                 (parsed, own)
             }
         })
@@ -2420,6 +2465,10 @@ pub(crate) struct Drawing<'a> {
     pub lon: f64,
     /// The `--rotation` of the world it was drawn in.
     pub turn: f64,
+    /// Whether it goes into a world at any other turn too, its cells moved to it.
+    pub turns_freely: bool,
+    /// The drawings it is turned with, none where it stands alone.
+    pub group: Option<&'a Group>,
     /// Blocks along x, y and z.
     pub size: [i32; 3],
     /// The cell that sits on (`lat`, `lon`), in the layer that stands on the ground.
@@ -2497,26 +2546,145 @@ pub(crate) const NEAR_BUILDING: i32 = 6;
 /// No drawn column lies farther from the building's box.
 pub(crate) const FAR_FROM_BUILDING: i32 = 24;
 
+/// Most bytes a drawing's file of `size` may unpack to.
+fn most_unpacked(size: [i32; 3]) -> u64 {
+    let cells: u64 = size.iter().map(|&s| s.max(0) as u64).product();
+    (cells * 3 + (1 << 20)).min(MAX_UNPACKED)
+}
+
+/// The drawings turned in this run, kept to its end, so that it turns each once.
+#[derive(Default)]
+struct Turned {
+    run: u64,
+    bytes: usize,
+    groups: Vec<(String, TurnedGroup)>,
+}
+type TurnedGroup = Arc<Vec<crate::structures::free_turn::Cells>>;
+static TURNED: std::sync::Mutex<Turned> = std::sync::Mutex::new(Turned {
+    run: 0,
+    bytes: 0,
+    groups: Vec::new(),
+});
+/// Most kept at once, some fifty palaces; what comes after is turned anew each time.
+const MOST_TURNED: usize = 128 << 20;
+
+/// Lets go of a run's turned drawings.
+pub(crate) fn forget_turned() {
+    *TURNED.lock().unwrap_or_else(|e| e.into_inner()) = Turned::default();
+}
+
+impl FreeTurn {
+    fn key(&self) -> String {
+        let files = self.group.iter();
+        let files: Vec<_> = files.map(|f| (&f.sha256, f.size, f.origin, f.at)).collect();
+        format!("{} {files:?}", self.degrees)
+    }
+
+    /// Every drawing of the group turned.
+    fn turned(&self) -> Result<TurnedGroup, String> {
+        let (key, run) = (self.key(), crate::net::run_number());
+        let lock = || TURNED.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut kept = lock();
+            if kept.run != run {
+                *kept = Turned {
+                    run,
+                    ..Default::default()
+                };
+            }
+            if let Some((_, cells)) = kept.groups.iter().find(|(k, _)| *k == key) {
+                return Ok(cells.clone());
+            }
+        }
+        let file = |file| {
+            let GroupFile {
+                schem,
+                size,
+                origin,
+                at,
+                ..
+            }: &GroupFile = file;
+            DrawingFile {
+                schem,
+                size: *size,
+                origin: *origin,
+                at: *at,
+            }
+        };
+        let files: Vec<DrawingFile> = self.group.iter().map(file).collect();
+        let cells = Arc::new(turn_drawings(&files, most_unpacked, self.degrees)?);
+        let voxels = cells.iter().map(|c| c.voxels.len() + c.shared.len());
+        let bytes = voxels.sum::<usize>() * std::mem::size_of::<(i16, i16, i16, u16)>();
+        let mut kept = lock();
+        let known = kept.groups.iter().any(|(k, _)| *k == key);
+        if kept.run == run && !known && kept.bytes + bytes <= MOST_TURNED {
+            kept.bytes += bytes;
+            kept.groups.push((key, cells.clone()));
+        }
+        Ok(cells)
+    }
+
+    /// Every drawing turned, this one's blocks, and whether any lies beyond the table.
+    fn load(&self, named: bool) -> Result<(TurnedGroup, PalettizedSchematic, bool), String> {
+        let turned = self.turned()?;
+        let cells = turned.get(self.which).ok_or("it is not of its own group")?;
+        let (parsed, beyond) = turned_blocks(cells, named)?;
+        Ok((turned, parsed, beyond))
+    }
+}
+
 impl RunDrawing {
     /// Reads a drawing's file without naming a block beyond the table; an error refuses it.
     fn read(schem: &[u8], size: [i32; 3], ground_y: i32) -> Result<RunDrawing, String> {
-        let mut run = RunDrawing {
+        let run = RunDrawing {
             schem: schem.to_vec(),
             size,
+            free: None,
             footing: Vec::new(),
-            columns: vec![0; (size[0] as usize * size[2] as usize).div_ceil(64)],
+            columns: Vec::new(),
             beyond_table: false,
             ground_y,
             top_y: 0,
         };
-        let (parsed, beyond) = run.load(false)?;
-        run.beyond_table = beyond;
-        run.top_y = parsed.voxels.iter().map(|v| v.1.into()).max().unwrap_or(0);
+        let (parsed, _, beyond) = run.load(false)?;
+        run.with_columns(&parsed, beyond)
+    }
+
+    /// As `read`, the file turned by `free`; also where its origin comes to lie.
+    fn read_turned(free: FreeTurn) -> Result<(RunDrawing, [i32; 3]), String> {
+        let (turned, parsed, beyond) = free.load(false)?;
+        let (size, origin) = (turned[free.which].size, turned[free.which].origin);
+        if !(size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| *s <= most) {
+            return Err("turned with this world it is larger than a building".to_string());
+        }
+        let run = RunDrawing {
+            schem: Vec::new(),
+            size,
+            free: Some(free),
+            footing: Vec::new(),
+            columns: Vec::new(),
+            beyond_table: false,
+            ground_y: origin[1],
+            top_y: 0,
+        };
+        Ok((run.with_columns(&parsed, beyond)?, origin))
+    }
+
+    /// Notes the columns `parsed` draws, those it stands on and how high it goes.
+    fn with_columns(
+        mut self,
+        parsed: &PalettizedSchematic,
+        beyond_table: bool,
+    ) -> Result<RunDrawing, String> {
+        let (size, ground_y) = (self.size, self.ground_y);
+        self.beyond_table = beyond_table;
+        self.top_y = parsed.voxels.iter().map(|v| v.1.into()).max().unwrap_or(0);
+        self.columns = vec![0; (size[0] as usize * size[2] as usize).div_ceil(64)];
         let mut lowest = vec![i16::MAX; (size[0] * size[2]) as usize];
         for &(x, y, z, _) in &parsed.voxels {
             let column = (i32::from(x) + i32::from(z) * size[0]) as usize;
             lowest[column] = lowest[column].min(y);
-            set_bit(&mut run.columns, column);
+            set_bit(&mut self.columns, column);
         }
         let mut footing: Vec<(i16, i16)> = lowest
             .iter()
@@ -2539,19 +2707,24 @@ impl RunDrawing {
             footing.truncate(FOOTING_SAMPLES);
             footing.sort_unstable();
         }
-        run.footing = footing;
-        Ok(run)
+        self.footing = footing;
+        Ok(self)
     }
 
-    /// The file's blocks, and whether any lies beyond the table; `named` gives those their names.
-    fn load(&self, named: bool) -> Result<(PalettizedSchematic, bool), String> {
-        let cells: u64 = self.size.iter().map(|&s| s.max(0) as u64).product();
-        let most = (cells * 3 + (1 << 20)).min(MAX_UNPACKED);
+    /// The file's blocks, how many come before the shared, and whether any needs its name.
+    fn load(&self, named: bool) -> Result<(PalettizedSchematic, usize, bool), String> {
+        if let Some(free) = &self.free {
+            let (turned, parsed, beyond) = free.load(named)?;
+            let own = turned[free.which].voxels.len();
+            return Ok((parsed, own, beyond));
+        }
+        let most = most_unpacked(self.size);
         let (parsed, height, beyond) = load_drawing(&self.schem, most, named, self.ground_y)?;
         if [parsed.width, height, parsed.length] != self.size {
-            return Err("it is not of its listed size".to_string());
+            return Err(OTHER_SIZE.to_string());
         }
-        Ok((parsed, beyond))
+        let own = parsed.voxels.len();
+        Ok((parsed, own, beyond))
     }
 
     fn covers(&self, x: i32, z: i32) -> bool {
@@ -2560,7 +2733,13 @@ impl RunDrawing {
     }
 
     fn bytes(&self) -> usize {
-        self.schem.len() + 4 * self.footing.len() + 8 * self.columns.len() + 256
+        // The members of a group share its files.
+        let share = |free: &FreeTurn| {
+            let files: usize = free.group.iter().map(|file| file.schem.len()).sum();
+            files / free.group.len().max(1)
+        };
+        let group = self.free.as_ref().map_or(0, share);
+        self.schem.len() + group + 4 * self.footing.len() + 8 * self.columns.len() + 256
     }
 }
 
@@ -2665,20 +2844,21 @@ impl ReadyDrawing {
         base_of(levels, 0, self.levelled)
     }
 
-    /// A file as read for its origin: the footing hangs on the layer on the ground.
+    /// A file as read for its origin and turn: the footing hangs on the layer on the ground.
     fn file_key(&self) -> String {
-        format!("{} {:?}", self.sha256, self.origin)
+        let free = self.run.free.as_ref();
+        let free = free.map(|free| (free.which, free.key()));
+        format!("{} {:?} {free:?}", self.sha256, self.origin)
     }
 
     /// Tells one entry's landmark from another's of the same file.
     fn key(&self) -> String {
         format!(
-            "{} {:?} {:?} {} {:?} {:?} {:?} {}",
-            self.sha256,
+            "{} {:?} {:?} {} {:?} {:?} {}",
+            self.file_key(),
             self.replaces,
             self.place,
             self.turn,
-            self.origin,
             self.name,
             self.credits,
             self.levelled
@@ -2779,23 +2959,55 @@ impl LandmarkPrescan {
         if args.scale != 1.0 {
             return Err("the world is not at one block a metre".to_string());
         }
-        let Some(quarters) = quarter_turns(d.turn, args.rotation) else {
+        let quarters = quarter_turns(d.turn, args.rotation);
+        if quarters.is_none() && !d.turns_freely {
             return Err("it is drawn for another turn of the world".to_string());
-        };
+        }
         let sized = (d.size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| (1..=most).contains(s));
         let inside = (d.origin.iter().zip(&d.size)).all(|(o, s)| (0..*s).contains(o));
         if !sized || !inside || d.origin[1] > MAX_CELLAR {
             return Err("its size or its origin is not a building's".to_string());
         }
-        let run = RunDrawing::read(d.schem, d.size, d.origin[1])?;
+        // Turned freely it is from here on a drawing made in this very world.
+        let (run, origin, turn, quarters) = match quarters {
+            Some(quarters) => {
+                let run = RunDrawing::read(d.schem, d.size, d.origin[1])?;
+                (run, d.origin, d.turn, quarters)
+            }
+            None => {
+                let alone = || GroupFile {
+                    schem: d.schem.to_vec(),
+                    sha256: d.sha256.to_string(),
+                    size: d.size,
+                    origin: d.origin,
+                    at: (0.0, 0.0),
+                };
+                let (group, which) = match d.group {
+                    Some(group) => (group.files.clone(), group.which),
+                    None => (Arc::new(vec![alone()]), 0),
+                };
+                let free = FreeTurn {
+                    degrees: args.rotation - d.turn,
+                    group,
+                    which,
+                };
+                let (run, origin) = RunDrawing::read_turned(free)?;
+                (run, origin, args.rotation, 0)
+            }
+        };
         if run.beyond_table && !takes_blocks_beyond_table(args) {
             return Err(BEYOND_TABLE.to_string());
         }
-        let world = world_anchor(d.lat, d.lon, llbbox, args)
-            .ok_or("its anchor is no place in this world")?;
+        // Drawings turned as one stand on one anchor.
+        let (lat, lon) = match (d.group, &run.free) {
+            (Some(group), Some(_)) => group.first,
+            _ => (d.lat, d.lon),
+        };
+        let world =
+            world_anchor(lat, lon, llbbox, args).ok_or("its anchor is no place in this world")?;
         let laid = Laid {
             quarters,
-            origin: d.origin,
+            origin,
             world,
         };
         let replaced = |e: &&ProcessedElement| d.replaces.contains(&(e.kind(), e.id()));
@@ -2891,8 +3103,8 @@ impl LandmarkPrescan {
             credits: d.credits.to_string(),
             replaces: d.replaces.to_vec(),
             place: (d.lat, d.lon),
-            turn: d.turn,
-            origin: d.origin,
+            turn,
+            origin,
             world,
             suppressed,
             models,
@@ -3305,6 +3517,10 @@ pub(crate) fn keep_authored(fresh: &mut BlockWithProperties, authored: &BlockWit
 
 /// A block with full sides that walls, fences and panes join, read from its name.
 pub(crate) fn sturdy(block: Block) -> bool {
+    sturdy_name(block.name())
+}
+
+pub(crate) fn sturdy_name(name: &str) -> bool {
     const THIN: &[&str] = &[
         "air",
         "light",
@@ -3363,7 +3579,6 @@ pub(crate) fn sturdy(block: Block) -> bool {
         "button", "plate", "torch", "banner", "sign", "leaves", "head", "skull", "bed", "candle",
         "pickle", "sapling", "tulip", "orchid", "bluet", "daisy", "bush", "flower", "box",
     ];
-    let name = block.name();
     let kind = name.rsplit('_').next().unwrap_or(name);
     !(THIN.contains(&name) || THIN_KINDS.contains(&kind) || name.starts_with("potted_"))
 }
@@ -5416,6 +5631,8 @@ mod tests {
             schem,
             sha256: name,
             levelled: false,
+            turns_freely: false,
+            group: None,
         }
     }
 
@@ -5516,6 +5733,134 @@ mod tests {
                 }
             }
             assert_eq!(found, placed, "{quarters} quarters");
+        }
+    }
+
+    /// A house of 24 by 14 blocks about its middle, its floor on the ground layer.
+    fn house() -> Vec<u8> {
+        let mut cells: Vec<([i16; 3], &str)> = Vec::new();
+        for (x, z) in (0..24).flat_map(|x| (0..14).map(move |z| (x, z))) {
+            cells.push(([x, 0, z], "minecraft:stone"));
+            if x == 0 || z == 0 || x == 23 || z == 13 {
+                cells.extend((1..4).map(|y| ([x, y, z], "minecraft:bricks")));
+            }
+        }
+        crate::structures::schematic::test_schem([24, 4, 14], &cells)
+    }
+
+    #[test]
+    fn a_run_turns_each_of_many_drawings_once() {
+        let schem = house();
+        let free = |degrees: i32| FreeTurn {
+            degrees: f64::from(degrees) + 0.5,
+            group: Arc::new(vec![GroupFile {
+                schem: schem.clone(),
+                sha256: "many".to_string(),
+                size: [24, 4, 14],
+                origin: [0; 3],
+                at: (0.0, 0.0),
+            }]),
+            which: 0,
+        };
+        // Another test's run may end in between and take them along.
+        let kept = (0..20).any(|_| {
+            let first: Vec<_> = (1..=12).map(|d| free(d).turned().unwrap()).collect();
+            let again = (1..=12).map(|d| free(d).turned().unwrap());
+            first.iter().zip(again).all(|(a, b)| Arc::ptr_eq(a, &b))
+        });
+        assert!(kept);
+    }
+
+    #[test]
+    fn a_drawing_that_turns_freely_lands_on_its_turned_outline() {
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let schem = house();
+        let d = Drawing {
+            origin: [4, 0, 3],
+            turns_freely: true,
+            ..drawing_of(&schem, [24, 4, 14], 0.0, "free")
+        };
+        let flat = |_: i32, _: i32| 0;
+        for rotation in [-33.0f64, -3.1, 3.1, 20.0, 45.0, 70.0] {
+            let args = world_turned(CHELSEA_BBOX, rotation);
+            let (ax, az) = world_anchor(d.lat, d.lon, llbbox, &args).unwrap();
+            let (sin, cos) = rotation.to_radians().sin_cos();
+            // The outline is turned as the map is, by the world's own rotator.
+            let still = world_turned(CHELSEA_BBOX, 0.0);
+            let (sx, sz) = world_anchor(d.lat, d.lon, llbbox, &still).unwrap();
+            let (_, mut area) = unturned(d.lat, d.lon, llbbox, &still).unwrap();
+            let way = crate::element_processing::building_test_support::rect_way;
+            let tags = [("building", "yes")];
+            let house = way(7, sx - 4, sz - 3, sx + 19, sz + 10, &tags);
+            let mut building = [ProcessedElement::Way(house)];
+            let mut land = crate::ground::Ground::new_flat(0);
+            let rotate = crate::map_transformation::rotate::rotate_world_onto;
+            rotate(rotation, &mut building, &mut area, &mut land, None).unwrap();
+            let judge = |d: &Drawing, ground: &dyn Fn(i32, i32) -> i32| {
+                LandmarkPrescan::default().judge_drawing(d, &building, llbbox, &args, Some(ground))
+            };
+            let bound = Drawing {
+                turns_freely: false,
+                ..d
+            };
+            assert_eq!(
+                judge(&bound, &flat).err().as_deref(),
+                Some("it is drawn for another turn of the world")
+            );
+            let ready = judge(&d, &flat).unwrap();
+            let mut landmarks = LandmarkPrescan::default();
+            landmarks.add_drawing(ready);
+            // Every column of it lies within three blocks of the turned house, the mask one wider.
+            let masks = landmarks.drawn_masks(&args);
+            let (mut on, mut off) = (0, 0);
+            for (x, z) in (-40..=40).flat_map(|a| (-40..=40).map(move |b| (ax + a, az + b))) {
+                if !masks[0].contains(x, z) {
+                    continue;
+                }
+                let (a, b) = (f64::from(x - ax), f64::from(z - az));
+                let (mx, mz) = (a * cos + b * sin + 4.0, b * cos - a * sin + 3.0);
+                let near = (-4.0..=27.0).contains(&mx) && (-4.0..=17.0).contains(&mz);
+                (on, off) = (on + i32::from(near), off + i32::from(!near));
+            }
+            assert!(on >= 26 * 16 && off == 0, "{rotation}: {on} on, {off} off");
+            // Its ground is judged where it stands now, by the same rules.
+            let slope =
+                |x: i32, z: i32| ((f64::from(x - ax) * cos + f64::from(z - az) * sin) / 3.0) as i32;
+            assert_eq!(
+                judge(&d, &slope).err().as_deref(),
+                Some("the ground under it is too uneven"),
+                "{rotation}"
+            );
+            let level = Drawing {
+                levelled: true,
+                ..d
+            };
+            assert!(judge(&level, &slope).is_ok(), "{rotation}");
+        }
+    }
+
+    // Within the tolerance a drawing that turns freely goes in as one that does not.
+    #[test]
+    fn a_drawing_that_turns_freely_is_not_moved_near_a_quarter_turn() {
+        let (schem, size, _) = turnable();
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        for off in [-3.0, 0.0, 2.9, 90.0, 181.5] {
+            let args = world_turned(CHELSEA_BBOX, -29.0 + off);
+            let laid = |turns_freely: bool| {
+                let d = Drawing {
+                    turns_freely,
+                    ..drawing_of(&schem, size, -29.0, "near")
+                };
+                let ready = judged(&d, &args, llbbox).unwrap();
+                assert!(ready.run.free.is_none(), "{off}");
+                (
+                    ready.key(),
+                    ready.file_key(),
+                    ready.run.footing,
+                    ready.run.columns,
+                )
+            };
+            assert_eq!(laid(true), laid(false), "{off}");
         }
     }
 

@@ -133,9 +133,7 @@ pub fn tall_models_in(
     entries
         .filter_map(|e| Some((e, e.drawing.as_ref()?)))
         .filter(|(_, d)| has_room(d, args))
-        .filter(|(_, d)| {
-            rotation.is_none_or(|r| crate::landmarks::quarter_turns(d.turn, r).is_some())
-        })
+        .filter(|(_, d)| rotation.is_none_or(|r| d.fits(r)))
         .filter_map(|(e, d)| {
             let (lat, lon) = match &args.bbox {
                 Some(area) => counted_at(d, (e.lat, e.lon), area, pad, held_whole(e, data))?,

@@ -1,6 +1,6 @@
 //! Generic Sponge .schem loader keeping full blocks + states, for stamping props.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::Arc;
 
@@ -742,7 +742,7 @@ fn map_drawing_block(
 
 /// Most cells a drawing's box spans, as many as its file may unpack to, and most of them that
 /// hold a block.
-const MAX_DRAWN_VOLUME: usize = 32 << 20;
+pub(crate) const MAX_DRAWN_VOLUME: usize = 32 << 20;
 const MAX_DRAWN_CELLS: usize = 2_000_000;
 /// Most a tag of a drawing's file may nest, most tags it may hold, most bytes a name or text.
 const MAX_NBT_DEPTH: usize = 16;
@@ -1017,34 +1017,183 @@ pub fn load_drawing(
     named: bool,
     ground_y: i32,
 ) -> Result<(PalettizedSchematic, i32, bool), String> {
-    let beyond = std::cell::Cell::new(false);
-    let name = |name: &str| {
-        beyond.set(true);
-        match named {
-            true => Block::drawn(name),
-            false => Some(UNNAMED),
-        }
+    let (drawing, height, states, beyond) = read_drawing(gz_bytes, max_unpacked, named)?;
+    nothing_falls(&drawing, &states, ground_y)?;
+    Ok((drawing, height, beyond))
+}
+
+/// A drawing's file, size and origin, and where that lies from the first's of its group.
+pub(crate) struct DrawingFile<'a> {
+    pub schem: &'a [u8],
+    pub size: [i32; 3],
+    pub origin: [i32; 3],
+    pub at: (f64, f64),
+}
+
+/// The whole offset nearest `at`, or of two nearly as near where `columns` meet less of `taken`.
+fn apart(taken: &HashSet<(i32, i32)>, columns: &HashSet<(i32, i32)>, at: (f64, f64)) -> (i32, i32) {
+    let beside = |v: f64| match (v - v.round()).abs() < 0.4 {
+        true => [v.round() as i32; 2],
+        false => [v.floor() as i32, v.ceil() as i32],
     };
-    // Per palette slot: the name of a block that falls, and whether it holds one up.
-    let kinds = std::cell::RefCell::new(Vec::new());
+    let all = beside(at.0).map(|x| beside(at.1).map(|z| (x, z)));
+    let cost = |&(x, z): &(i32, i32)| {
+        let met = columns
+            .iter()
+            .filter(|c| taken.contains(&(c.0 + x, c.1 + z)));
+        let off = (f64::from(x) - at.0).powi(2) + (f64::from(z) - at.1).powi(2);
+        (met.count(), (off * 1e6).round() as i64, x, z)
+    };
+    let best = all.into_iter().flatten().min_by_key(cost);
+    best.unwrap_or_default()
+}
+
+/// `files` turned by any angle, all as one about the first's origin.
+pub(crate) fn turn_drawings(
+    files: &[DrawingFile],
+    max_unpacked: impl Fn([i32; 3]) -> u64,
+    degrees: f64,
+) -> Result<Vec<super::free_turn::Cells>, String> {
+    use super::free_turn::{turned, turned_together, Cells};
+    let read = |file: &DrawingFile| -> Result<Cells, String> {
+        let most = max_unpacked(file.size);
+        let (drawing, height, states, _) = read_drawing(file.schem, most, false)?;
+        if [drawing.width, height, drawing.length] != file.size {
+            return Err(OTHER_SIZE.to_string());
+        }
+        let voxels = drawing.voxels.into_iter();
+        Ok(Cells {
+            size: file.size,
+            origin: file.origin,
+            states,
+            voxels: voxels.map(|(x, y, z, s)| (x, y, z, s.into())).collect(),
+            shared: Vec::new(),
+        })
+    };
+    if let [alone] = files {
+        return Ok(vec![turned(read(alone)?, degrees)]);
+    }
+    let mut members: Vec<(Cells, (i32, i32))> = Vec::new();
+    let mut taken: HashSet<(i32, i32)> = HashSet::new();
+    for file in files {
+        let cells = read(file)?;
+        let at = |v: &(i16, i16, i16, u16)| {
+            (
+                i32::from(v.0) - cells.origin[0],
+                i32::from(v.2) - cells.origin[2],
+            )
+        };
+        let columns: HashSet<(i32, i32)> = cells.voxels.iter().map(at).collect();
+        let to = apart(&taken, &columns, file.at);
+        taken.extend(columns.iter().map(|c| (c.0 + to.0, c.1 + to.1)));
+        members.push((cells, to));
+    }
+    Ok(turned_together(members, degrees))
+}
+
+/// The blocks of turned cells, the shared ones last, and whether any lies beyond the table.
+pub(crate) fn turned_blocks(
+    cells: &super::free_turn::Cells,
+    named: bool,
+) -> Result<(PalettizedSchematic, bool), String> {
+    let [width, height, length] = cells.size;
+    if (width * height * length) as usize > MAX_DRAWN_VOLUME
+        || cells.voxels.len() + cells.shared.len() > MAX_DRAWN_CELLS
+        || cells.states.len() > 256
+    {
+        return Err("turned with this world it is larger than a drawing may be".to_string());
+    }
+    let (beyond, name) = (std::cell::Cell::new(false), drawn_name(named));
+    let name = |base: &str| {
+        beyond.set(true);
+        name(base)
+    };
+    let mut palette = Vec::with_capacity(cells.states.len());
+    for state in &cells.states {
+        palette.push(map_drawing_block(state, &name)?.ok_or("schem: a block turned to air")?);
+    }
+    let voxels = cells.voxels.iter().chain(&cells.shared);
+    let drawing = PalettizedSchematic {
+        width,
+        length,
+        palette,
+        voxels: voxels.map(|&(x, y, z, s)| (x, y, z, s as u8)).collect(),
+    };
+    nothing_falls(&drawing, &cells.states, cells.origin[1])?;
+    Ok((drawing, beyond.get()))
+}
+
+/// Why a file that is not as its entry lists it is left out.
+pub(crate) const OTHER_SIZE: &str = "it is not of its listed size";
+
+/// The block of a name beyond the table; while a drawing is only judged, a stand-in.
+fn drawn_name(named: bool) -> impl Fn(&str) -> Option<Block> {
+    move |name| match named {
+        true => Block::drawn(name),
+        false => Some(UNNAMED),
+    }
+}
+
+/// A drawing's blocks, height and states as drawn, and whether it goes beyond the table.
+fn read_drawing(
+    gz_bytes: &[u8],
+    max_unpacked: u64,
+    named: bool,
+) -> Result<(PalettizedSchematic, i32, Vec<String>, bool), String> {
+    let (beyond, name) = (std::cell::Cell::new(false), drawn_name(named));
+    let name = |base: &str| {
+        beyond.set(true);
+        name(base)
+    };
+    let states = std::cell::RefCell::new(Vec::new());
     let (drawing, height) = load_in_box(gz_bytes, max_unpacked, true, |state| {
         let block = map_drawing_block(state, &name)?;
         if block.is_some() {
-            let base = state.split('[').next().unwrap_or(state);
-            let base = base.strip_prefix("minecraft:").unwrap_or(base);
-            let falling = falls(base).then(|| base.to_string());
-            kinds
-                .borrow_mut()
-                .push((falling, !GIVES_WAY.contains(&base)));
+            states.borrow_mut().push(state.to_string());
         }
         Ok(block)
     })?;
-    let kinds: Vec<(Option<String>, bool)> = kinds.into_inner();
+    Ok((drawing, height, states.into_inner(), beyond.get()))
+}
+
+/// A drawing's cells as the turn takes them.
+#[cfg(test)]
+pub(crate) fn read_cells(gz_bytes: &[u8], origin: [i32; 3]) -> super::free_turn::Cells {
+    let (drawing, height, states, _) = read_drawing(gz_bytes, 32 << 20, false).unwrap();
+    let voxels = drawing.voxels.into_iter();
+    super::free_turn::Cells {
+        size: [drawing.width, height, drawing.length],
+        origin,
+        states,
+        voxels: voxels.map(|(x, y, z, s)| (x, y, z, s.into())).collect(),
+        shared: Vec::new(),
+    }
+}
+
+/// Refuses a drawing that holds a block the game would let fall.
+fn nothing_falls(
+    drawing: &PalettizedSchematic,
+    states: &[String],
+    ground_y: i32,
+) -> Result<(), String> {
+    // Per palette slot: the name of a block that falls, and whether it holds one up.
+    let kinds: Vec<(Option<&str>, bool)> = states
+        .iter()
+        .map(|state| {
+            let base = state.split('[').next().unwrap_or(state);
+            let base = base.strip_prefix("minecraft:").unwrap_or(base);
+            (falls(base).then_some(base), !GIVES_WAY.contains(&base))
+        })
+        .collect();
     if kinds.iter().any(|k| k.0.is_some()) {
-        // The cells come layer by layer and row by row.
+        // A file's cells come layer by layer and row by row, turned ones do not.
+        let place = |v: &(i16, i16, i16, u8)| (v.1, v.2, v.0);
+        let mut cells = std::borrow::Cow::Borrowed(drawing.voxels.as_slice());
+        if !cells.is_sorted_by_key(place) {
+            cells.to_mut().sort_unstable_by_key(place);
+        }
         let at = |x: i16, y: i16, z: i16| {
-            let cells = &drawing.voxels;
-            let i = cells.binary_search_by_key(&(y, z, x), |v| (v.1, v.2, v.0));
+            let i = cells.binary_search_by_key(&(y, z, x), place);
             i.ok().map(|i| usize::from(cells[i].3))
         };
         let column = |x: i16, z: i16| x as usize + z as usize * drawing.width as usize;
@@ -1054,7 +1203,7 @@ pub fn load_drawing(
             *low = (*low).min(y);
         }
         for &(x, y, z, s) in &drawing.voxels {
-            let Some(falling) = &kinds[s as usize].0 else {
+            let Some(falling) = kinds[s as usize].0 else {
                 continue;
             };
             let held = y > 0 && at(x, y - 1, z).is_some_and(|b| kinds[b].1);
@@ -1065,7 +1214,7 @@ pub fn load_drawing(
             }
         }
     }
-    Ok((drawing, height, beyond.get()))
+    Ok(())
 }
 
 /// Blocks the game lets fall where nothing holds them up.
@@ -1737,6 +1886,20 @@ fn plant_holds(editor: &WorldEditor, x: i32, y: i32, z: i32, plant: Block) -> bo
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_drawing_beside_another_goes_where_they_meet_least() {
+        let floor = |w: i32, l: i32| -> HashSet<(i32, i32)> {
+            (0..w).flat_map(|x| (0..l).map(move |z| (x, z))).collect()
+        };
+        let (one, two) = (floor(20, 12), floor(14, 9));
+        // Half way it gives way, and what fits wall to wall stays there.
+        assert_eq!(apart(&one, &two, (19.45, 1.2)), (20, 1));
+        assert_eq!(apart(&one, &two, (20.45, 1.2)), (20, 1));
+        assert_eq!(apart(&one, &two, (19.1, 1.2)), (19, 1));
+        assert_eq!(apart(&one, &two, (-13.45, -0.4)), (-14, 0));
+        assert_eq!(apart(&HashSet::new(), &one, (0.0, 0.0)), (0, 0));
+    }
+
     /// A model's plant lands only on ground: its own block, or the terrain the ground pass lays.
     #[test]
     fn a_models_plants_need_ground_under_them() {
@@ -2302,6 +2465,28 @@ mod tests {
             ([0, 2, 0], "minecraft:anvil[facing=north]"),
         ];
         assert!(load(&anvil, 0).is_err());
+    }
+
+    // Turned cells come column by column, a file's layer by layer.
+    #[test]
+    fn a_turned_drawing_keeps_a_block_that_is_held_up() {
+        let load = |held: bool| {
+            let columns = (0..6).flat_map(|x| [(x, 0, 0, 0), (x, 1, 0, 1)]);
+            let cells = crate::structures::free_turn::Cells {
+                size: [6, 2, 1],
+                origin: [0, 0, 0],
+                states: ["minecraft:stone", "minecraft:sand"]
+                    .map(String::from)
+                    .into(),
+                voxels: columns
+                    .filter(|&(x, y, ..)| held || x != 5 || y > 0)
+                    .collect(),
+                shared: vec![(2, 1, 0, 1)],
+            };
+            turned_blocks(&cells, false)
+        };
+        assert!(load(true).is_ok());
+        assert!(load(false).is_err());
     }
 
     // BlockData must match the declared volume. A stream that runs long or short

@@ -99,6 +99,7 @@ impl Drop for RunScope {
     fn drop(&mut self) {
         set_offline(false);
         set_prewarm(false);
+        crate::landmarks::forget_turned();
     }
 }
 

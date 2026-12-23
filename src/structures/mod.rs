@@ -9,6 +9,7 @@ pub mod elbphilharmonie;
 pub mod elizabeth_tower;
 pub mod excavator;
 pub mod fountain;
+pub mod free_turn;
 pub mod helicopter;
 pub mod hollywood_sign;
 pub mod jetbridge;

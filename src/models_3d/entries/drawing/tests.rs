@@ -228,6 +228,8 @@ impl Run {
         let fetches = Fetches {
             drawing: &fetch,
             relief: &fetch_relief,
+            groups: Default::default(),
+            said_alone: Default::default(),
         };
         let out = prescan_with(list, job, &fetches, world, &mut landmarks);
         let mut held: Vec<u64> = out.held().iter().map(|k| k.1).collect();
@@ -969,6 +971,36 @@ fn the_drawing_where_its_turn_fits_else_the_relief_else_the_values() {
         // One file asked for: the drawing's or the relief's, none for the values alone.
         let fetched = asked.load(Ordering::SeqCst) - before;
         assert_eq!(fetched, usize::from(drawn == 1 || relieved), "{rotation}");
+    }
+}
+
+#[test]
+fn a_drawing_that_turns_freely_goes_before_the_relief_at_any_turn() {
+    let _floor = floor();
+    let (schem, relief) = (floor_drawing(), front_relief(11.0));
+    let (home, _) = serve_any(vec![schem.clone(), relief.clone()]);
+    for (way, rotation) in [(8_811, TURN), (8_812, TURN + 20.0), (8_813, TURN - 44.0)] {
+        let entry = relieved_json("Q1", way, Some(&schem), &relief, &home);
+        let turn = format!(r#""turn": {TURN}"#);
+        let entry = entry.replace(&turn, &format!(r#"{turn}, "turns": "any""#));
+        let list = list_of(&[entry], &home);
+        let args = world_turned(rotation);
+        let elements = [outlined(way, &args, Some("Q1"))];
+        let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        assert_eq!(landmarks.placement_count(), 1, "{rotation}");
+        assert_eq!((relief::plan_for(way).is_some(), held), (false, vec![]));
+    }
+}
+
+#[test]
+fn a_moved_drawings_line_says_how_far() {
+    for (degrees, said) in [
+        (20.0, ", turned 20 degrees"),
+        (-33.02, ", turned -33 degrees"),
+        (45.25, ", turned 45.3 degrees"),
+        (200.0, ", turned -160 degrees"),
+    ] {
+        assert_eq!(turned_by(degrees), said);
     }
 }
 
@@ -2011,6 +2043,407 @@ fn a_piece_near_an_entry_whose_blocks_it_cannot_write_follows_its_job_and_never_
     assert_eq!(placed(&band), 1, "it follows the job");
 }
 
+/// A One World run, its origin at the anchor whatever area it builds.
+fn one_world() -> Args {
+    let mut args = world_turned(0.0);
+    args.one_world_run = Some(crate::one_world::RunContext {
+        world_dir: std::path::PathBuf::from("unused"),
+        origin_lat: LAT,
+        origin_lon: LON,
+        extending: false,
+        elevation: None,
+        replaced_chunks: 0,
+        area_id: 0,
+        piece: None,
+        unit: None,
+    });
+    args
+}
+
+const HOUSE: [i32; 3] = [24, 5, 14];
+
+/// Two houses of `HOUSE` wall to wall, drawn at `TURN` and turning freely, with their buildings.
+struct Pair {
+    entries: Vec<String>,
+    elements: Vec<ProcessedElement>,
+}
+
+/// A house whose walls are of `wall`.
+fn house_of(wall: &str) -> Vec<u8> {
+    let mut cells = Vec::new();
+    for (x, z) in (0..24i16).flat_map(|x| (0..14).map(move |z| (x, z))) {
+        cells.push(([x, 0, z], "minecraft:stone"));
+        if x == 0 || z == 0 || x == 23 || z == 13 {
+            cells.extend((1..5).map(|y| ([x, y, z], wall)));
+        }
+    }
+    test_schem(HOUSE.map(|s| s as i16), &cells)
+}
+
+fn pair(args: &Args, schems: [&[u8]; 2], home: &str) -> Pair {
+    pair_at(args, schems, home, HOUSE[0])
+}
+
+/// As `pair`, the second house `step` from the first: one less than its width and they share a wall.
+fn pair_at(args: &Args, schems: [&[u8]; 2], home: &str, step: i32) -> Pair {
+    let proj = crate::projection::ProjectionSpec::from_args(args).mercator(&llbbox());
+    let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), args).unwrap();
+    // What was drawn in a world turned by `TURN` lies turned back by it here.
+    let (sin, cos) = (-TURN).to_radians().sin_cos();
+    let here = |x: f64, z: f64| {
+        let (a, b) = (x * cos - z * sin, x * sin + z * cos);
+        (f64::from(ax) + a, f64::from(az) + b)
+    };
+    let mut made = Pair {
+        entries: Vec::new(),
+        elements: Vec::new(),
+    };
+    for (i, schem) in schems.into_iter().enumerate() {
+        let from = f64::from(step) * i as f64;
+        let (x, z) = here(from, 0.0);
+        let (lat, lon) = (proj.lat_for_z(z + 0.5), proj.lon_for_x(x + 0.5));
+        let way = 9_200 + i as u64;
+        made.entries.push(format!(
+            r#"{{"id": "Q{way}", "name": "House {i}", "level": 1,
+            "replaces": [{{"type": "way", "id": {way}}}], "anchor": {{"lat": {lat}, "lon": {lon}}},
+            "drawing": {{"level": 1, "turn": {TURN}, "turns": "any",
+            "url": "{home}files/{sum}.schem", "sha256": "{sum}", "bytes": {bytes},
+            "size": {HOUSE:?}, "origin": [0, 0, 0]}}}}"#,
+            sum = sha256_hex(schem),
+            bytes = schem.len()
+        ));
+        let corners = [(0.0, 0.0), (23.0, 0.0), (23.0, 13.0), (0.0, 13.0)];
+        let corners = corners.map(|(a, b)| {
+            let (x, z) = here(from + a, b);
+            (x.round() as i32, z.round() as i32)
+        });
+        let ring = ring_way(way, &corners, &[("building", "yes")]);
+        made.elements.push(ProcessedElement::Way(ring));
+    }
+    made
+}
+
+type PlacedCell = ((i32, i32, i32), String);
+
+/// What a piece building `area` places of the listed drawings about the anchor, by cell.
+fn placed_in(
+    run: &Run,
+    list: &Entries,
+    args: &Args,
+    elements: &[ProcessedElement],
+    area: LLBBox,
+) -> (usize, Vec<PlacedCell>) {
+    let job = Decisions::default();
+    placed_on(run, list, &job, args, elements, area, &|_, _| 0)
+}
+
+/// As `placed_in`, with a job's decisions and on the ground `ground`.
+fn placed_on(
+    run: &Run,
+    list: &Entries,
+    job: &Decisions,
+    args: &Args,
+    elements: &[ProcessedElement],
+    area: LLBBox,
+    ground: &dyn Fn(i32, i32) -> i32,
+) -> (usize, Vec<PlacedCell>) {
+    let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
+    let world = World {
+        elements,
+        llbbox: area,
+        xzbbox: &xzbbox,
+        outlines: &HashSet::new(),
+        args,
+        ground,
+        job: None,
+        catalogued: &|_, _| false,
+    };
+    let (landmarks, _) = run.prescan_in(list, job, &world);
+    let count = landmarks.placement_count();
+    let (ax, az) = landmarks::world_anchor(LAT, LON, area, args).unwrap();
+    let bbox = XZBBox::rect_from_min_max(ax - 70, az - 70, ax + 70, az + 70).unwrap();
+    let path = std::path::PathBuf::from("/dev/null/unused");
+    let mut editor = crate::world_editor::WorldEditor::new(path, &bbox, area);
+    let row = |z: i32| (-70..=70).map(move |x| ground(ax + x, az + z) as f32);
+    let heights = (-70..=70).map(|z| row(z).collect()).collect();
+    let land = crate::ground::Ground::new_elevation_test(heights, 141, 141);
+    editor.set_ground(Arc::new(land));
+    editor.set_ground_origin(ax - 70, az - 70);
+    landmarks.place(&mut editor, args, &(0..count).collect::<Vec<_>>(), &[]);
+    let mut cells = Vec::new();
+    for (x, z) in (-70..=70).flat_map(|x| (-70..=70).map(move |z| (x, z))) {
+        for y in 0..16 {
+            if let Some(block) = editor.get_block_absolute(ax + x, y, az + z) {
+                cells.push(((x, y, z), block.name().to_string()));
+            }
+        }
+    }
+    (count, cells)
+}
+
+/// How far along the pair a column about the anchor lies: the first house up to 24.
+fn along(x: i32, z: i32) -> f64 {
+    let (sin, cos) = (-TURN).to_radians().sin_cos();
+    f64::from(x) * cos + f64::from(z) * sin
+}
+
+/// How much air of layer `y` the walls keep from the open, in the first house and the second.
+fn rooms(cells: &[PlacedCell], y: i32) -> [usize; 2] {
+    let walls: HashSet<(i32, i32)> = cells
+        .iter()
+        .filter(|c| c.0 .1 == y)
+        .map(|c| (c.0 .0, c.0 .2))
+        .collect();
+    let all = || (-70..=70).flat_map(|x| (-70..=70).map(move |z| (x, z)));
+    let (mut open, mut todo) = (HashSet::from([(-70i32, -70i32)]), vec![(-70, -70)]);
+    while let Some((x, z)) = todo.pop() {
+        for c in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+            let inside = (-70..=70).contains(&c.0) && (-70..=70).contains(&c.1);
+            if inside && !walls.contains(&c) && open.insert(c) {
+                todo.push(c);
+            }
+        }
+    }
+    let shut = all().filter(|c| !walls.contains(c) && !open.contains(c));
+    let mut rooms = [0; 2];
+    shut.for_each(|(x, z)| rooms[usize::from(along(x, z) > 23.5)] += 1);
+    rooms
+}
+
+/// Nine tenths of the air in a house of `HOUSE`.
+const SHUT: usize = 22 * 12 * 9 / 10;
+
+/// Areas about the anchor, no two with the same middle.
+fn pieces() -> Vec<LLBBox> {
+    let step = |i: i32| f64::from(i) * 0.000_013_7;
+    (0..12)
+        .map(|i| {
+            let (south, west) = (40.7432 - step(i * 5 % 12), -73.9983 + step(i * 7 % 12));
+            LLBBox::new(south, west, 40.7454 + step(i), -73.9953 + step(i * 11 % 12)).unwrap()
+        })
+        .collect()
+}
+
+// Each piece has a middle of its own: neither it nor the order of the list may move a block.
+#[test]
+fn drawings_that_touch_are_placed_alike_in_every_piece() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (home, _) = serve_files(vec![one.clone(), two.clone()]);
+    let (run, args) = (Run::new(), one_world());
+    let mut made = pair(&args, [&one, &two], &home);
+    let mut first = None;
+    for area in pieces() {
+        let list = list_of(&made.entries, &home);
+        made.entries.reverse();
+        let (count, cells) = placed_in(&run, &list, &args, &made.elements, area);
+        assert_eq!(count, 2);
+        let of = |name: &str| cells.iter().filter(|c| c.1.contains(name)).count();
+        assert!(of("brick") >= 70 * 4 && of("glass") >= 70 * 4);
+        let first = first.get_or_insert_with(|| cells.clone());
+        assert!(*first == cells, "a piece places them otherwise");
+    }
+}
+
+// The same file for both: each stands on its own building.
+#[test]
+fn two_touching_drawings_of_one_file_both_stand() {
+    let _floor = floor();
+    let schem = house_of("minecraft:bricks");
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let (run, args) = (Run::new(), one_world());
+    let made = pair(&args, [&schem, &schem], &home);
+    let list = list_of(&made.entries, &home);
+    let (count, cells) = placed_in(&run, &list, &args, &made.elements, llbbox());
+    assert_eq!(count, 2);
+    let walls = cells.iter().filter(|c| c.1.contains("brick")).count();
+    assert!(walls >= 2 * 70 * 4, "{walls}");
+}
+
+#[test]
+fn a_neighbour_that_cannot_be_had_keeps_both_out_and_a_far_one_neither() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (home, _) = serve_files(vec![one.clone()]);
+    let args = one_world();
+    let made = pair(&args, [&one, &two], &home);
+    let list = list_of(&made.entries, &home);
+    let (count, _) = placed_in(&Run::new(), &list, &args, &made.elements, llbbox());
+    assert_eq!(count, 0, "never one of them turned on its own");
+    // The group is the list's matter, in either's eyes the same.
+    let group = |list: &Entries, i: usize| -> Vec<String> {
+        let entry = &list.entries[i];
+        let drawing = entry.drawing.as_ref().unwrap();
+        let group = group_of(list, entry, drawing, llbbox(), &args).unwrap();
+        group.iter().map(|m| m.entry.id.clone()).collect()
+    };
+    assert_eq!(group(&list, 0), ["Q9200", "Q9201"]);
+    assert_eq!(group(&list, 1), ["Q9200", "Q9201"]);
+    let bound = made.entries[1].replace(r#""turns": "any","#, "");
+    let list = list_of(&[made.entries[0].clone(), bound], &home);
+    assert!(group(&list, 0).is_empty(), "the other does not turn freely");
+}
+
+// Refused for its ground, or its building not in the piece, it takes no wall of the other away.
+#[test]
+fn a_drawing_stands_whole_where_the_one_it_was_turned_with_does_not() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (home, _) = serve_files(vec![one.clone(), two.clone()]);
+    let (run, args) = (Run::new(), one_world());
+    for step in [24, 23] {
+        let made = pair_at(&args, [&one, &two], &home, step);
+        let list = list_of(&made.entries, &home);
+        let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+        for gone in 0..2 {
+            let rough = |x: i32, z: i32| {
+                let second = along(x - ax, z - az) > 24.0;
+                i32::from(second == (gone == 1)) * (z * 7).rem_euclid(90)
+            };
+            let job = Decisions::default();
+            let on = |elements: &[ProcessedElement], ground: &dyn Fn(i32, i32) -> i32| {
+                placed_on(&run, &list, &job, &args, elements, llbbox(), ground)
+            };
+            for (count, cells) in [
+                on(&made.elements, &rough),
+                on(&made.elements[1 - gone..2 - gone], &|_, _| 0),
+            ] {
+                assert_eq!(count, 1, "{gone}");
+                for y in 2..=5 {
+                    let shut = rooms(&cells, y);
+                    assert!(shut[1 - gone] >= SHUT, "{gone}: {shut:?} on layer {y}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn drawings_that_touch_on_two_levels_are_both_shut() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (home, _) = serve_files(vec![one.clone(), two.clone()]);
+    let (run, args) = (Run::new(), one_world());
+    for step in [24, 23] {
+        let made = pair_at(&args, [&one, &two], &home, step);
+        let (ax, az) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
+        for swapped in [false, true] {
+            let mut entries = made.entries.clone();
+            if swapped {
+                entries.reverse();
+            }
+            let list = list_of(&entries, &home);
+            for levels in [[0, 3], [3, 0]] {
+                let step = |x, z| levels[usize::from(along(x - ax, z - az) > 24.0)];
+                let job = Decisions::default();
+                let area = llbbox();
+                let (count, cells) =
+                    placed_on(&run, &list, &job, &args, &made.elements, area, &step);
+                assert_eq!(count, 2);
+                for (i, level) in levels.into_iter().enumerate() {
+                    for y in level + 2..=level + 5 {
+                        let shut = rooms(&cells, y);
+                        assert!(shut[i] >= SHUT, "{levels:?}: {shut:?} on layer {y}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The first piece could not get the second file; the next can, and places what is undecided.
+#[test]
+fn a_download_that_fails_in_one_piece_leaves_no_half_of_a_pair() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (poor, _) = serve_files(vec![one.clone()]);
+    let (rich, _) = serve_files(vec![one.clone(), two.clone()]);
+    let args = one_world();
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(tmp.path());
+    let in_piece = |home: &str, seen: std::ops::Range<usize>| {
+        let made = pair(&args, [&one, &two], home);
+        let list = list_of(&made.entries, home);
+        let elements = &made.elements[seen];
+        placed_on(
+            &Run::new(),
+            &list,
+            &job,
+            &args,
+            elements,
+            llbbox(),
+            &|_, _| 0,
+        )
+    };
+    assert_eq!(in_piece(&poor, 0..1).0, 0);
+    let (count, cells) = in_piece(&rich, 0..2);
+    assert_eq!(count, 1, "the first is decided");
+    assert!((2..=5).all(|y| rooms(&cells, y)[1] >= SHUT));
+}
+
+#[test]
+fn a_piece_without_a_neighbours_file_still_places_what_the_job_decided() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (poor, _) = serve_files(vec![one.clone()]);
+    let (rich, _) = serve_files(vec![one.clone(), two.clone()]);
+    let args = one_world();
+    let tmp = tempfile::tempdir().unwrap();
+    let job = Decisions::in_dir(tmp.path());
+    let in_piece = |home: &str| {
+        let made = pair(&args, [&one, &two], home);
+        let list = list_of(&made.entries, home);
+        let area = llbbox();
+        placed_on(
+            &Run::new(),
+            &list,
+            &job,
+            &args,
+            &made.elements,
+            area,
+            &|_, _| 0,
+        )
+    };
+    assert_eq!(in_piece(&rich).0, 2);
+    let (count, cells) = in_piece(&poor);
+    assert_eq!(count, 1, "the second's own file is not to be had");
+    assert!((2..=5).all(|y| rooms(&cells, y)[0] >= SHUT));
+}
+
+#[test]
+fn more_drawings_than_are_turned_as_one_all_turn_alone() {
+    let args = one_world();
+    let proj = crate::projection::ProjectionSpec::from_args(&args).mercator(&llbbox());
+    let row = |count: usize| {
+        let entry = |i: usize| {
+            let sum = "ab".repeat(32);
+            let (lat, lon) = (proj.lat_for_z(0.5), proj.lon_for_x(24.0 * i as f64 + 0.5));
+            format!(
+                r#"{{"id": "Q{way}", "name": "House {i}", "level": 1,
+                "replaces": [{{"type": "way", "id": {way}}}],
+                "anchor": {{"lat": {lat}, "lon": {lon}}},
+                "drawing": {{"level": 1, "turn": 0, "turns": "any",
+                "url": "http://127.0.0.1:1/files/{sum}.schem", "sha256": "{sum}", "bytes": 99,
+                "size": {HOUSE:?}, "origin": [0, 0, 0]}}}}"#,
+                way = 9_300 + i
+            )
+        };
+        list_of(
+            &(0..count).map(entry).collect::<Vec<_>>(),
+            "http://127.0.0.1:1/",
+        )
+    };
+    for (count, together) in [(6, Some(6)), (7, None)] {
+        let list = row(count);
+        assert_eq!(list.entries.len(), count);
+        for entry in &list.entries {
+            let drawing = entry.drawing.as_ref().unwrap();
+            let group = group_of(&list, entry, drawing, llbbox(), &args);
+            assert_eq!(group.map(|g| g.len()), together, "{count}: {}", entry.id);
+        }
+    }
+}
+
 fn node_at(id: u64, (x, z): (i32, i32), tags: &[(&str, &str)]) -> ProcessedElement {
     ProcessedElement::Node(crate::osm_parser::ProcessedNode {
         id,
@@ -2134,6 +2567,51 @@ fn every_piece_of_a_job_keeps_the_same_models_out() {
     for i in [1, 2] {
         assert_eq!(held(&Run::new(), &job, i), (0, false));
     }
+}
+
+// The piece that decides the pair leaves both out, so the model stays in one far from it too.
+#[test]
+fn a_far_piece_keeps_a_model_where_a_neighbours_file_is_not_to_be_had() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (poor, _) = serve_files(vec![one.clone()]);
+    let (rich, _) = serve_files(vec![one.clone(), two.clone()]);
+    let args = one_world();
+    let held = |home: &str, decided: bool| {
+        let mut made = pair(&args, [&one, &two], home);
+        let ProcessedElement::Way(house) = &made.elements[0] else {
+            unreachable!()
+        };
+        let sum = |at: fn(&crate::osm_parser::ProcessedNode) -> i32| {
+            house.nodes[..4].iter().map(at).sum::<i32>() / 4
+        };
+        let (x, z) = (sum(|n| n.x), sum(|n| n.z));
+        // Its middle on the first house, it reaches 200 blocks each way.
+        let wide = [
+            (x, z - 21),
+            (x + 200, z - 21),
+            (x + 200, z + 42),
+            (x - 200, z + 42),
+            (x - 200, z - 21),
+        ];
+        let mut whole = ring_way(20, &wide, &[("3dmr", "129")]);
+        let (key, value) = crate::models_3d::footprint_tag(whole.nodes.iter()).unwrap();
+        whole.tags.insert(key, value);
+        made.elements.push(ProcessedElement::Way(whole));
+        let list = list_of(&made.entries, home);
+        let tmp = tempfile::tempdir().unwrap();
+        let job = Decisions::in_dir(tmp.path());
+        if decided {
+            job.settle("entry/Q9200", true, "a test");
+        }
+        let far = &job_areas(&made.elements, x - 140)[1];
+        let (landmarks, held) = Run::new().prescan_area(&list, &job, &args, far);
+        assert_eq!(landmarks.placement_count(), 0);
+        held.contains(&20)
+    };
+    assert!(held(&rich, false));
+    assert!(!held(&poor, false));
+    assert!(held(&poor, true), "its job placed the drawing");
 }
 
 // Way 264650642 is the Hotel Chelsea, which the app builds itself.
