@@ -89,10 +89,11 @@ fn counted_at(
         let (x, z) = (x * cos + z * sin, z * cos - x * sin);
         (west - x).max(x - east).max(north - z).max(z - south)
     };
-    let step = (d.size[0].max(d.size[2]) / 64).max(1) as usize;
-    let cells: Vec<f64> = (0..d.size[0])
-        .step_by(step)
-        .flat_map(|x| (0..d.size[2]).step_by(step).map(move |z| past(x, z)))
+    // A sample of a big one, its last rows always: it may reach into the area by them alone.
+    let step = (d.size[0].max(d.size[2]) / 64).max(1);
+    let sampled = |n: i32| (0..n).filter(move |i| i % step == 0 || *i == n - 1);
+    let cells: Vec<f64> = sampled(d.size[0])
+        .flat_map(|x| sampled(d.size[2]).map(move |z| past(x, z)))
         .collect();
     let beyond = |most: i32| {
         let over = cells.iter().filter(|&&p| p > f64::from(most + pad));

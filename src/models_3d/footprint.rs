@@ -272,7 +272,9 @@ pub(crate) fn walls_among(
         return Vec::new();
     };
     let hit: Vec<(i32, i32)> = drawn.iter().copied().filter(|&c| own.holds(c)).collect();
-    if 2.0 * hit.len() as f64 >= own.area.size {
+    // All its columns: its area ends in the middle of those its walls run through.
+    let columns = own.area.size + own.walls.len() as f64 / 2.0 + 1.0;
+    if 2.0 * hit.len() as f64 >= columns {
         return Vec::new();
     }
     let wall = |c: (i32, i32)| own.walls.contains(&c);
@@ -529,6 +531,12 @@ pub(crate) mod tests {
         let kept_wing = walls_among(&ring(1, &wing, HOUSE), &drawn);
         assert_eq!(kept_wing.len(), 4 + 5 + 5);
         assert!(kept_wing.iter().all(|c| c.0 == 15 || c.1 == 6 || c.1 == 9));
+        // One three columns deep, and a small one touched on two sides.
+        assert_eq!(kept(20, 22).len(), 17);
+        let corner = [(20, 20), (24, 20), (24, 24), (20, 24)];
+        let mut both = drawn.clone();
+        both.extend((20..=24).map(|x| (x, 20)).chain((20..=24).map(|z| (20, z))));
+        assert_eq!(walls_among(&ring(1, &corner, HOUSE), &both).len(), 9);
         assert!(kept(21, 60).is_empty(), "it does not touch");
         assert!(kept(4, 22).is_empty(), "it is drawn over");
     }
