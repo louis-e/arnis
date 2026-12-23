@@ -317,6 +317,13 @@ impl ElevationData {
             .min()
     }
 
+    /// Block the lowest terrain in the grid stands on.
+    pub fn lowest_block(&self) -> Option<i32> {
+        let heights = self.heights.iter().flatten().copied();
+        let lowest = heights.fold(f32::INFINITY, f32::min);
+        lowest.is_finite().then(|| f64::from(lowest).round() as i32)
+    }
+
     pub fn remap_rows_to_mercator(&mut self, lat_top: f64, lat_bottom: f64) {
         let rows = self.height;
         crate::grid_ops::remap_rows_in_place(

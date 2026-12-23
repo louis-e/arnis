@@ -1982,7 +1982,7 @@ fn generate_ground_layers(
         // The scaler may have sunk the base to reach the extended floor. The bedrock plane and
         // the out-of-bbox filler chunks both key off that base, so pin them to it now.
         let floor = area_floor_for(&ground, args);
-        crate::world_editor::set_base_chunk_y(floor);
+        crate::world_editor::set_base_chunk_y(plain_level(&ground, args, floor));
         crate::world_editor::set_terrain_floor_y(floor);
         // A grass plane around a lunar crater would be the most visible thing in it.
         crate::world_editor::set_base_chunk_block(filler_block_for(args.body));
@@ -2026,6 +2026,18 @@ pub(crate) fn area_floor_for(ground: &Ground, args: &Args) -> i32 {
             d.lowest_y().unwrap_or(ground.base_level())
         }
         _ => ground.base_level(),
+    }
+}
+
+/// Level of the plain around an area: its lowest ground, which can round to the block over the
+/// base. The areas of a One World share the plain of their world.
+fn plain_level(ground: &Ground, args: &Args, floor: i32) -> i32 {
+    match &ground.elevation_data {
+        Some(d) if args.one_world_run.is_none() => {
+            let lowest = d.lowest_block().unwrap_or(floor);
+            lowest.clamp(floor, floor + 1)
+        }
+        _ => floor,
     }
 }
 
@@ -2417,6 +2429,18 @@ mod tests {
             anchor: None,
             roads_at_grade: None,
         }
+    }
+
+    #[test]
+    fn the_plain_around_an_area_meets_its_lowest_ground() {
+        use clap::Parser;
+        let args = Args::parse_from(["arnis", "--output-dir", ".", "--bbox", "1,2,3,4"]);
+        let plain = |heights: &[f32]| plain_level(&ground_with(vec![heights.to_vec()]), &args, -62);
+        assert_eq!(plain(&[-61.4, -61.1, -58.0]), -61);
+        assert_eq!(plain(&[-61.6, -61.1]), -62);
+        assert_eq!(plain(&[-62.0, -40.0]), -62);
+        assert_eq!(plain(&[f32::NAN, -61.2]), -61);
+        assert_eq!(plain(&[f32::NAN]), -62);
     }
 
     // An unmeasured cell hands the decision back to the land cover.
