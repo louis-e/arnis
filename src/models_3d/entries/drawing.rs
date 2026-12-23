@@ -583,10 +583,11 @@ fn models_from_afar(
         .elements
         .iter()
         .filter(|e| modelled(e, world) && !entry.replaces.contains(&(e.kind(), e.id())));
+    let decided = job.get(&format!("entry/{}", entry.id));
     if others.next().is_none()
         || !placed(world.args)
         || !drawing.fits(world.args.rotation)
-        || job.get(&format!("entry/{}", entry.id)) == Some(false)
+        || decided == Some(false)
     {
         return HashSet::new();
     }
@@ -594,6 +595,10 @@ fn models_from_afar(
         Some(_) => Vec::new(),
         None => group_of(list, entry, drawing, world.llbbox, world.args).unwrap_or_default(),
     };
+    // The piece that decides it will leave it out for a file of its group that is not to be had.
+    if decided.is_none() && !members.is_empty() && files_of(&members, fetches).is_err() {
+        return HashSet::new();
+    }
     judge(
         entry, drawing, &members, fetches, world, all, landmarks, None,
     )

@@ -2569,6 +2569,51 @@ fn every_piece_of_a_job_keeps_the_same_models_out() {
     }
 }
 
+// The piece that decides the pair leaves both out, so the model stays in one far from it too.
+#[test]
+fn a_far_piece_keeps_a_model_where_a_neighbours_file_is_not_to_be_had() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (poor, _) = serve_files(vec![one.clone()]);
+    let (rich, _) = serve_files(vec![one.clone(), two.clone()]);
+    let args = one_world();
+    let held = |home: &str, decided: bool| {
+        let mut made = pair(&args, [&one, &two], home);
+        let ProcessedElement::Way(house) = &made.elements[0] else {
+            unreachable!()
+        };
+        let sum = |at: fn(&crate::osm_parser::ProcessedNode) -> i32| {
+            house.nodes[..4].iter().map(at).sum::<i32>() / 4
+        };
+        let (x, z) = (sum(|n| n.x), sum(|n| n.z));
+        // Its middle on the first house, it reaches 200 blocks each way.
+        let wide = [
+            (x, z - 21),
+            (x + 200, z - 21),
+            (x + 200, z + 42),
+            (x - 200, z + 42),
+            (x - 200, z - 21),
+        ];
+        let mut whole = ring_way(20, &wide, &[("3dmr", "129")]);
+        let (key, value) = crate::models_3d::footprint_tag(whole.nodes.iter()).unwrap();
+        whole.tags.insert(key, value);
+        made.elements.push(ProcessedElement::Way(whole));
+        let list = list_of(&made.entries, home);
+        let tmp = tempfile::tempdir().unwrap();
+        let job = Decisions::in_dir(tmp.path());
+        if decided {
+            job.settle("entry/Q9200", true, "a test");
+        }
+        let far = &job_areas(&made.elements, x - 140)[1];
+        let (landmarks, held) = Run::new().prescan_area(&list, &job, &args, far);
+        assert_eq!(landmarks.placement_count(), 0);
+        held.contains(&20)
+    };
+    assert!(held(&rich, false));
+    assert!(!held(&poor, false));
+    assert!(held(&poor, true), "its job placed the drawing");
+}
+
 // Way 264650642 is the Hotel Chelsea, which the app builds itself.
 #[test]
 fn an_entry_that_gives_way_to_a_built_in_landmark_says_so_once() {
