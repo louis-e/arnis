@@ -2382,7 +2382,7 @@ impl LandmarkPrescan {
             return;
         }
         for &i in indices {
-            place_one(editor, args, &self.placements[i], kept.get(i));
+            place_beside(editor, args, &self.placements[i], kept.get(i));
         }
     }
 }
@@ -2965,7 +2965,13 @@ fn footprint_bounds(
     (min_x, max_x, min_z, max_z)
 }
 
-fn place_one(
+/// `place_beside` with no neighbour to keep.
+#[cfg(test)]
+fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacement) {
+    place_beside(editor, args, placement, None);
+}
+
+fn place_beside(
     editor: &mut WorldEditor,
     args: &Args,
     placement: &LandmarkPlacement,
@@ -4625,7 +4631,7 @@ mod tests {
         };
 
         let mut alone = editor();
-        place_one(&mut alone, &args, &placement, None);
+        place_one(&mut alone, &args, &placement);
         for v in &model.shared {
             let (x, y, z) = cell(v.0, i32::from(v.1), v.2);
             let block = model.palette[v.3 as usize].block;
@@ -4651,7 +4657,7 @@ mod tests {
             }
         }
         let terrain = beside.get_ground_level(cell(0, 0, 0).0, cell(0, 0, 0).2);
-        place_one(&mut beside, &args, &placement, None);
+        place_one(&mut beside, &args, &placement);
         // As placement clears a column with its own blocks: from its foot, or the ground where it
         // reaches down, up to its top.
         let cleared = |x: i16, y: i32, z: i16| {
@@ -4704,7 +4710,7 @@ mod tests {
             let mut editor =
                 WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
             let base = base_ground_y(&editor, &args, &placement);
-            place_one(&mut editor, &args, &placement, None);
+            place_one(&mut editor, &args, &placement);
             let reach = (f64::from(l.reach_m) * 0.5).ceil() as i32 + 2;
             let layer = |dy: i32| (f64::from(dy) * 0.5).round() as i32;
             let mut cells = 0usize;
@@ -4760,7 +4766,7 @@ mod tests {
             let mut editor =
                 WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
             let base = base_ground_y(&editor, &args, &placement);
-            place_one(&mut editor, &args, &placement, None);
+            place_one(&mut editor, &args, &placement);
             let outside = model.outside();
             let reach = (f64::from(l.reach_m) * 0.5).ceil() as i32 + 2;
             for wz in -reach..=reach {
@@ -5231,7 +5237,7 @@ mod tests {
             let mut editor =
                 WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
             let base = editor.get_ground_level(x0, z0) + 1;
-            place_one(&mut editor, &args, &landmarks.placements[0], None);
+            place_one(&mut editor, &args, &landmarks.placements[0]);
             let at = |[x, y, z]: [i16; 3]| {
                 let (x, y, z) = (i32::from(x), i32::from(y), i32::from(z));
                 let (dx, dz) = [(x, z), (-z, x), (-x, -z), (z, -x)][usize::from(quarters)];
@@ -5583,7 +5589,7 @@ mod tests {
         for (x, z) in [(2, 2), (2, 1)] {
             editor.set_block_absolute(BRICK, x0 + x, base + 1, z0 + z, None, None);
         }
-        place_one(&mut editor, &args, placement, None);
+        place_one(&mut editor, &args, placement);
         let at = |x: i32, z: i32| editor.get_block_absolute(x0 + x, base + 1, z0 + z);
         assert_eq!((at(2, 2), at(2, 1)), (Some(BRICK), None));
     }
@@ -5822,7 +5828,7 @@ mod tests {
         let mut editor =
             WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
         let base = editor.get_ground_level(x0, z0) + 1;
-        place_one(&mut editor, &args, &landmarks.placements[0], None);
+        place_one(&mut editor, &args, &landmarks.placements[0]);
         // A quarter turn on: x runs south.
         let block = editor.get_block_absolute(x0, base, z0 + 1).unwrap();
         assert!(block.beyond_table());
