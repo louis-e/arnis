@@ -5373,7 +5373,7 @@ const OLD_SHOP_FRAMES: [Block; 12] = [
     POLISHED_DEEPSLATE,
     POLISHED_DEEPSLATE,
     GRAY_CONCRETE,
-    GRAY_CONCRETE,
+    DARK_PRISMARINE,
     POLISHED_BLACKSTONE,
 ];
 
@@ -21937,17 +21937,6 @@ pub fn generate_buildings(
                 let mut others = FnvHashSet::default();
                 // Cells just off the roof where a party neighbour stands within two blocks.
                 let mut party = FnvHashSet::default();
-                // A neighbour within two blocks leaves a small roof no eave: on the whole side, or
-                // off the grid, where a wall faces two sides, only beside it.
-                let near = |(x, z): (i32, i32), (dx, dz): (i32, i32)| {
-                    kit.span < WIDE_ROOF_SPAN && (1..=3).any(|k| foreign((x + dx * k, z + dz * k)))
-                };
-                let bare = ROOF_SIDES.map(|side| {
-                    !outline_turned
-                        && pitched_area.iter().any(|&c| {
-                            !pitched_cells.contains(&(c.0 + side.0, c.1 + side.1)) && near(c, side)
-                        })
-                });
                 for &(x, z) in &pitched_area {
                     if ROOF_SIDES
                         .iter()
@@ -21955,16 +21944,13 @@ pub fn generate_buildings(
                     {
                         continue;
                     }
-                    for (&(dx, dz), bare) in ROOF_SIDES.iter().zip(bare) {
+                    for &(dx, dz) in &ROOF_SIDES {
                         let c1 = (x + dx, z + dz);
                         if pitched_cells.contains(&c1) {
                             continue;
                         }
                         if [c1, (x + 2 * dx, z + 2 * dz)].into_iter().any(party_at) {
                             party.insert(c1);
-                        }
-                        if bare || near((x, z), (dx, dz)) {
-                            blocked.insert(c1);
                         }
                     }
                     for dx in -2..=2 {
@@ -22619,7 +22605,7 @@ fn generate_building_roof(
             || (outline_turned && style.roof_type == RoofType::Mansard)
             || kit.span < WIDE_ROOF_SPAN,
         slab_eave: kit.span < SLAB_EAVE_SPAN,
-        no_verge: kit.span < SLAB_EAVE_SPAN,
+        no_verge: false,
         blocked: eave_blocked,
         beside_others,
         lined_attic: top_storey_floor(config).filter(|_| config.lined_windows()),
@@ -24113,9 +24099,9 @@ struct RoofConfig {
     eave_cells: RefCell<Vec<(i32, i32, i32)>>,
 }
 
-/// Outlines narrower than this hang one block of roof past the eaves.
+/// Outlines narrower than this hang one block of roof past their walls, not two.
 const WIDE_ROOF_SPAN: f64 = 10.0;
-/// Narrower than this the eave is a slab, and none hangs past the gables.
+/// Narrower than this the eave is a slab.
 const SLAB_EAVE_SPAN: f64 = 5.0;
 
 /// What a pitched roof takes from the building beneath it and its
@@ -24142,7 +24128,7 @@ struct RoofTrim {
     short_eave: bool,
     /// Half-block eaves on a roof a few blocks wide.
     slab_eave: bool,
-    /// No overhang at the gables.
+    /// No overhang at the gables, as on a carport.
     no_verge: bool,
     /// Cells of neighbouring buildings no eave or trim may reach.
     blocked: FnvHashSet<(i32, i32)>,
@@ -36945,15 +36931,17 @@ mod facade_integration_tests {
         }
     }
 
-    // A small roof hangs one block past its eaves and gables; under five blocks wide a slab past its
-    // eaves alone.
+    // A small roof hangs one block past its walls on every side, also with a neighbour close by.
     #[test]
     fn small_roofs_hang_little_over_their_walls() {
-        use crate::element_processing::building_test_support::{bitmap_with_rect, test_editor_at};
+        use crate::element_processing::building_test_support::{
+            bitmap_with, bitmap_with_rect, test_editor_at,
+        };
         let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
         let road = bitmap_with_rect(&xz, 0, 5, 69, 8);
-        // Farthest blocks of the roof past the walls: along the ridge and across it.
-        let reach = |w: i32, l: i32, id: u64| {
+        let is_roof = |b: Block| b.name().ends_with("_slab") || b.name().ends_with("_stairs");
+        // How far the roof reaches past each wall: west, east, north, south.
+        let reach = |w: i32, l: i32, id: u64, neighbour: Option<i32>| {
             let (x1, z1) = (20 + l - 1, 20 + w - 1);
             let tags = [
                 ("building", "barn"),
@@ -36961,29 +36949,42 @@ mod facade_integration_tests {
                 ("roof:orientation", "along"),
             ];
             let way = rect_way(id, 20, 20, x1, z1, &tags);
-            let footprints = bitmap_with_rect(&xz, 20, 20, x1, z1);
+            // The neighbour stands `gap` blocks off the south wall.
+            let beside = neighbour
+                .into_iter()
+                .flat_map(|gap| z1 + gap + 1..z1 + gap + 5);
+            let cells: Vec<(i32, i32)> = (20..=z1)
+                .chain(beside)
+                .flat_map(|z| (20..=x1).map(move |x| (x, z)))
+                .collect();
             let mut editor = test_editor_at(&xz, berlin());
-            run_building(&mut editor, &way, &road, &footprints);
-            let mut past = (0, 0);
+            run_building(&mut editor, &way, &road, &bitmap_with(&xz, &cells));
+            let mut past = [0; 4];
             for x in 14..60 {
                 for z in 14..50 {
-                    let roof = (3..30).any(|y| {
-                        editor.get_block_absolute(x, y, z).is_some_and(|b| {
-                            b.name().ends_with("_slab") || b.name().ends_with("_stairs")
-                        })
-                    });
-                    if roof {
-                        past.0 = past.0.max(20 - x).max(x - x1);
-                        past.1 = past.1.max(20 - z).max(z - z1);
+                    if (3..30).any(|y| editor.get_block_absolute(x, y, z).is_some_and(is_roof)) {
+                        let out = [20 - x, x - x1, 20 - z, z - z1];
+                        for (p, o) in past.iter_mut().zip(out) {
+                            *p = (*p).max(o);
+                        }
                     }
                 }
             }
             past
         };
         for id in 1..6 {
-            assert_eq!(reach(4, 9, id), (0, 1), "way {id}");
-            assert_eq!(reach(5, 9, id), (1, 1), "way {id}");
-            assert_eq!(reach(8, 13, id), (1, 1), "way {id}");
+            for (w, l) in [(4, 9), (5, 9), (8, 13)] {
+                assert_eq!(reach(w, l, id, None), [1; 4], "way {id}, {w} wide");
+                // Nearer than two blocks the two are a row, whose eaves are its own matter.
+                for gap in 2..=3 {
+                    assert_eq!(reach(w, l, id, Some(gap)), [1; 4], "way {id}, gap {gap}");
+                }
+                assert_eq!(
+                    reach(w, l, id, Some(0))[3],
+                    0,
+                    "way {id}, {w} wide, wall to wall"
+                );
+            }
         }
         // Off the grid too, where the roof is laid in slabs.
         let rect = [(0.0, 0.0), (9.0, 0.0), (9.0, 5.0), (0.0, 5.0)];
@@ -36999,36 +37000,24 @@ mod facade_integration_tests {
                 .into_iter()
                 .collect();
             inside.extend(building_inset::ring_cells(&way.nodes));
-            let eaves = built_world(berlin(), &way)
-                .iter()
-                .filter(|&(&(x, _, z), b)| !inside.contains(&(x, z)) && b.name().ends_with("_slab"))
-                .count();
-            assert!(eaves >= 14, "way {id}: {eaves}");
-            // A neighbour two blocks off one wall takes the eave there alone.
             let west = inside.iter().map(|c| c.0).min().unwrap();
             let beside = (10..50).flat_map(|z| (west - 5..west - 2).map(move |x| (x, z)));
-            let cells: Vec<(i32, i32)> = inside.iter().copied().chain(beside).collect();
-            let footprints =
-                crate::element_processing::building_test_support::bitmap_with(&xz, &cells);
-            let mut editor = test_editor_at(&xz, berlin());
-            run_building(
-                &mut editor,
-                &way,
-                &CoordinateBitmap::new_empty(),
-                &footprints,
-            );
-            let kept = (west..70)
-                .flat_map(|x| (0..60).map(move |z| (x, z)))
-                .filter(|c| !inside.contains(c))
-                .filter(|&(x, z)| {
-                    (3..30).any(|y| {
-                        editor
-                            .get_block_absolute(x, y, z)
-                            .is_some_and(|b| b.name().ends_with("_slab"))
+            let eaves = |beside: Vec<(i32, i32)>| {
+                let cells: Vec<(i32, i32)> = inside.iter().copied().chain(beside).collect();
+                let mut editor = test_editor_at(&xz, berlin());
+                let no_road = CoordinateBitmap::new_empty();
+                run_building(&mut editor, &way, &no_road, &bitmap_with(&xz, &cells));
+                (0..70)
+                    .flat_map(|x| (0..60).map(move |z| (x, z)))
+                    .filter(|c| !inside.contains(c))
+                    .filter(|&(x, z)| {
+                        (3..30).any(|y| editor.get_block_absolute(x, y, z).is_some_and(is_roof))
                     })
-                })
-                .count();
-            assert!(kept >= 8, "way {id}: {kept}");
+                    .count()
+            };
+            let alone = eaves(Vec::new());
+            assert!(alone >= 14, "way {id}: {alone}");
+            assert_eq!(eaves(beside.collect()), alone, "way {id}");
         }
     }
 
