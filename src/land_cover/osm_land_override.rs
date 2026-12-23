@@ -1324,27 +1324,26 @@ mod tests {
 
     #[test]
     fn a_square_the_edge_of_the_area_cuts_closes_no_basin_in_it() {
-        // A quay around three sides of a basin that runs on past the last row.
-        let basin = |x: usize, z: usize| (21..40).contains(&x) && z > 20;
+        // Quays on both sides of a basin, joined past the last row: the cut runs across the basin.
+        let basin = |x: usize| (21..40).contains(&x);
         let corners = [
             (10, 10),
+            (20, 10),
+            (20, 70),
+            (40, 70),
+            (40, 10),
             (50, 10),
             (50, 80),
-            (40, 80),
-            (40, 20),
-            (20, 20),
-            (20, 80),
             (10, 80),
             (10, 10),
         ];
         let ring = corners.iter().enumerate();
         let ring = ring.map(|(i, &(x, z))| node(i as u64 % 8, x, z)).collect();
-        let (mut lc, bbox) = grid_from(|x, z| if basin(x, z) { LC_WATER } else { LC_BARE });
+        let (mut lc, bbox) = grid_from(|x, _| if basin(x) { LC_WATER } else { LC_BARE });
         run(&mut lc, &bbox, &[way(1, ring, PLAZA)]);
-        for z in [30, 58, 59] {
-            assert_eq!(lc.grid[z][30], LC_WATER, "the basin, z={z}");
-            assert_eq!(lc.grid[z][15], LC_BUILT_UP, "the quay, z={z}");
-            assert_eq!(lc.grid[z][45], LC_BUILT_UP, "the quay, z={z}");
+        for row in [&lc.grid[30], &lc.grid[58], &lc.grid[59]] {
+            assert!(row[22..=38].iter().all(|&c| c == LC_WATER), "{row:?}");
+            assert_eq!((row[15], row[45]), (LC_BUILT_UP, LC_BUILT_UP));
         }
     }
 
