@@ -11,6 +11,9 @@ use crate::bresenham::bresenham_line;
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::element_processing::bridges::is_bridge_way;
 use crate::element_processing::highways::highway_block_range;
+use crate::land_cover::osm_land_override::{
+    band_cells, mapped_water_areas, paved_squares, GridMap,
+};
 use crate::land_cover::{
     compute_water_distance, InlandWater, LandCoverData, LC_BUILT_UP, LC_WATER,
 };
@@ -59,6 +62,24 @@ pub fn apply_bridge_land_cover_repair(
     let scale_to_grid_z = (height as f64 - 1.0) / (world_height as f64 - 1.0);
     let min_x = xzbbox.min_x();
     let min_z = xzbbox.min_z();
+
+    let map = GridMap {
+        min_x,
+        min_z,
+        sx: scale_to_grid_x,
+        sz: scale_to_grid_z,
+        width,
+        height,
+        ox: 0.0,
+        oz: 0.0,
+    };
+    // A square a bridge lands on keeps its paving, and passes water on to mapped rivers only.
+    // `area:highway` and car parks get no such care: they are often drawn on the deck itself.
+    let band = band_cells(land_cover.cells_per_meter);
+    let squares = paved_squares(elements, &map, xzbbox, scale, band)
+        .map(|s| (s, mapped_water_areas(elements, &map, xzbbox)));
+    let on_square = |i: usize| squares.as_ref().is_some_and(|(s, _)| get_bit(s, i));
+    let in_river = |i: usize| squares.as_ref().is_some_and(|(_, r)| get_bit(r, i));
 
     let n = width * height;
     let mut bridge_mask: Vec<u64> = vec![0; n.div_ceil(64)];
@@ -189,6 +210,10 @@ pub fn apply_bridge_land_cover_repair(
                 if cls == LC_WATER && !water_reachable(nidx_usize, level) {
                     continue;
                 }
+                let leaves_square = on_square(bi) && !on_square(nidx_usize);
+                if cls == LC_WATER && leaves_square && !in_river(nidx_usize) {
+                    continue;
+                }
                 let nidx = nidx_usize as u32;
                 if let Entry::Vacant(e) = assigned.entry(nidx) {
                     e.insert(cls);
@@ -215,7 +240,7 @@ pub fn apply_bridge_land_cover_repair(
         let x = bi % width;
         let z = bi / width;
         let old_class = land_cover.grid[z][x];
-        if new_class == old_class {
+        if new_class == old_class || on_square(bi) {
             continue;
         }
         land_cover.grid[z][x] = new_class;
