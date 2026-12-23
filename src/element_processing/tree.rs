@@ -1829,6 +1829,7 @@ impl Tree {
             SMOOTH_STONE,
             POLISHED_ANDESITE,
             STONE_BRICKS,
+            COBBLED_DEEPSLATE,
         ]
     }
 

@@ -138,6 +138,7 @@ fn leisure_area(
                             SMOOTH_STONE,
                             LIGHT_GRAY_CONCRETE,
                             COBBLESTONE,
+                            COBBLED_DEEPSLATE,
                             GRAY_CONCRETE,
                         ]
                     };

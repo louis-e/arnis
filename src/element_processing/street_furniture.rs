@@ -5,14 +5,18 @@ use crate::bresenham::bresenham_line;
 use crate::element_processing::connected_blocks::place_connected;
 use crate::element_processing::get_nearest_road_block;
 use crate::floodfill_cache::{CoordinateBitmap, RoadMaskBitmap};
+use crate::ground_decoration::{is_undergrowth, LOOSE_PLANTS, STACKED_PLANT_PARTS};
 use crate::map_transformation::rotate::compass_bearing_degrees;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
-use crate::world_editor::{WorldEditor, WorldFormat};
+use crate::world_editor::WorldEditor;
 use fastnbt::Value;
 use std::collections::HashMap;
 
 /// Radius searched for the roads a node lines up with.
 const ROAD_FRAME_RADIUS: i32 = 8;
+
+/// Furthest a bench or table drawn over a path is moved to leave it free, in blocks.
+const PATH_SHIFT: i32 = 3;
 
 fn tag<'a>(tags: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
     tags.get(key).map(String::as_str)
@@ -52,7 +56,7 @@ fn road_frame(x: i32, z: i32, road_mask: &RoadMaskBitmap, seed: u64) -> (bool, (
     )
 }
 
-/// Blocks of benches, bins and bicycle stands, which come down again where water reaches them.
+/// Blocks of benches and bins, which come down again where water reaches them.
 pub const PIECES: &[Block] = &[
     OAK_STAIRS,
     OAK_SLAB,
@@ -62,7 +66,6 @@ pub const PIECES: &[Block] = &[
     POLISHED_ANDESITE_STAIRS,
     POLISHED_ANDESITE_SLAB,
     CAULDRON,
-    IRON_TRAPDOOR,
 ];
 
 /// The stairs and slab a bench is built of, by its mapped material.
@@ -78,40 +81,135 @@ fn bench_blocks(tags: &HashMap<String, String>) -> (Block, Block) {
     }
 }
 
-/// The unit step a bench looks along: its mapped `direction`, else toward the road or path
-/// beside it.
-fn bench_outlook(
-    tags: &HashMap<String, String>,
-    (x, z): (i32, i32),
-    road_mask: &RoadMaskBitmap,
-) -> Option<(i32, i32)> {
-    let step = |dx: f64, dz: f64| {
-        if dx.abs() > dz.abs() {
-            (dx.signum() as i32, 0)
-        } else {
-            (0, dz.signum() as i32)
-        }
-    };
-    if let Some(deg) = tag(tags, "direction").and_then(compass_bearing_degrees) {
-        let (sin, cos) = deg.to_radians().sin_cos();
-        return Some(step(sin, -cos));
+/// The unit step nearest to a heading.
+fn unit_step(dx: f64, dz: f64) -> (i32, i32) {
+    if dx.abs() > dz.abs() {
+        (dx.signum() as i32, 0)
+    } else {
+        (0, dz.signum() as i32)
+    }
+}
+
+/// The step a bench is mapped to look along.
+fn mapped_outlook(tags: &HashMap<String, String>) -> Option<(i32, i32)> {
+    let deg = tag(tags, "direction").and_then(compass_bearing_degrees)?;
+    let (sin, cos) = deg.to_radians().sin_cos();
+    Some(unit_step(sin, -cos))
+}
+
+/// The step from a bench toward the road or path beside it, or across the one it is on, along
+/// which it then lies.
+fn path_outlook((x, z): (i32, i32), road_mask: &RoadMaskBitmap) -> Option<(i32, i32)> {
+    if road_mask.contains(x, z) {
+        return Some(road_frame(x, z, road_mask, 0).1);
     }
     get_nearest_road_block(x, z, 4, road_mask)
-        .filter(|&r| r != (x, z))
-        .map(|(rx, rz)| step(f64::from(rx - x), f64::from(rz - z)))
+        .map(|(rx, rz)| unit_step(f64::from(rx - x), f64::from(rz - z)))
+}
+
+/// Where furniture drawn over a path is set instead: the nearest free spot beside it, and the
+/// step back to it. None where it covers no path, stands on a walk wide enough to pass it, or
+/// has no room beside. `covers` gives its cells at a spot, looking along a step; `look` is the
+/// step it is mapped to look along; `stands` tells the cells it may take.
+fn beside_path(
+    editor: &WorldEditor,
+    road_mask: &RoadMaskBitmap,
+    (x, z): (i32, i32),
+    look: Option<(i32, i32)>,
+    covers: impl Fn((i32, i32), (i32, i32)) -> Vec<(i32, i32)>,
+    stands: impl Fn(i32, i32) -> bool,
+) -> Option<((i32, i32), (i32, i32))> {
+    let toward = look.or_else(|| path_outlook((x, z), road_mask));
+    let drawn = covers((x, z), toward.unwrap_or((0, 1)));
+    let mut sides = [(0, 1), (1, 0), (0, -1), (-1, 0)];
+    // Four blocks of walk on one side of it, on a stretch wider than a path, let people pass.
+    let walk = |x: i32, z: i32| road_mask.contains(x, z) && !editor.on_carriageway(x, z);
+    let passed = |&(dx, dz): &(i32, i32)| {
+        (0..=4).all(|d| (-3..=3).all(|a| walk(x + dx * d + dz * a, z + dz * d + dx * a)))
+    };
+    if !drawn.iter().any(|&(cx, cz)| road_mask.contains(cx, cz)) || sides.iter().any(passed) {
+        return None;
+    }
+    let level = editor.get_absolute_y(x, 0, z);
+    // It is never moved past a fence or hedge, a house, water or the edge of its tile.
+    let open = |cx: i32, cz: i32| {
+        editor.in_bounds(cx, cz)
+            && editor.owns(cx, cz)
+            && !editor.is_barrier(cx, cz)
+            && !editor.on_wall_footprint(cx, cz)
+            && !editor.water_at(cx, cz)
+            && !editor.check_for_block(cx, 0, cz, Some(&[WATER]))
+    };
+    let free = |cx: i32, cz: i32, y: i32| {
+        open(cx, cz)
+            && stands(cx, cz)
+            && editor.get_absolute_y(cx, 0, cz) == y
+            && editor
+                .get_block_absolute(cx, y + 1, cz)
+                .is_none_or(is_undergrowth)
+            // Nor is it set on a track, before a door or against a tree.
+            && !editor.in_clear_corridor(cx, cz)
+            && !editor.in_door_way(cx, cz)
+            && !editor.trunk_near(cx, cz)
+    };
+    // Behind the bench first, so it looks out over the path as mapped.
+    sides.sort_by_key(|&(dx, dz)| look != Some((-dx, -dz)));
+    let search = |onto: &dyn Fn(i32, i32) -> bool| {
+        (1..=PATH_SHIFT).find_map(|d| {
+            sides.iter().find_map(|&(dx, dz)| {
+                let spot = (x + dx * d, z + dz * d);
+                let y = editor.get_absolute_y(spot.0, 0, spot.1);
+                let back = (-dx, -dz);
+                let fits = (y - level).abs() <= 1
+                    && (1..d).all(|s| open(x + dx * s, z + dz * s))
+                    && covers(spot, look.unwrap_or(back))
+                        .iter()
+                        .all(|&(cx, cz)| onto(cx, cz) && free(cx, cz, y));
+                fits.then_some((spot, back))
+            })
+        })
+    };
+    // Rather not on a pitch or car park beside it, though a playground may be all round. Off a
+    // carriageway a sidewalk will do.
+    let driven = drawn.iter().any(|&(cx, cz)| editor.on_carriageway(cx, cz));
+    let beside = |cx: i32, cz: i32| !road_mask.contains(cx, cz);
+    search(&|cx, cz| beside(cx, cz) && !editor.surface_is_sealed(cx, cz))
+        .or_else(|| search(&beside))
+        .or_else(|| driven.then(|| search(&|cx, cz| !editor.on_carriageway(cx, cz)))?)
 }
 
 /// A bench mapped as a point: seats in a row with a back, or without one a plank on two feet.
+/// On a narrow path it steps aside.
 pub fn generate_bench(
     editor: &mut WorldEditor,
     tags: &HashMap<String, String>,
     id: u64,
-    (x, z): (i32, i32),
-    base: i32,
+    (mut x, mut z): (i32, i32),
+    mut base: i32,
     road_mask: &RoadMaskBitmap,
     stands: impl Fn(i32, i32) -> bool,
 ) {
-    let outlook = bench_outlook(tags, (x, z), road_mask);
+    let seats = tag(tags, "seats").and_then(|s| s.trim().parse::<i32>().ok());
+    let (lo, hi) = match seats {
+        Some(1) => (0, 0),
+        Some(2) => (0, 1),
+        Some(5..) => (-2, 2),
+        _ => (-1, 1),
+    };
+    let look = mapped_outlook(tags);
+    let mut outlook = look.or_else(|| path_outlook((x, z), road_mask));
+    if base == editor.get_absolute_y(x, 0, z) {
+        let row = |(x, z): (i32, i32), (fx, fz): (i32, i32)| {
+            (lo..=hi)
+                .map(|a| (x + fz.abs() * a, z + fx.abs() * a))
+                .collect()
+        };
+        if let Some((spot, back)) = beside_path(editor, road_mask, (x, z), look, row, &stands) {
+            (x, z) = spot;
+            base = editor.get_absolute_y(x, 0, z);
+            outlook = look.or(Some(back));
+        }
+    }
     let has_back = outlook.is_some() && tag(tags, "backrest").is_none_or(|v| v != "no");
     let (fx, fz) = outlook.unwrap_or(if id.is_multiple_of(2) { (0, 1) } else { (1, 0) });
     let (mut ax, mut az) = (fz.abs(), fx.abs());
@@ -123,18 +221,13 @@ pub fn generate_bench(
         (ax, az) = (az, ax);
     }
     let has_back = has_back && (ax, az) == (fz.abs(), fx.abs());
-    let seats = tag(tags, "seats").and_then(|s| s.trim().parse::<i32>().ok());
-    let (lo, hi) = match seats {
-        Some(1) => (0, 0),
-        Some(2) => (0, 1),
-        Some(5..) => (-2, 2),
-        _ => (-1, 1),
-    };
     let ground = editor.get_absolute_y(x, 0, z);
     let fits = |&(cx, cz): &(i32, i32)| {
         (cx, cz) == (x, z)
             || stands(cx, cz)
-                && !editor.block_exists_absolute(cx, base + 1, cz)
+                && editor
+                    .get_block_absolute(cx, base + 1, cz)
+                    .is_none_or(is_undergrowth)
                 && (base != ground || editor.get_absolute_y(cx, 0, cz) == ground)
     };
     let room = |step: i32| {
@@ -171,6 +264,7 @@ pub fn generate_bench(
             BlockWithProperties::simple(slab)
         };
         editor.set_block_with_properties_absolute(block, cx, base + 1, cz, None, Some(&blacklist));
+        editor.set_block_absolute(AIR, cx, base + 2, cz, Some(STACKED_PLANT_PARTS), None);
     }
     editor.register_furniture(row.iter().map(|&(cx, cz)| (cx, base + 1, cz)).collect());
 }
@@ -202,116 +296,6 @@ pub fn generate_bench_line(editor: &mut WorldEditor, way: &ProcessedWay) {
         }
     }
     editor.register_furniture(cells);
-}
-
-/// Most stands one mapped point gets, and the blocks from one to the next.
-const MAX_BICYCLE_STANDS: u32 = 6;
-const STAND_SPACING: i32 = 2;
-
-/// Bicycle stands mapped as a point: a row of upright steel frames along the street, two
-/// bicycles to a frame, stepped back until it is clear of the road, or on a wide walk.
-pub fn generate_bicycle_stands(
-    editor: &mut WorldEditor,
-    node: &ProcessedNode,
-    road_mask: &RoadMaskBitmap,
-) {
-    let tags = &node.tags;
-    if matches!(
-        tag(tags, "bicycle_parking"),
-        Some(
-            "shed"
-                | "building"
-                | "lockers"
-                | "informal"
-                | "floor"
-                | "ground_slots"
-                | "tree"
-                | "anchors"
-                | "two-tier"
-                | "upright_stands"
-        )
-    ) || tag(tags, "indoor") == Some("yes")
-    {
-        return;
-    }
-    // Hytale has no block for the frame.
-    if editor.format() == WorldFormat::HytaleWorld {
-        return;
-    }
-    // Upstairs, as in a station.
-    if tag(tags, "level").is_some_and(|l| !matches!(l.trim(), "" | "0")) {
-        return;
-    }
-    let capacity = tag(tags, "capacity").and_then(|c| c.trim().parse::<u32>().ok());
-    let hoops = capacity
-        .unwrap_or(6)
-        .div_ceil(2)
-        .clamp(1, MAX_BICYCLE_STANDS) as i32;
-    let (along_x, toward) = road_frame(node.x, node.z, road_mask, node.id);
-    let row = |d: i32| {
-        (0..hoops).map(move |i| {
-            let a = (i - (hoops - 1) / 2) * STAND_SPACING;
-            frame_cell(node.x, node.z, along_x, toward, a, d)
-        })
-    };
-    // On a wide walk or square there is room to pass them.
-    let walk = |x: i32, z: i32| road_mask.contains(x, z) && !editor.on_carriageway(x, z);
-    let wide = (-3..=3).all(|k| walk(node.x + k, node.z) && walk(node.x, node.z + k))
-        && row(0).all(|(x, z)| walk(x, z));
-    // The longest unbroken run at `d`, each stand on level ground with nothing beside it: no
-    // step down to a street, wall, lamp or tree.
-    let run_at = |d: i32| -> Vec<(i32, i32, i32)> {
-        let middle = frame_cell(node.x, node.z, along_x, toward, 0, d);
-        let level = editor.get_absolute_y(middle.0, 0, middle.1);
-        let open = |x: i32, z: i32| {
-            editor.get_absolute_y(x, 0, z) == level
-                && !editor.is_mapped_water(x, z)
-                && !editor.on_wall_footprint(x, z)
-                && !editor.block_exists_absolute(x, level + 1, z)
-        };
-        let clear: Vec<Option<(i32, i32, i32)>> = row(d)
-            .map(|(x, z)| {
-                let room = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
-                    .iter()
-                    .all(|&(dx, dz)| open(x + dx, z + dz));
-                room.then_some((x, level + 1, z))
-            })
-            .collect();
-        let run = clear.split(Option::is_none).max_by_key(|r| r.len());
-        run.unwrap_or_default().iter().flatten().copied().collect()
-    };
-    // The nearest row off the road that holds the most stands.
-    let placed = (0..=4)
-        .filter(|&d| row(d).all(|(x, z)| !road_mask.contains(x, z)) || d == 0 && wide)
-        .map(run_at)
-        .reduce(|best, run| if run.len() > best.len() { run } else { best })
-        .unwrap_or_default();
-    // One on its own past a lamp or a tree would look lost.
-    if placed.len() < 2.min(hoops as usize) {
-        return;
-    }
-    for &(x, y, z) in &placed {
-        editor.set_block_with_properties_absolute(bicycle_stand(along_x), x, y, z, None, None);
-    }
-    editor.register_furniture(placed);
-}
-
-/// An open iron trapdoor: a closed frame a block wide and high, across the row.
-fn bicycle_stand(along_x: bool) -> BlockWithProperties {
-    let word = |s: &str| Value::String(s.to_string());
-    BlockWithProperties::new(
-        IRON_TRAPDOOR,
-        Some(Value::Compound(HashMap::from([
-            (
-                "facing".to_string(),
-                word(if along_x { "east" } else { "south" }),
-            ),
-            ("half".to_string(), word("bottom")),
-            ("open".to_string(), word("true")),
-            ("powered".to_string(), word("false")),
-            ("waterlogged".to_string(), word("false")),
-        ]))),
-    )
 }
 
 /// A parking area keeps its paving, and gets a roof only when it is covered.
@@ -496,23 +480,32 @@ fn pavilion(editor: &mut WorldEditor, x: i32, z: i32, base: i32) {
     editor.set_block_absolute(SPRUCE_SLAB, x, base + 6, z, None, None);
 }
 
-/// A picnic table mapped as a point, where level open ground gives it room.
+/// A picnic table mapped as a point, where level open ground gives it room; on a narrow path it
+/// steps aside.
 pub fn generate_picnic_table(
     editor: &mut WorldEditor,
     node: &ProcessedNode,
     road_mask: &RoadMaskBitmap,
     building_footprints: &CoordinateBitmap,
 ) {
-    let (x, z) = (node.x, node.z);
+    let block = |(x, z): (i32, i32), _: (i32, i32)| -> Vec<(i32, i32)> {
+        (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dz| (x + dx, z + dz)))
+            .collect()
+    };
+    let mapped = (node.x, node.z);
+    let outside = |x: i32, z: i32| !building_footprints.contains(x, z);
+    let (x, z) =
+        beside_path(editor, road_mask, mapped, None, block, outside).map_or(mapped, |(at, _)| at);
     let base = editor.get_absolute_y(x, 0, z);
-    let cells: Vec<(i32, i32)> = (-1..=1)
-        .flat_map(|dx| (-1..=1).map(move |dz| (x + dx, z + dz)))
-        .collect();
+    let cells = block((x, z), (0, 1));
     let room = cells.iter().all(|&(cx, cz)| {
         editor.get_absolute_y(cx, 0, cz) == base
-            && !editor.block_exists_absolute(cx, base + 1, cz)
+            && editor
+                .get_block_absolute(cx, base + 1, cz)
+                .is_none_or(is_undergrowth)
             && !editor.on_carriageway(cx, cz)
-            && !building_footprints.contains(cx, cz)
+            && outside(cx, cz)
     });
     if !room {
         return;
@@ -532,7 +525,8 @@ pub fn picnic_table(editor: &mut WorldEditor, x: i32, z: i32, base: i32, along_x
                 (x + side, z + a)
             };
             let block = if side == 0 { OAK_SLAB_TOP } else { OAK_SLAB };
-            editor.set_block_absolute(block, cx, base + 1, cz, None, None);
+            editor.set_block_absolute(block, cx, base + 1, cz, Some(LOOSE_PLANTS), None);
+            editor.set_block_absolute(AIR, cx, base + 2, cz, Some(STACKED_PLANT_PARTS), None);
         }
     }
 }
@@ -657,6 +651,132 @@ mod tests {
     }
 
     #[test]
+    fn a_bench_or_table_on_a_narrow_path_steps_off_it() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let path = |rows: std::ops::RangeInclusive<i32>| {
+            let mut mask = RoadMaskBitmap::new(&xzbbox);
+            for x in 0..40 {
+                rows.clone().for_each(|z| mask.set(x, z));
+            }
+            mask
+        };
+        // The rows of the seats of a bench mapped at (20, 20), and the side its back is on.
+        let bench = |mask: &RoadMaskBitmap, tags: &[(&str, &str)], fence: Option<i32>| {
+            let mut editor = test_editor(&xzbbox);
+            let base = editor.get_absolute_y(20, 0, 20);
+            for x in 0..40 {
+                let (block, z) = fence.map_or((GRASS, 22), |z| (OAK_FENCE, z));
+                editor.set_block_absolute(block, x, base + 1, z, None, None);
+            }
+            let at = (20, 20);
+            generate_bench(&mut editor, &tag_map(tags), 1, at, base, mask, |_, _| true);
+            let seats: Vec<(i32, i32)> = (0..1600)
+                .map(|i| (i % 40, i / 40))
+                .filter(|&(x, z)| {
+                    let seat = [OAK_STAIRS, OAK_SLAB, OAK_SLAB_TOP];
+                    editor.check_for_block_absolute(x, base + 1, z, Some(&seat), None)
+                })
+                .collect();
+            let back = match editor.block_properties_absolute(seats[0].0, base + 1, seats[0].1) {
+                Some(Value::Compound(p)) => match p.get("facing") {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            (seats, back)
+        };
+        let row = |z: i32| vec![(19, z), (20, z), (21, z)];
+        // Mapped on the edge of the path: one block, over the grass there, looking back at it.
+        assert_eq!(bench(&path(19..=21), &[], None), (row(22), "south".into()));
+        let fenced = bench(&path(19..=21), &[], Some(22));
+        assert_eq!(fenced, (row(18), "north".into()));
+        // Mapped to look south, it stands north of the path.
+        let south = bench(&path(19..=21), &[("direction", "S")], None);
+        assert_eq!(south, (row(18), "north".into()));
+        // Clear of the path, on a walk wide enough to pass, or with no room beside: as mapped.
+        assert_eq!(bench(&path(23..=25), &[], None).0, row(20));
+        assert_eq!(bench(&path(10..=30), &[], None).0.len(), 3);
+        assert!(bench(&path(10..=30), &[], None).0.contains(&(20, 20)));
+        assert!(bench(&path(16..=24), &[], None).0.contains(&(20, 20)));
+        assert!(bench(&path(18..=30), &[], None).0.contains(&(20, 20)));
+
+        let table = node(1, 20, 20, &[("leisure", "picnic_table")]);
+        let tops = |mask: &RoadMaskBitmap, houses: &CoordinateBitmap| -> Vec<i32> {
+            let mut editor = test_editor(&xzbbox);
+            generate_picnic_table(&mut editor, &table, mask, houses);
+            let top = |z: i32| editor.get_block_absolute(20, editor.get_absolute_y(20, 1, z), z);
+            (0..40).filter(|&z| top(z) == Some(OAK_SLAB_TOP)).collect()
+        };
+        let mut houses = CoordinateBitmap::new(&xzbbox);
+        assert_eq!(tops(&path(21..=23), &houses), [19]);
+        // Not under a roof on one side where the other is free.
+        assert_eq!(tops(&path(20..=20), &houses), [22]);
+        (19..=21).for_each(|x| houses.set(x, 23));
+        assert_eq!(tops(&path(20..=20), &houses), [18]);
+    }
+
+    #[test]
+    fn a_bench_moves_only_to_where_it_can_stand() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        // The rows a bench mapped in the middle of a path at `at` stands in after `prepare`.
+        let rows = |at: i32, deck: bool, prepare: &dyn Fn(&mut WorldEditor)| -> Vec<i32> {
+            let mut mask = RoadMaskBitmap::new(&xzbbox);
+            for x in 0..40 {
+                (at - 1..=at + 1).for_each(|z| mask.set(x, z));
+            }
+            let mut editor = test_editor(&xzbbox);
+            prepare(&mut editor);
+            let base = editor.get_absolute_y(20, 0, at);
+            let stands = |_: i32, z: i32| !deck || (at - 1..=at + 1).contains(&z);
+            generate_bench(&mut editor, &tag_map(&[]), 1, (20, at), base, &mask, stands);
+            let seat = [OAK_STAIRS, OAK_SLAB, OAK_SLAB_TOP];
+            (0..=xzbbox.max_z())
+                .filter(|&z| editor.check_for_block_absolute(20, base + 1, z, Some(&seat), None))
+                .collect()
+        };
+        let row = |z: i32, ground: Block, up: i32| {
+            move |editor: &mut WorldEditor| {
+                for x in 0..40 {
+                    editor.set_block(ground, x, up, z, None, None);
+                    if up == 1 {
+                        editor.register_barrier(x, z);
+                    }
+                }
+            }
+        };
+        assert_eq!(rows(20, false, &|_| ()), [22]);
+        let end = xzbbox.max_z();
+        assert_eq!(rows(end - 1, false, &|_| ()), [end - 3], "past the world");
+        assert_eq!(rows(20, false, &row(22, WATER, 0)), [18], "over a stream");
+        let strip = || {
+            let mut cells = CoordinateBitmap::new(&xzbbox);
+            (0..40).for_each(|x| cells.set(x, 22));
+            std::sync::Arc::new(cells)
+        };
+        let pond = |editor: &mut WorldEditor| editor.set_water_areas(strip());
+        assert_eq!(rows(20, false, &pond), [18], "into a pond");
+        let pitch = |editor: &mut WorldEditor| editor.set_sealed_surface(strip());
+        assert_eq!(rows(20, false, &pitch), [18], "onto a pitch");
+        let playground = |editor: &mut WorldEditor| {
+            let mut cells = CoordinateBitmap::new(&xzbbox);
+            (0..1600).for_each(|i| cells.set(i % 40, i / 40));
+            editor.set_sealed_surface(std::sync::Arc::new(cells));
+        };
+        assert_eq!(rows(20, false, &playground), [22], "on a playground");
+        let doors = |editor: &mut WorldEditor| (0..40).for_each(|x| editor.keep_door_way(x, 22));
+        assert_eq!(rows(20, false, &doors), [18], "before a door");
+        assert_eq!(rows(20, true, &|_| ()), [20], "off a deck");
+        let hedges = |editor: &mut WorldEditor| {
+            row(18, OAK_LEAVES, 1)(editor);
+            row(22, OAK_LEAVES, 1)(editor);
+        };
+        assert_eq!(rows(20, false, &hedges), [20], "over a hedge");
+        let tile = |editor: &mut WorldEditor| editor.set_strict_bounds(0, 0, 40, 21);
+        assert_eq!(rows(20, false, &tile), [18], "into another tile");
+    }
+
+    #[test]
     fn a_picnic_table_needs_open_level_ground() {
         let xzbbox = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
         let mask = RoadMaskBitmap::new(&xzbbox);
@@ -670,61 +790,6 @@ mod tests {
         assert_eq!(top(&houses), Some(OAK_SLAB_TOP));
         houses.set(21, 21);
         assert_eq!(top(&houses), None);
-    }
-
-    #[test]
-    fn bicycle_stands_hold_their_capacity_beside_the_road() {
-        let xzbbox = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
-        let mask = road_along_x(&xzbbox, 20);
-        let hoops = |tags: &[(&str, &str)]| {
-            let mut editor = test_editor(&xzbbox);
-            generate_bicycle_stands(&mut editor, &node(1, 20, 20, tags), &mask);
-            let mut cells = Vec::new();
-            for x in 0..40 {
-                for z in 0..40 {
-                    let y = editor.get_absolute_y(x, 1, z);
-                    if editor.get_block_absolute(x, y, z) == Some(IRON_TRAPDOOR) {
-                        cells.push((x, z));
-                    }
-                }
-            }
-            cells
-        };
-        let row = hoops(&[("bicycle_parking", "stands"), ("capacity", "8")]);
-        assert_eq!(row.len(), 4);
-        assert!(row
-            .iter()
-            .all(|&(x, z)| z == row[0].1 && !mask.contains(x, z)));
-        assert_eq!(
-            hoops(&[("capacity", "200")]).len(),
-            MAX_BICYCLE_STANDS as usize
-        );
-        assert!(hoops(&[("bicycle_parking", "shed"), ("capacity", "8")]).is_empty());
-        assert!(hoops(&[("capacity", "8"), ("level", "1")]).is_empty());
-
-        // A street a block lower at the kerb: the row moves back off its edge.
-        let mut editor = test_editor(&xzbbox);
-        let kerb = road_along_x(&xzbbox, 21);
-        for x in 0..40 {
-            for z in 21..24 {
-                editor.register_road_surface_y(x, z, editor.get_absolute_y(x, 0, 20) - 1);
-            }
-        }
-        generate_bicycle_stands(&mut editor, &node(1, 20, 20, &[]), &kerb);
-        let y = editor.get_absolute_y(20, 1, 19);
-        assert_eq!(editor.get_block_absolute(20, y, 19), Some(IRON_TRAPDOOR));
-        assert_eq!(editor.get_block_absolute(20, y, 20), None);
-
-        let mut square = RoadMaskBitmap::new(&xzbbox);
-        for x in 0..40 {
-            for z in 10..30 {
-                square.set(x, z);
-            }
-        }
-        let mut editor = test_editor(&xzbbox);
-        generate_bicycle_stands(&mut editor, &node(1, 20, 20, &[]), &square);
-        let y = editor.get_absolute_y(20, 1, 20);
-        assert_eq!(editor.get_block_absolute(20, y, 20), Some(IRON_TRAPDOOR));
     }
 
     #[test]

@@ -415,6 +415,12 @@ fn place_blob(editor: &mut WorldEditor, cx: i32, cy: i32, cz: i32, ore: &Ore, r:
                     if ore.discard > 0.0 && air >= 1 && r.next_float() < ore.discard {
                         continue;
                     }
+                    // Paving may be a rock block, and stays; beside a sunk street it lies one lower.
+                    if (editor.surface_is_sealed(bx, bz) || editor.on_pedestrian_street(bx, bz))
+                        && by + 1 >= editor.get_ground_level(bx, bz)
+                    {
+                        continue;
+                    }
                     // match the variant to the ACTUAL host rock (the stone→deepslate transition is
                     // not at y=0), so we never get deepslate ore in stone or vice versa.
                     let host_deep = editor.check_for_block_absolute(
@@ -445,8 +451,16 @@ mod tests {
     const SIDE: i32 = 48;
     const TOP: i32 = 120;
 
-    /// Count of ore blocks `place_ores` puts in a stone block.
-    fn ore_blocks(more: bool) -> usize {
+    /// Rows of the setts laid over the stone, half of them a block under the ground level.
+    const STREET: std::ops::Range<i32> = 8..40;
+
+    /// Sums `count` over the columns of a stone block with setts on top, after `place_ores`.
+    fn after_ores(
+        seed: i64,
+        more: bool,
+        sealed: bool,
+        count: impl Fn(&WorldEditor, i32, i32) -> usize,
+    ) -> usize {
         use crate::world_editor::{set_world_bounds, DEFAULT_MAX_Y, DEFAULT_MIN_Y};
         let _g = crate::world_editor::FLOOR_TEST_LOCK
             .lock()
@@ -460,32 +474,58 @@ mod tests {
             &xzbbox,
             llbbox,
         );
+        let mut street = crate::floodfill_cache::SealedSurfaceBitmap::new(&xzbbox);
         for x in 0..SIDE {
             for z in 0..SIDE {
-                editor.register_road_surface_y(x, z, TOP);
-                editor.fill_column_absolute(STONE, x, z, -63, TOP, false);
-            }
-        }
-        place_ores(&mut editor, 5, more, 0, SIDE - 1, 0, SIDE - 1);
-        let mut n = 0;
-        for x in 0..SIDE {
-            for z in 0..SIDE {
-                for y in 40..TOP {
-                    n += usize::from(
-                        editor
-                            .get_block_absolute(x, y, z)
-                            .is_some_and(|b| b.name().ends_with("_ore")),
-                    );
+                editor.register_road_surface_y(x, z, TOP + i32::from(z >= 24));
+                let top = TOP - i32::from(STREET.contains(&z));
+                editor.fill_column_absolute(STONE, x, z, -63, top, false);
+                if top == TOP {
+                    continue;
+                }
+                editor.set_block_absolute(COBBLED_DEEPSLATE, x, TOP, z, None, None);
+                // One half a street, the other a square.
+                if sealed && x < SIDE / 2 {
+                    street.set(x, z);
+                } else if sealed {
+                    editor.register_pedestrian(x, z);
                 }
             }
         }
-        n
+        editor.set_sealed_surface(std::sync::Arc::new(street));
+        place_ores(&mut editor, seed, more, 0, SIDE - 1, 0, SIDE - 1);
+        (0..SIDE * SIDE)
+            .map(|i| count(&editor, i % SIDE, i / SIDE))
+            .sum()
     }
 
     /// More ores roughly doubles the veins of the metal and gem ores over the same rock.
     #[test]
     fn more_ores_doubles_veins() {
-        let (normal, more) = (ore_blocks(false), ore_blocks(true));
+        let ores = |more| {
+            after_ores(5, more, true, |editor, x, z| {
+                let ore = |b: Block| b.name().ends_with("_ore");
+                (40..TOP)
+                    .filter(|&y| editor.get_block_absolute(x, y, z).is_some_and(ore))
+                    .count()
+            })
+        };
+        let (normal, more) = (ores(false), ores(true));
         assert!(normal > 0 && more > normal * 3 / 2, "{normal} -> {more}");
+    }
+
+    #[test]
+    fn ores_leave_the_setts_of_a_street() {
+        let gone = |sealed| -> usize {
+            let lost = |editor: &WorldEditor, x: i32, z: i32| {
+                let kept = editor.get_block_absolute(x, TOP, z) == Some(COBBLED_DEEPSLATE);
+                usize::from(STREET.contains(&z) && !kept)
+            };
+            (0..10)
+                .map(|seed| after_ores(seed, false, sealed, lost))
+                .sum()
+        };
+        assert!(gone(false) > 0);
+        assert_eq!(gone(true), 0);
     }
 }

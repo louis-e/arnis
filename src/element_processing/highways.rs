@@ -416,11 +416,15 @@ fn level_profile(smooth: &[f64], pins: &[Option<i32>]) -> Vec<i32> {
 /// consistently across the file.
 const DEFAULT_ROAD_MIX: &[Block] = &[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA];
 
-/// The small cut stones of `surface=sett`, laid in courses; rounded cobbles are cobblestone.
-const SETTS: &[Block] = &[STONE_BRICKS];
+/// The small cut stones of `surface=sett`, darker than the ground of a town so the street stands
+/// out from it; rounded cobbles are cobblestone.
+const SETTS: &[Block] = &[COBBLED_DEEPSLATE];
 
-/// What a street of setts or cobbles is laid in.
-pub(crate) const COBBLED: &[Block] = &[STONE_BRICKS, COBBLESTONE];
+/// Setts over a whole square, where the dark ones of a street would weigh on the town.
+const SETT_SQUARE: &[Block] = &[STONE_BRICKS];
+
+/// What a street or square of setts or cobbles is laid in.
+pub(crate) const COBBLED: &[Block] = &[COBBLED_DEEPSLATE, STONE_BRICKS, COBBLESTONE];
 
 /// Bare earth for a road under construction, whatever its final surface.
 const CONSTRUCTION_BED: &[Block] = &[COARSE_DIRT, GRAVEL, DIRT];
@@ -495,12 +499,13 @@ const WALKWAY_PROTECTED_SURFACES: &[Block] =
 
 /// What the parking rows of a road, outside its lanes, must not overwrite: the road list and
 /// the paving of a sidewalk or path mapped beside the road.
-const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 6 }>(
+const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 7 }>(
     ROAD_PROTECTED_SURFACES,
     &[
         SMOOTH_STONE,
         ANDESITE,
         STONE_BRICKS,
+        COBBLED_DEEPSLATE,
         LIGHT_GRAY_CONCRETE_POWDER,
         GRAY_CONCRETE,
         POLISHED_ANDESITE,
@@ -566,6 +571,9 @@ pub(crate) fn surface_palette(
         return paving;
     }
     let surface = tags.get("surface").map(String::as_str);
+    if surface == Some("sett") {
+        return SETTS;
+    }
     if let Some(blocks) = surface.and_then(get_blocks_for_surface) {
         return blocks;
     }
@@ -675,7 +683,7 @@ const WIDE_PAVING: &[Block] = &[SMOOTH_STONE];
 /// The paving of a square with a mapped surface.
 pub(crate) fn square_paving(surface: &str) -> Option<&'static [Block]> {
     if surface == "sett" {
-        return Some(SETTS);
+        return Some(SETT_SQUARE);
     }
     match hard_surface(surface) {
         Some(HardSurface::Paving) => Some(WIDE_PAVING),
@@ -685,17 +693,21 @@ pub(crate) fn square_paving(surface: &str) -> Option<&'static [Block]> {
 }
 
 /// A hard-surfaced footway, pedestrian street or square never takes the road's asphalt mix,
-/// or it reads as part of the road: paving is light grey, setts are in courses, asphalt is a plain grey.
+/// or it reads as part of the road: paving is light grey, setts are small stones, asphalt is a
+/// plain grey.
 fn pedestrian_paving(tags: &HashMap<String, String>) -> Option<&'static [Block]> {
     if !is_pedestrian_way_tags(tags) {
         return None;
     }
     let tag = |k: &str| tags.get(k).map(String::as_str);
     let street = tag("highway") == Some("pedestrian");
-    let square = street || tag("area") == Some("yes");
+    let area = tag("area") == Some("yes");
     // A sidewalk or pedestrian street with no surface tagged is paved, as nearly all are.
     let surface = match tag("surface") {
-        Some(surface) if square => return square_paving(surface).or(street.then_some(WIDE_PAVING)),
+        Some("sett") if street && !area => return Some(SETTS),
+        Some(surface) if street || area => {
+            return square_paving(surface).or(street.then_some(WIDE_PAVING))
+        }
         Some(surface) => surface,
         None if street => return Some(WIDE_PAVING),
         None if tag("footway") == Some("sidewalk") => "paved",
@@ -2040,6 +2052,7 @@ pub(crate) const TUNNEL_CARVE: &[Block] = &[
     GRAVEL,
     ANDESITE,
     COBBLESTONE,
+    COBBLED_DEEPSLATE,
     TUFF,
     DEEPSLATE,
     SNOW_BLOCK,
@@ -7165,10 +7178,10 @@ mod tests {
             ("pedestrian", &[("surface", "paving_stones")], WIDE_PAVING),
             ("pedestrian", &[("surface", "gravel")], &[GRAVEL]),
             ("pedestrian", &[], WIDE_PAVING),
-            ("residential", &[("surface", "sett")], &[STONE_BRICKS]),
+            ("residential", &[("surface", "sett")], SETTS),
             ("residential", &[("surface", "cobblestone")], &[COBBLESTONE]),
             ("footway", &[("surface", "paved")], SIDEWALK_PAVING),
-            ("pedestrian", &[("surface", "sett")], &[STONE_BRICKS]),
+            ("pedestrian", &[("surface", "sett")], SETTS),
             ("footway", &[("surface", "sett")], SIDEWALK_PAVING),
             // A footway or steps with no surface tagged are asphalt, as a park's paths are.
             ("footway", &[], &[POLISHED_ANDESITE]),
@@ -7192,6 +7205,13 @@ mod tests {
             ("surface", "paving_stones"),
         ]);
         assert_eq!(pedestrian_paving(&square), Some(WIDE_PAVING));
+        // Setts are dark on a street and light over a square.
+        let square = tags(&[
+            ("highway", "pedestrian"),
+            ("area", "yes"),
+            ("surface", "sett"),
+        ]);
+        assert_eq!(pedestrian_paving(&square), Some(SETT_SQUARE));
     }
 
     #[test]
@@ -7367,17 +7387,18 @@ mod tests {
             (
                 &[("highway", "footway"), ("surface", "asphalt")][..],
                 PATH_ASPHALT,
-                SETTS,
+                None,
             ),
             (
                 &[("highway", "footway"), ("surface", "paving_stones")],
                 SIDEWALK_PAVING,
-                SETTS,
+                None,
             ),
-            (&[("highway", "cycleway")], red, red),
+            (&[("highway", "cycleway")], red, Some(red)),
         ] {
             let crossing = retagged(way_along(3, (50, 10), (50, 90), &[]), crossing);
-            for wide in [&street, &square] {
+            for (wide, setts) in [(&street, SETTS), (&square, SETT_SQUARE)] {
+                let on = on.unwrap_or(setts);
                 for order in [[wide, &crossing], [&crossing, wide]] {
                     let editor = lay_in_order(&xzbbox, &order.map(Clone::clone));
                     assert!(editor.check_for_block(50, 0, 50, Some(on)), "{on:?}");
@@ -7385,6 +7406,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_parking_row_leaves_the_setts_of_a_street_beside_it() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let sett = [("highway", "pedestrian"), ("surface", "sett")];
+        let walk = retagged(way_along(1, (10, 50), (90, 50), &[]), &sett);
+        let parked = [
+            ("highway", "residential"),
+            ("parking:both", "lane"),
+            ("parking:both:orientation", "perpendicular"),
+        ];
+        let road = |z: i32| retagged(way_along(2, (10, z), (90, z), &[]), &parked);
+        let edge = 50 + highway_block_range("pedestrian", walk.tags(), 1.0);
+        // Its lanes end short of the walk, its parking row does not.
+        let road = road(edge + highway_lane_range("residential", road(0).tags(), 1.0) + 2);
+        let alone = lay_in_order(&xzbbox, std::slice::from_ref(&road));
+        assert!(alone.check_for_block(50, 0, edge, Some(DEFAULT_ROAD_MIX)));
+        let both = lay_in_order(&xzbbox, &[walk, road]);
+        assert!(both.check_for_block(50, 0, edge, Some(SETTS)));
     }
 
     #[test]

@@ -15,17 +15,18 @@
 
 use crate::args::Args;
 use crate::block_definitions::{
-    create_stair_with_properties, BlockWithProperties, StairFacing, StairShape, COBBLESTONE_SLAB,
-    IRON_BARS, POLISHED_DEEPSLATE_SLAB, SNOW_LAYER, STONE_BLOCK_SLAB, STONE_BRICK_SLAB,
-    STONE_STAIRS,
+    create_stair_with_properties, BlockWithProperties, StairFacing, StairShape,
+    COBBLED_DEEPSLATE_SLAB, COBBLESTONE_SLAB, IRON_BARS, POLISHED_DEEPSLATE_SLAB, SNOW_LAYER,
+    STONE_BLOCK_SLAB, STONE_STAIRS,
 };
 use crate::block_definitions::{
     Block, AIR, ANDESITE, ANDESITE_SLAB, BEDROCK, BLACK_CONCRETE, BRICK, CARROTS, COARSE_DIRT,
-    COBBLESTONE, CRACKED_STONE_BRICKS, CYAN_TERRACOTTA, DEAD_BUSH, DIRT, DIRT_PATH, FARMLAND, FERN,
-    GRASS, GRASS_BLOCK, GRAVEL, GRAY_CONCRETE, GRAY_CONCRETE_POWDER, HAY_BALE, LIGHT_GRAY_CONCRETE,
-    LIGHT_GRAY_CONCRETE_POWDER, MOSS_BLOCK, MUD, OAK_PLANKS, PACKED_ICE, PODZOL, POLISHED_ANDESITE,
-    POTATOES, RED_SAND, SAND, SANDSTONE, SMOOTH_STONE, SNOW_BLOCK, STONE, STONE_BRICKS,
-    TALL_GRASS_BOTTOM, TALL_GRASS_TOP, WATER, WHEAT, WHITE_CONCRETE, YELLOW_CONCRETE,
+    COBBLED_DEEPSLATE, COBBLESTONE, CRACKED_STONE_BRICKS, CYAN_TERRACOTTA, DEAD_BUSH, DIRT,
+    DIRT_PATH, FARMLAND, FERN, GRASS, GRASS_BLOCK, GRAVEL, GRAY_CONCRETE, GRAY_CONCRETE_POWDER,
+    HAY_BALE, LIGHT_GRAY_CONCRETE, LIGHT_GRAY_CONCRETE_POWDER, MOSS_BLOCK, MUD, OAK_PLANKS,
+    PACKED_ICE, PODZOL, POLISHED_ANDESITE, POTATOES, RED_SAND, SAND, SANDSTONE, SMOOTH_STONE,
+    SNOW_BLOCK, STONE, STONE_BRICKS, TALL_GRASS_BOTTOM, TALL_GRASS_TOP, WATER, WHEAT,
+    WHITE_CONCRETE, YELLOW_CONCRETE,
 };
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::element_processing::bridges::BridgeSurfaceMap;
@@ -1075,14 +1076,11 @@ pub fn generate_ground_region(
                                         x,
                                         ground_y,
                                         z,
-                                        Some(&[COBBLESTONE, ANDESITE, LIGHT_GRAY_CONCRETE_POWDER]),
+                                        Some(ROCKY_PAVING),
                                         None,
                                     );
-                                let kept: &[Block] = if paved {
-                                    &[COBBLESTONE, ANDESITE, LIGHT_GRAY_CONCRETE_POWDER]
-                                } else {
-                                    KEPT_ON_STEEP
-                                };
+                                let kept: &[Block] =
+                                    if paved { ROCKY_PAVING } else { KEPT_ON_STEEP };
                                 editor.set_block_absolute(
                                     surface_block,
                                     x,
@@ -1839,12 +1837,7 @@ pub fn generate_ground_region(
                                 x,
                                 ground_y,
                                 z,
-                                Some(&[
-                                    STONE_BRICKS,
-                                    COBBLESTONE,
-                                    ANDESITE,
-                                    LIGHT_GRAY_CONCRETE_POWDER,
-                                ]),
+                                Some(ROCKY_PAVING),
                                 None,
                             );
                     // A hedge on the paving is a barrier, not a stray bush.
@@ -2315,6 +2308,15 @@ fn salted_noise_with(x: i32, z: i32, scale: i32, salt: u32, hash: impl Fn(i32, i
     a * (1.0 - sv) + b * sv
 }
 
+/// Paving that is rock or masonry elsewhere, so only the road mask tells it is a street's.
+const ROCKY_PAVING: &[Block] = &[
+    COBBLESTONE,
+    COBBLED_DEEPSLATE,
+    STONE_BRICKS,
+    ANDESITE,
+    LIGHT_GRAY_CONCRETE_POWDER,
+];
+
 /// Surfaces that stay on ground so steep that rock takes the place of the rest.
 const KEPT_ON_STEEP: &[Block] = &[
     WATER,
@@ -2589,7 +2591,7 @@ fn street_step(
                 }
                 let lanes = editor.on_carriageway(x, z);
                 let driven = (lanes || road_top(editor, x, z, surface)).then_some(match surface {
-                    STONE_BRICKS => STONE_BRICK_SLAB,
+                    COBBLED_DEEPSLATE => COBBLED_DEEPSLATE_SLAB,
                     COBBLESTONE => COBBLESTONE_SLAB,
                     _ => STONE_BLOCK_SLAB,
                 });
@@ -3297,7 +3299,7 @@ mod tests {
             10..=13 => (CYAN_TERRACOTTA, 1),
             20..=29 => (GRAY_CONCRETE, 3),
             // Lanes in setts and in cobbles, then a parking row in setts.
-            30..=32 | 36..=38 => (STONE_BRICKS, 1),
+            30..=32 | 36..=38 => (COBBLED_DEEPSLATE, 1),
             33..=35 => (COBBLESTONE, 1),
             _ => (LIGHT_GRAY_CONCRETE_POWDER, 1),
         };
@@ -3342,9 +3344,10 @@ mod tests {
         assert_eq!(editor.get_block_absolute(15, 1, 12), Some(STONE_BLOCK_SLAB));
         assert_eq!(editor.get_block_absolute(15, 1, 25), Some(STONE_BLOCK_SLAB));
         assert_eq!(editor.get_block_absolute(15, 1, 40), Some(STONE_STAIRS));
-        assert_eq!(editor.get_block_absolute(15, 1, 31), Some(STONE_BRICK_SLAB));
+        let setts = Some(COBBLED_DEEPSLATE_SLAB);
+        assert_eq!(editor.get_block_absolute(15, 1, 31), setts);
         assert_eq!(editor.get_block_absolute(15, 1, 34), Some(COBBLESTONE_SLAB));
-        assert_eq!(editor.get_block_absolute(15, 1, 37), Some(STONE_BRICK_SLAB));
+        assert_eq!(editor.get_block_absolute(15, 1, 37), setts);
         for x in 16..=20 {
             assert_eq!(
                 editor.get_block_absolute(x, 1, 25),
@@ -3410,7 +3413,7 @@ mod tests {
             }
             editor
         };
-        for street in [STONE_BRICKS, COBBLESTONE] {
+        for street in [COBBLED_DEEPSLATE, COBBLESTONE] {
             let setts = build(true, street);
             assert_eq!(setts.get_block_absolute(15, 1, 5), Some(STONE_STAIRS));
             assert_eq!(setts.get_block_absolute(18, 2, 5), None);
@@ -4177,6 +4180,8 @@ mod tests {
                     editor.mark_ground(GroundMark::Scree, x, z);
                 }
                 editor.set_block(COBBLESTONE, x, 0, 30, None, None);
+                // A square the road mask and the walks know nothing of.
+                editor.set_block(STONE_BRICKS, x, 0, 34, None, None);
             }
             editor.set_sealed_surface(std::sync::Arc::new(road));
             let empty = CoordinateBitmap::new_empty();
@@ -4201,21 +4206,21 @@ mod tests {
                 "a plant stays on the street"
             );
             (
-                at(22, street) && at(8, street),
+                at(22, street) && at(8, street) && at(34, STONE_BRICKS),
                 at(30, COBBLESTONE),
                 at(50, GRAVEL),
             )
         };
-        for street in [STONE_BRICKS, COBBLESTONE, ANDESITE] {
+        for street in [COBBLED_DEEPSLATE, STONE_BRICKS, COBBLESTONE, ANDESITE] {
             let (street, loose, scree) = lay(1.0, street);
             assert!(street, "the street and the square stay on a cliff");
             assert!(!loose && !scree, "loose stone turns to rock on a cliff");
         }
-        for street in [STONE_BRICKS, COBBLESTONE] {
+        for street in [COBBLED_DEEPSLATE, STONE_BRICKS, COBBLESTONE] {
             lay(0.0, street);
         }
         assert!(
-            lay(0.69, STONE_BRICKS).2,
+            lay(0.69, COBBLED_DEEPSLATE).2,
             "scree holds at its angle of repose"
         );
     }
@@ -4228,7 +4233,7 @@ mod tests {
         for z in 0..64 {
             for x in 0..64 {
                 let setts = (10..=14).contains(&x) || (40..=44).contains(&x);
-                let block = if setts { STONE_BRICKS } else { SMOOTH_STONE };
+                let block = if setts { COBBLESTONE } else { SMOOTH_STONE };
                 editor.set_block_absolute(block, x, 0, z, None, None);
                 if x < 20 && setts {
                     lanes.set(x, z);

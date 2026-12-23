@@ -1788,10 +1788,6 @@
             "description": "Sets the length of an amenity=bench."
         },
         {
-            "key": "capacity",
-            "description": "Sets the number of bicycle stands at an amenity=bicycle_parking node."
-        },
-        {
             "key": "leisure",
             "value": "picnic_table",
             "description": "Places an oak picnic table with a bench either side on level open ground."
@@ -1818,7 +1814,7 @@
         {
             "key": "amenity",
             "value": "bicycle_parking",
-            "description": "Keeps a bicycle parking area's paving, using surface when set, and roofs it on posts when it is covered. At a node, places a row of stands for its capacity."
+            "description": "Keeps a bicycle parking area's paving, using surface when set, and roofs it on posts when it is covered."
         },
         {
             "key": "covered",

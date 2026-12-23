@@ -11,6 +11,7 @@ use crate::element_processing::highways::{
     tunnel_renders_at_surface,
 };
 use crate::floodfill_cache::CoordinateBitmap;
+use crate::mapillary::geometry::parse_length_m;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 use crate::world_editor::WorldEditor;
 use fnv::{FnvHashMap, FnvHashSet};
@@ -74,9 +75,12 @@ fn barrier_style(tags: &HashMap<String, String>) -> Option<Style> {
         Some("kerb" | "ditch") => return None,
         Some("hedge") => set(OAK_LEAVES, 2),
         Some("fence") => match tag("fence_type") {
-            Some("railing" | "bars" | "krest" | "wire" | "barbed_wire" | "electric") => {
-                set(METAL_FENCE, 1)
-            }
+            Some("railing" | "krest" | "wire" | "barbed_wire" | "electric") => set(METAL_FENCE, 1),
+            // Mostly mapped at about two metres.
+            Some(
+                "chain_link" | "metal" | "bars" | "metal_bars" | "steel" | "iron" | "wrought_iron"
+                | "wire_mesh" | "mesh" | "net" | "security",
+            ) => set(METAL_FENCE, 2),
             Some(
                 "slatted" | "paling" | "picket" | "split_rail" | "post_and_rail" | "pole" | "ranch"
                 | "knee_rail" | "roundpole",
@@ -218,7 +222,7 @@ pub fn generate_barriers(
         element
             .tags()
             .get(key)
-            .and_then(|h| h.trim_end_matches('m').trim().parse::<f64>().ok())
+            .and_then(|h| parse_length_m(h))
             .filter(|h| (0.0..=1000.0).contains(h))
     };
     let lift: i32 = metres("min_height").map_or(0, |h| (h * scale).round() as i32);
@@ -2285,7 +2289,11 @@ mod tests {
             height(&[("barrier", "fence"), ("fence_type", "railing")]),
             1
         );
-        assert_eq!(height(&[("barrier", "fence"), ("height", "1")]), 1);
+        let chain = ("fence_type", "chain_link");
+        assert_eq!(height(&[("barrier", "fence"), chain]), 2);
+        assert_eq!(height(&[("barrier", "fence")]), 1);
+        assert_eq!(height(&[("barrier", "fence"), chain, ("height", "1")]), 1);
+        assert_eq!(height(&[("barrier", "fence"), ("height", "10 ft")]), 3);
         assert_eq!(height(&[("barrier", "retaining_wall")]), 1);
         assert_eq!(height(&[("barrier", "kerb")]), 0);
     }
