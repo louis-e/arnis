@@ -5,6 +5,7 @@ use crate::element_processing::bridges::BridgeSurfaceMap;
 use crate::element_processing::bush::{place_bush, BushKind};
 use crate::element_processing::construction_site;
 use crate::element_processing::field_texture::{self, place_cover, FieldLayout, Plot};
+use crate::element_processing::highways;
 use crate::element_processing::tree::{Tree, TreeType};
 use crate::floodfill_cache::{
     in_hole, without_holes, BuildingFootprintBitmap, FloodFillCache, Holes, InnerRings,
@@ -124,7 +125,7 @@ fn landuse_area(
         "farmland" => FARMLAND,
         "construction" => COARSE_DIRT,
         "traffic_island" => STONE_BLOCK_SLAB,
-        "industrial" => STONE,     // Randomized per-block below
+        "industrial" => STONE, // Chosen per block by industrial_ground below
         "military" => GRASS_BLOCK, // Chosen per block by military_ground below
         "railway" => GRAVEL,
         "flowerbed" => DIRT,
@@ -203,7 +204,7 @@ fn landuse_area(
         .then(|| FieldLayout::of_way(args.fields, args.scale, element))
         .flatten();
 
-    let draws_per_cell = matches!(landuse_tag.as_str(), "industrial" | "quarry");
+    let draws_per_cell = landuse_tag == "quarry";
     let plants_here = crate::element_processing::natural::piece_plants_at(args);
     let woods_by_cell = crate::element_processing::natural::woods_by_cell(args);
     // Commercial land and the like are marked from the element list (`garden_areas`).
@@ -235,14 +236,9 @@ fn landuse_area(
         let actual_block = if let Some(p) = &plot {
             p.surface(x, z)
         } else if landuse_tag == "industrial" {
-            // Industrial: primarily stone, with some stone bricks and smooth stone
-            let random_value = rng.random_range(0..100);
-            if random_value < 70 {
-                STONE
-            } else if random_value < 90 {
-                STONE_BRICKS
-            } else {
-                SMOOTH_STONE
+            match industrial_ground(editor, climate, x, z) {
+                Some(block) => block,
+                None => continue,
             }
         } else if is_military {
             match military_ground(editor, climate, x, z, military_rough) {
@@ -285,6 +281,9 @@ fn landuse_area(
             }
         } else if !is_protected {
             editor.set_block(actual_block, x, 0, z, None, None);
+        }
+        if landuse_tag == "industrial" && actual_block == GRASS_BLOCK {
+            editor.mark_ground(crate::world_editor::GroundMark::Lawn, x, z);
         }
         if mown
             && !editor.surface_is_sealed(x, z)
@@ -587,6 +586,37 @@ fn military_ground(
     }
 }
 
+const SALT_YARD: u32 = 0x9A2D_1D05;
+
+/// Ground of an industrial site: hardstanding with worn and gravelled patches, and mown grass
+/// where the land cover sees green; None where dry country keeps its own ground.
+fn industrial_ground(
+    editor: &WorldEditor,
+    climate: crate::climate::Climate,
+    x: i32,
+    z: i32,
+) -> Option<Block> {
+    use crate::ground_generation::value_noise_salted;
+    use crate::land_cover::{LC_CROPLAND, LC_GRASSLAND, LC_SHRUBLAND, LC_TREE_COVER};
+    // Bent by a few blocks, so a patch does not end along the land cover's square cells.
+    let bend = |salt: u32| ((value_noise_salted(x, z, 7, salt) - 0.5) * 12.0) as i32;
+    let cover = editor.cover_class(x + bend(SALT_YARD ^ 1), z + bend(SALT_YARD ^ 2));
+    if matches!(
+        cover,
+        LC_TREE_COVER | LC_SHRUBLAND | LC_GRASSLAND | LC_CROPLAND
+    ) {
+        return (!climate.is_dry()).then_some(GRASS_BLOCK);
+    }
+    let n = crate::ground_generation::ground_noise(x, z, 9, SALT_YARD);
+    Some(if n < 0.14 {
+        GRAVEL
+    } else if n < 0.42 {
+        ANDESITE
+    } else {
+        STONE
+    })
+}
+
 /// Roads, paved areas and water, which landuse ground must not overwrite. The mask catches
 /// the surfaces the block list cannot, such as a gravel or dirt track.
 pub(crate) fn ground_is_protected(editor: &WorldEditor, x: i32, z: i32) -> bool {
@@ -671,12 +701,19 @@ pub fn generate_place(
         _ => return,
     };
 
+    let paving = element
+        .tags
+        .get("surface")
+        .and_then(|s| highways::square_paving(s));
+
     // Get the area using flood fill cache
     let floor_area = flood_fill_cache.get_or_compute(element, args.timeout.as_ref());
 
     // Place ground blocks
     for &(x, z) in floor_area.iter() {
-        editor.set_block(block_type, x, 0, z, None, None);
+        let block = paving.map_or(block_type, |p| highways::paving_block(x, z, p));
+        editor.set_block(block, x, 0, z, None, None);
+        editor.register_pedestrian(x, z);
     }
 }
 
@@ -698,7 +735,7 @@ fn mows(landuse: &str, cells: usize, scale: f64) -> bool {
 /// Calls `span(x0, x1, z)` for the filled row spans inside `bbox` of every closed way and
 /// multipolygon whose tags `pick` takes, holes left out. `pick` is told whether it is
 /// looking at a relation.
-fn area_spans(
+pub(crate) fn area_spans(
     elements: &[crate::osm_parser::ProcessedElement],
     bbox: &crate::coordinate_system::cartesian::XZBBox,
     pick: impl Fn(&std::collections::HashMap<String, String>, bool) -> bool,
@@ -1607,5 +1644,48 @@ mod sealed_surface_tests {
             ore_cells > 0,
             "deep quarries should still generate ore cells (found {ore_cells})"
         );
+    }
+}
+
+#[cfg(test)]
+mod industrial_ground_tests {
+    use super::*;
+    use crate::coordinate_system::cartesian::XZBBox;
+    use crate::element_processing::building_test_support::{rect_way, test_editor};
+    use crate::osm_parser::ProcessedElement;
+    use clap::Parser;
+
+    #[test]
+    fn green_on_industrial_land_is_mown_and_the_rest_a_yard() {
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
+        let works = rect_way(1, 5, 5, 58, 58, &[("landuse", "industrial")]);
+        let elements = [ProcessedElement::Way(works.clone())];
+        let fills = FloodFillCache::precompute(&elements, None);
+        let none = crate::floodfill_cache::CoordinateBitmap::new(&bbox);
+        for green in [true, false] {
+            let mut editor = test_editor(&bbox);
+            if green {
+                let ground =
+                    crate::ground::test_support::ground_with_water(64, 64, 0.0, |_, _| false);
+                editor.set_ground(std::sync::Arc::new(ground));
+            }
+            generate_landuse(
+                &mut editor,
+                &works,
+                &args,
+                &fills,
+                &none,
+                &none,
+                &BridgeSurfaceMap::empty(),
+            );
+            let yard = [STONE, ANDESITE, GRAVEL];
+            for (x, z) in [(10, 10), (30, 30), (50, 20)] {
+                assert_eq!(editor.is_lawn(x, z), green);
+                assert_eq!(editor.check_for_block(x, 0, z, Some(&[GRASS_BLOCK])), green);
+                assert_eq!(editor.check_for_block(x, 0, z, Some(&yard)), !green);
+                assert!(!editor.block_exists_absolute(x, editor.get_absolute_y(x, 1, z), z));
+            }
+        }
     }
 }

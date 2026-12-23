@@ -487,9 +487,13 @@ fn generate_at_grade_rail(
         beyond(&ends[1], beds[n - 1], bridge_structures),
     );
 
+    let ballasted = has_ballast(&element.tags);
     for (i, &(x, z)) in cells.iter().enumerate() {
         let bed = beds[i];
         let lays = lays_cell(&ends, n, i);
+        if ballasted && editor.in_bounds(x, z) && !matches!(held[i], Held::Road(_)) {
+            editor.register_ballast(x, z, bed);
+        }
         match held[i] {
             Held::Free => {
                 // The ground pass then cuts or fills the terrain to the bed.
@@ -760,6 +764,109 @@ fn generate_catenary(
 /// How far the ballast of track laid at grade reaches either side of its
 /// centreline, in blocks: a sleeper's length and the shoulder beyond.
 pub const BALLAST_REACH: i32 = 3;
+
+/// Whether a track lies in ballast: a railway, unless it is mapped as laid on a slab or in paving.
+fn has_ballast(tags: &HashMap<String, String>) -> bool {
+    let tag = |key: &str| tags.get(key).map(String::as_str);
+    matches!(
+        tag("railway"),
+        Some("rail" | "light_rail" | "subway" | "narrow_gauge" | "preserved" | "disused")
+    ) && tag("railway:ballastless").is_none_or(|v| v == "no")
+        && tag("embedded_rails").is_none_or(|v| v == "no")
+        && tag("surface").is_none_or(|s| matches!(s, "gravel" | "ballast" | "fine_gravel"))
+}
+
+/// Open ground a track's ballast is laid over.
+const BALLAST_GROUND: &[Block] = &[
+    GRASS_BLOCK,
+    DIRT,
+    COARSE_DIRT,
+    PODZOL,
+    MOSS_BLOCK,
+    FARMLAND,
+    SAND,
+    STONE,
+    ANDESITE,
+    COBBLESTONE,
+    STONE_BRICKS,
+    SMOOTH_STONE,
+];
+
+/// How far a single track's ballast reaches, squared: two blocks, with rounded corners.
+const BALLAST_REACH_SQ: i32 = 5;
+
+/// Lays the ballast either side of the open tracks, over open ground only.
+pub fn lay_ballast(editor: &mut WorldEditor, building_footprints: &CoordinateBitmap) {
+    let beds = editor.take_ballast();
+    // The first rail to reach a cell lays it, those beside it before those a block further.
+    let mut seen: fnv::FnvHashSet<(i32, i32)> = beds.iter().map(|&(x, z, _)| (x, z)).collect();
+    for near in [true, false] {
+        let ring: Vec<(i32, i32)> = (-2..=2i32)
+            .flat_map(|dx| (-2..=2i32).map(move |dz| (dx, dz)))
+            .filter(|&(dx, dz)| {
+                let d = dx * dx + dz * dz;
+                d <= BALLAST_REACH_SQ && (d <= 2) == near
+            })
+            .collect();
+        for &(x, z, bed) in &beds {
+            for &(dx, dz) in &ring {
+                if seen.insert((x + dx, z + dz)) {
+                    ballast_cell(editor, building_footprints, x + dx, z + dz, bed, near);
+                }
+            }
+        }
+    }
+}
+
+fn ballast_cell(
+    editor: &mut WorldEditor,
+    building_footprints: &CoordinateBitmap,
+    x: i32,
+    z: i32,
+    bed: i32,
+    near: bool,
+) {
+    if !editor.in_bounds(x, z)
+        || editor.surface_override(x, z).is_some()
+        || editor.surface_is_sealed(x, z)
+        || editor.is_mapped_water(x, z)
+        || building_footprints.contains(x, z)
+    {
+        return;
+    }
+    let ground = editor.get_absolute_y(x, 0, z);
+    let laid = editor.get_block_absolute(x, ground, z);
+    if laid.is_some_and(|b| !BALLAST_GROUND.contains(&b)) || (ground - bed).abs() > 2 {
+        return;
+    }
+    // Where the ground falls away the bed ends a block sooner, not in a gravel face.
+    if !near && ground < bed {
+        return;
+    }
+    let plants = crate::ground_decoration::LOOSE_PLANTS;
+    if (1..=3).any(|dy| {
+        editor
+            .get_block_absolute(x, ground + dy, z)
+            .is_some_and(|b| b != AIR && !(dy <= 2 && plants.contains(&b)))
+    }) {
+        return;
+    }
+    // Both halves of a tall plant.
+    for y in [ground + 1, ground + 2] {
+        editor.set_block_absolute(AIR, x, y, z, Some(plants), None);
+    }
+    let level = if near { bed } else { ground };
+    if near {
+        // A lawn or meadow laid here higher up goes with the ground.
+        for y in (bed + 1)..=ground {
+            if laid.is_some() {
+                editor.clear_block_absolute(x, y, z);
+            }
+        }
+        editor.register_road_surface_y(x, z, bed);
+    }
+    editor.set_block_absolute(GRAVEL, x, level, z, Some(BALLAST_GROUND), None);
+}
 
 /// The bed of every track laid at grade, as `at_grade` tells: its centreline and `reach`
 /// blocks either side, so parallel tracks share one bed.
@@ -2627,6 +2734,75 @@ mod tests {
         assert_eq!(editor.get_block_absolute(21, 2, 19), Some(OAK_LOG));
         assert!(!open(&editor, 21, 3, 21) && open(&editor, 21, 3, 20));
         assert!(editor.take_laid_rails().is_empty());
+    }
+
+    #[test]
+    fn open_track_lies_in_ballast_and_leaves_what_is_beside_it() {
+        let xzbbox = XZBBox::rect_from_min_max(0, 0, 80, 80).unwrap();
+        let lay = |tags: &[(&str, &str)]| {
+            let mut editor = test_editor(&xzbbox);
+            let mut houses = CoordinateBitmap::new(&xzbbox);
+            houses.set(30, 51);
+            editor.set_block_absolute(GRAY_CONCRETE_POWDER, 35, 0, 51, None, None);
+            editor.set_block_absolute(GRASS_BLOCK, 40, 0, 51, None, None);
+            editor.set_block_absolute(TALL_GRASS_BOTTOM, 40, 1, 51, None, None);
+            editor.set_block_absolute(TALL_GRASS_TOP, 40, 2, 51, None, None);
+            editor.set_block_absolute(OAK_FENCE, 45, 1, 51, None, None);
+            let way = straight_rail(tags);
+            run(&mut editor, &way, &CoordinateBitmap::new(&xzbbox));
+            lay_ballast(&mut editor, &houses);
+            editor
+        };
+        let editor = lay(&[("railway", "rail")]);
+        let at = |x: i32, z: i32| editor.get_block_absolute(x, 0, z);
+        assert!((48..=52).all(|z| at(25, z) == Some(GRAVEL)));
+        assert!(at(25, 47) != Some(GRAVEL) && at(25, 53) != Some(GRAVEL));
+        assert!(at(30, 51) != Some(GRAVEL), "house");
+        assert_eq!(at(35, 51), Some(GRAY_CONCRETE_POWDER));
+        assert_eq!(at(40, 51), Some(GRAVEL));
+        for y in [1, 2] {
+            assert!(editor
+                .get_block_absolute(40, y, 51)
+                .is_none_or(|b| b == AIR));
+        }
+        assert!(at(45, 51) != Some(GRAVEL), "fence");
+
+        // A track cut into a lawn already laid takes the ground beside it down with it.
+        let mut editor = test_editor(&xzbbox);
+        editor.set_block_absolute(GRASS_BLOCK, 25, 0, 51, None, None);
+        for x in 20..=60 {
+            editor.register_ballast(x, 50, -1);
+        }
+        lay_ballast(&mut editor, &CoordinateBitmap::new(&xzbbox));
+        assert_eq!(editor.get_block_absolute(25, -1, 51), Some(GRAVEL));
+        assert!(editor
+            .get_block_absolute(25, 0, 51)
+            .is_none_or(|b| b == AIR));
+        assert_eq!(editor.surface_override(25, 51), Some(-1));
+
+        // On a bank the bed ends at the edge, and what grows below it stays.
+        let mut editor = test_editor(&xzbbox);
+        editor.set_block_absolute(GRASS_BLOCK, 25, 0, 52, None, None);
+        editor.set_block_absolute(TALL_GRASS_BOTTOM, 25, 1, 52, None, None);
+        editor.set_block_absolute(TALL_GRASS_TOP, 25, 2, 52, None, None);
+        for x in 20..=60 {
+            editor.register_ballast(x, 50, 1);
+        }
+        lay_ballast(&mut editor, &CoordinateBitmap::new(&xzbbox));
+        assert_eq!(editor.get_block_absolute(25, 1, 51), Some(GRAVEL));
+        assert_eq!(editor.get_block_absolute(25, 0, 52), Some(GRASS_BLOCK));
+        assert_eq!(
+            editor.get_block_absolute(25, 1, 52),
+            Some(TALL_GRASS_BOTTOM)
+        );
+
+        for bare in [
+            &[("railway", "tram")][..],
+            &[("railway", "rail"), ("railway:ballastless", "yes")],
+            &[("railway", "rail"), ("surface", "asphalt")],
+        ] {
+            assert!(lay(bare).get_block_absolute(25, 0, 51) != Some(GRAVEL));
+        }
     }
 
     // A straight east-west rail from x=20 to x=60 at z=50 (so cell index == x - 20).

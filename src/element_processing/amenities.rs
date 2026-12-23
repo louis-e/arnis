@@ -2,9 +2,7 @@ use crate::args::Args;
 use crate::block_definitions::*;
 use crate::coordinate_system::cartesian::XZPoint;
 use crate::decals::DecalKey;
-use crate::deterministic_rng::element_rng;
 use crate::element_processing::bridges::BridgeSurfaceMap;
-use crate::element_processing::get_nearest_road_block;
 use crate::element_processing::parking_lots;
 use crate::element_processing::signage;
 use crate::element_processing::street_furniture;
@@ -29,14 +27,7 @@ pub fn drop_furniture_in_water(editor: &mut WorldEditor) {
             });
         if wet {
             for &(x, y, z) in &cells {
-                editor.set_block_absolute(
-                    AIR,
-                    x,
-                    y,
-                    z,
-                    Some(&[OAK_STAIRS, OAK_SLAB_TOP, CAULDRON]),
-                    None,
-                );
+                editor.set_block_absolute(AIR, x, y, z, Some(street_furniture::PIECES), None);
             }
         }
     }
@@ -183,83 +174,23 @@ pub fn generate_amenities(
                 }
             }
             "bench" => {
-                // Place a bench
+                if let ProcessedElement::Way(way) = element {
+                    street_furniture::generate_bench_line(editor, way);
+                    return;
+                }
                 if let Some(pt) = first_node {
-                    let mut rng = element_rng(element.id());
-                    let road_pos = get_nearest_road_block(pt.x, pt.z, 4, road_mask);
-
-                    // On a deck the bench lies along it where only one way round fits.
-                    let fits = |dx: i32, dz: i32| {
-                        bridge_surface.contains(pt.x - dx, pt.z - dz)
-                            && bridge_surface.contains(pt.x + dx, pt.z + dz)
-                    };
-                    let use_east_west = if deck.is_some() && fits(1, 0) != fits(0, 1) {
-                        fits(1, 0)
-                    } else if let Some((rx, rz)) = road_pos {
-                        let dx = (rx - pt.x).abs();
-                        let dz = (rz - pt.z).abs();
-                        dz >= dx
-                    } else {
-                        rng.random_bool(0.5)
-                    };
-
-                    // facing_a and facing_b must face AWAY from the center (pt.x, pt.z)
-                    let (facing_a, facing_b, dx, dz) = if use_east_west {
-                        // Bench stretches along X axis.
-                        // Stair A is at -1 (West), so it faces West.
-                        // Stair B is at +1 (East), so it faces East.
-                        (StairFacing::West, StairFacing::East, 1, 0)
-                    } else {
-                        // Bench stretches along Z axis.
-                        // Stair A is at -1 (North), so it faces North.
-                        // Stair B is at +1 (South), so it faces South.
-                        (StairFacing::North, StairFacing::South, 0, 1)
-                    };
-
-                    let abs_y = above(editor, pt.x, pt.z);
-                    let bench_blacklist = [OAK_LOG, SPRUCE_LOG];
-                    //place bench
-                    let stair_a = top_stair(create_stair_with_properties(
-                        OAK_STAIRS,
-                        facing_a,
-                        StairShape::Straight,
-                    ));
-                    editor.set_block_with_properties_absolute(
-                        stair_a,
-                        pt.x - dx,
-                        abs_y,
-                        pt.z - dz,
-                        None,
-                        Some(&bench_blacklist),
+                    let base = above(editor, pt.x, pt.z) - 1;
+                    // On a deck only where its ends stand on it too.
+                    let stands = |x: i32, z: i32| deck.is_none() || bridge_surface.contains(x, z);
+                    street_furniture::generate_bench(
+                        editor,
+                        element.tags(),
+                        element.id(),
+                        (pt.x, pt.z),
+                        base,
+                        road_mask,
+                        stands,
                     );
-
-                    editor.set_block_absolute(
-                        OAK_SLAB_TOP,
-                        pt.x,
-                        abs_y,
-                        pt.z,
-                        None,
-                        Some(&bench_blacklist),
-                    );
-
-                    let stair_b = top_stair(create_stair_with_properties(
-                        OAK_STAIRS,
-                        facing_b,
-                        StairShape::Straight,
-                    ));
-                    editor.set_block_with_properties_absolute(
-                        stair_b,
-                        pt.x + dx,
-                        abs_y,
-                        pt.z + dz,
-                        None,
-                        Some(&bench_blacklist),
-                    );
-                    editor.register_furniture(vec![
-                        (pt.x - dx, abs_y, pt.z - dz),
-                        (pt.x, abs_y, pt.z),
-                        (pt.x + dx, abs_y, pt.z + dz),
-                    ]);
                 }
             }
             "shelter" => {

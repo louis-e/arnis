@@ -250,10 +250,12 @@ pub enum GroundMark {
     /// Footprints of dwellings mapped as houses, whose gardens reach into school and
     /// hospital grounds as well: a caretaker's house, a rectory, a farmhouse.
     House,
+    /// Mapped scree, which lies as steep as sand does.
+    Scree,
 }
 
 impl GroundMark {
-    const COUNT: usize = 5;
+    const COUNT: usize = 6;
 }
 
 /// What the gardens read besides the marks, built once from the element list before
@@ -359,6 +361,14 @@ pub struct WorldEditor<'a> {
     stations: Option<Arc<crate::element_processing::stations::StationIndex>>,
     /// Every rail block laid here, halo included, for the clearing of the track's gauge.
     laid_rails: Vec<(i32, i32, i32)>,
+    /// The cells of ballasted track laid here with the level of their bed.
+    ballast: Vec<(i32, i32, i32)>,
+    /// The grass of pitches laid here, which the grounds round them leave alone.
+    turf: fnv::FnvHashSet<(i32, i32)>,
+    /// The columns of pedestrian streets and squares laid here, which footways over them leave alone.
+    pedestrian: fnv::FnvHashSet<(i32, i32)>,
+    /// Columns of parking rows laid in setts or cobbles beside the lanes.
+    sett_rows: fnv::FnvHashSet<(i32, i32)>,
     fuel_index: Option<Arc<crate::element_processing::fuel_stations::FuelIndex>>,
     /// Water carve depths, so a bore can keep its cover under the bed it will get.
     water_field: Option<Arc<crate::water_depth::BigWaterField>>,
@@ -527,6 +537,10 @@ impl<'a> WorldEditor<'a> {
             rail_bed: None,
             stations: None,
             laid_rails: Vec::new(),
+            ballast: Vec::new(),
+            turf: Default::default(),
+            pedestrian: Default::default(),
+            sett_rows: Default::default(),
             fuel_index: None,
             water_field: None,
             format: WorldFormat::JavaAnvil,
@@ -634,6 +648,10 @@ impl<'a> WorldEditor<'a> {
             rail_bed: None,
             stations: None,
             laid_rails: Vec::new(),
+            ballast: Vec::new(),
+            turf: Default::default(),
+            pedestrian: Default::default(),
+            sett_rows: Default::default(),
             fuel_index: None,
             water_field: None,
             format,
@@ -741,6 +759,10 @@ impl<'a> WorldEditor<'a> {
             rail_bed: None,
             stations: None,
             laid_rails: Vec::new(),
+            ballast: Vec::new(),
+            turf: Default::default(),
+            pedestrian: Default::default(),
+            sett_rows: Default::default(),
             fuel_index: None,
             water_field: None,
             format: WorldFormat::LuantiWorld,
@@ -1250,6 +1272,50 @@ impl<'a> WorldEditor<'a> {
     /// Every rail block laid so far, clearing the record.
     pub fn take_laid_rails(&mut self) -> Vec<(i32, i32, i32)> {
         std::mem::take(&mut self.laid_rails)
+    }
+
+    /// Records the grass of a pitch.
+    pub fn register_turf(&mut self, x: i32, z: i32) {
+        if self.in_bounds(x, z) {
+            self.turf.insert((x, z));
+        }
+    }
+
+    pub fn is_turf(&self, x: i32, z: i32) -> bool {
+        self.turf.contains(&(x, z))
+    }
+
+    /// Records a column of a pedestrian street or square.
+    pub fn register_pedestrian(&mut self, x: i32, z: i32) {
+        if self.in_bounds(x, z) {
+            self.pedestrian.insert((x, z));
+        }
+    }
+
+    pub fn on_pedestrian_street(&self, x: i32, z: i32) -> bool {
+        self.pedestrian.contains(&(x, z))
+    }
+
+    /// Records a column of a street's parking row laid in setts or cobbles.
+    pub fn register_sett_row(&mut self, x: i32, z: i32) {
+        if self.in_bounds(x, z) {
+            self.sett_rows.insert((x, z));
+        }
+    }
+
+    /// Whether setts on this column are a street's: its lanes or a parking row beside them.
+    pub fn on_sett_street(&self, x: i32, z: i32) -> bool {
+        self.on_carriageway(x, z) || self.sett_rows.contains(&(x, z))
+    }
+
+    /// Records a cell of ballasted track whose bed lies at `y`.
+    pub fn register_ballast(&mut self, x: i32, z: i32, y: i32) {
+        self.ballast.push((x, z, y));
+    }
+
+    /// Every cell of ballasted track so far, clearing the record.
+    pub fn take_ballast(&mut self) -> Vec<(i32, i32, i32)> {
+        std::mem::take(&mut self.ballast)
     }
 
     /// Sets the mapped tree trunks (shared across the main and tile editors).
@@ -2518,6 +2584,13 @@ impl<'a> WorldEditor<'a> {
             .map(|g| g.slope(self.ground_point(x, z)))
     }
 
+    /// The rise across the column along x and along z, in blocks.
+    pub fn terrain_gradient(&self, x: i32, z: i32) -> (f64, f64) {
+        self.ground.as_ref().map_or((0.0, 0.0), |g| {
+            g.slope_and_gradient(self.ground_point(x, z)).1
+        })
+    }
+
     /// `Ground::convexity` at world (x, z); None without elevation data.
     pub fn terrain_convexity(&self, x: i32, z: i32) -> Option<f64> {
         self.ground
@@ -2746,7 +2819,9 @@ impl<'a> WorldEditor<'a> {
 
     /// Record a bench or bin by its cells.
     pub fn register_furniture(&mut self, cells: Vec<(i32, i32, i32)>) {
-        self.furniture.push(cells);
+        if !cells.is_empty() {
+            self.furniture.push(cells);
+        }
     }
 
     /// Every bench and bin recorded so far, clearing the record.

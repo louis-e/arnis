@@ -75,15 +75,38 @@ fn pitch_kind(way: &ProcessedWay) -> Option<PitchKind> {
 
 /// Ground a pitch of this sport is laid with when the map gives no surface.
 pub(crate) fn default_surface(tags: &std::collections::HashMap<String, String>) -> Option<Block> {
-    let sport = tags.get("sport")?;
-    sport.split(';').find_map(|s| match s.trim() {
+    let sports: Vec<&str> = tags.get("sport")?.split(';').map(str::trim).collect();
+    let laid = sports.iter().find_map(|s| match *s {
         "beachvolleyball" | "beach_volleyball" | "beachhandball" | "beach_soccer" => Some(SAND),
         "equestrian" | "horse_racing" => Some(COARSE_DIRT),
         "athletics" | "running" => Some(RED_TERRACOTTA),
         "boules" | "petanque" | "bocce" => Some(GRAVEL),
         "skateboard" => Some(SMOOTH_STONE),
         _ => None,
-    })
+    });
+    // A court for basketball as well as football is no lawn.
+    let field = sports.iter().all(|s| {
+        matches!(
+            *s,
+            "soccer"
+                | "football"
+                | "association_football"
+                | "american_football"
+                | "canadian_football"
+                | "rugby"
+                | "rugby_union"
+                | "rugby_league"
+                | "baseball"
+                | "softball"
+                | "australian_football"
+                | "gaelic_games"
+                | "gaelic_football"
+                | "hurling"
+                | "cricket"
+                | "archery"
+        )
+    });
+    laid.or(field.then_some(GRASS_BLOCK))
 }
 
 // Unit direction of the way's longest edge, or None for degenerate geometry.
@@ -904,7 +927,10 @@ mod tests {
         };
         assert_eq!(default_surface(&tags("beachvolleyball")), Some(SAND));
         assert_eq!(default_surface(&tags("athletics")), Some(RED_TERRACOTTA));
-        assert_eq!(default_surface(&tags("soccer")), None);
+        assert_eq!(default_surface(&tags("soccer")), Some(GRASS_BLOCK));
+        assert_eq!(default_surface(&tags("soccer; rugby")), Some(GRASS_BLOCK));
+        assert_eq!(default_surface(&tags("tennis")), None);
+        assert_eq!(default_surface(&tags("soccer;basketball")), None);
     }
 
     #[test]

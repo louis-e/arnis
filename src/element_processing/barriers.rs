@@ -1,5 +1,6 @@
 use crate::block_definitions::*;
 use crate::bresenham::bresenham_line;
+use crate::coordinate_system::cartesian::XZBBox;
 use crate::element_processing::bridges::{is_bridge_way, BridgeSurfaceMap};
 use crate::element_processing::connected_blocks::{
     four_connected_line, is_connectable, place_connected, place_gate,
@@ -10,9 +11,11 @@ use crate::element_processing::highways::{
     tunnel_renders_at_surface,
 };
 use crate::floodfill_cache::CoordinateBitmap;
+use crate::mapillary::geometry::parse_length_m;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 use crate::world_editor::WorldEditor;
 use fnv::{FnvHashMap, FnvHashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const BRIDGE_BARRIER_NEARBY_RADIUS: i32 = 2;
@@ -41,9 +44,13 @@ struct Style {
     spaced: bool,
 }
 
-fn barrier_style(tags: &std::collections::HashMap<String, String>) -> Option<Style> {
+/// A metal fence or railing, and a fence in town whose kind is not mapped.
+const METAL_FENCE: Block = IRON_BARS;
+
+fn barrier_style(tags: &HashMap<String, String>) -> Option<Style> {
+    let tag = |key: &str| tags.get(key).map(String::as_str);
     let mut style = Style {
-        material: COBBLESTONE_WALL,
+        material: METAL_FENCE,
         height: 2,
         crosses_roads: false,
         spaced: false,
@@ -52,34 +59,61 @@ fn barrier_style(tags: &std::collections::HashMap<String, String>) -> Option<Sty
         style.material = material;
         style.height = height;
     };
-    match tags.get("barrier").map(|s| s.as_str()) {
+    let barrier = tag("barrier");
+    match barrier {
         Some("bollard") => {
-            set(COBBLESTONE_WALL, 1);
+            set(bollard_block(tags), 1);
             style.crosses_roads = true;
+            style.spaced = true;
+        }
+        // The posts a chain hangs between.
+        Some("chain") => {
+            set(bollard_block(tags), 1);
             style.spaced = true;
         }
         // Kerbs and ditches are no raised barrier.
         Some("kerb" | "ditch") => return None,
         Some("hedge") => set(OAK_LEAVES, 2),
-        Some("fence") => match tags.get("fence_type").map(|s| s.as_str()) {
-            Some("railing" | "bars" | "krest") => set(STONE_BRICK_WALL, 1),
+        Some("fence") => match tag("fence_type") {
+            Some("railing" | "krest" | "wire" | "barbed_wire" | "electric") => set(METAL_FENCE, 1),
+            // Mostly mapped at about two metres.
             Some(
-                "chain_link" | "metal" | "wire" | "barbed_wire" | "corrugated_metal" | "electric"
-                | "metal_bars",
-            ) => set(STONE_BRICK_WALL, 2), // IRON_BARS
-            Some("slatted" | "paling") => set(OAK_FENCE, 1),
-            Some("wood" | "split_rail" | "panel" | "pole") => set(OAK_FENCE, 2),
+                "chain_link" | "metal" | "bars" | "metal_bars" | "steel" | "iron" | "wrought_iron"
+                | "wire_mesh" | "mesh" | "net" | "security",
+            ) => set(METAL_FENCE, 2),
+            Some(
+                "slatted" | "paling" | "picket" | "split_rail" | "post_and_rail" | "pole" | "ranch"
+                | "knee_rail" | "roundpole",
+            ) => set(OAK_FENCE, 1),
+            Some("wood" | "panel" | "trellis_work" | "bamboo" | "wattle") => set(OAK_FENCE, 2),
             Some("concrete" | "stone") => set(STONE_BRICK_WALL, 2),
+            Some("corrugated_metal") => set(LIGHT_GRAY_CONCRETE, 2),
             Some("glass") => set(GLASS, 1),
-            _ => {}
+            _ if tag("material").is_some() => {}
+            _ if secured(tags) => {}
+            _ => set(METAL_FENCE, 1),
         },
-        Some("wall" | "city_wall") => match tags.get("fence_type").map(|s| s.as_str()) {
+        Some("city_wall") => match tag("fence_type") {
             Some("glass") => set(GLASS, 3),
             _ => set(STONE_BRICK_WALL, 3),
         },
+        Some("wall") => match tag("wall").or(tag("fence_type")) {
+            Some("glass") => set(GLASS, 3),
+            Some("dry_stone") => set(COBBLESTONE_WALL, 1),
+            Some("noise_barrier") => set(LIGHT_GRAY_CONCRETE, 3),
+            Some("brick" | "bricks") => set(BRICK, 2),
+            Some("concrete" | "concrete_block" | "flood_wall" | "seawall") => {
+                set(LIGHT_GRAY_CONCRETE, 2)
+            }
+            Some("jersey_barrier") => set(LIGHT_GRAY_CONCRETE, 1),
+            Some("gabion") => set(COBBLESTONE, 2),
+            Some("paling" | "picket" | "slatted" | "wattle" | "bamboo") => set(OAK_FENCE, 2),
+            _ if tag("material") == Some("glass") => set(GLASS, 3),
+            _ => set(STONE_BRICK_WALL, 2),
+        },
         // Holds back the ground behind it, so only its top shows.
         Some("retaining_wall") => set(STONE_BRICK_WALL, 1),
-        Some("guard_rail" | "handrail" | "cable_barrier") => set(STONE_BRICK_WALL, 1),
+        Some("guard_rail" | "handrail" | "cable_barrier") => set(METAL_FENCE, 1),
         Some("jersey_barrier") => {
             set(LIGHT_GRAY_CONCRETE, 1);
             style.crosses_roads = true;
@@ -88,18 +122,77 @@ fn barrier_style(tags: &std::collections::HashMap<String, String>) -> Option<Sty
             set(STONE, 1);
             style.crosses_roads = true;
         }
+        Some("log") => set(OAK_LOG, 1),
+        Some("rock" | "debris") => set(COBBLESTONE, 1),
         _ => {}
     }
-    // Tagged material takes priority over inferred
-    match tags.get("material").map(|s| s.as_str()) {
-        Some("brick") => style.material = BRICK,
-        Some("concrete") => style.material = LIGHT_GRAY_CONCRETE,
-        Some("metal") => style.material = STONE_BRICK_WALL,
-        Some("wood") => style.material = OAK_FENCE,
-        Some("glass") => style.material = GLASS,
-        _ => {}
+    // A mapped material, in the form its kind has: a wall of metal or wood stays closed, a
+    // fence of them open.
+    if !matches!(
+        barrier,
+        Some("bollard" | "chain" | "hedge" | "log" | "rock" | "debris")
+    ) {
+        let open = matches!(
+            tag("wall"),
+            Some("paling" | "picket" | "slatted" | "wattle" | "bamboo")
+        );
+        let closed = matches!(barrier, Some("wall" | "city_wall" | "retaining_wall")) && !open
+            || matches!(barrier, Some("block" | "jersey_barrier"))
+            || tag("fence_type") == Some("corrugated_metal");
+        style.material = match tag("material") {
+            Some("brick" | "bricks") => BRICK,
+            Some("concrete" | "reinforced_concrete") => LIGHT_GRAY_CONCRETE,
+            Some("metal" | "steel" | "iron" | "wrought_iron" | "metal_bars" | "aluminium") => {
+                if closed {
+                    LIGHT_GRAY_CONCRETE
+                } else {
+                    METAL_FENCE
+                }
+            }
+            Some("wood" | "bamboo") => {
+                if closed {
+                    OAK_PLANKS
+                } else {
+                    OAK_FENCE
+                }
+            }
+            Some("glass") => GLASS,
+            Some("sandstone") => SANDSTONE_WALL,
+            Some("granite") => ANDESITE_WALL,
+            Some("stone" | "limestone" | "masonry") if !closed => STONE_BRICK_WALL,
+            _ => style.material,
+        };
     }
     Some(style)
+}
+
+/// Whether a barrier's own tags make it the high fence round an installation.
+fn secured(tags: &HashMap<String, String>) -> bool {
+    ["power", "aeroway", "military", "telecom"]
+        .iter()
+        .any(|k| tags.contains_key(*k))
+        || tags.get("landuse").is_some_and(|v| v == "military")
+        || tags.get("amenity").is_some_and(|v| v == "prison")
+}
+
+/// Whether a fence is mapped with neither kind nor material, nor as an installation's.
+fn plain_fence(tags: &HashMap<String, String>) -> bool {
+    tags.get("barrier").is_some_and(|b| b == "fence")
+        && !tags.contains_key("fence_type")
+        && !tags.contains_key("material")
+        && !secured(tags)
+}
+
+/// A bollard's post by its material and colour, plain grey where neither is mapped.
+fn bollard_block(tags: &HashMap<String, String>) -> Block {
+    let tag = |key: &str| tags.get(key).map(String::as_str);
+    match (tag("material"), tag("colour")) {
+        (Some("wood"), _) => OAK_FENCE,
+        (_, Some("black" | "darkgrey" | "darkgray" | "#555555")) => POLISHED_DEEPSLATE_WALL,
+        (_, Some("white")) => DIORITE_WALL,
+        (Some("stone" | "sandstone"), _) => STONE_BRICK_WALL,
+        _ => ANDESITE_WALL,
+    }
 }
 
 pub fn generate_barriers(
@@ -129,19 +222,29 @@ pub fn generate_barriers(
         element
             .tags()
             .get(key)
-            .and_then(|h| h.trim_end_matches('m').trim().parse::<f64>().ok())
+            .and_then(|h| parse_length_m(h))
             .filter(|h| (0.0..=1000.0).contains(h))
     };
     let lift: i32 = metres("min_height").map_or(0, |h| (h * scale).round() as i32);
     let height_scale = if lift > 0 { scale } else { 1.0 };
-    let wall_height: i32 = metres("height")
+    let tagged_height = metres("height");
+    let wall_height: i32 = tagged_height
         .map(|height: f64| (height * height_scale).round() as i32 - lift)
         .unwrap_or(style.height)
         .max(1);
     let material = style.material;
     let joined = is_connectable(material) && !style.spaced;
     // Only masonry gets a coping.
-    let capped = wall_height > 1 && !matches!(material, OAK_LEAVES | OAK_FENCE);
+    let masonry = !matches!(
+        material,
+        OAK_LEAVES | OAK_LOG | OAK_FENCE | SPRUCE_FENCE | OAK_PLANKS | METAL_FENCE | GLASS
+    );
+    let capped = wall_height > 1 && masonry;
+    // A knee-high wall is half a block.
+    let low = masonry
+        && !style.spaced
+        && lift == 0
+        && tagged_height.is_some_and(|h| h * height_scale < 0.75);
     let hedge = material == OAK_LEAVES;
 
     // A floating part is off the street, so it keeps its mapped line.
@@ -177,7 +280,7 @@ pub fn generate_barriers(
     };
     let runs = lay_out(&trace, spots, style.spaced, joined, cost);
     // A floating part keeps one level, measured from the structure's lowest footing.
-    let low = (lift > 0)
+    let lowest = (lift > 0)
         .then(|| {
             runs.iter()
                 .flatten()
@@ -186,18 +289,51 @@ pub fn generate_barriers(
         })
         .flatten();
 
+    let plain = plain_fence(&way.tags);
+    // A low barrier at a step stands up from the higher ground, or the step hides it.
+    let steps = grounded
+        && wall_height <= 2
+        && !style.spaced
+        && !hedge
+        && way.tags.get("barrier").map(String::as_str) != Some("retaining_wall");
+    // One left on its own between roads or the bends of one is no barrier.
+    let standing: FnvHashSet<(i32, i32)> = runs.iter().flatten().map(|p| (p.x, p.z)).collect();
+    let lone = |x: i32, z: i32| {
+        !style.spaced
+            && trace.cells.len() > 2
+            && !(-1..=1i32).any(|dx| {
+                (-1..=1i32).any(|dz| {
+                    (dx, dz) != (0, 0)
+                        && (!joined || dx == 0 || dz == 0)
+                        && standing.contains(&(x + dx, z + dz))
+                })
+            })
+    };
     for run in &runs {
         let bases = if lift > 0 {
-            vec![low; run.len()]
+            vec![lowest; run.len()]
         } else {
             let cells: Vec<(i32, i32)> = run.iter().map(|p| (p.x, p.z)).collect();
             barrier_bases(editor, bridge_surface, &cells)
         };
-        for (post, base) in run.iter().zip(&bases) {
+        let raised = if steps {
+            raised_posts(editor, building_footprints, run, &bases)
+        } else {
+            vec![0; run.len()]
+        };
+        for ((post, base), step) in run.iter().zip(&bases).zip(raised) {
             let (Some(base), None) = (*base, post.gate) else {
                 continue;
             };
             let (bx, bz) = (post.x, post.z);
+            if lone(bx, bz) {
+                continue;
+            }
+            let material = if plain && clearance.in_country(way.id, bx, bz) {
+                SPRUCE_FENCE
+            } else {
+                material
+            };
             // Hedges stand on soil, not on the paving beside the lawn they edge.
             if hedge
                 && !editor.surface_is_sealed(bx, bz)
@@ -209,7 +345,14 @@ pub fn generate_barriers(
                 editor.register_hedge(bx, bz);
             }
             editor.register_barrier(bx, bz);
-            for y in (lift + 1)..=(lift + wall_height) {
+            if low {
+                if step == 1 {
+                    editor.set_block_absolute(material, bx, base + 1, bz, None, None);
+                }
+                editor.set_block_absolute(low_wall(material), bx, base + step + 1, bz, None, None);
+                continue;
+            }
+            for y in (lift + 1)..=(lift + wall_height + step) {
                 if joined {
                     place_connected(editor, material, bx, base + y, bz);
                 } else {
@@ -220,7 +363,7 @@ pub fn generate_barriers(
                 editor.set_block_absolute(
                     STONE_BRICK_SLAB,
                     bx,
-                    base + lift + wall_height + 1,
+                    base + lift + wall_height + step + 1,
                     bz,
                     None,
                     None,
@@ -240,6 +383,62 @@ pub fn generate_barriers(
                 );
             }
         }
+    }
+}
+
+/// How much higher each post stands than its own ground: by one where the ground beside it is a
+/// block higher, evened out along the run so its top has neither notches nor single peaks.
+fn raised_posts(
+    editor: &WorldEditor,
+    buildings: &CoordinateBitmap,
+    run: &[Post],
+    bases: &[Option<i32>],
+) -> Vec<i32> {
+    let tops: Vec<Option<i32>> = run
+        .iter()
+        .zip(bases)
+        .map(|(p, &base)| {
+            let base = base?;
+            let higher = base == editor.get_absolute_y(p.x, 0, p.z)
+                && (-1..=1i32).any(|dx| {
+                    (-1..=1i32).any(|dz| {
+                        !buildings.contains(p.x + dx, p.z + dz)
+                            && editor.get_absolute_y(p.x + dx, 0, p.z + dz) == base + 1
+                    })
+                });
+            Some(base + i32::from(higher))
+        })
+        .collect();
+    let within = |tops: &[Option<i32>], reach: usize, highest: bool| -> Vec<Option<i32>> {
+        (0..tops.len())
+            .map(|i| {
+                let near = tops[i.saturating_sub(reach)..(i + reach + 1).min(tops.len())].iter();
+                tops[i]?;
+                if highest {
+                    near.flatten().max().copied()
+                } else {
+                    near.flatten().min().copied()
+                }
+            })
+            .collect()
+    };
+    let even = within(&within(&tops, 2, true), 4, false);
+    let even = within(&even, 2, true);
+    even.iter()
+        .zip(bases)
+        .map(|(&top, &base)| top.zip(base).map_or(0, |(t, b)| (t - b).clamp(0, 1)))
+        .collect()
+}
+
+/// The slab a knee-high wall of a material is drawn as.
+fn low_wall(material: Block) -> Block {
+    match material {
+        BRICK => BRICK_SLAB,
+        LIGHT_GRAY_CONCRETE => SMOOTH_STONE_SLAB,
+        COBBLESTONE | COBBLESTONE_WALL => COBBLESTONE_SLAB,
+        SANDSTONE_WALL => CUT_SANDSTONE_SLAB,
+        ANDESITE_WALL => ANDESITE_SLAB,
+        _ => STONE_BRICK_SLAB,
     }
 }
 
@@ -698,6 +897,8 @@ pub struct RoadClearance {
     wall_joints: FnvHashSet<u64>,
     /// Track at grade near town walls, with its bed.
     rails: FnvHashSet<(i32, i32)>,
+    /// The stretches of plain fences that stand in open country (`country_stretches`).
+    country: FnvHashSet<(u64, i32, i32)>,
     /// Corners of the whole world, which a tile's editor does not span.
     world: ((i32, i32), (i32, i32)),
 }
@@ -741,6 +942,20 @@ impl RoadSegment {
             .clamp(0.0, 1.0);
         (px - t * self.d.0).hypot(pz - t * self.d.1)
     }
+
+    /// Whether the way leads through a line heading `dir` at the cell, or ends on it.
+    fn leads_through(&self, x: f32, z: f32, dir: (f32, f32)) -> bool {
+        let (px, pz) = (x - self.a.0, z - self.a.1);
+        let len = self.d.0.hypot(self.d.1);
+        let t = (px * self.d.0 + pz * self.d.1) / (len * len);
+        let off = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            (t * self.d.1 - pz) * dir.0 - (t * self.d.0 - px) * dir.1
+        };
+        let past = (self.reach + 1.0) / len;
+        let (before, after) = (off(t - past), off(t + past));
+        before * after <= 0.0 || before.abs().min(after.abs()) <= 0.5
+    }
 }
 
 fn bucket(x: i32, z: i32) -> (i32, i32) {
@@ -773,6 +988,7 @@ impl RoadClearance {
             buckets: FnvHashMap::default(),
             wall_joints: FnvHashSet::default(),
             rails: FnvHashSet::default(),
+            country: FnvHashSet::default(),
             world: (editor.get_min_coords(), editor.get_max_coords()),
         };
         let ways = || {
@@ -905,6 +1121,22 @@ impl RoadClearance {
         index
     }
 
+    /// Reads the land the plain fences run through, as mapped within `clip`.
+    pub fn with_settings(
+        mut self,
+        elements: &[ProcessedElement],
+        editor: &WorldEditor,
+        clip: &XZBBox,
+    ) -> Self {
+        self.country = country_stretches(elements, editor, clip);
+        self
+    }
+
+    fn in_country(&self, way: u64, x: i32, z: i32) -> bool {
+        let key = (way, x.div_euclid(STRETCH), z.div_euclid(STRETCH));
+        self.country.contains(&key)
+    }
+
     fn on_road(&self, x: i32, z: i32) -> bool {
         self.roads.contains(x, z)
     }
@@ -951,6 +1183,19 @@ impl RoadClearance {
             .min_by(|a, b| a.distance(fx, fz).total_cmp(&b.distance(fx, fz)))
     }
 
+    /// Whether any path over the cell crosses a barrier heading `dir` there.
+    fn path_leads_through(&self, x: i32, z: i32, dir: (f32, f32)) -> bool {
+        let (fx, fz) = (x as f32, z as f32);
+        self.buckets.get(&bucket(x, z)).is_some_and(|list| {
+            list.iter().map(|&i| &self.segments[i as usize]).any(|s| {
+                let (ux, uz) = s.unit();
+                s.distance(fx, fz) <= s.reach
+                    && (dir.0 * ux + dir.1 * uz).abs() < ALONG_COS
+                    && s.leads_through(fx, fz, dir)
+            })
+        })
+    }
+
     /// Where a barrier cell heading `dir` goes. Beside a road it moves off the surface,
     /// away from the centreline; across one it leaves the road open unless the barrier
     /// is meant to stand on roads.
@@ -972,6 +1217,8 @@ impl RoadClearance {
         if (dir.0 * ux + dir.1 * uz).abs() < ALONG_COS {
             return match (crosses_roads, road.carriageway) {
                 (true, _) => Spot::Post(x, z),
+                // A path that stops short of the barrier opens no gap in it.
+                (_, false) if !self.path_leads_through(x, z, dir) => Spot::Post(x, z),
                 (false, true) => Spot::RoadGap,
                 (false, false) => Spot::PathGap,
             };
@@ -1007,6 +1254,170 @@ impl RoadClearance {
         let (ex, ez) = edge.map_or(last, |(_, c)| c);
         Spot::Post(ex, ez)
     }
+}
+
+/// Side of the squares of the world grid a fence takes its setting by.
+const STRETCH: i32 = 16;
+/// How far past its square a stretch reads its fence, and how far to either side of it.
+const STRETCH_MARGIN: i32 = 8;
+const SETTING_SIDE: f32 = 4.0;
+/// How far off a building makes unmapped green land town.
+const NEAR_BUILDINGS: [i32; 6] = [8, 24, 40, 56, 76, 96];
+/// One World areas share this much past their seams, so both read the same land for a stretch.
+const _: () = assert!(STRETCH + STRETCH_MARGIN + 4 <= crate::one_world::PIECE_HALO_BLOCKS);
+/// The buildings beyond are known as far as a piece's map data reaches.
+const _: () =
+    assert!(STRETCH + STRETCH_MARGIN + 4 + NEAR_BUILDINGS[5] <= crate::one_world::CLIP_PAD_BLOCKS);
+
+/// Ground whose fences are metal however green it is: parks, schools, works and installations.
+fn is_town(tags: &HashMap<String, String>) -> bool {
+    let is =
+        |key: &str, values: &[&str]| tags.get(key).is_some_and(|v| values.contains(&v.as_str()));
+    let court = is("leisure", &["pitch", "track"])
+        && !is("surface", &["sand"])
+        && super::sport_pitches::default_surface(tags) != Some(SAND);
+    court
+        || is(
+            "leisure",
+            &["park", "garden", "playground", "sports_centre", "stadium"],
+        )
+        || is(
+            "landuse",
+            &[
+                "industrial",
+                "commercial",
+                "retail",
+                "railway",
+                "construction",
+                "cemetery",
+                "education",
+                "military",
+            ],
+        )
+        || is(
+            "amenity",
+            &[
+                "school",
+                "kindergarten",
+                "university",
+                "college",
+                "hospital",
+                "prison",
+            ],
+        )
+        || is("power", &["substation", "plant", "generator"])
+        || is("aeroway", &["aerodrome", "heliport", "apron"])
+        || is("man_made", &["works", "wastewater_plant", "water_works"])
+        || tags.contains_key("military")
+}
+
+/// Open country, where a plain fence is wood.
+fn is_country(tags: &HashMap<String, String>) -> bool {
+    let is =
+        |key: &str, values: &[&str]| tags.get(key).is_some_and(|v| values.contains(&v.as_str()));
+    is("leisure", &["golf_course"])
+        || is(
+            "landuse",
+            &[
+                "farmland", "farmyard", "meadow", "orchard", "vineyard", "forest",
+            ],
+        )
+        || is(
+            "natural",
+            &[
+                "beach",
+                "dune",
+                "sand",
+                "heath",
+                "scrub",
+                "grassland",
+                "wood",
+                "wetland",
+            ],
+        )
+}
+
+/// The squares of the world grid in which most land beside a plain fence is open country.
+fn country_stretches(
+    elements: &[ProcessedElement],
+    editor: &WorldEditor,
+    clip: &XZBBox,
+) -> FnvHashSet<(u64, i32, i32)> {
+    use crate::element_processing::landuse::area_spans;
+    use crate::floodfill_cache::CoarseMask;
+    let plain: Vec<&ProcessedWay> = elements
+        .iter()
+        .filter_map(|e| match e {
+            ProcessedElement::Way(w) if plain_fence(&w.tags) => Some(w),
+            _ => None,
+        })
+        .collect();
+    if plain.is_empty() {
+        return FnvHashSet::default();
+    }
+    let mask = |pick: &dyn Fn(&HashMap<String, String>) -> bool| {
+        let mut mask = CoarseMask::new(clip);
+        area_spans(
+            elements,
+            clip,
+            |tags, _| pick(tags),
+            |x0, x1, z| mask.set_span(x0, x1, z),
+        );
+        mask
+    };
+    let town = mask(&is_town);
+    let country = mask(&is_country);
+    let homes = mask(&|tags| tags.get("landuse").is_some_and(|v| v == "residential"));
+    let rural = |x: i32, z: i32| {
+        use crate::land_cover::LC_BUILT_UP;
+        // What is mapped first; then green or bare land with no building about.
+        if town.contains(x, z) {
+            false
+        } else if country.contains(x, z) {
+            true
+        } else {
+            !homes.contains(x, z)
+                && !matches!(editor.cover_class(x, z), 0 | LC_BUILT_UP)
+                && !NEAR_BUILDINGS.iter().any(|r| {
+                    (-1..=1)
+                        .any(|a| (-1..=1).any(|b| editor.on_wall_footprint(x + a * r, z + b * r)))
+                })
+        }
+    };
+    let mut found = FnvHashSet::default();
+    for way in plain {
+        let trace = trace(way, 1.0, false);
+        let mut votes: FnvHashMap<(i32, i32), i32> = FnvHashMap::default();
+        for (&(x, z), &(dx, dz)) in trace.cells.iter().zip(&trace.dirs) {
+            // Every fourth cell, told by where it lies, so a clipped fence reads the same ones.
+            let along = if dx.abs() >= dz.abs() { x } else { z };
+            if along.rem_euclid(4) != 0 {
+                continue;
+            }
+            let vote: i32 = [-SETTING_SIDE, SETTING_SIDE]
+                .iter()
+                .map(|side| {
+                    let (sx, sz) = ((-dz * side) as i32, (dx * side) as i32);
+                    if rural(x + sx, z + sz) {
+                        1
+                    } else {
+                        -1
+                    }
+                })
+                .sum();
+            let squares = |v: i32| {
+                (v - STRETCH_MARGIN).div_euclid(STRETCH)..=(v + STRETCH_MARGIN).div_euclid(STRETCH)
+            };
+            for gx in squares(x) {
+                for gz in squares(z) {
+                    *votes.entry((gx, gz)).or_default() += vote;
+                }
+            }
+        }
+        let country = votes.into_iter().filter(|&(_, v)| v > 0);
+        found.extend(country.map(|((gx, gz), _)| (way.id, gx, gz)));
+    }
+    found
 }
 
 /// Y each barrier cell stands on: the deck along stretches that run on a bridge, the terrain
@@ -1085,7 +1496,7 @@ pub fn generate_barrier_nodes(
     };
     match node.tags.get("barrier").map(|s| s.as_str()) {
         Some("bollard") => {
-            place(editor, COBBLESTONE_WALL, 1);
+            place(editor, bollard_block(&node.tags), 1);
         }
         Some("block") => {
             place(editor, STONE, 1);
@@ -1101,14 +1512,12 @@ pub fn generate_barrier_nodes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coordinate_system::cartesian::XZBBox;
     use crate::element_processing::bridge_styles::BridgeOutlineIndex;
     use crate::element_processing::bridges::BridgeStructureMap;
     use crate::element_processing::building_test_support::{rect_way, tag_map, test_editor};
     use crate::element_processing::highways::build_highway_connectivity_map;
     use crate::element_processing::highways::collect_road_surface_coords;
     use crate::osm_parser::ProcessedWay;
-    use std::collections::HashMap;
 
     fn way(id: u64, tags: &[(&str, &str)], points: &[(i32, i32)]) -> ProcessedWay {
         ProcessedWay {
@@ -1180,6 +1589,17 @@ mod tests {
         building_cells: &[(i32, i32)],
         read: impl FnOnce(&WorldEditor, &RoadClearance) -> R,
     ) -> R {
+        render_on(size, elements, building_cells, |_| {}, read)
+    }
+
+    /// As `render_beside`, over ground that `prepare` has shaped.
+    fn render_on<R>(
+        size: f64,
+        elements: &[ProcessedElement],
+        building_cells: &[(i32, i32)],
+        prepare: impl FnOnce(&mut WorldEditor),
+        read: impl FnOnce(&WorldEditor, &RoadClearance) -> R,
+    ) -> R {
         let xzbbox = XZBBox::rect_from_xz_lengths(size, size).unwrap();
         let mut editor = test_editor(&xzbbox);
         let outlines = BridgeOutlineIndex::build(elements);
@@ -1203,11 +1623,13 @@ mod tests {
             1.0,
             Default::default(),
         ));
-        let clearance = RoadClearance::build(elements, &editor, 1.0, roads);
+        let clearance = RoadClearance::build(elements, &editor, 1.0, roads)
+            .with_settings(elements, &editor, &xzbbox);
         let mut buildings = CoordinateBitmap::new(&xzbbox);
         for &(x, z) in building_cells {
             buildings.set(x, z);
         }
+        prepare(&mut editor);
         for element in elements.iter().filter(|e| e.tags().contains_key("barrier")) {
             generate_barriers(&mut editor, element, &surface, &clearance, &buildings);
         }
@@ -1623,15 +2045,255 @@ mod tests {
     }
 
     #[test]
+    fn barriers_are_built_of_what_is_mapped() {
+        let block = |tags: &[(&str, &str)]| {
+            draw(tags, |e| {
+                e.get_block_absolute(15, e.get_absolute_y(15, 1, 5), 5)
+            })
+        };
+        assert_eq!(block(&[("barrier", "fence")]), Some(IRON_BARS));
+        for (key, value, want) in [
+            ("fence_type", "chain_link", IRON_BARS),
+            ("fence_type", "picket", OAK_FENCE),
+            ("material", "wood", OAK_FENCE),
+            ("material", "steel", IRON_BARS),
+            ("material", "stone", STONE_BRICK_WALL),
+        ] {
+            assert_eq!(block(&[("barrier", "fence"), (key, value)]), Some(want));
+        }
+        for (key, value, want) in [
+            ("wall", "brick", BRICK),
+            ("wall", "dry_stone", COBBLESTONE_WALL),
+            ("wall", "noise_barrier", LIGHT_GRAY_CONCRETE),
+            ("material", "sandstone", SANDSTONE_WALL),
+            ("material", "steel", LIGHT_GRAY_CONCRETE),
+            ("material", "wood", OAK_PLANKS),
+            ("height", "0.5", STONE_BRICK_SLAB),
+            ("height", "1.2", STONE_BRICK_WALL),
+        ] {
+            assert_eq!(block(&[("barrier", "wall"), (key, value)]), Some(want));
+        }
+    }
+
+    #[test]
+    fn a_mapped_material_keeps_the_form_of_its_kind() {
+        let material = |tags: &[(&str, &str)]| barrier_style(&tag_map(tags)).unwrap().material;
+        let steel = ("material", "steel");
+        let wood = ("material", "wood");
+        for tags in [
+            [
+                ("barrier", "fence"),
+                ("fence_type", "corrugated_metal"),
+                steel,
+            ],
+            [("barrier", "wall"), ("wall", "noise_barrier"), steel],
+        ] {
+            assert_eq!(material(&tags), LIGHT_GRAY_CONCRETE);
+        }
+        assert_eq!(material(&[("barrier", "log"), wood]), OAK_LOG);
+        assert_eq!(
+            material(&[("barrier", "yes"), ("material", "stone")]),
+            STONE_BRICK_WALL
+        );
+    }
+
+    #[test]
+    fn a_low_barrier_at_a_step_stands_up_from_the_higher_ground() {
+        let build = |tags: &[(&str, &str)]| {
+            let line = ProcessedElement::Way(way(1, tags, &[(20, 50), (80, 50)]));
+            let raise = |editor: &mut WorldEditor| {
+                for x in 0..100 {
+                    editor.register_road_surface_y(x, 51, 1);
+                }
+            };
+            render_on(100.0, &[line], &[], raise, |editor, _| {
+                [1, 2, 3].map(|y| editor.get_block_absolute(50, y, 50))
+            })
+        };
+        let wall = Some(COBBLESTONE_WALL);
+        let dry = [("barrier", "wall"), ("wall", "dry_stone")];
+        assert_eq!(build(&dry), [wall, wall, None]);
+        let knee = [("barrier", "wall"), ("height", "0.5")];
+        assert_eq!(
+            build(&knee),
+            [Some(STONE_BRICK_WALL), Some(STONE_BRICK_SLAB), None]
+        );
+        let bars = Some(IRON_BARS);
+        assert_eq!(build(&[("barrier", "fence")]), [bars, bars, None]);
+        // Its top is all that shows of a retaining wall.
+        let holds = [("barrier", "retaining_wall")];
+        assert_eq!(build(&holds), [Some(STONE_BRICK_WALL), None, None]);
+    }
+
+    #[test]
+    fn the_top_of_a_low_wall_has_neither_notches_nor_peaks() {
+        let line = ProcessedElement::Way(way(1, &[("barrier", "wall")], &[(20, 50), (80, 50)]));
+        let tops = |high: &dyn Fn(i32) -> bool| -> Vec<bool> {
+            let raise = |editor: &mut WorldEditor| {
+                for x in (0..100).filter(|&x| high(x)) {
+                    editor.register_road_surface_y(x, 52, 1);
+                    editor.register_road_surface_y(x, 51, 1);
+                }
+            };
+            render_on(
+                100.0,
+                std::slice::from_ref(&line),
+                &[],
+                raise,
+                |editor, _| {
+                    let height = |x: i32| {
+                        (1..6)
+                            .filter(|&y| editor.block_exists_absolute(x, y, 50))
+                            .count()
+                    };
+                    let own = height(22);
+                    (22..79).map(|x| height(x) != own).collect()
+                },
+            )
+        };
+        // Higher ground all along but for a notch, then level but for a single cell of it.
+        assert!(tops(&|x| !(49..=52).contains(&x)).iter().all(|&h| !h));
+        assert!(tops(&|x| x == 50).iter().all(|&h| !h));
+        let from_middle = tops(&|x| x >= 50);
+        assert!(!from_middle[10] && from_middle[40]);
+    }
+
+    #[test]
+    fn a_path_that_stops_short_of_a_wall_opens_no_gap() {
+        let wall = ProcessedElement::Way(way(1, &[("barrier", "wall")], &[(10, 50), (90, 50)]));
+        for (end, whole) in [(48, true), (49, true), (50, false), (70, false)] {
+            let path = way(2, &[("highway", "footway")], &[(50, 10), (50, end)]);
+            let elements = [wall.clone(), ProcessedElement::Way(path)];
+            render(100.0, &elements, |editor, _| {
+                assert_eq!(post(editor, 50, 50), whole, "path to {end}");
+                assert!(post(editor, 30, 50));
+            });
+        }
+        // A bend just short of the wall it then crosses.
+        let nodes = [(50, 10), (50, 49), (62, 59)];
+        let path = way(2, &[("highway", "footway")], &nodes);
+        let elements = [wall, ProcessedElement::Way(path)];
+        render(100.0, &elements, |editor, _| {
+            assert!(!post(editor, 49, 50) && !post(editor, 51, 50));
+        });
+    }
+
+    #[test]
+    fn a_wall_of_palings_is_a_fence() {
+        let tags = [
+            ("barrier", "wall"),
+            ("wall", "paling"),
+            ("material", "wood"),
+        ];
+        let style = barrier_style(&tag_map(&tags)).unwrap();
+        assert_eq!((style.material, style.height), (OAK_FENCE, 2));
+    }
+
+    #[test]
+    fn no_post_is_left_alone_between_two_roads() {
+        let r = reach("residential");
+        let between = 40 + r + 1;
+        let elements = [
+            road(1, "residential", 40),
+            road(2, "residential", between + r + 1),
+            fence(3, &[(50, 10), (50, 90)]),
+        ];
+        render(100.0, &elements, |editor, _| {
+            assert!(!post(editor, 50, between));
+            assert!(post(editor, 50, 20) && post(editor, 50, 80));
+        });
+    }
+
+    #[test]
+    fn a_plain_fence_is_wood_in_the_country_and_metal_in_town() {
+        let area = |id: u64, tags: &[(&str, &str)]| {
+            ProcessedElement::Way(rect_way(id, 10, 10, 90, 90, tags))
+        };
+        let line = fence(9, &[(20, 50), (80, 50)]);
+        let block = |areas: &[ProcessedElement]| {
+            let mut elements = areas.to_vec();
+            elements.push(line.clone());
+            render(100.0, &elements, |editor, _| {
+                assert!(!editor.block_exists_absolute(50, 2, 50), "one block high");
+                editor.get_block_absolute(50, 1, 50)
+            })
+        };
+        let meadow = area(1, &[("landuse", "meadow")]);
+        let homes = area(2, &[("landuse", "residential")]);
+        let park = area(3, &[("leisure", "park")]);
+        assert_eq!(block(&[]), Some(IRON_BARS));
+        assert_eq!(block(std::slice::from_ref(&homes)), Some(IRON_BARS));
+        assert_eq!(block(&[homes, meadow.clone()]), Some(SPRUCE_FENCE));
+        assert_eq!(block(&[park, meadow.clone()]), Some(IRON_BARS));
+
+        // An installation's own fence, and one round its ground, in the same meadow.
+        let own = barrier(
+            9,
+            &[("barrier", "fence"), ("power", "substation")],
+            &[(20, 50), (50, 50), (80, 50)],
+            0,
+            &[],
+        );
+        render(100.0, &[meadow.clone(), own], |editor, _| {
+            assert_eq!(editor.get_block_absolute(40, 2, 50), Some(IRON_BARS));
+        });
+        assert_eq!(
+            block(&[meadow.clone(), area(4, &[("power", "substation")])]),
+            Some(IRON_BARS)
+        );
+        let court = [("leisure", "pitch"), ("sport", "tennis")];
+        assert_eq!(block(&[meadow.clone(), area(5, &court)]), Some(IRON_BARS));
+        // Diagonals, along which x + z or x - z stays the same.
+        for ends in [[(20, 81), (81, 20)], [(20, 21), (80, 81)]] {
+            render(100.0, &[meadow.clone(), fence(9, &ends)], |editor, _| {
+                assert_eq!(editor.get_block_absolute(50, 1, 51), Some(SPRUCE_FENCE));
+            });
+        }
+        let sand = [("leisure", "pitch"), ("surface", "sand")];
+        assert_eq!(block(&[meadow, area(6, &sand)]), Some(SPRUCE_FENCE));
+    }
+
+    #[test]
+    fn a_fence_changes_where_the_land_does_the_same_from_either_side_of_a_seam() {
+        let area = |id: u64, x0: i32, x1: i32, tags: &[(&str, &str)]| {
+            ProcessedElement::Way(rect_way(id, x0, 10, x1, 90, tags))
+        };
+        let land = [
+            area(1, 0, 290, &[("leisure", "park")]),
+            area(2, 300, 700, &[("landuse", "farmland")]),
+        ];
+        // Both pieces see 128 blocks past the seam at x 256.
+        let piece = |x0: i32, x1: i32| {
+            let clip = XZBBox::rect_from_min_max(x0, 0, x1, 100).unwrap();
+            let editor = test_editor(&clip);
+            let mut elements = land.to_vec();
+            elements.push(fence(9, &[(x0, 50), (x1, 50)]));
+            country_stretches(&elements, &editor, &clip)
+        };
+        let (west, east) = (piece(0, 384), piece(128, 700));
+        for x in 224..=287 {
+            let key = (9, x / STRETCH, 50 / STRETCH);
+            assert_eq!(west.contains(&key), east.contains(&key), "x {x}");
+        }
+        assert!(!west.contains(&(9, 240 / STRETCH, 50 / STRETCH)));
+        assert!(west.contains(&(9, 336 / STRETCH, 50 / STRETCH)));
+    }
+
+    #[test]
     fn barriers_keep_their_height() {
         // Masonry over one block carries a coping slab.
-        assert_eq!(height(&[("barrier", "wall")]), 4);
+        assert_eq!(height(&[("barrier", "wall")]), 3);
+        assert_eq!(height(&[("barrier", "wall"), ("height", "3")]), 4);
         assert_eq!(height(&[("barrier", "fence"), ("fence_type", "wood")]), 2);
         assert_eq!(
             height(&[("barrier", "fence"), ("fence_type", "railing")]),
             1
         );
-        assert_eq!(height(&[("barrier", "fence"), ("height", "1")]), 1);
+        let chain = ("fence_type", "chain_link");
+        assert_eq!(height(&[("barrier", "fence"), chain]), 2);
+        assert_eq!(height(&[("barrier", "fence")]), 1);
+        assert_eq!(height(&[("barrier", "fence"), chain, ("height", "1")]), 1);
+        assert_eq!(height(&[("barrier", "fence"), ("height", "10 ft")]), 3);
         assert_eq!(height(&[("barrier", "retaining_wall")]), 1);
         assert_eq!(height(&[("barrier", "kerb")]), 0);
     }
@@ -1781,8 +2443,8 @@ mod tests {
     #[test]
     fn absurd_heights_fall_back_to_the_barrier_default() {
         for junk in ["inf", "1e10", "NaN", "-1e10"] {
-            assert_eq!(height(&[("barrier", "wall"), ("min_height", junk)]), 4);
-            assert_eq!(height(&[("barrier", "wall"), ("height", junk)]), 4);
+            assert_eq!(height(&[("barrier", "wall"), ("min_height", junk)]), 3);
+            assert_eq!(height(&[("barrier", "wall"), ("height", junk)]), 3);
         }
         let floating = [
             ("barrier", "wall"),
@@ -1794,6 +2456,6 @@ mod tests {
                 .filter(|&y| editor.block_exists_absolute(15, y, 5))
                 .count()
         });
-        assert_eq!(blocks, 4);
+        assert_eq!(blocks, 3);
     }
 }

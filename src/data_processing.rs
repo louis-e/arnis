@@ -788,6 +788,19 @@ fn process_element(
                 emergency::generate_emergency(editor, node, road_mask);
             } else if node.tags.contains_key("advertising") {
                 advertising::generate_advertising(editor, node, road_mask);
+            } else if node.tags.get("leisure").map(String::as_str) == Some("picnic_table") {
+                street_furniture::generate_picnic_table(
+                    editor,
+                    node,
+                    road_mask,
+                    building_footprints,
+                );
+            } else if node.tags.get("natural").map(String::as_str) == Some("shrub") {
+                if !editor.surface_is_sealed(node.x, node.z)
+                    && !building_footprints.contains(node.x, node.z)
+                {
+                    bush::place_bush(editor, node.x, node.z, bush::BushKind::Garden);
+                }
             } else if let Some(kind @ ("stone" | "rock")) =
                 node.tags.get("natural").map(String::as_str)
             {
@@ -1847,7 +1860,8 @@ pub fn generate_world_with_options(
         carriageway
     });
     let barrier_clearance =
-        barriers::RoadClearance::build(&elements, &editor, args.scale, Arc::clone(&road_mask));
+        barriers::RoadClearance::build(&elements, &editor, args.scale, Arc::clone(&road_mask))
+            .with_settings(&elements, &editor, &clip_bbox);
 
     // Roads plus every paved area footprint, resolved before anything is placed so
     // vegetation passes can tell a man-made surface from natural ground. With no
@@ -2850,6 +2864,12 @@ pub fn generate_world_with_options(
             let mut tile_rail_tunnel_points: Vec<railways::RailTunnelPoint> = Vec::new();
             let mut tile_tunnel_cells: Vec<highways::HighwayTunnelCell> = Vec::new();
 
+            highways::note_squares(
+                &mut tile_editor,
+                tile_assignments[tile_idx].iter().map(|&i| &elements[i]),
+                &flood_fill_cache,
+                args,
+            );
             for &elem_idx in &tile_assignments[tile_idx] {
                 let element = &elements[elem_idx];
                 let suppression_key = (element.kind(), element.id());
@@ -2930,6 +2950,7 @@ pub fn generate_world_with_options(
             );
             piste_index.place(&mut tile_editor);
             christmas_plan.render(&mut tile_editor);
+            railways::lay_ballast(&mut tile_editor, &building_footprints);
 
             // Per-tile ground + ore + ESA-water over strict bounds (parallel);
             // neighbour reads use the editor halo from intersection assignment.
@@ -3272,6 +3293,7 @@ pub fn generate_world_with_options(
         // final reader and evict only there; dropping the entry earlier makes
         // the remaining readers refill the same polygon.
         let mut last_fill_use: HashMap<u64, usize> = HashMap::new();
+        highways::note_squares(&mut editor, elements.iter(), &flood_fill_cache, args);
         for (index, element) in elements.iter().enumerate() {
             match element {
                 ProcessedElement::Way(way) => {
@@ -3420,6 +3442,7 @@ pub fn generate_world_with_options(
         stations.render(&mut editor, &mut station_voids, args.post_apocalyptic);
         piste_index.place(&mut editor);
         christmas_plan.render(&mut editor);
+        railways::lay_ballast(&mut editor, &building_footprints);
         bench.mark("elements_sequential");
     }
 

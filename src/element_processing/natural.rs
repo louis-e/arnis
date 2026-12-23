@@ -85,6 +85,7 @@ fn natural_area(
                 "bare_rock" | "rock" | "stone" => STONE,
                 "shingle" => GRAVEL,
                 "blockfield" => COBBLESTONE,
+                "scree" => GRAVEL,
                 "glacier" => PACKED_ICE,
                 "mud" | "wetland" => MUD,
                 "saddle" | "ridge" => STONE,
@@ -141,7 +142,14 @@ fn natural_area(
                                 ]),
                             )
                         {
-                            let b = if rock_variation {
+                            let b = if natural_type == "scree" {
+                                let climate = editor.local_climate(bx, bz);
+                                let climate = climate.unwrap_or_else(|| editor.climate());
+                                let rock =
+                                    Rock::at(climate, bx, bz, |sx, sz| editor.ecoregion(sx, sz));
+                                editor.mark_ground(crate::world_editor::GroundMark::Scree, bx, bz);
+                                scree_block(rock, bx, bz, editor.terrain_gradient(bx, bz))
+                            } else if rock_variation {
                                 vary_rock_block(block_type, bx, bz)
                             } else {
                                 block_type
@@ -221,6 +229,7 @@ fn natural_area(
                 // Scrub and grassland in dry country keep the region's own ground, not a lawn.
                 let dry_kind = matches!(natural_type.as_str(), "scrub" | "grassland" | "heath");
                 let bare_rock = matches!(natural_type.as_str(), "bare_rock" | "rock" | "stone");
+                let scree = natural_type == "scree";
 
                 let plants_here = piece_plants_at(args);
                 let woods_by_cell = woods_by_cell(args);
@@ -252,7 +261,7 @@ fn natural_area(
                                 | Climate::ColdSteppe
                         );
                     let dry_ground = dry_kind && climate.is_dry();
-                    let needs_rock = dry_ground || bare_rock || block_type == SAND;
+                    let needs_rock = dry_ground || bare_rock || scree || block_type == SAND;
                     // Per cell, so an area on the red earth border matches the ground beside it.
                     let rock = if needs_rock {
                         Rock::at(climate, x, z, |sx, sz| editor.ecoregion(sx, sz))
@@ -275,6 +284,9 @@ fn natural_area(
                             dry_ground_block(editor, climate, x, z, rock).unwrap_or(block_type)
                         } else if bare_rock {
                             rock.bare(x, z).0
+                        } else if scree {
+                            editor.mark_ground(crate::world_editor::GroundMark::Scree, x, z);
+                            scree_block(rock, x, z, editor.terrain_gradient(x, z))
                         } else if rock_variation {
                             vary_rock_block(block_type, x, z)
                         } else if let Some(floor) = wood_floor {
@@ -898,6 +910,39 @@ fn vary_rock_block(base: Block, x: i32, z: i32) -> Block {
     }
 }
 
+/// What `natural=scree` is laid in, grey or on red earth.
+pub(crate) const SCREE: &[Block] = &[GRAVEL, TUFF, RED_SAND, RED_SANDSTONE];
+
+/// Averaged noise over this is a streak: about a quarter of the ground.
+const SCREE_STREAK: f64 = 0.542;
+
+/// Loose rock debris: gravel with streaks of darker stone running down the slope, reddish on
+/// red earth. Noise averaged along the fall line comes out drawn out along it.
+fn scree_block(rock: Rock, x: i32, z: i32, (gx, gz): (f64, f64)) -> Block {
+    let len = gx.hypot(gz);
+    let (dx, dz) = if len > 0.05 {
+        (gx / len, gz / len)
+    } else {
+        (0.0, 0.0)
+    };
+    const HALF: i32 = 6;
+    const STEP: f64 = 1.5;
+    let sum: f64 = (-HALF..=HALF)
+        .map(|k| {
+            let s = f64::from(k) * STEP;
+            let (sx, sz) = ((dx * s).round() as i32, (dz * s).round() as i32);
+            crate::ground_generation::value_noise_salted(x + sx, z + sz, 2, 0x5C4E_E001)
+        })
+        .sum();
+    let streak = sum / f64::from(2 * HALF + 1) > SCREE_STREAK;
+    match (rock == Rock::Red, streak) {
+        (true, false) => RED_SAND,
+        (true, true) => RED_SANDSTONE,
+        (false, false) => GRAVEL,
+        (false, true) => TUFF,
+    }
+}
+
 /// A mapped glacier's ice at (x, z), blue where the terrain makes it so.
 fn glacier_block(editor: &WorldEditor, x: i32, z: i32) -> Block {
     let slope = editor.terrain_slope(x, z).unwrap_or(0);
@@ -1010,6 +1055,34 @@ mod tests {
             }
         }
         assert!(wet > 0 && dry > 0);
+    }
+
+    #[test]
+    fn the_outline_of_scree_is_laid_and_marked_like_the_rest() {
+        use crate::element_processing::building_test_support::{rect_way, test_editor};
+        use clap::Parser;
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
+        let scree = rect_way(1, 5, 5, 58, 58, &[("natural", "scree")]);
+        let element = ProcessedElement::Way(scree);
+        let fills = FloodFillCache::precompute(std::slice::from_ref(&element), None);
+        let none = BuildingFootprintBitmap::new(&bbox);
+        let mut editor = test_editor(&bbox);
+        let bridges = BridgeSurfaceMap::empty();
+        natural_area(&mut editor, &element, &args, &fills, &none, &bridges, None);
+        let marks = editor
+            .ground_marks(crate::world_editor::GroundMark::Scree)
+            .expect("scree is marked");
+        let mut streaks = 0;
+        for a in 5..=58 {
+            for (x, z) in [(a, 5), (a, 58), (5, a), (58, a)] {
+                let laid = scree_block(Rock::Grey, x, z, (0.0, 0.0));
+                assert!(editor.check_for_block(x, 0, z, Some(&[laid])), "{x} {z}");
+                assert!(marks.contains(x, z), "{x} {z}");
+                streaks += i32::from(laid == TUFF);
+            }
+        }
+        assert!(streaks > 0);
     }
 
     #[test]

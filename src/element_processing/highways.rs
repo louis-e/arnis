@@ -416,6 +416,16 @@ fn level_profile(smooth: &[f64], pins: &[Option<i32>]) -> Vec<i32> {
 /// consistently across the file.
 const DEFAULT_ROAD_MIX: &[Block] = &[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA];
 
+/// The small cut stones of `surface=sett`, darker than the ground of a town so the street stands
+/// out from it; rounded cobbles are cobblestone.
+const SETTS: &[Block] = &[COBBLED_DEEPSLATE];
+
+/// Setts over a whole square, where the dark ones of a street would weigh on the town.
+const SETT_SQUARE: &[Block] = &[STONE_BRICKS];
+
+/// What a street or square of setts or cobbles is laid in.
+pub(crate) const COBBLED: &[Block] = &[COBBLED_DEEPSLATE, STONE_BRICKS, COBBLESTONE];
+
 /// Bare earth for a road under construction, whatever its final surface.
 const CONSTRUCTION_BED: &[Block] = &[COARSE_DIRT, GRAVEL, DIRT];
 
@@ -474,7 +484,7 @@ const fn joined<const N: usize>(base: &[Block], extra: &[Block]) -> [Block; N] {
 }
 
 /// What a way no car drives, drawn in path asphalt, must not overwrite: the road list,
-/// another path's asphalt, and the grey of a pedestrian street, driveway, crossing or access
+/// another path's asphalt, and the grey of a driveway, crossing or access
 /// aisle, which wins over a path's asphalt whichever of the two is built first.
 const CAR_FREE_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 2 }>(
     ROAD_PROTECTED_SURFACES,
@@ -489,12 +499,13 @@ const WALKWAY_PROTECTED_SURFACES: &[Block] =
 
 /// What the parking rows of a road, outside its lanes, must not overwrite: the road list and
 /// the paving of a sidewalk or path mapped beside the road.
-const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 6 }>(
+const PARKING_ROW_PROTECTED_SURFACES: &[Block] = &joined::<{ ROAD_PROTECTED_SURFACES.len() + 7 }>(
     ROAD_PROTECTED_SURFACES,
     &[
         SMOOTH_STONE,
         ANDESITE,
         STONE_BRICKS,
+        COBBLED_DEEPSLATE,
         LIGHT_GRAY_CONCRETE_POWDER,
         GRAY_CONCRETE,
         POLISHED_ANDESITE,
@@ -530,7 +541,7 @@ const SIDEWALK_PROTECTED_SURFACES: &[Block] =
     );
 
 /// What a sidewalk drawn in path asphalt must not overwrite off the carriageway: the paved
-/// sidewalk's list and the grey of a driveway, crossing or pedestrian street, which wins
+/// sidewalk's list and the grey of a driveway or crossing, which wins
 /// over a path's asphalt whichever is built first.
 const ASPHALT_SIDEWALK_PROTECTED_SURFACES: &[Block] =
     &joined::<{ SIDEWALK_PROTECTED_SURFACES.len() + 1 }>(
@@ -560,11 +571,14 @@ pub(crate) fn surface_palette(
         return paving;
     }
     let surface = tags.get("surface").map(String::as_str);
+    if surface == Some("sett") {
+        return SETTS;
+    }
     if let Some(blocks) = surface.and_then(get_blocks_for_surface) {
         return blocks;
     }
     match highway_type {
-        "footway" | "pedestrian" | "steps" => &[GRAY_CONCRETE],
+        "footway" | "steps" => &[GRAY_CONCRETE],
         "path" | "bridleway" => &[DIRT_PATH],
         // Sand trap for runaway vehicles.
         "escape" => &[SAND],
@@ -579,7 +593,7 @@ pub(crate) fn surface_palette(
 pub(crate) const SIDEWALK_PAVING: &[Block] = &[LIGHT_GRAY_CONCRETE_POWDER, ANDESITE, SMOOTH_STONE];
 
 /// A cell of a way's surface; pavements take `pavement_block`, the rest the palette's scatter.
-fn paving_block(x: i32, z: i32, block_types: &[Block]) -> Block {
+pub(crate) fn paving_block(x: i32, z: i32, block_types: &[Block]) -> Block {
     if block_types == SIDEWALK_PAVING {
         crate::ground_generation::pavement_block(x, z)
     } else {
@@ -601,8 +615,8 @@ pub(crate) fn is_walkway(highway_type: &str) -> bool {
 }
 
 /// A way no car drives that keeps the surface of what it belongs to: a pedestrian street,
-/// often as wide as the road it replaced, its grey, a crossing the road's surface, and an
-/// access aisle the car park's. Each paves over a path's asphalt as a road does.
+/// often as wide as the road it replaced, its own, a crossing the road's, and an access aisle
+/// the car park's. Each paves over a path's asphalt as a road does.
 fn paves_like_road(highway_type: &str, tags: &HashMap<String, String>) -> bool {
     let tag = |k: &str| tags.get(k).map(String::as_str);
     highway_type == "pedestrian"
@@ -659,17 +673,44 @@ fn car_free_paving(highway_type: &str, tags: &HashMap<String, String>) -> Option
     })
 }
 
+/// Asphalt over the width of a street or square no car drives: grey like a path's, without its
+/// joints, which draw a grid over anything wide.
+const WIDE_ASPHALT: &[Block] = &[ANDESITE];
+
+/// Slabs over the width of a pedestrian street or square, where a sidewalk's mix looks patched.
+const WIDE_PAVING: &[Block] = &[SMOOTH_STONE];
+
+/// The paving of a square with a mapped surface.
+pub(crate) fn square_paving(surface: &str) -> Option<&'static [Block]> {
+    if surface == "sett" {
+        return Some(SETT_SQUARE);
+    }
+    match hard_surface(surface) {
+        Some(HardSurface::Paving) => Some(WIDE_PAVING),
+        Some(HardSurface::Asphalt) => Some(WIDE_ASPHALT),
+        None => get_blocks_for_surface(surface),
+    }
+}
+
 /// A hard-surfaced footway, pedestrian street or square never takes the road's asphalt mix,
-/// or it reads as part of the road: paving is light grey, asphalt a darker grey.
+/// or it reads as part of the road: paving is light grey, setts are small stones, asphalt is a
+/// plain grey.
 fn pedestrian_paving(tags: &HashMap<String, String>) -> Option<&'static [Block]> {
     if !is_pedestrian_way_tags(tags) {
         return None;
     }
-    // A sidewalk with no surface tagged is paved, as nearly all are, not the grey concrete
-    // close to the road's asphalt beside it.
-    let surface = match tags.get("surface") {
-        Some(surface) => surface.as_str(),
-        None if tags.get("footway").map(String::as_str) == Some("sidewalk") => "paved",
+    let tag = |k: &str| tags.get(k).map(String::as_str);
+    let street = tag("highway") == Some("pedestrian");
+    let area = tag("area") == Some("yes");
+    // A sidewalk or pedestrian street with no surface tagged is paved, as nearly all are.
+    let surface = match tag("surface") {
+        Some("sett") if street && !area => return Some(SETTS),
+        Some(surface) if street || area => {
+            return square_paving(surface).or(street.then_some(WIDE_PAVING))
+        }
+        Some(surface) => surface,
+        None if street => return Some(WIDE_PAVING),
+        None if tag("footway") == Some("sidewalk") => "paved",
         None => return None,
     };
     Some(match hard_surface(surface)? {
@@ -701,6 +742,29 @@ pub struct HighwayConnectivityMap {
     reach: FnvHashMap<u64, i32>,
     /// In One World, the area being built, whose roads the next area's meet at the edge.
     area: Option<XZBBox>,
+    /// The streets laid in setts or cobbles, by the points they pass, packed with `pack_xz`.
+    setts: FnvHashMap<u64, Vec<usize>>,
+    sett_streets: Vec<SettStreet>,
+}
+
+/// A street of setts: its centreline, how far its stamp reaches and its road class.
+struct SettStreet {
+    line: Vec<(f32, f32)>,
+    reach: f32,
+    rank: u8,
+}
+
+impl SettStreet {
+    fn covers(&self, x: i32, z: i32) -> bool {
+        let (px, pz) = (x as f32, z as f32);
+        self.line.windows(2).any(|w| {
+            let ((ax, az), (bx, bz)) = (w[0], w[1]);
+            let (dx, dz) = (bx - ax, bz - az);
+            let len_sq = (dx * dx + dz * dz).max(f32::EPSILON);
+            let t = (((px - ax) * dx + (pz - az) * dz) / len_sq).clamp(0.0, 1.0);
+            (px - ax - t * dx).hypot(pz - az - t * dz) <= self.reach
+        })
+    }
 }
 
 impl HighwayConnectivityMap {
@@ -722,12 +786,62 @@ impl HighwayConnectivityMap {
     /// keeps the junction's level out to its edge.
     pub fn with_junction_reach(mut self, elements: &[ProcessedElement], scale: f64) -> Self {
         self.reach = junction_reaches(elements, scale);
+        for element in elements {
+            let ProcessedElement::Way(way) = element else {
+                continue;
+            };
+            let Some(rank) = sett_street_rank(way) else {
+                continue;
+            };
+            let highway = way.tags.get("highway").map_or("", String::as_str);
+            for n in &way.nodes {
+                let at = self.setts.entry(pack_xz(n.x, n.z)).or_default();
+                at.push(self.sett_streets.len());
+            }
+            self.sett_streets.push(SettStreet {
+                line: way.nodes.iter().map(|n| (n.x as f32, n.z as f32)).collect(),
+                reach: stamp_radius(highway_lane_range(highway, &way.tags, scale)),
+                rank,
+            });
+        }
         self
+    }
+
+    /// The streets of setts an asphalt road gives way to: a greater one it meets, or one of its
+    /// own class it ends on.
+    fn setts_met(&self, way: &ProcessedWay, highway_type: &str) -> Vec<&SettStreet> {
+        if self.sett_streets.is_empty() {
+            return Vec::new();
+        }
+        let rank = road_markings::road_class(highway_type).map_or(0, |(rank, _)| rank);
+        let last = way.nodes.len().saturating_sub(1);
+        let mut met: Vec<usize> = Vec::new();
+        for (i, n) in way.nodes.iter().enumerate() {
+            let ends = i == 0 || i == last;
+            for &s in self.setts.get(&pack_xz(n.x, n.z)).into_iter().flatten() {
+                let street = self.sett_streets[s].rank;
+                if (street > rank || ends && street == rank) && !met.contains(&s) {
+                    met.push(s);
+                }
+            }
+        }
+        met.into_iter().map(|s| &self.sett_streets[s]).collect()
     }
 
     fn junction_reach(&self, x: i32, z: i32) -> i32 {
         self.reach.get(&pack_xz(x, z)).copied().unwrap_or(0)
     }
+}
+
+/// The road class of a street at grade laid in setts or cobbles; None for any other way.
+fn sett_street_rank(way: &ProcessedWay) -> Option<u8> {
+    let highway = surface_highway_type(way).filter(|h| is_carriageway(h))?;
+    let cobbled = surface_palette(highway, &way.tags);
+    let laid = cobbled == SETTS || cobbled == [COBBLESTONE];
+    if !laid || is_bridge_way(way) || below_street_level(&way.tags) {
+        return None;
+    }
+    road_markings::road_class(highway).map(|(rank, _)| rank)
 }
 
 /// How far the widest road reaches at each junction of three or more carriageway arms; a
@@ -1791,6 +1905,36 @@ pub fn generate_highway_tunnel_shell(
     true
 }
 
+/// Notes the squares among `elements` before anything is laid, so the footways routed over one
+/// leave it whole whichever is built first.
+pub fn note_squares<'a>(
+    editor: &mut WorldEditor,
+    elements: impl Iterator<Item = &'a ProcessedElement>,
+    flood_fill_cache: &FloodFillCache,
+    args: &Args,
+) {
+    for element in elements {
+        let ProcessedElement::Way(way) = element else {
+            continue;
+        };
+        let tag = |k: &str| way.tags.get(k).map(String::as_str);
+        if !matches!(tag("highway"), Some("pedestrian" | "footway"))
+            || tag("area") != Some("yes")
+            || area_under_ground(&way.tags)
+        {
+            continue;
+        }
+        for &(x, z) in flood_fill_cache
+            .get_or_compute(way, args.timeout.as_ref())
+            .iter()
+        {
+            if !editor.nested_area_owns(x, z) {
+                editor.register_pedestrian(x, z);
+            }
+        }
+    }
+}
+
 /// Unit step pointing from `inner` away from `from`, i.e. out of the bore.
 pub(crate) fn step_towards(from: (i32, i32), inner: (i32, i32)) -> (i32, i32) {
     ((from.0 - inner.0).signum(), (from.1 - inner.1).signum())
@@ -1908,6 +2052,7 @@ pub(crate) const TUNNEL_CARVE: &[Block] = &[
     GRAVEL,
     ANDESITE,
     COBBLESTONE,
+    COBBLED_DEEPSLATE,
     TUFF,
     DEEPSLATE,
     SNOW_BLOCK,
@@ -2202,8 +2347,7 @@ pub fn build_highway_connectivity_map(elements: &[ProcessedElement]) -> HighwayC
     HighwayConnectivityMap {
         ends,
         shared,
-        reach: FnvHashMap::default(),
-        area: None,
+        ..Default::default()
     }
 }
 
@@ -2435,7 +2579,6 @@ fn generate_highways_internal(
 
             // Fill the area using flood fill cache
             let filled_area = flood_fill_cache.get_or_compute(way, args.timeout.as_ref());
-
             for &(x, z) in filled_area.iter() {
                 if !editor.nested_area_owns(x, z) {
                     let block = if paving == SIDEWALK_PAVING {
@@ -2531,6 +2674,17 @@ fn generate_highways_internal(
                 way.tags.get("footway").map(String::as_str),
                 Some("sidewalk" | "crossing")
             );
+
+            // A red cycle path keeps its colour over a pedestrian street.
+            let walks_over = is_walkway(highway_type)
+                && highway_type != "pedestrian"
+                && !(highway_type == "cycleway" && cycleway_palette(&way.tags).is_some());
+            // The street of setts a lesser road ends on or crosses keeps them to its kerb.
+            let setts_met = if is_carriageway(highway_type) && block_types == DEFAULT_ROAD_MIX {
+                highway_connectivity.setts_met(way, highway_type)
+            } else {
+                Vec::new()
+            };
 
             // Canonical width (shared with prescan/bridge consumers).
             let block_range = highway_block_range(highway_type, &way.tags, scale_factor);
@@ -2710,6 +2864,7 @@ fn generate_highways_internal(
             };
             let bridge_paint = bridge_cable_span.map(|s| s.paint);
 
+            let on_ground = !is_bridge_member && !is_bridge_ramp && layer_value == 0;
             let is_short_isolated_elevated = !is_bridge_member
                 && !is_bridge_ramp
                 && needs_start_slope
@@ -3116,6 +3271,19 @@ fn generate_highways_internal(
                                         race_paint.and_then(|p| p.at(race_deck, set_x, set_z));
                                     let on_street = editor.on_carriageway(set_x, set_z)
                                         || editor.on_sunk_street(set_x, set_z);
+                                    // A footway over a pedestrian street leaves its paving
+                                    // whole, whichever is built first.
+                                    if on_ground {
+                                        if walks_over && editor.on_pedestrian_street(set_x, set_z) {
+                                            continue;
+                                        }
+                                        if highway_type == "pedestrian" {
+                                            editor.register_pedestrian(set_x, set_z);
+                                        }
+                                        if setts_met.iter().any(|s| s.covers(set_x, set_z)) {
+                                            continue;
+                                        }
+                                    }
                                     let palette = if paved_ends && !on_street {
                                         SIDEWALK_PAVING
                                     } else {
@@ -3134,6 +3302,22 @@ fn generate_highways_internal(
                                         PARKING_ROW_PROTECTED_SURFACES
                                     } else if is_sidewalk && !editor.on_carriageway(set_x, set_z) {
                                         sidewalk_protect
+                                    } else if walks_over
+                                        && on_street
+                                        && editor.check_for_block_absolute(
+                                            set_x,
+                                            if use_absolute_y {
+                                                cell_y
+                                            } else {
+                                                editor.get_absolute_y(set_x, cell_y, set_z)
+                                            },
+                                            set_z,
+                                            Some(COBBLED),
+                                            None,
+                                        )
+                                    {
+                                        // A cobbled street keeps its setts under a crossing.
+                                        COBBLED
                                     } else {
                                         surface_protect
                                     };
@@ -3158,6 +3342,13 @@ fn generate_highways_internal(
                                     }
                                     if !strip.is_empty() {
                                         levels.insert((set_x, set_z), (cell_y, use_absolute_y));
+                                    }
+                                    if parking_row
+                                        && on_ground
+                                        && COBBLED.contains(&effective_block)
+                                        && !editor.on_mapped_path(set_x, set_z)
+                                    {
+                                        editor.register_sett_row(set_x, set_z);
                                     }
                                     if crossing_way {
                                         editor.mark_crossing(set_x, set_z);
@@ -4275,6 +4466,13 @@ pub(crate) fn lane_marking_count(highway_type: &str, tags: &HashMap<String, Stri
     }
     let painted = tags.get("lane_markings").map(String::as_str);
     if painted == Some("no") || (highway_type == "raceway" && painted != Some("yes")) {
+        return 1;
+    }
+    // Setts are hardly ever painted.
+    let setts = tags
+        .get("surface")
+        .is_some_and(|s| matches!(s.as_str(), "sett" | "cobblestone" | "unhewn_cobblestone"));
+    if setts && painted != Some("yes") {
         return 1;
     }
     let lanes = tags
@@ -6975,11 +7173,16 @@ mod tests {
                 &[("footway", "sidewalk"), ("surface", "asphalt")][..],
                 &[POLISHED_ANDESITE][..],
             ),
-            // A pedestrian street keeps its grey: some are a former road's whole width.
-            ("pedestrian", &[("surface", "asphalt")], &[GRAY_CONCRETE]),
-            ("pedestrian", &[], &[GRAY_CONCRETE]),
+            ("pedestrian", &[("surface", "asphalt")], WIDE_ASPHALT),
+            ("pedestrian", &[("surface", "granite")], WIDE_PAVING),
+            ("pedestrian", &[("surface", "paving_stones")], WIDE_PAVING),
+            ("pedestrian", &[("surface", "gravel")], &[GRAVEL]),
+            ("pedestrian", &[], WIDE_PAVING),
+            ("residential", &[("surface", "sett")], SETTS),
+            ("residential", &[("surface", "cobblestone")], &[COBBLESTONE]),
             ("footway", &[("surface", "paved")], SIDEWALK_PAVING),
-            ("pedestrian", &[("surface", "sett")], SIDEWALK_PAVING),
+            ("pedestrian", &[("surface", "sett")], SETTS),
+            ("footway", &[("surface", "sett")], SIDEWALK_PAVING),
             // A footway or steps with no surface tagged are asphalt, as a park's paths are.
             ("footway", &[], &[POLISHED_ANDESITE]),
             ("steps", &[], &[POLISHED_ANDESITE]),
@@ -7001,7 +7204,14 @@ mod tests {
             ("area", "yes"),
             ("surface", "paving_stones"),
         ]);
-        assert_eq!(pedestrian_paving(&square), Some(SIDEWALK_PAVING));
+        assert_eq!(pedestrian_paving(&square), Some(WIDE_PAVING));
+        // Setts are dark on a street and light over a square.
+        let square = tags(&[
+            ("highway", "pedestrian"),
+            ("area", "yes"),
+            ("surface", "sett"),
+        ]);
+        assert_eq!(pedestrian_paving(&square), Some(SETT_SQUARE));
     }
 
     #[test]
@@ -7112,6 +7322,139 @@ mod tests {
             ("steps", &[]),
         ] {
             assert!(!paves_like_road(highway, &tags(kv)), "{highway} {kv:?}");
+        }
+    }
+
+    /// A 100 m square of ground with the ways laid in their order.
+    fn lay_in_order<'a>(xzbbox: &'a XZBBox, elements: &[ProcessedElement]) -> WorldEditor<'a> {
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
+        let fills = FloodFillCache::precompute(elements, None);
+        let mut editor = test_editor(xzbbox);
+        let links = build_highway_connectivity_map(elements).with_junction_reach(elements, 1.0);
+        let outlines = crate::element_processing::bridge_styles::BridgeOutlineIndex::build(&[]);
+        let structures = BridgeStructureMap::build(&[], &editor, &links, &outlines, 1.0);
+        let surface = BridgeSurfaceMap::build(&[], &structures, 1.0);
+        let empty = CoordinateBitmap::new_empty();
+        note_squares(&mut editor, elements.iter(), &fills, &args);
+        for element in elements {
+            generate_highways(
+                &mut editor,
+                element,
+                &args,
+                &links,
+                &fills,
+                &empty,
+                &structures,
+                &surface,
+                &TunnelInternalEndpoints::default(),
+                &TunnelPortalMap::default(),
+                &empty,
+                &mut Vec::new(),
+                &RoadMarkingIndex::default(),
+                &empty,
+            );
+        }
+        editor
+    }
+
+    fn retagged(mut way: ProcessedWay, kv: &[(&str, &str)]) -> ProcessedElement {
+        way.tags = kv
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        ProcessedElement::Way(way)
+    }
+
+    #[test]
+    fn what_crosses_a_pedestrian_street_or_square_comes_out_the_same_in_either_order() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let sett = [("highway", "pedestrian"), ("surface", "sett")];
+        let street = retagged(way_along(1, (10, 50), (90, 50), &[]), &sett);
+        let mut square = way_along(2, (30, 30), (70, 30), &[]);
+        square.nodes = [(30, 30), (70, 30), (70, 70), (30, 70), (30, 30)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: 100 + i as u64 % 4,
+                tags: Default::default(),
+                x,
+                z,
+            })
+            .collect();
+        let square = retagged(square, &[sett[0], sett[1], ("area", "yes")]);
+        let red = crate::element_processing::surfaces::CYCLEWAY_MIX;
+        for (crossing, off, on) in [
+            (
+                &[("highway", "footway"), ("surface", "asphalt")][..],
+                PATH_ASPHALT,
+                None,
+            ),
+            (
+                &[("highway", "footway"), ("surface", "paving_stones")],
+                SIDEWALK_PAVING,
+                None,
+            ),
+            (&[("highway", "cycleway")], red, Some(red)),
+        ] {
+            let crossing = retagged(way_along(3, (50, 10), (50, 90), &[]), crossing);
+            for (wide, setts) in [(&street, SETTS), (&square, SETT_SQUARE)] {
+                let on = on.unwrap_or(setts);
+                for order in [[wide, &crossing], [&crossing, wide]] {
+                    let editor = lay_in_order(&xzbbox, &order.map(Clone::clone));
+                    assert!(editor.check_for_block(50, 0, 50, Some(on)), "{on:?}");
+                    assert!(editor.check_for_block(50, 0, 15, Some(off)), "{off:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_parking_row_leaves_the_setts_of_a_street_beside_it() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let sett = [("highway", "pedestrian"), ("surface", "sett")];
+        let walk = retagged(way_along(1, (10, 50), (90, 50), &[]), &sett);
+        let parked = [
+            ("highway", "residential"),
+            ("parking:both", "lane"),
+            ("parking:both:orientation", "perpendicular"),
+        ];
+        let road = |z: i32| retagged(way_along(2, (10, z), (90, z), &[]), &parked);
+        let edge = 50 + highway_block_range("pedestrian", walk.tags(), 1.0);
+        // Its lanes end short of the walk, its parking row does not.
+        let road = road(edge + highway_lane_range("residential", road(0).tags(), 1.0) + 2);
+        let alone = lay_in_order(&xzbbox, std::slice::from_ref(&road));
+        assert!(alone.check_for_block(50, 0, edge, Some(DEFAULT_ROAD_MIX)));
+        let both = lay_in_order(&xzbbox, &[walk, road]);
+        assert!(both.check_for_block(50, 0, edge, Some(SETTS)));
+    }
+
+    #[test]
+    fn an_asphalt_side_street_stops_at_a_street_of_setts_but_not_at_a_lesser_one() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let lay = |main: &str, side: &str, swap: bool| {
+            let mut sett = way_along(1, (10, 50), (50, 50), &[]);
+            let mut beyond = sett.nodes[1].clone();
+            (beyond.id, beyond.x) = (99, 90);
+            sett.nodes.push(beyond);
+            let mut asphalt = way_along(2, (50, 50), (50, 90), &[]);
+            asphalt.nodes[0].id = sett.nodes[1].id;
+            let mut ways = [
+                retagged(sett, &[("highway", main), ("surface", "sett")]),
+                retagged(asphalt, &[("highway", side)]),
+            ];
+            if swap {
+                ways.reverse();
+            }
+            lay_in_order(&xzbbox, &ways)
+        };
+        for swap in [false, true] {
+            let e = lay("residential", "service", swap);
+            assert!(e.check_for_block(50, 0, 51, Some(SETTS)), "swap {swap}");
+            assert!(e.check_for_block(50, 0, 70, Some(DEFAULT_ROAD_MIX)));
+            let e = lay("residential", "residential", swap);
+            assert!(e.check_for_block(50, 0, 51, Some(SETTS)), "swap {swap}");
+            let e = lay("residential", "primary", swap);
+            assert!(!e.check_for_block(52, 0, 51, Some(SETTS)));
         }
     }
 
