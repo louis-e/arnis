@@ -3296,6 +3296,51 @@ fn fit_geometry(
     (ground_level, scaled_range)
 }
 
+/// An area's relief over `low_m`, the metre its base level stands for.
+struct Relief {
+    low_m: f64,
+    range_m: f64,
+    blocks: f64,
+    base: i32,
+}
+
+/// Counts the relief from the whole block under `lo`, so a place rounds alike in every area
+/// that holds it; from `lo` itself where that would leave no room at full height.
+fn fit_relief(
+    lo: f64,
+    hi: f64,
+    scale: f64,
+    ceiling: i32,
+    ground_level: i32,
+    min_ground_level: i32,
+    disable_height_limit: bool,
+) -> Relief {
+    let from = |low_m: f64| {
+        let range_m = hi - low_m;
+        let (base, blocks) = fit_geometry(
+            range_m,
+            scale,
+            ceiling,
+            ground_level,
+            min_ground_level,
+            disable_height_limit,
+        );
+        Relief {
+            low_m,
+            range_m,
+            blocks,
+            base,
+        }
+    };
+    if lo < hi {
+        let whole = from((lo * scale).floor() / scale);
+        if whole.blocks >= whole.range_m * scale {
+            return whole;
+        }
+    }
+    from(lo)
+}
+
 /// Blocks `FitWithHeadroom` lifts the terrain by, leaving room below for lower neighbours.
 fn headroom_margin(ceiling: i32, ground_level: i32, scaled_range: f64) -> f64 {
     let free = (ceiling - ground_level) as f64 - scaled_range;
@@ -3330,29 +3375,33 @@ pub(crate) fn top_reserve_for(
     if lo > hi {
         return 0;
     }
-    let range = hi - lo;
     let ceiling = terrain_ceiling(disable_height_limit, extended_max_y);
     let limit = (ceiling + TERRAIN_HEIGHT_BUFFER - 2) as f64;
     let model_top = |reserve: i32| {
         let top = ceiling - reserve;
-        let (base, scaled) = fit_geometry(
-            range,
+        let fit = fit_relief(
+            lo,
+            hi,
             scale,
             top,
             ground_level,
             min_ground_level,
             disable_height_limit,
         );
-        let bpm = if range > 0.0 { scaled / range } else { 0.0 };
+        let bpm = if fit.range_m > 0.0 {
+            fit.blocks / fit.range_m
+        } else {
+            0.0
+        };
         let lift = if headroom {
-            headroom_margin(top, base, scaled)
+            headroom_margin(top, fit.base, fit.blocks)
         } else {
             0.0
         };
         models
             .iter()
             .map(|&(ground_m, height_m)| {
-                base as f64 + lift + (ground_m - lo) * bpm + height_m * model_scale
+                fit.base as f64 + lift + (ground_m - fit.low_m) * bpm + height_m * model_scale
             })
             .fold(f64::MIN, f64::max)
     };
@@ -3405,13 +3454,14 @@ pub(crate) fn vanilla_overflow(
             room.max(0)
         ));
     }
-    // Uncompressed, the fit puts every cell at the base plus its height above the lowest.
+    // Uncompressed, the fit puts every cell at the base plus its height above `low_m`.
+    let low_m = fit_relief(lo, hi, scale, ceiling, ground_level, ground_level, false).low_m;
     let limit = (MAX_Y - 2) as f64;
     let top = tops
         .iter()
         .map(|&(ground_m, height_m)| {
             let lift = if range > 0.0 {
-                (ground_m - lo) * scale
+                (ground_m - low_m) * scale
             } else {
                 0.0
             };
@@ -3455,7 +3505,7 @@ fn derive_affine(
             |(lo1, hi1), (lo2, hi2)| (lo1.min(lo2), hi1.max(hi2)),
         );
 
-    let (min_height, height_range) =
+    let (min_height, max_height) =
         if !min_height.is_finite() || !max_height.is_finite() || min_height >= max_height {
             // Zero-relief/degenerate: keep the real min height (the snow line
             // needs it) but flatten the range so every cell maps to ground_level.
@@ -3466,21 +3516,27 @@ fn derive_affine(
             } else {
                 0.0
             };
-            (real_min, 0.0_f64)
+            (real_min, real_min)
         } else {
-            (min_height, max_height - min_height)
+            (min_height, max_height)
         };
 
-    let ideal_scaled_range: f64 = height_range * scale;
     let ceiling = terrain_ceiling(disable_height_limit, extended_max_y) - top_reserve;
-    let (ground_level, scaled_range) = fit_geometry(
-        height_range,
+    let Relief {
+        low_m,
+        range_m: height_range,
+        blocks: scaled_range,
+        base: ground_level,
+    } = fit_relief(
+        min_height,
+        max_height,
         scale,
         ceiling,
         ground_level,
         min_ground_level,
         disable_height_limit,
     );
+    let ideal_scaled_range: f64 = height_range * scale;
     let available_y_range: f64 = (ceiling - ground_level) as f64;
     if ideal_scaled_range <= available_y_range {
         eprintln!(
@@ -3504,7 +3560,7 @@ fn derive_affine(
     };
     (
         ElevationAffine {
-            min_height_m: min_height,
+            min_height_m: low_m,
             blocks_per_meter,
             ground_level,
             soft_top: None,
@@ -3522,7 +3578,7 @@ struct FitRange {
     scaled_range: f64,
 }
 
-/// Kept in its original arithmetic so default worlds round exactly as before.
+/// Kept in its original arithmetic so compressed worlds round exactly as before.
 fn apply_fit(heights: &mut [Vec<f64>], affine: &ElevationAffine, fit: FitRange, upper_clamp: f64) {
     let base = affine.ground_level as f64;
     heights.par_iter_mut().for_each(|row| {
@@ -5026,14 +5082,15 @@ mod affine_policy_tests {
     }
 
     #[test]
-    fn the_default_mapping_is_bit_identical_to_the_legacy_one() {
-        let grid: Vec<Vec<f64>> = (0..64)
+    fn from_a_whole_lowest_metre_the_mapping_is_bit_identical_to_the_legacy_one() {
+        let mut grid: Vec<Vec<f64>> = (0..64)
             .map(|z| {
                 (0..64)
                     .map(|x| 412.37 + (x as f64 * 0.731).sin() * 9.13 + z as f64 * 0.217)
                     .collect()
             })
             .collect();
+        grid[0][0] = 403.0;
         let (mc, _) = scale_to_minecraft_with(&grid, 1.0, -62, -62, false, 0, AffinePolicy::Fit);
         let upper = (MAX_Y - TERRAIN_HEIGHT_BUFFER) as f64;
         let want = legacy(&grid, -62, upper);
@@ -5061,6 +5118,57 @@ mod affine_policy_tests {
         assert_eq!(affine.min_height_m, 500.0);
         assert_eq!(affine.blocks_per_meter, 1.0);
         assert_eq!(affine.ground_level, -62);
+    }
+
+    /// Whole-block level of each of `places` in an area whose lowest cell is `lowest` metres.
+    fn levels(lowest: f64, places: &[f64], scale: f64, ground_level: i32, tall: bool) -> Vec<i32> {
+        let grid = vec![[&[lowest], places].concat()];
+        let floor = if tall { -2030 } else { ground_level };
+        let (mc, _) = scale_to_minecraft_with(
+            &grid,
+            scale,
+            ground_level,
+            floor,
+            tall,
+            2031,
+            AffinePolicy::Fit,
+        );
+        mc[0][1..].iter().map(|y| y.round() as i32).collect()
+    }
+
+    fn steps(levels: &[i32]) -> Vec<i32> {
+        levels.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    #[test]
+    fn neighbours_keep_their_block_steps_whatever_the_areas_lowest_point() {
+        let places: Vec<f64> = (0..200).map(|i| 31.013 + f64::from(i) * 0.37).collect();
+        // One block a metre, two scales with a fraction, and a relief the base sinks for.
+        for (scale, tall, deep) in [
+            (1.0, false, 0.0),
+            (1.5, false, 0.0),
+            (0.7, false, 0.0),
+            (1.0, true, 2500.0),
+        ] {
+            let of = |lowest: f64| steps(&levels(lowest - deep, &places, scale, -62, tall));
+            let want = of(30.0);
+            for lowest in [30.31, 29.5, 28.77, 12.96, -3.4] {
+                assert_eq!(of(lowest), want, "scale {scale}, lowest {lowest} m");
+            }
+        }
+    }
+
+    #[test]
+    fn compressed_terrain_still_counts_from_its_lowest_point() {
+        // The first fits at full height, but not with the part of a block below it.
+        for (hi, top) in [(100.6 + 365.9, 303.9), (5000.0, 304.0)] {
+            let grid = vec![vec![100.6, 300.0, hi]];
+            let (mc, affine) =
+                scale_to_minecraft_with(&grid, 1.0, -62, -62, false, 0, AffinePolicy::Fit);
+            assert_eq!(affine.min_height_m, 100.6);
+            assert_eq!(mc[0][0], -62.0);
+            assert!((mc[0][2] - top).abs() < 1e-9, "{}", mc[0][2]);
+        }
     }
 
     #[test]
@@ -5213,14 +5321,18 @@ mod vanilla_fit_tests {
     /// No overflow exactly when the vanilla fit keeps every metre: no reserve, no compression.
     #[test]
     fn agrees_with_the_vanilla_fit() {
-        for hi in [100.0, 365.0, 366.0, 367.0, 800.0] {
+        for (lo, hi) in [100.0, 365.0, 365.5, 366.0, 367.0, 800.0]
+            .into_iter()
+            .flat_map(|range| [0.0, 0.7].map(|lo| (lo, lo + range)))
+        {
             for model in [
                 None,
-                Some((0.0, 50.0)),
+                Some((lo, 50.0)),
+                Some((lo, 378.6)),
                 Some((hi, 20.0)),
-                Some((hi * 0.5, 300.0)),
+                Some(((lo + hi) * 0.5, 300.0)),
             ] {
-                let grid = ramp(0.0, hi);
+                let grid = ramp(lo, hi);
                 let models: Vec<(f64, f64)> = model.into_iter().collect();
                 let reserve = top_reserve_for(&grid, &models, 1.0, 1.0, -62, -62, false, 0, false);
                 let (_, affine) = scale_to_minecraft_reserving(
@@ -5237,10 +5349,22 @@ mod vanilla_fit_tests {
                 assert_eq!(
                     vanilla_overflow(&grid, &models, 1.0, 1.0, -62).is_none(),
                     exact,
-                    "relief {hi} m, model {model:?}"
+                    "relief {lo} to {hi} m, model {model:?}"
                 );
+                if exact {
+                    let top = models.iter().map(|m| affine.y_for_metres(m.0) + m.1);
+                    assert!(top.fold(f64::MIN, f64::max) <= f64::from(MAX_Y - 2));
+                }
             }
         }
+    }
+
+    /// The ground counts from the whole block under the lowest point, and so must the tower.
+    #[test]
+    fn a_tower_counts_the_part_of_a_block_under_the_lowest_point() {
+        let tower = [(10.75, 378.5)];
+        assert!(vanilla_overflow(&ramp(10.75, 20.0), &tower, 1.0, 1.0, -62).is_some());
+        assert!(vanilla_overflow(&ramp(10.25, 20.0), &[(10.25, 378.5)], 1.0, 1.0, -62).is_none());
     }
 }
 
@@ -5292,6 +5416,20 @@ mod top_reserve_tests {
             reserve - 1,
         );
         assert!(affine.y_for_metres(500.0) + 250.0 > LIMIT);
+    }
+
+    /// A reserve worked out from the exact lowest point would be up to a block short.
+    #[test]
+    fn the_reserve_counts_from_where_the_fit_does() {
+        for tenths in 0..10 {
+            let lo = 100.0 + f64::from(tenths) / 10.0;
+            let grid = vec![vec![lo, lo + 150.0, lo + 300.0]];
+            let (reserve, top) = fitted_top(&grid, (lo + 300.0, 78.6), AffinePolicy::Fit);
+            assert!(
+                top <= LIMIT,
+                "lowest {lo}: top {top} with reserve {reserve}"
+            );
+        }
     }
 
     #[test]
