@@ -9,7 +9,7 @@ use crate::element_processing::waterways::{
     is_channel_waterway, is_underground_waterway, ChannelShape,
 };
 use crate::land_cover::osm_land_override::{
-    band_cells, dilate, fill_rings, get_bit, is_building, is_over_water_structure, is_ring_closed,
+    band_cells, dilate, fill_rings, get_bit, is_building, is_deck_structure, is_ring_closed,
     is_water_area_relation, is_water_area_way, land_line_half_width, over_water_half_width,
     relation_rings, set_bit, stamp_channel, stamp_line, water_bits, GridMap,
 };
@@ -492,7 +492,7 @@ fn mapped_land(
                 }
             }
             ProcessedElement::Relation(rel) => {
-                let target = if is_over_water_structure(&rel.tags) {
+                let target = if is_deck_structure(&rel.tags) {
                     &mut over_water
                 } else if is_land_area(&rel.tags) {
                     &mut land
@@ -552,17 +552,7 @@ pub(super) fn is_land_area(tags: &HashMap<String, String>) -> bool {
     let parking = tags.get("amenity").map(String::as_str) == Some("parking")
         && tags.get("parking").map(String::as_str) != Some("underground");
     let square = tags.get("place").map(String::as_str) == Some("square");
-    ((road || square) && !is_deck(tags)) || parking || is_dry_pitch(tags)
-}
-
-/// A paved area that may stand over water: a boardwalk, or one on a level of its own.
-fn is_deck(tags: &HashMap<String, String>) -> bool {
-    matches!(
-        tags.get("surface").map(String::as_str),
-        Some("wood" | "metal" | "metal_grid")
-    ) || tags
-        .get("layer")
-        .is_some_and(|l| l.trim().parse::<f64>().is_ok_and(|l| l > 0.0))
+    road || square || parking || is_dry_pitch(tags)
 }
 
 /// A road or square mapped by its outline: a multipolygon is one without `area=yes` too.
@@ -680,6 +670,9 @@ enum Side {
     Fixed(f32),
 }
 
+/// Most a square on the shore stands over the water, in metres, however high the land behind it.
+const MAX_QUAY_M: f64 = 8.0;
+
 /// Refills the ground under water cells that became land; `was_water` is the water before.
 pub(super) fn refill_dropped(
     land_cover: &LandCoverData,
@@ -710,7 +703,20 @@ pub(super) fn refill_dropped(
         reach: reach.clamp(0.0, u16::MAX as f64 - 1.0) as usize,
         cliff: (crate::elevation::MAX_PULL_DROP_M * blocks_per_meter) as f32,
     };
+    let level = |heights: &[Vec<f32>], i: u32| {
+        let row = heights.get(i as usize / width);
+        row.and_then(|r| r.get(i as usize % width)).copied()
+    };
+    let water: Vec<Option<f32>> = cells.iter().map(|&i| level(heights, i)).collect();
     refill_ground(heights, &land_cover.grid, &pull, (width, height), &boxes);
+    // The open water is no side of the refill, so under a cliff it would rise to its top.
+    let quay = (MAX_QUAY_M * blocks_per_meter) as f32;
+    for (&i, water) in cells.iter().zip(water) {
+        if let Some(water) = water {
+            let h = &mut heights[i as usize / width][i as usize % width];
+            *h = h.min(water + quay);
+        }
+    }
 }
 
 /// Refills the ground the leveling flattened under dropped water, and the land the coastal pull
@@ -1043,6 +1049,15 @@ mod tests {
         assert_eq!(water_cells(&lc), 0);
         assert_eq!(lc.grid[30][30], LC_BUILT_UP);
         assert_eq!(lc.water_distance[30][30], 0);
+    }
+
+    #[test]
+    fn a_tower_shadow_on_a_raised_plaza_is_land() {
+        for raised in [("layer", "1"), ("surface", "wood")] {
+            let tags = [("highway", "pedestrian"), ("area", "yes"), raised];
+            let mut lc = blob();
+            assert_eq!(run(&mut lc, None, &[rect(1, 20, 20, 40, 40, &tags)]), 100);
+        }
     }
 
     #[test]
