@@ -4534,6 +4534,19 @@ fn plinth_for_wall(wall: Block) -> Block {
     }
 }
 
+/// Courses of a banded ground floor: the front's own trim in half of them and always in pale
+/// render, which grey bricks would stripe, else the plinth's stone.
+fn rustic_for(dressed: bool, wall: Block, trim: Block, plinth: Block, seed: u64) -> Block {
+    let own_trim = dressed
+        && trim != wall
+        && (is_pale_wall(wall) || element_rng(seed ^ 0x2057_1C00_0000_0001).random_bool(0.5));
+    if own_trim {
+        trim
+    } else {
+        plinth
+    }
+}
+
 /// What the street-facing ground floor is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GroundFloor {
@@ -21220,15 +21233,13 @@ pub fn generate_buildings(
                     _ => false,
                 }),
         plinth,
-        // Half of the banded ground floors are coursed in the front's own trim.
-        rustic_block: if dressed
-            && trim_block != wall_block
-            && element_rng(group_seed ^ 0x2057_1C00_0000_0001).random_bool(0.5)
-        {
-            trim_block
-        } else {
-            plinth
-        },
+        rustic_block: rustic_for(
+            dressed,
+            paint.unwrap_or(wall_block),
+            trim_block,
+            plinth,
+            group_seed,
+        ),
         timber,
         base_course_block: {
             let eligible = min_level_offset == 0
@@ -31868,6 +31879,24 @@ mod style_tests {
         assert_eq!(frame_on(BIRCH_TRAPDOOR, false, &config), BIRCH_TRAPDOOR);
         config.materials = MaterialRegion::BritishIsles;
         assert_eq!(frame_on(BIRCH_TRAPDOOR, true, &config), BIRCH_TRAPDOOR);
+    }
+
+    #[test]
+    fn pale_ground_floors_are_coursed_in_their_own_trim() {
+        let mut plinth_courses = 0;
+        for seed in 0..60u64 {
+            let course = |dressed, wall, trim| rustic_for(dressed, wall, trim, STONE_BRICKS, seed);
+            assert_eq!(
+                course(true, WHITE_CONCRETE, POLISHED_DIORITE),
+                POLISHED_DIORITE
+            );
+            assert_eq!(
+                course(false, WHITE_CONCRETE, POLISHED_DIORITE),
+                STONE_BRICKS
+            );
+            plinth_courses += i32::from(course(true, BRICK, SMOOTH_STONE) == STONE_BRICKS);
+        }
+        assert!((15..45).contains(&plinth_courses), "{plinth_courses} of 60");
     }
 
     #[test]
