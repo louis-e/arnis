@@ -401,7 +401,7 @@ fn width_kept(nodes: &[ProcessedNode], free: &[bool]) -> Vec<bool> {
         .map(|w| {
             let (dx, dz) = (f64::from(w[1].x - w[0].x), f64::from(w[1].z - w[0].z));
             let len = dx.hypot(dz);
-            (len > 0.0).then(|| (dx / len, dz / len))
+            (len > 0.0).then_some((dx / len, dz / len))
         })
         .collect();
     let party: Vec<(f64, f64)> = dirs

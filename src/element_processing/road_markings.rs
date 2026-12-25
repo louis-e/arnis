@@ -405,7 +405,7 @@ fn node_at<'a>(roads: &[Road<'a>], cell: &ArmCell) -> Option<&'a ProcessedNode> 
 
 fn unit(dx: f32, dz: f32) -> Option<(f32, f32)> {
     let len = (dx * dx + dz * dz).sqrt();
-    (len > 1e-3).then(|| (dx / len, dz / len))
+    (len > 1e-3).then_some((dx / len, dz / len))
 }
 
 /// Direction of `cells` around index `s`, looking a couple of cells either way.
@@ -821,7 +821,7 @@ impl RoadMarkingIndex {
                             );
                             let (sx, sz) = ((b.x - a.x) as f32, (b.z - a.z) as f32);
                             let len = sx.hypot(sz);
-                            (len > 0.0).then(|| (sx / len, sz / len))
+                            (len > 0.0).then_some((sx / len, sz / len))
                         },
                         palette: road.palette,
                     };

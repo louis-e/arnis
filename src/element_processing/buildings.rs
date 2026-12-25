@@ -12239,7 +12239,7 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
             (nodes[i + 1].z - nodes[i].z) as f64,
         );
         let len = dx.hypot(dz);
-        (len > 0.0).then(|| (dx / len, dz / len))
+        (len > 0.0).then_some((dx / len, dz / len))
     };
     let parallel = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
         (Some(a), Some(b)) => a.0 * b.0 + a.1 * b.1 > RUN_HEADING_COS,

@@ -222,7 +222,7 @@ fn is_heavy(way: &ProcessedWay) -> bool {
 
 fn unit(dx: f64, dz: f64) -> Option<(f64, f64)> {
     let len = dx.hypot(dz);
-    (len > 1e-9).then(|| (dx / len, dz / len))
+    (len > 1e-9).then_some((dx / len, dz / len))
 }
 
 /// Where the lines from `a` to `b` and from `c` to `d` cross, if they do.

@@ -223,7 +223,7 @@ pub(crate) fn interior_point(nodes: &[ProcessedNode]) -> Option<(f64, f64)> {
         .filter_map(|w| {
             let (ax, az) = (w[0].x as f64, w[0].z as f64);
             let (bx, bz) = (w[1].x as f64, w[1].z as f64);
-            ((az > z) != (bz > z)).then(|| ax + (z - az) * (bx - ax) / (bz - az))
+            ((az > z) != (bz > z)).then_some(ax + (z - az) * (bx - ax) / (bz - az))
         })
         .collect();
     xs.sort_by(f64::total_cmp);

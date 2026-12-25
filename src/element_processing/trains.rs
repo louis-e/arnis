@@ -322,7 +322,7 @@ pub(crate) fn hash(a: u64, b: u64) -> u64 {
 
 pub(crate) fn unit(dx: f64, dz: f64) -> Option<(f64, f64)> {
     let len = dx.hypot(dz);
-    (len > 1e-9).then(|| (dx / len, dz / len))
+    (len > 1e-9).then_some((dx / len, dz / len))
 }
 
 pub(crate) fn angle_deg(a: (f64, f64), b: (f64, f64)) -> f64 {

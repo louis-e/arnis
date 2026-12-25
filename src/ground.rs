@@ -241,7 +241,7 @@ impl GroundFrame {
                 proj.lon_for_x(x1),
             ) {
                 return FetchPlan {
-                    m_per_cell: (pad > 0).then(|| 1.0 / scale),
+                    m_per_cell: (pad > 0).then_some(1.0 / scale),
                     bbox: centres,
                     dims: (pw, ph, gw, gh),
                     pad,

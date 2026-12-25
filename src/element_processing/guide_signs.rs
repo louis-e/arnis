@@ -334,7 +334,7 @@ fn heading_along<'a>(
     }
     let (dx, dz) = ((last.0 - start.0) as f64, (last.1 - start.1) as f64);
     let len = dx.hypot(dz);
-    (len > 0.5).then(|| (dx / len, dz / len))
+    (len > 0.5).then_some((dx / len, dz / len))
 }
 
 /// Cells along `path` in driving order, each with the way it lies on and the heading there,
