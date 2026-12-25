@@ -38802,45 +38802,52 @@ mod facade_integration_tests {
 
     #[test]
     fn a_wide_gable_repeats_the_windows_of_its_wall() {
-        let xz = XZBBox::rect_from_xz_lengths(80.0, 60.0).unwrap();
-        let mut editor = test_editor(&xz);
-        let way = rect_way(
-            7,
-            20,
-            15,
-            49,
-            38,
-            &[
-                ("building", "apartments"),
-                ("building:levels", "3"),
-                ("roof:shape", "gabled"),
-                ("roof:height", "11"),
-                ("roof:orientation", "along"),
-            ],
-        );
-        let footprints = bitmap_with_rect(&xz, 20, 15, 49, 38);
-        run_building(&mut editor, &way, &CoordinateBitmap::new(&xz), &footprints);
-        let glass = |y: i32, z: i32| {
-            (20..=22).any(|x| {
-                editor
-                    .get_block_absolute(x, y, z)
-                    .is_some_and(|b| b.name().contains("glass"))
-            })
-        };
-        let columns = |rows: std::ops::Range<i32>| -> Vec<i32> {
-            (15..=38)
-                .filter(|&z| rows.clone().any(|y| glass(y, z)))
-                .collect()
-        };
-        // Three storeys of three blocks over the raised ground floor, then the gable.
-        let under = columns(3..12);
-        let gable = columns(13..22);
-        assert!(gable.len() >= 4, "{gable:?}");
-        assert!(gable.iter().all(|z| under.contains(z)), "off the bays");
-        assert!(
-            gable.iter().all(|z| gable.contains(&(53 - z))),
-            "lopsided: {gable:?}"
-        );
+        let xz = XZBBox::rect_from_xz_lengths(100.0, 80.0).unwrap();
+        // The walls stand a block inside the outline, under the eaves: 14, 20 and 30 columns.
+        for width in [16, 22, 32] {
+            let mut editor = test_editor(&xz);
+            let (z0, z1) = (15, 14 + width);
+            let way = rect_way(
+                7,
+                20,
+                z0,
+                59,
+                z1,
+                &[
+                    ("building", "apartments"),
+                    ("building:levels", "3"),
+                    ("roof:shape", "gabled"),
+                    ("roof:height", "11"),
+                    ("roof:orientation", "along"),
+                ],
+            );
+            let footprints = bitmap_with_rect(&xz, 20, z0, 59, z1);
+            run_building(&mut editor, &way, &CoordinateBitmap::new(&xz), &footprints);
+            let glass = |y: i32, z: i32| {
+                (20..=22).any(|x| {
+                    editor
+                        .get_block_absolute(x, y, z)
+                        .is_some_and(|b| b.name().contains("glass"))
+                })
+            };
+            // Three storeys of three blocks over the raised ground floor, then the gable.
+            let gable: Vec<(i32, i32)> = (13..24)
+                .flat_map(|y| (z0..=z1).map(move |z| (y, z)))
+                .filter(|&(y, z)| glass(y, z))
+                .collect();
+            assert!(gable.len() >= 8, "{width}: {gable:?}");
+            let has = |y: i32, z: i32| gable.contains(&(y, z));
+            for &(y, z) in &gable {
+                assert!((3..12).any(|h| glass(h, z)), "{width}: {z} off the bays");
+                assert!(has(y, z0 + z1 - z), "{width}: lopsided at {z}");
+                assert!(has(y, z - 1) || has(y, z + 1), "{width}: a slit at {z}");
+                assert_eq!(
+                    i32::from(has(y - 1, z)) + i32::from(has(y + 1, z)),
+                    1,
+                    "{width}: not two rows at {y} {z}"
+                );
+            }
+        }
     }
 
     #[test]
