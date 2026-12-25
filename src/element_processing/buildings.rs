@@ -8439,6 +8439,19 @@ fn storey_under_roof(cycle: i32, usual: i32, tags: &HashMap<String, String>, wal
     }
 }
 
+/// The least `cycle` may be lowered to under a roof: `cycle` itself but on a public building's own.
+fn least_floor_cycle(
+    cycle: i32,
+    building_type: &str,
+    tags: &HashMap<String, String>,
+    housing_group: bool,
+) -> i32 {
+    match public_storey(tags) {
+        Some(_) => usual_floor_cycle(building_type, tags, housing_group),
+        None => cycle,
+    }
+}
+
 /// Block height of an upper floor: a public building's own, else the usual one.
 fn floor_cycle_for(
     building_type: &str,
@@ -9879,7 +9892,12 @@ fn counted_walls_m(tags: &HashMap<String, String>, under: f64, mapped: f64) -> f
     if takes_commercial_rhythm(tall, kind, cycle, tags) {
         cycle = 4;
     }
-    let cycle = storey_under_roof(cycle, usual_floor_cycle(kind, tags, false), tags, under);
+    let cycle = storey_under_roof(
+        cycle,
+        least_floor_cycle(cycle, kind, tags, false),
+        tags,
+        under,
+    );
     let walls = counted_walls(kind, tags, levels, cycle, under as i32, mapped as i32, 1.0);
     if walls == under as i32 {
         under
@@ -20397,7 +20415,7 @@ pub fn generate_buildings(
     if let Some(rise) = roof_rise_hint {
         effective_building_height = (effective_building_height - rise).max(3);
     }
-    let usual_cycle = usual_floor_cycle(building_type, &element.tags, housing_group);
+    let usual_cycle = least_floor_cycle(floor_cycle, building_type, &element.tags, housing_group);
     let floor_cycle = storey_under_roof(
         floor_cycle,
         usual_cycle,
@@ -39652,14 +39670,18 @@ mod facade_integration_tests {
         )
     }
 
-    /// Rows of each band of glass in a museum part's street front, and the top row of its wall.
     fn museum_part_storeys(tags: &[(&str, &str)]) -> (Vec<(i32, i32)>, i32) {
-        let munich = crate::coordinate_system::geographic::LLBBox::new(48.1, 11.5, 48.11, 11.51);
         let part = [
             ("building:part", "yes"),
             ("arnis:outline:building", "museum"),
         ];
-        let world = dwelling_world(munich.unwrap(), 7, &[&part, tags].concat());
+        front_storeys(&[&part, tags].concat())
+    }
+
+    /// Rows of each band of glass in a building's street front, and the top row of its wall.
+    fn front_storeys(tags: &[(&str, &str)]) -> (Vec<(i32, i32)>, i32) {
+        let munich = crate::coordinate_system::geographic::LLBBox::new(48.1, 11.5, 48.11, 11.51);
+        let world = dwelling_world(munich.unwrap(), 7, tags);
         let glass = |y: i32| {
             (12..44).any(|x| {
                 (20..=21).any(|z| {
@@ -39705,6 +39727,26 @@ mod facade_integration_tests {
         // Seven rows to a storey, the first line at the 20 m it is lifted by; glass to its head.
         assert_eq!(raised[1].0 - 1, 20 + 7, "{raised:?}");
         assert!(raised[1].1 >= top - 3, "{raised:?} {top}");
+    }
+
+    // A tall building of no public type keeps its four-row storeys up to the eave.
+    #[test]
+    fn plain_tall_buildings_keep_their_storeys() {
+        let counted = [("height", "30"), ("building:levels", "9")];
+        let school = [
+            ("building", "school"),
+            ("amenity", "school"),
+            (crate::osm_parser::KIND_FROM_USE_TAG, "yes"),
+        ];
+        for (tags, storeys) in [
+            ([&[("building", "yes")][..], &counted].concat(), 7),
+            ([&school[..], &counted].concat(), 7),
+            (vec![("building", "yes"), ("height", "40")], 10),
+        ] {
+            let mut bands = vec![(2, 4)];
+            bands.extend((1..storeys).map(|s| (4 * s + 3, 4 * s + 4)));
+            assert_eq!(front_storeys(&tags).0, bands, "{tags:?}");
+        }
     }
 
     #[test]
