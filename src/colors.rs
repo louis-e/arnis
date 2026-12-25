@@ -22,6 +22,44 @@ pub fn color_text_to_rgb_tuple(text: &str) -> Option<RGBTuple> {
     None
 }
 
+/// Green and blue as walls are painted, muted.
+pub const GREEN_PAINT: RGBTuple = (104, 114, 58);
+pub const BLUE_PAINT: RGBTuple = (102, 100, 138);
+
+/// Whether a colour tag is a word, not a hex value.
+pub fn is_colour_word(text: &str) -> bool {
+    color_name_to_rgb_tuple(text.trim()).is_some()
+}
+
+/// A wall's colour tag: a plain word is the paint it names on a building, all else as written.
+pub fn wall_colour_to_rgb_tuple(text: &str) -> Option<RGBTuple> {
+    Some(match normalized_name(text).as_str() {
+        "yellow" | "gold" | "goldenrod" => (224, 214, 170),
+        "orange" => (152, 94, 68),
+        "red" | "maroon" | "darkred" => (146, 68, 54),
+        "brown" => (146, 96, 64),
+        "green" | "olive" => GREEN_PAINT,
+        "blue" | "purple" | "violet" | "cyan" | "aqua" | "turquoise" => BLUE_PAINT,
+        "beige" => (207, 197, 176),
+        "cream" => (232, 221, 182),
+        _ => return color_text_to_rgb_tuple(text),
+    })
+}
+
+/// A roof's colour tag, likewise: clay, slate, patina. Grey and white are roof tones as they are.
+pub fn roof_colour_to_rgb_tuple(text: &str) -> Option<RGBTuple> {
+    Some(match normalized_name(text).as_str() {
+        "red" => (143, 61, 46),
+        "orange" => (152, 94, 68),
+        "brown" => (112, 64, 46),
+        "yellow" => (250, 225, 150),
+        "blue" => (80, 86, 98),
+        "green" | "olive" => (82, 163, 133),
+        "black" => (34, 31, 36),
+        _ => return color_text_to_rgb_tuple(text),
+    })
+}
+
 fn full_hex_color_to_rgb_tuple(text: &str) -> Option<RGBTuple> {
     if text.len() != 7
         || !text.starts_with("#")
@@ -70,16 +108,17 @@ fn bare_hex_color_to_rgb_tuple(text: &str) -> Option<RGBTuple> {
     full_hex_color_to_rgb_tuple(&format!("#{rgb}"))
 }
 
+fn normalized_name(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
 // https://wiki.openstreetmap.org/wiki/Key:colour
 // https://wiki.openstreetmap.org/wiki/Key:roof:colour
 fn color_name_to_rgb_tuple(text: &str) -> Option<RGBTuple> {
-    let normalized: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
-        .flat_map(|c| c.to_lowercase())
-        .collect();
-
-    Some(match normalized.as_str() {
+    Some(match normalized_name(text).as_str() {
         "aqua" | "cyan" => (0, 255, 255),
         "beige" => (187, 173, 142),
         "black" => (0, 0, 0),
@@ -328,6 +367,20 @@ mod tests {
         }
         // The table's own values stand where a CSS name differs.
         assert_eq!(color_text_to_rgb_tuple("beige"), Some((187, 173, 142)));
+    }
+
+    #[test]
+    fn building_colour_words_are_muted_and_hex_is_not() {
+        for word in ["yellow", "Orange", "red", "brown", "green", "blue"] {
+            let (r, g, b) = wall_colour_to_rgb_tuple(word).unwrap();
+            let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+            assert!(hi < 225 && lo > 40, "{word}: {r} {g} {b}");
+        }
+        for text in ["#ffff00", "ff0000", "white", "grey", "sienna", "nonsense"] {
+            let as_written = color_text_to_rgb_tuple(text);
+            assert_eq!(wall_colour_to_rgb_tuple(text), as_written, "{text}");
+            assert_eq!(roof_colour_to_rgb_tuple(text), as_written, "{text}");
+        }
     }
 
     #[test]

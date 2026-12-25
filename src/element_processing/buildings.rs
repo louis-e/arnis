@@ -3,7 +3,7 @@ use crate::block_definitions::*;
 use crate::bresenham::bresenham_line;
 use crate::climate::Climate;
 use crate::clipping::clip_way_to_bbox;
-use crate::colors::color_text_to_rgb_tuple;
+use crate::colors::{color_text_to_rgb_tuple, roof_colour_to_rgb_tuple, wall_colour_to_rgb_tuple};
 use crate::deterministic_rng::{coord_rng, element_rng};
 use crate::element_processing::bridge_supports;
 use crate::element_processing::building_facade::{
@@ -5300,7 +5300,7 @@ fn painted_boards_trim(tags: &HashMap<String, String>, wall: Block) -> Option<Bl
     let paint = tags
         .get("building:colour")
         .or_else(|| tags.get("colour"))
-        .and_then(|c| color_text_to_rgb_tuple(c))
+        .and_then(|c| wall_colour_to_rgb_tuple(c))
         .is_some_and(|rgb| plank_for_colour(rgb).is_none());
     let painted = matches!(
         wall,
@@ -6966,10 +6966,10 @@ fn determine_wall_block_from_tags(
             .get("building:colour")
             .or_else(|| element.tags.get("colour"))
             .filter(|_| !mapped_material)
-            .and_then(|c| color_text_to_rgb_tuple(c))
-            .map(|rgb| {
+            .and_then(|c| Some((c, wall_colour_to_rgb_tuple(c)?)))
+            .map(|(text, rgb)| {
                 facade_tone_for_colour(rgb, STONEWORK, rng)
-                    .unwrap_or_else(|| wall_block_for_colour_tag(rgb, rng))
+                    .unwrap_or_else(|| calm_wall(text, rgb, wall_block_for_colour_tag(rgb, rng)))
             });
     }
     if let Some(material) = material.filter(|m| !painted_metal(m, &element.tags)) {
@@ -6987,14 +6987,15 @@ fn determine_wall_block_from_tags(
         .get("building:colour")
         .or_else(|| element.tags.get("colour"));
     if let Some(building_colour) = colour {
-        if let Some(rgb) = color_text_to_rgb_tuple(building_colour) {
+        if let Some(rgb) = wall_colour_to_rgb_tuple(building_colour) {
             // A tower's colour is its stone or concrete, never timber.
             if let Some(block) = tower_facade_tones(category, &element.tags)
                 .and_then(|family| facade_tone_for_colour(rgb, family, rng))
             {
                 return Some(block);
             }
-            return Some(wall_block_for_colour_tag(rgb, rng));
+            let block = wall_block_for_colour_tag(rgb, rng);
+            return Some(calm_wall(building_colour, rgb, block));
         }
     }
     None
@@ -7091,10 +7092,8 @@ fn facade_tone_for_material(
     tags: &HashMap<String, String>,
     rng: &mut impl RngExt,
 ) -> Option<Block> {
-    let rgb = tags
-        .get("building:colour")
-        .or_else(|| tags.get("colour"))
-        .and_then(|c| color_text_to_rgb_tuple(c))?;
+    let text = tags.get("building:colour").or_else(|| tags.get("colour"))?;
+    let rgb = wall_colour_to_rgb_tuple(text)?;
     let normalized: String = material
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
@@ -7111,7 +7110,9 @@ fn facade_tone_for_material(
         | "panel" | "panels" | "prefab" | "prefabricated" => CONCRETE_WORK,
         _ => return None,
     };
-    facade_tone_for_colour(rgb, family, rng).or_else(|| Some(wall_block_for_colour_tag(rgb, rng)))
+    let block = facade_tone_for_colour(rgb, family, rng)
+        .unwrap_or_else(|| wall_block_for_colour_tag(rgb, rng));
+    Some(calm_wall(text, rgb, block))
 }
 
 /// Planks by mean texture colour: the wood a painted or stained timber wall is built of.
@@ -7195,6 +7196,10 @@ fn facade_tone_for_colour(rgb: (u8, u8, u8), family: u8, rng: &mut impl RngExt) 
     // Squared distance with lightness at half weight, as for every colour
     // tag: a tagged pure red still finds brick, a blue does not.
     const MAX_DISTANCE: f32 = 0.03;
+    // No brick, stone or concrete has these: they are paint.
+    if matches!(rgb, crate::colors::GREEN_PAINT | crate::colors::BLUE_PAINT) {
+        return None;
+    }
     let target = crate::colors::oklab_components(&rgb);
     let insert = |best: &mut [(f32, Block); 3], d: f32, block: Block| {
         if let Some(slot) = best.iter().position(|&(bd, _)| d < bd) {
@@ -7282,6 +7287,27 @@ fn wall_block_for_colour_tag(rgb: (u8, u8, u8), rng: &mut impl RngExt) -> Block 
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(WHITE_CONCRETE, |(b, _)| b)
+}
+
+/// Wall blocks too bright, or too metallic, for what a colour word means.
+const GARISH_WALLS: [Block; 4] = [YELLOW_TERRACOTTA, RED_CONCRETE, BLUE_CONCRETE, IRON_BLOCK];
+
+/// `block` for a wall of the colour `text`; a word on it never means planks or a garish block.
+fn calm_wall(text: &str, rgb: (u8, u8, u8), block: Block) -> Block {
+    let loud = |b: Block| is_timber(b) || GARISH_WALLS.contains(&b);
+    if !loud(block) || !crate::colors::is_colour_word(text) {
+        return block;
+    }
+    let target = crate::colors::oklab_components(&rgb);
+    let distance = |c: &(u8, u8, u8)| {
+        let lab = crate::colors::oklab_components(c);
+        (0.5 * (target.0 - lab.0)).powi(2) + (target.1 - lab.1).powi(2) + (target.2 - lab.2).powi(2)
+    };
+    FACADE_TONES
+        .iter()
+        .filter(|&&(b, _, family)| family & RENDERED != 0 && !loud(b))
+        .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
+        .map_or(block, |&(b, _, _)| b)
 }
 
 /// Steel shows its paint, so a metal with a colour tag defers to the colour.
@@ -10372,7 +10398,7 @@ fn generate_roof_only_structure(
                 .get("roof:colour")
                 .or_else(|| element.tags.get("building:colour"))
                 .or_else(|| element.tags.get("colour"))
-                .and_then(|c| color_text_to_rgb_tuple(c))
+                .and_then(|c| roof_colour_to_rgb_tuple(c))
                 .map(|rgb| crate::block_palette::roof_block_for_color(rgb, &mut rng))
         })
         .unwrap_or_else(|| match carport {
@@ -13860,7 +13886,7 @@ fn tagged_roof_block(
     let material = tags.get("roof:material");
     let colour = tags
         .get("roof:colour")
-        .and_then(|c| color_text_to_rgb_tuple(c));
+        .and_then(|c| roof_colour_to_rgb_tuple(c));
     if !pitched {
         // Grey tile is not the red of its clay on a flat roof either.
         let clay = material
@@ -35786,6 +35812,103 @@ mod style_tests {
             roof(&[("roof:material", "metal")], None, 1),
             Some(POLISHED_ANDESITE | SMOOTH_STONE | LIGHT_GRAY_CONCRETE | IRON_BLOCK)
         ));
+    }
+
+    #[test]
+    fn no_colour_word_makes_a_plank_or_glaring_wall() {
+        use crate::element_processing::building_test_support::rect_way;
+        for word in [
+            "yellow",
+            "orange",
+            "red",
+            "brown",
+            "green",
+            "blue",
+            "beige",
+            "cream",
+            "white",
+            "grey",
+            "black",
+            "tan",
+            "pink",
+            "gold",
+            "khaki",
+            "wheat",
+            "burlywood",
+            "salmon",
+            "darkbrown",
+            "saddlebrown",
+            "goldenrod",
+            "lightyellow",
+            "peachpuff",
+            "moccasin",
+            "sandybrown",
+        ] {
+            for material in [None, Some("plaster"), Some("stone"), Some("concrete")] {
+                let mut tags = vec![("building:colour", word)];
+                tags.extend(material.map(|m| ("building:material", m)));
+                let way = rect_way(3, 0, 0, 12, 12, &tags);
+                for seed in 0..8 {
+                    let rng = &mut element_rng(seed);
+                    let block =
+                        determine_wall_block_from_tags(&way, BuildingCategory::Religious, rng);
+                    let block = block.unwrap();
+                    let calm = !is_timber(block) && !GARISH_WALLS.contains(&block);
+                    assert!(calm, "{word} {material:?}: {}", block.name());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_colour_word_is_a_muted_wall_and_roof() {
+        use crate::element_processing::building_test_support::{rect_way, tag_map};
+        for seed in 0..12 {
+            let wall = |tags: &[(&str, &str)]| {
+                let way = rect_way(3, 0, 0, 12, 12, tags);
+                let rng = &mut element_rng(seed);
+                determine_wall_block_from_tags(&way, BuildingCategory::Residential, rng).unwrap()
+            };
+            for (word, block) in [
+                ("yellow", SMOOTH_SANDSTONE),
+                ("Red", RED_TERRACOTTA),
+                ("brown", TERRACOTTA),
+                ("green", LIME_TERRACOTTA),
+                ("blue", LIGHT_BLUE_TERRACOTTA),
+                ("beige", MUSHROOM_STEM),
+                ("cream", SMOOTH_SANDSTONE),
+                ("white", WHITE_CONCRETE),
+                // A hex value is meant as written.
+                ("#0000ff", BLUE_CONCRETE),
+            ] {
+                assert_eq!(wall(&[("building:colour", word)]), block, "{word}");
+            }
+            // Painted brick is the paint, a brown board its own wood.
+            let of = |material, word| {
+                wall(&[("building:material", material), ("building:colour", word)])
+            };
+            assert_eq!(of("brick", "blue"), LIGHT_BLUE_TERRACOTTA);
+            assert_eq!(of("wood", "brown"), SPRUCE_PLANKS);
+            assert_eq!(of("concrete", "yellow"), SMOOTH_SANDSTONE);
+            let roof = |word, pitched| {
+                let tags = tag_map(&[("roof:colour", word)]);
+                tagged_roof_block(&tags, pitched, None, &mut element_rng(seed)).unwrap()
+            };
+            assert_eq!(roof("red", true), TILE_RED);
+            assert_eq!(roof("red", false), TILE_RED);
+            assert_eq!(roof("brown", true), TILE_DARK);
+            assert_eq!(roof("brown", false), BROWN_CONCRETE);
+            for pitched in [true, false] {
+                assert_eq!(roof("green", pitched), COPPER_ROOF);
+                assert_eq!(roof("orange", pitched), TILE_ORANGE);
+            }
+            assert_eq!(roof("blue", true), SLATE);
+            assert_eq!(roof("black", true), GLAZED_BLACK);
+            for pitched in [true, false] {
+                let yellow = roof("yellow", pitched);
+                assert!(matches!(yellow, SANDSTONE | SMOOTH_SANDSTONE));
+            }
+        }
     }
 
     #[test]
