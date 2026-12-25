@@ -211,8 +211,8 @@ pub(crate) fn pick_membrane(
     RoofMembrane::uniform(options[rng.random_range(0..options.len())])
 }
 
-/// Coping for a parapet in `wall`: light stone over brick, quartz or diorite
-/// over white stone, the wall's own family elsewhere, the accent's slab on glass.
+/// Coping for a parapet in `wall`: grey stone over brick and white walls, never a white or
+/// yellow ring, the wall's own family elsewhere, the accent's slab on glass.
 pub(crate) fn coping_for(wall: Block, accent: Block, seed: u64) -> Block {
     let pick = |options: &[Block]| {
         options[(hash2(seed ^ 0xC0B1_4600_0000_0001, 0, 0) % options.len() as u64) as usize]
@@ -224,14 +224,12 @@ pub(crate) fn coping_for(wall: Block, accent: Block, seed: u64) -> Block {
                 SMOOTH_STONE_SLAB,
                 SMOOTH_STONE_SLAB,
                 STONE_BRICK_SLAB,
-                QUARTZ_SLAB_TOP,
-                CUT_SANDSTONE_SLAB,
+                POLISHED_ANDESITE_SLAB,
             ])
         }
         QUARTZ_BLOCK | QUARTZ_BRICKS | SMOOTH_QUARTZ | WHITE_CONCRETE | WHITE_TERRACOTTA
-        | CALCITE | DIORITE | POLISHED_DIORITE => {
-            pick(&[SMOOTH_QUARTZ_SLAB, POLISHED_DIORITE_SLAB, QUARTZ_SLAB_TOP])
-        }
+        | CALCITE | DIORITE | POLISHED_DIORITE | MUSHROOM_STEM | PINK_TERRACOTTA
+        | LIME_TERRACOTTA => pick(&[SMOOTH_STONE_SLAB, SMOOTH_STONE_SLAB, POLISHED_ANDESITE_SLAB]),
         SANDSTONE | SMOOTH_SANDSTONE | END_STONE_BRICKS | YELLOW_TERRACOTTA => {
             pick(&[CUT_SANDSTONE_SLAB, SMOOTH_STONE_SLAB])
         }
@@ -1501,6 +1499,32 @@ pub(crate) const PROP_BLOCKS: &[Block] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copings_ring_no_wall_in_white_or_yellow() {
+        for wall in [
+            BRICK,
+            TERRACOTTA,
+            BROWN_TERRACOTTA,
+            WHITE_CONCRETE,
+            WHITE_TERRACOTTA,
+            QUARTZ_BLOCK,
+            MUSHROOM_STEM,
+        ] {
+            for seed in 0..40u64 {
+                let slab = coping_for(wall, SMOOTH_STONE, seed);
+                assert!(
+                    matches!(
+                        slab,
+                        SMOOTH_STONE_SLAB | STONE_BRICK_SLAB | POLISHED_ANDESITE_SLAB
+                    ),
+                    "{} on {}",
+                    slab.name(),
+                    wall.name()
+                );
+            }
+        }
+    }
 
     #[test]
     fn flat_roofs_follow_the_region() {
