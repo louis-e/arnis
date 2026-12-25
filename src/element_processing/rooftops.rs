@@ -211,54 +211,58 @@ pub(crate) fn pick_membrane(
     RoofMembrane::uniform(options[rng.random_range(0..options.len())])
 }
 
-/// Coping for a parapet in `wall`: grey stone over brick and white walls, never a white or
-/// yellow ring, the wall's own family elsewhere, the accent's slab on glass.
+/// Coping for a parapet in `wall`: a shade off the wall in its own family, so it caps the wall
+/// without drawing a line round the roof; the accent's slab on glass.
 pub(crate) fn coping_for(wall: Block, accent: Block, seed: u64) -> Block {
     let pick = |options: &[Block]| {
         options[(hash2(seed ^ 0xC0B1_4600_0000_0001, 0, 0) % options.len() as u64) as usize]
     };
     match wall {
-        BRICK | MUD_BRICKS | TERRACOTTA | RED_TERRACOTTA | ORANGE_TERRACOTTA | BROWN_TERRACOTTA
-        | GRANITE | POLISHED_GRANITE | BROWN_CONCRETE | NETHER_BRICK | RED_NETHER_BRICKS => {
-            pick(&[
-                SMOOTH_STONE_SLAB,
-                SMOOTH_STONE_SLAB,
-                STONE_BRICK_SLAB,
-                POLISHED_ANDESITE_SLAB,
-            ])
+        BRICK
+        | MUD_BRICKS
+        | TERRACOTTA
+        | ORANGE_TERRACOTTA
+        | LIGHT_GRAY_TERRACOTTA
+        | GRANITE
+        | POLISHED_GRANITE => pick(&[
+            POLISHED_GRANITE_SLAB,
+            MUD_BRICK_SLAB,
+            POLISHED_GRANITE_SLAB,
+            BRICK_SLAB,
+        ]),
+        RED_TERRACOTTA | PINK_TERRACOTTA => BRICK_SLAB,
+        YELLOW_TERRACOTTA => POLISHED_GRANITE_SLAB,
+        QUARTZ_BLOCK | QUARTZ_BRICKS | SMOOTH_QUARTZ | CALCITE | PALE_OAK_PLANKS | IRON_BLOCK => {
+            SMOOTH_QUARTZ_SLAB
         }
-        QUARTZ_BLOCK | QUARTZ_BRICKS | SMOOTH_QUARTZ | WHITE_CONCRETE | WHITE_TERRACOTTA
-        | CALCITE | DIORITE | POLISHED_DIORITE | MUSHROOM_STEM | PINK_TERRACOTTA
-        | LIME_TERRACOTTA => pick(&[SMOOTH_STONE_SLAB, SMOOTH_STONE_SLAB, POLISHED_ANDESITE_SLAB]),
-        SANDSTONE | SMOOTH_SANDSTONE | END_STONE_BRICKS | YELLOW_TERRACOTTA => {
-            pick(&[CUT_SANDSTONE_SLAB, SMOOTH_STONE_SLAB])
+        WHITE_CONCRETE | WHITE_TERRACOTTA | DIORITE | POLISHED_DIORITE | MUSHROOM_STEM => {
+            POLISHED_DIORITE_SLAB
         }
-        STONE_BRICKS
-        | STONE
-        | ANDESITE
-        | POLISHED_ANDESITE
-        | SMOOTH_STONE
-        | LIGHT_GRAY_CONCRETE
-        | COBBLESTONE
-        | TUFF
-        | LIGHT_GRAY_TERRACOTTA => {
-            pick(&[SMOOTH_STONE_SLAB, STONE_BRICK_SLAB, POLISHED_ANDESITE_SLAB])
+        SANDSTONE | SMOOTH_SANDSTONE | END_STONE_BRICKS => CUT_SANDSTONE_SLAB,
+        SMOOTH_STONE | LIGHT_GRAY_CONCRETE_POWDER => SMOOTH_STONE_SLAB,
+        STONE_BRICKS | STONE | ANDESITE | POLISHED_ANDESITE | LIGHT_GRAY_CONCRETE | COBBLESTONE
+        | TUFF | LIME_TERRACOTTA | LIGHT_BLUE_CONCRETE => {
+            pick(&[STONE_BRICK_SLAB, POLISHED_ANDESITE_SLAB])
         }
-        BLACKSTONE
-        | POLISHED_BLACKSTONE
-        | POLISHED_BLACKSTONE_BRICKS
-        | DEEPSLATE
+        BROWN_TERRACOTTA | BROWN_CONCRETE | GRAY_CONCRETE | DEEPSLATE_TILES | BLUE_CONCRETE
+        | NETHERITE_BLOCK => DEEPSLATE_TILE_SLAB,
+        GRAY_TERRACOTTA | POLISHED_BLACKSTONE | POLISHED_BLACKSTONE_BRICKS | BLACK_TERRACOTTA => {
+            POLISHED_BLACKSTONE_SLAB
+        }
+        BLACKSTONE | BLACK_CONCRETE => BLACKSTONE_SLAB,
+        DEEPSLATE
         | DEEPSLATE_BRICKS
         | POLISHED_DEEPSLATE
-        | GRAY_CONCRETE
-        | BLACK_CONCRETE
-        | GRAY_TERRACOTTA
+        | COBBLED_DEEPSLATE
         | CYAN_TERRACOTTA
-        | BLUE_TERRACOTTA => pick(&[
-            POLISHED_BLACKSTONE_SLAB,
-            SMOOTH_STONE_SLAB,
-            DEEPSLATE_TILE_SLAB,
-        ]),
+        | BLUE_TERRACOTTA
+        | GREEN_STAINED_HARDENED_CLAY
+        | GREEN_CONCRETE
+        | CYAN_CONCRETE
+        | RED_CONCRETE => POLISHED_DEEPSLATE_SLAB,
+        OAK_LOG => SPRUCE_SLAB,
+        SPRUCE_LOG | DARK_OAK_LOG => DARK_OAK_SLAB,
+        CRIMSON_PLANKS => CRIMSON_SLAB,
         _ if is_glass(wall) && is_glass(accent) => SMOOTH_STONE_SLAB,
         _ if is_glass(wall) => get_slab_block_for_material(accent),
         _ => get_slab_block_for_material(wall),
@@ -1458,6 +1462,8 @@ pub(crate) const PROP_BLOCKS: &[Block] = &[
     BARREL,
     SPRUCE_STAIRS,
     SPRUCE_SLAB,
+    CRIMSON_SLAB,
+    DARK_OAK_SLAB,
     SPRUCE_PLANKS,
     DARK_OAK_FENCE,
     IRON_BARS,
@@ -1487,8 +1493,12 @@ pub(crate) const PROP_BLOCKS: &[Block] = &[
     OAK_LEAVES,
     SMOOTH_STONE_SLAB,
     STONE_BRICK_SLAB,
-    QUARTZ_SLAB_TOP,
     CUT_SANDSTONE_SLAB,
+    POLISHED_GRANITE_SLAB,
+    MUD_BRICK_SLAB,
+    BRICK_SLAB,
+    BLACKSTONE_SLAB,
+    POLISHED_DEEPSLATE_SLAB,
     SMOOTH_QUARTZ_SLAB,
     POLISHED_DIORITE_SLAB,
     POLISHED_ANDESITE_SLAB,
@@ -1499,32 +1509,6 @@ pub(crate) const PROP_BLOCKS: &[Block] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn copings_ring_no_wall_in_white_or_yellow() {
-        for wall in [
-            BRICK,
-            TERRACOTTA,
-            BROWN_TERRACOTTA,
-            WHITE_CONCRETE,
-            WHITE_TERRACOTTA,
-            QUARTZ_BLOCK,
-            MUSHROOM_STEM,
-        ] {
-            for seed in 0..40u64 {
-                let slab = coping_for(wall, SMOOTH_STONE, seed);
-                assert!(
-                    matches!(
-                        slab,
-                        SMOOTH_STONE_SLAB | STONE_BRICK_SLAB | POLISHED_ANDESITE_SLAB
-                    ),
-                    "{} on {}",
-                    slab.name(),
-                    wall.name()
-                );
-            }
-        }
-    }
 
     #[test]
     fn flat_roofs_follow_the_region() {

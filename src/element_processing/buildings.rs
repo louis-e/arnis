@@ -32035,6 +32035,41 @@ mod style_tests {
         assert!((15..45).contains(&plinth_courses), "{plinth_courses} of 60");
     }
 
+    // Every wall the pools, the mapped materials and the mapped colours can give.
+    #[test]
+    fn copings_stay_near_the_tone_of_the_wall() {
+        use crate::element_processing::building_test_support::lightness;
+        let mut walls: Vec<Block> = REGIONAL_WALL_POOLS
+            .iter()
+            .flat_map(|pool| pool.iter().map(|&(b, _)| b))
+            .collect();
+        for options in [
+            &RESIDENTIAL_WALL_OPTIONS[..],
+            &COMMERCIAL_WALL_OPTIONS,
+            &INDUSTRIAL_WALL_OPTIONS,
+            &RELIGIOUS_WALL_OPTIONS,
+            &INSTITUTIONAL_WALL_OPTIONS,
+            &FARM_WALL_OPTIONS,
+            &HISTORIC_WALL_OPTIONS,
+            &GARAGE_WALL_OPTIONS,
+            &SHED_WALL_OPTIONS,
+        ] {
+            walls.extend(options);
+        }
+        walls.extend(FACADE_TONES.iter().map(|t| t.0));
+        walls.extend(TIMBER_TONES.iter().map(|t| t.0));
+        walls.extend(crate::block_palette::wall_palette_blocks());
+        walls.retain(|&b| !is_glass_wall(b));
+        assert!(walls.len() > 100);
+        for wall in walls {
+            for seed in 0..24u64 {
+                let slab = rooftops::coping_for(wall, SMOOTH_STONE, seed);
+                let step = (lightness(slab) - lightness(wall)).abs();
+                assert!(step <= 32, "{} on {}: {step}", slab.name(), wall.name());
+            }
+        }
+    }
+
     #[test]
     fn storey_bands_stay_near_the_tone_of_the_wall() {
         let mut banded = 0;
