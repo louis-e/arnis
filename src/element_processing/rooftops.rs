@@ -217,20 +217,17 @@ pub(crate) fn coping_for(wall: Block, accent: Block, seed: u64) -> Block {
         options[(hash2(seed ^ 0xC0B1_4600_0000_0001, 0, 0) % options.len() as u64) as usize]
     };
     match wall {
-        BRICK
-        | MUD_BRICKS
-        | TERRACOTTA
-        | ORANGE_TERRACOTTA
-        | LIGHT_GRAY_TERRACOTTA
-        | GRANITE
-        | POLISHED_GRANITE => pick(&[
-            POLISHED_GRANITE_SLAB,
-            MUD_BRICK_SLAB,
-            POLISHED_GRANITE_SLAB,
-            BRICK_SLAB,
-        ]),
+        BRICK | MUD_BRICKS | TERRACOTTA | LIGHT_GRAY_TERRACOTTA | GRANITE | POLISHED_GRANITE => {
+            pick(&[
+                POLISHED_GRANITE_SLAB,
+                MUD_BRICK_SLAB,
+                POLISHED_GRANITE_SLAB,
+                BRICK_SLAB,
+            ])
+        }
         RED_TERRACOTTA | PINK_TERRACOTTA => BRICK_SLAB,
-        YELLOW_TERRACOTTA => MUD_BRICK_SLAB,
+        // Ochre and orange plaster: tan, since a red brick or pink granite cap rings the roof.
+        ORANGE_TERRACOTTA | YELLOW_TERRACOTTA => MUD_BRICK_SLAB,
         LIME_TERRACOTTA => MOSSY_STONE_BRICK_SLAB,
         QUARTZ_BLOCK | QUARTZ_BRICKS | SMOOTH_QUARTZ | CALCITE | PALE_OAK_PLANKS | IRON_BLOCK => {
             SMOOTH_QUARTZ_SLAB

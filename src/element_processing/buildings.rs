@@ -32050,6 +32050,7 @@ mod style_tests {
             (RED_CONCRETE, MANGROVE_SLAB),
             (GREEN_CONCRETE, DARK_PRISMARINE_SLAB),
             (YELLOW_TERRACOTTA, MUD_BRICK_SLAB),
+            (ORANGE_TERRACOTTA, MUD_BRICK_SLAB),
             (LIME_TERRACOTTA, MOSSY_STONE_BRICK_SLAB),
         ] {
             assert_eq!(rooftops::coping_for(wall, SMOOTH_STONE, 7), slab);
