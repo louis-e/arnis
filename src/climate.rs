@@ -59,7 +59,7 @@ impl LineGrid {
                 }
             }
         }
-        (weight > 0.0).then(|| sum / weight)
+        (weight > 0.0).then_some(sum / weight)
     }
 }
 

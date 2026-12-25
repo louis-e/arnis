@@ -237,7 +237,7 @@ pub(crate) fn drivable(tags: &HashMap<String, String>) -> bool {
 
 fn unit(dx: f64, dz: f64) -> Option<(f64, f64)> {
     let len = dx.hypot(dz);
-    (len > 1e-9).then(|| (dx / len, dz / len))
+    (len > 1e-9).then_some((dx / len, dz / len))
 }
 
 /// A polyline measured along its length.

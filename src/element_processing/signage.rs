@@ -543,7 +543,7 @@ fn way_direction_at(nodes: &[ProcessedNode], i: usize) -> Option<(f64, f64)> {
     let dx = (next.x - prev.x) as f64;
     let dz = (next.z - prev.z) as f64;
     let len = (dx * dx + dz * dz).sqrt();
-    (len > 0.0).then(|| (dx / len, dz / len))
+    (len > 0.0).then_some((dx / len, dz / len))
 }
 
 /// Builds the street name index: nodes shared by ways with at least two distinct names.
