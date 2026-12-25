@@ -1376,7 +1376,7 @@ fn ring_mean(grid: &[Vec<f64>], gx: f64, gy: f64, radius_m: f64, m_per_cell: f64
                 .filter(|v| v.is_finite())
         })
         .fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
-    (n > 0).then(|| sum / n as f64)
+    (n > 0).then_some(sum / n as f64)
 }
 
 /// Of `SIDES` directions out to `RELIEF_M` from a grid point, how many reach

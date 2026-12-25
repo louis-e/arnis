@@ -2991,7 +2991,7 @@ fn generate_highways_internal(
                         let dx_seg = (x2 - x1) as f32;
                         let dz_seg = (z2 - z1) as f32;
                         let seg_len = (dx_seg * dx_seg + dz_seg * dz_seg).sqrt();
-                        (seg_len > 0.0).then(|| (dx_seg / seg_len, dz_seg / seg_len))
+                        (seg_len > 0.0).then_some((dx_seg / seg_len, dz_seg / seg_len))
                     };
 
                     // Unit perpendicular for this segment, used by bridge rail placement.
@@ -6378,7 +6378,7 @@ fn stamp_highway_surfaces(
             let cur = way.nodes[i].xz();
             let (sx, sz) = ((cur.x - prev.x) as f32, (cur.z - prev.z) as f32);
             let len = sx.hypot(sz);
-            segments.push((points.len(), (len > 0.0).then(|| (sx / len, sz / len))));
+            segments.push((points.len(), (len > 0.0).then_some((sx / len, sz / len))));
             points.extend(
                 bresenham_line(prev.x, 0, prev.z, cur.x, 0, cur.z)
                     .into_iter()

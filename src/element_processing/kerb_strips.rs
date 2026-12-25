@@ -106,7 +106,7 @@ fn stamp(bits: &mut CoordinateBitmap, way: &ProcessedWay, highway_type: &str, sc
         if lopsided {
             let (sx, sz) = ((b.x - a.x) as f32, (b.z - a.z) as f32);
             let len = sx.hypot(sz);
-            sweep = Some(cells((len > 0.0).then(|| (sx / len, sz / len))));
+            sweep = Some(cells((len > 0.0).then_some((sx / len, sz / len))));
         }
         let Some(sweep) = sweep.as_mut() else {
             continue;

@@ -230,7 +230,7 @@ impl Line {
 
 fn unit(v: (f32, f32)) -> Option<(f32, f32)> {
     let len = v.0.hypot(v.1);
-    (len > 1e-6).then(|| (v.0 / len, v.1 / len))
+    (len > 1e-6).then_some((v.0 / len, v.1 / len))
 }
 
 fn cross(a: (f32, f32), b: (f32, f32)) -> f32 {
