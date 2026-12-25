@@ -3,7 +3,7 @@ use crate::block_definitions::*;
 use crate::bresenham::bresenham_line;
 use crate::climate::Climate;
 use crate::clipping::clip_way_to_bbox;
-use crate::colors::color_text_to_rgb_tuple;
+use crate::colors::{color_text_to_rgb_tuple, roof_colour_to_rgb_tuple, wall_colour_to_rgb_tuple};
 use crate::deterministic_rng::{coord_rng, element_rng};
 use crate::element_processing::bridge_supports;
 use crate::element_processing::building_facade::{
@@ -3704,6 +3704,8 @@ struct BuildingConfig {
     building_height: i32,
     /// Gross block height of one upper floor (see `floor_cycle_for`).
     floor_cycle: i32,
+    /// Storeys taller than the usual ones, as a public building maps them.
+    tall_storeys: bool,
     is_tall_building: bool,
     start_y_offset: i32,
     /// Row of the ground the building stands on: `start_y_offset` without a lifted part's own rise.
@@ -4282,7 +4284,7 @@ impl BuildingConfig {
         let rows = if self.category == BuildingCategory::House || one_storey {
             2
         } else {
-            3
+            3 + taller_sash(self.floor_cycle)
         };
         (self.start_y_offset + 1 + rows).min(self.ground_floor_top())
     }
@@ -4300,7 +4302,15 @@ impl BuildingConfig {
                     | WindowArchetype::Strips
                     | WindowArchetype::DecoPiers
             );
-        capped.then(|| if self.nobile_storey(h) { 3 } else { 2 })
+        let sash = if self.nobile_storey(h) { 3 } else { 2 };
+        capped.then(|| sash + taller_sash(self.floor_cycle))
+    }
+
+    /// Whether row `h` is the attic wall over the last whole storey of a building of tall ones.
+    fn over_the_storeys(&self, h: i32) -> bool {
+        let anchor = self.grammar_anchor();
+        let whole = (self.building_height - anchor) / self.floor_cycle;
+        self.tall_storeys && h > self.start_y_offset + anchor + whole * self.floor_cycle
     }
 
     /// Whether the block `determine_wall_block_at_position` chose for row `h`
@@ -4375,6 +4385,12 @@ impl BuildingConfig {
                 row_front_bays(len, self.bays, bay)
             }
             _ => BayLayout::plan(len, self.bays),
+        };
+        // A wall too short for wide lancets keeps a narrow one.
+        let upper = if self.lancets.is_some() && upper.count == 0 {
+            BayLayout::plan(len, WindowArchetype::Spaced.rhythm())
+        } else {
+            upper
         };
         // A run whose shutters would leave it one window takes more and hangs none.
         let upper = match self.shutters {
@@ -4515,6 +4531,19 @@ fn plinth_for_wall(wall: Block) -> Block {
         // Glass meets the ground on dark stone.
         glass if is_glass_wall(glass) => POLISHED_BLACKSTONE,
         _ => STONE_BRICKS,
+    }
+}
+
+/// Courses of a banded ground floor: the front's own trim in half of them and always in pale
+/// render, which grey bricks would stripe, else the plinth's stone.
+fn rustic_for(dressed: bool, wall: Block, trim: Block, plinth: Block, seed: u64) -> Block {
+    let own_trim = dressed
+        && trim != wall
+        && (is_pale_wall(wall) || element_rng(seed ^ 0x2057_1C00_0000_0001).random_bool(0.5));
+    if own_trim {
+        trim
+    } else {
+        plinth
     }
 }
 
@@ -5004,17 +5033,42 @@ fn window_pane_for(
     (fits && element_rng(group_seed ^ 0x9A2E_0000_0000_0001).random_bool(0.35)).then_some(pane)
 }
 
+/// Sashes are painted white in Britain, the Low Countries, the north and North America.
+fn white_sash_region(region: BuildingRegion, materials: MaterialRegion) -> bool {
+    region == BuildingRegion::NorthAmerica
+        || matches!(
+            materials,
+            MaterialRegion::BritishIsles | MaterialRegion::BrickNorth | MaterialRegion::Nordic
+        )
+}
+
+/// Frame wood for a pale wall: near white on white, birch on buff, boards on a turned building.
+fn pale_frame_for(wall: Block, turned: bool) -> Option<Block> {
+    let buff = matches!(
+        wall,
+        SANDSTONE | SMOOTH_SANDSTONE | END_STONE_BRICKS | YELLOW_TERRACOTTA | BIRCH_PLANKS
+    );
+    is_pale_wall(wall).then_some(match (buff, turned) {
+        (false, _) => PALE_OAK_TRAPDOOR,
+        (true, false) => BIRCH_TRAPDOOR,
+        (true, true) => SPRUCE_TRAPDOOR,
+    })
+}
+
 /// Trapdoor of the timber frame in the window reveals, for unshuttered dressed fronts and houses.
 fn window_reveal_for(
     category: BuildingCategory,
     dressed: bool,
     roof_ctx: RoofContext,
+    wall_block: Block,
+    turned: bool,
     shutters: Option<Block>,
     group_seed: u64,
 ) -> Option<Block> {
     if shutters.is_some() {
         return None;
     }
+    let pale = pale_frame_for(wall_block, turned);
     let mut rng = element_rng(group_seed ^ 0x2E7E_A100_0000_0001);
     let roll = rng.random_range(0..10u32);
     let timber_house = category == BuildingCategory::House
@@ -5029,22 +5083,22 @@ fn window_reveal_for(
         });
     }
     if !dressed && category == BuildingCategory::House {
-        return (roll < 6).then_some(if roll < 3 {
-            SPRUCE_TRAPDOOR
-        } else {
-            DARK_OAK_TRAPDOOR
+        return (roll < 6).then_some(match roll {
+            3.. => pale.unwrap_or(DARK_OAK_TRAPDOOR),
+            _ => SPRUCE_TRAPDOOR,
         });
     }
     if !dressed {
         return None;
     }
-    // Sashes are painted white in Britain, the Low Countries, the north and North America.
-    let white_sashes = roof_ctx.region == BuildingRegion::NorthAmerica
-        || matches!(
-            roof_ctx.materials,
-            MaterialRegion::BritishIsles | MaterialRegion::BrickNorth | MaterialRegion::Nordic
-        );
-    let frame = if white_sashes {
+    let white_sashes = white_sash_region(roof_ctx.region, roof_ctx.materials);
+    let frame = if let Some(wood) = pale.filter(|_| !white_sashes) {
+        if roll < 7 {
+            wood
+        } else {
+            SPRUCE_TRAPDOOR
+        }
+    } else if white_sashes {
         match roll {
             0..=6 => BIRCH_TRAPDOOR,
             7..=8 => DARK_OAK_TRAPDOOR,
@@ -5180,7 +5234,20 @@ fn modern_accent_for(
         wall_block,
         LIGHT_GRAY_CONCRETE | LIGHT_GRAY_CONCRETE_POWDER | SMOOTH_STONE | POLISHED_ANDESITE
     );
-    let tones: &[Block] = if pale {
+    // Bands at every storey of a tall front would stripe it.
+    let panels = tall || roll <= 3;
+    // A band crosses the piers too, so it stays near the wall's tone.
+    let tones: &[Block] = if !panels {
+        match wall_block {
+            SMOOTH_SANDSTONE => &[SANDSTONE],
+            SANDSTONE | END_STONE_BRICKS => &[SMOOTH_SANDSTONE],
+            POLISHED_DIORITE => &[DIORITE],
+            QUARTZ_BRICKS => &[QUARTZ_BLOCK],
+            _ if pale => &[POLISHED_DIORITE],
+            _ if grey => &[SMOOTH_STONE, POLISHED_ANDESITE, LIGHT_GRAY_CONCRETE],
+            _ => &[LIGHT_GRAY_CONCRETE, SMOOTH_STONE],
+        }
+    } else if pale {
         &[
             LIGHT_GRAY_CONCRETE,
             GRAY_CONCRETE,
@@ -5193,8 +5260,7 @@ fn modern_accent_for(
         &[LIGHT_GRAY_CONCRETE, SMOOTH_STONE, WHITE_CONCRETE]
     };
     let tone = tones[rng.random_range(0..tones.len())];
-    // Bands at every storey of a tall front would stripe it.
-    (tone != wall_block).then_some((tone, tall || roll <= 3))
+    (tone != wall_block).then_some((tone, panels))
 }
 
 /// Whether a low building outside the steep-roof traditions gets a 1:2 slab roof.
@@ -5300,7 +5366,7 @@ fn painted_boards_trim(tags: &HashMap<String, String>, wall: Block) -> Option<Bl
     let paint = tags
         .get("building:colour")
         .or_else(|| tags.get("colour"))
-        .and_then(|c| color_text_to_rgb_tuple(c))
+        .and_then(|c| wall_colour_to_rgb_tuple(c))
         .is_some_and(|rgb| plank_for_colour(rgb).is_none());
     let painted = matches!(
         wall,
@@ -6437,6 +6503,16 @@ impl BayLayout {
         }
     }
 
+    /// Bays between `bay` and the middle one, or the nearer of the middle two.
+    fn off_middle(&self, bay: i32) -> i32 {
+        let mid = self.count / 2;
+        if self.count % 2 == 1 {
+            (bay - mid).abs()
+        } else {
+            (mid - 1 - bay).max(bay - mid)
+        }
+    }
+
     fn slot(&self, i: i32) -> BaySlot {
         if self.count == 0 || i < self.lead || i >= self.len - self.lead {
             return BaySlot::End;
@@ -6467,6 +6543,9 @@ enum Lancets {
     /// A church tower: the belfry's openings at the top and slits below.
     Belfry,
 }
+
+/// Two columns, the least an arch can span.
+const LANCET_WIDTH: i32 = 2;
 
 impl Lancets {
     fn for_wall(
@@ -6504,7 +6583,9 @@ impl Lancets {
             }
             Self::Belfry => {
                 (wall_rows - 7..=wall_rows - 2).contains(&row)
-                    || (row < wall_rows - 9 && (5..=6).contains(&row.rem_euclid(10)))
+                    // Its top row too, or none of the slit.
+                    || ((4..=6).contains(&row.rem_euclid(10))
+                        && row - row.rem_euclid(10) + 6 < wall_rows - 9)
             }
         }
     }
@@ -6519,6 +6600,11 @@ fn is_towerish(element: &ProcessedWay) -> bool {
         )
 }
 
+/// Rows a window gains in a storey taller than five blocks, so it is not lost in its wall.
+fn taller_sash(floor_cycle: i32) -> i32 {
+    (floor_cycle - 5).max(0)
+}
+
 /// Whether `floor_row` of an upper storey is glass under the given archetype.
 /// Row 0 is the band between storeys; rows 1..cycle-1 are open rows.
 fn archetype_allows_window(archetype: WindowArchetype, floor_row: i32, floor_cycle: i32) -> bool {
@@ -6528,7 +6614,7 @@ fn archetype_allows_window(archetype: WindowArchetype, floor_row: i32, floor_cyc
         // So does an art-deco shaft, under its windows rather than over them.
         WindowArchetype::DecoPiers if floor_cycle >= 4 => (1..floor_cycle - 1).contains(&floor_row),
         // Single sashes stay two rows tall, portrait rather than slit.
-        WindowArchetype::Spaced => (1..=2).contains(&floor_row),
+        WindowArchetype::Spaced => (1..=2 + taller_sash(floor_cycle)).contains(&floor_row),
         _ => floor_row >= 1,
     }
 }
@@ -6820,6 +6906,15 @@ fn is_light_stone(wall: Block) -> bool {
     )
 }
 
+/// White, cream or buff stone and render, on which dark timber and grey courses stand out.
+fn is_pale_wall(wall: Block) -> bool {
+    let grey = matches!(
+        wall,
+        LIGHT_GRAY_CONCRETE | LIGHT_GRAY_CONCRETE_POWDER | SMOOTH_STONE | STONE_BRICKS
+    );
+    is_warm_stone(wall) || (is_light_stone(wall) && !grey)
+}
+
 /// Buff and warm stone, which takes a bronze panel rather than a slate one.
 fn is_warm_stone(wall: Block) -> bool {
     matches!(
@@ -6966,10 +7061,10 @@ fn determine_wall_block_from_tags(
             .get("building:colour")
             .or_else(|| element.tags.get("colour"))
             .filter(|_| !mapped_material)
-            .and_then(|c| color_text_to_rgb_tuple(c))
-            .map(|rgb| {
+            .and_then(|c| Some((c, wall_colour_to_rgb_tuple(c)?)))
+            .map(|(text, rgb)| {
                 facade_tone_for_colour(rgb, STONEWORK, rng)
-                    .unwrap_or_else(|| wall_block_for_colour_tag(rgb, rng))
+                    .unwrap_or_else(|| calm_wall(text, rgb, wall_block_for_colour_tag(rgb, rng)))
             });
     }
     if let Some(material) = material.filter(|m| !painted_metal(m, &element.tags)) {
@@ -6987,14 +7082,15 @@ fn determine_wall_block_from_tags(
         .get("building:colour")
         .or_else(|| element.tags.get("colour"));
     if let Some(building_colour) = colour {
-        if let Some(rgb) = color_text_to_rgb_tuple(building_colour) {
+        if let Some(rgb) = wall_colour_to_rgb_tuple(building_colour) {
             // A tower's colour is its stone or concrete, never timber.
             if let Some(block) = tower_facade_tones(category, &element.tags)
                 .and_then(|family| facade_tone_for_colour(rgb, family, rng))
             {
                 return Some(block);
             }
-            return Some(wall_block_for_colour_tag(rgb, rng));
+            let block = wall_block_for_colour_tag(rgb, rng);
+            return Some(calm_wall(building_colour, rgb, block));
         }
     }
     None
@@ -7091,10 +7187,8 @@ fn facade_tone_for_material(
     tags: &HashMap<String, String>,
     rng: &mut impl RngExt,
 ) -> Option<Block> {
-    let rgb = tags
-        .get("building:colour")
-        .or_else(|| tags.get("colour"))
-        .and_then(|c| color_text_to_rgb_tuple(c))?;
+    let text = tags.get("building:colour").or_else(|| tags.get("colour"))?;
+    let rgb = wall_colour_to_rgb_tuple(text)?;
     let normalized: String = material
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
@@ -7111,7 +7205,9 @@ fn facade_tone_for_material(
         | "panel" | "panels" | "prefab" | "prefabricated" => CONCRETE_WORK,
         _ => return None,
     };
-    facade_tone_for_colour(rgb, family, rng).or_else(|| Some(wall_block_for_colour_tag(rgb, rng)))
+    let block = facade_tone_for_colour(rgb, family, rng)
+        .unwrap_or_else(|| wall_block_for_colour_tag(rgb, rng));
+    Some(calm_wall(text, rgb, block))
 }
 
 /// Planks by mean texture colour: the wood a painted or stained timber wall is built of.
@@ -7195,6 +7291,10 @@ fn facade_tone_for_colour(rgb: (u8, u8, u8), family: u8, rng: &mut impl RngExt) 
     // Squared distance with lightness at half weight, as for every colour
     // tag: a tagged pure red still finds brick, a blue does not.
     const MAX_DISTANCE: f32 = 0.03;
+    // No brick, stone or concrete has these: they are paint.
+    if matches!(rgb, crate::colors::GREEN_PAINT | crate::colors::BLUE_PAINT) {
+        return None;
+    }
     let target = crate::colors::oklab_components(&rgb);
     let insert = |best: &mut [(f32, Block); 3], d: f32, block: Block| {
         if let Some(slot) = best.iter().position(|&(bd, _)| d < bd) {
@@ -7282,6 +7382,34 @@ fn wall_block_for_colour_tag(rgb: (u8, u8, u8), rng: &mut impl RngExt) -> Block 
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(WHITE_CONCRETE, |(b, _)| b)
+}
+
+/// Wall blocks too bright, or too metallic, for what a colour word means.
+const GARISH_WALLS: [Block; 6] = [
+    YELLOW_TERRACOTTA,
+    RED_CONCRETE,
+    BLUE_CONCRETE,
+    LIGHT_BLUE_CONCRETE,
+    CYAN_CONCRETE,
+    IRON_BLOCK,
+];
+
+/// `block` for a wall of the colour `text`; a word on it never means planks or a garish block.
+fn calm_wall(text: &str, rgb: (u8, u8, u8), block: Block) -> Block {
+    let loud = |b: Block| is_timber(b) || GARISH_WALLS.contains(&b);
+    if !loud(block) || !crate::colors::is_colour_word(text) {
+        return block;
+    }
+    let target = crate::colors::oklab_components(&rgb);
+    let distance = |c: &(u8, u8, u8)| {
+        let lab = crate::colors::oklab_components(c);
+        (0.5 * (target.0 - lab.0)).powi(2) + (target.1 - lab.1).powi(2) + (target.2 - lab.2).powi(2)
+    };
+    FACADE_TONES
+        .iter()
+        .filter(|&&(b, _, family)| family & RENDERED != 0 && !loud(b))
+        .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
+        .map_or(block, |&(b, _, _)| b)
 }
 
 /// Steel shows its paint, so a metal with a colour tag defers to the colour.
@@ -8300,8 +8428,149 @@ fn outline_extent(nodes: &[ProcessedNode]) -> (f64, f64) {
     (long, deep)
 }
 
-/// Block height of an upper floor: from mapped height and levels, else 3 for housing, else 4.
+/// Tallest storey a public building is drawn with, and the tallest its tags are believed on.
+const TALLEST_PUBLIC_STOREY: i32 = 8;
+const MOST_CREDIBLE_STOREY_M: f64 = 9.0;
+
+/// Whether a building, or the one a part stands in, is mapped as a public one.
+fn public_building(tags: &HashMap<String, String>) -> bool {
+    !typed_by_use(tags)
+        && crate::osm_parser::building_tag(tags, "building").is_some_and(|kind| {
+            is_religious_type(kind)
+                || matches!(
+                    kind,
+                    "palace"
+                        | "museum"
+                        | "theatre"
+                        | "opera"
+                        | "opera_house"
+                        | "arts_centre"
+                        | "train_station"
+                        | "station"
+                        | "townhall"
+                        | "courthouse"
+                        | "library"
+                        | "university"
+                        | "college"
+                        | "school"
+                        | "public"
+                        | "civic"
+                        | "government"
+                        | "basilica"
+                        | "monastery"
+                        | "shrine"
+                )
+        })
+}
+
+/// Whether a plain building is public by its use alone (never a hotel); parts are not asked.
+fn public_by_use(tags: &HashMap<String, String>) -> bool {
+    let is =
+        |key: &str, values: &[&str]| tags.get(key).is_some_and(|v| values.contains(&v.as_str()));
+    let hotel = is(
+        "tourism",
+        &["hotel", "hostel", "motel", "guest_house", "apartment"],
+    ) || is("building", &["hotel"])
+        || is("building:use", &["hotel"]);
+    !hotel
+        && (typed_by_use(tags) || is("building", &["yes"]))
+        && (is(
+            "amenity",
+            &[
+                "school",
+                "college",
+                "university",
+                "library",
+                "townhall",
+                "courthouse",
+                "theatre",
+                "arts_centre",
+                "place_of_worship",
+            ],
+        ) || is("tourism", &["museum", "gallery"])
+            || is("railway", &["station"])
+            || is("building:use", &["education"]))
+}
+
+/// The levels and lift in metres of a building or part, and the blocks its ground floor adds.
+fn storeys_in_walls(tags: &HashMap<String, String>) -> Option<(f64, f64, f64)> {
+    let number = |key: &str| {
+        let v = tags.get(key)?.trim();
+        v.trim_end_matches('m').trim().parse::<f64>().ok()
+    };
+    let lowest = number("building:min_level").unwrap_or(0.0).max(0.0);
+    let base = number("min_height").unwrap_or(0.0).max(0.0);
+    // Lifted by its levels alone, a part stands on storeys of the shared height.
+    if lowest > 0.0 && base <= 0.0 {
+        return None;
+    }
+    let levels = number("building:levels")? - lowest;
+    let bonus = if base > 0.0 { 0 } else { GROUND_FLOOR_BONUS };
+    (levels >= 2.0).then_some((levels, base, f64::from(bonus)))
+}
+
+/// Storey height in blocks a public building's height and levels give, None where they disagree.
+fn public_storey(tags: &HashMap<String, String>) -> Option<i32> {
+    // A plain building public by its use alone takes only what the usual storeys cannot reach.
+    let least = if public_building(tags) {
+        3.0
+    } else if public_by_use(tags) {
+        f64::from(tallest_storey("yes") + 1)
+    } else {
+        return None;
+    };
+    let (levels, base, bonus) = storeys_in_walls(tags)?;
+    let height = parse_building_height_tag(tags)?;
+    let (_, shape, roof_height) = roof_tags(tags);
+    let roof = match shape {
+        Some(RoofType::Flat) | None => 0.0,
+        Some(_) => roof_height.unwrap_or(0.0),
+    };
+    let storey = (height - base - roof - bonus) / levels;
+    (least..=MOST_CREDIBLE_STOREY_M)
+        .contains(&storey)
+        .then(|| (storey.floor() as i32).min(TALLEST_PUBLIC_STOREY))
+}
+
+/// A tall storey lowered until all fit in the walls under the roof, to `usual` at the least.
+fn storey_under_roof(cycle: i32, usual: i32, tags: &HashMap<String, String>, walls_m: f64) -> i32 {
+    match storeys_in_walls(tags) {
+        Some((levels, _, bonus)) if cycle > usual => {
+            (((walls_m - bonus) / levels).floor() as i32).clamp(usual, cycle)
+        }
+        _ => cycle,
+    }
+}
+
+/// The least `cycle` may be lowered to under a roof: `cycle` itself but on a public building's own.
+fn least_floor_cycle(
+    cycle: i32,
+    building_type: &str,
+    tags: &HashMap<String, String>,
+    housing_group: bool,
+) -> i32 {
+    match public_storey(tags) {
+        Some(_) => usual_floor_cycle(building_type, tags, housing_group),
+        None => cycle,
+    }
+}
+
+/// Block height of an upper floor: a public building's own, else the usual one.
 fn floor_cycle_for(
+    building_type: &str,
+    tags: &HashMap<String, String>,
+    housing_group: bool,
+) -> i32 {
+    let usual = usual_floor_cycle(building_type, tags, housing_group);
+    match public_storey(tags).filter(|_| !housing_group) {
+        Some(storey) if tags.contains_key("building:part") => storey,
+        Some(storey) => storey.max(usual),
+        None => usual,
+    }
+}
+
+/// From mapped height and levels, else 3 for housing, else 4.
+fn usual_floor_cycle(
     building_type: &str,
     tags: &HashMap<String, String>,
     housing_group: bool,
@@ -9726,6 +9995,12 @@ fn counted_walls_m(tags: &HashMap<String, String>, under: f64, mapped: f64) -> f
     if takes_commercial_rhythm(tall, kind, cycle, tags) {
         cycle = 4;
     }
+    let cycle = storey_under_roof(
+        cycle,
+        least_floor_cycle(cycle, kind, tags, false),
+        tags,
+        under,
+    );
     let walls = counted_walls(kind, tags, levels, cycle, under as i32, mapped as i32, 1.0);
     if walls == under as i32 {
         under
@@ -10372,7 +10647,7 @@ fn generate_roof_only_structure(
                 .get("roof:colour")
                 .or_else(|| element.tags.get("building:colour"))
                 .or_else(|| element.tags.get("colour"))
-                .and_then(|c| color_text_to_rgb_tuple(c))
+                .and_then(|c| roof_colour_to_rgb_tuple(c))
                 .map(|rgb| crate::block_palette::roof_block_for_color(rgb, &mut rng))
         })
         .unwrap_or_else(|| match carport {
@@ -13860,7 +14135,7 @@ fn tagged_roof_block(
     let material = tags.get("roof:material");
     let colour = tags
         .get("roof:colour")
-        .and_then(|c| color_text_to_rgb_tuple(c));
+        .and_then(|c| roof_colour_to_rgb_tuple(c));
     if !pitched {
         // Grey tile is not the red of its clay on a flat roof either.
         let clay = material
@@ -14726,6 +15001,14 @@ fn row_window(config: &BuildingConfig, slot: BaySlot) -> bool {
     config.row_bay.is_some() && slot.is_window()
 }
 
+/// Whether the last floor line has no window over it to be the sill of, nor one right under it.
+fn bare_band(h: i32, config: &BuildingConfig, col: ColumnFacade) -> bool {
+    let top = config.start_y_offset + config.building_height;
+    h + config.floor_cycle > top
+        && !glazed_at(h - 1, config, col)
+        && !(h + 1..=top).any(|r| glazed_at(r, config, col))
+}
+
 /// The trim between two storeys at a window: a light-stone lintel under the
 /// window above, or the spandrel panel of a ribbon or tower shaft.
 fn band_block(config: &BuildingConfig, slot: BaySlot) -> Block {
@@ -14916,6 +15199,9 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
             }
             return config.wall_block;
         }
+        if config.over_the_storeys(h) {
+            return config.wall_block;
+        }
         if let Some(block) = facade_kit::loggia_block(config, col, slot, h) {
             return block;
         }
@@ -14928,6 +15214,8 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
                 config.accent_block
             } else if let Some(band) = config.floor_band {
                 band
+            } else if slot.is_window() && bare_band(h, config, col) {
+                config.wall_block
             } else {
                 band_block(config, slot)
             };
@@ -17282,6 +17570,143 @@ fn generate_fire_escape(
     true
 }
 
+/// Wall cells by run and place along it.
+fn cells_along(columns: &[WallColumn]) -> FnvHashMap<(usize, i32), (i32, i32)> {
+    columns
+        .iter()
+        .map(|c| ((c.run, c.pos), (c.x, c.z)))
+        .collect()
+}
+
+/// Direction from the jamb into the opening at an outer column of a window, None at a middle one.
+fn off_the_jamb(
+    cell_at: &FnvHashMap<(usize, i32), (i32, i32)>,
+    wc: &WallColumn,
+    k: i32,
+    width: i32,
+) -> Option<(i32, i32)> {
+    // Which way along the wall the run walks, read off a neighbour.
+    let along = (-wc.normal.1, wc.normal.0);
+    let step = |pos: i32, sign: i32| {
+        cell_at
+            .get(&(wc.run, pos))
+            .map(|&(x, z)| sign * ((x - wc.x) * along.0 + (z - wc.z) * along.1).signum())
+    };
+    let forward = step(wc.pos + 1, 1)
+        .or_else(|| step(wc.pos - 1, -1))
+        .filter(|&s| s != 0)?;
+    let side = if k == 0 {
+        forward
+    } else if k == width - 1 {
+        -forward
+    } else {
+        return None;
+    };
+    Some((side * along.0, side * along.1))
+}
+
+/// The stair an arch in `wall` is cut from; None where only a contrasting one comes near.
+fn arch_stair(wall: Block) -> Option<Block> {
+    Some(match wall {
+        WHITE_CONCRETE | CALCITE | MUSHROOM_STEM | QUARTZ_BRICKS => QUARTZ_STAIRS,
+        BRICK
+        | STONE_BRICKS
+        | CRACKED_STONE_BRICKS
+        | CHISELED_STONE_BRICKS
+        | MOSSY_STONE_BRICKS
+        | COBBLESTONE
+        | MOSSY_COBBLESTONE
+        | ANDESITE
+        | POLISHED_ANDESITE
+        | SMOOTH_STONE
+        | LIGHT_GRAY_CONCRETE_POWDER
+        | LIGHT_GRAY_CONCRETE
+        | DIORITE
+        | POLISHED_DIORITE
+        | GRANITE
+        | POLISHED_GRANITE
+        | DEEPSLATE
+        | DEEPSLATE_BRICKS
+        | DEEPSLATE_TILES
+        | POLISHED_DEEPSLATE
+        | COBBLED_DEEPSLATE
+        | BLACKSTONE
+        | POLISHED_BLACKSTONE
+        | POLISHED_BLACKSTONE_BRICKS
+        | MUD_BRICKS
+        | END_STONE_BRICKS
+        | SANDSTONE
+        | SMOOTH_SANDSTONE
+        | QUARTZ_BLOCK
+        | SMOOTH_QUARTZ
+        | NETHER_BRICK
+        | RED_NETHER_BRICKS => get_stair_block_for_material(wall),
+        _ => return None,
+    })
+}
+
+/// Least rows of a lancet that carries an arch.
+const ARCHED_ROWS: i32 = 3;
+
+/// Arched heads of a church's lancets: a stair in the wall plane out from either jamb.
+fn generate_lancet_heads(
+    editor: &mut WorldEditor,
+    element: &ProcessedWay,
+    config: &BuildingConfig,
+    building_passages: &CoordinateBitmap,
+    facade: &FacadePlan,
+    part_probe: Option<(&CoordinateBitmap, &FnvHashSet<(i32, i32)>)>,
+) {
+    if config.lancets.is_none()
+        || !config.punched_windows()
+        || config.condition != BuildingCondition::Normal
+    {
+        return;
+    }
+    let Some(stair) = arch_stair(config.wall_block) else {
+        return;
+    };
+    let columns = facade_columns(&element.nodes, config);
+    let cell_at = cells_along(&columns);
+    for wc in columns.iter() {
+        let BaySlot::Window { k, width, .. } = wc.slot() else {
+            continue;
+        };
+        if width < LANCET_WIDTH || front_blocked(wc, config, building_passages, facade, part_probe)
+        {
+            continue;
+        }
+        let Some(inward) = off_the_jamb(&cell_at, wc, k, width) else {
+            continue;
+        };
+        let spring = upside_down_stair(stair, facing_for_normal(inward.0, inward.1));
+        let col = wc.facade(facade);
+        let mut rows = 0;
+        for h in config.start_y_offset + 1..=config.start_y_offset + config.building_height {
+            if glazed_at(h, config, col) {
+                rows += 1;
+                continue;
+            }
+            if rows >= ARCHED_ROWS {
+                let y = h - 1 + config.abs_terrain_offset;
+                let open = [AIR, config.window_block];
+                editor.set_block_with_properties_absolute(
+                    spring.clone(),
+                    wc.x,
+                    y,
+                    wc.z,
+                    Some(&open),
+                    None,
+                );
+                // Glass that stood in the wall plane goes behind the stair.
+                let (x, z) = (wc.x - wc.normal.0, wc.z - wc.normal.1);
+                editor.set_block_absolute(config.window_block, x, y, z, Some(&[AIR]), None);
+            }
+            rows = 0;
+        }
+    }
+}
+
 /// Timber frame in the reveals of wide windows: an open trapdoor against each jamb.
 fn generate_window_reveals(
     editor: &mut WorldEditor,
@@ -17299,14 +17724,12 @@ fn generate_window_reveals(
         || config.condition != BuildingCondition::Normal
         || (config.detail == DetailTier::Minimal && config.category != BuildingCategory::House)
         || config.is_tall_building
+        || config.lancets.is_some()
     {
         return;
     }
     let columns = facade_columns(&element.nodes, config);
-    let cell_at: FnvHashMap<(usize, i32), (i32, i32)> = columns
-        .iter()
-        .map(|c| ((c.run, c.pos), (c.x, c.z)))
-        .collect();
+    let cell_at = cells_along(&columns);
     let top_h = config.start_y_offset + config.building_height;
     for wc in columns.iter() {
         let BaySlot::Window { k, width, .. } = wc.slot() else {
@@ -17318,24 +17741,7 @@ fn generate_window_reveals(
         {
             continue;
         }
-        // Which way along the wall the run walks, read off a neighbour.
-        let along = (-wc.normal.1, wc.normal.0);
-        let step = |pos: i32, sign: i32| {
-            cell_at
-                .get(&(wc.run, pos))
-                .map(|&(x, z)| sign * ((x - wc.x) * along.0 + (z - wc.z) * along.1).signum())
-        };
-        let Some(forward) = step(wc.pos + 1, 1)
-            .or_else(|| step(wc.pos - 1, -1))
-            .filter(|&s| s != 0)
-        else {
-            continue;
-        };
-        let side = if k == 0 {
-            forward
-        } else if k == width - 1 {
-            -forward
-        } else {
+        let Some(inward) = off_the_jamb(&cell_at, wc, k, width) else {
             continue;
         };
         let Some(frame) = config
@@ -17344,7 +17750,7 @@ fn generate_window_reveals(
         else {
             continue;
         };
-        let block = make_open_trapdoor(frame, facing_for_normal(side * along.0, side * along.1));
+        let block = make_open_trapdoor(frame, facing_for_normal(inward.0, inward.1));
         let col = wc.facade(facade);
         let from = if config.shopfront_column(col) {
             config.lobby_top() + 1
@@ -20122,6 +20528,13 @@ pub fn generate_buildings(
     if let Some(rise) = roof_rise_hint {
         effective_building_height = (effective_building_height - rise).max(3);
     }
+    let usual_cycle = least_floor_cycle(floor_cycle, building_type, &element.tags, housing_group);
+    let floor_cycle = storey_under_roof(
+        floor_cycle,
+        usual_cycle,
+        &element.tags,
+        f64::from(effective_building_height) / scale_factor,
+    );
     if let Some(levels) = counted_levels(&element.tags, min_level_offset).filter(|_| {
         matches!(
             condition,
@@ -20621,7 +21034,15 @@ pub fn generate_buildings(
         surrounds_fit && dressed,
         shutters_fit.then(|| shutter_block_for(category, window_frame, group_seed)),
     );
-    let window_reveal = window_reveal_for(category, dressed, roof_ctx, shutters, group_seed);
+    let window_reveal = window_reveal_for(
+        category,
+        dressed,
+        roof_ctx,
+        wall_block,
+        outline_turned,
+        shutters,
+        group_seed,
+    );
     let (hot_window_units, split_units) =
         air_conditioning_for(roof_ctx, climate, dressed, group_seed);
     let shop_points = street_shops(ctx.interior_uses.tenants(element.id));
@@ -20786,6 +21207,7 @@ pub fn generate_buildings(
             ),
         building_height: effective_building_height,
         floor_cycle,
+        tall_storeys: floor_cycle > usual_cycle,
         is_tall_building,
         start_y_offset,
         ground_y: start_y_offset - min_level_offset,
@@ -20880,15 +21302,13 @@ pub fn generate_buildings(
                     _ => false,
                 }),
         plinth,
-        // Half of the banded ground floors are coursed in the front's own trim.
-        rustic_block: if dressed
-            && trim_block != wall_block
-            && element_rng(group_seed ^ 0x2057_1C00_0000_0001).random_bool(0.5)
-        {
-            trim_block
-        } else {
-            plinth
-        },
+        rustic_block: rustic_for(
+            dressed,
+            paint.unwrap_or(wall_block),
+            trim_block,
+            plinth,
+            group_seed,
+        ),
         timber,
         base_course_block: {
             let eligible = min_level_offset == 0
@@ -21092,14 +21512,19 @@ pub fn generate_buildings(
         },
         None => config,
     };
+    let lancets = Lancets::for_wall(
+        config.category,
+        config.window_archetype,
+        config.building_height,
+        is_towerish(element),
+    );
     let config = BuildingConfig {
         zoning: TowerZoning::plan(&config).map(|z| z.keeping_mapped_wall(&config, &element.tags)),
-        lancets: Lancets::for_wall(
-            config.category,
-            config.window_archetype,
-            config.building_height,
-            is_towerish(element),
-        ),
+        lancets,
+        bays: BayRhythm {
+            window: config.bays.window.max(lancets.map_or(0, |_| LANCET_WIDTH)),
+            ..config.bays
+        },
         ..config
     };
     // A band or run that can hang nothing leaves the building as it was without it.
@@ -21579,6 +22004,14 @@ pub fn generate_buildings(
         Some(ctx.building_footprints),
     );
     generate_window_reveals(
+        editor,
+        element,
+        &config,
+        effective_passages,
+        &facade,
+        part_probe,
+    );
+    generate_lancet_heads(
         editor,
         element,
         &config,
@@ -22588,6 +23021,23 @@ fn generate_building_roof(
         gable_block: (!is_glass_wall(config.wall_block)).then_some(config.wall_block),
         window_block: Some(config.window_block),
         window_phase: Some(config.window_phase),
+        gable_bays: (style.roof_type != RoofType::Flat
+            && config.punched_windows()
+            && !config.is_tall_building
+            && matches!(
+                category,
+                BuildingCategory::House
+                    | BuildingCategory::Residential
+                    | BuildingCategory::Default
+                    | BuildingCategory::Commercial
+                    | BuildingCategory::Office
+                    | BuildingCategory::Hotel
+                    | BuildingCategory::School
+                    | BuildingCategory::Hospital
+                    | BuildingCategory::Historic
+            ))
+        .then(|| GableBays::plan(&element.nodes, config))
+        .flatten(),
         // Munich and its like show no fascia; detailed buildings elsewhere do.
         soffit: config.condition == BuildingCondition::Normal
             && kit.span >= WIDE_ROOF_SPAN
@@ -24114,6 +24564,8 @@ struct RoofTrim {
     window_block: Option<Block>,
     /// Window rhythm phase of the walls, so dormers stand on the window axes.
     window_phase: Option<i32>,
+    /// Windows of the walls that a wide gable carries on.
+    gable_bays: Option<GableBays>,
     /// Upside-down stairs under the eave overhang.
     soffit: bool,
     /// Copper hoods on the dormers of a historic roof.
@@ -24967,8 +25419,6 @@ fn place_roof_surface(
     let gable_fill = config.trim.gable_block.unwrap_or(slab_full);
     let riser = full_block_like_its_stairs(config.roof_block);
     let mut tops = FnvHashMap::with_capacity_and_hasher(floor_area.len(), Default::default());
-    // Patches span several cells, so each seeds its stream once.
-    let mut sheet_patches: FnvHashMap<(i32, i32), bool> = FnvHashMap::default();
     for &(x, z) in floor_area {
         // Crash reports show a cell without a level; a cell left bare beats losing the run.
         let Some(&l) = levels.get(&(x, z)) else {
@@ -25033,18 +25483,7 @@ fn place_roof_surface(
                 .max(0)
         };
         let block = match cap {
-            RoofCap::Full if sheet => {
-                // Low-frequency patches, as a patched membrane weathers.
-                let (px, pz) = (x.div_euclid(3), z.div_euclid(3));
-                let patch = *sheet_patches
-                    .entry((px, pz))
-                    .or_insert_with(|| coord_rng(px, pz, 0x5EE7_0F7A).random_bool(0.3));
-                BlockWithProperties::simple(if patch {
-                    LIGHT_GRAY_CONCRETE
-                } else {
-                    SMOOTH_STONE
-                })
-            }
+            RoofCap::Full if sheet => BlockWithProperties::simple(SMOOTH_STONE),
             RoofCap::Full => BlockWithProperties::simple(if shown > 0 { riser } else { slab_full }),
             RoofCap::Stair(facing, shape) => create_stair_with_properties(stair_mat, facing, shape),
             RoofCap::Slab { top } => {
@@ -25082,8 +25521,39 @@ fn place_roof_surface(
     tops
 }
 
+/// Walls this many columns wide carry their window bays on up the gable over them.
+const WIDE_GABLE: i32 = 14;
+
+/// The windows a wide gable repeats from the wall under it, storey by storey.
+#[derive(Clone, Debug)]
+struct GableBays {
+    /// Wall cell to its run and bay, for every other bay of the wide walls.
+    cells: FnvHashMap<(i32, i32), (usize, i32)>,
+    storey: i32,
+}
+
+impl GableBays {
+    fn plan(nodes: &[ProcessedNode], config: &BuildingConfig) -> Option<Self> {
+        let cells: FnvHashMap<_, _> = facade_columns(nodes, config)
+            .iter()
+            .filter(|c| c.upper.len >= WIDE_GABLE)
+            .filter_map(|c| match c.slot() {
+                // Counted out from the middle, so the row stays even.
+                BaySlot::Window { bay, .. } if c.upper.off_middle(bay) % 2 == 0 => {
+                    Some(((c.x, c.z), (c.run, bay)))
+                }
+                _ => None,
+            })
+            .collect();
+        (!cells.is_empty()).then_some(Self {
+            cells,
+            storey: config.floor_cycle,
+        })
+    }
+}
+
 /// Attic windows in gable ends facing open air, straight or stepped; a third of buildings keep
-/// their gables blank, as many real ones do.
+/// their narrow gables blank, as many real ones do.
 fn place_gable_windows(
     editor: &mut WorldEditor,
     floor_area: &[(i32, i32)],
@@ -25099,7 +25569,7 @@ fn place_gable_windows(
         .wrapping_mul(0x2545_F491_4F6C_DD1D)
         >> 40)
         % 100;
-    if roll < 35 {
+    if roll < 35 && config.trim.gable_bays.is_none() {
         return;
     }
     let own: FnvHashSet<(i32, i32)> = floor_area.iter().copied().collect();
@@ -25176,43 +25646,70 @@ fn place_gable_windows(
             });
             by.into_iter().take(k).copied().collect()
         };
-        let window: Vec<(i32, i32)> = if roll >= 75 && n >= 14 {
-            [around(0.25, 2), around(0.75, 2)].concat()
-        } else {
-            around(0.5, if n % 2 == 0 { 2 } else { 3 })
-        };
         let top_at = |c: &(i32, i32)| tops.get(c).map_or(i32::MIN, |t| t.0);
-        // From the roof's own levels only, so every tile cuts the same window. A low gable
-        // takes a one-row light.
-        let rows: &[i32] = if window.iter().all(|c| top_at(c) >= r1 + 2) {
-            &[r0, r1]
-        } else if window.iter().all(|c| top_at(c) >= r0 + 2) {
-            &[r0]
-        } else {
-            continue;
-        };
-        for &(x, z) in &window {
+        // From the roof's own levels only, so every tile cuts the same window.
+        let clear = |cells: &[(i32, i32)], row: i32| cells.iter().all(|c| top_at(c) >= row + 2);
+        let mut windows: Vec<((i32, i32), i32)> = Vec::new();
+        if let Some(bays) = &config.trim.gable_bays {
+            let mut by_bay: std::collections::BTreeMap<_, Vec<(i32, i32)>> = Default::default();
+            for c in &chain {
+                if let Some(&bay) = bays.cells.get(c) {
+                    by_bay.entry(bay).or_default().push(*c);
+                }
+            }
+            for cells in by_bay.values().filter(|cells| cells.len() > 1) {
+                for row in (0..3).map(|storey| r0 + storey * bays.storey) {
+                    if clear(cells, row + 1) {
+                        windows.extend(cells.iter().flat_map(|&c| [(c, row), (c, row + 1)]));
+                    }
+                }
+            }
+        }
+        if windows.is_empty() {
+            if roll < 35 {
+                continue;
+            }
+            let cells = if roll >= 75 && n >= 14 {
+                [around(0.25, 2), around(0.75, 2)].concat()
+            } else {
+                around(0.5, if n % 2 == 0 { 2 } else { 3 })
+            };
+            // A low gable takes a one-row light.
+            let rows: &[i32] = if clear(&cells, r1) {
+                &[r0, r1]
+            } else if clear(&cells, r0) {
+                &[r0]
+            } else {
+                continue;
+            };
+            windows.extend(
+                cells
+                    .iter()
+                    .flat_map(|&c| rows.iter().map(move |&r| (c, r))),
+            );
+        }
+        for &((x, z), r) in &windows {
             // The attic behind is lined, so no window shows the sky through the far gable.
             let inward = ROOF_SIDES
                 .iter()
                 .find(|&&(dx, dz)| !own.contains(&(x + dx, z + dz)))
                 .map(|&(dx, dz)| (x - 2 * dx, z - 2 * dz))
                 .filter(|c| config.trim.lined_attic.is_some() && own.contains(c));
-            for &r in rows {
-                editor.set_block_absolute(glass, x, r + abs, z, Some(&[wall]), None);
-                if let Some((lx, lz)) = inward {
-                    editor.set_block_absolute(
-                        window_lining(glass),
-                        lx,
-                        r + abs,
-                        lz,
-                        Some(&[AIR]),
-                        None,
-                    );
-                }
+            editor.set_block_absolute(glass, x, r + abs, z, Some(&[wall]), None);
+            if let Some((lx, lz)) = inward {
+                editor.set_block_absolute(
+                    window_lining(glass),
+                    lx,
+                    r + abs,
+                    lz,
+                    Some(&[AIR]),
+                    None,
+                );
             }
             // Down to the top storey's floor, so the lining never hangs in the open attic.
-            if let (Some((lx, lz)), Some(floor)) = (inward, config.trim.lined_attic) {
+            if let (Some((lx, lz)), Some(floor)) =
+                (inward.filter(|_| r == r0), config.trim.lined_attic)
+            {
                 for y in floor + 1..r0 {
                     editor.set_block_absolute(
                         window_lining(glass),
@@ -29381,6 +29878,107 @@ mod height_tests {
     }
 
     #[test]
+    fn a_public_building_has_storeys_as_tall_as_mapped() {
+        let cycle = |tags: &[(&str, &str)]| {
+            let way = way_with_tags(tags);
+            floor_cycle_for(BuildingCategory::building_type(&way), &way.tags, false)
+        };
+        let mapped = |kind: &str, height: &str, levels: &str| {
+            cycle(&[
+                ("building", kind),
+                ("height", height),
+                ("building:levels", levels),
+            ])
+        };
+        assert_eq!(mapped("museum", "21", "3"), 6);
+        assert_eq!(mapped("civic", "17", "2"), 7);
+        assert_eq!(mapped("train_station", "19", "2"), 8);
+        assert_eq!(mapped("school", "14", "4"), 3);
+        // Two storeys under a bell tower's height, and a height no storeys fit in.
+        assert_eq!(mapped("townhall", "85", "4"), 5);
+        assert_eq!(mapped("townhall", "4", "4"), 3);
+        assert_eq!(mapped("office", "30", "4"), 5);
+        assert_eq!(mapped("apartments", "30", "4"), 4);
+        // A plain building of public use too, where its storeys are over the usual ones.
+        let marker = (crate::osm_parser::KIND_FROM_USE_TAG, "yes");
+        for tags in [
+            &[("building", "yes"), ("amenity", "library")][..],
+            &[("building", "yes"), ("tourism", "museum")],
+            &[("building", "yes"), ("railway", "station")],
+            &[("building", "school"), ("amenity", "school"), marker],
+            &[
+                ("building", "university"),
+                ("amenity", "university"),
+                marker,
+            ],
+        ] {
+            let sized = [tags, &[("height", "20"), ("building:levels", "2")]].concat();
+            assert_eq!(cycle(&sized), 8, "{tags:?}");
+            let usual = [tags, &[("height", "9"), ("building:levels", "2")]].concat();
+            assert_eq!(cycle(&usual), 3, "{tags:?}");
+        }
+        // The roof is no storey.
+        let roofed = [
+            ("building", "government"),
+            ("height", "25"),
+            ("building:levels", "3"),
+            ("roof:shape", "hipped"),
+            ("roof:height", "8"),
+        ];
+        assert_eq!(cycle(&roofed), 5);
+        let part = |more: &[(&str, &str)]| {
+            cycle(
+                &[
+                    &[
+                        ("building:part", "yes"),
+                        ("arnis:outline:building", "museum"),
+                    ],
+                    more,
+                ]
+                .concat(),
+            )
+        };
+        assert_eq!(part(&[("height", "20"), ("building:levels", "3")]), 6);
+        assert_eq!(part(&[("height", "20")]), 4);
+        let raised = [
+            ("height", "34"),
+            ("min_height", "20"),
+            ("building:levels", "5"),
+            ("building:min_level", "3"),
+        ];
+        assert_eq!(part(&raised), 7);
+        let by_levels = [
+            ("height", "34"),
+            ("building:levels", "5"),
+            ("building:min_level", "3"),
+        ];
+        assert_eq!(part(&by_levels), 4);
+    }
+
+    #[test]
+    fn blocks_left_over_tall_storeys_are_no_storey() {
+        let mut config = super::style_tests::test_config(21, true, false);
+        config.floor_cycle = 6;
+        config.tall_storeys = true;
+        let last = config.start_y_offset + config.grammar_anchor() + 18;
+        assert!(!config.over_the_storeys(last));
+        assert!(config.over_the_storeys(last + 1));
+        config.tall_storeys = false;
+        assert!(!config.over_the_storeys(last + 1));
+    }
+
+    #[test]
+    fn a_tall_storey_leaves_room_for_the_roof() {
+        let tags = way_with_tags(&[("building:levels", "3")]).tags;
+        let under = |cycle, usual, walls| storey_under_roof(cycle, usual, &tags, walls);
+        assert_eq!(under(8, 5, 26.0), 8);
+        assert_eq!(under(8, 5, 21.0), 6);
+        assert_eq!(under(8, 5, 12.0), 5);
+        assert_eq!(under(6, 4, 13.0), 4);
+        assert_eq!(under(4, 4, 9.0), 4);
+    }
+
+    #[test]
     fn relation_levels_apply_without_height_tag() {
         let way = way_with_tags(&[]);
         let (h, _) = calculate_building_height(&way, "yes", 0, 1.0, Some(5), 3, 100, 1);
@@ -31284,7 +31882,12 @@ mod style_tests {
         let chapel = Lancets::for_wall(BuildingCategory::Religious, Spaced, 12, false).unwrap();
         assert_eq!(rows(chapel, 12), (3..=10).collect::<Vec<_>>());
         let tower = Lancets::for_wall(BuildingCategory::Religious, Spaced, 30, true).unwrap();
-        assert_eq!(rows(tower, 30), [5, 6, 15, 16, 23, 24, 25, 26, 27, 28]);
+        assert_eq!(rows(tower, 14), [7, 8, 9, 10, 11, 12]);
+        assert_eq!(rows(tower, 24), [4, 5, 6, 17, 18, 19, 20, 21, 22]);
+        assert_eq!(
+            rows(tower, 30),
+            [4, 5, 6, 14, 15, 16, 23, 24, 25, 26, 27, 28]
+        );
         assert_eq!(
             Lancets::for_wall(BuildingCategory::House, Spaced, 18, false),
             None
@@ -31396,6 +31999,148 @@ mod style_tests {
     }
 
     #[test]
+    fn pale_walls_take_pale_window_frames() {
+        use BuildingCategory::*;
+        let vienna = RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::Central,
+            ..RoofContext::default()
+        };
+        let count = |wall, turned, block| {
+            (0..100u64)
+                .filter(|&s| {
+                    window_reveal_for(Residential, true, vienna, wall, turned, None, s)
+                        == Some(block)
+                })
+                .count()
+        };
+        assert!(count(WHITE_CONCRETE, false, PALE_OAK_TRAPDOOR) > 55);
+        assert!(count(SMOOTH_SANDSTONE, false, BIRCH_TRAPDOOR) > 55);
+        assert_eq!(count(SMOOTH_SANDSTONE, true, SPRUCE_TRAPDOOR), 100);
+        assert_eq!(count(WHITE_CONCRETE, true, DARK_OAK_TRAPDOOR), 0);
+        // Brick and grey concrete keep the dark timber.
+        for wall in [BRICK, LIGHT_GRAY_CONCRETE] {
+            assert!(count(wall, false, DARK_OAK_TRAPDOOR) > 45);
+        }
+    }
+
+    #[test]
+    fn pale_ground_floors_are_coursed_in_their_own_trim() {
+        let mut plinth_courses = 0;
+        for seed in 0..60u64 {
+            let course = |dressed, wall, trim| rustic_for(dressed, wall, trim, STONE_BRICKS, seed);
+            assert_eq!(
+                course(true, WHITE_CONCRETE, POLISHED_DIORITE),
+                POLISHED_DIORITE
+            );
+            assert_eq!(
+                course(false, WHITE_CONCRETE, POLISHED_DIORITE),
+                STONE_BRICKS
+            );
+            plinth_courses += i32::from(course(true, BRICK, SMOOTH_STONE) == STONE_BRICKS);
+        }
+        assert!((15..45).contains(&plinth_courses), "{plinth_courses} of 60");
+    }
+
+    // Lightness alone would let a grey cap pass on a brown, red, green or ochre wall.
+    #[test]
+    fn copings_keep_the_colour_of_a_coloured_wall() {
+        for (wall, slab) in [
+            (BROWN_TERRACOTTA, DARK_OAK_SLAB),
+            (RED_CONCRETE, MANGROVE_SLAB),
+            (GREEN_CONCRETE, DARK_PRISMARINE_SLAB),
+            (YELLOW_TERRACOTTA, MUD_BRICK_SLAB),
+            (ORANGE_TERRACOTTA, MUD_BRICK_SLAB),
+            (LIME_TERRACOTTA, MOSSY_STONE_BRICK_SLAB),
+        ] {
+            assert_eq!(rooftops::coping_for(wall, SMOOTH_STONE, 7), slab);
+        }
+    }
+
+    // Every wall the pools, the painted rows and the mapped colours can give.
+    #[test]
+    fn copings_stay_near_the_tone_of_the_wall() {
+        use crate::element_processing::building_test_support::lightness;
+        let mut walls: Vec<Block> = REGIONAL_WALL_POOLS
+            .iter()
+            .flat_map(|pool| pool.iter().map(|&(b, _)| b))
+            .collect();
+        for options in [
+            &RESIDENTIAL_WALL_OPTIONS[..],
+            &COMMERCIAL_WALL_OPTIONS,
+            &INDUSTRIAL_WALL_OPTIONS,
+            &RELIGIOUS_WALL_OPTIONS,
+            &INSTITUTIONAL_WALL_OPTIONS,
+            &FARM_WALL_OPTIONS,
+            &HISTORIC_WALL_OPTIONS,
+            &GARAGE_WALL_OPTIONS,
+            &SHED_WALL_OPTIONS,
+        ] {
+            walls.extend(options);
+        }
+        walls.extend(FACADE_TONES.iter().map(|t| t.0));
+        walls.extend(TIMBER_TONES.iter().map(|t| t.0));
+        walls.extend(row_houses::PAINTED_ROW_WALLS.iter().map(|t| t.0));
+        walls.extend(row_houses::PAINTED_TERRACE_WALLS.iter().map(|t| t.0));
+        walls.extend(crate::block_palette::wall_palette_blocks());
+        walls.retain(|&b| !is_glass_wall(b));
+        assert!(walls.len() > 100);
+        for wall in walls {
+            for seed in 0..24u64 {
+                let slab = rooftops::coping_for(wall, SMOOTH_STONE, seed);
+                let step = (lightness(slab) - lightness(wall)).abs();
+                assert!(step <= 32, "{} on {}: {step}", slab.name(), wall.name());
+            }
+        }
+    }
+
+    #[test]
+    fn storey_bands_stay_near_the_tone_of_the_wall() {
+        use crate::element_processing::building_test_support::lightness;
+        let mut banded = 0;
+        for seed in 0..60u64 {
+            for wall in [
+                WHITE_CONCRETE,
+                QUARTZ_BLOCK,
+                CALCITE,
+                WHITE_TERRACOTTA,
+                MUSHROOM_STEM,
+                SMOOTH_SANDSTONE,
+                LIGHT_GRAY_CONCRETE,
+                SMOOTH_STONE,
+                BRICK,
+                QUARTZ_BRICKS,
+                SANDSTONE,
+                END_STONE_BRICKS,
+                POLISHED_DIORITE,
+            ] {
+                let accent = modern_accent_for(
+                    BuildingCategory::Office,
+                    false,
+                    WindowArchetype::Wide,
+                    wall,
+                    4,
+                    false,
+                    seed,
+                );
+                if let Some((band, false)) = accent {
+                    banded += 1;
+                    let (b, w) = (lightness(band), lightness(wall));
+                    // A white wall takes a narrower step than a mid tone.
+                    let step = if w > 180 { 40 } else { 50 };
+                    assert!(
+                        (b - w).abs() <= step,
+                        "{} over {}",
+                        band.name(),
+                        wall.name()
+                    );
+                }
+            }
+        }
+        assert!(banded > 20, "{banded}");
+    }
+
+    #[test]
     fn frames_shutters_and_panels_follow_the_fabric() {
         use BuildingCategory::*;
         let ctx = |region, materials| RoofContext {
@@ -31417,11 +32162,15 @@ mod style_tests {
             );
             assert_eq!(shutters_for(Residential, false, paris, 4, None, seed), None);
             // A front frames its windows or hangs shutters, not both.
-            let reveal = window_reveal_for(Residential, true, paris, shutters, seed);
+            let reveal = window_reveal_for(Residential, true, paris, BRICK, false, shutters, seed);
             assert_eq!(reveal.is_some(), shutters.is_none(), "seed {seed}");
             // A plain block of flats has neither; a timber house mostly frames.
-            assert_eq!(window_reveal_for(Residential, false, nyc, None, seed), None);
-            framed += i32::from(window_reveal_for(House, false, nyc, None, seed).is_some());
+            assert_eq!(
+                window_reveal_for(Residential, false, nyc, BRICK, false, None, seed),
+                None
+            );
+            framed +=
+                i32::from(window_reveal_for(House, false, nyc, BRICK, false, None, seed).is_some());
             // A plain modern front takes panels or bands in a tone off its wall.
             let portrait = WindowArchetype::Portrait;
             let accent = modern_accent_for(Office, false, portrait, WHITE_CONCRETE, 4, false, seed);
@@ -32843,6 +33592,7 @@ mod style_tests {
             basement_storeys: UNMAPPED_BASEMENT_STOREYS,
             building_height: height,
             floor_cycle: 4,
+            tall_storeys: false,
             is_tall_building: false,
             start_y_offset: 0,
             ground_y: 0,
@@ -33495,6 +34245,31 @@ mod style_tests {
         // Body floors keep their full windows.
         assert_eq!(at(7, 0), GLASS);
         assert_eq!(at(8, 0), GLASS);
+    }
+
+    #[test]
+    fn a_floor_line_without_a_window_over_it_has_no_sill() {
+        use crate::element_processing::building_facade::ColumnFacade;
+        let row = |height: i32, h: i32| {
+            let mut config = test_config(height, false, false);
+            config.dressed = true;
+            config.region = BuildingRegion::Europe;
+            config.trim_block = POLISHED_DIORITE;
+            let col = ColumnFacade {
+                slot: BaySlot::Window {
+                    k: 0,
+                    width: 2,
+                    bay: 0,
+                },
+                ..Default::default()
+            };
+            determine_wall_block_at_position_pristine(h, &config, col)
+        };
+        // Floor lines at 6 and 10; windows over the upper one need the walls to rise past it.
+        assert_eq!(row(14, 6), POLISHED_DIORITE);
+        assert_eq!(row(14, 10), POLISHED_DIORITE);
+        assert_eq!(row(10, 6), POLISHED_DIORITE);
+        assert_eq!(row(10, 10), BRICK);
     }
 
     #[test]
@@ -35789,6 +36564,111 @@ mod style_tests {
     }
 
     #[test]
+    fn no_colour_word_makes_a_plank_or_glaring_wall() {
+        use crate::element_processing::building_test_support::rect_way;
+        for word in [
+            "dodgerblue",
+            "navy",
+            "teal",
+            "deepskyblue",
+            "crimson",
+            "royalblue",
+            "tomato",
+            "limegreen",
+            "yellow",
+            "orange",
+            "red",
+            "brown",
+            "green",
+            "blue",
+            "beige",
+            "cream",
+            "white",
+            "grey",
+            "black",
+            "tan",
+            "pink",
+            "gold",
+            "khaki",
+            "wheat",
+            "burlywood",
+            "salmon",
+            "darkbrown",
+            "saddlebrown",
+            "goldenrod",
+            "lightyellow",
+            "peachpuff",
+            "moccasin",
+            "sandybrown",
+        ] {
+            for material in [None, Some("plaster"), Some("stone"), Some("concrete")] {
+                let mut tags = vec![("building:colour", word)];
+                tags.extend(material.map(|m| ("building:material", m)));
+                let way = rect_way(3, 0, 0, 12, 12, &tags);
+                for seed in 0..8 {
+                    let rng = &mut element_rng(seed);
+                    let block =
+                        determine_wall_block_from_tags(&way, BuildingCategory::Religious, rng);
+                    let block = block.unwrap();
+                    let calm = !is_timber(block) && !GARISH_WALLS.contains(&block);
+                    assert!(calm, "{word} {material:?}: {}", block.name());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_colour_word_is_a_muted_wall_and_roof() {
+        use crate::element_processing::building_test_support::{rect_way, tag_map};
+        for seed in 0..12 {
+            let wall = |tags: &[(&str, &str)]| {
+                let way = rect_way(3, 0, 0, 12, 12, tags);
+                let rng = &mut element_rng(seed);
+                determine_wall_block_from_tags(&way, BuildingCategory::Residential, rng).unwrap()
+            };
+            for (word, block) in [
+                ("yellow", SMOOTH_SANDSTONE),
+                ("Red", RED_TERRACOTTA),
+                ("brown", TERRACOTTA),
+                ("green", LIME_TERRACOTTA),
+                ("blue", LIGHT_BLUE_TERRACOTTA),
+                ("beige", MUSHROOM_STEM),
+                ("cream", SMOOTH_SANDSTONE),
+                ("white", WHITE_CONCRETE),
+                // A hex value is meant as written.
+                ("#0000ff", BLUE_CONCRETE),
+            ] {
+                assert_eq!(wall(&[("building:colour", word)]), block, "{word}");
+            }
+            // Painted brick is the paint, a brown board its own wood.
+            let of = |material, word| {
+                wall(&[("building:material", material), ("building:colour", word)])
+            };
+            assert_eq!(of("brick", "blue"), LIGHT_BLUE_TERRACOTTA);
+            assert_eq!(of("wood", "brown"), SPRUCE_PLANKS);
+            assert_eq!(of("concrete", "yellow"), SMOOTH_SANDSTONE);
+            let roof = |word, pitched| {
+                let tags = tag_map(&[("roof:colour", word)]);
+                tagged_roof_block(&tags, pitched, None, &mut element_rng(seed)).unwrap()
+            };
+            assert_eq!(roof("red", true), TILE_RED);
+            assert_eq!(roof("red", false), TILE_RED);
+            assert_eq!(roof("brown", true), TILE_DARK);
+            assert_eq!(roof("brown", false), BROWN_CONCRETE);
+            for pitched in [true, false] {
+                assert_eq!(roof("green", pitched), COPPER_ROOF);
+                assert_eq!(roof("orange", pitched), TILE_ORANGE);
+            }
+            assert_eq!(roof("blue", true), SLATE);
+            assert_eq!(roof("black", true), GLAZED_BLACK);
+            for pitched in [true, false] {
+                let yellow = roof("yellow", pitched);
+                assert!(matches!(yellow, SANDSTONE | SMOOTH_SANDSTONE));
+            }
+        }
+    }
+
+    #[test]
     fn pale_colour_tags_become_render_not_grey_stone() {
         for (tag, want) in [
             (
@@ -37943,6 +38823,56 @@ mod facade_integration_tests {
     }
 
     #[test]
+    fn a_wide_gable_repeats_the_windows_of_its_wall() {
+        let xz = XZBBox::rect_from_xz_lengths(100.0, 80.0).unwrap();
+        // The walls stand a block inside the outline, under the eaves: 14, 20 and 30 columns.
+        for width in [16, 22, 32] {
+            let mut editor = test_editor(&xz);
+            let (z0, z1) = (15, 14 + width);
+            let way = rect_way(
+                7,
+                20,
+                z0,
+                59,
+                z1,
+                &[
+                    ("building", "apartments"),
+                    ("building:levels", "3"),
+                    ("roof:shape", "gabled"),
+                    ("roof:height", "11"),
+                    ("roof:orientation", "along"),
+                ],
+            );
+            let footprints = bitmap_with_rect(&xz, 20, z0, 59, z1);
+            run_building(&mut editor, &way, &CoordinateBitmap::new(&xz), &footprints);
+            let glass = |y: i32, z: i32| {
+                (20..=22).any(|x| {
+                    editor
+                        .get_block_absolute(x, y, z)
+                        .is_some_and(|b| b.name().contains("glass"))
+                })
+            };
+            // Three storeys of three blocks over the raised ground floor, then the gable.
+            let gable: Vec<(i32, i32)> = (13..24)
+                .flat_map(|y| (z0..=z1).map(move |z| (y, z)))
+                .filter(|&(y, z)| glass(y, z))
+                .collect();
+            assert!(gable.len() >= 8, "{width}: {gable:?}");
+            let has = |y: i32, z: i32| gable.contains(&(y, z));
+            for &(y, z) in &gable {
+                assert!((3..12).any(|h| glass(h, z)), "{width}: {z} off the bays");
+                assert!(has(y, z0 + z1 - z), "{width}: lopsided at {z}");
+                assert!(has(y, z - 1) || has(y, z + 1), "{width}: a slit at {z}");
+                assert_eq!(
+                    i32::from(has(y - 1, z)) + i32::from(has(y + 1, z)),
+                    1,
+                    "{width}: not two rows at {y} {z}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_pitched_roof_covers_the_raster_gap_to_its_neighbour() {
         let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
         // A house turned off the grid, its neighbour a little over a block past its east end.
@@ -39144,6 +40074,165 @@ mod facade_integration_tests {
             &rect_way(id, 10, 20, 45, 36, tags),
             &[(10, 20, 45, 36)],
         )
+    }
+
+    fn museum_part_storeys(tags: &[(&str, &str)]) -> (Vec<(i32, i32)>, i32) {
+        let part = [
+            ("building:part", "yes"),
+            ("arnis:outline:building", "museum"),
+        ];
+        front_storeys(&[&part, tags].concat())
+    }
+
+    /// Rows of each band of glass in a building's street front, and the top row of its wall.
+    fn front_storeys(tags: &[(&str, &str)]) -> (Vec<(i32, i32)>, i32) {
+        let munich = crate::coordinate_system::geographic::LLBBox::new(48.1, 11.5, 48.11, 11.51);
+        let world = dwelling_world(munich.unwrap(), 7, tags);
+        let glass = |y: i32| {
+            (12..44).any(|x| {
+                (20..=21).any(|z| {
+                    world
+                        .get(&(x, y, z))
+                        .is_some_and(|b| b.name().contains("glass"))
+                })
+            })
+        };
+        let mut bands: Vec<(i32, i32)> = Vec::new();
+        for y in (-2..60).filter(|&y| glass(y)) {
+            match bands.last_mut() {
+                Some(band) if band.1 == y - 1 => band.1 = y,
+                _ => bands.push((y, y)),
+            }
+        }
+        let top = (-2..60).rev().find(|&y| {
+            world
+                .get(&(12, y, 20))
+                .is_some_and(|b| *b != AIR && b.name() != "air")
+        });
+        (bands, top.unwrap())
+    }
+
+    #[test]
+    fn public_parts_show_every_mapped_storey() {
+        // Its roof takes the height that made the storeys tall.
+        let (roofed, _) = museum_part_storeys(&[
+            ("height", "20"),
+            ("building:levels", "3"),
+            ("roof:shape", "hipped"),
+        ]);
+        assert_eq!(roofed.len(), 3, "{roofed:?}");
+        assert!(roofed.iter().all(|b| b.1 > b.0), "{roofed:?}");
+        // Lifted off the ground there is no taller ground floor to leave room for.
+        let (raised, top) = museum_part_storeys(&[
+            ("height", "34"),
+            ("min_height", "20"),
+            ("building:levels", "5"),
+            ("building:min_level", "3"),
+        ]);
+        assert_eq!(raised.len(), 2, "{raised:?}");
+        // Seven rows to a storey, the first line at the 20 m it is lifted by; glass to its head.
+        assert_eq!(raised[1].0 - 1, 20 + 7, "{raised:?}");
+        assert!(raised[1].1 >= top - 3, "{raised:?} {top}");
+    }
+
+    // A use tells a hall of three high storeys from flats; the height and levels say how high.
+    #[test]
+    fn a_plain_building_of_public_use_has_the_storeys_it_maps() {
+        use crate::element_processing::building_test_support::tag_map;
+        let bands = |tags: &[(&str, &str)]| {
+            let counted = [
+                ("building", "yes"),
+                ("height", "23"),
+                ("building:levels", "3"),
+            ];
+            front_storeys(&[&counted, tags].concat()).0
+        };
+        for public in [("amenity", "theatre"), ("tourism", "museum")] {
+            assert_eq!(bands(&[public]).len(), 3, "{public:?}");
+        }
+        // Others keep storeys of five rows at the most, a house with a reading room its own.
+        let plain = bands(&[]);
+        assert!(plain.len() > 3, "{plain:?}");
+        assert_eq!(bands(&[("tourism", "hotel")]), plain);
+        let casino = [("tourism", "hotel"), ("amenity", "theatre")];
+        assert_eq!(bands(&casino), plain);
+        let usual = tag_map(&[
+            ("building", "yes"),
+            ("amenity", "library"),
+            ("height", "9"),
+            ("building:levels", "2"),
+        ]);
+        assert_eq!(public_storey(&usual), None);
+        // Where the two disagree they are no storey height at all.
+        let odd = tag_map(&[
+            ("building", "yes"),
+            ("tourism", "museum"),
+            ("height", "46"),
+            ("building:levels", "3"),
+        ]);
+        assert_eq!(public_storey(&odd), None);
+    }
+
+    // A tall building of no public type keeps its four-row storeys up to the eave.
+    #[test]
+    fn plain_tall_buildings_keep_their_storeys() {
+        let counted = [("height", "30"), ("building:levels", "9")];
+        let school = [
+            ("building", "school"),
+            ("amenity", "school"),
+            (crate::osm_parser::KIND_FROM_USE_TAG, "yes"),
+        ];
+        for (tags, storeys) in [
+            ([&[("building", "yes")][..], &counted].concat(), 7),
+            ([&school[..], &counted].concat(), 7),
+            (vec![("building", "yes"), ("height", "40")], 10),
+        ] {
+            let mut bands = vec![(2, 4)];
+            bands.extend((1..storeys).map(|s| (4 * s + 3, 4 * s + 4)));
+            assert_eq!(front_storeys(&tags).0, bands, "{tags:?}");
+        }
+    }
+
+    #[test]
+    fn church_windows_are_two_wide_under_an_arch() {
+        let bbox = crate::coordinate_system::geographic::LLBBox::new(48.1, 11.5, 48.11, 11.51);
+        let bbox = bbox.unwrap();
+        // Widths of the glass in the front at row `y`, and the stairs in it.
+        let front = |colour: &str| {
+            let tags = [
+                ("building", "church"),
+                ("height", "18"),
+                ("roof:shape", "flat"),
+                ("building:colour", colour),
+            ];
+            let world = dwelling_world(bbox, 7, &tags);
+            let at = |x, y, z| world.get(&(x, y, z)).map_or("", |b| b.name());
+            let glazed = |x| (20..=21).any(|z| at(x, 5, z).contains("glass"));
+            let mut widths = Vec::new();
+            let mut run = 0;
+            for x in 10..=46 {
+                if x <= 45 && glazed(x) {
+                    run += 1;
+                } else if run > 0 {
+                    widths.push(run);
+                    run = 0;
+                }
+            }
+            let arches = (10..=45)
+                .flat_map(|x| (0..17).map(move |y| (x, y)))
+                .filter(|&(x, y)| at(x, y, 20).ends_with("_stairs"))
+                .count();
+            (widths, arches)
+        };
+        let (widths, arches) = front("cream");
+        assert!(
+            widths.len() >= 4 && widths.iter().all(|&w| w == 2),
+            "{widths:?}"
+        );
+        assert!(arches >= 2 * widths.len(), "{arches} for {widths:?}");
+        // Terracotta has no stair of its own: a square head, not a speckled one.
+        assert_eq!(front("brown").1, 0);
+        assert_eq!(arch_stair(TERRACOTTA), None);
     }
 
     /// Blocks around `way`, its footprint the rectangles `cells`, in the `dwelling_world` frame.
@@ -43456,10 +44545,10 @@ mod roof_geometry_tests {
         assert_eq!(rise, 5, "1:1 up to the cap");
         assert_eq!(top(&editor, 15, 3) - top(&editor, 15, 0), 3);
         let y = top(&editor, 15, 15);
-        assert!(matches!(
-            editor.get_block_absolute(15, y, 15),
-            Some(SMOOTH_STONE) | Some(LIGHT_GRAY_CONCRETE)
-        ));
+        // One tone, without patches.
+        for x in 8..22 {
+            assert_eq!(editor.get_block_absolute(x, y, 15), Some(SMOOTH_STONE));
+        }
         let y = top(&editor, 15, 2);
         assert_eq!(editor.get_block_absolute(15, y, 2), Some(BRICK_STAIRS));
     }
