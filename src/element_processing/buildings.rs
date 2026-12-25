@@ -4376,6 +4376,12 @@ impl BuildingConfig {
             }
             _ => BayLayout::plan(len, self.bays),
         };
+        // A wall too short for wide lancets keeps a narrow one.
+        let upper = if self.lancets.is_some() && upper.count == 0 {
+            BayLayout::plan(len, WindowArchetype::Spaced.rhythm())
+        } else {
+            upper
+        };
         // A run whose shutters would leave it one window takes more and hangs none.
         let upper = match self.shutters {
             Some(_) if upper.count <= 1 && self.bays.pier > 1 => {
@@ -6468,6 +6474,9 @@ enum Lancets {
     Belfry,
 }
 
+/// Two columns, the least an arch can span.
+const LANCET_WIDTH: i32 = 2;
+
 impl Lancets {
     fn for_wall(
         category: BuildingCategory,
@@ -6504,7 +6513,7 @@ impl Lancets {
             }
             Self::Belfry => {
                 (wall_rows - 7..=wall_rows - 2).contains(&row)
-                    || (row < wall_rows - 9 && (5..=6).contains(&row.rem_euclid(10)))
+                    || (row < wall_rows - 9 && (4..=6).contains(&row.rem_euclid(10)))
             }
         }
     }
@@ -17308,6 +17317,143 @@ fn generate_fire_escape(
     true
 }
 
+/// Wall cells by run and place along it.
+fn cells_along(columns: &[WallColumn]) -> FnvHashMap<(usize, i32), (i32, i32)> {
+    columns
+        .iter()
+        .map(|c| ((c.run, c.pos), (c.x, c.z)))
+        .collect()
+}
+
+/// Direction from the jamb into the opening at an outer column of a window, None at a middle one.
+fn off_the_jamb(
+    cell_at: &FnvHashMap<(usize, i32), (i32, i32)>,
+    wc: &WallColumn,
+    k: i32,
+    width: i32,
+) -> Option<(i32, i32)> {
+    // Which way along the wall the run walks, read off a neighbour.
+    let along = (-wc.normal.1, wc.normal.0);
+    let step = |pos: i32, sign: i32| {
+        cell_at
+            .get(&(wc.run, pos))
+            .map(|&(x, z)| sign * ((x - wc.x) * along.0 + (z - wc.z) * along.1).signum())
+    };
+    let forward = step(wc.pos + 1, 1)
+        .or_else(|| step(wc.pos - 1, -1))
+        .filter(|&s| s != 0)?;
+    let side = if k == 0 {
+        forward
+    } else if k == width - 1 {
+        -forward
+    } else {
+        return None;
+    };
+    Some((side * along.0, side * along.1))
+}
+
+/// The stair an arch in `wall` is cut from; None where only a contrasting one comes near.
+fn arch_stair(wall: Block) -> Option<Block> {
+    Some(match wall {
+        WHITE_CONCRETE | CALCITE | MUSHROOM_STEM | QUARTZ_BRICKS => QUARTZ_STAIRS,
+        BRICK
+        | STONE_BRICKS
+        | CRACKED_STONE_BRICKS
+        | CHISELED_STONE_BRICKS
+        | MOSSY_STONE_BRICKS
+        | COBBLESTONE
+        | MOSSY_COBBLESTONE
+        | ANDESITE
+        | POLISHED_ANDESITE
+        | SMOOTH_STONE
+        | LIGHT_GRAY_CONCRETE_POWDER
+        | LIGHT_GRAY_CONCRETE
+        | DIORITE
+        | POLISHED_DIORITE
+        | GRANITE
+        | POLISHED_GRANITE
+        | DEEPSLATE
+        | DEEPSLATE_BRICKS
+        | DEEPSLATE_TILES
+        | POLISHED_DEEPSLATE
+        | COBBLED_DEEPSLATE
+        | BLACKSTONE
+        | POLISHED_BLACKSTONE
+        | POLISHED_BLACKSTONE_BRICKS
+        | MUD_BRICKS
+        | END_STONE_BRICKS
+        | SANDSTONE
+        | SMOOTH_SANDSTONE
+        | QUARTZ_BLOCK
+        | SMOOTH_QUARTZ
+        | NETHER_BRICK
+        | RED_NETHER_BRICKS => get_stair_block_for_material(wall),
+        _ => return None,
+    })
+}
+
+/// Least rows of a lancet that carries an arch.
+const ARCHED_ROWS: i32 = 3;
+
+/// Arched heads of a church's lancets: a stair in the wall plane out from either jamb.
+fn generate_lancet_heads(
+    editor: &mut WorldEditor,
+    element: &ProcessedWay,
+    config: &BuildingConfig,
+    building_passages: &CoordinateBitmap,
+    facade: &FacadePlan,
+    part_probe: Option<(&CoordinateBitmap, &FnvHashSet<(i32, i32)>)>,
+) {
+    if config.lancets.is_none()
+        || !config.punched_windows()
+        || config.condition != BuildingCondition::Normal
+    {
+        return;
+    }
+    let Some(stair) = arch_stair(config.wall_block) else {
+        return;
+    };
+    let columns = facade_columns(&element.nodes, config);
+    let cell_at = cells_along(&columns);
+    for wc in columns.iter() {
+        let BaySlot::Window { k, width, .. } = wc.slot() else {
+            continue;
+        };
+        if width < LANCET_WIDTH || front_blocked(wc, config, building_passages, facade, part_probe)
+        {
+            continue;
+        }
+        let Some(inward) = off_the_jamb(&cell_at, wc, k, width) else {
+            continue;
+        };
+        let spring = upside_down_stair(stair, facing_for_normal(inward.0, inward.1));
+        let col = wc.facade(facade);
+        let mut rows = 0;
+        for h in config.start_y_offset + 1..=config.start_y_offset + config.building_height {
+            if glazed_at(h, config, col) {
+                rows += 1;
+                continue;
+            }
+            if rows >= ARCHED_ROWS {
+                let y = h - 1 + config.abs_terrain_offset;
+                let open = [AIR, config.window_block];
+                editor.set_block_with_properties_absolute(
+                    spring.clone(),
+                    wc.x,
+                    y,
+                    wc.z,
+                    Some(&open),
+                    None,
+                );
+                // Glass that stood in the wall plane goes behind the stair.
+                let (x, z) = (wc.x - wc.normal.0, wc.z - wc.normal.1);
+                editor.set_block_absolute(config.window_block, x, y, z, Some(&[AIR]), None);
+            }
+            rows = 0;
+        }
+    }
+}
+
 /// Timber frame in the reveals of wide windows: an open trapdoor against each jamb.
 fn generate_window_reveals(
     editor: &mut WorldEditor,
@@ -17325,14 +17471,12 @@ fn generate_window_reveals(
         || config.condition != BuildingCondition::Normal
         || (config.detail == DetailTier::Minimal && config.category != BuildingCategory::House)
         || config.is_tall_building
+        || config.lancets.is_some()
     {
         return;
     }
     let columns = facade_columns(&element.nodes, config);
-    let cell_at: FnvHashMap<(usize, i32), (i32, i32)> = columns
-        .iter()
-        .map(|c| ((c.run, c.pos), (c.x, c.z)))
-        .collect();
+    let cell_at = cells_along(&columns);
     let top_h = config.start_y_offset + config.building_height;
     for wc in columns.iter() {
         let BaySlot::Window { k, width, .. } = wc.slot() else {
@@ -17344,24 +17488,7 @@ fn generate_window_reveals(
         {
             continue;
         }
-        // Which way along the wall the run walks, read off a neighbour.
-        let along = (-wc.normal.1, wc.normal.0);
-        let step = |pos: i32, sign: i32| {
-            cell_at
-                .get(&(wc.run, pos))
-                .map(|&(x, z)| sign * ((x - wc.x) * along.0 + (z - wc.z) * along.1).signum())
-        };
-        let Some(forward) = step(wc.pos + 1, 1)
-            .or_else(|| step(wc.pos - 1, -1))
-            .filter(|&s| s != 0)
-        else {
-            continue;
-        };
-        let side = if k == 0 {
-            forward
-        } else if k == width - 1 {
-            -forward
-        } else {
+        let Some(inward) = off_the_jamb(&cell_at, wc, k, width) else {
             continue;
         };
         let Some(frame) = config
@@ -17370,7 +17497,7 @@ fn generate_window_reveals(
         else {
             continue;
         };
-        let block = make_open_trapdoor(frame, facing_for_normal(side * along.0, side * along.1));
+        let block = make_open_trapdoor(frame, facing_for_normal(inward.0, inward.1));
         let col = wc.facade(facade);
         let from = if config.shopfront_column(col) {
             config.lobby_top() + 1
@@ -21118,14 +21245,19 @@ pub fn generate_buildings(
         },
         None => config,
     };
+    let lancets = Lancets::for_wall(
+        config.category,
+        config.window_archetype,
+        config.building_height,
+        is_towerish(element),
+    );
     let config = BuildingConfig {
         zoning: TowerZoning::plan(&config).map(|z| z.keeping_mapped_wall(&config, &element.tags)),
-        lancets: Lancets::for_wall(
-            config.category,
-            config.window_archetype,
-            config.building_height,
-            is_towerish(element),
-        ),
+        lancets,
+        bays: BayRhythm {
+            window: config.bays.window.max(lancets.map_or(0, |_| LANCET_WIDTH)),
+            ..config.bays
+        },
         ..config
     };
     // A band or run that can hang nothing leaves the building as it was without it.
@@ -21605,6 +21737,14 @@ pub fn generate_buildings(
         Some(ctx.building_footprints),
     );
     generate_window_reveals(
+        editor,
+        element,
+        &config,
+        effective_passages,
+        &facade,
+        part_probe,
+    );
+    generate_lancet_heads(
         editor,
         element,
         &config,
@@ -31310,7 +31450,10 @@ mod style_tests {
         let chapel = Lancets::for_wall(BuildingCategory::Religious, Spaced, 12, false).unwrap();
         assert_eq!(rows(chapel, 12), (3..=10).collect::<Vec<_>>());
         let tower = Lancets::for_wall(BuildingCategory::Religious, Spaced, 30, true).unwrap();
-        assert_eq!(rows(tower, 30), [5, 6, 15, 16, 23, 24, 25, 26, 27, 28]);
+        assert_eq!(
+            rows(tower, 30),
+            [4, 5, 6, 14, 15, 16, 23, 24, 25, 26, 27, 28]
+        );
         assert_eq!(
             Lancets::for_wall(BuildingCategory::House, Spaced, 18, false),
             None
@@ -39267,6 +39410,48 @@ mod facade_integration_tests {
             &rect_way(id, 10, 20, 45, 36, tags),
             &[(10, 20, 45, 36)],
         )
+    }
+
+    #[test]
+    fn church_windows_are_two_wide_under_an_arch() {
+        let bbox = crate::coordinate_system::geographic::LLBBox::new(48.1, 11.5, 48.11, 11.51);
+        let bbox = bbox.unwrap();
+        // Widths of the glass in the front at row `y`, and the stairs in it.
+        let front = |colour: &str| {
+            let tags = [
+                ("building", "church"),
+                ("height", "18"),
+                ("roof:shape", "flat"),
+                ("building:colour", colour),
+            ];
+            let world = dwelling_world(bbox, 7, &tags);
+            let at = |x, y, z| world.get(&(x, y, z)).map_or("", |b| b.name());
+            let glazed = |x| (20..=21).any(|z| at(x, 5, z).contains("glass"));
+            let mut widths = Vec::new();
+            let mut run = 0;
+            for x in 10..=46 {
+                if x <= 45 && glazed(x) {
+                    run += 1;
+                } else if run > 0 {
+                    widths.push(run);
+                    run = 0;
+                }
+            }
+            let arches = (10..=45)
+                .flat_map(|x| (0..17).map(move |y| (x, y)))
+                .filter(|&(x, y)| at(x, y, 20).ends_with("_stairs"))
+                .count();
+            (widths, arches)
+        };
+        let (widths, arches) = front("cream");
+        assert!(
+            widths.len() >= 4 && widths.iter().all(|&w| w == 2),
+            "{widths:?}"
+        );
+        assert!(arches >= 2 * widths.len(), "{arches} for {widths:?}");
+        // Terracotta has no stair of its own: a square head, not a speckled one.
+        assert_eq!(front("brown").1, 0);
+        assert_eq!(arch_stair(TERRACOTTA), None);
     }
 
     /// Blocks around `way`, its footprint the rectangles `cells`, in the `dwelling_world` frame.
