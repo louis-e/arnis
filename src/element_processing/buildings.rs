@@ -25281,8 +25281,6 @@ fn place_roof_surface(
     let gable_fill = config.trim.gable_block.unwrap_or(slab_full);
     let riser = full_block_like_its_stairs(config.roof_block);
     let mut tops = FnvHashMap::with_capacity_and_hasher(floor_area.len(), Default::default());
-    // Patches span several cells, so each seeds its stream once.
-    let mut sheet_patches: FnvHashMap<(i32, i32), bool> = FnvHashMap::default();
     for &(x, z) in floor_area {
         // Crash reports show a cell without a level; a cell left bare beats losing the run.
         let Some(&l) = levels.get(&(x, z)) else {
@@ -25347,18 +25345,7 @@ fn place_roof_surface(
                 .max(0)
         };
         let block = match cap {
-            RoofCap::Full if sheet => {
-                // Low-frequency patches, as a patched membrane weathers.
-                let (px, pz) = (x.div_euclid(3), z.div_euclid(3));
-                let patch = *sheet_patches
-                    .entry((px, pz))
-                    .or_insert_with(|| coord_rng(px, pz, 0x5EE7_0F7A).random_bool(0.3));
-                BlockWithProperties::simple(if patch {
-                    LIGHT_GRAY_CONCRETE
-                } else {
-                    SMOOTH_STONE
-                })
-            }
+            RoofCap::Full if sheet => BlockWithProperties::simple(SMOOTH_STONE),
             RoofCap::Full => BlockWithProperties::simple(if shown > 0 { riser } else { slab_full }),
             RoofCap::Stair(facing, shape) => create_stair_with_properties(stair_mat, facing, shape),
             RoofCap::Slab { top } => {
@@ -44101,10 +44088,10 @@ mod roof_geometry_tests {
         assert_eq!(rise, 5, "1:1 up to the cap");
         assert_eq!(top(&editor, 15, 3) - top(&editor, 15, 0), 3);
         let y = top(&editor, 15, 15);
-        assert!(matches!(
-            editor.get_block_absolute(15, y, 15),
-            Some(SMOOTH_STONE) | Some(LIGHT_GRAY_CONCRETE)
-        ));
+        // One tone, without patches.
+        for x in 8..22 {
+            assert_eq!(editor.get_block_absolute(x, y, 15), Some(SMOOTH_STONE));
+        }
         let y = top(&editor, 15, 2);
         assert_eq!(editor.get_block_absolute(15, y, 2), Some(BRICK_STAIRS));
     }
