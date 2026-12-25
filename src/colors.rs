@@ -22,6 +22,27 @@ pub fn color_text_to_rgb_tuple(text: &str) -> Option<RGBTuple> {
     None
 }
 
+/// The plain word a colour name comes under where its pure colour is too vivid for a building.
+fn vivid_family(text: &str) -> Option<&'static str> {
+    let (l, a, b) = oklab_components(&color_name_to_rgb_tuple(text)?);
+    let chroma = a.hypot(b);
+    let hue = b.atan2(a).to_degrees().rem_euclid(360.0);
+    let warm = !(60.0..345.0).contains(&hue);
+    let cool = (165.0..345.0).contains(&hue);
+    let pale = (l >= 0.86 && chroma < 0.2) || (warm && l >= 0.7 && chroma < 0.18);
+    if pale || (chroma < 0.135 && !(cool && l < 0.7 && chroma >= 0.085)) {
+        return None;
+    }
+    Some(match hue {
+        h if !(42.0..345.0).contains(&h) => "red",
+        h if h < 75.0 && l < 0.6 => "brown",
+        h if h < 75.0 => "orange",
+        h if h < 115.0 => "yellow",
+        h if h < 165.0 => "green",
+        _ => "blue",
+    })
+}
+
 /// Green and blue as walls are painted, muted.
 pub const GREEN_PAINT: RGBTuple = (104, 114, 58);
 pub const BLUE_PAINT: RGBTuple = (102, 100, 138);
@@ -42,7 +63,12 @@ pub fn wall_colour_to_rgb_tuple(text: &str) -> Option<RGBTuple> {
         "blue" | "purple" | "violet" | "cyan" | "aqua" | "turquoise" => BLUE_PAINT,
         "beige" => (207, 197, 176),
         "cream" => (232, 221, 182),
-        _ => return color_text_to_rgb_tuple(text),
+        _ => {
+            return match vivid_family(text) {
+                Some(word) => wall_colour_to_rgb_tuple(word),
+                None => color_text_to_rgb_tuple(text),
+            }
+        }
     })
 }
 
@@ -54,9 +80,14 @@ pub fn roof_colour_to_rgb_tuple(text: &str) -> Option<RGBTuple> {
         "brown" => (112, 64, 46),
         "yellow" => (250, 225, 150),
         "blue" => (80, 86, 98),
-        "green" | "olive" => (82, 163, 133),
+        "green" | "olive" | "cyan" | "aqua" => (82, 163, 133),
         "black" => (34, 31, 36),
-        _ => return color_text_to_rgb_tuple(text),
+        _ => {
+            return match vivid_family(text) {
+                Some(word) => roof_colour_to_rgb_tuple(word),
+                None => color_text_to_rgb_tuple(text),
+            }
+        }
     })
 }
 
@@ -376,7 +407,24 @@ mod tests {
             let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
             assert!(hi < 225 && lo > 40, "{word}: {r} {g} {b}");
         }
-        for text in ["#ffff00", "ff0000", "white", "grey", "sienna", "nonsense"] {
+        for (name, word) in [
+            ("dodgerblue", "blue"),
+            ("navy", "blue"),
+            ("LimeGreen", "green"),
+            ("crimson", "red"),
+        ] {
+            assert_eq!(
+                wall_colour_to_rgb_tuple(name),
+                wall_colour_to_rgb_tuple(word)
+            );
+            assert_eq!(
+                roof_colour_to_rgb_tuple(name),
+                roof_colour_to_rgb_tuple(word)
+            );
+        }
+        for text in [
+            "#ffff00", "#1e90ff", "ff0000", "white", "grey", "sienna", "nonsense",
+        ] {
             let as_written = color_text_to_rgb_tuple(text);
             assert_eq!(wall_colour_to_rgb_tuple(text), as_written, "{text}");
             assert_eq!(roof_colour_to_rgb_tuple(text), as_written, "{text}");

@@ -7314,7 +7314,14 @@ fn wall_block_for_colour_tag(rgb: (u8, u8, u8), rng: &mut impl RngExt) -> Block 
 }
 
 /// Wall blocks too bright, or too metallic, for what a colour word means.
-const GARISH_WALLS: [Block; 4] = [YELLOW_TERRACOTTA, RED_CONCRETE, BLUE_CONCRETE, IRON_BLOCK];
+const GARISH_WALLS: [Block; 6] = [
+    YELLOW_TERRACOTTA,
+    RED_CONCRETE,
+    BLUE_CONCRETE,
+    LIGHT_BLUE_CONCRETE,
+    CYAN_CONCRETE,
+    IRON_BLOCK,
+];
 
 /// `block` for a wall of the colour `text`; a word on it never means planks or a garish block.
 fn calm_wall(text: &str, rgb: (u8, u8, u8), block: Block) -> Block {
@@ -36182,6 +36189,14 @@ mod style_tests {
     fn no_colour_word_makes_a_plank_or_glaring_wall() {
         use crate::element_processing::building_test_support::rect_way;
         for word in [
+            "dodgerblue",
+            "navy",
+            "teal",
+            "deepskyblue",
+            "crimson",
+            "royalblue",
+            "tomato",
+            "limegreen",
             "yellow",
             "orange",
             "red",
