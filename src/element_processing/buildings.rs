@@ -5042,8 +5042,7 @@ fn white_sash_region(region: BuildingRegion, materials: MaterialRegion) -> bool 
         )
 }
 
-/// Frame wood that suits a pale wall: near white on white, birch on buff stone. A turned building
-/// shows its frames square on at every step, where birch panels read as boxes: boards there.
+/// Frame wood for a pale wall: near white on white, birch on buff, boards on a turned building.
 fn pale_frame_for(wall: Block, turned: bool) -> Option<Block> {
     let buff = matches!(
         wall,
@@ -5241,6 +5240,9 @@ fn modern_accent_for(
     let tones: &[Block] = if !panels {
         match wall_block {
             SMOOTH_SANDSTONE => &[SANDSTONE],
+            SANDSTONE | END_STONE_BRICKS => &[SMOOTH_SANDSTONE],
+            POLISHED_DIORITE => &[DIORITE],
+            QUARTZ_BRICKS => &[QUARTZ_BLOCK],
             _ if pale => &[POLISHED_DIORITE],
             _ if grey => &[SMOOTH_STONE, POLISHED_ANDESITE, LIGHT_GRAY_CONCRETE],
             _ => &[LIGHT_GRAY_CONCRETE, SMOOTH_STONE],
@@ -8461,8 +8463,7 @@ fn public_building(tags: &HashMap<String, String>) -> bool {
         })
 }
 
-/// Whether a plain building is public by its use alone; a hotel with a theatre in it is not. Only
-/// the whole building is asked: its parts keep their usual storeys.
+/// Whether a plain building is public by its use alone (never a hotel); parts are not asked.
 fn public_by_use(tags: &HashMap<String, String>) -> bool {
     let is =
         |key: &str, values: &[&str]| tags.get(key).is_some_and(|v| values.contains(&v.as_str()));
@@ -32041,7 +32042,21 @@ mod style_tests {
         assert!((15..45).contains(&plinth_courses), "{plinth_courses} of 60");
     }
 
-    // Every wall the pools, the mapped materials and the mapped colours can give.
+    // Lightness alone would let a grey cap pass on a brown, red, green or ochre wall.
+    #[test]
+    fn copings_keep_the_colour_of_a_coloured_wall() {
+        for (wall, slab) in [
+            (BROWN_TERRACOTTA, DARK_OAK_SLAB),
+            (RED_CONCRETE, MANGROVE_SLAB),
+            (GREEN_CONCRETE, DARK_PRISMARINE_SLAB),
+            (YELLOW_TERRACOTTA, MUD_BRICK_SLAB),
+            (LIME_TERRACOTTA, MOSSY_STONE_BRICK_SLAB),
+        ] {
+            assert_eq!(rooftops::coping_for(wall, SMOOTH_STONE, 7), slab);
+        }
+    }
+
+    // Every wall the pools, the painted rows and the mapped colours can give.
     #[test]
     fn copings_stay_near_the_tone_of_the_wall() {
         use crate::element_processing::building_test_support::lightness;
@@ -32064,6 +32079,8 @@ mod style_tests {
         }
         walls.extend(FACADE_TONES.iter().map(|t| t.0));
         walls.extend(TIMBER_TONES.iter().map(|t| t.0));
+        walls.extend(row_houses::PAINTED_ROW_WALLS.iter().map(|t| t.0));
+        walls.extend(row_houses::PAINTED_TERRACE_WALLS.iter().map(|t| t.0));
         walls.extend(crate::block_palette::wall_palette_blocks());
         walls.retain(|&b| !is_glass_wall(b));
         assert!(walls.len() > 100);
@@ -32091,6 +32108,10 @@ mod style_tests {
                 LIGHT_GRAY_CONCRETE,
                 SMOOTH_STONE,
                 BRICK,
+                QUARTZ_BRICKS,
+                SANDSTONE,
+                END_STONE_BRICKS,
+                POLISHED_DIORITE,
             ] {
                 let accent = modern_accent_for(
                     BuildingCategory::Office,

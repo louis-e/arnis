@@ -211,8 +211,7 @@ pub(crate) fn pick_membrane(
     RoofMembrane::uniform(options[rng.random_range(0..options.len())])
 }
 
-/// Coping for a parapet in `wall`: a shade off the wall in its own family, so it caps the wall
-/// without drawing a line round the roof; the accent's slab on glass.
+/// Coping for a parapet in `wall`: a shade off the wall in its own family; the accent's slab on glass.
 pub(crate) fn coping_for(wall: Block, accent: Block, seed: u64) -> Block {
     let pick = |options: &[Block]| {
         options[(hash2(seed ^ 0xC0B1_4600_0000_0001, 0, 0) % options.len() as u64) as usize]
@@ -231,7 +230,8 @@ pub(crate) fn coping_for(wall: Block, accent: Block, seed: u64) -> Block {
             BRICK_SLAB,
         ]),
         RED_TERRACOTTA | PINK_TERRACOTTA => BRICK_SLAB,
-        YELLOW_TERRACOTTA => POLISHED_GRANITE_SLAB,
+        YELLOW_TERRACOTTA => MUD_BRICK_SLAB,
+        LIME_TERRACOTTA => MOSSY_STONE_BRICK_SLAB,
         QUARTZ_BLOCK | QUARTZ_BRICKS | SMOOTH_QUARTZ | CALCITE | PALE_OAK_PLANKS | IRON_BLOCK => {
             SMOOTH_QUARTZ_SLAB
         }
@@ -239,11 +239,18 @@ pub(crate) fn coping_for(wall: Block, accent: Block, seed: u64) -> Block {
             POLISHED_DIORITE_SLAB
         }
         SANDSTONE | SMOOTH_SANDSTONE | END_STONE_BRICKS => CUT_SANDSTONE_SLAB,
-        SMOOTH_STONE | LIGHT_GRAY_CONCRETE_POWDER => SMOOTH_STONE_SLAB,
-        STONE_BRICKS | STONE | ANDESITE | POLISHED_ANDESITE | LIGHT_GRAY_CONCRETE | COBBLESTONE
-        | TUFF | LIME_TERRACOTTA | LIGHT_BLUE_CONCRETE => {
-            pick(&[STONE_BRICK_SLAB, POLISHED_ANDESITE_SLAB])
+        SMOOTH_STONE | LIGHT_GRAY_CONCRETE_POWDER | crate::block_definitions::CLAY => {
+            SMOOTH_STONE_SLAB
         }
+        STONE_BRICKS
+        | STONE
+        | ANDESITE
+        | POLISHED_ANDESITE
+        | LIGHT_GRAY_CONCRETE
+        | COBBLESTONE
+        | TUFF
+        | LIGHT_BLUE_TERRACOTTA
+        | LIGHT_BLUE_CONCRETE => pick(&[STONE_BRICK_SLAB, POLISHED_ANDESITE_SLAB]),
         // A dark wall of a colour keeps a cap of that colour: a grey one reads as a black rim.
         BROWN_TERRACOTTA | BROWN_CONCRETE => DARK_OAK_SLAB,
         RED_CONCRETE => MANGROVE_SLAB,

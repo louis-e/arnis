@@ -351,10 +351,12 @@ fn painted_pool(
     }
 }
 
-/// A parapet's coping: dark felt on a garage, else near the tone of the course it lies on.
+/// A parapet's coping: dark felt on a garage, pale stone on a painted row, else near its course.
 pub(super) fn coping(config: &BuildingConfig) -> Block {
     if config.category == BuildingCategory::Garage {
         COBBLED_DEEPSLATE_SLAB
+    } else if config.row.is_some_and(|k| k.painted) {
+        SMOOTH_STONE_SLAB
     } else {
         let course = config.top_band.map_or(config.wall_block, |(band, _)| band);
         rooftops::coping_for(course, config.accent_block, config.style_seed)
