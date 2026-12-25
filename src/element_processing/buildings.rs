@@ -3704,6 +3704,8 @@ struct BuildingConfig {
     building_height: i32,
     /// Gross block height of one upper floor (see `floor_cycle_for`).
     floor_cycle: i32,
+    /// Storeys taller than the usual ones, as a public building maps them.
+    tall_storeys: bool,
     is_tall_building: bool,
     start_y_offset: i32,
     /// Row of the ground the building stands on: `start_y_offset` without a lifted part's own rise.
@@ -4282,7 +4284,7 @@ impl BuildingConfig {
         let rows = if self.category == BuildingCategory::House || one_storey {
             2
         } else {
-            3
+            3 + taller_sash(self.floor_cycle)
         };
         (self.start_y_offset + 1 + rows).min(self.ground_floor_top())
     }
@@ -4300,7 +4302,15 @@ impl BuildingConfig {
                     | WindowArchetype::Strips
                     | WindowArchetype::DecoPiers
             );
-        capped.then(|| if self.nobile_storey(h) { 3 } else { 2 })
+        let sash = if self.nobile_storey(h) { 3 } else { 2 };
+        capped.then(|| sash + taller_sash(self.floor_cycle))
+    }
+
+    /// Whether row `h` is the attic wall over the last whole storey of a building of tall ones.
+    fn over_the_storeys(&self, h: i32) -> bool {
+        let anchor = self.grammar_anchor();
+        let whole = (self.building_height - anchor) / self.floor_cycle;
+        self.tall_storeys && h > self.start_y_offset + anchor + whole * self.floor_cycle
     }
 
     /// Whether the block `determine_wall_block_at_position` chose for row `h`
@@ -6528,6 +6538,11 @@ fn is_towerish(element: &ProcessedWay) -> bool {
         )
 }
 
+/// Rows a window gains in a storey taller than five blocks, so it is not lost in its wall.
+fn taller_sash(floor_cycle: i32) -> i32 {
+    (floor_cycle - 5).max(0)
+}
+
 /// Whether `floor_row` of an upper storey is glass under the given archetype.
 /// Row 0 is the band between storeys; rows 1..cycle-1 are open rows.
 fn archetype_allows_window(archetype: WindowArchetype, floor_row: i32, floor_cycle: i32) -> bool {
@@ -6537,7 +6552,7 @@ fn archetype_allows_window(archetype: WindowArchetype, floor_row: i32, floor_cyc
         // So does an art-deco shaft, under its windows rather than over them.
         WindowArchetype::DecoPiers if floor_cycle >= 4 => (1..floor_cycle - 1).contains(&floor_row),
         // Single sashes stay two rows tall, portrait rather than slit.
-        WindowArchetype::Spaced => (1..=2).contains(&floor_row),
+        WindowArchetype::Spaced => (1..=2 + taller_sash(floor_cycle)).contains(&floor_row),
         _ => floor_row >= 1,
     }
 }
@@ -8335,8 +8350,102 @@ fn outline_extent(nodes: &[ProcessedNode]) -> (f64, f64) {
     (long, deep)
 }
 
-/// Block height of an upper floor: from mapped height and levels, else 3 for housing, else 4.
+/// Tallest storey a public building is drawn with, and the tallest its tags are believed on.
+const TALLEST_PUBLIC_STOREY: i32 = 8;
+const MOST_CREDIBLE_STOREY_M: f64 = 9.0;
+
+/// Whether a building, or the one a part stands in, is mapped as a public one; a use is not enough.
+fn public_building(tags: &HashMap<String, String>) -> bool {
+    !typed_by_use(tags)
+        && crate::osm_parser::building_tag(tags, "building").is_some_and(|kind| {
+            is_religious_type(kind)
+                || matches!(
+                    kind,
+                    "palace"
+                        | "museum"
+                        | "theatre"
+                        | "opera"
+                        | "opera_house"
+                        | "arts_centre"
+                        | "train_station"
+                        | "station"
+                        | "townhall"
+                        | "courthouse"
+                        | "library"
+                        | "university"
+                        | "college"
+                        | "school"
+                        | "public"
+                        | "civic"
+                        | "government"
+                        | "basilica"
+                        | "monastery"
+                        | "shrine"
+                )
+        })
+}
+
+/// The levels and lift in metres of a building or part, and the blocks its ground floor adds.
+fn storeys_in_walls(tags: &HashMap<String, String>) -> Option<(f64, f64, f64)> {
+    let number = |key: &str| {
+        let v = tags.get(key)?.trim();
+        v.trim_end_matches('m').trim().parse::<f64>().ok()
+    };
+    let lowest = number("building:min_level").unwrap_or(0.0).max(0.0);
+    let base = number("min_height").unwrap_or(0.0).max(0.0);
+    // Lifted by its levels alone, a part stands on storeys of the shared height.
+    if lowest > 0.0 && base <= 0.0 {
+        return None;
+    }
+    let levels = number("building:levels")? - lowest;
+    let bonus = if base > 0.0 { 0 } else { GROUND_FLOOR_BONUS };
+    (levels >= 2.0).then_some((levels, base, f64::from(bonus)))
+}
+
+/// Storey height in blocks a public building's height and levels give, None where they disagree.
+fn public_storey(tags: &HashMap<String, String>) -> Option<i32> {
+    if !public_building(tags) {
+        return None;
+    }
+    let (levels, base, bonus) = storeys_in_walls(tags)?;
+    let height = parse_building_height_tag(tags)?;
+    let (_, shape, roof_height) = roof_tags(tags);
+    let roof = match shape {
+        Some(RoofType::Flat) | None => 0.0,
+        Some(_) => roof_height.unwrap_or(0.0),
+    };
+    let storey = (height - base - roof - bonus) / levels;
+    (3.0..=MOST_CREDIBLE_STOREY_M)
+        .contains(&storey)
+        .then(|| (storey.floor() as i32).min(TALLEST_PUBLIC_STOREY))
+}
+
+/// A tall storey lowered until all fit in the walls under the roof, to `usual` at the least.
+fn storey_under_roof(cycle: i32, usual: i32, tags: &HashMap<String, String>, walls_m: f64) -> i32 {
+    match storeys_in_walls(tags) {
+        Some((levels, _, bonus)) if cycle > usual => {
+            (((walls_m - bonus) / levels).floor() as i32).clamp(usual, cycle)
+        }
+        _ => cycle,
+    }
+}
+
+/// Block height of an upper floor: a public building's own, else the usual one.
 fn floor_cycle_for(
+    building_type: &str,
+    tags: &HashMap<String, String>,
+    housing_group: bool,
+) -> i32 {
+    let usual = usual_floor_cycle(building_type, tags, housing_group);
+    match public_storey(tags).filter(|_| !housing_group) {
+        Some(storey) if tags.contains_key("building:part") => storey,
+        Some(storey) => storey.max(usual),
+        None => usual,
+    }
+}
+
+/// From mapped height and levels, else 3 for housing, else 4.
+fn usual_floor_cycle(
     building_type: &str,
     tags: &HashMap<String, String>,
     housing_group: bool,
@@ -9761,6 +9870,7 @@ fn counted_walls_m(tags: &HashMap<String, String>, under: f64, mapped: f64) -> f
     if takes_commercial_rhythm(tall, kind, cycle, tags) {
         cycle = 4;
     }
+    let cycle = storey_under_roof(cycle, usual_floor_cycle(kind, tags, false), tags, under);
     let walls = counted_walls(kind, tags, levels, cycle, under as i32, mapped as i32, 1.0);
     if walls == under as i32 {
         under
@@ -14949,6 +15059,9 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
                 // Banded stone courses over the plinth.
                 return config.rustic_block;
             }
+            return config.wall_block;
+        }
+        if config.over_the_storeys(h) {
             return config.wall_block;
         }
         if let Some(block) = facade_kit::loggia_block(config, col, slot, h) {
@@ -20275,6 +20388,13 @@ pub fn generate_buildings(
     if let Some(rise) = roof_rise_hint {
         effective_building_height = (effective_building_height - rise).max(3);
     }
+    let usual_cycle = usual_floor_cycle(building_type, &element.tags, housing_group);
+    let floor_cycle = storey_under_roof(
+        floor_cycle,
+        usual_cycle,
+        &element.tags,
+        f64::from(effective_building_height) / scale_factor,
+    );
     if let Some(levels) = counted_levels(&element.tags, min_level_offset).filter(|_| {
         matches!(
             condition,
@@ -20939,6 +21059,7 @@ pub fn generate_buildings(
             ),
         building_height: effective_building_height,
         floor_cycle,
+        tall_storeys: floor_cycle > usual_cycle,
         is_tall_building,
         start_y_offset,
         ground_y: start_y_offset - min_level_offset,
@@ -29547,6 +29668,105 @@ mod height_tests {
     }
 
     #[test]
+    fn a_public_building_has_storeys_as_tall_as_mapped() {
+        let cycle = |tags: &[(&str, &str)]| {
+            let way = way_with_tags(tags);
+            floor_cycle_for(BuildingCategory::building_type(&way), &way.tags, false)
+        };
+        let mapped = |kind: &str, height: &str, levels: &str| {
+            cycle(&[
+                ("building", kind),
+                ("height", height),
+                ("building:levels", levels),
+            ])
+        };
+        assert_eq!(mapped("museum", "21", "3"), 6);
+        assert_eq!(mapped("civic", "17", "2"), 7);
+        assert_eq!(mapped("train_station", "19", "2"), 8);
+        assert_eq!(mapped("school", "14", "4"), 3);
+        // Two storeys under a bell tower's height, and a height no storeys fit in.
+        assert_eq!(mapped("townhall", "85", "4"), 5);
+        assert_eq!(mapped("townhall", "4", "4"), 3);
+        assert_eq!(mapped("office", "30", "4"), 5);
+        assert_eq!(mapped("apartments", "30", "4"), 4);
+        // A plain building keeps the plain storeys, whatever its use.
+        let marker = (crate::osm_parser::KIND_FROM_USE_TAG, "yes");
+        for tags in [
+            &[("building", "yes"), ("amenity", "library")][..],
+            &[("building", "yes"), ("tourism", "museum")],
+            &[("building", "yes"), ("railway", "station")],
+            &[("building", "school"), ("amenity", "school"), marker],
+            &[
+                ("building", "university"),
+                ("amenity", "university"),
+                marker,
+            ],
+        ] {
+            let sized = [tags, &[("height", "20"), ("building:levels", "2")]].concat();
+            assert_eq!(cycle(&sized), 5, "{tags:?}");
+        }
+        // The roof is no storey.
+        let roofed = [
+            ("building", "government"),
+            ("height", "25"),
+            ("building:levels", "3"),
+            ("roof:shape", "hipped"),
+            ("roof:height", "8"),
+        ];
+        assert_eq!(cycle(&roofed), 5);
+        let part = |more: &[(&str, &str)]| {
+            cycle(
+                &[
+                    &[
+                        ("building:part", "yes"),
+                        ("arnis:outline:building", "museum"),
+                    ],
+                    more,
+                ]
+                .concat(),
+            )
+        };
+        assert_eq!(part(&[("height", "20"), ("building:levels", "3")]), 6);
+        assert_eq!(part(&[("height", "20")]), 4);
+        let raised = [
+            ("height", "34"),
+            ("min_height", "20"),
+            ("building:levels", "5"),
+            ("building:min_level", "3"),
+        ];
+        assert_eq!(part(&raised), 7);
+        let by_levels = [
+            ("height", "34"),
+            ("building:levels", "5"),
+            ("building:min_level", "3"),
+        ];
+        assert_eq!(part(&by_levels), 4);
+    }
+
+    #[test]
+    fn blocks_left_over_tall_storeys_are_no_storey() {
+        let mut config = super::style_tests::test_config(21, true, false);
+        config.floor_cycle = 6;
+        config.tall_storeys = true;
+        let last = config.start_y_offset + config.grammar_anchor() + 18;
+        assert!(!config.over_the_storeys(last));
+        assert!(config.over_the_storeys(last + 1));
+        config.tall_storeys = false;
+        assert!(!config.over_the_storeys(last + 1));
+    }
+
+    #[test]
+    fn a_tall_storey_leaves_room_for_the_roof() {
+        let tags = way_with_tags(&[("building:levels", "3")]).tags;
+        let under = |cycle, usual, walls| storey_under_roof(cycle, usual, &tags, walls);
+        assert_eq!(under(8, 5, 26.0), 8);
+        assert_eq!(under(8, 5, 21.0), 6);
+        assert_eq!(under(8, 5, 12.0), 5);
+        assert_eq!(under(6, 4, 13.0), 4);
+        assert_eq!(under(4, 4, 9.0), 4);
+    }
+
+    #[test]
     fn relation_levels_apply_without_height_tag() {
         let way = way_with_tags(&[]);
         let (h, _) = calculate_building_height(&way, "yes", 0, 1.0, Some(5), 3, 100, 1);
@@ -33012,6 +33232,7 @@ mod style_tests {
             basement_storeys: UNMAPPED_BASEMENT_STOREYS,
             building_height: height,
             floor_cycle: 4,
+            tall_storeys: false,
             is_tall_building: false,
             start_y_offset: 0,
             ground_y: 0,
@@ -39410,6 +39631,61 @@ mod facade_integration_tests {
             &rect_way(id, 10, 20, 45, 36, tags),
             &[(10, 20, 45, 36)],
         )
+    }
+
+    /// Rows of each band of glass in a museum part's street front, and the top row of its wall.
+    fn museum_part_storeys(tags: &[(&str, &str)]) -> (Vec<(i32, i32)>, i32) {
+        let munich = crate::coordinate_system::geographic::LLBBox::new(48.1, 11.5, 48.11, 11.51);
+        let part = [
+            ("building:part", "yes"),
+            ("arnis:outline:building", "museum"),
+        ];
+        let world = dwelling_world(munich.unwrap(), 7, &[&part, tags].concat());
+        let glass = |y: i32| {
+            (12..44).any(|x| {
+                (20..=21).any(|z| {
+                    world
+                        .get(&(x, y, z))
+                        .is_some_and(|b| b.name().contains("glass"))
+                })
+            })
+        };
+        let mut bands: Vec<(i32, i32)> = Vec::new();
+        for y in (-2..60).filter(|&y| glass(y)) {
+            match bands.last_mut() {
+                Some(band) if band.1 == y - 1 => band.1 = y,
+                _ => bands.push((y, y)),
+            }
+        }
+        let top = (-2..60).rev().find(|&y| {
+            world
+                .get(&(12, y, 20))
+                .is_some_and(|b| *b != AIR && b.name() != "air")
+        });
+        (bands, top.unwrap())
+    }
+
+    #[test]
+    fn public_parts_show_every_mapped_storey() {
+        // Its roof takes the height that made the storeys tall.
+        let (roofed, _) = museum_part_storeys(&[
+            ("height", "20"),
+            ("building:levels", "3"),
+            ("roof:shape", "hipped"),
+        ]);
+        assert_eq!(roofed.len(), 3, "{roofed:?}");
+        assert!(roofed.iter().all(|b| b.1 > b.0), "{roofed:?}");
+        // Lifted off the ground there is no taller ground floor to leave room for.
+        let (raised, top) = museum_part_storeys(&[
+            ("height", "34"),
+            ("min_height", "20"),
+            ("building:levels", "5"),
+            ("building:min_level", "3"),
+        ]);
+        assert_eq!(raised.len(), 2, "{raised:?}");
+        // Seven rows to a storey, the first line at the 20 m it is lifted by; glass to its head.
+        assert_eq!(raised[1].0 - 1, 20 + 7, "{raised:?}");
+        assert!(raised[1].1 >= top - 3, "{raised:?} {top}");
     }
 
     #[test]
