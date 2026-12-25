@@ -8429,7 +8429,7 @@ fn outline_extent(nodes: &[ProcessedNode]) -> (f64, f64) {
 const TALLEST_PUBLIC_STOREY: i32 = 8;
 const MOST_CREDIBLE_STOREY_M: f64 = 9.0;
 
-/// Whether a building, or the one a part stands in, is mapped as a public one; a use is not enough.
+/// Whether a building, or the one a part stands in, is mapped as a public one.
 fn public_building(tags: &HashMap<String, String>) -> bool {
     !typed_by_use(tags)
         && crate::osm_parser::building_tag(tags, "building").is_some_and(|kind| {
@@ -8460,6 +8460,30 @@ fn public_building(tags: &HashMap<String, String>) -> bool {
         })
 }
 
+/// Whether a plain building, or the one a part stands in, is public by its use alone.
+fn public_by_use(tags: &HashMap<String, String>) -> bool {
+    let is = |key: &str, values: &[&str]| {
+        crate::osm_parser::building_tag(tags, key).is_some_and(|v| values.contains(&v))
+    };
+    (typed_by_use(tags) || is("building", &["yes"]))
+        && (is(
+            "amenity",
+            &[
+                "school",
+                "college",
+                "university",
+                "library",
+                "townhall",
+                "courthouse",
+                "theatre",
+                "arts_centre",
+                "place_of_worship",
+            ],
+        ) || is("tourism", &["museum", "gallery"])
+            || is("railway", &["station"])
+            || is("building:use", &["education"]))
+}
+
 /// The levels and lift in metres of a building or part, and the blocks its ground floor adds.
 fn storeys_in_walls(tags: &HashMap<String, String>) -> Option<(f64, f64, f64)> {
     let number = |key: &str| {
@@ -8479,9 +8503,14 @@ fn storeys_in_walls(tags: &HashMap<String, String>) -> Option<(f64, f64, f64)> {
 
 /// Storey height in blocks a public building's height and levels give, None where they disagree.
 fn public_storey(tags: &HashMap<String, String>) -> Option<i32> {
-    if !public_building(tags) {
+    // A plain building public by its use alone takes only what the usual storeys cannot reach.
+    let least = if public_building(tags) {
+        3.0
+    } else if public_by_use(tags) {
+        f64::from(tallest_storey("yes") + 1)
+    } else {
         return None;
-    }
+    };
     let (levels, base, bonus) = storeys_in_walls(tags)?;
     let height = parse_building_height_tag(tags)?;
     let (_, shape, roof_height) = roof_tags(tags);
@@ -8490,7 +8519,7 @@ fn public_storey(tags: &HashMap<String, String>) -> Option<i32> {
         Some(_) => roof_height.unwrap_or(0.0),
     };
     let storey = (height - base - roof - bonus) / levels;
-    (3.0..=MOST_CREDIBLE_STOREY_M)
+    (least..=MOST_CREDIBLE_STOREY_M)
         .contains(&storey)
         .then(|| (storey.floor() as i32).min(TALLEST_PUBLIC_STOREY))
 }
@@ -29858,7 +29887,7 @@ mod height_tests {
         assert_eq!(mapped("townhall", "4", "4"), 3);
         assert_eq!(mapped("office", "30", "4"), 5);
         assert_eq!(mapped("apartments", "30", "4"), 4);
-        // A plain building keeps the plain storeys, whatever its use.
+        // A plain building of public use too, where its storeys are over the usual ones.
         let marker = (crate::osm_parser::KIND_FROM_USE_TAG, "yes");
         for tags in [
             &[("building", "yes"), ("amenity", "library")][..],
@@ -29872,7 +29901,9 @@ mod height_tests {
             ],
         ] {
             let sized = [tags, &[("height", "20"), ("building:levels", "2")]].concat();
-            assert_eq!(cycle(&sized), 5, "{tags:?}");
+            assert_eq!(cycle(&sized), 8, "{tags:?}");
+            let usual = [tags, &[("height", "9"), ("building:levels", "2")]].concat();
+            assert_eq!(cycle(&usual), 3, "{tags:?}");
         }
         // The roof is no storey.
         let roofed = [
@@ -40017,6 +40048,42 @@ mod facade_integration_tests {
         // Seven rows to a storey, the first line at the 20 m it is lifted by; glass to its head.
         assert_eq!(raised[1].0 - 1, 20 + 7, "{raised:?}");
         assert!(raised[1].1 >= top - 3, "{raised:?} {top}");
+    }
+
+    // A use tells a hall of three high storeys from flats; the height and levels say how high.
+    #[test]
+    fn a_plain_building_of_public_use_has_the_storeys_it_maps() {
+        use crate::element_processing::building_test_support::tag_map;
+        let bands = |tags: &[(&str, &str)]| {
+            let counted = [
+                ("building", "yes"),
+                ("height", "23"),
+                ("building:levels", "3"),
+            ];
+            front_storeys(&[&counted, tags].concat()).0
+        };
+        for public in [("amenity", "theatre"), ("tourism", "museum")] {
+            assert_eq!(bands(&[public]).len(), 3, "{public:?}");
+        }
+        // Others keep storeys of five rows at the most, a house with a reading room its own.
+        let plain = bands(&[]);
+        assert!(plain.len() > 3, "{plain:?}");
+        assert_eq!(bands(&[("tourism", "hotel")]), plain);
+        let usual = tag_map(&[
+            ("building", "yes"),
+            ("amenity", "library"),
+            ("height", "9"),
+            ("building:levels", "2"),
+        ]);
+        assert_eq!(public_storey(&usual), None);
+        // Where the two disagree they are no storey height at all.
+        let odd = tag_map(&[
+            ("building", "yes"),
+            ("tourism", "museum"),
+            ("height", "46"),
+            ("building:levels", "3"),
+        ]);
+        assert_eq!(public_storey(&odd), None);
     }
 
     // A tall building of no public type keeps its four-row storeys up to the eave.
