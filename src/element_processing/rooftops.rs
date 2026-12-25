@@ -231,7 +231,7 @@ pub(crate) fn coping_for(wall: Block, accent: Block, seed: u64) -> Block {
             BRICK_SLAB,
         ]),
         RED_TERRACOTTA | PINK_TERRACOTTA => BRICK_SLAB,
-        YELLOW_TERRACOTTA => MUD_BRICK_SLAB,
+        YELLOW_TERRACOTTA => POLISHED_GRANITE_SLAB,
         QUARTZ_BLOCK | QUARTZ_BRICKS | SMOOTH_QUARTZ | CALCITE | PALE_OAK_PLANKS | IRON_BLOCK => {
             SMOOTH_QUARTZ_SLAB
         }

@@ -18282,39 +18282,6 @@ fn generate_window_life(
     }
 }
 
-/// Whether a building is of a kind and size that has a cornice or a band at its top.
-fn may_be_crowned(config: &BuildingConfig) -> bool {
-    config.condition == BuildingCondition::Normal
-        && config.punched_windows()
-        && config.building_height >= 2 * config.floor_cycle
-        && config.window_archetype != WindowArchetype::Ribbon
-        && !matches!(
-            config.category,
-            BuildingCategory::Industrial
-                | BuildingCategory::Warehouse
-                | BuildingCategory::Farm
-                | BuildingCategory::Religious
-                | BuildingCategory::ContemporarySkyscraper
-        )
-}
-
-/// Whether a crowned flat top ends in a cornice, not in a band.
-fn corniced_flat_top(config: &BuildingConfig) -> bool {
-    let modern = matches!(config.era, ArchEra::PostWarPanel | ArchEra::Contemporary);
-    config.dressed || (!modern && is_masonry_wall(config.own_wall()))
-}
-
-/// The flush band at the top of a flat-roofed wall, which its coping lies on.
-fn crown_band(config: &BuildingConfig) -> Option<Block> {
-    let plain = config.top_band.is_none()
-        && config.zoning.is_none()
-        && !config.use_accent_roof_line
-        && !config.plain_roof_edge;
-    (plain && may_be_crowned(config) && !corniced_flat_top(config))
-        .then(|| crown_band_for(config.wall_block))
-        .flatten()
-}
-
 /// Cornice and string course of a masonry facade: an upside-down stair row
 /// where the wall ends, under a slab cap on a flat roof or under the eave of a
 /// pitched one, a dentil row below it on ornate fabric, and a slab ledge over
@@ -18330,7 +18297,19 @@ fn generate_facade_cornices(
     facade: &FacadePlan,
     part_probe: Option<(&CoordinateBitmap, &FnvHashSet<(i32, i32)>)>,
 ) {
-    if !may_be_crowned(config) {
+    if config.condition != BuildingCondition::Normal
+        || !config.punched_windows()
+        || config.building_height < 2 * config.floor_cycle
+        || config.window_archetype == WindowArchetype::Ribbon
+        || matches!(
+            config.category,
+            BuildingCategory::Industrial
+                | BuildingCategory::Warehouse
+                | BuildingCategory::Farm
+                | BuildingCategory::Religious
+                | BuildingCategory::ContemporarySkyscraper
+        )
+    {
         return;
     }
     // Pre-war masonry, and the rendered fabric of European towns, which is
@@ -18351,8 +18330,12 @@ fn generate_facade_cornices(
         && config.zoning.is_none()
         && !config.use_accent_roof_line
         && !config.plain_roof_edge;
-    let cornice = masonry || (flat_top && corniced_flat_top(config));
-    let band = crown_band(config).filter(|_| flat_top);
+    let modern = matches!(config.era, ArchEra::PostWarPanel | ArchEra::Contemporary);
+    let cornice = masonry || (flat_top && !modern && is_masonry_wall(config.own_wall()));
+    let band = flat_top
+        .then(|| crown_band_for(config.wall_block))
+        .flatten()
+        .filter(|_| !cornice);
     if !cornice && !string_course && band.is_none() {
         return;
     }
@@ -32056,19 +32039,6 @@ mod style_tests {
             plinth_courses += i32::from(course(true, BRICK, SMOOTH_STONE) == STONE_BRICKS);
         }
         assert!((15..45).contains(&plinth_courses), "{plinth_courses} of 60");
-    }
-
-    // A coping on a crown band is the band's, or it draws a line over it.
-    #[test]
-    fn a_coping_goes_with_the_band_under_it() {
-        let mut config = test_config(14, false, false);
-        config.wall_block = YELLOW_TERRACOTTA;
-        config.dressed = false;
-        assert_eq!(crown_band(&config), Some(GRAY_CONCRETE));
-        assert_eq!(row_houses::coping(&config), DEEPSLATE_TILE_SLAB);
-        config.dressed = true;
-        assert_eq!(crown_band(&config), None);
-        assert_eq!(row_houses::coping(&config), MUD_BRICK_SLAB);
     }
 
     // Every wall the pools, the mapped materials and the mapped colours can give.

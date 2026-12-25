@@ -356,8 +356,7 @@ pub(super) fn coping(config: &BuildingConfig) -> Block {
     if config.category == BuildingCategory::Garage {
         COBBLED_DEEPSLATE_SLAB
     } else {
-        let band = config.top_band.map(|(band, _)| band);
-        let course = band.or(crown_band(config)).unwrap_or(config.wall_block);
+        let course = config.top_band.map_or(config.wall_block, |(band, _)| band);
         rooftops::coping_for(course, config.accent_block, config.style_seed)
     }
 }
