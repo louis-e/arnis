@@ -6500,6 +6500,16 @@ impl BayLayout {
         }
     }
 
+    /// Bays between `bay` and the middle one, or the nearer of the middle two.
+    fn off_middle(&self, bay: i32) -> i32 {
+        let mid = self.count / 2;
+        if self.count % 2 == 1 {
+            (bay - mid).abs()
+        } else {
+            (mid - 1 - bay).max(bay - mid)
+        }
+    }
+
     fn slot(&self, i: i32) -> BaySlot {
         if self.count == 0 || i < self.lead || i >= self.len - self.lead {
             return BaySlot::End;
@@ -22970,6 +22980,23 @@ fn generate_building_roof(
         gable_block: (!is_glass_wall(config.wall_block)).then_some(config.wall_block),
         window_block: Some(config.window_block),
         window_phase: Some(config.window_phase),
+        gable_bays: (style.roof_type != RoofType::Flat
+            && config.punched_windows()
+            && !config.is_tall_building
+            && matches!(
+                category,
+                BuildingCategory::House
+                    | BuildingCategory::Residential
+                    | BuildingCategory::Default
+                    | BuildingCategory::Commercial
+                    | BuildingCategory::Office
+                    | BuildingCategory::Hotel
+                    | BuildingCategory::School
+                    | BuildingCategory::Hospital
+                    | BuildingCategory::Historic
+            ))
+        .then(|| GableBays::plan(&element.nodes, config))
+        .flatten(),
         // Munich and its like show no fascia; detailed buildings elsewhere do.
         soffit: config.condition == BuildingCondition::Normal
             && kit.span >= WIDE_ROOF_SPAN
@@ -24496,6 +24523,8 @@ struct RoofTrim {
     window_block: Option<Block>,
     /// Window rhythm phase of the walls, so dormers stand on the window axes.
     window_phase: Option<i32>,
+    /// Windows of the walls that a wide gable carries on.
+    gable_bays: Option<GableBays>,
     /// Upside-down stairs under the eave overhang.
     soffit: bool,
     /// Copper hoods on the dormers of a historic roof.
@@ -25451,8 +25480,39 @@ fn place_roof_surface(
     tops
 }
 
+/// Walls this many columns wide carry their window bays on up the gable over them.
+const WIDE_GABLE: i32 = 14;
+
+/// The windows a wide gable repeats from the wall under it, storey by storey.
+#[derive(Clone, Debug)]
+struct GableBays {
+    /// Wall cell to its run and bay, for every other bay of the wide walls.
+    cells: FnvHashMap<(i32, i32), (usize, i32)>,
+    storey: i32,
+}
+
+impl GableBays {
+    fn plan(nodes: &[ProcessedNode], config: &BuildingConfig) -> Option<Self> {
+        let cells: FnvHashMap<_, _> = facade_columns(nodes, config)
+            .iter()
+            .filter(|c| c.upper.len >= WIDE_GABLE)
+            .filter_map(|c| match c.slot() {
+                // Counted out from the middle, so the row stays even.
+                BaySlot::Window { bay, .. } if c.upper.off_middle(bay) % 2 == 0 => {
+                    Some(((c.x, c.z), (c.run, bay)))
+                }
+                _ => None,
+            })
+            .collect();
+        (!cells.is_empty()).then_some(Self {
+            cells,
+            storey: config.floor_cycle,
+        })
+    }
+}
+
 /// Attic windows in gable ends facing open air, straight or stepped; a third of buildings keep
-/// their gables blank, as many real ones do.
+/// their narrow gables blank, as many real ones do.
 fn place_gable_windows(
     editor: &mut WorldEditor,
     floor_area: &[(i32, i32)],
@@ -25468,7 +25528,7 @@ fn place_gable_windows(
         .wrapping_mul(0x2545_F491_4F6C_DD1D)
         >> 40)
         % 100;
-    if roll < 35 {
+    if roll < 35 && config.trim.gable_bays.is_none() {
         return;
     }
     let own: FnvHashSet<(i32, i32)> = floor_area.iter().copied().collect();
@@ -25545,43 +25605,70 @@ fn place_gable_windows(
             });
             by.into_iter().take(k).copied().collect()
         };
-        let window: Vec<(i32, i32)> = if roll >= 75 && n >= 14 {
-            [around(0.25, 2), around(0.75, 2)].concat()
-        } else {
-            around(0.5, if n % 2 == 0 { 2 } else { 3 })
-        };
         let top_at = |c: &(i32, i32)| tops.get(c).map_or(i32::MIN, |t| t.0);
-        // From the roof's own levels only, so every tile cuts the same window. A low gable
-        // takes a one-row light.
-        let rows: &[i32] = if window.iter().all(|c| top_at(c) >= r1 + 2) {
-            &[r0, r1]
-        } else if window.iter().all(|c| top_at(c) >= r0 + 2) {
-            &[r0]
-        } else {
-            continue;
-        };
-        for &(x, z) in &window {
+        // From the roof's own levels only, so every tile cuts the same window.
+        let clear = |cells: &[(i32, i32)], row: i32| cells.iter().all(|c| top_at(c) >= row + 2);
+        let mut windows: Vec<((i32, i32), i32)> = Vec::new();
+        if let Some(bays) = &config.trim.gable_bays {
+            let mut by_bay: std::collections::BTreeMap<_, Vec<(i32, i32)>> = Default::default();
+            for c in &chain {
+                if let Some(&bay) = bays.cells.get(c) {
+                    by_bay.entry(bay).or_default().push(*c);
+                }
+            }
+            for cells in by_bay.values().filter(|cells| cells.len() > 1) {
+                for row in (0..3).map(|storey| r0 + storey * bays.storey) {
+                    if clear(cells, row + 1) {
+                        windows.extend(cells.iter().flat_map(|&c| [(c, row), (c, row + 1)]));
+                    }
+                }
+            }
+        }
+        if windows.is_empty() {
+            if roll < 35 {
+                continue;
+            }
+            let cells = if roll >= 75 && n >= 14 {
+                [around(0.25, 2), around(0.75, 2)].concat()
+            } else {
+                around(0.5, if n % 2 == 0 { 2 } else { 3 })
+            };
+            // A low gable takes a one-row light.
+            let rows: &[i32] = if clear(&cells, r1) {
+                &[r0, r1]
+            } else if clear(&cells, r0) {
+                &[r0]
+            } else {
+                continue;
+            };
+            windows.extend(
+                cells
+                    .iter()
+                    .flat_map(|&c| rows.iter().map(move |&r| (c, r))),
+            );
+        }
+        for &((x, z), r) in &windows {
             // The attic behind is lined, so no window shows the sky through the far gable.
             let inward = ROOF_SIDES
                 .iter()
                 .find(|&&(dx, dz)| !own.contains(&(x + dx, z + dz)))
                 .map(|&(dx, dz)| (x - 2 * dx, z - 2 * dz))
                 .filter(|c| config.trim.lined_attic.is_some() && own.contains(c));
-            for &r in rows {
-                editor.set_block_absolute(glass, x, r + abs, z, Some(&[wall]), None);
-                if let Some((lx, lz)) = inward {
-                    editor.set_block_absolute(
-                        window_lining(glass),
-                        lx,
-                        r + abs,
-                        lz,
-                        Some(&[AIR]),
-                        None,
-                    );
-                }
+            editor.set_block_absolute(glass, x, r + abs, z, Some(&[wall]), None);
+            if let Some((lx, lz)) = inward {
+                editor.set_block_absolute(
+                    window_lining(glass),
+                    lx,
+                    r + abs,
+                    lz,
+                    Some(&[AIR]),
+                    None,
+                );
             }
             // Down to the top storey's floor, so the lining never hangs in the open attic.
-            if let (Some((lx, lz)), Some(floor)) = (inward, config.trim.lined_attic) {
+            if let (Some((lx, lz)), Some(floor)) =
+                (inward.filter(|_| r == r0), config.trim.lined_attic)
+            {
                 for y in floor + 1..r0 {
                     editor.set_block_absolute(
                         window_lining(glass),
@@ -38624,6 +38711,49 @@ mod facade_integration_tests {
         let terraced = steep_house(true);
         assert!(glass_in(&terraced, &[20, 21]));
         assert!(!glass_in(&terraced, &[33, 34]), "window into the neighbour");
+    }
+
+    #[test]
+    fn a_wide_gable_repeats_the_windows_of_its_wall() {
+        let xz = XZBBox::rect_from_xz_lengths(80.0, 60.0).unwrap();
+        let mut editor = test_editor(&xz);
+        let way = rect_way(
+            7,
+            20,
+            15,
+            49,
+            38,
+            &[
+                ("building", "apartments"),
+                ("building:levels", "3"),
+                ("roof:shape", "gabled"),
+                ("roof:height", "11"),
+                ("roof:orientation", "along"),
+            ],
+        );
+        let footprints = bitmap_with_rect(&xz, 20, 15, 49, 38);
+        run_building(&mut editor, &way, &CoordinateBitmap::new(&xz), &footprints);
+        let glass = |y: i32, z: i32| {
+            (20..=22).any(|x| {
+                editor
+                    .get_block_absolute(x, y, z)
+                    .is_some_and(|b| b.name().contains("glass"))
+            })
+        };
+        let columns = |rows: std::ops::Range<i32>| -> Vec<i32> {
+            (15..=38)
+                .filter(|&z| rows.clone().any(|y| glass(y, z)))
+                .collect()
+        };
+        // Three storeys of three blocks over the raised ground floor, then the gable.
+        let under = columns(3..12);
+        let gable = columns(13..22);
+        assert!(gable.len() >= 4, "{gable:?}");
+        assert!(gable.iter().all(|z| under.contains(z)), "off the bays");
+        assert!(
+            gable.iter().all(|z| gable.contains(&(53 - z))),
+            "lopsided: {gable:?}"
+        );
     }
 
     #[test]
