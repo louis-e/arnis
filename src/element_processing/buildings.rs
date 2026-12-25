@@ -5235,7 +5235,16 @@ fn modern_accent_for(
         wall_block,
         LIGHT_GRAY_CONCRETE | LIGHT_GRAY_CONCRETE_POWDER | SMOOTH_STONE | POLISHED_ANDESITE
     );
-    let tones: &[Block] = if pale {
+    // Bands at every storey of a tall front would stripe it.
+    let panels = tall || roll <= 3;
+    // A band crosses the piers too, so it stays near the wall's tone.
+    let tones: &[Block] = if !panels {
+        if grey {
+            &[SMOOTH_STONE, POLISHED_ANDESITE, LIGHT_GRAY_CONCRETE]
+        } else {
+            &[LIGHT_GRAY_CONCRETE, SMOOTH_STONE]
+        }
+    } else if pale {
         &[
             LIGHT_GRAY_CONCRETE,
             GRAY_CONCRETE,
@@ -5248,8 +5257,7 @@ fn modern_accent_for(
         &[LIGHT_GRAY_CONCRETE, SMOOTH_STONE, WHITE_CONCRETE]
     };
     let tone = tones[rng.random_range(0..tones.len())];
-    // Bands at every storey of a tall front would stripe it.
-    (tone != wall_block).then_some((tone, tall || roll <= 3))
+    (tone != wall_block).then_some((tone, panels))
 }
 
 /// Whether a low building outside the steep-roof traditions gets a 1:2 slab roof.
@@ -31897,6 +31905,34 @@ mod style_tests {
             plinth_courses += i32::from(course(true, BRICK, SMOOTH_STONE) == STONE_BRICKS);
         }
         assert!((15..45).contains(&plinth_courses), "{plinth_courses} of 60");
+    }
+
+    #[test]
+    fn storey_bands_stay_near_the_tone_of_the_wall() {
+        let mut banded = 0;
+        for seed in 0..60u64 {
+            for wall in [WHITE_CONCRETE, LIGHT_GRAY_CONCRETE, WHITE_TERRACOTTA, BRICK] {
+                let accent = modern_accent_for(
+                    BuildingCategory::Office,
+                    false,
+                    WindowArchetype::Wide,
+                    wall,
+                    4,
+                    false,
+                    seed,
+                );
+                if let Some((band, false)) = accent {
+                    banded += 1;
+                    assert!(
+                        matches!(band, LIGHT_GRAY_CONCRETE | SMOOTH_STONE | POLISHED_ANDESITE),
+                        "{} over {}",
+                        band.name(),
+                        wall.name()
+                    );
+                }
+            }
+        }
+        assert!(banded > 20, "{banded}");
     }
 
     #[test]
