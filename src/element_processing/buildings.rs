@@ -8461,12 +8461,18 @@ fn public_building(tags: &HashMap<String, String>) -> bool {
         })
 }
 
-/// Whether a plain building, or the one a part stands in, is public by its use alone.
+/// Whether a plain building is public by its use alone; a hotel with a theatre in it is not. Only
+/// the whole building is asked: its parts keep their usual storeys.
 fn public_by_use(tags: &HashMap<String, String>) -> bool {
-    let is = |key: &str, values: &[&str]| {
-        crate::osm_parser::building_tag(tags, key).is_some_and(|v| values.contains(&v))
-    };
-    (typed_by_use(tags) || is("building", &["yes"]))
+    let is =
+        |key: &str, values: &[&str]| tags.get(key).is_some_and(|v| values.contains(&v.as_str()));
+    let hotel = is(
+        "tourism",
+        &["hotel", "hostel", "motel", "guest_house", "apartment"],
+    ) || is("building", &["hotel"])
+        || is("building:use", &["hotel"]);
+    !hotel
+        && (typed_by_use(tags) || is("building", &["yes"]))
         && (is(
             "amenity",
             &[
@@ -40119,6 +40125,8 @@ mod facade_integration_tests {
         let plain = bands(&[]);
         assert!(plain.len() > 3, "{plain:?}");
         assert_eq!(bands(&[("tourism", "hotel")]), plain);
+        let casino = [("tourism", "hotel"), ("amenity", "theatre")];
+        assert_eq!(bands(&casino), plain);
         let usual = tag_map(&[
             ("building", "yes"),
             ("amenity", "library"),
