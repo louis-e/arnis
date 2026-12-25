@@ -5020,17 +5020,42 @@ fn window_pane_for(
     (fits && element_rng(group_seed ^ 0x9A2E_0000_0000_0001).random_bool(0.35)).then_some(pane)
 }
 
+/// Sashes are painted white in Britain, the Low Countries, the north and North America.
+fn white_sash_region(region: BuildingRegion, materials: MaterialRegion) -> bool {
+    region == BuildingRegion::NorthAmerica
+        || matches!(
+            materials,
+            MaterialRegion::BritishIsles | MaterialRegion::BrickNorth | MaterialRegion::Nordic
+        )
+}
+
+/// The wood of a window frame on one wall: seen square on at the treads of a stepped wall, pale
+/// panels stack up like boxes, so there it is plain boards as shutters are.
+fn frame_on(frame: Block, stepped: bool, config: &BuildingConfig) -> Block {
+    if stepped
+        && frame == BIRCH_TRAPDOOR
+        && is_pale_wall(config.wall_block)
+        && !white_sash_region(config.region, config.materials)
+    {
+        SPRUCE_TRAPDOOR
+    } else {
+        frame
+    }
+}
+
 /// Trapdoor of the timber frame in the window reveals, for unshuttered dressed fronts and houses.
 fn window_reveal_for(
     category: BuildingCategory,
     dressed: bool,
     roof_ctx: RoofContext,
+    wall_block: Block,
     shutters: Option<Block>,
     group_seed: u64,
 ) -> Option<Block> {
     if shutters.is_some() {
         return None;
     }
+    let pale = is_pale_wall(wall_block);
     let mut rng = element_rng(group_seed ^ 0x2E7E_A100_0000_0001);
     let roll = rng.random_range(0..10u32);
     let timber_house = category == BuildingCategory::House
@@ -5045,22 +5070,23 @@ fn window_reveal_for(
         });
     }
     if !dressed && category == BuildingCategory::House {
-        return (roll < 6).then_some(if roll < 3 {
-            SPRUCE_TRAPDOOR
-        } else {
-            DARK_OAK_TRAPDOOR
+        return (roll < 6).then_some(match (roll, pale) {
+            (3.., true) => BIRCH_TRAPDOOR,
+            (3.., false) => DARK_OAK_TRAPDOOR,
+            _ => SPRUCE_TRAPDOOR,
         });
     }
     if !dressed {
         return None;
     }
-    // Sashes are painted white in Britain, the Low Countries, the north and North America.
-    let white_sashes = roof_ctx.region == BuildingRegion::NorthAmerica
-        || matches!(
-            roof_ctx.materials,
-            MaterialRegion::BritishIsles | MaterialRegion::BrickNorth | MaterialRegion::Nordic
-        );
-    let frame = if white_sashes {
+    let white_sashes = white_sash_region(roof_ctx.region, roof_ctx.materials);
+    let frame = if pale && !white_sashes {
+        if roll < 7 {
+            BIRCH_TRAPDOOR
+        } else {
+            SPRUCE_TRAPDOOR
+        }
+    } else if white_sashes {
         match roll {
             0..=6 => BIRCH_TRAPDOOR,
             7..=8 => DARK_OAK_TRAPDOOR,
@@ -6844,6 +6870,15 @@ fn is_light_stone(wall: Block) -> bool {
             | LIGHT_GRAY_CONCRETE
             | LIGHT_GRAY_CONCRETE_POWDER
     )
+}
+
+/// White, cream or buff stone and render, on which dark timber and grey courses stand out.
+fn is_pale_wall(wall: Block) -> bool {
+    let grey = matches!(
+        wall,
+        LIGHT_GRAY_CONCRETE | LIGHT_GRAY_CONCRETE_POWDER | SMOOTH_STONE | STONE_BRICKS
+    );
+    is_warm_stone(wall) || (is_light_stone(wall) && !grey)
 }
 
 /// Buff and warm stone, which takes a bronze panel rather than a slate one.
@@ -17634,6 +17669,7 @@ fn generate_window_reveals(
         let Some(frame) = config
             .window_reveal
             .or(config.shutters.filter(|_| wc.stepped))
+            .map(|f| frame_on(f, wc.stepped, config))
         else {
             continue;
         };
@@ -17702,6 +17738,7 @@ fn generate_window_sashes(
                 .get_block_absolute(inner.0, h + abs, inner.1)
                 .is_some_and(|b| b == config.window_block || b == GLASS)
         };
+        let head = frame_on(head, wc.stepped, config);
         let plate = make_closed_trapdoor(head, facing_for_normal(wc.normal.0, wc.normal.1), "top");
         let mut h = from;
         while h < top_h {
@@ -20921,7 +20958,9 @@ pub fn generate_buildings(
         surrounds_fit && dressed,
         shutters_fit.then(|| shutter_block_for(category, window_frame, group_seed)),
     );
-    let window_reveal = window_reveal_for(category, dressed, roof_ctx, shutters, group_seed);
+    let window_reveal = window_reveal_for(
+        category, dressed, roof_ctx, wall_block, shutters, group_seed,
+    );
     let (hot_window_units, split_units) =
         air_conditioning_for(roof_ctx, climate, dressed, group_seed);
     let shop_points = street_shops(ctx.interior_uses.tenants(element.id));
@@ -31801,6 +31840,37 @@ mod style_tests {
     }
 
     #[test]
+    fn pale_walls_take_pale_window_frames() {
+        use BuildingCategory::*;
+        let vienna = RoofContext {
+            region: BuildingRegion::Europe,
+            materials: MaterialRegion::Central,
+            ..RoofContext::default()
+        };
+        let frame = |wall, seed| window_reveal_for(Residential, true, vienna, wall, None, seed);
+        let count = |wall, block| {
+            (0..100u64)
+                .filter(|&s| frame(wall, s) == Some(block))
+                .count()
+        };
+        assert!(count(SMOOTH_SANDSTONE, BIRCH_TRAPDOOR) > 55);
+        assert_eq!(count(SMOOTH_SANDSTONE, DARK_OAK_TRAPDOOR), 0);
+        // Brick and grey concrete keep the dark timber.
+        for wall in [BRICK, LIGHT_GRAY_CONCRETE] {
+            assert!(count(wall, DARK_OAK_TRAPDOOR) > 45);
+        }
+        // On a stepped wall the pale panels would stack up like boxes.
+        let mut config = test_config(14, false, false);
+        config.region = BuildingRegion::Europe;
+        config.materials = MaterialRegion::Central;
+        config.wall_block = SMOOTH_SANDSTONE;
+        assert_eq!(frame_on(BIRCH_TRAPDOOR, true, &config), SPRUCE_TRAPDOOR);
+        assert_eq!(frame_on(BIRCH_TRAPDOOR, false, &config), BIRCH_TRAPDOOR);
+        config.materials = MaterialRegion::BritishIsles;
+        assert_eq!(frame_on(BIRCH_TRAPDOOR, true, &config), BIRCH_TRAPDOOR);
+    }
+
+    #[test]
     fn frames_shutters_and_panels_follow_the_fabric() {
         use BuildingCategory::*;
         let ctx = |region, materials| RoofContext {
@@ -31822,11 +31892,14 @@ mod style_tests {
             );
             assert_eq!(shutters_for(Residential, false, paris, 4, None, seed), None);
             // A front frames its windows or hangs shutters, not both.
-            let reveal = window_reveal_for(Residential, true, paris, shutters, seed);
+            let reveal = window_reveal_for(Residential, true, paris, BRICK, shutters, seed);
             assert_eq!(reveal.is_some(), shutters.is_none(), "seed {seed}");
             // A plain block of flats has neither; a timber house mostly frames.
-            assert_eq!(window_reveal_for(Residential, false, nyc, None, seed), None);
-            framed += i32::from(window_reveal_for(House, false, nyc, None, seed).is_some());
+            assert_eq!(
+                window_reveal_for(Residential, false, nyc, BRICK, None, seed),
+                None
+            );
+            framed += i32::from(window_reveal_for(House, false, nyc, BRICK, None, seed).is_some());
             // A plain modern front takes panels or bands in a tone off its wall.
             let portrait = WindowArchetype::Portrait;
             let accent = modern_accent_for(Office, false, portrait, WHITE_CONCRETE, 4, false, seed);
