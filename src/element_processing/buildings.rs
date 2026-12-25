@@ -14954,6 +14954,14 @@ fn row_window(config: &BuildingConfig, slot: BaySlot) -> bool {
     config.row_bay.is_some() && slot.is_window()
 }
 
+/// Whether the last floor line has no window over it to be the sill of, nor one right under it.
+fn bare_band(h: i32, config: &BuildingConfig, col: ColumnFacade) -> bool {
+    let top = config.start_y_offset + config.building_height;
+    h + config.floor_cycle > top
+        && !glazed_at(h - 1, config, col)
+        && !(h + 1..=top).any(|r| glazed_at(r, config, col))
+}
+
 /// The trim between two storeys at a window: a light-stone lintel under the
 /// window above, or the spandrel panel of a ribbon or tower shaft.
 fn band_block(config: &BuildingConfig, slot: BaySlot) -> Block {
@@ -15159,6 +15167,8 @@ fn unzoned_wall_block(h: i32, config: &BuildingConfig, col: ColumnFacade) -> Blo
                 config.accent_block
             } else if let Some(band) = config.floor_band {
                 band
+            } else if slot.is_window() && bare_band(h, config, col) {
+                config.wall_block
             } else {
                 band_block(config, slot)
             };
@@ -34039,6 +34049,31 @@ mod style_tests {
         // Body floors keep their full windows.
         assert_eq!(at(7, 0), GLASS);
         assert_eq!(at(8, 0), GLASS);
+    }
+
+    #[test]
+    fn a_floor_line_without_a_window_over_it_has_no_sill() {
+        use crate::element_processing::building_facade::ColumnFacade;
+        let row = |height: i32, h: i32| {
+            let mut config = test_config(height, false, false);
+            config.dressed = true;
+            config.region = BuildingRegion::Europe;
+            config.trim_block = POLISHED_DIORITE;
+            let col = ColumnFacade {
+                slot: BaySlot::Window {
+                    k: 0,
+                    width: 2,
+                    bay: 0,
+                },
+                ..Default::default()
+            };
+            determine_wall_block_at_position_pristine(h, &config, col)
+        };
+        // Floor lines at 6 and 10; windows over the upper one need the walls to rise past it.
+        assert_eq!(row(14, 6), POLISHED_DIORITE);
+        assert_eq!(row(14, 10), POLISHED_DIORITE);
+        assert_eq!(row(10, 6), POLISHED_DIORITE);
+        assert_eq!(row(10, 10), BRICK);
     }
 
     #[test]
