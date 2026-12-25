@@ -6523,7 +6523,9 @@ impl Lancets {
             }
             Self::Belfry => {
                 (wall_rows - 7..=wall_rows - 2).contains(&row)
-                    || (row < wall_rows - 9 && (4..=6).contains(&row.rem_euclid(10)))
+                    // Its top row too, or none of the slit.
+                    || ((4..=6).contains(&row.rem_euclid(10))
+                        && row - row.rem_euclid(10) + 6 < wall_rows - 9)
             }
         }
     }
@@ -31677,6 +31679,8 @@ mod style_tests {
         let chapel = Lancets::for_wall(BuildingCategory::Religious, Spaced, 12, false).unwrap();
         assert_eq!(rows(chapel, 12), (3..=10).collect::<Vec<_>>());
         let tower = Lancets::for_wall(BuildingCategory::Religious, Spaced, 30, true).unwrap();
+        assert_eq!(rows(tower, 14), [7, 8, 9, 10, 11, 12]);
+        assert_eq!(rows(tower, 24), [4, 5, 6, 17, 18, 19, 20, 21, 22]);
         assert_eq!(
             rows(tower, 30),
             [4, 5, 6, 14, 15, 16, 23, 24, 25, 26, 27, 28]
