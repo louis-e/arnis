@@ -5239,10 +5239,11 @@ fn modern_accent_for(
     let panels = tall || roll <= 3;
     // A band crosses the piers too, so it stays near the wall's tone.
     let tones: &[Block] = if !panels {
-        if grey {
-            &[SMOOTH_STONE, POLISHED_ANDESITE, LIGHT_GRAY_CONCRETE]
-        } else {
-            &[LIGHT_GRAY_CONCRETE, SMOOTH_STONE]
+        match wall_block {
+            SMOOTH_SANDSTONE => &[SANDSTONE],
+            _ if pale => &[POLISHED_DIORITE],
+            _ if grey => &[SMOOTH_STONE, POLISHED_ANDESITE, LIGHT_GRAY_CONCRETE],
+            _ => &[LIGHT_GRAY_CONCRETE, SMOOTH_STONE],
         }
     } else if pale {
         &[
@@ -32071,9 +32072,20 @@ mod style_tests {
 
     #[test]
     fn storey_bands_stay_near_the_tone_of_the_wall() {
+        use crate::element_processing::building_test_support::lightness;
         let mut banded = 0;
         for seed in 0..60u64 {
-            for wall in [WHITE_CONCRETE, LIGHT_GRAY_CONCRETE, WHITE_TERRACOTTA, BRICK] {
+            for wall in [
+                WHITE_CONCRETE,
+                QUARTZ_BLOCK,
+                CALCITE,
+                WHITE_TERRACOTTA,
+                MUSHROOM_STEM,
+                SMOOTH_SANDSTONE,
+                LIGHT_GRAY_CONCRETE,
+                SMOOTH_STONE,
+                BRICK,
+            ] {
                 let accent = modern_accent_for(
                     BuildingCategory::Office,
                     false,
@@ -32085,8 +32097,11 @@ mod style_tests {
                 );
                 if let Some((band, false)) = accent {
                     banded += 1;
+                    let (b, w) = (lightness(band), lightness(wall));
+                    // A white wall takes a narrower step than a mid tone.
+                    let step = if w > 180 { 40 } else { 50 };
                     assert!(
-                        matches!(band, LIGHT_GRAY_CONCRETE | SMOOTH_STONE | POLISHED_ANDESITE),
+                        (b - w).abs() <= step,
                         "{} over {}",
                         band.name(),
                         wall.name()
