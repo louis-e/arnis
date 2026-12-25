@@ -113,7 +113,7 @@ fn tag<'a>(tags: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
 }
 
 fn is_venue(tags: &HashMap<String, String>) -> bool {
-    tag(tags, "leisure") == Some("stadium")
+    tag(tags, "leisure") == Some("stadium") || tag(tags, "building") == Some("stadium")
 }
 
 fn is_stand(tags: &HashMap<String, String>) -> bool {
