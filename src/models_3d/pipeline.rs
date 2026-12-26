@@ -16,8 +16,7 @@ pub struct Models3dPipeline {
 }
 
 impl Models3dPipeline {
-    /// Downloads the models. None takes what a landmark claims or an entry holds; only the
-    /// former is suppressed.
+    /// Downloads the models; none takes what a landmark claims or an entry holds.
     pub fn prescan(
         elements: &[ProcessedElement],
         args: &Args,

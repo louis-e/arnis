@@ -12,6 +12,7 @@ use std::collections::HashMap;
 /// Models that beat the generator's own building; any other `3dmr` id counts as no tag at all.
 const REVIEWED: &[u64] = &[
     3,   // Petronas Towers
+    4,   // Eiffel Tower, where the built-in one is switched off
     89,  // Abbey of Mont-Saint-Michel
     98,  // Notre-Dame de la Garde
     108, // Willis Tower

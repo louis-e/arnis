@@ -81,8 +81,7 @@ impl PrescanResult {
     }
 }
 
-/// Finds the reviewed models, fetches and converts them, and suppresses the tagged element and
-/// the buildings standing on it only where that worked.
+/// Fetches and converts the reviewed models; an element is suppressed only where that worked.
 pub fn prescan(
     elements: &[ProcessedElement],
     already_suppressed: &HashSet<(&'static str, u64)>,
