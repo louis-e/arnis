@@ -3974,8 +3974,8 @@ fn gui_start_generation(
                 return Err(error_msg);
             };
             if args.prewarm && fetch_result.is_ok() {
-                // Same as run_cli: 3D models download while they are placed, so their prescan
-                // fetches them. A prewarm owns no selected world, so nothing is removed.
+                // Same as run_cli: 3D models download in their prescan, so it runs here to
+                // fetch them. A prewarm owns no selected world, so nothing is removed.
                 if let (true, Ok(raw)) = (args.use_3d && !args.skip_objects(), fetch_result) {
                     let (elements, ..) = osm_parser::parse_osm_data(
                         raw,
@@ -3990,8 +3990,7 @@ fn gui_start_generation(
                         &Default::default(),
                         &Default::default(),
                         bbox,
-                    )
-                    .prewarm();
+                    );
                 }
                 return prewarmed(&args, bbox);
             }

@@ -16,7 +16,8 @@ pub struct Models3dPipeline {
 }
 
 impl Models3dPipeline {
-    /// No model takes what a landmark claims or an entry holds; only the former is suppressed.
+    /// Downloads the models. None takes what a landmark claims or an entry holds; only the
+    /// former is suppressed.
     pub fn prescan(
         elements: &[ProcessedElement],
         args: &Args,
@@ -26,7 +27,7 @@ impl Models3dPipeline {
     ) -> Self {
         let mut combined: HashSet<(&'static str, u64)> =
             already_suppressed.union(held).copied().collect();
-        let three_dmr = three_dmr::prescan(elements, &combined, args.rotation);
+        let three_dmr = three_dmr::prescan(elements, &combined, args.rotation, args.scale);
         combined.extend(three_dmr.suppressed_ids.iter().copied());
         let wikidata = wikidata::prescan(elements, &combined, args.rotation, args.scale);
         combined.extend(wikidata.suppressed_ids.iter().copied());
@@ -40,11 +41,6 @@ impl Models3dPipeline {
             catalogue,
             union_suppressed: combined,
         }
-    }
-
-    /// Wikidata and catalogue models download in `prescan`, 3DMR ones when placed or here.
-    pub fn prewarm(&self) {
-        self.three_dmr.prewarm();
     }
 
     pub fn suppressed(&self) -> &HashSet<(&'static str, u64)> {
@@ -76,7 +72,7 @@ impl Models3dPipeline {
                 self.wikidata.placement_count(),
             ],
         );
-        three_dmr::place_three_dmr_models(editor, args, &self.three_dmr, &dmr);
+        three_dmr::place_three_dmr_models(editor, &self.three_dmr, &dmr);
         wikidata::place_wikidata_models(editor, args, &self.wikidata, &wd);
         catalogue::place_catalogue_models(editor, &self.catalogue, &cat);
     }

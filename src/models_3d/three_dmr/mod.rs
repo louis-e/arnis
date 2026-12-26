@@ -4,7 +4,7 @@ pub(crate) mod client;
 mod placement;
 
 #[cfg(test)]
-pub(crate) use placement::extra_fit;
+pub(crate) use placement::{extra_fit, tests::prescan_stubbed};
 pub use placement::{place_three_dmr_models, prescan, PrescanResult};
 
 use std::collections::HashMap;

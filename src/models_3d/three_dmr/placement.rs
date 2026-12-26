@@ -1,6 +1,5 @@
 //! 3DMR pre-scan, suppression set, and end-to-end placement orchestration.
 
-use crate::args::Args;
 use crate::block_definitions::{Block, BROWN_TERRACOTTA, MUD_BRICKS};
 use crate::block_palette::{closest_block, closest_of};
 use crate::colors::RGBTuple;
@@ -15,14 +14,14 @@ use colored::Colorize;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug)]
 struct Placement {
-    osm_id: u64,
     model_id: u64,
     anchor_x: i32,
     anchor_z: i32,
     footprint: Bbox,
-    world_yaw_degrees: f64,
+    /// The model as it stands on ground at height 0.
+    voxels: Vec<([i32; 3], Block)>,
+    credit: String,
 }
 
 pub struct PrescanResult {
@@ -72,17 +71,6 @@ impl PrescanResult {
         self.placements.len()
     }
 
-    /// Fetches what placing these models would: `--prewarm` caches it, `--offline` finds
-    /// what the cache lacks.
-    pub fn prewarm(&self) {
-        let ids: HashSet<u64> = self.placements.iter().map(|p| p.model_id).collect();
-        ids.par_iter().for_each(|&id| {
-            if let Err(FetchError::Failed(_)) = fetch_info(id).and_then(|_| fetch_glb(id)) {
-                crate::net::note_uncached("3D models (3DMR)");
-            }
-        });
-    }
-
     /// Regions each placement may write to (stream-to-disk deferral); see ASSUMED_HALF_EXTENT_M.
     pub fn placement_regions(&self, scale: f64) -> Vec<Vec<(i32, i32)>> {
         let r = (ASSUMED_HALF_EXTENT_M * scale).ceil() as i32;
@@ -93,21 +81,65 @@ impl PrescanResult {
     }
 }
 
-/// Scans for the 3dmr=<id> tags of reviewed models; suppresses the tagged element plus any building-like element standing on it.
+/// Finds the reviewed models, fetches and converts them, and suppresses the tagged element and
+/// the buildings standing on it only where that worked.
 pub fn prescan(
     elements: &[ProcessedElement],
     already_suppressed: &HashSet<(&'static str, u64)>,
     world_rotation: f64,
+    scale: f64,
 ) -> PrescanResult {
+    prescan_with(elements, already_suppressed, world_rotation, scale, |id| {
+        let info = fetch_info(id)?;
+        Ok((fetch_glb(id)?, info))
+    })
+}
+
+fn prescan_with(
+    elements: &[ProcessedElement],
+    already_suppressed: &HashSet<(&'static str, u64)>,
+    world_rotation: f64,
+    scale: f64,
+    fetch: impl Fn(u64) -> Result<(Vec<u8>, ModelInfo), FetchError> + Sync,
+) -> PrescanResult {
+    let candidates: Vec<(&ProcessedElement, u64)> = elements
+        .iter()
+        .filter(|e| !already_suppressed.contains(&(e.kind(), e.id())))
+        .filter_map(|e| Some((e, reviewed_model(e.tags())?)))
+        .collect();
+
+    let unique_ids: HashSet<u64> = candidates.iter().map(|&(_, id)| id).collect();
+    if !unique_ids.is_empty() {
+        println!(
+            "{} Fetching {} 3DMR model{}...",
+            "  [+]".bold(),
+            unique_ids.len(),
+            if unique_ids.len() == 1 { "" } else { "s" }
+        );
+    }
+    let fetched: HashMap<u64, (Vec<u8>, ModelInfo)> = unique_ids
+        .into_par_iter()
+        .filter_map(|id| match fetch(id) {
+            Ok(model) => Some((id, model)),
+            Err(e) => {
+                if matches!(e, FetchError::Failed(_)) {
+                    crate::net::note_uncached("3D models (3DMR)");
+                }
+                eprintln!(
+                    "{} 3DMR model {id} fetch failed: {e}",
+                    "Warning:".yellow().bold()
+                );
+                None
+            }
+        })
+        .collect();
+
     let mut placements = Vec::new();
     let mut suppressed = HashSet::new();
     let mut footprints: Vec<Footprint> = Vec::new();
 
-    for element in elements {
-        if already_suppressed.contains(&(element.kind(), element.id())) {
-            continue;
-        }
-        let Some(model_id) = reviewed_model(element.tags()) else {
+    for (element, model_id) in candidates {
+        let Some((glb_bytes, info)) = fetched.get(&model_id) else {
             continue;
         };
         let Some((anchor_x, anchor_z)) = crate::models_3d::element_anchor(element) else {
@@ -119,7 +151,18 @@ pub fn prescan(
             .get("direction")
             .and_then(|s| parse_direction(s))
             .unwrap_or(0.0);
-        let world_yaw_degrees = osm_yaw + world_rotation;
+        let yaw = osm_yaw + world_rotation;
+        let voxels = match convert(model_id, glb_bytes, info, (anchor_x, anchor_z), yaw, scale) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!(
+                    "{} 3DMR model {model_id} (OSM {}) voxelization failed: {e}",
+                    "Warning:".yellow().bold(),
+                    element.id()
+                );
+                continue;
+            }
+        };
 
         // Synthesize a small bbox for node anchors so the lowest-Y sweep has something to scan.
         let raw_footprint = Bbox::of(element);
@@ -135,12 +178,17 @@ pub fn prescan(
             footprints.push(Footprint::of(element, bbox));
         }
         placements.push(Placement {
-            osm_id: element.id(),
             model_id,
             anchor_x,
             anchor_z,
             footprint,
-            world_yaw_degrees,
+            voxels,
+            credit: format!(
+                "\"{}\" by {} (license {})",
+                info.title.as_deref().unwrap_or("(untitled)"),
+                info.author.as_deref().unwrap_or("unknown"),
+                info.license.as_deref().unwrap_or("unspecified")
+            ),
         });
     }
 
@@ -153,142 +201,74 @@ pub fn prescan(
     }
 }
 
-/// Fetches models (with cache), voxelizes them, and writes blocks into the editor.
+/// The model's blocks with its lowest at height 0.
+fn convert(
+    model_id: u64,
+    glb_bytes: &[u8],
+    info: &ModelInfo,
+    (anchor_x, anchor_z): (i32, i32),
+    world_yaw_degrees: f64,
+    scale: f64,
+) -> Result<Vec<([i32; 3], Block)>, String> {
+    let fix = model_override(model_id);
+    let transform = WorldTransform::new(
+        info.rotation,
+        info.scale * fix.map_or(1.0, |o| o.scale),
+        info.translation,
+        scale,
+        world_yaw_degrees + fix.map_or(0.0, |o| o.yaw_deg),
+        anchor_x as f32,
+        0.0,
+        anchor_z as f32,
+    );
+    let painted = guarded(|| {
+        let work = work_as_placed(glb_bytes, &transform, scale as f32)?;
+        voxelize_glb_paint(glb_bytes, transform, &work)
+    })?;
+    let lowest = painted.iter().map(|(p, _)| p[1]).min();
+    let lowest = lowest.ok_or("it has no blocks")?;
+    Ok(painted
+        .into_iter()
+        .map(|([x, y, z], paint)| {
+            let block = match fix {
+                Some(o) if !o.palette.is_empty() => paint.block_with(|c| closest_of(o.palette, c)),
+                _ => paint.block_with(closest_block),
+            };
+            ([x, y - lowest, z], block)
+        })
+        .collect())
+}
+
 /// Places `indices` (into the prescan's placements, ascending).
 pub fn place_three_dmr_models(
     editor: &mut WorldEditor,
-    args: &Args,
     prescan: &PrescanResult,
     indices: &[usize],
 ) {
     if indices.is_empty() {
         return;
     }
-    let placements = || indices.iter().map(|&i| &prescan.placements[i]);
 
-    println!(
-        "{} Fetching {} 3DMR model{}...",
-        "  [+]".bold(),
-        indices.len(),
-        if indices.len() == 1 { "" } else { "s" }
-    );
-
-    let unique_ids: Vec<u64> = {
-        let mut set: HashSet<u64> = HashSet::new();
-        placements().for_each(|p| {
-            set.insert(p.model_id);
-        });
-        set.into_iter().collect()
-    };
-
-    let fetched: HashMap<u64, (Vec<u8>, ModelInfo)> = unique_ids
-        .par_iter()
-        .filter_map(|id| {
-            let info = match fetch_info(*id) {
-                Ok(i) => i,
-                Err(e) => {
-                    eprintln!(
-                        "{} 3DMR info {id} fetch failed: {e}",
-                        "Warning:".yellow().bold()
-                    );
-                    return None;
-                }
-            };
-            match fetch_glb(*id) {
-                Ok(bytes) => Some((*id, (bytes, info))),
-                Err(e) => {
-                    eprintln!(
-                        "{} 3DMR model {id} fetch failed: {e}",
-                        "Warning:".yellow().bold()
-                    );
-                    None
-                }
-            }
-        })
-        .collect();
-
-    let scale = args.scale;
-    let mut placed_count = 0usize;
     let mut total_voxels = 0usize;
-
-    for placement in placements() {
-        let Some((glb_bytes, info)) = fetched.get(&placement.model_id) else {
-            continue;
-        };
-
+    for placement in indices.iter().map(|&i| &prescan.placements[i]) {
+        // The model's lowest voxel goes onto the lowest ground in the footprint.
         let fp = &placement.footprint;
         let ground_y =
             crate::models_3d::lowest_ground_in_bbox(editor, fp.min_x, fp.min_z, fp.max_x, fp.max_z);
-
-        let fix = model_override(placement.model_id);
-        let transform = WorldTransform::new(
-            info.rotation,
-            info.scale * fix.map_or(1.0, |o| o.scale),
-            info.translation,
-            scale,
-            placement.world_yaw_degrees + fix.map_or(0.0, |o| o.yaw_deg),
-            placement.anchor_x as f32,
-            ground_y as f32,
-            placement.anchor_z as f32,
-        );
-
-        let painted = guarded(|| {
-            let work = work_as_placed(glb_bytes, &transform, scale as f32)?;
-            voxelize_glb_paint(glb_bytes, transform, &work)
-        })
-        .map(|v| {
-            v.into_iter()
-                .map(|(pos, paint)| {
-                    let block = match fix {
-                        Some(o) if !o.palette.is_empty() => {
-                            paint.block_with(|c| closest_of(o.palette, c))
-                        }
-                        _ => paint.block_with(closest_block),
-                    };
-                    (pos, block)
-                })
-                .collect::<Vec<_>>()
-        });
-        let mut voxels = match painted {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!(
-                    "{} 3DMR model {} (OSM {}) voxelization failed: {e}",
-                    "Warning:".yellow().bold(),
-                    placement.model_id,
-                    placement.osm_id
-                );
-                continue;
-            }
-        };
-
-        // Snap the model's lowest voxel onto the lowest ground Y in the footprint.
-        if let Some(min_voxel_y) = voxels.iter().map(|(p, _)| p[1]).min() {
-            let dy = ground_y - min_voxel_y;
-            if dy != 0 {
-                for (pos, _) in voxels.iter_mut() {
-                    pos[1] += dy;
-                }
-            }
-        }
-
+        let voxels: Vec<_> = placement
+            .voxels
+            .iter()
+            .map(|&([x, y, z], block)| ([x, y + ground_y, z], block))
+            .collect();
         crate::models_3d::stamp_voxels(editor, &voxels);
         total_voxels += voxels.len();
-        placed_count += 1;
-
-        let title = info.title.as_deref().unwrap_or("(untitled)");
-        let author = info.author.as_deref().unwrap_or("unknown");
-        let license = info.license.as_deref().unwrap_or("unspecified");
-        println!(
-            "    3DMR {} — \"{title}\" by {author} (license {license})",
-            placement.model_id
-        );
+        println!("    3DMR {} — {}", placement.model_id, placement.credit);
     }
 
     println!(
         "  Placed {} 3DMR model{} ({} blocks)",
-        placed_count.to_string().bright_white().bold(),
-        if placed_count == 1 { "" } else { "s" },
+        indices.len().to_string().bright_white().bold(),
+        if indices.len() == 1 { "" } else { "s" },
         total_voxels
     );
 }
@@ -324,8 +304,72 @@ fn parse_direction(raw: &str) -> Option<f64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    const TRIANGLE: &str = r#"{"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+            "min": [0, 0, 0], "max": [4, 4, 0]}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}], "buffers": [{"byteLength": 36,
+            "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAQAAAAAAAAAAAAAAAAAAAgEAAAAAA"}]}"#;
+
+    /// `prescan` with one triangle for every model.
+    pub(crate) fn prescan_stubbed(
+        elements: &[ProcessedElement],
+        already_suppressed: &HashSet<(&'static str, u64)>,
+    ) -> PrescanResult {
+        prescan_serving(elements, already_suppressed, |_| Ok(TRIANGLE.into()))
+    }
+
+    fn prescan_serving(
+        elements: &[ProcessedElement],
+        already_suppressed: &HashSet<(&'static str, u64)>,
+        glb: impl Fn(u64) -> Result<Vec<u8>, FetchError> + Sync,
+    ) -> PrescanResult {
+        prescan_with(elements, already_suppressed, 0.0, 1.0, |id| {
+            let info = serde_json::from_str(&format!("{{\"id\": {id}}}")).unwrap();
+            Ok((glb(id)?, info))
+        })
+    }
+
+    #[test]
+    fn an_unreviewed_model_leaves_the_map_as_it_is() {
+        use crate::models_3d::footprint::tests::{around_turned, ring, TURNED};
+        let placed = |id: &str| {
+            let mut elements = around_turned();
+            elements.push(ring(1, &TURNED, &[("3dmr", id), ("building", "yes")]));
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let result = prescan_serving(&elements, &HashSet::new(), |_| {
+                asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(TRIANGLE.into())
+            });
+            let hidden = result.suppressed_ids.len();
+            (asked.into_inner(), result.placement_count(), hidden)
+        };
+        assert_eq!(placed("109"), (0, 0, 0));
+        assert_eq!(placed("120"), (1, 1, 4));
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_had_leaves_its_building_standing() {
+        use crate::models_3d::footprint::tests::{around_turned, ring, TURNED};
+        let mut elements = around_turned();
+        elements.push(ring(1, &TURNED, &[("3dmr", "120"), ("building", "yes")]));
+        let too_long = || [TRIANGLE.as_bytes(), &[b' '; 1 << 20]].concat();
+        let empty = TRIANGLE.replace("\"nodes\": [0]", "\"nodes\": []");
+        let served: [&(dyn Fn() -> Result<Vec<u8>, FetchError> + Sync); 4] = [
+            &|| Err(FetchError::Failed("reset".into())),
+            &|| Err(FetchError::Absent("404".into())),
+            &|| Ok(too_long()),
+            &|| Ok(empty.clone().into()),
+        ];
+        for (i, serve) in served.iter().enumerate() {
+            let result = prescan_serving(&elements, &HashSet::new(), |_| serve());
+            assert_eq!(result.placement_count(), 0, "{i}");
+            assert!(result.suppressed_ids.is_empty(), "{i}");
+        }
+    }
 
     #[test]
     fn parses_numeric_direction() {
@@ -426,7 +470,7 @@ mod tests {
             road_tags,
         ));
 
-        let result = prescan(&[tagged, inside, outside, road], &HashSet::new(), 0.0);
+        let result = prescan_stubbed(&[tagged, inside, outside, road], &HashSet::new());
         assert!(
             result.suppressed_ids.contains(&("way", 1)),
             "tagged element suppressed"
@@ -451,7 +495,7 @@ mod tests {
         use crate::models_3d::footprint::tests::{around_turned, ring, TURNED};
         let mut elements = around_turned();
         elements.push(ring(1, &TURNED, &[("3dmr", "120"), ("building", "yes")]));
-        let result = prescan(&elements, &HashSet::new(), 0.0);
+        let result = prescan_stubbed(&elements, &HashSet::new());
         assert_eq!(result.placement_count(), 1);
         let hidden = [("way", 1), ("way", 2), ("way", 3), ("way", 4)];
         assert_eq!(result.suppressed_ids, hidden.into());

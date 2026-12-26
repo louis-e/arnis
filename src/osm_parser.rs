@@ -6504,7 +6504,7 @@ mod osm_xml_tests {
                 elements.iter().any(|e| e.id() == 13),
                 "both hold the neighbour"
             );
-            let found = crate::models_3d::three_dmr::prescan(&elements, &HashSet::new(), 0.0);
+            let found = crate::models_3d::three_dmr::prescan_stubbed(&elements, &HashSet::new());
             assert_eq!(found.suppressed_ids, [("relation", 20), ("way", 12)].into());
         }
     }
@@ -6546,7 +6546,7 @@ mod osm_xml_tests {
             model_footprints: one_world,
         };
         let elements = parse_osm_data(data, bbox, false, &spec).0;
-        let found = crate::models_3d::three_dmr::prescan(&elements, &HashSet::new(), 0.0);
+        let found = crate::models_3d::three_dmr::prescan_stubbed(&elements, &HashSet::new());
         let mut ids: Vec<_> = found.suppressed_ids.into_iter().collect();
         ids.sort_unstable();
         ids

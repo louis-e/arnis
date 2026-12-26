@@ -2459,7 +2459,7 @@ fn models_left(elements: &[ProcessedElement], landmarks: &LandmarkPrescan, held:
     for e in elements.iter().filter(|e| held.contains(&e.id())) {
         taken.insert((e.kind(), e.id()));
     }
-    crate::models_3d::three_dmr::prescan(elements, &taken, 0.0).placement_count()
+    crate::models_3d::three_dmr::prescan_stubbed(elements, &taken).placement_count()
 }
 
 // A model on a node or on an unlisted element of the same building is not placed with a drawing.
