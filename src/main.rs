@@ -308,6 +308,15 @@ fn run_cli() {
         eprintln!("{}: {}", "Error".red().bold(), e);
         std::process::exit(1);
     }
+    if let Some(path) = args.export_selection.take() {
+        if let Err(e) =
+            args::resolve_shapes(&mut args).and_then(|_| args::export_selection(&args, &path))
+        {
+            eprintln!("{} {e}", "Error:".red().bold());
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(dir) = &args.export_tree_packs {
         match trees::pack_dir::export(dir).map(|(n, kept)| {
             let skipped = match kept {

@@ -34,6 +34,11 @@ pub struct Args {
     #[arg(long = "polygon-file", value_name = "FILE", conflicts_with = "bbox")]
     pub polygon_file: Option<PathBuf>,
 
+    /// Save --bbox or the combined polygons as GeoJSON for --polygon-file and exit
+    /// without downloading data or generating a world.
+    #[arg(long, value_name = "FILE")]
+    pub export_selection: Option<PathBuf>,
+
     /// The shapes of --polygon and --polygon-file, read by `resolve_shapes`.
     #[arg(skip)]
     pub shapes: Option<crate::coordinate_system::geographic::LLShapes>,
@@ -1121,6 +1126,7 @@ pub fn refuse_live_extras(args: &Args) -> Result<(), String> {
             "--tree-pack-mode",
         ),
         (args.export_tree_packs.is_some(), "--export-tree-packs"),
+        (args.export_selection.is_some(), "--export-selection"),
         (args.cave_style.is_some(), "--cave-style"),
         (args.cave_ores.is_some(), "--cave-ores"),
         (args.road_detail != RoadDetail::Max, "--road-detail"),
@@ -1832,6 +1838,37 @@ pub fn resolve_shapes(args: &mut Args) -> Result<(), String> {
     args.bbox = Some(shapes.bbox());
     args.shapes = Some(shapes);
     Ok(())
+}
+
+pub fn export_selection(args: &Args, path: &std::path::Path) -> Result<(), String> {
+    let geometry = if let Some(shapes) = &args.shapes {
+        let coordinates: Vec<Vec<Vec<_>>> = shapes
+            .polygons()
+            .iter()
+            .map(|rings| {
+                rings
+                    .iter()
+                    .map(|ring| {
+                        ring.iter()
+                            .chain(ring.first())
+                            .map(|p| [p.lng(), p.lat()])
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+        serde_json::json!({"type": "MultiPolygon", "coordinates": coordinates})
+    } else if let Some(bbox) = args.bbox {
+        let (lo, hi) = (bbox.min(), bbox.max());
+        serde_json::json!({"type": "Polygon", "coordinates": [[
+            [lo.lng(), lo.lat()], [hi.lng(), lo.lat()], [hi.lng(), hi.lat()],
+            [lo.lng(), hi.lat()], [lo.lng(), lo.lat()]
+        ]]})
+    } else {
+        return Err("--export-selection needs --bbox, --polygon or --polygon-file.".into());
+    };
+    std::fs::write(path, geometry.to_string())
+        .map_err(|e| format!("--export-selection {}: {e}", path.display()))
 }
 
 pub fn validate_args(args: &Args) -> Result<(), String> {
