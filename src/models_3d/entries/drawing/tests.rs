@@ -2489,15 +2489,11 @@ fn a_placed_drawing_keeps_the_same_buildings_downloaded_model_out() {
     ];
     let elements = [
         ProcessedElement::Way(ring_way(7, &corners, &house)),
-        node_at(20, (ax + 10, az + 9), &[("3dmr", "129")]),
-        node_at(21, (ax + 20, az + 4), &[("3dmr", "130")]),
-        ProcessedElement::Way(ring_way(22, &around, &[("3dmr", "131")])),
-        node_at(
-            23,
-            (ax + 70, az),
-            &[("wikidata", "Q35525"), ("3dmr", "132")],
-        ),
-        node_at(24, (ax + 30, az + 9), &[("3dmr", "133")]),
+        node_at(20, (ax + 10, az + 9), &[("3dmr", "120")]),
+        node_at(21, (ax + 20, az + 4), &[("3dmr", "3")]),
+        ProcessedElement::Way(ring_way(22, &around, &[("3dmr", "89")])),
+        node_at(23, (ax + 70, az), &[("wikidata", "Q35525"), ("3dmr", "98")]),
+        node_at(24, (ax + 30, az + 9), &[("3dmr", "108")]),
         ProcessedElement::Way(ring_way(25, &beside, &[("3dmr", "134")])),
         node_at(26, (ax + 10, az + 9), &[("amenity", "bench")]),
     ];
@@ -2538,7 +2534,7 @@ fn every_piece_of_a_job_keeps_the_same_models_out() {
         (ax - 149, az + 43),
         (ax - 149, az - 20),
     ];
-    let mut whole = ring_way(20, &wide, &[("3dmr", "129")]);
+    let mut whole = ring_way(20, &wide, &[("3dmr", "120")]);
     let (key, value) = crate::models_3d::footprint_tag(whole.nodes.iter()).unwrap();
     whole.tags.insert(key, value);
     let house = building(7, &args, Some("Q1"));
@@ -2594,7 +2590,7 @@ fn a_far_piece_keeps_a_model_where_a_neighbours_file_is_not_to_be_had() {
             (x - 200, z + 42),
             (x - 200, z - 21),
         ];
-        let mut whole = ring_way(20, &wide, &[("3dmr", "129")]);
+        let mut whole = ring_way(20, &wide, &[("3dmr", "120")]);
         let (key, value) = crate::models_3d::footprint_tag(whole.nodes.iter()).unwrap();
         whole.tags.insert(key, value);
         made.elements.push(ProcessedElement::Way(whole));

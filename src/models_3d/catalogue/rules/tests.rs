@@ -241,8 +241,10 @@ fn tags_alone_rule_a_model_out_before_it_is_downloaded() {
     assert_eq!(early(&seen(&high), &r), none);
     assert_eq!(early(&seen(&many[..8]), &r), none, "seven parts");
     // What another source of Arnis builds.
-    let dmr: &[(&str, &str)] = &[("building", "church"), ("3dmr", "123")];
+    let dmr: &[(&str, &str)] = &[("building", "church"), ("3dmr", "120")];
     assert_eq!(early(&seen(&[dmr]), &r), ["covered"]);
+    let unreviewed: &[(&str, &str)] = &[("building", "church"), ("3dmr", "109")];
+    assert_eq!(early(&seen(&[unreviewed]), &r), none);
     let school: &[(&str, &str)] = &[("man_made", "tower"), ("wikidata", " Q1000623 ")];
     assert!(crate::models_3d::wikidata::has_model("Q1000623"));
     assert_eq!(early(&seen(&[school]), &r), ["covered"]);

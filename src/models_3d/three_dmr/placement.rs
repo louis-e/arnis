@@ -6,6 +6,7 @@ use crate::block_palette::{closest_block, closest_of};
 use crate::colors::RGBTuple;
 use crate::models_3d::footprint::{hidden_under, Bbox, Footprint};
 use crate::models_3d::three_dmr::client::{fetch_glb, fetch_info, ModelInfo};
+use crate::models_3d::three_dmr::reviewed_model;
 use crate::models_3d::voxelize::{guarded, voxelize_glb_paint, work_as_placed, WorldTransform};
 use crate::models_3d::FetchError;
 use crate::osm_parser::ProcessedElement;
@@ -92,7 +93,7 @@ impl PrescanResult {
     }
 }
 
-/// Scans for 3dmr=<id> tags; suppresses the tagged element plus any building-like element standing on it.
+/// Scans for the 3dmr=<id> tags of reviewed models; suppresses the tagged element plus any building-like element standing on it.
 pub fn prescan(
     elements: &[ProcessedElement],
     already_suppressed: &HashSet<(&'static str, u64)>,
@@ -106,10 +107,7 @@ pub fn prescan(
         if already_suppressed.contains(&(element.kind(), element.id())) {
             continue;
         }
-        let Some(id_str) = element.tags().get("3dmr") else {
-            continue;
-        };
-        let Some(model_id) = parse_model_id(id_str) else {
+        let Some(model_id) = reviewed_model(element.tags()) else {
             continue;
         };
         let Some((anchor_x, anchor_z)) = crate::models_3d::element_anchor(element) else {
@@ -295,10 +293,6 @@ pub fn place_three_dmr_models(
     );
 }
 
-fn parse_model_id(raw: &str) -> Option<u64> {
-    raw.trim().parse::<u64>().ok()
-}
-
 /// Parses OSM `direction=*` (numeric degrees or cardinal abbrev) → degrees CW from north.
 fn parse_direction(raw: &str) -> Option<f64> {
     let s = raw.trim();
@@ -351,14 +345,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_model_id() {
-        assert_eq!(parse_model_id("42"), Some(42));
-        assert_eq!(parse_model_id(" 7 "), Some(7));
-        assert_eq!(parse_model_id(""), None);
-        assert_eq!(parse_model_id("not-a-number"), None);
-    }
-
-    #[test]
     fn bbox_contains_inside_outside() {
         let b = Bbox {
             min_x: 0,
@@ -390,7 +376,7 @@ mod tests {
 
         // 3DMR-tagged way: square (0..100, 0..100)
         let mut tagged_tags = StdMap::new();
-        tagged_tags.insert("3dmr".to_string(), "42".to_string());
+        tagged_tags.insert("3dmr".to_string(), "120".to_string());
         tagged_tags.insert("building".to_string(), "yes".to_string());
         let tagged = ProcessedElement::Way(mk_way(
             1,
@@ -464,7 +450,7 @@ mod tests {
     fn a_turned_landmark_keeps_its_neighbours() {
         use crate::models_3d::footprint::tests::{around_turned, ring, TURNED};
         let mut elements = around_turned();
-        elements.push(ring(1, &TURNED, &[("3dmr", "42"), ("building", "yes")]));
+        elements.push(ring(1, &TURNED, &[("3dmr", "120"), ("building", "yes")]));
         let result = prescan(&elements, &HashSet::new(), 0.0);
         assert_eq!(result.placement_count(), 1);
         let hidden = [("way", 1), ("way", 2), ("way", 3), ("way", 4)];
