@@ -28,7 +28,7 @@ const FOOTPRINT_TAG: &str = "arnis:model_footprint";
 
 /// Whether a 3D model may stand in for an element with these tags.
 pub(crate) fn may_replace(tags: &HashMap<String, String>) -> bool {
-    tags.contains_key("3dmr")
+    three_dmr::reviewed_model(tags).is_some()
         || tags
             .get("wikidata")
             .is_some_and(|q| wikidata::has_model(q.trim()))

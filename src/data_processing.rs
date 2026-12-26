@@ -2484,9 +2484,6 @@ pub fn generate_world_with_options(
 
     // Offline, a model the cache lacks stops the run here instead of after the build.
     if crate::net::offline() {
-        if let Some(p) = &models_3d_pipeline {
-            p.prewarm();
-        }
         let missing = crate::net::offline_misses();
         if !missing.is_empty() {
             let what: Vec<String> = missing.into_iter().map(|(what, _)| what).collect();

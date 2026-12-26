@@ -338,7 +338,7 @@ fn canopy_lift(cover: &Cover, scale: f64) -> i32 {
 /// Whether a building could be a shed or a canopy over platforms, in that order.
 fn cover_kind(tags: &HashMap<String, String>) -> Option<(bool, bool)> {
     let metres = |k: &str| tags.get(k).and_then(|v| tag_number(v));
-    if tags.contains_key("3dmr")
+    if crate::models_3d::three_dmr::reviewed_model(tags).is_some()
         || tags.get("location").map(String::as_str) == Some("underground")
         || metres("layer").is_some_and(|l| l < 0.0)
     {

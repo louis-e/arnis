@@ -6475,7 +6475,7 @@ mod osm_xml_tests {
   <relation id="20">
     <member type="way" ref="10" role="outline"/>
     <member type="way" ref="11" role="outline"/>
-    <tag k="type" v="building"/><tag k="building" v="yes"/><tag k="3dmr" v="42"/>
+    <tag k="type" v="building"/><tag k="building" v="yes"/><tag k="3dmr" v="120"/>
   </relation>
   <node id="31" lat="47.9995" lon="10.9985"/>
   <node id="32" lat="47.9995" lon="11.0035"/>
@@ -6504,7 +6504,7 @@ mod osm_xml_tests {
                 elements.iter().any(|e| e.id() == 13),
                 "both hold the neighbour"
             );
-            let found = crate::models_3d::three_dmr::prescan(&elements, &HashSet::new(), 0.0);
+            let found = crate::models_3d::three_dmr::prescan_stubbed(&elements, &HashSet::new());
             assert_eq!(found.suppressed_ids, [("relation", 20), ("way", 12)].into());
         }
     }
@@ -6546,7 +6546,7 @@ mod osm_xml_tests {
             model_footprints: one_world,
         };
         let elements = parse_osm_data(data, bbox, false, &spec).0;
-        let found = crate::models_3d::three_dmr::prescan(&elements, &HashSet::new(), 0.0);
+        let found = crate::models_3d::three_dmr::prescan_stubbed(&elements, &HashSet::new());
         let mut ids: Vec<_> = found.suppressed_ids.into_iter().collect();
         ids.sort_unstable();
         ids
@@ -6564,7 +6564,7 @@ mod osm_xml_tests {
                 (lat + 50, lon),
             ]
         };
-        let landmark = r#"<tag k="building" v="yes"/><tag k="3dmr" v="42"/>"#;
+        let landmark = r#"<tag k="building" v="yes"/><tag k="3dmr" v="120"/>"#;
         let ways: [MappedWay; 4] = [
             (1, &turned, landmark),
             (2, &over(110, 110), PART_TAG),
@@ -6580,6 +6580,15 @@ mod osm_xml_tests {
         let bbox = LLBBox::new(0.0, 0.0, 0.004, 0.004).unwrap();
         let hidden = hidden_ids(landmark_map(&ways, relations), bbox, false);
         assert_eq!(hidden, [("relation", 9), ("way", 1), ("way", 2)]);
+        // An id that is not reviewed hides nothing.
+        let unreviewed = landmark.replace("120", "109");
+        let ways = [
+            (1, &turned[..], unreviewed.as_str()),
+            ways[1],
+            ways[2],
+            ways[3],
+        ];
+        assert!(hidden_ids(landmark_map(&ways, relations), bbox, false).is_empty());
     }
 
     #[test]
@@ -6590,7 +6599,7 @@ mod osm_xml_tests {
             (
                 1,
                 &[(200, -115), (300, -10), (200, 100), (100, -10)],
-                r#"<tag k="building" v="yes"/><tag k="3dmr" v="42"/>"#,
+                r#"<tag k="building" v="yes"/><tag k="3dmr" v="120"/>"#,
             ),
             (
                 2,
