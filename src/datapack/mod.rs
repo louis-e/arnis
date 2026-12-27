@@ -12,6 +12,7 @@ mod dialogs;
 pub mod disasters;
 pub mod discoveries;
 mod resources;
+pub(crate) mod rides;
 
 use crate::args::Args;
 use crate::celestial::CelestialBody;
@@ -584,6 +585,7 @@ pub struct Extras {
     /// Set once a level crossing turns out to have trains to close for.
     pub crossings: bool,
     pub pedestrians: bool,
+    pub rides: bool,
 }
 
 impl Extras {
@@ -604,6 +606,7 @@ impl Extras {
             trains: false,
             crossings: false,
             pedestrians: args.pedestrians,
+            rides: args.rides && args.body.is_earth() && args.mc_version.item_models(),
         }
     }
 
@@ -631,6 +634,7 @@ impl Extras {
             || self.cars
             || self.trains
             || self.pedestrians
+            || self.rides
     }
 
     /// Whether the area's name and places are needed at all.
@@ -678,6 +682,46 @@ pub struct Destination {
     pub ground_y: Option<i32>,
 }
 
+/// The same way can be drawn by several tile editors. Keep a single animation
+/// and assign the same part numbers regardless of the order the tiles finish.
+pub(crate) struct RideMap {
+    pub area: crate::coordinate_system::cartesian::XZBBox,
+    entries: std::sync::Mutex<std::collections::BTreeMap<(u8, u64), rides::Ride>>,
+}
+
+impl RideMap {
+    pub fn new(area: &crate::coordinate_system::cartesian::XZBBox) -> Self {
+        Self {
+            area: area.clone(),
+            entries: Default::default(),
+        }
+    }
+
+    pub fn insert(&self, kind: u8, id: u64, ride: rides::Ride) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((kind, id))
+            .or_insert(ride);
+    }
+
+    pub fn finish(&self, pack: &mut Vec<(String, Vec<u8>)>) -> Vec<(String, String)> {
+        let map = std::mem::take(&mut *self.entries.lock().unwrap_or_else(|e| e.into_inner()));
+        if map.is_empty() {
+            return Vec::new();
+        }
+        let files = rides::functions(&map.values().collect::<Vec<_>>());
+        let mut assets = std::collections::BTreeMap::new();
+        for ride in map.into_values() {
+            for (file, bytes) in ride.assets {
+                assets.entry(file).or_insert(bytes);
+            }
+        }
+        pack.extend(assets);
+        files
+    }
+}
+
 /// Everything the pack is written from.
 pub struct PackContext {
     pub extras: Extras,
@@ -698,9 +742,10 @@ pub struct PackContext {
     pub crossing_functions: Vec<(String, String)>,
     /// The functions that hold the footways and move the walkers at the world's scale.
     pub walk_functions: Vec<(String, String)>,
+    pub ride_functions: Vec<(String, String)>,
     /// Which disasters the area gets and the water maps they rise by.
     pub disasters: Option<disasters::Plan>,
-    /// The resource pack files the moving vehicles are drawn with, as (path, bytes).
+    /// Vehicle and ride models and sounds, as (path, bytes).
     pub vehicle_pack: Vec<(String, Vec<u8>)>,
     /// Set for a world written for 1.21.1.
     pub legacy: Option<Legacy>,
@@ -762,7 +807,7 @@ pub fn install(world: &Path, ctx: &PackContext) -> Result<(), String> {
     }
     crate::world_utils::enable_datapack_in_level_dat(world, PACK_NAME)?;
     if ctx.extras.pause_menu || !ctx.vehicle_pack.is_empty() {
-        // Only the logo and the vehicles need it, so a failure costs those and nothing else.
+        // The logo, vehicles and rides share the world's resource pack.
         // Numbered once the functions have taken theirs, so every number a display can carry
         // that the pack defines a model for gets drawn.
         let (format, numbered) = match numbers.as_mut() {
@@ -778,9 +823,9 @@ pub fn install(world: &Path, ctx: &PackContext) -> Result<(), String> {
         let pack: Vec<&(String, Vec<u8>)> = ctx.vehicle_pack.iter().chain(&numbered).collect();
         if let Err(e) = resources::install(world, ctx.extras.pause_menu, &pack, format) {
             let what = match (ctx.extras.pause_menu, ctx.vehicle_pack.is_empty()) {
-                (true, false) => "the pause menu logo and the vehicle models",
+                (true, false) => "the pause menu logo and the custom models",
                 (true, true) => "the pause menu logo",
-                _ => "the vehicle models",
+                _ => "the custom models",
             };
             eprintln!("Warning: resources.zip was not written, so it lacks {what}: {e}");
         }
@@ -885,6 +930,7 @@ fn current_files(ctx: &PackContext) -> Vec<(String, Vec<u8>)> {
         // After the trains, whose clock the crossings read.
         (ex.crossings, "xing"),
         (ex.pedestrians, "walk"),
+        (!ctx.ride_functions.is_empty(), "rides"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))
@@ -952,6 +998,11 @@ fn current_files(ctx: &PackContext) -> Vec<(String, Vec<u8>)> {
         );
     }
 
+    out.extend(
+        ctx.ride_functions
+            .iter()
+            .map(|(path, text)| (path.clone(), text.as_bytes().to_vec())),
+    );
     if ex.gravity {
         if let Some(r) = gravity_ratio(ctx.body) {
             out.push((
@@ -1079,6 +1130,7 @@ fn pack_mcmeta(ex: Extras, legacy: Option<crate::java_version::JavaVersion>) -> 
         (ex.trains, "trains"),
         (ex.crossings, "level crossings"),
         (ex.pedestrians, "pedestrians"),
+        (ex.rides, "rides"),
     ] {
         if on {
             features.push(name);
@@ -1215,6 +1267,11 @@ mod tests {
             train_functions: Vec::new(),
             crossing_functions: Vec::new(),
             walk_functions: Vec::new(),
+            ride_functions: if extras.rides {
+                rides::functions(&[])
+            } else {
+                Vec::new()
+            },
             disasters: extras
                 .disasters
                 .then(|| disasters::Plan::for_tests(CelestialBody::Moon)),
@@ -1236,6 +1293,7 @@ mod tests {
             trains: true,
             crossings: true,
             pedestrians: true,
+            rides: true,
         }
     }
 
@@ -1254,6 +1312,23 @@ mod tests {
                 assert!(
                     has(&format!("data/arnis/function/{path}.mcfunction")),
                     "{path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rides_share_the_load_and_tick_tags_with_traffic_and_pedestrians() {
+        let files = files(&ctx(all()));
+        for tag in ["load", "tick"] {
+            let path = format!("data/minecraft/tags/function/{tag}.json");
+            let (_, bytes) = files.iter().find(|(p, _)| p == &path).unwrap();
+            let values: Value = serde_json::from_slice(bytes).unwrap();
+            for name in ["cars", "trains", "walk", "rides"] {
+                let id = format!("arnis:{name}/{tag}");
+                assert!(
+                    values["values"].as_array().unwrap().contains(&json!(id)),
+                    "{id}"
                 );
             }
         }

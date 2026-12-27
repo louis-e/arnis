@@ -305,6 +305,8 @@
   "moving_vehicles": "Hareketli Araçlar",
   "moving_vehicles_desc": "Sokaklarınızda, raylarınızda, sularınızda ve havalimanlarınızda hareket eden arabalar, trenler, gemiler ve uçaklar.",
   "pedestrians": "Yayalar",
+  "rides": "Teleferikler ve lunapark",
+  "rides_desc": "Binmek için sağ tıkla, inmek için eğil. Java 1.21.4+",
   "police_chase": "Polis Takibi",
   "pedestrians_desc": "Kaldırımlarınızda ve yaya sokaklarınızda yürüyen insanlar.",
   "police_chase_desc": "Araba çalın veya çılgınca sürün; polis peşinize düşer.",

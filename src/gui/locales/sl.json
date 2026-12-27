@@ -305,6 +305,8 @@
   "moving_vehicles": "Vozeča vozila",
   "moving_vehicles_desc": "Avtomobili, vlaki, ladje in letala na tvojih ulicah, tirih, vodah in letališčih.",
   "pedestrians": "Pešci",
+  "rides": "Žičnice in vrtiljaki",
+  "rides_desc": "Desni klik za vstop, počep za izstop. Java 1.21.4+",
   "police_chase": "Policijski lov",
   "pedestrians_desc": "Ljudje, ki hodijo po tvojih pločnikih in peš conah.",
   "police_chase_desc": "Ukradi avto ali vozi divje in policija se bo pognala za tabo.",

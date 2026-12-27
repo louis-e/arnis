@@ -305,6 +305,8 @@
   "moving_vehicles": "Braucoši transportlīdzekļi",
   "moving_vehicles_desc": "Automašīnas, vilcieni, kuģi un lidmašīnas uz tavām ielām, sliedēm, ūdeņiem un lidostās.",
   "pedestrians": "Gājēji",
+  "rides": "Pacēlāji un atrakcijas",
+  "rides_desc": "Labais peles klikšķis, lai iekāptu. Pietupies, lai izkāptu. Java 1.21.4+",
   "police_chase": "Policijas pakaļdzīšanās",
   "pedestrians_desc": "Cilvēki, kas staigā pa tavām ietvēm un gājēju ielām.",
   "police_chase_desc": "Nozodz auto vai brauc trakulīgi, un policija dzīsies tev pakaļ.",

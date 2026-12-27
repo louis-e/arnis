@@ -305,6 +305,8 @@
   "moving_vehicles": "Rörliga fordon",
   "moving_vehicles_desc": "Bilar, tåg, fartyg och flygplan på dina gator, spår, vatten och flygplatser.",
   "pedestrians": "Fotgängare",
+  "rides": "Liftar och åkattraktioner",
+  "rides_desc": "Högerklicka för att åka med. Smyg för att kliva av. Java 1.21.4+",
   "police_chase": "Polisjakt",
   "pedestrians_desc": "Människor som går på dina trottoarer och gågator.",
   "police_chase_desc": "Sno en bil eller kör vilt, så kommer polisen efter dig.",

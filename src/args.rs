@@ -541,6 +541,11 @@ pub struct Args {
     #[arg(long, default_value_t = false)]
     pub pedestrians: bool,
 
+    /// Ride cable cars, ski lifts and fairground attractions. Right-click a seat to
+    /// board and sneak to get off. Java 1.21.4+.
+    #[arg(long)]
+    pub rides: bool,
+
     #[command(flatten)]
     pub live: LiveArgs,
 
@@ -1779,6 +1784,7 @@ pub fn apply_body_defaults(args: &mut Args) {
     args.moving_vehicles = false;
     args.police_chase = false;
     args.pedestrians = false;
+    args.rides = false;
     // Nothing lives there, and the one barren biome would still spawn zombies.
     args.mob_spawning = MobSpawning::Off;
     // Airless bodies look right at night. Only a default: comparing against the
@@ -1990,6 +1996,7 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
         (args.moving_vehicles, "--moving-vehicles"),
         (args.police_chase, "--police-chase"),
         (args.pedestrians, "--pedestrians"),
+        (args.rides, "--rides"),
     ];
     if !args.java() {
         // Bedrock runs the vehicles and the chase from an add-on of its own.
@@ -2013,6 +2020,11 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
     if args.police_chase && !args.moving_vehicles {
         return Err(
             "--police-chase needs --moving-vehicles, whose cars it chases you in.".to_string(),
+        );
+    }
+    if args.rides && !args.mc_version.item_models() {
+        return Err(
+            "--rides requires Java 1.21.4 or newer. Use the default Minecraft version.".to_string(),
         );
     }
     // The police cars are drawn by item models and driven by the keys' driving.
@@ -2572,6 +2584,16 @@ mod tests {
         let walkers = validate_args(&parse(&["--bedrock", "--pedestrians"])).unwrap_err();
         assert!(walkers.contains("--pedestrians"), "{walkers}");
         assert!(validate_args(&parse(&["--pedestrians", "--moving-vehicles"])).is_ok());
+        assert!(validate_args(&parse(&["--rides"])).is_ok());
+        for args in [
+            &["--bedrock", "--rides"][..],
+            &["--one-world", "--rides"],
+            &["--mc-version", "1.21.1", "--rides"],
+            &["--mc-version", "1.20.1", "--rides"],
+        ] {
+            let error = validate_args(&parse(args)).unwrap_err();
+            assert!(error.contains("--rides"), "{error}");
+        }
         let lights = validate_args(&parse(&[
             "--bedrock",
             "--moving-vehicles",

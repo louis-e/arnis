@@ -305,6 +305,8 @@
   "moving_vehicles": "走る乗り物",
   "moving_vehicles_desc": "道路や線路、水上、空港を行き交う車、列車、船、飛行機。",
   "pedestrians": "歩行者",
+  "rides": "リフトと遊園地の乗り物",
+  "rides_desc": "右クリックで乗り、スニークで降ります。 Java 1.21.4+",
   "police_chase": "ポリスチェイス",
   "pedestrians_desc": "歩道や歩行者天国を歩く人々。",
   "police_chase_desc": "車を盗んだり無茶な運転をしたりすると、警察が追ってきます。",

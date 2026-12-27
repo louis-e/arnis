@@ -305,6 +305,8 @@
   "moving_vehicles": "Liikkuvat ajoneuvot",
   "moving_vehicles_desc": "Autoja, junia, laivoja ja lentokoneita kaduillasi, raiteillasi, vesilläsi ja lentokentilläsi.",
   "pedestrians": "Jalankulkijat",
+  "rides": "Hissit ja huvilaitteet",
+  "rides_desc": "Nouse kyytiin hiiren oikealla painikkeella ja poistu hiipimällä. Java 1.21.4+",
   "police_chase": "Poliisitakaa-ajo",
   "pedestrians_desc": "Ihmisiä, jotka kävelevät jalkakäytävilläsi ja kävelykaduillasi.",
   "police_chase_desc": "Varasta auto tai aja hurjasti, niin poliisi lähtee perääsi.",

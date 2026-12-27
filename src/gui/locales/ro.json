@@ -305,6 +305,8 @@
   "moving_vehicles": "Vehicule în mișcare",
   "moving_vehicles_desc": "Mașini, trenuri, nave și avioane pe străzile, șinele, apele și aeroporturile tale.",
   "pedestrians": "Pietoni",
+  "rides": "Instalații pe cablu și atracții",
+  "rides_desc": "Clic dreapta pentru a urca. Ghemuiește-te pentru a coborî. Java 1.21.4+",
   "police_chase": "Urmărire polițienească",
   "pedestrians_desc": "Oameni care merg pe trotuarele și străzile tale pietonale.",
   "police_chase_desc": "Fură o mașină sau condu nebunește, și poliția se ia după tine.",

@@ -2465,6 +2465,8 @@ function refreshGameplayRows(format) {
     [gameplayToggle('moving-cars-toggle'), 'reason_moving_vehicles']);
   setSettingsRowAvailable('police-chase-toggle', !policeWhy, policeWhy);
   gate('pedestrians-toggle', [earth, 'reason_earth'], newerWhy);
+  const itemModels = [getMcVersion() === '1.21.4', 'reason_mc_version'];
+  gate('rides-toggle', [earth, 'reason_earth'], itemModels);
   const gravityWhy = why([!earth, 'reason_moon_mars'], ...packWhy, newerWhy);
   setSettingsRowAvailable('body-gravity-toggle', !gravityWhy, gravityWhy);
   // Last, as it reads whether the outbreak and the disasters are still available.
@@ -5815,6 +5817,7 @@ async function startGeneration(confirmed = false, prewarm = false) {
         movingVehicles: gameplayToggle('moving-cars-toggle'),
         policeChase: gameplayToggle('police-chase-toggle'),
         pedestrians: gameplayToggle('pedestrians-toggle'),
+        rides: gameplayToggle('rides-toggle'),
         zombieOutbreak: gameplayToggle('zombie-outbreak-toggle'),
         disasters: gameplayToggle('disasters-toggle'),
         bodyGravity: gameplayToggle('body-gravity-toggle'),

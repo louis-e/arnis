@@ -305,6 +305,8 @@
   "moving_vehicles": "Mozgó járművek",
   "moving_vehicles_desc": "Autók, vonatok, hajók és repülőgépek az utcáidon, síneiden, vizeiden és repülőtereiden.",
   "pedestrians": "Gyalogosok",
+  "rides": "Felvonók és körhinták",
+  "rides_desc": "Jobb kattintással szállhatsz fel, guggolással szállhatsz le. Java 1.21.4+",
   "police_chase": "Rendőrségi üldözés",
   "pedestrians_desc": "Emberek, akik a járdáidon és sétálóutcáidon járnak.",
   "police_chase_desc": "Lopj el egy autót vagy vezess vadul, és a rendőrség a nyomodba ered.",

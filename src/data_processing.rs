@@ -1683,6 +1683,12 @@ pub fn generate_world_with_options(
     );
     // What the world format runs is settled here, so the uses below need no format checks.
     let mut extras = crate::datapack::Extras::from_args(args).for_format(world_format);
+    let ride_map = extras
+        .rides
+        .then(|| Arc::new(crate::datapack::RideMap::new(&xzbbox)));
+    if let Some(map) = &ride_map {
+        editor.set_rides(Arc::clone(map));
+    }
 
     // Collect underground railway centerline points for post-ground-fill air carving (phase 2).
     let mut rail_tunnel_points: Vec<railways::RailTunnelPoint> = Vec::new();
@@ -2792,6 +2798,9 @@ pub fn generate_world_with_options(
             tile_editor.set_water_field(Arc::clone(&big_water_field));
             tile_editor.set_ground_origin(xzbbox.min_x(), xzbbox.min_z());
             tile_editor.set_geo_extent(&xzbbox);
+            if let Some(map) = &ride_map {
+                tile_editor.set_rides(Arc::clone(map));
+            }
             // Ground generation runs on tile editors, so they need the real scale.
             tile_editor.set_projection_info(&args.projection.to_string(), args.scale);
             tile_editor.set_mercator(mercator);
@@ -3880,6 +3889,14 @@ pub fn generate_world_with_options(
         crate::one_world::apply_world_border(&output_path, &xzbbox);
     }
 
+    // A clipped lift or an obstructed ride can leave a selection with no
+    // moving parts. Decide before installing even the core of the data pack.
+    let mut ride_assets = Vec::new();
+    let ride_functions = ride_map
+        .as_ref()
+        .map(|map| map.finish(&mut ride_assets))
+        .unwrap_or_default();
+    extras.rides = !ride_functions.is_empty();
     if world_format == WorldFormat::JavaAnvil && extras.any() {
         // The save read the water and the pavement of every region it wrote.
         launch_ships(
@@ -3942,6 +3959,7 @@ pub fn generate_world_with_options(
         if extras.police {
             vehicle_pack.extend(crate::element_processing::police::sound_files());
         }
+        vehicle_pack.extend(ride_assets);
         // Where a caught player is brought when the map has no police station or town hall.
         let chase = extras
             .police
@@ -4014,6 +4032,7 @@ pub fn generate_world_with_options(
                 .map(|net| net.pack_functions(rail_y))
                 .unwrap_or_default(),
             crossing_functions,
+            ride_functions,
             disasters,
             vehicle_pack,
             legacy,
