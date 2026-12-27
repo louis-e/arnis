@@ -305,6 +305,8 @@
   "moving_vehicles": "Xe cộ di chuyển",
   "moving_vehicles_desc": "Ô tô, tàu hỏa, tàu thủy và máy bay chạy trên đường phố, đường ray, mặt nước và sân bay của bạn.",
   "pedestrians": "Người đi bộ",
+  "rides": "Cáp treo và trò chơi",
+  "rides_desc": "Nhấp chuột phải để lên, cúi người để xuống. Java 1.21.4+",
   "police_chase": "Cảnh sát truy đuổi",
   "pedestrians_desc": "Người đi bộ trên vỉa hè và phố đi bộ của bạn.",
   "police_chase_desc": "Trộm xe hoặc lái ẩu, và cảnh sát sẽ đuổi theo bạn.",

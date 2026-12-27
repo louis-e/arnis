@@ -305,6 +305,8 @@
   "moving_vehicles": "Véhicules en mouvement",
   "moving_vehicles_desc": "Voitures, trains, bateaux et avions qui parcourent vos rues, vos voies, vos eaux et vos aéroports.",
   "pedestrians": "Piétons",
+  "rides": "Remontées et manèges",
+  "rides_desc": "Clic droit pour monter, accroupis-toi pour descendre. Java 1.21.4+",
   "police_chase": "Course-poursuite",
   "pedestrians_desc": "Des gens qui marchent sur vos trottoirs et vos rues piétonnes.",
   "police_chase_desc": "Volez une voiture ou conduisez n'importe comment, et la police vous prend en chasse.",

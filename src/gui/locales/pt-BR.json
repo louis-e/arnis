@@ -305,6 +305,8 @@
   "moving_vehicles": "Veículos em movimento",
   "moving_vehicles_desc": "Carros, trens, navios e aviões que percorrem suas ruas, trilhos, águas e aeroportos.",
   "pedestrians": "Pedestres",
+  "rides": "Teleféricos e atrações",
+  "rides_desc": "Clique com o botão direito para embarcar e agache-se para sair. Java 1.21.4+",
   "police_chase": "Perseguição policial",
   "pedestrians_desc": "Pessoas que andam pelas suas calçadas e ruas de pedestres.",
   "police_chase_desc": "Roube um carro ou dirija feito louco, e a polícia vai atrás de você.",

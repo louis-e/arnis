@@ -5,6 +5,9 @@
 //! claim them before the building pass. Halls (dark rides, mazes, covered bumper cars)
 //! stay buildings.
 
+mod animated;
+mod models;
+
 use crate::block_definitions::*;
 use crate::element_processing::connected_blocks::place_connected;
 use crate::element_processing::structure_kit::{
@@ -420,6 +423,14 @@ pub fn generate_ride(
         return false;
     }
     let place = Placement {
+        source: (
+            match element {
+                ProcessedElement::Node(_) => 1,
+                ProcessedElement::Way(_) => 2,
+                ProcessedElement::Relation(_) => 3,
+            },
+            element.id(),
+        ),
         site: &site,
         own: &own,
         colours,
@@ -447,6 +458,7 @@ pub fn generate_ride(
 }
 
 struct Placement<'a> {
+    source: (u8, u64),
     site: &'a Site,
     own: &'a HashSet<(i32, i32)>,
     colours: (Block, Block),
@@ -460,6 +472,33 @@ struct Placement<'a> {
 }
 
 impl Placement<'_> {
+    /// Either the whole moving envelope fits or the ordinary block ride stands.
+    /// Use the full selection and terrain rather than tile-local writes: all tiles
+    /// drawing this attraction must agree on which pieces are stationary.
+    fn animate(
+        &self,
+        editor: &WorldEditor,
+        floor: i32,
+        top: i32,
+        area: &[(i32, i32)],
+        build: impl FnOnce() -> crate::datapack::rides::Ride,
+    ) -> bool {
+        if !editor.rides_enabled()
+            || floor < crate::world_editor::min_y()
+            || top > crate::world_editor::world_max_y()
+            || !area.iter().all(|&(x, z)| {
+                editor.ride_in_bounds(x, z)
+                    && !self.road_mask.contains(x, z)
+                    && (!self.footprints.contains(x, z) || self.own.contains(&(x, z)))
+                    && ground_at(editor, x, z) <= floor + 1
+            })
+        {
+            return false;
+        }
+        editor.add_ride(self.source.0, self.source.1, build());
+        true
+    }
+
     fn level(&self, editor: &mut WorldEditor, cells: &[(i32, i32)], paving: Block) -> i32 {
         level_ground(
             editor,
@@ -498,7 +537,8 @@ fn carousel(editor: &mut WorldEditor, p: &Placement) {
     let r = p.site.radius(7.0).clamp(4.0, 14.0);
     let (cx, cz) = (p.site.cx, p.site.cz);
     let (main, accent) = p.colours;
-    let floor = p.level(editor, &disc(cx, cz, r + 1.5), POLISHED_ANDESITE);
+    let pad = disc(cx, cz, r + 1.5);
+    let floor = p.level(editor, &pad, POLISHED_ANDESITE);
     let deck = floor + 1;
     let eave = deck + 5;
     let slope = 0.55;
@@ -553,6 +593,16 @@ fn carousel(editor: &mut WorldEditor, p: &Placement) {
     let (ax, az) = (cx.floor() as i32, cz.floor() as i32);
     editor.set_block_absolute(GOLD_BLOCK, ax, apex + 1, az, None, None);
     editor.set_block_absolute(LIGHTNING_ROD, ax, apex + 2, az, None, None);
+    if r >= 5.0
+        && p.animate(editor, floor, apex + 2, &pad, || {
+            animated::spin(p, floor, r, Ride::Carousel)
+        })
+    {
+        if p.site.cells.is_empty() {
+            p.fence_ring(editor, r + 1.5, floor);
+        }
+        return;
+    }
     // Horses on rings, nose to tail round the drum.
     let mut rings = vec![r - 2.0];
     if r >= 9.0 {
@@ -609,7 +659,8 @@ fn swing_ride(editor: &mut WorldEditor, p: &Placement) {
     let r = p.site.radius(8.0).clamp(5.0, 14.0);
     let (cx, cz) = (p.site.cx, p.site.cz);
     let (main, accent) = p.colours;
-    let floor = p.level(editor, &disc(cx, cz, r + 1.5), POLISHED_ANDESITE);
+    let pad = disc(cx, cz, r + 1.5);
+    let floor = p.level(editor, &pad, POLISHED_ANDESITE);
     let crown_r = (r * 0.8).max(4.0);
     let top = floor
         + p.height
@@ -654,6 +705,12 @@ fn swing_ride(editor: &mut WorldEditor, p: &Placement) {
             }
         }
     }
+    if p.animate(editor, floor, top + 1, &pad, || {
+        animated::swings(p, floor, crown_r - 1.45, f64::from(rim) + 1.08, 0.0)
+    }) {
+        p.fence_ring(editor, r + 1.0, floor);
+        return;
+    }
     // Swings on chains round the rim.
     let swing_r = crown_r - 1.2;
     let count = ((TAU * swing_r) / 2.5).floor().max(6.0) as usize;
@@ -688,7 +745,8 @@ fn star_flyer(editor: &mut WorldEditor, p: &Placement) {
     let (cx, cz) = (p.site.cx, p.site.cz);
     let (main, accent) = p.colours;
     let h = p.height.unwrap_or(60.0).clamp(30.0, 130.0).round() as i32;
-    let floor = p.level(editor, &disc(cx, cz, 9.5), POLISHED_ANDESITE);
+    let pad = disc(cx, cz, 9.5);
+    let floor = p.level(editor, &pad, POLISHED_ANDESITE);
     let top = floor + h;
     let (ax, az) = (cx.floor() as i32, cz.floor() as i32);
     // Mast, plus-shaped and banded.
@@ -710,6 +768,12 @@ fn star_flyer(editor: &mut WorldEditor, p: &Placement) {
     }
     editor.set_block_absolute(LIGHTNING_ROD, ax, top + 2, az, None, None);
     editor.set_block_absolute(REDSTONE_LAMP, ax, top + 3, az, None, None);
+    if p.animate(editor, floor, top + 3, &pad, || {
+        animated::swings(p, floor, 5.7, f64::from(floor) + 8.15, f64::from(h) - 13.0)
+    }) {
+        p.fence_ring(editor, 9.0, floor);
+        return;
+    }
     // The carousel ring, high up with its swings flung out.
     let ring_y = top - (h as f64 * 0.18).round() as i32 - 4;
     let ring_r = 7.5;
@@ -826,77 +890,108 @@ fn big_wheel(editor: &mut WorldEditor, p: &Placement) {
         let (x, z) = f.world(a, b);
         (x.floor() as i32, y.floor() as i32, z.floor() as i32)
     };
-    // Two rims with lamps.
-    let steps = (TAU * r * 2.5).ceil() as usize;
-    for side in [-half_gap, half_gap] {
-        for k in 0..steps {
-            let t = TAU * k as f64 / steps as f64;
-            let (x, y, z) = at(r * t.cos(), side, hub_y + r * t.sin());
-            let lamp = k % 9 == 0;
-            editor.set_block_absolute(if lamp { SEA_LANTERN } else { rim }, x, y, z, None, None);
-        }
-    }
-    // Spokes, gondolas and the ties that carry them.
-    let spacing = if observation { 12.0 } else { 6.0 };
-    let count = ((TAU * r) / spacing).round().clamp(8.0, 48.0) as usize;
-    let mut seed = (p.seed as i64).wrapping_mul(31);
-    for k in 0..count {
-        let t = TAU * (k as f64 + 0.25) / count as f64;
-        let (ca, cy) = (r * t.cos(), hub_y + r * t.sin());
+    let extent = r + if observation { CAPSULE_OUT + 2.0 } else { 1.5 };
+    let moving = editor.rides_enabled() && {
+        let swept: Vec<_> = f
+            .cells(-extent, extent, -half_gap - 1.5, half_gap + 1.5)
+            .into_iter()
+            .map(|(x, z, _, _)| (x, z))
+            .collect();
+        p.animate(
+            editor,
+            floor,
+            (hub_y + extent).ceil() as i32,
+            &swept,
+            || animated::wheel(p, r, hub_y, half_gap, observation),
+        )
+    };
+    if !moving {
+        // Two rims with lamps.
+        let steps = (TAU * r * 2.5).ceil() as usize;
         for side in [-half_gap, half_gap] {
-            let (x0, z0) = f.world(0.0, side);
-            let (x1, z1) = f.world(ca, side);
-            seed += 1;
-            beam(
-                editor,
-                [x0, hub_y + 0.5, z0],
-                [x1, cy + 0.5, z1],
-                0.18,
-                "minecraft:white_concrete",
-                seed,
-                IRON_BARS,
-                IRON_BARS,
-            );
+            for k in 0..steps {
+                let t = TAU * k as f64 / steps as f64;
+                let (x, y, z) = at(r * t.cos(), side, hub_y + r * t.sin());
+                let lamp = k % 9 == 0;
+                editor.set_block_absolute(
+                    if lamp { SEA_LANTERN } else { rim },
+                    x,
+                    y,
+                    z,
+                    None,
+                    None,
+                );
+            }
         }
-        let b0 = -half_gap as i32;
-        for b in b0..=-b0 {
-            let (x, y, z) = at(ca, b as f64, cy);
-            editor.set_block_absolute(rim, x, y, z, None, None);
-        }
-        if observation {
-            capsule(editor, &f, t, r, hub_y, half_gap, cabin_h, rim);
-            continue;
-        }
-        let colour = RAINBOW[k % RAINBOW.len()];
-        let roof = cy.floor() as i32 - 1;
-        let half = cabin_half as f64 + 0.5;
-        let (hx, _, hz) = at(ca, 0.0, cy);
-        editor.set_block_absolute(CHAIN_Y, hx, roof, hz, None, None);
-        let floor_y = roof - cabin_h;
-        for (x, z, a, b) in f.cells(ca - half, ca + half, -half, half) {
-            let (ea, eb) = ((a - ca).abs() > half - 1.0, b.abs() > half - 1.0);
-            // Roof and floor in the cabin colour, corner posts, a band of windows.
-            editor.set_block_absolute(colour, x, roof - 1, z, None, None);
-            editor.set_block_absolute(WHITE_CONCRETE, x, floor_y, z, None, None);
-            if !(ea || eb) {
+        // Spokes, gondolas and the ties that carry them.
+        let spacing = if observation { 12.0 } else { 6.0 };
+        let count = ((TAU * r) / spacing).round().clamp(8.0, 48.0) as usize;
+        let mut seed = (p.seed as i64).wrapping_mul(31);
+        for k in 0..count {
+            let t = TAU * (k as f64 + 0.25) / count as f64;
+            let (ca, cy) = (r * t.cos(), hub_y + r * t.sin());
+            for side in [-half_gap, half_gap] {
+                let (x0, z0) = f.world(0.0, side);
+                let (x1, z1) = f.world(ca, side);
+                seed += 1;
+                beam(
+                    editor,
+                    [x0, hub_y + 0.5, z0],
+                    [x1, cy + 0.5, z1],
+                    0.18,
+                    "minecraft:white_concrete",
+                    seed,
+                    IRON_BARS,
+                    IRON_BARS,
+                );
+            }
+            let b0 = -half_gap as i32;
+            for b in b0..=-b0 {
+                let (x, y, z) = at(ca, b as f64, cy);
+                editor.set_block_absolute(rim, x, y, z, None, None);
+            }
+            if observation {
+                capsule(editor, &f, t, r, hub_y, half_gap, cabin_h, rim);
                 continue;
             }
-            for y in floor_y + 1..roof - 1 {
-                let post = ea && eb;
-                let sill = y == floor_y + 1 && cabin_h >= 4;
-                let b = if post || sill {
-                    colour
-                } else {
-                    GRAY_STAINED_GLASS
-                };
-                editor.set_block_absolute(b, x, y, z, None, None);
+            let colour = RAINBOW[k % RAINBOW.len()];
+            let roof = cy.floor() as i32 - 1;
+            let half = cabin_half as f64 + 0.5;
+            let (hx, _, hz) = at(ca, 0.0, cy);
+            editor.set_block_absolute(CHAIN_Y, hx, roof, hz, None, None);
+            let floor_y = roof - cabin_h;
+            for (x, z, a, b) in f.cells(ca - half, ca + half, -half, half) {
+                let (ea, eb) = ((a - ca).abs() > half - 1.0, b.abs() > half - 1.0);
+                // Roof and floor in the cabin colour, corner posts, a band of windows.
+                editor.set_block_absolute(colour, x, roof - 1, z, None, None);
+                editor.set_block_absolute(WHITE_CONCRETE, x, floor_y, z, None, None);
+                if !(ea || eb) {
+                    continue;
+                }
+                for y in floor_y + 1..roof - 1 {
+                    let post = ea && eb;
+                    let sill = y == floor_y + 1 && cabin_h >= 4;
+                    let b = if post || sill {
+                        colour
+                    } else {
+                        GRAY_STAINED_GLASS
+                    };
+                    editor.set_block_absolute(b, x, y, z, None, None);
+                }
             }
         }
     }
     // Hub and axle between the rims.
-    for (x, z, _, _) in f.cells(-1.6, 1.6, -half_gap - 1.5, half_gap + 1.5) {
+    for (x, z, a, b) in f.cells(-1.6, 1.6, -half_gap - 1.5, half_gap + 1.5) {
         for y in (hub_y - 1.5).floor() as i32..=(hub_y + 1.5).floor() as i32 {
-            editor.set_block_absolute(LIGHT_GRAY_CONCRETE, x, y, z, None, None);
+            let lamp =
+                moving && a.abs() < 0.8 && b.abs() > half_gap + 0.25 && y == hub_y.floor() as i32;
+            let cap = if lamp {
+                SEA_LANTERN
+            } else {
+                LIGHT_GRAY_CONCRETE
+            };
+            editor.set_block_absolute(cap, x, y, z, None, None);
         }
     }
     // A-frame legs either side.
@@ -918,8 +1013,14 @@ fn big_wheel(editor: &mut WorldEditor, p: &Placement) {
         }
     }
     // Boarding deck under the lowest gondola.
-    for (x, z, _, _) in f.cells(-2.5, 2.5, -half_gap - 1.5, half_gap + 1.5) {
-        editor.set_block_absolute(SMOOTH_STONE_SLAB, x, floor + 1, z, None, None);
+    for (x, z, a, b) in f.cells(-2.5, 2.5, -half_gap - 1.5, half_gap + 1.5) {
+        // The bulbs on the moving model glow but only blocks light the platform.
+        let deck = if moving && a.abs() > 1.5 && b.abs() > half_gap {
+            SEA_LANTERN
+        } else {
+            SMOOTH_STONE_SLAB
+        };
+        editor.set_block_absolute(deck, x, floor + 1, z, None, None);
     }
 }
 
@@ -976,7 +1077,8 @@ fn drop_tower(editor: &mut WorldEditor, p: &Placement) {
         40.0
     };
     let h = p.height.unwrap_or(guess).clamp(12.0, 140.0).round() as i32;
-    let floor = p.level(editor, &disc(cx, cz, 7.5), POLISHED_ANDESITE);
+    let pad = disc(cx, cz, 7.5);
+    let floor = p.level(editor, &pad, POLISHED_ANDESITE);
     let top = floor + h;
     let (ax, az) = (cx.floor() as i32, cz.floor() as i32);
     let half: i32 = if h >= 70 { 2 } else { 1 };
@@ -1013,6 +1115,12 @@ fn drop_tower(editor: &mut WorldEditor, p: &Placement) {
     }
     editor.set_block_absolute(LIGHTNING_ROD, ax, top + 4, az, None, None);
     editor.set_block_absolute(REDSTONE_LAMP, ax, top + 5, az, None, None);
+    if p.animate(editor, floor, top + 5, &pad, || {
+        animated::tower(p, floor, h, half)
+    }) {
+        p.fence_ring(editor, 7.0, floor);
+        return;
+    }
     // Seat ring near the top, riders facing out.
     let ring_y = top - (h / 6).max(4);
     let ring = half + 1;
@@ -1063,43 +1171,56 @@ fn pirate_ship(editor: &mut WorldEditor, p: &Placement) {
     let floor = p.level(editor, &pad, POLISHED_ANDESITE);
     let keel = floor + 2;
     let pivot = keel as f64 + len * 0.6 + 2.0;
-    // Hull: a banana shape rising to bow and stern.
-    for (x, z, a, b) in f.cells(-half_l, half_l, -half_w - 0.5, half_w + 0.5) {
-        let u = (a.abs() / half_l).min(1.0);
-        let lift = (u.powi(3) * 4.0).round() as i32;
-        let bottom = keel + lift + if b.abs() > half_w - 1.0 { 1 } else { 0 };
-        let gunwale = keel + 3 + lift;
-        let side = b.abs() > half_w - 0.5 || a.abs() > half_l - 1.0;
-        for y in bottom..=gunwale {
-            let block = if y == gunwale && side {
-                accent
-            } else if side || y == bottom {
-                if y == gunwale - 1 && side {
-                    main
+    let moving = editor.rides_enabled() && {
+        let reach = pivot - f64::from(floor);
+        let swept: Vec<_> = f
+            .cells(-reach, reach, -half_w - 2.0, half_w + 2.0)
+            .into_iter()
+            .map(|(x, z, _, _)| (x, z))
+            .collect();
+        p.animate(editor, floor, pivot.ceil() as i32 + 1, &swept, || {
+            animated::ship(p, len, half_w, pivot, floor)
+        })
+    };
+    if !moving {
+        // Hull: a banana shape rising to bow and stern.
+        for (x, z, a, b) in f.cells(-half_l, half_l, -half_w - 0.5, half_w + 0.5) {
+            let u = (a.abs() / half_l).min(1.0);
+            let lift = (u.powi(3) * 4.0).round() as i32;
+            let bottom = keel + lift + if b.abs() > half_w - 1.0 { 1 } else { 0 };
+            let gunwale = keel + 3 + lift;
+            let side = b.abs() > half_w - 0.5 || a.abs() > half_l - 1.0;
+            for y in bottom..=gunwale {
+                let block = if y == gunwale && side {
+                    accent
+                } else if side || y == bottom {
+                    if y == gunwale - 1 && side {
+                        main
+                    } else {
+                        DARK_OAK_PLANKS
+                    }
                 } else {
-                    DARK_OAK_PLANKS
-                }
-            } else {
-                continue;
-            };
-            editor.set_block_absolute(block, x, y, z, None, None);
+                    continue;
+                };
+                editor.set_block_absolute(block, x, y, z, None, None);
+            }
+            // Benches across the hull, riders facing the middle.
+            if !side && (a.round() as i32).rem_euclid(2) == 0 && a.abs() > 1.0 {
+                let back = axis_of(site.axis.0 * a.signum(), site.axis.1 * a.signum());
+                place(editor, stair_backed(SPRUCE_STAIRS, back), x, bottom + 1, z);
+            }
         }
-        // Benches across the hull, riders facing the middle.
-        if !side && (a.round() as i32).rem_euclid(2) == 0 && a.abs() > 1.0 {
-            let back = axis_of(site.axis.0 * a.signum(), site.axis.1 * a.signum());
-            place(editor, stair_backed(SPRUCE_STAIRS, back), x, bottom + 1, z);
+        let (bx, bz) = f.cell(half_l + 0.5, 0.0);
+        editor.set_block_absolute(GOLD_BLOCK, bx, keel + 6, bz, None, None);
+        // Mast with a black flag.
+        let (mx, mz) = f.cell(0.0, 0.0);
+        for y in keel + 1..keel + 9 {
+            editor.set_block_absolute(SPRUCE_LOG, mx, y, mz, None, None);
         }
-    }
-    let (bx, bz) = f.cell(half_l + 0.5, 0.0);
-    editor.set_block_absolute(GOLD_BLOCK, bx, keel + 6, bz, None, None);
-    // Mast with a black flag.
-    let (mx, mz) = f.cell(0.0, 0.0);
-    for y in keel + 1..keel + 9 {
-        editor.set_block_absolute(SPRUCE_LOG, mx, y, mz, None, None);
-    }
-    for (x, z, _, _) in f.cells(0.5, 3.5, -0.5, 0.5) {
-        for y in keel + 6..keel + 9 {
-            editor.set_block_absolute(BLACK_WOOL, x, y, z, None, None);
+        for (x, z, _, _) in f.cells(0.5, 3.5, -0.5, 0.5) {
+            for y in keel + 6..keel + 9 {
+                editor.set_block_absolute(BLACK_WOOL, x, y, z, None, None);
+            }
         }
     }
     // A-frames and the arms down to the hull.
@@ -1113,6 +1234,9 @@ fn pirate_ship(editor: &mut WorldEditor, p: &Placement) {
                 let (x, z) = f.cell(dir * foot * t, side);
                 let y = (pivot - (pivot - floor as f64) * t).floor() as i32;
                 editor.set_block_absolute(WHITE_CONCRETE, x, y, z, None, None);
+            }
+            if moving {
+                continue;
             }
             let arm_b = side - side.signum();
             let n = steps((pivot - (keel + 3) as f64).max(half_l * 0.55));
@@ -1185,6 +1309,26 @@ fn bumper_cars(editor: &mut WorldEditor, p: &Placement) {
             );
         }
     }
+    if editor.rides_enabled() {
+        let f = Frame::new(site.cx, site.cz, site.axis.0, site.axis.1);
+        let (a, b) = if site.cells.len() >= 30 {
+            (site.long / 2.0, site.short / 2.0)
+        } else {
+            (8.0, 5.0)
+        };
+        let (long, short) = ((a - 2.75).min(10.0), (b - 2.75).min(6.0));
+        if long >= 3.6
+            && short >= 2.2
+            && f.cells(-long - 2.5, long + 2.5, -short - 2.5, short + 2.5)
+                .iter()
+                .all(|&(x, z, _, _)| set.contains(&(x, z)))
+            && p.animate(editor, floor, ceiling + 1, &cells, || {
+                animated::dodgems(p, floor, long, short)
+            })
+        {
+            return;
+        }
+    }
     // Cars parked about the floor, each with its pole to the ceiling.
     let inner: Vec<(i32, i32)> = cells
         .iter()
@@ -1236,33 +1380,38 @@ fn teacups(editor: &mut WorldEditor, p: &Placement) {
     let r = p.site.radius(8.0).clamp(5.0, 14.0);
     let (cx, cz) = (p.site.cx, p.site.cz);
     let (main, _) = p.colours;
-    let floor = p.level(editor, &disc(cx, cz, r + 1.5), POLISHED_ANDESITE);
+    let pad = disc(cx, cz, r + 1.5);
+    let floor = p.level(editor, &pad, POLISHED_ANDESITE);
     for (x, z) in disc(cx, cz, r) {
         let d = dist_to(cx, cz, x, z);
         let b = if d > r - 1.0 { main } else { WHITE_CONCRETE };
         editor.set_block_absolute(b, x, floor + 1, z, None, None);
     }
-    let cups = ((TAU * r * 0.55) / 4.5).floor().clamp(3.0, 8.0) as usize;
-    for c in 0..cups {
-        let ang = TAU * c as f64 / cups as f64;
-        let (ux, uz) = (cx + r * 0.55 * ang.cos(), cz + r * 0.55 * ang.sin());
-        let colour = RAINBOW[(c * 3 + p.seed as usize) % RAINBOW.len()];
-        for (x, z) in disc(ux, uz, 1.6) {
-            let d = dist_to(ux, uz, x, z);
-            editor.set_block_absolute(colour, x, floor + 2, z, None, None);
-            if d > 0.8 {
-                editor.set_block_absolute(colour, x, floor + 3, z, None, None);
+    if !p.animate(editor, floor, floor + 5, &pad, || {
+        animated::spin(p, floor, r, Ride::Teacups)
+    }) {
+        let cups = ((TAU * r * 0.55) / 4.5).floor().clamp(3.0, 8.0) as usize;
+        for c in 0..cups {
+            let ang = TAU * c as f64 / cups as f64;
+            let (ux, uz) = (cx + r * 0.55 * ang.cos(), cz + r * 0.55 * ang.sin());
+            let colour = RAINBOW[(c * 3 + p.seed as usize) % RAINBOW.len()];
+            for (x, z) in disc(ux, uz, 1.6) {
+                let d = dist_to(ux, uz, x, z);
+                editor.set_block_absolute(colour, x, floor + 2, z, None, None);
+                if d > 0.8 {
+                    editor.set_block_absolute(colour, x, floor + 3, z, None, None);
+                }
             }
+            let (x, z) = (ux.floor() as i32, uz.floor() as i32);
+            editor.set_block_absolute(OAK_FENCE, x, floor + 3, z, None, None);
+            place(
+                editor,
+                with_prop(OAK_SLAB, "type", "bottom"),
+                x,
+                floor + 4,
+                z,
+            );
         }
-        let (x, z) = (ux.floor() as i32, uz.floor() as i32);
-        editor.set_block_absolute(OAK_FENCE, x, floor + 3, z, None, None);
-        place(
-            editor,
-            with_prop(OAK_SLAB, "type", "bottom"),
-            x,
-            floor + 4,
-            z,
-        );
     }
     let (ax, az) = (cx.floor() as i32, cz.floor() as i32);
     for y in floor + 2..=floor + 4 {
@@ -1277,7 +1426,8 @@ fn spinner(editor: &mut WorldEditor, p: &Placement) {
     let r = p.site.radius(8.0).clamp(4.0, 13.0);
     let (cx, cz) = (p.site.cx, p.site.cz);
     let (main, accent) = p.colours;
-    let floor = p.level(editor, &disc(cx, cz, r + 1.5), POLISHED_ANDESITE);
+    let pad = disc(cx, cz, r + 1.5);
+    let floor = p.level(editor, &pad, POLISHED_ANDESITE);
     for (x, z) in disc(cx, cz, r) {
         let d = dist_to(cx, cz, x, z);
         let a = angle_of(cx, cz, x, z);
@@ -1302,6 +1452,14 @@ fn spinner(editor: &mut WorldEditor, p: &Placement) {
                 None,
             );
         }
+    }
+    if r >= 5.0
+        && p.animate(editor, floor, hub_top, &pad, || {
+            animated::spin(p, floor, r, Ride::Spinner)
+        })
+    {
+        p.fence_ring(editor, r + 1.0, floor);
+        return;
     }
     let arms = 6;
     for k in 0..arms {
@@ -1384,6 +1542,7 @@ mod tests {
         };
         let unmapped = CoordinateBitmap::new(&bbox);
         let place = Placement {
+            source: (1, 1),
             site: &site,
             own: &HashSet::new(),
             colours: (RED_CONCRETE, WHITE_CONCRETE),
@@ -1443,6 +1602,55 @@ mod tests {
         assert!(blocks.iter().any(|(_, _, b)| *b == GLASS));
         let top = blocks.iter().map(|&(_, y, _)| y).max().unwrap();
         assert!(f64::from(top) <= 136.5 * 0.5, "top at {top}");
+    }
+
+    #[test]
+    fn only_a_clear_wheel_replaces_the_stationary_rim() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::datapack::RideMap;
+        use crate::element_processing::building_test_support::{bitmap_with_rect, test_editor};
+        use std::sync::Arc;
+        let area = XZBBox::rect_from_min_max(-32, -32, 32, 32).unwrap();
+        let cache = FloodFillCache::new();
+        let open = CoordinateBitmap::new(&area);
+        let wall = bitmap_with_rect(&area, 6, -1, 8, 1);
+        let node = ProcessedElement::Node(ProcessedNode {
+            id: 33,
+            tags: tags(&[("attraction", "big_wheel"), ("height", "34")]).into(),
+            x: 0,
+            z: 0,
+        });
+        for (blocked, small) in [(false, false), (true, false), (false, true)] {
+            let mut editor = test_editor(&area);
+            let bounds = if small {
+                XZBBox::rect_from_min_max(-9, -9, 9, 9).unwrap()
+            } else {
+                area.clone()
+            };
+            let rides = Arc::new(RideMap::new(&bounds));
+            editor.set_rides(Arc::clone(&rides));
+            let footprints = if blocked { &wall } else { &open };
+            assert!(generate_ride(
+                &mut editor,
+                &node,
+                &cache,
+                footprints,
+                &open,
+                1.0,
+                None
+            ));
+            let mut assets = Vec::new();
+            let files = rides.finish(&mut assets);
+            let moving = !blocked && !small;
+            assert_eq!(!files.is_empty(), moving);
+            assert_eq!(!assets.is_empty(), moving);
+            // The axle stays but only a stationary wheel is built out of rim blocks.
+            assert_eq!(
+                editor.get_block_absolute(0, 21, 0),
+                Some(LIGHT_GRAY_CONCRETE)
+            );
+            assert_eq!(editor.get_block_absolute(15, 21, 2).is_none(), moving);
+        }
     }
 
     #[test]

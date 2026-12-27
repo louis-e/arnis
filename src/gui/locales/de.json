@@ -305,6 +305,8 @@
   "moving_vehicles": "Fahrende Fahrzeuge",
   "moving_vehicles_desc": "Autos, Bahnen, Schiffe und Flugzeuge auf deinen Straßen, Gleisen, Gewässern und Flughäfen.",
   "pedestrians": "Fußgänger",
+  "rides": "Lifte & Fahrgeschäfte",
+  "rides_desc": "Mit Rechtsklick einsteigen, mit Schleichen aussteigen. Java 1.21.4+",
   "police_chase": "Verfolgungsjagd",
   "pedestrians_desc": "Menschen, die über deine Gehwege und Fußgängerzonen laufen.",
   "police_chase_desc": "Klau ein Auto oder fahr wild, und die Polizei ist hinter dir her.",

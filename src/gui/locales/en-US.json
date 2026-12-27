@@ -305,6 +305,8 @@
   "moving_vehicles": "Moving Vehicles",
   "moving_vehicles_desc": "Cars, trains, ships and aircraft that run your streets, tracks, water and airports.",
   "pedestrians": "Pedestrians",
+  "rides": "Lifts & rides",
+  "rides_desc": "Right-click a lift or fairground seat to ride. Sneak to get off. Java 1.21.4+",
   "police_chase": "Police Chase",
   "pedestrians_desc": "People who walk your sidewalks and pedestrian streets.",
   "police_chase_desc": "Steal a car or drive wild, and the police come after you.",

@@ -466,6 +466,7 @@ pub struct WorldEditor<'a> {
     size_options: crate::world_utils::WorldSizeOptions,
     /// Place bundled map image decals as map item frames. Java only.
     map_decals: bool,
+    rides: Option<Arc<crate::datapack::RideMap>>,
     /// Signage context (decal registry, styles, intersections); shared with tile editors.
     signage: Option<Arc<crate::element_processing::signage::SignageContext>>,
     /// Signal heads to build as cycling display entities instead of the banner heads.
@@ -587,6 +588,7 @@ impl<'a> WorldEditor<'a> {
             bedrock_addon: None,
             size_options: Default::default(),
             map_decals: false,
+            rides: None,
             signage: None,
             traffic_signals: None,
             crossings: None,
@@ -698,6 +700,7 @@ impl<'a> WorldEditor<'a> {
             bedrock_addon: None,
             size_options: Default::default(),
             map_decals: false,
+            rides: None,
             signage: None,
             traffic_signals: None,
             crossings: None,
@@ -809,6 +812,7 @@ impl<'a> WorldEditor<'a> {
             bedrock_addon: None,
             size_options: Default::default(),
             map_decals: false,
+            rides: None,
             signage: None,
             traffic_signals: None,
             crossings: None,
@@ -1727,6 +1731,27 @@ impl<'a> WorldEditor<'a> {
     /// Bedrock only: the options the staging folder is sized for.
     pub fn set_size_options(&mut self, options: crate::world_utils::WorldSizeOptions) {
         self.size_options = options;
+    }
+
+    pub(crate) fn set_rides(&mut self, rides: Arc<crate::datapack::RideMap>) {
+        self.rides = Some(rides);
+    }
+
+    pub(crate) fn rides_enabled(&self) -> bool {
+        self.rides.is_some()
+    }
+
+    /// Check the full selection, including its outline, not the current tile's halo.
+    pub(crate) fn ride_in_bounds(&self, x: i32, z: i32) -> bool {
+        self.rides
+            .as_ref()
+            .is_some_and(|map| map.area.contains(&XZPoint::new(x, z)))
+    }
+
+    pub(crate) fn add_ride(&self, kind: u8, id: u64, ride: crate::datapack::rides::Ride) {
+        if let Some(map) = &self.rides {
+            map.insert(kind, id, ride);
+        }
     }
 
     /// Enable map image decals (Java only).

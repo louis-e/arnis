@@ -305,6 +305,8 @@
   "moving_vehicles": "行驶的交通工具",
   "moving_vehicles_desc": "在你的街道、轨道、水面和机场上运行的汽车、火车、船只和飞机。",
   "pedestrians": "行人",
+  "rides": "缆车和游乐设施",
+  "rides_desc": "右键乘坐，潜行下车。 Java 1.21.4+",
   "police_chase": "警察追捕",
   "pedestrians_desc": "在人行道和步行街上行走的人们。",
   "police_chase_desc": "偷车或乱开，警察就会来追你。",

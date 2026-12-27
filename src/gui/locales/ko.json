@@ -305,6 +305,8 @@
   "moving_vehicles": "움직이는 탈것",
   "moving_vehicles_desc": "거리와 선로, 물 위, 공항을 오가는 자동차, 기차, 배, 비행기.",
   "pedestrians": "보행자",
+  "rides": "리프트 및 놀이기구",
+  "rides_desc": "우클릭으로 타고 웅크리기로 내립니다. Java 1.21.4+",
   "police_chase": "경찰 추격",
   "pedestrians_desc": "인도와 보행자 거리를 걷는 사람들.",
   "police_chase_desc": "차를 훔치거나 난폭하게 운전하면 경찰이 쫓아옵니다.",

@@ -305,6 +305,8 @@
   "moving_vehicles": "Važiuojančios transporto priemonės",
   "moving_vehicles_desc": "Automobiliai, traukiniai, laivai ir lėktuvai jūsų gatvėse, bėgiuose, vandenyse ir oro uostuose.",
   "pedestrians": "Pėstieji",
+  "rides": "Keltuvai ir atrakcionai",
+  "rides_desc": "Įlipk dešiniuoju pelės mygtuku, išlipk pritūpęs. Java 1.21.4+",
   "police_chase": "Policijos gaudynės",
   "pedestrians_desc": "Žmonės, vaikštantys jūsų šaligatviais ir pėsčiųjų gatvėmis.",
   "police_chase_desc": "Pavok automobilį ar važiuok pašėlusiai, ir policija tave vysis.",

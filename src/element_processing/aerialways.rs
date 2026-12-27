@@ -19,6 +19,9 @@ use crate::osm_parser::{ProcessedElement, ProcessedWay};
 use crate::world_editor::WorldEditor;
 use std::collections::HashMap;
 
+mod carriers;
+mod motion;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     CableCar,
@@ -117,6 +120,8 @@ struct Spec {
     terminal: Terminal,
     /// Terminal length along the line.
     terminal_len: f64,
+    /// Leave room for a moving carrier to swing round the bullwheel.
+    moving: bool,
 }
 
 fn tag<'a>(tags: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
@@ -145,6 +150,7 @@ impl Spec {
             alternate: None,
             terminal: Terminal::Open,
             terminal_len: 0.0,
+            moving: false,
         };
         match kind {
             Kind::Chair => {
@@ -297,6 +303,14 @@ impl Spec {
             Terminal::Open => self.gauge / 2.0,
             _ => 0.0,
         }
+    }
+
+    /// A rider's boots need the whole drop from the rope to the platform. This
+    /// matters particularly on a surface lift where the static bar can trail low.
+    fn passenger_clearance(&self) -> Spec {
+        let mut spec = self.clone();
+        spec.hang = spec.station_rope;
+        spec
     }
 }
 
@@ -692,7 +706,7 @@ pub fn generate_aerialway(
         generate_magic_carpet(editor, way);
         return;
     }
-    let spec = Spec::new(kind, &way.tags);
+    let mut spec = Spec::new(kind, &way.tags);
     let mut points: Vec<(f64, f64, Hint)> = Vec::new();
     let last = way.nodes.len() - 1;
     for (i, node) in way.nodes.iter().enumerate() {
@@ -731,7 +745,10 @@ pub fn generate_aerialway(
             points.reverse();
         }
     }
-    for (section, range) in sections(&points).into_iter().enumerate() {
+    let runs = sections(&points);
+    // Two sections sharing a mid-station have overlapping end buildings.
+    spec.moving = editor.rides_enabled() && runs.len() == 1;
+    for (section, range) in runs.into_iter().enumerate() {
         let id = if section == 0 {
             way.id
         } else {
@@ -773,6 +790,17 @@ fn sections(points: &[(f64, f64, Hint)]) -> Vec<std::ops::RangeInclusive<usize>>
     out
 }
 
+fn headings(sup: &[Support]) -> Vec<(f64, f64)> {
+    (0..sup.len())
+        .map(|i| {
+            let (p, n) = (i.saturating_sub(1), (i + 1).min(sup.len() - 1));
+            let (dx, dz) = (sup[n].x - sup[p].x, sup[n].z - sup[p].z);
+            let len = (dx * dx + dz * dz).sqrt().max(1e-6);
+            (dx / len, dz / len)
+        })
+        .collect()
+}
+
 fn build_section(
     editor: &mut WorldEditor,
     way: &ProcessedWay,
@@ -784,7 +812,13 @@ fn build_section(
 ) {
     let kind = spec.kind;
     let ground = |x: f64, z: f64| ground_at(editor, x, z);
-    let mut sup = plan_supports(points, &spec, &ground);
+    let extra_clearance =
+        spec.moving && matches!(kind, Kind::Chair | Kind::TBar | Kind::JBar | Kind::Platter);
+    let mut sup = if extra_clearance {
+        plan_supports(points, &spec.passenger_clearance(), &ground)
+    } else {
+        plan_supports(points, &spec, &ground)
+    };
     if sup.len() < 2 {
         return;
     }
@@ -792,15 +826,8 @@ fn build_section(
         let end = sup.len() - 1;
         sup[end].rope_y = sup[end].ground + 2.5;
     }
-    let dirs = (0..sup.len())
-        .map(|i| {
-            let (p, n) = (i.saturating_sub(1), (i + 1).min(sup.len() - 1));
-            let (dx, dz) = (sup[n].x - sup[p].x, sup[n].z - sup[p].z);
-            let len = (dx * dx + dz * dz).sqrt().max(1e-6);
-            (dx / len, dz / len)
-        })
-        .collect();
-    let line = Line {
+    let dirs = headings(&sup);
+    let mut line = Line {
         way,
         id,
         spec,
@@ -815,6 +842,16 @@ fn build_section(
         },
     };
 
+    let ride = if line.spec.moving {
+        motion::ride(editor, &mut line, building_footprints)
+    } else {
+        None
+    };
+    line.spec.moving = ride.is_some();
+    if extra_clearance && ride.is_none() {
+        line.sup = plan_supports(points, &line.spec, &ground);
+        line.dirs = headings(&line.sup);
+    }
     for i in 0..line.sup.len() {
         match line.sup[i].role {
             Role::Pylon => draw_pylon(editor, &line, i),
@@ -828,7 +865,38 @@ fn build_section(
         }
     }
     draw_ropes(editor, &line, building_footprints);
-    place_carriers(editor, &line);
+    if let Some(ride) = ride {
+        editor.add_ride(0, way.id, ride);
+    } else {
+        place_carriers(editor, &line);
+    }
+}
+
+/// Follow the same chords as the steel cable displays, including the sag between towers.
+fn span(a: [f64; 3], b: [f64; 3], sag: f64) -> impl Iterator<Item = [f64; 3]> {
+    let len = dist(a[0], a[2], b[0], b[2]);
+    let chords = (len / MAX_CHORD).ceil().max(1.0) as usize;
+    (0..=chords).map(move |c| {
+        let t = c as f64 / chords as f64;
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t - 4.0 * (sag * len) * t * (1.0 - t),
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    })
+}
+
+/// A half turn around the bullwheel from the incoming to the outgoing track.
+fn turnaround(line: &Line, i: usize, side: f64) -> impl Iterator<Item = [f64; 3]> {
+    let f = terminal_frame(line, i);
+    let r = line.spec.gauge / 2.0;
+    let wheel = bullwheel_a(&line.spec);
+    let y = line.sup[i].rope_y;
+    (0..=12).map(move |k| {
+        let ang = std::f64::consts::PI * k as f64 / 12.0;
+        let (x, z) = f.world(wheel - r * ang.sin(), side * r * ang.cos());
+        [x, y, z]
+    })
 }
 
 fn draw_ropes(editor: &mut WorldEditor, line: &Line, footprints: &CoordinateBitmap) {
@@ -841,29 +909,16 @@ fn draw_ropes(editor: &mut WorldEditor, line: &Line, footprints: &CoordinateBitm
     for &side in sides {
         for i in 0..line.sup.len() - 1 {
             let (a, b) = (line.anchor(i, side), line.anchor(i + 1, side));
-            let len = dist(a[0], a[2], b[0], b[2]);
-            let chords = (len / MAX_CHORD).ceil().max(1.0) as usize;
-            let sag = line.spec.sag * len;
-            let point = |t: f64| {
-                [
-                    a[0] + (b[0] - a[0]) * t,
-                    a[1] + (b[1] - a[1]) * t - 4.0 * sag * t * (1.0 - t),
-                    a[2] + (b[2] - a[2]) * t,
-                ]
-            };
-            for c in 0..chords {
-                let (p, q) = (
-                    point(c as f64 / chords as f64),
-                    point((c + 1) as f64 / chords as f64),
-                );
+            let mut p = a;
+            for q in span(a, b, line.spec.sag).skip(1) {
                 // A mapped station building takes the rope in through its wall.
                 let inside =
                     |r: [f64; 3]| footprints.contains(r[0].floor() as i32, r[2].floor() as i32);
-                if inside(p) && inside(q) {
-                    continue;
+                if !inside(p) || !inside(q) {
+                    seed += 1;
+                    rope(editor, p, q, seed);
                 }
-                seed += 1;
-                rope(editor, p, q, seed);
+                p = q;
             }
         }
     }
@@ -877,21 +932,11 @@ fn draw_ropes(editor: &mut WorldEditor, line: &Line, footprints: &CoordinateBitm
         if footprints.contains(sx, sz) {
             continue;
         }
-        let f = terminal_frame(line, i);
-        let r = line.spec.gauge / 2.0;
-        let wheel = bullwheel_a(&line.spec);
-        let y = s.rope_y;
-        let mut path: Vec<(f64, f64)> = vec![(line.spec.mouth(), r), (wheel, r)];
-        for k in 1..12 {
-            let ang = std::f64::consts::PI * k as f64 / 12.0;
-            path.push((wheel - r * ang.sin(), r * ang.cos()));
-        }
-        path.push((wheel, -r));
-        path.push((line.spec.mouth(), -r));
-        for w in path.windows(2) {
-            let (p, q) = (f.world(w[0].0, w[0].1), f.world(w[1].0, w[1].1));
+        let mut p = line.anchor(i, 1.0);
+        for q in turnaround(line, i, 1.0).chain([line.anchor(i, -1.0)]) {
             seed += 1;
-            rope(editor, [p.0, y, p.1], [q.0, y, q.1], seed);
+            rope(editor, p, q, seed);
+            p = q;
         }
     }
 }
@@ -912,7 +957,10 @@ fn rope(editor: &mut WorldEditor, p: [f64; 3], q: [f64; 3], seed: i64) {
 /// Where along the terminal frame the bullwheel centre sits.
 fn bullwheel_a(spec: &Spec) -> f64 {
     match spec.terminal {
-        Terminal::Housing => -(spec.terminal_len / 2.0 - spec.gauge / 2.0 - 1.5),
+        Terminal::Housing => {
+            let inset = if spec.moving { 3.5 } else { 1.5 };
+            -(spec.terminal_len / 2.0 - spec.gauge / 2.0 - inset)
+        }
         _ => 0.0,
     }
 }
@@ -1118,6 +1166,43 @@ fn draw_terminal(
             }
         }
     }
+    // Both ends of the centre aisle must be reachable on a hillside. In
+    // particular, players from the village approach from behind the lift.
+    if line.spec.moving && matches!(line.spec.terminal, Terminal::Housing | Terminal::Hall) {
+        let frame = terminal_frame(line, i);
+        let lip = line.spec.mouth()
+            + if line.spec.terminal == Terminal::Hall {
+                1.0
+            } else {
+                1.5
+            };
+        for side in [-1.0, 1.0] {
+            let back = axis_of(-side * frame.ux, -side * frame.uz);
+            let (lo, hi) = if side < 0.0 {
+                (-lip - 10.0, -lip)
+            } else {
+                (lip, lip + 10.0)
+            };
+            for (x, z, a, _) in frame.cells(lo, hi, -1.35, 1.35) {
+                if a.abs() <= lip || road_mask.contains(x, z) || footprints.contains(x, z) {
+                    continue;
+                }
+                let y = floor - (a.abs() - lip).ceil() as i32;
+                if y < ground_at(editor, x as f64, z as f64) as i32 {
+                    continue;
+                }
+                editor.register_road_surface_y(x, z, y);
+                editor.set_block_absolute(POLISHED_ANDESITE, x, y, z, None, None);
+                place(
+                    editor,
+                    stair_backed(POLISHED_ANDESITE_STAIRS, back),
+                    x,
+                    y + 1,
+                    z,
+                );
+            }
+        }
+    }
 }
 
 /// Flattens the terminal's ground to `floor` and paves it.
@@ -1155,7 +1240,7 @@ fn housing(
     let spec = &line.spec;
     let half_a = spec.terminal_len / 2.0;
     let r = spec.gauge / 2.0;
-    let half_b = r + 2.5;
+    let half_b = r + if spec.moving { 3.75 } else { 2.5 };
     platform(
         editor,
         f,
@@ -1198,6 +1283,9 @@ fn housing(
     for b in -(half_b as i32)..=(half_b as i32) {
         let (x, z) = f.cell(-half_a + 0.5, b as f64);
         for y in floor + 1..rope - 1 {
+            if spec.moving && b.abs() <= 1 && y <= floor + 3 {
+                continue;
+            }
             editor.set_block_absolute(LIGHT_GRAY_STAINED_GLASS, x, y, z, None, None);
         }
     }
@@ -1277,8 +1365,8 @@ fn housing(
         }
         editor.set_block_absolute(line.colour, x, floor + 3, z, None, None);
     }
-    // Parked carriers, one per side.
-    if let Some(carrier) = spec.carrier {
+    // Parked carriers would obstruct the circulating seats in the loading bay.
+    if let Some(carrier) = spec.carrier.filter(|_| !spec.moving) {
         for side in [1.0, -1.0] {
             let (x, z) = f.world(half_a - 3.0, side * r);
             let (fx, fz) = {
@@ -1329,11 +1417,16 @@ fn hall(
         let wall = a < -half_a + 1.0 || b.abs() > half_b - 1.0 || a > half_a - 1.0;
         if wall {
             let front = a > half_a - 1.0 && b.abs() < opening;
+            let entrance = spec.moving && a < -half_a + 1.0 && b.abs() < 1.65;
             for y in floor + 1..=roof {
-                if front && y <= rope + 1 {
+                if (front && y <= rope + 1) || (entrance && y <= floor + 3) {
                     continue;
                 }
-                let block = if y == floor + 1 {
+                let block = if entrance && y == floor + 4 {
+                    SEA_LANTERN
+                } else if spec.moving && y == floor + 5 {
+                    line.colour
+                } else if y == floor + 1 {
                     LIGHT_GRAY_CONCRETE
                 } else if (y - floor) % 5 == 3 || y == rope {
                     GLASS
@@ -1383,6 +1476,18 @@ fn open_terminal(
     let spec = &line.spec;
     let r = spec.gauge / 2.0;
     let (cx, cz) = f.cell(0.0, 0.0);
+    if spec.moving {
+        platform(
+            editor,
+            f,
+            r + 1.5,
+            r + 2.0,
+            floor,
+            POLISHED_ANDESITE,
+            road_mask,
+            footprints,
+        );
+    }
     for y in floor + 1..rope {
         editor.set_block_absolute(GRAY_CONCRETE, cx, y, cz, None, None);
     }

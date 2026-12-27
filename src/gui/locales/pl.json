@@ -305,6 +305,8 @@
   "moving_vehicles": "Jeżdżące pojazdy",
   "moving_vehicles_desc": "Samochody, pociągi, statki i samoloty na twoich ulicach, torach, wodach i lotniskach.",
   "pedestrians": "Piesi",
+  "rides": "Wyciągi i karuzele",
+  "rides_desc": "Kliknij prawym przyciskiem, aby wsiąść. Kucnij, aby wysiąść. Java 1.21.4+",
   "police_chase": "Policyjny pościg",
   "pedestrians_desc": "Ludzie spacerujący po twoich chodnikach i deptakach.",
   "police_chase_desc": "Ukradnij auto albo jeźdź jak szalony, a policja ruszy za tobą.",
