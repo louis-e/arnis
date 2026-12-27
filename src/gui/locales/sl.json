@@ -305,6 +305,8 @@
   "moving_vehicles": "Vozeča vozila",
   "moving_vehicles_desc": "Avtomobili, vlaki, ladje in letala na tvojih ulicah, tirih, vodah in letališčih.",
   "pedestrians": "Pešci",
+  "from_orbit": "Iz orbite",
+  "from_orbit_desc": "Ob prvem vstopu poleti iz vesolja do začetne točke. V spletnem načinu prenese satelitske posnetke EOX. Za enega igralca, Java 26.4.1+",
   "rides": "Žičnice in vrtiljaki",
   "rides_desc": "Desni klik za vstop, počep za izstop. Java 1.21.4+",
   "police_chase": "Policijski lov",

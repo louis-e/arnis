@@ -1425,8 +1425,11 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
                 );
             }
 
-            // For Java Edition, write the spawn point into level.dat
-            if world_format == world_editor::WorldFormat::JavaAnvil && !extending {
+            // From Orbit already placed the player at the end of its safe route.
+            if world_format == world_editor::WorldFormat::JavaAnvil
+                && !extending
+                && !(args.from_orbit && datapack::orbit::installed(&saved_path))
+            {
                 if let (Some((spawn_x, spawn_z)), Some(spawn_y)) = (java_spawn, spawn_y_for_java) {
                     if let Err(e) = world_utils::set_spawn_in_level_dat(
                         &generation_path,

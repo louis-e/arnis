@@ -26,19 +26,7 @@ static COLOR_LUT: Lazy<Vec<Option<Rgb<u8>>>> = Lazy::new(build_color_lut);
 
 fn build_color_lut() -> Vec<Option<Rgb<u8>>> {
     (0..COLOR_LUT_LIMIT)
-        .map(|id| {
-            let block = Block::from_raw_id(id);
-            let name = block.try_name()?;
-            if is_transparent_block(name) {
-                return None;
-            }
-            Some(
-                BLOCK_COLORS
-                    .get(name)
-                    .copied()
-                    .unwrap_or_else(|| get_fallback_color(name)),
-            )
-        })
+        .map(|id| surface_color(Block::from_raw_id(id).try_name()?))
         .collect()
 }
 
@@ -48,7 +36,11 @@ fn lut_color(block: Block) -> Option<Rgb<u8>> {
         return *color;
     }
 
-    let name = block.try_name()?;
+    surface_color(block.try_name()?)
+}
+
+/// Map colour for a name from a saved chunk palette (without the namespace).
+pub(crate) fn surface_color(name: &str) -> Option<Rgb<u8>> {
     if is_transparent_block(name) {
         return None;
     }

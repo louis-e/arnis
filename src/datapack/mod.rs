@@ -11,6 +11,7 @@
 mod dialogs;
 pub mod disasters;
 pub mod discoveries;
+pub(crate) mod orbit;
 mod resources;
 pub(crate) mod rides;
 

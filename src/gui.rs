@@ -2539,6 +2539,7 @@ fn piece_argv(args: &Args, world_path: &Path, flags: &[String]) -> Vec<std::ffi:
         ("--police-chase", args.police_chase),
         ("--pedestrians", args.pedestrians),
         ("--rides", args.rides),
+        ("--from-orbit", args.from_orbit),
     ];
     values.extend(switches.iter().filter(|f| f.1).map(|f| f.0.to_string()));
     // Only when on, so a job started before the setting resumes without a changed one.
@@ -2990,6 +2991,7 @@ fn gui_start_generation(
     police_chase: bool,
     pedestrians: bool,
     rides: bool,
+    from_orbit: bool,
     body_gravity: bool,
     one_world: bool,
     one_world_name: String,
@@ -3456,6 +3458,7 @@ fn gui_start_generation(
                 police_chase: police_chase && moving_vehicles,
                 pedestrians,
                 rides,
+                from_orbit: from_orbit && !existing_java && !one_world && celestial_body.is_earth(),
                 live: Default::default(),
                 progress: None,
                 no_update_check: false,
@@ -3484,6 +3487,7 @@ fn gui_start_generation(
             if !args.mc_version.item_models() {
                 args.police_chase = false;
                 args.rides = false;
+                args.from_orbit = false;
             }
             if !args.mc_version.macros() {
                 args.moving_vehicles = false;
@@ -3629,6 +3633,9 @@ fn gui_start_generation(
             if let Some(turned) = &turned_area {
                 bbox = turned.data_bbox;
                 args.bbox = Some(turned.data_bbox);
+            }
+            if args.from_orbit {
+                (args.spawn_lat, args.spawn_lng) = spawn_point.unzip();
             }
             let args = args;
 

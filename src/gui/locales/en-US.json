@@ -305,6 +305,8 @@
   "moving_vehicles": "Moving Vehicles",
   "moving_vehicles_desc": "Cars, trains, ships and aircraft that run your streets, tracks, water and airports.",
   "pedestrians": "Pedestrians",
+  "from_orbit": "From Orbit",
+  "from_orbit_desc": "Fly from Earth to spawn on first join. Requests satellite imagery from EOX unless offline. Single-player Java 26.4.1+",
   "rides": "Lifts & rides",
   "rides_desc": "Right-click a lift or fairground seat to ride. Sneak to get off. Java 1.21.4+",
   "police_chase": "Police Chase",

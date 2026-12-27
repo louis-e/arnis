@@ -305,6 +305,8 @@
   "moving_vehicles": "Važiuojančios transporto priemonės",
   "moving_vehicles_desc": "Automobiliai, traukiniai, laivai ir lėktuvai jūsų gatvėse, bėgiuose, vandenyse ir oro uostuose.",
   "pedestrians": "Pėstieji",
+  "from_orbit": "Iš orbitos",
+  "from_orbit_desc": "Pirmą kartą prisijungę skriskite iš kosmoso į atsiradimo vietą. Prisijungus prie interneto palydoviniai vaizdai gaunami iš EOX. Vienam žaidėjui, Java 26.4.1+",
   "rides": "Keltuvai ir atrakcionai",
   "rides_desc": "Įlipk dešiniuoju pelės mygtuku, išlipk pritūpęs. Java 1.21.4+",
   "police_chase": "Policijos gaudynės",

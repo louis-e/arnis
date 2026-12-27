@@ -305,6 +305,8 @@
   "moving_vehicles": "Fahrende Fahrzeuge",
   "moving_vehicles_desc": "Autos, Bahnen, Schiffe und Flugzeuge auf deinen Straßen, Gleisen, Gewässern und Flughäfen.",
   "pedestrians": "Fußgänger",
+  "from_orbit": "Aus dem Orbit",
+  "from_orbit_desc": "Beim ersten Betreten aus dem All zum Startpunkt fliegen. Lädt online Satellitenbilder von EOX. Java 26.4.1+ im Einzelspieler",
   "rides": "Lifte & Fahrgeschäfte",
   "rides_desc": "Mit Rechtsklick einsteigen, mit Schleichen aussteigen. Java 1.21.4+",
   "police_chase": "Verfolgungsjagd",

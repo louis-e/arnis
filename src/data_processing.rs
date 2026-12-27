@@ -4079,6 +4079,26 @@ pub fn generate_world_with_options(
         }
     }
 
+    if args.from_orbit
+        && world_format == WorldFormat::JavaAnvil
+        && !args.one_world
+        && args.body.is_earth()
+        && java_version.item_models()
+    {
+        println!("Preparing the flight from orbit...");
+        let marker = options.spawn_point.filter(|_| args.spawn_lat.is_some());
+        if let Err(e) =
+            crate::datapack::orbit::install(&output_path, args, &llbbox, &xzbbox, &ground, marker)
+        {
+            eprintln!("Warning: Could not add the flight from orbit: {e}");
+            #[cfg(feature = "gui")]
+            send_log(
+                LogLevel::Warning,
+                &format!("Could not add the flight from orbit: {e}"),
+            );
+        }
+    }
+
     if reveals_on_its_own(&output_path, world_format) {
         if let Some(path_str) = output_path.to_str() {
             emit_show_in_folder(path_str);

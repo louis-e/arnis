@@ -305,6 +305,8 @@
   "moving_vehicles": "Braucoši transportlīdzekļi",
   "moving_vehicles_desc": "Automašīnas, vilcieni, kuģi un lidmašīnas uz tavām ielām, sliedēm, ūdeņiem un lidostās.",
   "pedestrians": "Gājēji",
+  "from_orbit": "No orbītas",
+  "from_orbit_desc": "Pirmajā reizē lido no kosmosa uz sākuma vietu. Tiešsaistē lejupielādē satelītattēlus no EOX. Vienam spēlētājam, Java 26.4.1+",
   "rides": "Pacēlāji un atrakcijas",
   "rides_desc": "Labais peles klikšķis, lai iekāptu. Pietupies, lai izkāptu. Java 1.21.4+",
   "police_chase": "Policijas pakaļdzīšanās",

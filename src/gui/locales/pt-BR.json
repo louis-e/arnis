@@ -305,6 +305,8 @@
   "moving_vehicles": "Veículos em movimento",
   "moving_vehicles_desc": "Carros, trens, navios e aviões que percorrem suas ruas, trilhos, águas e aeroportos.",
   "pedestrians": "Pedestres",
+  "from_orbit": "Da órbita",
+  "from_orbit_desc": "Voe do espaço até o ponto de surgimento ao entrar pela primeira vez. Baixa imagens de satélite da EOX no modo online. Um jogador, Java 26.4.1+",
   "rides": "Teleféricos e atrações",
   "rides_desc": "Clique com o botão direito para embarcar e agache-se para sair. Java 1.21.4+",
   "police_chase": "Perseguição policial",

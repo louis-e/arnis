@@ -305,6 +305,8 @@
   "moving_vehicles": "Mozgó járművek",
   "moving_vehicles_desc": "Autók, vonatok, hajók és repülőgépek az utcáidon, síneiden, vizeiden és repülőtereiden.",
   "pedestrians": "Gyalogosok",
+  "from_orbit": "Föld körüli pályáról",
+  "from_orbit_desc": "Az első belépéskor repülj az űrből a kezdőpontra. Online módban az EOX műholdképeit használja. Egyjátékos mód, Java 26.4.1+",
   "rides": "Felvonók és körhinták",
   "rides_desc": "Jobb kattintással szállhatsz fel, guggolással szállhatsz le. Java 1.21.4+",
   "police_chase": "Rendőrségi üldözés",

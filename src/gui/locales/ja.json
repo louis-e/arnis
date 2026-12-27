@@ -305,6 +305,8 @@
   "moving_vehicles": "走る乗り物",
   "moving_vehicles_desc": "道路や線路、水上、空港を行き交う車、列車、船、飛行機。",
   "pedestrians": "歩行者",
+  "from_orbit": "軌道上から",
+  "from_orbit_desc": "初回参加時に宇宙からスポーン地点まで降下します。オンライン時は EOX から衛星画像を取得します。Java 26.4.1 以降のシングルプレイ",
   "rides": "リフトと遊園地の乗り物",
   "rides_desc": "右クリックで乗り、スニークで降ります。 Java 1.21.4+",
   "police_chase": "ポリスチェイス",

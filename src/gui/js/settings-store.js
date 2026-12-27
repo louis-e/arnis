@@ -65,6 +65,7 @@ const SETTINGS = [
   { id: 'moving-cars-toggle', kind: 'checkbox', store: OWN },
   { id: 'pedestrians-toggle', kind: 'checkbox', store: OWN },
   { id: 'rides-toggle', kind: 'checkbox', store: OWN },
+  { id: 'from-orbit-toggle', kind: 'checkbox', store: OWN },
   { id: 'police-chase-toggle', kind: 'checkbox', store: OWN },
   { id: 'zombie-outbreak-toggle', kind: 'checkbox', store: OWN },
   { id: 'disasters-toggle', kind: 'checkbox', store: OWN },
