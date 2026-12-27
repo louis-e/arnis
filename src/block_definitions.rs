@@ -2114,14 +2114,9 @@ pub static TOWER_WINDOW_OPTIONS: [Block; 5] = [
     CYAN_STAINED_GLASS,
 ];
 
-// Religious window options (stained glass).
-pub static RELIGIOUS_WINDOW_OPTIONS: [Block; 5] = [
-    BLUE_STAINED_GLASS,
-    CYAN_STAINED_GLASS,
-    LIGHT_BLUE_STAINED_GLASS,
-    BROWN_STAINED_GLASS,
-    WHITE_STAINED_GLASS,
-];
+// Religious window options: leaded glass is dark from outside.
+pub static RELIGIOUS_WINDOW_OPTIONS: [Block; 3] =
+    [GRAY_STAINED_GLASS, BLACK_STAINED_GLASS, BROWN_STAINED_GLASS];
 
 // Farm window options, plain glazing since barns don't get tinted variety.
 pub static FARM_WINDOW_OPTIONS: [Block; 3] = [GLASS, WHITE_STAINED_GLASS, LIGHT_GRAY_STAINED_GLASS];

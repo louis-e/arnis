@@ -346,6 +346,13 @@ pub(crate) fn all_building_palette_blocks() -> Vec<Block> {
         .collect()
 }
 
+/// The blocks a mapped wall colour can turn into.
+#[cfg(test)]
+pub(crate) fn wall_palette_blocks() -> Vec<Block> {
+    let walls = PALETTE.iter().filter(|(_, _, f)| f & USE_WALL != 0);
+    walls.map(|&(_, b, _)| b).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
