@@ -5,6 +5,9 @@ mod index;
 mod placement;
 pub(super) mod stl;
 
+#[cfg(test)]
+pub(crate) use placement::tests::prescan_stubbed;
+
 pub use index::PERMISSIVE_ATTRIBUTIONS;
 pub use placement::{place_wikidata_models, prescan, PrescanResult};
 

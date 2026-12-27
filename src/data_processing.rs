@@ -2535,7 +2535,7 @@ pub fn generate_world_with_options(
                 .collect()
         };
         if let Some(p) = models_3d_pipeline.as_ref() {
-            p.place(editor, args, &pick(0, model_count));
+            p.place(editor, &pick(0, model_count));
         }
         crate::structures::plane::place_plane_models(
             editor,

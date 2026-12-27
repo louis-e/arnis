@@ -18,7 +18,7 @@ fn is_glass_sentinel(c: [f32; 3]) -> bool {
         && (c[2] - GLASS_SENTINEL[2]).abs() < GLASS_SENTINEL_TOL
 }
 
-/// Composed vertex transform: intrinsic glTF/3DMR step, then world placement step.
+/// Composed vertex transform: intrinsic model step, then world placement step.
 #[derive(Clone, Copy, Debug)]
 pub struct WorldTransform {
     intrinsic_scale: f32,
@@ -491,28 +491,6 @@ impl Work {
     pub(crate) fn left(&self) -> u64 {
         self.left.get()
     }
-}
-
-/// The budget for a .glb of the other sources placed by `transform` at `scale`: by the length of what its triangles draw.
-pub fn work_as_placed(
-    glb_bytes: &[u8],
-    transform: &WorldTransform,
-    scale: f32,
-) -> Result<Work, String> {
-    let (transform, _) = transform.framed();
-    let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-    for t in glb_triangles(glb_bytes, &Work::new())? {
-        let t = t.map(|p| transform.apply(p));
-        if drawable(&t[0], &t[1], &t[2]) {
-            for p in t {
-                for i in 0..3 {
-                    (min[i], max[i]) = (min[i].min(p[i]), max[i].max(p[i]));
-                }
-            }
-        }
-    }
-    let longest = (0..3).map(|i| max[i] - min[i]).fold(0.0, f32::max);
-    Ok(Work::for_span(longest, scale))
 }
 
 /// A conversion run so that whatever a model's file does to it, the run goes on without the model.
@@ -1677,34 +1655,6 @@ mod tests {
         for none in [f32::NAN, f32::INFINITY] {
             assert_eq!(Work::for_span(none, 1.0).left(), WORK);
         }
-        // A corner no triangle uses does not lengthen the model.
-        let stray = {
-            let corners: [[f32; 3]; 4] = [[0.0; 3], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [1.0e30; 3]];
-            let mut bin: Vec<u8> = corners
-                .iter()
-                .flatten()
-                .flat_map(|v| v.to_le_bytes())
-                .collect();
-            bin.extend([0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()));
-            let doc = serde_json::json!({"asset": {"version": "2.0"}, "scene": 0,
-                "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
-                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
-                "buffers": [{"byteLength": bin.len()}],
-                "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 48},
-                    {"buffer": 0, "byteOffset": 48, "byteLength": 12}],
-                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
-                    "min": [0, 0, 0], "max": [1e30, 1e30, 1e30]},
-                    {"bufferView": 1, "componentType": 5125, "count": 3, "type": "SCALAR"}]});
-            pack(doc, &bin)
-        };
-        assert_eq!(glb_model_bbox(&stray, &Work::new()).unwrap().1[0], 1.0e30);
-        let budget = work_as_placed(&stray, &make_identity(), 1.0).unwrap();
-        assert_eq!(budget.left(), WORK);
-        let enlarged = WorldTransform::new(0.0, 256.0, [0.0; 3], 1.0, 0.0, 0.0, 0.0, 0.0);
-        assert_eq!(
-            work_as_placed(&stray, &enlarged, 1.0).unwrap().left(),
-            16 * WORK
-        );
     }
 
     #[test]
@@ -2231,8 +2181,8 @@ mod tests {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
         };
-        // The same conversion in a world four times as large: a 3DMR model by its record, a
-        // solid at its largest size, any other as it is; whether it is the same within its budget.
+        // The same conversion in a world four times as large: a solid at its
+        // largest size, any other as it is; whether it is the same within its budget.
         let enlarged = |path: &std::path::Path| -> (usize, bool) {
             let bytes = std::fs::read(path).unwrap();
             if !bytes.starts_with(b"glTF") {
@@ -2248,23 +2198,8 @@ mod tests {
                     .is_ok_and(|v| v.len() == all.len());
                 return (all.len(), same);
             }
-            let info = std::fs::read(path.with_extension("json")).ok();
-            let info = info.and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
-            let (at, within) = match &info {
-                Some(info) => {
-                    let id = info["id"].as_u64().unwrap_or(0);
-                    let (fit, yaw) = crate::models_3d::three_dmr::extra_fit(id);
-                    let scale = info["scale"].as_f64().unwrap_or(1.0) * fit;
-                    let turn = info["rotation"].as_f64().unwrap_or(0.0);
-                    let moved = [0, 1, 2].map(|i| info["translation"][i].as_f64().unwrap_or(0.0));
-                    let at = WorldTransform::new(turn, scale, moved, 4.0, yaw, 0.0, 0.0, 0.0);
-                    (at, work_as_placed(&bytes, &at, 4.0).unwrap())
-                }
-                None => {
-                    let at = WorldTransform::new(0.0, 1.0, [0.0; 3], 4.0, 0.0, 0.0, 0.0, 0.0);
-                    (at, Work::at_scale(4.0))
-                }
-            };
+            let at = WorldTransform::new(0.0, 1.0, [0.0; 3], 4.0, 0.0, 0.0, 0.0, 0.0);
+            let within = Work::at_scale(4.0);
             let all = voxelize_glb_materials(&bytes, at, &free()).map(|v| v.0);
             let same = voxelize_glb_materials(&bytes, at, &within).map(|v| v.0) == all;
             (all.as_ref().map_or(0, Vec::len), same && all.is_ok())
@@ -2298,25 +2233,7 @@ mod tests {
                     );
                     return (spent(&w), line, file, all.len() * 64);
                 }
-                // A 3DMR model lies beside its record and is placed by it; any other as it is.
-                let info = std::fs::read(path.with_extension("json")).ok();
-                let info = info.and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
-                let (at, placed) = match &info {
-                    Some(info) => {
-                        let id = info["id"].as_u64().unwrap_or(0);
-                        let (fit, yaw) = crate::models_3d::three_dmr::extra_fit(id);
-                        let scale = info["scale"].as_f64().unwrap_or(1.0) * fit;
-                        let turn = info["rotation"].as_f64().unwrap_or(0.0);
-                        let moved = [0, 1, 2].map(|i| info["translation"][i].as_f64().unwrap_or(0.0));
-                        let at = WorldTransform::new(turn, scale, moved, 1.0, yaw, 0.0, 0.0, 0.0);
-                        (at, format!(" placed at {scale}"))
-                    }
-                    None => (make_identity(), String::new()),
-                };
-                let budget = || match &info {
-                    Some(_) => work_as_placed(&bytes, &at, 1.0).unwrap(),
-                    None => Work::new(),
-                };
+                let at = make_identity();
                 let w = free();
                 let tris = glb_triangles(&bytes, &w).unwrap();
                 let read = spent(&w);
@@ -2340,13 +2257,13 @@ mod tests {
                 let painted = voxelize_glb_paint(&bytes, at, &free());
                 let painted = painted.unwrap_or_default().into_iter();
                 let blocks = digest(painted.map(|v| format!("{v:?}")).collect());
-                let within = budget();
+                let within = Work::new();
                 let same = glb_triangles(&bytes, &within).is_ok()
                     && glb_model_bbox(&bytes, &within).is_ok() == all.is_ok()
                     && voxelize_glb_materials(&bytes, at, &within).map(|v| v.0) == all
                     && all.is_ok();
                 let line = format!(
-                    "{name}{placed}: {} steps ({read} to read, {converting} to convert), {} triangles, cells {charged} charged {stepped} stepped, \
+                    "{name}: {} steps ({read} to read, {converting} to convert), {} triangles, cells {charged} charged {stepped} stepped, \
                      {} blocks {blocks}, document {} bytes, {took:?}, within the budget and the same: {same}",
                     spent(&w),
                     tris.len(),

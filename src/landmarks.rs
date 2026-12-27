@@ -844,7 +844,7 @@ const LANDMARKS: &[Landmark] = &[
     Landmark {
         name: "Eiffel Tower",
         qid: "Q243",
-        // The tower way, which also carries the 3DMR model, and its mapped pillars, floors and parts.
+        // The tower way and its mapped pillars, floors and parts.
         osm_ids: &[
             ("way", 5_013_364),
             ("way", 69_034_127),
