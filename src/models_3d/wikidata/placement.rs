@@ -1188,11 +1188,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_turned_landmark_keeps_its_neighbours() {
+    fn a_turned_landmark_keeps_its_neighbours_and_the_road_under_it() {
         use crate::models_3d::footprint::tests::{around_turned, ring, TURNED};
         let mut elements = around_turned();
         let tags = [("wikidata", "Q35525"), ("building", "yes")];
         elements.push(ring(1, &TURNED, &tags));
+        let road = [(45, 45), (55, 45), (55, 55)];
+        elements.push(ring(9, &road, &[("highway", "service")]));
         let result = prescan_stubbed(&elements, &HashSet::new());
         assert_eq!(result.placement_count(), 1);
         let hidden = [("way", 1), ("way", 2), ("way", 3), ("way", 4)];

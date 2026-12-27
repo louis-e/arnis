@@ -382,6 +382,13 @@ fn retired_archetype_cache_root() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("./.arnis_custom_cache"))
 }
 
+/// Where the models of a retired source were cached; listed for the same reason.
+fn retired_models_cache_root() -> std::path::PathBuf {
+    crate::elevation::cache::user_cache_dir()
+        .map(|d| d.join("arnis/3dmr"))
+        .unwrap_or_else(|| std::path::PathBuf::from("./.arnis_3dmr_cache"))
+}
+
 /// Every root the 3D model fetchers cache into, for the settings panel's size
 /// readout.
 pub fn model_cache_roots() -> Vec<std::path::PathBuf> {
@@ -390,6 +397,7 @@ pub fn model_cache_roots() -> Vec<std::path::PathBuf> {
         catalogue::cache_root(),
         entries::cache_root(),
         retired_archetype_cache_root(),
+        retired_models_cache_root(),
     ]
 }
 
@@ -399,6 +407,7 @@ pub fn clear_model_caches() -> CacheClearStats {
         .combined(clear_cache_dir(&catalogue::cache_root()))
         .combined(clear_cache_dir(&entries::cache_root()))
         .combined(clear_cache_dir(&retired_archetype_cache_root()))
+        .combined(clear_cache_dir(&retired_models_cache_root()))
 }
 
 #[cfg(test)]
