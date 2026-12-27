@@ -454,6 +454,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn moving_or_reordering_the_same_map_changes_nothing() {
+        let marks = |dx: i32, dz: i32, turned: bool| {
+            let mut map: Vec<_> = (0..60)
+                .map(|i| {
+                    let levels = (3 + i * 7 % 4).to_string();
+                    let tags = [("building", "apartments"), ("building:levels", &levels)];
+                    let tags = if i % 3 == 0 { &tags[..1] } else { &tags[..] };
+                    let (x, z) = (17 * (i % 10), 23 * (i / 10));
+                    lot(i as u64, 400 + x + dx, 400 + z + dz, (14, 12), tags)
+                })
+                .collect();
+            if turned {
+                map.reverse();
+            }
+            mark(&mut map, 1.0, false);
+            let mut marks: Vec<_> = map
+                .iter()
+                .map(|e| (e.id(), e.tags().get(TAG).cloned()))
+                .collect();
+            marks.sort();
+            marks
+        };
+        let want = marks(0, 0, false);
+        assert!(want.iter().filter(|(_, m)| m.is_some()).count() == 20);
+        for (dx, dz, turned) in [(37, 0, false), (-81, 113, false), (250, -199, true)] {
+            assert_eq!(marks(dx, dz, turned), want, "{dx} {dz}");
+        }
+    }
+
     // Another kind, a warehouse or a block nine times as big says nothing of a home's storeys.
     #[test]
     fn only_like_buildings_count() {
