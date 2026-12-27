@@ -42,7 +42,36 @@ pub const ALL: [Airframe; 5] = [
     Airframe::Wide,
 ];
 
+/// Pilot controls shared between the Java pack and Bedrock script. Quicker acceleration
+/// and lower rotation speeds than the timetable give a player room to take off and
+/// turn back within a generated area, including at a small airfield.
+#[derive(Clone, Copy, Debug)]
+pub struct Handling {
+    pub takeoff_mps: f64,
+    pub max_mps: f64,
+    pub accel_mps2: f64,
+    pub brake_mps2: f64,
+    pub turn_dps: f64,
+}
+
 impl Airframe {
+    pub fn handling(self) -> Handling {
+        let (takeoff_mps, max_mps, accel_mps2, brake_mps2, turn_dps) = match self {
+            Airframe::Light => (16.0, 32.0, 4.0, 8.0, 24.0),
+            Airframe::Bizjet => (24.0, 46.0, 5.0, 9.0, 20.0),
+            Airframe::Regional => (26.0, 42.0, 4.0, 8.0, 18.0),
+            Airframe::Narrow => (32.0, 50.0, 4.5, 8.0, 15.0),
+            Airframe::Wide => (36.0, 54.0, 4.0, 7.0, 12.0),
+        };
+        Handling {
+            takeoff_mps,
+            max_mps,
+            accel_mps2,
+            brake_mps2,
+            turn_dps,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Airframe::Light => "light",
@@ -88,7 +117,6 @@ impl Airframe {
     }
 
     /// Whether its wheels fold away in flight.
-    #[cfg(test)]
     pub fn retracts(self) -> bool {
         self != Airframe::Light
     }

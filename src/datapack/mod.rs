@@ -154,6 +154,31 @@ const TRAINS: &[(&str, &[u8])] = static_files![
     "data/arnis/function/trains/gone_at.mcfunction",
     "data/arnis/function/trains/sweep.mcfunction",
     "data/arnis/function/trains/board.mcfunction",
+    "data/arnis/function/trains/board_plane.mcfunction",
+    "data/arnis/function/trains/park.mcfunction",
+    "data/arnis/function/trains/return.mcfunction",
+    "data/arnis/tags/block/airspace.json",
+    "data/arnis/function/trains/flight/bank.mcfunction",
+    "data/arnis/function/trains/flight/blocked.mcfunction",
+    "data/arnis/function/trains/flight/check.mcfunction",
+    "data/arnis/function/trains/flight/clear.mcfunction",
+    "data/arnis/function/trains/flight/find.mcfunction",
+    "data/arnis/function/trains/flight/fly.mcfunction",
+    "data/arnis/function/trains/flight/hud.mcfunction",
+    "data/arnis/function/trains/flight/leave.mcfunction",
+    "data/arnis/function/trains/flight/load.mcfunction",
+    "data/arnis/function/trains/flight/move.mcfunction",
+    "data/arnis/function/trains/flight/parachute.mcfunction",
+    "data/arnis/function/trains/flight/pilot.mcfunction",
+    "data/arnis/function/trains/flight/place.mcfunction",
+    "data/arnis/function/trains/flight/power.mcfunction",
+    "data/arnis/function/trains/flight/roll.mcfunction",
+    "data/arnis/function/trains/flight/seat.mcfunction",
+    "data/arnis/function/trains/flight/start.mcfunction",
+    "data/arnis/function/trains/flight/steer.mcfunction",
+    "data/arnis/function/trains/flight/step.mcfunction",
+    "data/arnis/function/trains/flight/tick.mcfunction",
+    "data/arnis/function/trains/flight/touch.mcfunction",
     "data/arnis/function/trains/air.mcfunction",
     "data/arnis/function/trains/air_at.mcfunction",
     "data/arnis/function/trains/air_put.mcfunction",
@@ -230,6 +255,7 @@ const WALK: &[(&str, &[u8])] = static_files![
     "data/arnis/function/walk/turn_back_to.mcfunction",
     "data/arnis/function/walk/wear.mcfunction",
     "ov88/data/arnis/function/walk/body.mcfunction",
+    "ov88/data/arnis/function/walk/dress.mcfunction",
 ];
 
 const OUTBREAK: &[(&str, &[u8])] = static_files![
@@ -896,6 +922,15 @@ fn current_files(ctx: &PackContext) -> Vec<(String, Vec<u8>)> {
         );
     }
     if ex.trains {
+        // The cockpit shares the wheel's input predicates. These get resolved
+        // when functions load, even for an airport without road traffic.
+        if !ex.cars {
+            out.extend(
+                crate::element_processing::driving::predicates()
+                    .into_iter()
+                    .map(|(path, text)| (path, text.into_bytes())),
+            );
+        }
         out.extend(
             ctx.train_functions
                 .iter()
@@ -1392,6 +1427,51 @@ mod tests {
                 let text = String::from_utf8(bytes).unwrap();
                 assert!(text.contains(r#""Kreuzberg \"Süd\"""#), "{text}");
             }
+        }
+    }
+
+    #[test]
+    fn a_train_pack_without_cars_or_planes_still_resolves_its_cockpit_inputs() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::trains::TrainNetwork;
+        let world = XZBBox::rect_from_min_max(-50, -80, 110, 150).unwrap();
+        let mut c = ctx(Extras {
+            trains: true,
+            ..Extras::default()
+        });
+        c.train_functions =
+            TrainNetwork::build(&[], 1.0, &world, &|_| true).pack_functions(|_, _, _| None);
+        c.legacy = Some(Legacy {
+            version: crate::java_version::JavaVersion::V1_21_1,
+            numbers: Default::default(),
+            car_numbers: None,
+        });
+        let files = files(&c);
+        let get = |path: &str| {
+            files
+                .iter()
+                .find(|(p, _)| p == path)
+                .map(|(_, b)| String::from_utf8_lossy(b))
+        };
+        assert!(!get("data/arnis/function/trains/network.mcfunction")
+            .unwrap()
+            .contains("#planes"));
+        assert!(!get("data/arnis/function/trains/flight/tick.mcfunction")
+            .unwrap()
+            .contains("function arnis:"));
+        for path in [
+            "data/arnis/predicate/wheel/forward.json",
+            "data/arnis/function/trains/flight/pilot.mcfunction",
+        ] {
+            assert!(get(path).is_none());
+            assert!(get(&format!("ov57/{path}")).is_some());
+            assert!(get(&format!("ov61/{path}")).is_some());
+        }
+        for (overlay, field) in [("", "condition"), ("ov121/", "type")] {
+            let path = format!("{overlay}data/arnis/predicate/flight/inside.json");
+            let check: Value = serde_json::from_str(&get(&path).unwrap()).unwrap();
+            assert_eq!(check[field], "minecraft:location_check");
+            assert_eq!(check["predicate"]["position"]["z"]["min"], -80);
         }
     }
 

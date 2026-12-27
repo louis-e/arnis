@@ -490,6 +490,8 @@ pub fn door_functions(key: &str, doors: &Doors, size: f64) -> (String, String) {
         + 12.0;
     let seat = (doors.eye * size - RIDER_EYE_OVER_SEAT).max(0.0) as f32;
     let deck = if doors.deck { ",\"arnis.tdeck\"" } else { "" };
+    let plane = key.starts_with("p_");
+    let cabin = if plane { ",\"arnis.cabin\"" } else { "" };
     let mut keep = format!(
         "$execute unless entity @e[type=interaction,tag=arnis.ts$(c),distance=..{reach:.1}] run function arnis:trains/door_new/{key} {{c:$(c)}}\n\
          $scoreboard players operation @e[tag=arnis.ts$(c),distance=..{reach:.1}] arnis.te = #now arnis.train\n"
@@ -504,11 +506,17 @@ pub fn door_functions(key: &str, doors: &Doors, size: f64) -> (String, String) {
         );
         let _ = writeln!(
             make,
-            "$summon interaction ^ ^ ^{at:.2} {{Tags:[\"arnis.tp\",\"arnis.ts$(c)\",\"arnis.td{i}\"{deck}],width:{:.2}f,height:{:.2}f}}\n\
-             $summon block_display ^ ^{seat:.2} ^{at:.2} {{Tags:[\"arnis.tp\",\"arnis.ts$(c)\",\"arnis.td{i}\",\"arnis.seat\"{deck}],teleport_duration:2}}",
+            "$summon interaction ^ ^ ^{at:.2} {{Tags:[\"arnis.tp\",\"arnis.ts$(c)\",\"arnis.td{i}\"{deck}{cabin}],width:{:.2}f,height:{:.2}f}}\n\
+             $summon block_display ^ ^{seat:.2} ^{at:.2} {{Tags:[\"arnis.tp\",\"arnis.ts$(c)\",\"arnis.td{i}\",\"arnis.seat\"{deck}{cabin}],teleport_duration:2}}",
             doors.width * k,
             doors.height * k,
         );
+        if plane {
+            let _ = writeln!(
+                make,
+                "$scoreboard players set @e[type=interaction,tag=arnis.ts$(c),tag=arnis.td{i},distance=..{reach:.1}] arnis.tseat {i}"
+            );
+        }
     }
     for (j, v) in doors.view.iter().enumerate() {
         let at = v * k;
@@ -528,6 +536,12 @@ pub fn door_functions(key: &str, doors: &Doors, size: f64) -> (String, String) {
         make,
         "$scoreboard players set @e[type=interaction,tag=arnis.ts$(c),distance=..{reach:.1}] arnis.tw $(c)"
     );
+    if plane {
+        let _ = writeln!(
+            make,
+            "$scoreboard players set @e[type=block_display,tag=arnis.ts$(c),tag=arnis.td0,distance=..{reach:.1}] arnis.tw $(c)"
+        );
+    }
     (keep, make)
 }
 

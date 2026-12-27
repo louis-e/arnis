@@ -18,17 +18,22 @@ const HANDBRAKE: f64 = 9.0;
 /// What tyres and air take off a rolling car, in metres a second squared: the air at top speed.
 const ROLLING: f64 = 0.3;
 const AIR_AT_TOP: f64 = 0.7;
-/// How hard tyres grip sideways before the car would slide, in metres a second squared.
+/// Lateral grip, in metres a second squared. A car can corner harder than a bus or truck.
+/// The chase keeps its own steering rate and the grip it plans its route with.
 const GRIP: f64 = 8.0;
-/// Hundredths of full lock the wheel turns a tick while held, and back while let go.
-const STEER_RATE: i32 = 8;
-const STEER_BACK: i32 = 12;
+const CAR_GRIP: f64 = 10.0;
+/// Hundredths of full lock per tick. Steering unwinds faster than it winds on. When the
+/// driver switches direction, both happen in the same tick, with no pause at centre.
+const STEER_RATE: i32 = 16;
+const STEER_BACK: i32 = 24;
 /// The handbrake swings the tail out above this speed, in metres a second.
 const SLIDE_MPS: f64 = 4.0;
 /// A wall knocks above this speed, in metres a second.
 const KNOCK_MPS: f64 = 2.0;
 /// Above this speed, in ten-thousandths of a block a tick, the way is checked half way too.
 const SWEEP_FROM: i32 = 4000;
+/// Keep successive bumper probes less than a block apart even at the largest world scale.
+const SWEEP_STEP: i32 = 9500;
 /// Up a step, in thousandths of a block a tick, and gravity in thousandths a tick squared.
 const CLIMB: i32 = 250;
 const GRAVITY: i32 = 80;
@@ -65,11 +70,12 @@ const KEYS: [(&str, &str); 6] = [
     ("sprint", "kh"),
 ];
 
-/// A kind of car as driving needs it: its name, and its length and width in metres at 1:1.
+/// A kind of car as driving needs it, with dimensions and turning radius in metres at 1:1.
 pub struct Body {
     pub name: &'static str,
     pub length: f64,
     pub width: f64,
+    pub radius: f64,
 }
 
 /// Every file driving adds to the pack, as (path, text), for cars of `kinds` built `size`
@@ -105,7 +111,7 @@ fn accel(mps2: f64, scale: f64) -> i32 {
 /// its speed. All `size` blocks to the metre.
 pub(crate) fn geometry(body: &Body, size: f64) -> String {
     let axle = 0.3 * body.length * size;
-    let radius = (1.2 * body.length).max(4.5) * size;
+    let radius = body.radius * size;
     format!(
         "{{l:{:.3}d,w:{:.3}d,a:{axle:.3}d,b:{},t:{}}}",
         body.length / 2.0 * size * PROBE_ALONG,
@@ -143,6 +149,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
              scoreboard players set #w_roll arnis.car {roll}\n\
              scoreboard players set #w_air arnis.car {air}\n\
              scoreboard players set #w_grip arnis.car {grip}\n\
+             scoreboard players set #w_car_grip arnis.car {car_grip}\n\
              scoreboard players set #w_slide arnis.car {slide}\n\
              scoreboard players set #w_knock arnis.car {knock}\n\
              scoreboard players set #w_sweep arnis.car {SWEEP_FROM}\n\
@@ -168,6 +175,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
             roll = accel(ROLLING, scale),
             air = (i64::from(top) * i64::from(top) / i64::from(accel(AIR_AT_TOP, scale))).max(1),
             grip = (GRIP * scale / 400.0 * SPEED_UNIT * CDEG).round() as i64,
+            car_grip = (CAR_GRIP * scale / 400.0 * SPEED_UNIT * CDEG).round() as i64,
             slide = speed(SLIDE_MPS, scale),
             knock = speed(KNOCK_MPS, scale),
             kmh = (3.6 * 20.0 / scale * 1000.0).round() as i64,
@@ -377,12 +385,14 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
     out.push(f(
         "steer",
         format!(
-            "# The wheel turns while A or D is held, and back to straight when neither is.\n\
-             execute if score #kl arnis.car matches 1 if score #kr arnis.car matches 0 run scoreboard players remove #s arnis.car {STEER_RATE}\n\
-             execute if score #kr arnis.car matches 1 if score #kl arnis.car matches 0 run scoreboard players add #s arnis.car {STEER_RATE}\n\
-             execute if score #kl arnis.car = #kr arnis.car if score #s arnis.car matches -{STEER_BACK}..{STEER_BACK} run scoreboard players set #s arnis.car 0\n\
-             execute if score #kl arnis.car = #kr arnis.car if score #s arnis.car matches 1.. run scoreboard players remove #s arnis.car {STEER_BACK}\n\
-             execute if score #kl arnis.car = #kr arnis.car if score #s arnis.car matches ..-1 run scoreboard players add #s arnis.car {STEER_BACK}\n\
+            "# Unwind towards centre when released, both held or switching direction. Then apply\n\
+             # this tick's input, so switching can cross centre by at most a normal tap.\n\
+             execute if score #kl arnis.car >= #kr arnis.car if score #s arnis.car matches 1..{STEER_BACK} run scoreboard players set #s arnis.car 0\n\
+             execute if score #kl arnis.car >= #kr arnis.car if score #s arnis.car matches 1.. run scoreboard players remove #s arnis.car {STEER_BACK}\n\
+             execute if score #kr arnis.car >= #kl arnis.car if score #s arnis.car matches -{STEER_BACK}..-1 run scoreboard players set #s arnis.car 0\n\
+             execute if score #kr arnis.car >= #kl arnis.car if score #s arnis.car matches ..-1 run scoreboard players add #s arnis.car {STEER_BACK}\n\
+             execute if score #kl arnis.car > #kr arnis.car run scoreboard players remove #s arnis.car {STEER_RATE}\n\
+             execute if score #kr arnis.car > #kl arnis.car run scoreboard players add #s arnis.car {STEER_RATE}\n\
              execute if score #s arnis.car matches 101.. run scoreboard players set #s arnis.car 100\n\
              execute if score #s arnis.car matches ..-101 run scoreboard players set #s arnis.car -100\n"
         ),
@@ -391,7 +401,10 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
         "turn",
         "# How fast the car turns, in hundredths of a degree a tick: with its speed round the\n\
          # tightest circle it makes, and at speed no faster than its tyres grip.\n\
-         execute store result score #yaw_was arnis.car run data get entity @s Rotation[0] 100\n\
+         # Round the stored float back to centidegrees so rounding down does not accumulate.\n\
+         execute store result score #yaw_was arnis.car run data get entity @s Rotation[0] 10000\n\
+         scoreboard players add #yaw_was arnis.car 50\n\
+         scoreboard players operation #yaw_was arnis.car /= #100 arnis.car\n\
          scoreboard players operation #av arnis.car = #v arnis.car\n\
          execute if score #av arnis.car matches ..-1 run scoreboard players operation #av arnis.car *= #neg1 arnis.car\n\
          scoreboard players set #dyaw arnis.car 0\n\
@@ -401,15 +414,20 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
          scoreboard players operation #t arnis.car *= #av arnis.car\n\
          scoreboard players operation #t arnis.car /= #10000 arnis.car\n\
          scoreboard players operation #g arnis.car = #w_grip arnis.car\n\
+         execute if entity @s[tag=!arnis.car.long,tag=!arnis.police] run scoreboard players operation #g arnis.car = #w_car_grip arnis.car\n\
          scoreboard players operation #g arnis.car /= #av arnis.car\n\
          scoreboard players operation #t arnis.car < #g arnis.car\n\
          scoreboard players operation #t arnis.car *= #s arnis.car\n\
+         # Scoreboard division rounds down. Work in magnitudes to keep both directions equal.\n\
+         execute if score #s arnis.car matches ..-1 run scoreboard players operation #t arnis.car *= #neg1 arnis.car\n\
+         scoreboard players add #t arnis.car 50\n\
          scoreboard players operation #t arnis.car /= #100 arnis.car\n\
-         # Backing up, the front swings the other way.\n\
-         execute if score #v arnis.car matches ..-1 run scoreboard players operation #t arnis.car *= #neg1 arnis.car\n\
          # The handbrake swings the tail out.\n\
          execute if score #kj arnis.car matches 1 if score #av arnis.car >= #w_slide arnis.car run scoreboard players operation #t arnis.car *= #17 arnis.car\n\
          execute if score #kj arnis.car matches 1 if score #av arnis.car >= #w_slide arnis.car run scoreboard players operation #t arnis.car /= #10 arnis.car\n\
+         # Left turns and backing up each reverse the swing.\n\
+         execute if score #s arnis.car matches ..-1 run scoreboard players operation #t arnis.car *= #neg1 arnis.car\n\
+         execute if score #v arnis.car matches ..-1 run scoreboard players operation #t arnis.car *= #neg1 arnis.car\n\
          scoreboard players operation #dyaw arnis.car = #t arnis.car\n\
          scoreboard players operation #yaw arnis.car = #yaw_was arnis.car\n\
          scoreboard players operation #yaw arnis.car += #dyaw arnis.car\n\
@@ -436,16 +454,33 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
     ));
     out.push(f(
         "move",
-        "# Checked where it would stand, and at speed half way there too, so it cannot pass through a\n\
-         # wall in one tick.\n\
+        "# Check where it would stand and, at speed, sweep the bumper along the way.\n\
          $execute rotated as @s rotated ~ 0 positioned ^ ^ ^$(d) run function arnis:cars/wheel/probe with storage arnis:wheel m\n\
-         $execute if score #hit arnis.car matches 0 if score #av arnis.car >= #w_sweep arnis.car rotated as @s rotated ~ 0 positioned ^ ^ ^$(h) run function arnis:cars/wheel/ends with storage arnis:wheel m\n\
+         $execute if score #hit arnis.car matches 0 if score #av arnis.car >= #w_sweep arnis.car rotated as @s rotated ~ 0 positioned ^ ^ ^$(h) run function arnis:cars/wheel/sweep\n\
          execute if score #hit arnis.car matches 1.. run function arnis:cars/wheel/crash\n\
          execute as @e[type=!marker,tag=arnis.car.part,tag=!arnis.car.seat,distance=..1.1] if score @s arnis.car = #id arnis.car run tag @s add arnis.car.go\n\
          $execute if score #hit arnis.car matches 0 rotated as @s rotated ~ 0 run tp @s ^ ^ ^$(d)\n\
          function arnis:cars/wheel/height\n\
          function arnis:cars/wheel/carry\n",
     ));
+    // Work outwards from the midpoint in either direction. A pair of extra probes covers
+    // another 1.9 blocks per tick. Two pairs cover even a pursuing police car at 3:1.
+    let mut sweep = String::from("function arnis:cars/wheel/ends with storage arnis:wheel m\n");
+    for offset in [SWEEP_STEP, 2 * SWEEP_STEP] {
+        let _ = writeln!(
+            sweep,
+            "execute if score #av arnis.car matches ..{} run return 0",
+            2 * offset,
+        );
+        for side in [-offset, offset] {
+            let _ = writeln!(
+                sweep,
+                "execute if score #hit arnis.car matches 0 positioned ^ ^ ^{:.2} run function arnis:cars/wheel/ends with storage arnis:wheel m",
+                f64::from(side) / SPEED_UNIT,
+            );
+        }
+    }
+    out.push(f("sweep", sweep));
     out.push(f(
         "probe",
         "# The ground under the axles, and the end the car goes towards: a wall there, another car, a\n\
@@ -730,8 +765,11 @@ pub fn bedrock_rules(scale: f64) -> serde_json::Value {
         "roll": a(ROLLING),
         "air": a(AIR_AT_TOP),
         "grip": a(GRIP),
+        "car_grip": a(CAR_GRIP),
         "slide": v(SLIDE_MPS),
         "knock": v(KNOCK_MPS),
+        "sweep_from": f64::from(SWEEP_FROM) / SPEED_UNIT,
+        "sweep_step": f64::from(SWEEP_STEP) / SPEED_UNIT,
         "steer_rate": f64::from(STEER_RATE) / 100.0,
         "steer_back": f64::from(STEER_BACK) / 100.0,
         "climb": f64::from(CLIMB) / 1000.0,
@@ -755,7 +793,7 @@ pub fn bedrock_kind(body: &Body, size: f64) -> serde_json::Value {
         body.length / 2.0 * size * PROBE_ALONG,
         body.width / 2.0 * size * PROBE_ACROSS,
         0.3 * body.length * size,
-        (1.2 * body.length).max(4.5) * size,
+        body.radius * size,
     ])
 }
 
@@ -791,7 +829,7 @@ fn circles((along, radius): (&[f64], f64), d: &impl Fn(f64) -> String, bumped: b
 
 /// What a driver holds down, from the input the game reports: in the base layer's form, in
 /// 26.2's and in 26.3's.
-fn predicates() -> Vec<(String, String)> {
+pub(crate) fn predicates() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (key, _) in KEYS {
         let path = format!("data/arnis/predicate/wheel/{key}.json");
@@ -921,11 +959,13 @@ mod tests {
                 name: "sedan",
                 length: 4.6,
                 width: 1.82,
+                radius: 4.83,
             },
             Body {
                 name: "bus",
                 length: 10.0,
                 width: 2.5,
+                radius: 12.0,
             },
         ]
     }
@@ -972,6 +1012,7 @@ mod tests {
         assert!(top * top < i64::from(i32::MAX));
         assert!(top * load_number(&files, "w_kmh") < i64::from(i32::MAX));
         assert!(load_number(&files, "w_grip") < i64::from(i32::MAX));
+        assert!(load_number(&files, "w_car_grip") < i64::from(i32::MAX));
     }
 
     #[test]
@@ -994,6 +1035,73 @@ mod tests {
         // At top speed the tyres hold it: no tighter than 8 m/s² sideways allows.
         let top = i64::from(speed(TOP_MPS, 1.0));
         assert!(radius(top) > TOP_MPS * TOP_MPS / GRIP * 0.95);
+    }
+
+    #[test]
+    fn a_fast_bumper_cannot_skip_a_block_between_probes() {
+        let files = pack_files(&kinds(), 3.0, 3.0, true);
+        assert!(file(&files, "move")
+            .contains("positioned ^ ^ ^$(h) run function arnis:cars/wheel/sweep"));
+        let sweep = file(&files, "sweep");
+        // Read the generated offsets, including at the transitions to additional probes.
+        for v in [0.4, 1.9, 1.9001, 3.8, 3.8001, 4.05, 4.65] {
+            let mut probes = vec![0.0, v / 2.0, v];
+            for line in sweep.lines() {
+                if let Some((_, limit)) = line.split_once("#av arnis.car matches ..") {
+                    let limit = limit
+                        .split_whitespace()
+                        .next()
+                        .unwrap()
+                        .parse::<f64>()
+                        .unwrap();
+                    if v * SPEED_UNIT <= limit {
+                        break;
+                    }
+                }
+                if let Some((_, d)) = line.split_once("positioned ^ ^ ^") {
+                    probes.push(
+                        v / 2.0 + d.split_whitespace().next().unwrap().parse::<f64>().unwrap(),
+                    );
+                }
+            }
+            probes.sort_by(f64::total_cmp);
+            assert!(
+                probes.windows(2).all(|p| p[1] - p[0] <= 0.95001),
+                "{probes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_editions_have_the_same_steering_and_grip_at_each_scale() {
+        for scale in [0.05_f64, 0.4, 1.0, 3.0] {
+            let size = scale.max(0.4);
+            let kinds = kinds();
+            let java = pack_files(&kinds, size, scale, true);
+            let rules = bedrock_rules(scale);
+            let steer = file(&java, "steer");
+            let rate = |key: &str| (rules[key].as_f64().unwrap() * 100.0).round() as i32;
+            for key in ["steer_rate", "steer_back"] {
+                for op in ["add", "remove"] {
+                    assert!(steer.contains(&format!("players {op} #s arnis.car {}\n", rate(key))));
+                }
+            }
+            // At 36 km/h a passenger car can make a 10 m turn. A bus needs 12.5 m.
+            for (kind, key, metres) in [(&kinds[0], "car_grip", 10.0), (&kinds[1], "grip", 12.5)] {
+                let grip = rules[key].as_f64().unwrap();
+                let score = load_number(&java, &format!("w_{key}"));
+                assert_eq!(score, (grip * SPEED_UNIT * CDEG).round() as i64);
+                let radius = bedrock_kind(kind, size)[3].as_f64().unwrap();
+                let t = (CDEG / radius).round() as i32;
+                assert!(geometry(kind, size).ends_with(&format!(",t:{t}}}")));
+                // Below 0.4 the model stays large, so it can be wheelbase-limited.
+                if size == scale {
+                    let v = 10.0 * scale / 20.0;
+                    let turn = (v / radius).min(grip / v);
+                    assert!((v / turn / scale - metres).abs() < 0.01);
+                }
+            }
+        }
     }
 
     #[test]

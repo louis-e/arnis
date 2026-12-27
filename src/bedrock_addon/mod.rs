@@ -4,6 +4,7 @@
 //! that one world, so each world gets pack ids of its own.
 
 use crate::element_processing::cars::{CarNetwork, Chase};
+use crate::element_processing::plane_bodies::Airframe;
 use crate::element_processing::trains::TrainNetwork;
 use crate::vehicle_models::{self, Look};
 use serde_json::{json, Value};
@@ -17,7 +18,7 @@ const ENTITY_FORMAT: &str = "1.21.90";
 /// the largest scale, 3, is some 216. cars.js holds the same.
 const SPEED_MAX: u32 = 255;
 
-const SCRIPTS: [(&str, &[u8]); 6] = [
+const SCRIPTS: [(&str, &[u8]); 7] = [
     (
         "scripts/main.js",
         include_bytes!("../../assets/minecraft/bedrock_addon/scripts/main.js"),
@@ -29,6 +30,10 @@ const SCRIPTS: [(&str, &[u8]); 6] = [
     (
         "scripts/trains.js",
         include_bytes!("../../assets/minecraft/bedrock_addon/scripts/trains.js"),
+    ),
+    (
+        "scripts/flight.js",
+        include_bytes!("../../assets/minecraft/bedrock_addon/scripts/flight.js"),
     ),
     (
         "scripts/util.js",
@@ -62,7 +67,7 @@ impl Fleet {
     }
 }
 
-/// Most an aircraft's nose is up or down, in tenths of a degree.
+/// Most an aircraft pitches or banks, in tenths of a degree.
 const PITCH_MAX: i32 = 450;
 const PITCH_ANIMATION: &str = "animation.arnis.pitch";
 /// The bone an aircraft's other bones hang from, which its pitch turns.
@@ -88,6 +93,36 @@ pub struct Ride {
     pub up: f64,
     pub width: f64,
     pub height: f64,
+    /// Optional third-person camera distance, in blocks.
+    pub camera_radius: Option<f64>,
+}
+
+/// At the main wheels the seat stays on the pitch axis. Put it high enough to see
+/// over the fuselage even in first person. Unlike the model the seat cannot pitch.
+pub(crate) fn pilot(frame: Airframe, size: f64) -> (Ride, Value) {
+    let handling = frame.handling();
+    let height = (frame.seats_m().1 + 0.4 * frame.cabin_m()) * size;
+    let seat = Ride {
+        ahead: 0.0,
+        up: height - vehicle_models::LIFT,
+        width: (frame.cabin_m() * size + 1.0).max(2.0),
+        height: height.max(1.5),
+        // The default camera would be inside the fuselage or looking into the fin.
+        camera_radius: Some((frame.size_m().0 * size * 1.3).clamp(6.0, 64.0)),
+    };
+    let data = json!({
+        "takeoff": handling.takeoff_mps,
+        "top": handling.max_mps,
+        "accel": handling.accel_mps2,
+        "brake": handling.brake_mps2,
+        "turn": handling.turn_dps,
+        "fixedGear": !frame.retracts(),
+        "seat": height,
+        "nose": frame.reach_m().0 * size,
+        "tail": frame.reach_m().1 * size,
+        "wing": frame.size_m().1 * size * 0.5,
+    });
+    (seat, data)
 }
 
 /// Another model drawn with a body, in the same frame, while `shown` (Molang) holds.
@@ -258,7 +293,9 @@ fn build(data: &Value, bodies: &[Body], mut uuid: impl FnMut() -> String) -> Add
                     json!({
                         "loop": true,
                         "bones": {
-                            PITCH_BONE: { "rotation": ["-0.1 * q.property('arnis:pitch')", 0, 0] },
+                            PITCH_BONE: { "rotation": [
+                                "-0.1 * q.property('arnis:pitch')", 0, "-0.1 * q.property('arnis:bank')"
+                            ] },
                         },
                     })
                 });
@@ -415,6 +452,12 @@ fn behavior_entity(body: &Body) -> Value {
                 "default": 0,
                 "client_sync": true,
             },
+            "arnis:bank": {
+                "type": "int",
+                "range": [-PITCH_MAX, PITCH_MAX],
+                "default": 0,
+                "client_sync": true,
+            },
         });
     }
     let mut families = vec![body.fleet.family(), "inanimate"];
@@ -450,14 +493,18 @@ fn behavior_entity(body: &Body) -> Value {
             },
         },
     });
-    // One seat, for a player; the script drives the car by what they press.
+    // One seat, for a player; the script steers the car or aircraft by what they press.
     if let (Some(r), true) = (body.ride, body.parts.is_empty()) {
+        let mut seat = json!({ "position": [0.0, r.up, r.ahead] });
+        if let Some(radius) = r.camera_radius {
+            seat["third_person_camera_radius"] = json!(radius);
+        }
         entity["minecraft:entity"]["components"]["minecraft:rideable"] = json!({
             "seat_count": 1,
             "family_types": ["player"],
             "interact_text": "action.interact.ride.minecart",
             "pull_in_entities": false,
-            "seats": [{ "position": [0.0, r.up, r.ahead] }],
+            "seats": [seat],
         });
     }
     entity
@@ -738,6 +785,7 @@ mod tests {
             up: -0.87,
             width: 2.4,
             height: 1.5,
+            camera_radius: None,
         });
         let looks = crate::element_processing::police::looks();
         let police = Body {
@@ -826,17 +874,21 @@ mod tests {
         }
     }
 
-    /// An aircraft is run with the trains, and besides is pitched about its main wheels
-    /// and shows its landing gear only while it is down.
+    /// An aircraft is run with the trains, pitches and banks about its main wheels,
+    /// and has a seat for a player who wants to fly it.
     #[test]
-    fn an_aircraft_pitches_and_folds_its_wheels() {
+    fn an_aircraft_banks_pitches_and_folds_its_wheels() {
         let mut n = 0;
+        let (seat, data) = pilot(Airframe::Bizjet, 1.0);
+        assert_eq!(data["fixedGear"], false);
+        assert!(data["seat"].as_f64().unwrap() > Airframe::Bizjet.seats_m().1);
+        assert_eq!(pilot(Airframe::Light, 1.0).1["fixedGear"], true);
         let plane = Body {
             name: "train_plane_bizjet_jw".to_string(),
             fleet: Fleet::Plane,
             look: Look::plain("plane_bizjet", "jw", "minecraft:white_concrete"),
             size: 1.0,
-            ride: None,
+            ride: Some(seat),
             parts: Vec::new(),
         };
         let addon = build(&json!({ "cars": null, "trains": null }), &[plane], || {
@@ -844,8 +896,24 @@ mod tests {
             format!("00000000-0000-4000-8000-{n:012}")
         });
         let (bp, rp) = (&addon.behavior, &addon.resources);
+        assert!(!file(bp, "scripts/flight.js").is_empty());
         let entity = json(bp, "entities/train_plane_bizjet_jw.json");
+        let components = &entity["minecraft:entity"]["components"];
+        assert_eq!(components["minecraft:rideable"]["seat_count"], 1);
+        assert_eq!(
+            components["minecraft:rideable"]["seats"][0]["third_person_camera_radius"],
+            seat.camera_radius.unwrap()
+        );
+        assert_eq!(
+            components["minecraft:rideable"]["seats"][0]["position"],
+            json!([0.0, seat.up, 0.0])
+        );
+        assert_eq!(
+            components["minecraft:custom_hit_test"]["hitboxes"][0]["width"],
+            seat.width
+        );
         let description = &entity["minecraft:entity"]["description"];
+        assert_eq!(description["properties"]["arnis:bank"]["client_sync"], true);
         assert_eq!(description["properties"]["arnis:gear"]["default"], true);
         assert_eq!(
             description["properties"]["arnis:pitch"]["range"],
@@ -895,6 +963,7 @@ mod tests {
         let animations = json(rp, "animations/arnis_wheels.animation.json");
         let turn = &animations["animations"][PITCH_ANIMATION]["bones"][PITCH_BONE]["rotation"];
         assert_eq!(turn[0], "-0.1 * q.property('arnis:pitch')");
+        assert_eq!(turn[2], "-0.1 * q.property('arnis:bank')");
     }
 
     #[test]

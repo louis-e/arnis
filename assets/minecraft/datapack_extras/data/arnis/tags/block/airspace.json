@@ -1,0 +1,8 @@
+{
+  "values": [
+    "minecraft:air", "minecraft:cave_air", "minecraft:void_air",
+    "minecraft:short_grass", "minecraft:tall_grass", "minecraft:fern",
+    "minecraft:snow", "#minecraft:wool_carpets",
+    {"id": "#minecraft:small_flowers", "required": false}
+  ]
+}

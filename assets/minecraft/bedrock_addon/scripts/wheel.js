@@ -53,6 +53,9 @@ export class Wheel {
     this.cars = cars;
     this.glide = glide;
     this.rules = drive.rules;
+    this.bodySpan = Math.max(...this.rules.body.map(Math.abs));
+    this.longSpan = Math.max(...this.rules.long_body.map(Math.abs));
+    this.carReach = this.longSpan + this.rules.long_body_r + 0.1;
     this.kinds = drive.kinds;
     this.kindNames = Object.keys(drive.kinds).sort((a, b) => b.length - a.length);
     // The police chase hears of what drivers do, when it runs.
@@ -68,18 +71,6 @@ export class Wheel {
     const name = this.kindNames.find((k) => type.startsWith(`arnis:car_${k}_`));
     car.kind = this.kinds[name] ?? (this.police ? this.police.kind : this.kinds[this.kindNames[0]]);
     return car.kind;
-  }
-
-  /** The car entity a player sits in, if they sit in one of the cars. */
-  seatOf(player) {
-    try {
-      const riding = player.getComponent("minecraft:riding");
-      const e = riding?.entityRidingOn;
-      if (!e || !e.isValid || !e.typeId.startsWith("arnis:car_")) return undefined;
-      return this.cars.cars.get(e.id);
-    } catch {
-      return undefined;
-    }
   }
 
   /** What a player holds down, as the Java pack's keys. */
@@ -103,17 +94,20 @@ export class Wheel {
   tick(players) {
     this.ticks++;
     const riders = new Map();
+    const seated = new Set();
     for (const p of players) {
-      const car = this.seatOf(p.entity);
+      const car = p.mount?.isValid ? this.cars.cars.get(p.mount.id) : undefined;
       if (!car || car.police) continue;
-      riders.set(car.id, p);
+      const keys = this.keysOf(p.entity);
+      seated.add(p.entity.id);
+      riders.set(car.id, { driver: p.entity, keys });
+      p.car = car;
       p.driving = car.driven;
       if (!car.driven) {
         if (!this.hinted.has(p.entity.id)) {
           this.hinted.add(p.entity.id);
           this.say(p.entity, "§7Move forward to drive, sneak to get out");
         }
-        const keys = this.keysOf(p.entity);
         if (keys.f || keys.b) {
           this.take(car, p.entity);
           p.driving = true;
@@ -121,15 +115,14 @@ export class Wheel {
       }
     }
     // Shown again next time they get in.
-    const seated = new Set([...riders.values()].map((p) => p.entity.id));
-    for (const id of [...this.hinted]) {
+    for (const id of this.hinted) {
       if (!seated.has(id)) this.hinted.delete(id);
     }
-    for (const car of [...this.cars.cars.values()]) {
+    for (const car of this.cars.cars.values()) {
       if (!car.driven || car.police) continue;
-      const p = riders.get(car.id);
+      const rider = riders.get(car.id);
       try {
-        this.driveCar(car, p ? this.keysOf(p.entity) : undefined, p?.entity, players);
+        this.driveCar(car, rider?.keys, rider?.driver, players);
       } catch (e) {
         warn("driving a car", e);
       }
@@ -191,15 +184,20 @@ export class Wheel {
     let s = car.steer ?? 0;
     if (aim !== undefined) {
       s += clamp(aim - s, -this.police.wheelRate, this.police.wheelRate);
-    } else if (k.l && !k.r) s -= R.steer_rate;
-    else if (k.r && !k.l) s += R.steer_rate;
-    else s = Math.abs(s) <= R.steer_back ? 0 : s - Math.sign(s) * R.steer_back;
+    } else {
+      // Unwind first on release or reversal. Crossing centre takes at most one tap
+      // of new lock, even when coming out of a tight turn.
+      const direction = (k.r ? 1 : 0) - (k.l ? 1 : 0);
+      if (s * direction <= 0) s = slow(s, R.steer_back);
+      s += direction * R.steer_rate;
+    }
     s = clamp(s, -1, 1);
     // Round the tightest circle it makes, and at speed no faster than its tyres grip.
     const av = Math.abs(v);
     let turn = 0;
     if (av > 0 && s !== 0) {
-      turn = Math.min((av / kind[3]) * DEG, (R.grip / av) * DEG) * s;
+      const grip = car.long || car.police ? R.grip : R.car_grip;
+      turn = Math.min(av / kind[3], grip / av) * DEG * s;
       if (v < 0) turn = -turn;
       if (k.hand && av >= R.slide) turn *= 1.7;
     }
@@ -214,8 +212,18 @@ export class Wheel {
       // Not loaded: the probes below stop it.
     }
     const to = ahead(car, yaw, v);
-    let hit = this.probe(car, kind, to, yaw, v, players);
-    if (!hit && av >= 0.4) hit = this.probe(car, kind, ahead(car, yaw, v / 2), yaw, v, players);
+    // Reuse the leading axle's height when the car gets there.
+    const axle = v >= 0 ? kind[2] : -kind[2];
+    const leading = this.ground(ahead(to, yaw, axle), car.y);
+    let hit = this.probe(car, kind, to, yaw, v, players, leading);
+    if (!hit && av >= R.sweep_from) {
+      // At least the midpoint, with extra samples for fast cars on large-scale roads.
+      const steps = Math.max(2, Math.ceil(Math.abs(v) / R.sweep_step));
+      for (let i = 1; i < steps && !hit; i++) {
+        const mid = ahead(car, yaw, v * i / steps);
+        hit = this.probe(car, kind, mid, yaw, v, players, this.ground(ahead(mid, yaw, axle), car.y));
+      }
+    }
     let at = to;
     if (hit) {
       // Stopped where it stood, as it was turned. Into a wall or a car it knocks.
@@ -235,8 +243,8 @@ export class Wheel {
     car.steer = s;
     car.hit = hit ? hit.what : 0;
     // Resting on both axles: between them, or on the higher one over a drop.
-    const front = this.ground(ahead(at, yaw, kind[2]), car.y);
-    const rear = this.ground(ahead(at, yaw, -kind[2]), car.y);
+    const front = !hit && v >= 0 ? leading : this.ground(ahead(at, yaw, kind[2]), car.y);
+    const rear = !hit && v < 0 ? leading : this.ground(ahead(at, yaw, -kind[2]), car.y);
     const sf = front ?? rear ?? car.y;
     const sr = rear ?? front ?? car.y;
     let dh = sf - sr;
@@ -346,11 +354,8 @@ export class Wheel {
    * ground, a wall at its bumper's corners, another car, or someone on foot. Undefined if
    * nothing; else { what: 1 for a wall or a car, 2 for a person, car: the car hit }.
    */
-  probe(car, kind, at, yaw, v, players) {
-    const front = ahead(at, yaw, kind[2]);
-    const rear = ahead(at, yaw, -kind[2]);
-    if (v >= 0 && this.ground(front, car.y) === undefined) return { what: 1 };
-    if (v < 0 && this.ground(rear, car.y) === undefined) return { what: 1 };
+  probe(car, kind, at, yaw, v, players, leading) {
+    if (leading === undefined) return { what: 1 };
     if (v === 0) return undefined;
     const end = ahead(at, yaw, v > 0 ? kind[0] : -kind[0]);
     const side = ahead({ x: 0, y: 0, z: 0 }, yaw + 90, kind[1]);
@@ -374,11 +379,10 @@ export class Wheel {
   carAt(spot, self) {
     const R = this.rules;
     let found;
-    this.cars.any(spot, Math.max(...R.long_body) + R.long_body_r + 0.1, self, (o) => {
+    this.cars.any(spot, this.carReach, self, (o) => {
       if (Math.abs(o.y - spot.y) > 2) return false;
-      const along = o.long ? R.long_body : R.body;
       const r = o.long ? R.long_body_r : R.body_r;
-      const max = Math.max(...along.map(Math.abs));
+      const max = o.long ? this.longSpan : this.bodySpan;
       // Its body as a capsule along its heading.
       const rad = o.yaw / DEG;
       const fx = -Math.sin(rad);
@@ -395,7 +399,7 @@ export class Wheel {
 
   /** Once a second: a parked car nobody has come near for a while is towed away. */
   second(players) {
-    for (const car of [...this.cars.cars.values()]) {
+    for (const car of this.cars.cars.values()) {
       if (!car.parked) continue;
       if (players.some((p) => distance(p.location, car) <= this.rules.tow_near)) {
         car.q = 0;

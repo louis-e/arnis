@@ -32,6 +32,8 @@ scoreboard players set #2 arnis 2
 scoreboard players set #41 arnis 41
 scoreboard players set #100 arnis 100
 # The game's own default looks, broad and slim.
+scoreboard players set #faces arnis.walk 9
+execute store result score #skin arnis.walk run random value 0..8
 data modify storage arnis:walk skins set value [{t:"minecraft:entity/player/wide/steve",m:"wide"},{t:"minecraft:entity/player/wide/alex",m:"wide"},{t:"minecraft:entity/player/wide/ari",m:"wide"},{t:"minecraft:entity/player/wide/efe",m:"wide"},{t:"minecraft:entity/player/wide/kai",m:"wide"},{t:"minecraft:entity/player/wide/makena",m:"wide"},{t:"minecraft:entity/player/wide/noor",m:"wide"},{t:"minecraft:entity/player/wide/sunny",m:"wide"},{t:"minecraft:entity/player/wide/zuri",m:"wide"},{t:"minecraft:entity/player/slim/steve",m:"slim"},{t:"minecraft:entity/player/slim/alex",m:"slim"},{t:"minecraft:entity/player/slim/ari",m:"slim"},{t:"minecraft:entity/player/slim/efe",m:"slim"},{t:"minecraft:entity/player/slim/kai",m:"slim"},{t:"minecraft:entity/player/slim/makena",m:"slim"},{t:"minecraft:entity/player/slim/noor",m:"slim"},{t:"minecraft:entity/player/slim/sunny",m:"slim"},{t:"minecraft:entity/player/slim/zuri",m:"slim"}]
 # What people wear over the skin, as dyed leather: tops, trousers, shoes and caps, and the
 # bags some carry. Villagers before 1.21.9 come from a region and a trade instead.

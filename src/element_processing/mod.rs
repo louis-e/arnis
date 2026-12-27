@@ -30,6 +30,7 @@ pub mod doors;
 pub mod driving;
 pub mod emergency;
 pub mod field_texture;
+mod flight;
 pub(crate) mod fortifications;
 pub mod fuel_stations;
 pub mod golf;

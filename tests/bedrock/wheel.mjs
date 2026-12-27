@@ -1,0 +1,114 @@
+// Run with node tests/bedrock/wheel.mjs. Use the actual driving loop on a flat road.
+import assert from "node:assert/strict";
+import { importScript } from "./scripts.mjs";
+
+const { Wheel } = await importScript("wheel.js", {
+  ButtonState: { Pressed: 1 }, InputButton: { Jump: "jump" }, world: {}, system: {},
+});
+
+// 1:1, in blocks and ticks, as in driving::bedrock_rules and bedrock_kind.
+const rules = {
+  top: 1.35, reverse: 0.3, gas: 0.01, brake: 0.02, rgas: 0.00625, hand: 0.0225,
+  roll: 0.00075, air: 0.00175, grip: 0.02, car_grip: 0.025, slide: 0.2, knock: 0.1,
+  steer_rate: 0.16, steer_back: 0.24, climb: 0.25, gravity: 0.08, hint: 5, kmh: 72,
+  sweep_from: 0.4, sweep_step: 0.95,
+  body: [-1.8, 0, 1.8], body_r: 1, long_body: [-3.6, 0, 3.6], long_body_r: 1.3, person: 0.8,
+};
+const kinds = { sedan: [2.07, 0.6825, 1.38, 4.83], bus: [4.5, 0.9375, 3, 12] };
+let samples = 0;
+const dim = {
+  isChunkLoaded() { samples++; return true; },
+  getBlock({ y }) { return y >= 0 ? { isAir: true, typeId: "minecraft:air" } : { typeId: "minecraft:stone" }; },
+};
+const cars = { cars: new Map(), wheels() {}, reindex() {}, any() {} };
+const wheel = new Wheel(dim, cars, { rules, kinds });
+const makeCar = (dv, long = false) => ({
+  x: 0, y: 0, z: 0, yaw: 0, dv, long, id: "car",
+  e: { typeId: long ? "arnis:car_bus_red" : "arnis:car_sedan_red", teleport() {}, setProperty() {}, setDynamicProperty() {} },
+});
+const driver = { id: "driver", onScreenDisplay: { setActionBar() {} } };
+const drive = (car, keys = {}) => wheel.driveCar(car, keys, driver, []);
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, `${a} vs ${b}`);
+
+// The first input takes the wheel and starts steering on that same sample.
+const car = makeCar(0);
+cars.cars.set(car.id, car);
+let reads = 0;
+driver.inputInfo = {
+  getMovementVector() { reads++; return { x: 0.71, y: 0.71 }; }, getButtonState() { return 0; },
+};
+wheel.tick([{ entity: driver, mount: { id: car.id, isValid: true } }]);
+assert.equal(reads, 1);
+near(car.steer, -0.16);
+assert.ok(car.yaw < 0 && car.z > 0);
+assert.equal(samples, 5); // two axles and three bumper probes
+
+// A tap releases immediately. Countersteering crosses centre on tick three, with the
+// same response either way. Both keys held are neutral.
+drive(car);
+near(car.steer, 0);
+for (const direction of [1, -1]) {
+  const c = makeCar(0.5);
+  const stick = (d) => drive(c, { r: d > 0, l: d < 0 });
+  for (let i = 1; i <= 7; i++) {
+    stick(direction);
+    near(c.steer, direction * Math.min(i * 0.16, 1));
+  }
+  for (const expected of [0.6, 0.2, -0.16, -0.32, -0.48, -0.64, -0.8, -0.96, -1]) {
+    stick(-direction);
+    near(c.steer, direction * expected);
+  }
+  for (let i = 1; i <= 5; i++) {
+    drive(c, { l: true, r: true });
+    near(c.steer, -direction * Math.max(0, 1 - i * 0.24));
+  }
+}
+
+// Tight at low speed, limited by grip at speed, mirrored in reverse and across ±180°.
+for (const long of [false, true]) {
+  for (const speed of [0.1, -0.1, 0.5, 1.35]) {
+    const c = makeCar(speed, long);
+    c.yaw = 179.99 * Math.sign(speed);
+    c.steer = 1;
+    samples = 0;
+    drive(c, { r: true });
+    assert.equal(samples, Math.abs(speed) > 0.4 ? 9 : 5);
+    assert.ok(c.yaw * speed < 0);
+    const yaw = c.yaw + Math.sign(speed) * (360 - 179.99);
+    const radius = c.dv / (yaw * Math.PI / 180);
+    near(radius, Math.max(long ? 12 : 4.83, c.dv ** 2 / (long ? 0.02 : 0.025)));
+  }
+}
+
+// If the sweep hits a wall, neither the proposed turn nor its axle heights may leak
+// into the car's pose. This includes a wall only found at the half step.
+const stopped = makeCar(0.6);
+const originalGround = wheel.ground;
+wheel.ground = (at) => at.z > 2.3 && at.z < 2.45 ? undefined : at.z > 1.8 ? 1 : 0;
+drive(stopped, { l: true });
+assert.deepEqual([stopped.hit, stopped.dv, stopped.x, stopped.y, stopped.z, stopped.yaw, stopped.pitch],
+  [1, 0, 0, 0, 0, 0, 0]);
+wheel.ground = originalGround;
+
+// A 3:1 car moves over four blocks per tick. Its bumper starts at z=6.21 and used
+// to skip z=7 on its way to the midpoint. Check several wall and start positions.
+wheel.rules = { ...rules, top: 4.05 };
+for (let i = 0; i < 20; i++) {
+  const c = makeCar(4.05);
+  c.kind = kinds.sedan.map((v) => v * 3);
+  c.z = i * 0.05;
+  const wall = 7 + Math.floor(i / 5);
+  wheel.ground = (at) => Math.floor(at.z) === wall ? undefined : 0;
+  drive(c, { f: true });
+  assert.equal(c.hit, 1);
+  near(c.z, i * 0.05);
+}
+wheel.ground = originalGround;
+wheel.rules = rules;
+
+// Patrol cars use their own turn rate and grip.
+const patrol = { ...makeCar(0.5), police: true };
+wheel.police = { wheelRate: 0.12, speeds: { top: 1.35 } };
+wheel.driveCar(patrol, {}, undefined, [], 1);
+near(patrol.steer, 0.12);
+near(patrol.yaw, 0.12 * (0.02 / patrol.dv) * 180 / Math.PI);
