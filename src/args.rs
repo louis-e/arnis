@@ -514,14 +514,15 @@ pub struct Args {
     pub disasters: bool,
 
     /// Cars that drive the streets at the speed limit, queue behind each other, turn at
-    /// junctions and, with --traffic-lights, stop at red; trains, S-Bahns, metros and
-    /// trams that run the mapped tracks and stop at their stations; and aircraft that are
-    /// pushed back from their stands, taxi out, take off, fly a circuit and land. On Java,
-    /// level crossings close their booms for each train and the cars wait, right-click a
-    /// car, train or aircraft to get in, or click one as a spectator to follow it, and
-    /// parked cars are the same models as the moving ones. In a car, W or S takes the
-    /// wheel to drive it yourself, from Java 1.21.2. Java 1.21.1+ or Bedrock
-    /// 1.21.120+; Bedrock has no traffic lights or level crossings to stop at.
+    /// junctions and, with --traffic-lights, stop at red. Trains, S-Bahns, metros and
+    /// trams follow mapped tracks and stop at stations. Aircraft push back from their
+    /// stands, taxi out, take off, fly a circuit and land. Java 1.21.1+ or Bedrock
+    /// 1.21.120+. On Java, cars wait at level crossings. Right-click a car, train or
+    /// aircraft to board, or click as a spectator to follow it.
+    ///
+    /// On Java 1.21.2+ and Bedrock, use forward or back to take the controls in a car
+    /// or the pilot's seat of an aircraft. Steer left or right, look up or down to
+    /// pitch and hold jump to climb once you reach takeoff speed.
     #[arg(long, alias = "moving-cars", default_value_t = false)]
     pub moving_vehicles: bool,
 

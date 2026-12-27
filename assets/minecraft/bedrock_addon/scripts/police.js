@@ -781,7 +781,7 @@ export class Police {
   caught(p, st, units) {
     const [close, far, points] = this.r.bust;
     const d = Math.min(...units.map((u) => distance(u, p.location)), Infinity);
-    const car = p.driving ? this.wheel.seatOf(p.entity) : undefined;
+    const car = p.driving ? p.car : undefined;
     // On foot, how far they went this second: someone running away is not standing still.
     const last = st.at;
     st.at = { x: p.location.x, z: p.location.z };

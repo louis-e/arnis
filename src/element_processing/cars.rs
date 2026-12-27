@@ -1761,27 +1761,13 @@ impl CarNetwork {
 
     /// The functions, predicates and block tags that let a rider drive a car themselves.
     pub fn driving_files(&self, chase: Option<&Chase>) -> Vec<(String, String)> {
-        let body = |kind: Kind| {
-            let (length, width) = kind.size_m();
-            super::driving::Body {
-                name: kind.name(),
-                length,
-                width,
-            }
-        };
-        let kinds: Vec<super::driving::Body> = KINDS.iter().map(|&(kind, _)| body(kind)).collect();
+        let kinds: Vec<_> = KINDS.iter().map(|&(kind, _)| kind.driving_body()).collect();
         let mut out = super::driving::pack_files(&kinds, self.size, self.scale, chase.is_some());
         if let Some(chase) = chase {
-            // The police car is an estate in livery, which drives by a smaller outline.
-            let police_body = super::driving::Body {
-                name: Kind::Estate.name(),
-                length: super::police::PROBE_LENGTH,
-                width: super::police::PROBE_WIDTH,
-            };
             let setup = super::police::Setup {
                 size: self.size,
                 scale: self.scale,
-                geometry: super::driving::geometry(&police_body, self.size),
+                geometry: super::driving::geometry(&police_body(), self.size),
                 refuges: super::police::pick_refuges(&chase.on_map, chase.spawn, |x, z| {
                     self.road_near(x, z, REFUGE_ROAD)
                 }),
@@ -1974,6 +1960,7 @@ impl CarNetwork {
                             - crate::vehicle_models::LIFT),
                         width: cm(f64::from(width) * self.size),
                         height: cm(f64::from(height) * self.size),
+                        camera_radius: None,
                     }),
                     parts: Vec::new(),
                 }
@@ -2010,20 +1997,12 @@ impl CarNetwork {
     /// What the Bedrock script needs to let players drive the cars: the driving's numbers
     /// and each kind's size; with `chase`, the police chase's.
     pub fn bedrock_drive(&self, chase: Option<&Chase>) -> serde_json::Value {
-        let body = |kind: Kind| {
-            let (length, width) = kind.size_m();
-            super::driving::Body {
-                name: kind.name(),
-                length,
-                width,
-            }
-        };
         let kinds: serde_json::Map<String, serde_json::Value> = KINDS
             .iter()
             .map(|&(kind, _)| {
                 (
                     kind.name().to_string(),
-                    super::driving::bedrock_kind(&body(kind), self.size),
+                    super::driving::bedrock_kind(&kind.driving_body(), self.size),
                 )
             })
             .collect();
@@ -2033,14 +2012,7 @@ impl CarNetwork {
             });
             super::police::bedrock_rules(
                 self.scale,
-                super::driving::bedrock_kind(
-                    &super::driving::Body {
-                        name: Kind::Estate.name(),
-                        length: super::police::PROBE_LENGTH,
-                        width: super::police::PROBE_WIDTH,
-                    },
-                    self.size,
-                ),
+                super::driving::bedrock_kind(&police_body(), self.size),
                 &refuges,
                 &self.police_roads(),
             )
@@ -2172,6 +2144,16 @@ fn respawn_colours(colours: &[(&'static str, u32)]) -> Vec<&'static str> {
         .collect()
 }
 
+/// The police estate has its own outline and its pursuit controller is tuned to this radius.
+fn police_body() -> super::driving::Body {
+    super::driving::Body {
+        name: Kind::Estate.name(),
+        length: super::police::PROBE_LENGTH,
+        width: super::police::PROBE_WIDTH,
+        radius: 1.2 * super::police::PROBE_LENGTH,
+    }
+}
+
 impl Kind {
     fn name(self) -> &'static str {
         match self {
@@ -2201,6 +2183,22 @@ impl Kind {
     /// Buses and trucks, which need more room in a queue.
     fn is_long(self) -> bool {
         matches!(self, Kind::Truck | Kind::Bus)
+    }
+
+    /// Full lock follows the wheelbase. Cars can cut a tighter corner in town, while a
+    /// truck or bus still needs room to swing out. The radius is to the vehicle's centre.
+    fn driving_body(self) -> super::driving::Body {
+        let (length, width) = self.size_m();
+        super::driving::Body {
+            name: self.name(),
+            length,
+            width,
+            radius: if self.is_long() {
+                1.2 * length
+            } else {
+                (1.05 * length).max(4.0)
+            },
+        }
     }
 
     /// Where a rider sits, in metres: ahead of the car's middle, and how high their eyes
@@ -5460,6 +5458,19 @@ mod tests {
         assert_eq!(rules["look"].as_array().unwrap().len(), LOOK.len());
         assert_eq!(rules["pace"], json!([PACE.0, PACE.1]));
         assert_eq!(data["accel"], net.accel());
+    }
+
+    #[test]
+    fn smaller_cars_can_turn_in_less_room() {
+        let radius = |kind: Kind| kind.driving_body().radius;
+        assert!(radius(Kind::City) < radius(Kind::Hatchback));
+        assert!(radius(Kind::Hatchback) < radius(Kind::Sedan));
+        assert!((radius(Kind::Sedan) - 4.83).abs() < 0.01);
+        assert!(radius(Kind::Sedan) < radius(Kind::Pickup));
+        assert!(radius(Kind::Pickup) < radius(Kind::Truck));
+        assert!(radius(Kind::Truck) < radius(Kind::Bus));
+        assert_eq!(radius(Kind::Bus), 12.0);
+        assert!((police_body().radius - 5.28).abs() < 0.01);
     }
 
     #[test]

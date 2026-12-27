@@ -11,8 +11,9 @@
 
 use crate::bedrock_addon::{self, Fleet};
 use crate::clipping::is_invented_node_id;
-use crate::coordinate_system::cartesian::XZBBox;
+use crate::coordinate_system::cartesian::{XZBBox, XZBBoxRect};
 use crate::datapack::macro_coord;
+use crate::element_processing::flight;
 use crate::element_processing::ship_bodies::Vessel;
 use crate::element_processing::train_bodies::{self, Coach, Livery};
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
@@ -309,6 +310,7 @@ pub(crate) struct TrackAt {
 
 pub struct TrainNetwork {
     size: f64,
+    world: XZBBoxRect,
     routes: Vec<Route>,
     services: Vec<Service>,
 }
@@ -389,6 +391,7 @@ impl TrainNetwork {
         }
         Self {
             size,
+            world: world.bounding_rect(),
             routes,
             services,
         }
@@ -569,6 +572,7 @@ impl TrainNetwork {
             train_bodies::Doors::none(),
         );
         let mut carriage = 0usize;
+        let mut has_planes = false;
         // A route's points are stored once, however many services run on it.
         let mut written = std::collections::BTreeSet::new();
         for (t, service) in self.services.iter().enumerate() {
@@ -615,6 +619,7 @@ impl TrainNetwork {
                 };
                 let mut text = format!(
                     "# Train {k} of service {t} on route {r}: where its timetable says it is now.\n\
+                     {}\
                      {now}\
                      scoreboard players set #L arnis.train {visible}\n\
                      scoreboard players set #P arnis.train {period}\n\
@@ -623,6 +628,7 @@ impl TrainNetwork {
                      scoreboard players remove #sk arnis.train {}\n\
                      function arnis:trains/near\n\
                      execute unless score #go arnis.train matches 1 run return 0\n",
+                    if flies { flight::pause(carriage) } else { String::new() },
                     (middle * 1000.0).round() as i64,
                 );
                 for (c, (&coach, &offset)) in
@@ -649,6 +655,17 @@ impl TrainNetwork {
                     } else {
                         (String::new(), "car")
                     };
+                    if let Coach::Plane(frame) = coach {
+                        has_planes = true;
+                        flight::write_plane(
+                            &mut network,
+                            carriage + c,
+                            frame,
+                            &door_key,
+                            &model,
+                            self.size,
+                        );
+                    }
                     let _ = write!(
                         text,
                         "scoreboard players operation #sk arnis.train = #s arnis.train\n\
@@ -667,6 +684,7 @@ impl TrainNetwork {
                 ));
             }
         }
+        flight::install(&mut network, &mut out, self.world, has_planes);
         network.push_str("data remove storage arnis:trains tmp\n");
         out.push((
             "data/arnis/function/trains/network.mcfunction".to_string(),
@@ -726,6 +744,7 @@ impl TrainNetwork {
         let mut routes = Vec::new();
         let mut services = Vec::new();
         let mut bodies: Vec<bedrock_addon::Body> = Vec::new();
+        let mut planes = serde_json::Map::new();
         let mut body_of: FnvHashMap<String, usize> = FnvHashMap::default();
         let mut carriage = 0usize;
         // A route is written once, however many services run on it.
@@ -794,16 +813,20 @@ impl TrainNetwork {
                         .map(|(c, (&coach, &offset))| {
                             let name = format!("train_{}", train_bodies::key(coach, livery));
                             let body = *body_of.entry(name.clone()).or_insert_with(|| {
+                                let (fleet, ride) = match coach {
+                                    Coach::Plane(frame) => {
+                                        let (seat, data) = bedrock_addon::pilot(frame, self.size);
+                                        planes.insert(format!("arnis:{name}"), data);
+                                        (Fleet::Plane, Some(seat))
+                                    }
+                                    _ => (Fleet::Train, None),
+                                };
                                 bodies.push(bedrock_addon::Body {
                                     name,
-                                    fleet: if matches!(coach, Coach::Plane(_)) {
-                                        Fleet::Plane
-                                    } else {
-                                        Fleet::Train
-                                    },
+                                    fleet,
                                     look: train_bodies::look(coach, livery),
                                     size: self.size,
-                                    ride: None,
+                                    ride,
                                     parts: Vec::new(),
                                 });
                                 bodies.len() - 1
@@ -830,7 +853,15 @@ impl TrainNetwork {
             }));
         }
         let names: Vec<&str> = bodies.iter().map(|b| b.name.as_str()).collect();
-        let data = json!({ "routes": routes, "services": services, "bodies": names });
+        let mut data = json!({ "routes": routes, "services": services, "bodies": names });
+        if !planes.is_empty() {
+            let (lo, hi) = (self.world.min(), self.world.max());
+            data["flight"] = json!({
+                "frames": planes,
+                "size": self.size,
+                "bounds": [lo.x, lo.z, hi.x, hi.z],
+            });
+        }
         (data, bodies)
     }
 }

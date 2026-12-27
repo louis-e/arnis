@@ -2,6 +2,7 @@
 // train is where its timetable says it is now, so it keeps no state of its own, and its
 // carriages are set down behind the front. Distances are thousandths of a block.
 import { world } from "@minecraft/server";
+import { Flight, pose } from "./flight.js";
 import { distance, lowered, mod, number, numbers, raised, warn } from "./util.js";
 
 const FAMILY = "arnis_train";
@@ -75,6 +76,7 @@ export class Trains {
     this.services = data.services;
     this.timetables = new Array(data.services.length);
     this.bodies = data.bodies;
+    this.flight = data.flight && new Flight(dimension, data.flight, glide);
     this.now = number(world.getDynamicProperty("arnis:trains_now"));
     this.carriages = new Map();
     this.seen = new Map();
@@ -143,6 +145,8 @@ export class Trains {
     middle = Math.min(Math.max(middle, 0), visible);
     if (!this.dim.isChunkLoaded(this.point(route, Math.floor(middle / 1000)))) return;
     for (const [c, body, offset] of train.cars) {
+      // The clock keeps running for the rest of the airfield while a player flies.
+      if (route.air && this.flight?.taken.has(c)) continue;
       let at = front - offset;
       if (period > 0) at = mod(at, period);
       // Off either end it is out of the area: taken away as it leaves.
@@ -187,22 +191,17 @@ export class Trains {
     let e = this.carriages.get(c);
     if (!e?.isValid) e = this.find(c, at);
     if (e) {
-      this.glide.move(e, lowered(e.location), at, yaw);
+      const from = lowered(e.location);
+      if (route.air) this.flight?.track(c, from, at, yaw);
+      this.glide.move(e, from, at, yaw);
     } else {
       // Not there yet: it has just come into view, or into the area.
       e = this.dim.spawnEntity(`arnis:${this.bodies[body]}`, raised(at), { initialRotation: yaw });
       e.setDynamicProperty("arnis:c", c);
     }
-    if (route.air) this.fly(e, route.nose[i], route.gear[i] === 1);
+    if (route.air) pose(e, route.nose[i], route.gear[i] === 1, 0);
     this.carriages.set(c, e);
     this.seen.set(c, this.now);
-  }
-
-  /** An aircraft's nose as far up as its point says, in tenths of a degree, and its wheels. */
-  fly(e, nose, gear) {
-    const pitch = Math.max(-450, Math.min(450, nose));
-    if (e.getProperty("arnis:pitch") !== pitch) e.setProperty("arnis:pitch", pitch);
-    if (e.getProperty("arnis:gear") !== gear) e.setProperty("arnis:gear", gear);
   }
 
   find(c, at) {
@@ -230,6 +229,7 @@ export class Trains {
     const fresh = this.now - 10;
     for (const e of this.dim.getEntities({ families: [FAMILY] })) {
       const c = e.getDynamicProperty("arnis:c");
+      if (this.flight?.taken.get(c)?.e.id === e.id) continue;
       const mine = this.carriages.get(c);
       if (mine?.id === e.id && (this.seen.get(c) ?? -Infinity) >= fresh) continue;
       if (mine?.id === e.id) {

@@ -3868,6 +3868,11 @@ mod tests {
         );
         assert!(!network.contains("arnis:trains r1 "));
         assert!(network.contains(",q:") && network.contains(",p:") && network.contains(",g:1}"));
+        assert!(network.contains("scoreboard players set #planes arnis.train 1"));
+        assert_eq!(
+            network.matches("storage arnis:flight p").count(),
+            services.len()
+        );
         for t in 0..services.len() {
             assert!(network.contains(&format!("storage arnis:trains s{t} set value [I;")));
         }
@@ -3880,7 +3885,7 @@ mod tests {
         assert!(standing
             .iter()
             .all(|(_, text)| text.contains("scoreboard players set #s arnis.train ")));
-        for (path, text) in &services {
+        for (c, (path, text)) in services.iter().enumerate() {
             assert!(text.contains("function arnis:trains/air\n"), "{path}");
             assert!(!text.contains("function arnis:trains/car"), "{path}");
             assert!(text.contains("{r:0,t:"), "{path}");
@@ -3909,6 +3914,15 @@ mod tests {
                 .next()
                 .unwrap();
             assert!(file(&format!("trains/door/{door}.mcfunction")).contains("arnis.ts$(c)"));
+            let seats = file(&format!("trains/door_new/{door}.mcfunction"));
+            assert!(seats.contains("arnis.cabin") && seats.contains("arnis.tseat 0"));
+            assert!(seats.contains("tag=arnis.td0") && seats.contains("arnis.tw $(c)"));
+            // Both the standing and scheduled aircraft can be claimed, independently.
+            let pilot =
+                format!("storage arnis:flight p{c} set value {{c:{c},d:\"{door}\",m:\"{model}\"");
+            assert!(network.contains(&pilot), "{path}");
+            assert!(text.contains(&format!("if score #f{c} arnis.train matches 1 run return")));
+            assert!(text.contains(&format!("function arnis:trains/return {{c:{c}}}")));
         }
     }
 
@@ -3924,10 +3938,19 @@ mod tests {
         assert!(services.len() >= 4);
         assert!(services.iter().all(|s| s["route"] == 0 && s["period"] == 0));
         assert!(!bodies.is_empty());
-        assert!(bodies
-            .iter()
-            .all(|b| b.fleet == crate::bedrock_addon::Fleet::Plane
-                && b.name.starts_with("train_plane_")));
+        let flight = &data["flight"];
+        assert_eq!(flight["bounds"], serde_json::json!([0, 0, 3000, 1000]));
+        assert_eq!(flight["size"], 1.0);
+        for body in bodies {
+            assert_eq!(body.fleet, crate::bedrock_addon::Fleet::Plane);
+            assert!(body.name.starts_with("train_plane_"));
+            let frame = &flight["frames"][format!("arnis:{}", body.name)];
+            assert!(frame["takeoff"].as_f64().unwrap() < frame["top"].as_f64().unwrap());
+            assert_eq!(
+                frame["seat"],
+                body.ride.unwrap().up + crate::vehicle_models::LIFT
+            );
+        }
     }
 
     #[test]

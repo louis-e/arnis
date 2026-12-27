@@ -17,12 +17,15 @@ pub const OVERLAY_1_21_2: (u32, u32, &str) = (57, 60, "ov57");
 /// go to the overlays, and the base layer keeps the ones other files call, left empty.
 const NEEDS_1_21_2: &[&str] = &[
     "data/arnis/function/cars/wheel/",
+    "data/arnis/function/trains/flight/",
     "data/arnis/predicate/wheel/",
     "data/arnis/tags/block/car_",
 ];
 const CALLED: &[&str] = &[
     "data/arnis/function/cars/wheel/tick.mcfunction",
     "data/arnis/function/cars/wheel/load.mcfunction",
+    "data/arnis/function/trains/flight/load.mcfunction",
+    "data/arnis/function/trains/flight/tick.mcfunction",
 ];
 
 /// The overlay that gives 1.20.5 and 1.20.6, which read the folder names of 1.20.1 and the

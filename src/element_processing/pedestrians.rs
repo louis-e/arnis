@@ -1230,10 +1230,11 @@ impl WalkNetwork {
              # Queued 20 s, a walker goes on to the next point.\n\
              execute positioned ^ ^ ^{near} if entity @a[gamemode=!spectator,tag=!arnis.riding,distance=..{round}] run return 1\n\
              execute if score @s arnis.wb matches 200.. run return 0\n\
+             execute positioned ^ ^ ^{centre} unless entity @e[tag=arnis.walker,distance=..{radius},limit=1] run return 0\n\
              scoreboard players operation #me arnis.walk = @s arnis.wk\n\
              execute positioned ^ ^ ^{close} as @e[tag=arnis.walker,distance=..{touch}] unless score @s arnis.wb matches 1.. run return 4\n\
              execute positioned ^ ^ ^{close} as @e[tag=arnis.walker,distance=..{touch}] if score @s arnis.wk < #me arnis.walk run return 4\n\
-             execute positioned ^ ^ ^{near} unless entity @e[tag=arnis.walker,distance=..{walker}] run return 0\n\
+             execute positioned ^ ^ ^{near} unless entity @e[tag=arnis.walker,distance=..{walker},limit=1] run return 0\n\
              scoreboard players operation #yaw arnis.walk = @s arnis.wy\n\
              execute positioned ^ ^ ^{near} as @e[tag=arnis.walker,distance=..{walker},sort=nearest,limit=1] run function arnis:walk/lead\n\
              execute unless score #turn arnis.walk matches -135..135 run return 3\n\
@@ -1245,6 +1246,10 @@ impl WalkNetwork {
             near = d(0.9),
             round = d(0.7),
             walker = d(0.45),
+            // A single lookup clears an empty path. Cover both checks below, including
+            // rounding at small scales, but never include the walker at the origin.
+            centre = d3(0.70),
+            radius = d3(0.68),
             // Closer in, short of the walker's own place, so it never counts itself.
             close = d3(0.35),
             touch = d3(0.32),
@@ -2678,6 +2683,39 @@ mod tests {
         for (_, body) in &functions {
             for line in body.lines().filter(|l| !l.starts_with('#')) {
                 assert!(!line.contains("$("), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_clear_path_rules_out_both_walker_checks_at_every_size() {
+        let mut net = build(&[], false);
+        for size in 400..=3000 {
+            net.size = f64::from(size) / 1000.0;
+            let functions = net.pack_functions();
+            let ahead = &functions
+                .iter()
+                .find(|(p, _)| p.ends_with("/ahead.mcfunction"))
+                .unwrap()
+                .1;
+            let probes: Vec<(f64, f64)> = ahead
+                .lines()
+                .filter_map(|line| {
+                    let (at, rest) = line
+                        .strip_prefix("execute positioned ^ ^ ^")?
+                        .split_once(' ')?;
+                    let (_, range) = rest.split_once("@e[tag=arnis.walker,distance=..")?;
+                    Some((
+                        at.parse().unwrap(),
+                        range.split([',', ']']).next()?.parse().unwrap(),
+                    ))
+                })
+                .collect();
+            let (centre, radius) = probes[0];
+            assert!(centre > radius);
+            assert!(probes.len() >= 4);
+            for &(at, range) in &probes[1..] {
+                assert!((at - centre).abs() + range <= radius, "{size}: {ahead}");
             }
         }
     }

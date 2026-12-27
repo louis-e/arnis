@@ -6,7 +6,6 @@ $execute positioned $(x) $(y) $(z) if entity @a[distance=..16] run return 0
 $execute positioned $(x) $(y) $(z) if entity @e[type=marker,tag=arnis.w_view,distance=..30] if entity @a[distance=..72] run return 0
 $execute positioned $(x) $(y) $(z) if entity @e[tag=arnis.walker,distance=..2] run return 0
 # Who: a look, a height, a pace, mostly the usual one, and their own run of chances.
-execute store result storage arnis:walk spawn.l int 1 run random value 0..17
 execute store result storage arnis:walk spawn.h int 1 run random value 0..7
 scoreboard players set #p arnis.walk 3
 execute store result score #r arnis.walk run random value 0..15
@@ -21,13 +20,14 @@ execute store result storage arnis:walk spawn.seed int 1 run random value 0..214
 # Some walk with company: a friend, or by day a child, who sets the pace.
 scoreboard players set #company arnis.walk 0
 execute store result score #r arnis.walk run random value 0..99
-execute if score #r arnis.walk matches ..29 run scoreboard players set #company arnis.walk 1
+scoreboard players operation #room arnis.walk = #cap arnis.walk
+scoreboard players operation #room arnis.walk -= #near arnis.walk
+execute if score #room arnis.walk matches 2.. if score #r arnis.walk matches ..29 run scoreboard players set #company arnis.walk 1
 execute store result score #r arnis.walk run random value 0..2
 execute if score #company arnis.walk matches 1 if score #r arnis.walk matches 0 unless score #daytime arnis matches 13000..22999 run scoreboard players set #company arnis.walk 2
 execute if score #company arnis.walk matches 2 run data modify storage arnis:walk spawn.p set value 0
-function arnis:walk/look with storage arnis:walk spawn
-function arnis:walk/dress
+function arnis:walk/dress with storage arnis:walk spawn
 function arnis:walk/body with storage arnis:walk spawn
-execute as @e[tag=arnis.walk_new] at @s run function arnis:walk/settle
+$execute positioned $(x) $(y) $(z) as @e[tag=arnis.walk_new,distance=..0.1,limit=1] at @s run function arnis:walk/settle
 scoreboard players add #near arnis.walk 1
-execute if score #company arnis.walk matches 1.. run function arnis:walk/company
+$execute if score #company arnis.walk matches 1.. positioned $(x) $(y) $(z) run function arnis:walk/company

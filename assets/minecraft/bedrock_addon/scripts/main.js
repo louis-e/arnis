@@ -1,6 +1,6 @@
 // Drives the world's cars and trains. The vehicles step every second tick, as in the Java
-// pack, and glide the rest of the way on the tick between. Cars a player drives, and the
-// police chasing them, move every tick.
+// pack, and glide the rest of the way on the tick between. Vehicles a player steers and
+// the police chasing them move every tick.
 import { GameMode, system, world } from "@minecraft/server";
 import { Cars } from "./cars.js";
 import { DATA } from "./data.js";
@@ -35,14 +35,18 @@ function start() {
     try {
       players = dimension.getPlayers().map((p) => {
         const spectator = p.getGameMode() === GameMode.Spectator;
-        // Someone in one of the cars is not in the way of cars; on a horse or in a boat they
-        // are. The driving says who drives.
-        const riding = !!p.getComponent("minecraft:riding")?.entityRidingOn?.typeId?.startsWith("arnis:car_");
-        return { entity: p, location: p.location, walks: !spectator && !riding, riding, spectator, driving: false };
+        // A rider in a car or plane is out of the way of cars. On a horse they are not.
+        const mount = p.getComponent("minecraft:riding")?.entityRidingOn;
+        const type = mount?.isValid ? mount.typeId : "";
+        const riding = type.startsWith("arnis:car_");
+        const walks = !spectator && !riding && !trains?.flight?.frames[type];
+        return { entity: p, location: p.location, mount, walks, riding, spectator, driving: false };
       });
+      // Only release aircraft after a successful rider census.
+      trains?.flight?.tick(players);
     } catch (e) {
       // The trains' clock runs on all the same.
-      warn("finding players", e);
+      warn("checking riders", e);
     }
     if (wheel && players.length > 0) {
       try {
