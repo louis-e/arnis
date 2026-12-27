@@ -1,22 +1,21 @@
-//! Orchestrates 3D-model substitution: 3DMR → Wikidata → catalogue, each leaving what an
-//! earlier one claimed, and all of them what a landmark or a building entry holds.
+//! Orchestrates 3D-model substitution: Wikidata → catalogue, each leaving what an
+//! earlier one claimed, and both what a landmark or a building entry holds.
 
 use crate::args::Args;
 use crate::coordinate_system::geographic::LLBBox;
-use crate::models_3d::{catalogue, three_dmr, wikidata};
+use crate::models_3d::{catalogue, wikidata};
 use crate::osm_parser::ProcessedElement;
 use crate::world_editor::WorldEditor;
 use std::collections::HashSet;
 
 pub struct Models3dPipeline {
-    three_dmr: three_dmr::PrescanResult,
     wikidata: wikidata::PrescanResult,
     catalogue: catalogue::PrescanResult,
     union_suppressed: HashSet<(&'static str, u64)>,
 }
 
 impl Models3dPipeline {
-    /// No model takes what a landmark claims or an entry holds; only the former is suppressed.
+    /// Downloads the models; none takes what a landmark claims or an entry holds.
     pub fn prescan(
         elements: &[ProcessedElement],
         args: &Args,
@@ -26,8 +25,6 @@ impl Models3dPipeline {
     ) -> Self {
         let mut combined: HashSet<(&'static str, u64)> =
             already_suppressed.union(held).copied().collect();
-        let three_dmr = three_dmr::prescan(elements, &combined, args.rotation);
-        combined.extend(three_dmr.suppressed_ids.iter().copied());
         let wikidata = wikidata::prescan(elements, &combined, args.rotation, args.scale);
         combined.extend(wikidata.suppressed_ids.iter().copied());
         let catalogue = catalogue::prescan(elements, &combined, llbbox, args);
@@ -35,16 +32,10 @@ impl Models3dPipeline {
         combined.retain(|key| !held.contains(key) || already_suppressed.contains(key));
 
         Self {
-            three_dmr,
             wikidata,
             catalogue,
             union_suppressed: combined,
         }
-    }
-
-    /// Wikidata and catalogue models download in `prescan`, 3DMR ones when placed or here.
-    pub fn prewarm(&self) {
-        self.three_dmr.prewarm();
     }
 
     pub fn suppressed(&self) -> &HashSet<(&'static str, u64)> {
@@ -52,49 +43,30 @@ impl Models3dPipeline {
     }
 
     /// Regions each 3D placement may write to, in `place` order, so stream-to-disk can keep
-    /// them resident until it is placed. wikidata uses its size caps; 3DMR (uncapped) uses
-    /// a generous assumed extent.
+    /// them resident until it is placed.
     pub fn placement_regions(&self, scale: f64) -> Vec<Vec<(i32, i32)>> {
-        let mut out = self.three_dmr.placement_regions(scale);
-        out.extend(self.wikidata.placement_regions(scale));
+        let mut out = self.wikidata.placement_regions(scale);
         out.extend(self.catalogue.placement_regions());
         out
     }
 
     pub fn placement_count(&self) -> usize {
-        self.three_dmr.placement_count()
-            + self.wikidata.placement_count()
-            + self.catalogue.placement_count()
+        self.wikidata.placement_count() + self.catalogue.placement_count()
     }
 
     /// Places `indices` (into `placement_regions`, ascending).
-    pub fn place(&self, editor: &mut WorldEditor, args: &Args, indices: &[usize]) {
-        let [dmr, wd, cat] = split_indices(
-            indices,
-            [
-                self.three_dmr.placement_count(),
-                self.wikidata.placement_count(),
-            ],
-        );
-        three_dmr::place_three_dmr_models(editor, args, &self.three_dmr, &dmr);
-        wikidata::place_wikidata_models(editor, args, &self.wikidata, &wd);
+    pub fn place(&self, editor: &mut WorldEditor, indices: &[usize]) {
+        let [wd, cat] = split_indices(indices, self.wikidata.placement_count());
+        wikidata::place_wikidata_models(editor, &self.wikidata, &wd);
         catalogue::place_catalogue_models(editor, &self.catalogue, &cat);
     }
 }
 
-/// `indices` into the placements of all sources in turn, given how many 3DMR and Wikidata
-/// placed, as each source's own indices.
-fn split_indices(indices: &[usize], counts: [usize; 2]) -> [Vec<usize>; 3] {
-    let dmr = counts[0];
-    let wd = dmr + counts[1];
-    let range = |lo: usize, hi: usize| -> Vec<usize> {
-        indices
-            .iter()
-            .filter(|&&i| (lo..hi).contains(&i))
-            .map(|&i| i - lo)
-            .collect()
-    };
-    [range(0, dmr), range(dmr, wd), range(wd, usize::MAX)]
+/// `indices` into the placements of both sources in turn, given how many Wikidata placed, as
+/// each source's own indices.
+fn split_indices(indices: &[usize], wikidata: usize) -> [Vec<usize>; 2] {
+    let (wd, cat): (Vec<usize>, Vec<usize>) = indices.iter().partition(|&&i| i < wikidata);
+    [wd, cat.into_iter().map(|i| i - wikidata).collect()]
 }
 
 #[cfg(test)]
@@ -114,13 +86,9 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_placements_follow_those_of_3dmr_and_wikidata() {
-        // Two 3DMR placements, one Wikidata, then the catalogue's.
-        let [dmr, wd, cat] = split_indices(&[0, 2, 3, 4], [2, 1]);
-        assert_eq!((dmr, wd, cat), (vec![0], vec![0], vec![0, 1]));
-        let [dmr, wd, cat] = split_indices(&[1, 3], [2, 0]);
-        assert_eq!((dmr, wd, cat), (vec![1], vec![], vec![1]));
-        let [dmr, wd, cat] = split_indices(&[0, 1], [0, 0]);
-        assert_eq!((dmr, wd, cat), (vec![], vec![], vec![0, 1]));
+    fn catalogue_placements_follow_those_of_wikidata() {
+        assert_eq!(split_indices(&[0, 2, 3], 2), [vec![0], vec![0, 1]]);
+        assert_eq!(split_indices(&[0, 1], 0), [vec![], vec![0, 1]]);
+        assert_eq!(split_indices(&[1], 2), [vec![1], vec![]]);
     }
 }

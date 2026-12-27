@@ -169,9 +169,7 @@ fn covered_by_tags(tags: &[Tags], replaced: &[(String, u64)]) -> bool {
             .filter_map(|t| t.get("wikidata"))
             .map(|q| q.trim())
     };
-    tags.iter().any(|t| t.contains_key("3dmr"))
-        || qids()
-            .any(|q| crate::models_3d::wikidata::has_model(q) || crate::landmarks::has_landmark(q))
+    qids().any(|q| crate::models_3d::wikidata::has_model(q) || crate::landmarks::has_landmark(q))
         || replaced.iter().any(|(k, i)| crate::landmarks::lists(k, *i))
 }
 

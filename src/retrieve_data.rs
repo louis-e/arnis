@@ -501,7 +501,6 @@ pub fn fetch_data_from_overpass(
         nwr["advertising"];
         nwr["man_made"];
         nwr["aeroway"];
-        nwr["3dmr"];
         nwr["shop"];
         nwr["office"];
         nwr["xmas:feature"];

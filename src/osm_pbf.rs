@@ -1101,7 +1101,6 @@ const ANY_VALUE: &[&str] = &[
     "advertising",
     "man_made",
     "aeroway",
-    "3dmr",
     "shop",
     "office",
     "xmas:feature",

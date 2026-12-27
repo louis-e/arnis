@@ -2145,11 +2145,6 @@ function initSettings() {
     const credit = (title, body) =>
       `<div class="credit"><h4>${title}</h4>${body}</div>`;
 
-    runtime.insertAdjacentHTML("beforeend", credit(
-      "3D Model Repository (3DMR)",
-      `<p>Landmark models from <a href="https://3dmr.eu" target="_blank" rel="noopener noreferrer">3dmr.eu</a> are fetched on demand and voxelized. Individual models retain the license declared by their uploader; specific per-model attribution is printed to the generation log. See the <a href="https://3dmr.eu" target="_blank" rel="noopener noreferrer">3DMR website</a> for any model used.</p>`
-    ));
-
     // The premade facade set. All CC0, so attribution is a courtesy rather than
     // a condition, but the sources are named because someone should be able to
     // find them and because it says plainly that the pixels are free to ship.
