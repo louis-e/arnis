@@ -1701,6 +1701,12 @@ pub fn generate_world_with_options(
         editor.set_tree_pack(Arc::clone(tp));
     }
 
+    // An outline map shows them as any part.
+    let ground_skylights = if args.mode == GenerationMode::Blueprint {
+        Vec::new()
+    } else {
+        skylights::take(&mut elements, |key| outline_suppression.contains(key))
+    };
     cemetery::prepare(&mut elements, sign_region);
     camp_sites::prepare(&mut elements);
     allotments::prepare(&mut elements, args.scale);
@@ -2130,18 +2136,22 @@ pub fn generate_world_with_options(
 
     // Resolved before the 3D archetypes so they never claim a landmark's element.
     let relief = editor.elevation_blocks_per_meter();
-    let mut landmarks = crate::landmarks::prescan(&elements, &xzbbox, llbbox, args, relief);
+    let mut landmarks = skylights::with_taken(&ground_skylights, &mut elements, |elements| {
+        crate::landmarks::prescan(elements, &xzbbox, llbbox, args, relief)
+    });
     // The building entries next: a drawing goes in as a landmark, values leave the building
     // to the generator, and the models below take neither.
-    let entries = crate::models_3d::entries::prescan(
-        &elements,
-        llbbox,
-        &xzbbox,
-        &outline_suppression,
-        args,
-        &mut landmarks,
-        &|x, z| editor.get_ground_level(x, z),
-    );
+    let entries = skylights::with_taken(&ground_skylights, &mut elements, |elements| {
+        crate::models_3d::entries::prescan(
+            elements,
+            llbbox,
+            &xzbbox,
+            &outline_suppression,
+            args,
+            &mut landmarks,
+            &|x, z| editor.get_ground_level(x, z),
+        )
+    });
     let landmarks = landmarks;
     // Trees keep out of a drawing or relief and the block round it: none is cut by it or hides its front.
     let mut drawn = landmarks.drawn_masks(args);
@@ -2153,13 +2163,15 @@ pub fn generate_world_with_options(
     // 3D model pipeline pre-scan: elements rendered as 3D models instead of
     // voxels are recorded here and skipped by the element loop below.
     let models_3d_pipeline = args.use_3d.then(|| {
-        crate::models_3d::Models3dPipeline::prescan(
-            &elements,
-            args,
-            landmarks.suppressed(),
-            entries.held(),
-            llbbox,
-        )
+        skylights::with_taken(&ground_skylights, &mut elements, |elements| {
+            crate::models_3d::Models3dPipeline::prescan(
+                elements,
+                args,
+                landmarks.suppressed(),
+                entries.held(),
+                llbbox,
+            )
+        })
     });
     // What the stations leave alone: landmarks, models and outlines their parts replace.
     let station_taken: HashSet<(&'static str, u64)> = landmarks
@@ -2514,6 +2526,29 @@ pub fn generate_world_with_options(
         crate::element_processing::stadiums::prescan(&elements, args, &taken)
     };
     let stadium_suppressed = stadiums.suppressed();
+    let ground_skylights = Arc::new(if ground_skylights.is_empty() {
+        Default::default()
+    } else {
+        let rails = railways::collect_rail_bed(
+            &elements,
+            &xzbbox,
+            railways::BALLAST_REACH,
+            railways::is_at_grade_track,
+        );
+        skylights::columns(
+            &ground_skylights,
+            |key| landmark_suppressed.contains(key) || models_3d_suppressed.contains(key),
+            |x, z| {
+                carriageway.contains(x, z)
+                    || rails.contains(x, z)
+                    || editor.in_drawn(x, z)
+                    || bridge_surface.deck_near(x, z, editor.get_ground_level(x, z) + 1, 2)
+            },
+        )
+    });
+    if !ground_skylights.is_empty() {
+        editor.set_skylights(Arc::clone(&ground_skylights));
+    }
     // Entrances on what a landmark replaces set no door, unless a building still drawn shares them.
     let standing = |key: &(&'static str, u64)| {
         !(landmark_suppressed.contains(key)
@@ -2833,6 +2868,9 @@ pub fn generate_world_with_options(
             tile_editor.set_playground_clutter(Arc::clone(&playground_clutter));
             tile_editor.set_clear_corridors(Arc::clone(&clear_corridors));
             tile_editor.set_pistes(Arc::clone(&piste_index));
+            if !ground_skylights.is_empty() {
+                tile_editor.set_skylights(Arc::clone(&ground_skylights));
+            }
             if let Some(keep) = &tree_keep_clear {
                 tile_editor.set_tree_keep_clear(Arc::clone(keep));
             }
@@ -3023,6 +3061,7 @@ pub fn generate_world_with_options(
             crate::water_depth::pierce_support_columns(&mut tile_editor);
             highways::drop_lamps_in_water(&mut tile_editor);
             amenities::drop_furniture_in_water(&mut tile_editor);
+            skylights::lay(&mut tile_editor);
 
             // Under eviction the post-merge rail-tunnel carve can't run (regions get freed),
             // so carve in-tile now, after ground/fill so the interior isn't refilled.
@@ -3502,6 +3541,7 @@ pub fn generate_world_with_options(
         crate::water_depth::pierce_support_columns(&mut editor);
         highways::drop_lamps_in_water(&mut editor);
         amenities::drop_furniture_in_water(&mut editor);
+        skylights::lay(&mut editor);
     }
 
     // Free everything the save phase doesn't need; it often sits at the process peak.

@@ -353,6 +353,8 @@ pub struct WorldEditor<'a> {
     pistes: Option<Arc<crate::element_processing::pistes::PisteIndex>>,
     /// Mapped water the measured trees keep clear of (see `tree_keep_clear`).
     tree_keep_clear: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
+    /// Columns of the skylights in open ground.
+    skylights: Option<Arc<fnv::FnvHashSet<(i32, i32)>>>,
     /// Columns a placed drawing or laid relief holds and the block round them, which trees keep out of.
     drawn: Option<Arc<crate::floodfill_cache::HeldColumns>>,
     /// The bed of track laid at grade, ballast on either side of the rails.
@@ -534,6 +536,7 @@ impl<'a> WorldEditor<'a> {
             clear_corridors: None,
             pistes: None,
             tree_keep_clear: None,
+            skylights: None,
             drawn: None,
             rail_bed: None,
             stations: None,
@@ -646,6 +649,7 @@ impl<'a> WorldEditor<'a> {
             clear_corridors: None,
             pistes: None,
             tree_keep_clear: None,
+            skylights: None,
             drawn: None,
             rail_bed: None,
             stations: None,
@@ -758,6 +762,7 @@ impl<'a> WorldEditor<'a> {
             clear_corridors: None,
             pistes: None,
             tree_keep_clear: None,
+            skylights: None,
             drawn: None,
             rail_bed: None,
             stations: None,
@@ -1199,6 +1204,22 @@ impl<'a> WorldEditor<'a> {
     /// and tile editors); only a run with measured trees sets it.
     pub fn set_tree_keep_clear(&mut self, map: Arc<crate::floodfill_cache::CoordinateBitmap>) {
         self.tree_keep_clear = Some(map);
+    }
+
+    /// Sets the columns of the skylights in open ground (shared across the main and tile editors).
+    pub fn set_skylights(&mut self, cells: Arc<fnv::FnvHashSet<(i32, i32)>>) {
+        self.skylights = Some(cells);
+    }
+
+    pub fn skylights(&self) -> Option<Arc<fnv::FnvHashSet<(i32, i32)>>> {
+        self.skylights.clone()
+    }
+
+    /// Whether a trunk at (x, z) would stand on a skylight or against it.
+    pub fn at_skylight(&self, x: i32, z: i32) -> bool {
+        self.skylights
+            .as_ref()
+            .is_some_and(|s| (-1..=1).any(|dx| (-1..=1).any(|dz| s.contains(&(x + dx, z + dz)))))
     }
 
     /// Sets the columns drawings and reliefs hold (shared across the main and tile editors).

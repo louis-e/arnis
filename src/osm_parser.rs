@@ -1,6 +1,7 @@
 use crate::clipping::{clip_way_to_bbox, clip_way_to_bbox_owned, mark_cut_ends};
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::coordinate_system::geographic::{LLBBox, LLPoint};
+use crate::element_processing::skylights;
 use crate::mapillary::geometry::parse_length_m;
 use crate::progress::emit_gui_progress_update;
 use crate::world_editor::common::CoordHasher;
@@ -1507,6 +1508,7 @@ pub fn parse_osm_data(
     // Both are added once the source tags are filtered, which drops every arnis: key.
     let inheritance =
         PartInheritance::new(&data.ways, &data.relations, &part_groups, &relation_parts);
+    let open_skylights = open_skylights(&data.ways, &data.relations, &part_groups, &relation_parts);
     let model_parts = model_parts(&data.ways, &data.relations, &part_groups, &relation_parts);
     let piste_routes = piste_route_tags(&data.relations);
     let parts_tops = lower_outlines_under_parts(
@@ -1611,6 +1613,9 @@ pub fn parse_osm_data(
 
         // Clip the way to bbox to reduce node count dramatically
         let mut tags = filter_tags(element.tags.unwrap_or_default());
+        if open_skylights.contains(&("way", element.id)) {
+            tags.insert(skylights::TAG.to_string(), "yes".to_string());
+        }
         inheritance.apply_to_way(element.id, &mut tags);
         // From the whole outline, so every piece of a One World types it alike.
         type_by_use(&mut tags, || blocks_inside(&nodes) / blocks_per_m2);
@@ -1755,6 +1760,9 @@ pub fn parse_osm_data(
             continue;
         };
         let mut tags = filter_tags(raw_tags.clone());
+        if open_skylights.contains(&("relation", element.id)) {
+            tags.insert(skylights::TAG.to_string(), "yes".to_string());
+        }
         inheritance.apply_to_relation(element.id, &mut tags);
         type_by_use(&mut tags, || {
             // A ring split over several ways has no area of its own: half the box of them all.
@@ -2048,6 +2056,37 @@ pub(crate) fn outlines_replaced_by_parts(data: &OsmData) -> OutlineSuppression {
         &mut PartGroups::new(),
         &mut RelationPartGroups::new(),
     )
+}
+
+/// Skylights by their raw tags that are in no building's group and listed in no building relation.
+fn open_skylights(
+    ways: &[OsmElement],
+    relations: &[OsmElement],
+    part_groups: &PartGroups,
+    relation_parts: &RelationPartGroups,
+) -> HashSet<(&'static str, u64)> {
+    let lit = |e: &&OsmElement| e.tags.as_ref().is_some_and(skylights::is_skylight);
+    let ways = ways
+        .iter()
+        .filter(lit)
+        .filter(|w| !part_groups.contains_key(&w.id))
+        .map(|w| ("way", w.id));
+    let parts = relations
+        .iter()
+        .filter(lit)
+        .filter(|r| !relation_parts.contains_key(&r.id))
+        .map(|r| ("relation", r.id));
+    let mut open: HashSet<(&'static str, u64)> = ways.chain(parts).collect();
+    if open.is_empty() {
+        return open;
+    }
+    for r in relations {
+        let kind = r.tags.as_ref().and_then(|t| t.get("type"));
+        if kind.is_some_and(|t| t == "building") {
+            open.retain(|&(kind, id)| !r.members.iter().any(|m| m.r#ref == id && m.r#type == kind));
+        }
+    }
+    open
 }
 
 /// Outlines that generation replaces with their parts, grouping the parts as it goes.
@@ -5991,6 +6030,41 @@ mod osm_xml_tests {
             !crate::floodfill::flood_fill_area(&coords, None).is_empty(),
             "the ring fills, instead of leaving an outline"
         );
+    }
+
+    #[test]
+    fn only_a_skylight_of_no_building_is_marked() {
+        let marked = |tags: &str, more: &str| {
+            let xml = format!(
+                r#"<osm version="0.6">
+  <bounds minlat="54.800" minlon="18.370" maxlat="54.803" maxlon="18.375"/>
+  <node id="1" lat="54.8010" lon="18.3710"/><node id="2" lat="54.8010" lon="18.3720"/>
+  <node id="3" lat="54.8015" lon="18.3720"/><node id="4" lat="54.8015" lon="18.3710"/>
+  <node id="5" lat="54.8005" lon="18.3705"/><node id="6" lat="54.8005" lon="18.3725"/>
+  <node id="7" lat="54.8020" lon="18.3725"/><node id="8" lat="54.8020" lon="18.3705"/>
+  <way id="20"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
+    <tag k="building:part" v="yes"/><tag k="window" v="skylight"/>{tags}</way>
+  {more}
+</osm>"#
+            );
+            let elements = parse_local(&xml);
+            let way = elements.iter().find(|e| e.id() == 20).expect("the part");
+            way.tags().contains_key(skylights::TAG)
+        };
+        let member = |role: &str| {
+            format!(
+                r#"<relation id="30"><member type="way" ref="20" role="{role}"/>
+                <tag k="type" v="building"/></relation>"#
+            )
+        };
+        assert!(marked("", ""));
+        assert!(!marked(r#"<tag k="height" v="99999"/>"#, ""));
+        for role in ["part", "outline", "roof", ""] {
+            assert!(!marked("", &member(role)), "role {role:?}");
+        }
+        let around = r#"<way id="21"><nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="8"/>
+            <nd ref="5"/><tag k="building" v="yes"/></way>"#;
+        assert!(!marked("", around));
     }
 
     /// A pier or a square relation split over open ways gets the same assembled ring.

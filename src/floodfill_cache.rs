@@ -1755,7 +1755,7 @@ pub fn collect_tree_keep_clear(
 }
 
 /// A relation's merged, clipped, closed rings of one role.
-fn relation_rings(
+pub(crate) fn relation_rings(
     rel: &crate::osm_parser::ProcessedRelation,
     role: ProcessedMemberRole,
     xzbbox: &XZBBox,

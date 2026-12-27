@@ -60,6 +60,9 @@ pub fn merge(
         );
     }
 
+    // Before Overture's are thinned out: a building only it knows may hold one.
+    crate::element_processing::skylights::settle(parsed_elements, &overture_elements);
+
     if !overture_elements.is_empty() {
         let before_count = parsed_elements.len();
         let unique_overture = overture::deduplicate_against_osm(overture_elements, parsed_elements);

@@ -401,6 +401,37 @@ fn a_world_a_drawing_cannot_go_into_asks_for_nothing() {
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
 
+#[test]
+fn a_drawing_of_a_skylight_in_open_ground_is_placed_and_no_glass_laid() {
+    use crate::element_processing::skylights;
+    let _floor = floor();
+    let schem = house("minecraft:glass");
+    let (home, _) = serve_files(vec![schem.clone()]);
+    let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
+    let args = world_turned(TURN);
+    let ProcessedElement::Way(mut way) = building(7, &args, None) else {
+        unreachable!()
+    };
+    let tags = [
+        ("building:part", "yes"),
+        ("window", "skylight"),
+        (skylights::TAG, "yes"),
+    ];
+    way.tags = tags.map(|(k, v)| (k.to_string(), v.to_string())).into();
+    let mut elements = vec![ProcessedElement::Way(way)];
+    skylights::settle(&mut elements, &[]);
+    let taken = skylights::take(&mut elements, |_| false);
+    assert_eq!((elements.len(), taken.len()), (0, 1));
+    let (landmarks, _) = skylights::with_taken(&taken, &mut elements, |elements| {
+        Run::new().prescan(&list, &Decisions::default(), &args, elements)
+    });
+    assert!(elements.is_empty());
+    assert_eq!(landmarks.placement_count(), 1);
+    let suppressed = |key: &ElementKey| landmarks.suppressed().contains(key);
+    assert!(skylights::columns(&taken, suppressed, |_, _| false).is_empty());
+    assert!(!skylights::columns(&taken, |_| false, |_, _| false).is_empty());
+}
+
 /// The run goes on without the drawing, for the reason `why`, and the values stand.
 fn left_out(run: &Run, list: &Entries, why: &str) {
     let args = world_turned(TURN);
