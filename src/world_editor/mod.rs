@@ -488,9 +488,11 @@ pub struct WorldEditor<'a> {
     tree_slots: FnvHashSet<(i32, i32)>,
     /// Cells before a door, which a tree planted after the building keeps its trunk off.
     door_ways: FnvHashSet<(i32, i32)>,
-    /// Door nodes on an outline whose walls stepped in under the eave: the
-    /// building set their door on the stepped wall, so none stands in the strip.
-    stepped_doors: FnvHashSet<(i32, i32)>,
+    /// Masonry stairs tied to a doorway. Later kerb grading must not
+    /// detach the landing from the house or shift individual treads.
+    fixed_steps: FnvHashSet<(i32, i32)>,
+    /// Door nodes handled by their building, including walls stepped in under the eave.
+    building_doors: FnvHashSet<(i32, i32)>,
     /// Door nodes on buildings a landmark replaces, which set no door.
     replaced_doors: Option<Arc<FnvHashSet<u64>>>,
     /// Set while a building a landmark replaces leaves its ground marks and builds nothing.
@@ -601,7 +603,8 @@ impl<'a> WorldEditor<'a> {
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
-            stepped_doors: FnvHashSet::default(),
+            fixed_steps: FnvHashSet::default(),
+            building_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
             merge_into_existing: None,
@@ -714,7 +717,8 @@ impl<'a> WorldEditor<'a> {
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
-            stepped_doors: FnvHashSet::default(),
+            fixed_steps: FnvHashSet::default(),
+            building_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
             merge_into_existing: None,
@@ -827,7 +831,8 @@ impl<'a> WorldEditor<'a> {
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
-            stepped_doors: FnvHashSet::default(),
+            fixed_steps: FnvHashSet::default(),
+            building_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
             merge_into_existing: None,
@@ -1038,7 +1043,23 @@ impl<'a> WorldEditor<'a> {
 
     /// Whether water is at (x, z): the land cover's, or an area OSM maps, block for block.
     pub fn water_at(&self, x: i32, z: i32) -> bool {
-        self.water_areas.as_ref().is_some_and(|w| w.contains(x, z)) || self.is_mapped_water(x, z)
+        self.in_water_polygon(x, z) || self.is_mapped_water(x, z)
+    }
+
+    /// The actual mapped polygons, without coarser land cover pixels.
+    pub(crate) fn in_water_polygon(&self, x: i32, z: i32) -> bool {
+        self.water_areas
+            .as_ref()
+            .is_some_and(|water| water.contains(x, z))
+    }
+
+    pub(crate) fn fix_step(&mut self, x: i32, z: i32) {
+        self.keep_door_way(x, z);
+        self.fixed_steps.insert((x, z));
+    }
+
+    pub(crate) fn fixed_step(&self, x: i32, z: i32) -> bool {
+        !self.fixed_steps.is_empty() && self.fixed_steps.contains(&(x, z))
     }
 
     /// Sets the buildings whose walls reach the ground (shared with the tile editors).
@@ -1348,6 +1369,12 @@ impl<'a> WorldEditor<'a> {
         self.mapped_trunks = Some(trunks);
     }
 
+    pub(crate) fn mapped_trunk_at(&self, x: i32, z: i32) -> bool {
+        self.mapped_trunks
+            .as_ref()
+            .is_some_and(|t| t.trunk_within(x, z, 0, |_, _| true))
+    }
+
     /// Finds, once for the area and a margin round it, where the mapped trees stand their
     /// trunks and which of the canopy's trunk slots grow a tree outside every mapped tree's
     /// crown, so `keeps_its_ground` reads them rather than working each out again for every
@@ -1590,13 +1617,7 @@ impl<'a> WorldEditor<'a> {
         let green_at = |x: i32, z: i32| green && self.green_at(x, z);
         // A canopy tree before a door is refused and would leave its pit empty; a mapped tree
         // stands where it is mapped.
-        let at_door = |tx: i32, tz: i32| {
-            self.in_door_way(tx, tz)
-                && !self
-                    .mapped_trunks
-                    .as_ref()
-                    .is_some_and(|t| t.trunk_within(tx, tz, 0, |_, _| true))
-        };
+        let at_door = |tx: i32, tz: i32| self.in_door_way(tx, tz) && !self.mapped_trunk_at(tx, tz);
         // Every canopy slot lies in its own lattice cell, so the trunks within a block of
         // (x, z) are the indexed ones among the cells round it.
         if let Some(near) = self
@@ -1817,14 +1838,14 @@ impl<'a> WorldEditor<'a> {
         }
     }
 
-    /// Marks the door node at (x, z) as moved onto a stepped wall.
-    pub fn step_door_in(&mut self, x: i32, z: i32) {
-        self.stepped_doors.insert((x, z));
+    /// Leave this entrance to the building that planned its doorway.
+    pub fn claim_building_door(&mut self, x: i32, z: i32) {
+        self.building_doors.insert((x, z));
     }
 
-    /// Whether the door node at (x, z) has its door on a stepped wall.
-    pub fn door_stepped_in(&self, x: i32, z: i32) -> bool {
-        self.stepped_doors.contains(&(x, z))
+    /// Whether a building already handled the door at this outline node.
+    pub fn building_owns_door(&self, x: i32, z: i32) -> bool {
+        self.building_doors.contains(&(x, z))
     }
 
     pub fn set_replaced_doors(&mut self, doors: Arc<FnvHashSet<u64>>) {
