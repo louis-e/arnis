@@ -6,7 +6,7 @@ use crate::decals::DecalRegistry;
 use crate::map_item_palette::{nearest_map_color, TRANSPARENT};
 use crate::map_renderer::PreviewAccumulator;
 use crate::progress::emit_gui_progress_update;
-use crate::world_utils::WorldLayout;
+use crate::world_utils::{singleplayer_file, WorldLayout};
 use fastnbt::{ByteArray, Value};
 use flate2::read::GzDecoder;
 use image::RgbaImage;
@@ -260,6 +260,10 @@ fn build_map_dat(
     data.insert("locked".to_string(), Value::Byte(1));
     data.insert("xCenter".to_string(), Value::Int(x_center));
     data.insert("zCenter".to_string(), Value::Int(z_center));
+    // Older clients parse these marker lists even on a locked map. Omitting
+    // banners logs a warning for every map loaded in 1.21.1.
+    data.insert("banners".to_string(), Value::List(Vec::new()));
+    data.insert("frames".to_string(), Value::List(Vec::new()));
     data.insert(
         "colors".to_string(),
         Value::ByteArray(ByteArray::new(colors)),
@@ -329,12 +333,15 @@ fn item_map_id(entry: &Value) -> Option<i32> {
     }
 }
 
-// Puts the map into slot 0, or into the first free slot where that is taken. A world being
-// made replaces a filled map there, its own earlier one; a redraw replaces nothing, and
-// leaves a map the player already holds where it is.
-fn insert_into_inventory(world_path: &Path, map_id: i32, new_world: bool) -> Result<(), String> {
-    let level_path = world_path.join("level.dat");
-    let mut root = read_gzip_nbt(&level_path)?;
+// Prepare the inventory before a redraw updates any files. A missing player or
+// a full inventory must leave the map and its manifest entry alone.
+fn prepare_inventory(
+    world_path: &Path,
+    map_id: i32,
+    new_world: bool,
+) -> Result<Option<(PathBuf, Vec<u8>)>, String> {
+    let mut path = world_path.join("level.dat");
+    let mut root = read_gzip_nbt(&path)?;
     {
         let Value::Compound(ref mut r) = root else {
             return Err("level.dat root is not a compound".to_string());
@@ -342,8 +349,20 @@ fn insert_into_inventory(world_path: &Path, map_id: i32, new_world: bool) -> Res
         let Some(Value::Compound(ref mut data)) = r.get_mut("Data") else {
             return Err("level.dat missing Data compound".to_string());
         };
-        let Some(Value::Compound(ref mut player)) = data.get_mut("Player") else {
-            return Err("level.dat missing Player compound".to_string());
+        // Only a redraw can target a world already upgraded by Minecraft.
+        // Never guess a player from the other files in a multiplayer save.
+        let player = if !new_world && !data.contains_key("Player") {
+            path = singleplayer_file(world_path, data).ok_or("world has no singleplayer data")?;
+            root = read_gzip_nbt(&path)?;
+            let Value::Compound(player) = &mut root else {
+                return Err("player file is not a compound".to_string());
+            };
+            player
+        } else {
+            let Some(Value::Compound(player)) = data.get_mut("Player") else {
+                return Err("level.dat missing Player compound".to_string());
+            };
+            player
         };
         let inventory = player
             .entry("Inventory".to_string())
@@ -351,10 +370,12 @@ fn insert_into_inventory(world_path: &Path, map_id: i32, new_world: bool) -> Res
         let Value::List(ref mut items) = inventory else {
             return Err("Player.Inventory is not a list".to_string());
         };
+        // Only generation replaces its earlier map. Keep an existing map in
+        // whichever slot the player moved it to.
         if new_world {
             items.retain(|e| !(is_filled_map(e) && item_slot(e) == Some(0)));
         } else if items.iter().any(|e| item_map_id(e) == Some(map_id)) {
-            return Ok(());
+            return Ok(None);
         }
         let slot = if items.iter().any(|e| item_slot(e) == Some(0)) {
             (0..36i8)
@@ -365,8 +386,8 @@ fn insert_into_inventory(world_path: &Path, map_id: i32, new_world: bool) -> Res
         };
         items.push(map_item_entry(map_id, slot));
     }
-    // Whole or not at all: a job's other pieces read level.dat while its head writes it.
-    crate::world_utils::replace_file_atomically(&level_path, &gzip_nbt_bytes(&level_path, &root)?)
+    let bytes = gzip_nbt_bytes(&path, &root)?;
+    Ok(Some((path, bytes)))
 }
 
 // Quantize a bundled PNG to a locked 128x128 map; alpha below 128 stays transparent.
@@ -444,7 +465,7 @@ pub fn write_map_item(
     );
 
     let store = MapStore::open(world_path)?;
-
+    let inventory = prepare_inventory(world_path, map_id, true)?;
     let map_dat = build_map_dat(
         colors,
         scale,
@@ -462,7 +483,10 @@ pub fn write_map_item(
     store.write_counter(branding_id)?;
 
     // Only the preview goes in the hotbar; branding is world-only.
-    insert_into_inventory(world_path, map_id, true)
+    if let Some((path, bytes)) = inventory {
+        crate::world_utils::replace_file_atomically(&path, &bytes)?;
+    }
+    Ok(())
 }
 
 /// Writes only the arnismc.com branding map, as `map_id`, when the preview map is off.
@@ -597,6 +621,11 @@ fn redraw(world_path: &Path, add: bool) -> Result<Option<i32>, String> {
     }
 
     let map_id = existing.unwrap_or_else(|| store.next_id());
+    let inventory = if add {
+        prepare_inventory(world_path, map_id, false)?
+    } else {
+        None
+    };
     let map_dat = build_map_dat(
         colors,
         scale,
@@ -612,14 +641,13 @@ fn redraw(world_path: &Path, add: bool) -> Result<Option<i32>, String> {
     if manifest.map_id != Some(map_id) {
         crate::one_world::record_map_item(world_path, map_id)?;
     }
-    if add {
-        insert_into_inventory(world_path, map_id, false)?;
+    if let Some((path, bytes)) = inventory {
+        crate::world_utils::replace_file_atomically(&path, &bytes)?;
     }
     Ok(Some(map_id))
 }
 
-/// The id of the filled map in the player's first hotbar slot, where
-/// `insert_into_inventory` puts the world map.
+/// The id of the filled map in the player's first hotbar slot.
 fn hotbar_map_id(world_path: &Path) -> Option<i32> {
     let Ok(Value::Compound(mut root)) = read_gzip_nbt(&world_path.join("level.dat")) else {
         return None;
@@ -627,7 +655,11 @@ fn hotbar_map_id(world_path: &Path) -> Option<i32> {
     let Some(Value::Compound(mut data)) = root.remove("Data") else {
         return None;
     };
-    let Value::Compound(player) = data.remove("Player")? else {
+    let tag = match data.remove("Player") {
+        Some(player) => player,
+        None => read_gzip_nbt(&singleplayer_file(world_path, &data)?).ok()?,
+    };
+    let Value::Compound(player) = tag else {
         return None;
     };
     let Some(Value::List(items)) = player.get("Inventory") else {
@@ -783,6 +815,9 @@ mod tests {
         assert_eq!(data.get("locked"), Some(&Value::Byte(1)));
         assert_eq!(data.get("scale"), Some(&Value::Byte(2)));
         assert_eq!(data.get("trackingPosition"), Some(&Value::Byte(1)));
+        for key in ["banners", "frames"] {
+            assert_eq!(data.get(key), Some(&Value::List(vec![])));
+        }
         let Some(Value::ByteArray(colors)) = data.get("colors") else {
             panic!("colors");
         };
@@ -813,10 +848,15 @@ mod tests {
         let Some(Value::Compound(player)) = ldata.get("Player") else {
             panic!("player");
         };
+        // With a UUID, the 26.1+ upgrader expects a separate player file and
+        // skips the embedded inventory, including this map.
+        assert!(!player.contains_key("UUID"));
         let Some(Value::List(items)) = player.get("Inventory") else {
             panic!("inventory");
         };
-        assert!(items.iter().any(is_filled_map));
+        assert!(items.iter().any(|item| is_filled_map(item)
+            && item_slot(item) == Some(0)
+            && item_map_id(item) == Some(FIRST_MAP_ID)));
     }
 
     #[test]
@@ -1216,6 +1256,75 @@ mod tests {
         assert_eq!(repaint_job_map(&world).unwrap(), Some(id));
         assert_eq!(inventory_items(&world).len(), 2);
         assert_eq!(std::fs::read(store.map_path(7)).unwrap(), before);
+    }
+
+    #[test]
+    fn a_redraw_uses_only_the_upgraded_worlds_singleplayer_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path();
+        two_areas(world);
+        let level = world.join("level.dat");
+        let data = HashMap::from([
+            ("DataVersion".into(), Value::Int(5141)),
+            (
+                "singleplayer_uuid".into(),
+                Value::IntArray(fastnbt::IntArray::new(vec![0, 0, 0, 42])),
+            ),
+        ]);
+        write_gzip_nbt(
+            &level,
+            &Value::Compound(HashMap::from([("Data".into(), Value::Compound(data))])),
+        )
+        .unwrap();
+        let before = std::fs::read(&level).unwrap();
+        let dir = world.join("players/data");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("00000000-0000-0000-0000-00000000002a.dat");
+        let other = dir.join("00000000-0000-0000-0000-000000000000.dat");
+        let mut player = HashMap::from([
+            ("Inventory".into(), Value::List(vec![map_item_entry(7, 0)])),
+            ("XpLevel".into(), Value::Int(12)),
+        ]);
+        write_gzip_nbt(&other, &Value::Compound(player.clone())).unwrap();
+        let untouched = std::fs::read(&other).unwrap();
+        // A missing file must not cause a different player's inventory to be used.
+        assert!(redraw_one_world_map(world).is_err());
+        assert!(!path.exists());
+        let full = Value::List((0..36).map(|s| map_item_entry(s.into(), s)).collect());
+        let full = Value::Compound(HashMap::from([("Inventory".into(), full)]));
+        write_gzip_nbt(&path, &full).unwrap();
+        assert_eq!(
+            redraw_one_world_map(world).unwrap_err(),
+            "player inventory is full"
+        );
+        assert_eq!(read_gzip_nbt(&path).unwrap(), full);
+        assert!(crate::one_world::Manifest::load(world)
+            .unwrap()
+            .unwrap()
+            .map_id
+            .is_none());
+        assert_eq!(
+            std::fs::read_dir(world.join("data/minecraft/maps"))
+                .unwrap()
+                .count(),
+            0
+        );
+
+        write_gzip_nbt(&path, &Value::Compound(player.clone())).unwrap();
+        assert_eq!(hotbar_map_id(world), Some(7));
+        let id = redraw_one_world_map(world).unwrap();
+        assert_ne!(id, 7);
+        assert!(world
+            .join(format!("data/minecraft/maps/{id}.dat"))
+            .is_file());
+        assert_eq!(redraw_one_world_map(world).unwrap(), id);
+        player.insert(
+            "Inventory".into(),
+            Value::List(vec![map_item_entry(7, 0), map_item_entry(id, 1)]),
+        );
+        assert_eq!(read_gzip_nbt(&path).unwrap(), Value::Compound(player));
+        assert_eq!(std::fs::read(other).unwrap(), untouched);
+        assert_eq!(std::fs::read(level).unwrap(), before);
     }
 
     #[test]
