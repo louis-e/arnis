@@ -203,6 +203,7 @@ fn renamed(java_name: &str) -> &str {
         "prismarine_brick_stairs" => "prismarine_bricks_stairs",
         "rooted_dirt" => "dirt_with_roots",
         "azalea_bush" => "azalea",
+        "tripwire" => "trip_wire",
         other => other,
     }
 }
@@ -368,6 +369,7 @@ fn convert(name: &str, p: &Props) -> BedrockBlock {
                     | "deepslate"
                     | "quartz_pillar"
                     | "purpur_pillar"
+                    | "bamboo_block"
                     | "stripped_bamboo_block"
                     | "ochre_froglight"
                     | "pearlescent_froglight"
@@ -389,6 +391,15 @@ fn convert(name: &str, p: &Props) -> BedrockBlock {
         // Java has no axis on these; Bedrock still stores one.
         "chiseled_quartz_block" | "purpur_block" | "quartz_block" | "smooth_quartz" => {
             with(vec![("pillar_axis", s("y"))])
+        }
+        n if n.ends_with("_coral_wall_fan") => {
+            let direction = match facing {
+                "west" => 0,
+                "east" => 1,
+                "north" => 2,
+                _ => 3,
+            };
+            with(vec![("coral_direction", Int(direction))])
         }
         n if n.ends_with("_coral_fan") => with(vec![("coral_fan_direction", Int(0))]),
         n if n.ends_with("_glazed_terracotta") => {
@@ -633,6 +644,13 @@ fn convert(name: &str, p: &Props) -> BedrockBlock {
             ])
         }
         "loom" => with(vec![("direction", Int(legacy_direction(facing)))]),
+        // Drawings use string as decoration. Leave connections to the game.
+        "tripwire" => with(vec![
+            ("attached_bit", Bool(false)),
+            ("disarmed_bit", Bool(false)),
+            ("powered_bit", Bool(false)),
+            ("suspended_bit", Bool(false)),
+        ]),
         "tripwire_hook" => with(vec![
             ("attached_bit", Bool(p.flag("attached", false))),
             ("direction", Int(legacy_direction(facing))),
@@ -924,6 +942,67 @@ mod tests {
         failures.sort();
         failures.dedup();
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Check a local delivery before publishing it, including states that only
+    /// appear in the files. Report all missing names together for the next update.
+    #[test]
+    #[ignore = "set ARNIS_TEST_DELIVERY to a folder with building_entries.json and files/"]
+    fn check_bedrock_delivery() {
+        use crate::structures::schematic::{drawing_block_listed, load_drawing, DrawingPalette};
+        let root = std::path::PathBuf::from(std::env::var_os("ARNIS_TEST_DELIVERY").unwrap());
+        let raw = std::fs::read(root.join("building_entries.json")).unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let palette = Palette::load();
+        let mut missing = std::collections::BTreeSet::new();
+        let mut checked = 0;
+        for entry in list["entries"].as_array().unwrap() {
+            let Some(d) = entry.get("drawing") else {
+                continue;
+            };
+            for name in d["blocks"].as_array().unwrap() {
+                let name = name.as_str().unwrap();
+                if drawing_block_listed(name).unwrap() > DrawingPalette::Bedrock {
+                    missing.insert(name.to_owned());
+                }
+            }
+            let hash = d["sha256"].as_str().unwrap();
+            assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+            let bytes = std::fs::read(root.join("files").join(format!("{hash}.schem"))).unwrap();
+            let ground = i32::try_from(d["origin"][1].as_i64().unwrap()).unwrap();
+            let (drawing, _, _) = load_drawing(&bytes, 32 << 20, true, ground)
+                .unwrap_or_else(|e| panic!("{hash}: {e}"));
+            for item in drawing.palette {
+                let name = item.block.name();
+                if drawing_block_listed(name).unwrap() > DrawingPalette::Bedrock {
+                    missing.insert(name.to_owned());
+                    continue;
+                }
+                let block =
+                    to_bedrock_block_with_properties(item.block, item.properties.as_deref());
+                palette
+                    .check(&block)
+                    .unwrap_or_else(|e| panic!("{hash}: {e}"));
+            }
+            checked += 1;
+        }
+        assert!(checked > 0);
+        assert!(missing.is_empty(), "Missing Bedrock materials: {missing:?}");
+        eprintln!("Checked {checked} drawings");
+    }
+
+    #[test]
+    fn drawing_decorations_keep_their_bedrock_identity() {
+        let fan = Block::drawn("dead_horn_coral_wall_fan").unwrap();
+        for (face, code) in [("west", 0), ("east", 1), ("north", 2), ("south", 3)] {
+            let wall = convert_with(fan, &[("facing", face)]);
+            assert_eq!(state(&wall, "coral_direction"), Some(Int(code)));
+        }
+        let pot = Block::drawn("potted_pink_tulip").unwrap();
+        assert_eq!(potted_plant(pot).unwrap().name, "minecraft:pink_tulip");
+        let string = convert_with(Block::drawn("tripwire").unwrap(), &[]);
+        assert_eq!(string.name, "minecraft:trip_wire");
+        assert_eq!(state(&string, "powered_bit"), Some(Bool(false)));
     }
 
     #[test]
