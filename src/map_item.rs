@@ -454,7 +454,7 @@ pub fn write_map_item(
         return Err("empty preview image".to_string());
     }
     let colors = build_colors(
-        &img,
+        img,
         preview.min_x(),
         preview.min_z(),
         preview.step(),
@@ -683,15 +683,12 @@ pub fn write_decal_maps(
     check_share(registry, piece_last_map_id())?;
     let store = MapStore::open(world_path)?;
 
-    let preview_img = preview.map(|p| (p.render_image(), p.min_x(), p.min_z(), p.step()));
-    let raster = preview_img
-        .as_ref()
-        .map(|(img, min_x, min_z, step)| PreviewRaster {
-            img,
-            min_x: *min_x,
-            min_z: *min_z,
-            step: *step,
-        });
+    let raster = preview.map(|p| PreviewRaster {
+        img: p.render_image(),
+        min_x: p.min_x(),
+        min_z: p.min_z(),
+        step: p.step(),
+    });
 
     // Render, encode and gzip are independent per decal.
     let entries: Vec<_> = registry.iter().collect();

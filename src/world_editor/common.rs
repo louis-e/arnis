@@ -774,6 +774,44 @@ impl PackedBlockStorage {
         len - live
     }
 
+    /// One Java long holds sixteen four-bit indices. Each storage word contains
+    /// exactly one, two or four such groups. Translate them directly, in the
+    /// order cells are first seen, omitting unused slots left by overwrites.
+    fn to_section(&self, y: i8) -> Section {
+        let width = 1usize << self.shift;
+        let mask = (1u64 << width) - 1;
+        let group_bits = width * 16;
+        let group_mask = u64::MAX >> (64 - group_bits);
+        let mut remap = [u8::MAX; PACKED_KINDS];
+        let mut palette = Vec::with_capacity(self.kinds().len());
+        let mut data = Vec::with_capacity(SECTION_BLOCKS / 16);
+        // Flat layers repeat whole rows. Once a row has been translated its
+        // slots never change, even as later rows introduce more kinds.
+        let mut previous = None;
+        let mut packed = 0i64;
+        for &word in &self.words {
+            for offset in (0..64).step_by(group_bits) {
+                let row = (word >> offset) & group_mask;
+                if previous != Some(row) {
+                    previous = Some(row);
+                    packed = 0;
+                    for col in 0..16 {
+                        let slot = ((row >> (col * width)) & mask) as usize;
+                        let entry = &mut remap[slot];
+                        if *entry == u8::MAX {
+                            *entry = palette.len() as u8;
+                            palette.push(make_palette_item(self.palette[slot], None));
+                        }
+                        packed |= i64::from(*entry) << (col * 4);
+                    }
+                }
+                data.push(packed);
+            }
+        }
+        let data = (palette.len() > 1).then(|| LongArray::new(data));
+        make_section(y, palette, data)
+    }
+
     /// The one block every cell holds, if they all hold the same.
     fn single(&self) -> Option<Block> {
         let first = self.slot(0);
@@ -1137,6 +1175,17 @@ fn dense_storage_from_blocks(
 
 fn pack_palette_indices(indices: &[u16; SECTION_BLOCKS], bits_per_block: usize) -> LongArray {
     let mut data = Vec::with_capacity(SECTION_BLOCKS.div_ceil(64 / bits_per_block));
+    // The usual palette fits exactly sixteen entries per long, without padding.
+    if bits_per_block == 4 {
+        for row in indices.as_chunks::<16>().0 {
+            let mut word = 0i64;
+            for (col, &slot) in row.iter().enumerate() {
+                word |= i64::from(slot) << (col * 4);
+            }
+            data.push(word);
+        }
+        return LongArray::new(data);
+    }
     let mut cur: i64 = 0;
     let mut cur_idx = 0usize;
 
@@ -1355,40 +1404,7 @@ impl SectionToModify {
         if self.properties.is_empty() {
             match &self.storage {
                 BlockStorage::Uniform(_) => {}
-                BlockStorage::Packed(storage) => {
-                    let mut slot_to_palette = [u16::MAX; PACKED_KINDS];
-                    let mut palette_blocks: Vec<Block> = Vec::with_capacity(storage.kinds().len());
-                    let mut indices = [0u16; SECTION_BLOCKS];
-
-                    storage.for_each_slot(|i, slot| {
-                        let entry = &mut slot_to_palette[slot];
-                        if *entry == u16::MAX {
-                            *entry = palette_blocks.len() as u16;
-                            palette_blocks.push(storage.palette[slot]);
-                        }
-                        indices[i] = *entry;
-                    });
-
-                    if palette_blocks.len() == 1 {
-                        return make_section(
-                            y,
-                            vec![make_palette_item(palette_blocks[0], None)],
-                            None,
-                        );
-                    }
-
-                    let bits_per_block = bits_for_palette_len(palette_blocks.len());
-                    let palette = palette_blocks
-                        .into_iter()
-                        .map(|block| make_palette_item(block, None))
-                        .collect();
-
-                    return make_section(
-                        y,
-                        palette,
-                        Some(pack_palette_indices(&indices, bits_per_block)),
-                    );
-                }
+                BlockStorage::Packed(storage) => return storage.to_section(y),
                 BlockStorage::Dense(ids) => {
                     let mut id_to_palette = [u16::MAX; DENSE_BLOCK_IDS];
                     let mut palette_blocks: Vec<Block> = Vec::new();
@@ -3341,8 +3357,44 @@ mod to_section_tests {
         s.storage.set(5, STONE);
         s.storage.set(0, COBBLESTONE);
         s.storage.set(2, NETHERITE_BLOCK);
+        check_plain_section(&s);
+    }
 
-        let (want_blocks, want_indices) = reference_palette(&s);
+    #[test]
+    fn packed_rows_match_the_reference_at_every_width_and_after_overwrites() {
+        let blocks = distinct_dense_non_air_test_blocks(15);
+        for kinds in 2..=16 {
+            let mut s = SectionToModify::default();
+            // Allocate slots in a different order than they occur on disk.
+            for (i, &block) in blocks[..kinds - 1].iter().enumerate() {
+                s.storage.set(SECTION_BLOCKS - 1 - i, block);
+            }
+            for i in 0..SECTION_BLOCKS / 2 {
+                let slot = (i * 13 + i / 64) % kinds;
+                if slot != 0 {
+                    s.storage.set(i, blocks[slot - 1]);
+                }
+            }
+            assert!(matches!(s.storage, BlockStorage::Packed(_)));
+            check_plain_section(&s);
+            // All ones in the first storage word, then repeated rows of air.
+            for i in 0..SECTION_BLOCKS {
+                s.storage
+                    .set(i, if i < 64 { blocks[kinds - 2] } else { AIR });
+            }
+            check_plain_section(&s);
+            for i in 0..64 {
+                s.storage.set(i, AIR);
+            }
+            let uniform = s.to_section(-2);
+            assert_eq!(uniform.block_states.palette.len(), 1);
+            assert!(uniform.block_states.data.is_none());
+            assert_eq!(uniform.y, -2);
+        }
+    }
+
+    fn check_plain_section(s: &SectionToModify) {
+        let (want_blocks, want_indices) = reference_palette(s);
         let got = s.to_section(0);
 
         assert_eq!(got.block_states.palette.len(), want_blocks.len());

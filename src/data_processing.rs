@@ -3772,6 +3772,8 @@ pub fn generate_world_with_options(
             return Err(e.to_string());
         }
     };
+    // Release resident regions before rendering maps and packing assets.
+    drop(editor);
     bench.mark("save");
 
     if args.benchmark {
@@ -3808,7 +3810,8 @@ pub fn generate_world_with_options(
 
     if let Some(ctx) = &signage_ctx {
         let t = args.benchmark.then(std::time::Instant::now);
-        match crate::map_item::write_decal_maps(&output_path, &ctx.registry, preview.as_deref()) {
+        let local_map = preview.as_deref().filter(|_| wants_local_maps);
+        match crate::map_item::write_decal_maps(&output_path, &ctx.registry, local_map) {
             Ok(n) => println!("Wrote {n} signage map tiles."),
             Err(e) => eprintln!("Warning: Failed to create signage maps: {e}"),
         }
