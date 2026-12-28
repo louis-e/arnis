@@ -14,7 +14,7 @@ use crate::models_3d::catalogue::client::{
 use crate::models_3d::catalogue::decisions::Decisions;
 use crate::models_3d::catalogue::index::shown;
 use crate::osm_parser::ProcessedElement;
-use crate::structures::schematic::MAX_DRAWN_VOLUME;
+use crate::structures::schematic::{DrawingPalette, MAX_DRAWN_VOLUME};
 use colored::Colorize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -630,10 +630,9 @@ fn draw(
         return Err(UNFIT[2].to_string());
     }
     // What the list says of its blocks spares the download; the file is checked all the same.
-    let takes_beyond = landmarks::takes_blocks_beyond_table(args);
+    let available = landmarks::drawing_palette(args);
     for name in &drawing.blocks {
-        let beyond = crate::structures::schematic::drawing_block_listed(name)?;
-        if beyond && !takes_beyond {
+        if crate::structures::schematic::drawing_block_listed(name)? > available {
             return Err(landmarks::BEYOND_TABLE.to_string());
         }
     }
@@ -768,6 +767,9 @@ fn lay_relief(
     on: &Replaced,
 ) -> Result<(), String> {
     let args = world.args;
+    // Relief files have their own palette reader. Only modern Java takes
+    // unrestricted names there.
+    let named = landmarks::drawing_palette(args) == DrawingPalette::Java;
     // Where the job placed the entry's drawing, no piece lays its relief.
     if job.get(&format!("entry/{}", entry.id)) == Some(true) {
         return Err("its drawing stands in another piece of this world".to_string());
@@ -823,7 +825,6 @@ fn lay_relief(
             None => return Err("its front is not on the building's outline".to_string()),
         };
         let file = fetch(entry, variant)?;
-        let named = landmarks::takes_blocks_beyond_table(args);
         let mut read = Relief::read(&file, named)?;
         if variant.columns.is_some_and(|c| c != read.columns) {
             return Err("its file is not of the width the list gives it".to_string());
@@ -868,10 +869,7 @@ fn lay_relief(
         // The job laid it and this piece holds no front of it: the same shell, no front.
         Err(why) if laid_by_job => {
             let variant = variant.ok_or(why)?;
-            let mut read = Relief::read(
-                &fetch(entry, variant)?,
-                landmarks::takes_blocks_beyond_table(args),
-            )?;
+            let mut read = Relief::read(&fetch(entry, variant)?, named)?;
             if let Some(span) = relief.span {
                 read.span = span;
             }

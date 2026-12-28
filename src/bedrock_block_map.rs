@@ -9,6 +9,17 @@ use fastnbt::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
+/// Additional Java names admitted in published drawings. Keep this explicit:
+/// a matching Bedrock id alone says nothing about state or block entity support.
+/// The palette test below exercises each entry with the same states as table blocks.
+const DRAWING_BLOCKS: &str = include_str!("../assets/minecraft/bedrock_drawing_blocks.txt");
+
+pub(crate) fn supports_drawing_block(name: &str) -> bool {
+    static NAMES: once_cell::sync::Lazy<std::collections::HashSet<&'static str>> =
+        once_cell::sync::Lazy::new(|| DRAWING_BLOCKS.lines().collect());
+    NAMES.contains(name)
+}
+
 /// The block state version of every palette entry, 1.21.60.33, still current in 26.50.
 pub const BLOCK_STATE_VERSION: i32 = (1 << 24) | (21 << 16) | (60 << 8) | 33;
 
@@ -188,6 +199,10 @@ fn renamed(java_name: &str) -> &str {
         "stone_stairs" => "normal_stone_stairs",
         "end_stone_brick_stairs" => "end_brick_stairs",
         "stone_slab" => "normal_stone_slab",
+        "light_gray_glazed_terracotta" => "silver_glazed_terracotta",
+        "prismarine_brick_stairs" => "prismarine_bricks_stairs",
+        "rooted_dirt" => "dirt_with_roots",
+        "azalea_bush" => "azalea",
         other => other,
     }
 }
@@ -353,10 +368,20 @@ fn convert(name: &str, p: &Props) -> BedrockBlock {
                     | "deepslate"
                     | "quartz_pillar"
                     | "purpur_pillar"
+                    | "stripped_bamboo_block"
+                    | "ochre_froglight"
+                    | "pearlescent_froglight"
+                    | "verdant_froglight"
             ) =>
         {
-            with(vec![("pillar_axis", s(p.or("axis", "y")))])
+            let axis = match p.get("axis") {
+                Some("x") => "x",
+                Some("z") => "z",
+                _ => "y",
+            };
+            with(vec![("pillar_axis", s(axis))])
         }
+        "bubble_column" => with(vec![("drag_down", Bool(p.flag("drag", false)))]),
         "hay_block" | "bone_block" => with(vec![
             ("deprecated", Int(0)),
             ("pillar_axis", s(p.or("axis", "y"))),
@@ -860,10 +885,20 @@ mod tests {
             ("tilt", &["partial"]),
         ];
         let mut failures = Vec::new();
-        for id in 0..crate::block_definitions::FIRST_DRAWN_ID {
-            let block = Block::from_raw_id(id);
-            if block.try_name().is_none() {
-                continue;
+        let table = (0..crate::block_definitions::FIRST_DRAWN_ID)
+            .map(Block::from_raw_id)
+            .filter(|b| b.try_name().is_some());
+        let extra = DRAWING_BLOCKS.lines().map(|name| {
+            assert_eq!(
+                crate::structures::schematic::drawing_block_listed(name),
+                Ok(crate::structures::schematic::DrawingPalette::Bedrock),
+                "{name}"
+            );
+            Block::drawn(name).unwrap()
+        });
+        for block in table.chain(extra) {
+            if let Some(plant) = potted_plant(block) {
+                palette.check(&plant).unwrap();
             }
             let base = match block.properties() {
                 Some(Value::Compound(map)) => map,
@@ -889,6 +924,20 @@ mod tests {
         failures.sort();
         failures.dedup();
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn drawing_blocks_keep_their_axis_and_bubble_direction() {
+        let light = Block::drawn("ochre_froglight").unwrap();
+        for (axis, expected) in [("x", "x"), ("z", "z"), ("invalid", "y")] {
+            let bedrock = convert_with(light, &[("axis", axis)]);
+            assert_eq!(state(&bedrock, "pillar_axis"), Some(s(expected)));
+        }
+        let column = Block::drawn("bubble_column").unwrap();
+        for (drag, expected) in [("true", true), ("false", false)] {
+            let bedrock = convert_with(column, &[("drag", drag)]);
+            assert_eq!(state(&bedrock, "drag_down"), Some(Bool(expected)));
+        }
     }
 
     #[test]

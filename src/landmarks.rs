@@ -20,7 +20,7 @@ use crate::floodfill_cache::CoordinateBitmap;
 use crate::osm_parser::ProcessedElement;
 use crate::structures::schematic::{
     load_drawing, load_palettized, load_palettized_in_box, rotate_drawing_props, rotate_props,
-    turn_drawings, turned_blocks, DrawingFile, PalettizedSchematic, OTHER_SIZE,
+    turn_drawings, turned_blocks, DrawingFile, DrawingPalette, PalettizedSchematic, OTHER_SIZE,
 };
 use crate::world_editor::WorldEditor;
 
@@ -59,8 +59,8 @@ struct RunDrawing {
     footing: Vec<(i16, i16)>,
     /// One bit per column that holds a block, x fastest.
     columns: Vec<u64>,
-    /// Whether it holds a block beyond the generator's table.
-    beyond_table: bool,
+    /// The palette required by the actual schematic, after rotation.
+    required: DrawingPalette,
     /// Its layer that stands on the ground, and the highest that holds a block.
     ground_y: i32,
     top_y: i32,
@@ -2501,15 +2501,17 @@ pub(crate) struct ReadyDrawing {
     pub base: Option<i32>,
 }
 
-/// Whether this run's world can hold a block the generator's table lacks: a Java world for
-/// the newest version written, which takes a block by its name. Other outputs go by the table.
-pub(crate) fn takes_blocks_beyond_table(args: &Args) -> bool {
-    args.java() && args.mc_version == crate::java_version::JavaVersion::default()
+pub(crate) fn drawing_palette(args: &Args) -> DrawingPalette {
+    if args.java() && args.mc_version == crate::java_version::JavaVersion::default() {
+        DrawingPalette::Java
+    } else if args.bedrock {
+        DrawingPalette::Bedrock
+    } else {
+        DrawingPalette::Shared
+    }
 }
 
-/// Why a drawing with a block beyond the table is left out of a world that cannot hold it.
-pub(crate) const BEYOND_TABLE: &str =
-    "it holds blocks only a Java world for the newest version can take";
+pub(crate) const BEYOND_TABLE: &str = "it uses blocks without a mapping for this world format";
 
 /// Most blocks a drawing spans along x, y and z: as high as the tall world from flat ground at Y -62.
 pub(crate) const MAX_DRAWING_SIZE: [i32; 3] = [
@@ -2624,17 +2626,20 @@ impl FreeTurn {
         Ok(cells)
     }
 
-    /// Every drawing turned, this one's blocks, and whether any lies beyond the table.
-    fn load(&self, named: bool) -> Result<(TurnedGroup, PalettizedSchematic, bool), String> {
+    /// Every drawing turned, this one's blocks and their required palette.
+    fn load(
+        &self,
+        named: bool,
+    ) -> Result<(TurnedGroup, PalettizedSchematic, DrawingPalette), String> {
         let turned = self.turned()?;
         let cells = turned.get(self.which).ok_or("it is not of its own group")?;
-        let (parsed, beyond) = turned_blocks(cells, named)?;
-        Ok((turned, parsed, beyond))
+        let (parsed, required) = turned_blocks(cells, named)?;
+        Ok((turned, parsed, required))
     }
 }
 
 impl RunDrawing {
-    /// Reads a drawing's file without naming a block beyond the table; an error refuses it.
+    /// Checks the drawing before allocating ids for any extra block names.
     fn read(schem: &[u8], size: [i32; 3], ground_y: i32) -> Result<RunDrawing, String> {
         let run = RunDrawing {
             schem: schem.to_vec(),
@@ -2642,17 +2647,17 @@ impl RunDrawing {
             free: None,
             footing: Vec::new(),
             columns: Vec::new(),
-            beyond_table: false,
+            required: DrawingPalette::Shared,
             ground_y,
             top_y: 0,
         };
-        let (parsed, _, beyond) = run.load(false)?;
-        run.with_columns(&parsed, beyond)
+        let (parsed, _, required) = run.load(false)?;
+        run.with_columns(&parsed, required)
     }
 
     /// As `read`, the file turned by `free`; also where its origin comes to lie.
     fn read_turned(free: FreeTurn) -> Result<(RunDrawing, [i32; 3]), String> {
-        let (turned, parsed, beyond) = free.load(false)?;
+        let (turned, parsed, required) = free.load(false)?;
         let (size, origin) = (turned[free.which].size, turned[free.which].origin);
         if !(size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| *s <= most) {
             return Err("turned with this world it is larger than a building".to_string());
@@ -2663,21 +2668,21 @@ impl RunDrawing {
             free: Some(free),
             footing: Vec::new(),
             columns: Vec::new(),
-            beyond_table: false,
+            required: DrawingPalette::Shared,
             ground_y: origin[1],
             top_y: 0,
         };
-        Ok((run.with_columns(&parsed, beyond)?, origin))
+        Ok((run.with_columns(&parsed, required)?, origin))
     }
 
     /// Notes the columns `parsed` draws, those it stands on and how high it goes.
     fn with_columns(
         mut self,
         parsed: &PalettizedSchematic,
-        beyond_table: bool,
+        required: DrawingPalette,
     ) -> Result<RunDrawing, String> {
         let (size, ground_y) = (self.size, self.ground_y);
-        self.beyond_table = beyond_table;
+        self.required = required;
         self.top_y = parsed.voxels.iter().map(|v| v.1.into()).max().unwrap_or(0);
         self.columns = vec![0; (size[0] as usize * size[2] as usize).div_ceil(64)];
         let mut lowest = vec![i16::MAX; (size[0] * size[2]) as usize];
@@ -2712,19 +2717,19 @@ impl RunDrawing {
     }
 
     /// The file's blocks, how many come before the shared, and whether any needs its name.
-    fn load(&self, named: bool) -> Result<(PalettizedSchematic, usize, bool), String> {
+    fn load(&self, named: bool) -> Result<(PalettizedSchematic, usize, DrawingPalette), String> {
         if let Some(free) = &self.free {
-            let (turned, parsed, beyond) = free.load(named)?;
+            let (turned, parsed, required) = free.load(named)?;
             let own = turned[free.which].voxels.len();
-            return Ok((parsed, own, beyond));
+            return Ok((parsed, own, required));
         }
         let most = most_unpacked(self.size);
-        let (parsed, height, beyond) = load_drawing(&self.schem, most, named, self.ground_y)?;
+        let (parsed, height, required) = load_drawing(&self.schem, most, named, self.ground_y)?;
         if [parsed.width, height, parsed.length] != self.size {
             return Err(OTHER_SIZE.to_string());
         }
         let own = parsed.voxels.len();
-        Ok((parsed, own, beyond))
+        Ok((parsed, own, required))
     }
 
     fn covers(&self, x: i32, z: i32) -> bool {
@@ -2995,7 +3000,7 @@ impl LandmarkPrescan {
                 (run, origin, args.rotation, 0)
             }
         };
-        if run.beyond_table && !takes_blocks_beyond_table(args) {
+        if run.required > drawing_palette(args) {
             return Err(BEYOND_TABLE.to_string());
         }
         // Drawings turned as one stand on one anchor.
@@ -6350,10 +6355,10 @@ mod tests {
         bedrock.bedrock = true;
         let cells = [
             ([0i16, 0, 0], "minecraft:stone"),
-            ([1, 0, 0], "minecraft:target"),
+            ([1, 0, 0], "minecraft:chorus_plant"),
         ];
         let schem = crate::structures::schematic::test_schem([2, 1, 1], &cells);
-        let d = drawing_of(&schem, [2, 1, 1], -29.0, "target");
+        let d = drawing_of(&schem, [2, 1, 1], -29.0, "chorus_plant");
         assert_eq!(
             judged(&d, &bedrock, llbbox).err().as_deref(),
             Some(BEYOND_TABLE)
@@ -6362,7 +6367,7 @@ mod tests {
             .map(|i| format!("minecraft:oak_sign[rotation={}]", i % 16))
             .chain((0..300).map(|i| format!("minecraft:stone_brick_wall[east=low,up={i}]")))
             .collect();
-        let mut cells: Vec<([i16; 3], &str)> = vec![([0, 0, 0], "minecraft:target")];
+        let mut cells: Vec<([i16; 3], &str)> = vec![([0, 0, 0], "minecraft:chorus_plant")];
         let at = |i: usize| [(i % 200) as i16, 0, (i / 200) as i16];
         cells.extend(
             states
@@ -6373,7 +6378,7 @@ mod tests {
         let wide = crate::structures::schematic::test_schem([200, 1, 4], &cells);
         let d = drawing_of(&wide, [200, 1, 4], -29.0, "too many states");
         assert!(judged(&d, &args, llbbox).is_err());
-        assert!(!crate::block_definitions::Block::is_drawn("target"));
+        assert!(!crate::block_definitions::Block::is_drawn("chorus_plant"));
     }
 
     // A block of the game the table lacks goes into a Java world for the newest version under
