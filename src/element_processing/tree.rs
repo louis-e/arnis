@@ -683,6 +683,7 @@ impl Tree {
             || (!allow_on_paved && editor.in_piste_aisle(x, z))
             || building_footprints.is_some_and(|f| f.contains(x, z))
             || editor.in_drawn(x, z)
+            || editor.at_skylight(x, z)
             || editor.check_for_block(x, 0, z, Some(ground))
             || bridge_surface.is_some_and(|b| b.contains(x, z))
             || (!allow_on_paved && (editor.surface_is_sealed(x, z) || editor.in_door_way(x, z))))
@@ -814,6 +815,9 @@ impl Tree {
             if footprints.contains(x, z) {
                 return;
             }
+        }
+        if editor.at_skylight(x, z) {
+            return;
         }
         // A drawing or relief keeps its columns and the block round them; mapped trees step aside below.
         let beside_drawn = editor.in_drawn(x, z);

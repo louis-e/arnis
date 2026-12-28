@@ -64,6 +64,7 @@ pub mod rooftops;
 pub mod ship_bodies;
 pub mod ships;
 pub mod signage;
+pub(crate) mod skylights;
 pub mod sport_pitches;
 pub mod stadiums;
 pub mod stations;

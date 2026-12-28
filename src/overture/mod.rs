@@ -132,6 +132,13 @@ const OVERTURE_SKIP_IDS: &[&str] = &[
     // (Google Open Buildings), where OSM already maps every building.
     "300e8ad6-8834-4704-9f3c-f0f082439da5",
     "e1286a9a-92bb-4d99-9f66-61d383c399f4",
+    // Metropolitan Cathedral, Mexico City: six on the open paved forecourt.
+    "095ca171-08e8-4625-bc42-66c7fa532958",
+    "17cc93cd-a223-43fd-9d7c-2ba16ed18161",
+    "385bd1f6-195c-483c-89ab-d8b3847388b1",
+    "9410b56b-7ba6-4ee0-b4f7-18df2bc8f444",
+    "a75861a0-ad9e-4ba8-9dc5-f38c3eecf410",
+    "ec7e62b0-7e86-4c24-b361-83ac585baaa2",
 ];
 
 /// Whether a footprint is a known false positive. Both transports ask this,
@@ -3413,6 +3420,29 @@ mod tests {
         };
         assert_eq!(on_grounds("no"), 1);
         assert_eq!(on_grounds("demolished"), 0);
+    }
+
+    // A mistyped id would skip nothing; these are the element ids of the six in Mexico City.
+    #[test]
+    fn the_false_footprints_are_skipped_by_their_ids() {
+        let skipped: Vec<u64> = OVERTURE_SKIP_IDS
+            .iter()
+            .map(|id| gers_id_to_u64(id))
+            .collect();
+        for forecourt in [
+            13352992285788950352,
+            15993001349584690456,
+            12965328142143598366,
+            17733242529640875076,
+            15945235405390154894,
+            17482843328354314553,
+        ] {
+            assert!(skipped.contains(&forecourt), "{forecourt}");
+        }
+        // Another one on the same plot, over a mapped building.
+        assert!(!is_skipped_footprint(
+            "4698b59b-6569-427a-b8ff-1818bc28c115"
+        ));
     }
 
     #[test]
