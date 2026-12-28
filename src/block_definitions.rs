@@ -103,7 +103,7 @@ fn drawn_name(id: u16) -> Option<&'static str> {
 }
 
 impl Block {
-    /// A block the table lacks by its name in the game: only a Java world writes it.
+    /// A block outside the table, by its validated Java name.
     pub(crate) fn drawn(name: &str) -> Option<Block> {
         let mut drawn = DRAWN.write().unwrap_or_else(|e| e.into_inner());
         let at = match drawn.iter().position(|n| *n == name) {

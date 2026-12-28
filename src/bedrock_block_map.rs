@@ -9,6 +9,17 @@ use fastnbt::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
+/// Additional Java names admitted in published drawings. Keep this explicit:
+/// a matching Bedrock id alone says nothing about state or block entity support.
+/// The palette test below exercises each entry with the same states as table blocks.
+const DRAWING_BLOCKS: &str = include_str!("../assets/minecraft/bedrock_drawing_blocks.txt");
+
+pub(crate) fn supports_drawing_block(name: &str) -> bool {
+    static NAMES: once_cell::sync::Lazy<std::collections::HashSet<&'static str>> =
+        once_cell::sync::Lazy::new(|| DRAWING_BLOCKS.lines().collect());
+    NAMES.contains(name)
+}
+
 /// The block state version of every palette entry, 1.21.60.33, still current in 26.50.
 pub const BLOCK_STATE_VERSION: i32 = (1 << 24) | (21 << 16) | (60 << 8) | 33;
 
@@ -188,6 +199,11 @@ fn renamed(java_name: &str) -> &str {
         "stone_stairs" => "normal_stone_stairs",
         "end_stone_brick_stairs" => "end_brick_stairs",
         "stone_slab" => "normal_stone_slab",
+        "light_gray_glazed_terracotta" => "silver_glazed_terracotta",
+        "prismarine_brick_stairs" => "prismarine_bricks_stairs",
+        "rooted_dirt" => "dirt_with_roots",
+        "azalea_bush" => "azalea",
+        "tripwire" => "trip_wire",
         other => other,
     }
 }
@@ -353,10 +369,21 @@ fn convert(name: &str, p: &Props) -> BedrockBlock {
                     | "deepslate"
                     | "quartz_pillar"
                     | "purpur_pillar"
+                    | "bamboo_block"
+                    | "stripped_bamboo_block"
+                    | "ochre_froglight"
+                    | "pearlescent_froglight"
+                    | "verdant_froglight"
             ) =>
         {
-            with(vec![("pillar_axis", s(p.or("axis", "y")))])
+            let axis = match p.get("axis") {
+                Some("x") => "x",
+                Some("z") => "z",
+                _ => "y",
+            };
+            with(vec![("pillar_axis", s(axis))])
         }
+        "bubble_column" => with(vec![("drag_down", Bool(p.flag("drag", false)))]),
         "hay_block" | "bone_block" => with(vec![
             ("deprecated", Int(0)),
             ("pillar_axis", s(p.or("axis", "y"))),
@@ -364,6 +391,15 @@ fn convert(name: &str, p: &Props) -> BedrockBlock {
         // Java has no axis on these; Bedrock still stores one.
         "chiseled_quartz_block" | "purpur_block" | "quartz_block" | "smooth_quartz" => {
             with(vec![("pillar_axis", s("y"))])
+        }
+        n if n.ends_with("_coral_wall_fan") => {
+            let direction = match facing {
+                "west" => 0,
+                "east" => 1,
+                "north" => 2,
+                _ => 3,
+            };
+            with(vec![("coral_direction", Int(direction))])
         }
         n if n.ends_with("_coral_fan") => with(vec![("coral_fan_direction", Int(0))]),
         n if n.ends_with("_glazed_terracotta") => {
@@ -608,6 +644,13 @@ fn convert(name: &str, p: &Props) -> BedrockBlock {
             ])
         }
         "loom" => with(vec![("direction", Int(legacy_direction(facing)))]),
+        // Drawings use string as decoration. Leave connections to the game.
+        "tripwire" => with(vec![
+            ("attached_bit", Bool(false)),
+            ("disarmed_bit", Bool(false)),
+            ("powered_bit", Bool(false)),
+            ("suspended_bit", Bool(false)),
+        ]),
         "tripwire_hook" => with(vec![
             ("attached_bit", Bool(p.flag("attached", false))),
             ("direction", Int(legacy_direction(facing))),
@@ -860,10 +903,20 @@ mod tests {
             ("tilt", &["partial"]),
         ];
         let mut failures = Vec::new();
-        for id in 0..crate::block_definitions::FIRST_DRAWN_ID {
-            let block = Block::from_raw_id(id);
-            if block.try_name().is_none() {
-                continue;
+        let table = (0..crate::block_definitions::FIRST_DRAWN_ID)
+            .map(Block::from_raw_id)
+            .filter(|b| b.try_name().is_some());
+        let extra = DRAWING_BLOCKS.lines().map(|name| {
+            assert_eq!(
+                crate::structures::schematic::drawing_block_listed(name),
+                Ok(crate::structures::schematic::DrawingPalette::Bedrock),
+                "{name}"
+            );
+            Block::drawn(name).unwrap()
+        });
+        for block in table.chain(extra) {
+            if let Some(plant) = potted_plant(block) {
+                palette.check(&plant).unwrap();
             }
             let base = match block.properties() {
                 Some(Value::Compound(map)) => map,
@@ -889,6 +942,81 @@ mod tests {
         failures.sort();
         failures.dedup();
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Check a local delivery before publishing it, including states that only
+    /// appear in the files. Report all missing names together for the next update.
+    #[test]
+    #[ignore = "set ARNIS_TEST_DELIVERY to a folder with building_entries.json and files/"]
+    fn check_bedrock_delivery() {
+        use crate::structures::schematic::{drawing_block_listed, load_drawing, DrawingPalette};
+        let root = std::path::PathBuf::from(std::env::var_os("ARNIS_TEST_DELIVERY").unwrap());
+        let raw = std::fs::read(root.join("building_entries.json")).unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let palette = Palette::load();
+        let mut missing = std::collections::BTreeSet::new();
+        let mut checked = 0;
+        for entry in list["entries"].as_array().unwrap() {
+            let Some(d) = entry.get("drawing") else {
+                continue;
+            };
+            for name in d["blocks"].as_array().unwrap() {
+                let name = name.as_str().unwrap();
+                if drawing_block_listed(name).unwrap() > DrawingPalette::Bedrock {
+                    missing.insert(name.to_owned());
+                }
+            }
+            let hash = d["sha256"].as_str().unwrap();
+            assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+            let bytes = std::fs::read(root.join("files").join(format!("{hash}.schem"))).unwrap();
+            let ground = i32::try_from(d["origin"][1].as_i64().unwrap()).unwrap();
+            let (drawing, _, _) = load_drawing(&bytes, 32 << 20, true, ground)
+                .unwrap_or_else(|e| panic!("{hash}: {e}"));
+            for item in drawing.palette {
+                let name = item.block.name();
+                if drawing_block_listed(name).unwrap() > DrawingPalette::Bedrock {
+                    missing.insert(name.to_owned());
+                    continue;
+                }
+                let block =
+                    to_bedrock_block_with_properties(item.block, item.properties.as_deref());
+                palette
+                    .check(&block)
+                    .unwrap_or_else(|e| panic!("{hash}: {e}"));
+            }
+            checked += 1;
+        }
+        assert!(checked > 0);
+        assert!(missing.is_empty(), "Missing Bedrock materials: {missing:?}");
+        eprintln!("Checked {checked} drawings");
+    }
+
+    #[test]
+    fn drawing_decorations_keep_their_bedrock_identity() {
+        let fan = Block::drawn("dead_horn_coral_wall_fan").unwrap();
+        for (face, code) in [("west", 0), ("east", 1), ("north", 2), ("south", 3)] {
+            let wall = convert_with(fan, &[("facing", face)]);
+            assert_eq!(state(&wall, "coral_direction"), Some(Int(code)));
+        }
+        let pot = Block::drawn("potted_pink_tulip").unwrap();
+        assert_eq!(potted_plant(pot).unwrap().name, "minecraft:pink_tulip");
+        let string = convert_with(Block::drawn("tripwire").unwrap(), &[]);
+        assert_eq!(string.name, "minecraft:trip_wire");
+        assert_eq!(state(&string, "powered_bit"), Some(Bool(false)));
+    }
+
+    #[test]
+    fn drawing_blocks_keep_their_axis_and_bubble_direction() {
+        let light = Block::drawn("ochre_froglight").unwrap();
+        for (axis, expected) in [("x", "x"), ("z", "z"), ("invalid", "y")] {
+            let bedrock = convert_with(light, &[("axis", axis)]);
+            assert_eq!(state(&bedrock, "pillar_axis"), Some(s(expected)));
+        }
+        let column = Block::drawn("bubble_column").unwrap();
+        for (drag, expected) in [("true", true), ("false", false)] {
+            let bedrock = convert_with(column, &[("drag", drag)]);
+            assert_eq!(state(&bedrock, "drag_down"), Some(Bool(expected)));
+        }
     }
 
     #[test]

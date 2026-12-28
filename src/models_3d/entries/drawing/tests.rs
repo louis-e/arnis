@@ -623,10 +623,10 @@ fn a_drawing_with_a_block_this_build_does_not_know_is_not_placed_at_all() {
 #[test]
 fn a_drawing_with_a_block_beyond_the_table_goes_only_into_a_world_that_takes_it() {
     let _floor = floor();
-    let later = house("minecraft:dried_kelp_block");
+    let later = house("minecraft:purpur_pillar");
     let (home, asked) = serve_files(vec![later.clone()]);
     let origin = r#""origin": [0, 0, 0]"#;
-    let named = format!(r#"{origin}, "blocks": ["bricks", "dried_kelp_block"]"#);
+    let named = format!(r#"{origin}, "blocks": ["bricks", "purpur_pillar"]"#);
     let listed = entry_json("Q1", 7, &later, &home);
     let job = Decisions::default();
     let mut bedrock = world_turned(TURN);
@@ -642,6 +642,36 @@ fn a_drawing_with_a_block_beyond_the_table_goes_only_into_a_world_that_takes_it(
         let elements = [building(7, &java, Some("Q1"))];
         let (landmarks, held) = Run::new().prescan(&list, &job, &java, &elements);
         assert_eq!((landmarks.placement_count(), held), (1, vec![]));
+    }
+}
+
+#[test]
+fn bedrock_checks_the_drawings_file_as_well_as_its_listed_blocks() {
+    let _floor = floor();
+    let origin = r#""origin": [0, 0, 0]"#;
+    let named = format!(r#"{origin}, "turns": "any", "blocks": ["bricks", "pale_oak_door"]"#);
+    for (state, expected) in [
+        ("minecraft:pale_oak_door[facing=east,half=lower]", 1),
+        ("minecraft:purpur_pillar", 0), // the file disagrees with the listing
+    ] {
+        let file = house(state);
+        let (home, asked) = serve_files(vec![file.clone()]);
+        let listed = entry_json("Q1", 7, &file, &home).replace(origin, &named);
+        let list = list_of(&[listed], &home);
+        let mut old = world_turned(TURN);
+        old.mc_version = crate::java_version::JavaVersion::V1_21_1;
+        let elements = [building(7, &old, Some("Q1"))];
+        let (landmarks, _) = Run::new().prescan(&list, &Decisions::default(), &old, &elements);
+        assert_eq!(landmarks.placement_count(), 0);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        for angle in [TURN, TURN + 90.0, TURN + 15.0] {
+            let mut args = world_turned(angle);
+            args.bedrock = true;
+            let elements = [building(7, &args, Some("Q1"))];
+            let (landmarks, _) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+            assert_eq!(landmarks.placement_count(), expected, "{state} at {angle}");
+            assert_eq!(replaced(&landmarks).len(), expected);
+        }
     }
 }
 

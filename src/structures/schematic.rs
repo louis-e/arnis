@@ -647,6 +647,7 @@ fn drawing_block<'a>(name: &'a str) -> Result<Option<Drawn<'a>>, String> {
         // An invisible light only shines: its level and nothing else.
         "light" => k == "level",
         "water" => k == "level" || KEPT_STATES.contains(&k),
+        "bubble_column" => k == "drag",
         _ => KEPT_STATES.contains(&k) || (k == "lit" && lit_as_drawn(base)),
     };
     Ok(Some(Drawn {
@@ -690,10 +691,33 @@ fn safe_states(drawn: &Drawn, built_in: Option<Value>) -> HashMap<String, Value>
     states
 }
 
-/// Why a block a drawing's list says it uses keeps the drawing out, if it does; and whether
-/// the block lies beyond the table.
-pub fn drawing_block_listed(name: &str) -> Result<bool, String> {
-    drawing_block(name).map(|drawn| drawn.is_some_and(|d| d.table.is_none()))
+/// Drawing palettes are nested. Every output takes the shared table, Bedrock
+/// also takes names with tested translations, and modern Java takes every
+/// name accepted by `drawing_block`. The most restrictive block decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DrawingPalette {
+    Shared,
+    Bedrock,
+    Java,
+}
+
+impl DrawingPalette {
+    fn extra(name: &str) -> Self {
+        if crate::bedrock_block_map::supports_drawing_block(name) {
+            Self::Bedrock
+        } else {
+            Self::Java
+        }
+    }
+}
+
+/// Check the advertised palette before downloading. The file is checked
+/// independently, even when its listing omits a block.
+pub(crate) fn drawing_block_listed(name: &str) -> Result<DrawingPalette, String> {
+    Ok(match drawing_block(name)? {
+        Some(drawn) if drawn.table.is_none() => DrawingPalette::extra(drawn.name),
+        _ => DrawingPalette::Shared,
+    })
 }
 
 /// A relief's block by a drawing's rules (`None` air), with beyond-table, falls and bears flags.
@@ -1010,16 +1034,16 @@ pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i
     })
 }
 
-/// A drawing whole or not at all, with its box's height and whether it goes beyond the table.
+/// A drawing, its height and the palette needed to place it.
 pub fn load_drawing(
     gz_bytes: &[u8],
     max_unpacked: u64,
     named: bool,
     ground_y: i32,
-) -> Result<(PalettizedSchematic, i32, bool), String> {
-    let (drawing, height, states, beyond) = read_drawing(gz_bytes, max_unpacked, named)?;
+) -> Result<(PalettizedSchematic, i32, DrawingPalette), String> {
+    let (drawing, height, states, required) = read_drawing(gz_bytes, max_unpacked, named)?;
     nothing_falls(&drawing, &states, ground_y)?;
-    Ok((drawing, height, beyond))
+    Ok((drawing, height, required))
 }
 
 /// A drawing's file, size and origin, and where that lies from the first's of its group.
@@ -1091,11 +1115,11 @@ pub(crate) fn turn_drawings(
     Ok(turned_together(members, degrees))
 }
 
-/// The blocks of turned cells, the shared ones last, and whether any lies beyond the table.
+/// The blocks of turned cells, the shared ones last, and their required palette.
 pub(crate) fn turned_blocks(
     cells: &super::free_turn::Cells,
     named: bool,
-) -> Result<(PalettizedSchematic, bool), String> {
+) -> Result<(PalettizedSchematic, DrawingPalette), String> {
     let [width, height, length] = cells.size;
     if (width * height * length) as usize > MAX_DRAWN_VOLUME
         || cells.voxels.len() + cells.shared.len() > MAX_DRAWN_CELLS
@@ -1103,11 +1127,8 @@ pub(crate) fn turned_blocks(
     {
         return Err("turned with this world it is larger than a drawing may be".to_string());
     }
-    let (beyond, name) = (std::cell::Cell::new(false), drawn_name(named));
-    let name = |base: &str| {
-        beyond.set(true);
-        name(base)
-    };
+    let required = std::cell::Cell::new(DrawingPalette::Shared);
+    let name = drawn_name(named, &required);
     let mut palette = Vec::with_capacity(cells.states.len());
     for state in &cells.states {
         palette.push(map_drawing_block(state, &name)?.ok_or("schem: a block turned to air")?);
@@ -1120,31 +1141,35 @@ pub(crate) fn turned_blocks(
         voxels: voxels.map(|&(x, y, z, s)| (x, y, z, s as u8)).collect(),
     };
     nothing_falls(&drawing, &cells.states, cells.origin[1])?;
-    Ok((drawing, beyond.get()))
+    Ok((drawing, required.get()))
 }
 
 /// Why a file that is not as its entry lists it is left out.
 pub(crate) const OTHER_SIZE: &str = "it is not of its listed size";
 
 /// The block of a name beyond the table; while a drawing is only judged, a stand-in.
-fn drawn_name(named: bool) -> impl Fn(&str) -> Option<Block> {
-    move |name| match named {
-        true => Block::drawn(name),
-        false => Some(UNNAMED),
+fn drawn_name(
+    named: bool,
+    required: &std::cell::Cell<DrawingPalette>,
+) -> impl Fn(&str) -> Option<Block> + '_ {
+    move |name| {
+        required.set(required.get().max(DrawingPalette::extra(name)));
+        if named {
+            Block::drawn(name)
+        } else {
+            Some(UNNAMED)
+        }
     }
 }
 
-/// A drawing's blocks, height and states as drawn, and whether it goes beyond the table.
+/// A drawing's blocks, height, states and required palette.
 fn read_drawing(
     gz_bytes: &[u8],
     max_unpacked: u64,
     named: bool,
-) -> Result<(PalettizedSchematic, i32, Vec<String>, bool), String> {
-    let (beyond, name) = (std::cell::Cell::new(false), drawn_name(named));
-    let name = |base: &str| {
-        beyond.set(true);
-        name(base)
-    };
+) -> Result<(PalettizedSchematic, i32, Vec<String>, DrawingPalette), String> {
+    let required = std::cell::Cell::new(DrawingPalette::Shared);
+    let name = drawn_name(named, &required);
     let states = std::cell::RefCell::new(Vec::new());
     let (drawing, height) = load_in_box(gz_bytes, max_unpacked, true, |state| {
         let block = map_drawing_block(state, &name)?;
@@ -1153,7 +1178,7 @@ fn read_drawing(
         }
         Ok(block)
     })?;
-    Ok((drawing, height, states.into_inner(), beyond.get()))
+    Ok((drawing, height, states.into_inner(), required.get()))
 }
 
 /// A drawing's cells as the turn takes them.
@@ -2383,7 +2408,11 @@ mod tests {
             "terracotta",
             "yellow_concrete",
         ] {
-            assert_eq!(drawing_block_listed(name), Ok(false), "{name}");
+            assert_eq!(
+                drawing_block_listed(name),
+                Ok(DrawingPalette::Shared),
+                "{name}"
+            );
         }
     }
 
@@ -2408,7 +2437,7 @@ mod tests {
             .collect();
         let schem = test_schem([drawn.len() as i16, 1, 1], &cells);
         let (drawing, _, beyond) = load_drawing(&schem, 32 << 20, false, 0).unwrap();
-        assert!(!beyond);
+        assert_eq!(beyond, DrawingPalette::Shared);
         let mut out = vec![String::new(); drawn.len()];
         for &(x, _, _, slot) in &drawing.voxels {
             let block = &drawing.palette[slot as usize];
