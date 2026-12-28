@@ -54,6 +54,7 @@ pub mod plane_bodies;
 pub mod plantations;
 pub mod police;
 pub mod power;
+mod public_space;
 pub mod raceways;
 pub mod rail_track;
 pub mod railways;

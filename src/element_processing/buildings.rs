@@ -40,6 +40,7 @@ pub(crate) use row_houses::no_row_runs;
 pub(crate) use row_houses::rows_possible;
 use row_houses::RowKit;
 pub use row_houses::RowRuns;
+mod approaches;
 mod composition;
 mod facade_kit;
 pub mod levels_around;
@@ -11400,28 +11401,9 @@ fn plan_mapped_entrances(
     let n_nodes = element.nodes.len();
     let mut seen: FnvHashSet<(i32, i32)> = FnvHashSet::default();
     for (i, node) in element.nodes.iter().enumerate() {
-        let entrance = node.tags.get("entrance");
-        let door = node.tags.get("door");
-        if entrance.is_none() && door.is_none() {
-            continue;
-        }
         // A closed way repeats its first node at the end; render one door.
-        if !seen.insert((node.x, node.z)) {
+        if !super::doors::ground_entrance(node) || !seen.insert((node.x, node.z)) {
             continue;
-        }
-        if entrance.map(String::as_str) == Some("no") || door.map(String::as_str) == Some("no") {
-            continue;
-        }
-        // Only ground-level entrances; upper-level ones have no wall opening here.
-        if let Some(level) = node.tags.get("level") {
-            if level
-                .trim()
-                .parse::<f64>()
-                .map(|l| l != 0.0)
-                .unwrap_or(false)
-            {
-                continue;
-            }
         }
         // Segment ending here (i-1) or starting here (i); pick the longer.
         let before = i
@@ -11453,7 +11435,7 @@ fn plan_mapped_entrances(
         } else {
             seg.tangent
         };
-        let double = entrance.map(String::as_str) == Some("main")
+        let double = node.tags.get("entrance").map(String::as_str) == Some("main")
             && matches!(
                 config.category,
                 BuildingCategory::Commercial | BuildingCategory::Office | BuildingCategory::Hotel
@@ -11672,15 +11654,18 @@ fn plan_doorstep_steps(
 
 /// Places a planned entrance: door leaves (overwriting the wall), threshold,
 /// doorstep stairs down to terrain, and optional canopy/lantern dressing.
+#[allow(clippy::too_many_arguments)]
 fn render_entrance(
     editor: &mut WorldEditor,
     plan: &EntrancePlan,
+    lower_entry: Option<i32>,
     config: &BuildingConfig,
     facade: &FacadePlan,
     args: &Args,
     paved: &dyn Fn(i32, i32) -> bool,
     foreign: &dyn Fn(i32, i32) -> bool,
 ) {
+    let floor = lower_entry.unwrap_or(config.start_y_offset);
     let (nx, nz) = plan.normal;
     let facing = facing_for_normal(nx, nz);
     let base = plan.style.base_block();
@@ -11723,7 +11708,7 @@ fn render_entrance(
         editor.set_block_with_properties_absolute(
             lower,
             *dx,
-            config.start_y_offset + 1 + config.abs_terrain_offset,
+            floor + 1 + config.abs_terrain_offset,
             *dz,
             None,
             Some(&[]),
@@ -11731,21 +11716,38 @@ fn render_entrance(
         editor.set_block_with_properties_absolute(
             upper,
             *dx,
-            config.start_y_offset + 2 + config.abs_terrain_offset,
+            floor + 2 + config.abs_terrain_offset,
             *dz,
             None,
             Some(&[]),
         );
 
+        let threshold = config.base_course_block.unwrap_or(STONE_BRICKS);
+        if lower_entry.is_some() {
+            editor.set_block_absolute(threshold, *dx, floor, *dz, None, Some(&[]));
+            editor.set_block_absolute(config.trim_block, *dx, floor + 3, *dz, None, Some(&[]));
+            continue;
+        }
+        let steps = (args.terrain() && config.is_ground_level)
+            .then(|| plan_doorstep_steps(editor, (*dx, *dz), (nx, nz), floor))
+            .flatten();
+        if args.terrain()
+            && config.is_ground_level
+            && !plan.double
+            && steps.is_none()
+            && !config.is_flat_column(*dx, *dz)
+            && config.condition == BuildingCondition::Normal
+        {
+            approaches::return_stair(editor, (*dx, *dz), (nx, nz), floor, threshold, foreign);
+        }
         // Threshold block just outside the door (first writer wins the cell,
         // and buildings run before roads). A sunk lane leaves its old level open,
         // so a door onto it gets none there.
-        let threshold = config.base_course_block.unwrap_or(STONE_BRICKS);
         if !editor.on_sunk_street(dx + nx, dz + nz) {
             editor.set_block_absolute(
                 threshold,
                 dx + nx,
-                config.start_y_offset + config.abs_terrain_offset,
+                floor + config.abs_terrain_offset,
                 dz + nz,
                 None,
                 None,
@@ -11754,38 +11756,54 @@ fn render_entrance(
 
         // Doorstep stairs bridging a terrain drop in front of the door, but
         // only where the run lands on the ground: see `plan_doorstep_steps`.
-        if args.terrain() && config.is_ground_level {
-            if let Some(steps) =
-                plan_doorstep_steps(editor, (*dx, *dz), (nx, nz), config.start_y_offset)
-            {
-                let stair_base = get_stair_block_for_material(threshold);
-                // Ascend toward the door: high side of each step faces inward.
-                let stair_facing = match facing_for_normal(-nx, -nz) {
-                    "north" => StairFacing::North,
-                    "south" => StairFacing::South,
-                    "east" => StairFacing::East,
-                    _ => StairFacing::West,
-                };
-                for ((sx, sz), step_y) in steps {
-                    if editor.on_sunk_street(sx, sz) {
-                        continue;
-                    }
-                    let stair = create_stair_with_properties(
-                        stair_base,
-                        stair_facing,
-                        StairShape::Straight,
-                    );
-                    editor.set_block_with_properties_absolute(
-                        stair,
-                        sx,
-                        step_y + config.abs_terrain_offset,
-                        sz,
-                        Some(&[AIR]),
-                        None,
-                    );
+        if let Some(steps) = steps {
+            let stair_base = get_stair_block_for_material(threshold);
+            // Ascend toward the door: high side of each step faces inward.
+            let stair_facing = match facing_for_normal(-nx, -nz) {
+                "north" => StairFacing::North,
+                "south" => StairFacing::South,
+                "east" => StairFacing::East,
+                _ => StairFacing::West,
+            };
+            for ((sx, sz), step_y) in steps {
+                if editor.on_sunk_street(sx, sz) {
+                    continue;
                 }
+                let stair =
+                    create_stair_with_properties(stair_base, stair_facing, StairShape::Straight);
+                editor.set_block_with_properties_absolute(
+                    stair,
+                    sx,
+                    step_y + config.abs_terrain_offset,
+                    sz,
+                    Some(&[AIR]),
+                    None,
+                );
             }
         }
+    }
+
+    if config.door_step
+        && config.is_ground_level
+        && !plan.double
+        && !config.is_flat_column(plan.x, plan.z)
+        && config.condition == BuildingCondition::Normal
+        && config.ground == GroundFloor::Plain
+        && !facade.is_party(plan.x, plan.z)
+    {
+        approaches::garden_walk(
+            editor,
+            (plan.x, plan.z),
+            plan.normal,
+            floor + config.abs_terrain_offset,
+            args.scale,
+            paved,
+            foreign,
+        );
+    }
+
+    if lower_entry.is_some() {
+        return;
     }
 
     // A slab step on level ground across the doorway, its wings where they find room; a
@@ -12402,7 +12420,7 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
 #[allow(clippy::too_many_arguments)]
 fn build_wall_ring(
     editor: &mut WorldEditor,
-    nodes: &[ProcessedNode],
+    ring: &ProcessedWay,
     config: &BuildingConfig,
     args: &Args,
     has_sloped_roof: bool,
@@ -12411,6 +12429,8 @@ fn build_wall_ring(
     floor_cells: Option<&FnvHashSet<(i32, i32)>>,
     lining_site: Option<(&CoordinateBitmap, &CellSet)>,
 ) -> (Vec<(i32, i32)>, i32, Vec<WallSegmentKind>) {
+    let nodes = &ring.nodes;
+    let labelled = window_surround_label(&ring.tags).is_some();
     // Count of generated wall coordinates; the caller only needs to know the ring is non-empty.
     let mut corner_count: i32 = 0;
     let mut current_building: Vec<(i32, i32)> = Vec::new();
@@ -12500,7 +12520,14 @@ fn build_wall_ring(
         // A wall cell inside the floor fill (on a slanted wall) would take a
         // floor slab wherever the wall left it open.
         let in_fill = floor_cells.is_some_and(|f| f.contains(&(bx, bz)));
-        let recess = config.recess_windows && set_in && !in_fill && !col.stair;
+        // On a diagonal facade a whole-block setback plus the existing
+        // stair step hides a narrow opening from both sides of the street.
+        let shallow = narrow_diagonal_window(wc.stepped, col.slot, labelled)
+            && config.punched_windows()
+            && !config.is_tall_building
+            && !config.window_archetype.recessed_spandrels()
+            && !config.shopfront_column(col);
+        let recess = config.recess_windows && set_in && !in_fill && !col.stair && !shallow;
         // A curtain wall's glass stands back behind its fins, but keeps to
         // such a cell along the floor line.
         let curtain = config.finned_curtain() && set_in;
@@ -12874,7 +12901,9 @@ fn build_footing(
             continue;
         }
         let block = match plinth {
-            Some(p) if y < plinth_top || storeys == 0 => p,
+            Some(p) if y < plinth_top || storeys == 0 => {
+                approaches::retaining_course(p, plinth_top - y, plinth_top - footing.bottom, bx, bz)
+            }
             _ => facade_texture_block(config.wall_block, bx, y, bz, config),
         };
         editor.set_block_absolute(block, bx, y + abs, bz, None, None);
@@ -15691,6 +15720,12 @@ fn segment_is_stepped(x1: i32, z1: i32, x2: i32, z2: i32) -> bool {
     short > 0 && short * 6 > long
 }
 
+/// Keep both glass and trim legible when the wall itself forms a deep jamb.
+/// A mapped surround always takes precedence over this inference.
+fn narrow_diagonal_window(stepped: bool, slot: BaySlot, labelled: bool) -> bool {
+    stepped && !labelled && matches!(slot, BaySlot::Window { width: 1..=3, .. })
+}
+
 /// Whether a wall segment steps along X, matching bresenham_line's driving axis.
 /// Not derivable from compute_outward_normal, which snaps the opposite way.
 #[inline]
@@ -17720,6 +17755,7 @@ fn generate_window_reveals(
     if config.window_reveal.is_none() && config.shutters.is_none() {
         return;
     }
+    let labelled = window_surround_label(&element.tags).is_some();
     if !config.punched_windows()
         || config.condition != BuildingCondition::Normal
         || (config.detail == DetailTier::Minimal && config.category != BuildingCategory::House)
@@ -17732,10 +17768,14 @@ fn generate_window_reveals(
     let cell_at = cells_along(&columns);
     let top_h = config.start_y_offset + config.building_height;
     for wc in columns.iter() {
-        let BaySlot::Window { k, width, .. } = wc.slot() else {
+        let slot = wc.slot();
+        let BaySlot::Window { k, width, .. } = slot else {
             continue;
         };
+        // Each jog adds a full block of reveal on its own. Timber jambs
+        // either side hide the glass in narrow openings seen along the street.
         if width < 2
+            || narrow_diagonal_window(wc.stepped, slot, labelled)
             || facade.is_door(wc.x, wc.z)
             || front_blocked(wc, config, building_passages, facade, part_probe)
         {
@@ -21744,6 +21784,13 @@ pub fn generate_buildings(
     // Entrances are planned before the decoration passes so their columns
     // stay clear of shutters, sills and pilasters.
     let mut entrance_plans = plan_mapped_entrances(element, &config, &facade, group_seed);
+    // A mapped door can arrive before or after its building. Remove just
+    // the intact, unoriented placeholder before building the footing. On
+    // slopes it may be a whole storey below the building floor.
+    let mapped_count = entrance_plans.len();
+    for plan in &entrance_plans {
+        approaches::claim_mapped_door(editor, plan.x, plan.z);
+    }
     // The door the generator placed itself, the only one free to move.
     let mut placed = None;
     // A slab of flats has a door per stair section, its stair lit half a storey up.
@@ -21779,10 +21826,15 @@ pub fn generate_buildings(
         }
         facade.stair_columns = columns;
     } else if entrance_plans.is_empty() {
-        if let Some(plan) =
+        if let Some(mut plan) =
             plan_synthetic_entrance(element, &config, &facade, effective_passages, group_seed)
         {
-            placed = Some(entrance_plans.len());
+            // Do not re-centre the door away from a reachable landing.
+            let moved = args.terrain()
+                && porch.is_none()
+                && !outline_has_mapped_entrance(outline)
+                && approaches::level_bay(editor, element, &config, &facade, ctx, &mut plan);
+            placed = (!moved).then_some(entrance_plans.len());
             entrance_plans.push(plan);
         }
     }
@@ -21852,7 +21904,7 @@ pub fn generate_buildings(
 
     let (wall_outline, corner_count, wall_segments) = build_wall_ring(
         editor,
-        &element.nodes,
+        element,
         &config,
         args,
         has_sloped_roof,
@@ -21870,7 +21922,7 @@ pub fn generate_buildings(
             if hole.add_walls {
                 let _ = build_wall_ring(
                     editor,
-                    &hole.way.nodes,
+                    &hole.way,
                     &config,
                     args,
                     has_sloped_roof,
@@ -21898,10 +21950,26 @@ pub fn generate_buildings(
     }
 
     // Entrance doors overwrite the freshly built wall columns.
-    for plan in &entrance_plans {
+    for (i, plan) in entrance_plans.iter().enumerate() {
+        // A mapped or inferred single door can use an exposed lower storey.
+        // Keep a porch, a stair core and the doors of individual units
+        // connected to the floor they were designed for.
+        let lower = ((i < mapped_count || placed == Some(i))
+            && args.terrain()
+            && !args.interior
+            && porch.is_none()
+            && !facade.is_party(plan.x, plan.z)
+            && !effective_passages.contains(plan.x, plan.z)
+            && !element.tags.contains_key("building:part")
+            // Two overlapping outlines may both plan a door on this
+            // wall. Neither should invent another floor for that door.
+            && ctx.party_tops.walls_at(plan.x, plan.z, element.id).is_none())
+        .then(|| approaches::lower_entry(editor, plan, &config, &own_fill, &element.tags))
+        .flatten();
         render_entrance(
             editor,
             plan,
+            lower,
             &config,
             &facade,
             args,
@@ -21915,13 +21983,8 @@ pub fn generate_buildings(
     // stands a block in, on the wall. An entrance came before the building
     // and its door is taken away; a door node comes after and sets none.
     for node in &outline.nodes {
-        if eave_strip.contains(&(node.x, node.z))
-            && (node.tags.contains_key("door") || node.tags.contains_key("entrance"))
-        {
-            for (y, door) in [(1, DARK_OAK_DOOR_LOWER), (2, DARK_OAK_DOOR_UPPER)] {
-                editor.set_block(AIR, node.x, y, node.z, Some(&[door]), None);
-            }
-            editor.step_door_in(node.x, node.z);
+        if eave_strip.contains(&(node.x, node.z)) && super::doors::ground_entrance(node) {
+            approaches::claim_mapped_door(editor, node.x, node.z);
             editor.keep_door_way_around(node.x, node.z);
         }
     }
@@ -32240,6 +32303,22 @@ mod style_tests {
     }
 
     #[test]
+    fn only_narrow_unlabelled_windows_on_stepped_walls_lose_depth() {
+        let window = |width| BaySlot::Window {
+            k: 0,
+            width,
+            bay: 0,
+        };
+        for width in 1..=3 {
+            assert!(narrow_diagonal_window(true, window(width), false));
+            assert!(!narrow_diagonal_window(false, window(width), false));
+            assert!(!narrow_diagonal_window(true, window(width), true));
+        }
+        assert!(!narrow_diagonal_window(true, window(4), false));
+        assert!(!narrow_diagonal_window(true, BaySlot::Pier, false));
+    }
+
+    #[test]
     fn only_traditional_fabric_is_dressed() {
         use BuildingCategory::*;
         let ctx = |region, materials, attached| RoofContext {
@@ -37219,7 +37298,7 @@ mod style_tests {
         let facade = FacadePlan::empty();
         build_wall_ring(
             &mut editor,
-            &way.nodes,
+            &way,
             config,
             &args,
             false,

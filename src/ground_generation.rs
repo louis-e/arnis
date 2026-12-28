@@ -2470,7 +2470,7 @@ fn street_step(
     street_here: bool,
     sidewalk: &dyn Fn(&WorldEditor, i32, i32) -> bool,
 ) -> i32 {
-    if !editor.lowers_streets() || editor.on_sunk_street(x, z) {
+    if !editor.lowers_streets() || editor.on_sunk_street(x, z) || editor.fixed_step(x, z) {
         return 0;
     }
     // A level road keeps its height; its mouth on a sunk street may be a slab already.

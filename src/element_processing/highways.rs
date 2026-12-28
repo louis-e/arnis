@@ -145,7 +145,7 @@ fn held_road_profile(
     // The weights sum to just under 1; unnormalised they pull a road a block towards Y 0
     // a thousand blocks out, where One World terrain lies.
     let total: f64 = ROAD_SMOOTHING.iter().sum();
-    let smooth: Vec<f64> = (0..n)
+    let mut smooth: Vec<f64> = (0..n)
         .map(|i| {
             ROAD_SMOOTHING
                 .iter()
@@ -156,6 +156,7 @@ fn held_road_profile(
         })
         .collect();
 
+    super::public_space::pond_walk(editor, way, &cells, block_range, &mut smooth);
     let mut pins: Vec<Option<i32>> = vec![None; n];
     let mut held = Vec::new();
     for (node, &cell) in way.nodes.iter().zip(&node_cells) {
@@ -1917,6 +1918,7 @@ pub fn note_squares<'a>(
         let ProcessedElement::Way(way) = element else {
             continue;
         };
+        super::public_space::terrace(editor, way, flood_fill_cache, args);
         let tag = |k: &str| way.tags.get(k).map(String::as_str);
         if !matches!(tag("highway"), Some("pedestrian" | "footway"))
             || tag("area") != Some("yes")
@@ -2865,6 +2867,12 @@ fn generate_highways_internal(
             let bridge_paint = bridge_cable_span.map(|s| s.paint);
 
             let on_ground = !is_bridge_member && !is_bridge_ramp && layer_value == 0;
+            let soft_verge = on_ground
+                && highway_type == "path"
+                && block_range >= 1
+                && !way.tags.contains_key("width")
+                && !way.tags.contains_key("surface")
+                && super::public_space::at_grade(way);
             let is_short_isolated_elevated = !is_bridge_member
                 && !is_bridge_ramp
                 && needs_start_slope
@@ -3291,6 +3299,23 @@ fn generate_highways_internal(
                                     };
                                     let effective_block =
                                         race.unwrap_or_else(|| paving_block(set_x, set_z, palette));
+                                    // Only the outside of an unmeasured earth path can
+                                    // give way to a grassy bank. No expansion into water.
+                                    let effective_block = if soft_verge
+                                        && effective_block == DIRT_PATH
+                                        && !on_street
+                                        && use_absolute_y
+                                        && paint_axes.is_some_and(|(ux, uz)| {
+                                            (ux * dz as f32 - uz * dx as f32).abs()
+                                                >= block_range as f32 - 0.25
+                                        })
+                                        && super::public_space::bank_edge(
+                                            editor, set_x, set_z, cell_y,
+                                        ) {
+                                        GRASS_BLOCK
+                                    } else {
+                                        effective_block
+                                    };
                                     // The parking rows outside the lanes stop at a
                                     // sidewalk mapped alongside, whichever is built first.
                                     let parking_row = !square_stamp
