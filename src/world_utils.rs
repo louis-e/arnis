@@ -412,6 +412,11 @@ pub fn write_world_skeleton(
 
             // Update player position and rotation
             if let Some(Value::Compound(ref mut player)) = data.get_mut("Player") {
+                // The template has no matching playerdata file. Without its UUID,
+                // Java 26.1+ migrates this embedded player (including the map)
+                // when it upgrades the world on first open.
+                player.remove("UUID");
+
                 if let Some(Value::List(ref mut pos)) = player.get_mut("Pos") {
                     if pos.len() < 3 {
                         return Err(
@@ -1672,7 +1677,7 @@ pub(crate) fn level_data_version(world: &Path) -> Option<i32> {
 }
 
 /// The singleplayer player's file in a 26.1+ world, named by `Data.singleplayer_uuid`.
-fn singleplayer_file(
+pub(crate) fn singleplayer_file(
     world: &Path,
     data: &std::collections::HashMap<String, Value>,
 ) -> Option<PathBuf> {
