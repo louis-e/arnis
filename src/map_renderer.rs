@@ -10,7 +10,7 @@ use once_cell::sync::Lazy;
 use std::cmp::Reverse;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// Longest allowed output image side; larger worlds are box-averaged down.
 const MAX_OUTPUT_SIDE: u32 = 4096;
@@ -60,6 +60,58 @@ fn lut_color(block: Block) -> Option<Rgb<u8>> {
     )
 }
 
+const CLEAR: Rgba<u8> = Rgba([255, 255, 255, 0]);
+
+/// At full resolution a pixel belongs to exactly one column of one region.
+/// Only downsampled pixels need sums and a count across region boundaries.
+enum Frame {
+    Pixels(RgbaImage),
+    Sums(Vec<[u16; 4]>),
+}
+
+impl Frame {
+    fn new(width: u32, height: u32, step: u32) -> Self {
+        if step == 1 {
+            Self::Pixels(RgbaImage::from_pixel(width, height, CLEAR))
+        } else {
+            Self::Sums(vec![[0; 4]; width as usize * height as usize])
+        }
+    }
+
+    fn sample(&mut self, i: usize, color: Rgb<u8>) {
+        let [r, g, b] = color.0;
+        match self {
+            Self::Pixels(image) => {
+                image.as_mut()[4 * i..4 * i + 4].copy_from_slice(&[r, g, b, 255])
+            }
+            Self::Sums(sums) => {
+                let cell = &mut sums[i];
+                cell[0] += u16::from(r);
+                cell[1] += u16::from(g);
+                cell[2] += u16::from(b);
+                cell[3] += 1;
+            }
+        }
+    }
+
+    fn into_image(self, width: u32, height: u32) -> RgbaImage {
+        match self {
+            Self::Pixels(image) => image,
+            Self::Sums(sums) => {
+                let mut image = RgbaImage::new(width, height);
+                for (pixel, [r, g, b, n]) in image.pixels_mut().zip(sums) {
+                    *pixel = if let Some(n) = std::num::NonZeroU16::new(n) {
+                        Rgba([(r / n) as u8, (g / n) as u8, (b / n) as u8, 255])
+                    } else {
+                        CLEAR
+                    };
+                }
+                image
+            }
+        }
+    }
+}
+
 /// Collects top-block colors per region during save, averaged into the preview PNG.
 pub struct PreviewAccumulator {
     min_x: i32,
@@ -75,8 +127,9 @@ pub struct PreviewAccumulator {
     /// Elevation band the shading normalises over: terrain base, half the terrain's own span.
     shade_base: i32,
     shade_half_band: f32,
-    /// Per output pixel: [r_sum, g_sum, b_sum, sample_count].
-    frame: Mutex<Vec<[u16; 4]>>,
+    /// Region writers finish before the first reader takes the frame.
+    frame: Mutex<Option<Frame>>,
+    image: OnceLock<RgbaImage>,
     /// A drawn outline: columns outside it stay unsampled, so the rectangle around it stays clear.
     outline: Option<XZBBox>,
 }
@@ -110,7 +163,8 @@ impl PreviewAccumulator {
             out_h,
             shade_base,
             shade_half_band: shade_band as f32 / 2.0,
-            frame: Mutex::new(vec![[0u16; 4]; out_w as usize * out_h as usize]),
+            frame: Mutex::new(Some(Frame::new(out_w, out_h, step))),
+            image: OnceLock::new(),
             outline: xzbbox.outline().is_some().then(|| xzbbox.clone()),
         }
     }
@@ -131,7 +185,7 @@ impl PreviewAccumulator {
         let pz0 = (z0 - self.min_z) as u32 / self.step;
         let pw = ((x1 - self.min_x) as u32 / self.step - px0 + 1) as usize;
         let ph = ((z1 - self.min_z) as u32 / self.step - pz0 + 1) as usize;
-        let mut local = vec![[0u16; 4]; pw * ph];
+        let mut local = Frame::new(pw as u32, ph as u32, self.step);
 
         for ((chunk_x, chunk_z), chunk) in region.chunks.iter() {
             let cbx = base_x + chunk_x * 16;
@@ -173,29 +227,33 @@ impl PreviewAccumulator {
                         );
                         let px = (wx - self.min_x) as u32 / self.step;
                         let pz = (wz - self.min_z) as u32 / self.step;
-                        let cell = &mut local[(pz - pz0) as usize * pw + (px - px0) as usize];
-                        cell[0] += u16::from(c.0[0]);
-                        cell[1] += u16::from(c.0[1]);
-                        cell[2] += u16::from(c.0[2]);
-                        cell[3] += 1;
+                        local.sample((pz - pz0) as usize * pw + (px - px0) as usize, c);
                     }
                 }
             }
         }
 
         let mut frame = self.frame.lock().unwrap();
-        for row in 0..ph {
-            let out_base = (pz0 as usize + row) * self.out_w as usize + px0 as usize;
-            for (col, src) in local[row * pw..(row + 1) * pw].iter().enumerate() {
-                if src[3] == 0 {
-                    continue;
+        let dst = frame.as_mut().expect("preview already rendered");
+        let row_start = |row| (pz0 as usize + row) * self.out_w as usize + px0 as usize;
+        match (dst, local) {
+            (Frame::Pixels(image), Frame::Pixels(tile)) => {
+                for (row, src) in tile.as_raw().chunks_exact(pw * 4).enumerate() {
+                    let start = row_start(row) * 4;
+                    image.as_mut()[start..start + src.len()].copy_from_slice(src);
                 }
-                let dst = &mut frame[out_base + col];
-                dst[0] += src[0];
-                dst[1] += src[1];
-                dst[2] += src[2];
-                dst[3] += src[3];
             }
+            (Frame::Sums(sums), Frame::Sums(tile)) => {
+                for (row, src) in tile.chunks_exact(pw).enumerate() {
+                    let start = row_start(row);
+                    for (dst, src) in sums[start..start + pw].iter_mut().zip(src) {
+                        for i in 0..4 {
+                            dst[i] += src[i];
+                        }
+                    }
+                }
+            }
+            _ => unreachable!("region and preview use the same sampling step"),
         }
     }
 
@@ -212,33 +270,17 @@ impl PreviewAccumulator {
         self.step
     }
 
-    /// Averages the samples into an image without consuming the frame; unsampled pixels are
-    /// transparent white, so readers ignoring alpha still see white.
-    pub fn render_image(&self) -> RgbaImage {
-        let frame = self.frame.lock().unwrap();
-        let mut img = RgbaImage::from_pixel(self.out_w, self.out_h, Rgba([255, 255, 255, 0]));
-        for (i, cell) in frame.iter().enumerate() {
-            let n = cell[3];
-            if n == 0 {
-                continue;
-            }
-            let px = Rgba([
-                (cell[0] / n) as u8,
-                (cell[1] / n) as u8,
-                (cell[2] / n) as u8,
-                255,
-            ]);
-            img.put_pixel(i as u32 % self.out_w, i as u32 / self.out_w, px);
-        }
-        img
+    /// Called only after all region writers have joined. The map item, local
+    /// signs and PNG share the final pixels, including transparent white gaps.
+    pub fn render_image(&self) -> &RgbaImage {
+        self.image.get_or_init(|| {
+            let frame = self.frame.lock().unwrap().take().unwrap();
+            frame.into_image(self.out_w, self.out_h)
+        })
     }
 
-    /// Averages the samples and writes the PNG; unsampled pixels stay transparent.
     pub fn finalize(&self, output_path: &Path) -> Result<PathBuf, String> {
-        let img = self.render_image();
-        // Free the accumulator; the preview is only written once.
-        drop(std::mem::take(&mut *self.frame.lock().unwrap()));
-        write_png(&img, output_path)
+        write_png(self.render_image(), output_path)
     }
 
     /// The preview of a world turned by `angle` laid back onto its unturned area `pre`, so it
@@ -250,7 +292,6 @@ impl PreviewAccumulator {
         pre: &XZBBox,
     ) -> Result<PathBuf, String> {
         let img = self.unturned_image(angle, pre);
-        drop(std::mem::take(&mut *self.frame.lock().unwrap()));
         write_png(&img, output_path)
     }
 
@@ -977,8 +1018,13 @@ mod tests {
             4096,
         );
         let (tx, tz) = rotate_xz_point(70, 20, angle, &pre);
-        acc.frame.lock().unwrap()[((tz - z0) as u32 * acc.out_w + (tx - x0) as u32) as usize] =
-            [200, 10, 10, 1];
+        let i = (tz - z0) as u32 * acc.out_w + (tx - x0) as u32;
+        acc.frame
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .sample(i as usize, Rgb([200, 10, 10]));
         let img = acc.unturned_image(angle, &pre);
         assert_eq!((img.width(), img.height()), (100, 60));
         assert_eq!(img.get_pixel(70, 20).0, [200, 10, 10, 255]);
@@ -1052,6 +1098,49 @@ mod tests {
         );
         // Untouched column stays clear.
         assert_eq!(*img.get_pixel(5, 5), Rgba([255, 255, 255, 0]));
+    }
+
+    #[test]
+    fn neighbouring_regions_share_only_downsampled_pixels() {
+        // The seam between -1 and 0 lies inside the first two-column sample.
+        let bounds = XZBBox::rect_from_min_max(-1, 0, 2, 1).unwrap();
+        let mut west = RegionToModify::default();
+        west.get_or_create_chunk(31, 0).set_block(15, 0, 0, STONE);
+        let mut east = RegionToModify::default();
+        east.get_or_create_chunk(0, 0).set_block(0, 0, 0, WATER);
+        for side in [2, 4] {
+            let a = PreviewAccumulator::new_capped(&bounds, side);
+            std::thread::scope(|s| {
+                s.spawn(|| a.ingest_region(-1, 0, &west));
+                s.spawn(|| a.ingest_region(0, 0, &east));
+            });
+            let stone = apply_elevation_shading(
+                lut_color(STONE).unwrap(),
+                0,
+                a.shade_base,
+                a.shade_half_band,
+            );
+            let water = apply_elevation_shading(
+                lut_color(WATER).unwrap(),
+                0,
+                a.shade_base,
+                a.shade_half_band,
+            );
+            let img = a.render_image();
+            assert!(std::ptr::eq(img, a.render_image()));
+            assert_eq!(*img.get_pixel(side - 1, 0), CLEAR);
+            if side == 4 {
+                assert_eq!(img.get_pixel(0, 0).0[..3], stone.0);
+                assert_eq!(img.get_pixel(1, 0).0[..3], water.0);
+            } else {
+                for i in 0..3 {
+                    assert_eq!(
+                        img.get_pixel(0, 0)[i],
+                        ((stone[i] as u16 + water[i] as u16) / 2) as u8
+                    );
+                }
+            }
+        }
     }
 
     #[test]
