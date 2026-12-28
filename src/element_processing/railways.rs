@@ -12,7 +12,7 @@ use crate::element_processing::connected_blocks::{
     cross_cells, four_connected_line, place_connected, stair_steps,
 };
 use crate::element_processing::highways::{
-    beyond_portal, faces_near, step_towards, PortalFace, TunnelLight,
+    beyond_portal, faces_near, self_supporting_paving, step_towards, PortalFace, TunnelLight,
 };
 pub use crate::element_processing::rail_track::RailJoins;
 use crate::element_processing::rail_track::{
@@ -778,6 +778,9 @@ fn has_ballast(tags: &HashMap<String, String>) -> bool {
 
 /// Open ground a track's ballast is laid over.
 const BALLAST_GROUND: &[Block] = &[
+    // A railway landuse can already have laid gravel at the terrain
+    // height. The shoulder should still follow the adjacent track.
+    GRAVEL,
     GRASS_BLOCK,
     DIRT,
     COARSE_DIRT,
@@ -792,26 +795,28 @@ const BALLAST_GROUND: &[Block] = &[
     SMOOTH_STONE,
 ];
 
-/// How far a single track's ballast reaches, squared: two blocks, with rounded corners.
-const BALLAST_REACH_SQ: i32 = 5;
-
 /// Lays the ballast either side of the open tracks, over open ground only.
 pub fn lay_ballast(editor: &mut WorldEditor, building_footprints: &CoordinateBitmap) {
     let beds = editor.take_ballast();
-    // The first rail to reach a cell lays it, those beside it before those a block further.
+    // Visit offsets by squared distance so a diagonal neighbour cannot claim
+    // a nearer cell on a bend. Two blocks each side, with rounded corners.
     let mut seen: fnv::FnvHashSet<(i32, i32)> = beds.iter().map(|&(x, z, _)| (x, z)).collect();
-    for near in [true, false] {
+    for distance in [1, 2, 4, 5] {
         let ring: Vec<(i32, i32)> = (-2..=2i32)
             .flat_map(|dx| (-2..=2i32).map(move |dz| (dx, dz)))
-            .filter(|&(dx, dz)| {
-                let d = dx * dx + dz * dz;
-                d <= BALLAST_REACH_SQ && (d <= 2) == near
-            })
+            .filter(|&(dx, dz)| dx * dx + dz * dz == distance)
             .collect();
         for &(x, z, bed) in &beds {
             for &(dx, dz) in &ring {
                 if seen.insert((x + dx, z + dz)) {
-                    ballast_cell(editor, building_footprints, x + dx, z + dz, bed, near);
+                    ballast_cell(
+                        editor,
+                        building_footprints,
+                        x + dx,
+                        z + dz,
+                        bed,
+                        distance <= 2,
+                    );
                 }
             }
         }
@@ -839,8 +844,22 @@ fn ballast_cell(
     if laid.is_some_and(|b| !BALLAST_GROUND.contains(&b)) || (ground - bed).abs() > 2 {
         return;
     }
-    // Where the ground falls away the bed ends a block sooner, not in a gravel face.
-    if !near && ground < bed {
+    if laid == Some(GRAVEL) && (editor.on_mapped_path(x, z) || editor.on_carriageway(x, z)) {
+        return;
+    }
+    // Blend an existing gravel yard into the bed by a single step on the
+    // outer shoulder. Elsewhere leave a falling bank and its plants alone.
+    let level = if near {
+        bed
+    } else if laid == Some(GRAVEL) {
+        ground + (bed - ground).signum()
+    } else if ground < bed {
+        return;
+    } else {
+        ground
+    };
+    // A cut must not open a buried structure or displace a bore below the surface.
+    if (level..ground).any(|y| editor.block_exists_absolute(x, y, z)) {
         return;
     }
     let plants = crate::ground_decoration::LOOSE_PLANTS;
@@ -855,15 +874,13 @@ fn ballast_cell(
     for y in [ground + 1, ground + 2] {
         editor.set_block_absolute(AIR, x, y, z, Some(plants), None);
     }
-    let level = if near { bed } else { ground };
-    if near {
-        // A lawn or meadow laid here higher up goes with the ground.
-        for y in (bed + 1)..=ground {
-            if laid.is_some() {
-                editor.clear_block_absolute(x, y, z);
-            }
+    if near || level != ground {
+        // Move only the known surface. The terrain pass fills underneath
+        // the raised bed, including the spot an old layer of gravel occupied.
+        if (ground > level && laid.is_some()) || (ground < level && laid == Some(GRAVEL)) {
+            editor.clear_block_absolute(x, ground, z);
         }
-        editor.register_road_surface_y(x, z, bed);
+        editor.register_road_surface_y(x, z, level);
     }
     editor.set_block_absolute(GRAVEL, x, level, z, Some(BALLAST_GROUND), None);
 }
@@ -2136,10 +2153,19 @@ impl<'a> RailRun<'a> {
             1.0 / f64::from(TUNNEL_RAMP_RUN),
             lowest,
         );
-        // Never above the ground, nor under water above its cover.
+        // A subway with no surface portal has to stay below the street,
+        // even where it drops steeply away from a station. Leave one block
+        // over the roof across the full width of the bore. The grade solver
+        // keeps the pinned station floors and shared joints.
+        let underground = !portal.contains(&true)
+            && self
+                .pieces
+                .iter()
+                .all(|&(w, _, _)| subway_under_ground(&self.ways[w].tags));
         let top: Vec<f64> = (0..n)
             .map(|i| match bed[i] {
                 Some(_) => ceiling[i],
+                None if underground => f64::from(low_ground[i] - INTERIOR_HEIGHT - 2),
                 None => f64::from(ground[i]),
             })
             .collect();
@@ -2387,6 +2413,17 @@ pub fn clear_rail_gauge(editor: &mut WorldEditor, building_footprints: &Coordina
         .copied()
         .collect();
     for (x, z, y) in editor.take_laid_rails() {
+        // A shoreline can cross the last cell of a tramway. Where the
+        // bed itself is water, carry it down like the adjoining quay.
+        // Leave bridge decks and their chosen supports alone.
+        if editor.get_block_absolute(x, y - 1, z) == Some(WATER)
+            && editor
+                .get_block_absolute(x, y, z)
+                .is_some_and(is_rail_block)
+            && editor.support_column(x, z).is_none()
+        {
+            editor.register_support_column(x, z, STONE_BRICKS);
+        }
         for dx in -GAUGE_HALF_WIDTH..=GAUGE_HALF_WIDTH {
             for dz in -GAUGE_HALF_WIDTH..=GAUGE_HALF_WIDTH {
                 if building_footprints.contains(x + dx, z + dz) {
@@ -2446,19 +2483,35 @@ pub fn carve_rail_tunnel_interior(
         if first {
             for dx in -AIR_RADIUS..=AIR_RADIUS {
                 for dz in -AIR_RADIUS..=AIR_RADIUS {
-                    for y in (floor_y + 1)..ceil_y {
+                    let (x, z) = (bx + dx, bz + dz);
+                    // A steep street can dip to the ceiling of a shallow
+                    // bore. Leave its top course under a surface tram rail,
+                    // keeping three blocks for the track and its headroom.
+                    let roof = editor.get_block_absolute(x, ceil_y, z);
+                    let top = ceil_y - i32::from(roof.is_some_and(is_rail_block));
+                    for y in (floor_y + 1)..top {
                         // Skip the center rail block.
                         if dx == 0 && dz == 0 && y == floor_y + 1 {
                             continue;
                         }
-                        editor.set_block_absolute(
-                            AIR,
-                            bx + dx,
-                            y,
-                            bz + dz,
-                            Some(carve_whitelist),
-                            None,
-                        );
+                        editor.set_block_absolute(AIR, x, y, z, Some(carve_whitelist), None);
+                    }
+                    // On a slope, overlapping bores can leave the street
+                    // itself as the ceiling, a step lower on the downhill side.
+                    for y in [ceil_y - 1, ceil_y] {
+                        let Some(surface) = editor.get_block_absolute(x, y, z) else {
+                            continue;
+                        };
+                        let solid = match surface {
+                            GRAVEL => ANDESITE,
+                            b => match self_supporting_paving(b) {
+                                Some(solid) => solid,
+                                None => continue,
+                            },
+                        };
+                        if !editor.block_exists_absolute(x, y - 1, z) {
+                            editor.set_block_absolute(solid, x, y, z, Some(&[surface]), None);
+                        }
                     }
                 }
             }
@@ -2734,6 +2787,100 @@ mod tests {
         assert_eq!(editor.get_block_absolute(21, 2, 19), Some(OAK_LOG));
         assert!(!open(&editor, 21, 3, 21) && open(&editor, 21, 3, 20));
         assert!(editor.take_laid_rails().is_empty());
+    }
+
+    #[test]
+    fn a_shallow_bore_keeps_the_tram_and_street_above_it_supported() {
+        let area = XZBBox::rect_from_min_max(0, 0, 40, 40).unwrap();
+        let mut editor = test_editor(&area);
+        let floor = -INTERIOR_HEIGHT - 1;
+        for (x, surface) in [
+            (19, GRAY_CONCRETE_POWDER),
+            (20, RAIL_EAST_WEST),
+            (21, GRAVEL),
+        ] {
+            editor.set_block_absolute(surface, x, 0, 20, None, None);
+            for y in floor + 1..0 {
+                editor.set_block_absolute(STONE_BRICKS, x, y, 20, None, None);
+            }
+        }
+        editor.set_block_absolute(RAIL_NORTH_SOUTH, 20, floor + 1, 20, None, Some(&[]));
+        editor.set_block_absolute(GRAY_CONCRETE_POWDER, 19, -1, 21, None, None);
+        editor.set_block_absolute(STONE_BRICKS, 19, -2, 21, None, None);
+        carve_rail_tunnel_interior(&mut editor, &[(20, 20, floor, false)]);
+        assert_eq!(editor.get_block_absolute(19, -1, 21), Some(CYAN_TERRACOTTA));
+        assert_eq!(editor.get_block_absolute(20, 0, 20), Some(RAIL_EAST_WEST));
+        assert_eq!(editor.get_block_absolute(20, -1, 20), Some(STONE_BRICKS));
+        assert_eq!(editor.get_block_absolute(19, 0, 20), Some(CYAN_TERRACOTTA));
+        assert_eq!(editor.get_block_absolute(21, 0, 20), Some(ANDESITE));
+        assert_eq!(
+            editor.get_block_absolute(20, floor + 1, 20),
+            Some(RAIL_NORTH_SOUTH)
+        );
+        for x in 19..=21 {
+            for y in floor + 2..=-2 {
+                assert!(!editor.block_exists_absolute(x, y, 20));
+            }
+        }
+    }
+
+    #[test]
+    fn a_rail_over_water_gets_a_footing_but_a_bridge_keeps_its_span() {
+        let area = XZBBox::rect_from_min_max(0, 0, 40, 40).unwrap();
+        let mut editor = test_editor(&area);
+        for x in 0..=3 {
+            editor.set_block_absolute(WATER, x, 0, 20, None, None);
+            editor.set_block_absolute(WATER, x, -1, 20, None, None);
+            let rail = if x == 1 { 3 } else { 1 };
+            if x != 2 {
+                editor.set_block_absolute(RAIL_EAST_WEST, x, rail, 20, None, None);
+            }
+            editor.register_rail(1, x, 20, rail);
+        }
+        editor.set_block_absolute(OAK_LOG, 1, 2, 20, None, None);
+        editor.register_support_column(3, 20, STONE);
+        clear_rail_gauge(&mut editor, &CoordinateBitmap::new(&area));
+        crate::water_depth::pierce_support_columns(&mut editor);
+        for (x, expected) in [(0, STONE_BRICKS), (1, WATER), (2, WATER), (3, STONE)] {
+            for y in -1..=0 {
+                assert_eq!(editor.get_block_absolute(x, y, 20), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn existing_gravel_follows_the_inner_shoulder_but_preserves_crossings() {
+        let area = XZBBox::rect_from_min_max(0, 0, 40, 40).unwrap();
+        for bed in [-2, 2] {
+            let mut editor = test_editor(&area);
+            for x in 10..=20 {
+                editor.register_ballast(x, 20, bed);
+                for z in 21..=22 {
+                    editor.set_block_absolute(GRAVEL, x, 0, z, None, None);
+                }
+            }
+            editor.register_road_surface_y(12, 21, 0);
+            editor.set_block_absolute(OAK_FENCE, 13, 1, 21, None, None);
+            editor.set_block_absolute(STONE_BRICKS, 17, -1, 21, None, None);
+            let mut paths = CoordinateBitmap::new(&area);
+            paths.set(18, 22);
+            editor.set_mapped_paths(std::sync::Arc::new(paths));
+            lay_ballast(&mut editor, &CoordinateBitmap::new(&area));
+            assert_eq!(editor.get_block_absolute(15, bed, 21), Some(GRAVEL));
+            assert_eq!(editor.surface_override(15, 21), Some(bed));
+            assert_eq!(editor.get_block_absolute(15, 0, 21), None);
+            assert_eq!(editor.get_block_absolute(17, -1, 21), Some(STONE_BRICKS));
+            if bed < 0 {
+                assert_eq!(editor.get_block_absolute(17, 0, 21), Some(GRAVEL));
+                assert_eq!(editor.surface_override(17, 21), None);
+            }
+            assert_eq!(editor.get_block_absolute(15, bed / 2, 22), Some(GRAVEL));
+            assert_eq!(editor.get_block_absolute(15, 0, 22), None);
+            for (x, z) in [(12, 21), (13, 21), (18, 22)] {
+                assert_eq!(editor.get_block_absolute(x, 0, z), Some(GRAVEL));
+                assert_eq!(editor.get_block_absolute(x, bed, z), None);
+            }
+        }
     }
 
     #[test]
@@ -3363,6 +3510,31 @@ mod tests {
         lay_planned(&mut editor, &ways, None);
         let ys = rail_ys(&editor, 0..=199);
         assert!(ys.iter().all(|&y| y == 1), "{ys:?}");
+    }
+
+    #[test]
+    fn a_subway_stays_below_a_street_dipping_between_held_levels() {
+        let area = XZBBox::rect_from_min_max(0, 0, 199, 110).unwrap();
+        let piece = XZBBox::rect_from_min_max(50, 0, 150, 110).unwrap();
+        let mut editor = hill_editor(&area, |x| ((x - 100).abs() / 3 - 10).min(0));
+        let metro = rail_between(
+            1,
+            (0, 1),
+            (199, 2),
+            &[("railway", "subway"), ("tunnel", "yes")],
+        );
+        lay_planned(&mut editor, &[metro], Some(&piece));
+        let rails = rail_ys(&editor, 0..=199);
+        for x in [49, 50, 150, 151] {
+            assert_eq!(rails[x], 1 - RAIL_TUNNEL_FLOOR_DEPTH);
+        }
+        assert!(rails[100] + INTERIOR_HEIGHT < -10);
+        assert!(rails.windows(2).all(|p| p[0].abs_diff(p[1]) <= 1));
+        let laid: Vec<_> = (0..=199)
+            .zip(rails)
+            .map(|(x, y)| ((x, 50), y, editor.get_block_absolute(x, y, 50).unwrap()))
+            .collect();
+        assert_eq!(crate::element_processing::rail_track::loose_ends(&laid), 2);
     }
 
     #[test]

@@ -1,13 +1,17 @@
 //! Bundled playground structures, stamped into leisure=playground areas.
 
+mod equipment;
+
+use equipment::{Device, Piece};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use fnv::{FnvHashMap, FnvHashSet};
 
 use super::schematic::{load_structure, place_structure, structure_base, StructureSchematic};
-use crate::block_definitions::SAND;
+use crate::block_definitions::Block;
 use crate::coordinate_system::cartesian::XZBBox;
+use crate::element_processing::bridges::BridgeSurfaceMap;
 use crate::floodfill_cache::{is_sealed_surface_way, CoordinateBitmap, FloodFillCache};
 use crate::land_cover::coord_hash;
 use crate::osm_parser::{ProcessedElement, ProcessedWay};
@@ -70,6 +74,13 @@ impl Rect {
             .reduce(Rect::union)
     }
 
+    // Both the surveyed footprint and the model must pick the lower of
+    // two middle cells, including at negative One World coordinates.
+    fn centre(self) -> (i32, i32) {
+        let mid = |a: i32, b: i32| (i64::from(a) + i64::from(b)).div_euclid(2) as i32;
+        (mid(self.x0, self.x1), mid(self.z0, self.z1))
+    }
+
     fn grown(self, by: i32) -> Rect {
         Rect {
             x0: self.x0 - by,
@@ -115,6 +126,14 @@ struct Model {
     pads: [Rect; 4],
 }
 
+impl Model {
+    fn new(schem: StructureSchematic) -> Option<Self> {
+        let pad = |rot| Rect::around(&structure_base(&schem, 0, 0, rot, i32::MAX));
+        let pads = [pad(0)?, pad(1)?, pad(2)?, pad(3)?];
+        Some(Self { schem, pads })
+    }
+}
+
 /// Parse the embedded playgrounds once, leaving out any that fails.
 fn models() -> &'static [Model] {
     static CELL: OnceLock<Vec<Model>> = OnceLock::new();
@@ -123,17 +142,7 @@ fn models() -> &'static [Model] {
             .iter()
             .enumerate()
             .filter_map(|(i, bytes)| match load_structure(bytes) {
-                Ok(schem) => {
-                    let pad = |rot| Rect::around(&structure_base(&schem, 0, 0, rot, i32::MAX));
-                    let (Some(a), Some(b), Some(c), Some(d)) = (pad(0), pad(1), pad(2), pad(3))
-                    else {
-                        return None;
-                    };
-                    Some(Model {
-                        pads: [a, b, c, d],
-                        schem,
-                    })
-                }
+                Ok(schem) => Model::new(schem),
                 Err(e) => {
                     eprintln!("playground{} load failed: {e}", i + 1);
                     None
@@ -143,10 +152,35 @@ fn models() -> &'static [Model] {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    Set(usize),
+    Device(Piece),
+}
+
+impl Choice {
+    fn model(self) -> &'static Model {
+        match self {
+            Self::Set(i) => &models()[i],
+            Self::Device(piece) => piece.model(),
+        }
+    }
+}
+
+fn playsets() -> Vec<Choice> {
+    (0..models().len()).map(Choice::Set).collect()
+}
+
+const COMPACT: [Choice; 3] = [
+    Choice::Device(Piece::DoubleSwing),
+    Choice::Device(Piece::Slide),
+    Choice::Device(Piece::Swing),
+];
+
 /// A model's anchor and turn, its pad and the pad's top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pick {
-    model: usize,
+    choice: Choice,
     x: i32,
     z: i32,
     rot: u8,
@@ -195,33 +229,40 @@ impl Room {
 
 /// `around` moved to have its middle on (x, z).
 fn centred(around: Rect, x: i32, z: i32) -> Rect {
-    around.moved(
-        x - (around.x0 + around.x1).div_euclid(2),
-        z - (around.z0 + around.z1).div_euclid(2),
-    )
+    let (cx, cz) = around.centre();
+    around.moved(x - cx, z - cz)
 }
 
-/// Pads that fit on open cells with their margin, on level ground and apart; drawn from the cells so every tile agrees.
-fn plan(
+fn pad_height(pad: Rect, level: impl Fn(i32, i32) -> i32, max_step: i32) -> Option<i32> {
+    let (low, top) = pad
+        .cells()
+        .map(|(x, z)| level(x, z))
+        .fold((i32::MAX, i32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+    (top - low <= max_step).then_some(top)
+}
+
+/// Keep the catalogues separate so adding compact pieces never reshuffles full-sized playsets.
+fn pick_sets(
+    room: &Room,
     cells: &[(i32, i32)],
-    pads: &[[Rect; 4]],
-    open: impl Fn(i32, i32) -> bool,
-    level: impl Fn(i32, i32) -> i32,
-) -> Vec<Pick> {
+    choices: &[Choice],
+    fit: impl Fn(Rect) -> Option<i32>,
+    picks: &mut Vec<Pick>,
+) {
     let n = cells.len();
-    let smallest = pads.iter().flatten().map(|p| p.grown(MARGIN).area()).min();
+    let smallest = choices
+        .iter()
+        .flat_map(|c| c.model().pads)
+        .map(|p| p.grown(MARGIN).area())
+        .min();
     if smallest.is_none_or(|s| n < s) {
-        return Vec::new();
+        return;
     }
-    let Some(room) = Room::new(cells, open) else {
-        return Vec::new();
-    };
     // Per model and turn, the cells its pad fits around, found when first needed.
-    let mut spots: Vec<[Option<Vec<u32>>; 4]> = vec![Default::default(); pads.len()];
+    let mut spots: Vec<[Option<Vec<u32>>; 4]> = vec![Default::default(); choices.len()];
     let target = (n / CELLS_PER_MODEL).clamp(1, MAX_MODELS);
-    let mut picks: Vec<Pick> = Vec::new();
     for t in 0..target * TRIES {
-        if picks.len() == target {
+        if picks.len() >= target {
             break;
         }
         let h = coord_hash(
@@ -229,10 +270,10 @@ fn plan(
             room.bounds.z0 ^ n as i32,
         );
         // The drawn model and turn first, then the other turns and models.
-        for i in 0..pads.len() * 4 {
-            let model = ((h >> 32) as usize + i / 4) % pads.len();
+        for i in 0..choices.len() * 4 {
+            let model = ((h >> 32) as usize + i / 4) % choices.len();
             let rot = ((h >> 40) as usize + i) as u8 & 3;
-            let around = pads[model][rot as usize];
+            let around = choices[model].model().pads[rot as usize];
             let fits = spots[model][rot as usize].get_or_insert_with(|| {
                 (0..n as u32)
                     .filter(|&k| {
@@ -249,13 +290,9 @@ fn plan(
             if picks.iter().any(|p| p.pad.grown(GAP).overlaps(pad)) {
                 continue;
             }
-            let (low, top) = pad
-                .cells()
-                .map(|(x, z)| level(x, z))
-                .fold((i32::MAX, i32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
-            if top - low <= MAX_STEP {
+            if let Some(top) = fit(pad) {
                 picks.push(Pick {
-                    model,
+                    choice: choices[model],
                     x: pad.x0 - around.x0,
                     z: pad.z0 - around.z0,
                     rot,
@@ -266,7 +303,6 @@ fn plan(
             }
         }
     }
-    picks
 }
 
 /// Terrain height, the same in every tile and the ground level off roads.
@@ -276,25 +312,63 @@ fn terrain(editor: &WorldEditor, x: i32, z: i32) -> i32 {
         .unwrap_or_else(|| editor.get_ground_level(x, z))
 }
 
-/// Stamp random playgrounds on sand pads clear of the area's edge, roads, buildings, water and mapped features.
+/// Keep each device on its mapped spot. A point has no axis so it can turn
+/// to fit, but the axis of a line or an outline is part of the survey.
+fn add_mapped(
+    devices: &[Device],
+    room: &Room,
+    fit: impl Fn(Rect) -> Option<i32>,
+    picks: &mut Vec<Pick>,
+) {
+    for d in devices {
+        if picks.len() >= MAX_MODELS {
+            break;
+        }
+        let model = d.piece.model();
+        for rot in 0..4 {
+            if d.turn.is_some_and(|k| k != rot) {
+                continue;
+            }
+            let around = model.pads[rot as usize];
+            let pad = centred(around, d.x, d.z);
+            let margin = pad.grown(MARGIN);
+            if !room.is_open(margin) || picks.iter().any(|p| margin.overlaps(p.pad)) {
+                continue;
+            }
+            let Some(top) = fit(pad) else {
+                continue;
+            };
+            picks.push(Pick {
+                choice: Choice::Device(d.piece),
+                rot,
+                pad,
+                top,
+                x: pad.x0 - around.x0,
+                z: pad.z0 - around.z0,
+            });
+            break;
+        }
+    }
+}
+
+/// Keep existing full playsets. Add surveyed pieces in the gaps, then
+/// try a compact piece if the entire playground would still be empty.
 pub fn scatter_playgrounds(
     editor: &mut WorldEditor,
     cells: &[(i32, i32)],
     roads: &CoordinateBitmap,
     buildings: &CoordinateBitmap,
+    bridges: &BridgeSurfaceMap,
+    site: u64,
+    surface: Block,
 ) {
     if !editor.place_prop(super::Prop::Playground) {
         return;
     }
-    let models = models();
-    if models.is_empty() {
-        return;
-    }
-    let pads: Vec<[Rect; 4]> = models.iter().map(|m| m.pads).collect();
     let picks = {
         let editor = &*editor;
         let clutter = editor.playground_clutter();
-        // A One World neighbour builds past this area's edge, and rebuilds a chunk it shares, from data this run lacks.
+        // Keep clear of the chunk a One World neighbour can rebuild.
         let share: Vec<(i32, i32)>;
         let inner = clutter.and_then(|c| c.own).map(|own| own.grown(-SEAM));
         let cells = match inner {
@@ -308,27 +382,77 @@ pub fn scatter_playgrounds(
             }
             _ => cells,
         };
-        plan(
+        let open = |x, z| {
+            !roads.contains(x, z)
+                && !buildings.contains(x, z)
+                && !editor.water_at(x, z)
+                && !clutter.is_some_and(|c| c.contains(x, z))
+        };
+        let level = |x, z| terrain(editor, x, z);
+        // A single swing with a one-block margin is the smallest footprint.
+        if cells.len() < 6 * 5 {
+            return;
+        }
+        let Some(room) = Room::new(cells, open) else {
+            return;
+        };
+        let mut picks = Vec::new();
+        // Check the final pad, not the list of candidate centres. A wall
+        // or a bridge far across the site must not reshuffle an existing set.
+        let fit = |pad: Rect, step| {
+            let top = pad_height(pad, level, step)?;
+            let margin = pad.grown(MARGIN);
+            // The building bitmap stops at the fill, one cell short of the wall.
+            let r = margin.grown(1);
+            if buildings.any_in(r.x0, r.z0, r.x1, r.z1)
+                || margin.cells().any(|(x, z)| bridges.keeps_clear(x, z))
+            {
+                return None;
+            }
+            Some(top)
+        };
+        pick_sets(
+            &room,
             cells,
-            &pads,
-            |x, z| {
-                !roads.contains(x, z)
-                    && !buildings.contains(x, z)
-                    && !editor.water_at(x, z)
-                    && !clutter.is_some_and(|c| c.contains(x, z))
-            },
-            |x, z| terrain(editor, x, z),
-        )
-    };
-    for pick in picks {
-        // Sand from each column's ground up to the pad's top, so none floats.
-        for (x, z) in pick.pad.cells() {
-            for y in terrain(editor, x, z)..=pick.top {
-                editor.set_block_absolute(SAND, x, y, z, None, Some(&[]));
+            &playsets(),
+            |pad| fit(pad, MAX_STEP),
+            &mut picks,
+        );
+        if editor.scale() >= 0.75 {
+            let devices = clutter
+                .and_then(|c| c.devices.get(&site))
+                .map_or(&[][..], Vec::as_slice);
+            let compact = |pad| fit(pad, 1);
+            add_mapped(devices, &room, compact, &mut picks);
+            // A surveyed slide that won't fit isn't a reason to invent a
+            // swing elsewhere. The index knows the bounding box only, so
+            // exclude devices in holes or on a neighbouring playground.
+            if picks.is_empty() && !devices.iter().any(|d| cells.contains(&(d.x, d.z))) {
+                // Keep the single swing for spaces too narrow for either longer piece.
+                pick_sets(&room, cells, &COMPACT[..2], compact, &mut picks);
+                if picks.is_empty() {
+                    pick_sets(&room, cells, &COMPACT[2..], compact, &mut picks);
+                }
             }
         }
-        let schem = &models[pick.model].schem;
-        place_structure(editor, schem, pick.x, pick.z, pick.top + 1, pick.rot, None);
+        picks
+    };
+    for pick in picks {
+        let model = pick.choice.model();
+        for (x, z) in pick.pad.cells() {
+            for y in terrain(editor, x, z)..=pick.top {
+                editor.set_block_absolute(surface, x, y, z, None, Some(&[]));
+            }
+        }
+        place_structure(
+            editor,
+            &model.schem,
+            pick.x,
+            pick.z,
+            pick.top + 1,
+            pick.rot,
+            None,
+        );
     }
 }
 
@@ -357,6 +481,7 @@ const BUILT_NODE_KEYS: &[&str] = &[
 fn is_built_node(tags: &std::collections::HashMap<String, String>) -> bool {
     !tags.contains_key("playground")
         && (BUILT_NODE_KEYS.iter().any(|k| tags.contains_key(*k))
+            || tags.get("leisure").is_some_and(|v| v == "picnic_table")
             || matches!(
                 tags.get("natural").map(String::as_str),
                 Some("tree" | "stone" | "rock")
@@ -367,6 +492,7 @@ fn is_built_node(tags: &std::collections::HashMap<String, String>) -> bool {
 #[derive(Default)]
 pub struct Clutter {
     cells: FnvHashSet<(i32, i32)>,
+    devices: FnvHashMap<u64, Vec<Device>>,
     /// Each playground's rectangle, and the bins it falls in.
     grounds: Vec<(u64, Rect)>,
     bins: FnvHashMap<(i32, i32), Vec<usize>>,
@@ -444,6 +570,7 @@ impl Clutter {
         }
         let mut clutter = Clutter {
             cells: FnvHashSet::default(),
+            devices: FnvHashMap::default(),
             grounds,
             bins,
             own,
@@ -452,6 +579,15 @@ impl Clutter {
             return clutter;
         }
         for element in elements {
+            if let Some(d) = Device::mapped(element) {
+                for i in clutter.near(Rect::at(d.x, d.z)) {
+                    clutter
+                        .devices
+                        .entry(clutter.grounds[i].0)
+                        .or_default()
+                        .push(d);
+                }
+            }
             match element {
                 ProcessedElement::Node(n) if is_built_node(&n.tags) => {
                     let spot = Rect::at(n.x, n.z).grown(1);
@@ -466,6 +602,10 @@ impl Clutter {
                 _ => {}
             }
         }
+        for devices in clutter.devices.values_mut() {
+            devices.sort_unstable();
+            devices.dedup();
+        }
         clutter
     }
 
@@ -479,16 +619,20 @@ impl Clutter {
         let tag = |k: &str| way.tags.get(k).map(String::as_str);
         let closed = way.nodes.len() >= 4
             && way.nodes.first().map(|n| (n.x, n.z)) == way.nodes.last().map(|n| (n.x, n.z));
-        // Pitches, plazas and pools keep their own ground; lawns, woods and mapped equipment, which is not built, take the playground's.
-        let paved = !is_playground(&way.tags)
-            && (is_sealed_surface_way(way)
-                || tag("leisure") == Some("swimming_pool")
-                || tag("amenity") == Some("fountain"));
+        // Pitches, plazas and pools keep their own ground; lawns, woods and mapped equipment take the playground's.
+        // A splash pad can be a whole playground or a wet area inside one.
+        let splash_pad = closed && tag("playground") == Some("splash_pad");
+        let paved = splash_pad
+            || (!is_playground(&way.tags)
+                && (is_sealed_surface_way(way)
+                    || tag("leisure") == Some("swimming_pool")
+                    || tag("amenity") == Some("fountain")));
         let line =
             !paved && (!closed || tag("barrier").is_some() || tag("natural") == Some("tree_row"));
         // A way without tags is only part of a relation's outline; roads have a mask of their own.
         if way.tags.is_empty()
-            || ["building", "building:part", "playground"]
+            || (tag("playground").is_some() && !splash_pad)
+            || ["building", "building:part"]
                 .iter()
                 .any(|k| way.tags.contains_key(*k))
             || (tag("highway").is_some() && !paved)
@@ -512,7 +656,7 @@ impl Clutter {
             .map(|i| self.grounds[i].1)
             .collect();
         // An area mapped again over a playground leaves its edge to the margin.
-        if near.is_empty() || (paved && closed && near.contains(&bounds)) {
+        if near.is_empty() || (paved && closed && !splash_pad && near.contains(&bounds)) {
             return Vec::new();
         }
         let mut cells = Vec::new();
@@ -539,13 +683,30 @@ impl Clutter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block_definitions::SAND;
     use crate::coordinate_system::geographic::LLBBox;
     use crate::ground::Ground;
     use crate::osm_parser::ProcessedNode;
     use std::sync::Arc;
 
-    fn pads() -> Vec<[Rect; 4]> {
-        models().iter().map(|m| m.pads).collect()
+    fn plan(
+        cells: &[(i32, i32)],
+        choices: &[Choice],
+        open: impl Fn(i32, i32) -> bool,
+        level: impl Fn(i32, i32) -> i32,
+    ) -> Vec<Pick> {
+        let Some(room) = Room::new(cells, open) else {
+            return Vec::new();
+        };
+        let mut picks = vec![];
+        pick_sets(
+            &room,
+            cells,
+            choices,
+            |pad| pad_height(pad, &level, MAX_STEP),
+            &mut picks,
+        );
+        picks
     }
 
     fn rect_cells(x0: i32, z0: i32, x1: i32, z1: i32) -> Vec<(i32, i32)> {
@@ -554,7 +715,7 @@ mod tests {
 
     /// The columns the model of `pick` stands on.
     fn columns(pick: &Pick) -> Vec<(i32, i32)> {
-        let schem = &models()[pick.model].schem;
+        let schem = &pick.choice.model().schem;
         structure_base(schem, pick.x, pick.z, pick.rot, i32::MAX)
     }
 
@@ -593,7 +754,7 @@ mod tests {
 
     #[test]
     fn each_pad_covers_its_turned_model() {
-        for m in models() {
+        for m in models().iter().chain(COMPACT.map(Choice::model)) {
             for rot in 0..4u8 {
                 let pad = m.pads[rot as usize];
                 for (x, z) in structure_base(&m.schem, 0, 0, rot, i32::MAX) {
@@ -614,7 +775,7 @@ mod tests {
         // An L: a wide bar and a tall leg.
         let mut area = rect_cells(0, 0, 59, 13);
         area.extend(rect_cells(0, 14, 13, 59));
-        let picks = plan(&area, &pads(), open, flat);
+        let picks = plan(&area, &playsets(), open, flat);
         assert!(!picks.is_empty());
         assert_inside(&picks, &area, open);
     }
@@ -623,11 +784,11 @@ mod tests {
     fn a_narrow_area_turns_the_model_to_fit() {
         // Only an 18 x 9 or 17 x 7 model fits, lying along the strip.
         let wide = rect_cells(0, 0, 19, 10);
-        let picks = plan(&wide, &pads(), open, flat);
+        let picks = plan(&wide, &playsets(), open, flat);
         assert_eq!(picks.len(), 1);
         assert_inside(&picks, &wide, open);
         let tall: Vec<(i32, i32)> = wide.iter().map(|&(x, z)| (z, x)).collect();
-        let turned = plan(&tall, &pads(), open, flat);
+        let turned = plan(&tall, &playsets(), open, flat);
         assert_eq!(turned.len(), 1);
         assert_inside(&turned, &tall, open);
         let p = &turned[0];
@@ -637,7 +798,7 @@ mod tests {
     #[test]
     fn models_keep_apart() {
         let area = rect_cells(0, 0, 79, 79);
-        let picks = plan(&area, &pads(), open, flat);
+        let picks = plan(&area, &playsets(), open, flat);
         assert_eq!(picks.len(), MAX_MODELS);
         assert_inside(&picks, &area, open);
         for (i, a) in picks.iter().enumerate() {
@@ -648,13 +809,13 @@ mod tests {
     }
 
     #[test]
-    fn a_small_or_crowded_area_gets_none() {
-        assert!(plan(&rect_cells(0, 0, 11, 11), &pads(), open, flat).is_empty());
-        assert!(plan(&rect_cells(0, 0, 7, 39), &pads(), open, flat).is_empty());
+    fn full_playsets_do_not_fit_small_or_crowded_areas() {
+        assert!(plan(&rect_cells(0, 0, 11, 11), &playsets(), open, flat).is_empty());
+        assert!(plan(&rect_cells(0, 0, 7, 39), &playsets(), open, flat).is_empty());
         // Paths every 10 blocks leave no room.
         let area = rect_cells(0, 0, 59, 59);
         let grid = |x: i32, z: i32| x % 10 != 5 && z % 10 != 5;
-        assert!(plan(&area, &pads(), grid, flat).is_empty());
+        assert!(plan(&area, &playsets(), grid, flat).is_empty());
     }
 
     #[test]
@@ -662,7 +823,7 @@ mod tests {
         // A path down the middle and a bench in one half.
         let area = rect_cells(0, 0, 49, 49);
         let free = |x: i32, z: i32| x != 24 && !((9..=11).contains(&x) && (9..=11).contains(&z));
-        let picks = plan(&area, &pads(), free, flat);
+        let picks = plan(&area, &playsets(), free, flat);
         assert!(!picks.is_empty());
         assert_inside(&picks, &area, free);
     }
@@ -670,9 +831,9 @@ mod tests {
     #[test]
     fn steep_ground_gets_none() {
         let area = rect_cells(0, 0, 49, 49);
-        assert!(plan(&area, &pads(), open, |x, _| x).is_empty());
+        assert!(plan(&area, &playsets(), open, |x, _| x).is_empty());
         let gentle = |x: i32, _: i32| x / 8;
-        let picks = plan(&area, &pads(), open, gentle);
+        let picks = plan(&area, &playsets(), open, gentle);
         assert!(!picks.is_empty());
         for p in &picks {
             assert_eq!(p.top, p.pad.x1 / 8);
@@ -684,11 +845,11 @@ mod tests {
     fn the_same_cells_give_the_same_picks() {
         let mut area = rect_cells(100, -40, 160, 0);
         area.extend(rect_cells(100, 1, 120, 30));
-        let a = plan(&area, &pads(), open, flat);
-        assert_eq!(a, plan(&area, &pads(), open, flat));
+        let a = plan(&area, &playsets(), open, flat);
+        assert_eq!(a, plan(&area, &playsets(), open, flat));
         // Another area draws its own.
         let moved: Vec<(i32, i32)> = area.iter().map(|&(x, z)| (x + 300, z)).collect();
-        let b = plan(&moved, &pads(), open, flat);
+        let b = plan(&moved, &playsets(), open, flat);
         assert_eq!(a.len(), b.len());
         assert!(a
             .iter()
@@ -774,9 +935,203 @@ mod tests {
     }
 
     #[test]
-    fn play_equipment_and_other_unbuilt_nodes_take_no_room() {
+    fn a_splash_pad_inside_a_playground_reserves_its_rim_and_interior() {
+        for pad in [square(1, 1, 5, 4), square(0, 0, 6, 5)] {
+            let elements = [
+                way(1, &square(0, 0, 6, 5), &[("leisure", "playground")]),
+                way(2, &pad, &[("playground", "splash_pad")]),
+            ];
+            let fills = FloodFillCache::precompute(&elements, None);
+            let clutter = Clutter::collect(&elements, &fills, None, None);
+            assert!(clutter.contains(pad[0].0, pad[0].1));
+            assert!(clutter.contains(3, 2));
+        }
+    }
+
+    #[test]
+    fn mapped_swing_is_indexed_separately_from_obstructions() {
         let (_, clutter) = sample();
-        assert!(!clutter.contains(30, 8) && !clutter.contains(34, 16));
+        assert!(!clutter.contains(30, 8));
+        assert!(clutter.contains(34, 16));
+        assert_eq!(
+            clutter.devices[&1],
+            [Device {
+                x: 30,
+                z: 8,
+                turn: None,
+                piece: Piece::Swing
+            }]
+        );
+    }
+
+    #[test]
+    fn small_playgrounds_still_need_a_clear_level_margin() {
+        let area = rect_cells(-2, -3, 2, 2);
+        let picks = plan(&area, &COMPACT, open, flat);
+        assert_eq!(picks.len(), 1);
+        assert_eq!(picks[0].choice, Choice::Device(Piece::Swing));
+        assert_inside(&picks, &area, open);
+        assert!(plan(&area, &COMPACT, |x, z| (x, z) != (0, 1), flat).is_empty());
+        assert!(plan(&area, &COMPACT, open, |_, z| z).is_empty());
+    }
+
+    #[test]
+    fn an_exact_fit_slide_keeps_its_margin_across_the_world_origin() {
+        for x in [-9, 7] {
+            let area = rect_cells(x - 1, 4, x + 6, 8);
+            let room = Room::new(&area, open).unwrap();
+            let item = way(1, &[(x, 6), (x + 5, 6)], &[("playground", "slide")]);
+            let d = Device::mapped(&item).unwrap();
+            let mut picks = vec![];
+            add_mapped(&[d], &room, |pad| pad_height(pad, flat, 1), &mut picks);
+            assert_eq!(picks.len(), 1);
+            assert_inside(&picks, &area, open);
+        }
+    }
+
+    #[test]
+    fn a_mapped_slide_follows_its_surveyed_axis_or_stays_out() {
+        let area = rect_cells(0, 0, 15, 15);
+        let room = Room::new(&area, open).unwrap();
+        for (end, incline, rot) in [
+            ((8, 12), "down", 1),
+            ((8, 12), "up", 3),
+            ((13, 6), "5%", 2),
+            ((13, 6), "-5%", 0),
+        ] {
+            let item = way(
+                1,
+                &[(5, 6), end],
+                &[("playground", "slide"), ("incline", incline)],
+            );
+            let d = Device::mapped(&item).unwrap();
+            let mut picks = vec![];
+            add_mapped(&[d, d], &room, |pad| pad_height(pad, flat, 1), &mut picks);
+            assert_eq!(picks.len(), 1);
+            assert_eq!(picks[0].rot, rot);
+            assert_inside(&picks, &area, open);
+            let blocked = Room::new(&area, |x, z| x != d.x || z != d.z).unwrap();
+            picks.clear();
+            add_mapped(&[d], &blocked, |pad| pad_height(pad, flat, 1), &mut picks);
+            add_mapped(&[d], &room, |pad| pad_height(pad, |x, _| x, 1), &mut picks);
+            assert!(picks.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_mapped_piece_cannot_displace_a_full_set() {
+        let area = rect_cells(0, 0, 50, 45);
+        let room = Room::new(&area, open).unwrap();
+        let mut picks = plan(&area, &playsets(), open, flat);
+        let before = picks.clone();
+        let device = Device {
+            piece: Piece::Slide,
+            x: picks[0].x,
+            z: picks[0].z,
+            turn: None,
+        };
+        add_mapped(&[device], &room, |pad| pad_height(pad, flat, 1), &mut picks);
+        assert_eq!(picks, before);
+    }
+
+    #[test]
+    fn a_swing_needs_an_open_margin_beside_walls_and_boardwalks() {
+        let area = rect_cells(4, 4, 9, 8);
+        let bounds = XZBBox::rect_from_min_max(0, 0, 14, 14).unwrap();
+        let roads = CoordinateBitmap::new_empty();
+        for obstacle in ["wall", "deck", "clear"] {
+            let mut editor = editor_on(Ground::new_flat(0));
+            let mut buildings = CoordinateBitmap::new(&bounds);
+            let mut bridges = BridgeSurfaceMap::empty();
+            match obstacle {
+                // Only the interior is in the mask. The wall is at x=4.
+                "wall" => buildings.set(3, 6),
+                "deck" => bridges.insert_deck(4, 6, 2),
+                _ => {}
+            }
+            scatter_playgrounds(&mut editor, &area, &roads, &buildings, &bridges, 1, SAND);
+            let built = area
+                .iter()
+                .any(|&(x, z)| editor.get_block_absolute(x, 1, z).is_some());
+            assert_eq!(built, obstacle == "clear", "{obstacle}");
+        }
+    }
+
+    #[test]
+    fn a_surveyed_slide_without_room_never_turns_into_a_swing() {
+        let area = rect_cells(4, 4, 9, 8);
+        let mask = CoordinateBitmap::new_empty();
+        for x in [6, 11] {
+            let mut editor = editor_on(Ground::new_flat(0));
+            let mut clutter = Clutter::default();
+            clutter.devices.insert(
+                1,
+                vec![Device {
+                    piece: Piece::Slide,
+                    x,
+                    z: 6,
+                    turn: None,
+                }],
+            );
+            editor.set_playground_clutter(Arc::new(clutter));
+            scatter_playgrounds(
+                &mut editor,
+                &area,
+                &mask,
+                &mask,
+                &BridgeSurfaceMap::empty(),
+                1,
+                SAND,
+            );
+            let built = area
+                .iter()
+                .any(|&(x, z)| editor.get_block_absolute(x, 1, z).is_some());
+            assert_eq!(built, x == 11);
+        }
+    }
+
+    #[test]
+    fn mapped_equipment_keeps_the_pad_surface_and_respects_generation_options() {
+        use crate::block_definitions::{CHAIN_Y, RED_TERRACOTTA};
+        use crate::structures::PropSet;
+        let area = rect_cells(4, 4, 14, 14);
+        let mask = CoordinateBitmap::new_empty();
+        let swing = Device::mapped(&ProcessedElement::Node(node(
+            3,
+            9,
+            9,
+            &[("playground", "swing"), ("capacity", "2")],
+        )))
+        .unwrap();
+        for (scale, props, seats) in [
+            (1.0, PropSet::ALL, 2),
+            (0.25, PropSet::ALL, 0),
+            (1.0, PropSet::NONE, 0),
+        ] {
+            let mut editor = editor_on(Ground::new_flat(0));
+            editor.set_projection_info("local", scale);
+            editor.set_props(props);
+            let mut clutter = Clutter::default();
+            clutter.devices.insert(1, vec![swing]);
+            editor.set_playground_clutter(Arc::new(clutter));
+            scatter_playgrounds(
+                &mut editor,
+                &area,
+                &mask,
+                &mask,
+                &BridgeSurfaceMap::empty(),
+                1,
+                RED_TERRACOTTA,
+            );
+            let count = |block, y| {
+                area.iter()
+                    .filter(|&&(x, z)| editor.get_block_absolute(x, y, z) == Some(block))
+                    .count()
+            };
+            assert_eq!(count(CHAIN_Y, 2), 2 * seats);
+            assert_eq!(count(RED_TERRACOTTA, 0), if seats > 0 { 7 * 3 } else { 0 });
+            assert_eq!(placed(&editor), 0);
+        }
     }
 
     #[test]
@@ -820,7 +1175,15 @@ mod tests {
             ..Default::default()
         }));
         let roads = CoordinateBitmap::new_empty();
-        scatter_playgrounds(&mut editor, &rect_cells(0, 10, 63, 49), &roads, &roads);
+        scatter_playgrounds(
+            &mut editor,
+            &rect_cells(0, 10, 63, 49),
+            &roads,
+            &roads,
+            &BridgeSurfaceMap::empty(),
+            0,
+            SAND,
+        );
         assert!(placed(&editor) > 0);
         // Nothing within a chunk of the edge, which the neighbour may build again.
         for x in 48 - SEAM..64 {
@@ -848,7 +1211,15 @@ mod tests {
             ..Default::default()
         }));
         let roads = CoordinateBitmap::new_empty();
-        scatter_playgrounds(&mut editor, &rect_cells(4, 10, 59, 49), &roads, &roads);
+        scatter_playgrounds(
+            &mut editor,
+            &rect_cells(4, 10, 59, 49),
+            &roads,
+            &roads,
+            &BridgeSurfaceMap::empty(),
+            0,
+            SAND,
+        );
         assert!(placed(&editor) > 0);
         let inner = (SEAM..64 - SEAM).collect::<Vec<_>>();
         for x in 0..64 {
@@ -874,9 +1245,17 @@ mod tests {
             .collect();
         let mut editor = editor_on(Ground::new_elevation_test(heights, 64, 64));
         let area = rect_cells(10, 10, 49, 49);
-        let picks = plan(&area, &pads(), open, |x, z| terrain(&editor, x, z));
+        let picks = plan(&area, &playsets(), open, |x, z| terrain(&editor, x, z));
         let roads = CoordinateBitmap::new_empty();
-        scatter_playgrounds(&mut editor, &area, &roads, &roads);
+        scatter_playgrounds(
+            &mut editor,
+            &area,
+            &roads,
+            &roads,
+            &BridgeSurfaceMap::empty(),
+            0,
+            SAND,
+        );
         let inside: FnvHashSet<(i32, i32)> = area.iter().copied().collect();
         let mut placed = 0;
         for x in 0..64 {

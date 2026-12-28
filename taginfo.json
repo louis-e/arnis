@@ -212,6 +212,11 @@
         },
         {
             "key": "building",
+            "value": "houseboat",
+            "description": "Keeps floating homes low unless the map specifies a height or storey count. Long, simple hulls get a glazed cabin and open decks."
+        },
+        {
+            "key": "building",
             "value": "residential",
             "description": "Generates a residential building, on a small footprint a house of one to three storeys, else a block of three to six when no height is mapped, with a pitched or flat roof following regional and era habits."
         },
@@ -737,6 +742,14 @@
         {
             "key": "maxspeed",
             "description": "Gives roads posted at 70 km/h or more long lane dashes, and shows the limit on speed limit signs when signage is enabled."
+        },
+        {
+            "key": "maxwidth",
+            "description": "A narrow vehicle limit suggests a single lane on a one-way service road where width and lane count are missing."
+        },
+        {
+            "key": "maxwidth:physical",
+            "description": "Physical clearance takes precedence over the posted vehicle limit when estimating the lanes of a one-way service road."
         },
         {
             "key": "lane_markings",
@@ -1890,7 +1903,22 @@
         {
             "key": "leisure",
             "value": "playground",
-            "description": "Generates playground areas, with play equipment on sand pads where it fits clear of paths, furniture and the edge."
+            "description": "Adds playsets where space allows and compact equipment on smaller sites. Keeps the mapped surface under each piece, using sand if unspecified."
+        },
+        {
+            "key": "playground",
+            "value": "swing",
+            "description": "Places a swing at the mapped position inside a playground when there is room for the frame and seats."
+        },
+        {
+            "key": "playground",
+            "value": "slide",
+            "description": "Places a slide inside a playground using the mapped position and the main axis of the feature."
+        },
+        {
+            "key": "playground",
+            "value": "splash_pad",
+            "description": "Keeps dry playground equipment off splash pads."
         },
         {
             "key": "leisure",
@@ -1988,7 +2016,17 @@
         {
             "key": "man_made",
             "value": "pier",
-            "description": "Generates a pier deck on piles, in spruce or in stone when its surface or material is paved, with a railing where it stands high above the water."
+            "description": "Generates a pier deck on piles, in spruce or in stone when its surface or material is paved, with railings where a high deck has room for a walking path."
+        },
+        {
+            "key": "mooring",
+            "value": "no",
+            "description": "Keeps mooring posts below deck level on narrow jetties."
+        },
+        {
+            "key": "handrail",
+            "value": "no",
+            "description": "Leaves the sides of raised piers open."
         },
         {
             "key": "floating",

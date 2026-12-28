@@ -43,6 +43,7 @@ pub use row_houses::RowRuns;
 mod approaches;
 mod composition;
 mod facade_kit;
+mod houseboats;
 pub mod levels_around;
 mod outbuildings;
 mod porches;
@@ -8769,6 +8770,9 @@ fn type_height(
             (true, &[(8, 40), (10, 40), (12, 20)])
         }
         "bungalow" | "static_caravan" => (false, &[(1, 100)]),
+        // A floating home without a measured height stays low even when
+        // its footprint is too short for a cabin and open decks.
+        "houseboat" => (true, &[(4, 100)]),
         "house" | "detached" | "villa" | "farm" => (false, &[(1, 25), (2, 55), (3, 20)]),
         "semidetached_house" => (false, &[(2, 70), (3, 30)]),
         "terrace" => (false, &[(2, 50), (3, 40), (4, 10)]),
@@ -10510,6 +10514,7 @@ fn stand_on_posts(
     post: Block,
     top: i32,
     bays: bool,
+    footprint: &[(i32, i32)],
 ) {
     let mut posts: Vec<(i32, i32)> = Vec::new();
     for edge in element.nodes.windows(2) {
@@ -10521,7 +10526,16 @@ fn stand_on_posts(
             (x, z)
         }));
     }
+    let stations = editor.stations().filter(|_| !bays);
+    // Index the roof once, and only if a post has a nearby platform.
+    let roof = std::cell::OnceCell::<CellSet>::new();
     for (x, z) in posts {
+        let (x, z) = stations.as_ref().map_or((x, z), |station| {
+            station.canopy_post(x, z, |p| {
+                roof.get_or_init(|| footprint.iter().copied().collect())
+                    .contains(&p)
+            })
+        });
         // With terrain both ends are absolute, without it both are relative to the ground.
         let (base, lift) = if args.terrain() {
             (editor.get_ground_level(x, z), 0)
@@ -10690,6 +10704,7 @@ fn generate_roof_only_structure(
             post,
             start_y_offset + walls + 1,
             true,
+            cached_floor_area,
         );
         let mut area = cached_floor_area.to_vec();
         area.extend(building_inset::ring_cells(&element.nodes));
@@ -10761,7 +10776,15 @@ fn generate_roof_only_structure(
                     trim: RoofTrim::default(),
                     eave_cells: RefCell::default(),
                 };
-                stand_on_posts(editor, element, args, post, springing, false);
+                stand_on_posts(
+                    editor,
+                    element,
+                    args,
+                    post,
+                    springing,
+                    false,
+                    cached_floor_area,
+                );
                 let nodes = &element.nodes;
                 match roof_type {
                     RoofType::Cone => generate_cone_roof(editor, cached_floor_area, &config, nodes),
@@ -10798,7 +10821,15 @@ fn generate_roof_only_structure(
         _ => {
             // Flat / unsupported shape: pillars at outline nodes + slab fill.
             let slab_y = start_y_offset + roof_thickness;
-            stand_on_posts(editor, element, args, post, slab_y, carport);
+            stand_on_posts(
+                editor,
+                element,
+                args,
+                post,
+                slab_y,
+                carport,
+                cached_floor_area,
+            );
             for (x, z) in building_inset::ring_cells(&element.nodes) {
                 editor.set_block_absolute(
                     roof_block,
@@ -11697,6 +11728,29 @@ fn render_entrance(
     };
 
     for ((dx, dz), hinge) in &door_positions {
+        let sill = floor + config.abs_terrain_offset;
+        // Two outlines can share a mapped door but stand a step apart.
+        // Keep the new door whole without leaving half its predecessor.
+        let door_at = |y| {
+            editor
+                .get_block_absolute(*dx, y, *dz)
+                .is_some_and(|b| super::doors::DOOR_HALVES.contains(&b))
+        };
+        let threshold = config.base_course_block.unwrap_or(STONE_BRICKS);
+        let under = door_at(sill) && door_at(sill + 1);
+        let over = door_at(sill + 2) && door_at(sill + 3);
+        if under {
+            editor.set_block_absolute(threshold, *dx, sill, *dz, None, Some(&[]));
+        }
+        if over {
+            editor.set_block_absolute(config.trim_block, *dx, sill + 3, *dz, None, Some(&[]));
+        }
+        if config.is_ground_level {
+            // Reserve the doorway, but let the street pass move a short
+            // entrance together with its pavement until a step is built.
+            editor.keep_door_way(*dx, *dz);
+            editor.keep_door_way(dx - nx, dz - nz);
+        }
         let lower = cached_prop_block(
             base,
             &[("half", "lower"), ("facing", facing), ("hinge", hinge)],
@@ -11722,7 +11776,6 @@ fn render_entrance(
             Some(&[]),
         );
 
-        let threshold = config.base_course_block.unwrap_or(STONE_BRICKS);
         if lower_entry.is_some() {
             editor.set_block_absolute(threshold, *dx, floor, *dz, None, Some(&[]));
             editor.set_block_absolute(config.trim_block, *dx, floor + 3, *dz, None, Some(&[]));
@@ -12412,6 +12465,17 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
     out
 }
 
+/// A course projecting over a window or the foot of a gable can have
+/// air below it. Use stone on the unsupported row so it survives a block
+/// update, keeping the original render on the rest of the wall.
+fn supported_wall_block(editor: &WorldEditor, block: Block, x: i32, y: i32, z: i32) -> Block {
+    if block == LIGHT_GRAY_CONCRETE_POWDER && !editor.block_exists_absolute(x, y - 1, z) {
+        SMOOTH_STONE
+    } else {
+        block
+    }
+}
+
 /// Builds a wall ring (outer shell or inner courtyard) for a set of nodes.
 ///
 /// With `floor_cells`, the building's own floor, glass is set a block behind
@@ -12605,7 +12669,13 @@ fn build_wall_ring(
                     panes.push((x, h + config.abs_terrain_offset, z, wc.normal.1 != 0));
                 }
             } else {
-                editor.set_block_absolute(block, x, h + config.abs_terrain_offset, z, None, None);
+                let y = h + config.abs_terrain_offset;
+                let material = if h > wall_start {
+                    supported_wall_block(editor, block, x, y, z)
+                } else {
+                    block
+                };
+                editor.set_block_absolute(material, x, y, z, None, None);
             }
             if set_back {
                 if let Some(face) = face {
@@ -20176,6 +20246,24 @@ pub fn generate_buildings(
     let garden_grounds =
         min_level_offset == 0 && has_garden_grounds(category, &element.tags, grounds_storeys, home);
 
+    if building_type == "houseboat"
+        && min_level_offset == 0
+        && hole_points.is_empty()
+        && relief.is_none()
+        && relation_levels.is_none_or(|levels| levels == 1)
+    {
+        if let Some(anchor) = houseboats::generate(
+            editor,
+            element,
+            &cached_floor_area,
+            start_y_offset + abs_terrain_offset,
+            args,
+            ctx,
+        ) {
+            return Some(anchor);
+        }
+    }
+
     if mobile_home
         && super::mobile_homes::generate(
             editor,
@@ -25188,7 +25276,7 @@ fn generate_flat_roof(
     abs_terrain_offset: i32,
 ) {
     let dist = roof_edge_distances(roof_area);
-    let replace_any: &[Block] = &[];
+    // On a slope a neighbouring part's entrance can be at roof height.
     for &(x, z) in roof_area {
         let edge = dist.get(x, z);
         editor.set_block_absolute(
@@ -25197,7 +25285,7 @@ fn generate_flat_roof(
             base_height + abs_terrain_offset,
             z,
             None,
-            (edge > 0).then_some(replace_any),
+            (edge > 0).then_some(super::doors::DOOR_HALVES),
         );
     }
 }
@@ -25472,7 +25560,6 @@ fn place_roof_surface(
         FnvHashSet::default()
     };
     let abs = config.abs_terrain_offset;
-    let replace_any: &[Block] = &[];
     // Full blocks between slabs are cut from the same stone as the slabs.
     let slab_full = if mode == PitchMode::Slabs && slab.is_some() {
         full_block_like_its_stairs(config.roof_block)
@@ -25564,7 +25651,7 @@ fn place_roof_surface(
             .iter()
             .any(|&(dx, dz)| off(dx, dz) && outside(x + dx, z + dz).is_some());
         let fill = if gable { gable_fill } else { slab_full };
-        let rule = (overwrite_inner || edge).then_some(replace_any);
+        let rule = (overwrite_inner || edge).then_some(super::doors::DOOR_HALVES);
         let filled = if config.trim.hollow && !edge {
             y
         } else {
@@ -25576,6 +25663,7 @@ fn place_roof_surface(
             } else {
                 fill
             };
+            let b = supported_wall_block(editor, b, x, yy + abs, z);
             editor.set_block_absolute(b, x, yy + abs, z, None, rule);
         }
         editor.set_block_with_properties_absolute(block, x, y + abs, z, None, rule);
@@ -30975,6 +31063,19 @@ mod height_tests {
         let (h, tall) = calculate_building_height(&way, "garage", 0, 1.0, None, 4, 40, 7);
         assert_eq!(h, 3);
         assert!(!tall);
+    }
+
+    #[test]
+    fn houseboats_keep_an_explicit_height_or_extra_storeys() {
+        let height = |extra: &[(&str, &str)], relation| {
+            let mut way = way_with_tags(extra);
+            way.tags.insert("building".into(), "houseboat".into());
+            calculate_building_height(&way, "houseboat", 0, 1.0, relation, 4, 80, 7).0
+        };
+        assert_eq!(height(&[], None), 4);
+        assert_eq!(height(&[("height", "7")], None), 7);
+        assert_eq!(height(&[("building:levels", "2")], None), 10);
+        assert_eq!(height(&[], Some(2)), 10);
     }
 
     // A garage with explicit levels honours the mapper, not the type default
@@ -38316,6 +38417,227 @@ mod facade_integration_tests {
         generate_buildings(editor, way, args, None, None, &ctx, way.id);
     }
 
+    #[test]
+    fn a_lower_roof_meeting_an_entrance_preserves_both_halves() {
+        let xz = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let area: Vec<_> = (6..=14)
+            .flat_map(|x| (6..=14).map(move |z| (x, z)))
+            .collect();
+        for height in [1, 2] {
+            let mut editor = test_editor(&xz);
+            for (y, half) in [(1, "lower"), (2, "upper")] {
+                editor.set_block_with_properties_absolute(
+                    cached_prop_block(BIRCH_DOOR, &[("half", half), ("facing", "north")]),
+                    10,
+                    y,
+                    10,
+                    None,
+                    None,
+                );
+            }
+            editor.set_block_absolute(STONE, 11, height, 10, None, None);
+            generate_flat_roof(
+                &mut editor,
+                &area,
+                &RoofMembrane::uniform(GRAY_WOOL),
+                height,
+                0,
+            );
+            for y in 1..=2 {
+                assert_eq!(editor.get_block_absolute(10, y, 10), Some(BIRCH_DOOR));
+            }
+            assert_eq!(editor.get_block_absolute(11, height, 10), Some(GRAY_WOOL));
+        }
+    }
+
+    #[test]
+    fn inset_windows_leave_no_falling_wall_blocks() {
+        let xz = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&xz);
+        let way = rect_way(
+            1771,
+            8,
+            8,
+            32,
+            24,
+            &[
+                ("building", "apartments"),
+                ("building:levels", "5"),
+                ("building:colour", "#9a9a94"),
+            ],
+        );
+        let empty = CoordinateBitmap::new_empty();
+        run_building(&mut editor, &way, &empty, &empty);
+        let mut supported_powder = 0;
+        let mut lintels = 0;
+        for (x, z) in thin_ring_cells(&way.nodes) {
+            for y in 2..20 {
+                let below = editor.get_block_absolute(x, y - 1, z);
+                match editor.get_block_absolute(x, y, z) {
+                    Some(LIGHT_GRAY_CONCRETE_POWDER) => {
+                        assert!(
+                            below.is_some_and(|b| b != AIR),
+                            "unsupported at {x},{y},{z}"
+                        );
+                        supported_powder += 1;
+                    }
+                    Some(SMOOTH_STONE) if below.is_none() => lintels += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            supported_powder > 0,
+            "keep the mapped render on solid piers"
+        );
+        assert!(lintels > 0, "expected stone over the recessed glazing");
+    }
+
+    #[test]
+    fn houseboat_door_opens_onto_an_uncovered_deck_at_both_scales() {
+        let xz = XZBBox::rect_from_xz_lengths(72.0, 50.0).unwrap();
+        let empty = CoordinateBitmap::new_empty();
+        for (s, interior) in [(1, false), (1, true), (2, true)] {
+            let mut editor = test_editor(&xz);
+            let way = rect_way(
+                266659806,
+                10,
+                10,
+                10 + 20 * s,
+                10 + 4 * s,
+                &[
+                    ("building", "houseboat"),
+                    ("roof:shape", "flat"),
+                    ("lit", "yes"),
+                ],
+            );
+            let mut args = scaled_args(&s.to_string());
+            args.interior = interior;
+            run_building_with(&mut editor, &way, &empty, &empty, &args);
+            let at = |x, y, z| editor.get_block_absolute(x, y, z);
+            let z = 10 + 2 * s;
+            // Look at the first door. Furnished boats can have room doors too.
+            let x = (10..10 + 5 * s)
+                .find(|&x| at(x, s + 1, z) == Some(OAK_DOOR))
+                .unwrap();
+            assert_eq!(at(x, s + 2, z), Some(OAK_DOOR));
+            assert!(editor.fixed_step(x, z));
+            assert!(editor.in_door_way(x - 1, z));
+            assert!(x > 10 && x < 10 + 5 * s);
+            assert_eq!(at(x - 1, s, z), Some(OAK_PLANKS));
+            assert!([-1, 1]
+                .iter()
+                .any(|side| at(x - 1, s + 2, z + side) == Some(LANTERN)));
+            for y in s + 1..=s + 2 {
+                assert!(!solid(&editor, x - 1, y, z));
+                let carpet =
+                    y == s + 1 && at(x + 1, y, z).is_some_and(|b| b.name().ends_with("_carpet"));
+                assert!(carpet || !solid(&editor, x + 1, y, z));
+            }
+            assert!(!solid(&editor, x - 1, 4 * s, z));
+            assert!(solid(&editor, x, 4 * s, z));
+            assert!(!solid(&editor, x, 4 * s + 1, z));
+            assert!(
+                (x + 1..10 + 15 * s).any(|u| at(u, 3 * s, 10) == Some(LIGHT_GRAY_STAINED_GLASS))
+            );
+            assert_eq!(at(10 + 20 * s, s + 1, z), Some(IRON_BARS));
+            let Some(fastnbt::Value::Compound(rail)) =
+                editor.block_properties_absolute(10 + 20 * s, s + 1, z)
+            else {
+                panic!("missing stern railing connections");
+            };
+            for side in ["north", "south"] {
+                assert_eq!(rail[side], fastnbt::Value::String("true".into()));
+            }
+            assert!((0..=4 * s).all(|y| !solid(&editor, 10 + 10 * s, y, 9)));
+        }
+    }
+
+    #[test]
+    fn a_quay_meeting_the_houseboat_never_leaves_half_a_door() {
+        let xz = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let empty = CoordinateBitmap::new_empty();
+        let way = rect_way(1237, 10, 10, 30, 14, &[("building", "houseboat")]);
+        let mut clear = test_editor(&xz);
+        run_building(&mut clear, &way, &empty, &empty);
+        let x = (10..15)
+            .find(|&x| clear.get_block_absolute(x, 2, 12) == Some(OAK_DOOR))
+            .unwrap();
+        for y in 2..=3 {
+            let mut editor = test_editor(&xz);
+            editor.set_block_absolute(STONE_BRICKS, x, y, 12, None, None);
+            run_building(&mut editor, &way, &empty, &empty);
+            assert_eq!(editor.get_block_absolute(x, y, 12), Some(STONE_BRICKS));
+            assert_ne!(editor.get_block_absolute(x, 5 - y, 12), Some(OAK_DOOR));
+            assert!(!editor.fixed_step(x, 12));
+        }
+    }
+
+    #[test]
+    fn a_water_level_step_under_the_hull_is_shared_across_tiles() {
+        use std::sync::Arc;
+        let way = rect_way(1237, 10, 10, 30, 14, &[("building", "houseboat")]);
+        let world = XZBBox::rect_from_min_max(0, 0, 40, 20).unwrap();
+        let east = XZBBox::rect_from_min_max(20, 0, 40, 20).unwrap();
+        let water = Arc::new(bitmap_with_rect(&world, 0, 0, 40, 20));
+        // A step inside the hull, absent at all four corners and outside
+        // the eastern editor. Both editors must draw one level deck.
+        let mut heights = vec![vec![4.0; 41]; 21];
+        heights[12][17] = 5.0;
+        let ground = Arc::new(crate::ground::Ground::new_elevation_test(heights, 41, 21));
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4", "--ground-level", "0"]);
+        let empty = CoordinateBitmap::new_empty();
+        let mut all = test_editor(&world);
+        let mut right = test_editor(&east);
+        for editor in [&mut all, &mut right] {
+            editor.set_ground_origin(0, 0);
+            editor.set_ground(ground.clone());
+            editor.set_water_areas(water.clone());
+            run_building_with(editor, &way, &empty, &empty, &args);
+            assert!(solid(editor, 22, 4, 12));
+            assert_eq!(editor.get_block_absolute(22, 6, 12), Some(OAK_PLANKS));
+            assert!(solid(editor, 22, 9, 12));
+        }
+        for x in 20..=30 {
+            for z in 10..=14 {
+                for y in 4..=9 {
+                    assert_eq!(
+                        all.get_block_absolute(x, y, z),
+                        right.get_block_absolute(x, y, z)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn diagonal_houseboat_keeps_side_windows_and_joined_rails() {
+        let xz = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&xz);
+        let mut way = rect_way(619, 0, 0, 15, 3, &[("building", "houseboat")]);
+        for n in &mut way.nodes {
+            (n.x, n.z) = (10 + n.x - n.z, 10 + n.x + n.z);
+        }
+        let empty = CoordinateBitmap::new_empty();
+        run_building(&mut editor, &way, &empty, &empty);
+        let at = |x, y, z| editor.get_block_absolute(x, y, z);
+        for offset in [0, 6] {
+            assert!((14..20).any(|x| at(x, 3, x + offset) == Some(LIGHT_GRAY_STAINED_GLASS)));
+        }
+        let mut rails = 0;
+        for x in 7..=25 {
+            for z in 10..=28 {
+                if at(x, 2, z) == Some(IRON_BARS) {
+                    rails += 1;
+                    assert!(ROOF_SIDES
+                        .iter()
+                        .any(|&(dx, dz)| solid(&editor, x + dx, 2, z + dz)));
+                }
+            }
+        }
+        assert!(rails > 0);
+    }
+
     // A replaced building leaves only its tall mark, as generation reads it, and builds nothing.
     #[test]
     fn a_replaced_building_leaves_only_its_ground_marks() {
@@ -39520,6 +39842,22 @@ mod facade_integration_tests {
             !street_doors,
             "no synthetic door once an entrance is mapped"
         );
+
+        // A neighbouring outline may already have drawn this same entrance
+        // from the next terrace. Its exposed half must disappear as well.
+        for bottom in [0, 2] {
+            let mut editor = test_editor(&xz);
+            for y in bottom..=bottom + 1 {
+                editor.set_block_absolute(OAK_DOOR, 30, y, 31, None, None);
+            }
+            run_building(&mut editor, &way, &road, &footprints);
+            for y in 0..=3 {
+                assert_eq!(
+                    editor.check_for_block(30, y, 31, Some(DOOR_BLOCKS)),
+                    (1..=2).contains(&y)
+                );
+            }
+        }
     }
 
     // A wall a cell from its neighbour stays on the line and hangs its eave
@@ -43928,6 +44266,35 @@ mod roof_geometry_tests {
         config.roof_block = BRICK;
         config.building_height = 40;
         config
+    }
+
+    #[test]
+    fn a_gable_over_a_recess_keeps_its_supported_courses() {
+        let area = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&area);
+        let cells = [(10, 10), (11, 10)];
+        let mut config = roof_config(&cells);
+        config.trim.gable_block = Some(LIGHT_GRAY_CONCRETE_POWDER);
+        let y = config.base_height;
+        editor.set_block_absolute(STONE, 11, y - 1, 10, None, None);
+        let top = 2 * (y + 2);
+        let levels: RoofLevels = cells.into_iter().map(|p| (p, top)).collect();
+        place_roof_surface(
+            &mut editor,
+            &cells,
+            &levels,
+            &config,
+            PitchMode::Slabs,
+            &|_, _| Some(top),
+            true,
+        );
+        assert_eq!(editor.get_block_absolute(10, y, 10), Some(SMOOTH_STONE));
+        for (x, h) in [(10, y + 1), (11, y), (11, y + 1)] {
+            assert_eq!(
+                editor.get_block_absolute(x, h, 10),
+                Some(LIGHT_GRAY_CONCRETE_POWDER)
+            );
+        }
     }
 
     fn ring(pts: &[(i32, i32)]) -> Vec<ProcessedNode> {

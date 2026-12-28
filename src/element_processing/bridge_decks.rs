@@ -942,19 +942,31 @@ fn lit_lamp() -> BlockWithProperties {
 /// Draws the parts member `way_id` owns.
 pub fn render(editor: &mut WorldEditor, design: DeckDesign, parts: &DeckParts) {
     let slab = design.slab();
+    // At a waterside entrance the railing may lie just inside the wall.
+    // Leave the doorway and its landing clear, including the curb below.
+    let at_door = |editor: &WorldEditor, x, z, y| super::doors::obstructs_door(editor, x, y, z);
     for &(x, z, y) in &parts.fills {
-        editor.set_block_absolute(design.curb(), x, y, z, None, None);
-        editor.set_block_absolute(slab, x, y - 1, z, None, None);
+        if !at_door(editor, x, z, y) {
+            editor.set_block_absolute(design.curb(), x, y, z, None, None);
+        }
+        if !at_door(editor, x, z, y - 1) {
+            editor.set_block_absolute(slab, x, y - 1, z, None, None);
+        }
     }
     // Over water a beam keeps a block of air above it.
     let room = |editor: &WorldEditor, x: i32, z: i32, y: i32| {
         y > editor.get_ground_level(x, z) + i32::from(editor.is_mapped_water(x, z))
     };
     for &(x, z, y) in parts.rails.iter().chain(&parts.lamps) {
+        if at_door(editor, x, z, y) {
+            continue;
+        }
         editor.set_block_absolute(design.curb(), x, y, z, None, Some(&[]));
-        editor.set_block_absolute(slab, x, y - 1, z, None, None);
+        if !at_door(editor, x, z, y - 1) {
+            editor.set_block_absolute(slab, x, y - 1, z, None, None);
+        }
         // An edge beam makes the deck read thicker than its slab.
-        if room(editor, x, z, y - 2) {
+        if room(editor, x, z, y - 2) && !at_door(editor, x, z, y - 2) {
             editor.set_block_absolute(design.beam(), x, y - 2, z, None, None);
         }
     }
@@ -966,6 +978,9 @@ pub fn render(editor: &mut WorldEditor, design: DeckDesign, parts: &DeckParts) {
             .map(|r| (r.0, r.1, r.2 + 1))
             .chain(parts.steps.iter().copied())
         {
+            if at_door(editor, x, z, y - 1) || at_door(editor, x, z, y) {
+                continue;
+            }
             if joined {
                 place_connected(editor, parapet, x, y, z);
             } else {
@@ -974,6 +989,9 @@ pub fn render(editor: &mut WorldEditor, design: DeckDesign, parts: &DeckParts) {
         }
     }
     for &(x, z, y) in &parts.lamps {
+        if at_door(editor, x, z, y) || at_door(editor, x, z, y + 1) {
+            continue;
+        }
         for dy in 1..=4 {
             place_connected(editor, design.lamp_pole(), x, y + dy, z);
         }
@@ -981,7 +999,7 @@ pub fn render(editor: &mut WorldEditor, design: DeckDesign, parts: &DeckParts) {
         editor.set_block_absolute(IRON_TRAPDOOR, x, y + 6, z, None, None);
     }
     for &(x, z, y) in parts.caps.iter().chain(&parts.girders) {
-        if room(editor, x, z, y) {
+        if room(editor, x, z, y) && !at_door(editor, x, z, y) {
             editor.set_block_absolute(design.beam(), x, y, z, None, None);
         }
     }

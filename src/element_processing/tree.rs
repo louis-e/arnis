@@ -904,6 +904,7 @@ impl Tree {
         blacklist.extend(Self::get_building_wall_blocks());
         blacklist.extend(Self::get_building_floor_blocks());
         blacklist.extend(Self::get_structural_blocks());
+        blacklist.extend_from_slice(super::doors::DOOR_HALVES);
         blacklist.extend(Self::get_functional_blocks());
         blacklist.push(WATER);
 
@@ -1864,10 +1865,6 @@ impl Tree {
             RAIL_NORTH_WEST,
             RAIL_SOUTH_EAST,
             RAIL_SOUTH_WEST,
-            // Doors and trapdoors
-            OAK_DOOR,
-            DARK_OAK_DOOR_LOWER,
-            DARK_OAK_DOOR_UPPER,
             OAK_TRAPDOOR,
             // Ladders
             LADDER,
