@@ -2329,7 +2329,53 @@ pub fn collect_tunnel_footprint(
 /// Columns around a lamp no second one stands in, as on a road and its sidewalk both lit.
 const LAMP_NEIGHBOUR_REACH: i32 = 3;
 
-fn place_street_lamp(editor: &mut WorldEditor, x: i32, z: i32, base: i32) {
+/// A guessed lamp needs room for its entire shaft and head. A raised paving
+/// block can serve as its foot. Only snow and greenery may give way.
+fn way_lamp_cover(editor: &WorldEditor, x: i32, z: i32, base: i32) -> Option<[Block; 6]> {
+    if editor.on_wall_footprint(x, z)
+        || editor.is_barrier(x, z)
+        || editor.on_rail_bed(x, z)
+        // A tram platform laid later would replace the foot with a bottom slab.
+        || editor.stations().is_some_and(|s| s.is_platform(x, z))
+        || base > crate::world_editor::world_max_y() - 6
+    {
+        return None;
+    }
+    let mut cover = [AIR; 6];
+    for (i, slot) in cover.iter_mut().enumerate() {
+        let y = base + 1 + i as i32;
+        if editor.cell_has_frame(x, y, z) || super::doors::obstructs_door(editor, x, y, z) {
+            return None;
+        }
+        if let Some(b) = editor.get_block_absolute(x, y, z) {
+            if i == 0
+                && (SIDEWALK_PAVING.contains(&b)
+                    || PATH_ASPHALT.contains(&b)
+                    || DEFAULT_ROAD_MIX.contains(&b)
+                    || COBBLED.contains(&b)
+                    || matches!(b, BRICK | GRAVEL))
+            {
+                continue;
+            }
+            if b == AIR
+                || SNOW_LAYERS.contains(&b)
+                || (crate::ground_decoration::LOOSE_PLANTS.contains(&b)
+                    && !matches!(b, CACTUS | PUMPKIN))
+                || matches!(b, CHERRY_LEAVES | MANGROVE_LEAVES)
+            {
+                *slot = b;
+            } else {
+                return None;
+            }
+        }
+    }
+    Some(cover)
+}
+
+/// Returns false only when a periodic lamp should try the opposite kerb.
+/// A nearby light already serves this stretch. Mapped nodes and lamps on
+/// bridge railings keep their original placement rules.
+fn place_street_lamp(editor: &mut WorldEditor, x: i32, z: i32, base: i32, inferred: bool) -> bool {
     let r = LAMP_NEIGHBOUR_REACH;
     let crowded = (-r..=r).any(|dx| {
         (-r..=r).any(|dz| {
@@ -2339,22 +2385,32 @@ fn place_street_lamp(editor: &mut WorldEditor, x: i32, z: i32, base: i32) {
         })
     });
     if crowded {
-        return;
+        return true;
     }
+    let cover = if inferred {
+        let Some(blocks) = way_lamp_cover(editor, x, z, base) else {
+            return false;
+        };
+        Some(blocks)
+    } else {
+        None
+    };
+    let replace = cover.as_ref().map(|blocks| blocks.as_slice());
     editor.register_lamp(x, z);
-    editor.set_block_absolute(SMOOTH_STONE, x, base + 1, z, None, None);
+    editor.set_block_absolute(SMOOTH_STONE, x, base + 1, z, replace, None);
     for dy in 2..=4 {
-        editor.set_block_absolute(STONE_BRICK_WALL, x, base + dy, z, None, None);
+        editor.set_block_absolute(STONE_BRICK_WALL, x, base + dy, z, replace, None);
     }
     editor.set_block_with_properties_absolute(
         BlockWithProperties::new(REDSTONE_LAMP, Some(fastnbt::nbt!({ "lit": "true" }))),
         x,
         base + 5,
         z,
-        None,
+        replace,
         None,
     );
-    editor.set_block_absolute(IRON_TRAPDOOR, x, base + 6, z, None, None);
+    editor.set_block_absolute(IRON_TRAPDOOR, x, base + 6, z, replace, None);
+    true
 }
 
 /// Takes down lamps the water fill reached, as on a quay edge a river polygon overclaims.
@@ -2410,14 +2466,31 @@ fn place_way_lamps(
         );
         for (bx, _, bz) in bresenham_line(w[0].x, 0, w[0].z, w[1].x, 0, w[1].z) {
             if tds > 0 && tds.is_multiple_of(WAY_LAMP_INTERVAL) {
+                let mut attempted = false;
                 for s in [side, -side] {
                     let (lx, lz) = (bx + px * offset * s, bz + pz * offset * s);
                     if !road_mask.contains(lx, lz) && !editor.is_lc_water(lx, lz) {
+                        // The footprint fill omits the outline itself. A new
+                        // fallback must also miss walls and trees built later.
+                        if attempted
+                            && (editor.in_door_way(lx, lz)
+                                || editor.keeps_a_pit(lx, lz, |x, z| road_mask.contains(x, z))
+                                || (-1..=1).any(|dx| {
+                                    (-1..=1).any(|dz| editor.on_wall_footprint(lx + dx, lz + dz))
+                                }))
+                        {
+                            continue;
+                        }
+                        attempted = true;
                         let base = editor.get_absolute_y(lx, 0, lz);
-                        place_street_lamp(editor, lx, lz, base);
-                        side = -side;
-                        break;
+                        if place_street_lamp(editor, lx, lz, base, true) {
+                            break;
+                        }
                     }
+                }
+                // One blocked spot must not flip every lamp farther along the road.
+                if attempted {
+                    side = -side;
                 }
             }
             tds += 1;
@@ -2539,7 +2612,7 @@ fn generate_highways_internal(
                 let base = curb.unwrap_or_else(|| {
                     node_feature_base_y(editor, bridge_surface, x, z, layered, 0)
                 });
-                place_street_lamp(editor, x, z, base);
+                place_street_lamp(editor, x, z, base, false);
             }
         } else if highway_type == "crossing" || highway_type == "traffic_signals" {
             // Signal heads for signalised crossings and standalone traffic_signals nodes.
@@ -4395,32 +4468,112 @@ pub fn generate_aeroway(
     }
 }
 
-/// Default helipad radius (metres) for node helipads without geometry.
-pub(crate) const HELIPAD_NODE_RADIUS_M: f64 = 8.0;
-/// Ring diameter as a fraction of the pad's equivalent-area radius.
+/// A pad without an outline gets an eight metre radius.
+pub(crate) fn helipad_node_radius(scale: f64) -> i32 {
+    ((8.0 * scale).round() as i32).max(4)
+}
+
+/// Every tile touching the pad must be able to check the whole surface.
+pub(super) const MAX_ROOF_PAD_RADIUS: i32 = crate::tile::TILE_EDITOR_HALO / 2;
+/// Ring radius as a fraction of the pad's equivalent-area radius.
 const HELIPAD_RING_FRACTION: f64 = 0.85;
 
-/// Helipad surface: light-gray pad, white ring + "H", sometimes a parked helicopter.
+/// The largest continuous circle around the mark's centre that fits inside
+/// the mapped pad. A rotated square can clip an equivalent-area circle.
+fn roof_ring(cells: &[(i32, i32)], cx: i32, cz: i32, radius: f64) -> Option<f64> {
+    let reach = MAX_ROOF_PAD_RADIUS;
+    if cells
+        .iter()
+        .any(|&(x, z)| x.abs_diff(cx) > reach as u32 || z.abs_diff(cz) > reach as u32)
+    {
+        return None;
+    }
+    let area: fnv::FnvHashSet<_> = cells.iter().copied().collect();
+    let limit = radius.ceil() as i32;
+    let mut r2 = radius * radius;
+    for dz in -limit..=limit {
+        for dx in -limit..=limit {
+            let d2 = (dx * dx + dz * dz) as f64;
+            if d2 < r2 && !area.contains(&(cx + dx, cz + dz)) {
+                r2 = d2;
+            }
+        }
+    }
+    // Leave clear space between the H and the ring.
+    (r2 >= 25.0).then(|| r2.sqrt())
+}
+
+/// Roof pads are flush paint. Leave the entire site as drawn if any part
+/// lies across a setback, a parapet, equipment or a different surface.
+fn paint_roof_pad(
+    editor: &mut WorldEditor,
+    cells: &[(i32, i32)],
+    (cx, cz): (i32, i32),
+    (y, cover): (i32, Block),
+    radius: f64,
+) {
+    let Some(r) = roof_ring(cells, cx, cz, radius) else {
+        return;
+    };
+    if !cells.iter().all(|&(x, z)| {
+        y >= editor.get_ground_level(x, z) + 3
+            && editor.get_block_absolute(x, y, z) == Some(cover)
+            && editor.highest_block_between(x, z, y, crate::world_editor::world_max_y()) == Some(y)
+    }) {
+        return;
+    }
+    let bar = (0.36 * r).round() as i32;
+    let height = (0.54 * r) as i32;
+    let stroke = (r / 14.0) as i32;
+    // A later panel or overlapping pad must see no bare membrane here,
+    // even when the roof itself was gray, white or yellow concrete.
+    let paint = |color, alternate| if color == cover { alternate } else { color };
+    for &(x, z) in cells {
+        let (dx, dz) = ((x - cx).abs(), (z - cz).abs());
+        let dist = ((dx * dx + dz * dz) as f64).sqrt();
+        let block = if (dx - bar).abs() <= stroke && dz <= height || dz <= stroke && dx <= bar {
+            paint(WHITE_CONCRETE, QUARTZ_BLOCK)
+        } else if dist >= r - (r * 0.10).max(1.2) && dist < r {
+            paint(YELLOW_CONCRETE, YELLOW_TERRACOTTA)
+        } else {
+            paint(GRAY_CONCRETE, SMOOTH_BASALT)
+        };
+        editor.set_block_absolute(block, x, y, z, Some(&[cover]), None);
+    }
+}
+
+/// Rooftop markings or a light-gray ground pad, sometimes with a parked helicopter.
 fn paint_helipad(
     editor: &mut WorldEditor,
     cells: &[(i32, i32)],
     cx: i32,
     cz: i32,
     building_footprints: &CoordinateBitmap,
+    location: Option<&str>,
+    site: Option<(i32, i32)>,
 ) {
     if cells.is_empty() {
         return;
     }
-    // Mostly-rooftop pads are left to the building module.
+    let r = ((cells.len() as f64) / std::f64::consts::PI).sqrt();
+    let ring_r = (r * HELIPAD_RING_FRACTION).max(2.5);
     let covered = cells
         .iter()
         .filter(|&&(x, z)| building_footprints.contains(x, z))
         .count();
-    if covered * 2 > cells.len() {
+    let roof = site
+        .filter(|_| matches!(location, None | Some("roof" | "rooftop")))
+        .and_then(|(x, z)| Some(((x, z), editor.mapped_roofs.surface(x, z)?)));
+    if let Some((center, surface)) = roof {
+        if covered == cells.len() {
+            paint_roof_pad(editor, cells, center, surface, ring_r);
+        }
         return;
     }
-    let r = ((cells.len() as f64) / std::f64::consts::PI).sqrt();
-    let ring_r = (r * HELIPAD_RING_FRACTION).max(2.5);
+    // A missing or clipped roof is no reason to paint the street.
+    if covered * 2 > cells.len() || matches!(location, Some("roof" | "rooftop")) {
+        return;
+    }
     let bar_half_h = ((r * 0.45) as i32).clamp(2, 6);
     let bar_half_w = ((r * 0.30) as i32).clamp(1, 4);
 
@@ -4594,12 +4747,17 @@ fn generate_helipad_way(
     args: &Args,
     building_footprints: &CoordinateBitmap,
 ) {
+    let location = way.tags.get("location").map(String::as_str);
+    let site = super::rooftops::mapped_center(way);
+    if site.is_none() && matches!(location, Some("roof" | "rooftop")) {
+        return;
+    }
     let outline: Vec<(i32, i32)> = way.nodes.iter().map(|n| (n.x, n.z)).collect();
     let cells = flood_fill_area(&outline, None);
     if cells.is_empty() {
         // Open or degenerate geometry: fall back to a disc at the first node.
         if let Some(n) = way.nodes.first() {
-            paint_helipad_disc(editor, n.x, n.z, args, building_footprints);
+            paint_helipad_disc(editor, n.x, n.z, args, building_footprints, location);
         }
         return;
     }
@@ -4622,7 +4780,7 @@ fn generate_helipad_way(
             })
             .unwrap()
     };
-    paint_helipad(editor, &cells, cx, cz, building_footprints);
+    paint_helipad(editor, &cells, cx, cz, building_footprints, location, site);
 }
 
 /// Renders an `aeroway=helipad` node as a default-size disc pad.
@@ -4632,7 +4790,14 @@ pub fn generate_helipad_node(
     args: &Args,
     building_footprints: &CoordinateBitmap,
 ) {
-    paint_helipad_disc(editor, node.x, node.z, args, building_footprints);
+    paint_helipad_disc(
+        editor,
+        node.x,
+        node.z,
+        args,
+        building_footprints,
+        node.tags.get("location").map(String::as_str),
+    );
 }
 
 fn paint_helipad_disc(
@@ -4641,8 +4806,9 @@ fn paint_helipad_disc(
     cz: i32,
     args: &Args,
     building_footprints: &CoordinateBitmap,
+    location: Option<&str>,
 ) {
-    let radius = ((HELIPAD_NODE_RADIUS_M * args.scale).round() as i32).max(4);
+    let radius = helipad_node_radius(args.scale);
     let mut cells = Vec::new();
     for dx in -radius..=radius {
         for dz in -radius..=radius {
@@ -4651,7 +4817,15 @@ fn paint_helipad_disc(
             }
         }
     }
-    paint_helipad(editor, &cells, cx, cz, building_footprints);
+    paint_helipad(
+        editor,
+        &cells,
+        cx,
+        cz,
+        building_footprints,
+        location,
+        Some((cx, cz)),
+    );
 }
 
 /// Returns the half-width (block_range) for a highway type.
@@ -7292,6 +7466,80 @@ mod tests {
     }
 
     #[test]
+    fn mapped_roof_pad_is_flush_and_requires_one_complete_free_deck() {
+        use crate::element_processing::rooftops::{MappedRoofs, RoofMembrane};
+
+        let xz = XZBBox::rect_from_xz_lengths(400.0, 100.0).unwrap();
+        let mut args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
+        args.scale = 1.0;
+        // A node without location is common on high-rise blocks.
+        let node = ProcessedNode {
+            id: 1,
+            x: 150,
+            z: 50,
+            tags: [("aeroway".into(), "helipad".into())].into(),
+        };
+        let requests = MappedRoofs::collect(&[ProcessedElement::Node(node.clone())]);
+        let cells: Vec<_> = (140..=160)
+            .flat_map(|x| (40..=60).map(move |z| (x, z)))
+            .collect();
+        assert!(requests.has_helipad(&cells));
+        for (cover, obstruction) in [
+            (SMOOTH_STONE, None),
+            (GRAY_CONCRETE, None),
+            (WHITE_CONCRETE, None),
+            (YELLOW_CONCRETE, None),
+            (SMOOTH_STONE, Some((10, GLASS))),
+            (SMOOTH_STONE, Some((11, IRON_BARS))),
+            (SMOOTH_STONE, Some((16, STONE))),
+        ] {
+            let mut editor = test_editor(&xz);
+            let mut footprints = CoordinateBitmap::new(&xz);
+            editor.mapped_roofs = requests.clone();
+            editor
+                .mapped_roofs
+                .record(&cells, 10, RoofMembrane::uniform(cover));
+            for &(x, z) in &cells {
+                footprints.set(x, z);
+                editor.set_block_absolute(cover, x, 10, z, None, None);
+            }
+            if let Some((y, b)) = obstruction {
+                editor.set_block_absolute(b, 156, y, 50, None, Some(&[]));
+            }
+            generate_helipad_node(&mut editor, &node, &args, &footprints);
+            let at = |x, z| editor.get_block_absolute(x, 10, z);
+            if let Some((y, b)) = obstruction {
+                assert_eq!(editor.get_block_absolute(156, y, 50), Some(b));
+                assert_eq!(at(150, 50), Some(SMOOTH_STONE));
+                assert_eq!(at(144, 50), Some(SMOOTH_STONE));
+            } else if cover == SMOOTH_STONE {
+                assert_eq!(at(150, 50), Some(WHITE_CONCRETE));
+                assert_eq!(at(152, 53), Some(WHITE_CONCRETE));
+                assert_eq!(at(156, 50), Some(YELLOW_CONCRETE));
+                assert_eq!(at(154, 50), Some(GRAY_CONCRETE));
+                assert_eq!(at(159, 50), Some(SMOOTH_STONE));
+                assert!(editor.highest_block_between(150, 50, 11, 60).is_none());
+            } else {
+                for x in 142..=158 {
+                    assert_ne!(at(x, 50), Some(cover));
+                }
+            }
+            assert!(!editor.block_exists_absolute(150, 0, 50));
+        }
+    }
+
+    #[test]
+    fn a_missing_roof_never_turns_a_helipad_into_ground_pavement() {
+        let way = ring_aeroway(&[("aeroway", "helipad"), ("location", "roof")]);
+        assert!(!draw_aeroway(&way).block_exists_absolute(150, 0, 50));
+        let ground = ring_aeroway(&[("aeroway", "helipad"), ("location", "surface")]);
+        assert_eq!(
+            draw_aeroway(&ground).get_block_absolute(150, 0, 50),
+            Some(WHITE_CONCRETE)
+        );
+    }
+
+    #[test]
     fn an_apron_is_filled_not_outlined() {
         let editor = draw_aeroway(&ring_aeroway(&[("aeroway", "apron")]));
         assert!(
@@ -8033,6 +8281,69 @@ mod tests {
             &CoordinateBitmap::new_empty(),
         );
         assert!(editor.check_for_block(200, 0, 56, Some(&[WHITE_CONCRETE])));
+    }
+
+    #[test]
+    fn a_way_lamp_never_uses_furniture_or_water_as_its_foot() {
+        let area = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&area);
+        for b in [
+            GLASS_PANE,
+            RED_BED_NORTH_HEAD,
+            OAK_FENCE,
+            IRON_BARS,
+            FLOWER_POT,
+            STONE_BUTTON,
+            WATER,
+        ] {
+            editor.set_block_absolute(b, 10, 1, 10, None, Some(&[]));
+            assert!(!place_street_lamp(&mut editor, 10, 10, 0, true));
+            assert_eq!(editor.get_block_absolute(10, 1, 10), Some(b));
+            assert_eq!(editor.get_block_absolute(10, 2, 10), None);
+        }
+    }
+
+    #[test]
+    fn way_lamps_leave_doors_clear_and_never_stop_at_a_ceiling() {
+        use crate::element_processing::buildings::cached_prop_block;
+        let area = XZBBox::rect_from_xz_lengths(120.0, 60.0).unwrap();
+        let mut editor = test_editor(&area);
+        let way = way_along(1, (5, 30), (110, 30), &[("lit", "yes")]);
+        for (y, half) in [(1, "lower"), (2, "upper")] {
+            editor.set_block_with_properties_absolute(
+                cached_prop_block(BIRCH_DOOR, &[("half", half), ("facing", "north")]),
+                30,
+                y,
+                35,
+                None,
+                None,
+            );
+        }
+        editor.keep_door_way(30, 35);
+        editor.keep_door_way(30, 34);
+        // The next spot has a ceiling on one side and a building on the other.
+        editor.set_block_absolute(STONE_BRICKS, 55, 5, 26, None, None);
+        let mut walls = CoordinateBitmap::new(&area);
+        // (55,34) is the building outline, omitted from the footprint fill.
+        walls.set(55, 35);
+        editor.set_wall_footprints(std::sync::Arc::new(walls));
+        editor.set_block_absolute(POLISHED_ANDESITE, 80, 1, 34, None, None);
+        editor.set_block_absolute(OAK_LEAVES, 80, 5, 34, None, None);
+        editor.set_block_absolute(SNOW_LAYER, 105, 1, 26, None, None);
+        place_way_lamps(&mut editor, &way, 2, &CoordinateBitmap::new_empty());
+        let at = |x, y, z| editor.get_block_absolute(x, y, z);
+        for (x, z) in [(30, 34), (55, 26), (55, 34)] {
+            assert!((1..=4).all(|y| at(x, y, z).is_none()));
+        }
+        assert_eq!(at(55, 5, 26), Some(STONE_BRICKS));
+        // Only the first lamp changed sides. A skipped lamp preserves the rhythm.
+        for (x, z) in [(30, 26), (80, 34), (105, 26)] {
+            assert!((2..=4).all(|y| at(x, y, z) == Some(STONE_BRICK_WALL)));
+            assert_eq!(at(x, 5, z), Some(REDSTONE_LAMP));
+            assert_eq!(at(x, 6, z), Some(IRON_TRAPDOOR));
+        }
+        assert_eq!(at(80, 1, 34), Some(POLISHED_ANDESITE));
+        assert_eq!(at(105, 1, 26), Some(SMOOTH_STONE));
     }
 
     /// Street lamp nodes at (id, x, z), tagged with `layer`.

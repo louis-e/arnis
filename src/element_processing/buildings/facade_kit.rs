@@ -11,6 +11,8 @@ pub(super) struct FacadeKit {
     pub(super) stripes: Option<[Block; 2]>,
     /// Segmental arched heads over the windows.
     pub(super) segmental: bool,
+    /// Round heads cut into the existing window recess, without changing bay spacing.
+    pub(super) round_heads: bool,
 }
 
 /// Balconies cut into the wall: a parapet in the wall plane, the glass two back.
@@ -82,10 +84,23 @@ pub(super) struct KitInputs<'a> {
 
 pub(super) fn pick(config: &BuildingConfig, inp: &KitInputs) -> FacadeKit {
     let loggia = pick_loggia(config, inp);
+    let round_heads = loggia.is_none()
+        && config.punched_windows()
+        && config.condition == BuildingCondition::Normal
+        && !config.plain_windows
+        && config.dressed
+        && !config.coursed
+        && matches!(
+            config.window_archetype,
+            WindowArchetype::Portrait | WindowArchetype::Wide | WindowArchetype::Hooded
+        )
+        && crate::osm_parser::is_romanesque(&inp.element.tags)
+        && arch_stair(config.wall_block).is_some();
     FacadeKit {
         loggia,
+        round_heads,
         stripes: pick_stripes(config, inp),
-        segmental: pick_segmental(config, inp),
+        segmental: !round_heads && pick_segmental(config, inp),
     }
 }
 
@@ -866,6 +881,58 @@ mod tests {
             }
         }
         assert!(seen > 0, "no loggias among 40 Tokyo towers");
+    }
+
+    #[test]
+    fn a_windowless_part_has_no_wall_or_gable_lights() {
+        let mut tags = vec![
+            ("building", "apartments"),
+            ("building:levels", "4"),
+            ("building:material", "brick"),
+            ("roof:shape", "gabled"),
+            ("roof:levels", "1"),
+        ];
+        let upper_glass = |tags: &[(&str, &str)]| {
+            world(halle(), 1200, tags)
+                .into_iter()
+                .filter(|((_, y, _), b)| *y > 5 && is_glass_wall(*b))
+                .count()
+        };
+        assert!(upper_glass(&tags) > 10);
+        tags.push(("window", "no"));
+        assert_eq!(upper_glass(&tags), 0);
+    }
+
+    #[test]
+    fn mapped_round_heads_preserve_the_recessed_glass() {
+        let mut tags = vec![
+            ("building", "office"),
+            ("height", "27"),
+            ("building:levels", "6"),
+            ("start_date", "1890"),
+            ("building:material", "brick"),
+            ("roof:shape", "flat"),
+        ];
+        let heads = |tags: &[(&str, &str)]| {
+            let w = world(
+                LLBBox::new(47.59, -122.34, 47.60, -122.33).unwrap(),
+                140345971,
+                tags,
+            );
+            w.iter()
+                .filter(|&(&(x, y, z), &b)| {
+                    z == 20
+                        && y > 6
+                        && b == BRICK_STAIRS
+                        && w.get(&(x, y, z + 1)).is_some_and(|b| is_glass_wall(*b))
+                })
+                .count()
+        };
+        assert_eq!(heads(&tags), 0);
+        tags.push(("building:architecture", "neo-romanesque"));
+        assert!(heads(&tags) >= 4);
+        tags.push(("window", "no"));
+        assert_eq!(heads(&tags), 0);
     }
 
     #[test]

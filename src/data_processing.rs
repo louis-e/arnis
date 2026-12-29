@@ -1765,6 +1765,8 @@ pub fn generate_world_with_options(
     // posts or a part bridging the street, which the road runs on under.
     let wall_footprints = Arc::new(wall_footprints);
     editor.set_wall_footprints(Arc::clone(&wall_footprints));
+    let mapped_roofs = crate::element_processing::rooftops::MappedRoofs::collect(&elements);
+    editor.mapped_roofs = mapped_roofs.clone();
     // And the water it stops at, block for block.
     let water_areas = Arc::new(flood_fill_cache.collect_water_areas(&elements, &clip_bbox));
     editor.set_water_areas(Arc::clone(&water_areas));
@@ -2859,6 +2861,7 @@ pub fn generate_world_with_options(
             tile_editor.set_junctions(Arc::clone(&road_junctions));
             tile_editor.set_kerb_strips(Arc::clone(&kerb_strips));
             tile_editor.set_wall_footprints(Arc::clone(&wall_footprints));
+            tile_editor.mapped_roofs = mapped_roofs.clone();
             tile_editor.set_water_areas(Arc::clone(&water_areas));
             if let Some(doors) = &replaced_doors {
                 tile_editor.set_replaced_doors(Arc::clone(doors));

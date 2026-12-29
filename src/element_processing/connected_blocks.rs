@@ -296,9 +296,25 @@ pub(crate) fn connected_wall(
     west: bool,
 ) -> BlockWithProperties {
     static STATES: SideStates = [const { OnceLock::new() }; 16];
-    let side = |v: bool| Value::String(if v { "low" } else { "none" }.to_string());
+    wall_state(block, &STATES, [north, south, east, west], "low")
+}
+
+/// A stack of wall blocks joined at full height to the wall behind it.
+pub(crate) fn pilaster(block: Block, outward: (i32, i32)) -> BlockWithProperties {
+    static STATES: SideStates = [const { OnceLock::new() }; 16];
+    let (x, z) = outward;
+    wall_state(block, &STATES, [z > 0, z < 0, x < 0, x > 0], "tall")
+}
+
+fn wall_state(
+    block: Block,
+    states: &SideStates,
+    [north, south, east, west]: [bool; 4],
+    arm: &str,
+) -> BlockWithProperties {
+    let side = |v: bool| Value::String(if v { arm } else { "none" }.to_string());
     let straight = (north && south && !east && !west) || (east && west && !north && !south);
-    with_state(block, &STATES, [north, south, east, west], || {
+    with_state(block, states, [north, south, east, west], || {
         [
             ("north", side(north)),
             ("south", side(south)),
@@ -373,6 +389,33 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn pilasters_join_the_backing_wall_at_full_height() {
+        for (outward, back) in [
+            ((1, 0), "west"),
+            ((-1, 0), "east"),
+            ((0, 1), "north"),
+            ((0, -1), "south"),
+        ] {
+            let shaft = pilaster(BRICK_WALL, outward);
+            let Some(Value::Compound(map)) = shaft.properties.as_deref() else {
+                panic!("missing pilaster state");
+            };
+            for side in ["north", "south", "east", "west"] {
+                assert_eq!(
+                    map[side],
+                    Value::String(if side == back { "tall" } else { "none" }.into())
+                );
+            }
+            assert_eq!(map["up"], Value::String("true".into()));
+        }
+        let low = connected_wall(BRICK_WALL, true, false, false, false);
+        let Some(Value::Compound(map)) = low.properties.as_deref() else {
+            panic!("missing wall state");
+        };
+        assert_eq!(map["north"], Value::String("low".into()));
     }
 
     #[test]

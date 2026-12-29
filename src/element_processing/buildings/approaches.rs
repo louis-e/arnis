@@ -5,8 +5,12 @@ use super::*;
 type Cell = (i32, i32);
 
 fn obstructed(editor: &WorldEditor, x: i32, z: i32) -> bool {
+    editor.on_carriageway(x, z) || drive_obstructed(editor, x, z)
+}
+
+/// A driveway may end at a garage door, where a walk would stop short.
+pub(super) fn drive_obstructed(editor: &WorldEditor, x: i32, z: i32) -> bool {
     !editor.in_bounds(x, z)
-        || editor.on_carriageway(x, z)
         || editor.on_sunk_street(x, z)
         || editor.on_wall_footprint(x, z)
         || editor.on_rail_bed(x, z)
@@ -14,6 +18,73 @@ fn obstructed(editor: &WorldEditor, x: i32, z: i32) -> bool {
         || editor.water_at(x, z)
         || editor.at_skylight(x, z)
         || editor.mapped_trunk_at(x, z)
+}
+
+/// A mapped single door can sit right at an outward step in the wall.
+/// Extend that wall one block inward beside the door, matching each row.
+pub(super) fn close_mapped_jambs(
+    editor: &mut WorldEditor,
+    plans: &[EntrancePlan],
+    config: &BuildingConfig,
+    facade: &FacadePlan,
+    wall: &[Cell],
+    inside: &FnvHashSet<Cell>,
+    passages: &CoordinateBitmap,
+) {
+    use crate::element_processing::{connected_blocks::whole_block, doors};
+
+    let floor = config.start_y_offset + config.abs_terrain_offset;
+    for p in plans.iter().filter(|p| !p.double) {
+        let (nx, nz) = p.normal;
+        // On a corner the only way in may be sideways. Only close the
+        // sides of a door on this floor with a clear way straight through.
+        let back = (p.x - nx, p.z - nz);
+        if !inside.contains(&back)
+            || wall.contains(&back)
+            || !editor
+                .get_block_absolute(p.x, floor + 1, p.z)
+                .is_some_and(|b| doors::DOOR_HALVES.contains(&b))
+            || (1..=2).any(|h| {
+                editor
+                    .get_block_absolute(back.0, floor + h, back.1)
+                    .is_some_and(|b| b != AIR && b != LIGHT)
+            })
+        {
+            continue;
+        }
+        for side in [-1, 1] {
+            let (x, z) = (p.x + side * nz, p.z - side * nx);
+            let step = (x + nx, z + nz);
+            if !inside.contains(&(x, z))
+                || !wall.contains(&step)
+                || wall.contains(&(x, z))
+                || (1..=2).any(|h| doors::obstructs_door(editor, x, floor + h, z))
+                || [(x, z), step].into_iter().any(|(x, z)| {
+                    passages.contains(x, z)
+                        || facade.is_door(x, z)
+                        || facade.is_party(x, z)
+                        || config.is_flat_column(x, z)
+                })
+            {
+                continue;
+            }
+            // A recessed pane may already fill the upper cell. Where it
+            // doesn't, finish the jamb in the wall material above its base.
+            let course = |y| {
+                editor
+                    .get_block_absolute(step.0, y, step.1)
+                    .filter(|&b| b != LIGHT && whole_block(b))
+            };
+            let Some(base) = course(floor + 1) else {
+                continue;
+            };
+            let top = course(floor + 2).unwrap_or_else(|| config.own_wall());
+            for (y, block) in [(floor + 1, base), (floor + 2, top)] {
+                let block = supported_wall_block(editor, block, x, y, z);
+                editor.set_block_absolute(block, x, y, z, None, None);
+            }
+        }
+    }
 }
 
 /// A node rendered before its building leaves this exact pair, without
@@ -445,6 +516,7 @@ mod tests {
             tangent: (1, 0),
             double: false,
             style: DoorStyle::DarkOak,
+            garage: false,
             canopy: false,
             lantern: false,
             stoop: false,

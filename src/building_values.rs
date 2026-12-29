@@ -1283,7 +1283,12 @@ fn write(
         }
     }
     if let Some(colour) = wall.rgb.as_deref().map(str::trim) {
-        if !around.part_walls && open("building:colour") && open("colour") && knows_colour(colour) {
+        if !around.part_walls
+            && open("building:colour")
+            && open("building:facade:colour")
+            && open("colour")
+            && knows_colour(colour)
+        {
             new.push(("building:colour", colour.to_string()));
         }
     }
@@ -1642,6 +1647,14 @@ mod tests {
 
     #[test]
     fn a_wall_mapped_under_any_of_the_generators_keys_stays() {
+        let tags = written(
+            &[
+                ("building", "yes"),
+                ("building:facade:colour", "sandybrown"),
+            ],
+            r#"{"wall":{"rgb":"grey"}}"#,
+        );
+        assert_eq!(get(&tags, "building:colour"), None);
         let rec = r#"{"wall": {"cls": "concrete"}}"#;
         for key in WALL_MATERIAL_KEYS
             .iter()

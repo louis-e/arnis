@@ -167,7 +167,8 @@ fn is_linear_element(way: &ProcessedWay) -> bool {
 /// of elements assigned to the corresponding tile.
 ///
 /// Assignment rules:
-/// - Point elements (nodes): assigned to the tile containing the point (with halo for trees)
+/// - Point elements (nodes): normally assigned to the tile containing the point.
+///   Basins and pads also go to tiles they reach, as do obstructions on the roof.
 /// - Area elements (buildings, landuse) and relations: assigned to ALL tiles whose
 ///   editor halo their geometry overlaps (renders large polygons fully and gives
 ///   per-tile ground generation complete neighbour data across strict boundaries)
@@ -194,8 +195,14 @@ pub fn assign_elements_to_tiles(
             ProcessedElement::Node(node) => {
                 // Helipad discs and sunk fountain basins must be authoritative in every tile they touch.
                 let spread = if node.tags.get("aeroway").map(String::as_str) == Some("helipad") {
-                    let radius_m = crate::element_processing::highways::HELIPAD_NODE_RADIUS_M;
-                    Some(((radius_m * scale).round() as i32).max(4) + 12)
+                    Some(crate::element_processing::highways::helipad_node_radius(scale) + 12)
+                } else if matches!(
+                    node.tags.get("man_made").map(String::as_str),
+                    Some("mast" | "antenna" | "chimney")
+                ) {
+                    // A pad crossing a tile boundary must see an obstruction
+                    // on its far side too, or only half the roof gets painted.
+                    Some(TILE_EDITOR_HALO)
                 } else {
                     crate::structures::fountain::node_spread(&node.tags, scale)
                 };
@@ -314,6 +321,26 @@ mod tests {
             x,
             z,
         }
+    }
+
+    #[test]
+    fn both_halves_of_a_roof_pad_see_the_same_obstructions() {
+        let bbox = XZBBox::rect_from_min_max(0, 0, 1023, 511).unwrap();
+        let tiles = create_tiles(&bbox, DEFAULT_TILE_SIZE);
+        let mut pad = node(1, 510, 50);
+        pad.tags.insert("aeroway".into(), "helipad".into());
+        let mut elements = vec![ProcessedElement::Node(pad)];
+        for (i, kind) in ["mast", "antenna", "chimney"].into_iter().enumerate() {
+            let mut n = node(2 + i as u64, 515, 50);
+            n.tags.insert("man_made".into(), kind.into());
+            elements.push(ProcessedElement::Node(n));
+        }
+        let mut far = node(5, 800, 50);
+        far.tags.insert("man_made".into(), "mast".into());
+        elements.push(ProcessedElement::Node(far));
+        let assigned = assign_elements_to_tiles(&elements, &tiles, 1.0);
+        assert_eq!(assigned[0], [0, 1, 2, 3]);
+        assert_eq!(assigned[1], [0, 1, 2, 3, 4]);
     }
 
     #[test]

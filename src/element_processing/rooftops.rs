@@ -13,10 +13,241 @@ use crate::element_processing::buildings::{
     cached_prop_block, facing_for_normal, roof_edge_distances, BuildingCategory, BuildingRegion,
     MaterialRegion, RoofDistanceGrid,
 };
-use crate::element_processing::connected_blocks::place_connected;
-use crate::osm_parser::ArchEra;
+use crate::element_processing::connected_blocks::{place_connected, whole_block};
+use crate::osm_parser::{ArchEra, ProcessedElement, ProcessedWay};
 use crate::world_editor::WorldEditor;
+use fnv::FnvHashMap;
 use rand::RngExt;
+use std::sync::Arc;
+
+/// Bound the work on a mapped roof fixture before asking for a fill.
+fn mapped_bounds(way: &ProcessedWay) -> Option<[i32; 4]> {
+    if way.nodes.len() < 4 || way.nodes.first()?.xz() != way.nodes.last()?.xz() {
+        return None;
+    }
+    let (x0, z0, x1, z1) = super::area_layout::bounds(&way.nodes)?;
+    // A mapped rooftop fixture larger than a tile is more likely a bad ring.
+    let area = (x1 - x0 + 1.0) * (z1 - z0 + 1.0);
+    if x1 - x0 < 2.0 || z1 - z0 < 2.0 || area > f64::from(crate::tile::DEFAULT_TILE_SIZE).powi(2) {
+        return None;
+    }
+    Some([x0 as i32, z0 as i32, x1 as i32, z1 as i32])
+}
+
+/// The same lookup point before buildings are drawn and afterwards,
+/// independently of the polygon's rasterisation.
+fn center([x0, z0, x1, z1]: [i32; 4]) -> (i32, i32) {
+    let mid = |a, b| ((f64::from(a) + f64::from(b)) / 2.0).round() as i32;
+    (mid(x0, x1), mid(z0, z1))
+}
+
+pub(crate) fn mapped_center(way: &ProcessedWay) -> Option<(i32, i32)> {
+    mapped_bounds(way).map(center)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fixture {
+    Helipad,
+    Solar,
+}
+
+/// When the location is absent a helipad may still be on a roof. Only
+/// accept it there if the entire pad has a matching deck beneath it.
+pub(crate) fn fixture(element: &ProcessedElement) -> Option<Fixture> {
+    let tags = element.tags();
+    let kind = if tags.get("aeroway").is_some_and(|s| s == "helipad")
+        && matches!(
+            tags.get("location").map(String::as_str),
+            None | Some("roof" | "rooftop")
+        ) {
+        Fixture::Helipad
+    } else if super::power::rooftop_solar(tags) {
+        Fixture::Solar
+    } else {
+        return None;
+    };
+    // A building carrying the same tags still goes through the building pass.
+    (!tags.contains_key("building") && !tags.contains_key("building:part")).then_some(kind)
+}
+
+/// The size of an array matters for a capped pitch. Two arrays with the
+/// same centre need independent checks even if the smaller one fits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum RoofRequest {
+    Helipad(i32, i32),
+    Solar(u64),
+}
+
+#[derive(Clone, Copy)]
+struct Site {
+    center: (i32, i32),
+    bounds: [i32; 4],
+    request: RoofRequest,
+}
+
+/// Tiles share the sorted fixture requests. Each tile records only the
+/// highest eligible surface it draws under each request.
+#[derive(Clone, Default)]
+pub(crate) struct MappedRoofs {
+    sites: Arc<[Site]>,
+    decks: FnvHashMap<RoofRequest, (i32, Block)>,
+}
+
+impl MappedRoofs {
+    pub(crate) fn collect(elements: &[ProcessedElement]) -> Self {
+        let mut sites = Vec::new();
+        for element in elements {
+            let Some(kind) = fixture(element) else {
+                continue;
+            };
+            let bounds = match element {
+                ProcessedElement::Node(n) if kind == Fixture::Helipad => [n.x, n.z, n.x, n.z],
+                ProcessedElement::Way(w) => {
+                    let Some(bounds) = mapped_bounds(w) else {
+                        continue;
+                    };
+                    bounds
+                }
+                _ => continue,
+            };
+            let (x, z) = center(bounds);
+            sites.push(Site {
+                center: (x, z),
+                bounds,
+                request: match kind {
+                    Fixture::Helipad => RoofRequest::Helipad(x, z),
+                    Fixture::Solar => RoofRequest::Solar(element.id()),
+                },
+            });
+        }
+        sites.sort_unstable_by_key(|s| s.center.0);
+        Self {
+            sites: sites.into(),
+            decks: FnvHashMap::default(),
+        }
+    }
+
+    fn between(sites: &[Site], x0: i32, x1: i32) -> &[Site] {
+        let start = sites.partition_point(|s| s.center.0 < x0);
+        let end = sites.partition_point(|s| s.center.0 <= x1);
+        &sites[start..end]
+    }
+
+    fn record_sites(&mut self, x0: i32, x1: i32, support: impl Fn(&Site) -> Option<(i32, Block)>) {
+        if self.sites.is_empty() || x0 > x1 {
+            return;
+        }
+        for site in Self::between(&self.sites, x0, x1) {
+            if let Some((y, block)) = support(site) {
+                if !whole_block(block) || is_glass(block) {
+                    continue;
+                }
+                let entry = self.decks.entry(site.request).or_insert((y, block));
+                if y > entry.0 {
+                    *entry = (y, block);
+                }
+            }
+        }
+    }
+
+    /// Building roof cells are already sorted by (x, z).
+    pub(crate) fn record(&mut self, cells: &[(i32, i32)], y: i32, cover: RoofMembrane) {
+        if cells.is_empty() || cover.is_green() {
+            return;
+        }
+        self.record_sites(cells[0].0, cells[cells.len() - 1].0, |site| {
+            cells
+                .binary_search(&site.center)
+                .is_ok()
+                .then_some((y, cover.base))
+        });
+    }
+
+    /// A capped pitch can carry panels only when the entire interior of the
+    /// array's bounding box (at least 3×3) fits on one level, solid plateau.
+    /// Use the roof plan, so a tile boundary cannot cut the test short.
+    pub(crate) fn record_solar_caps(
+        &mut self,
+        x0: i32,
+        x1: i32,
+        cap: impl Fn(i32, i32) -> Option<(i32, Block)>,
+    ) {
+        self.record_sites(x0, x1, |site| {
+            if !matches!(site.request, RoofRequest::Solar(_)) {
+                return None;
+            }
+            let (x, z) = site.center;
+            let top = cap(x, z)?;
+            let [west, north, east, south] = site.bounds;
+            for u in (west + 1).min(x - 1)..=(east - 1).max(x + 1) {
+                for v in (north + 1).min(z - 1)..=(south - 1).max(z + 1) {
+                    if cap(u, v) != Some(top) {
+                        return None;
+                    }
+                }
+            }
+            Some(top)
+        });
+    }
+
+    /// Helipads require a flat deck, even where an array fits on a capped pitch.
+    pub(crate) fn surface(&self, x: i32, z: i32) -> Option<(i32, Block)> {
+        self.decks.get(&RoofRequest::Helipad(x, z)).copied()
+    }
+
+    pub(crate) fn solar_surface(&self, id: u64) -> Option<(i32, Block)> {
+        self.decks.get(&RoofRequest::Solar(id)).copied()
+    }
+
+    pub(crate) fn has_helipad(&self, cells: &[(i32, i32)]) -> bool {
+        !cells.is_empty()
+            && Self::between(&self.sites, cells[0].0, cells[cells.len() - 1].0)
+                .iter()
+                .any(|s| {
+                    matches!(s.request, RoofRequest::Helipad(..))
+                        && cells.binary_search(&s.center).is_ok()
+                })
+    }
+
+    /// Leave room for mapped pads before choosing positions for inferred
+    /// vents and aerials. Mapped obstructions still take priority over paint.
+    pub(crate) fn reserve_helipads(&self, deck: &mut RoofDeck, scale: f64) {
+        let x0 = deck.grid.min_x;
+        for site in Self::between(&self.sites, x0, x0 + deck.grid.width - 1) {
+            let RoofRequest::Helipad(x, z) = site.request else {
+                continue;
+            };
+            if self.surface(x, z).map(|p| p.0) != Some(deck.surface_y) || deck.edge(x, z) < 5 {
+                continue;
+            }
+            let [west, north, east, south] = site.bounds;
+            let (rx, rz) = if west == east {
+                let r = super::highways::helipad_node_radius(scale);
+                (r, r)
+            } else {
+                ((x - west).max(east - x), (z - north).max(south - z))
+            };
+            if rx.min(rz) >= 5 && rx.max(rz) <= super::highways::MAX_ROOF_PAD_RADIUS {
+                deck.reserve(x - rx, z - rz, rx * 2 + 1, rz * 2 + 1);
+            }
+        }
+    }
+
+    fn has_solar(&self, deck: &RoofDeck) -> bool {
+        let x0 = deck.grid.min_x;
+        Self::between(&self.sites, x0, x0 + deck.grid.width - 1)
+            .iter()
+            .any(|s| {
+                let (x, z) = s.center;
+                matches!(s.request, RoofRequest::Solar(_))
+                    && self
+                        .decks
+                        .get(&s.request)
+                        .is_some_and(|&(y, _)| y == deck.surface_y)
+                    && deck.edge(x, z) >= 0
+            })
+    }
+}
 
 /// What a flat roof is covered in: one block, on a green roof with world-aligned blobs of a second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -736,7 +967,11 @@ pub(crate) fn fit_out_roof(editor: &mut WorldEditor, deck: &mut RoofDeck, brief:
         (_, ArchEra::Contemporary) if brief.storeys() <= 5 => 0.2,
         _ => 0.0,
     };
-    if usable >= 40 && !brief.green && rng.random_bool(solar_share) {
+    if usable >= 40
+        && !brief.green
+        && rng.random_bool(solar_share)
+        && !editor.mapped_roofs.has_solar(deck)
+    {
         let rows = (usable / 60).clamp(2, 6) as i32;
         let len = (long / 3).clamp(3, 8);
         let (w, d) = oriented(len, 1);
@@ -1508,6 +1743,68 @@ pub(crate) const PROP_BLOCKS: &[Block] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mapped_pad_moves_inferred_equipment_only_on_its_own_deck() {
+        use crate::osm_parser::ProcessedNode;
+        let pad = ProcessedElement::Node(ProcessedNode {
+            id: 8,
+            x: 510,
+            z: 50,
+            tags: [("aeroway".into(), "helipad".into())].into(),
+        });
+        let cells: Vec<_> = (490..531)
+            .flat_map(|x| (30..71).map(move |z| (x, z)))
+            .collect();
+        let mut requests = MappedRoofs::collect(&[pad]);
+        requests.record(&cells, 20, RoofMembrane::uniform(STONE));
+        let mut deck = RoofDeck::new(&cells, 20).unwrap();
+        requests.reserve_helipads(&mut deck, 1.0);
+        assert!(deck.is_taken(510, 50));
+        assert!(deck.is_taken(518, 50));
+        assert!(!deck.fits(519, 50, 1, 1, 1));
+        assert!(deck.fits(520, 50, 1, 1, 1));
+        let mut lower = RoofDeck::new(&cells, 10).unwrap();
+        requests.reserve_helipads(&mut lower, 1.0);
+        assert!(lower.fits(510, 50, 1, 1, 1));
+    }
+
+    #[test]
+    fn mapped_roofs_keep_the_highest_solid_deck_at_requested_points_only() {
+        use crate::osm_parser::ProcessedNode;
+
+        let mut way = ProcessedWay {
+            id: 1,
+            tags: [("aeroway".into(), "helipad".into())].into(),
+            nodes: [(2, 0), (12, 0), (12, 14), (2, 14), (2, 0)]
+                .into_iter()
+                .map(|(x, z)| ProcessedNode {
+                    id: 0,
+                    x,
+                    z,
+                    tags: Default::default(),
+                })
+                .collect(),
+        };
+        assert_eq!(mapped_center(&way), Some((7, 7)));
+        let requests = MappedRoofs::collect(&[ProcessedElement::Way(way.clone())]);
+        let mut tile = requests.clone();
+        let cells = [(3, 5), (7, 7), (7, 8), (9, 8)];
+        assert!(requests.has_helipad(&cells));
+        assert!(!requests.has_helipad(&[(3, 5), (7, 8), (9, 8)]));
+        for cover in [GLASS, WHITE_STAINED_GLASS, MOSS_BLOCK] {
+            tile.record(&cells, 12, RoofMembrane::uniform(cover));
+        }
+        assert_eq!(tile.surface(7, 7), None);
+        tile.record(&cells, 4, RoofMembrane::uniform(STONE));
+        tile.record(&cells, 9, RoofMembrane::uniform(GRAY_WOOL));
+        tile.record(&cells, 6, RoofMembrane::uniform(SMOOTH_STONE));
+        assert_eq!(tile.surface(7, 7), Some((9, GRAY_WOOL)));
+        assert_eq!(tile.surface(7, 8), None);
+        assert_eq!(requests.surface(7, 7), None);
+        way.nodes.pop();
+        assert_eq!(mapped_center(&way), None);
+    }
 
     #[test]
     fn flat_roofs_follow_the_region() {

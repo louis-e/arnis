@@ -825,7 +825,10 @@ impl SplitOsmData {
         let mut ways = Vec::with_capacity(count("way"));
         let mut relations = Vec::with_capacity(count("relation"));
         let mut others = Vec::new();
-        for element in osm_data.elements {
+        for mut element in osm_data.elements {
+            if element.r#type != "node" {
+                normalize_facade_colour(&mut element);
+            }
             match element.r#type.as_str() {
                 "node" => nodes.push(element),
                 "way" => ways.push(element),
@@ -838,6 +841,28 @@ impl SplitOsmData {
             ways,
             relations,
             others,
+        }
+    }
+}
+
+// Resolve the older counterpart of building:facade:material before parts
+// inherit the outline's fabric, so a part's own finish still wins.
+fn normalize_facade_colour(element: &mut OsmElement) {
+    let Some(tags) = &mut element.tags else {
+        return;
+    };
+    if !tags.contains_key("building:facade:colour")
+        || tags.contains_key("building:colour")
+        || tags.contains_key("colour")
+    {
+        return;
+    }
+    if tags.contains_key("building")
+        || tags.contains_key("building:part")
+        || tags.get("type").is_some_and(|kind| kind == "building")
+    {
+        if let Some(colour) = tags.remove("building:facade:colour") {
+            tags.insert("building:colour".to_string(), colour);
         }
     }
 }
@@ -1124,6 +1149,13 @@ fn architecture(tags: &HashMap<String, String>) -> Option<String> {
 /// Whether the building is mapped as art deco.
 pub fn is_art_deco(tags: &HashMap<String, String>) -> bool {
     architecture(tags).as_deref() == Some("artdeco")
+}
+
+pub(crate) fn is_romanesque(tags: &HashMap<String, String>) -> bool {
+    matches!(
+        architecture(tags).as_deref(),
+        Some("romanesque" | "neoromanesque" | "romanesquerevival")
+    )
 }
 
 /// Year the building went up, from the first of start_date, construction_date
@@ -2287,6 +2319,17 @@ pub(crate) fn overlap(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
 // Grid cell size (degrees) for the spatial index that buckets nearby outline bboxes.
 const SUPPRESSION_GRID_CELL_DEG: f64 = 0.0005;
 
+/// Roofs and the otherwise untyped parts mapped as open canopies.
+pub(crate) fn open_roof_part(tags: &HashMap<String, String>) -> bool {
+    match tags.get("building:part").map(String::as_str) {
+        Some("roof" | "canopy") => true,
+        Some(kind) if kind == "yes" || tags.contains_key(KIND_TAKEN_TAG) => {
+            tags.get("wall").is_some_and(|wall| wall == "no")
+        }
+        _ => false,
+    }
+}
+
 // A part covers the outline's ground footprint only if it starts at ground level.
 // Elevated parts (min_height / building:min_level > 0) model raised roof/dome volumes
 // that float above the ground (e.g. S3DB churches), so they can't stand in for the outline.
@@ -2420,6 +2463,12 @@ impl Inherited {
             .any(|v| !v.trim().eq_ignore_ascii_case("no") && settled_kind(v).is_none())
             && !types().any(|v| settled_kind(v).is_some_and(|k| !k.is_empty()));
         let mut rest = Vec::new();
+        if matches!(kind.as_deref(), Some("church" | "cathedral" | "chapel")) {
+            use crate::element_processing::buildings::{measured_eaves, NAVE_EAVES_TAG};
+            if let Some(eaves) = sources.iter().find_map(|s| measured_eaves(s)) {
+                rest.push((NAVE_EAVES_TAG.to_owned(), eaves.to_string()));
+            }
+        }
         for key in OUTLINE_IDENTITY_KEYS {
             let value = if key == "building" {
                 kind.as_ref()
@@ -3791,10 +3840,7 @@ fn lower_outlines_under_parts(
             continue;
         };
         // A roof on posts gives its building no storeys.
-        if matches!(
-            tags.get("building:part").map(String::as_str),
-            Some("roof" | "canopy")
-        ) {
+        if open_roof_part(tags) {
             continue;
         }
         let n = r.len() as f64;
@@ -4336,6 +4382,14 @@ const PRIORITY_ORDER: [&str; 6] = [
 
 // Function to determine the priority of each element
 pub fn get_priority(element: &ProcessedElement) -> usize {
+    use crate::element_processing::rooftops::{fixture, Fixture};
+    // Fit mapped equipment after building parts and masts. Panel rows can
+    // work around a pad, while a pad needs its entire surface free.
+    match fixture(element) {
+        Some(Fixture::Helipad) => return PRIORITY_ORDER.len() + 2,
+        Some(Fixture::Solar) => return PRIORITY_ORDER.len() + 3,
+        None => {}
+    }
     // Check each tag against the priority order
     for (i, &tag) in PRIORITY_ORDER.iter().enumerate() {
         if element.tags().contains_key(tag) {
@@ -5114,10 +5168,10 @@ mod outline_suppression_tests {
     // outline of two building relations gives to the parts of both.
     #[test]
     fn parts_take_material_and_colour_from_wherever_they_are_mapped() {
-        let relations = [
+        let mut relations = [
             relation_el(
                 1,
-                &[("type", "building"), ("building:colour", "white")],
+                &[("type", "building"), ("building:facade:colour", "white")],
                 vec![member("way", 20, "outline"), member("way", 10, "part")],
             ),
             relation_el(
@@ -5126,6 +5180,7 @@ mod outline_suppression_tests {
                 vec![member("way", 20, "outline"), member("way", 11, "part")],
             ),
         ];
+        normalize_facade_colour(&mut relations[0]);
         let outline = with_tag(
             tagged(square_way(20, 200, 0.001).0, "building", "church"),
             "building:material",
@@ -6264,6 +6319,30 @@ mod osm_xml_tests {
     }
 
     #[test]
+    fn facade_colours_follow_the_same_inheritance_as_materials() {
+        let xml = PARTS_AND_OUTLINES
+            .replace(
+                r#"<tag k="building" v="cathedral"/>"#,
+                r#"<tag k="building" v="cathedral"/><tag k="building:facade:colour" v="sandybrown"/>"#,
+            )
+            .replace(
+                r#"<tag k="building:part" v="tower"/>"#,
+                r#"<tag k="building:part" v="tower"/><tag k="building:facade:colour" v="grey"/>"#,
+            );
+        let elements = parse_local(&xml);
+        assert_eq!(way_tags(&elements, 200)["building:colour"], "sandybrown");
+        assert_eq!(way_tags(&elements, 201)["building:colour"], "grey");
+        let own = xml.replace(
+            r#"<tag k="building" v="cathedral"/>"#,
+            r#"<tag k="building" v="cathedral"/><tag k="building:colour" v="white"/>"#,
+        );
+        assert_eq!(
+            way_tags(&parse_local(&own), 200)["building:colour"],
+            "white"
+        );
+    }
+
+    #[test]
     fn parts_are_built_as_the_building_they_belong_to() {
         let elements = parse_local(PARTS_AND_OUTLINES);
         let get = |id: u64, k: &str| way_tags(&elements, id).get(k).map(String::as_str);
@@ -6928,6 +7007,27 @@ mod priority_sort_tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         })
+    }
+
+    #[test]
+    fn rooftop_fixtures_follow_parts_and_masts() {
+        let mut elements = vec![
+            way(
+                1,
+                &[
+                    ("power", "generator"),
+                    ("generator:source", "solar"),
+                    ("location", "roof"),
+                ],
+            ),
+            way(2, &[("aeroway", "helipad")]),
+            way(3, &[("man_made", "mast")]),
+            way(4, &[("building:part", "yes")]),
+            way(5, &[("building", "yes")]),
+        ];
+        sort_by_priority(&mut elements);
+        let order: Vec<_> = elements.iter().map(ProcessedElement::id).collect();
+        assert_eq!(order, vec![5, 4, 3, 2, 1]);
     }
 
     #[test]
