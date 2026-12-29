@@ -7180,10 +7180,8 @@ const FACADE_TONES: [(Block, (u8, u8, u8), u8); 32] = [
     (BLACKSTONE, (42, 36, 41), STONEWORK),
 ];
 
-/// Wall block for a brick, stone, render or concrete facade that also has a
-/// colour tag: that material's shade nearest the colour, or the colour itself
-/// where the material has no shade near it (painted brick). None without a
-/// colour, and for glass and metal, which keep their own rules; timber takes its wood by colour.
+/// Match a facade's mapped colour within its material palette. Use the
+/// paint itself where no shade comes close. Glass and metal have separate rules.
 fn facade_tone_for_material(
     material: &str,
     tags: &HashMap<String, String>,
@@ -7203,6 +7201,11 @@ fn facade_tone_for_material(
         "brick" | "bricks" | "redbrick" | "clinker" => BRICKWORK,
         "stone" | "naturalstone" | "limestone" | "sandstone" | "marble" | "granite" => STONEWORK,
         "plaster" | "stucco" | "render" | "rendering" | "limerender" | "plastered" => RENDERED,
+        // The visible face of ceramic tiles is the glaze. Vinyl siding
+        // likewise takes its finish colour, even when it imitates boards.
+        "tile" | "tiles" | "ceramic" | "ceramictiles" | "vinyl" | "vinylsiding" => {
+            RENDERED | CONCRETE_WORK
+        }
         "concrete" | "reinforcedconcrete" | "cement" | "concreteblock" | "concreteblocks"
         | "panel" | "panels" | "prefab" | "prefabricated" => CONCRETE_WORK,
         _ => return None,
@@ -14377,7 +14380,7 @@ fn pitched_roof_block(
 /// copper) and the colour only the shade within it; a bare tile tag keeps the
 /// tile the style chose, so tagged and untagged roofs of a street match, and
 /// a bare colour is matched among the roof families before anything else.
-/// Flat roofs keep the plain material and colour maps.
+/// A painted metal covering keeps its colour at every pitch.
 fn tagged_roof_block(
     tags: &HashMap<String, String>,
     pitched: bool,
@@ -14388,6 +14391,9 @@ fn tagged_roof_block(
     let colour = tags
         .get("roof:colour")
         .and_then(|c| roof_colour_to_rgb_tuple(c));
+    if let Some(rgb) = colour.filter(|_| material.is_some_and(|m| is_sheet_metal(m))) {
+        return Some(roof_family_for_colour(rgb, rng));
+    }
     if !pitched {
         // Grey tile is not the red of its clay on a flat roof either.
         let clay = material
@@ -14421,11 +14427,6 @@ fn tagged_roof_block(
                 .filter(|b| family.contains(b))
                 .unwrap_or_else(|| family[rng.random_range(0..family.len())]),
         });
-    }
-    // Painted or patinated sheet: the colour tells zinc from copper or a red
-    // metal roof.
-    if let (Some(rgb), true) = (colour, material.is_some_and(|m| is_sheet_metal(m))) {
-        return Some(roof_family_for_colour(rgb, rng));
     }
     if let Some(block) = material.and_then(|m| get_roof_block_for_material(m, rng)) {
         return Some(block);
@@ -14528,7 +14529,7 @@ fn nearest_roof_shade(family: &[Block], rgb: (u8, u8, u8)) -> (Block, f32) {
         .unwrap_or((family[0], 0.0))
 }
 
-/// Pitched roof for a bare `roof:colour`: greys by lightness among slate and
+/// Pitched roof or painted sheet: greys by lightness among slate and
 /// zinc, reds and browns among the clay tiles, green as copper. Only colours
 /// no roof family comes near (blue, purple) go to the general palette.
 fn roof_family_for_colour(rgb: (u8, u8, u8), rng: &mut impl RngExt) -> Block {
@@ -17466,6 +17467,52 @@ fn generate_wall_depth_features(
     }
 }
 
+/// An older brick front without projecting bands or window heads can take
+/// a shallow stone sill. Keep the decks of fire escapes and balconies clear.
+fn brick_window_sills(config: &BuildingConfig, hooded_front: bool) -> bool {
+    config.wall_block == BRICK
+        && config.dressed
+        && matches!(
+            config.category,
+            BuildingCategory::Residential
+                | BuildingCategory::Default
+                | BuildingCategory::Commercial
+        )
+        && matches!(
+            config.era,
+            ArchEra::HistoricOrnate | ArchEra::TraditionalPreWar
+        )
+        && config.building_height <= 6 * config.floor_cycle + GROUND_FLOOR_BONUS
+        && matches!(
+            config.balcony_band,
+            BalconyBand::Bare | BalconyBand::Scattered
+        )
+        && !config.fire_escape
+        && !config.coursed
+        && !config.kit.round_heads
+        && !config.kit.segmental
+        && !config.piano_nobile
+        && !config.surrounds
+        && !hooded_front
+        && config.window_archetype != WindowArchetype::Hooded
+}
+
+/// Exchange only the existing lintel at an intact opening. A party wall
+/// or another building part can have taken the place of the intended glass.
+fn intact_sill(editor: &WorldEditor, config: &BuildingConfig, c: &WallColumn, y: i32) -> bool {
+    let (nx, nz) = c.normal;
+    editor.get_block_absolute(c.x, y, c.z) == Some(config.trim_block)
+        && (1..=2).all(|row| {
+            [0, 1].into_iter().any(|depth| {
+                editor
+                    .get_block_absolute(c.x - depth * nx, y + row, c.z - depth * nz)
+                    .is_some_and(|b| {
+                        b == config.window_block || b == GLASS || Some(b) == config.window_pane
+                    })
+            })
+        })
+}
+
 /// Window dressing on punched facades: surrounds, sills under the windows of
 /// dressed fronts and houses, stair hoods, shutters and the odd flower pot.
 /// Towers and ribbons get none.
@@ -17514,16 +17561,18 @@ fn generate_window_frames(
         .is_some_and(WindowFrameStyle::has_planters);
     let window_boxes = has_window_boxes(config, &element.tags);
     let columns = facade_columns(&element.nodes, config);
+    let brick_sills = brick_window_sills(config, hooded_front);
     let house_sills = house
-        && !config.plain_windows
         && !config.dressed
+        && config.building_height <= 3 * config.floor_cycle + GROUND_FLOOR_BONUS;
+    let complete_sills = (brick_sills || house_sills)
+        && !config.plain_windows
         && shutter.is_none()
         && !window_boxes
-        && config.building_height <= 3 * config.floor_cycle + GROUND_FLOOR_BONUS
         && config.ground_floor_top() + 3 <= top_h;
     // Columns along a run, for a whole sill or the door bay beside a pier.
     let along: FnvHashMap<(usize, i32), &WallColumn> =
-        if !house_sills && facade.door_bay_columns.is_empty() {
+        if !complete_sills && facade.door_bay_columns.is_empty() {
             FnvHashMap::default()
         } else {
             columns.iter().map(|c| ((c.run, c.pos), c)).collect()
@@ -17625,9 +17674,9 @@ fn generate_window_frames(
             }
         }
 
-        // On a short house lay the entire sill from the first jamb. A
+        // Lay the entire sill from the first jamb. A
         // post or a jog in the wall rules it out for the whole window.
-        if house_sills && proud && slot.is_wide_window() {
+        if complete_sills && proud && slot.is_wide_window() {
             if let BaySlot::Window { k: 0, width, .. } = slot {
                 let (nx, nz) = wc.normal;
                 let bay = (0..width).map(|i| along.get(&(wc.run, wc.pos + i)).copied());
@@ -17646,11 +17695,25 @@ fn generate_window_frames(
                             && !front_blocked(c, config, building_passages, facade, part_probe)
                             && glazed_at(h + 1, config, pane)
                             && glazed_at(h + 2, config, pane)
+                            && editor.in_bounds(c.x + nx, c.z + nz)
+                            && (!brick_sills || intact_sill(editor, config, c, y))
                             && !editor.block_exists_absolute(c.x + nx, y, c.z + nz)
                             && !editor.in_street_clearance(c.x + nx, y, c.z + nz)
                     });
                     if clear {
                         for c in bay.clone().flatten() {
+                            if brick_sills {
+                                // The slab is the trim. A second, full course
+                                // behind it makes short windows look squat.
+                                editor.set_block_absolute(
+                                    config.wall_block,
+                                    c.x,
+                                    y,
+                                    c.z,
+                                    Some(&[config.trim_block]),
+                                    None,
+                                );
+                            }
                             editor.set_block_with_properties_absolute(
                                 sill.clone(),
                                 c.x + nx,
@@ -17730,10 +17793,26 @@ fn generate_window_frames(
             } else {
                 config.start_y_offset + 2
             };
-            for h in from..=top_h {
-                if glazed_at(h, config, beside) && !(door_column && config.entrance_row(h)) {
-                    place(editor, &shutter_block, h);
+            // Hang the whole leaf or none. A driveway can reserve the
+            // bottom rows of a tall window and leave just the top hinge.
+            let mut bottom = from;
+            for h in from..=top_h + 1 {
+                if h <= top_h && glazed_at(h, config, beside) {
+                    continue;
                 }
+                if bottom < h
+                    && !(door_column && config.entrance_row(bottom))
+                    && (bottom..h).all(|row| {
+                        let y = row + config.abs_terrain_offset;
+                        !editor.in_street_clearance(lx, y, lz)
+                            && !editor.block_exists_absolute(lx, y, lz)
+                    })
+                {
+                    for row in bottom..h {
+                        place(editor, &shutter_block, row);
+                    }
+                }
+                bottom = h + 1;
             }
         }
     }
@@ -23433,27 +23512,6 @@ fn generate_building_roof(
 
     let trim = RoofTrim {
         gable_block: (!is_glass_wall(config.wall_block)).then_some(config.wall_block),
-        rake_stair: if category == BuildingCategory::House
-            && style.roof_type == RoofType::Gabled
-            && !outline_turned
-            && !glazed
-            && !modeled_part_roof
-            && config.condition == BuildingCondition::Normal
-            // Broad roofs already have a deep eave and may carry a soffit.
-            && (6.0..WIDE_ROOF_SPAN).contains(&kit.span)
-        {
-            match config.materials {
-                MaterialRegion::Nordic
-                | MaterialRegion::NorthAmerica
-                | MaterialRegion::Canada
-                | MaterialRegion::BritishIsles
-                | MaterialRegion::Australasia => Some(SMOOTH_QUARTZ_STAIRS),
-                MaterialRegion::Japan | MaterialRegion::Central => Some(DARK_OAK_STAIRS),
-                _ => None,
-            }
-        } else {
-            None
-        },
         window_block: (!windowless).then_some(config.window_block),
         window_phase: Some(config.window_phase),
         gable_bays: (style.roof_type != RoofType::Flat
@@ -25040,8 +25098,6 @@ struct RoofTrim {
     hollow: bool,
     /// Under the soffit rule, the gable overhang gets one too.
     verge_soffit: bool,
-    /// Painted or timber bargeboard along the outside edge of a gable.
-    rake_stair: Option<Block>,
     /// Rise the storeys mapped in the roof need, where no tag sets it.
     attic: Option<i32>,
 }
@@ -26192,13 +26248,7 @@ fn place_rake_trim(
     config: &RoofConfig,
     outside: &dyn Fn(i32, i32) -> Option<i32>,
 ) -> Vec<((i32, i32), (i32, i32))> {
-    let stair_mat = config
-        .trim
-        .rake_stair
-        // A capped ridge has no trim across the flat. A contrast on
-        // the two slopes alone would leave a gap in the middle.
-        .filter(|_| tops.values().all(|&(_, cap)| cap != RoofCap::Full))
-        .unwrap_or_else(|| get_stair_block_for_material(config.roof_block));
+    let stair_mat = get_stair_block_for_material(config.roof_block);
     let slab = roof_slab_for_stair(stair_mat);
     let abs = config.abs_terrain_offset;
     let mut trims: Vec<((i32, i32), (i32, i32))> = Vec::new();
@@ -28971,9 +29021,6 @@ fn generate_roof(
     }
     // An off-centre ridge on a single wing of a clean outline, the long slope to the rear.
     let clean = clean_outline(&element.nodes, scale_factor);
-    if !clean || wings.is_some() || !holes.is_empty() {
-        config.trim.rake_stair = None;
-    }
     if roof_type == RoofType::Gabled
         && wings.is_none()
         && clean
@@ -37090,6 +37137,14 @@ mod style_tests {
             Some(COPPER_ROOF)
         );
         assert_eq!(roof(&[], Some(TILE_RED), 1), None);
+        for colour in ["#B22222", "#43b3ae", "white", "black"] {
+            let sheet = tags(&[("roof:material", "metal"), ("roof:colour", colour)]);
+            assert_eq!(
+                tagged_roof_block(&sheet, false, None, &mut element_rng(1)),
+                tagged_roof_block(&sheet, true, None, &mut element_rng(1)),
+                "{colour}"
+            );
+        }
         // A vivid orange tag is still clay tile; painted metal follows its colour.
         let b = roof(&[("roof:colour", "#E96B39")], None, 1).unwrap();
         assert!(TILE_FAMILIES.contains(&b), "{}", b.name());
@@ -37381,6 +37436,38 @@ mod style_tests {
         );
         let beige = tag_map(&[("building:colour", "#bbab94")]);
         assert_eq!(facade_tone_for_material("glass", &beige, &mut rng), None);
+    }
+
+    #[test]
+    fn tile_and_vinyl_cladding_keep_the_mapped_finish() {
+        use crate::element_processing::building_test_support::rect_way;
+        for seed in 0..12 {
+            let wall = |material, colour| {
+                let mut tags = vec![("building:material", material)];
+                if let Some(value) = colour {
+                    tags.push(("building:colour", value));
+                }
+                let way = rect_way(3, 0, 0, 12, 12, &tags);
+                determine_wall_block_from_tags(
+                    &way,
+                    BuildingCategory::Residential,
+                    &mut element_rng(seed),
+                )
+            };
+            // Blue and green glazed tiles along the waterfront.
+            assert_eq!(wall("tiles", Some("blue")), Some(LIGHT_BLUE_TERRACOTTA));
+            assert_eq!(wall("tile", Some("green")), Some(LIME_TERRACOTTA));
+            assert_eq!(wall("tiles", Some("white")), Some(QUARTZ_BLOCK));
+            assert_eq!(wall("ceramic_tiles", Some("#8f3d2f")), Some(RED_TERRACOTTA));
+            for material in ["vinyl", "vinyl_siding"] {
+                assert_eq!(wall(material, Some("black")), Some(BLACK_CONCRETE));
+            }
+            for material in ["tiles", "vinyl"] {
+                let unpainted = get_wall_block_for_material(material, &mut element_rng(seed));
+                assert_eq!(wall(material, None), unpainted);
+                assert_eq!(wall(material, Some("unknown")), unpainted);
+            }
+        }
     }
 
     #[test]
@@ -40100,7 +40187,7 @@ mod facade_integration_tests {
     }
 
     #[test]
-    fn paired_house_windows_and_compact_gable_trim() {
+    fn paired_house_windows_and_a_matching_gable_edge() {
         use crate::coordinate_system::geographic::LLBBox;
         use crate::element_processing::building_test_support::test_editor_at;
         let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
@@ -40139,10 +40226,13 @@ mod facade_integration_tests {
                 }
             }
         }
-        // Paint just the projecting course, continuously across the ridge.
+        // Carry the slate right to the outer edge, including the ridge.
         for z in 20..=27 {
             let y = if (22..=25).contains(&z) { 10 } else { 9 };
-            assert_eq!(editor.get_block_absolute(9, y, z), Some(SMOOTH_QUARTZ_SLAB));
+            assert_eq!(
+                editor.get_block_absolute(9, y, z),
+                Some(DEEPSLATE_TILE_SLAB)
+            );
             assert_eq!(
                 editor.get_block_absolute(10, y, z),
                 Some(DEEPSLATE_TILE_SLAB)
@@ -44145,6 +44235,89 @@ mod facade_integration_tests {
                 "{banded} of six {levels}-storey retail boxes carry a top band"
             );
         }
+    }
+
+    #[test]
+    fn a_brick_sill_needs_room_across_the_whole_opening() {
+        use crate::coordinate_system::geographic::LLBBox;
+        use crate::element_processing::building_test_support::test_editor_at;
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 69, 18);
+        let footprints = bitmap_with_rect(&xz, 10, 20, 45, 36);
+        let site = || LLBBox::new(52.37, 4.88, 52.38, 4.89).unwrap();
+        let way = rect_way(
+            900,
+            10,
+            20,
+            45,
+            36,
+            &[
+                ("building", "yes"),
+                ("building:levels", "4"),
+                ("building:material", "brick"),
+                ("start_date", "1885"),
+                ("roof:shape", "flat"),
+            ],
+        );
+        let mut clear = test_editor_at(&xz, site());
+        run_building(&mut clear, &way, &road, &footprints);
+        let (x, y) = (12, 8);
+        let slab = clear.get_block_absolute(x, y, 19).unwrap();
+        assert!(slab.name().ends_with("_slab"));
+        for col in [x, x + 1] {
+            assert_eq!(clear.get_block_absolute(col, y, 19), Some(slab));
+            assert_eq!(clear.get_block_absolute(col, y, 20), Some(BRICK));
+        }
+
+        // If the left side is taken, keep the flush trim under both panes.
+        let mut blocked = test_editor_at(&xz, site());
+        blocked.set_block_absolute(GOLD_BLOCK, x, y, 19, None, None);
+        run_building(&mut blocked, &way, &road, &footprints);
+        assert_eq!(blocked.get_block_absolute(x, y, 19), Some(GOLD_BLOCK));
+        assert_eq!(blocked.get_block_absolute(x + 1, y, 19), None);
+        let lintel = blocked.get_block_absolute(x, y, 20).unwrap();
+        assert_ne!(lintel, BRICK);
+        assert_eq!(blocked.get_block_absolute(x + 1, y, 20), Some(lintel));
+    }
+
+    #[test]
+    fn shutters_do_not_leave_fragments_over_an_obstruction() {
+        use crate::element_processing::building_test_support::test_editor_at;
+        let xz = XZBBox::rect_from_xz_lengths(70.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 69, 18);
+        let footprints = bitmap_with_rect(&xz, 10, 20, 45, 36);
+        let way = rect_way(
+            900,
+            10,
+            20,
+            45,
+            36,
+            &[
+                ("building", "yes"),
+                ("building:levels", "4"),
+                ("building:material", "brick"),
+                ("start_date", "1900"),
+                ("roof:shape", "flat"),
+                (crate::building_values::WINDOW_SURROUND, "shutters"),
+            ],
+        );
+        let mut clear = test_editor_at(&xz, paris());
+        run_building(&mut clear, &way, &road, &footprints);
+        let leaf = |editor: &WorldEditor, x, y| {
+            editor
+                .get_block_absolute(x, y, 19)
+                .is_some_and(|b| b.name().ends_with("_trapdoor") && b != IRON_TRAPDOOR)
+        };
+        let (x, y) = (11..45)
+            .flat_map(|x| (6..14).map(move |y| (x, y)))
+            .find(|&(x, y)| leaf(&clear, x, y) && leaf(&clear, x, y + 1))
+            .expect("a full shutter on the upper floor");
+        let mut blocked = test_editor_at(&xz, paris());
+        blocked.set_block_absolute(GOLD_BLOCK, x, y, 19, None, None);
+        run_building(&mut blocked, &way, &road, &footprints);
+        assert_eq!(blocked.get_block_absolute(x, y, 19), Some(GOLD_BLOCK));
+        assert!(!leaf(&blocked, x, y + 1));
+        assert!((11..45).any(|other| other != x && leaf(&blocked, other, y + 1)));
     }
 
     #[test]

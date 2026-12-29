@@ -825,7 +825,10 @@ impl SplitOsmData {
         let mut ways = Vec::with_capacity(count("way"));
         let mut relations = Vec::with_capacity(count("relation"));
         let mut others = Vec::new();
-        for element in osm_data.elements {
+        for mut element in osm_data.elements {
+            if element.r#type != "node" {
+                normalize_facade_colour(&mut element);
+            }
             match element.r#type.as_str() {
                 "node" => nodes.push(element),
                 "way" => ways.push(element),
@@ -838,6 +841,28 @@ impl SplitOsmData {
             ways,
             relations,
             others,
+        }
+    }
+}
+
+// Resolve the older counterpart of building:facade:material before parts
+// inherit the outline's fabric, so a part's own finish still wins.
+fn normalize_facade_colour(element: &mut OsmElement) {
+    let Some(tags) = &mut element.tags else {
+        return;
+    };
+    if !tags.contains_key("building:facade:colour")
+        || tags.contains_key("building:colour")
+        || tags.contains_key("colour")
+    {
+        return;
+    }
+    if tags.contains_key("building")
+        || tags.contains_key("building:part")
+        || tags.get("type").is_some_and(|kind| kind == "building")
+    {
+        if let Some(colour) = tags.remove("building:facade:colour") {
+            tags.insert("building:colour".to_string(), colour);
         }
     }
 }
@@ -5135,10 +5160,10 @@ mod outline_suppression_tests {
     // outline of two building relations gives to the parts of both.
     #[test]
     fn parts_take_material_and_colour_from_wherever_they_are_mapped() {
-        let relations = [
+        let mut relations = [
             relation_el(
                 1,
-                &[("type", "building"), ("building:colour", "white")],
+                &[("type", "building"), ("building:facade:colour", "white")],
                 vec![member("way", 20, "outline"), member("way", 10, "part")],
             ),
             relation_el(
@@ -5147,6 +5172,7 @@ mod outline_suppression_tests {
                 vec![member("way", 20, "outline"), member("way", 11, "part")],
             ),
         ];
+        normalize_facade_colour(&mut relations[0]);
         let outline = with_tag(
             tagged(square_way(20, 200, 0.001).0, "building", "church"),
             "building:material",
@@ -6282,6 +6308,30 @@ mod osm_xml_tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("way {id} is kept"))
+    }
+
+    #[test]
+    fn facade_colours_follow_the_same_inheritance_as_materials() {
+        let xml = PARTS_AND_OUTLINES
+            .replace(
+                r#"<tag k="building" v="cathedral"/>"#,
+                r#"<tag k="building" v="cathedral"/><tag k="building:facade:colour" v="sandybrown"/>"#,
+            )
+            .replace(
+                r#"<tag k="building:part" v="tower"/>"#,
+                r#"<tag k="building:part" v="tower"/><tag k="building:facade:colour" v="grey"/>"#,
+            );
+        let elements = parse_local(&xml);
+        assert_eq!(way_tags(&elements, 200)["building:colour"], "sandybrown");
+        assert_eq!(way_tags(&elements, 201)["building:colour"], "grey");
+        let own = xml.replace(
+            r#"<tag k="building" v="cathedral"/>"#,
+            r#"<tag k="building" v="cathedral"/><tag k="building:colour" v="white"/>"#,
+        );
+        assert_eq!(
+            way_tags(&parse_local(&own), 200)["building:colour"],
+            "white"
+        );
     }
 
     #[test]
