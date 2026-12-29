@@ -4468,32 +4468,112 @@ pub fn generate_aeroway(
     }
 }
 
-/// Default helipad radius (metres) for node helipads without geometry.
-pub(crate) const HELIPAD_NODE_RADIUS_M: f64 = 8.0;
-/// Ring diameter as a fraction of the pad's equivalent-area radius.
+/// A pad without an outline gets an eight metre radius.
+pub(crate) fn helipad_node_radius(scale: f64) -> i32 {
+    ((8.0 * scale).round() as i32).max(4)
+}
+
+/// Every tile touching the pad must be able to check the whole surface.
+pub(super) const MAX_ROOF_PAD_RADIUS: i32 = crate::tile::TILE_EDITOR_HALO / 2;
+/// Ring radius as a fraction of the pad's equivalent-area radius.
 const HELIPAD_RING_FRACTION: f64 = 0.85;
 
-/// Helipad surface: light-gray pad, white ring + "H", sometimes a parked helicopter.
+/// The largest continuous circle around the mark's centre that fits inside
+/// the mapped pad. A rotated square can clip an equivalent-area circle.
+fn roof_ring(cells: &[(i32, i32)], cx: i32, cz: i32, radius: f64) -> Option<f64> {
+    let reach = MAX_ROOF_PAD_RADIUS;
+    if cells
+        .iter()
+        .any(|&(x, z)| x.abs_diff(cx) > reach as u32 || z.abs_diff(cz) > reach as u32)
+    {
+        return None;
+    }
+    let area: fnv::FnvHashSet<_> = cells.iter().copied().collect();
+    let limit = radius.ceil() as i32;
+    let mut r2 = radius * radius;
+    for dz in -limit..=limit {
+        for dx in -limit..=limit {
+            let d2 = (dx * dx + dz * dz) as f64;
+            if d2 < r2 && !area.contains(&(cx + dx, cz + dz)) {
+                r2 = d2;
+            }
+        }
+    }
+    // Leave clear space between the H and the ring.
+    (r2 >= 25.0).then(|| r2.sqrt())
+}
+
+/// Roof pads are flush paint. Leave the entire site as drawn if any part
+/// lies across a setback, a parapet, equipment or a different surface.
+fn paint_roof_pad(
+    editor: &mut WorldEditor,
+    cells: &[(i32, i32)],
+    (cx, cz): (i32, i32),
+    (y, cover): (i32, Block),
+    radius: f64,
+) {
+    let Some(r) = roof_ring(cells, cx, cz, radius) else {
+        return;
+    };
+    if !cells.iter().all(|&(x, z)| {
+        y >= editor.get_ground_level(x, z) + 3
+            && editor.get_block_absolute(x, y, z) == Some(cover)
+            && editor.highest_block_between(x, z, y, crate::world_editor::world_max_y()) == Some(y)
+    }) {
+        return;
+    }
+    let bar = (0.36 * r).round() as i32;
+    let height = (0.54 * r) as i32;
+    let stroke = (r / 14.0) as i32;
+    // A later panel or overlapping pad must see no bare membrane here,
+    // even when the roof itself was gray, white or yellow concrete.
+    let paint = |color, alternate| if color == cover { alternate } else { color };
+    for &(x, z) in cells {
+        let (dx, dz) = ((x - cx).abs(), (z - cz).abs());
+        let dist = ((dx * dx + dz * dz) as f64).sqrt();
+        let block = if (dx - bar).abs() <= stroke && dz <= height || dz <= stroke && dx <= bar {
+            paint(WHITE_CONCRETE, QUARTZ_BLOCK)
+        } else if dist >= r - (r * 0.10).max(1.2) && dist < r {
+            paint(YELLOW_CONCRETE, YELLOW_TERRACOTTA)
+        } else {
+            paint(GRAY_CONCRETE, SMOOTH_BASALT)
+        };
+        editor.set_block_absolute(block, x, y, z, Some(&[cover]), None);
+    }
+}
+
+/// Rooftop markings or a light-gray ground pad, sometimes with a parked helicopter.
 fn paint_helipad(
     editor: &mut WorldEditor,
     cells: &[(i32, i32)],
     cx: i32,
     cz: i32,
     building_footprints: &CoordinateBitmap,
+    location: Option<&str>,
+    site: Option<(i32, i32)>,
 ) {
     if cells.is_empty() {
         return;
     }
-    // Mostly-rooftop pads are left to the building module.
+    let r = ((cells.len() as f64) / std::f64::consts::PI).sqrt();
+    let ring_r = (r * HELIPAD_RING_FRACTION).max(2.5);
     let covered = cells
         .iter()
         .filter(|&&(x, z)| building_footprints.contains(x, z))
         .count();
-    if covered * 2 > cells.len() {
+    let roof = site
+        .filter(|_| matches!(location, None | Some("roof" | "rooftop")))
+        .and_then(|(x, z)| Some(((x, z), editor.mapped_roofs.surface(x, z)?)));
+    if let Some((center, surface)) = roof {
+        if covered == cells.len() {
+            paint_roof_pad(editor, cells, center, surface, ring_r);
+        }
         return;
     }
-    let r = ((cells.len() as f64) / std::f64::consts::PI).sqrt();
-    let ring_r = (r * HELIPAD_RING_FRACTION).max(2.5);
+    // A missing or clipped roof is no reason to paint the street.
+    if covered * 2 > cells.len() || matches!(location, Some("roof" | "rooftop")) {
+        return;
+    }
     let bar_half_h = ((r * 0.45) as i32).clamp(2, 6);
     let bar_half_w = ((r * 0.30) as i32).clamp(1, 4);
 
@@ -4667,12 +4747,17 @@ fn generate_helipad_way(
     args: &Args,
     building_footprints: &CoordinateBitmap,
 ) {
+    let location = way.tags.get("location").map(String::as_str);
+    let site = super::rooftops::mapped_center(way);
+    if site.is_none() && matches!(location, Some("roof" | "rooftop")) {
+        return;
+    }
     let outline: Vec<(i32, i32)> = way.nodes.iter().map(|n| (n.x, n.z)).collect();
     let cells = flood_fill_area(&outline, None);
     if cells.is_empty() {
         // Open or degenerate geometry: fall back to a disc at the first node.
         if let Some(n) = way.nodes.first() {
-            paint_helipad_disc(editor, n.x, n.z, args, building_footprints);
+            paint_helipad_disc(editor, n.x, n.z, args, building_footprints, location);
         }
         return;
     }
@@ -4695,7 +4780,7 @@ fn generate_helipad_way(
             })
             .unwrap()
     };
-    paint_helipad(editor, &cells, cx, cz, building_footprints);
+    paint_helipad(editor, &cells, cx, cz, building_footprints, location, site);
 }
 
 /// Renders an `aeroway=helipad` node as a default-size disc pad.
@@ -4705,7 +4790,14 @@ pub fn generate_helipad_node(
     args: &Args,
     building_footprints: &CoordinateBitmap,
 ) {
-    paint_helipad_disc(editor, node.x, node.z, args, building_footprints);
+    paint_helipad_disc(
+        editor,
+        node.x,
+        node.z,
+        args,
+        building_footprints,
+        node.tags.get("location").map(String::as_str),
+    );
 }
 
 fn paint_helipad_disc(
@@ -4714,8 +4806,9 @@ fn paint_helipad_disc(
     cz: i32,
     args: &Args,
     building_footprints: &CoordinateBitmap,
+    location: Option<&str>,
 ) {
-    let radius = ((HELIPAD_NODE_RADIUS_M * args.scale).round() as i32).max(4);
+    let radius = helipad_node_radius(args.scale);
     let mut cells = Vec::new();
     for dx in -radius..=radius {
         for dz in -radius..=radius {
@@ -4724,7 +4817,15 @@ fn paint_helipad_disc(
             }
         }
     }
-    paint_helipad(editor, &cells, cx, cz, building_footprints);
+    paint_helipad(
+        editor,
+        &cells,
+        cx,
+        cz,
+        building_footprints,
+        location,
+        Some((cx, cz)),
+    );
 }
 
 /// Returns the half-width (block_range) for a highway type.
@@ -7362,6 +7463,80 @@ mod tests {
             &FloodFillCache::new(),
         );
         editor
+    }
+
+    #[test]
+    fn mapped_roof_pad_is_flush_and_requires_one_complete_free_deck() {
+        use crate::element_processing::rooftops::{MappedRoofs, RoofMembrane};
+
+        let xz = XZBBox::rect_from_xz_lengths(400.0, 100.0).unwrap();
+        let mut args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
+        args.scale = 1.0;
+        // A node without location is common on high-rise blocks.
+        let node = ProcessedNode {
+            id: 1,
+            x: 150,
+            z: 50,
+            tags: [("aeroway".into(), "helipad".into())].into(),
+        };
+        let requests = MappedRoofs::collect(&[ProcessedElement::Node(node.clone())]);
+        let cells: Vec<_> = (140..=160)
+            .flat_map(|x| (40..=60).map(move |z| (x, z)))
+            .collect();
+        assert!(requests.has_helipad(&cells));
+        for (cover, obstruction) in [
+            (SMOOTH_STONE, None),
+            (GRAY_CONCRETE, None),
+            (WHITE_CONCRETE, None),
+            (YELLOW_CONCRETE, None),
+            (SMOOTH_STONE, Some((10, GLASS))),
+            (SMOOTH_STONE, Some((11, IRON_BARS))),
+            (SMOOTH_STONE, Some((16, STONE))),
+        ] {
+            let mut editor = test_editor(&xz);
+            let mut footprints = CoordinateBitmap::new(&xz);
+            editor.mapped_roofs = requests.clone();
+            editor
+                .mapped_roofs
+                .record(&cells, 10, RoofMembrane::uniform(cover));
+            for &(x, z) in &cells {
+                footprints.set(x, z);
+                editor.set_block_absolute(cover, x, 10, z, None, None);
+            }
+            if let Some((y, b)) = obstruction {
+                editor.set_block_absolute(b, 156, y, 50, None, Some(&[]));
+            }
+            generate_helipad_node(&mut editor, &node, &args, &footprints);
+            let at = |x, z| editor.get_block_absolute(x, 10, z);
+            if let Some((y, b)) = obstruction {
+                assert_eq!(editor.get_block_absolute(156, y, 50), Some(b));
+                assert_eq!(at(150, 50), Some(SMOOTH_STONE));
+                assert_eq!(at(144, 50), Some(SMOOTH_STONE));
+            } else if cover == SMOOTH_STONE {
+                assert_eq!(at(150, 50), Some(WHITE_CONCRETE));
+                assert_eq!(at(152, 53), Some(WHITE_CONCRETE));
+                assert_eq!(at(156, 50), Some(YELLOW_CONCRETE));
+                assert_eq!(at(154, 50), Some(GRAY_CONCRETE));
+                assert_eq!(at(159, 50), Some(SMOOTH_STONE));
+                assert!(editor.highest_block_between(150, 50, 11, 60).is_none());
+            } else {
+                for x in 142..=158 {
+                    assert_ne!(at(x, 50), Some(cover));
+                }
+            }
+            assert!(!editor.block_exists_absolute(150, 0, 50));
+        }
+    }
+
+    #[test]
+    fn a_missing_roof_never_turns_a_helipad_into_ground_pavement() {
+        let way = ring_aeroway(&[("aeroway", "helipad"), ("location", "roof")]);
+        assert!(!draw_aeroway(&way).block_exists_absolute(150, 0, 50));
+        let ground = ring_aeroway(&[("aeroway", "helipad"), ("location", "surface")]);
+        assert_eq!(
+            draw_aeroway(&ground).get_block_absolute(150, 0, 50),
+            Some(WHITE_CONCRETE)
+        );
     }
 
     #[test]

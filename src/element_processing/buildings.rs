@@ -22806,6 +22806,14 @@ pub fn generate_buildings(
         config.condition,
         BuildingCondition::Construction | BuildingCondition::Ruined
     );
+    // Flat surfaces also include the plain lids on parts that skip the roof pass.
+    if !skip_roof
+        && (!style.generate_roof || style.roof_type == RoofType::Flat)
+        && !element.tags.get("parking").is_some_and(|v| v == "rooftop")
+    {
+        let y = config.start_y_offset + config.building_height + config.abs_terrain_offset + 1;
+        editor.mapped_roofs.record(&roof_area, y, roof_cover);
+    }
     if style.generate_roof && !skip_roof {
         // Terraced fabric prefers its ridge parallel to the fronting street.
         // Its front is the outline's: stepped walls choose none of their own.
@@ -23078,6 +23086,8 @@ pub fn generate_buildings(
                 .copied()
                 .filter(|&(x, z)| dist.get(x, z) >= plan.inset)
                 .collect();
+            let y = config.start_y_offset + plan.full_height + config.abs_terrain_offset + 1;
+            editor.mapped_roofs.record(&tower_cells, y, roof_cover);
             fit_out_flat_roof(
                 editor,
                 element,
@@ -23435,11 +23445,14 @@ fn plant_flat_roof(
         return;
     };
     let brief = rooftop_brief(element, config, category, kit, scale_factor);
+    editor
+        .mapped_roofs
+        .reserve_helipads(&mut deck, scale_factor);
     if terrace {
         rooftops::fit_out_terrace(editor, &mut deck, &brief);
         return;
     }
-    if category == BuildingCategory::Hospital {
+    if category == BuildingCategory::Hospital && !editor.mapped_roofs.has_helipad(cells) {
         // Clear of the helipad laid on the middle of the roof afterwards.
         let bounds = BuildingBounds::from_nodes(&element.nodes);
         let (cx, cz) = (
@@ -23883,7 +23896,10 @@ fn generate_building_roof(
     }
 
     // Hospital helipad on the flat roof
-    if category == BuildingCategory::Hospital && style.roof_type == RoofType::Flat {
+    if category == BuildingCategory::Hospital
+        && style.roof_type == RoofType::Flat
+        && !editor.mapped_roofs.has_helipad(roof_area)
+    {
         generate_hospital_helipad(editor, element, roof_area, config);
     }
 
@@ -26137,6 +26153,21 @@ fn place_roof_surface(
         }
         editor.set_block_with_properties_absolute(block, x, y + abs, z, None, rule);
         tops.insert((x, z), (y, cap));
+    }
+    if !glazed {
+        editor
+            .mapped_roofs
+            .record_solar_caps(config.min_x, config.max_x, |x, z| {
+                let &(y, RoofCap::Full) = tops.get(&(x, z))? else {
+                    return None;
+                };
+                let block = if sheet_cells.contains(&(x, z)) {
+                    SMOOTH_STONE
+                } else {
+                    slab_full
+                };
+                Some((y + abs, block))
+            });
     }
     tops
 }
@@ -45349,6 +45380,51 @@ mod roof_geometry_tests {
         config.roof_block = BRICK;
         config.building_height = 40;
         config
+    }
+
+    #[test]
+    fn a_capped_pitch_only_accepts_arrays_entirely_on_its_level_top() {
+        use crate::element_processing::building_test_support::rect_way;
+        use crate::element_processing::rooftops::MappedRoofs;
+        use crate::osm_parser::ProcessedElement;
+
+        let area = XZBBox::rect_from_xz_lengths(24.0, 24.0).unwrap();
+        let mut editor = test_editor(&area);
+        let solar = &[
+            ("power", "generator"),
+            ("generator:source", "solar"),
+            ("location", "roof"),
+        ];
+        let pad = &[("aeroway", "helipad"), ("location", "roof")];
+        editor.mapped_roofs = MappedRoofs::collect(&[
+            ProcessedElement::Way(rect_way(1, 3, 3, 9, 9, solar)),
+            ProcessedElement::Way(rect_way(2, 0, 0, 12, 12, solar)),
+            ProcessedElement::Way(rect_way(3, 3, 3, 9, 9, pad)),
+        ]);
+        let cells = rect_cells(13, 13);
+        let mut config = roof_config(&cells);
+        config.abs_terrain_offset = 4;
+        let levels: RoofLevels = cells
+            .iter()
+            .map(|&(x, z)| {
+                let rise = x.min(z).min(12 - x).min(12 - z).min(2);
+                ((x, z), 2 * (BASE + rise) + 1)
+            })
+            .collect();
+        place_roof_surface(
+            &mut editor,
+            &cells,
+            &levels,
+            &config,
+            PitchMode::Stairs,
+            &|_, _| None,
+            true,
+        );
+        let (y, block) = editor.mapped_roofs.solar_surface(1).unwrap();
+        assert_eq!(y, BASE + 2 + config.abs_terrain_offset);
+        assert_eq!(editor.get_block_absolute(6, y, 6), Some(block));
+        assert_eq!(editor.mapped_roofs.solar_surface(2), None);
+        assert_eq!(editor.mapped_roofs.surface(6, 6), None);
     }
 
     #[test]

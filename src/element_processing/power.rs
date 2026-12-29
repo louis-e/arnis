@@ -10,7 +10,8 @@ use crate::bresenham::bresenham_line;
 use crate::element_processing::bridges::BridgeSurfaceMap;
 use crate::floodfill_cache::{CoordinateBitmap, FloodFillCache};
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
-use crate::world_editor::WorldEditor;
+use crate::world_editor::{min_y, world_max_y, WorldEditor};
+use itertools::Itertools;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -140,6 +141,76 @@ fn generate_generator(
 /// Minimum filled cells before a solar way is rendered as a panel farm.
 const SOLAR_FARM_MIN_CELLS: usize = 60;
 
+fn on_roof(tags: &HashMap<String, String>) -> bool {
+    matches!(
+        tags.get("location").map(String::as_str),
+        Some("roof" | "rooftop")
+    )
+}
+
+/// Shared by the roof index and the power pass. Exclude solar thermal collectors.
+pub(crate) fn rooftop_solar(tags: &HashMap<String, String>) -> bool {
+    tags.get("power").is_some_and(|p| p == "generator")
+        && tags.get("generator:source").is_some_and(|s| s == "solar")
+        && on_roof(tags)
+        && tags
+            .get("generator:method")
+            .is_none_or(|m| m == "photovoltaic")
+        && !tags.contains_key("generator:output:heat")
+}
+
+/// Fit short rows to the mapped area, using passive slabs rather than adding
+/// hundreds of ticking daylight detectors to a single roof.
+fn place_rooftop_solar(
+    editor: &mut WorldEditor,
+    way: &ProcessedWay,
+    footprints: &CoordinateBitmap,
+    cells: &[(i32, i32)],
+    (y, membrane): (i32, Block),
+) {
+    let ceiling = world_max_y();
+    if cells.is_empty() || y < min_y() || y >= ceiling {
+        return;
+    }
+
+    let (x0, x1) = cells.iter().map(|p| p.0).minmax().into_option().unwrap();
+    let (z0, z1) = cells.iter().map(|p| p.1).minmax().into_option().unwrap();
+    let (dx, dz) = (
+        u64::from(x1.abs_diff(x0)) + 1,
+        u64::from(z1.abs_diff(z0)) + 1,
+    );
+    let (width, depth) = (dx.max(dz), dx.min(dz));
+    // Break runs after eight slabs and space the rows evenly with maintenance
+    // gaps. At 1:1, cap the layout at one slab per mapped module. Clipping and
+    // obstructions leave holes rather than moving panels outside the array.
+    let modules = way
+        .tags
+        .get("generator:solar:modules")
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&n| n > 0)
+        .map_or(u64::MAX, |n| {
+            (f64::from(n) * editor.scale().max(1.0).powi(2)).round() as u64
+        });
+    let columns = width - width / 9;
+    let rows = (depth - depth / 3).min(modules.div_ceil(columns));
+    let row_at = |v| (v * rows + depth / 2) / depth;
+
+    for &(x, z) in cells {
+        let (u, v) = (u64::from(x.abs_diff(x0)), u64::from(z.abs_diff(z0)));
+        let (u, v) = if dx >= dz { (u, v) } else { (v, u) };
+        let row = row_at(v);
+        if u % 9 == 8 || row == row_at(v + 1) || row * columns + (u - u / 9) >= modules {
+            continue;
+        }
+        if footprints.contains(x, z)
+            && editor.get_block_absolute(x, y, z) == Some(membrane)
+            && editor.highest_block_between(x, z, y + 1, ceiling).is_none()
+        {
+            editor.set_block_absolute(POLISHED_BLACKSTONE_SLAB, x, y + 1, z, None, None);
+        }
+    }
+}
+
 /// Solar farm: panel rows along the longer axis with gravel paths; rooftop cells are skipped.
 fn generate_solar_farm(
     editor: &mut WorldEditor,
@@ -148,8 +219,15 @@ fn generate_solar_farm(
     flood_fill_cache: &FloodFillCache,
     timeout: Option<&Duration>,
 ) {
-    // Roof-mounted arrays are the building module's job.
-    if way.tags.get("location").map(String::as_str) == Some("roof") {
+    if on_roof(&way.tags) {
+        // Never fall back to a ground farm if the roof is absent or pitched.
+        if !rooftop_solar(&way.tags) {
+            return;
+        }
+        if let Some(roof) = editor.mapped_roofs.solar_surface(way.id) {
+            let cells = flood_fill_cache.get_or_compute(way, timeout);
+            place_rooftop_solar(editor, way, building_footprints, &cells, roof);
+        }
         return;
     }
     let cells = flood_fill_cache.get_or_compute(way, timeout);
@@ -763,6 +841,143 @@ fn generate_power_line(editor: &mut WorldEditor, way: &ProcessedWay, bridges: &B
                 editor.set_block_absolute(chain_block, x, y, z, None, None);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod solar_tests {
+    use super::*;
+    use crate::coordinate_system::cartesian::XZBBox;
+    use crate::element_processing::building_test_support::{
+        bitmap_with_rect, count_blocks, rect_way, test_editor,
+    };
+    use crate::element_processing::rooftops::{mapped_center, MappedRoofs, RoofMembrane};
+
+    const ARRAY: &[(&str, &str)] = &[
+        ("power", "generator"),
+        ("generator:source", "solar"),
+        ("location", "roof"),
+    ];
+
+    fn generate(
+        editor: &mut WorldEditor,
+        way: ProcessedWay,
+        footprints: &CoordinateBitmap,
+        deck: bool,
+    ) {
+        let center = mapped_center(&way).unwrap();
+        let element = ProcessedElement::Way(way);
+        editor.mapped_roofs = MappedRoofs::collect(std::slice::from_ref(&element));
+        if deck {
+            editor
+                .mapped_roofs
+                .record(&[center], 8, RoofMembrane::uniform(STONE));
+        }
+        generate_power(
+            editor,
+            &element,
+            footprints,
+            &FloodFillCache::new(),
+            &BridgeSurfaceMap::empty(),
+            None,
+        );
+    }
+
+    // Swindon supermarket, way 1278117709. The mapped area has room for
+    // 216 modules with maintenance gaps in both directions.
+    #[test]
+    fn mapped_rows_honor_the_count_and_rotate_with_the_footprint() {
+        let bounds = XZBBox::rect_from_xz_lengths(48.0, 48.0).unwrap();
+        let footprints = bitmap_with_rect(&bounds, 6, 6, 42, 42);
+        for (x1, z1) in [(37, 25), (25, 37)] {
+            let mut editor = test_editor(&bounds);
+            for x in 6..=42 {
+                for z in 6..=42 {
+                    editor.set_block_absolute(STONE, x, 8, z, None, None);
+                }
+            }
+            let mut way = rect_way(1, 10, 10, x1, z1, ARRAY);
+            way.tags
+                .insert("generator:solar:modules".into(), "216".into());
+            generate(&mut editor, way, &footprints, true);
+            let panels = &[POLISHED_BLACKSTONE_SLAB];
+            assert_eq!(count_blocks(&editor, 11..x1, 11..z1, 9, panels), 216);
+            assert_eq!(count_blocks(&editor, 6..43, 6..43, 9, panels), 216);
+            let (xs, zs) = if x1 > z1 {
+                (19..20, 11..z1)
+            } else {
+                (11..x1, 19..20)
+            };
+            assert_eq!(count_blocks(&editor, xs, zs, 9, panels), 0);
+            assert_eq!(
+                count_blocks(&editor, 6..43, 6..43, 9, &[DAYLIGHT_DETECTOR]),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn even_a_small_array_respects_skylights_plant_and_the_deck_boundary() {
+        let bounds = XZBBox::rect_from_xz_lengths(32.0, 32.0).unwrap();
+        let mut editor = test_editor(&bounds);
+        let footprints = bitmap_with_rect(&bounds, 6, 6, 15, 20);
+        for x in 11..=16 {
+            let block = if x == 12 { GLASS } else { STONE };
+            editor.set_block_absolute(block, x, 8, 11, None, None);
+        }
+        editor.set_block_absolute(IRON_BLOCK, 13, 9, 11, None, None);
+        editor.set_block_absolute(STONE, 14, 14, 11, None, None);
+        let way = rect_way(1, 10, 10, 17, 12, ARRAY);
+        generate(&mut editor, way, &footprints, true);
+        for x in 11..=16 {
+            let expected = match x {
+                11 | 15 => Some(POLISHED_BLACKSTONE_SLAB),
+                13 => Some(IRON_BLOCK),
+                _ => None,
+            };
+            assert_eq!(editor.get_block_absolute(x, 9, 11), expected, "x={x}");
+        }
+    }
+
+    #[test]
+    fn malformed_arrays_never_register_a_deck_or_require_a_fill() {
+        let mut open = rect_way(1, -3, -3, 3, 3, ARRAY);
+        open.nodes.pop();
+        let line = rect_way(2, 0, -3, 0, 3, ARRAY);
+        let side = crate::tile::DEFAULT_TILE_SIZE;
+        let huge = rect_way(3, -side, -side, side, side, ARRAY);
+        for way in [open, line, huge] {
+            assert_eq!(mapped_center(&way), None);
+            let id = way.id;
+            let mut roofs = MappedRoofs::collect(&[ProcessedElement::Way(way)]);
+            roofs.record(&[(0, 0)], 8, RoofMembrane::uniform(STONE));
+            assert_eq!(roofs.solar_surface(id), None);
+        }
+    }
+
+    #[test]
+    fn missing_and_thermal_roofs_never_become_ground_farms() {
+        let bounds = XZBBox::rect_from_xz_lengths(32.0, 32.0).unwrap();
+        let mut editor = test_editor(&bounds);
+        let empty = CoordinateBitmap::new_empty();
+        let mut way = rect_way(1, 6, 6, 22, 22, ARRAY);
+        generate(&mut editor, way.clone(), &empty, false);
+        way.tags.insert("location".into(), "rooftop".into());
+        assert!(rooftop_solar(&way.tags));
+        way.tags.insert("generator:method".into(), "thermal".into());
+        assert!(!rooftop_solar(&way.tags));
+        generate(&mut editor, way.clone(), &empty, true);
+        assert_eq!(
+            count_blocks(&editor, 6..23, 6..23, 1, &[DAYLIGHT_DETECTOR]),
+            0
+        );
+        assert_eq!(count_blocks(&editor, 6..23, 6..23, 0, &[GRAVEL]), 0);
+
+        way.tags.remove("location");
+        way.tags.remove("generator:method");
+        generate(&mut editor, way, &empty, false);
+        assert!(count_blocks(&editor, 6..23, 6..23, 1, &[DAYLIGHT_DETECTOR]) > 0);
+        assert!(count_blocks(&editor, 6..23, 6..23, 0, &[GRAVEL]) > 0);
     }
 }
 

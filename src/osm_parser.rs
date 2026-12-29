@@ -4382,6 +4382,14 @@ const PRIORITY_ORDER: [&str; 6] = [
 
 // Function to determine the priority of each element
 pub fn get_priority(element: &ProcessedElement) -> usize {
+    use crate::element_processing::rooftops::{fixture, Fixture};
+    // Fit mapped equipment after building parts and masts. Panel rows can
+    // work around a pad, while a pad needs its entire surface free.
+    match fixture(element) {
+        Some(Fixture::Helipad) => return PRIORITY_ORDER.len() + 2,
+        Some(Fixture::Solar) => return PRIORITY_ORDER.len() + 3,
+        None => {}
+    }
     // Check each tag against the priority order
     for (i, &tag) in PRIORITY_ORDER.iter().enumerate() {
         if element.tags().contains_key(tag) {
@@ -6999,6 +7007,27 @@ mod priority_sort_tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         })
+    }
+
+    #[test]
+    fn rooftop_fixtures_follow_parts_and_masts() {
+        let mut elements = vec![
+            way(
+                1,
+                &[
+                    ("power", "generator"),
+                    ("generator:source", "solar"),
+                    ("location", "roof"),
+                ],
+            ),
+            way(2, &[("aeroway", "helipad")]),
+            way(3, &[("man_made", "mast")]),
+            way(4, &[("building:part", "yes")]),
+            way(5, &[("building", "yes")]),
+        ];
+        sort_by_priority(&mut elements);
+        let order: Vec<_> = elements.iter().map(ProcessedElement::id).collect();
+        assert_eq!(order, vec![5, 4, 3, 2, 1]);
     }
 
     #[test]

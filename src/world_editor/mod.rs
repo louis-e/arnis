@@ -334,6 +334,8 @@ pub struct WorldEditor<'a> {
     kerb_strips: Option<Arc<crate::element_processing::kerb_strips::KerbStrips>>,
     /// The buildings whose walls come down to the ground, which a road's strip stops at.
     wall_footprints: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
+    /// Generated decks at mapped helipad and solar array sites.
+    pub(crate) mapped_roofs: crate::element_processing::rooftops::MappedRoofs,
     /// Columns of crossings, driveways and alleys, where a kerb drops.
     walk_crossings: CoordSet,
     /// The water OSM maps as areas, block for block.
@@ -529,6 +531,7 @@ impl<'a> WorldEditor<'a> {
             junctions: None,
             kerb_strips: None,
             wall_footprints: None,
+            mapped_roofs: Default::default(),
             walk_crossings: CoordSet::default(),
             water_areas: None,
             mapped_trunks: None,
@@ -643,6 +646,7 @@ impl<'a> WorldEditor<'a> {
             junctions: None,
             kerb_strips: None,
             wall_footprints: None,
+            mapped_roofs: Default::default(),
             walk_crossings: CoordSet::default(),
             water_areas: None,
             mapped_trunks: None,
@@ -757,6 +761,7 @@ impl<'a> WorldEditor<'a> {
             junctions: None,
             kerb_strips: None,
             wall_footprints: None,
+            mapped_roofs: Default::default(),
             walk_crossings: CoordSet::default(),
             water_areas: None,
             mapped_trunks: None,
