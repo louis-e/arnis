@@ -1126,6 +1126,13 @@ pub fn is_art_deco(tags: &HashMap<String, String>) -> bool {
     architecture(tags).as_deref() == Some("artdeco")
 }
 
+pub(crate) fn is_romanesque(tags: &HashMap<String, String>) -> bool {
+    matches!(
+        architecture(tags).as_deref(),
+        Some("romanesque" | "neoromanesque" | "romanesquerevival")
+    )
+}
+
 /// Year the building went up, from the first of start_date, construction_date
 /// and year_of_construction that holds one.
 pub fn building_start_year(tags: &HashMap<String, String>) -> Option<i32> {
@@ -2287,6 +2294,17 @@ pub(crate) fn overlap(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
 // Grid cell size (degrees) for the spatial index that buckets nearby outline bboxes.
 const SUPPRESSION_GRID_CELL_DEG: f64 = 0.0005;
 
+/// Roofs and the otherwise untyped parts mapped as open canopies.
+pub(crate) fn open_roof_part(tags: &HashMap<String, String>) -> bool {
+    match tags.get("building:part").map(String::as_str) {
+        Some("roof" | "canopy") => true,
+        Some(kind) if kind == "yes" || tags.contains_key(KIND_TAKEN_TAG) => {
+            tags.get("wall").is_some_and(|wall| wall == "no")
+        }
+        _ => false,
+    }
+}
+
 // A part covers the outline's ground footprint only if it starts at ground level.
 // Elevated parts (min_height / building:min_level > 0) model raised roof/dome volumes
 // that float above the ground (e.g. S3DB churches), so they can't stand in for the outline.
@@ -2420,6 +2438,12 @@ impl Inherited {
             .any(|v| !v.trim().eq_ignore_ascii_case("no") && settled_kind(v).is_none())
             && !types().any(|v| settled_kind(v).is_some_and(|k| !k.is_empty()));
         let mut rest = Vec::new();
+        if matches!(kind.as_deref(), Some("church" | "cathedral" | "chapel")) {
+            use crate::element_processing::buildings::{measured_eaves, NAVE_EAVES_TAG};
+            if let Some(eaves) = sources.iter().find_map(|s| measured_eaves(s)) {
+                rest.push((NAVE_EAVES_TAG.to_owned(), eaves.to_string()));
+            }
+        }
         for key in OUTLINE_IDENTITY_KEYS {
             let value = if key == "building" {
                 kind.as_ref()
@@ -3791,10 +3815,7 @@ fn lower_outlines_under_parts(
             continue;
         };
         // A roof on posts gives its building no storeys.
-        if matches!(
-            tags.get("building:part").map(String::as_str),
-            Some("roof" | "canopy")
-        ) {
+        if open_roof_part(tags) {
             continue;
         }
         let n = r.len() as f64;

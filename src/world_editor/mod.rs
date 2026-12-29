@@ -1011,7 +1011,7 @@ impl<'a> WorldEditor<'a> {
 
     /// Whether a building's relief at (x, y, z) would stand in a street: on the lanes up to a
     /// ground floor's height, or at body height on the only row of sidewalk beside them.
-    fn in_street_clearance(&self, x: i32, y: i32, z: i32) -> bool {
+    pub(crate) fn in_street_clearance(&self, x: i32, y: i32, z: i32) -> bool {
         if self.carriageway.is_none() || self.on_wall_footprint(x, z) {
             return false;
         }

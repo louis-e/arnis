@@ -29,6 +29,78 @@ fn editor_box() -> XZBBox {
 }
 
 #[test]
+fn pitched_glass_stays_visible_on_both_shallow_and_steep_slopes() {
+    let xz = editor_box();
+    let cells = rect_cells(10, 10, 24, 13);
+    for (roof, glass) in [
+        (RoofType::Gabled, WHITE_STAINED_GLASS),
+        (RoofType::Hipped, GLASS),
+        (RoofType::Skillion, CYAN_STAINED_GLASS),
+    ] {
+        let mut editor = test_editor(&xz);
+        let mut config = roof_config(&cells);
+        config.roof_block = glass;
+        match roof {
+            RoofType::Gabled => {
+                // Shallow pitches normally use slabs.
+                config.trim.low_pitch = true;
+                generate_gabled_roof(
+                    &mut editor,
+                    &cells,
+                    &config,
+                    GableProfile::Standard,
+                    &RidgeFrame::grid(true),
+                    None,
+                );
+            }
+            RoofType::Hipped => {
+                generate_hipped_roof(&mut editor, &cells, &config);
+            }
+            _ => generate_skillion_roof(&mut editor, &cells, &config, Some("north")),
+        }
+        assert!(top(&editor, 21, 16) > top(&editor, 21, 10));
+        for &(x, z) in &cells {
+            let y = top(&editor, x, z);
+            assert_eq!(editor.get_block_absolute(x, y, z), Some(glass), "{x},{z}");
+        }
+    }
+}
+
+#[test]
+fn mansard_dormers_can_share_an_axis_across_a_wide_roof() {
+    let xz = editor_box();
+    for turned in [false, true] {
+        let cell = |u, v| if turned { (v, u) } else { (u, v) };
+        for width in [6, 12] {
+            let (w, l) = cell(40, width);
+            let cells = rect_cells(10, 10, w, l);
+            let mut editor = test_editor(&xz);
+            let mut config = roof_config(&cells);
+            config.add_dormers = true;
+            config.trim.window_phase = Some(2);
+            config.trim.window_block = Some(GLASS);
+            generate_mansard_roof(&mut editor, &cells, &config, 4);
+            let bays = |v| {
+                (10..50)
+                    .filter(|&u| {
+                        let (x, z) = cell(u, v);
+                        editor.get_block_absolute(x, BASE + 3, z) == Some(GLASS)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let front = bays(10);
+            let back = bays(10 + width - 1);
+            assert!(!front.is_empty());
+            if width == 12 {
+                assert_eq!(front, back);
+            } else {
+                assert!(back.is_empty(), "keep the ridge clear on narrow wings");
+            }
+        }
+    }
+}
+
+#[test]
 fn mapped_shapes_once_built_flat_parse_to_a_pitch() {
     for (shape, want) in [
         ("gabled_height_moved", RoofType::Gabled),
