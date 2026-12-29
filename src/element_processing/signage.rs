@@ -1179,6 +1179,7 @@ fn is_see_through(block: Block) -> bool {
 fn free_for_post(editor: &WorldEditor, x: i32, base: i32, z: i32, height: i32) -> bool {
     (1..=height).all(|dy| {
         !editor.cell_has_frame(x, base + dy, z)
+            && !super::doors::obstructs_door(editor, x, base + dy, z)
             && editor
                 .get_block_absolute(x, base + dy, z)
                 .is_none_or(|b| b == AIR)
@@ -3122,6 +3123,30 @@ mod tests {
         ];
         let headings = build_node_headings(&elements, SignageLevel::Full, 1.0);
         assert!(headings[&2].dir.1 < -0.9, "{:?}", headings[&2]);
+    }
+
+    #[test]
+    fn a_sign_post_leaves_the_door_landing_clear() {
+        use crate::element_processing::buildings::cached_prop_block;
+        let area = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = crate::element_processing::building_test_support::test_editor(&area);
+        for (y, half) in [(1, "lower"), (2, "upper")] {
+            editor.set_block_with_properties_absolute(
+                cached_prop_block(BIRCH_DOOR, &[("half", half), ("facing", "west")]),
+                20,
+                y,
+                20,
+                None,
+                None,
+            );
+        }
+        editor.keep_door_way(20, 20);
+        editor.keep_door_way_around(20, 20);
+        assert_eq!(traffic_sign_post(&mut editor, 19, 0, 20), None);
+        assert_eq!(street_name_post(&mut editor, 19, 0, 20, 1), None);
+        assert_eq!(editor.get_block_absolute(19, 1, 20), None);
+        // The wider tree exclusion zone beyond the landing can still take a sign.
+        assert_eq!(traffic_sign_post(&mut editor, 18, 0, 20), Some(3));
     }
 
     #[test]

@@ -337,6 +337,7 @@ pub(super) fn plan_stair_sections(
             canopy: true,
             lantern: false,
             stoop: false,
+            garage: false,
         });
     }
     (!plans.is_empty()).then_some((plans, stairs))
@@ -505,6 +506,7 @@ mod tests {
             canopy: false,
             lantern: false,
             stoop: false,
+            garage: false,
         }];
         let passages = CoordinateBitmap::new_empty();
         let (doors, stairs) =

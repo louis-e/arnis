@@ -5,8 +5,12 @@ use super::*;
 type Cell = (i32, i32);
 
 fn obstructed(editor: &WorldEditor, x: i32, z: i32) -> bool {
+    editor.on_carriageway(x, z) || drive_obstructed(editor, x, z)
+}
+
+/// A driveway may end at a garage door, where a walk would stop short.
+pub(super) fn drive_obstructed(editor: &WorldEditor, x: i32, z: i32) -> bool {
     !editor.in_bounds(x, z)
-        || editor.on_carriageway(x, z)
         || editor.on_sunk_street(x, z)
         || editor.on_wall_footprint(x, z)
         || editor.on_rail_bed(x, z)
@@ -445,6 +449,7 @@ mod tests {
             tangent: (1, 0),
             double: false,
             style: DoorStyle::DarkOak,
+            garage: false,
             canopy: false,
             lantern: false,
             stoop: false,

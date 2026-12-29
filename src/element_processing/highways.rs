@@ -2329,7 +2329,53 @@ pub fn collect_tunnel_footprint(
 /// Columns around a lamp no second one stands in, as on a road and its sidewalk both lit.
 const LAMP_NEIGHBOUR_REACH: i32 = 3;
 
-fn place_street_lamp(editor: &mut WorldEditor, x: i32, z: i32, base: i32) {
+/// A guessed lamp needs room for its entire shaft and head. A raised paving
+/// block can serve as its foot. Only snow and greenery may give way.
+fn way_lamp_cover(editor: &WorldEditor, x: i32, z: i32, base: i32) -> Option<[Block; 6]> {
+    if editor.on_wall_footprint(x, z)
+        || editor.is_barrier(x, z)
+        || editor.on_rail_bed(x, z)
+        // A tram platform laid later would replace the foot with a bottom slab.
+        || editor.stations().is_some_and(|s| s.is_platform(x, z))
+        || base > crate::world_editor::world_max_y() - 6
+    {
+        return None;
+    }
+    let mut cover = [AIR; 6];
+    for (i, slot) in cover.iter_mut().enumerate() {
+        let y = base + 1 + i as i32;
+        if editor.cell_has_frame(x, y, z) || super::doors::obstructs_door(editor, x, y, z) {
+            return None;
+        }
+        if let Some(b) = editor.get_block_absolute(x, y, z) {
+            if i == 0
+                && (SIDEWALK_PAVING.contains(&b)
+                    || PATH_ASPHALT.contains(&b)
+                    || DEFAULT_ROAD_MIX.contains(&b)
+                    || COBBLED.contains(&b)
+                    || matches!(b, BRICK | GRAVEL))
+            {
+                continue;
+            }
+            if b == AIR
+                || SNOW_LAYERS.contains(&b)
+                || (crate::ground_decoration::LOOSE_PLANTS.contains(&b)
+                    && !matches!(b, CACTUS | PUMPKIN))
+                || matches!(b, CHERRY_LEAVES | MANGROVE_LEAVES)
+            {
+                *slot = b;
+            } else {
+                return None;
+            }
+        }
+    }
+    Some(cover)
+}
+
+/// Returns false only when a periodic lamp should try the opposite kerb.
+/// A nearby light already serves this stretch. Mapped nodes and lamps on
+/// bridge railings keep their original placement rules.
+fn place_street_lamp(editor: &mut WorldEditor, x: i32, z: i32, base: i32, inferred: bool) -> bool {
     let r = LAMP_NEIGHBOUR_REACH;
     let crowded = (-r..=r).any(|dx| {
         (-r..=r).any(|dz| {
@@ -2339,22 +2385,32 @@ fn place_street_lamp(editor: &mut WorldEditor, x: i32, z: i32, base: i32) {
         })
     });
     if crowded {
-        return;
+        return true;
     }
+    let cover = if inferred {
+        let Some(blocks) = way_lamp_cover(editor, x, z, base) else {
+            return false;
+        };
+        Some(blocks)
+    } else {
+        None
+    };
+    let replace = cover.as_ref().map(|blocks| blocks.as_slice());
     editor.register_lamp(x, z);
-    editor.set_block_absolute(SMOOTH_STONE, x, base + 1, z, None, None);
+    editor.set_block_absolute(SMOOTH_STONE, x, base + 1, z, replace, None);
     for dy in 2..=4 {
-        editor.set_block_absolute(STONE_BRICK_WALL, x, base + dy, z, None, None);
+        editor.set_block_absolute(STONE_BRICK_WALL, x, base + dy, z, replace, None);
     }
     editor.set_block_with_properties_absolute(
         BlockWithProperties::new(REDSTONE_LAMP, Some(fastnbt::nbt!({ "lit": "true" }))),
         x,
         base + 5,
         z,
-        None,
+        replace,
         None,
     );
-    editor.set_block_absolute(IRON_TRAPDOOR, x, base + 6, z, None, None);
+    editor.set_block_absolute(IRON_TRAPDOOR, x, base + 6, z, replace, None);
+    true
 }
 
 /// Takes down lamps the water fill reached, as on a quay edge a river polygon overclaims.
@@ -2410,14 +2466,31 @@ fn place_way_lamps(
         );
         for (bx, _, bz) in bresenham_line(w[0].x, 0, w[0].z, w[1].x, 0, w[1].z) {
             if tds > 0 && tds.is_multiple_of(WAY_LAMP_INTERVAL) {
+                let mut attempted = false;
                 for s in [side, -side] {
                     let (lx, lz) = (bx + px * offset * s, bz + pz * offset * s);
                     if !road_mask.contains(lx, lz) && !editor.is_lc_water(lx, lz) {
+                        // The footprint fill omits the outline itself. A new
+                        // fallback must also miss walls and trees built later.
+                        if attempted
+                            && (editor.in_door_way(lx, lz)
+                                || editor.keeps_a_pit(lx, lz, |x, z| road_mask.contains(x, z))
+                                || (-1..=1).any(|dx| {
+                                    (-1..=1).any(|dz| editor.on_wall_footprint(lx + dx, lz + dz))
+                                }))
+                        {
+                            continue;
+                        }
+                        attempted = true;
                         let base = editor.get_absolute_y(lx, 0, lz);
-                        place_street_lamp(editor, lx, lz, base);
-                        side = -side;
-                        break;
+                        if place_street_lamp(editor, lx, lz, base, true) {
+                            break;
+                        }
                     }
+                }
+                // One blocked spot must not flip every lamp farther along the road.
+                if attempted {
+                    side = -side;
                 }
             }
             tds += 1;
@@ -2539,7 +2612,7 @@ fn generate_highways_internal(
                 let base = curb.unwrap_or_else(|| {
                     node_feature_base_y(editor, bridge_surface, x, z, layered, 0)
                 });
-                place_street_lamp(editor, x, z, base);
+                place_street_lamp(editor, x, z, base, false);
             }
         } else if highway_type == "crossing" || highway_type == "traffic_signals" {
             // Signal heads for signalised crossings and standalone traffic_signals nodes.
@@ -8033,6 +8106,69 @@ mod tests {
             &CoordinateBitmap::new_empty(),
         );
         assert!(editor.check_for_block(200, 0, 56, Some(&[WHITE_CONCRETE])));
+    }
+
+    #[test]
+    fn a_way_lamp_never_uses_furniture_or_water_as_its_foot() {
+        let area = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&area);
+        for b in [
+            GLASS_PANE,
+            RED_BED_NORTH_HEAD,
+            OAK_FENCE,
+            IRON_BARS,
+            FLOWER_POT,
+            STONE_BUTTON,
+            WATER,
+        ] {
+            editor.set_block_absolute(b, 10, 1, 10, None, Some(&[]));
+            assert!(!place_street_lamp(&mut editor, 10, 10, 0, true));
+            assert_eq!(editor.get_block_absolute(10, 1, 10), Some(b));
+            assert_eq!(editor.get_block_absolute(10, 2, 10), None);
+        }
+    }
+
+    #[test]
+    fn way_lamps_leave_doors_clear_and_never_stop_at_a_ceiling() {
+        use crate::element_processing::buildings::cached_prop_block;
+        let area = XZBBox::rect_from_xz_lengths(120.0, 60.0).unwrap();
+        let mut editor = test_editor(&area);
+        let way = way_along(1, (5, 30), (110, 30), &[("lit", "yes")]);
+        for (y, half) in [(1, "lower"), (2, "upper")] {
+            editor.set_block_with_properties_absolute(
+                cached_prop_block(BIRCH_DOOR, &[("half", half), ("facing", "north")]),
+                30,
+                y,
+                35,
+                None,
+                None,
+            );
+        }
+        editor.keep_door_way(30, 35);
+        editor.keep_door_way(30, 34);
+        // The next spot has a ceiling on one side and a building on the other.
+        editor.set_block_absolute(STONE_BRICKS, 55, 5, 26, None, None);
+        let mut walls = CoordinateBitmap::new(&area);
+        // (55,34) is the building outline, omitted from the footprint fill.
+        walls.set(55, 35);
+        editor.set_wall_footprints(std::sync::Arc::new(walls));
+        editor.set_block_absolute(POLISHED_ANDESITE, 80, 1, 34, None, None);
+        editor.set_block_absolute(OAK_LEAVES, 80, 5, 34, None, None);
+        editor.set_block_absolute(SNOW_LAYER, 105, 1, 26, None, None);
+        place_way_lamps(&mut editor, &way, 2, &CoordinateBitmap::new_empty());
+        let at = |x, y, z| editor.get_block_absolute(x, y, z);
+        for (x, z) in [(30, 34), (55, 26), (55, 34)] {
+            assert!((1..=4).all(|y| at(x, y, z).is_none()));
+        }
+        assert_eq!(at(55, 5, 26), Some(STONE_BRICKS));
+        // Only the first lamp changed sides. A skipped lamp preserves the rhythm.
+        for (x, z) in [(30, 26), (80, 34), (105, 26)] {
+            assert!((2..=4).all(|y| at(x, y, z) == Some(STONE_BRICK_WALL)));
+            assert_eq!(at(x, 5, z), Some(REDSTONE_LAMP));
+            assert_eq!(at(x, 6, z), Some(IRON_TRAPDOOR));
+        }
+        assert_eq!(at(80, 1, 34), Some(POLISHED_ANDESITE));
+        assert_eq!(at(105, 1, 26), Some(SMOOTH_STONE));
     }
 
     /// Street lamp nodes at (id, x, z), tagged with `layer`.

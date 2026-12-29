@@ -11061,8 +11061,8 @@ enum DoorStyle {
     Birch,
     /// The painted door of a painted row house.
     Crimson,
-    /// Metal doors of a tower lobby.
-    Iron,
+    /// A tower lobby keeps its metal canopy over a door players can open by hand.
+    Lobby,
 }
 
 impl DoorStyle {
@@ -11071,9 +11071,8 @@ impl DoorStyle {
             DoorStyle::Oak => OAK_DOOR,
             DoorStyle::Spruce => SPRUCE_DOOR_LOWER,
             DoorStyle::DarkOak => DARK_OAK_DOOR_LOWER,
-            DoorStyle::Birch => BIRCH_DOOR,
+            DoorStyle::Birch | DoorStyle::Lobby => BIRCH_DOOR,
             DoorStyle::Crimson => CRIMSON_DOOR,
-            DoorStyle::Iron => IRON_DOOR,
         }
     }
 
@@ -11085,7 +11084,7 @@ impl DoorStyle {
             DoorStyle::DarkOak => DARK_OAK_TRAPDOOR,
             DoorStyle::Birch => BIRCH_TRAPDOOR,
             DoorStyle::Crimson => DARK_OAK_TRAPDOOR,
-            DoorStyle::Iron => IRON_TRAPDOOR,
+            DoorStyle::Lobby => IRON_TRAPDOOR,
         }
     }
 }
@@ -11102,6 +11101,8 @@ struct EntrancePlan {
     lantern: bool,
     /// A slab step before the door.
     stoop: bool,
+    /// A mapped vehicle entrance opens directly onto a driveway.
+    garage: bool,
 }
 
 fn door_style_for(category: BuildingCategory, wall_block: Block, group_seed: u64) -> DoorStyle {
@@ -11334,7 +11335,7 @@ fn entrance_on_segment(
     let (x, z) = columns.get(idx).map_or(points[idx], |c| (c.x, c.z));
 
     let style = if config.ground == GroundFloor::Lobby {
-        DoorStyle::Iron
+        DoorStyle::Lobby
     } else if row_houses::painted_door(config, group_seed) {
         DoorStyle::Crimson
     } else {
@@ -11376,6 +11377,7 @@ fn entrance_on_segment(
         canopy,
         lantern,
         stoop,
+        garage: false,
     })
 }
 
@@ -11454,6 +11456,7 @@ fn plan_shop_doors(
             canopy: false,
             lantern: false,
             stoop: false,
+            garage: false,
         });
     }
     out
@@ -11561,6 +11564,7 @@ fn plan_unit_entrances(
                 canopy: false,
                 lantern: false,
                 stoop: false,
+                garage: false,
             });
         }
     }
@@ -11570,9 +11574,12 @@ fn plan_unit_entrances(
 /// Oriented, styled doors at mapped entrance/door nodes on the outline,
 /// replacing the unoriented placeholder from the node-level doors pass.
 fn plan_mapped_entrances(
+    editor: &WorldEditor,
     element: &ProcessedWay,
     config: &BuildingConfig,
     facade: &FacadePlan,
+    passages: &CoordinateBitmap,
+    inside: &FnvHashSet<(i32, i32)>,
     group_seed: u64,
 ) -> Vec<EntrancePlan> {
     let mut plans = Vec::new();
@@ -11622,7 +11629,15 @@ fn plan_mapped_entrances(
         } else {
             seg.tangent
         };
-        let double = node.tags.get("entrance").map(String::as_str) == Some("main")
+        let entrance = node.tags.get("entrance").map(String::as_str);
+        let garage = entrance == Some("garage")
+            && config.condition == BuildingCondition::Normal
+            && node
+                .tags
+                .get("width")
+                .and_then(|w| crate::mapillary::geometry::parse_length_m(w))
+                .is_none_or(|w| w >= 1.5);
+        let double = entrance == Some("main")
             && matches!(
                 config.category,
                 BuildingCategory::Commercial | BuildingCategory::Office | BuildingCategory::Hotel
@@ -11639,7 +11654,67 @@ fn plan_mapped_entrances(
             canopy: false,
             lantern: false,
             stoop: false,
+            garage,
         });
+    }
+
+    // A mapped garage entrance already suppresses the generic garage gates.
+    // Keep its anchor and add an operable second leaf only where both leaves
+    // fit on one tread of the wall, clear of the other mapped entrances.
+    if plans.iter().any(|p| p.garage) {
+        let columns = facade_columns(&element.nodes, config);
+        let wall: FnvHashMap<_, _> = columns.iter().map(|c| ((c.x, c.z), c)).collect();
+        for p in plans.iter().filter(|p| p.double) {
+            seen.insert((p.x + p.tangent.0, p.z + p.tangent.1));
+        }
+        let floor = config.start_y_offset + config.abs_terrain_offset;
+        let empty = |x, z| {
+            (1..=2).all(|h| {
+                editor
+                    .get_block_absolute(x, floor + h, z)
+                    .is_none_or(|b| b == AIR)
+            })
+        };
+        for p in plans.iter_mut().filter(|p| p.garage) {
+            let (nx, nz) = p.normal;
+            let fits = |x, z| {
+                let Some(c) = wall.get(&(x, z)) else {
+                    return false;
+                };
+                let back = (x - nx, z - nz);
+                let front = (x + nx, z + nz);
+                c.normal == (nx, nz)
+                    && !c.corner()
+                    && editor.in_bounds(x, z)
+                    && editor.in_bounds(back.0, back.1)
+                    && !front_blocked(c, config, passages, facade, None)
+                    && inside.contains(&back)
+                    && !wall.contains_key(&back)
+                    && !passages.contains(back.0, back.1)
+                    && !passages.contains(front.0, front.1)
+                    && !approaches::drive_obstructed(editor, front.0, front.1)
+                    && (0..=1).contains(&(floor - editor.get_ground_level(front.0, front.1)))
+                    && empty(back.0, back.1)
+                    && empty(front.0, front.1)
+            };
+            if !fits(p.x, p.z) {
+                continue;
+            }
+            let step = (p.tangent.0 * nz.abs(), p.tangent.1 * nx.abs());
+            for (dx, dz) in [step, (-step.0, -step.1)] {
+                let (x, z) = (p.x + dx, p.z + dz);
+                if !seen.contains(&(x, z))
+                    && !seen.contains(&(x + dx, z + dz))
+                    && fits(x, z)
+                    && empty(x, z)
+                {
+                    p.tangent = (dx, dz);
+                    p.double = true;
+                    seen.insert((x, z));
+                    break;
+                }
+            }
+        }
     }
     plans
 }
@@ -11839,6 +11914,17 @@ fn plan_doorstep_steps(
     Some(steps)
 }
 
+/// Hinges belong on the outside jambs. Looking along the block's facing,
+/// the second leaf can be to either side, depending on the outline's winding
+/// and which end of the segment carries the entrance.
+fn pair_hinges((nx, nz): (i32, i32), step: (i32, i32)) -> [&'static str; 2] {
+    if step == (-nz, nx) {
+        ["left", "right"]
+    } else {
+        ["right", "left"]
+    }
+}
+
 /// Places a planned entrance: door leaves (overwriting the wall), threshold,
 /// doorstep stairs down to terrain, and optional canopy/lantern dressing.
 #[allow(clippy::too_many_arguments)]
@@ -11875,9 +11961,10 @@ fn render_entrance(
         }
     }
     let door_positions: Vec<((i32, i32), &str)> = if plan.double {
+        let [first, second] = pair_hinges(plan.normal, plan.tangent);
         vec![
-            ((plan.x, plan.z), "left"),
-            ((plan.x + plan.tangent.0, plan.z + plan.tangent.1), "right"),
+            ((plan.x, plan.z), first),
+            ((plan.x + plan.tangent.0, plan.z + plan.tangent.1), second),
         ]
     } else {
         vec![((plan.x, plan.z), "left")]
@@ -11935,6 +12022,11 @@ fn render_entrance(
         if lower_entry.is_some() {
             editor.set_block_absolute(threshold, *dx, floor, *dz, None, Some(&[]));
             editor.set_block_absolute(config.trim_block, *dx, floor + 3, *dz, None, Some(&[]));
+            continue;
+        }
+        // The driveway provides the landing. Leave its full width and surface
+        // to the street pass instead of placing a threshold or step across it.
+        if plan.garage && plan.double && editor.on_carriageway(dx + nx, dz + nz) {
             continue;
         }
         let steps = (args.terrain() && config.is_ground_level)
@@ -13645,6 +13737,13 @@ fn generate_special_doors(
     let place =
         |editor: &mut WorldEditor, base: Block, (x, z): (i32, i32), n: (i32, i32), hinge: &str| {
             let facing = facing_for_normal(n.0, n.1);
+            if config.is_ground_level {
+                // Keep posts off either side of a garage or shed door,
+                // just as at a planned entrance.
+                for d in -1..=1 {
+                    editor.keep_door_way(x + d * n.0, z + d * n.1);
+                }
+            }
             for (dy, half) in [(0, "lower"), (1, "upper")] {
                 editor.set_block_with_properties_absolute(
                     cached_prop_block(
@@ -13702,13 +13801,14 @@ fn generate_special_doors(
                 .filter_map(|i| run.get(usize::try_from(i).ok()?))
                 .find(|c| in_wall(c.x, c.z, n) && in_wall(c.x + step.0, c.z + step.1, n));
             if let Some(c) = pick {
-                place(editor, SPRUCE_DOOR_LOWER, (c.x, c.z), n, "left");
+                let [first, second] = pair_hinges(n, step);
+                place(editor, SPRUCE_DOOR_LOWER, (c.x, c.z), n, first);
                 place(
                     editor,
                     SPRUCE_DOOR_LOWER,
                     (c.x + step.0, c.z + step.1),
                     n,
-                    "right",
+                    second,
                 );
                 return;
             }
@@ -22207,7 +22307,15 @@ pub fn generate_buildings(
 
     // Entrances are planned before the decoration passes so their columns
     // stay clear of shutters, sills and pilasters.
-    let mut entrance_plans = plan_mapped_entrances(element, &config, &facade, group_seed);
+    let mut entrance_plans = plan_mapped_entrances(
+        editor,
+        element,
+        &config,
+        &facade,
+        effective_passages,
+        room_fill,
+        group_seed,
+    );
     // A mapped door can arrive before or after its building. Remove just
     // the intact, unoriented placeholder before building the footing. On
     // slopes it may be a whole storey below the building floor.
@@ -35463,7 +35571,7 @@ mod style_tests {
             DoorStyle::Spruce,
             DoorStyle::DarkOak,
             DoorStyle::Birch,
-            DoorStyle::Iron,
+            DoorStyle::Lobby,
         ] {
             blocks.push(style.base_block());
             blocks.push(style.trapdoor_block());
@@ -40547,6 +40655,150 @@ mod facade_integration_tests {
     }
 
     #[test]
+    fn mapped_garage_uses_two_adjacent_cells_on_a_turned_wall() {
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let empty = CoordinateBitmap::new(&xz);
+        let mut way = tilted_way(
+            52,
+            0.0,
+            &[(1., 0.), (2., 3.), (3., 6.), (15., 2.), (13., -4.)],
+            &[("building", "garage"), ("building:levels", "1")],
+        );
+        way.nodes[1].tags.insert("entrance".into(), "garage".into());
+        for ground in [-42, 0, 64] {
+            let mut editor = test_editor(&xz);
+            editor.set_ground(std::sync::Arc::new(crate::ground::Ground::new_flat(ground)));
+            let mut args = flat_args();
+            args.ground_level = ground;
+            run_building_with(&mut editor, &way, &empty, &empty, &args);
+            for h in 1..=2 {
+                let door = |x, z| editor.check_for_block(x, h, z, Some(DOOR_BLOCKS));
+                assert!(door(22, 23));
+                assert_ne!(door(22, 22), door(22, 24));
+                assert!(!door(21, 22) && !door(23, 24));
+            }
+        }
+    }
+
+    #[test]
+    fn mapped_garage_respects_width_roads_and_neighbouring_entrances() {
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let empty = CoordinateBitmap::new(&xz);
+        let mut way = front_way(
+            53,
+            &[(24, 20), (26, 20), (28, 20)],
+            (26, 20),
+            &[("building", "apartments"), ("building:levels", "4")],
+        );
+        way.nodes[2].tags.insert("entrance".into(), "garage".into());
+        let doors = |way: &ProcessedWay, road: bool| {
+            let mut editor = test_editor(&xz);
+            if road {
+                editor.set_carriageway(std::sync::Arc::new(bitmap_with_rect(&xz, 24, 19, 28, 19)));
+            }
+            run_building(&mut editor, way, &empty, &empty);
+            if road {
+                for x in 25..=26 {
+                    assert_eq!(editor.get_block_absolute(x, 0, 19), None);
+                }
+            }
+            (24..=28)
+                .filter(|&x| editor.check_for_block(x, 1, 20, Some(DOOR_BLOCKS)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(doors(&way, false), [25, 26]);
+        assert_eq!(doors(&way, true), [25, 26]);
+        way.nodes[2].tags.insert("width".into(), "1 m".into());
+        assert_eq!(doors(&way, false), [26]);
+        way.nodes[2].tags.remove("width");
+        for i in [1, 3] {
+            way.nodes[i].tags.insert("entrance".into(), "yes".into());
+        }
+        assert_eq!(doors(&way, false), [24, 26, 28]);
+    }
+
+    #[test]
+    fn tower_lobby_opens_without_redstone() {
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let road = bitmap_with_rect(&xz, 0, 15, 59, 18);
+        let way = rect_way(
+            51,
+            10,
+            20,
+            50,
+            40,
+            &[("building", "office"), ("building:levels", "18")],
+        );
+        let mut editor = test_editor(&xz);
+        run_building(&mut editor, &way, &road, &CoordinateBitmap::new(&xz));
+        let leaves = (10..=50)
+            .filter(|&x| (1..=2).all(|y| editor.get_block_absolute(x, y, 20) == Some(BIRCH_DOOR)))
+            .count();
+        assert!(leaves > 0);
+    }
+
+    #[test]
+    fn paired_doors_hinge_at_the_jambs_in_both_windings() {
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let empty = CoordinateBitmap::new(&xz);
+        let mut way = rect_way(
+            44,
+            20,
+            20,
+            40,
+            40,
+            &[
+                ("building", "office"),
+                ("building:levels", "4"),
+                ("roof:shape", "flat"),
+            ],
+        );
+        // Midpoints tie for segment length, so reversing the ring puts
+        // the second leaf on the other side of every mapped entrance.
+        let fronts = [
+            (30, 20, "north", 1, 0),
+            (40, 30, "east", 0, 1),
+            (30, 40, "south", -1, 0),
+            (20, 30, "west", 0, -1),
+        ];
+        for (i, (x, z, ..)) in fronts.into_iter().enumerate() {
+            way.nodes.insert(
+                2 * i + 1,
+                ProcessedNode {
+                    id: 4500 + i as u64,
+                    tags: [("entrance".to_string(), "main".to_string())]
+                        .into_iter()
+                        .collect(),
+                    x,
+                    z,
+                },
+            );
+        }
+        for reversed in [false, true] {
+            if reversed {
+                way.nodes.reverse();
+            }
+            let mut editor = test_editor(&xz);
+            run_building(&mut editor, &way, &empty, &empty);
+            for (x, z, facing, dx, dz) in fronts {
+                let start = if reversed { 0 } else { -1 };
+                for (d, hinge) in [(start, "left"), (start + 1, "right")] {
+                    for y in 1..=2 {
+                        let at = (x + dx * d, z + dz * d);
+                        let Some(fastnbt::Value::Compound(props)) =
+                            editor.block_properties_absolute(at.0, y, at.1)
+                        else {
+                            panic!("missing leaf at {at:?} y={y}, reversed={reversed}");
+                        };
+                        assert_eq!(props["facing"], fastnbt::Value::String(facing.into()));
+                        assert_eq!(props["hinge"], fastnbt::Value::String(hinge.into()));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn mapped_entrance_suppresses_the_synthetic_door() {
         let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
         let road = bitmap_with_rect(&xz, 0, 12, 59, 14);
@@ -43885,11 +44137,11 @@ mod facade_integration_tests {
                     },
                     _ => String::new(),
                 };
-                let want = match (x, z) {
-                    (_, 20) => "north",
-                    (_, 26) => "south",
-                    (10, _) => "west",
-                    (16, _) => "east",
+                let (want, dx, dz) = match (x, z) {
+                    (_, 20) => ("north", 0, -1),
+                    (_, 26) => ("south", 0, 1),
+                    (10, _) => ("west", -1, 0),
+                    (16, _) => ("east", 1, 0),
                     _ => panic!("{kind} {id}: door off the wall at ({x}, {z})"),
                 };
                 assert!(
@@ -43897,6 +44149,12 @@ mod facade_integration_tests {
                     "{kind} {id}: door in a corner"
                 );
                 assert_eq!(facing, want, "{kind} {id}: door at ({x}, {y}, {z})");
+                assert!(crate::element_processing::doors::obstructs_door(
+                    &editor,
+                    x + dx,
+                    y,
+                    z + dz
+                ));
             }
             // A garage has a gate set back in its wall in place of a door.
             let gate = |x: i32, z: i32, (ix, iz): (i32, i32)| {
