@@ -11685,11 +11685,14 @@ fn plan_mapped_entrances(
         let entrance = node.tags.get("entrance").map(String::as_str);
         let garage = entrance == Some("garage")
             && config.condition == BuildingCondition::Normal
-            && node
-                .tags
-                .get("width")
-                .and_then(|w| crate::mapillary::geometry::parse_length_m(w))
-                .is_none_or(|w| w >= 1.5);
+            && node.tags.get("width").is_none_or(|w| {
+                let metres = if w.contains('\'') {
+                    super::road_width::metres(w)
+                } else {
+                    crate::mapillary::geometry::parse_length_m(w)
+                };
+                metres.is_some_and(|width| width.is_finite() && width >= 1.5)
+            });
         let double = entrance == Some("main")
             && matches!(
                 config.category,
@@ -11753,13 +11756,23 @@ fn plan_mapped_entrances(
             if !fits(p.x, p.z) {
                 continue;
             }
+            // Closed doors sit at the inside edge of their cells. A wall
+            // stepping outward beside a leaf leaves a slit into the garage.
+            // Both ends must meet the wall here or one block farther in.
+            let jamb = |x, z| {
+                let free = |x, z| !seen.contains(&(x, z)) && !passages.contains(x, z);
+                free(x, z)
+                    && (wall.contains_key(&(x, z))
+                        || (free(x - nx, z - nz) && wall.contains_key(&(x - nx, z - nz))))
+            };
             let step = (p.tangent.0 * nz.abs(), p.tangent.1 * nx.abs());
             for (dx, dz) in [step, (-step.0, -step.1)] {
                 let (x, z) = (p.x + dx, p.z + dz);
                 if !seen.contains(&(x, z))
-                    && !seen.contains(&(x + dx, z + dz))
                     && fits(x, z)
                     && empty(x, z)
+                    && jamb(p.x - dx, p.z - dz)
+                    && jamb(x + dx, z + dz)
                 {
                     p.tangent = (dx, dz);
                     p.double = true;
@@ -22790,6 +22803,18 @@ pub fn generate_buildings(
                 }
             }
         }
+
+        // A passage wall can block the way straight through a mapped door.
+        // Check the completed walls before closing any gaps beside it.
+        approaches::close_mapped_jambs(
+            editor,
+            &entrance_plans[..mapped_count],
+            &config,
+            &facade,
+            &wall_outline,
+            room_fill,
+            effective_passages,
+        );
 
         // Generate interior features
         if let Some(plan) = &interior_plan {
@@ -39038,12 +39063,29 @@ mod facade_integration_tests {
         footprints: &CoordinateBitmap,
         args: &Args,
     ) {
+        run_with_passages(
+            editor,
+            way,
+            road,
+            footprints,
+            args,
+            &CoordinateBitmap::new_empty(),
+        );
+    }
+
+    fn run_with_passages(
+        editor: &mut WorldEditor,
+        way: &ProcessedWay,
+        road: &CoordinateBitmap,
+        footprints: &CoordinateBitmap,
+        args: &Args,
+        passages: &CoordinateBitmap,
+    ) {
         let cache = FloodFillCache::new();
-        let passages = CoordinateBitmap::new_empty();
         let groups: FnvHashMap<u64, Vec<u64>> = FnvHashMap::default();
         let ctx = BuildingContext {
             flood_fill_cache: &cache,
-            building_passages: &passages,
+            building_passages: passages,
             rail_passages: crate::element_processing::railways::RailPassages::none(),
             road_mask: road,
             building_footprints: footprints,
@@ -40808,28 +40850,140 @@ mod facade_integration_tests {
     }
 
     #[test]
-    fn mapped_garage_uses_two_adjacent_cells_on_a_turned_wall() {
+    fn mapped_garage_keeps_both_jambs_closed_on_a_stepped_wall() {
+        use crate::element_processing::connected_blocks::whole_block;
+
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let empty = CoordinateBitmap::new(&xz);
+        for (angle, dx, dz, ground) in [
+            (0., 0, 1, -42),
+            (90., -1, 0, 0),
+            (180., 0, -1, 64),
+            (270., 1, 0, 0),
+        ] {
+            let mut way = tilted_way(
+                52,
+                angle,
+                &[(1., 0.), (2., 3.), (3., 6.), (15., 2.), (13., -4.)],
+                &[("building", "garage"), ("building:levels", "1")],
+            );
+            way.nodes[1].tags.insert("entrance".into(), "garage".into());
+            let (x, z) = (way.nodes[1].x, way.nodes[1].z);
+            for blocked in [false, true] {
+                let mut editor = test_editor(&xz);
+                editor.set_ground(std::sync::Arc::new(crate::ground::Ground::new_flat(ground)));
+                if blocked {
+                    editor.set_block_absolute(
+                        STONE,
+                        x + dx + dz,
+                        ground + 1,
+                        z + dz - dx,
+                        None,
+                        None,
+                    );
+                }
+                let mut args = flat_args();
+                args.ground_level = ground;
+                run_building_with(&mut editor, &way, &empty, &empty, &args);
+                for h in 1..=2 {
+                    let door =
+                        |t| editor.check_for_block(x + dx * t, h, z + dz * t, Some(DOOR_BLOCKS));
+                    assert!(door(0));
+                    // The negative end steps out, exposing the side of a thin door.
+                    assert!(!door(-1));
+                    assert_eq!(door(1), !blocked);
+                    for (jx, jz) in [(x - dx, z - dz), (x + 2 * dx + dz, z + 2 * dz - dx)] {
+                        assert!(editor
+                            .get_block_absolute(jx, ground + h, jz)
+                            .is_some_and(whole_block));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adjacent_mapped_entrances_keep_their_own_openings_on_a_diagonal() {
+        use crate::element_processing::connected_blocks::whole_block;
+
         let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
         let empty = CoordinateBitmap::new(&xz);
         let mut way = tilted_way(
-            52,
+            54,
             0.0,
-            &[(1., 0.), (2., 3.), (3., 6.), (15., 2.), (13., -4.)],
+            &[
+                (-5., 3.),
+                (-2., 1.),
+                (0., 0.),
+                (5., -4.),
+                (14., 6.),
+                (0., 14.),
+            ],
             &[("building", "garage"), ("building:levels", "1")],
         );
         way.nodes[1].tags.insert("entrance".into(), "garage".into());
-        for ground in [-42, 0, 64] {
-            let mut editor = test_editor(&xz);
-            editor.set_ground(std::sync::Arc::new(crate::ground::Ground::new_flat(ground)));
-            let mut args = flat_args();
-            args.ground_level = ground;
-            run_building_with(&mut editor, &way, &empty, &empty, &args);
-            for h in 1..=2 {
-                let door = |x, z| editor.check_for_block(x, h, z, Some(DOOR_BLOCKS));
-                assert!(door(22, 23));
-                assert_ne!(door(22, 22), door(22, 24));
-                assert!(!door(21, 22) && !door(23, 24));
+        way.nodes[2]
+            .tags
+            .insert("entrance".into(), "staircase".into());
+        let mut editor = test_editor(&xz);
+        for node in &way.nodes[1..=2] {
+            crate::element_processing::doors::generate_doors(&mut editor, node);
+        }
+        run_building(&mut editor, &way, &empty, &empty);
+        for y in 1..=2 {
+            for (x, z) in [(18, 21), (20, 20)] {
+                assert!(editor.check_for_block(x, y, z, Some(DOOR_BLOCKS)));
+                assert!(editor
+                    .get_block_absolute(x, y, z + 1)
+                    .is_none_or(|b| b == AIR));
+                assert!(
+                    editor
+                        .get_block_absolute(x + 1, y, z)
+                        .is_some_and(whole_block),
+                    "missing jamb at {x},{y},{z}"
+                );
             }
+        }
+
+        // A tunnel behind this same frontage needs a wall at (18, 22).
+        // Leave the turn into the room open in that case.
+        let passages = bitmap_with_rect(&xz, 18, 23, 18, 26);
+        let mut editor = test_editor(&xz);
+        run_with_passages(&mut editor, &way, &empty, &empty, &flat_args(), &passages);
+        for y in 1..=2 {
+            assert!(editor.check_for_block(18, y, 21, Some(DOOR_BLOCKS)));
+            assert!(editor
+                .get_block_absolute(18, y, 22)
+                .is_some_and(whole_block));
+            assert!(editor
+                .get_block_absolute(19, y, 21)
+                .is_none_or(|b| b == AIR));
+        }
+    }
+
+    #[test]
+    fn a_mapped_corner_door_keeps_its_side_exit() {
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let empty = CoordinateBitmap::new(&xz);
+        let mut way = tilted_way(
+            55,
+            0.0,
+            &[(-9., -14.), (1., 0.), (0., 0.), (-7., 5.), (-16., -7.)],
+            &[("building", "apartments"), ("building:levels", "4")],
+        );
+        way.nodes[2].tags.insert("entrance".into(), "yes".into());
+        let mut editor = test_editor(&xz);
+        run_building(&mut editor, &way, &empty, &empty);
+        // The returning wall is immediately behind the door. The only
+        // route into the building turns left in the doorway.
+        for y in 1..=2 {
+            assert!(editor.check_for_block(20, y, 20, Some(DOOR_BLOCKS)));
+            assert!(editor
+                .get_block_absolute(20, y, 19)
+                .is_some_and(|b| b != AIR));
+            assert!(editor
+                .get_block_absolute(19, y, 20)
+                .is_none_or(|b| b == AIR));
         }
     }
 
@@ -40861,8 +41015,12 @@ mod facade_integration_tests {
         };
         assert_eq!(doors(&way, false), [25, 26]);
         assert_eq!(doors(&way, true), [25, 26]);
-        way.nodes[2].tags.insert("width".into(), "1 m".into());
-        assert_eq!(doors(&way, false), [26]);
+        for width in ["1 m", "4'6\"", "900 mm", "unknown"] {
+            way.nodes[2].tags.insert("width".into(), width.into());
+            assert_eq!(doors(&way, false), [26]);
+        }
+        way.nodes[2].tags.insert("width".into(), "6'0\"".into());
+        assert_eq!(doors(&way, false), [25, 26]);
         way.nodes[2].tags.remove("width");
         for i in [1, 3] {
             way.nodes[i].tags.insert("entrance".into(), "yes".into());
