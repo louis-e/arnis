@@ -15,6 +15,17 @@ use crate::world_editor::WorldEditor;
 use rand::RngExt;
 use std::collections::HashMap;
 
+/// A surface park can have a positive layer over e.g. a car park. Only
+/// explicit floors and structures give a reason to lift it off the ground.
+pub(crate) fn ground_playground(tags: &HashMap<String, String>) -> bool {
+    let get = |key: &str| tags.get(key).map(String::as_str);
+    get("indoor") != Some("yes")
+        && !matches!(get("location"), Some("underground" | "roof" | "rooftop"))
+        && matches!(get("bridge"), None | Some("no"))
+        && matches!(get("level"), None | Some("0"))
+        && !get("layer").is_some_and(|s| s.starts_with('-'))
+}
+
 pub fn generate_leisure(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -50,7 +61,9 @@ fn leisure_area(
 ) {
     if let Some(leisure_type) = element.tags.get("leisure") {
         // A reserve is a boundary around whatever grows there, which the land cover draws.
-        if leisure_type == "nature_reserve" {
+        if leisure_type == "nature_reserve"
+            || (leisure_type == "playground" && !ground_playground(&element.tags))
+        {
             return;
         }
         let mut previous_node: Option<(i32, i32)> = None;
@@ -95,10 +108,15 @@ fn leisure_area(
         // Explicit surface=* overrides the category default. Leave
         // `block_type` untouched for unknown surface values so existing
         // behaviour is preserved.
-        if let Some(surface) = element.tags.get("surface") {
-            if let Some(blocks) = get_blocks_for_surface(surface) {
-                block_type = blocks[0];
+        let mapped_surface = element.tags.get("surface").and_then(|surface| {
+            if leisure_type == "playground" && surface == "rubber" {
+                Some(RED_TERRACOTTA)
+            } else {
+                get_blocks_for_surface(surface).map(|blocks| blocks[0])
             }
+        });
+        if let Some(surface) = mapped_surface {
+            block_type = surface;
         }
 
         // Resolve the fill before painting the edge, for the same reason as in natural.rs:
@@ -262,14 +280,22 @@ fn leisure_area(
                 }
             }
 
-            // Bundled playground structures; a recreation ground is a meadow or sports ground.
-            if leisure_type == "playground" {
+            if leisure_type == "playground"
+                && !args.mode.natural_land_cover()
+                && element
+                    .tags
+                    .get("playground")
+                    .is_none_or(|v| v != "splash_pad")
+            {
                 let filled_area = without_holes(&filled_area, holes);
                 crate::structures::playground::scatter_playgrounds(
                     editor,
                     filled_area.as_slice(),
                     road_mask,
                     building_footprints,
+                    bridge_surface,
+                    element.id,
+                    mapped_surface.unwrap_or(SAND),
                 );
             }
 
@@ -356,6 +382,54 @@ mod tests {
     use crate::element_processing::building_test_support::{rect_way, test_editor};
     use crate::osm_parser::ProcessedElement;
     use clap::Parser;
+
+    #[test]
+    fn rubber_playgrounds_keep_their_surface_but_splash_pads_get_no_dry_playsets() {
+        let bounds = XZBBox::rect_from_min_max(0, 0, 40, 40).unwrap();
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"]);
+        for extra in [
+            ("layer", "3"),
+            ("indoor", "yes"),
+            ("level", "1"),
+            ("location", "roof"),
+            ("playground", "splash_pad"),
+        ] {
+            let mut editor = test_editor(&bounds);
+            let way = rect_way(
+                1,
+                10,
+                10,
+                20,
+                20,
+                &[("leisure", "playground"), ("surface", "rubber"), extra],
+            );
+            let fills = FloodFillCache::precompute(&[ProcessedElement::Way(way.clone())], None);
+            let mask = CoordinateBitmap::new_empty();
+            generate_leisure(
+                &mut editor,
+                &way,
+                &args,
+                &fills,
+                &mask,
+                &BridgeSurfaceMap::empty(),
+                &mask,
+            );
+            let mut built = false;
+            for x in 11..20 {
+                for z in 11..20 {
+                    assert_eq!(
+                        editor.check_for_block(x, 0, z, Some(&[RED_TERRACOTTA])),
+                        matches!(extra.0, "layer" | "playground"),
+                        "{extra:?}"
+                    );
+                    built |= editor
+                        .get_block_absolute(x, editor.get_absolute_y(x, 1, z), z)
+                        .is_some();
+                }
+            }
+            assert_eq!(built, extra.0 == "layer", "{extra:?}");
+        }
+    }
 
     #[test]
     fn a_grass_pitch_keeps_its_grass_inside_a_track_or_dry_ground() {

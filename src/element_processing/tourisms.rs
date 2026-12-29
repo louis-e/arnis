@@ -33,6 +33,15 @@ pub fn generate_tourisms(
         if tourism_type == "information" {
             if let Some(info_type) = element.tags.get("information").map(|x: &String| x.as_str()) {
                 if info_type != "office" && info_type != "visitor_centre" {
+                    let abs_y = editor.get_absolute_y(x, 2, z);
+                    if editor.in_door_way(x, z)
+                        || editor.cell_has_frame(x, abs_y - 1, z)
+                        || editor.cell_has_frame(x, abs_y, z)
+                        || !editor.cell_open_at(x, abs_y - 1, z)
+                        || !editor.cell_open_at(x, abs_y, z)
+                    {
+                        return;
+                    }
                     // Java decals: a local map board or an "i" post; banners are the fallback.
                     if crate::element_processing::signage::generate_information_board(
                         editor, element, road_mask,
@@ -40,13 +49,12 @@ pub fn generate_tourisms(
                         return;
                     }
                     // Draw an information board
-                    editor.set_block(COBBLESTONE_WALL, x, 1, z, None, None);
-                    editor.set_block(OAK_PLANKS, x, 2, z, None, None);
+                    editor.set_block(COBBLESTONE_WALL, x, 1, z, None, Some(&[]));
+                    editor.set_block(OAK_PLANKS, x, 2, z, None, Some(&[]));
 
                     // White banner with blue masking to form a lowercase "i" shape.
                     // Layers: start white, paint blue on left/right/top/middle/border,
                     // leaving a dot (between top and middle) and a stem below.
-                    let abs_y = editor.get_absolute_y(x, 2, z);
                     const INFO_PATTERNS: &[(&str, &str)] = &[
                         ("blue", "minecraft:stripe_left"),
                         ("blue", "minecraft:stripe_right"),
@@ -62,6 +70,12 @@ pub fn generate_tourisms(
                         (-1, 0, "west"),
                     ];
                     for (dx, dz, facing) in &banner_faces {
+                        if editor.get_block_absolute(x + dx, abs_y, z + dz).is_some()
+                            || editor.in_door_way(x + dx, z + dz)
+                            || editor.cell_has_frame(x + dx, abs_y, z + dz)
+                        {
+                            continue;
+                        }
                         editor.place_wall_banner(
                             WHITE_WALL_BANNER,
                             x + dx,

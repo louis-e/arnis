@@ -337,7 +337,7 @@ fn pbf_key_with(pbf: &Path, filter: &str) -> Result<String> {
 /// The lists `wanted` reads: a change to one gives every extract new bakes.
 fn filter_fingerprint() -> String {
     format!(
-        "{ANY_VALUE:?}|{EXCLUDED:?}|{NODE_PLACES:?}|{RAIL_STOPS:?}|{RAIL_MODES:?}|{NODE_KEYS:?}|{TOWN_LIMIT_KEYS:?}|{TOWN_LIMIT_VALUES:?}|\
+        "{ANY_VALUE:?}|{EXCLUDED:?}|{NODE_PLACES:?}|{RAIL_STOPS:?}|{RAIL_MODES:?}|{NODE_KEYS:?}|{PLAY_EQUIPMENT:?}|{TOWN_LIMIT_KEYS:?}|{TOWN_LIMIT_VALUES:?}|\
          {RELATION_TYPES:?}|{RELATION_ROUTES:?}|{RELATION_KEYS:?}"
     )
 }
@@ -1138,6 +1138,7 @@ const RAIL_STOPS: &[&str] = &["stop_position", "station"];
 const RAIL_MODES: &[&str] = &["train", "tram", "subway", "light_rail"];
 /// Keys a node is wanted for whatever their value, besides `ANY_VALUE`.
 const NODE_KEYS: &[&str] = &["raceway"];
+const PLAY_EQUIPMENT: &[&str] = &["swing", "slide"];
 // Town limit signs are wanted where one of these keys holds one of these values.
 use crate::element_processing::town_signs::{TOWN_LIMIT_KEYS, TOWN_LIMIT_VALUES};
 /// The `type` a relation is wanted for.
@@ -1163,6 +1164,7 @@ fn wanted<'a>(kind: Kind, any_tag: bool, tag: impl Fn(&str) -> Option<&'a str>) 
             Kind::Node => {
                 rail_stop()
                     || is("place", NODE_PLACES)
+                    || is("playground", PLAY_EQUIPMENT)
                     || NODE_KEYS.iter().any(|k| tag(k).is_some())
                     || TOWN_LIMIT_KEYS.iter().any(|k| {
                         tag(k).is_some_and(|v| TOWN_LIMIT_VALUES.iter().any(|t| v.contains(t)))
@@ -1561,6 +1563,7 @@ mod tests {
             RAIL_STOPS,
             RAIL_MODES,
             NODE_KEYS,
+            PLAY_EQUIPMENT,
             RELATION_TYPES,
             RELATION_ROUTES,
             RELATION_KEYS,
@@ -1680,6 +1683,16 @@ mod tests {
         assert!(wanted(Kind::Relation, true, find(route)));
         assert!(wanted(Kind::Relation, true, find(area)));
         assert!(!wanted(Kind::Relation, true, find(bus)));
+    }
+
+    #[test]
+    fn only_supported_equipment_is_requested_on_playground_nodes() {
+        for v in ["swing", "slide", "springy"] {
+            assert_eq!(
+                wanted(Kind::Node, true, |k| (k == "playground").then_some(v)),
+                v != "springy"
+            );
+        }
     }
 
     #[test]

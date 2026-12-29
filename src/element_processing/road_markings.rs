@@ -33,7 +33,7 @@ pub enum CrossMark {
     /// Broken line where traffic yields.
     GiveWay,
     /// One row of zebra bars.
-    Zebra,
+    Zebra(ZebraBars),
     /// One edge line of a crossing; `true` is broken.
     CrossingLines(bool),
 }
@@ -107,6 +107,73 @@ pub enum CrossingPaint {
     },
 }
 
+/// One direction for every bar of a zebra, including on either side of an OSM
+/// way split. The bars run with the road, even on an oblique crossing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZebraBars {
+    centre: (i32, i32),
+    along: (i32, i32),
+    outer_bar: i32,
+}
+
+impl ZebraBars {
+    /// Smooth out individual steps of the rasterised road and short segments
+    /// at the crossing. Both arms include the shared node as their first cell.
+    fn new(roads: &[Road], ahead: &[ArmCell], behind: &[ArmCell]) -> Self {
+        let a = ahead[4.min(ahead.len() - 1)];
+        let b = behind[4.min(behind.len() - 1)];
+        let (dx, dz) = (a.x - b.x, a.z - b.z);
+        // Project the narrower arm's kerb onto the axis across the bars.
+        // Starting a bar just inside it keeps both outer bars whole where a
+        // diagonal street would otherwise leave a single speck at each edge.
+        let half = [ahead, behind]
+            .iter()
+            .filter_map(|arm| arm.get(1))
+            .map(|c| roads[c.road].half)
+            .min()
+            .unwrap_or(0);
+        let len = (dx as f32).hypot(dz as f32).max(1.0);
+        let reach = (half as f32 + 0.5) * dx.abs().max(dz.abs()) as f32 / len;
+        Self {
+            centre: (ahead[0].x, ahead[0].z),
+            // Reversing the way must not change the pattern.
+            along: if dx < 0 || (dx == 0 && dz < 0) {
+                (-dx, -dz)
+            } else {
+                (dx, dz)
+            },
+            outer_bar: reach.floor() as i32,
+        }
+    }
+
+    /// Keep a bar straight along the closest grid axis. Projecting each cell
+    /// separately turns one-block-wide bars into dots on a diagonal.
+    pub(crate) fn bar(self, x: i32, z: i32) -> i32 {
+        let (dx, dz) = self.along;
+        // Keep the existing world-aligned pattern on the axes.
+        if dz == 0 {
+            return z;
+        }
+        if dx == 0 {
+            return x;
+        }
+        // At 45 degrees perpendicular streets should pick different axes.
+        let across = if dx > dz.abs() || dx == dz {
+            z - self.centre.1
+        } else {
+            x - self.centre.0
+        };
+        across + self.outer_bar
+    }
+
+    /// The three-block-wide crossing used in the absence of a mapped footway.
+    pub(crate) fn within_crossing(self, x: i32, z: i32) -> bool {
+        let (dx, dz) = self.along;
+        let along = (x - self.centre.0) * dx + (z - self.centre.1) * dz;
+        4 * along * along <= 9 * (dx * dx + dz * dz)
+    }
+}
+
 /// A carriageway a crossing way runs over, as the road's centreline through a shared node.
 #[derive(Clone, Debug)]
 pub struct CarriagewayClip {
@@ -128,10 +195,22 @@ pub struct CarriagewayClip {
     /// How far the road's kerb reaches left and right of the way running along `along`.
     sides: (i32, i32),
     along: Option<(f32, f32)>,
+    bars: ZebraBars,
     palette: &'static [Block],
 }
 
 impl CarriagewayClip {
+    pub(crate) fn zebra_bar(&self, x: i32, z: i32) -> i32 {
+        self.bars.bar(x, z)
+    }
+
+    /// A single footway can go all around a junction. Take the direction
+    /// at the nearest crossing where two carriageway clips overlap.
+    pub(crate) fn crossing_distance_squared(&self, x: i32, z: i32) -> i64 {
+        let (cx, cz) = self.bars.centre;
+        i64::from(x - cx).pow(2) + i64::from(z - cz).pow(2)
+    }
+
     /// The core the road keeps here: its own, or a lane each way where a sidewalk mapped as
     /// a way of its own runs inside its stamp, as `kept_core` narrows it.
     pub fn kept_core(&self, on_path: impl Fn(i32, i32) -> bool) -> Option<i32> {
@@ -823,6 +902,7 @@ impl RoadMarkingIndex {
                             let len = sx.hypot(sz);
                             (len > 0.0).then_some((sx / len, sz / len))
                         },
+                        bars: ZebraBars::new(&roads, &sides[0], &sides[1]),
                         palette: road.palette,
                     };
                     // Cells the crossing paints: its width, on this carriageway only.
@@ -915,15 +995,19 @@ impl RoadMarkingIndex {
                 {
                     continue;
                 }
+                let ahead = arm_cells(&roads, &road_arms, ri, ni, 1, 5);
+                let behind = arm_cells(&roads, &road_arms, ri, ni, -1, 5);
                 let (kind, rows, reach): (CrossMark, &[i32], u32) = match paint {
-                    CrossingPaint::Zebra => (CrossMark::Zebra, &[-1, 0, 1], 2),
+                    CrossingPaint::Zebra => (
+                        CrossMark::Zebra(ZebraBars::new(&roads, &ahead, &behind)),
+                        &[-1, 0, 1],
+                        2,
+                    ),
                     CrossingPaint::Lines { broken } => {
                         (CrossMark::CrossingLines(broken), &[-2, 2], 3)
                     }
                 };
                 index.clear_around(&roads, &road_arms, ri, ni, reach as usize);
-                let ahead = arm_cells(&roads, &road_arms, ri, ni, 1, 3);
-                let behind = arm_cells(&roads, &road_arms, ri, ni, -1, 3);
                 for &row in rows {
                     let cell = if row >= 0 {
                         ahead.get(row as usize)
@@ -1848,15 +1932,12 @@ mod tests {
         )];
         let index = build(&elements);
         let marks = index.way(1).expect("crossing painted");
-        let rows: Vec<(u32, CrossMark)> = marks.marks.iter().map(|m| (m.t, m.kind)).collect();
-        assert_eq!(
-            rows,
-            vec![
-                (39, CrossMark::Zebra),
-                (40, CrossMark::Zebra),
-                (41, CrossMark::Zebra)
-            ]
-        );
+        let rows: Vec<_> = marks.marks.iter().map(|m| m.t).collect();
+        assert_eq!(rows, [39, 40, 41]);
+        assert!(marks
+            .marks
+            .iter()
+            .all(|m| matches!(m.kind, CrossMark::Zebra(_))));
         assert!(marks.in_gap(38) && marks.in_gap(42) && !marks.in_gap(43));
     }
 
@@ -2053,7 +2134,7 @@ mod tests {
         )];
         let index = build(&elements);
         let marks = &index.way(1).expect("painted").marks;
-        assert!(marks.iter().any(|m| m.kind == CrossMark::Zebra));
+        assert!(marks.iter().any(|m| matches!(m.kind, CrossMark::Zebra(_))));
         assert_eq!(
             marks.iter().filter(|m| m.kind == CrossMark::Stop).count(),
             2
@@ -2303,7 +2384,7 @@ mod tests {
         let marks = &index.way(2).expect("painted").marks;
         let zebra_t = marks
             .iter()
-            .find(|m| m.kind == CrossMark::Zebra)
+            .find(|m| matches!(m.kind, CrossMark::Zebra(_)))
             .expect("zebra")
             .t;
         let line = marks
@@ -2592,7 +2673,7 @@ mod tests {
             index.way(id).map_or(0, |m| {
                 m.marks
                     .iter()
-                    .filter(|m| m.kind == CrossMark::Zebra)
+                    .filter(|m| matches!(m.kind, CrossMark::Zebra(_)))
                     .count()
             })
         };

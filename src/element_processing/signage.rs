@@ -2410,10 +2410,25 @@ pub fn generate_information_board(
         DecalKey::LocalMap { .. } => {
             let (rx, rz) = right_dir(facing);
             // Board back: 2 wide x 2 tall dark oak panel on two short legs.
-            let (lx, lz) = WorldEditor::panel_left_anchor(x, z, facing, 2);
+            // Either end can stand on the mapped node. Check both the backing
+            // and its frames before writing so a failed map leaves no planks
+            // across a neighbouring wall or door.
+            let Some((lx, lz)) = [(x, z), (x - rx, z - rz)].into_iter().find(|&(lx, lz)| {
+                [(lx, lz), (lx + rx, lz + rz)].into_iter().all(|(bx, bz)| {
+                    editor.in_bounds(bx, bz)
+                        && !editor.in_door_way(bx, bz)
+                        && editor.get_absolute_y(bx, 0, bz) == ground
+                        && (1..=3).all(|h| {
+                            editor.cell_open_at(bx, ground + h, bz)
+                                && !editor.cell_has_frame(bx, ground + h, bz)
+                        })
+                }) && editor.decal_panel_fits(lx, ground + 3, lz, facing, &key)
+            }) else {
+                return false;
+            };
             for c in 0..2 {
                 let (bx, bz) = (lx + rx * c, lz + rz * c);
-                editor.set_block_absolute(OAK_FENCE, bx, ground + 1, bz, None, None);
+                editor.set_block_absolute(OAK_FENCE, bx, ground + 1, bz, None, Some(&[]));
                 for y in (ground + 2)..=(ground + 3) {
                     editor.set_block_absolute(DARK_OAK_PLANKS, bx, y, bz, None, Some(&[]));
                 }
@@ -2686,6 +2701,43 @@ mod tests {
             .collect();
         out.sort_unstable();
         out
+    }
+
+    #[test]
+    fn a_map_board_uses_the_free_side_and_never_partly_builds() {
+        let area = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let node = ProcessedNode {
+            id: 1,
+            tags: tags(&[("tourism", "information"), ("information", "map")]).into(),
+            x: 20,
+            z: 20,
+        };
+        let key = information_key(&node).unwrap();
+        for both_blocked in [false, true] {
+            let mut editor = crate::element_processing::building_test_support::test_editor(&area);
+            editor.set_map_decals(true);
+            editor.set_signage(std::sync::Arc::new(test_ctx(vec![key.clone()])));
+            editor.set_block(OAK_DOOR, 21, 1, 20, None, None);
+            editor.set_block(OAK_DOOR_UPPER, 21, 2, 20, None, None);
+            if both_blocked {
+                editor.keep_door_way(19, 20);
+            }
+            assert_eq!(
+                generate_information_board(&mut editor, &node, &RoadMaskBitmap::new_empty()),
+                !both_blocked
+            );
+            assert!(editor.check_for_block(21, 2, 20, Some(&[OAK_DOOR_UPPER])));
+            for x in 19..=20 {
+                assert_eq!(
+                    editor.check_for_block(x, 2, 20, Some(&[DARK_OAK_PLANKS])),
+                    !both_blocked
+                );
+                assert_eq!(
+                    editor.check_for_block(x, 1, 20, Some(&[OAK_FENCE])),
+                    !both_blocked
+                );
+            }
+        }
     }
 
     #[test]

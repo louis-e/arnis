@@ -3,13 +3,14 @@
 use crate::args::Args;
 use crate::block_definitions::*;
 use crate::bresenham::bresenham_line;
-use crate::element_processing::connected_blocks::place_connected;
+use crate::element_processing::connected_blocks::try_place_connected;
 use crate::floodfill::flood_fill_area;
 use crate::floodfill_cache::{hole_groups, node_xz, FloodFillCache, FloodFillResult};
 use crate::mapillary::geometry::parse_length_m;
 use crate::osm_parser::{ProcessedElement, ProcessedMemberRole, ProcessedNode, ProcessedWay};
 use crate::world_editor::{min_y, WorldEditor};
-use std::collections::{HashMap, HashSet};
+use itertools::Itertools;
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::time::Duration;
 
 /// Pier width in metres when the way has no `width` tag.
@@ -22,6 +23,8 @@ const PIER_RAILING_RISE: i32 = 3;
 const PILE_SPACING_M: f64 = 4.0;
 /// How far around a line pier's end to look for the land it starts from.
 const PIER_LAND_END_REACH: i32 = 3;
+/// Internal marker for a node shared by separate fixed pier ways.
+const PIER_JOIN: &str = "arnis:pier_join";
 /// Every this many edge piles of a lit pier carries a lantern.
 const LANTERN_EVERY: usize = 3;
 /// Jetties up to this wide get mooring posts standing above the deck.
@@ -30,6 +33,9 @@ const BREAKWATER_WIDTH_M: f64 = 5.0;
 const GROYNE_WIDTH_M: f64 = 3.0;
 /// Tallest a breakwater may stand above the water, whatever its `height` tag says.
 const BREAKWATER_MAX_HEIGHT: i32 = 6;
+
+const SIDES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+const CORNERS: [(i32, i32); 4] = [(1, 1), (-1, 1), (-1, -1), (1, -1)];
 
 /// One column of a structure's footprint.
 #[derive(Clone, Copy)]
@@ -107,12 +113,29 @@ fn line_footprint(way: &ProcessedWay, width: f64) -> Vec<FootCell> {
             }
         }
     }
+    let pier = tag(&way.tags, "man_made") == Some("pier");
+    // At small scales even the walking line can shrink to corner-touching planks.
+    // Add just the missing joins, choosing the same side if the way is reversed.
+    if pier && width < 2.0 {
+        for ((ax, az), (bx, bz)) in ring_outline(way).tuple_windows() {
+            let (a, b) = ((ax, bz), (bx, az));
+            if ax != bx && az != bz && !nearest.contains_key(&a) && !nearest.contains_key(&b) {
+                nearest.insert(a.min(b), half);
+            }
+        }
+    }
     let mut cells: Vec<FootCell> = nearest
-        .into_iter()
-        .map(|((x, z), d)| FootCell {
+        .iter()
+        .map(|(&(x, z), &d)| FootCell {
             x,
             z,
-            edge: d > half - 1.0,
+            edge: if pier {
+                SIDES
+                    .iter()
+                    .any(|(dx, dz)| !nearest.contains_key(&(x + dx, z + dz)))
+            } else {
+                d > half - 1.0
+            },
         })
         .collect();
     cells.sort_unstable_by_key(|c| (c.x, c.z));
@@ -193,7 +216,7 @@ fn area_footprint(
         .map(|&(x, z)| FootCell {
             x,
             z,
-            edge: [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            edge: SIDES
                 .iter()
                 .any(|(dx, dz)| !inside.contains(&(x + dx, z + dz))),
         })
@@ -244,6 +267,79 @@ struct PierMaterials {
     deck: Block,
     pile: Block,
     railing: Block,
+}
+
+type Deck = HashMap<(i32, i32), (bool, i32)>;
+
+/// A post can take a plank out of the walking surface only if the free neighbours
+/// still form a single arc around it. This keeps a path through narrow necks and bends.
+fn room_for_post(deck: &Deck, posts: &HashSet<(i32, i32)>, x: i32, z: i32) -> bool {
+    let free = |(dx, dz)| {
+        let p = (x + dx, z + dz);
+        deck.contains_key(&p) && !posts.contains(&p)
+    };
+    let sides = SIDES.map(free);
+    let corners = CORNERS.map(free);
+    let mut changes = 0;
+    for i in 0..4 {
+        changes += usize::from(sides[i] != corners[i]);
+        changes += usize::from(corners[i] != sides[(i + 1) % 4]);
+    }
+    changes == 2 && sides.contains(&true)
+}
+
+/// Keep railings beside a walkable strip at least two blocks long with room on
+/// both sides. Work along the sorted rim first, then join diagonal runs from
+/// inside the deck where there is still room to walk past the corner.
+fn pier_railings(
+    cells: &[FootCell],
+    deck: &Deck,
+    open: impl Fn(i32, i32) -> bool,
+) -> HashSet<(i32, i32)> {
+    let inside = |x, z| {
+        deck.get(&(x, z)).is_some_and(|&(edge, _)| !edge)
+            && CORNERS
+                .iter()
+                .all(|(dx, dz)| deck.contains_key(&(x + dx, z + dz)))
+    };
+    let beside_walk = |x, z| {
+        SIDES.iter().chain(&CORNERS).any(|(dx, dz)| {
+            let (a, b) = (x + dx, z + dz);
+            inside(a, b) && SIDES.iter().any(|(u, v)| inside(a + u, b + v))
+        })
+    };
+    let mut rails = HashSet::new();
+    // Take exposed corners first. Otherwise a final corner plank can look like
+    // a dead-end walk and leave an unnecessary gap in a straight railing.
+    for corner in [true, false] {
+        for &FootCell { x, z, edge } in cells {
+            if !edge || open(x, z) {
+                continue;
+            }
+            let neighbours = SIDES
+                .iter()
+                .filter(|&&(dx, dz)| deck.contains_key(&(x + dx, z + dz)))
+                .count();
+            if (neighbours <= 2) == corner && beside_walk(x, z) && room_for_post(deck, &rails, x, z)
+            {
+                rails.insert((x, z));
+            }
+        }
+    }
+    for &FootCell { x, z, edge } in cells {
+        if edge {
+            continue;
+        }
+        let corner = CORNERS.iter().any(|(dx, dz)| {
+            rails.contains(&(x + dx, z))
+                && rails.contains(&(x, z + dz))
+                && !deck.contains_key(&(x + dx, z + dz))
+        });
+        if corner && !open(x, z) && room_for_post(deck, &rails, x, z) {
+            rails.insert((x, z));
+        }
+    }
+    rails
 }
 
 fn pier_materials(tags: &HashMap<String, String>) -> PierMaterials {
@@ -321,7 +417,7 @@ pub fn generate_pier(
     } else {
         base + 1 + (top - base).clamp(1, PIER_MAX_RISE)
     };
-    let railing = !floating && deck_y - base >= PIER_RAILING_RISE;
+    let railing = tag(tags, "handrail") != Some("no") && deck_y - base >= PIER_RAILING_RISE;
     let deck_at = |ground: i32| deck_y.max(ground + 1);
 
     for (c, &ground) in cells.iter().zip(&grounds) {
@@ -331,14 +427,31 @@ pub fn generate_pier(
         return;
     }
 
-    let footprint: HashMap<(i32, i32), (bool, i32)> = cells
+    let footprint: Deck = cells
         .iter()
         .zip(&grounds)
         .map(|(c, &g)| ((c.x, c.z), (c.edge, g)))
         .collect();
-    // Piles along the edges, standing proud of the deck as mooring posts on a small jetty.
     let width = width_blocks(tags, PIER_WIDTH_M, args.scale);
-    let posts_above = line && width <= MOORING_POST_MAX_WIDTH;
+    // At a branch keep the route open all the way to this deck's rim. A
+    // line's shared node is on its centreline, an area's already on its edge.
+    let reach = if line { (width / 2.0).ceil() as u32 } else { 1 };
+    let junctions: Vec<_> = outline
+        .iter()
+        .flat_map(|way| &way.nodes)
+        .filter(|n| n.tags.contains_key(PIER_JOIN))
+        .map(|n| (n.x, n.z))
+        .collect();
+    let at_junction = |x: i32, z: i32| {
+        junctions
+            .iter()
+            .any(|&(a, b)| x.abs_diff(a) <= reach && z.abs_diff(b) <= reach)
+    };
+    // Piles along the edges, standing proud of the deck as mooring posts on a small jetty.
+    let posts_above = line
+        && !railing
+        && (2.0..=MOORING_POST_MAX_WIDTH).contains(&width)
+        && tag(tags, "mooring") != Some("no");
     let spacing = PILE_SPACING_M * args.scale.max(0.25);
     let edge_inset = if line {
         (width / 2.0 - 0.5).max(0.0)
@@ -372,19 +485,27 @@ pub fn generate_pier(
         }
     }
     edge_piles.dedup();
+    let mut posts = HashSet::new();
     let mut lanterns = 0usize;
     for &(x, z) in &edge_piles {
-        let Some(&(_, ground)) = footprint.get(&(x, z)) else {
+        let Some(&(edge, ground)) = footprint.get(&(x, z)) else {
             continue;
         };
         let y = deck_at(ground);
         if y - ground < 2 {
             continue;
         }
-        let pile_top = if posts_above { y + 1 } else { y - 1 };
+        let post =
+            posts_above && edge && !at_junction(x, z) && room_for_post(&footprint, &posts, x, z);
+        let pile_top = if post { y + 1 } else { y - 1 };
         drive_pile(editor, x, z, pile_top, mat.pile);
-        if lit && posts_above {
-            if lanterns.is_multiple_of(LANTERN_EVERY) {
+        if post {
+            posts.insert((x, z));
+        }
+        if lit && post {
+            if lanterns.is_multiple_of(LANTERN_EVERY)
+                && editor.get_block_absolute(x, y + 1, z) == Some(mat.pile)
+            {
                 editor.set_block_absolute(LANTERN, x, y + 2, z, None, None);
             }
             lanterns += 1;
@@ -424,20 +545,33 @@ pub fn generate_pier(
         Vec::new()
     };
     let gate = (width / 2.0 + 1.0).powi(2);
+    let rails = pier_railings(&cells, &footprint, |x, z| {
+        deck_y - footprint[&(x, z)].1 < 2
+            || at_junction(x, z)
+            || land_ends.iter().any(|&(end_x, end_z)| {
+                let (dx, dz) = (i64::from(x - end_x), i64::from(z - end_z));
+                (dx * dx + dz * dz) as f64 <= gate
+            })
+    });
+    let lit_piles: HashSet<_> = if lit {
+        edge_piles.into_iter().collect()
+    } else {
+        HashSet::new()
+    };
     let mut lanterns = 0usize;
     for (c, &ground) in cells.iter().zip(&grounds) {
-        let y = deck_at(ground);
-        // Open where the pier meets the land.
-        let at_land_end = land_ends.iter().any(|&(x, z)| {
-            let (dx, dz) = (i64::from(c.x - x), i64::from(c.z - z));
-            (dx * dx + dz * dz) as f64 <= gate
-        });
-        if !c.edge || y - ground < 2 || at_land_end {
+        // A single isolated fence post is no rail.
+        if !rails.contains(&(c.x, c.z))
+            || !SIDES
+                .iter()
+                .any(|(dx, dz)| rails.contains(&(c.x + dx, c.z + dz)))
+        {
             continue;
         }
-        place_connected(editor, mat.railing, c.x, y + 1, c.z);
-        if lit && edge_piles.contains(&(c.x, c.z)) {
-            if lanterns.is_multiple_of(LANTERN_EVERY) {
+        let y = deck_at(ground);
+        let placed = try_place_connected(editor, mat.railing, c.x, y + 1, c.z);
+        if lit_piles.contains(&(c.x, c.z)) {
+            if placed && lanterns.is_multiple_of(LANTERN_EVERY) {
                 editor.set_block_absolute(LANTERN, c.x, y + 2, c.z, None, None);
             }
             lanterns += 1;
@@ -468,7 +602,7 @@ fn nearest_heading(way: &ProcessedWay, x: f64, z: f64) -> (f64, f64) {
 /// Share of a path's cells that must lie on a pier for the deck to stand in for it.
 const PATH_ON_PIER_SHARE: f64 = 0.75;
 
-/// Drops footpaths that run along a pier, whose deck is the walking surface.
+/// Marks shared pier nodes and drops footpaths whose walking surface is the deck.
 pub fn drop_paths_on_piers(
     elements: &mut Vec<ProcessedElement>,
     scale: f64,
@@ -479,12 +613,13 @@ pub fn drop_paths_on_piers(
         let ring: Vec<(i32, i32)> = way.nodes.iter().map(|n| (n.x, n.z)).collect();
         std::sync::Arc::new(flood_fill_area(&ring, timeout))
     };
-    for element in elements.iter() {
+    let mut first: HashMap<u64, (u64, &mut ProcessedNode)> = HashMap::new();
+    for element in elements.iter_mut() {
         if tag(element.tags(), "man_made") != Some("pier") {
             continue;
         }
-        match element {
-            ProcessedElement::Way(way) if way.nodes.len() < 2 => {}
+        match &*element {
+            ProcessedElement::Way(way) if way.nodes.len() < 2 => continue,
             ProcessedElement::Way(way) if !is_area(way) => {
                 let width = width_blocks(&way.tags, PIER_WIDTH_M, scale);
                 deck.extend(line_footprint(way, width).iter().map(|c| (c.x, c.z)));
@@ -495,7 +630,29 @@ pub fn drop_paths_on_piers(
             }
             ProcessedElement::Node(_) => {}
         }
+        // Only a shared OSM node signals a join. Adjacent jetties can round to
+        // the same block, and floating docks can sit below a fixed deck.
+        if let ProcessedElement::Way(way) = element {
+            if tag(&way.tags, "floating") == Some("yes") {
+                continue;
+            }
+            for node in &mut way.nodes {
+                match first.entry(node.id) {
+                    Entry::Vacant(slot) => {
+                        slot.insert((way.id, node));
+                    }
+                    Entry::Occupied(mut slot) => {
+                        let (id, other) = slot.get_mut();
+                        if *id != way.id {
+                            other.tags.insert(PIER_JOIN.into(), "yes".into());
+                            node.tags.insert(PIER_JOIN.into(), "yes".into());
+                        }
+                    }
+                }
+            }
+        }
     }
+    drop(first);
     if deck.is_empty() {
         return 0;
     }
@@ -684,6 +841,98 @@ mod tests {
     }
 
     #[test]
+    fn one_block_diagonal_is_joined_and_the_piles_stop_below_the_walk() {
+        let bounds = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let mut editor = editor(&bounds);
+        carved_lake(&mut editor);
+        let pier = way(
+            1,
+            &[("man_made", "pier"), ("width", "1"), ("lit", "yes")],
+            &[(20, 40), (36, 56)],
+        );
+        generate_pier(
+            &mut editor,
+            &ProcessedElement::Way(pier),
+            &FloodFillCache::new(),
+            &args(),
+        );
+        let clear = |x, z| {
+            is(&editor, x, 2, z, &[SPRUCE_PLANKS])
+                && !is(&editor, x, 3, z, &[SPRUCE_LOG, SPRUCE_FENCE])
+                && !is(&editor, x, 4, z, &[LANTERN])
+        };
+        assert!(is(&editor, 20, -3, 40, &[SPRUCE_LOG]));
+        for i in 0..16 {
+            let (x, z) = (20 + i, 40 + i);
+            assert!(clear(x, z) && clear(x + 1, z + 1));
+            assert!(clear(x + 1, z) || clear(x, z + 1), "step {i}");
+        }
+    }
+
+    #[test]
+    fn narrow_deck_joins_use_only_the_missing_planks_in_either_direction() {
+        let deck = |points: &[(i32, i32)], width| {
+            let pier = way(1, &[("man_made", "pier")], points);
+            line_footprint(&pier, width)
+                .iter()
+                .map(|c| (c.x, c.z))
+                .collect::<Vec<_>>()
+        };
+        let forward = deck(&[(20, 40), (36, 56)], 1.0);
+        assert_eq!(forward.len(), 33, "one join per diagonal step");
+        assert_eq!(forward, deck(&[(36, 56), (20, 40)], 1.0));
+        // Here the measured corridor already forms an unbroken walk.
+        let points = [(316, 45), (340, 58)];
+        let line = way(1, &[], &points);
+        assert_eq!(deck(&points, 1.5).len(), line_footprint(&line, 1.5).len());
+    }
+
+    #[test]
+    fn no_mooring_keeps_the_piles_below_the_deck() {
+        let bounds = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let mut editor = editor(&bounds);
+        let pier = way(
+            1,
+            &[("man_made", "pier"), ("mooring", "no")],
+            &[(20, 50), (40, 50)],
+        );
+        generate_pier(
+            &mut editor,
+            &ProcessedElement::Way(pier),
+            &FloodFillCache::new(),
+            &args(),
+        );
+        assert!(is(&editor, 24, 1, 49, &[SPRUCE_LOG]));
+        assert!(!is(&editor, 24, 3, 49, &[SPRUCE_LOG]));
+    }
+
+    #[test]
+    fn a_shared_node_keeps_both_jetties_open_in_either_generation_order() {
+        let bounds = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let tags = &[("man_made", "pier")];
+        for (joined, reverse) in [(true, false), (true, true), (false, false)] {
+            let main = way(1, tags, &[(18, 40), (30, 40), (48, 40)]);
+            let mut arm = way(2, tags, &[(30, 40), (30, 60)]);
+            if joined {
+                arm.nodes[0].id = main.nodes[1].id;
+            }
+            let mut piers = vec![ProcessedElement::Way(main), ProcessedElement::Way(arm)];
+            if reverse {
+                piers.reverse();
+            }
+            drop_paths_on_piers(&mut piers, 1.0, None);
+            let mut editor = editor(&bounds);
+            for pier in &piers {
+                generate_pier(&mut editor, pier, &FloodFillCache::new(), &args());
+            }
+            let open = (29..=31).all(|x| (39..=41).all(|z| !is(&editor, x, 3, z, &[SPRUCE_LOG])));
+            assert_eq!(open, joined, "only an actual junction stays clear");
+            assert!(is(&editor, 30, 1, 39, &[SPRUCE_LOG]), "pile underneath");
+            assert!(is(&editor, 34, 3, 39, &[SPRUCE_LOG]), "next mooring post");
+        }
+    }
+
+    #[test]
     fn floating_pontoon_lies_on_the_water() {
         let xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
         let mut editor = editor(&xzbbox);
@@ -707,14 +956,55 @@ mod tests {
         assert!(is(&editor, 24, 0, 44, &[WATER]), "no piles under a pontoon");
     }
 
-    #[test]
-    fn raised_pier_gets_a_railing_but_stays_open_to_the_land() {
-        let xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
-        let mut editor = editor(&xzbbox);
+    fn promenade(bounds: &XZBBox) -> WorldEditor<'_> {
+        let mut editor = editor(bounds);
         // A promenade three blocks above the sea west of x=22.
         let row: Vec<f32> = (0..100).map(|x| if x < 22 { 3.0 } else { 0.0 }).collect();
         let ground = crate::ground::Ground::new_elevation_test(vec![row; 100], 100, 100);
         editor.set_ground(Arc::new(ground));
+        editor
+    }
+
+    #[test]
+    fn a_one_block_branch_stays_open_across_a_wide_piers_rim() {
+        let bounds = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        for (width, rim, raised) in [("4", 42, false), ("4", 42, true), ("8", 44, true)] {
+            let main = way(
+                1,
+                &[("man_made", "pier"), ("width", width)],
+                &[(18, 40), (30, 40), (48, 40)],
+            );
+            // Both piers reach the same land, so their decks meet at one height.
+            let mut arm = way(
+                2,
+                &[("man_made", "pier"), ("width", "1")],
+                &[(30, 40), (30, 60), (18, 60)],
+            );
+            arm.nodes[0].id = main.nodes[1].id;
+            let mut piers = vec![ProcessedElement::Way(main), ProcessedElement::Way(arm)];
+            drop_paths_on_piers(&mut piers, 1.0, None);
+            let mut editor = if raised {
+                promenade(&bounds)
+            } else {
+                editor(&bounds)
+            };
+            for pier in &piers {
+                generate_pier(&mut editor, pier, &FloodFillCache::new(), &args());
+            }
+            let deck = editor.get_ground_level(30, 40) + if raised { 4 } else { 2 };
+            let obstacle = if raised { SPRUCE_FENCE } else { SPRUCE_LOG };
+            assert!(is(&editor, 38, deck + 1, rim, &[obstacle]), "intact rim");
+            for z in 40..=rim + 1 {
+                assert!(is(&editor, 30, deck, z, &[SPRUCE_PLANKS]));
+                assert!(!is(&editor, 30, deck + 1, z, &[SPRUCE_LOG, SPRUCE_FENCE]));
+            }
+        }
+    }
+
+    #[test]
+    fn raised_pier_gets_a_railing_but_stays_open_to_the_land() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let mut editor = promenade(&xzbbox);
         let pier = way(
             1,
             &[("man_made", "pier")],
@@ -739,6 +1029,74 @@ mod tests {
             !(38..=52).any(|z| is(&editor, 19, landward + 1, z, &[SPRUCE_FENCE])),
             "open where it meets the promenade"
         );
+    }
+
+    #[test]
+    fn fences_on_a_landing_leave_its_narrow_gangway_open() {
+        let bounds = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let mut editor = promenade(&bounds);
+        let pier = way(
+            1,
+            &[("man_made", "pier")],
+            &[
+                (18, 40),
+                (35, 40),
+                (35, 35),
+                (50, 35),
+                (50, 48),
+                (35, 48),
+                (35, 41),
+                (18, 41),
+                (18, 40),
+            ],
+        );
+        generate_pier(
+            &mut editor,
+            &ProcessedElement::Way(pier),
+            &FloodFillCache::new(),
+            &args(),
+        );
+        let y = editor.get_ground_level(30, 40) + 4;
+        assert!(is(&editor, 42, y + 1, 35, &[SPRUCE_FENCE]));
+        assert!((35..=48).all(|z| is(&editor, 50, y + 1, z, &[SPRUCE_FENCE])));
+        for x in 20..42 {
+            assert!(
+                is(&editor, x, y, 40, &[SPRUCE_PLANKS])
+                    && !is(&editor, x, y + 1, 40, &[SPRUCE_FENCE]),
+                "blocked at x={x}"
+            );
+        }
+    }
+
+    #[test]
+    fn diagonal_railings_turn_on_the_deck_unless_disabled() {
+        let bounds = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        for handrail in ["yes", "no"] {
+            let mut editor = promenade(&bounds);
+            let pier = way(
+                1,
+                &[("man_made", "pier"), ("handrail", handrail)],
+                &[(18, 40), (40, 62), (50, 52), (28, 30), (18, 40)],
+            );
+            generate_pier(
+                &mut editor,
+                &ProcessedElement::Way(pier),
+                &FloodFillCache::new(),
+                &args(),
+            );
+            let y = editor.get_ground_level(30, 52) + 5;
+            let rail = |x, z| is(&editor, x, y, z, &[SPRUCE_FENCE]);
+            for x in 28..36 {
+                let z = x + 22;
+                assert_eq!(rail(x, z), handrail == "yes");
+                assert_eq!(
+                    rail(x + 1, z),
+                    handrail == "yes",
+                    "inside corner at {x},{z}"
+                );
+                assert!(!rail(x, z + 1), "outside the pier");
+            }
+        }
     }
 
     #[test]

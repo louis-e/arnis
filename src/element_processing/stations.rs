@@ -3023,6 +3023,21 @@ impl StationIndex {
         !self.on_platform.is_empty() && self.on_platform.contains(x, z)
     }
 
+    /// Keep a canopy corner out of the track corridor when there is
+    /// platform under the same roof within a few blocks of the corner.
+    pub(super) fn canopy_post(&self, x: i32, z: i32, covered: impl Fn(Xz) -> bool) -> Xz {
+        if !self.keeps_trees_off(x, z) || self.is_platform(x, z) || self.digs(x, z) {
+            return (x, z);
+        }
+        (-TRACK_REACH..=TRACK_REACH)
+            .flat_map(|dx| (-TRACK_REACH..=TRACK_REACH).map(move |dz| (dx, dz)))
+            .filter(|&(dx, dz)| dx.abs() + dz.abs() <= TRACK_REACH)
+            .map(|(dx, dz)| (x + dx, z + dz))
+            .filter(|&(u, v)| self.is_platform(u, v) && covered((u, v)))
+            .min_by_key(|&(u, v)| ((u - x).abs() + (v - z).abs(), u, v))
+            .unwrap_or((x, z))
+    }
+
     /// The bed a surface track lies at on a cell beside a platform.
     pub fn track_bed(&self, way: u64, x: i32, z: i32) -> Option<i32> {
         if self.beds.is_empty() {
@@ -3365,10 +3380,34 @@ pub fn carve_voids(editor: &mut WorldEditor, voids: &[StationVoid]) {
     }
 }
 
+fn canopy_slab(editor: &mut WorldEditor, x: i32, y: i32, z: i32) {
+    // A bottom slab meets posts from below. Where the post of a taller
+    // roof runs through this one, a full block also meets the post above.
+    if editor.get_block_absolute(x, y, z) == Some(COBBLESTONE_WALL)
+        && editor.get_block_absolute(x, y + 1, z) == Some(COBBLESTONE_WALL)
+    {
+        put(editor, SMOOTH_STONE, x, y, z);
+    } else {
+        put_with(editor, slab(SMOOTH_STONE_SLAB, "bottom"), x, y, z);
+    }
+}
+
 fn render_surface(editor: &mut WorldEditor, station: &SurfaceStation) {
     for &(x, z, bed) in &station.beds {
         if !editor.in_bounds(x, z) {
             continue;
+        }
+        // Railway landuse follows the original terrain. Move that gravel
+        // with the bed so it cannot hang above the new grade or in a void
+        // below it. A crossing track keeps its own support.
+        let old = editor.get_ground_level(x, z);
+        if old != bed
+            && editor.get_block_absolute(x, old, z) == Some(GRAVEL)
+            && !editor
+                .get_block_absolute(x, old + 1, z)
+                .is_some_and(|b| RAILS.contains(&b))
+        {
+            editor.clear_block_absolute(x, old, z);
         }
         editor.register_road_surface_y(x, z, bed);
         put(editor, GRAVEL, x, bed, z);
@@ -3381,8 +3420,17 @@ fn render_surface(editor: &mut WorldEditor, station: &SurfaceStation) {
             continue;
         }
         let (x, z) = (c.x, c.z);
+        let y = if station.low {
+            editor.get_ground_level(x, z) + 1
+        } else {
+            c.top
+        };
+        // A station building can overlap its platform. Leave the sill and
+        // the passage through it at their own level, including at tram stops.
+        if super::doors::obstructs_door(editor, x, y, z) {
+            continue;
+        }
         if station.low {
-            let y = editor.get_ground_level(x, z) + 1;
             let block = match c.deck {
                 Deck::Edge | Deck::End => POLISHED_ANDESITE_SLAB,
                 Deck::Line => SMOOTH_QUARTZ_SLAB,
@@ -3394,7 +3442,6 @@ fn render_surface(editor: &mut WorldEditor, station: &SurfaceStation) {
             }
             continue;
         }
-        let y = c.top;
         if !station.elevated {
             editor.register_road_surface_y(x, z, y);
         }
@@ -3420,14 +3467,13 @@ fn render_surface(editor: &mut WorldEditor, station: &SurfaceStation) {
                 editor.set_block_absolute(IRON_BARS, x, y + 1, z, None, None);
             }
         }
-        // A bottom slab, so the posts reach right up to it.
         if let Some(lift) = c.roof {
-            put_with(editor, slab(SMOOTH_STONE_SLAB, "bottom"), x, y + lift, z);
+            canopy_slab(editor, x, y + lift, z);
         }
     }
     for &(x, z, y) in &station.canopy {
         if editor.in_bounds(x, z) {
-            put_with(editor, slab(SMOOTH_STONE_SLAB, "bottom"), x, y, z);
+            canopy_slab(editor, x, y, z);
         }
     }
     for c in &station.cells {
@@ -3458,6 +3504,11 @@ const LOOSE: &[Block] = &[
 /// Furniture on a surface platform cell, standing on `y`.
 fn render_props(editor: &mut WorldEditor, c: &DeckCell, y: i32, low: bool, name: Option<&str>) {
     let (x, z) = (c.x, c.z);
+    if editor.in_door_way(x, z)
+        && (y - 1..=y + 1).any(|h| super::doors::obstructs_door(editor, x, h, z))
+    {
+        return;
+    }
     match c.prop {
         Prop::Lamp => {
             for dy in 0..3 {
@@ -4151,6 +4202,97 @@ mod tests {
             assert!(path.contains(&if x_first { (-1, 3) } else { (2, 7) }));
         }
         assert_eq!(l_path((5, 5), (5, 5), true), vec![(5, 5)]);
+    }
+
+    #[test]
+    fn a_lower_canopy_meets_both_sides_of_a_through_post() {
+        let area = XZBBox::rect_from_min_max(0, 0, 10, 10).unwrap();
+        let mut editor = test_editor(&area);
+        for y in 1..=5 {
+            editor.set_block_absolute(COBBLESTONE_WALL, 4, y, 4, None, None);
+        }
+        canopy_slab(&mut editor, 4, 4, 4);
+        canopy_slab(&mut editor, 5, 4, 4);
+        assert_eq!(editor.get_block_absolute(4, 4, 4), Some(SMOOTH_STONE));
+        assert_eq!(editor.get_block_absolute(5, 4, 4), Some(SMOOTH_STONE_SLAB));
+        for y in [3, 5] {
+            assert_eq!(editor.get_block_absolute(4, y, 4), Some(COBBLESTONE_WALL));
+        }
+    }
+
+    #[test]
+    fn a_canopy_post_can_only_move_onto_platform_under_its_own_roof() {
+        let area = XZBBox::rect_from_min_max(0, 0, 200, 100).unwrap();
+        let index = lay_out(
+            &[
+                way(1, &[(10, 50), (190, 50)], &[("railway", "rail")]),
+                way(2, &rect(60, 52, 120, 57), &[("railway", "platform")]),
+            ],
+            &area,
+        );
+        assert_eq!(index.canopy_post(90, 50, |p| p == (90, 53)), (90, 53));
+        assert_eq!(index.canopy_post(90, 50, |_| false), (90, 50));
+        assert_eq!(index.canopy_post(90, 50, |p| p.1 >= 54), (90, 50));
+        assert_eq!(index.canopy_post(90, 53, |_| true), (90, 53));
+    }
+
+    #[test]
+    fn a_platform_crossing_a_station_wall_leaves_both_door_halves() {
+        let area = XZBBox::rect_from_min_max(0, 0, 200, 100).unwrap();
+        let index = lay_out(
+            &[
+                way(1, &[(10, 50), (190, 50)], &[("railway", "rail")]),
+                way(2, &rect(60, 52, 120, 57), &[("railway", "platform")]),
+            ],
+            &area,
+        );
+        let station = &index.surface[0];
+        let mut editor = test_editor(&area);
+        let cells = &station.cells[..2];
+        for (c, offset) in cells.iter().zip([0, 1]) {
+            editor.keep_door_way(c.x, c.z);
+            editor.set_block_absolute(OAK_DOOR, c.x, c.top - offset, c.z, None, None);
+            editor.set_block_absolute(OAK_DOOR_UPPER, c.x, c.top - offset + 1, c.z, None, None);
+        }
+        render_surface(&mut editor, station);
+        for (c, offset) in cells.iter().zip([0, 1]) {
+            assert_eq!(
+                editor.get_block_absolute(c.x, c.top - offset, c.z),
+                Some(OAK_DOOR)
+            );
+            assert_eq!(
+                editor.get_block_absolute(c.x, c.top - offset + 1, c.z),
+                Some(OAK_DOOR_UPPER)
+            );
+        }
+    }
+
+    #[test]
+    fn old_gravel_moves_with_the_station_bed_without_undermining_rails() {
+        let area = XZBBox::rect_from_min_max(0, 0, 200, 100).unwrap();
+        let index = lay_out(
+            &[
+                way(1, &[(10, 50), (190, 50)], &[("railway", "rail")]),
+                way(2, &rect(60, 52, 120, 57), &[("railway", "platform")]),
+            ],
+            &area,
+        );
+        let station = &index.surface[0];
+        let mut editor = test_editor(&area);
+        let cells = &station.beds[..3];
+        for (&(x, z, bed), offset) in cells.iter().zip([2, -2, 2]) {
+            editor.register_road_surface_y(x, z, bed + offset);
+            editor.set_block_absolute(GRAVEL, x, bed + offset, z, None, None);
+        }
+        let (rx, rz, h) = cells[2];
+        editor.set_block_absolute(RAIL, rx, h + 3, rz, None, None);
+        render_surface(&mut editor, station);
+        for (&(x, z, bed), offset) in cells.iter().zip([2, -2]) {
+            assert_eq!(editor.get_block_absolute(x, bed, z), Some(GRAVEL));
+            assert!(open(&editor, x, bed + offset, z));
+        }
+        assert_eq!(editor.get_block_absolute(rx, h + 2, rz), Some(GRAVEL));
+        assert_eq!(editor.get_block_absolute(rx, h + 3, rz), Some(RAIL));
     }
 
     #[test]

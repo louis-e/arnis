@@ -353,10 +353,21 @@ fn widths_at(
         let lanes = tagged_lanes
             .unwrap_or_else(|| highway_default_lanes(highway_type))
             .clamp(1, 16);
+        // A narrow one-way service entrance, e.g. a pair of garage ramps
+        // separated by a retaining wall. The vehicle limit is evidence for
+        // one lane with clearance, never the kerb-to-kerb width itself.
+        // A mapped width or lane count still takes precedence.
+        let narrow_service = highway_type == "service"
+            && tagged_lanes.is_none()
+            && tags
+                .get("maxwidth:physical")
+                .or_else(|| tags.get("maxwidth"))
+                .and_then(|w| metres(w))
+                .is_some_and(|limit| limit + 0.5 <= lane_m);
         // A carriageway mapped one way with its lanes tagged spans those lanes, not the
         // class's default for a road carrying both ways; a motorway's or trunk road's keeps
         // the hard shoulder that default takes in.
-        let default_m = if tagged_lanes.is_some()
+        let default_m = if (tagged_lanes.is_some() || narrow_service)
             && one_way(tags)
             && !matches!(highway_type, "motorway" | "trunk")
         {
@@ -596,6 +607,28 @@ mod tests {
         assert_eq!(
             halves("motorway", &[("lanes", "2"), ("oneway", "yes")]).kerb,
             5
+        );
+    }
+
+    #[test]
+    fn a_restricted_one_way_service_road_keeps_a_lane_and_its_clearance() {
+        let service = |extra: &[(&str, &str)]| {
+            let mut attributes = tags(&[("oneway", "yes"), ("maxwidth", "2.08")]);
+            attributes.extend(tags(extra));
+            road_halves("service", &attributes, 1.0).kerb
+        };
+        assert_eq!(service(&[]), 1);
+        assert_eq!(service(&[("oneway", "-1"), ("maxwidth", "8 ft")]), 1);
+        assert_eq!(service(&[("oneway", "no")]), 2);
+        assert_eq!(service(&[("maxwidth", "unknown")]), 2);
+        assert_eq!(service(&[("maxwidth:physical", "4.5")]), 2);
+        assert_eq!(service(&[("lanes", "2")]), 3);
+        assert_eq!(service(&[("width", "5")]), 2);
+        assert_eq!(service(&[("width:carriageway", "7")]), 3);
+        assert_eq!(halves("service", &[("oneway", "yes")]).kerb, 2);
+        assert_eq!(
+            halves("residential", &[("oneway", "yes"), ("maxwidth", "2")]).kerb,
+            2
         );
     }
 

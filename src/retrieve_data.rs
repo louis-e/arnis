@@ -505,6 +505,7 @@ pub fn fetch_data_from_overpass(
         nwr["office"];
         nwr["xmas:feature"];
         node["raceway"];
+        node["playground"~"^(swing|slide)$"];
         node[~"^traffic_sign(:forward|:backward)?$"~"city_limit|DE:31[01]"];
         node["place"~"^(city|town|borough|suburb|village|quarter|neighbourhood|hamlet)$"];
         way[~"."~"."];

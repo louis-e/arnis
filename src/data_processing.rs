@@ -708,7 +708,11 @@ fn process_element(
                 crossings.place(editor, node);
             }
             if node.tags.contains_key("door") || node.tags.contains_key("entrance") {
-                doors::generate_doors(editor, node);
+                // A tunnel entrance is at the portal, below the surface.
+                // A standalone door here would hang over the open cut.
+                if !tunnel_portals.is_open_end((node.x, node.z)) {
+                    doors::generate_doors(editor, node);
+                }
             } else if node.tags.get("natural").map(String::as_str) == Some("tree")
                 && !node.tags.contains_key(christmas::REPLACED_TAG)
             {

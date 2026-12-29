@@ -427,10 +427,15 @@ fn is_log(b: Block) -> bool {
     crate::ground_decoration::WOOD.contains(&b)
 }
 
-/// True if no wood of the model, anchored at (ax, az) with its base row at `base_y()`,
-/// stands in the headroom over a column `keep_off` names. Leaves are trimmed there instead,
-/// but a trunk, a root flare or a low branch cut off at the kerb would read as broken.
-/// The base is only worked out once some wood stands over such a column.
+/// Roots stay clear of both open water and water the land cover predicts
+/// will be carved later.
+fn root_over_water(editor: &WorldEditor, x: i32, z: i32) -> bool {
+    editor.is_lc_water(x, z) || editor.check_for_block(x, 0, z, Some(&[WATER]))
+}
+
+/// The roots must stay on land and the wood out of the headroom over columns
+/// `keep_off` names. A wet trunk sends the picker to the next turn or model
+/// before it can leave an unsupported crown. High branches may overhang water.
 pub fn low_wood_clear(
     editor: &WorldEditor,
     schem: &Schematic,
@@ -450,13 +455,17 @@ pub fn low_wood_clear(
     schem.wood_columns.iter().all(|&(vx, vz, vy)| {
         let (rx, rz) = rotate_xz(vx.into(), vz.into(), schem.width, schem.length, rot);
         let (wx, wz) = (ax + rx - cx, az + rz - cz);
+        let vy = i32::from(vy);
+        let root_level = vy <= schem.min_log_vy + ROOT_BASE_VY;
+        if root_level && root_over_water(editor, wx, wz) {
+            return false;
+        }
         if !keep_off(wx, wz) {
             return true;
         }
         // A trunk or root column is drawn down to its own ground, wherever the base sits;
         // a branch keeps its height. Wood higher in the column is higher still.
-        let vy = i32::from(vy);
-        let bottom = if vy <= schem.min_log_vy + ROOT_BASE_VY {
+        let bottom = if root_level {
             i32::MIN
         } else {
             *base.get_or_insert_with(&base_y) + vy
@@ -510,6 +519,8 @@ pub fn covers_any(
 
 /// Max blocks above the schem floor for a log column to count as a ground-rooted trunk base.
 const ROOT_BASE_VY: i32 = 2;
+/// Blocks of clear air between open water and an overhanging branch.
+const WATER_HEADROOM: i32 = 3;
 /// Safety bound on how far a real trunk root may reach down (only bites tile-seam deltas).
 const ROOT_MAX: i32 = 64;
 
@@ -595,9 +606,7 @@ pub fn place_schematic_tree(
                 continue;
             }
         }
-        // Logs over water are skipped (only root-level logs for predicted ESA water); leaves
-        // overhang, but not one resting on the surface, which reads as floating. Over a
-        // road or paving they keep above the headroom, as on a pruned street tree.
+        // Leaves overhang water but stay off the surface and out of road headroom.
         if !is_log(block)
             && (editor.check_for_block_absolute(wx, base_y + vy - 1, wz, Some(&[WATER]), None)
                 || crate::element_processing::tree::in_headroom(editor, wx, base_y + vy, wz))
@@ -605,10 +614,22 @@ pub fn place_schematic_tree(
             continue;
         }
         if is_log(block) {
-            let root_level = vy <= min_log_vy + ROOT_BASE_VY;
-            let over_water = editor.check_for_block(wx, 0, wz, Some(&[WATER]))
-                || (root_level && editor.is_lc_water(wx, wz));
-            if over_water {
+            let wet = if vy <= min_log_vy + ROOT_BASE_VY {
+                root_over_water(editor, wx, wz)
+            } else {
+                // A level lake can fill above terrain. Check the actual
+                // water under the branch, keeping submerged wood out too.
+                let ground = editor.get_ground_level(wx, wz);
+                let y = base_y + vy;
+                editor.column_holds(
+                    WATER,
+                    wx,
+                    wz,
+                    (y - WATER_HEADROOM).max(ground),
+                    (y - 1).max(ground),
+                )
+            };
+            if wet {
                 cut = true;
                 continue;
             }
@@ -705,10 +726,10 @@ pub fn place_schematic_tree(
         if top - base_y > min_log_vy + ROOT_BASE_VY {
             continue;
         }
-        if editor.is_lc_water(wx, wz) {
+        let gy = editor.get_absolute_y(wx, y_offset, wz);
+        if top <= gy || root_over_water(editor, wx, wz) {
             continue;
         }
-        let gy = editor.get_absolute_y(wx, y_offset, wz);
         let from = (top - 1 - ROOT_MAX).max(gy);
         let to = top - 1;
         for wy in from..=to {
@@ -723,11 +744,11 @@ pub fn place_schematic_tree(
     const TRUNK_GAP_MAX: i32 = 3;
     let trunk_base_y = base_logs.values().map(|&(wy, _)| wy).min();
     for ((wx, wz), (bottom, log)) in base_logs {
-        if Some(bottom) != trunk_base_y || editor.is_lc_water(wx, wz) {
+        if Some(bottom) != trunk_base_y {
             continue;
         }
         let gy = editor.get_absolute_y(wx, y_offset, wz);
-        if !(1..=TRUNK_GAP_MAX).contains(&(bottom - gy)) {
+        if !(1..=TRUNK_GAP_MAX).contains(&(bottom - gy)) || root_over_water(editor, wx, wz) {
             continue;
         }
         for wy in gy..bottom {
@@ -882,6 +903,94 @@ mod tests {
             under_the_leaf,
             || 1
         ));
+    }
+
+    #[test]
+    fn a_bank_tree_turns_its_roots_away_from_water_but_keeps_its_overhang() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::coordinate_system::geographic::LLBBox;
+
+        let bounds = XZBBox::rect_from_min_max(0, 0, 31, 31).unwrap();
+        let area = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        // The middle stands on the bank. The trunk rises to its east, a high
+        // branch reaches south, and leaves overhang the north side.
+        let voxels = vec![
+            (1, 0, 1, OAK_LOG),
+            (2, 0, 1, OAK_LOG),
+            (2, 1, 1, OAK_LOG),
+            (2, 2, 1, OAK_LOG),
+            (1, 3, 1, OAK_LOG),
+            (1, 3, 2, OAK_LOG),
+            (1, 4, 0, OAK_LEAVES),
+            (2, 4, 1, OAK_LEAVES),
+        ];
+        let schem = Schematic {
+            width: 3,
+            height: 5,
+            length: 3,
+            wood_columns: lowest_wood(&voxels),
+            voxels,
+            min_log_vy: 0,
+            leaf_columns: 2,
+        };
+        // East water would cut the trunk. South water is safely below the
+        // high branch, so the tree keeps its original orientation.
+        for (x, z, turn) in [(17, 16, 1), (16, 17, 0)] {
+            let mut editor = WorldEditor::new(std::env::temp_dir(), &bounds, area);
+            editor.set_block_absolute(WATER, x, 0, z, None, None);
+            let fits = |_, r| low_wood_clear(&editor, &schem, r, 16, 16, |_, _| false, || 1);
+            assert_eq!(crate::trees::region::turn_to_fit(0, 0, &fits), Some(turn));
+            place_schematic_tree(&mut editor, &schem, 16, 16, 1, turn, &[], None, 1);
+            assert_eq!(editor.get_block_absolute(x, 0, z), Some(WATER));
+            assert!((1..=3).all(|y| !editor.block_exists_absolute(x, y, z)));
+            for &(vx, vy, vz, b) in &schem.voxels {
+                let (dx, dz) = rotate_xz(vx.into(), vz.into(), 3, 3, turn);
+                assert_eq!(
+                    editor.get_block_absolute(15 + dx, 1 + i32::from(vy), 15 + dz),
+                    Some(b)
+                );
+            }
+        }
+
+        // Lowering the branch or raising the water both cost headroom.
+        // The last case has a shallow bed above the terrain.
+        for (base, bottom, surface) in [(0, 0, 0), (1, 0, 1), (1, 2, 2)] {
+            let mut editor = WorldEditor::new(std::env::temp_dir(), &bounds, area);
+            for y in bottom..=surface {
+                editor.set_block_absolute(WATER, 16, y, 17, None, None);
+            }
+            place_schematic_tree(&mut editor, &schem, 16, 16, base, 0, &[], None, 1);
+            assert_eq!(editor.get_block_absolute(16, surface, 17), Some(WATER));
+            assert!((surface + 1..=base + 3).all(|y| !editor.block_exists_absolute(16, y, 17)));
+        }
+    }
+
+    #[test]
+    fn a_branch_level_with_the_trunk_base_is_not_filled_down_over_water() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::coordinate_system::geographic::LLBBox;
+
+        let bounds = XZBBox::rect_from_min_max(0, 0, 31, 31).unwrap();
+        let area = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor = WorldEditor::new(std::env::temp_dir(), &bounds, area);
+        // The roots run below the base, putting the branch in the row the
+        // second root pass extends down to terrain on dry ground.
+        let mut voxels = (-3..=0).map(|y| (1, y, 0, OAK_LOG)).collect::<Vec<_>>();
+        voxels.extend([(0, 0, 0, OAK_LOG), (2, 0, 0, OAK_LOG)]);
+        let schem = Schematic {
+            width: 3,
+            height: 1,
+            length: 1,
+            wood_columns: lowest_wood(&voxels),
+            voxels,
+            min_log_vy: -3,
+            leaf_columns: 0,
+        };
+        editor.set_block_absolute(WATER, 17, 0, 16, None, None);
+        place_schematic_tree(&mut editor, &schem, 16, 16, 4, 0, &[], None, 1);
+        assert_eq!(editor.get_block_absolute(17, 4, 16), Some(OAK_LOG));
+        assert!((1..=3).all(|y| !editor.block_exists_absolute(17, y, 16)));
+        assert!((1..=3).all(|y| editor.get_block_absolute(15, y, 16) == Some(OAK_LOG)));
     }
 
     // Any column of a wide trunk in a held column is found, at the turn the model is stamped.
