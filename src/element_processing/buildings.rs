@@ -6,6 +6,7 @@ use crate::clipping::clip_way_to_bbox;
 use crate::colors::{color_text_to_rgb_tuple, roof_colour_to_rgb_tuple, wall_colour_to_rgb_tuple};
 use crate::deterministic_rng::{coord_rng, element_rng};
 use crate::element_processing::bridge_supports;
+use crate::element_processing::bridges::BridgeSurfaceMap;
 use crate::element_processing::building_facade::{
     compute_facade_plan, compute_stepped_facade_plan, BaySlot, BuildingContext, ColumnFacade,
     CornerPlan, FacadeAnchor, FacadeClass, FacadePlan, MIN_FACADE_FOOTPRINT,
@@ -10665,6 +10666,36 @@ fn stand_on_posts(
     }
 }
 
+/// A raised driveway can slope through a canopy. Keep two blocks free above
+/// the driveway, including at the edges. A deck one block higher still has
+/// its foundation in the roof. Leave any separate overpass and its base clear.
+fn canopy_lift(
+    decks: &BridgeSurfaceMap,
+    cells: impl Iterator<Item = (i32, i32)>,
+    roof_y: i32,
+) -> i32 {
+    let mut top = roof_y;
+    let mut limit = i32::MAX;
+    for (x, z) in cells {
+        if let Some((low, high)) = decks.lane_span_at(x, z) {
+            for deck in [low, high] {
+                if deck <= roof_y + 1 {
+                    top = top.max(deck + 3);
+                } else {
+                    limit = limit.min(deck - 2);
+                }
+            }
+        }
+    }
+    // A partial lift could move the roof from under a deck to just above
+    // its driving surface. Only move it if the full clearance fits.
+    if top <= limit {
+        top - roof_y
+    } else {
+        0
+    }
+}
+
 /// Generates a roof-only structure (covered walkway, etc.)
 fn generate_roof_only_structure(
     editor: &mut WorldEditor,
@@ -10673,6 +10704,7 @@ fn generate_roof_only_structure(
     args: &Args,
     group_seed: u64,
     housing_group: bool,
+    bridge_decks: Option<&BridgeSurfaceMap>,
 ) {
     let scale_factor = args.scale;
     let abs_terrain_offset = if !args.terrain() {
@@ -10748,7 +10780,8 @@ fn generate_roof_only_structure(
             total.max(3)
         }
     };
-    let roof_thickness: i32 = if let Some(h) = parse_building_height_tag(&element.tags) {
+    let measured_top = parse_building_height_tag(&element.tags);
+    let mut roof_thickness = if let Some(h) = measured_top {
         span((h * scale_factor) as i32)
     } else if let Some(levels) = element.tags.get("building:levels") {
         levels
@@ -10802,6 +10835,26 @@ fn generate_roof_only_structure(
         .get("roof:shape")
         .map(|s| parse_roof_type(s))
         .unwrap_or(RoofType::Flat);
+
+    // At some stations levels and min_level are equal. The inferred plate
+    // then sits almost on the driveway. Only adjust an inferred height.
+    if roof_type == RoofType::Flat
+        && min_level_offset > 0
+        && roof_thickness == 1
+        && measured_top.is_none()
+    {
+        if let Some(decks) = bridge_decks {
+            let cells = cached_floor_area
+                .iter()
+                .copied()
+                .chain(building_inset::ring_cells(&element.nodes));
+            roof_thickness += canopy_lift(
+                decks,
+                cells,
+                start_y_offset + abs_terrain_offset + roof_thickness,
+            );
+        }
+    }
 
     if carport && roof_type != RoofType::Flat {
         let sheeted = element_rng(group_seed ^ 0xCA29_0000_0000_0001).random_bool(0.5);
@@ -20330,6 +20383,7 @@ pub fn generate_buildings(
             args,
             group_seed,
             housing_group,
+            ctx.bridge_decks,
         );
         return None;
     }
@@ -20425,6 +20479,7 @@ pub fn generate_buildings(
                     args,
                     group_seed,
                     housing_group,
+                    ctx.bridge_decks,
                 );
                 return None;
             }
@@ -40476,6 +40531,7 @@ mod facade_integration_tests {
                 &flat_args(),
                 way.id,
                 false,
+                None,
             );
             assert_eq!(editor.highest_block_between(12, 12, 0, 40), Some(top));
             assert_eq!(editor.get_block_absolute(12, top, 12), Some(ANDESITE));
@@ -40487,6 +40543,64 @@ mod facade_integration_tests {
             &way,
             2 * floor_cycle_for("yes", &way.tags, false) + GROUND_FLOOR_BONUS,
         );
+    }
+
+    #[test]
+    fn an_inferred_canopy_clears_the_raised_drive_under_it() {
+        let xz = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut args = flat_args();
+        args.ground_level = -20;
+        let mut way = rect_way(
+            74,
+            10,
+            10,
+            14,
+            14,
+            &[
+                ("building:part", "roof"),
+                ("building:min_level", "1"),
+                ("building:levels", "1"),
+                ("layer", "1"),
+            ],
+        );
+        let roof =
+            args.ground_level + floor_cycle_for("roof", &way.tags, false) + GROUND_FLOOR_BONUS + 1;
+        let check = |way: &ProcessedWay, decks: &BridgeSurfaceMap, lift| {
+            let mut editor = test_editor(&xz);
+            generate_roof_only_structure(
+                &mut editor,
+                way,
+                &[(12, 12)],
+                &args,
+                way.id,
+                false,
+                Some(decks),
+            );
+            for (x, z) in [(12, 12), (10, 12), (10, 10)] {
+                assert_eq!(
+                    editor.get_block_absolute(x, roof + lift, z),
+                    Some(STONE_BRICK_SLAB)
+                );
+            }
+            for y in roof..roof + lift {
+                assert!(!solid(&editor, 12, y, 12));
+                assert!(solid(&editor, 10, y, 10));
+            }
+        };
+        let mut decks = BridgeSurfaceMap::empty();
+        check(&way, &decks, 0);
+        decks.insert_deck(12, 12, roof - 2);
+        check(&way, &decks, 1);
+        decks.insert_deck(10, 12, roof - 1);
+        check(&way, &decks, 2);
+        decks.insert_deck(11, 10, roof + 1);
+        check(&way, &decks, 4);
+        decks.insert_deck(14, 12, roof + 4);
+        check(&way, &decks, 0);
+        decks.insert_deck(14, 12, roof + 6);
+        check(&way, &decks, 4);
+        way.tags.insert("height".into(), "7".into());
+        check(&way, &decks, 0);
     }
 
     #[test]
@@ -40518,7 +40632,7 @@ mod facade_integration_tests {
             let area: Vec<_> = (11..10 + 8 * s)
                 .flat_map(|x| (11..10 + 10 * s).map(move |z| (x, z)))
                 .collect();
-            generate_roof_only_structure(&mut editor, &way, &area, &args, 24, false);
+            generate_roof_only_structure(&mut editor, &way, &area, &args, 24, false, None);
             let top = |z| editor.highest_block_between(x, z, 0, 100).unwrap();
             assert_eq!(top(10), base);
             assert_eq!(top(10 + 10 * s), 45 * s);
@@ -40562,7 +40676,15 @@ mod facade_integration_tests {
             if !ground_posts {
                 editor.set_block_absolute(BRICK, 10, 27, 10, None, None);
             }
-            generate_roof_only_structure(&mut editor, &way, &area, &flat_args(), group, false);
+            generate_roof_only_structure(
+                &mut editor,
+                &way,
+                &area,
+                &flat_args(),
+                group,
+                false,
+                None,
+            );
             assert_eq!(solid(&editor, 10, 2, 10), ground_posts);
             if !ground_posts {
                 assert!(solid(&editor, 10, 28, 10));
