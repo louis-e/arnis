@@ -17,6 +17,7 @@ use crate::block_definitions::{
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::coordinate_system::geographic::{LLBBox, LLPoint};
 use crate::floodfill_cache::CoordinateBitmap;
+use crate::models_3d::footprint::Bbox;
 use crate::osm_parser::ProcessedElement;
 use crate::structures::schematic::{
     load_drawing, load_palettized, load_palettized_in_box, rotate_drawing_props, rotate_props,
@@ -64,6 +65,7 @@ struct RunDrawing {
     /// Its layer that stands on the ground, and the highest that holds a block.
     ground_y: i32,
     top_y: i32,
+    top_door: Option<i32>,
 }
 
 /// Degrees to turn by, the files turned as one and which of them is meant.
@@ -2345,25 +2347,18 @@ impl LandmarkPrescan {
         self.placements.iter().map(|p| p.base_y).collect()
     }
 
-    /// World columns holding a block of placement `p`, where that is a drawing.
-    fn drawn_cells(p: &LandmarkPlacement, args: &Args) -> Vec<(i32, i32)> {
-        let Source::Drawing { run, .. } = p.landmark.model else {
-            return Vec::new();
-        };
-        (0..run.size[2])
-            .flat_map(|z| (0..run.size[0]).map(move |x| (x, z)))
-            .filter(|&(x, z)| run.covers(x, z))
-            .map(|(x, z)| {
-                let (wx, wz) = to_world_xz(p, args, f64::from(x) + 0.5, f64::from(z) + 0.5);
-                (wx.floor() as i32, wz.floor() as i32)
-            })
-            .collect()
-    }
-
     /// Per placed drawing, every column holding a block of it and the block round them.
     pub fn drawn_masks(&self, args: &Args) -> Vec<CoordinateBitmap> {
-        let cells = self.placements.iter().map(|p| Self::drawn_cells(p, args));
-        cells.filter_map(|c| held_round(&c)).collect()
+        self.placements
+            .iter()
+            .filter_map(|p| {
+                let Source::Drawing { run, .. } = p.landmark.model else {
+                    return None;
+                };
+                let laid = Laid::of(p, args);
+                mask_round(laid.bounds(run), laid.columns(run))
+            })
+            .collect()
     }
 
     /// Per placement, a drawing's columns that also hold a wall of a building still `standing`.
@@ -2373,30 +2368,28 @@ impl LandmarkPrescan {
         args: &Args,
         standing: impl Fn(&(&'static str, u64)) -> bool,
     ) -> Vec<HashSet<(i32, i32)>> {
-        use crate::models_3d::footprint::{walls_among, Bbox};
         let kept_of = |p: &LandmarkPlacement| {
-            let drawn: HashSet<(i32, i32)> = Self::drawn_cells(p, args).into_iter().collect();
             let mut kept = HashSet::new();
-            let (xs, zs) = (drawn.iter().map(|c| c.0), drawn.iter().map(|c| c.1));
-            let (Some(x0), Some(x1)) = (xs.clone().min(), xs.max()) else {
+            let Source::Drawing { run, .. } = p.landmark.model else {
                 return kept;
             };
-            let (Some(z0), Some(z1)) = (zs.clone().min(), zs.max()) else {
-                return kept;
-            };
-            let near = |e: &ProcessedElement| {
-                Bbox::of(e).is_some_and(|b| {
-                    b.min_x <= x1 && b.max_x >= x0 && b.min_z <= z1 && b.max_z >= z0
-                })
-            };
+            // Only probe the overlap with each neighbour. A large drawing at
+            // 4x would otherwise need a hash table of millions of columns.
+            let laid = Laid::of(p, args);
+            let bounds = laid.bounds(run);
+            let drawn = |(x, z)| laid.covers(run, x, z);
             for e in elements {
                 let tags = e.tags();
-                if crate::models_3d::may_be_hidden(tags)
-                    && near(e)
-                    && standing(&(e.kind(), e.id()))
+                if !crate::models_3d::may_be_hidden(tags) {
+                    continue;
+                }
+                let Some(overlap) = Bbox::of(e).and_then(|b| b.intersection(bounds)) else {
+                    continue;
+                };
+                if standing(&(e.kind(), e.id()))
                     && !crate::element_processing::buildings::is_underground_building(tags)
                 {
-                    kept.extend(walls_among(e, &drawn));
+                    kept.extend(crate::models_3d::footprint::walls_among(e, overlap, drawn));
                 }
             }
             kept
@@ -2429,9 +2422,22 @@ pub(crate) fn held_round(cells: &[(i32, i32)]) -> Option<CoordinateBitmap> {
         Some((values.clone().min()?, values.max()?))
     };
     let ((x0, x1), (z0, z1)) = (span(|c| c.0)?, span(|c| c.1)?);
-    let bbox = XZBBox::rect_from_min_max(x0 - 1, z0 - 1, x1 + 1, z1 + 1).ok()?;
+    mask_round(
+        Bbox {
+            min_x: x0,
+            max_x: x1,
+            min_z: z0,
+            max_z: z1,
+        },
+        cells.iter().copied(),
+    )
+}
+
+fn mask_round(b: Bbox, cells: impl Iterator<Item = (i32, i32)>) -> Option<CoordinateBitmap> {
+    let bbox =
+        XZBBox::rect_from_min_max(b.min_x - 1, b.min_z - 1, b.max_x + 1, b.max_z + 1).ok()?;
     let mut mask = CoordinateBitmap::new(&bbox);
-    for &(x, z) in cells {
+    for (x, z) in cells {
         for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
             mask.set(x + dx, z + dz);
         }
@@ -2519,6 +2525,13 @@ const MOST_CUT_PERCENT: i32 = 5;
 pub(crate) fn cut_allowed(over: i32, height: i32) -> bool {
     over <= 0 || (over <= MOST_CUT && over * 100 <= height * MOST_CUT_PERCENT)
 }
+
+/// As in column_layers, even a compressed top course takes at least one layer.
+pub(crate) fn drawing_height(height: i32, scale: f64) -> i32 {
+    let layer = |y: i32| (f64::from(y) * scale).round() as i32;
+    layer(height).max(layer(height - 1) + 1)
+}
+
 /// Most a drawing's file unpacks to, whatever its size.
 const MAX_UNPACKED: u64 = 32 * 1024 * 1024;
 /// Most bytes of placed drawings a process keeps; past it no further drawing is placed.
@@ -2537,6 +2550,11 @@ pub(crate) const MOST_BEYOND_PERCENT: usize = 15;
 pub(crate) const NEAR_BUILDING: i32 = 6;
 /// No drawn column lies farther from the building's box.
 pub(crate) const FAR_FROM_BUILDING: i32 = 24;
+
+/// Shrink with the drawing, but never let even a large one exceed the piece halo.
+pub(crate) fn drawing_margin(metres: i32, scale: f64) -> i32 {
+    (f64::from(metres) * scale.min(1.0)).ceil() as i32
+}
 
 /// Most bytes a drawing's file of `size` may unpack to.
 fn most_unpacked(size: [i32; 3]) -> u64 {
@@ -2640,6 +2658,7 @@ impl RunDrawing {
             required: DrawingPalette::Shared,
             ground_y,
             top_y: 0,
+            top_door: None,
         };
         let (parsed, _, required) = run.load(false)?;
         run.with_columns(&parsed, required)
@@ -2667,6 +2686,7 @@ impl RunDrawing {
             required: DrawingPalette::Shared,
             ground_y: origin[1],
             top_y: 0,
+            top_door: None,
         };
         Ok((run.with_columns(&parsed, required)?, origin))
     }
@@ -2679,10 +2699,23 @@ impl RunDrawing {
     ) -> Result<RunDrawing, String> {
         let (size, ground_y) = (self.size, self.ground_y);
         self.required = required;
-        self.top_y = parsed.voxels.iter().map(|v| v.1.into()).max().unwrap_or(0);
+        let doors: Vec<_> = parsed
+            .palette
+            .iter()
+            // Validation can leave a beyond-table material unnamed until placement.
+            .map(|b| match b.block.try_name() {
+                Some(name) => name.ends_with("_door"),
+                None => matches!(b.properties.as_deref(), Some(Value::Compound(states))
+                    if matches!(states.get("half"),Some(Value::String(half)) if half == "lower" || half == "upper")),
+            })
+            .collect();
         self.columns = vec![0; (size[0] as usize * size[2] as usize).div_ceil(64)];
         let mut lowest = vec![i16::MAX; (size[0] * size[2]) as usize];
-        for &(x, y, z, _) in &parsed.voxels {
+        for &(x, y, z, slot) in &parsed.voxels {
+            self.top_y = self.top_y.max(i32::from(y));
+            if doors[usize::from(slot)] {
+                self.top_door = self.top_door.max(Some(i32::from(y)));
+            }
             let column = (i32::from(x) + i32::from(z) * size[0]) as usize;
             lowest[column] = lowest[column].min(y);
             set_bit(&mut self.columns, column);
@@ -2710,6 +2743,21 @@ impl RunDrawing {
         }
         self.footing = footing;
         Ok(self)
+    }
+
+    /// A compressed doorway still needs two blocks, a floor below, and a
+    /// lintel where there is another course above. Reserve that headroom even
+    /// for doors near the roof, whose height the file header alone cannot tell.
+    fn height(&self, scale: f64) -> i32 {
+        let height = drawing_height(self.top_y - self.ground_y + 1, scale);
+        let Some(upper) = self.top_door.filter(|_| scale < 1.0) else {
+            return height;
+        };
+        height.max(door_headroom(
+            upper - self.ground_y,
+            self.top_y - self.ground_y,
+            scale,
+        ))
     }
 
     /// The file's blocks, how many come before the shared, and whether any needs its name.
@@ -2744,67 +2792,172 @@ impl RunDrawing {
     }
 }
 
-/// A drawing's cells in a world it fits, turned by quarter turns about the origin on the anchor.
+/// A drawing turns about the middle of its anchor cell. Any non-square turn
+/// has already been applied to the file, before sampling it at the world's scale.
 struct Laid {
     quarters: u8,
     origin: [i32; 3],
     world: (i32, i32),
+    grid: DrawingGrid,
+}
+
+/// Use the same ratio in both directions so a cell exactly on an edge
+/// belongs to the same column during fitting, masking and placement. Eight
+/// decimal places keep even twice an i32 offset times the 4x limit in i64.
+#[derive(Clone, Copy)]
+struct DrawingGrid {
+    from: i64,
+    to: i64,
+}
+
+impl DrawingGrid {
+    fn new(scale: f64) -> Self {
+        const UNIT: i64 = 100_000_000;
+        Self {
+            from: UNIT,
+            to: (scale * UNIT as f64).round() as i64,
+        }
+    }
+
+    fn inverse(self) -> Self {
+        Self {
+            from: self.to,
+            to: self.from,
+        }
+    }
+
+    /// Nearest cell, resolving ties toward the positive axis before turning.
+    fn centre(self, i: i32) -> i32 {
+        ((2 * i64::from(i) * self.to + self.from).div_euclid(2 * self.from)) as i32
+    }
+
+    /// Reducing sends each centre to its nearest cell. Enlarging takes
+    /// exactly the cells whose centres map back to this one, a half-open
+    /// interval from ceil((i - 0.5) * scale) to ceil((i + 0.5) * scale).
+    fn cells(self, i: i32) -> std::ops::Range<i32> {
+        if self.to <= self.from {
+            let at = if self.to == self.from {
+                i
+            } else {
+                self.centre(i)
+            };
+            at..at.saturating_add(1)
+        } else {
+            let edge = |twice: i64| (-(-twice * self.to).div_euclid(2 * self.from)) as i32;
+            let twice = 2 * i64::from(i);
+            edge(twice - 1)..edge(twice + 1)
+        }
+    }
 }
 
 impl Laid {
-    fn to_world(&self, x: i32, z: i32) -> (i32, i32) {
-        let (dx, dz) = (x - self.origin[0], z - self.origin[2]);
-        let (dx, dz) = [(dx, dz), (-dz, dx), (-dx, -dz), (dz, -dx)][usize::from(self.quarters)];
+    fn of(p: &LandmarkPlacement, args: &Args) -> Self {
+        let l = p.landmark;
+        Self {
+            quarters: quarter_turns(l.turn.unwrap_or_default(), args.rotation).unwrap_or(0),
+            origin: [l.anchor_x as i32, l.ground_y, l.anchor_z as i32],
+            world: (p.world_x, p.world_z),
+            grid: DrawingGrid::new(args.scale),
+        }
+    }
+
+    fn orient(&self, x: i32, z: i32) -> (i32, i32) {
+        let (dx, dz) = [(x, z), (-z, x), (-x, -z), (z, -x)][usize::from(self.quarters)];
         (self.world.0 + dx, self.world.1 + dz)
     }
 
-    fn to_model(&self, x: i32, z: i32) -> (i32, i32) {
+    /// The sample nearest the source cell's centre, for terrain heights.
+    fn to_world(&self, x: i32, z: i32) -> (i32, i32) {
+        self.orient(
+            self.grid.centre(x - self.origin[0]),
+            self.grid.centre(z - self.origin[2]),
+        )
+    }
+
+    fn model_cells(&self, x: i32, z: i32) -> impl Iterator<Item = (i32, i32)> {
         let (dx, dz) = (x - self.world.0, z - self.world.1);
         let (dx, dz) = [(dx, dz), (dz, -dx), (-dx, -dz), (-dz, dx)][usize::from(self.quarters)];
-        (self.origin[0] + dx, self.origin[2] + dz)
+        let xs = self.grid.inverse().cells(dx);
+        let zs = self.grid.inverse().cells(dz);
+        let [ox, _, oz] = self.origin;
+        zs.flat_map(move |z| xs.clone().map(move |x| (ox + x, oz + z)))
+    }
+
+    /// Every world cell that will be written, including the full width of
+    /// enlarged walls. On reduction several columns can share a destination.
+    fn columns<'a>(&'a self, run: &'a RunDrawing) -> impl Iterator<Item = (i32, i32)> + 'a {
+        (0..run.size[2]).flat_map(move |z| {
+            let zs = self.grid.cells(z - self.origin[2]);
+            (0..run.size[0])
+                .filter(move |&x| run.covers(x, z))
+                .flat_map(move |x| {
+                    let xs = self.grid.cells(x - self.origin[0]);
+                    zs.clone()
+                        .flat_map(move |dz| xs.clone().map(move |dx| self.orient(dx, dz)))
+                })
+        })
+    }
+
+    fn covers(&self, run: &RunDrawing, x: i32, z: i32) -> bool {
+        self.model_cells(x, z).any(|(mx, mz)| run.covers(mx, mz))
+    }
+
+    fn bounds(&self, run: &RunDrawing) -> Bbox {
+        let size = run.size;
+        let ends = |axis: usize| {
+            let lo = self.grid.cells(-self.origin[axis]);
+            let hi = self.grid.cells(size[axis] - 1 - self.origin[axis]);
+            (lo.start, hi.end - 1)
+        };
+        let ((x0, x1), (z0, z1)) = (ends(0), ends(2));
+        let (a, b) = (self.orient(x0, z0), self.orient(x1, z1));
+        Bbox {
+            min_x: a.0.min(b.0),
+            max_x: a.0.max(b.0),
+            min_z: a.1.min(b.1),
+            max_z: a.1.max(b.1),
+        }
     }
 
     /// Whether `run` covers the outlines' middle and half their box, and keeps its blocks near it.
     fn lies_on(&self, run: &RunDrawing, outlines: &[(i32, i32)]) -> bool {
-        let size = run.size;
-        let span = |points: &[(i32, i32)]| {
-            let (xs, zs) = (points.iter().map(|p| p.0), points.iter().map(|p| p.1));
-            Some((xs.clone().min()?, xs.max()?, zs.clone().min()?, zs.max()?))
-        };
-        let corners = [(0, 0), (size[0] - 1, size[2] - 1)].map(|(x, z)| self.to_world(x, z));
-        let (Some(building), Some(drawn)) = (span(outlines), span(&corners)) else {
+        let (xs, zs) = (outlines.iter().map(|p| p.0), outlines.iter().map(|p| p.1));
+        let (Some(x0), Some(x1), Some(z0), Some(z1)) =
+            (xs.clone().min(), xs.max(), zs.clone().min(), zs.max())
+        else {
             return false;
         };
+
+        let drawn = self.bounds(run);
         // A closed way lists its first node again.
         let mut nodes = outlines.to_vec();
         nodes.sort_unstable();
         nodes.dedup();
         let n = nodes.len() as i64;
         let sum = |at: fn(&(i32, i32)) -> i32| nodes.iter().map(|p| i64::from(at(p))).sum::<i64>();
-        let (mx, mz) = self.to_model((sum(|p| p.0) / n) as i32, (sum(|p| p.1) / n) as i32);
+        let (mx, mz) = ((sum(|p| p.0) / n) as i32, (sum(|p| p.1) / n) as i32);
         let over =
             |a: (i32, i32), b: (i32, i32)| i64::from((a.1.min(b.1) - a.0.max(b.0) + 1).max(0));
-        let shared = over((building.0, building.1), (drawn.0, drawn.1))
-            * over((building.2, building.3), (drawn.2, drawn.3));
-        let whole = i64::from(building.1 - building.0 + 1) * i64::from(building.3 - building.2 + 1);
-        let on_it = (0..size[0]).contains(&mx) && (0..size[2]).contains(&mz);
+        let shared =
+            over((x0, x1), (drawn.min_x, drawn.max_x)) * over((z0, z1), (drawn.min_z, drawn.max_z));
+        let whole = i64::from(x1 - x0 + 1) * i64::from(z1 - z0 + 1);
+        let on_it = drawn.contains(mx, mz);
         if !on_it || 2 * shared < whole {
             return false;
         }
         // From the drawing's side too: a drawing larger than its building would bury the neighbours.
         let (mut drawn, mut beyond) = (0usize, 0usize);
-        for (x, z) in (0..size[2]).flat_map(|z| (0..size[0]).map(move |x| (x, z))) {
-            if !run.covers(x, z) {
-                continue;
-            }
-            let (wx, wz) = self.to_world(x, z);
-            let off = (building.0 - wx).max(wx - building.1);
-            let off = off.max(building.2 - wz).max(wz - building.3);
-            if off > FAR_FROM_BUILDING {
+        let scale = self.grid.to as f64 / self.grid.from as f64;
+        let near = drawing_margin(NEAR_BUILDING, scale);
+        let far = drawing_margin(FAR_FROM_BUILDING, scale);
+        for (wx, wz) in self.columns(run) {
+            let off = (x0 - wx).max(wx - x1);
+            let off = off.max(z0 - wz).max(wz - z1);
+            if off > far {
                 return false;
             }
             drawn += 1;
-            beyond += usize::from(off > NEAR_BUILDING);
+            beyond += usize::from(off > near);
         }
         beyond * 100 <= drawn * MOST_BEYOND_PERCENT
     }
@@ -2836,6 +2989,7 @@ impl ReadyDrawing {
             quarters: quarter_turns(self.turn, args.rotation).unwrap_or(0),
             origin: self.origin,
             world: self.world,
+            grid: DrawingGrid::new(args.scale),
         };
         let cells = self.run.footing.iter();
         let levels = cells
@@ -2957,9 +3111,6 @@ impl LandmarkPrescan {
         ground: Option<&dyn Fn(i32, i32) -> i32>,
     ) -> Result<ReadyDrawing, String> {
         let d = drawing;
-        if args.scale != 1.0 {
-            return Err("the world is not at one block a metre".to_string());
-        }
         let quarters = quarter_turns(d.turn, args.rotation);
         if quarters.is_none() && !d.turns_freely {
             return Err("it is drawn for another turn of the world".to_string());
@@ -3010,6 +3161,7 @@ impl LandmarkPrescan {
             quarters,
             origin,
             world,
+            grid: DrawingGrid::new(args.scale),
         };
         let replaced = |e: &&ProcessedElement| d.replaces.contains(&(e.kind(), e.id()));
         let own: Vec<&ProcessedElement> = match d.outlines {
@@ -3048,7 +3200,7 @@ impl LandmarkPrescan {
                 return Err("the ground under it is too uneven".to_string());
             }
             // The editor drops what lies over the ceiling: a mast's tip may go, not more.
-            let height = run.top_y - run.ground_y + 1;
+            let height = run.height(args.scale);
             let top = base_of(levels, 0, d.levelled) + height - 1;
             let ceiling = crate::world_editor::world_max_y();
             cut = (top - ceiling).max(0);
@@ -3058,10 +3210,7 @@ impl LandmarkPrescan {
                 ));
             }
         }
-        let drawn_at = |(x, z): (i32, i32)| {
-            let (mx, mz) = laid.to_model(x, z);
-            run.covers(mx, mz)
-        };
+        let drawn_at = |(x, z): (i32, i32)| laid.covers(&run, x, z);
         let grounds = std::cell::LazyCell::new(|| crate::models_3d::footprint::Grounds::of(&own));
         let on_building = |at: (i32, i32)| drawn_at(at) || grounds.holds(at);
         // By its nodes: the middle of a railing round a courtyard lies on no roof.
@@ -3263,7 +3412,10 @@ fn place_beside(
         return;
     }
 
-    let clear_top = layer(model.max_y - landmark.ground_y + 1);
+    let clear_top = match landmark.model {
+        Source::Drawing { run, .. } => base_y + run.height(args.scale),
+        _ => layer(model.max_y - landmark.ground_y + 1),
+    };
     // Writes past the world floor get clamped onto it rather than dropped, so a
     // dug-in model would smear its buried courses across bedrock. Skip them.
     let world_floor = crate::world_editor::min_y() + 1;
@@ -3682,6 +3834,9 @@ type Column<'m> = &'m [(i16, i16, i16, u8)];
 /// The model columns a world column shows: the one under its middle, or below full scale all
 /// those whose middle falls in it.
 fn model_spots(placement: &LandmarkPlacement, args: &Args, wx: i32, wz: i32) -> Vec<(i32, i32)> {
+    if args.scale != 1.0 && matches!(placement.landmark.model, Source::Drawing { .. }) {
+        return Laid::of(placement, args).model_cells(wx, wz).collect();
+    }
     let (mx, mz) = to_model_xz(placement, args, wx as f64 + 0.5, wz as f64 + 0.5);
     let centre = vec![(mx.floor() as i32, mz.floor() as i32)];
     if args.scale >= 1.0 {
@@ -3785,6 +3940,19 @@ fn column_layers(
     (low, layers.collect())
 }
 
+fn door_foot(dy: i32, scale: f64) -> i32 {
+    let offset = |y: i32| (f64::from(y) * scale).round() as i32;
+    offset(dy).max(offset(dy - 1) + 1)
+}
+
+/// A doorway that ends at the roof needs no lintel, but a second one
+/// a course lower can land at the same height and still have a lintel.
+fn door_headroom(upper: i32, roof: i32, scale: f64) -> i32 {
+    let exposed = door_foot(upper - 1, scale) + 2;
+    let covered = door_foot(upper.min(roof - 1) - 1, scale) + 3;
+    exposed.max(covered)
+}
+
 /// `column_layers` with every door whole at any scale, between the blocks under and over it.
 fn layers_with_doors(
     columns: &[Column],
@@ -3825,7 +3993,7 @@ fn layers_with_doors(
             }
             let (lower, upper) = (column[i], column[i + 1]);
             let dy = i32::from(lower.1) - ground_y;
-            let foot = offset(dy).max(offset(dy - 1) + 1);
+            let foot = door_foot(dy, scale);
             // Right over another door or half in it, it has no room at this scale.
             if feet.iter().any(|f| matches!((foot - f).abs(), 1 | 2)) {
                 continue;
@@ -3876,10 +4044,10 @@ fn ground_samples<'a>(
         Source::Drawing { run, .. } => (run.footing.as_slice(), 0),
         _ => (&[][..], SAMPLES + 1),
     };
-    let footing = footing.iter().map(move |&(x, z)| {
-        let (wx, wz) = to_world_xz(placement, args, f64::from(x) + 0.5, f64::from(z) + 0.5);
-        (wx.floor() as i32, wz.floor() as i32)
-    });
+    let laid = Laid::of(placement, args);
+    let footing = footing
+        .iter()
+        .map(move |&(x, z)| laid.to_world(i32::from(x), i32::from(z)));
     let grid = (0..grid).flat_map(move |i| {
         (0..=SAMPLES).filter_map(move |j| {
             let dx = half_x * (2.0 * i as f64 / SAMPLES as f64 - 1.0);
@@ -5371,6 +5539,17 @@ mod tests {
         let door = [(0, 0), (1, 1), (2, 2), (3, 0)];
         let whole = [Some(0), Some(1), Some(2), Some(0)];
         assert_eq!(half(&door), (0, whole.to_vec()));
+        assert_eq!(door_headroom(2, 3, 0.5), whole.len() as i32);
+        // The second door reaches the top layer, the first keeps a lintel.
+        let covered = [(0, 0, 0, 0), (0, 1, 0, 1), (0, 2, 0, 2), (0, 3, 0, 0)];
+        let exposed = [(1, 1, 0, 0), (1, 2, 0, 1), (1, 3, 0, 2)];
+        for scale in [0.3, 0.5, 0.75] {
+            let top = |c: Column| {
+                let (low, layers) = layers_with_doors(&[c], 0, scale, &palette, None);
+                low + layers.len() as i32
+            };
+            assert_eq!(door_headroom(3, 3, scale), top(&covered).max(top(&exposed)));
+        }
         // One in the storey over it, four blocks up, has no room of its own.
         let (_, layers) = half(&[&door[..], &[(4, 0), (5, 1), (6, 2), (7, 0)]].concat());
         assert_eq!(layers[..3], whole[..3]);
@@ -5643,6 +5822,7 @@ mod tests {
             quarters: quarter_turns(d.turn, args.rotation).unwrap_or(0),
             origin: d.origin,
             world: world_anchor(d.lat, d.lon, llbbox, args).unwrap(),
+            grid: DrawingGrid::new(args.scale),
         };
         let (a, b) = (
             laid.to_world(0, 0),
@@ -5658,6 +5838,95 @@ mod tests {
         let building = [building_under(d, args, llbbox)];
         let flat = |_: i32, _: i32| 0;
         LandmarkPrescan::default().judge_drawing(d, &building, llbbox, args, Some(&flat))
+    }
+
+    #[test]
+    fn drawing_grid_round_trips_at_every_slider_setting() {
+        let slider = (6..=50).map(|step| f64::from(step) / 20.0);
+        for scale in slider.chain([4.0, 2.000000003, 0.499999999]) {
+            let grid = DrawingGrid::new(scale);
+            for i in -520..=520 {
+                let cells = grid.cells(i);
+                assert!(!cells.is_empty());
+                for j in cells {
+                    assert!(grid.inverse().cells(j).contains(&i), "{scale}: {i} -> {j}");
+                }
+            }
+        }
+    }
+
+    // The mask keeping street trees and neighbouring walls clear must agree
+    // with the actual blocks, including the edge of a widened wall.
+    #[test]
+    fn scaled_drawing_footprint_and_height_match_the_placed_blocks() {
+        let area = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let schem = house();
+        let d = Drawing {
+            origin: [6, 0, 9],
+            ..drawing_of(&schem, [24, 4, 14], 0.0, "scaled-footing")
+        };
+        for (scale, yaw) in [
+            (0.3, 0.0),
+            (0.5, 90.0),
+            (0.75, -90.0),
+            (1.25, 180.0),
+            (1.5, 90.0),
+            (2.0, -90.0),
+            (2.5, 0.0),
+            (4.0, 180.0),
+        ] {
+            let mut args = world_turned(CHELSEA_BBOX, yaw);
+            args.scale = scale;
+            let mut prescan = LandmarkPrescan::default();
+            let ready = judged(&d, &args, area).unwrap();
+            let (ax, az) = ready.world;
+            let ground = |x: i32, z: i32| (x - ax + z - az).rem_euclid(5);
+            let base = ready.base_on(&ground, &args);
+            prescan.add_drawing(ready);
+            let p = &prescan.placements[0];
+            let levels = ground_samples(p, &args)
+                .map(|(x, z)| ground(x, z))
+                .collect();
+            assert_eq!(base, base_of(levels, 0, false));
+            let bounds = XZBBox::rect_from_min_max(ax - 80, az - 80, ax + 80, az + 80).unwrap();
+            let mut editor =
+                WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bounds, area);
+            let floor = editor.get_ground_level(ax, az) + 1;
+            place_one(&mut editor, &args, p);
+            let Source::Drawing { run, .. } = p.landmark.model else {
+                unreachable!()
+            };
+            let laid = Laid::of(p, &args);
+            let predicted: HashSet<_> = laid.columns(run).collect();
+            let masks = prescan.drawn_masks(&args);
+            for &(x, z) in &predicted {
+                assert!(laid.bounds(run).contains(x, z) && laid.covers(run, x, z));
+                assert!(masks[0].contains(x + 1, z - 1));
+            }
+            let mut top = 0;
+            let mut written = HashSet::new();
+            for x in ax - 80..=ax + 80 {
+                for z in az - 80..=az + 80 {
+                    if editor.get_block_absolute(x, floor, z).is_some() {
+                        written.insert((x, z));
+                        for y in (0..=17).rev() {
+                            if editor.get_block_absolute(x, floor + y, z).is_some() {
+                                top = top.max(y + 1);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(
+                !written.is_empty() && written == predicted,
+                "scale {scale} at {yaw}"
+            );
+            assert_eq!(top, drawing_height(4, scale));
+            if scale == 2.0 {
+                assert_eq!(written.len(), 24 * 14 * 4);
+            }
+        }
     }
 
     // At the drawing's own turn and at each quarter turn from it every block lands on its own
@@ -5947,10 +6216,7 @@ mod tests {
         );
         let mut scaled = world_turned(CHELSEA_BBOX, -29.0);
         scaled.scale = 2.0;
-        assert_eq!(
-            judge(&d, &scaled, &flat),
-            "the world is not at one block a metre"
-        );
+        assert!(judged(&d, &scaled, llbbox).is_ok());
         // A step of two blocks under it is taken, a slope of more is not.
         let x0 = world_anchor(d.lat, d.lon, llbbox, &args).unwrap().0;
         let step = move |x: i32, _: i32| if x > x0 + 2 { 2 } else { 0 };

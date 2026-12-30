@@ -381,7 +381,7 @@ fn a_world_a_drawing_cannot_go_into_asks_for_nothing() {
     let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
     let job = Decisions::default();
     let mut scaled = world_turned(TURN);
-    scaled.scale = 2.0;
+    scaled.scale = 0.25;
     let mut bare = world_turned(TURN);
     bare.use_3d = false;
     let mut no_landmarks = world_turned(TURN);
@@ -817,12 +817,10 @@ fn a_drawing_whose_anchor_is_off_its_building_is_left_and_the_values_stand() {
 }
 
 #[test]
-fn a_drawing_alone_left_out_for_the_worlds_scale_or_turn_says_so() {
+fn a_drawing_alone_left_out_for_the_worlds_turn_says_so() {
     let _floor = floor();
     let schem = house("minecraft:glass");
     let (home, asked) = serve_files(vec![schem.clone()]);
-    let mut scaled = world_turned(TURN);
-    scaled.scale = 2.0;
     let without_landmarks = |rotation: f64, scale: f64| {
         let mut args = world_turned(rotation);
         (args.props, args.scale) = (Some(crate::structures::PropSet::NONE), scale);
@@ -830,8 +828,7 @@ fn a_drawing_alone_left_out_for_the_worlds_scale_or_turn_says_so() {
     };
     // Landmarks turned off leave every drawing out, and that is said nowhere, at any scale or turn.
     for (id, args, said) in [
-        ("Q906101", scaled, Some(UNFIT[1])),
-        ("Q906102", world_turned(30.0), Some(UNFIT[2])),
+        ("Q906102", world_turned(30.0), Some(UNFIT[1])),
         ("Q906103", without_landmarks(TURN, 1.0), None),
         ("Q906104", without_landmarks(TURN, 0.8), None),
         ("Q906105", without_landmarks(30.0, 1.0), None),
@@ -2149,7 +2146,10 @@ fn pair_at(args: &Args, schems: [&[u8]; 2], home: &str, step: i32) -> Pair {
     let (sin, cos) = (-TURN).to_radians().sin_cos();
     let here = |x: f64, z: f64| {
         let (a, b) = (x * cos - z * sin, x * sin + z * cos);
-        (f64::from(ax) + a, f64::from(az) + b)
+        (
+            f64::from(ax) + a * args.scale,
+            f64::from(az) + b * args.scale,
+        )
     };
     let mut made = Pair {
         entries: Vec::new(),
@@ -2298,6 +2298,41 @@ fn drawings_that_touch_are_placed_alike_in_every_piece() {
         assert!(of("brick") >= 70 * 4 && of("glass") >= 70 * 4);
         let first = first.get_or_insert_with(|| cells.clone());
         assert!(*first == cells, "a piece places them otherwise");
+    }
+}
+
+// A pair is joined and turned in drawing coordinates before scaling.
+#[test]
+fn scaled_touching_drawings_keep_their_spacing_across_pieces() {
+    let _floor = floor();
+    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
+    let (home, _) = serve_files(vec![one.clone(), two.clone()]);
+    let run = Run::new();
+    for scale in [0.75, 1.25] {
+        let mut args = one_world();
+        args.scale = scale;
+        let made = pair(&args, [&one, &two], &home);
+        let list = list_of(&made.entries, &home);
+        let entry = &list.entries[0];
+        let group = group_of(
+            &list,
+            entry,
+            entry.drawing.as_ref().unwrap(),
+            llbbox(),
+            &args,
+        )
+        .unwrap();
+        assert_eq!(group.len(), 2);
+        let spacing = group[1].at.0 - group[0].at.0;
+        assert!((spacing - 24.0).abs() < 0.01, "{spacing}");
+        let mut reference = None;
+        for area in pieces().into_iter().take(3) {
+            let (count, cells) = placed_in(&run, &list, &args, &made.elements, area);
+            assert_eq!(count, 2, "{scale}");
+            assert!(cells.iter().any(|c| c.1.contains("brick")));
+            assert!(cells.iter().any(|c| c.1.contains("glass")));
+            assert!(*reference.get_or_insert_with(|| cells.clone()) == cells);
+        }
     }
 }
 
@@ -2787,6 +2822,8 @@ fn only_a_world_that_can_hold_a_drawing_makes_room_for_it() {
     for flags in [&["--vanilla-height"][..], &["--luanti"], &["--hytale"]] {
         assert!(!holds(557, flags), "{flags:?}");
     }
+    assert!(holds(557, &["--vanilla-height", "--scale=0.5"]));
+    assert!(!holds(280, &["--vanilla-height", "--scale=1.5"]));
     // Y -62 to 319 are 381 layers over the ground, and a tip may go.
     let vanilla = &["--vanilla-height"];
     assert!(holds(381 + 16, vanilla) && !holds(381 + 17, vanilla));
@@ -2957,7 +2994,7 @@ fn a_drawing_anchored_outside_the_area_counts_only_where_it_can_be_placed() {
             .replace(&format!("\"lat\": {LAT}"), &format!("\"lat\": {lat}"));
         let list = list_of(&[entry], &home);
         let d = list.entries[0].drawing.as_ref().unwrap();
-        let at = |whole| crate::models_3d::entries::counted_at(d, (lat, LON), &area, 0, whole);
+        let at = |whole| crate::models_3d::entries::counted_at(d, (lat, LON), &area, 1.0, 0, whole);
         let inside = |at: Option<(f64, f64)>| {
             at.is_some_and(|at| crate::elevation::peaks::inside(&area, at.0, at.1))
         };
@@ -3012,7 +3049,7 @@ fn a_sparse_drawing_anchored_inside_and_cut_by_the_edge_counts() {
     let (placed, _) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
     assert_eq!(placed.placement_count(), 1);
     let d = list.entries[0].drawing.as_ref().unwrap();
-    let at = crate::models_3d::entries::counted_at(d, (lat, LON), &area, 0, false);
+    let at = crate::models_3d::entries::counted_at(d, (lat, LON), &area, 1.0, 0, false);
     assert_eq!(at, Some((lat, LON)));
 }
 
@@ -3027,11 +3064,15 @@ fn a_one_worlds_wider_cut_and_a_whole_multipolygon_count_a_drawing_farther_out()
     let entry = &list.entries[0];
     let area = llbbox();
     let north = area.max().lat() + 40.0 / 111_195.0;
-    let counts = |pad: i32| {
+    let counts = |north: f64, scale: f64, pad: i32| {
         let d = entry.drawing.as_ref().unwrap();
-        crate::models_3d::entries::counted_at(d, (north, LON), &area, pad, false).is_some()
+        crate::models_3d::entries::counted_at(d, (north, LON), &area, scale, pad, false).is_some()
     };
-    assert!(!counts(0) && counts(crate::one_world::CLIP_PAD_BLOCKS));
+    assert!(!counts(north, 1.0, 0) && counts(north, 1.0, crate::one_world::CLIP_PAD_BLOCKS));
+    // With the same padding in blocks a smaller scale sees farther past the cut.
+    assert!(!counts(north, 1.0, 18) && counts(north, 0.5, 18));
+    let closer = area.max().lat() + 12.5 / 111_195.0;
+    assert!(counts(closer, 1.0, 0) && !counts(closer, 2.0, 0));
     let whole = |id: u64, kind: &str| {
         let raw = format!(
             r#"{{"elements": [{{"type": "relation", "id": {id}, "members": [],
@@ -3057,7 +3098,7 @@ fn a_big_drawing_that_reaches_in_by_its_last_row_counts() {
     // It lies south of its anchor, which stands `out` metres north of the area.
     let counts = |out: f64| {
         let lat = area.max().lat() + out / 111_195.0;
-        crate::models_3d::entries::counted_at(d, (lat, LON), &area, 0, true).is_some()
+        crate::models_3d::entries::counted_at(d, (lat, LON), &area, 1.0, 0, true).is_some()
     };
     assert!(counts(187.5) && counts(188.5) && !counts(189.5));
 }
@@ -3079,7 +3120,7 @@ fn a_turned_drawing_counts_by_where_its_cells_lie_on_the_map() {
     let counts = |turn: f64, lat: f64, lon: f64| {
         let list = entry(turn);
         let d = list.entries[0].drawing.as_ref().unwrap();
-        crate::models_3d::entries::counted_at(d, (lat, lon), &area, 0, true).is_some()
+        crate::models_3d::entries::counted_at(d, (lat, lon), &area, 1.0, 0, true).is_some()
     };
     // Drawn east and south of its anchor; in a world turned a quarter those are other sides.
     let (north, west) = (area.max().lat() + 0.0001, area.min().lng() - 0.0002);

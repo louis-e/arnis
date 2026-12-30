@@ -59,7 +59,7 @@ fn lift(d: &list::Drawing) -> i32 {
 fn has_room(d: &list::Drawing, args: &Args) -> bool {
     use crate::ground::{auto_height, min_ground_level, world_top_y};
     let extended = args.disable_height_limit || auto_height(args);
-    let height = d.size[1] - d.origin[1];
+    let height = crate::landmarks::drawing_height(d.size[1] - d.origin[1], args.scale);
     let room = world_top_y(args, extended) - min_ground_level(args, extended);
     crate::landmarks::cut_allowed(height - room, height)
 }
@@ -70,6 +70,7 @@ fn counted_at(
     d: &list::Drawing,
     (lat, lon): (f64, f64),
     area: &LLBBox,
+    scale: f64,
     pad: i32,
     whole: bool,
 ) -> Option<(f64, f64)> {
@@ -96,7 +97,9 @@ fn counted_at(
         .flat_map(|x| sampled(d.size[2]).map(move |z| past(x, z)))
         .collect();
     let beyond = |most: i32| {
-        let over = cells.iter().filter(|&&p| p > f64::from(most + pad));
+        // past is in metres, but the piece halo and placement limits are in blocks.
+        let limit = crate::landmarks::drawing_margin(most, scale) + pad;
+        let over = cells.iter().filter(|&&p| p * scale > f64::from(limit));
         over.count()
     };
     let near = beyond(FAR_FROM_BUILDING) == 0
@@ -136,14 +139,23 @@ pub fn tall_models_in(
         .filter(|(_, d)| rotation.is_none_or(|r| d.fits(r)))
         .filter_map(|(e, d)| {
             let (lat, lon) = match &args.bbox {
-                Some(area) => counted_at(d, (e.lat, e.lon), area, pad, held_whole(e, data))?,
+                Some(area) => counted_at(
+                    d,
+                    (e.lat, e.lon),
+                    area,
+                    args.scale,
+                    pad,
+                    held_whole(e, data),
+                )?,
                 None => (e.lat, e.lon),
             };
             Some(crate::elevation::TallModel {
                 lat,
                 lon,
                 // One that stands level may stand this much over the ground at its anchor.
-                height_m: f64::from(d.size[1] - d.origin[1] + lift(d)),
+                height_m: f64::from(
+                    crate::landmarks::drawing_height(d.size[1] - d.origin[1], args.scale) + lift(d),
+                ) / args.scale,
             })
         })
         .collect()
