@@ -366,14 +366,18 @@ fn a_front_that_does_not_match_its_wall_is_refused() {
 #[test]
 fn uneven_ground_under_the_front_keeps_the_relief_out() {
     let p = plan(20, 10.0);
-    assert!(p.ground_holds(&|_, _| 64).is_ok());
+    assert!(p.ground_holds(&|_, _| 64, 1.0).is_ok());
     let c0 = p.shown()[0].c;
+    // A step of three blocks is taken as under a drawing, one of four is not.
+    let step = |blocks: i32| move |x: i32, _: i32| if x < c0 + 10 { 64 + blocks } else { 64 };
+    assert!(p.ground_holds(&step(3), 1.0).is_ok());
+    assert!(p.ground_holds(&step(4), 1.0).is_err());
     // One column of twenty off is the tenth left out; a quarter of them is not.
     assert!(p
-        .ground_holds(&|x, _| if x == c0 { 70 } else { 64 })
+        .ground_holds(&|x, _| if x == c0 { 70 } else { 64 }, 1.0)
         .is_ok());
     assert!(p
-        .ground_holds(&|x, _| if x < c0 + 5 { 70 } else { 64 })
+        .ground_holds(&|x, _| if x < c0 + 5 { 70 } else { 64 }, 1.0)
         .is_err());
 }
 

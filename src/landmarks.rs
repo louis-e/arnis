@@ -2538,11 +2538,15 @@ const MAX_UNPACKED: u64 = 32 * 1024 * 1024;
 const MAX_KEPT: usize = 64 * 1024 * 1024;
 /// What a kept landmark costs beside its file and key.
 const KEPT_LANDMARK: usize = 512;
-/// How far apart the ground under a drawing's footing may lie, a tenth of it at either end
-/// left out: more would bury a storey or stand it on stilts.
-const MAX_GROUND_SPREAD: i32 = 2;
+/// Most metres of slope under a drawing, outer tenths left out: more buries a storey or leaves it on stilts.
+const MAX_GROUND_SPREAD_M: f64 = 2.0;
 /// Most between the low and the high side under a drawing that stands level.
 pub(crate) const MAX_LEVELLED_SPREAD: i32 = 16;
+/// The whole blocks in `MAX_GROUND_SPREAD_M` at `scale`, and one that rounding the ground can add.
+pub(crate) fn max_ground_spread(scale: f64) -> i32 {
+    (MAX_GROUND_SPREAD_M * scale).floor() as i32 + 1
+}
+
 /// Most footing columns the ground is read at.
 const FOOTING_SAMPLES: usize = 512;
 /// Percent of drawn columns that may lie past the building's box widened by `NEAR_BUILDING`.
@@ -3194,7 +3198,7 @@ impl LandmarkPrescan {
             let tenth = levels.len() / 10;
             let most = match d.levelled {
                 true => MAX_LEVELLED_SPREAD,
-                false => MAX_GROUND_SPREAD,
+                false => max_ground_spread(args.scale),
             };
             if levels[levels.len() - 1 - tenth] - levels[tenth] > most {
                 return Err("the ground under it is too uneven".to_string());
@@ -6217,7 +6221,7 @@ mod tests {
         let mut scaled = world_turned(CHELSEA_BBOX, -29.0);
         scaled.scale = 2.0;
         assert!(judged(&d, &scaled, llbbox).is_ok());
-        // A step of two blocks under it is taken, a slope of more is not.
+        // A step under it is taken, a slope of more blocks is not.
         let x0 = world_anchor(d.lat, d.lon, llbbox, &args).unwrap().0;
         let step = move |x: i32, _: i32| if x > x0 + 2 { 2 } else { 0 };
         let building = [building_under(&d, &args, llbbox)];
@@ -6550,6 +6554,57 @@ mod tests {
         landmarks.place(&mut editor, &args, &[0], &kept);
         let left = (2..=7).filter(|x| editor.get_block_absolute(x0 + x, high, z0 + 2).is_some());
         assert_eq!(left.collect::<Vec<_>>(), [3, 6, 7]);
+    }
+
+    // One slope rounds to two blocks in one terrain and to three in the next.
+    #[test]
+    fn a_drawing_is_not_left_out_for_how_its_ground_rounds() {
+        let (schem, size, _) = turnable();
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let args = world_turned(CHELSEA_BBOX, -29.0);
+        let d = drawing_of(&schem, size, -29.0, "rounded");
+        let building = [building_under(&d, &args, llbbox)];
+        let x0 = world_anchor(d.lat, d.lon, llbbox, &args).unwrap().0;
+        // Its footing less a tenth at either end spans three columns.
+        let on_slope = |rise: f64, phase: f64| {
+            let ground = |x: i32, _: i32| (f64::from(x - x0) / 3.0 * rise + phase).round() as i32;
+            let judged = LandmarkPrescan::default().judge_drawing(
+                &d,
+                &building,
+                llbbox,
+                &args,
+                Some(&ground),
+            );
+            (ground(x0 + 3, 0) - ground(x0, 0), judged.is_ok())
+        };
+        assert_eq!(on_slope(2.4, 0.0), (2, true));
+        assert_eq!(on_slope(2.4, 0.3), (3, true));
+        assert_eq!(on_slope(4.0, 0.0), (4, false));
+    }
+
+    // Two metres are as many more blocks as the world is larger.
+    #[test]
+    fn the_slope_a_drawing_takes_follows_the_scale_of_the_world() {
+        let (schem, size, _) = turnable();
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        let mut args = world_turned(CHELSEA_BBOX, -29.0);
+        let limits = [(0.5, 2), (0.75, 2), (1.0, 3), (1.05, 3), (2.0, 5), (4.0, 9)];
+        for (scale, most) in limits {
+            args.scale = scale;
+            let name = format!("sloped at {scale}");
+            let d = drawing_of(&schem, size, -29.0, &name);
+            let building = [building_under(&d, &args, llbbox)];
+            let x0 = world_anchor(d.lat, d.lon, llbbox, &args).unwrap().0;
+            let placed = |step: i32| {
+                let ground = |x: i32, _: i32| if x > x0 { step } else { 0 };
+                let scan = LandmarkPrescan::default();
+                let judged = scan.judge_drawing(&d, &building, llbbox, &args, Some(&ground));
+                judged.map(|_| ()).map_err(|why| why.contains("uneven"))
+            };
+            assert_eq!(placed(most - 1), Ok(()), "at {scale}");
+            assert_eq!(placed(most), Ok(()), "at {scale}");
+            assert_eq!(placed(most + 1), Err(true), "at {scale}");
+        }
     }
 
     // Only placed drawings are kept, each file once, within a bound.

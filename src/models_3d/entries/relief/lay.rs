@@ -3,6 +3,7 @@
 use super::{Relief, MAX_FRONT_M};
 use crate::block_definitions::{BlockWithProperties, AIR};
 use crate::bresenham::bresenham_line;
+use crate::landmarks::max_ground_spread;
 use crate::world_editor::WorldEditor;
 use fastnbt::Value;
 use fnv::{FnvHashMap, FnvHashSet};
@@ -20,8 +21,6 @@ const OPENING_COST: f64 = 2.5;
 const MAX_SHIFT_M: f64 = 7.0;
 /// Degrees off the grid from which the face follows the generator's raster of its wall.
 const SNAP_DEG: f64 = 3.0;
-/// How far apart the ground under the front may lie, as under a drawing's footing.
-const MAX_GROUND_SPREAD: i32 = 2;
 /// Deepest step the wall is closed behind.
 const MAX_STEP: i32 = 8;
 const OPENING: [&str; 6] = ["glass", "pane", "door", "bars", "fence", "trapdoor"];
@@ -940,13 +939,13 @@ impl Plan {
     }
 
     /// Whether the ground under the front is even, a tenth of it at either end left out.
-    pub fn ground_holds(&self, ground: &dyn Fn(i32, i32) -> i32) -> Result<(), String> {
+    pub fn ground_holds(&self, ground: &dyn Fn(i32, i32) -> i32, scale: f64) -> Result<(), String> {
         let mut levels: Vec<i32> = self.face_cells().map(|(x, z)| ground(x, z)).collect();
         levels.sort_unstable();
         let tenth = levels.len() / 10;
         match levels.len() {
             0 => Ok(()),
-            n if levels[n - 1 - tenth] - levels[tenth] > MAX_GROUND_SPREAD => {
+            n if levels[n - 1 - tenth] - levels[tenth] > max_ground_spread(scale) => {
                 Err("the ground under its front is too uneven".to_string())
             }
             _ => Ok(()),
