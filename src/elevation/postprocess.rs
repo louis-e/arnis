@@ -24,7 +24,7 @@ const STEEP_WATER_LAND_BELOW_M: f64 = 2.0;
 const MIN_PERCHED_FRACTION: f64 = 0.10;
 
 /// Water cells up to this far above the surface are noise or mixed ESA pixels; higher are walls.
-const WATER_UP_TOLERANCE_M: f64 = 2.0;
+pub(super) const WATER_UP_TOLERANCE_M: f64 = 2.0;
 
 /// Fall per metre toward the middle of a channel past which a cell is its wall. 19 degrees,
 /// steeper than the banks a coarse DEM smears into a wide river.

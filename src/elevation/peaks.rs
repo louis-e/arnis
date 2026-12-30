@@ -49,6 +49,8 @@ pub struct TerrainHints {
     /// The roads, railways and waterways graded into the ground, as `(lat, lon)` lines, so
     /// the detail added to steep, coarsely sampled ground stays off them.
     pub graded: Vec<Vec<(f64, f64)>>,
+    /// Surveyed features whose banks the terrain can resolve more finely than land cover.
+    pub(super) shores: super::measured_shores::Shores,
     /// Points of the platforms halls are dug round, with how deep under the street each
     /// hall's floor goes, so the fit leaves it room over the world's floor.
     pub stations: Vec<StationHint>,
@@ -79,7 +81,12 @@ impl TerrainHints {
         // The graded ways only matter where the steep-slope detail can run, on Mapterhorn
         // terrain. Terrain-only builds no roads but keeps the waterways.
         let graded = (args.terrain() && !args.aws_only_elevation).then_some(!args.skip_objects());
-        let (bores, graded) = terrain_ways(data, graded);
+        let (bores, graded, mut shores) = terrain_ways(data, graded);
+        // Those profiles pipe line waterways under roads, and may cap their
+        // width. Leave the channel to the later pass with the road mask.
+        if args.water.pipes_channels_under_roads() {
+            shores.canals.clear();
+        }
         Self {
             peaks: peaks_in(data),
             tall_models: {
@@ -113,6 +120,7 @@ impl TerrainHints {
             bores,
             bore_lift: wants_structures(args),
             graded,
+            shores,
             // Only a run fitting its own height lifts the terrain for its halls.
             stations: if wants_structures(args) {
                 station_hints(data)
@@ -360,17 +368,29 @@ fn is_bored(tags: &HashMap<String, String>) -> bool {
 }
 
 /// Points along the bored ways, and the `(lat, lon)` lines of the graded ones.
-type TerrainWays = (Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>);
+type TerrainWays = (
+    Vec<(f64, f64)>,
+    Vec<Vec<(f64, f64)>>,
+    super::measured_shores::Shores,
+);
 
 /// The ways of a raw OSM fetch the terrain needs, from one pass over it: points every
 /// `BORE_STEP_M` along those bored as tunnels, and the `(lat, lon)` lines of those graded
 /// into the ground when `graded` is set, with roads and railways if it is true.
 fn terrain_ways(data: &crate::osm_parser::OsmData, graded: Option<bool>) -> TerrainWays {
-    let [bored, graded] = way_lines(data, |tags| {
+    let [bored, mut graded, canals, beaches] = way_lines(data, |tags| {
         if is_bored(tags) {
             Some(0)
+        } else if graded.is_some_and(|roads| is_graded(tags, roads)) {
+            Some(if super::measured_shores::canal(tags) {
+                2
+            } else {
+                1
+            })
+        } else if graded.is_some() && super::measured_shores::beach(tags) {
+            Some(3)
         } else {
-            graded.filter(|&roads| is_graded(tags, roads)).map(|_| 1)
+            None
         }
     });
     let mut points = Vec::new();
@@ -386,7 +406,13 @@ fn terrain_ways(data: &crate::osm_parser::OsmData, graded: Option<bool>) -> Terr
             }));
         }
     }
-    (points, graded)
+    // The canal centreline still belongs to the graded mask.
+    graded.extend(canals.iter().cloned());
+    (
+        points,
+        graded,
+        super::measured_shores::Shores { canals, beaches },
+    )
 }
 
 /// Whether a way with these tags is graded into the ground: a waterway, or with `roads` a
@@ -1720,6 +1746,41 @@ mod tests {
         assert_eq!(terrain_ways(&data, Some(false)).1.len(), 2);
         // Nor anything where no detail can run.
         assert!(terrain_ways(&data, None).1.is_empty());
+    }
+
+    #[test]
+    fn measured_shores_respect_grading_and_channel_modes() {
+        use clap::Parser;
+        let data: crate::osm_parser::OsmData = serde_json::from_str(
+            r#"{"elements": [
+                {"type":"node","id":1,"lat":1.1,"lon":2.1},
+                {"type":"node","id":2,"lat":1.2,"lon":2.2},
+                {"type":"way","id":3,"nodes":[1,2],"tags":{"waterway":"canal"}},
+                {"type":"way","id":4,"nodes":[1,2],"tags":{"waterway":"canal","width":"5"}},
+                {"type":"way","id":5,"nodes":[1,2],"tags":{"natural":"beach","highway":"track"}},
+                {"type":"way","id":6,"nodes":[1,2],"tags":{"waterway":"canal","bridge":"false"}}
+            ]}"#,
+        )
+        .unwrap();
+        let hints = |extra: &[&str]| {
+            let mut cmd = vec!["arnis", "--bbox", "1,2,3,4", "--no-3d"];
+            cmd.extend_from_slice(extra);
+            let args = crate::args::Args::parse_from(cmd);
+            TerrainHints::from_osm(&data, &args, &PeakSource::none(), &OnceCell::new())
+        };
+        let ordinary = hints(&[]);
+        assert_eq!(ordinary.graded.len(), 3);
+        assert_eq!(ordinary.shores.canals.len(), 1);
+        assert!(ordinary.shores.beaches.is_empty());
+        for extra in [
+            &["--water-detail=scaled", "--scale=0.6"][..],
+            &["--river-bed=v1"],
+        ] {
+            let h = hints(extra);
+            assert!(h.shores.canals.is_empty());
+            assert_eq!(h.graded, ordinary.graded);
+        }
+        assert!(hints(&["--mode=geo-only"]).shores.canals.is_empty());
     }
 
     /// A tunnel under a river often has no node on the water, so its points run the whole way.
