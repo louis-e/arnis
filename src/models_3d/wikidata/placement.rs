@@ -1021,6 +1021,88 @@ pub(crate) mod tests {
         }
     }
 
+    fn sloped_editor(bbox: &crate::coordinate_system::cartesian::XZBBox) -> WorldEditor<'_> {
+        use crate::coordinate_system::geographic::LLBBox;
+        use crate::ground::test_support::ground_with_land_cover_and_heights;
+        use crate::land_cover::LandCoverData;
+        let side = 41;
+        let lc = LandCoverData {
+            grid: vec![vec![0u8; side]; side],
+            water_distance: vec![vec![0u8; side]; side],
+            water_blend_cache: once_cell::sync::OnceCell::new(),
+            beach_tiles: once_cell::sync::OnceCell::new(),
+            inland_water: Default::default(),
+            width: side,
+            height: side,
+            cells_per_meter: 1.0,
+        };
+        // Rising one block every two eastward.
+        let heights = vec![(0..side).map(|x| 10.0 + (x / 2) as f32).collect(); side];
+        let ground = ground_with_land_cover_and_heights(lc, heights, side, side);
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor =
+            WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), bbox, llbbox);
+        editor.set_ground(std::sync::Arc::new(ground));
+        editor
+    }
+
+    #[test]
+    fn a_model_on_a_slope_stands_at_its_middle_ground_on_a_foundation() {
+        let bbox =
+            crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(0, 0, 40, 40).unwrap();
+        let mut editor = sloped_editor(&bbox);
+        let mut voxels = Vec::new();
+        for x in 10..20 {
+            for z in 10..16 {
+                for y in 0..5 {
+                    voxels.push(([x, y, z], BRICK));
+                }
+            }
+        }
+        let prescan = PrescanResult {
+            suppressed_ids: HashSet::new(),
+            placements: vec![Placement {
+                qid: "Q35525".into(),
+                anchor_x: 15,
+                anchor_z: 13,
+                footprint: Bbox {
+                    min_x: 10,
+                    max_x: 19,
+                    min_z: 10,
+                    max_z: 15,
+                },
+                voxels,
+                ..placement(None, None)
+            }],
+        };
+        let ground: Vec<i32> = (10..20).map(|x| editor.get_ground_level(x, 12)).collect();
+        let mut sorted = ground.clone();
+        sorted.sort_unstable();
+        let base = sorted[sorted.len() / 2];
+        assert!(
+            ground[0] < base && ground[9] > base,
+            "the test needs a slope: {ground:?}"
+        );
+        place_wikidata_models(&mut editor, &prescan, &[0]);
+        for (i, x) in (10..20).enumerate() {
+            for z in 10..16 {
+                let filled = |y: i32| editor.get_block_absolute(x, y, z) == Some(BRICK);
+                // The model's own five layers from the base.
+                assert!((base..base + 5).all(filled), "column {x},{z}");
+                assert!(!filled(base + 5), "column {x},{z} top");
+                // Downhill, a foundation from just above the ground to the base.
+                assert!(
+                    (ground[i] + 1..base).all(filled),
+                    "column {x},{z} foundation"
+                );
+                assert!(
+                    !filled(ground[i].min(base - 1)),
+                    "column {x},{z} below the ground"
+                );
+            }
+        }
+    }
+
     #[test]
     fn derive_fit_yup_tower_renders_at_osm_dimensions() {
         // Y-up STL: 10 wide × 100 tall × 10 deep. OSM says 96m tall × 12m footprint.
