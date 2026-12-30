@@ -55,6 +55,7 @@ pub struct SignageContext {
     pub registry: DecalRegistry,
     pub level: SignageLevel,
     pub region: SignRegion,
+    drives_on_left: bool,
     pub intersections: IntersectionIndex,
     /// Node id -> which way its stop, give-way or crossing sign faces.
     pub node_headings: HashMap<u64, NodeSignHeading>,
@@ -83,6 +84,7 @@ impl SignageContext {
             registry: DecalRegistry::from_keys(keys.into_iter().collect()),
             level: SignageLevel::Basic,
             region: SignRegion::Germanic,
+            drives_on_left: false,
             intersections: IntersectionIndex::new(),
             node_headings: HashMap::new(),
             crossing_rails: HashMap::new(),
@@ -101,6 +103,15 @@ impl SignageContext {
 
     fn has(&self, key: &DecalKey) -> bool {
         self.registry.contains(key)
+    }
+
+    /// Unit vector to the kerb that traffic travelling along this road keeps to.
+    fn kerb_side(&self, (dx, dz): (f64, f64)) -> (f64, f64) {
+        if self.drives_on_left {
+            (dz, -dx)
+        } else {
+            (-dz, dx)
+        }
     }
 
     /// Records one placed sign of `kind` at an absolute position.
@@ -1069,6 +1080,7 @@ pub fn build_context(
         registry: DecalRegistry::from_keys_starting_at(keys, first_map_id),
         level,
         region,
+        drives_on_left: guide_style.drives_on_left(),
         intersections,
         node_headings,
         crossing_rails,
@@ -1814,7 +1826,7 @@ fn place_roadside_sign(
     // that is off every road's paving, parking rows included, here or a few cells on along
     // the road where a side street or its parking rows fill the kerb; or else the first
     // free one here.
-    let (px, pz) = kerb_side(ctx.region, (dx, dz));
+    let (px, pz) = ctx.kerb_side((dx, dz));
     let free_beside = |(cx, cz): (i32, i32)| -> Vec<(i32, i32, i32)> {
         (0..5)
             .map(|k| {
@@ -2101,7 +2113,7 @@ fn kerb_beside(
     heading: NodeSignHeading,
     footprints: &BuildingFootprintBitmap,
 ) -> Option<(i32, i32)> {
-    let (sx, sz) = kerb_side(ctx.region, heading.dir);
+    let (sx, sz) = ctx.kerb_side(heading.dir);
     let cell = |k: i32| {
         (
             x + (sx * k as f64).round() as i32,
@@ -2130,15 +2142,6 @@ fn kerb_beside(
     (edge..edge + 4)
         .map(cell)
         .find(|&(cx, cz)| post_ground(editor, footprints, cx, cz, POST_SHAFT + 1).is_some())
-}
-
-/// Unit vector to the kerb that traffic travelling along `dir` keeps to.
-fn kerb_side(region: SignRegion, (dx, dz): (f64, f64)) -> (f64, f64) {
-    if region.drives_on_left() {
-        (dz, -dx)
-    } else {
-        (-dz, dx)
-    }
 }
 
 /// The nearest cell to (x, z), within `reach`, that a sign post can stand on off every
@@ -3147,6 +3150,20 @@ mod tests {
         assert_eq!(editor.get_block_absolute(19, 1, 20), None);
         // The wider tree exclusion zone beyond the landing can still take a sign.
         assert_eq!(traffic_sign_post(&mut editor, 18, 0, 20), Some(3));
+    }
+
+    #[test]
+    fn roadside_posts_use_the_same_driving_side_as_guide_signs() {
+        use clap::Parser as _;
+        let args = Args::parse_from(["arnis", "--bbox", "22.30,114.15,22.34,114.19"]);
+        let piece = LLBBox::new(22.30, 114.15, 22.34, 114.19).unwrap();
+        let bounds = XZBBox::rect_from_xz_lengths(64.0, 64.0).unwrap();
+        let style = crate::element_processing::guide_signs::Style::at(22.32, 114.17);
+        let ctx = build_context(&[], &args, piece, 1, SignRegion::Europe, style, &bounds).unwrap();
+        // Hong Kong falls in the default sign region. Southbound drivers
+        // still read the signs on the east kerb, northbound drivers on the west.
+        assert_eq!(ctx.kerb_side((0.0, 1.0)), (1.0, 0.0));
+        assert_eq!(ctx.kerb_side((0.0, -1.0)), (-1.0, 0.0));
     }
 
     #[test]

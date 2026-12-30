@@ -12054,10 +12054,10 @@ fn render_entrance(
         if over {
             editor.set_block_absolute(config.trim_block, *dx, sill + 3, *dz, None, Some(&[]));
         }
+        // The uphill pavement can reach even a raised part's door.
+        // Reserve its own column, and the landings of a ground entrance.
+        editor.keep_door_way(*dx, *dz);
         if config.is_ground_level {
-            // Reserve the doorway, but let the street pass move a short
-            // entrance together with its pavement until a step is built.
-            editor.keep_door_way(*dx, *dz);
             editor.keep_door_way(dx - nx, dz - nz);
         }
         let lower = cached_prop_block(
@@ -12086,8 +12086,22 @@ fn render_entrance(
         );
 
         if lower_entry.is_some() {
-            editor.set_block_absolute(threshold, *dx, floor, *dz, None, Some(&[]));
-            editor.set_block_absolute(config.trim_block, *dx, floor + 3, *dz, None, Some(&[]));
+            editor.set_block_absolute(
+                threshold,
+                *dx,
+                floor,
+                *dz,
+                None,
+                Some(super::doors::DOOR_HALVES),
+            );
+            editor.set_block_absolute(
+                config.trim_block,
+                *dx,
+                floor + 3,
+                *dz,
+                None,
+                Some(super::doors::DOOR_HALVES),
+            );
             continue;
         }
         // The driveway provides the landing. Leave its full width and surface
@@ -12247,6 +12261,8 @@ fn render_entrance(
         } else {
             Vec::new()
         };
+        // A second entrance can be two or three blocks below a
+        // neighbour's. Neither its fanlight nor lintel replaces a door.
         if fanlight {
             let glass = config.window_pane.map_or(
                 BlockWithProperties::simple(config.window_block),
@@ -12268,7 +12284,14 @@ fn render_entrance(
                 let (x, z) = cell(t);
                 let h = y0 + 3 + abs;
                 // No lining behind a fanlight: it would hang over the doorway.
-                editor.set_block_with_properties_absolute(glass.clone(), x, h, z, None, Some(&[]));
+                editor.set_block_with_properties_absolute(
+                    glass.clone(),
+                    x,
+                    h,
+                    z,
+                    None,
+                    Some(super::doors::DOOR_HALVES),
+                );
             }
         }
         let from = jambs.iter().copied().min().unwrap_or(0).min(0);
@@ -12276,12 +12299,26 @@ fn render_entrance(
         // A plain front has no stone at its windows, so none over its door.
         for t in (from..=to).filter(|_| config.dressed && lintel <= wall_top) {
             let (x, z) = cell(t);
-            editor.set_block_absolute(config.trim_block, x, lintel + abs, z, None, Some(&[]));
+            editor.set_block_absolute(
+                config.trim_block,
+                x,
+                lintel + abs,
+                z,
+                None,
+                Some(super::doors::DOOR_HALVES),
+            );
         }
         for &t in &jambs {
             let (x, z) = cell(t);
             for h in y0 + 1..lintel {
-                editor.set_block_absolute(config.trim_block, x, h + abs, z, None, Some(&[]));
+                editor.set_block_absolute(
+                    config.trim_block,
+                    x,
+                    h + abs,
+                    z,
+                    None,
+                    Some(super::doors::DOOR_HALVES),
+                );
             }
         }
     } else if config.ground == GroundFloor::Plain && config.punched_windows() {
@@ -12783,7 +12820,13 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
 /// air below it. Use stone on the unsupported row so it survives a block
 /// update, keeping the original render on the rest of the wall.
 fn supported_wall_block(editor: &WorldEditor, block: Block, x: i32, y: i32, z: i32) -> Block {
-    if block == LIGHT_GRAY_CONCRETE_POWDER && !editor.block_exists_absolute(x, y - 1, z) {
+    // A hidden ceiling light is replaceable. Powder above it falls on a block update.
+    if block == LIGHT_GRAY_CONCRETE_POWDER
+        && matches!(
+            editor.get_block_absolute(x, y - 1, z),
+            None | Some(AIR | LIGHT)
+        )
+    {
         SMOOTH_STONE
     } else {
         block
@@ -19551,7 +19594,8 @@ fn place_pilasters(
                     continue;
                 }
             }
-            editor.set_block_absolute(block, x, h + abs, z, Some(&[AIR]), None);
+            let course = supported_wall_block(editor, block, x, h + abs, z);
+            editor.set_block_absolute(course, x, h + abs, z, Some(&[AIR]), None);
         }
     }
 }
@@ -19854,6 +19898,7 @@ fn generate_floors_and_ceilings(
     cached_floor_area: &[(i32, i32)],
     config: &BuildingConfig,
     generate_non_flat_roof: bool,
+    founded_over_water: bool,
     building_passages: &CoordinateBitmap,
     rail_cells: &CoordinateBitmap,
     open_hall: bool,
@@ -19878,12 +19923,15 @@ fn generate_floors_and_ceilings(
         // Set ground floor - skip in a road's passage (the road surface is placed
         // by the highway processor instead); track is laid on the floor.
         if !is_passage || rail_cells.contains(x, z) {
+            // The mapped water mask covers the interior of a canal, but
+            // water is also drawn along its rim. A building part standing
+            // on a foundation over water closes both at its floor level.
             editor.set_block_absolute(
                 config.floor_block,
                 x,
                 config.start_y_offset + config.abs_terrain_offset,
                 z,
-                None,
+                founded_over_water.then_some(&[WATER][..]),
                 None,
             );
         }
@@ -22076,6 +22124,7 @@ pub fn generate_buildings(
     let start_y_offset = config.start_y_offset;
     // Over water a building stands on its plinth down to the bed, a houseboat on its hull;
     // a boathouse keeps the water it shelters.
+    let mut founded_over_water = false;
     if config.is_ground_level && building_type != "boathouse" {
         let base = if element.tags.get("building").map(String::as_str) == Some("houseboat") {
             DARK_OAK_PLANKS
@@ -22083,7 +22132,8 @@ pub fn generate_buildings(
             config.plinth
         };
         for &(x, z) in &cached_floor_area {
-            if editor.is_mapped_water(x, z) {
+            if editor.water_at(x, z) {
+                founded_over_water = true;
                 editor.register_support_column(x, z, base);
             }
         }
@@ -22769,6 +22819,7 @@ pub fn generate_buildings(
             &cached_floor_area,
             &config,
             style.generate_roof,
+            founded_over_water,
             effective_passages,
             &ctx.rail_passages.cells,
             open_hall
@@ -34297,6 +34348,96 @@ mod style_tests {
     }
 
     #[test]
+    fn the_head_of_a_lower_entrance_respects_the_door_above() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_test_support::test_editor;
+        use clap::Parser;
+        let bounds = XZBBox::rect_from_xz_lengths(24.0, 24.0).unwrap();
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"]);
+        let config = test_config(10, false, false);
+        let mut facade = FacadePlan::empty();
+        facade.door_bay_columns.insert(((10, 10), (0, -1)));
+        let plan = EntrancePlan {
+            x: 10,
+            z: 10,
+            normal: (0, -1),
+            tangent: (1, 0),
+            double: false,
+            garage: false,
+            style: DoorStyle::Birch,
+            canopy: false,
+            lantern: false,
+            stoop: false,
+        };
+        // With no upper door, both the fanlight and the lintel should fit.
+        for bottom in [3, 4, 7] {
+            let mut editor = test_editor(&bounds);
+            for y in bottom..=bottom + 1 {
+                editor.set_block_absolute(IRON_DOOR, 10, y, 10, None, None);
+            }
+            render_entrance(
+                &mut editor,
+                &plan,
+                None,
+                &config,
+                &facade,
+                &args,
+                &|_, _| false,
+                &|_, _| false,
+            );
+            for y in bottom..=bottom + 1 {
+                assert_eq!(editor.get_block_absolute(10, y, 10), Some(IRON_DOOR));
+            }
+            if bottom == 7 {
+                assert_eq!(editor.get_block_absolute(10, 3, 10), Some(GLASS));
+                assert_eq!(
+                    editor.get_block_absolute(10, 4, 10),
+                    Some(config.trim_block)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_floor_above_a_canal_closes_over_its_own_foundation() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_test_support::test_editor;
+        let bounds = XZBBox::rect_from_xz_lengths(20.0, 20.0).unwrap();
+        let mut passages = CoordinateBitmap::new(&bounds);
+        passages.set(7, 8);
+        let cells: Vec<_> = (3..=7).map(|x| (x, 8)).collect();
+        for founded in [true, false] {
+            let mut editor = test_editor(&bounds);
+            for &(x, z) in &cells {
+                editor.set_block_absolute(if x == 5 { BRICK } else { WATER }, x, 0, z, None, None);
+            }
+            // Only the interior carries a support column. The rim still
+            // needs a floor, and another part cannot borrow that foundation.
+            editor.register_support_column(3, 8, STONE);
+            generate_floors_and_ceilings(
+                &mut editor,
+                &cells,
+                &test_config(8, false, false),
+                false,
+                founded,
+                &passages,
+                &CoordinateBitmap::new_empty(),
+                false,
+                &RoofMembrane::uniform(SMOOTH_STONE),
+            );
+            let floor = if founded { OAK_PLANKS } else { WATER };
+            assert_eq!(editor.get_block_absolute(3, 0, 8), Some(floor), "interior");
+            assert_eq!(editor.get_block_absolute(6, 0, 8), Some(floor), "canal rim");
+            assert_eq!(
+                editor.get_block_absolute(5, 0, 8),
+                Some(BRICK),
+                "existing masonry"
+            );
+            assert_eq!(editor.get_block_absolute(7, 0, 8), Some(WATER), "passage");
+        }
+    }
+
+    #[test]
     fn empty_interiors_hide_their_lights_only_where_the_format_can() {
         use crate::coordinate_system::cartesian::XZBBox;
         use crate::coordinate_system::geographic::LLBBox;
@@ -34324,6 +34465,7 @@ mod style_tests {
             &cells,
             &config,
             false,
+            false,
             &passages,
             &CoordinateBitmap::new_empty(),
             false,
@@ -34346,6 +34488,7 @@ mod style_tests {
             &mut luanti,
             &cells,
             &config,
+            false,
             false,
             &passages,
             &CoordinateBitmap::new_empty(),
@@ -39135,6 +39278,50 @@ mod facade_integration_tests {
             }
             assert_eq!(editor.get_block_absolute(11, height, 10), Some(GRAY_WOOL));
         }
+    }
+
+    #[test]
+    fn a_projecting_pilaster_stands_on_a_solid_course() {
+        let xz = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&xz);
+        let mut config = super::style_tests::test_config(20, false, false);
+        config.pilasters = Some((2, LIGHT_GRAY_CONCRETE_POWDER));
+        let way = rect_way(1771, 8, 8, 32, 24, &[]);
+        place_pilasters(
+            &mut editor,
+            &way,
+            &config,
+            false,
+            &CoordinateBitmap::new_empty(),
+            &FacadePlan::empty(),
+            None,
+        );
+        let base = config.lobby_top() + 2;
+        let mut count = 0;
+        for x in 7..=33 {
+            for z in 7..=25 {
+                if editor.get_block_absolute(x, base + 1, z) == Some(LIGHT_GRAY_CONCRETE_POWDER) {
+                    assert_eq!(editor.get_block_absolute(x, base, z), Some(SMOOTH_STONE));
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 0);
+    }
+
+    #[test]
+    fn hidden_lights_do_not_support_a_powder_course() {
+        let xz = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&xz);
+        editor.set_block_absolute(LIGHT, 9, 8, 12, None, None);
+        editor.set_block_absolute(BRICK, 10, 8, 12, None, None);
+        let course = |x, block| supported_wall_block(&editor, block, x, 9, 12);
+        assert_eq!(course(9, LIGHT_GRAY_CONCRETE_POWDER), SMOOTH_STONE);
+        assert_eq!(
+            course(10, LIGHT_GRAY_CONCRETE_POWDER),
+            LIGHT_GRAY_CONCRETE_POWDER
+        );
+        assert_eq!(course(9, BRICK), BRICK);
     }
 
     #[test]

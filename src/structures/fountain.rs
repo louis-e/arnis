@@ -758,6 +758,10 @@ pub fn place_area(editor: &mut WorldEditor, tags: &HashMap<String, String>, cell
                 } else {
                     editor.set_block_absolute(trim.floor, x, base - 1, z, None, Some(&[]));
                     editor.set_block_absolute(WATER, x, base, z, None, Some(&[]));
+                    // A gravel path can clip the basin one step above its water.
+                    if editor.surface_override(x, z) == Some(base + 1) {
+                        crate::element_processing::highways::secure_paving(editor, x, base + 1, z);
+                    }
                 }
             }
             if let Some(pick) = pick {
@@ -811,6 +815,7 @@ fn level(editor: &mut WorldEditor, columns: &[(i32, i32)]) -> Option<i32> {
     let (low, high) = (levels.clone().min()?, levels.max()?);
     let base = low.max(high - MAX_CUT);
     for &(cx, cz) in columns {
+        editor.mark_fountain(cx, cz);
         // A road or another pad already set this column's height; it keeps it.
         if editor.surface_override(cx, cz).is_some() {
             continue;
@@ -1399,10 +1404,18 @@ mod tests {
     fn a_large_outline_is_laid_as_a_basin() {
         let mut editor = editor_on(vec![vec![10.0; 64]; 64]);
         let cells = rect(10, 10, 40, 25);
+        let path = editor.get_ground_level(12, 13) + 1;
+        editor.register_road_surface_y(12, 13, path);
+        editor.set_block_absolute(GRAVEL, 12, path, 13, None, None);
         place_area(&mut editor, &HashMap::new(), &cells);
         let base = editor.get_ground_level(10, 10);
+        assert!(editor.in_fountain(12, 12) && editor.in_fountain(10, 20));
+        assert!(editor.in_fountain(12, 13));
+        assert!(!editor.in_fountain(9, 20));
         assert_eq!(editor.get_block_absolute(10, base, 20), Some(STONE_BRICKS));
         assert_eq!(editor.get_block_absolute(12, base, 12), Some(WATER));
+        assert_eq!(editor.get_block_absolute(12, base, 13), Some(WATER));
+        assert_eq!(editor.get_block_absolute(12, path, 13), Some(ANDESITE));
         assert_eq!(
             editor.get_block_absolute(12, base - 1, 12),
             Some(SMOOTH_STONE)

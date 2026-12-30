@@ -5,8 +5,8 @@ use crate::element_processing::bridge_styles::{
 };
 use crate::element_processing::bridge_towers::{self, CableSpan, DEFAULT_SIDE_SPAN};
 use crate::element_processing::highways::{
-    highway_block_range, in_road_stamp, junction_level, road_profile, stamps_square,
-    HighwayConnectivityMap,
+    highway_block_range, in_road_stamp, is_carriageway, junction_level, road_profile,
+    stamps_square, surface_highway_type, HighwayConnectivityMap,
 };
 use crate::element_processing::railways;
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
@@ -101,9 +101,138 @@ pub struct BridgeRampInfo {
     ys: Vec<i32>,
     /// The design of the bridge it climbs to, for its walls and railing.
     pub design: DeckDesign,
+    fork: Option<Box<RampFork>>,
+}
+
+/// When a ramp forks off a road, the full width of the ramp and its
+/// retaining wall can seal off the road beside it. Split the overlap
+/// on the angle bisector as the two centrelines diverge.
+#[derive(Clone, Copy)]
+struct RampFork {
+    foot: (i32, i32),
+    normal: (f32, f32),
+    ramp: (f32, f32),
+    road: (f32, f32),
+    length: f32,
+    half: f32,
+}
+
+impl RampFork {
+    // Limit this to straight arms with one unambiguous neighbour. Do not
+    // cut a through road, the deck end, or two ramps sharing a landing.
+    fn at<'a>(
+        way: &ProcessedWay,
+        start: usize,
+        others: impl Iterator<Item = &'a ProcessedWay>,
+        scale: f64,
+    ) -> Option<(Self, u64)> {
+        let flow = |w: &ProcessedWay, end: usize| {
+            let kind = surface_highway_type(w).filter(|t| is_carriageway(t))?;
+            let sign = super::road_markings::oneway_sign(kind, &w.tags);
+            (sign != 0).then_some(if end == 0 { sign } else { -sign })
+        };
+        let direction = flow(way, start)?;
+        let foot = (way.nodes[start].x, way.nodes[start].z);
+        let (dx, dz) = *leaving_dirs(&way.nodes, start).first()?;
+        let half = way_half_width(way, scale);
+        let length = way_length_blocks(way) as f32;
+        let mut forks = others.filter_map(|other| {
+            if other.nodes.len() != 2 || !super::public_space::at_grade(other) {
+                return None;
+            }
+            let edge = usize::from((other.nodes[0].x, other.nodes[0].z) != foot);
+            // The same mapped junction, with traffic merging or diverging.
+            // A shorter or narrower arm cannot take the whole overlap.
+            let other_length = way_length_blocks(other) as f32;
+            let other_half = way_half_width(other, scale);
+            if other.nodes[edge].id != way.nodes[start].id
+                || flow(other, edge)? != direction
+                || other_length < length
+                || other_half < half
+            {
+                return None;
+            }
+            // Lane counts and markings apply to a whole way. Only share a
+            // lane on short connectors (up to four road widths) that end
+            // within a kerb radius of each other along the direction of travel.
+            if other_length > length + (half + 1) as f32
+                || other_length > 4.0 * (2 * half + 1) as f32
+            {
+                return None;
+            }
+            let (ux, uz) = *leaving_dirs(&other.nodes, edge).first()?;
+            // Within 60 degrees of the ramp and clear of it by the end.
+            if dx * ux + dz * uz < 0.5 || (dx * uz - dz * ux).abs() * length < (half + 1) as f32 {
+                return None;
+            }
+            let norm = (ux - dx).hypot(uz - dz);
+            Some((
+                Self {
+                    foot,
+                    normal: ((ux - dx) / norm, (uz - dz) / norm),
+                    ramp: (dx, dz),
+                    road: (ux, uz),
+                    length,
+                    half: other_half as f32 + 0.5,
+                },
+                other.id,
+            ))
+        });
+        let fork = forks.next()?;
+        forks.next().is_none().then_some(fork)
+    }
+
+    /// Distance along, and across, the arm staying on the ground.
+    fn local(&self, x: i32, z: i32) -> (f32, f32) {
+        let (dx, dz) = ((x - self.foot.0) as f32, (z - self.foot.1) as f32);
+        (
+            dx * self.road.0 + dz * self.road.1,
+            (dx * self.road.1 - dz * self.road.0).abs(),
+        )
+    }
+    fn ramp_distance(&self, x: i32, z: i32) -> f32 {
+        (((x - self.foot.0) as f32) * self.ramp.1 - ((z - self.foot.1) as f32) * self.ramp.0).abs()
+    }
+    /// Signed offset from the line midway between the two arms. The
+    /// normal points towards the lower road.
+    fn side(&self, x: i32, z: i32) -> f32 {
+        let (dx, dz) = ((x - self.foot.0) as f32, (z - self.foot.1) as f32);
+        dx * self.normal.0 + dz * self.normal.1
+    }
 }
 
 impl BridgeRampInfo {
+    pub(super) fn beside_road(&self, x: i32, z: i32) -> bool {
+        let Some(f) = &self.fork else {
+            return false;
+        };
+        let (along, across) = f.local(x, z);
+        along > 0.0
+            && along <= f.length + f.half
+            && across <= f.half
+            && f.side(x, z) >= -0.5
+            && f.ramp_distance(x, z) > 0.5
+    }
+
+    /// Keep a full lane through the fork. As the two roads part, bring
+    /// the parapet in to follow the clipped edge of the ramp.
+    pub(super) fn rail_distance(&self, x: i32, z: i32, px: f32, pz: f32, full: f32) -> f32 {
+        let Some(f) = &self.fork else {
+            return full;
+        };
+        let dot = f.normal.0 * px + f.normal.1 * pz;
+        if dot <= 0.0 {
+            return full;
+        }
+        (-f.side(x, z) / dot).clamp(0.0, full)
+    }
+    pub(super) fn blocks_lane(&self, x: i32, z: i32) -> bool {
+        // Allow half a car and the width of the wall on either side.
+        self.fork
+            .as_ref()
+            .is_some_and(|f| f.local(x, z).1 < 1.25 || f.ramp_distance(x, z) < 1.25)
+    }
+
     /// Surface Y at centerline cell `tds`; cells past the end keep the last value.
     pub fn y_at(&self, tds: usize) -> i32 {
         self.ys
@@ -274,6 +403,10 @@ pub struct StructureInfo {
 }
 
 pub struct BridgeStructureMap {
+    /// Ways sharing the width at a one-way fork. Both carry one lane.
+    /// On the ramp, keep the node ID at its foot so cars follow the grade
+    /// all the way to the junction. The lower arm has no ramp to follow.
+    pub(crate) fork_arms: FnvHashMap<u64, Option<u64>>,
     members: HashMap<u64, BridgeMemberInfo>,
     ramps: HashMap<u64, BridgeRampInfo>,
     rail_decks: HashMap<u64, RailDeck>,
@@ -340,6 +473,7 @@ impl BridgeStructureMap {
         let mut structures: Vec<StructureInfo> = Vec::new();
         if bridge_ways.is_empty() && rail_bridge_ways.is_empty() {
             return Self {
+                fork_arms: FnvHashMap::default(),
                 members,
                 ramps,
                 rail_decks,
@@ -889,7 +1023,14 @@ impl BridgeStructureMap {
                         if let Some(ys) =
                             approach_profile(approach, &ground, xz, out, ya + lift, connectivity)
                         {
-                            ramps.insert(approach.id, BridgeRampInfo { ys, design });
+                            ramps.insert(
+                                approach.id,
+                                BridgeRampInfo {
+                                    ys,
+                                    design,
+                                    fork: None,
+                                },
+                            );
                             claimed_ramp_ways.insert(approach.id);
                             terrain[m][i] = ya + lift;
                         }
@@ -1227,6 +1368,7 @@ impl BridgeStructureMap {
                     candidate.id,
                     BridgeRampInfo {
                         ys: ramp_profile(&ground, deck_y, bridge_side_at_start),
+                        fork: None,
                         design,
                     },
                 );
@@ -1443,7 +1585,14 @@ impl BridgeStructureMap {
             let ys = (0..n)
                 .map(|i| ya + ((yb - ya) as f32 * i as f32 / (n - 1).max(1) as f32).round() as i32)
                 .collect();
-            ramps.insert(way.id, BridgeRampInfo { ys, design });
+            ramps.insert(
+                way.id,
+                BridgeRampInfo {
+                    ys,
+                    design,
+                    fork: None,
+                },
+            );
         }
 
         // Rail decks: one level per viaduct, clear of its layer and what it crosses.
@@ -1631,7 +1780,37 @@ impl BridgeStructureMap {
             }
         }
 
+        let mut fork_arms = FnvHashMap::default();
+        for &way in &other_highway_ways {
+            let Some(ramp) = ramps.get(&way.id) else {
+                continue;
+            };
+            let (Some(first), Some(last)) = (ramp.ys.first(), ramp.ys.last()) else {
+                continue;
+            };
+            if first.abs_diff(*last) < 2 || way.nodes.len() != 2 {
+                continue;
+            }
+            let start = usize::from(last < first);
+            let foot = (way.nodes[start].x, way.nodes[start].z);
+            if node_to_bridge_indices.contains_key(&foot) {
+                continue;
+            }
+            let others = node_to_other_highways[&foot]
+                .iter()
+                .map(|&i| other_highway_ways[i])
+                .filter(|w| !ramps.contains_key(&w.id));
+            if let Some((fork, other)) = RampFork::at(way, start, others, scale) {
+                if let Some(r) = ramps.get_mut(&way.id) {
+                    r.fork = Some(Box::new(fork));
+                    fork_arms.insert(way.id, Some(way.nodes[start].id));
+                    fork_arms.insert(other, None);
+                }
+            }
+        }
+
         Self {
+            fork_arms,
             members,
             ramps,
             rail_decks,
@@ -1905,6 +2084,7 @@ impl BridgeSurfaceMap {
             for (column, tds) in deck_columns(way, block_range) {
                 let cell_y = match (member, ramp) {
                     (Some(info), _) => info.y_at(tds),
+                    (None, Some(info)) if info.beside_road(column.0, column.1) => continue,
                     (None, Some(info)) => info.y_at(tds),
                     (None, None) => continue,
                 };
@@ -3144,6 +3324,44 @@ mod tests {
     fn ys(structures: &BridgeStructureMap, id: u64) -> Vec<i32> {
         let member = structures.lookup_member(id).expect("member exists");
         (0..member.ys.len()).map(|i| member.y_at(i)).collect()
+    }
+
+    #[test]
+    fn only_a_shared_one_way_fork_can_share_the_width_of_a_ramp() {
+        let tags = [("highway", "primary"), ("oneway", "yes"), ("width", "7")];
+        let ramp = way_with(1, &tags, &[(10, 10), (30, 10)]);
+        let mut arm = way_with(2, &tags, &[(10, 10), (32, 17)]);
+        let fits =
+            |other: &ProcessedWay| RampFork::at(&ramp, 0, std::iter::once(other), 1.0).is_some();
+        assert!(
+            !fits(&arm),
+            "coincident coordinates with different node IDs"
+        );
+        arm.nodes[0].id = ramp.nodes[0].id;
+        assert!(fits(&arm));
+        arm.nodes[1].x = 25;
+        assert!(!fits(&arm), "a short arm leaves a wall inside the ramp");
+        arm.nodes[1].x = 1010;
+        arm.nodes[1].z = 310;
+        assert!(!fits(&arm), "a through road keeps its lanes beyond a fork");
+        let mut long_ramp = ramp.clone();
+        long_ramp.nodes[1].x = 1010;
+        arm.nodes[1].x = 970;
+        arm.nodes[1].z = 290;
+        assert!(RampFork::at(&long_ramp, 0, [&arm].into_iter(), 1.0).is_none());
+        arm.nodes[1].x = 32;
+        arm.nodes[1].z = 17;
+        for (k, v) in [
+            ("width", "3"),
+            ("oneway", "no"),
+            ("oneway", "-1"),
+            ("tunnel", "yes"),
+        ] {
+            let mut other = arm.clone();
+            other.tags.insert(k.into(), v.into());
+            assert!(!fits(&other), "{k}={v}");
+        }
+        assert!(RampFork::at(&ramp, 0, [&arm, &arm].into_iter(), 1.0).is_none());
     }
 
     #[test]

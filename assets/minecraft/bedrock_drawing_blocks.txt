@@ -165,7 +165,6 @@ polished_blackstone_brick_wall
 polished_blackstone_stairs
 polished_blackstone_wall
 polished_tuff
-polished_tuff_slab
 polished_tuff_stairs
 polished_tuff_wall
 potted_azalea_bush

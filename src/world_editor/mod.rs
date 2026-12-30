@@ -495,6 +495,8 @@ pub struct WorldEditor<'a> {
     /// Masonry stairs tied to a doorway. Later kerb grading must not
     /// detach the landing from the house or shift individual treads.
     fixed_steps: FnvHashSet<(i32, i32)>,
+    /// Columns of levelled fountain basins. Their water and bed are built together.
+    fountains: FnvHashSet<(i32, i32)>,
     /// Door nodes handled by their building, including walls stepped in under the eave.
     building_doors: FnvHashSet<(i32, i32)>,
     /// Door nodes on buildings a landmark replaces, which set no door.
@@ -610,6 +612,7 @@ impl<'a> WorldEditor<'a> {
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
             fixed_steps: FnvHashSet::default(),
+            fountains: FnvHashSet::default(),
             building_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
@@ -726,6 +729,7 @@ impl<'a> WorldEditor<'a> {
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
             fixed_steps: FnvHashSet::default(),
+            fountains: FnvHashSet::default(),
             building_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
@@ -842,6 +846,7 @@ impl<'a> WorldEditor<'a> {
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
             fixed_steps: FnvHashSet::default(),
+            fountains: FnvHashSet::default(),
             building_doors: FnvHashSet::default(),
             replaced_doors: None,
             ground_marks_only: false,
@@ -1061,6 +1066,14 @@ impl<'a> WorldEditor<'a> {
         self.water_areas
             .as_ref()
             .is_some_and(|water| water.contains(x, z))
+    }
+
+    pub(crate) fn mark_fountain(&mut self, x: i32, z: i32) {
+        self.fountains.insert((x, z));
+    }
+
+    pub(crate) fn in_fountain(&self, x: i32, z: i32) -> bool {
+        !self.fountains.is_empty() && self.fountains.contains(&(x, z))
     }
 
     pub(crate) fn fix_step(&mut self, x: i32, z: i32) {

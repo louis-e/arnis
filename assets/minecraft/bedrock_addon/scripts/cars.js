@@ -100,7 +100,7 @@ export class Cars {
     const turns = numbers(raw.n);
     const next = [];
     for (let k = 0; k + 2 < turns.length; k += 3) next.push([turns[k], turns[k + 1], turns[k + 2]]);
-    lane = { n, x, y, z, caps, next, speed: raw.v };
+    lane = { n, x, y, z, caps, next, speed: raw.v, merge: raw.merge ?? 0 };
     this.lanes[s] = lane;
     // Read once, the lists are only memory.
     delete raw.p;
@@ -392,6 +392,20 @@ export class Cars {
     if (players.some((p) => p.walks && blocks(p))) {
       t = 0;
     }
+    // At a two-to-one join both drivers can have a clear lane ahead.
+    // Wait for the one already moving into the shared lane. A car still
+    // waiting at its own gate cannot block the other.
+    const gap = car.j && this.lane(car.s).merge;
+    if (t >= 1 && gap) {
+      const target = { x: car.tx, y: car.ty, z: car.tz };
+      const entering = (o) => o.s === car.s && !o.j && !o.driven && !o.parked;
+      if (this.any(target, gap, car, entering)) {
+        t = 0;
+      } else {
+        car.j = false;
+        car.e.setDynamicProperty("arnis:j", false);
+      }
+    }
     // Gentle on the throttle, firm on the brake.
     const was = car.c;
     car.c = Math.min(car.c + this.accel, t);
@@ -460,7 +474,7 @@ export class Cars {
     const [s, i, crossing] = next[randInt(0, 999) % next.length];
     car.s = s;
     car.i = i;
-    car.j = crossing === 1;
+    car.j = crossing === 1 || this.lane(s).merge > 0;
     this.enter(car);
     this.save(car);
     return true;

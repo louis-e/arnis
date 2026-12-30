@@ -385,8 +385,14 @@ fn has_water_polygon_tags(tags: &HashMap<String, String>) -> bool {
         )
 }
 
-// Bays, lagoons, harbours, docks and fjords open onto the sea, so they keep its biome.
+// A tidal canal opens onto coastal water like a harbour. Do not spread
+// river biomes from its banks up to 600 m across a connected bay.
 fn is_inland_water(tags: &HashMap<String, String>) -> bool {
+    if tags.get("water").is_some_and(|v| v == "canal")
+        && tags.get("tidal").is_some_and(|v| v == "yes")
+    {
+        return false;
+    }
     !matches!(tags.get("natural").map(|s| s.as_str()), Some("bay"))
         && !matches!(tags.get("waterway").map(|s| s.as_str()), Some("dock"))
         && !matches!(
@@ -925,6 +931,11 @@ mod tests {
             cells_per_meter: 0.005,
         };
         let elements = [
+            water_way(
+                4,
+                &[("natural", "water"), ("water", "canal"), ("tidal", "yes")],
+                square(2, 20, 10, 28),
+            ),
             water_way(1, &[("natural", "water")], square(2, 2, 10, 10)),
             water_way(
                 2,
@@ -944,10 +955,19 @@ mod tests {
         assert!(lc.inland_water.get(13, 5));
         assert!(!lc.inland_water.get(14, 14));
         assert!(!lc.inland_water.get(24, 5));
+        // A tidal canal does not seed a river biome in the bay.
+        assert!(!lc.inland_water.get(5, 24));
+        assert!(!lc.inland_water.get(12, 24));
+        assert!(is_inland_water(
+            &[
+                ("natural".into(), "water".into()),
+                ("water".into(), "canal".into())
+            ]
+            .into()
+        ));
         // A river centreline marks the water around it, up to the reach.
         assert!(lc.inland_water.get(24, 23));
         assert!(!lc.inland_water.get(24, 28));
-        assert!(!lc.inland_water.get(5, 24));
         // Flat worlds keep their water as it was.
         assert!(lc.grid == before);
     }

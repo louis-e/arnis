@@ -725,7 +725,9 @@ pub fn generate_ground_region(
 
                         let mut water_y = 0;
                         let mut place_esa_water = false;
-                        if is_esa_water && !steep_override {
+                        // A fountain on a slope can sit several blocks below
+                        // the terrain. A second bed above it would fall into it.
+                        if is_esa_water && !steep_override && !editor.in_fountain(x, z) {
                             // Snap water to local minimum on steep terrain to compensate
                             // for ESA/DEM spatial misalignment in canyons
                             let wy = ground.water_level(coord);
@@ -4369,6 +4371,50 @@ mod tests {
                     "mapped {mapped}: the flat at x={x} keeps a two-block bed"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_uphill_side_of_a_fountain_keeps_a_single_water_surface() {
+        use crate::floodfill_cache::CoordinateBitmap;
+        use clap::Parser;
+        let bbox = XZBBox::rect_from_min_max(0, 0, 63, 63).unwrap();
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"]);
+        let ground = crate::ground::Ground::new_elevation_test(
+            vec![(0..64).map(|x| if x >= 30 { 12.0 } else { 10.0 }).collect(); 64],
+            64,
+            64,
+        );
+        let mut editor = garden_editor(&bbox, &[]);
+        editor.set_ground(std::sync::Arc::new(ground.clone()));
+        let cells: Vec<_> = (10..35)
+            .flat_map(|z| (10..50).map(move |x| (x, z)))
+            .collect();
+        let base = editor.get_ground_level(10, 12);
+        assert_eq!(editor.get_ground_level(46, 12), base + 2);
+        crate::structures::fountain::place_area(&mut editor, &Default::default(), &cells);
+        let empty = CoordinateBitmap::new_empty();
+        generate_ground_region(
+            &mut editor,
+            &ground,
+            &args,
+            &bbox,
+            &empty,
+            &empty,
+            &BridgeSurfaceMap::empty(),
+            0,
+            63,
+            0,
+            63,
+            false,
+        );
+        assert_eq!(
+            editor.get_block_absolute(46, base - 1, 12),
+            Some(SMOOTH_STONE)
+        );
+        assert_eq!(editor.get_block_absolute(46, base, 12), Some(WATER));
+        for h in 1..=2 {
+            assert!(!editor.block_exists_absolute(46, base + h, 12));
         }
     }
 

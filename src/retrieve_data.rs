@@ -430,31 +430,13 @@ fn save_osm_json(
     Ok(())
 }
 
-/// Main function to fetch data
-pub fn fetch_data_from_overpass(
-    bbox: LLBBox,
-    debug: bool,
-    download_method: &str,
-    save_file: Option<&str>,
-) -> Result<OsmData, Box<dyn std::error::Error>> {
-    println!("{} Fetching data...", "[1/7]".bold());
-    emit_gui_progress_update(1.0, "Downloading data...");
-    crate::net::ensure_online("OpenStreetMap data (Overpass)")?;
-
-    // Arnis's own instance, and only that one. Data comes from the tile archive now; this is
-    // the fallback. The public instances are deliberately gone: arnis was blocked from
-    // overpass-api.de for using more than its share (#1347), and failing over to the small
-    // volunteer instances would only move the problem onto someone else. A self-hosted
-    // instance given with --overpass-url takes its place.
-    let arnis_api_servers = overpass_urls();
-    let api_servers: Vec<&str> = vec![];
-    let fallback_api_servers: Vec<&str> = vec![];
-
+fn overpass_query(bbox: &LLBBox) -> String {
     // Generate Overpass API query for bounding box, selecting what the tile archive carries.
     // Ocean/coastal elements are excluded because ESA WorldCover satellite data
     // handles ocean detection more reliably at 10m resolution (LC_WATER class).
-    // Inland water (lakes, rivers, ponds) is still fetched from OSM.
-    let query: String = format!(
+    // Retain surveyed canal areas even in tidal reaches where the satellite
+    // resolution leaves piers on dry land. Match osm_pbf::wanted and the tile baker.
+    format!(
         r#"[out:json][timeout:360][bbox:{},{},{},{}];
     (
         nwr["building"];
@@ -494,11 +476,16 @@ pub fn fetch_data_from_overpass(
         node["place"~"^(city|town|borough|suburb|village|quarter|neighbourhood|hamlet)$"];
         way[~"."~"."];
     )->.candidates;
+    nwr.candidates["tidal"="yes"]->.tidal;
+    nwr.tidal["natural"="water"]["water"="canal"]["area"!="no"][!"waterway"]->.canals;
     (
         nwr.candidates["landuse"="salt_pond"];
         nwr.candidates["natural"~"^(coastline|bay|strait)$"];
         nwr.candidates["water"~"^(bay|ocean|sea)$"];
-        nwr.candidates["tidal"="yes"];
+        (.tidal; - (
+            way.canals(if:is_closed() && count_members() >= 4);
+            rel.canals["type"="multipolygon"];
+        ););
         nwr.candidates["waterway"="tidal_channel"];
         nwr.candidates["place"~"^(ocean|sea|bay|strait|sound|fjord)$"];
     )->.excluded;
@@ -517,7 +504,30 @@ pub fn fetch_data_from_overpass(
         bbox.min().lng(),
         bbox.max().lat(),
         bbox.max().lng(),
-    );
+    )
+}
+
+/// Main function to fetch data
+pub fn fetch_data_from_overpass(
+    bbox: LLBBox,
+    debug: bool,
+    download_method: &str,
+    save_file: Option<&str>,
+) -> Result<OsmData, Box<dyn std::error::Error>> {
+    println!("{} Fetching data...", "[1/7]".bold());
+    emit_gui_progress_update(1.0, "Downloading data...");
+    crate::net::ensure_online("OpenStreetMap data (Overpass)")?;
+
+    // Arnis's own instance, and only that one. Data comes from the tile archive now; this is
+    // the fallback. The public instances are deliberately gone: arnis was blocked from
+    // overpass-api.de for using more than its share (#1347), and failing over to the small
+    // volunteer instances would only move the problem onto someone else. A self-hosted
+    // instance given with --overpass-url takes its place.
+    let arnis_api_servers = overpass_urls();
+    let api_servers: Vec<&str> = vec![];
+    let fallback_api_servers: Vec<&str> = vec![];
+
+    let query = overpass_query(&bbox);
 
     {
         // Fetch data from Overpass API.
@@ -1006,6 +1016,19 @@ mod fetch_from_file_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overpass_tidal_exception_is_limited_to_canal_areas() {
+        let query = overpass_query(&LLBBox::new(45.43, 12.33, 45.44, 12.34).unwrap());
+        assert!(query.contains(r#"nwr.candidates["tidal"="yes"]->.tidal;"#));
+        assert!(query.contains(
+            r#"nwr.tidal["natural"="water"]["water"="canal"]["area"!="no"][!"waterway"]->.canals;"#
+        ));
+        assert!(query.contains("(.tidal; - ("));
+        assert!(query.contains("way.canals(if:is_closed() && count_members() >= 4);"));
+        assert!(query.contains(r#"rel.canals["type"="multipolygon"];"#));
+        assert!(query.contains(r#"nwr.candidates["waterway"="tidal_channel"];"#));
+    }
 
     #[test]
     fn overpass_url_replaces_the_arnis_instance() {

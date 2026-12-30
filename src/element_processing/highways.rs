@@ -211,8 +211,48 @@ fn held_road_profile(
     let mut levels = level_profile(&smooth, &pins);
     if let Some(approach) = approach {
         ease_approach_steps(&mut levels, &pins, block_range, approach);
+    } else if surface_highway_type(way).is_some_and(|t| is_carriageway(t) && t != "service")
+        && super::public_space::at_grade(way)
+    {
+        separate_kerb_steps(&mut levels, &pins, |i| {
+            editor.on_sunk_street(cells[i].0, cells[i].1)
+        });
     }
     levels
+}
+
+/// A slope step and the end of a lowered street together make a two-block
+/// wall. Move the rise back over level ground, leaving a second cell for a
+/// diagonal kerb when there is room. Never move a pinned level.
+fn separate_kerb_steps(ys: &mut [i32], pins: &[Option<i32>], lowered: impl Fn(usize) -> bool) {
+    // Decide both ends of a short depression from the same unaltered grade.
+    let mut changes = Vec::new();
+    for i in 1..ys.len().saturating_sub(1) {
+        if pins[i].is_some() {
+            continue;
+        }
+        let (above, beside) = match (ys[i - 1] - ys[i], ys[i + 1] - ys[i]) {
+            (1, 0) => (i - 1, i + 1),
+            (0, 1) => (i + 1, i - 1),
+            _ => continue,
+        };
+        if lowered(i) && lowered(beside) && !lowered(above) {
+            changes.push((i, ys[above]));
+            let outer = if beside < i {
+                beside.checked_sub(1)
+            } else {
+                Some(beside + 1)
+            };
+            if pins[beside].is_none()
+                && outer.is_some_and(|j| ys.get(j) == Some(&ys[beside]) && lowered(j))
+            {
+                changes.push((beside, ys[above]));
+            }
+        }
+    }
+    for (i, y) in changes {
+        ys[i] = y;
+    }
 }
 
 /// The profile an at-grade road is laid on. A tunnel portal keeps the ground at its mouth,
@@ -760,6 +800,9 @@ pub struct HighwayConnectivityMap {
     /// The streets laid in setts or cobbles, by the points they pass, packed with `pack_xz`.
     setts: FnvHashMap<u64, Vec<usize>>,
     sett_streets: Vec<SettStreet>,
+    /// Beyond a way split, the grade of the street carrying on underneath
+    /// the first way's round end. Stored only at steep joins.
+    continuations: FnvHashMap<(u64, bool), EndGrade>,
 }
 
 /// A street of setts: its centreline, how far its stamp reaches and its road class.
@@ -782,10 +825,132 @@ impl SettStreet {
     }
 }
 
+/// A short piece of a neighbouring profile, starting at the shared node.
+struct EndGrade {
+    tip: (i32, i32),
+    next: (i32, i32),
+    levels: Vec<i32>,
+}
+
+impl EndGrade {
+    fn level(&self, x: i32, z: i32) -> i32 {
+        let t = along_steps(self.tip, self.next)(x - self.tip.0, z - self.tip.1);
+        self.levels[t.clamp(0, self.levels.len() as i32 - 1) as usize]
+    }
+}
+
 impl HighwayConnectivityMap {
     #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A width or lane change splits a street into separate ways. At a steep
+    /// split a wide way can stamp its last height several cells up the next
+    /// slope, leaving a cliff. Follow the continuing grade under that cap.
+    pub(crate) fn plan_continuations(
+        &mut self,
+        elements: &[ProcessedElement],
+        editor: &WorldEditor,
+        portals: &TunnelPortalMap,
+        bridges: &BridgeStructureMap,
+        scale: f64,
+    ) {
+        struct End<'a> {
+            way: &'a ProcessedWay,
+            last: bool,
+            next: (i32, i32),
+            half: i32,
+        }
+        let mut ends: FnvHashMap<(i32, i32), Vec<End<'_>>> = FnvHashMap::default();
+        for element in elements {
+            let ProcessedElement::Way(w) = element else {
+                continue;
+            };
+            let Some(t) = surface_highway_type(w).filter(|t| is_carriageway(t)) else {
+                continue;
+            };
+            if w.nodes.len() < 2
+                || !super::public_space::at_grade(w)
+                || bridges.lookup_ramp(w.id).is_some()
+                || portals.approach(w.id).is_some()
+            {
+                continue;
+            }
+            let n = w.nodes.len();
+            let half = highway_block_range(t, &w.tags, scale);
+            for (i, j) in [(0, 1), (n - 1, n - 2)] {
+                let (x, z) = (w.nodes[i].x, w.nodes[i].z);
+                let next = (w.nodes[j].x, w.nodes[j].z);
+                // Keep One World seams on their shared, pinned profile.
+                let on_seam = self.area.as_ref().is_some_and(|area| {
+                    let r = half + 1;
+                    x <= area.min_x() + r
+                        || z <= area.min_z() + r
+                        || x >= area.max_x() - r
+                        || z >= area.max_z() - r
+                });
+                if (x, z) == next
+                    || on_seam
+                    || self.ends.get(&(x, z)).is_none_or(|v| v.len() < 2)
+                    || !self.is_shared(x, z)
+                    || bridges.landing_y(x, z).is_some()
+                    || portals.is_open_end((x, z))
+                {
+                    continue;
+                }
+                ends.entry((x, z)).or_default().push(End {
+                    way: w,
+                    last: i != 0,
+                    next,
+                    half,
+                });
+            }
+        }
+        for (tip, arms) in ends {
+            // A cross street can pass through this node. Only pair two
+            // distinct ends within 30 degrees of straight ahead. Never
+            // guess which arm to take at a fork.
+            let [a, b] = arms.as_slice() else { continue };
+            let dir = |e: &End| (f64::from(e.next.0 - tip.0), f64::from(e.next.1 - tip.1));
+            let (ax, az) = dir(a);
+            let (bx, bz) = dir(b);
+            let dot = ax * bx + az * bz;
+            if a.way.id == b.way.id
+                || dot >= 0.0
+                || dot * dot < 0.75 * (ax * ax + az * az) * (bx * bx + bz * bz)
+            {
+                continue;
+            }
+            for (a, b) in [(a, b), (b, a)] {
+                // Cheap rejection on flat ground before sampling a full profile.
+                let (dx, dz) = dir(b);
+                let t = f64::from(a.half + 1) / dx.abs().max(dz.abs());
+                let (x, z) = (
+                    tip.0 + (t * dx).round() as i32,
+                    tip.1 + (t * dz).round() as i32,
+                );
+                if (terrain_exact(editor, x, z) - terrain_exact(editor, tip.0, tip.1)).abs() < 1.0 {
+                    continue;
+                }
+                let mut levels = at_grade_profile(editor, b.way, b.half, self, portals, bridges);
+                if b.last {
+                    levels.reverse();
+                }
+                levels.truncate(a.half as usize + 2);
+                if levels.iter().any(|y| y.abs_diff(levels[0]) > 1) {
+                    levels.shrink_to_fit();
+                    self.continuations.insert(
+                        (a.way.id, a.last),
+                        EndGrade {
+                            tip,
+                            next: b.next,
+                            levels,
+                        },
+                    );
+                }
+            }
+        }
     }
 
     /// Meets the roads of the areas built next to `area` at its edge.
@@ -941,7 +1106,7 @@ pub fn generate_highways(
     tunnel_internal_endpoints: &TunnelInternalEndpoints,
     tunnel_portals: &TunnelPortalMap,
     tunnel_footprint: &CoordinateBitmap,
-    tunnel_cells: &mut Vec<HighwayTunnelCell>,
+    work: &mut RoadWork,
     markings: &RoadMarkingIndex,
     building_footprints: &CoordinateBitmap,
 ) {
@@ -950,17 +1115,22 @@ pub fn generate_highways(
             cars.place_way(editor, way.id);
         }
         // With no room to bore it renders at grade, or not at all if mapped underground.
-        if renders_as_highway_tunnel(way)
-            && (generate_highway_tunnel_shell(
+        if renders_as_highway_tunnel(way) {
+            let from = work.tunnels.len();
+            if generate_highway_tunnel_shell(
                 editor,
                 way,
                 args,
                 tunnel_internal_endpoints,
                 tunnel_portals,
-                tunnel_cells,
-            ) || mapped_underground(way))
-        {
-            return;
+                &mut work.tunnels,
+            ) {
+                work.note_tunnel_road(way, from, args, markings, tunnel_portals);
+                return;
+            }
+            if mapped_underground(way) {
+                return;
+            }
         }
     }
     generate_highways_internal(
@@ -976,6 +1146,7 @@ pub fn generate_highways(
         tunnel_footprint,
         markings,
         building_footprints,
+        &mut work.steps,
     );
 }
 
@@ -995,6 +1166,293 @@ pub struct HighwayTunnelCell {
 }
 
 pub type TunnelInternalEndpoints = HashSet<(i32, i32)>;
+
+/// Road work that needs the finished pavement. Keep only the changes of
+/// level for surface roads. A tunnel already needs its full row of cells.
+#[derive(Default)]
+pub struct RoadWork {
+    tunnels: Vec<HighwayTunnelCell>,
+    steps: Vec<RoadStep>,
+    stripes: Vec<(i32, i32, i32, Block)>,
+    entrances: Vec<BuildingPortal>,
+}
+
+// A road tunnel can start in a building wall (e.g. the ventilation
+// building above a motorway tunnel). Keep the facade above its opening.
+struct BuildingPortal {
+    face: PortalFace,
+    road_y: i32,
+    half: i32,
+}
+
+impl BuildingPortal {
+    fn open(self, editor: &mut WorldEditor) {
+        let (cx, cz) = self.face.at;
+        let (dx, dz) = self.face.out;
+        let y = self.road_y;
+        for ox in -self.half..=self.half {
+            for oz in -self.half..=self.half {
+                // Only the wall at the shared node and its reveal, including
+                // the step of a diagonal facade just outside the cutting.
+                if (ox * dx + oz * dz).abs() > 2 {
+                    continue;
+                }
+                let (x, z) = (cx + ox, cz + oz);
+                if !editor.get_block_absolute(x, y, z).is_some_and(|b| {
+                    DEFAULT_ROAD_MIX.contains(&b) || matches!(b, WHITE_CONCRETE | YELLOW_CONCRETE)
+                }) || editor.in_door_way(x, z)
+                {
+                    continue;
+                }
+                // The merged editor does not retain each tile's door reservations.
+                // Keep the entire threshold, even for a door just above the opening.
+                if (y + 1..=y + TUNNEL_CEIL_OFFSET).any(|h| {
+                    editor
+                        .get_block_absolute(x, h, z)
+                        .is_some_and(|b| super::doors::DOOR_HALVES.contains(&b))
+                }) {
+                    continue;
+                }
+                // A masonry wall can be higher than the terrain where a
+                // normal cut stops. Never cut into an upper street or track.
+                for h in y + 1..y + TUNNEL_CEIL_OFFSET {
+                    let Some(b) = editor.get_block_absolute(x, h, z) else {
+                        continue;
+                    };
+                    if !matches!(
+                        b,
+                        STONE_BRICKS
+                            | CRACKED_STONE_BRICKS
+                            | MOSSY_STONE_BRICKS
+                            | POLISHED_ANDESITE
+                    ) || editor.get_block_absolute(x, h + 1, z).is_some_and(|above| {
+                        super::railways::is_rail_block(above)
+                            || self_supporting_paving(above).is_some()
+                            || matches!(above, SAND | RED_SAND)
+                    }) {
+                        break;
+                    }
+                    editor.set_block_absolute(AIR, x, h, z, Some(&[b]), None);
+                }
+            }
+        }
+    }
+}
+
+impl RoadWork {
+    // Keep ways separate even where differently directed bores meet.
+    fn note_tunnel_road(
+        &mut self,
+        way: &ProcessedWay,
+        from: usize,
+        args: &Args,
+        markings: &RoadMarkingIndex,
+        portals: &TunnelPortalMap,
+    ) {
+        let cells = &self.tunnels[from..];
+        let Some(highway) = surface_highway_type(way).filter(|h| is_carriageway(h)) else {
+            return;
+        };
+        if !cells.first().is_some_and(|c| c.palette == DEFAULT_ROAD_MIX) {
+            return;
+        }
+        if let Some(bore) = portals.bores.get(&way.id) {
+            for (end, cell) in [0, cells.len() - 1].into_iter().enumerate() {
+                let c = &cells[cell];
+                if let Some(face) = c.faces[end].filter(|_| bore.building[end]) {
+                    self.entrances.push(BuildingPortal {
+                        face,
+                        road_y: c.road_y,
+                        half: c.half_width,
+                    });
+                }
+            }
+        }
+        for [a, b] in cells.array_windows() {
+            self.steps.extend(RoadStep::between(
+                (a.x, a.road_y, a.z),
+                (b.x, b.road_y, b.z),
+                a.half_width,
+            ));
+        }
+
+        // A bore bypasses the surface renderer. Use its lane widths, colours,
+        // gaps and dash phase, but defer the paint until the floor exists.
+        let half = highway_lane_range(highway, &way.tags, args.scale);
+        let lines = carriageway_lines(
+            highway,
+            way,
+            half,
+            cells[0].half_width,
+            args.road_detail,
+            markings,
+        );
+        if lines.is_empty() {
+            return;
+        }
+        let marks = markings.way(way.id);
+        let pattern = args
+            .road_detail
+            .dash_pattern(dash_pattern(highway, &way.tags, args.scale));
+        let mut start = 0;
+        for [a, b] in way.nodes.array_windows() {
+            let (dx, dz) = (b.x - a.x, b.z - a.z);
+            let len = dx.abs().max(dz.abs()) as usize;
+            if len == 0 {
+                continue;
+            }
+            let length = (dx as f32).hypot(dz as f32);
+            let normal = (-(dz as f32) / length, dx as f32 / length);
+            for (i, c) in cells[start..=start + len].iter().enumerate() {
+                let t = (start + i) as u32;
+                if marks.is_some_and(|m| m.in_gap(t)) {
+                    continue;
+                }
+                let dash = lane_dash(args, marks, pattern, t, (c.x, c.z), (dx, dz));
+                for line in lines.iter().filter(|l| l.solid || dash) {
+                    let (ox, oz) = line.shift(normal);
+                    let (x, z) = (c.x + ox, c.z + oz);
+                    if !beyond_portal(&c.faces, x, z) {
+                        self.stripes.push((x, c.road_y, z, line.block));
+                    }
+                }
+            }
+            start += len;
+        }
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.tunnels.extend(other.tunnels);
+        self.steps.extend(other.steps);
+        self.stripes.extend(other.stripes);
+        self.entrances.extend(other.entrances);
+    }
+
+    pub fn finish(&mut self, editor: &mut WorldEditor) -> Vec<TunnelLight> {
+        let Self {
+            tunnels,
+            steps,
+            stripes,
+            entrances,
+        } = std::mem::take(self);
+        let lights = carve_highway_tunnel_interior(editor, &tunnels);
+        drop(tunnels);
+        for portal in entrances {
+            portal.open(editor);
+        }
+        for (x, mut y, z, paint) in stripes {
+            // Adjacent rows overlap on grades. Follow only contiguous
+            // pavement up to its exposed face, never a ceiling or overpass.
+            if !editor.check_for_block_absolute(x, y, z, Some(DEFAULT_ROAD_MIX), None) {
+                continue;
+            }
+            while editor.check_for_block_absolute(x, y + 1, z, Some(DEFAULT_ROAD_MIX), None) {
+                y += 1;
+            }
+            if !editor.block_exists_absolute(x, y + 1, z)
+                && !editor.block_exists_absolute(x, y + 2, z)
+            {
+                editor.set_block_absolute(paint, x, y, z, Some(DEFAULT_ROAD_MIX), None);
+            }
+        }
+        // Read every tread before lowering any. At diagonal rises adjacent
+        // stamps can see the same edge from different directions.
+        let mut treads = Vec::new();
+        for step in steps {
+            step.collect_treads(editor, &mut treads);
+        }
+        for (x, y, z, surface) in treads {
+            // Carry the stripes over the half step. A full-height painted
+            // block would put a curb straight through the tread.
+            let slab = match surface {
+                WHITE_CONCRETE => SMOOTH_QUARTZ_SLAB,
+                YELLOW_CONCRETE => BAMBOO_SLAB,
+                _ => POLISHED_TUFF_SLAB,
+            };
+            editor.set_block_absolute(slab, x, y, z, Some(&[surface]), None);
+        }
+        lights
+    }
+}
+
+/// One full rise on a road profile. The exposed step can sit anywhere
+/// across the overlapping road stamps, particularly inside a tunnel.
+struct RoadStep {
+    high: (i32, i32, i32),
+    down: (i32, i32),
+    half: i32,
+}
+
+impl RoadStep {
+    fn between(a: (i32, i32, i32), b: (i32, i32, i32), half: i32) -> Option<Self> {
+        if a.1.abs_diff(b.1) != 1 || a.0.abs_diff(b.0).max(a.2.abs_diff(b.2)) != 1 {
+            return None;
+        }
+        let (high, low) = if a.1 > b.1 { (a, b) } else { (b, a) };
+        Some(Self {
+            high,
+            down: (low.0 - high.0, low.2 - high.2),
+            half,
+        })
+    }
+
+    // Replace the first block on the high side with a bottom slab.
+    // The lower side keeps its headroom, including under a tunnel roof.
+    fn collect_treads(self, editor: &WorldEditor, treads: &mut Vec<(i32, i32, i32, Block)>) {
+        let (cx, y, cz) = self.high;
+        let (dx, dz) = self.down;
+        let asphalt =
+            |b| matches!(b, WHITE_CONCRETE | YELLOW_CONCRETE) || DEFAULT_ROAD_MIX.contains(&b);
+        let clear = |x, y, z| {
+            !editor.block_exists_absolute(x, y + 1, z) && !editor.block_exists_absolute(x, y + 2, z)
+        };
+        let tread =
+            |x, y, z| editor.get_block_absolute(x, y, z).is_some_and(asphalt) && clear(x, y, z);
+        for x in cx - self.half..=cx + self.half {
+            for z in cz - self.half..=cz + self.half {
+                let Some(surface) = editor.get_block_absolute(x, y, z).filter(|&b| asphalt(b))
+                else {
+                    continue;
+                };
+                if !clear(x, y, z) {
+                    continue;
+                }
+                // There must be a full tread beyond the lip. Lowering a lone
+                // cell between successive rises simply steepens the next one.
+                let edge = |(u, v): (i32, i32)| {
+                    (u != 0 || v != 0) && tread(x + u, y - 1, z + v) && tread(x - u, y, z - v)
+                };
+                if !edge((dx, 0)) && !edge((0, dz)) {
+                    continue;
+                }
+                // On a bend or at a crossing, also check the other directions.
+                // A higher street to either side would become a 1½-block jump.
+                let higher_road = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(u, v)| {
+                    editor
+                        .get_block_absolute(x + u, y + 1, z + v)
+                        .is_some_and(|b| {
+                            asphalt(b)
+                                || matches!(
+                                    b,
+                                    RED_TERRACOTTA
+                                        | RED_CONCRETE
+                                        | GRAY_CONCRETE
+                                        | BLACK_CONCRETE
+                                        | GRAVEL
+                                        | DIRT_PATH
+                                )
+                                || SIDEWALK_PAVING.contains(&b)
+                                || PATH_ASPHALT.contains(&b)
+                                || COBBLED.contains(&b)
+                        })
+                });
+                if !higher_road {
+                    treads.push((x, y, z, surface));
+                }
+            }
+        }
+    }
+}
 
 /// A surface way claimed as the descending approach to a tunnel portal.
 #[derive(Clone, Copy, Default)]
@@ -1040,6 +1498,8 @@ pub struct TunnelPortalMap {
 #[derive(Clone, Default)]
 struct RoadBore {
     road_y: Vec<i32>,
+    /// The end node is also a vertex of an above-ground building.
+    building: [bool; 2],
     /// Cells away from a portal whose roof stays on where the ground dips over the bore.
     shut: Vec<bool>,
 }
@@ -1233,7 +1693,7 @@ pub(crate) fn area_under_ground(tags: &HashMap<String, String>) -> bool {
                 .any(|k| tag(k).is_some_and(|v| v != "no")))
 }
 
-// Endpoints shared by 2+ tunnel ways; these stay at depth instead of ramping up.
+// Tunnel ends that stay at depth instead of ramping up to the surface.
 pub fn collect_tunnel_internal_endpoints(
     elements: &[ProcessedElement],
     xzbbox: &XZBBox,
@@ -1241,12 +1701,33 @@ pub fn collect_tunnel_internal_endpoints(
     // Every node, not just the ends: a branch often joins another tunnel mid-way.
     let mut owner: HashMap<(i32, i32), u64> = HashMap::new();
     let mut shared: HashSet<(i32, i32)> = HashSet::new();
+    let mut driveways: FnvHashMap<u64, Vec<&ProcessedNode>> = FnvHashMap::default();
+    let mut garages = Vec::new();
     for elem in elements {
         let ProcessedElement::Way(w) = elem else {
             continue;
         };
         if !renders_as_highway_tunnel(w) {
+            if w.tags.get("parking").is_some_and(|p| p == "underground")
+                && w.nodes.len() >= 4
+                && w.nodes[0].id == w.nodes.last().unwrap().id
+            {
+                garages.push(w);
+            }
             continue;
+        }
+        if w.tags.get("highway").is_some_and(|h| h == "service") {
+            let (a, b) = (&w.nodes[0], w.nodes.last().unwrap());
+            for (entry, end) in [(a, b), (b, a)] {
+                if !end.tags.contains_key("entrance")
+                    && !end
+                        .tags
+                        .get("amenity")
+                        .is_some_and(|a| a == "parking_entrance")
+                {
+                    driveways.entry(entry.id).or_default().push(end);
+                }
+            }
         }
         for node in &w.nodes {
             match owner.entry((node.x, node.z)) {
@@ -1262,12 +1743,48 @@ pub fn collect_tunnel_internal_endpoints(
         }
     }
 
+    // A garage driveway can end inside the mapped underground building.
+    // Raising that end back to street level would cut a second portal through
+    // the roof. Require a shared entrance node and a strictly interior end.
+    let mut parking_ends = HashSet::new();
+    if !driveways.is_empty() {
+        use geo::{Contains, LineString, Point, Polygon};
+        for garage in garages {
+            let mut ends = garage
+                .nodes
+                .iter()
+                .filter_map(|n| driveways.get(&n.id))
+                .flatten()
+                .peekable();
+            if ends.peek().is_none() {
+                continue;
+            }
+            let ring = LineString::from_iter(
+                garage
+                    .nodes
+                    .iter()
+                    .map(|n| (f64::from(n.x), f64::from(n.z))),
+            );
+            let area = Polygon::new(ring, vec![]);
+            for end in ends {
+                if area.contains(&Point::new(f64::from(end.x), f64::from(end.z))) {
+                    parking_ends.insert((end.x, end.z));
+                }
+            }
+        }
+    }
     let mut internal = TunnelInternalEndpoints::new();
     for elem in elements {
         let ProcessedElement::Way(w) = elem else {
             continue;
         };
         if !renders_as_highway_tunnel(w) {
+            // A road continuing at the surface always wins.
+            if !parking_ends.is_empty() && w.tags.contains_key("highway") {
+                for n in &w.nodes {
+                    parking_ends.remove(&(n.x, n.z));
+                }
+            }
             continue;
         }
         for node in [&w.nodes[0], &w.nodes[w.nodes.len() - 1]] {
@@ -1281,6 +1798,7 @@ pub fn collect_tunnel_internal_endpoints(
             }
         }
     }
+    internal.extend(parking_ends);
     internal
 }
 
@@ -1350,11 +1868,10 @@ pub fn collect_tunnel_portals(
                 continue;
             }
             // Never below the bedrock plane at the portal itself.
-            let headroom = editor
+            let terrain = editor
                 .terrain_level(xz.0, xz.1)
-                .unwrap_or_else(|| editor.get_ground_level(xz.0, xz.1))
-                - floor;
-            let want_here = want.min(headroom);
+                .unwrap_or_else(|| editor.get_ground_level(xz.0, xz.1));
+            let want_here = want.min(terrain - floor);
             if want_here <= 0 {
                 continue;
             }
@@ -1436,7 +1953,37 @@ pub fn collect_tunnel_portals(
             else {
                 continue;
             };
-            let drop = want_here.min(avail);
+            // A bridge's last row reaches a half-width past its end node.
+            // A short connector can lie entirely on that deck. Only the
+            // clear part can descend below the landing before the portal.
+            let mut drop = want_here.min(avail);
+            for branch in &branches {
+                let Some(&(si, at_start, d0)) = branch.last() else {
+                    continue;
+                };
+                let way = surface[si];
+                let end = if at_start {
+                    way.nodes.last().unwrap()
+                } else {
+                    &way.nodes[0]
+                };
+                let tip = (end.x, end.z);
+                let Some(y) = bridges.landing_y(tip.0, tip.1) else {
+                    continue;
+                };
+                let distance = d0 + way_bresenham_len(way).saturating_sub(1) as i32;
+                for &other in ends.get(&tip).into_iter().flatten() {
+                    let deck = surface[other];
+                    if bridges.lookup_member(deck.id).is_none()
+                        || !is_carriageway(&deck.tags["highway"])
+                    {
+                        continue;
+                    }
+                    let half = highway_block_range(&deck.tags["highway"], &deck.tags, scale);
+                    let room = (distance - half).max(0);
+                    drop = drop.min(terrain - y + room);
+                }
+            }
             if drop <= 0 {
                 continue;
             }
@@ -1664,9 +2211,15 @@ fn plan_road_tunnels(
         .flat_map(|w| [w.nodes[0].id, w.nodes[w.nodes.len() - 1].id])
         .collect();
     let mut meeting: HashMap<u64, HashSet<u64>> = HashMap::new();
+    let mut building_nodes = HashSet::new();
     let mut meet = |way: &ProcessedWay| {
         for node in way.nodes.iter().filter(|n| end_ids.contains(&n.id)) {
             meeting.entry(node.id).or_default().insert(way.id);
+            if way.tags.get("building").is_some_and(|v| v != "no")
+                && !super::buildings::is_underground_building(&way.tags)
+            {
+                building_nodes.insert(node.id);
+            }
         }
     };
     for element in elements {
@@ -1855,6 +2408,8 @@ fn plan_road_tunnels(
             out.insert(
                 way.id,
                 RoadBore {
+                    building: [0, way.nodes.len() - 1]
+                        .map(|i| building_nodes.contains(&way.nodes[i].id)),
                     road_y: (0..len).map(|j| road_y[at(piece, j)]).collect(),
                     shut: (0..len)
                         .map(|j| bare[at(piece, j)] && !open[at(piece, j)])
@@ -2172,13 +2727,30 @@ pub(crate) const TUNNEL_ROAD: &[Block] = &[
     SEA_LANTERN,
 ];
 
-/// The solid member of the same paving mix where a tunnel opens a void
-/// underneath. Both replacements can still be carved by a second bore.
-pub(super) fn self_supporting_paving(surface: Block) -> Option<Block> {
+/// A solid substitute for paving or ballast spanning a void. Each
+/// replacement can still be carved by a second highway bore.
+fn self_supporting_paving(surface: Block) -> Option<Block> {
     match surface {
         GRAY_CONCRETE_POWDER => Some(CYAN_TERRACOTTA),
-        LIGHT_GRAY_CONCRETE_POWDER => Some(ANDESITE),
+        LIGHT_GRAY_CONCRETE_POWDER | GRAVEL => Some(ANDESITE),
         _ => None,
+    }
+}
+
+/// Keep a crossing intact when a later feature opens the space below it.
+/// Use the solid material only in the exposed column, leaving the passage
+/// and any water or invisible lighting underneath in place.
+pub(crate) fn secure_paving(editor: &mut WorldEditor, x: i32, y: i32, z: i32) {
+    let Some(surface) = editor.get_block_absolute(x, y, z) else {
+        return;
+    };
+    if let Some(solid) = self_supporting_paving(surface) {
+        if matches!(
+            editor.get_block_absolute(x, y - 1, z),
+            None | Some(AIR | WATER | LIGHT)
+        ) {
+            editor.set_block_absolute(solid, x, y, z, Some(&[surface]), None);
+        }
     }
 }
 
@@ -2188,6 +2760,7 @@ pub fn carve_highway_tunnel_interior(
     editor: &mut WorldEditor,
     tunnel_cells: &[HighwayTunnelCell],
 ) -> Vec<TunnelLight> {
+    let mut tracks = Vec::new();
     for cell in tunnel_cells {
         let hw = cell.half_width;
         // Stop at the portal; past it carving leaves a gap the bore cannot repave.
@@ -2209,11 +2782,17 @@ pub fn carve_highway_tunnel_interior(
                 }
                 // A road can run directly on the roof of a shallow bore.
                 // Keep its surface in place with the solid member of the
-                // same paving mix. Both are still carveable by another bore.
+                // same paving mix, still carveable by another bore.
                 if !editor.block_exists_absolute(cx, top, cz) {
                     let Some(above) = editor.get_block_absolute(cx, top + 1, cz) else {
                         continue;
                     };
+                    // A track may cross the mouth of a cut at ceiling height.
+                    // Another stamp can still carve here or raise the road.
+                    if top >= cell.road_y + 4 && super::railways::is_rail_block(above) {
+                        tracks.push((cx, top, cz));
+                        continue;
+                    }
                     let replacement = match above {
                         // A cut through the surface takes what grew on it too.
                         plant if crate::ground_decoration::is_undergrowth(plant) => {
@@ -2262,6 +2841,18 @@ pub fn carve_highway_tunnel_interior(
                 }
                 editor.set_block_absolute(surf, cx, cell.road_y, cz, Some(TUNNEL_ROAD), None);
             }
+        }
+    }
+
+    // Support a surviving rail only where the finished road has
+    // three clear blocks below the ballast.
+    for (x, y, z) in tracks {
+        if editor
+            .get_block_absolute(x, y + 1, z)
+            .is_some_and(super::railways::is_rail_block)
+            && (y - 3..=y).all(|h| !editor.block_exists_absolute(x, h, z))
+        {
+            editor.set_block_absolute(ANDESITE, x, y, z, None, None);
         }
     }
 
@@ -2566,6 +3157,7 @@ fn generate_highways_internal(
     tunnel_footprint: &CoordinateBitmap,
     markings: &RoadMarkingIndex,
     building_footprints: &CoordinateBitmap,
+    steps: &mut Vec<RoadStep>,
 ) {
     // Shared `indoor=yes` / layer parsing for the whole function. Indoor
     // highways must never produce elevated geometry (they sit inside
@@ -2981,30 +3573,20 @@ fn generate_highways_internal(
 
             // Lane lines; lane_markings=no drops them, not the width. A tunnel with no room
             // to bore runs at grade across the streets above it, so it stays unpainted.
-            let lines = if renders_as_highway_tunnel(way) {
+            // The two arms of a narrow fork have room for one lane each.
+            let lines = if renders_as_highway_tunnel(way)
+                || bridge_structures.fork_arms.contains_key(&way.id)
+            {
                 Vec::new()
             } else {
-                let road_width = 2 * lane_range + 1;
-                let oneway = road_markings::oneway_sign(highway_type, &way.tags) != 0;
-                let mut lines: Vec<LaneLine> =
-                    lane_lines(highway_type, &way.tags, lane_range, markings)
-                        .into_iter()
-                        .filter(|l| {
-                            args.road_detail.keeps_lane_line(
-                                highway_type,
-                                &way.tags,
-                                road_width,
-                                l.centre,
-                                oneway,
-                            )
-                        })
-                        .collect();
-                // Only at full detail, and not along parking rows or cycle lanes.
-                if args.road_detail == RoadDetail::Max && block_range == lane_range {
-                    let edges = edge_lines(highway_type, &way.tags, lane_range, &lines, markings);
-                    lines.extend(edges);
-                }
-                lines
+                carriageway_lines(
+                    highway_type,
+                    way,
+                    lane_range,
+                    block_range,
+                    args.road_detail,
+                    markings,
+                )
             };
             let (dash_on, dash_period) =
                 args.road_detail
@@ -3158,10 +3740,9 @@ fn generate_highways_internal(
                 )
             };
             let road_ys: &[i32] = bridge_ramp.map_or(&own_profile, |ramp| ramp.ys());
-            let road_y_at = |tds: usize, along: i32| {
-                let at = (tds as i32 + along).clamp(0, road_ys.len() as i32 - 1);
-                road_ys[at as usize]
-            };
+            let ramp_foot = bridge_ramp.and_then(|r| Some((*r.ys().first()?).min(*r.ys().last()?)));
+            let ends =
+                [false, true].map(|last| highway_connectivity.continuations.get(&(way.id, last)));
 
             // Iterate over nodes to create the highway
             let mut segment_index = 0;
@@ -3171,6 +3752,11 @@ fn generate_highways_internal(
             let mut previous_bridge_y: Option<i32> = None;
             // Centerline samples captured for above-deck decoration after the segment loop.
             let mut bridge_path: Vec<BridgePathSample> = Vec::new();
+            let ease_steps = (is_bridge_member || is_bridge_ramp || tunnel_approach.is_some())
+                && is_carriageway(highway_type)
+                && block_types == DEFAULT_ROAD_MIX;
+            let mut last_step = None;
+            let mut previous_normal = None;
             // Previous rail cell per side; used to orthogonally connect diagonal steps.
             let mut previous_rail_left: Option<(i32, i32)> = None;
             let mut previous_rail_right: Option<(i32, i32)> = None;
@@ -3232,8 +3818,16 @@ fn generate_highways_internal(
                     // Profile height of a column, placed from the segment's start so every
                     // stamp along it reads the same cell.
                     let segment_tds = cumulative_distance_from_start;
-                    let profile_y =
-                        |cx: i32, cz: i32| road_y_at(segment_tds, along_offset(cx - x1, cz - z1));
+                    let profile_y = |cx: i32, cz: i32| {
+                        let t = segment_tds as i32 + along_offset(cx - x1, cz - z1);
+                        let last = road_ys.len() as i32 - 1;
+                        if t < 0 || t > last {
+                            if let Some(end) = ends[usize::from(t > last)] {
+                                return end.level(cx, cz);
+                            }
+                        }
+                        road_ys[t.clamp(0, last) as usize]
+                    };
                     // The deck cell a column takes its level from, read the same way.
                     let column_tds = |cx: i32, cz: i32| {
                         (segment_tds as i32 + along_offset(cx - x1, cz - z1))
@@ -3251,25 +3845,25 @@ fn generate_highways_internal(
                             (drop < 0).then(|| road_ys[t] + drop)
                         })
                     };
-                    // A column another road already surfaced keeps its level, so the two never
-                    // stack. A ramp only takes one within a block of its own, not the street below.
-                    // A sunk street lies a block below the level its profile gives; a level
-                    // another road recorded is already the street's own.
+                    // A recorded height already includes any drop below the kerb.
+                    // Keep the rise off a ramp's foot even where the level road
+                    // overlaps its first step. Flattening it doubles the next step.
                     let flat_y = |editor: &WorldEditor, cx: i32, cz: i32, offset: i32| {
                         let own = profile_y(cx, cz) + offset;
-                        match editor.surface_override(cx, cz) {
-                            Some(y) if offset == 0 && (!is_bridge_ramp || (y - own).abs() <= 1) => {
-                                y
-                            }
-                            _ if offset == 0
-                                && !is_bridge_ramp
-                                && sinks_with_street
-                                && editor.on_sunk_street(cx, cz) =>
-                            {
-                                own - 1
-                            }
-                            _ => own,
+                        if offset != 0 {
+                            return own;
                         }
+                        let previous = editor.surface_override(cx, cz);
+                        if let Some(foot) = ramp_foot {
+                            return previous
+                                .filter(|&y| {
+                                    y.abs_diff(own) <= 1 && !(y == foot && own == foot + 1)
+                                })
+                                .unwrap_or(own);
+                        }
+                        previous.unwrap_or_else(|| {
+                            own - i32::from(sinks_with_street && editor.on_sunk_street(cx, cz))
+                        })
                     };
 
                     // Bridges/ramps drive their Y from cumulative tds, so skip the duplicate
@@ -3287,6 +3881,18 @@ fn generate_highways_internal(
                         // Railings run along decks and ramps alike.
                         let rail_y_here =
                             bridge_y_here.or_else(|| bridge_ramp.map(|info| info.y_at(tds)));
+                        if ease_steps {
+                            let level = rail_y_here.or_else(|| approach_at(*x, *z));
+                            // Include the first rise at street level. Beyond
+                            // the ramp the rest of the way stays untouched.
+                            let point = (*x, level.unwrap_or_else(|| profile_y(*x, *z)), *z);
+                            if let Some((prev, graded)) = last_step {
+                                if graded || level.is_some() {
+                                    steps.extend(RoadStep::between(prev, point, block_range));
+                                }
+                            }
+                            last_step = Some((point, level.is_some()));
+                        }
 
                         let offset = if is_bridge_member || is_bridge_ramp {
                             0
@@ -3357,7 +3963,9 @@ fn generate_highways_internal(
                                 }
                                 let set_x: i32 = x + dx;
                                 let set_z: i32 = z + dz;
-                                if cut_here(editor, dx, dz, set_x, set_z) {
+                                if bridge_ramp.is_some_and(|r| r.beside_road(set_x, set_z))
+                                    || cut_here(editor, dx, dz, set_x, set_z)
+                                {
                                     continue;
                                 }
                                 // A sunk street's lanes are its own, not a sidewalk's mapped across them.
@@ -3452,6 +4060,15 @@ fn generate_highways_internal(
                                     && !(approach_y.is_some()
                                         && tunnel_footprint.contains(set_x, set_z))
                                 {
+                                    // A tunnel approach can lower the ground under a
+                                    // street already drawn across the top of the cut.
+                                    if approach_y.is_some() {
+                                        if let Some(upper) = editor.surface_override(set_x, set_z) {
+                                            if upper > cell_y + 1 {
+                                                secure_paving(editor, set_x, upper, set_z);
+                                            }
+                                        }
+                                    }
                                     editor.register_road_surface_y(set_x, set_z, cell_y);
                                 }
 
@@ -3465,9 +4082,10 @@ fn generate_highways_internal(
                                         && args.road_detail.bar(clip.zebra_bar(set_x, set_z));
                                     if on_stripe {
                                         // A bar only replaces the road under it, whichever was first.
+                                        let colour = clip.zebra_colour();
                                         if use_absolute_y {
                                             editor.set_block_absolute(
-                                                WHITE_CONCRETE,
+                                                colour,
                                                 set_x,
                                                 cell_y,
                                                 set_z,
@@ -3476,7 +4094,7 @@ fn generate_highways_internal(
                                             );
                                         } else {
                                             editor.set_block(
-                                                WHITE_CONCRETE,
+                                                colour,
                                                 set_x,
                                                 cell_y,
                                                 set_z,
@@ -3530,6 +4148,28 @@ fn generate_highways_internal(
                                     };
                                     let effective_block =
                                         race.unwrap_or_else(|| paving_block(set_x, set_z, palette));
+                                    // A deck normally gets a slab below it. Where it meets
+                                    // a building, a light block can occupy the slab's cell.
+                                    let effective_block = if use_absolute_y
+                                        && (is_bridge_member
+                                            || raised_ground.is_some()
+                                            || effective_elevation > 0)
+                                    {
+                                        self_supporting_paving(effective_block)
+                                            .filter(|_| {
+                                                matches!(
+                                                    editor.get_block_absolute(
+                                                        set_x,
+                                                        cell_y - 1,
+                                                        set_z
+                                                    ),
+                                                    Some(LIGHT | WATER)
+                                                )
+                                            })
+                                            .unwrap_or(effective_block)
+                                    } else {
+                                        effective_block
+                                    };
                                     // Only the outside of an unmeasured earth path can
                                     // give way to a grassy bank. No expansion into water.
                                     let effective_block = if soft_verge
@@ -3725,6 +4365,9 @@ fn generate_highways_internal(
                                     &mut previous_parapet_right,
                                 ),
                             ] {
+                                let rail_dist = bridge_ramp.map_or(rail_dist, |r| {
+                                    r.rail_distance(*x, *z, perp_x * sign, perp_z * sign, rail_dist)
+                                });
                                 let cx = *x as f32 + perp_x * rail_dist * sign;
                                 let cz = *z as f32 + perp_z * rail_dist * sign;
                                 let rail_cell = (cx.round() as i32, cz.round() as i32);
@@ -3736,8 +4379,12 @@ fn generate_highways_internal(
                                 let skip_side_railing = is_bridge_member;
                                 if !skip_side_railing {
                                     for (rx, rz) in cells_to_fill {
-                                        // Another deck continues the surface at this level.
-                                        if bridge_surface.deck_near(rx, rz, by, 2) {
+                                        // Another deck can continue the surface, or a
+                                        // hillside doorway open directly onto the ramp.
+                                        if bridge_surface.deck_near(rx, rz, by, 2)
+                                            || bridge_ramp.is_some_and(|r| r.blocks_lane(rx, rz))
+                                            || super::doors::obstructs_door(editor, rx, by, rz)
+                                        {
                                             *prev_parapet = None;
                                             continue;
                                         }
@@ -3827,12 +4474,19 @@ fn generate_highways_internal(
                                      sx: i32,
                                      sz: i32,
                                      over: &[Block]| {
-                            let sy = surface_y(editor, sx, sz);
-                            // Only over a road surface, so paint never lands on a neighbour.
-                            if use_absolute_y {
-                                editor.set_block_absolute(block, sx, sy, sz, Some(over), None);
+                            let y = surface_y(editor, sx, sz);
+                            let sy = if use_absolute_y {
+                                y
                             } else {
-                                editor.set_block(block, sx, sy, sz, Some(over), None);
+                                editor.get_absolute_y(sx, y, sz)
+                            };
+                            // A whitelist only constrains occupied cells. The lane may
+                            // have been clipped at a wall or a sunken pavement.
+                            // A mapped crossing is clipped against its host road
+                            // separately and may be drawn before that road.
+                            if crossing_paint.is_some() || editor.block_exists_absolute(sx, sy, sz)
+                            {
+                                editor.set_block_absolute(block, sx, sy, sz, Some(over), None);
                             }
                         };
 
@@ -3860,22 +4514,14 @@ fn generate_highways_internal(
                             // Lane lines, dashed by path position so curves and short
                             // segments keep the rhythm.
                             if !way_marks.is_some_and(|m| m.in_gap(t)) {
-                                // A One World piece clips a way where one run or the next
-                                // piece does not, which shifts its path positions; with
-                                // --road-detail the dashes count along the segment's axis
-                                // in the world frame instead.
-                                let phase = if args.road_detail != RoadDetail::Max
-                                    && args.one_world_run.is_some()
-                                {
-                                    if dir_horizontal {
-                                        i64::from(*x) * i64::from((x2 - x1).signum())
-                                    } else {
-                                        i64::from(*z) * i64::from((z2 - z1).signum())
-                                    }
-                                } else {
-                                    way_marks.map_or(t as i64, |m| m.dash_phase(t))
-                                };
-                                let dash = phase.rem_euclid(dash_period as i64) < dash_on as i64;
+                                let dash = lane_dash(
+                                    args,
+                                    way_marks,
+                                    (dash_on, dash_period),
+                                    t,
+                                    (*x, *z),
+                                    (x2 - x1, z2 - z1),
+                                );
                                 // Only a junction this way shares opens its edges: an overpass
                                 // or a road alongside shares none.
                                 let near_junction = !square_stamp
@@ -3884,9 +4530,8 @@ fn generate_highways_internal(
                                         dx * dx + dz * dz <= EDGE_OPEN_REACH * EDGE_OPEN_REACH
                                     });
                                 for line in lines.iter().filter(|l| l.solid || dash) {
-                                    // Offset rounded on its own, so lines sit symmetrically.
-                                    let sx = *x + (perp_x * line.offset).round() as i32;
-                                    let sz = *z + (perp_z * line.offset).round() as i32;
+                                    let (ox, oz) = line.shift((perp_x, perp_z));
+                                    let (sx, sz) = (*x + ox, *z + oz);
                                     if line.edge && near_junction {
                                         // A road joining at a junction or a ramp merging opens
                                         // the edge. Probed past the road's own stamp, for two
@@ -3903,6 +4548,23 @@ fn generate_highways_internal(
                                         if joined(0.0) && (joined(-1.0) || joined(1.0)) {
                                             continue;
                                         }
+                                    }
+                                    // The shared deck row is built just once. At a gentle
+                                    // bend the new normal can skip a cell of a solid line.
+                                    if skip_first == 1
+                                        && point_index == 1
+                                        && line.solid
+                                        && !way_marks.is_some_and(|m| m.in_gap(t - 1))
+                                        && previous_normal.is_some_and(|normal| {
+                                            let (px, pz) = line.shift(normal);
+                                            px.abs_diff(ox).max(pz.abs_diff(oz)) == 1
+                                                && (x1 + px)
+                                                    .abs_diff(sx)
+                                                    .max((z1 + pz).abs_diff(sz))
+                                                    > 1
+                                        })
+                                    {
+                                        paint(editor, line.block, x1 + ox, z1 + oz, block_types);
                                     }
                                     paint(editor, line.block, sx, sz, block_types);
                                 }
@@ -3948,9 +4610,9 @@ fn generate_highways_internal(
                                                     as i32,
                                             )
                                         };
-                                        let white = match mark.kind {
-                                            CrossMark::Stop => true,
-                                            CrossMark::GiveWay => bar(),
+                                        let colour = match mark.kind {
+                                            CrossMark::Stop => Some(WHITE_CONCRETE),
+                                            CrossMark::GiveWay => bar().then_some(WHITE_CONCRETE),
                                             CrossMark::Zebra(bars) => {
                                                 if !bars.within_crossing(sx, sz)
                                                     || (!square_stamp
@@ -3961,12 +4623,16 @@ fn generate_highways_internal(
                                                 {
                                                     continue;
                                                 }
-                                                args.road_detail.bar(bars.bar(sx, sz))
+                                                args.road_detail
+                                                    .bar(bars.bar(sx, sz))
+                                                    .then_some(bars.colour)
                                             }
-                                            CrossMark::CrossingLines(broken) => !broken || bar(),
+                                            CrossMark::CrossingLines(broken) => {
+                                                (!broken || bar()).then_some(WHITE_CONCRETE)
+                                            }
                                         };
-                                        if white {
-                                            paint(editor, WHITE_CONCRETE, sx, sz, block_types);
+                                        if let Some(colour) = colour {
+                                            paint(editor, colour, sx, sz, block_types);
                                         }
                                         if matches!(
                                             mark.kind,
@@ -4090,6 +4756,9 @@ fn generate_highways_internal(
                     }
 
                     segment_index += 1;
+                    if let Some((ux, uz)) = paint_axes {
+                        previous_normal = Some((-uz, ux));
+                    }
                     cumulative_distance_from_start += segment_length - 1;
                 }
                 previous_node = Some((node.x, node.z));
@@ -4953,6 +5622,34 @@ struct LaneLine {
     edge: bool,
 }
 
+impl LaneLine {
+    // Round the offset on its own, so the two sides stay symmetric.
+    fn shift(&self, (px, pz): (f32, f32)) -> (i32, i32) {
+        (
+            (px * self.offset).round() as i32,
+            (pz * self.offset).round() as i32,
+        )
+    }
+}
+
+fn carriageway_lines(
+    highway: &str,
+    way: &ProcessedWay,
+    half: i32,
+    kerb: i32,
+    detail: RoadDetail,
+    markings: &RoadMarkingIndex,
+) -> Vec<LaneLine> {
+    let oneway = road_markings::oneway_sign(highway, &way.tags) != 0;
+    let mut lines = lane_lines(highway, &way.tags, half, markings);
+    lines.retain(|l| detail.keeps_lane_line(highway, &way.tags, 2 * half + 1, l.centre, oneway));
+    // Leave parking rows and cycle lanes clear.
+    if detail == RoadDetail::Max && half == kerb {
+        lines.extend(edge_lines(highway, &way.tags, half, &lines, markings));
+    }
+    lines
+}
+
 /// Lane lines across a carriageway `2 * block_range + 1` wide. Lanes are counted from the
 /// left of the way's direction, so the line between opposing traffic sits after the
 /// backward lanes, or after the forward ones where traffic keeps left.
@@ -4969,7 +5666,13 @@ fn lane_lines(
     let two_way = road_markings::oneway_sign(highway_type, tags) == 0;
     let width = (2 * block_range + 1) as f32;
     let lane_width = width / lanes as f32;
-    let parse = |k: &str| tags.get(k).and_then(|v| v.parse::<i32>().ok());
+    // OSM counts can be malformed. Bound each before adding them.
+    let parse = |k: &str| {
+        tags.get(k)?
+            .parse::<i32>()
+            .ok()
+            .filter(|n| (0..=lanes).contains(n))
+    };
     // Lines between opposing traffic, either side of a shared turn lane if there is one.
     let both = parse("lanes:both_ways").unwrap_or(0).max(0);
     let separators: Vec<i32> = if !two_way {
@@ -5104,6 +5807,28 @@ fn edge_lines(
             edge: true,
         })
         .collect()
+}
+
+fn lane_dash(
+    args: &Args,
+    marks: Option<&road_markings::WayMarks>,
+    (on, period): (u32, u32),
+    t: u32,
+    (x, z): (i32, i32),
+    (dx, dz): (i32, i32),
+) -> bool {
+    // A One World piece can clip the way at a different position. In the
+    // reduced detail modes count along the dominant axis in world space.
+    let phase = if args.road_detail != RoadDetail::Max && args.one_world_run.is_some() {
+        if dx.abs() >= dz.abs() {
+            i64::from(x) * i64::from(dx.signum())
+        } else {
+            i64::from(z) * i64::from(dz.signum())
+        }
+    } else {
+        marks.map_or(i64::from(t), |m| m.dash_phase(t))
+    };
+    phase.rem_euclid(i64::from(period)) < i64::from(on)
 }
 
 /// Dash and period of broken lane lines, in path cells: 3 m on, 6 m off in town and
@@ -5256,18 +5981,21 @@ pub(crate) fn sidewalks_run_along(
 ) -> bool {
     let (mut samples, mut hits) = (0u32, 0u32);
     for pair in nodes.windows(2) {
-        let (ax, az) = (f64::from(pair[0].0) + 0.5, f64::from(pair[0].1) + 0.5);
-        let (dx, dz) = (
-            f64::from(pair[1].0 - pair[0].0),
-            f64::from(pair[1].1 - pair[0].1),
-        );
+        // Sample the middle of evenly spaced intervals. Starting at the
+        // first node and excluding the last biased short stretches of
+        // sidewalk. Use the same arithmetic on reversed ways at cell edges.
+        let ((ax, az), (bx, bz)) = (pair[0].min(pair[1]), pair[0].max(pair[1]));
+        let (dx, dz) = (f64::from(bx - ax), f64::from(bz - az));
         let len = dx.hypot(dz);
         if len < 1.0 {
             continue;
         }
         let (ux, uz) = (dx / len, dz / len);
-        for t in (0..len as i32).step_by(2) {
-            let (px, pz) = (ax + ux * f64::from(t), az + uz * f64::from(t));
+        let count = (len as u32).div_ceil(2);
+        for i in 0..count {
+            let t = (f64::from(i) + 0.5) / f64::from(count);
+            let px = f64::from(ax) + 0.5 + dx * t;
+            let pz = f64::from(az) + 0.5 + dz * t;
             samples += 1;
             let found = [-1.0, 1.0].iter().any(|&side| {
                 (core + 1..=kerb).any(|k| {
@@ -6085,18 +6813,26 @@ pub fn collect_road_and_carriageway_coords(
                 }
                 let half = highway_block_range(t, &w.tags, scale);
                 let landing = |x: i32, z: i32| bridges.and_then(|b| b.landing_y(x, z));
-                let ys = held_road_profile(
-                    e,
-                    w,
-                    half,
-                    &no_links,
-                    None,
-                    |x, z| {
-                        tips.contains(&(x, z))
-                            .then(|| landing(x, z).unwrap_or_else(|| junction_level(e, x, z)))
-                    },
-                    |x, z| widest.get(&pack_xz(x, z)).copied().unwrap_or(0),
-                );
+                // A bridge approach may already climb on level terrain.
+                // Test its actual grade, as the road and vehicles do.
+                let ground;
+                let ys = if let Some(ramp) = bridges.and_then(|b| b.lookup_ramp(w.id)) {
+                    ramp.ys()
+                } else {
+                    ground = held_road_profile(
+                        e,
+                        w,
+                        half,
+                        &no_links,
+                        None,
+                        |x, z| {
+                            tips.contains(&(x, z))
+                                .then(|| landing(x, z).unwrap_or_else(|| junction_level(e, x, z)))
+                        },
+                        |x, z| widest.get(&pack_xz(x, z)).copied().unwrap_or(0),
+                    );
+                    &ground
+                };
                 let n = ys.len();
                 for (last, &tip) in [false, true].iter().zip(&tips) {
                     if !sunk_nodes.contains_key(&tip) || landing(tip.0, tip.1).is_some() {
@@ -7868,7 +8604,7 @@ mod tests {
                 &TunnelInternalEndpoints::default(),
                 &TunnelPortalMap::default(),
                 &empty,
-                &mut Vec::new(),
+                &mut RoadWork::default(),
                 &RoadMarkingIndex::default(),
                 &empty,
             );
@@ -8173,7 +8909,7 @@ mod tests {
             BridgeStructureMap::build(&[], editor, &HighwayConnectivityMap::new(), &outlines, 1.0);
         let surface = BridgeSurfaceMap::build(&[], &structures, 1.0);
         let empty = CoordinateBitmap::new_empty();
-        let mut cells = Vec::new();
+        let mut work = RoadWork::default();
         for way in ways {
             generate_highways(
                 editor,
@@ -8187,7 +8923,7 @@ mod tests {
                 &TunnelInternalEndpoints::default(),
                 &TunnelPortalMap::default(),
                 &empty,
-                &mut cells,
+                &mut work,
                 &RoadMarkingIndex::default(),
                 &CoordinateBitmap::new_empty(),
             );
@@ -8275,7 +9011,7 @@ mod tests {
             &TunnelInternalEndpoints::default(),
             &TunnelPortalMap::default(),
             &empty,
-            &mut Vec::new(),
+            &mut RoadWork::default(),
             &markings,
             &CoordinateBitmap::new_empty(),
         );
@@ -8533,7 +9269,7 @@ mod tests {
                 &TunnelInternalEndpoints::default(),
                 &TunnelPortalMap::default(),
                 &empty,
-                &mut Vec::new(),
+                &mut RoadWork::default(),
                 &RoadMarkingIndex::default(),
                 &CoordinateBitmap::new_empty(),
             );
@@ -8752,6 +9488,7 @@ mod tests {
             &elements,
             1.0,
             crate::decals::region::SignRegion::Europe,
+            false,
             args.road_detail.paints_crossings(),
             true,
         );
@@ -8760,7 +9497,7 @@ mod tests {
             BridgeStructureMap::build(&[], editor, &HighwayConnectivityMap::new(), &outlines, 1.0);
         let surface = BridgeSurfaceMap::build(&[], &structures, 1.0);
         let empty = CoordinateBitmap::new_empty();
-        let mut cells = Vec::new();
+        let mut work = RoadWork::default();
         for element in &elements {
             generate_highways(
                 editor,
@@ -8774,7 +9511,7 @@ mod tests {
                 &TunnelInternalEndpoints::default(),
                 &TunnelPortalMap::default(),
                 &empty,
-                &mut cells,
+                &mut work,
                 &markings,
                 &CoordinateBitmap::new_empty(),
             );
@@ -8913,6 +9650,47 @@ mod tests {
             }
             // The centre line stops short of the crossing.
             assert!(!white(102, 50) && !white(98, 50));
+        }
+    }
+
+    #[test]
+    fn a_yellow_zebra_keeps_white_stop_lines() {
+        let bounds = XZBBox::rect_from_xz_lengths(200.0, 100.0).unwrap();
+        let mut road = way_through(
+            1,
+            &[(10, 10, 50), (2, 100, 50), (11, 190, 50)],
+            &[("highway", "secondary"), ("lane_markings", "no")],
+        );
+        // The crossing on Caine Road in Hong Kong is mapped as a node.
+        road.nodes[1].tags = [
+            ("highway".into(), "crossing".into()),
+            ("crossing".into(), "traffic_signals".into()),
+            ("road_marking".into(), "zebra".into()),
+            ("road_marking:colour".into(), "yellow".into()),
+        ]
+        .into();
+        let mut editor = test_editor(&bounds);
+        build_marked_ways(&mut editor, std::slice::from_ref(&road));
+        assert!(editor.check_for_block(100, 0, 52, Some(&[YELLOW_CONCRETE])));
+        assert!(editor.check_for_block(97, 0, 52, Some(&[WHITE_CONCRETE])));
+        assert!(editor.check_for_block(103, 0, 48, Some(&[WHITE_CONCRETE])));
+
+        road.nodes[1].tags = Default::default();
+        let crossing = way_through(
+            2,
+            &[(20, 100, 30), (2, 100, 50), (21, 100, 70)],
+            &[
+                ("highway", "footway"),
+                ("footway", "crossing"),
+                ("crossing:markings", "zebra"),
+                ("crossing:markings:colour", "yellow"),
+            ],
+        );
+        for ways in [[road.clone(), crossing.clone()], [crossing, road]] {
+            let mut editor = test_editor(&bounds);
+            build_marked_ways(&mut editor, &ways);
+            assert!(editor.check_for_block(100, 0, 52, Some(&[YELLOW_CONCRETE])));
+            assert!(editor.check_for_block(100, 0, 51, Some(DEFAULT_ROAD_MIX)));
         }
     }
 
@@ -9566,6 +10344,7 @@ mod tests {
                 editor.set_block_absolute(block, x, 0, 9 + i as i32, None, None);
             }
             editor.set_block_absolute(GRAY_CONCRETE_POWDER, x + 1, 0, 10, None, None);
+            editor.set_block_absolute(GRAVEL, x - 1, 0, 10, None, None);
             let cell = HighwayTunnelCell {
                 x,
                 z: 10,
@@ -9580,7 +10359,7 @@ mod tests {
             carve_highway_tunnel_interior(&mut editor, &[cell]);
             let expected = |b| match (top, b) {
                 (0, _) => None,
-                (-1, LIGHT_GRAY_CONCRETE_POWDER) => Some(ANDESITE),
+                (-1, LIGHT_GRAY_CONCRETE_POWDER | GRAVEL) => Some(ANDESITE),
                 (-1, GRAY_CONCRETE_POWDER) => Some(CYAN_TERRACOTTA),
                 _ => Some(b),
             };
@@ -9588,6 +10367,7 @@ mod tests {
                 editor.get_block_absolute(x + 1, 0, 10),
                 expected(GRAY_CONCRETE_POWDER)
             );
+            assert_eq!(editor.get_block_absolute(x - 1, 0, 10), expected(GRAVEL));
             for (i, &block) in SIDEWALK_PAVING.iter().enumerate() {
                 assert_eq!(
                     editor.get_block_absolute(x, 0, 9 + i as i32),
@@ -9604,6 +10384,7 @@ mod tests {
         for (x, palette, solid) in [
             (10, &[LIGHT_GRAY_CONCRETE_POWDER][..], ANDESITE),
             (20, &[GRAY_CONCRETE_POWDER][..], CYAN_TERRACOTTA),
+            (30, &[GRAVEL][..], ANDESITE),
         ] {
             let cell = HighwayTunnelCell {
                 x,
@@ -9668,6 +10449,267 @@ mod tests {
             !editor.check_for_block(50, 0, 50, Some(asphalt)),
             "no surface road painted over the roof"
         );
+    }
+
+    #[test]
+    fn a_dead_end_in_an_underground_garage_stays_below_the_street() {
+        let bounds = XZBBox::rect_from_xz_lengths(120.0, 120.0).unwrap();
+        let driveway = way_through(
+            1,
+            &[(1, 50, 50), (2, 61, 37)],
+            &[("highway", "service"), ("tunnel", "yes"), ("layer", "-1")],
+        );
+        let ramp = way_through(2, &[(3, 35, 70), (1, 50, 50)], &[("highway", "service")]);
+        let garage = way_through(
+            3,
+            &[
+                (1, 50, 50),
+                (4, 50, 26),
+                (5, 70, 26),
+                (6, 70, 50),
+                (1, 50, 50),
+            ],
+            &[("amenity", "parking"), ("parking", "underground")],
+        );
+        let ends = |drive: &ProcessedWay, lot: &ProcessedWay| {
+            collect_tunnel_internal_endpoints(
+                &[
+                    ProcessedElement::Way(drive.clone()),
+                    ProcessedElement::Way(lot.clone()),
+                    ProcessedElement::Way(ramp.clone()),
+                ],
+                &bounds,
+            )
+        };
+        let mut reversed = driveway.clone();
+        reversed.nodes.reverse();
+        for drive in [driveway.clone(), reversed] {
+            assert_eq!(ends(&drive, &garage), HashSet::from([(61, 37)]));
+            let mut editor = test_editor(&bounds);
+            let cells = build_tunnel(
+                &mut editor,
+                &bounds,
+                &[ramp.clone(), drive.clone(), garage.clone()],
+            );
+            assert_eq!(cells.len(), 14);
+            assert!(cells.iter().all(|c| c.covered && c.road_y == -7));
+        }
+        let mut drive = driveway.clone();
+        drive.nodes[1]
+            .tags
+            .insert("amenity".into(), "parking_entrance".into());
+        assert!(ends(&drive, &garage).is_empty());
+        drive.nodes[1].tags.clear();
+        drive.nodes[1].x = 70;
+        assert!(ends(&drive, &garage).is_empty(), "on the perimeter");
+        drive.nodes[1].x = 75;
+        assert!(ends(&drive, &garage).is_empty(), "continues outside");
+        let mut lot = garage.clone();
+        lot.tags.insert("parking".into(), "surface".into());
+        assert!(ends(&driveway, &lot).is_empty());
+        let mut drive = driveway.clone();
+        drive.nodes[0].id = 90;
+        assert!(ends(&drive, &garage).is_empty(), "no shared entrance");
+        let road = way_through(4, &[(2, 61, 37), (8, 100, 37)], &[("highway", "service")]);
+        let ways = [driveway, garage, ramp, road].map(ProcessedElement::Way);
+        assert!(collect_tunnel_internal_endpoints(&ways, &bounds).is_empty());
+    }
+
+    #[test]
+    fn a_bored_road_keeps_its_dashes_on_the_floor_only() {
+        let bounds = XZBBox::rect_from_xz_lengths(120.0, 120.0).unwrap();
+        for (highway, paint, marked) in [
+            ("primary", "yes", true),
+            ("primary", "no", false),
+            ("footway", "yes", false),
+        ] {
+            let way = straight_tunnel(&[
+                ("highway", highway),
+                ("tunnel", "yes"),
+                ("surface", "asphalt"),
+                ("lanes", "2"),
+                ("lane_markings", paint),
+            ]);
+            let mut editor = test_editor(&bounds);
+            render_roads(&mut editor, &bounds, &[ProcessedElement::Way(way)]);
+            for x in 37..55 {
+                let stripe =
+                    editor.check_for_block_absolute(x, -7, 50, Some(&[WHITE_CONCRETE]), None);
+                assert_eq!(stripe, marked && (x - 10) % 9 < 3, "{highway} at {x}");
+                assert!((-6..=0).all(|y| !editor.check_for_block_absolute(
+                    x,
+                    y,
+                    50,
+                    Some(&[WHITE_CONCRETE, YELLOW_CONCRETE]),
+                    None
+                )));
+            }
+        }
+    }
+
+    #[test]
+    fn a_connector_on_a_bridge_landing_cannot_dive_under_its_deck() {
+        let bounds = XZBBox::rect_from_xz_lengths(180.0, 100.0).unwrap();
+        let tags = [("highway", "motorway"), ("lanes", "2"), ("oneway", "yes")];
+        let mut bridge = way_through(1, &[(1, 15, 50), (2, 75, 50)], &tags);
+        bridge.tags.insert("bridge".into(), "yes".into());
+        let connector = way_through(2, &[(2, 75, 50), (3, 79, 50)], &tags);
+        let mut bore = way_through(3, &[(3, 79, 50), (4, 160, 50)], &tags);
+        bore.tags.insert("tunnel".into(), "yes".into());
+        let ways = [bridge, connector, bore].map(ProcessedElement::Way);
+        let mut editor = test_editor(&bounds);
+        render_roads(&mut editor, &bounds, &ways);
+        for x in 75..=81 {
+            assert!(
+                editor.check_for_block_absolute(
+                    x,
+                    0,
+                    50,
+                    Some(&[CYAN_TERRACOTTA, GRAY_CONCRETE_POWDER, WHITE_CONCRETE]),
+                    None
+                ),
+                "surface at x={x}"
+            );
+            assert!((1..=3).all(|y| !editor.block_exists_absolute(x, y, 50)));
+        }
+    }
+
+    #[test]
+    fn a_mapped_tunnel_opens_the_masonry_only_where_it_meets_the_road() {
+        let bounds = XZBBox::rect_from_xz_lengths(160.0, 100.0).unwrap();
+        for shared in [true, false] {
+            let bore = way_through(
+                1,
+                &[(1, 25, 50), (2, 130, 50)],
+                &[
+                    ("highway", "primary"),
+                    ("tunnel", "yes"),
+                    ("surface", "asphalt"),
+                ],
+            );
+            let wall = way_through(
+                2,
+                &[
+                    (if shared { 1 } else { 99 }, 25, 50),
+                    (4, 25, 40),
+                    (5, 30, 40),
+                    (6, 30, 60),
+                    (7, 25, 60),
+                    (if shared { 1 } else { 99 }, 25, 50),
+                ],
+                &[("building", "yes")],
+            );
+            let mut editor = test_editor(&bounds);
+            for z in 40..60 {
+                for y in 1..=8 {
+                    editor.set_block_absolute(STONE_BRICKS, 25, y, z, None, None);
+                }
+            }
+            render_roads(
+                &mut editor,
+                &bounds,
+                &[bore, wall].map(ProcessedElement::Way),
+            );
+            for y in 1..=4 {
+                assert_eq!(editor.block_exists_absolute(25, y, 50), !shared);
+            }
+            assert_eq!(editor.get_block_absolute(25, 5, 50), Some(STONE_BRICKS));
+            assert_eq!(editor.get_block_absolute(25, 2, 42), Some(STONE_BRICKS));
+        }
+    }
+
+    #[test]
+    fn opening_a_portal_preserves_raised_doors_without_tile_reservations() {
+        let bounds = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&bounds);
+        for z in 19..=21 {
+            editor.set_block_absolute(DEFAULT_ROAD_MIX[0], 20, 0, z, None, None);
+            for h in 1..=4 {
+                editor.set_block_absolute(STONE_BRICKS, 20, h, z, None, None);
+            }
+        }
+        // On one side the door stands inside the opening, on the other just above it.
+        for (z, y) in [(19, 3), (21, 5)] {
+            editor.set_block_absolute(OAK_DOOR, 20, y, z, Some(&[STONE_BRICKS]), None);
+            editor.set_block_absolute(OAK_DOOR_UPPER, 20, y + 1, z, Some(&[STONE_BRICKS]), None);
+        }
+        BuildingPortal {
+            face: PortalFace {
+                at: (20, 20),
+                out: (1, 0),
+            },
+            road_y: 0,
+            half: 2,
+        }
+        .open(&mut editor);
+        for (z, y) in [(19, 3), (21, 5)] {
+            for h in 1..y {
+                assert_eq!(editor.get_block_absolute(20, h, z), Some(STONE_BRICKS));
+            }
+            assert_eq!(editor.get_block_absolute(20, y, z), Some(OAK_DOOR));
+            assert_eq!(
+                editor.get_block_absolute(20, y + 1, z),
+                Some(OAK_DOOR_UPPER)
+            );
+        }
+        assert!(!editor.block_exists_absolute(20, 1, 20));
+    }
+
+    #[test]
+    fn a_lane_dash_cannot_float_out_over_a_clipped_sidewalk() {
+        let bounds = XZBBox::rect_from_xz_lengths(120.0, 120.0).unwrap();
+        let street = way_along(
+            1,
+            (10, 50),
+            (110, 50),
+            &[("highway", "primary"), ("lanes", "4")],
+        );
+        let mut editor = test_editor(&bounds);
+        let mut paths = CoordinateBitmap::new(&bounds);
+        for x in 10..=110 {
+            paths.set(x, 53);
+            editor.set_block_absolute(SMOOTH_STONE, x, -2, 53, None, None);
+        }
+        editor.set_mapped_paths(std::sync::Arc::new(paths));
+        editor.set_narrow_to_paths(true);
+        build_marked_ways(&mut editor, &[street]);
+        assert!((25..75).any(|x| editor.get_block_absolute(x, 0, 47) == Some(WHITE_CONCRETE)));
+        for x in 25..75 {
+            assert!(
+                !editor.block_exists_absolute(x, 0, 53),
+                "paint over the sidewalk at {x}"
+            );
+            assert_eq!(editor.get_block_absolute(x, -2, 53), Some(SMOOTH_STONE));
+        }
+    }
+
+    #[test]
+    fn bridge_edge_line_continues_across_a_rounded_change_in_heading() {
+        let bounds = XZBBox::rect_from_xz_lengths(100.0, 100.0).unwrap();
+        let road = way_through(
+            1,
+            &[(1, 64, 52), (2, 44, 50), (3, 24, 47)],
+            &[
+                ("highway", "motorway"),
+                ("oneway", "yes"),
+                ("bridge", "yes"),
+                ("lanes", "2"),
+            ],
+        );
+        let mut editor = test_editor(&bounds);
+        render_roads(&mut editor, &bounds, &[ProcessedElement::Way(road)]);
+        for x in 42..=44 {
+            assert!(
+                (-1..20).any(|y| editor.check_for_block_absolute(
+                    x,
+                    y,
+                    54,
+                    Some(&[WHITE_CONCRETE]),
+                    None
+                )),
+                "bridge edge at {x}"
+            );
+        }
     }
 
     #[test]
@@ -9737,6 +10779,37 @@ mod tests {
 
     /// The descent is only usable if the ground pass cuts down to it.
     #[test]
+    fn a_tunnel_approach_keeps_the_street_crossing_above_it() {
+        let bounds = XZBBox::rect_from_xz_lengths(99.0, 99.0).unwrap();
+        let mut editor = tunnel_editor(&bounds, sloped_ground(100, 100, |_, _| 0.0));
+        for x in 30..=31 {
+            editor.register_road_surface_y(x, 50, 0);
+            editor.set_block_absolute(GRAY_CONCRETE_POWDER, x, 0, 50, None, None);
+        }
+        editor.set_block_absolute(STONE_BRICKS, 31, -1, 50, None, None);
+        render_roads(
+            &mut editor,
+            &bounds,
+            &[
+                ProcessedElement::Way(surface_road(1, 5, 40)),
+                ProcessedElement::Way(tunnel_span(
+                    2,
+                    40,
+                    70,
+                    &[("highway", "residential"), ("tunnel", "yes")],
+                )),
+            ],
+        );
+        assert!(editor.surface_override(30, 50).unwrap() <= -3);
+        assert_eq!(editor.get_block_absolute(30, 0, 50), Some(CYAN_TERRACOTTA));
+        assert!(!editor.block_exists_absolute(30, -1, 50));
+        assert_eq!(
+            editor.get_block_absolute(31, 0, 50),
+            Some(GRAY_CONCRETE_POWDER)
+        );
+    }
+
+    #[test]
     fn ground_pass_cuts_down_to_the_descending_approach_road() {
         let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
         // A real elevation grid: only then does the ground pass read per-column Y.
@@ -9758,7 +10831,7 @@ mod tests {
             BridgeStructureMap::build(&[], &editor, &HighwayConnectivityMap::new(), &outlines, 1.0);
         let surface = BridgeSurfaceMap::build(&[], &structures, 1.0);
         let empty = CoordinateBitmap::new_empty();
-        let mut cells = Vec::new();
+        let mut work = RoadWork::default();
         for elem in &elems {
             generate_highways(
                 &mut editor,
@@ -9772,7 +10845,7 @@ mod tests {
                 &endpoints,
                 &portals,
                 &empty,
-                &mut cells,
+                &mut work,
                 &RoadMarkingIndex::default(),
                 &CoordinateBitmap::new_empty(),
             );
@@ -9791,16 +10864,22 @@ mod tests {
             60,
             false,
         );
-        carve_highway_tunnel_interior(&mut editor, &cells);
+        work.finish(&mut editor);
 
         let asphalt = &[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA];
         // The road falls 1 in 3 and the ground pass follows it down.
         // Stops short of the mouth, where the bore floor takes over.
         for x in 19..=36 {
             let expected = -(7 - (40 - x) / 3);
+            let tread = if (40 - x) % 3 == 0 {
+                &[POLISHED_TUFF_SLAB][..]
+            } else {
+                asphalt
+            };
             assert!(
-                editor.check_for_block_absolute(x, expected, 50, Some(asphalt), None),
-                "approach road missing at x={x}, y={expected}"
+                editor.check_for_block_absolute(x, expected, 50, Some(tread), None),
+                "wrong approach at x={x}, y={expected}: {:?}",
+                editor.get_block_absolute(x, expected, 50)
             );
             // Adjacent stamps overlap on a ramp, but the top is road either way.
             let top = editor
@@ -9808,7 +10887,7 @@ mod tests {
                 .expect("column is not empty");
             assert!(
                 top <= expected + 1
-                    && editor.check_for_block_absolute(x, top, 50, Some(asphalt), None),
+                    && editor.check_for_block_absolute(x, top, 50, Some(tread), None),
                 "approach road buried at x={x}: column tops out at y={top}, road at {expected}"
             );
         }
@@ -10221,6 +11300,41 @@ mod tests {
             (TUNNEL_COVER_DROP, TUNNEL_COVER_DROP),
             "a road joining two portals descends into both and stays down between"
         );
+    }
+
+    #[test]
+    fn track_ballast_fits_above_the_highest_overlapping_road_in_either_order() {
+        let bounds = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let cut = |x, road_y| HighwayTunnelCell {
+            x,
+            z: 20,
+            road_y,
+            half_width: 1,
+            covered: false,
+            carve_top: 0,
+            palette: &[GRAY_CONCRETE],
+            light: false,
+            faces: [None, None],
+        };
+        for cells in [[cut(20, -4), cut(21, -3)], [cut(21, -3), cut(20, -4)]] {
+            let mut editor = test_editor(&bounds);
+            for x in 19..=21 {
+                for y in -3..=0 {
+                    editor.set_block_absolute(GRAVEL, x, y, 20, None, None);
+                }
+            }
+            for x in 19..=20 {
+                editor.set_block_absolute(RAIL_SOUTH_WEST, x, 1, 20, None, None);
+            }
+            carve_highway_tunnel_interior(&mut editor, &cells);
+            assert_eq!(editor.get_block_absolute(19, 1, 20), Some(RAIL_SOUTH_WEST));
+            assert_eq!(editor.get_block_absolute(19, 0, 20), Some(ANDESITE));
+            assert_eq!(editor.get_block_absolute(20, -3, 20), Some(GRAY_CONCRETE));
+            for y in -3..=-1 {
+                assert_eq!(editor.get_block_absolute(19, y, 20), None);
+                assert_eq!(editor.get_block_absolute(20, y + 1, 20), None);
+            }
+        }
     }
 
     /// Where the carve opens the surface, the grass on it goes as well; under a roof it stays.
@@ -10708,7 +11822,7 @@ mod tests {
             BridgeStructureMap::build(&[], editor, &HighwayConnectivityMap::new(), &outlines, 1.0);
         let surface = BridgeSurfaceMap::build(&[], &structures, 1.0);
         let empty = CoordinateBitmap::new_empty();
-        let mut cells = Vec::new();
+        let mut work = RoadWork::default();
         for elem in &elems {
             generate_highways(
                 editor,
@@ -10722,7 +11836,7 @@ mod tests {
                 &endpoints,
                 &portals,
                 &footprint,
-                &mut cells,
+                &mut work,
                 &RoadMarkingIndex::default(),
                 &CoordinateBitmap::new_empty(),
             );
@@ -10730,7 +11844,7 @@ mod tests {
         crate::ground_generation::generate_ground_region(
             editor, ground, &args, xzbbox, &empty, &footprint, &surface, 0, 199, 0, 199, false,
         );
-        carve_highway_tunnel_interior(editor, &cells);
+        work.finish(editor);
     }
 
     /// A verge keeps its ground where land cover keeps it green, and next to the trunk of a
@@ -11003,7 +12117,7 @@ mod tests {
                 &endpoints,
                 &portals,
                 &empty,
-                &mut Vec::new(),
+                &mut RoadWork::default(),
                 &RoadMarkingIndex::default(),
                 &empty,
             );
@@ -11161,7 +12275,7 @@ mod tests {
             &endpoints,
             &portals,
             &empty,
-            &mut Vec::new(),
+            &mut RoadWork::default(),
             &RoadMarkingIndex::default(),
             &houses,
         );
@@ -11274,18 +12388,22 @@ mod tests {
             LIGHT_GRAY_CONCRETE,
             GRAY_CONCRETE,
         ];
-        let top_road = |x: i32| -> Option<i32> {
+        // Measure the actual surface in half blocks across both portals.
+        let top_road = |x: i32| {
             (-14..=2)
                 .rev()
-                .find(|&y| editor.check_for_block_absolute(x, y, 100, Some(asphalt), None))
+                .find_map(|y| match editor.get_block_absolute(x, y, 100)? {
+                    BAMBOO_SLAB | SMOOTH_QUARTZ_SLAB | POLISHED_TUFF_SLAB => Some(2 * y + 1),
+                    b if asphalt.contains(&b) => Some(2 * y + 2),
+                    _ => None,
+                })
         };
-        // Across both portals and the bore between them.
         let mut prev = top_road(45).expect("road at x=45");
         for x in 46..=105 {
             let y = top_road(x).unwrap_or_else(|| panic!("no carriageway at all at x={x}"));
             assert!(
-                (y - prev).abs() <= TUNNEL_RAMP_STEP,
-                "carriageway steps {} blocks between x={} and x={x}",
+                (y - prev).abs() <= 1,
+                "carriageway steps {} half blocks between x={} and x={x}",
                 (y - prev).abs(),
                 x - 1
             );
@@ -11360,6 +12478,16 @@ mod tests {
         let mask = collect_road_surface_coords(&elems, &editor, &xzbbox, 1.0, Default::default());
         assert!(!mask.contains(30, 20), "a pier is a deck, not a road");
         assert!(mask.contains(30, 40));
+    }
+
+    #[test]
+    fn a_partial_sidewalk_narrows_the_same_road_in_either_direction() {
+        for nodes in [[(10, 50), (30, 50)], [(30, 50), (10, 50)]] {
+            let beside = |end| sidewalks_run_along(&nodes, 2, 3, |x, z| z == 53 && x <= end);
+            // A short path at the junction is not a sidewalk along the street.
+            assert!(!beside(14));
+            assert!(beside(16));
+        }
     }
 
     #[test]
@@ -11618,15 +12746,18 @@ mod tests {
     /// Highways alone, in the given order, with the connectivity a real run builds.
     fn render_roads(editor: &mut WorldEditor, xzbbox: &XZBBox, elems: &[ProcessedElement]) {
         let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
-        let connectivity = build_highway_connectivity_map(elems);
+        let mut connectivity =
+            build_highway_connectivity_map(elems).with_junction_reach(elems, 1.0);
         let endpoints = collect_tunnel_internal_endpoints(elems, xzbbox);
-        let portals = test_portals(editor, elems, &endpoints);
         let outlines = crate::element_processing::bridge_styles::BridgeOutlineIndex::build(elems);
         let structures = BridgeStructureMap::build(elems, editor, &connectivity, &outlines, 1.0);
+        let mut portals = collect_tunnel_portals(elems, editor, &structures, &endpoints, 1.0);
+        portals.plan_bores(elems, editor, &endpoints, 1.0, None);
+        connectivity.plan_continuations(elems, editor, &portals, &structures, 1.0);
         let surface = BridgeSurfaceMap::build(elems, &structures, 1.0);
         let empty = CoordinateBitmap::new_empty();
         let road_mask = collect_road_surface_coords(elems, editor, xzbbox, 1.0, Default::default());
-        let mut cells = Vec::new();
+        let mut work = RoadWork::default();
         for elem in elems {
             generate_highways(
                 editor,
@@ -11640,11 +12771,12 @@ mod tests {
                 &endpoints,
                 &portals,
                 &empty,
-                &mut cells,
+                &mut work,
                 &RoadMarkingIndex::default(),
                 &CoordinateBitmap::new_empty(),
             );
         }
+        work.finish(editor);
     }
 
     /// Every road column tops out at its registered surface, so nothing stacks above it.
@@ -11660,6 +12792,90 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_kerb_and_a_climb_are_separate_steps_in_either_direction() {
+        let cases = [
+            ([0, 0, 1, 1], [true, true, false, false], [0, 1, 1, 1]),
+            ([1, 1, 0, 0], [false, false, true, true], [1, 1, 1, 0]),
+            // Already steep, with no free cell to move the rise into.
+            ([0, 1, 2, 2], [true, true, false, false], [0, 1, 2, 2]),
+            // The two ends must be independent of scan direction.
+            ([1, 0, 0, 1], [false, true, true, false], [1, 1, 1, 1]),
+            // A rise with the same kerb on both sides.
+            ([0, 0, 1, 1], [true, true, true, true], [0, 0, 1, 1]),
+        ];
+        for (mut ys, sunk, expected) in cases {
+            separate_kerb_steps(&mut ys, &[None; 4], |i| sunk[i]);
+            assert_eq!(ys, expected);
+        }
+        let mut wide = [0, 0, 0, 0, 1, 1];
+        separate_kerb_steps(&mut wide, &[None; 6], |i| i < 4);
+        assert_eq!(wide, [0, 0, 1, 1, 1, 1]);
+        let mut pinned = [0, 0, 1];
+        separate_kerb_steps(&mut pinned, &[None, Some(0), None], |i| i < 2);
+        assert_eq!(pinned, [0, 0, 1]);
+    }
+
+    #[test]
+    fn a_lane_change_follows_the_grade_across_the_way_split() {
+        let bounds = XZBBox::rect_from_xz_lengths(120.0, 80.0).unwrap();
+        for reversed in [false, true] {
+            let mut elems = [
+                line_way(
+                    1,
+                    &[(10, 40), (60, 40)],
+                    &[("highway", "secondary"), ("width", "13")],
+                ),
+                line_way(
+                    2,
+                    &[(60, 40), (110, 40)],
+                    &[("highway", "secondary"), ("width", "9")],
+                ),
+            ];
+            if reversed {
+                elems.reverse();
+            }
+            let mut editor = tunnel_editor(&bounds, sloped_ground(121, 81, |x, _| x as f32 * 0.30));
+            render_roads(&mut editor, &bounds, &elems);
+            for z in 37..=43 {
+                let levels: Vec<i32> = (49..=71)
+                    .map(|x| editor.surface_override(x, z).unwrap())
+                    .collect();
+                assert!(
+                    levels.windows(2).all(|w| (0..=1).contains(&(w[1] - w[0]))),
+                    "{levels:?}"
+                );
+            }
+            assert_no_stacked_surface(&editor, 49, 71, 37, 43);
+        }
+    }
+
+    #[test]
+    fn a_fork_or_a_world_edge_keeps_its_own_grade() {
+        let bounds = XZBBox::rect_from_xz_lengths(120.0, 80.0).unwrap();
+        let editor = tunnel_editor(&bounds, sloped_ground(121, 81, |x, _| x as f32 * 0.30));
+        let tags = [("highway", "secondary"), ("width", "13")];
+        let roads = [
+            line_way(1, &[(10, 40), (60, 40)], &tags),
+            line_way(2, &[(60, 40), (110, 40)], &tags),
+            line_way(3, &[(60, 40), (100, 54)], &tags),
+        ];
+        let count = |elems: &[ProcessedElement], edge: bool| {
+            let mut links = build_highway_connectivity_map(elems).with_junction_reach(elems, 1.0);
+            if edge {
+                links.meet_at_edge_of(XZBBox::rect_from_xz_lengths(60.0, 80.0).unwrap());
+            }
+            let outlines =
+                crate::element_processing::bridge_styles::BridgeOutlineIndex::build(elems);
+            let bridges = BridgeStructureMap::build(elems, &editor, &links, &outlines, 1.0);
+            links.plan_continuations(elems, &editor, &TunnelPortalMap::default(), &bridges, 1.0);
+            links.continuations.len()
+        };
+        assert!(count(&roads[..2], false) > 0);
+        assert_eq!(count(&roads[..2], true), 0);
+        assert_eq!(count(&roads, false), 0);
     }
 
     #[test]
@@ -11706,6 +12922,200 @@ mod tests {
     }
 
     #[test]
+    fn a_road_step_keeps_paint_and_leaves_the_opposite_lane_and_kerb_alone() {
+        let bounds = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        for (high, low) in [((16, 1, 16), (15, 0, 16)), ((15, 0, 16), (16, 1, 16))] {
+            let mut editor = test_editor(&bounds);
+            for (z, block) in [
+                (14, CYAN_TERRACOTTA),
+                (15, GRAY_CONCRETE_POWDER),
+                (16, WHITE_CONCRETE),
+                (17, YELLOW_CONCRETE),
+                (18, SMOOTH_STONE),
+                (19, CYAN_TERRACOTTA),
+            ] {
+                editor.set_block_absolute(CYAN_TERRACOTTA, 15, 0, z, None, None);
+                editor.set_block_absolute(block, 16, 1, z, None, None);
+                editor.set_block_absolute(CYAN_TERRACOTTA, 17, 1, z, None, None);
+            }
+            let mut work = RoadWork::default();
+            work.steps.extend(RoadStep::between(high, low, 2));
+            work.finish(&mut editor);
+            let at = |z| editor.get_block_absolute(16, 1, z).unwrap();
+            assert_eq!(at(14), POLISHED_TUFF_SLAB);
+            assert_eq!(at(15), POLISHED_TUFF_SLAB);
+            assert_eq!(at(16), SMOOTH_QUARTZ_SLAB);
+            assert_eq!(at(17), BAMBOO_SLAB);
+            assert_eq!(at(18), SMOOTH_STONE);
+            assert_eq!(at(19), CYAN_TERRACOTTA);
+            assert_eq!(editor.get_block_absolute(15, 0, 16), Some(CYAN_TERRACOTTA));
+            assert_eq!(editor.get_block_absolute(17, 1, 16), Some(CYAN_TERRACOTTA));
+        }
+    }
+
+    #[test]
+    fn a_slab_never_steepens_a_crossing_or_leads_under_a_low_ceiling() {
+        let bounds = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        for (x, y, z, block) in [
+            (16, 2, 17, GRAY_CONCRETE_POWDER),
+            (16, 2, 15, RED_CONCRETE),
+            (16, 2, 15, BLACK_CONCRETE),
+            (16, 2, 15, GRAVEL),
+            (16, 2, 15, POLISHED_ANDESITE),
+            (15, 2, 16, STONE_BRICKS),
+            (16, 2, 16, ANDESITE_WALL),
+            (17, 2, 16, CYAN_TERRACOTTA),
+        ] {
+            let mut editor = test_editor(&bounds);
+            for (px, py) in [(15, 0), (16, 1), (17, 1)] {
+                editor.set_block_absolute(CYAN_TERRACOTTA, px, py, 16, None, None);
+            }
+            editor.set_block_absolute(block, x, y, z, None, None);
+            let mut work = RoadWork::default();
+            work.steps
+                .extend(RoadStep::between((15, 0, 16), (16, 1, 16), 1));
+            work.finish(&mut editor);
+            assert_eq!(editor.get_block_absolute(16, 1, 16), Some(CYAN_TERRACOTTA));
+        }
+        assert!(RoadStep::between((1, 1, 1), (2, 1, 1), 2).is_none());
+        assert!(RoadStep::between((1, 1, 1), (2, 3, 1), 2).is_none());
+        assert!(RoadStep::between((1, 1, 1), (3, 2, 1), 2).is_none());
+    }
+
+    #[test]
+    fn a_bridge_ramp_leaves_a_lowered_street_one_block_at_a_time() {
+        let bounds = XZBBox::rect_from_xz_lengths(120.0, 100.0).unwrap();
+        let road = [
+            ("highway", "secondary"),
+            ("lanes", "4"),
+            ("oneway", "yes"),
+            ("sidewalk", "both"),
+        ];
+        let link = [
+            ("highway", "trunk_link"),
+            ("lanes", "2"),
+            ("embankment", "yes"),
+        ];
+        let deck = [
+            ("highway", "trunk_link"),
+            ("lanes", "2"),
+            ("bridge", "yes"),
+            ("layer", "1"),
+        ];
+        for reverse in [false, true] {
+            let mut elems = [
+                line_way(1, &[(5, 50), (45, 50)], &road),
+                line_way(2, &[(45, 50), (62, 50)], &link),
+                line_way(3, &[(62, 50), (100, 50)], &deck),
+            ];
+            if reverse {
+                elems.reverse();
+            }
+            let mut editor = tunnel_editor(&bounds, sloped_ground(121, 101, |_, _| 0.0));
+            let links = build_highway_connectivity_map(&elems).with_junction_reach(&elems, 1.0);
+            let outlines =
+                crate::element_processing::bridge_styles::BridgeOutlineIndex::build(&elems);
+            let bridges = BridgeStructureMap::build(&elems, &editor, &links, &outlines, 1.0);
+            let ramp = bridges.lookup_ramp(2).expect("a short approach");
+            let coords = collect_road_and_carriageway_coords(
+                &elems,
+                &editor,
+                &bounds,
+                1.0,
+                Default::default(),
+                &CoordinateBitmap::new_empty(),
+                true,
+                Some(&bridges),
+            );
+            assert!(coords.sunk.contains(20, 50));
+            assert!(!coords.sunk.contains(45, 50));
+            editor.set_sunk_streets(std::sync::Arc::new(coords.sunk));
+            render_roads(&mut editor, &bounds, &elems);
+            for z in 48..=52 {
+                let ys: Vec<_> = (25..=59)
+                    .map(|x| editor.surface_override(x, z).unwrap())
+                    .collect();
+                assert!(
+                    ys.windows(2).all(|p| (0..=1).contains(&(p[1] - p[0]))),
+                    "{ys:?}"
+                );
+                assert_eq!(&ys[20..], &ramp.ys()[..15]);
+            }
+        }
+    }
+
+    #[test]
+    fn both_arms_of_a_narrow_fork_stay_open_beside_a_rising_ramp() {
+        let bounds = XZBBox::rect_from_xz_lengths(120.0, 100.0).unwrap();
+        let road = [("highway", "secondary"), ("lanes", "2"), ("oneway", "yes")];
+        for side in [-1, 1] {
+            for reverse in [false, true] {
+                let mut elems = [
+                    line_way(1, &[(5, 50), (45, 50)], &road),
+                    line_way(
+                        2,
+                        &[(45, 50), (62, 50)],
+                        &[
+                            ("highway", "trunk_link"),
+                            ("lanes", "2"),
+                            ("embankment", "yes"),
+                            ("oneway", "yes"),
+                        ],
+                    ),
+                    line_way(
+                        3,
+                        &[(62, 50), (114, 50)],
+                        &[
+                            ("highway", "trunk_link"),
+                            ("lanes", "2"),
+                            ("bridge", "yes"),
+                            ("layer", "1"),
+                        ],
+                    ),
+                    line_way(4, &[(45, 50), (65, 50 + side * 6)], &road),
+                ];
+                for i in [1, 3] {
+                    if let ProcessedElement::Way(w) = &mut elems[i] {
+                        w.nodes[0].id = 101;
+                    }
+                }
+                if reverse {
+                    for elem in &mut elems {
+                        if let ProcessedElement::Way(w) = elem {
+                            w.nodes.reverse();
+                        }
+                    }
+                    elems.reverse();
+                }
+                let mut editor = tunnel_editor(&bounds, sloped_ground(121, 101, |_, _| 0.0));
+                let connectivity = build_highway_connectivity_map(&elems);
+                let outlines =
+                    crate::element_processing::bridge_styles::BridgeOutlineIndex::build(&elems);
+                let bridges =
+                    BridgeStructureMap::build(&elems, &editor, &connectivity, &outlines, 1.0);
+                assert_eq!(bridges.fork_arms.len(), 2);
+                render_roads(&mut editor, &bounds, &elems);
+                let mut ramp = Vec::new();
+                for x in 45..=62 {
+                    let z = 50 + side * ((x - 45) * 6 + 10) / 20;
+                    ramp.push(editor.highest_block_between(x, 50, -2, 10).unwrap());
+                    if z != 50 {
+                        assert_eq!(
+                            editor.highest_block_between(x, z, 0, 3),
+                            Some(0),
+                            "grade road at {x},{z}, reversed={reverse}"
+                        );
+                    }
+                }
+                assert!(
+                    ramp[17] >= 4 && ramp.windows(2).all(|p| (0..=1).contains(&(p[1] - p[0]))),
+                    "{ramp:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_sloped_deck_lays_one_surface_per_column() {
         let xzbbox = XZBBox::rect_from_xz_lengths(99.0, 99.0).unwrap();
         let mut editor = tunnel_editor(&xzbbox, sloped_ground(100, 100, |_, _| 0.0));
@@ -11749,6 +13159,43 @@ mod tests {
     }
 
     #[test]
+    fn a_bridge_ramp_has_half_steps_across_the_lanes_in_either_direction() {
+        let bounds = XZBBox::rect_from_xz_lengths(99.0, 99.0).unwrap();
+        for reversed in [false, true] {
+            let mut editor = tunnel_editor(&bounds, sloped_ground(100, 100, |_, _| 0.0));
+            let mut ways = ramp_scene(&[]);
+            if reversed {
+                for way in &mut ways {
+                    if let ProcessedElement::Way(way) = way {
+                        way.nodes.reverse();
+                    }
+                }
+                ways.reverse();
+            }
+            render_roads(&mut editor, &bounds, &ways);
+            for z in 49..=51 {
+                let heights: Vec<_> = (12..=38)
+                    .map(|x| {
+                        let y = editor.highest_block_between(x, z, -5, 20).unwrap();
+                        let b = editor.get_block_absolute(x, y, z).unwrap();
+                        match b {
+                            POLISHED_TUFF_SLAB | SMOOTH_QUARTZ_SLAB | BAMBOO_SLAB => 2 * y + 1,
+                            CYAN_TERRACOTTA | GRAY_CONCRETE_POWDER | WHITE_CONCRETE
+                            | YELLOW_CONCRETE => 2 * y + 2,
+                            _ => panic!("missing ramp at {x},{y},{z}: {b:?}"),
+                        }
+                    })
+                    .collect();
+                assert!(heights.last().unwrap() - heights[0] >= 8);
+                assert!(
+                    heights.windows(2).all(|p| (0..=1).contains(&(p[1] - p[0]))),
+                    "z={z}, reversed={reversed}: {heights:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_approach_ramp_stands_on_its_own_fill_between_walls() {
         let xzbbox = XZBBox::rect_from_xz_lengths(99.0, 99.0).unwrap();
         let mut editor = tunnel_editor(&xzbbox, sloped_ground(100, 100, |_, _| 0.0));
@@ -11779,6 +13226,50 @@ mod tests {
             Some(SMOOTH_STONE),
             "the ramp is solid down to the ground"
         );
+    }
+
+    #[test]
+    fn a_deck_over_lighting_keeps_its_surface_and_the_light() {
+        let bounds = XZBBox::rect_from_xz_lengths(99.0, 99.0).unwrap();
+        let fresh = || tunnel_editor(&bounds, sloped_ground(100, 100, |_, _| 0.0));
+        let mut plain = fresh();
+        let mut lit = fresh();
+        let scene = ramp_scene(&[]);
+        render_roads(&mut plain, &bounds, &scene);
+        let mut sample = Vec::new();
+        for x in 30..70 {
+            let y = plain.highest_block_between(x, 50, 2, 20).unwrap();
+            if plain.get_block_absolute(x, y, 50) == Some(GRAY_CONCRETE_POWDER) {
+                lit.set_block_absolute(LIGHT, x, y - 1, 50, None, None);
+                sample.push((x, y));
+            }
+        }
+        assert!(sample.iter().any(|&(x, _)| x < 40));
+        assert!(sample.iter().any(|&(x, _)| x > 40));
+        render_roads(&mut lit, &bounds, &scene);
+        for (x, y) in sample {
+            assert_eq!(lit.get_block_absolute(x, y - 1, 50), Some(LIGHT));
+            assert_eq!(lit.get_block_absolute(x, y, 50), Some(CYAN_TERRACOTTA));
+        }
+    }
+
+    #[test]
+    fn a_ramp_wall_leaves_a_hillside_door_intact() {
+        let bounds = XZBBox::rect_from_xz_lengths(99.0, 99.0).unwrap();
+        let edge = 50 + highway_block_range("residential", &HashMap::new(), 1.0) + 1;
+        let mut editor = tunnel_editor(&bounds, sloped_ground(100, 100, |_, _| 0.0));
+        render_roads(&mut editor, &bounds, &ramp_scene(&[]));
+        let y = editor.highest_block_between(30, 50, -5, 20).unwrap();
+        assert_eq!(editor.get_block_absolute(30, y, edge), Some(SMOOTH_STONE));
+        let mut editor = tunnel_editor(&bounds, sloped_ground(100, 100, |_, _| 0.0));
+        editor.keep_door_way(30, edge);
+        for h in y - 1..=y {
+            editor.set_block_absolute(BIRCH_DOOR, 30, h, edge, None, None);
+        }
+        render_roads(&mut editor, &bounds, &ramp_scene(&[]));
+        for h in y - 1..=y {
+            assert_eq!(editor.get_block_absolute(30, h, edge), Some(BIRCH_DOOR));
+        }
     }
 
     #[test]
@@ -11991,8 +13482,9 @@ mod tests {
         ];
         render_roads(&mut editor, &bounds, &ways);
         for (x, z) in [(50, 45), (51, 45), (50, 83), (50, 84), (50, 85)] {
+            let paving = &[CYAN_TERRACOTTA, GRAY_CONCRETE_POWDER, POLISHED_TUFF_SLAB];
             let ys: Vec<_> = (-12..=1)
-                .filter(|&y| editor.check_for_block_absolute(x, y, z, Some(DEFAULT_ROAD_MIX), None))
+                .filter(|&y| editor.check_for_block_absolute(x, y, z, Some(paving), None))
                 .collect();
             assert_eq!(ys.len(), 1, "asphalt at ({x}, {z}): {ys:?}");
             assert_eq!(editor.surface_override(x, z), Some(ys[0]));

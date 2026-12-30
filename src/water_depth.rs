@@ -1308,7 +1308,7 @@ pub fn carve_lc_water_region(
     for z in z0..=z1 {
         for x in x0..=x1 {
             let coord = XZPoint::new(x - off_x, z - off_z);
-            if ground.cover_class(coord) != LC_WATER {
+            if ground.cover_class(coord) != LC_WATER || editor.in_fountain(x, z) {
                 continue;
             }
             let Some(water_y) = lc_water_surface(ground, coord, editor.get_ground_level(x, z))
@@ -1367,7 +1367,7 @@ fn deepen_shallow_rivers(
     const SURFACE_REACH: i32 = 20;
     for z in z0.max(xzbbox.min_z())..=z1.min(xzbbox.max_z()) {
         for x in x0.max(xzbbox.min_x())..=x1.min(xzbbox.max_x()) {
-            if !bwf.is_river(x, z) {
+            if !bwf.is_river(x, z) || editor.in_fountain(x, z) {
                 continue;
             }
             let coord = XZPoint::new(x - xzbbox.min_x(), z - xzbbox.min_z());
@@ -1867,6 +1867,39 @@ mod tests {
                     "the carve replaced a tunnel block at ({x}, {y}, {z})"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn deepening_lakes_and_rivers_keeps_the_floor_of_a_fountain() {
+        use crate::block_definitions::SMOOTH_STONE;
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (bbox, ground) = lake();
+        let mut bwf = compute_big_water_field(&ground, &bbox, WaterDetail::Default, 1.0);
+        bwf.set_river_bed(crate::river_bed::RiverBedField::uniform(2, 40, 6, 20, 3));
+        let mut editor = lake_editor(&bbox, &ground);
+        // One basin over lake pixels and one on a mapped river outside the lake.
+        let basins = [(60, 60), (4, 50)];
+        for (x, z) in basins {
+            editor.mark_fountain(x, z);
+            for col in [x, x + 1] {
+                editor.set_block_absolute(WATER, col, 0, z, None, None);
+                editor.set_block_absolute(SMOOTH_STONE, col, -1, z, None, None);
+            }
+        }
+        carve_lake(
+            &mut editor,
+            &ground,
+            &bbox,
+            &bwf,
+            &RoadMaskBitmap::new_empty(),
+        );
+        for (x, z) in basins {
+            assert_eq!(editor.get_block_absolute(x, -1, z), Some(SMOOTH_STONE));
+            let wet = [WATER, SEAGRASS, TALL_SEAGRASS_BOTTOM, TALL_SEAGRASS_TOP];
+            assert!(editor.check_for_block_absolute(x + 1, -1, z, Some(&wet), None));
         }
     }
 

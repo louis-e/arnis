@@ -12,7 +12,7 @@ use crate::element_processing::connected_blocks::{
     cross_cells, four_connected_line, place_connected, stair_steps,
 };
 use crate::element_processing::highways::{
-    beyond_portal, faces_near, self_supporting_paving, step_towards, PortalFace, TunnelLight,
+    beyond_portal, faces_near, secure_paving, step_towards, PortalFace, TunnelLight,
 };
 pub use crate::element_processing::rail_track::RailJoins;
 use crate::element_processing::rail_track::{
@@ -533,7 +533,7 @@ enum Held {
     Fixed(i32),
 }
 
-fn is_rail_block(block: Block) -> bool {
+pub(super) fn is_rail_block(block: Block) -> bool {
     [
         RAIL,
         RAIL_NORTH_SOUTH,
@@ -2496,22 +2496,10 @@ pub fn carve_rail_tunnel_interior(
                         }
                         editor.set_block_absolute(AIR, x, y, z, Some(carve_whitelist), None);
                     }
-                    // On a slope, overlapping bores can leave the street
-                    // itself as the ceiling, a step lower on the downhill side.
-                    for y in [ceil_y - 1, ceil_y] {
-                        let Some(surface) = editor.get_block_absolute(x, y, z) else {
-                            continue;
-                        };
-                        let solid = match surface {
-                            GRAVEL => ANDESITE,
-                            b => match self_supporting_paving(b) {
-                                Some(solid) => solid,
-                                None => continue,
-                            },
-                        };
-                        if !editor.block_exists_absolute(x, y - 1, z) {
-                            editor.set_block_absolute(solid, x, y, z, Some(&[surface]), None);
-                        }
+                    // A sloping street can form the ceiling partway down
+                    // the outer wall. Check each course we carved beneath.
+                    for y in (floor_y + 2)..=top {
+                        secure_paving(editor, x, y, z);
                     }
                 }
             }
@@ -2807,7 +2795,11 @@ mod tests {
         editor.set_block_absolute(RAIL_NORTH_SOUTH, 20, floor + 1, 20, None, Some(&[]));
         editor.set_block_absolute(GRAY_CONCRETE_POWDER, 19, -1, 21, None, None);
         editor.set_block_absolute(STONE_BRICKS, 19, -2, 21, None, None);
+        editor.set_block_absolute(GRAVEL, 21, -2, 21, None, None);
+        editor.set_block_absolute(STONE_BRICKS, 21, -3, 21, None, None);
         carve_rail_tunnel_interior(&mut editor, &[(20, 20, floor, false)]);
+        assert_eq!(editor.get_block_absolute(21, -2, 21), Some(ANDESITE));
+        assert!(!editor.block_exists_absolute(21, -3, 21));
         assert_eq!(editor.get_block_absolute(19, -1, 21), Some(CYAN_TERRACOTTA));
         assert_eq!(editor.get_block_absolute(20, 0, 20), Some(RAIL_EAST_WEST));
         assert_eq!(editor.get_block_absolute(20, -1, 20), Some(STONE_BRICKS));
