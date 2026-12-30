@@ -134,6 +134,10 @@ fn fit_truncated_two_lines(
         return None;
     }
 
+    // A taller plate can fit a bigger typeface but fewer letters per line.
+    // Prefer a complete name, then the longest visible prefix, then size.
+    let mut best = None;
+    let mut visible = 0;
     for &size in FontSize::ALL.iter().rev() {
         if size > largest {
             continue;
@@ -204,7 +208,7 @@ fn fit_truncated_two_lines(
             }
             second_end = end;
         }
-        if second_end == rest_start {
+        if second_end == rest_start || second_end <= visible {
             continue;
         }
         let mut line2 = chars[rest_start..second_end]
@@ -213,13 +217,14 @@ fn fit_truncated_two_lines(
             .trim_end()
             .to_string();
         line2.push('…');
-        return Some(TextLayout {
+        visible = second_end;
+        best = Some(TextLayout {
             size,
             scale: 1,
             lines: vec![line1, line2],
         });
     }
-    None
+    best
 }
 
 /// Draws a text sign of the given style spanning the whole canvas.
@@ -252,9 +257,9 @@ pub fn text_sign(canvas: &mut Canvas, style: TextStyle, text: &str) {
                 BladeStyle::Green => (SIGN_GREEN, WHITE, WHITE),
                 BladeStyle::White => (WHITE, BLACK, BLACK),
             };
-            // The blade hangs on a bottom slab, which fills only the lower half of the block
-            // face, so the art sits in rows 64..128 to line up with it.
-            let (y0, h) = (74, 44);
+            // Four pixels of bare slab on every edge. The extra height lets
+            // a two-line name keep its 18 px lettering.
+            let (y0, h) = (68, 56);
             canvas.rounded_rect(4, y0, w - 8, h, 4, plate);
             canvas.stroke_rounded_rect(4, y0, w - 8, h, 4, 3, border);
             if let Some(layout) = fit_or_abbreviate(text, w - 20, h - 8, FontSize::S28, true) {
@@ -759,7 +764,7 @@ mod tests {
 
     #[test]
     fn long_words_break_at_hyphens_and_slashes() {
-        let blade = |name| fit_truncated_two_lines(name, 128 - 20, 44 - 8, FontSize::S28).unwrap();
+        let blade = |name| fit_truncated_two_lines(name, 128 - 20, 56 - 8, FontSize::S28).unwrap();
         assert_eq!(
             blade("Aaron-Bernstein-Platz").lines,
             ["Aaron-", "Bernstein-Platz"]
@@ -772,7 +777,7 @@ mod tests {
 
     #[test]
     fn a_word_cut_mid_way_carries_no_orphan() {
-        let blade = |name| fit_truncated_two_lines(name, 128 - 20, 44 - 8, FontSize::S28);
+        let blade = |name| fit_truncated_two_lines(name, 128 - 20, 56 - 8, FontSize::S12);
         assert_eq!(
             blade("Bethaniendamm").unwrap().lines,
             ["Bethaniend-", "amm"]
@@ -792,12 +797,20 @@ mod tests {
         let layout = fit_or_abbreviate(
             "Avenue de la Porte Chaumont",
             128 - 20,
-            44 - 8,
+            56 - 8,
             FontSize::S28,
             true,
         )
         .unwrap();
         assert_eq!(layout.lines, ["Ave de la Porte", "Chaumont"]);
+    }
+
+    #[test]
+    fn a_short_two_line_street_name_uses_the_extra_height() {
+        let layout =
+            fit_or_abbreviate("Market Street", 128 - 20, 56 - 8, FontSize::S28, true).unwrap();
+        assert_eq!(layout.size, FontSize::S18);
+        assert_eq!(layout.lines, ["Market", "Street"]);
     }
 
     #[test]
@@ -812,8 +825,9 @@ mod tests {
         assert_eq!(c.get(64, 4), TRANSPARENT);
         assert_eq!(c.get(64, 60), TRANSPARENT);
         assert_eq!(c.get(64, 124), TRANSPARENT);
-        assert_eq!(c.get(64, 76), WHITE);
-        assert!(inked(&c) > 3000);
+        assert_eq!(c.get(64, 68), WHITE);
+        assert_eq!(c.get(64, 123), WHITE);
+        assert!(inked(&c) > 6000);
     }
 
     #[test]
@@ -828,7 +842,7 @@ mod tests {
     #[test]
     fn stop_and_street_names_truncate_on_the_second_line() {
         let name = "Alte Reichenbacher Str.";
-        for (max_w, max_h) in [(128 - 6, 36 - 4), (128 - 20, 44 - 8)] {
+        for (max_w, max_h) in [(128 - 6, 36 - 4), (128 - 20, 56 - 8)] {
             let layout = fit_or_abbreviate(name, max_w, max_h, FontSize::S28, true).unwrap();
 
             assert_eq!(layout.lines.len(), 2);
