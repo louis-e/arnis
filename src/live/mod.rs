@@ -1486,7 +1486,8 @@ fn run(cfg: Config, mut args: Args, reporter: &Reporter) -> Result<(), String> {
         }
         // The game reads the counter at startup. Reserve only once the session
         // is ready so cancelled downloads do not consume ranges.
-        if args.signage.enabled() {
+        // A fresh worker also places the spawn map even with signs off.
+        if args.signage.enabled() || manifest.areas.is_empty() {
             tiles::reserve_worker_maps(&world_dir, next_map, workers_n)?;
         }
         play(
