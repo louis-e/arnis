@@ -2927,6 +2927,9 @@ fn generate_highways_internal(
             let wall_footprints = editor.wall_footprints();
             let walls: &CoordinateBitmap =
                 wall_footprints.as_deref().unwrap_or(building_footprints);
+            if highway_type == "raceway" && !is_bridge_member && !is_bridge_ramp {
+                mark_pit_apron(editor, way, walls, scale_factor);
+            }
             // How far its kerb reaches either side, parked cars widening their own side only.
             let sides = road_width::kerb_sides(highway_type, &way.tags, scale_factor);
             // Whether a cell beside the core stops the road is the cell's own, and the lines
@@ -4160,6 +4163,62 @@ fn generate_highways_internal(
         // Tram crossings carry the signal tags but no highway tag.
         if is_signal(&node.tags) {
             signals.place(editor, node, &signal_base);
+        }
+    }
+}
+
+/// A pit lane often has only its centreline and the adjacent garages mapped.
+/// Mark a short, level gap on the building side as apron, outside the paint.
+/// Scan whole rows across the dominant axis so diagonal lanes leave no holes.
+fn mark_pit_apron(
+    editor: &mut WorldEditor,
+    way: &ProcessedWay,
+    walls: &CoordinateBitmap,
+    scale: f64,
+) {
+    let Some(half) = raceways::pit_half_width(way, scale) else {
+        return;
+    };
+    for pair in way.nodes.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let (dx, dz) = ((a.x - b.x).abs(), (a.z - b.z).abs());
+        if dx == 0 && dz == 0 {
+            continue;
+        }
+        let factor = f64::from(dx).hypot(f64::from(dz)) / f64::from(dx.max(dz));
+        let edge = (f64::from(half) * factor).floor() as i32;
+        let gap = ((4.0 * scale).clamp(1.0, 4.0) * factor).ceil() as i32;
+        for (x, _, z) in bresenham_line(a.x, 0, a.z, b.x, 0, b.z) {
+            if !editor.in_bounds(x, z) {
+                continue;
+            }
+            for side in [-1, 1] {
+                let at = |i| {
+                    if dx >= dz {
+                        (x, z + side * i)
+                    } else {
+                        (x + side * i, z)
+                    }
+                };
+                // Footprint fills start inside the outline. Allow one extra
+                // cell to find them without extending the paved strip.
+                let Some(wall) = (edge + 1..=edge + gap + 2).find(|&i| {
+                    let (u, v) = at(i);
+                    walls.contains(u, v)
+                }) else {
+                    continue;
+                };
+                let y = editor.get_ground_level(x, z);
+                let strip = (edge + 1..wall.min(edge + gap + 1)).map(at);
+                if strip.clone().all(|(u, v)| {
+                    editor.in_bounds(u, v)
+                        && editor.get_ground_level(u, v) == y
+                        && !editor.is_mapped_water(u, v)
+                        && !editor.is_barrier(u, v)
+                }) {
+                    editor.pit_apron.extend(strip);
+                }
+            }
         }
     }
 }
@@ -8194,26 +8253,18 @@ mod tests {
         assert_eq!(at(31, 1, 32), Some(COBBLED_DEEPSLATE));
     }
 
-    #[test]
-    fn a_raceway_is_circuit_wide_with_its_paint_on_the_surface() {
-        let xzbbox = XZBBox::rect_from_xz_lengths(400.0, 100.0).unwrap();
-        let mut editor = test_editor(&xzbbox);
-        let mut way = way_along(1, (10, 50), (390, 50), &[]);
-        way.tags = [("highway", "raceway"), ("sport", "motor")]
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        let elements = [ProcessedElement::Way(way.clone())];
+    fn draw_raceway(editor: &mut WorldEditor, way: ProcessedWay) {
+        let elements = [ProcessedElement::Way(way)];
         let markings =
             RoadMarkingIndex::build(&elements, 1.0, crate::decals::region::SignRegion::Germanic);
         let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
         let outlines = crate::element_processing::bridge_styles::BridgeOutlineIndex::build(&[]);
         let structures =
-            BridgeStructureMap::build(&[], &editor, &HighwayConnectivityMap::new(), &outlines, 1.0);
+            BridgeStructureMap::build(&[], editor, &HighwayConnectivityMap::new(), &outlines, 1.0);
         let surface = BridgeSurfaceMap::build(&[], &structures, 1.0);
         let empty = CoordinateBitmap::new_empty();
         generate_highways(
-            &mut editor,
+            editor,
             &elements[0],
             &args,
             &HighwayConnectivityMap::new(),
@@ -8228,6 +8279,18 @@ mod tests {
             &markings,
             &CoordinateBitmap::new_empty(),
         );
+    }
+
+    #[test]
+    fn a_raceway_is_circuit_wide_with_its_paint_on_the_surface() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(400.0, 100.0).unwrap();
+        let mut editor = test_editor(&xzbbox);
+        let mut way = way_along(1, (10, 50), (390, 50), &[]);
+        way.tags = [("highway", "raceway"), ("sport", "motor")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        draw_raceway(&mut editor, way);
         for z in [44, 56] {
             assert!(
                 editor.check_for_block(200, 0, z, Some(&[WHITE_CONCRETE])),
@@ -8244,6 +8307,120 @@ mod tests {
     }
 
     #[test]
+    fn diagonal_raceway_lines_and_kerbs_land_on_the_asphalt() {
+        let area = XZBBox::rect_from_xz_lengths(180.0, 280.0).unwrap();
+        let mut editor = test_editor(&area);
+        let mut way = way_along(
+            1,
+            (10, 10),
+            (130, 130),
+            &[("highway", "raceway"), ("sport", "motor")],
+        );
+        way.nodes.push(ProcessedNode {
+            id: 12,
+            tags: Default::default(),
+            x: 10,
+            z: 250,
+        });
+        draw_raceway(&mut editor, way);
+        // A 6-block disc reaches diagonal offset 9 (4² + 5² <= 42).
+        for x in 30..100 {
+            for side in [-1, 1] {
+                assert!(editor.check_for_block(x, 0, x + side * 9, Some(&[WHITE_CONCRETE])));
+                assert!(!editor.check_for_block(x, 0, x + side * 10, Some(&[WHITE_CONCRETE])));
+            }
+        }
+        assert!((111..121).any(|x| editor.check_for_block(x, 0, x + 9, Some(&[RED_CONCRETE]))));
+    }
+
+    #[test]
+    fn a_raceway_pit_apron_closes_only_the_unmapped_gap_to_a_garage() {
+        use crate::element_processing::building_test_support::{flat_ground_args, rect_way};
+        use std::sync::Arc;
+        let area = XZBBox::rect_from_min_max(0, 0, 79, 79).unwrap();
+        let mut editor = test_editor(&area);
+        let ground = crate::ground::Ground::new_flat(0);
+        editor.set_ground(Arc::new(ground.clone()));
+        let mut walls = CoordinateBitmap::new(&area);
+        for x in 10..70 {
+            walls.set(x, if x < 50 { 39 } else { 42 });
+        }
+        let walls = Arc::new(walls);
+        editor.set_wall_footprints(Arc::clone(&walls));
+        draw_raceway(
+            &mut editor,
+            way_along(
+                1,
+                (5, 30),
+                (75, 30),
+                &[("highway", "raceway"), ("raceway", "pit_lane")],
+            ),
+        );
+        editor.set_block_absolute(GRASS_BLOCK, 20, 0, 36, None, None);
+        editor.register_barrier(21, 36);
+        crate::element_processing::leisure::generate_leisure(
+            &mut editor,
+            &rect_way(
+                2,
+                1,
+                1,
+                78,
+                78,
+                &[("leisure", "sports_centre"), ("sport", "motor")],
+            ),
+            &flat_ground_args(),
+            &FloodFillCache::new(),
+            &walls,
+            &BridgeSurfaceMap::empty(),
+            &CoordinateBitmap::new_empty(),
+        );
+        crate::ground_generation::generate_ground_region(
+            &mut editor,
+            &ground,
+            &flat_ground_args(),
+            &area,
+            &walls,
+            &CoordinateBitmap::new_empty(),
+            &BridgeSurfaceMap::empty(),
+            0,
+            79,
+            0,
+            79,
+            false,
+        );
+        let at = |x, z| editor.get_block_absolute(x, 0, z);
+        assert_eq!(at(25, 27), Some(WHITE_CONCRETE));
+        assert_eq!(at(25, 33), Some(WHITE_CONCRETE));
+        for z in 34..38 {
+            assert_eq!(at(25, z), Some(SMOOTH_STONE));
+        }
+        // Existing lawn, barrier, opposite verge and distant buildings.
+        for (x, z) in [(20, 36), (21, 36), (25, 26), (60, 34)] {
+            assert_eq!(at(x, z), Some(GRASS_BLOCK));
+        }
+    }
+
+    #[test]
+    fn a_diagonal_raceway_pit_apron_has_no_gaps() {
+        let area = XZBBox::rect_from_min_max(0, 0, 79, 79).unwrap();
+        let mut editor = test_editor(&area);
+        let mut walls = CoordinateBitmap::new(&area);
+        for x in 10..60 {
+            walls.set(x, x + 10);
+        }
+        let mut lane = way_along(1, (5, 5), (72, 72), &[("highway", "raceway")]);
+        mark_pit_apron(&mut editor, &lane, &walls, 1.0);
+        assert!(editor.pit_apron.is_empty());
+        lane.tags.insert("raceway".into(), "pit_lane".into());
+        mark_pit_apron(&mut editor, &lane, &walls, 1.0);
+        for x in 10..60 {
+            for dz in 5..10 {
+                assert!(editor.pit_apron.contains(&(x, x + dz)));
+            }
+        }
+    }
+
+    #[test]
     fn raceway_paint_goes_over_a_road_laid_first() {
         let xzbbox = XZBBox::rect_from_xz_lengths(400.0, 100.0).unwrap();
         let mut editor = test_editor(&xzbbox);
@@ -8255,31 +8432,7 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let elements = [ProcessedElement::Way(way)];
-        let markings =
-            RoadMarkingIndex::build(&elements, 1.0, crate::decals::region::SignRegion::Germanic);
-        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"].iter());
-        let outlines = crate::element_processing::bridge_styles::BridgeOutlineIndex::build(&[]);
-        let structures =
-            BridgeStructureMap::build(&[], &editor, &HighwayConnectivityMap::new(), &outlines, 1.0);
-        let surface = BridgeSurfaceMap::build(&[], &structures, 1.0);
-        let empty = CoordinateBitmap::new_empty();
-        generate_highways(
-            &mut editor,
-            &elements[0],
-            &args,
-            &HighwayConnectivityMap::new(),
-            &FloodFillCache::new(),
-            &empty,
-            &structures,
-            &surface,
-            &TunnelInternalEndpoints::default(),
-            &TunnelPortalMap::default(),
-            &empty,
-            &mut Vec::new(),
-            &markings,
-            &CoordinateBitmap::new_empty(),
-        );
+        draw_raceway(&mut editor, way);
         assert!(editor.check_for_block(200, 0, 56, Some(&[WHITE_CONCRETE])));
     }
 

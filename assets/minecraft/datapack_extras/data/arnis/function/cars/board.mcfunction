@@ -7,4 +7,5 @@ execute as @e[type=interaction,tag=arnis.tp,tag=!arnis.tdeck,tag=!arnis.tview,di
 execute as @e[type=interaction,tag=arnis.tdeck,distance=..48] if data entity @s interaction run function arnis:trains/board
 # A box with no seat, there for a spectator to click, takes nobody anywhere.
 execute as @e[type=interaction,tag=arnis.tview,distance=..48] if data entity @s interaction run data remove entity @s interaction
+execute as @e[type=interaction,tag=arnis.bay,distance=..12] if data entity @s interaction at @s run function arnis:cars/wheel/open
 tag @s remove arnis.boarding

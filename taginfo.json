@@ -693,6 +693,21 @@
             "description": "Generates a bus stop pole with a sign, carrying a bus pictogram and the stop name when signage is enabled."
         },
         {
+            "key": "highway",
+            "value": "raceway",
+            "description": "Uses mapped width or sport to size the track. Paved circuits get white edges, striped kerbs on bends and chequered lines at mapped starts and finishes."
+        },
+        {
+            "key": "raceway",
+            "value": "pit_lane",
+            "description": "Draws a narrower lane by default, with white edges and no striped kerbs. With vehicles enabled, suitable pit lanes get a row of race cars."
+        },
+        {
+            "key": "raceway",
+            "value": "pitlane",
+            "description": "Handled like raceway=pit_lane."
+        },
+        {
             "key": "footway",
             "description": "Any value other than no marks the way as a pedestrian path, so paved surfaces render as smooth stone."
         },
@@ -2217,12 +2232,12 @@
         {
             "key": "barrier",
             "value": "fence",
-            "description": "Generates fences by fence_type and material: iron bars for metal, wooden fences for wood. One with neither is one block of wooden fence in open country and of iron bars in town."
+            "description": "Uses fence_type, material and height where mapped. A plain fence defaults to one block of spruce fence in open country and two rows of iron bars in town or along motor circuits."
         },
         {
             "key": "barrier",
             "value": "wall",
-            "description": "Generates walls by wall and material, stone brick wall by default, two blocks high with a slab coping where no height is mapped and half a block where it is knee-high."
+            "description": "Generates walls by wall and material. A plain wall defaults to two rows of stone brick wall with a slab coping, or smooth concrete along motor circuits. Knee-high walls use slabs."
         },
         {
             "key": "wall",
@@ -2246,6 +2261,11 @@
         {
             "key": "barrier",
             "value": "handrail",
+            "description": "Generates a one-block-high rail of iron bars."
+        },
+        {
+            "key": "barrier",
+            "value": "railing",
             "description": "Generates a one-block-high rail of iron bars."
         },
         {
@@ -2340,52 +2360,52 @@
         {
             "key": "fence_type",
             "value": "railing",
-            "description": "Generates railing fences using stone brick walls."
+            "description": "Generates a railing one block high using iron bars."
         },
         {
             "key": "fence_type",
             "value": "bars",
-            "description": "Generates bar fences using stone brick walls."
+            "description": "Generates a fence of iron bars two blocks high by default."
         },
         {
             "key": "fence_type",
             "value": "krest",
-            "description": "Generates krest fences using stone brick walls."
+            "description": "Generates a low railing of iron bars."
         },
         {
             "key": "fence_type",
             "value": "chain_link",
-            "description": "Generates chain link fences using stone brick walls."
+            "description": "Generates a chain link fence of iron bars two blocks high by default."
         },
         {
             "key": "fence_type",
             "value": "metal",
-            "description": "Generates metal fences using stone brick walls."
+            "description": "Generates a metal fence of iron bars two blocks high by default."
         },
         {
             "key": "fence_type",
             "value": "wire",
-            "description": "Generates wire fences using stone brick walls."
+            "description": "Generates a low wire fence using iron bars."
         },
         {
             "key": "fence_type",
             "value": "barbed_wire",
-            "description": "Generates barbed wire fences using stone brick walls."
+            "description": "Generates a low barbed wire fence using iron bars."
         },
         {
             "key": "fence_type",
             "value": "corrugated_metal",
-            "description": "Generates corrugated metal fences using stone brick walls."
+            "description": "Generates a solid fence of light gray concrete."
         },
         {
             "key": "fence_type",
             "value": "electric",
-            "description": "Generates electric fences using stone brick walls."
+            "description": "Generates a low electric fence using iron bars."
         },
         {
             "key": "fence_type",
             "value": "metal_bars",
-            "description": "Generates metal bar fences using stone brick walls."
+            "description": "Generates a fence of iron bars two blocks high by default."
         },
         {
             "key": "fence_type",

@@ -8,6 +8,9 @@
 //! Speeds are in thousandths of a block per step, a step being the two ticks between
 //! moves, so 1000 is 36 km/h on a 1:1 world.
 
+pub(crate) mod parking;
+use parking::Parking;
+
 use crate::bedrock_addon::{self, Body, Fleet};
 use crate::clipping::is_invented_node_id;
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
@@ -586,6 +589,8 @@ enum Kind {
     Pickup,
     Truck,
     Bus,
+    Formula,
+    Gt,
 }
 
 struct Car {
@@ -612,6 +617,7 @@ const REFUGE_ROAD: f64 = 80.0;
 /// The drivable lanes of an area and the cars placed on them.
 pub struct CarNetwork {
     segments: Vec<Segment>,
+    parking: Parking,
     cars: Vec<Car>,
     /// Cars by the way their lane comes from, so each is placed when that way is built.
     by_way: FnvHashMap<u64, Vec<usize>>,
@@ -1181,6 +1187,7 @@ impl CarNetwork {
         }
         Self {
             segments,
+            parking: Parking::plan(elements, scale, world, &surface_y, &built),
             cars,
             by_way,
             spots,
@@ -1202,9 +1209,9 @@ impl CarNetwork {
     /// For 1.21.1, which draws a model by number: each respawn colour's number, in the order
     /// of the `colours` storage.
     pub fn model_numbers_storage(&self, number: &mut impl FnMut(&str) -> i32) -> String {
-        let lists: Vec<String> = KINDS
-            .iter()
-            .map(|&(kind, _)| {
+        let lists: Vec<String> = self
+            .kinds()
+            .map(|kind| {
                 let list: Vec<String> = respawn_colours(kind.colours())
                     .iter()
                     .map(|c| number(&vehicle_models::item_model(&kind.look(c))).to_string())
@@ -1226,9 +1233,9 @@ impl CarNetwork {
             self.accel(),
             SPOT_CELL as i32,
         );
-        let colours: Vec<String> = KINDS
-            .iter()
-            .map(|&(kind, _)| {
+        let colours: Vec<String> = self
+            .kinds()
+            .map(|kind| {
                 let list: Vec<String> = respawn_colours(kind.colours())
                     .iter()
                     .map(|c| format!("\"{}\"", colour_name(c)))
@@ -1642,11 +1649,9 @@ impl CarNetwork {
     /// so the pack can turn them up, the brake lights, which take no light from where they
     /// are. The colour comes in as its name, `red`.
     pub fn body_functions(&self) -> Vec<(String, String)> {
-        let k = self.size as f32;
-        KINDS
-            .iter()
-            .map(|&(kind, _)| {
-                let name = kind.name();
+        self.variants()
+            .map(|(kind, size, name)| {
+                let k = size as f32;
                 let model = kind.model();
                 let (width, height) = kind.hitbox();
                 let item = vehicle_models::item_model_named(model, "$(colour)");
@@ -1656,11 +1661,11 @@ impl CarNetwork {
                      $summon item_display $(x) $(y) $(z) {{Tags:[\"arnis.car.part\",\"arnis.car.tail\"],teleport_duration:2,view_range:{VIEW_RANGE}f,{}}}\n",
                     width * k,
                     height * k,
-                    vehicle_models::display_snbt(model, &item, self.size, false, LIFT, ""),
+                    vehicle_models::display_snbt(model, &item, size, false, LIFT, ""),
                     vehicle_models::display_snbt(
                         model,
                         &vehicle_models::brake_item_model(model),
-                        self.size,
+                        size,
                         false,
                         0.0,
                         ",brightness:{sky:7,block:7}",
@@ -1729,9 +1734,12 @@ impl CarNetwork {
 
     /// Every look a car can have, for the resource pack.
     pub fn java_looks(&self) -> Vec<Look> {
-        all_bodies()
-            .into_iter()
-            .map(|(kind, colour)| kind.look(colour))
+        self.kinds()
+            .flat_map(|kind| {
+                kind.colours()
+                    .iter()
+                    .map(move |&(colour, _)| kind.look(colour))
+            })
             .collect()
     }
 
@@ -1761,8 +1769,9 @@ impl CarNetwork {
 
     /// The functions, predicates and block tags that let a rider drive a car themselves.
     pub fn driving_files(&self, chase: Option<&Chase>) -> Vec<(String, String)> {
-        let kinds: Vec<_> = KINDS.iter().map(|&(kind, _)| kind.driving_body()).collect();
+        let kinds: Vec<_> = self.kinds().map(Kind::driving_body).collect();
         let mut out = super::driving::pack_files(&kinds, self.size, self.scale, chase.is_some());
+        out.extend(self.parking_functions());
         if let Some(chase) = chase {
             let setup = super::police::Setup {
                 size: self.size,
@@ -1817,14 +1826,14 @@ impl CarNetwork {
     /// The function that says where a rider sits in the car of the box it runs as.
     pub fn seat_function(&self) -> (String, String) {
         let mut text = String::new();
-        for (kind, _) in KINDS {
+        for (kind, size, name) in self.variants() {
             let (ahead, eye) = kind.seat();
             let _ = writeln!(
                 text,
                 "execute if entity @s[tag=arnis.k_{}] run data modify storage arnis:cars seat set value {{f:{:.2}d,u:{:.2}d}}",
-                kind.name(),
-                ahead * self.size,
-                (eye * self.size - RIDER_EYE_OVER_SEAT).max(0.0),
+                name,
+                ahead * size,
+                (eye * size - RIDER_EYE_OVER_SEAT).max(0.0),
             );
         }
         (
@@ -1904,6 +1913,7 @@ impl CarNetwork {
             "accel": self.accel(),
             "lanes": lanes,
             "start": start,
+            "parking": self.parking.bedrock_data(self.size),
             "spots": self
                 .spots
                 .iter()
@@ -1943,27 +1953,29 @@ impl CarNetwork {
     /// Every body a car can have on Bedrock, each with a seat; with `police`, the police
     /// car too, with its light bar.
     pub fn bedrock_bodies(&self, police: bool) -> Vec<Body> {
-        let mut out: Vec<Body> = all_bodies()
-            .into_iter()
-            .map(|(kind, colour)| {
-                let (ahead, eye) = kind.seat();
-                let (width, height) = kind.hitbox();
-                let cm = |v: f64| (v * 100.0).round() / 100.0;
-                Body {
-                    name: body_name(kind, colour),
-                    fleet: Fleet::Car,
-                    look: kind.look(colour),
-                    size: self.size,
-                    ride: Some(crate::bedrock_addon::Ride {
-                        ahead: cm(ahead * self.size),
-                        up: cm((eye * self.size - RIDER_EYE_OVER_SEAT).max(0.0)
-                            - crate::vehicle_models::LIFT),
-                        width: cm(f64::from(width) * self.size),
-                        height: cm(f64::from(height) * self.size),
-                        camera_radius: None,
-                    }),
-                    parts: Vec::new(),
-                }
+        let mut out: Vec<Body> = self
+            .variants()
+            .flat_map(|(kind, size, name)| {
+                kind.colours().iter().map(move |&(colour, _)| {
+                    let (ahead, eye) = kind.seat();
+                    let (width, height) = kind.hitbox();
+                    let cm = |v: f64| (v * 100.0).round() / 100.0;
+                    Body {
+                        name: format!("car_{name}_{}", colour_name(colour)),
+                        fleet: Fleet::Car,
+                        look: kind.look(colour),
+                        size,
+                        ride: Some(crate::bedrock_addon::Ride {
+                            ahead: cm(ahead * size),
+                            up: cm((eye * size - RIDER_EYE_OVER_SEAT).max(0.0)
+                                - crate::vehicle_models::LIFT),
+                            width: cm(f64::from(width) * size),
+                            height: cm(f64::from(height) * size),
+                            camera_radius: None,
+                        }),
+                        parts: Vec::new(),
+                    }
+                })
             })
             .collect();
         if police {
@@ -1997,12 +2009,12 @@ impl CarNetwork {
     /// What the Bedrock script needs to let players drive the cars: the driving's numbers
     /// and each kind's size; with `chase`, the police chase's.
     pub fn bedrock_drive(&self, chase: Option<&Chase>) -> serde_json::Value {
-        let kinds: serde_json::Map<String, serde_json::Value> = KINDS
-            .iter()
-            .map(|&(kind, _)| {
+        let kinds: serde_json::Map<String, serde_json::Value> = self
+            .variants()
+            .map(|(kind, size, name)| {
                 (
-                    kind.name().to_string(),
-                    super::driving::bedrock_kind(&kind.driving_body(), self.size),
+                    name,
+                    super::driving::bedrock_kind(&kind.driving_body(), size),
                 )
             })
             .collect();
@@ -2026,6 +2038,10 @@ impl CarNetwork {
 
     /// Places the cars whose lanes come from this way.
     pub fn place_way(&self, editor: &mut WorldEditor, way: u64) {
+        self.parking.place_grid(editor, way, self.size);
+        if editor.format() == crate::world_editor::WorldFormat::BedrockMcWorld {
+            return;
+        }
         for &c in self.by_way.get(&way).into_iter().flatten() {
             let car = &self.cars[c];
             let seg = &self.segments[car.segment];
@@ -2166,6 +2182,8 @@ impl Kind {
             Kind::Pickup => "pickup",
             Kind::Truck => "truck",
             Kind::Bus => "bus",
+            Kind::Formula => "formula",
+            Kind::Gt => "gt",
         }
     }
 
@@ -2177,6 +2195,8 @@ impl Kind {
             Kind::Pickup => &PICKUP_COLOURS,
             Kind::Truck => &TRUCK_COLOURS,
             Kind::Bus => &BUS_COLOURS,
+            Kind::Formula => parking::FORMULA_COLOURS,
+            Kind::Gt => parking::GT_COLOURS,
         }
     }
 
@@ -2214,6 +2234,8 @@ impl Kind {
             Kind::Pickup => (0.95, 1.28),
             Kind::Truck => (2.7, 1.95),
             Kind::Bus => (3.9, 2.0),
+            Kind::Formula => (0.1, 1.02),
+            Kind::Gt => (0.1, 1.05),
         }
     }
 
@@ -2231,6 +2253,8 @@ impl Kind {
             Kind::Pickup => (2.8, 1.6),
             Kind::Truck => (4.2, 2.7),
             Kind::Bus => (5.2, 2.6),
+            Kind::Formula => (2.7, 1.15),
+            Kind::Gt => (2.5, 1.35),
         }
     }
 
@@ -2247,6 +2271,8 @@ impl Kind {
             Kind::Pickup => (5.3, 1.95),
             Kind::Truck => (7.6, 2.4),
             Kind::Bus => (10.0, 2.5),
+            Kind::Formula => (5.25, 2.0),
+            Kind::Gt => (4.75, 2.0),
         }
     }
 
@@ -2262,6 +2288,8 @@ impl Kind {
             Kind::Pickup => "car_pickup",
             Kind::Truck => "car_truck",
             Kind::Bus => "car_bus",
+            Kind::Formula => "car_formula",
+            Kind::Gt => "car_gt",
         }
     }
 
@@ -2281,21 +2309,15 @@ fn all_bodies() -> Vec<(Kind, &'static str)> {
 
 /// Whether a kind parks on lots, decks and at pumps: lorries and buses have depots.
 fn parks(kind: Kind) -> bool {
-    !kind.is_long()
+    !kind.is_long() && !kind.racing()
 }
 
-/// Every look a parked car can have, for the resource pack.
-pub fn parked_looks() -> Vec<Look> {
-    all_bodies()
-        .into_iter()
-        .filter(|&(kind, _)| parks(kind))
-        .map(|(kind, colour)| kind.look(colour))
-        .collect()
+#[cfg(test)]
+fn parked_look(h: u64, headroom: f64) -> Option<Look> {
+    parked_kind(h, headroom).map(|(kind, colour)| kind.look(colour))
 }
 
-/// The car parked where the hash `h` falls, each kind and colour as often as on the road,
-/// at 1:1 and no taller than `headroom` blocks; `None` if none fits.
-pub fn parked_look(h: u64, headroom: f64) -> Option<Look> {
+fn parked_kind(h: u64, headroom: f64) -> Option<(Kind, &'static str)> {
     let fits: Vec<(Kind, u32)> = KINDS
         .iter()
         .copied()
@@ -2306,7 +2328,7 @@ pub fn parked_look(h: u64, headroom: f64) -> Option<Look> {
         return None;
     }
     let kind = pick(&fits, h);
-    Some(kind.look(pick(kind.colours(), h >> 24)))
+    Some((kind, pick(kind.colours(), h >> 24)))
 }
 
 /// `red` for red concrete.
@@ -4296,6 +4318,7 @@ mod tests {
                     Vec::new(),
                 ),
             ],
+            parking: Parking::default(),
             cars: Vec::new(),
             by_way: FnvHashMap::default(),
             spots: BTreeMap::new(),
@@ -4526,6 +4549,7 @@ mod tests {
                     density: 0.0,
                 })
                 .collect(),
+            parking: Parking::default(),
             cars: Vec::new(),
             by_way: FnvHashMap::default(),
             spots: BTreeMap::new(),
@@ -4701,6 +4725,7 @@ mod tests {
     /// drive, and under a deck only those that fit.
     #[test]
     fn parked_cars_are_road_cars_that_fit_their_space() {
+        let pool = CarNetwork::build(&[], 1.0, false, false, &world(), flat, open).parked_looks();
         let mut seen = HashMap::new();
         for h in 0..20_000u64 {
             let h = h.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -4717,11 +4742,25 @@ mod tests {
                 "{}",
                 low.model
             );
-            assert!(parked_looks().contains(&look));
+            assert!(pool.contains(&look));
         }
         assert_eq!(seen.len(), 7);
         assert!(seen["car_sedan"] > seen["car_city"]);
         assert!(parked_look(1, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_second_player_approaching_the_same_bay_cannot_spawn_another_hitbox() {
+        let net = CarNetwork::build(&[], 1.0, false, false, &world(), flat, open);
+        let (_, near) = net
+            .parking_functions()
+            .into_iter()
+            .find(|(path, _)| path.ends_with("/near.mcfunction"))
+            .unwrap();
+        assert!(near.starts_with(
+            "execute if entity @e[type=interaction,tag=arnis.bay,distance=..0.02] run return 0\n"
+        ));
+        assert!(near.contains("run summon interaction"));
     }
 
     #[test]
@@ -5474,13 +5513,50 @@ mod tests {
     }
 
     #[test]
+    fn race_cars_have_bodies_and_seats_without_any_traffic_or_respawn_slots() {
+        let elements = [road(
+            5,
+            vec![node(1, -200, 0, &[]), node(2, 200, 0, &[])],
+            &[
+                ("highway", "raceway"),
+                ("sport", "motor"),
+                ("surface", "asphalt"),
+            ],
+        )];
+        let net = CarNetwork::build(&elements, 1.0, false, false, &world(), flat, open);
+        assert!(net.java_looks().iter().any(|l| l.model == "car_formula"));
+        for k in ["formula", "gt"] {
+            assert!(net
+                .bedrock_bodies(false)
+                .iter()
+                .any(|b| b.name.starts_with(&format!("car_{k}_")) && b.ride.is_some()));
+            assert!(net.seat_function().1.contains(&format!("arnis.k_{k}]")));
+            assert!(!net.kind_function().1.contains(k));
+        }
+        let blocked = CarNetwork::build(&elements, 1.0, false, false, &world(), flat, |_, _| true);
+        assert!(!blocked
+            .java_looks()
+            .iter()
+            .any(|l| l.model == "car_formula"));
+    }
+
+    #[test]
     fn every_car_body_has_a_model_of_its_kind_s_size_with_brake_lights() {
         let net = CarNetwork::build(&crossroads(false), 2.0, false, false, &world(), flat, open);
         let bodies = net.bedrock_bodies(false);
-        assert_eq!(bodies.len(), all_bodies().len());
         let names: FnvHashSet<&str> = bodies.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names.len(), bodies.len(), "names are unique");
-        for (kind, _) in KINDS {
+        assert_eq!(bodies.len(), all_bodies().len() + net.parked_looks().len());
+        for body in &bodies {
+            if let Some(name) = body.name.strip_prefix("car_park_") {
+                assert!(names.contains(format!("car_{name}").as_str()));
+                assert_eq!(body.size, 1.0);
+                assert!(body.ride.is_some());
+            } else {
+                assert_eq!(body.size, 2.0);
+            }
+        }
+        for kind in net.kinds().chain([Kind::Formula, Kind::Gt]) {
             let model = vehicle_models::model(kind.model());
             assert!(model.has_brake(), "{kind:?}");
             let [lo, hi] = model.meta().bounds;

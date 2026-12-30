@@ -149,6 +149,51 @@ for (const frame of [light, wide]) {
   assert.equal(dim.getEntities().length, 1);
 }
 
+// A raised apron on the far side of the step, optionally under a hangar.
+// The surface ray must see the higher floor as well as the horizontal probes.
+function apron(dim, edge, roof = Infinity) {
+  dim.getBlockFromRay = (at, dir, { maxDistance }) => {
+    const floor = at.z >= edge ? 65 : 64;
+    if (dir.y === -1 && at.y - maxDistance <= floor) {
+      return { block: { y: floor - 1 }, faceLocation: { y: 1 } };
+    }
+    const endY = at.y + dir.y * maxDistance;
+    if (at.y < floor || endY < 64 || Math.max(at.y, endY) >= roof) return { block: {} };
+    // At the step the higher side is solid up to Y 65, in either direction.
+    const t = (edge - at.z) / dir.z;
+    if (t >= 0 && t <= maxDistance && at.y + t * dir.y < 65) return { block: {} };
+  };
+}
+
+for (const size of [0.4, 1]) {
+  const { tick, pilot, keys, plane, dim } = field(light, size);
+  keys.y = 1;
+  tick(20);
+  const edge = plane.location.z + 0.002;
+  // One block up, just enough room above the pilot. At small scale the
+  // seat itself is less than a block high and reaches the lip first.
+  apron(dim, edge, 69);
+  tick();
+  assert.ok(plane.location.z > edge && pilot().ground, "taxi onto the apron");
+  assert.equal(plane.location.y, 66);
+  assert.ok(pilot().speed > 4, "keep accelerating over the step");
+  keys.y = -1;
+  tick(80);
+  assert.ok(plane.location.z < edge && pilot().ground, "reverse back down");
+  assert.equal(plane.location.y, 65);
+}
+
+{
+  const { tick, pilot, keys, plane, dim } = field();
+  keys.y = 1;
+  tick(20);
+  const z = plane.location.z;
+  apron(dim, z + 0.05, 68);
+  tick();
+  assert.equal(plane.location.z, z, "too little clearance above the pilot");
+  assert.equal(pilot().speed, 0);
+}
+
 // A two-block obstacle between ticks catches the landing gear, even under a
 // widebody's belly at 3:1. One-block pavement changes still pass.
 {

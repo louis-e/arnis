@@ -222,6 +222,7 @@ fn species_at(editor: &WorldEditor, x: i32, z: i32, kind: BushKind) -> Block {
 /// True if a bush may spread a leaf onto the cell beside its root.
 fn can_spread(editor: &WorldEditor, x: i32, z: i32) -> bool {
     if editor.surface_is_sealed(x, z)
+        || editor.in_raceway_runoff(x, z)
         || editor.is_lc_water(x, z)
         || editor.piste_ground(x, z).is_some()
     {
@@ -240,6 +241,7 @@ pub fn place_bush(editor: &mut WorldEditor, x: i32, z: i32, kind: BushKind) {
     // Nothing grows on a ski run, nor so near a drawing or relief that it would reach it.
     let reaches_drawn = || (-2..=2).any(|dx| (-2..=2).any(|dz| editor.in_drawn(x + dx, z + dz)));
     if editor.piste_ground(x, z).is_some()
+        || editor.in_raceway_runoff(x, z)
         || editor.block_exists_absolute(x, editor.get_absolute_y(x, 1, z), z)
         || reaches_drawn()
     {

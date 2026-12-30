@@ -9,12 +9,17 @@ const { Wheel } = await importScript("wheel.js", {
 // 1:1, in blocks and ticks, as in driving::bedrock_rules and bedrock_kind.
 const rules = {
   top: 1.35, reverse: 0.3, gas: 0.01, brake: 0.02, rgas: 0.00625, hand: 0.0225,
+  race: { top: 2.1, gas: 0.0225, brake: 0.0375, hand: 0.0375, car_grip: 0.045 },
   roll: 0.00075, air: 0.00175, grip: 0.02, car_grip: 0.025, slide: 0.2, knock: 0.1,
   steer_rate: 0.16, steer_back: 0.24, climb: 0.25, gravity: 0.08, hint: 5, kmh: 72,
   sweep_from: 0.4, sweep_step: 0.95,
   body: [-1.8, 0, 1.8], body_r: 1, long_body: [-3.6, 0, 3.6], long_body_r: 1.3, person: 0.8,
+  full_body: [-1.8, 0, 1.8], full_body_r: 1,
 };
-const kinds = { sedan: [2.07, 0.6825, 1.38, 4.83], bus: [4.5, 0.9375, 3, 12] };
+const kinds = {
+  sedan: [2.07, 0.6825, 1.38, 4.83], bus: [4.5, 0.9375, 3, 12],
+  formula: [2.3625, 0.75, 1.575, 5.51], gt: [2.1375, 0.75, 1.425, 4.99],
+};
 let samples = 0;
 const dim = {
   isChunkLoaded() { samples++; return true; },
@@ -105,6 +110,70 @@ for (let i = 0; i < 20; i++) {
 }
 wheel.ground = originalGround;
 wheel.rules = rules;
+
+// Changing cars on the same tick cannot carry the racing tune into traffic.
+for (const name of ["formula", "gt"]) {
+  const racer = makeCar(0);
+  racer.e.typeId = `arnis:car_${name}_red`;
+  const road = makeCar(0);
+  drive(racer, { f: true });
+  drive(road, { f: true });
+  near(racer.dv, rules.race.gas);
+  near(road.dv, rules.gas);
+  for (let i = 1; i < 100; i++) drive(racer, { f: true });
+  assert.ok(racer.dv * rules.kmh > 98 && racer.dv * rules.kmh < 101);
+  for (let i = 0; i < 300; i++) drive(racer, { f: true });
+  near(racer.dv, rules.race.top);
+  racer.steer = 1;
+  drive(racer, { b: true, r: true });
+  near(racer.dv, rules.race.top - rules.race.brake);
+  near(racer.yaw, rules.race.car_grip / racer.dv * 180 / Math.PI);
+  drive(racer, { hand: true });
+  assert.ok(racer.dv < rules.race.top - rules.race.brake - rules.race.hand);
+}
+
+// At 3:1 the Formula bumper can travel 6.3 blocks in one tick. Every
+// one-block obstacle between its starting and final positions must stop it.
+wheel.rules = { ...rules, race: { ...rules.race, top: 6.3 } };
+wheel.kinds = { ...kinds, formula: kinds.formula.map(v => v * 3) };
+for (let wall = 8; wall <= 13; wall++) {
+  const racer = makeCar(6.3);
+  racer.e.typeId = "arnis:car_formula_red";
+  wheel.ground = (at) => Math.floor(at.z) === wall ? undefined : 0;
+  drive(racer, { f: true });
+  assert.equal(racer.hit, 1);
+  near(racer.z, 0);
+}
+wheel.ground = originalGround;
+wheel.rules = rules;
+wheel.kinds = kinds;
+
+// A 1:1 bay model keeps its real bumpers when parked and when driven away,
+// while racing and traffic models change size with the map.
+for (const size of [0.4, 3]) {
+  const other = makeCar(0);
+  const traffic = {
+    any(at, reach, self, test) {
+      if (Math.hypot(at.x, at.z) <= reach) test(other);
+    },
+  };
+  const scaled = {
+    ...rules,
+    body: rules.body.map((v) => v * size), body_r: rules.body_r * size,
+    long_body: rules.long_body.map((v) => v * size), long_body_r: rules.long_body_r * size,
+  };
+  const w = new Wheel(dim, traffic, { rules: scaled, kinds });
+  const hits = (x, z) => w.carAt({ x, z, y: 0 }, car) === other;
+  for (const parked of [true, false]) {
+    other.parked = parked;
+    other.full = true;
+    assert.ok(hits(0, 2.6) && hits(0.95, 0));
+    assert.ok(!hits(0, 3) && !hits(1.1, 0));
+    other.full = false;
+    assert.equal(hits(0, 2.6), size > 1);
+    assert.equal(hits(1.1, 0), size > 1);
+  }
+}
 
 // Patrol cars use their own turn rate and grip.
 const patrol = { ...makeCar(0.5), police: true };

@@ -1,0 +1,57 @@
+{
+ "id": "car_formula",
+ "java": {
+  "centre": [
+   0.0,
+   8.75,
+   0.0
+  ],
+  "scale": 0.569047619047619
+ },
+ "brake": true,
+ "bones": {
+  "wheel_front_right": [
+   13,
+   5.5,
+   -27
+  ],
+  "wheel_front_left": [
+   -13,
+   5.5,
+   -27
+  ],
+  "wheel_rear_right": [
+   13,
+   5.5,
+   27
+  ],
+  "wheel_rear_left": [
+   -13,
+   5.5,
+   27
+  ]
+ },
+ "boxes": 81,
+ "quads": 406,
+ "texture": [
+  128,
+  64
+ ],
+ "size_m": [
+  2.0,
+  1.0938,
+  5.25
+ ],
+ "bounds": [
+  [
+   -16.0,
+   0.0,
+   -42.0
+  ],
+  [
+   16.0,
+   17.5,
+   42.0
+  ]
+ ]
+}

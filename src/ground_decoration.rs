@@ -705,7 +705,8 @@ fn grow_patch(
         let z = oz + rng.random_range(0..=spread) - rng.random_range(0..=spread);
         let pick = rng.random_range(0..100u32);
         let variant = rng.random_range(0..1000u32);
-        if !site.contains(x, z) || editor.surface_is_sealed(x, z) {
+        if !site.contains(x, z) || editor.surface_is_sealed(x, z) || editor.in_raceway_runoff(x, z)
+        {
             continue;
         }
         // Mown lawns take no wild patches; pond plants and shade mushrooms still grow.

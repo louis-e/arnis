@@ -169,7 +169,7 @@ pub fn vehicles(
     rail_y: impl Fn(u64, i32, i32) -> Option<i32>,
     chase: Option<&Chase>,
 ) -> Option<Addon> {
-    let cars = cars.filter(|net| net.car_count() > 0);
+    let cars = cars.filter(|net| net.car_count() > 0 || net.has_parked_cars());
     let trains = trains
         .map(|net| net.bedrock_data(rail_y))
         .filter(|(data, _)| data["services"].as_array().is_some_and(|s| !s.is_empty()));

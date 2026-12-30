@@ -593,6 +593,7 @@ struct Venue {
     back: Vec<u16>,
     centre: (f64, f64),
     field_frame: Option<Frame>,
+    straight: Option<Frame>,
     synth_field: Option<SynthField>,
     profile: Profile,
     /// Share of each stand's depth the roof covers, from the back; zero for none.
@@ -787,6 +788,19 @@ pub fn prescan(elements: &[ProcessedElement], args: &Args, already: &HashSet<Key
         }
     }
 
+    // A racing circuit is normally mapped as a series of open ways, not a pitch.
+    // Keep references only. Never rasterise the bounding box of an entire circuit.
+    let circuits: Vec<_> = elements
+        .iter()
+        .filter_map(|e| match e {
+            ProcessedElement::Way(w)
+                if super::raceways::at_surface(w) && !super::raceways::is_pit_lane(&w.tags) =>
+            {
+                Some(w)
+            }
+            _ => None,
+        })
+        .collect();
     // Lone grandstands face the nearest pitch or track.
     let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
     let reach = GRANDSTAND_REACH_M * scale;
@@ -806,6 +820,19 @@ pub fn prescan(elements: &[ProcessedElement], args: &Args, already: &HashSet<Key
             .map(|(j, f)| (j, bbox_distance(f.shape.bbox, sx, sz)))
             .filter(|&(_, d)| d <= reach)
             .min_by(|a, b| a.1.total_cmp(&b.1));
+        if !circuits.is_empty()
+            && tag(s.tags(), "building:part") != Some("stadium")
+            && tag(s.tags(), "indoor") != Some("yes")
+            && tag(s.tags(), "location") != Some("indoor")
+            // Raised viewing galleries belong to the building underneath them.
+            && !["min_height", "building:min_level"].iter().any(|key| metres(s.tags(), key).is_some_and(|h| h > 0.0))
+        {
+            let reach = nearest.map_or(125.0 * scale, |(_, d)| d);
+            if let Some(p) = plan_track_stand(s, &circuits, reach, &others, &claimed, scale) {
+                plan.take(p, &mut claimed);
+                continue;
+            }
+        }
         if let Some((j, _)) = nearest {
             groups.entry(j).or_default().push(i);
         }
@@ -1063,7 +1090,7 @@ fn plan_venue(
         grid,
         stand,
         field,
-        &field_dist,
+        Facing::Field(&field_dist),
         synth_field,
         others,
         claimed,
@@ -1083,6 +1110,86 @@ fn plan_venue(
         venue,
         suppress: keys,
         taken,
+    })
+}
+
+/// Orient the long edge of a mapped stand towards the nearest visible racing
+/// line. Several stands may share one way without claiming or repainting it.
+fn plan_track_stand(
+    s: &Candidate,
+    tracks: &[&ProcessedWay],
+    reach: f64,
+    others: &[Candidate],
+    claimed: &HashSet<Key>,
+    scale: f64,
+) -> Option<Planned> {
+    let grid = Grid::of(s.shape.bbox.pad(2));
+    if grid.len() > MAX_GRID_CELLS || s.shape.has_hole {
+        return None;
+    }
+    let mut fr = frame_of(s.shape.rings.iter().flatten().copied())?;
+    if fr.half_wid < 1.5 || fr.half_wid > MAX_DEPTH_M * scale / 2.0 {
+        return None;
+    }
+    let mut best = reach;
+    let mut side = None;
+    for segment in tracks.iter().flat_map(|w| w.nodes.windows(2)) {
+        let (x, z) = (
+            f64::from(segment[0].x) - fr.cx,
+            f64::from(segment[0].z) - fr.cz,
+        );
+        let (dx, dz) = (
+            f64::from(segment[1].x) - fr.cx - x,
+            f64::from(segment[1].z) - fr.cz - z,
+        );
+        let len_sq = dx * dx + dz * dz;
+        if len_sq == 0.0 {
+            continue;
+        }
+        let t = (-(x * dx + z * dz) / len_sq).clamp(0.0, 1.0);
+        let (x, z) = (x + t * dx, z + t * dz);
+        let distance = x.hypot(z);
+        if distance < best {
+            best = distance;
+            side = Some(z * fr.ux - x * fr.uz);
+        }
+    }
+    // A line running through the footprint or past its narrow end is ambiguous.
+    let side = side?;
+    if side.abs() <= fr.half_wid || side.abs() < best * 0.5 {
+        return None;
+    }
+    if side > 0.0 {
+        fr.ux = -fr.ux;
+        fr.uz = -fr.uz;
+    }
+    let mut stand = vec![false; grid.len()];
+    rasterize(&grid, &s.shape, &mut stand);
+    let field = vec![false; grid.len()];
+    let input = ProfileInput {
+        tags: s.tags(),
+        stand_elems: &[s],
+        sport: None,
+        scale,
+    };
+    let venue = build_venue(
+        s.key(),
+        s.tags(),
+        grid,
+        stand,
+        field,
+        Facing::Circuit(fr),
+        None,
+        others,
+        claimed,
+        &input,
+    )?;
+    let mut suppress = covered_buildings(&venue, others, claimed);
+    suppress.push(s.key());
+    Some(Planned {
+        venue,
+        suppress,
+        taken: Vec::new(),
     })
 }
 
@@ -1128,7 +1235,7 @@ fn plan_grandstands(
         grid,
         stand,
         field,
-        &field_dist,
+        Facing::Field(&field_dist),
         None,
         others,
         claimed,
@@ -1300,6 +1407,11 @@ struct ProfileInput<'a> {
     scale: f64,
 }
 
+enum Facing<'a> {
+    Field(&'a [u16]),
+    Circuit(Frame),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_venue(
     key: Key,
@@ -1307,23 +1419,41 @@ fn build_venue(
     grid: Grid,
     mut stand: Vec<bool>,
     field: Vec<bool>,
-    field_dist: &[u16],
+    facing: Facing<'_>,
     synth_field: Option<SynthField>,
     others: &[Candidate],
     claimed: &HashSet<Key>,
     input: &ProfileInput,
 ) -> Option<Venue> {
     let scale = input.scale;
-    let (front_seed, _) = edges(&grid, &stand, &field, field_dist);
-    let front = chamfer(&grid, |i| front_seed[i]);
-    let max_front = (m(scale, MAX_DEPTH_M) * UNIT as f64) as u16;
-    for i in 0..grid.len() {
-        if stand[i] && front[i] > max_front {
-            stand[i] = false;
+    let (front, back, straight) = match facing {
+        Facing::Field(field_dist) => {
+            let (front_seed, _) = edges(&grid, &stand, &field, field_dist);
+            let front = chamfer(&grid, |i| front_seed[i]);
+            let max_front = (m(scale, MAX_DEPTH_M) * UNIT as f64) as u16;
+            for i in 0..grid.len() {
+                if stand[i] && front[i] > max_front {
+                    stand[i] = false;
+                }
+            }
+            let (_, back_seed) = edges(&grid, &stand, &field, field_dist);
+            let back = chamfer(&grid, |i| back_seed[i]);
+            (front, back, None)
         }
-    }
-    let (_, back_seed) = edges(&grid, &stand, &field, field_dist);
-    let back = chamfer(&grid, |i| back_seed[i]);
+        Facing::Circuit(fr) => {
+            // Distances perpendicular to the long wall keep rows straight even on
+            // diagonals, without pulling the end seats towards the next bend.
+            let (front, back) = (0..grid.len())
+                .map(|i| {
+                    let (x, z) = grid.xz(i);
+                    let d = (f64::from(z) - fr.cz) * fr.ux - (f64::from(x) - fr.cx) * fr.uz;
+                    let units = |v: f64| ((v - 0.5) * f64::from(UNIT)).round() as u16;
+                    (units(fr.half_wid + d), units(fr.half_wid - d))
+                })
+                .unzip();
+            (front, back, Some(fr))
+        }
+    };
     let stand_count = stand.iter().filter(|&&s| s).count();
     if stand_count < 24 && synth_field.is_none() {
         return None;
@@ -1425,7 +1555,7 @@ fn build_venue(
     let front_radius = {
         let (cx, cz) = centre;
         let r: Vec<f64> = (0..grid.len())
-            .filter(|&i| front_seed[i] && stand[i])
+            .filter(|&i| front[i] == 0 && stand[i])
             .map(|i| {
                 let (x, z) = grid.xz(i);
                 (x as f64 - cx).hypot(z as f64 - cz)
@@ -1447,6 +1577,7 @@ fn build_venue(
         back,
         centre,
         field_frame,
+        straight,
         synth_field,
         profile,
         roof_cover,
@@ -1588,7 +1719,11 @@ fn place_venue(editor: &mut WorldEditor, v: &Venue) {
         let (dx, dz) = (x as f64 - cx, z as f64 - cz);
         let angle = dz.atan2(dx);
         let turn = (angle / std::f64::consts::TAU).rem_euclid(1.0) * sections;
-        let aisle = turn.fract() < 1.0 / AISLE_SPACING;
+        let along = v.straight.map(|fr| dx * fr.ux + dz * fr.uz);
+        let aisle = along.map_or_else(
+            || turn.fract() < 1.0 / AISLE_SPACING,
+            |u| (u + AISLE_SPACING / 2.0).rem_euclid(AISLE_SPACING) < 1.0,
+        );
         let roof_from = (1.0 - v.roof_cover) * (f + b);
         let roofed = v.roof_cover > 0.0 && f >= roof_from && f + b >= v.roof_min_depth;
 
@@ -1602,7 +1737,7 @@ fn place_venue(editor: &mut WorldEditor, v: &Venue) {
         if b < 1.0 {
             // Back wall up to the roof, a parapet, or the hillside it holds back.
             let top = if roofed { roof_y } else { seat_y + 1 }.max(ground);
-            let along = (angle * dx.hypot(dz)).round() as i64;
+            let along = along.unwrap_or_else(|| angle * dx.hypot(dz)).round() as i64;
             for y in ground.min(seat_y) + 1..=top {
                 if y == seat_y {
                     continue;
@@ -2092,6 +2227,73 @@ mod tests {
         let v = &p.venues[0];
         let f = |z: i32| v.front[v.grid.idx(50, z).unwrap()];
         assert!(f(78) > f(68), "rows rise away from the pitch");
+    }
+
+    #[test]
+    fn one_raceway_can_face_two_stands_without_becoming_a_pitch() {
+        let els = [
+            way(1, &[(-8000, 0), (8000, 0)], &[("highway", "raceway")]),
+            way(
+                2,
+                &rect(0, 66, 100, 84),
+                &[("building", "grandstand"), ("roof:shape", "skillion")],
+            ),
+            way(3, &rect(0, -48, 100, -35), &[("building", "grandstand")]),
+            way(4, &rect(0, 34, 100, 45), &[("building", "yes")]),
+        ];
+        let p = plan(&els);
+        assert_eq!(p.placement_count(), 2);
+        assert_eq!(p.suppressed(), &HashSet::from([("way", 2), ("way", 3)]));
+        for v in &p.venues {
+            let f = |z| v.front[v.grid.idx(50, z).unwrap()];
+            if v.centre.1 > 0.0 {
+                assert!(f(82) > f(68) && v.roof_cover > 0.0);
+            } else {
+                assert!(f(-46) > f(-36));
+            }
+            assert!(v.field_frame.is_none() && v.synth_field.is_none());
+            assert!(v.grid.len() < 3000);
+        }
+    }
+
+    #[test]
+    fn raised_grandstand_does_not_replace_a_pit_building() {
+        let els = [
+            way(1, &[(0, 0), (200, 0)], &[("highway", "raceway")]),
+            way(2, &rect(0, 20, 100, 40), &[("building", "yes")]),
+            way(
+                3,
+                &rect(0, 22, 100, 38),
+                &[("building:part", "grandstand"), ("min_height", "6")],
+            ),
+        ];
+        assert!(plan(&els).suppressed().is_empty());
+    }
+
+    #[test]
+    fn diagonal_rows_stay_parallel_to_the_stand_and_ignore_the_pit_lane() {
+        let els = [
+            way(
+                1,
+                &[(10, -10), (110, 90)],
+                &[("highway", "raceway"), ("raceway", "pit_lane")],
+            ),
+            way(
+                2,
+                &[(0, 0), (60, 60), (50, 70), (-10, 10)],
+                &[("building", "grandstand")],
+            ),
+            way(3, &[(-40, 40), (60, 140)], &[("highway", "raceway")]),
+        ];
+        assert_eq!(plan(&els[..2]).placement_count(), 0);
+        let p = plan(&els);
+        let v = &p.venues[0];
+        let f = |x, z| v.front[v.grid.idx(x, z).unwrap()];
+        assert_eq!(f(10, 18), f(40, 48));
+        assert!(f(10, 12) > f(10, 16));
+        assert!(prescan(&els, &args(), &HashSet::from([("way", 2)]))
+            .venues
+            .is_empty());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-execute store result score #near arnis.car if entity @e[type=marker,tag=arnis.car,distance=..168]
+execute store result score #near arnis.car if entity @e[type=marker,tag=arnis.car,tag=!arnis.car.home,tag=!arnis.car.race,distance=..168]
 execute if score #near arnis.car >= #near_cap arnis.car run return 0
 execute store result score #px arnis.car run data get entity @s Pos[0]
 execute store result score #pz arnis.car run data get entity @s Pos[2]
