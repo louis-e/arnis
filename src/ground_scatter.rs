@@ -336,7 +336,9 @@ pub fn scatter_region(
                 continue;
             }
             let offsets = rotated_offsets(schem, rot);
-            if !offsets.iter().all(|&(dx, _, dz)| inside(ax + dx, az + dz)) {
+            if !offsets.iter().all(|&(dx, _, dz)| {
+                inside(ax + dx, az + dz) && !editor.in_raceway_runoff(ax + dx, az + dz)
+            }) {
                 continue;
             }
 

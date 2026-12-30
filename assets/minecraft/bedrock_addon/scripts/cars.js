@@ -17,6 +17,11 @@ const SPEED_MAX = 255;
 const DRIVE_REACH = 96;
 /** A car placed at the start appears once a player comes this close. */
 const PLACE_REACH = 104;
+// Lots can dwarf the traffic network. Only visit nearby cells and spread
+// the cost of bringing in a dense garage across multiple steps.
+const BAY_REACH = 48;
+const BAY_CELL = 64;
+const BAY_BATCH = 12;
 /** Standing this many steps with nothing to wait for is stuck. */
 const STUCK = 600;
 /** A new car starts no closer to a player than this, and this far from other cars. */
@@ -63,6 +68,8 @@ export class Cars {
     this.cars = new Map();
     this.grid = new Map();
     this.placed = new Bits("arnis:cars_placed", this.start.length);
+    this.parking = data.parking ?? {};
+    this.bayBits = new Map();
     this.steps = 0;
   }
 
@@ -109,6 +116,7 @@ export class Cars {
   step(players) {
     this.steps++;
     this.gather(players);
+    if (this.steps % 4 === 1) this.parkedBays(players);
     for (const car of [...this.cars.values()]) {
       if (!car.drives || !this.cars.has(car.id)) continue;
       // Someone drives it, it stands parked, or it pulls over for the police.
@@ -182,12 +190,17 @@ export class Cars {
   }
 
   adopt(e) {
+    // Cars originally parked in a bay have no lane, even after driving,
+    // unloading their chunk and loading it again.
+    const bay = e.getDynamicProperty("arnis:bay") === true;
+    const parked = e.getDynamicProperty("arnis:parked") === true;
+    const driven = e.getDynamicProperty("arnis:driven") === true;
     const s = e.getDynamicProperty("arnis:s");
     const i = e.getDynamicProperty("arnis:i");
     const p = e.getDynamicProperty("arnis:p");
     const valid =
       Number.isInteger(s) && s >= 0 && s < this.raw.length && Number.isInteger(i) && typeof p === "number";
-    if (!valid || i < 0 || i >= this.lane(s).n) {
+    if (bay ? !(parked || driven) : !valid || i < 0 || i >= this.lane(s).n) {
       e.remove();
       return undefined;
     }
@@ -197,8 +210,11 @@ export class Cars {
       e,
       id: e.id,
       police,
-      driven: police || e.getDynamicProperty("arnis:driven") === true,
-      parked: !police && e.getDynamicProperty("arnis:parked") === true,
+      driven: police || driven,
+      parked: !police && parked,
+      race: bay && (e.typeId.startsWith("arnis:car_formula_") || e.typeId.startsWith("arnis:car_gt_")),
+      full: bay && e.typeId.startsWith("arnis:car_park_"),
+      home: bay && e.getDynamicProperty("arnis:home") === true,
       s,
       i,
       p,
@@ -215,8 +231,61 @@ export class Cars {
       ws: e.getProperty(SPEED) ?? 0,
       n: tieBreak(e.id),
     };
-    this.enter(car);
+    if (!bay) this.enter(car);
     return car;
+  }
+
+  /** One persistent bit per occupied bay. A driven car never leaves a copy
+   * behind in the lot. Failed spawns and unloaded chunks can be retried. */
+  parkedBays(players) {
+    for (const { location } of players) {
+      let left = BAY_BATCH;
+      const cx = Math.floor(location.x / BAY_CELL);
+      const cz = Math.floor(location.z / BAY_CELL);
+      for (let x = cx - 1; x <= cx + 1 && left; x++) {
+        for (let z = cz - 1; z <= cz + 1 && left; z++) {
+          const key = `${x}_${z}`;
+          const bays = this.parking[key];
+          if (!bays) continue;
+          let placed = this.bayBits.get(key);
+          if (!placed) {
+            placed = new Bits(`arnis:bays_${key}`, bays.length);
+            this.bayBits.set(key, placed);
+          }
+          let changed = false;
+          let complete = true;
+          for (let i = 0; i < bays.length; i++) {
+            if (placed.has(i)) continue;
+            complete = false;
+            if (!left) break;
+            const [bx, y, bz, yaw, name] = bays[i];
+            const at = { x: bx, y, z: bz };
+            if (distance(location, at) > BAY_REACH || !this.loaded(at)) continue;
+            left--;
+            let e;
+            try {
+              e = this.dim.spawnEntity(`arnis:${name}`, raised(at), { initialRotation: yaw });
+              e.setDynamicProperty("arnis:bay", true);
+              e.setDynamicProperty("arnis:home", true);
+              e.setDynamicProperty("arnis:parked", true);
+              const car = this.adopt(e);
+              this.cars.set(car.id, car);
+              this.index(car);
+              placed.add(i);
+              changed = true;
+            } catch (error) {
+              if (e?.isValid) e.remove();
+              warn("placing a parked car", error);
+            }
+          }
+          if (changed) placed.save();
+          if (complete) {
+            delete this.parking[key];
+            this.bayBits.delete(key);
+          }
+        }
+      }
+    }
   }
 
   index(car) {
@@ -529,7 +598,7 @@ export class Cars {
       const at = player.location;
       let near = 0;
       for (const car of this.cars.values()) {
-        if (distance(at, car) <= DRIVE_REACH) near++;
+        if (!car.home && !car.race && distance(at, car) <= DRIVE_REACH) near++;
       }
       for (let tries = 0; tries < RESPAWN_TRIES && near < this.rules.near; tries++) {
         const cx = Math.floor(at.x / size) + randInt(-RESPAWN_CELLS, RESPAWN_CELLS);

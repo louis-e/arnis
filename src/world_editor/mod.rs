@@ -338,6 +338,8 @@ pub struct WorldEditor<'a> {
     pub(crate) mapped_roofs: crate::element_processing::rooftops::MappedRoofs,
     /// Columns of crossings, driveways and alleys, where a kerb drops.
     walk_crossings: CoordSet,
+    /// Otherwise unclaimed ground between a pit lane and the garage wall.
+    pub(crate) pit_apron: CoordSet,
     /// The water OSM maps as areas, block for block.
     water_areas: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
     /// Mapped tree trunks, shared via Arc with the tile editors.
@@ -351,6 +353,8 @@ pub struct WorldEditor<'a> {
     playground_clutter: Option<Arc<crate::structures::playground::Clutter>>,
     /// Lift lines and terminals, kept free of trees.
     clear_corridors: Option<Arc<crate::floodfill_cache::CoordinateBitmap>>,
+    /// Mown verges of paved motor circuits, shared with the tile editors.
+    pub(crate) raceway_runoff: Option<Arc<crate::floodfill_cache::HeldColumns>>,
     /// Ski runs, shared with the tile editors.
     pistes: Option<Arc<crate::element_processing::pistes::PisteIndex>>,
     /// Mapped water the measured trees keep clear of (see `tree_keep_clear`).
@@ -479,8 +483,6 @@ pub struct WorldEditor<'a> {
     crossings: Option<Arc<crate::element_processing::level_crossings::CrossingPlan>>,
     /// Lanes and cars, placed as their roads are built.
     car_network: Option<Arc<crate::element_processing::cars::CarNetwork>>,
-    /// Parked cars are the moving cars' models rather than block cars.
-    parked_car_models: bool,
     /// Strict (non-halo) bounds of a tile editor: min_x, min_z, max_x, max_z inclusive.
     /// None for the main editor, which owns everything.
     strict_bounds: Option<(i32, i32, i32, i32)>,
@@ -533,12 +535,14 @@ impl<'a> WorldEditor<'a> {
             wall_footprints: None,
             mapped_roofs: Default::default(),
             walk_crossings: CoordSet::default(),
+            pit_apron: CoordSet::default(),
             water_areas: None,
             mapped_trunks: None,
             standing_trunks: None,
             mapped_cranes: None,
             playground_clutter: None,
             clear_corridors: None,
+            raceway_runoff: None,
             pistes: None,
             tree_keep_clear: None,
             skylights: None,
@@ -601,7 +605,6 @@ impl<'a> WorldEditor<'a> {
             traffic_signals: None,
             crossings: None,
             car_network: None,
-            parked_car_models: false,
             strict_bounds: None,
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
@@ -648,12 +651,14 @@ impl<'a> WorldEditor<'a> {
             wall_footprints: None,
             mapped_roofs: Default::default(),
             walk_crossings: CoordSet::default(),
+            pit_apron: CoordSet::default(),
             water_areas: None,
             mapped_trunks: None,
             standing_trunks: None,
             mapped_cranes: None,
             playground_clutter: None,
             clear_corridors: None,
+            raceway_runoff: None,
             pistes: None,
             tree_keep_clear: None,
             skylights: None,
@@ -716,7 +721,6 @@ impl<'a> WorldEditor<'a> {
             traffic_signals: None,
             crossings: None,
             car_network: None,
-            parked_car_models: false,
             strict_bounds: None,
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
@@ -763,12 +767,14 @@ impl<'a> WorldEditor<'a> {
             wall_footprints: None,
             mapped_roofs: Default::default(),
             walk_crossings: CoordSet::default(),
+            pit_apron: CoordSet::default(),
             water_areas: None,
             mapped_trunks: None,
             standing_trunks: None,
             mapped_cranes: None,
             playground_clutter: None,
             clear_corridors: None,
+            raceway_runoff: None,
             pistes: None,
             tree_keep_clear: None,
             skylights: None,
@@ -831,7 +837,6 @@ impl<'a> WorldEditor<'a> {
             traffic_signals: None,
             crossings: None,
             car_network: None,
-            parked_car_models: false,
             strict_bounds: None,
             frame_cells: FnvHashSet::default(),
             tree_slots: FnvHashSet::default(),
@@ -1285,6 +1290,14 @@ impl<'a> WorldEditor<'a> {
                 .stations
                 .as_ref()
                 .is_some_and(|s| s.keeps_trees_off(x, z))
+    }
+
+    /// A track and its clear verge. This keeps vegetation away without marking grass as paving.
+    #[inline]
+    pub(crate) fn in_raceway_runoff(&self, x: i32, z: i32) -> bool {
+        self.raceway_runoff
+            .as_ref()
+            .is_some_and(|m| m.contains(x, z))
     }
 
     /// Sets the ski runs (shared across the main and tile editors).
@@ -1938,16 +1951,6 @@ impl<'a> WorldEditor<'a> {
 
     pub fn car_network(&self) -> Option<Arc<crate::element_processing::cars::CarNetwork>> {
         self.car_network.clone()
-    }
-
-    /// Parks the moving cars' models rather than block cars, as on Java with moving
-    /// vehicles, where the resource pack carries them.
-    pub fn set_parked_car_models(&mut self, on: bool) {
-        self.parked_car_models = on;
-    }
-
-    pub fn parked_car_models(&self) -> bool {
-        self.parked_car_models
     }
 
     /// Detaches the signage context, so the caller can hold the only handle.

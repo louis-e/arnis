@@ -302,16 +302,19 @@ pub(crate) fn kerb_sides(
     widths_at(highway_type, tags, scale, true).1
 }
 
+fn carriageway_width(tags: &HashMap<String, String>) -> Option<f64> {
+    tags.get("width:carriageway")
+        .and_then(|w| metres(w))
+        .or_else(|| parse_width_tag_m(tags))
+}
+
 /// The half-width a road keeps where a building stands against it, or a verge: its lanes
 /// and cycle lanes, less the second lane a two-way street gets from its sidewalk, which
 /// old-town house fronts are often mapped too close to leave room for; and never less than
 /// the half of a width tagged on it.
 pub(crate) fn wall_half(highway_type: &str, tags: &HashMap<String, String>, scale: f64) -> i32 {
     let lanes = widths_at(highway_type, tags, scale, false).0.lanes;
-    let tagged = tags
-        .get("width:carriageway")
-        .and_then(|w| metres(w))
-        .or_else(|| parse_width_tag_m(tags));
+    let tagged = carriageway_width(tags);
     tagged.map_or(lanes, |w| lanes.max(fit(half_of(w), scale)))
 }
 
@@ -343,8 +346,12 @@ fn widths_at(
     } else {
         highway_type
     };
-    let width = parse_width_tag_m(tags);
     let (lanes, kerb, sides) = if let Some(half) = fixed_half(highway_type, tags) {
+        let width = if highway_type == "raceway" {
+            carriageway_width(tags)
+        } else {
+            parse_width_tag_m(tags)
+        };
         let half = width.map_or(half, half_of);
         (half, half, (half, half))
     } else {
@@ -386,10 +393,7 @@ fn widths_at(
         let driving_m = default_m.max(f64::from(lanes) * lane_m).max(street_m);
         let cycle_m = cycle_lanes_m(tags);
         let traffic_m = driving_m + cycle_m;
-        let tagged = tags
-            .get("width:carriageway")
-            .and_then(|w| metres(w))
-            .or(width);
+        let tagged = carriageway_width(tags);
         let kerb_m = match tagged {
             Some(w) if parked_m > 0.0 => (w + bays_m).max(lane_m + parked_m),
             Some(w) => w,

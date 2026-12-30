@@ -134,6 +134,11 @@ fn leisure_area(
         // Smaller areas come first, so a pitch's grass is down before the ground round it.
         let turf = leisure_type == "pitch" && block_type == GRASS_BLOCK;
         let repaves = block_type != GRASS_BLOCK;
+        // A sports centre can outline a whole circuit. Its default lawn
+        // should yield to the strip between a pit lane and its garage.
+        let spare_apron = leisure_type == "sports_centre"
+            && !element.tags.contains_key("surface")
+            && !editor.pit_apron.is_empty();
 
         // Process leisure area nodes
         for node in &element.nodes {
@@ -142,7 +147,10 @@ fn leisure_area(
                 let bresenham_points: Vec<(i32, i32, i32)> =
                     bresenham_line(prev.0, 0, prev.1, node.x, 0, node.z);
                 for (bx, _, bz) in bresenham_points {
-                    if edge_in_hole(holes, bx, bz) || repaves && editor.is_turf(bx, bz) {
+                    if edge_in_hole(holes, bx, bz)
+                        || repaves && editor.is_turf(bx, bz)
+                        || spare_apron && editor.pit_apron.contains(&(bx, bz))
+                    {
                         continue;
                     }
                     // On a mapped road or path the edge goes only over grass, so a path it runs
@@ -180,7 +188,7 @@ fn leisure_area(
             let mut rng = element_rng(element.id);
 
             for &(x, z) in filled_area.iter() {
-                if in_hole(holes, x, z) {
+                if in_hole(holes, x, z) || spare_apron && editor.pit_apron.contains(&(x, z)) {
                     continue;
                 }
                 if leisure_type == "schoolyard" && editor.nested_area_owns(x, z) {

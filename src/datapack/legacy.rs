@@ -22,6 +22,9 @@ const NEEDS_1_21_2: &[&str] = &[
     "data/arnis/tags/block/car_",
 ];
 const CALLED: &[&str] = &[
+    "data/arnis/function/cars/wheel/face.mcfunction",
+    "data/arnis/function/cars/wheel/open.mcfunction",
+    "data/arnis/function/cars/wheel/parking.mcfunction",
     "data/arnis/function/cars/wheel/tick.mcfunction",
     "data/arnis/function/cars/wheel/load.mcfunction",
     "data/arnis/function/trains/flight/load.mcfunction",

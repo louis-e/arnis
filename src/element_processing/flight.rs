@@ -44,9 +44,14 @@ pub(super) fn write_plane(
     let h = frame.handling();
     let (steps, distance) = step(frame, size);
     let (seats, eye) = frame.seats_m();
+    // Keep the low probe above the runway on the last 6.5 degrees of the
+    // approach. On the ground the cockpit can reach a one-block rise before
+    // the main wheels do, particularly on the light plane and business jet.
+    let foot = (eye * size - 1.0).max(0.4);
+    let taxi = foot.max(1.05);
     let _ = writeln!(
         network,
-        "data modify storage arnis:flight p{c} set value {{c:{c},d:\"{door}\"{model},takeoff:{},stall:{},glide:{},max:{},gas:{},brake:{},turn:{},steps:{steps},distance:{distance:.10}d,scale:{},seat:{:.3}d,eye:{:.3}d,foot:{:.3}d,flare:{:.3}d,tail:{:.3}d,wing:{:.3}d,clearance:{}}}",
+        "data modify storage arnis:flight p{c} set value {{c:{c},d:\"{door}\"{model},takeoff:{},stall:{},glide:{},max:{},gas:{},brake:{},turn:{},steps:{steps},distance:{distance:.10}d,scale:{},seat:{:.3}d,eye:{:.3}d,foot:{foot:.3}d,taxi:{taxi:.3}d,flare:{:.3}d,tail:{:.3}d,wing:{:.3}d,clearance:{}}}",
         (h.takeoff_mps * 100.0).round() as i32,
         (h.takeoff_mps * 75.0).round() as i32,
         (h.takeoff_mps * 50.0).round() as i32,
@@ -57,9 +62,6 @@ pub(super) fn write_plane(
         (size * 1000.0).round() as i32,
         f64::from(seats[0]) * size,
         (eye * size).max(1.62),
-        // A small-scale regional's seat is almost on the runway. Keep the low
-        // probe above it during the last 6.5 degrees of the approach.
-        (eye * size - 1.0).max(0.4),
         (f64::from(seats[0]) * size * 0.25).max(6.0),
         -frame.reach_m().1 * size * 0.9,
         frame.size_m().1 * size * 0.40,
@@ -112,6 +114,38 @@ pub(super) fn install(
 mod tests {
     use super::*;
     use crate::element_processing::plane_bodies::ALL;
+
+    #[test]
+    fn the_cockpit_clears_a_step_before_the_wheels_but_still_checks_low_in_flight() {
+        let clear = include_str!(
+            "../../assets/minecraft/datapack_extras/data/arnis/function/trains/flight/clear.mcfunction"
+        );
+        assert!(clear.contains("if score #ground arnis.train matches 1 positioned ^ ^$(taxi)"));
+        assert!(clear.contains("unless score #ground arnis.train matches 1 positioned ^ ^$(foot)"));
+        for frame in ALL {
+            for size in [0.4, 1.0, 3.0] {
+                let mut network = String::new();
+                write_plane(&mut network, 0, frame, "test", "", size);
+                let height = |key: &str| {
+                    network
+                        .split_once(key)
+                        .unwrap()
+                        .1
+                        .split_once('d')
+                        .unwrap()
+                        .0
+                        .parse::<f64>()
+                        .unwrap()
+                };
+                let foot = height(",foot:");
+                let taxi = height(",taxi:");
+                assert!(height(",seat:") > 0.0);
+                assert!(taxi > 1.0 && taxi < height(",eye:"));
+                assert_eq!(taxi, foot.max(1.05));
+                assert!((foot - (frame.seats_m().1 * size - 1.0).max(0.4)).abs() < 0.001);
+            }
+        }
+    }
 
     #[test]
     fn every_plane_can_rotate_and_stop_with_room_to_spare() {

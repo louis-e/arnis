@@ -494,18 +494,23 @@ impl SparseCells {
     /// Sets every cell of the square of half-side `r` round (x, z), a row at a time.
     pub(crate) fn set_square(&mut self, x: i32, z: i32, r: i32) {
         for zz in z - r..=z + r {
-            let mut x0 = x - r;
-            while x0 <= x + r {
-                // The run of the row inside one 16-cell block.
-                let x1 = (x + r).min(x0 | 15);
-                let row = ((zz & 15) << 4) as usize;
-                let (lo, hi) = (row + (x0 & 15) as usize, row + (x1 & 15) as usize);
-                let block = self.blocks.entry((x0 >> 4, zz >> 4)).or_insert([0; 4]);
-                for bit in lo..=hi {
-                    block[bit >> 6] |= 1 << (bit & 63);
-                }
-                x0 = x1 + 1;
+            self.set_row(x, zz, r);
+        }
+    }
+
+    /// Sets one horizontal row of half-width `r` centred on (x, z).
+    pub(crate) fn set_row(&mut self, x: i32, z: i32, r: i32) {
+        let mut x0 = x - r;
+        while x0 <= x + r {
+            // The run of the row inside one 16-cell block.
+            let x1 = (x + r).min(x0 | 15);
+            let row = ((z & 15) << 4) as usize;
+            let (lo, hi) = (row + (x0 & 15) as usize, row + (x1 & 15) as usize);
+            let block = self.blocks.entry((x0 >> 4, z >> 4)).or_insert([0; 4]);
+            for bit in lo..=hi {
+                block[bit >> 6] |= 1 << (bit & 63);
             }
+            x0 = x1 + 1;
         }
     }
 

@@ -1930,6 +1930,9 @@ pub fn generate_world_with_options(
     editor.set_playground_clutter(Arc::clone(&playground_clutter));
     let clear_corridors = Arc::new(aerialways::clear_corridors(&elements, &xzbbox));
     editor.set_clear_corridors(Arc::clone(&clear_corridors));
+    let runoff =
+        crate::ground_generation::raceway_runoff(&elements, &clip_bbox, args.scale).map(Arc::new);
+    editor.raceway_runoff = runoff.clone();
     // Ski runs, planned whole so their snow, aisles and poles agree across the tiles.
     let piste_index = {
         let height = |x: i32, z: i32| editor.get_ground_level(x, z);
@@ -2340,16 +2343,10 @@ pub fn generate_world_with_options(
         editor.set_walk_probe(Arc::clone(probe));
     }
     extras.pedestrians = walk_network.is_some();
-    // Java places the cars as the roads are built; Bedrock's add-on brings them in itself.
-    let placed_cars = car_network
-        .clone()
-        .filter(|_| world_format == WorldFormat::JavaAnvil);
-    if let Some(cars) = &placed_cars {
+    // A tile either writes Java displays or records the occupied bays for the Bedrock add-on.
+    if let Some(cars) = &car_network {
         editor.set_car_network(Arc::clone(cars));
     }
-    // With moving vehicles on Java, parked cars are the same models as the moving ones.
-    let parked_car_models = extras.cars && world_format == WorldFormat::JavaAnvil;
-    editor.set_parked_car_models(parked_car_models);
     // Boats float on the water as it was built, so it is read back along their routes.
     let ship_plan = extras
         .cars
@@ -2452,7 +2449,7 @@ pub fn generate_world_with_options(
             extras.police,
         );
         looks.extend(ship_plan.iter().flat_map(|plan| plan.possible_looks()));
-        let parked = parked_looks(parked_car_models);
+        let parked = parked_looks(car_network.as_deref());
         // Numbered before any display is written, so a world gets the same numbers each run.
         if !java_version.item_models() {
             crate::java_version::set_model_numbers(Some(crate::java_version::ModelNumbers::new(
@@ -2874,6 +2871,7 @@ pub fn generate_world_with_options(
             tile_editor.set_mapped_cranes(Arc::clone(&mapped_cranes));
             tile_editor.set_playground_clutter(Arc::clone(&playground_clutter));
             tile_editor.set_clear_corridors(Arc::clone(&clear_corridors));
+            tile_editor.raceway_runoff = runoff.clone();
             tile_editor.set_pistes(Arc::clone(&piste_index));
             if !ground_skylights.is_empty() {
                 tile_editor.set_skylights(Arc::clone(&ground_skylights));
@@ -2897,10 +2895,9 @@ pub fn generate_world_with_options(
             if let Some(plan) = &crossings {
                 tile_editor.set_crossings(Arc::clone(plan));
             }
-            if let Some(cars) = &placed_cars {
+            if let Some(cars) = &car_network {
                 tile_editor.set_car_network(Arc::clone(cars));
             }
-            tile_editor.set_parked_car_models(parked_car_models);
             if let Some(heights) = &rail_heights {
                 tile_editor.set_rail_heights(Arc::clone(heights));
             }
@@ -4004,7 +4001,7 @@ pub fn generate_world_with_options(
                 crossings.as_deref(),
                 extras.police,
             ),
-            &parked_looks(parked_car_models),
+            &parked_looks(car_network.as_deref()),
         );
         if extras.police {
             vehicle_pack.extend(crate::element_processing::police::sound_files());
@@ -4179,12 +4176,10 @@ fn pack_looks(
 }
 
 /// Every look a parked car can have, when parked cars are models.
-fn parked_looks(models: bool) -> Vec<crate::vehicle_models::Look> {
-    if models {
-        crate::element_processing::cars::parked_looks()
-    } else {
-        Vec::new()
-    }
+fn parked_looks(
+    net: Option<&crate::element_processing::cars::CarNetwork>,
+) -> Vec<crate::vehicle_models::Look> {
+    net.map_or_else(Vec::new, |cars| cars.parked_looks())
 }
 
 /// Puts the boats on the routes whose water turned out to carry them.

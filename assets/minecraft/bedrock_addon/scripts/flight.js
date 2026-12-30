@@ -172,17 +172,28 @@ export class Flight {
     const d = distance(from, to);
     if (d < 0.001) return false;
     const dir = { x: (to.x - from.x) / d, y: (to.y - from.y) / d, z: (to.z - from.z) / d };
-    const hits = (p, h, reach = d) =>
-      this.dim.getBlockFromRay({ x: p.x, y: p.y + h, z: p.z }, dir, { maxDistance: reach });
+    const hits = (p, h, reach = d, direction = dir) =>
+      this.dim.getBlockFromRay({ x: p.x, y: p.y + h, z: p.z }, direction, { maxDistance: reach });
     // Limit outlying probes to the chunks around the player on very large airliners.
     const tip = Math.min(24, frame.wing * 0.85);
     const nose = Math.min(24, speed < 0 ? frame.tail : frame.nose);
     const body = Math.max(1.1, frame.seat * 0.5);
-    // At 3:1 the largest jets' bellies clear a two-block wall. Their landing gear
-    // cannot. Check the runway too, allowing the same one-block step as the wheels.
-    return (f.ground && hits(from, 1.05)) ||
-      hits(from, frame.seat) || hits(from, frame.seat + 1.6) ||
-      hits(from, body, dir.y < 0 ? d : d + nose) ||
+    // At 3:1 a jet's belly clears a wall its gear cannot. On an uphill step
+    // keep the gear sweep level and check ahead of the nose at the new height.
+    // Extending the steep step vector by the length of the nose hits hangar roofs.
+    const step = f.ground && f.pitch === 0 && dir.y > 0;
+    if (step) {
+      if (to.y - from.y > 1.001) return true;
+      const run = Math.hypot(to.x - from.x, to.z - from.z);
+      if (run > 0) {
+        const level = { x: (to.x - from.x) / run, y: 0, z: (to.z - from.z) / run };
+        if (hits(from, 1.05, run, level) || hits(to, body, nose, level)) return true;
+      }
+    } else if (f.ground && hits(from, 1.05)) return true;
+    // The light plane's seat can be below one block on small-scale maps.
+    const seat = f.ground ? Math.max(1.05, frame.seat) : frame.seat;
+    return hits(from, seat) || hits(from, frame.seat + 1.6) ||
+      hits(from, body, dir.y < 0 || step ? d : d + nose) ||
       hits(ahead(from, yaw - 90, tip), body) || hits(ahead(from, yaw + 90, tip), body);
   }
 

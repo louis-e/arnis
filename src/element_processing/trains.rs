@@ -18,7 +18,7 @@ use crate::element_processing::ship_bodies::Vessel;
 use crate::element_processing::train_bodies::{self, Coach, Livery};
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 use crate::vehicle_models::{self, Look};
-use fnv::FnvHashMap;
+use fnv::{FnvHashMap, FnvHashSet};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -36,6 +36,12 @@ pub(crate) const LAYOVER_S: f64 = 25.0;
 /// Most trains and carriages a world gets, whatever its rail network.
 const MAX_TRAINS: usize = 160;
 const MAX_CARRIAGES: usize = 1400;
+/// Yard work is secondary to scheduled trains. One engine can serve many
+/// parallel sidings; don't fill every track in a marshalling yard.
+const MAX_SHUNTERS: usize = 12;
+const SHUNT_MIN_M: f64 = 70.0;
+const SHUNT_REACH_M: f64 = 320.0;
+const SHUNT_SPACING_M: f64 = 60.0;
 /// Most boats on top, each as much work a step as a train.
 const MAX_BOATS: usize = 60;
 /// Most route points the pack holds, about 45 bytes each in its storage.
@@ -72,6 +78,9 @@ pub(crate) enum Mode {
     Metro,
     SBahn,
     Rail,
+    PassengerRail,
+    Freight,
+    Shunt,
     Water(Vessel),
     /// An airfield's paths; `aircraft.rs` lays them out and times what flies them.
     Air,
@@ -81,6 +90,7 @@ impl Mode {
     fn of(way: &ProcessedWay) -> Option<Self> {
         let tags = &way.tags;
         let get = |k: &str| tags.get(k).map(String::as_str);
+        let track = get("railway")?;
         // Rendered as something else first, so no rails are laid there.
         if [
             "building", "highway", "landuse", "natural", "amenity", "leisure", "barrier",
@@ -89,21 +99,56 @@ impl Mode {
         .iter()
         .any(|k| tags.contains_key(*k))
             || get("area") == Some("yes")
-            || get("disused") == Some("yes")
-            || matches!(
-                get("service"),
-                Some("yard" | "siding" | "spur" | "crossover")
-            )
-            || matches!(get("usage"), Some("industrial" | "military" | "test"))
+            || matches!(get("usage"), Some("military" | "test"))
+            || matches!(get("service"), Some("crossover" | "maintenance" | "depot"))
+            || ["disused", "abandoned", "construction", "proposed", "razed"]
+                .iter()
+                .any(|k| matches!(get(k), Some("yes" | "rail")))
         {
             return None;
         }
-        match get("railway")? {
+        let traffic = get("railway:traffic_mode");
+        let passenger = traffic == Some("passenger")
+            || matches!(get("usage"), Some("tourism" | "passenger"))
+            || get("highspeed") == Some("yes")
+            || get("freight") == Some("no")
+            || get("preserved") == Some("yes");
+        let industrial = get("usage") == Some("industrial");
+        let freight = traffic == Some("freight") || industrial || get("usage") == Some("freight");
+        // A passing siding or a passenger depot is not evidence of freight.
+        // Spurs serve individual customers; crossovers only connect lines.
+        if let Some(service @ ("yard" | "spur" | "siding")) = get("service") {
+            return (track == "rail" && !passenger && (service != "siding" || freight))
+                .then_some(Self::Shunt);
+        }
+        match track {
+            "rail" if passenger => Some(Self::PassengerRail),
+            "rail" if freight => Some(Self::Freight),
+            _ if industrial => None,
             "tram" => Some(Self::Tram),
             "subway" => Some(Self::Metro),
             "light_rail" => Some(Self::SBahn),
-            "rail" | "narrow_gauge" | "preserved" => Some(Self::Rail),
+            "rail" => Some(Self::Rail),
+            "narrow_gauge" | "preserved" => Some(Self::PassengerRail),
             _ => None,
+        }
+    }
+
+    /// A tag can cover only part of a line. Carry it across unlabelled
+    /// stretches, but never run a freight train onto passenger-only rails.
+    fn joins(self, next: Self) -> bool {
+        self == next
+            || matches!(
+                (self, next),
+                (Self::Rail, Self::PassengerRail | Self::Freight)
+                    | (Self::PassengerRail | Self::Freight, Self::Rail)
+            )
+    }
+
+    fn track(self) -> Self {
+        match self {
+            Self::PassengerRail | Self::Freight | Self::Shunt => Self::Rail,
+            _ => self,
         }
     }
 
@@ -113,7 +158,9 @@ impl Mode {
             Self::Tram => 45.0,
             Self::Metro => 65.0,
             Self::SBahn => 80.0,
-            Self::Rail => 110.0,
+            Self::Rail | Self::PassengerRail => 110.0,
+            Self::Freight => 85.0,
+            Self::Shunt => 18.0,
             Self::Water(v) => v.cruise_kmh(),
             Self::Air => 0.0,
         }
@@ -125,7 +172,9 @@ impl Mode {
             Self::Tram => (1.1, 1.2, 1.0),
             Self::Metro => (1.0, 1.0, 0.8),
             Self::SBahn => (0.9, 0.9, 0.7),
-            Self::Rail => (0.6, 0.7, 0.6),
+            Self::Rail | Self::PassengerRail => (0.6, 0.7, 0.6),
+            Self::Freight => (0.32, 0.5, 0.45),
+            Self::Shunt => (0.5, 0.65, 0.5),
             Self::Water(v) => v.accel(),
             Self::Air => (0.0, 0.0, 0.0),
         }
@@ -137,7 +186,8 @@ impl Mode {
             Self::Tram => (14.0, 30.0),
             Self::Metro => (18.0, 30.0),
             Self::SBahn => (22.0, 40.0),
-            Self::Rail => (35.0, 60.0),
+            Self::Rail | Self::PassengerRail | Self::Freight => (35.0, 60.0),
+            Self::Shunt => (0.0, 12.0),
             Self::Water(v) => v.dwell_s(),
             Self::Air => (0.0, 0.0),
         }
@@ -149,7 +199,8 @@ impl Mode {
             Self::Tram => 150.0,
             Self::Metro => 150.0,
             Self::SBahn => 200.0,
-            Self::Rail => 330.0,
+            Self::Rail | Self::PassengerRail => 330.0,
+            Self::Freight | Self::Shunt => 480.0,
             Self::Water(_) | Self::Air => 600.0,
         }
     }
@@ -159,8 +210,11 @@ impl Mode {
         match stop {
             StopKind::Tram => self == Self::Tram,
             StopKind::Metro => self == Self::Metro,
-            StopKind::Train => matches!(self, Self::SBahn | Self::Rail),
-            StopKind::Any => matches!(self, Self::Metro | Self::SBahn | Self::Rail),
+            StopKind::Train => matches!(self, Self::SBahn | Self::Rail | Self::PassengerRail),
+            StopKind::Any => matches!(
+                self,
+                Self::Metro | Self::SBahn | Self::Rail | Self::PassengerRail
+            ),
             StopKind::Ferry => matches!(self, Self::Water(_)),
         }
     }
@@ -343,10 +397,16 @@ pub(crate) fn step_speed(kmh: f64, scale: f64) -> f64 {
 /// `maxspeed` in km/h, from a number or a number in mph.
 fn parse_kmh(raw: &str) -> Option<f64> {
     let v = raw.trim().to_ascii_lowercase();
-    if let Some(mph) = v.strip_suffix("mph") {
-        return mph.trim().parse::<f64>().ok().map(|m| m * 1.609);
-    }
-    v.parse::<f64>().ok().filter(|&k| k > 0.0)
+    let kmh = if let Some(mph) = v.strip_suffix("mph") {
+        mph.trim().parse::<f64>().ok()? * 1.609
+    } else {
+        v.strip_suffix("km/h")
+            .unwrap_or(&v)
+            .trim()
+            .parse::<f64>()
+            .ok()?
+    };
+    (kmh.is_finite() && kmh > 0.0).then_some(kmh)
 }
 
 impl TrainNetwork {
@@ -358,36 +418,51 @@ impl TrainNetwork {
         laid: &dyn Fn(&ProcessedWay) -> bool,
     ) -> Self {
         let size = scale.clamp(0.4, 3.0);
-        let pieces = pieces(elements, world, laid);
+        let [pieces, yards] = pieces(elements, world, laid);
         let mut routes = routes(&pieces, world, scale);
         let features = stop_features(elements);
         for route in &mut routes {
-            route.stops = stops_on(route, &features, scale);
+            if route.mode != Mode::Freight {
+                route.stops = stops_on(route, &features, scale);
+            }
         }
         keep_right(&mut routes, scale);
-
         let mut services = Vec::new();
         let (mut trains, mut carriages, mut points) = (0usize, 0usize, 0usize);
-        for (r, route) in routes.iter().enumerate() {
-            if trains >= MAX_TRAINS || carriages >= MAX_CARRIAGES {
-                break;
+        // Schedule the lines first. Only plan yard work if there's room
+        // for an engine, a wagon and the shortest working length of track.
+        let mut schedule = |start: usize, candidates: &[Route]| {
+            for (r, route) in (start..).zip(candidates) {
+                if trains >= MAX_TRAINS || carriages >= MAX_CARRIAGES {
+                    break;
+                }
+                if points + route.points.len() > MAX_POINTS {
+                    continue;
+                }
+                let Some(mut service) = service_for(r, route, scale, size) else {
+                    continue;
+                };
+                let room =
+                    (MAX_TRAINS - trains).min((MAX_CARRIAGES - carriages) / service.coaches.len());
+                service.trains.truncate(room);
+                if service.trains.is_empty() {
+                    continue;
+                }
+                trains += service.trains.len();
+                carriages += service.trains.len() * service.coaches.len();
+                points += route.points.len();
+                services.push(service);
             }
-            if points + route.points.len() > MAX_POINTS {
-                continue;
-            }
-            let Some(mut service) = service_for(r, route, scale, size) else {
-                continue;
-            };
-            let room =
-                (MAX_TRAINS - trains).min((MAX_CARRIAGES - carriages) / service.coaches.len());
-            service.trains.truncate(room);
-            if service.trains.is_empty() {
-                continue;
-            }
-            trains += service.trains.len();
-            carriages += service.trains.len() * service.coaches.len();
-            points += route.points.len();
-            services.push(service);
+            trains < MAX_TRAINS
+                && carriages + 2 <= MAX_CARRIAGES
+                && points + (SHUNT_MIN_M * size).ceil() as usize <= MAX_POINTS
+        };
+        let room_for_yard = schedule(0, &routes);
+        if room_for_yard && !yards.is_empty() {
+            let candidates = self::routes(&yards, world, scale);
+            let shunts = shunting(candidates, &routes, size);
+            schedule(routes.len(), &shunts);
+            routes.extend(shunts);
         }
         Self {
             size,
@@ -507,7 +582,7 @@ impl TrainNetwork {
                     service: s,
                     at: i as f64,
                     dir: unit(b.0 - a.0, b.1 - a.1).unwrap_or((1.0, 0.0)),
-                    mode: route.mode,
+                    mode: route.mode.track(),
                 });
             }
         }
@@ -1021,7 +1096,7 @@ fn pieces(
     elements: &[ProcessedElement],
     world: &XZBBox,
     laid: &dyn Fn(&ProcessedWay) -> bool,
-) -> Vec<Piece> {
+) -> [Vec<Piece>; 2] {
     let found: Vec<(&ProcessedWay, Mode)> = elements
         .iter()
         .filter_map(|e| match e {
@@ -1033,15 +1108,19 @@ fn pieces(
         .collect();
     let found = crate::clipping::cut_ways_to_outline(found, world);
     let ways: Vec<(&ProcessedWay, Mode)> = found.iter().map(|(w, m)| (w.as_ref(), *m)).collect();
-    let mut uses: FnvHashMap<u64, usize> = FnvHashMap::default();
-    for (way, _) in &ways {
+    let mut uses: FnvHashMap<u64, [u32; 2]> = FnvHashMap::default();
+    for (way, mode) in &ways {
         for n in &way.nodes {
-            *uses.entry(n.id).or_default() += 1;
+            uses.entry(n.id).or_default()[usize::from(*mode == Mode::Shunt)] += 1;
         }
     }
-    let mut out = Vec::new();
+    let mut out = [Vec::new(), Vec::new()];
     for (way, mode) in ways {
-        let maxspeed = way.tags.get("maxspeed").and_then(|m| parse_kmh(m));
+        let group = usize::from(mode == Mode::Shunt);
+        let mut maxspeed = way.tags.get("maxspeed").and_then(|m| parse_kmh(m));
+        if mode == Mode::Freight && way.tags.get("usage").is_some_and(|s| s == "industrial") {
+            maxspeed.get_or_insert(40.0);
+        }
         let mut nodes: Vec<(u64, f64, f64)> = Vec::new();
         for (k, n) in way.nodes.iter().enumerate() {
             if nodes.last().is_some_and(|l| l.0 == n.id) {
@@ -1049,8 +1128,8 @@ fn pieces(
             }
             nodes.push((n.id, n.x as f64 + 0.5, n.z as f64 + 0.5));
             let inner = k > 0 && k + 1 < way.nodes.len();
-            if inner && uses[&n.id] > 1 && nodes.len() >= 2 {
-                out.push(Piece {
+            if inner && uses[&n.id][group] > 1 && nodes.len() >= 2 {
+                out[group].push(Piece {
                     way: way.id,
                     mode,
                     maxspeed,
@@ -1060,7 +1139,7 @@ fn pieces(
             }
         }
         if nodes.len() >= 2 {
-            out.push(Piece {
+            out[group].push(Piece {
                 way: way.id,
                 mode,
                 maxspeed,
@@ -1110,7 +1189,7 @@ fn extend(
     used: &mut [bool],
     mut node: u64,
     mut inc: (f64, f64),
-    mode: Mode,
+    mode: &mut Mode,
 ) -> Vec<Step> {
     let mut out = Vec::new();
     loop {
@@ -1118,7 +1197,7 @@ fn extend(
             .get(&node)
             .into_iter()
             .flatten()
-            .filter(|&&(q, _)| !used[q] && pieces[q].mode == mode)
+            .filter(|&&(q, _)| !used[q] && mode.joins(pieces[q].mode))
             .filter_map(|&(q, starts_here)| {
                 let out = heading_out(&pieces[q], !starts_here)?;
                 let turn = angle_deg(inc, out);
@@ -1129,6 +1208,9 @@ fn extend(
             break;
         };
         used[q] = true;
+        if *mode == Mode::Rail {
+            *mode = pieces[q].mode;
+        }
         out.push((q, forward));
         (node, inc) = arrival(pieces, (q, forward));
     }
@@ -1169,7 +1251,7 @@ fn routes(pieces: &[Piece], world: &XZBBox, scale: f64) -> Vec<Route> {
     };
 
     let mut used = vec![false; pieces.len()];
-    let mut runs: Vec<Vec<Step>> = Vec::new();
+    let mut runs = Vec::new();
     // Lines are followed in from where they leave the area, then from their buffers.
     let mut starts: Vec<(bool, u64)> = at
         .iter()
@@ -1185,8 +1267,9 @@ fn routes(pieces: &[Piece], world: &XZBBox, scale: f64) -> Vec<Route> {
         used[p] = true;
         let mut run = vec![(p, forward)];
         let (end, inc) = arrival(pieces, (p, forward));
-        run.extend(extend(pieces, &at, &mut used, end, inc, pieces[p].mode));
-        runs.push(run);
+        let mut mode = pieces[p].mode;
+        run.extend(extend(pieces, &at, &mut used, end, inc, &mut mode));
+        runs.push((run, mode));
     }
     // What is left closes on itself or runs between junctions: follow it both ways.
     let mut rest: Vec<usize> = (0..pieces.len()).filter(|&p| !used[p]).collect();
@@ -1196,19 +1279,19 @@ fn routes(pieces: &[Piece], world: &XZBBox, scale: f64) -> Vec<Route> {
             continue;
         }
         used[p] = true;
-        let mode = pieces[p].mode;
+        let mut mode = pieces[p].mode;
         let (end, inc) = arrival(pieces, (p, true));
-        let ahead = extend(pieces, &at, &mut used, end, inc, mode);
+        let ahead = extend(pieces, &at, &mut used, end, inc, &mut mode);
         let (start, back) = arrival(pieces, (p, false));
-        let behind = extend(pieces, &at, &mut used, start, back, mode);
+        let behind = extend(pieces, &at, &mut used, start, back, &mut mode);
         let mut run: Vec<Step> = behind.into_iter().rev().map(|(q, f)| (q, !f)).collect();
         run.push((p, true));
         run.extend(ahead);
-        runs.push(run);
+        runs.push((run, mode));
     }
 
     runs.into_iter()
-        .filter_map(|run| lay_out(pieces, &run, &end_of, scale))
+        .filter_map(|(run, mode)| lay_out(pieces, &run, mode, &end_of, scale))
         .collect()
 }
 
@@ -1216,10 +1299,10 @@ fn routes(pieces: &[Piece], world: &XZBBox, scale: f64) -> Vec<Route> {
 fn lay_out(
     pieces: &[Piece],
     run: &[Step],
+    mode: Mode,
     end_of: &impl Fn(u64) -> End,
     scale: f64,
 ) -> Option<Route> {
-    let mode = pieces[run[0].0].mode;
     let mut line: Vec<(f64, f64, u64)> = Vec::new();
     let mut limits: Vec<Option<f64>> = Vec::new();
     for &(p, forward) in run {
@@ -1576,7 +1659,7 @@ fn keep_right(routes: &mut [Route], scale: f64) {
                 for dx in -1..=1 {
                     for dz in -1..=1 {
                         for &(b, j) in grid.get(&(cx + dx, cz + dz)).into_iter().flatten() {
-                            if b == a || routes[b].mode != route.mode {
+                            if b == a || routes[b].mode.track() != route.mode.track() {
                                 continue;
                             }
                             let q = routes[b].points[j];
@@ -1629,14 +1712,110 @@ fn keep_right(routes: &mut [Route], scale: f64) {
     }
 }
 
+/// A yard engine works one clear length of track, pushing and pulling the
+/// same wagons. Stop short of the throat where the switches meet the main
+/// line, even on a turnout whose tracks take a long way to separate.
+fn shunting(mut yards: Vec<Route>, lines: &[Route], size: f64) -> Vec<Route> {
+    const CELL: f64 = 32.0;
+    let min_points = (SHUNT_MIN_M * size).ceil() as usize;
+    let max_points = (SHUNT_REACH_M * size).round() as usize;
+    // A balloon loop is for through movements; no reason to reverse on it.
+    yards.retain(|route| route.shape != Shape::Loop && route.points.len() >= min_points);
+    if yards.is_empty() {
+        return yards;
+    }
+    let clearance = (3.6 * size).max(2.0);
+    let cell =
+        |(x, z): (f64, f64), width: f64| ((x / width).floor() as i32, (z / width).floor() as i32);
+    let neighbours = |(x, z): (i32, i32)| {
+        (x - 1..=x + 1).flat_map(move |i| (z - 1..=z + 1).map(move |j| (i, j)))
+    };
+    // Index just the stretches of main line near a viable yard. A city
+    // can have hundreds of kilometres of track but only one small spur.
+    let mut tracks: FnvHashMap<_, Vec<_>> = FnvHashMap::default();
+    if !lines.is_empty() {
+        let occupied: FnvHashSet<_> = yards
+            .iter()
+            .flat_map(|r| &r.points)
+            .map(|&p| cell(p, CELL))
+            .collect();
+        for key in occupied.into_iter().flat_map(neighbours) {
+            tracks.entry(key).or_default();
+        }
+        for &p in lines.iter().flat_map(|line| &line.points) {
+            if let Some(nearby) = tracks.get_mut(&cell(p, CELL)) {
+                nearby.push(p);
+            }
+        }
+    }
+    let fouls_line = |(x, z): (f64, f64)| {
+        if tracks.is_empty() {
+            return false;
+        }
+        let (x0, z0) = cell((x - clearance, z - clearance), CELL);
+        let (x1, z1) = cell((x + clearance, z + clearance), CELL);
+        (x0..=x1).any(|i| {
+            (z0..=z1).any(|j| {
+                tracks.get(&(i, j)).is_some_and(|points| {
+                    points
+                        .iter()
+                        .any(|q| (x - q.0).powi(2) + (z - q.1).powi(2) < clearance * clearance)
+                })
+            })
+        })
+    };
+    yards.retain_mut(|route| {
+        let mut start = 0;
+        let mut best = 0..0;
+        for (i, &p) in route.points.iter().enumerate() {
+            if fouls_line(p) {
+                start = i + 1;
+            } else if i + 1 - start > best.len() {
+                best = start..i + 1;
+            }
+        }
+        if best.len() < min_points {
+            return false;
+        }
+        let count = best.len().min(max_points);
+        let first = best.start + (best.len() - count) / 2;
+        let run = first..first + count;
+        route.points = route.points[run.clone()].to_vec();
+        route.ways = route.ways[run.clone()].to_vec();
+        route.caps = route.caps[run].to_vec();
+        // Keep the entire train in the yard, even at the edge of a selection.
+        route.shape = Shape::Shuttle;
+        route.ends = [End::Buffer; 2];
+        true
+    });
+    // Work the longest usable tracks first, reserving their immediate
+    // neighbourhood so a dozen parallel sidings do not all get engines.
+    yards.sort_by_key(|r| (std::cmp::Reverse(r.points.len()), r.ways[0]));
+    let yard_cell = |p| cell(p, SHUNT_SPACING_M * size);
+    let mut busy = FnvHashSet::default();
+    let mut chosen = Vec::new();
+    for route in yards {
+        if route.points.iter().any(|&p| busy.contains(&yard_cell(p))) {
+            continue;
+        }
+        let cells: FnvHashSet<_> = route.points.iter().copied().map(yard_cell).collect();
+        busy.extend(cells.into_iter().flat_map(neighbours));
+        chosen.push(route);
+        if chosen.len() >= MAX_SHUNTERS {
+            break;
+        }
+    }
+    chosen
+}
+
 /// What runs on a route and its timetable, or None where no train fits.
 fn service_for(r: usize, route: &Route, scale: f64, size: f64) -> Option<Service> {
     let seed = route.ways[0] ^ (r as u64).wrapping_mul(0x9E37);
     let len_m = route.len() / scale;
-    let has_stops = !route.stops.is_empty();
+    let kind = route_kind(route, !route.stops.is_empty(), len_m, seed)?;
     for short in [false, true] {
-        let kind = route_kind(route, has_stops, len_m, seed)?;
-        let (coaches, liveries) = train_bodies::compose(kind, seed, short || len_m < 400.0);
+        let short = short || (route.mode != Mode::Shunt && len_m < 400.0);
+        let (coaches, liveries) = train_bodies::compose(kind, seed, short);
         let lengths: Vec<f64> = coaches
             .iter()
             .map(|c| train_bodies::length_m(*c) * size)
@@ -1662,6 +1841,10 @@ fn service_for(r: usize, route: &Route, scale: f64, size: f64) -> Option<Service
         };
         let t = timetable.len();
         let trains = match route.shape {
+            // Stagger the short reversals in a large yard.
+            Shape::Shuttle if route.mode == Mode::Shunt => {
+                vec![((hash(seed, 7) % t as u64) as usize, liveries(0))]
+            }
             Shape::Shuttle => vec![(0usize, liveries(0))],
             _ => {
                 let headway = (route.mode.headway_s() * STEPS_PER_S) as usize;
@@ -1718,9 +1901,11 @@ fn route_kind(route: &Route, has_stops: bool, len_m: f64, seed: u64) -> Option<t
         Mode::SBahn => Kind::SBahn,
         // Boats are planned in `ships.rs`, aircraft in `aircraft.rs`.
         Mode::Water(_) | Mode::Air => return None,
-        Mode::Rail => {
+        Mode::Freight => Kind::Freight,
+        Mode::Shunt => Kind::Shunt,
+        Mode::Rail | Mode::PassengerRail => {
             let roll = hash(seed, 3) % 100;
-            if has_stops {
+            if has_stops || route.mode == Mode::PassengerRail {
                 match roll {
                     0..=24 if len_m > 1500.0 => Kind::Intercity,
                     0..=59 => Kind::Regional,
@@ -1806,7 +1991,12 @@ pub(crate) fn timetable(route: &Route, body: &Body, scale: f64) -> Option<(Vec<i
                         .unwrap_or(end)
                 }
             };
-            if high - low < 10.0 {
+            let min_run = if mode == Mode::Shunt {
+                (24.0 * scale).max(10.0)
+            } else {
+                10.0
+            };
+            if high - low < min_run {
                 return None;
             }
             let profile = Profile::build(
@@ -2151,6 +2341,217 @@ mod tests {
         TrainNetwork::build(elements, 1.0, &world(), &|_| true)
     }
 
+    fn rail(id: u64, nodes: Vec<ProcessedNode>, tags: &[(&str, &str)]) -> ProcessedElement {
+        let mut element = track(id, nodes, "rail");
+        if let ProcessedElement::Way(way) = &mut element {
+            way.tags
+                .extend(tags.iter().map(|&(k, v)| (k.to_string(), v.to_string())));
+        }
+        element
+    }
+
+    #[test]
+    fn mapped_traffic_beats_the_nearest_station_and_the_random_train_choice() {
+        let elements = vec![
+            rail(
+                1,
+                line(100, (0, 1000), (1000, 1000), 10),
+                &[("railway:traffic_mode", "freight")],
+            ),
+            track(2, line(110, (1000, 1000), (2000, 1000), 10), "rail"),
+            ProcessedElement::Node(node(900, 1100, 1000, &[("railway", "station")])),
+            rail(
+                3,
+                line(200, (0, 1500), (2000, 1500), 20),
+                &[("railway:traffic_mode", "passenger")],
+            ),
+            rail(
+                4,
+                line(300, (0, 1700), (2000, 1700), 20),
+                &[("usage", "industrial")],
+            ),
+        ];
+        let net = net(&elements);
+        assert_eq!(net.services.len(), 3);
+        for service in &net.services {
+            let route = &net.routes[service.route];
+            assert!(route.stops.is_empty());
+            if route.ways.contains(&3) {
+                assert_eq!(route.mode, Mode::PassengerRail);
+                assert!(
+                    !service.coaches.contains(&Coach::Loco)
+                        || service.coaches.contains(&Coach::DeckMid)
+                );
+            } else {
+                assert_eq!(route.mode, Mode::Freight);
+                assert_eq!(service.coaches[0], Coach::Loco);
+                assert!(service.coaches.len() >= 9);
+                assert!(service.coaches[1..]
+                    .iter()
+                    .all(|c| matches!(c, Coach::Tank(_) | Coach::Boxcar(_) | Coach::Container(_))));
+                if route.ways.contains(&1) {
+                    assert!(route.ways.contains(&2), "unlabelled continuation");
+                } else {
+                    assert!(route.caps.iter().all(|&cap| cap <= step_speed(40.0, 1.0)));
+                }
+            }
+        }
+        assert!(!Mode::Freight.joins(Mode::PassengerRail));
+    }
+
+    #[test]
+    fn shunting_avoids_depots_passenger_loops_and_inactive_rails() {
+        let service = |tags: &[(&str, &str)]| {
+            let ProcessedElement::Way(way) = rail(1, vec![], tags) else {
+                unreachable!()
+            };
+            Mode::of(&way)
+        };
+        for (k, v) in [
+            ("railway", "disused"),
+            ("railway", "abandoned"),
+            ("disused", "yes"),
+            ("construction", "rail"),
+            ("freight", "no"),
+            ("railway", "tram"),
+            ("railway", "light_rail"),
+            ("railway", "subway"),
+            ("railway", "narrow_gauge"),
+            ("railway", "preserved"),
+            ("preserved", "yes"),
+            ("usage", "military"),
+            ("usage", "test"),
+            ("railway:traffic_mode", "passenger"),
+            ("service", "siding"),
+            ("service", "crossover"),
+            ("service", "depot"),
+        ] {
+            assert!(service(&[("service", "yard"), (k, v)]).is_none(), "{k}={v}");
+        }
+        assert_eq!(
+            service(&[("service", "siding"), ("usage", "industrial")]),
+            Some(Mode::Shunt)
+        );
+        assert_eq!(service(&[("service", "spur")]), Some(Mode::Shunt));
+        assert_eq!(service(&[("service", "yard")]), Some(Mode::Shunt));
+        for (k, v) in [
+            ("railway", "preserved"),
+            ("highspeed", "yes"),
+            ("usage", "tourism"),
+        ] {
+            assert_eq!(service(&[(k, v)]), Some(Mode::PassengerRail));
+        }
+    }
+
+    #[test]
+    fn short_warehouse_spurs_get_a_single_wagon_and_big_yards_stay_bounded() {
+        let spurs: Vec<_> = (0..15)
+            .map(|i| {
+                let z = 50 + i as i32 * 130;
+                rail(
+                    1 + i,
+                    line(100 + i * 2, (500, z), (572, z), 1),
+                    &[("service", "spur")],
+                )
+            })
+            .collect();
+        let net = net(&spurs);
+        assert_eq!(net.train_count(), MAX_SHUNTERS);
+        assert!(net.services.iter().all(|s| s.coaches.len() == 2));
+    }
+
+    #[test]
+    fn a_full_network_skips_the_yard_entirely() {
+        let mut lines: Vec<_> = (0..MAX_TRAINS as u64)
+            .map(|i| {
+                let z = 50 + i as i32 * 10;
+                track(i + 1, line(100 + i * 2, (500, z), (620, z), 1), "tram")
+            })
+            .collect();
+        lines.push(rail(
+            999,
+            line(2000, (200, 1900), (600, 1900), 1),
+            &[("service", "yard")],
+        ));
+        let net = net(&lines);
+        assert_eq!(net.train_count(), MAX_TRAINS);
+        assert!(net.routes.iter().all(|r| r.mode == Mode::Tram));
+    }
+
+    #[test]
+    fn a_yard_engine_works_a_clear_stretch_without_changing_the_through_train() {
+        let main = track(1, line(100, (0, 1000), (2000, 1000), 20), "rail");
+        let before = net(std::slice::from_ref(&main));
+        let elements = vec![
+            main,
+            // A shallow turnout shares node 110 with the running line.
+            rail(
+                2,
+                vec![node(110, 1000, 1000, &[]), node(210, 1300, 1010, &[])],
+                &[("service", "yard")],
+            ),
+            rail(
+                3,
+                line(300, (1000, 1013), (1160, 1013), 1),
+                &[("service", "yard")],
+            ),
+            rail(
+                4,
+                line(400, (1300, 1300), (1330, 1300), 1),
+                &[("service", "spur")],
+            ),
+        ];
+        let built = net(&elements);
+        assert_eq!(built.train_count(), 2);
+        assert_eq!(built.services[0].timetable, before.services[0].timetable);
+        assert_eq!(built.services[0].coaches, before.services[0].coaches);
+        let yard = &built.routes[built.services[1].route];
+        assert_eq!(yard.mode, Mode::Shunt);
+        assert!(yard.ways.iter().all(|&id| id == 2));
+        assert!(yard.points.iter().all(|&(_, z)| z >= 1004.0));
+        assert_eq!(
+            TrainNetwork::build(&elements, 1.0, &world(), &|w| w.id == 1).train_count(),
+            1
+        );
+    }
+
+    #[test]
+    fn shunters_push_and_pull_within_the_buffers_and_obey_the_track_speed() {
+        assert!(parse_kmh("-2 mph").is_none());
+        assert_eq!(parse_kmh("10 km/h"), Some(10.0));
+        assert_eq!(parse_kmh("1 mph"), Some(1.609));
+        let elements = vec![rail(
+            1,
+            line(100, (0, 1000), (2000, 1000), 20),
+            &[("service", "spur"), ("maxspeed", "10")],
+        )];
+        for scale in [0.4, 1.0, 3.0] {
+            let net = TrainNetwork::build(&elements, scale, &world(), &|_| true);
+            assert_eq!(net.train_count(), 1);
+            let s = &net.services[0];
+            let r = &net.routes[s.route];
+            assert_eq!(s.coaches[0], Coach::Shunter);
+            assert!((3..=4).contains(&s.coaches.len()));
+            assert_eq!(r.shape, Shape::Shuttle);
+            assert_eq!(s.period, 0);
+            let front = train_bodies::length_m(s.coaches[0]) * scale / 2.0;
+            let tail = s.offsets.last().unwrap()
+                + train_bodies::length_m(*s.coaches.last().unwrap()) * scale / 2.0;
+            let min = f64::from(*s.timetable.iter().min().unwrap()) / 1000.0;
+            let max = f64::from(*s.timetable.iter().max().unwrap()) / 1000.0;
+            assert!(
+                min >= tail + scale * END_MARGIN_M - 0.001
+                    && max + front <= r.len() - scale * END_MARGIN_M + 0.001
+            );
+            let delta = || s.timetable.windows(2).map(|w| w[1] - w[0]);
+            assert!(delta().any(|d| d < 0) && delta().any(|d| d > 0));
+            assert!(delta().filter(|&d| d == 0).count() >= 200);
+            assert!(delta().all(|d| f64::from(d.abs()) <= step_speed(10.0, scale) * 1000.0 + 1.0));
+            let occupancy = net.busy(0, r.len() / 2.0, 2.0);
+            assert!(occupancy.contains(&true) && occupancy.contains(&false));
+        }
+    }
+
     #[test]
     fn trains_stay_in_drawn_areas_and_leave_at_their_edges() {
         use crate::coordinate_system::cartesian::XZPoint;
@@ -2476,9 +2877,15 @@ mod tests {
         let elements = vec![
             track(1, line(100, (0, 1000), (2000, 1000), 20), "light_rail"),
             track(2, ring(300, (1000, 400), 200.0, 40), "tram"),
+            rail(
+                3,
+                line(400, (200, 1500), (1200, 1500), 10),
+                &[("service", "yard")],
+            ),
         ];
         let net = net(&elements);
         let (data, bodies) = net.bedrock_data(|_, _, _| Some(-61));
+        assert!(bodies.iter().any(|b| b.look.model == "train_shunter"));
         let services = data["services"].as_array().unwrap();
         let trains: usize = services
             .iter()
@@ -2544,9 +2951,17 @@ mod tests {
         let elements = vec![
             track(1, line(100, (0, 1000), (2000, 1000), 20), "light_rail"),
             track(2, ring(300, (1000, 400), 200.0, 40), "tram"),
+            rail(
+                3,
+                line(400, (200, 1500), (1200, 1500), 10),
+                &[("service", "yard")],
+            ),
         ];
         let net = net(&elements);
         let files = net.pack_functions(|_, _, _| Some(-61));
+        assert!(files
+            .iter()
+            .any(|(_, f)| f.contains("arnis:vehicle/train_shunter_")));
         let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
         assert!(paths.contains(&"data/arnis/function/trains/network.mcfunction"));
         let all = &files

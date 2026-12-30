@@ -18,6 +18,7 @@ pub enum Kind {
     DoubleDeck,
     Intercity,
     Freight,
+    Shunt,
 }
 
 /// One carriage. Cabs face +z when `front`, -z otherwise.
@@ -45,6 +46,7 @@ pub enum Coach {
     },
     DeckMid,
     Loco,
+    Shunter,
     IceCab {
         front: bool,
     },
@@ -405,6 +407,17 @@ fn spread(len: f32, spacing: f32) -> Vec<f32> {
 }
 
 pub fn doors(coach: Coach) -> Doors {
+    // The short hoods have no room to ride in. Board in the centre cab.
+    if coach == Coach::Shunter {
+        return Doors {
+            spots: vec![0.0],
+            view: vec![-4.5, 4.5],
+            eye: 3.0,
+            width: DOOR_BOX_WIDTH,
+            height: DOOR_BOX_HEIGHT,
+            deck: false,
+        };
+    }
     if let Coach::Ship { vessel, .. } = coach {
         let (spots, eye) = vessel.seats_m();
         let (len, beam) = vessel.size_m();
@@ -556,6 +569,7 @@ pub fn length_m(coach: Coach) -> f64 {
         Coach::RegioCab { .. } | Coach::RegioMid => 20.0,
         Coach::DeckCab { .. } | Coach::DeckMid => 26.8,
         Coach::Loco => 19.5,
+        Coach::Shunter => 13.0,
         Coach::IceCab { .. } => 25.8,
         Coach::IceMid => 24.8,
         Coach::Container(_) => 18.4,
@@ -631,12 +645,24 @@ pub fn compose(kind: Kind, seed: u64, short: bool) -> (Vec<Coach>, impl Fn(usize
             c.push(Coach::DeckCab { front: false });
             (c, pick(&DECKS))
         }
-        Kind::Freight => {
-            let mut c = vec![Coach::Loco];
-            for k in 0..if short { 4 } else { 10 } {
+        Kind::Freight | Kind::Shunt => {
+            // A yard engine pushes and pulls the same short cut of wagons.
+            // A through train can carry either mixed freight or a single cargo.
+            let shunt = kind == Kind::Shunt;
+            let mut c = vec![if shunt { Coach::Shunter } else { Coach::Loco }];
+            let wagons = match (shunt, short) {
+                (true, true) => 1,
+                (true, false) => 2 + roll(seed, 2) % 2,
+                (false, true) => 4,
+                (false, false) => 8 + roll(seed, 2) % 5,
+            };
+            let cargo = roll(seed, 3) % 100;
+            let mixed = shunt || roll(seed, 4).is_multiple_of(2);
+            for k in 0..wagons {
                 let r = roll(seed, 100 + k);
                 let v = (r >> 8) as u8;
-                c.push(match r % 100 {
+                let load = if mixed { r % 100 } else { cargo };
+                c.push(match load {
                     0..=44 => Coach::Container(v),
                     45..=74 => Coach::Tank(v),
                     _ => Coach::Boxcar(v),
@@ -645,7 +671,7 @@ pub fn compose(kind: Kind, seed: u64, short: bool) -> (Vec<Coach>, impl Fn(usize
             (c, pick(&LOCOS))
         }
     };
-    let freight = kind == Kind::Freight;
+    let freight = matches!(kind, Kind::Freight | Kind::Shunt);
     let livery = move |k: usize| {
         if freight {
             let mut l = LOCOS[(roll(seed, 50 + k as u64) % LOCOS.len() as u64) as usize];
@@ -673,6 +699,7 @@ pub fn key(coach: Coach, livery: Livery) -> String {
         Coach::DeckCab { front } => format!("deck_cab_{}", if front { "f" } else { "b" }),
         Coach::DeckMid => "deck_mid".to_string(),
         Coach::Loco => "loco".to_string(),
+        Coach::Shunter => "shunter".to_string(),
         Coach::IceCab { front } => format!("ice_cab_{}", if front { "f" } else { "b" }),
         Coach::IceMid => "ice_mid".to_string(),
         // Wagon colours come from the variant and the train, so both name the body, as
@@ -725,6 +752,7 @@ pub fn look(coach: Coach, l: Livery) -> Look {
         Coach::IceCab { front } => ("train_ice_cab", !front),
         Coach::IceMid => ("train_ice_mid", false),
         Coach::Loco => ("train_loco", false),
+        Coach::Shunter => ("train_shunter", false),
         // A wagon's livery is named by the colours its model shows, so wagons alike in
         // colour share a texture: the 40 foot box shows one, the two 20 foot boxes two,
         // the empty flat none.
@@ -798,7 +826,7 @@ pub fn summon_function(look: &Look, size: f64) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [Kind; 7] = [
+    const ALL: [Kind; 8] = [
         Kind::Tram,
         Kind::Metro,
         Kind::SBahn,
@@ -806,6 +834,7 @@ mod tests {
         Kind::DoubleDeck,
         Kind::Intercity,
         Kind::Freight,
+        Kind::Shunt,
     ];
 
     #[test]
@@ -886,6 +915,7 @@ mod tests {
             Coach::TramShort,
             Coach::MetroMid,
             Coach::Loco,
+            Coach::Shunter,
             Coach::IceMid,
         ];
         coaches.extend(

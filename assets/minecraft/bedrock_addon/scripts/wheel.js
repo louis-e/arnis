@@ -54,8 +54,12 @@ export class Wheel {
     this.glide = glide;
     this.rules = drive.rules;
     this.bodySpan = Math.max(...this.rules.body.map(Math.abs));
+    this.fullSpan = Math.max(...this.rules.full_body.map(Math.abs));
     this.longSpan = Math.max(...this.rules.long_body.map(Math.abs));
-    this.carReach = this.longSpan + this.rules.long_body_r + 0.1;
+    this.carReach = Math.max(
+      this.longSpan + this.rules.long_body_r,
+      this.fullSpan + this.rules.full_body_r,
+    ) + 0.1;
     this.kinds = drive.kinds;
     this.kindNames = Object.keys(drive.kinds).sort((a, b) => b.length - a.length);
     // The police chase hears of what drivers do, when it runs.
@@ -69,6 +73,7 @@ export class Wheel {
     if (car.kind) return car.kind;
     const type = car.e.typeId ?? "";
     const name = this.kindNames.find((k) => type.startsWith(`arnis:car_${k}_`));
+    car.race = name === "formula" || name === "gt";
     car.kind = this.kinds[name] ?? (this.police ? this.police.kind : this.kinds[this.kindNames[0]]);
     return car.kind;
   }
@@ -106,6 +111,14 @@ export class Wheel {
       if (!car.driven) {
         if (!this.hinted.has(p.entity.id)) {
           this.hinted.add(p.entity.id);
+          // Face the road once on entry, even when approaching from the nose.
+          if (car.parked) {
+            try {
+              p.entity.setRotation({ x: 5, y: car.yaw });
+            } catch (e) {
+              warn("facing the parked car forward", e);
+            }
+          }
           this.say(p.entity, "§7Move forward to drive, sneak to get out");
         }
         if (keys.f || keys.b) {
@@ -141,13 +154,18 @@ export class Wheel {
   /** The car leaves the traffic, at the speed it had, if nobody drives it yet. */
   take(car, player) {
     const stolen = !car.parked;
+    if (car.home) {
+      car.home = false;
+      car.e.setDynamicProperty("arnis:home", false);
+    }
+    this.kindOf(car);
     // The rest of the step it was gliding through would pull it back.
     this.glide?.pending.delete(car.id);
     car.driven = true;
     car.parked = false;
     car.yieldTicks = 0;
     // The traffic counts thousandths of a block per two-tick step.
-    car.dv = stolen ? Math.min(this.rules.top, (car.c ?? 0) / 2000) : 0;
+    car.dv = stolen ? Math.min(car.race ? this.rules.race.top : this.rules.top, (car.c ?? 0) / 2000) : 0;
     car.steer = 0;
     car.fall = 0;
     car.pitch = 0;
@@ -166,20 +184,21 @@ export class Wheel {
   driveCar(car, keys, driver, players, aim) {
     const R = this.rules;
     const kind = this.kindOf(car);
-    const top = car.police ? this.police.speeds.top : R.top;
+    const tune = car.race ? R.race : R;
+    const top = car.police ? this.police.speeds.top : tune.top;
     const k = keys ?? { f: false, b: false, l: false, r: false, hand: true };
     let v = car.dv ?? 0;
     const was = v;
     if (k.f && !k.b) {
-      if (v < 0) v = slow(v, R.brake);
-      else v = Math.min(top, v + Math.max((R.gas * (top - v)) / top, R.gas / 10));
+      if (v < 0) v = slow(v, tune.brake);
+      else v = Math.min(top, v + Math.max((tune.gas * (top - v)) / top, tune.gas / 10));
     } else if (k.b && !k.f) {
-      if (v > 0) v = slow(v, R.brake);
+      if (v > 0) v = slow(v, tune.brake);
       else v = Math.max(-R.reverse, v - R.rgas);
     } else {
       v = slow(v, (v * v * R.air) / (R.top * R.top) + R.roll);
     }
-    if (k.hand) v = slow(v, R.hand);
+    if (k.hand) v = slow(v, tune.hand);
     // The wheel: towards where it aims for the police, else by the keys.
     let s = car.steer ?? 0;
     if (aim !== undefined) {
@@ -196,7 +215,7 @@ export class Wheel {
     const av = Math.abs(v);
     let turn = 0;
     if (av > 0 && s !== 0) {
-      const grip = car.long || car.police ? R.grip : R.car_grip;
+      const grip = car.long || car.police ? R.grip : tune.car_grip;
       turn = Math.min(av / kind[3], grip / av) * DEG * s;
       if (v < 0) turn = -turn;
       if (k.hand && av >= R.slide) turn *= 1.7;
@@ -381,8 +400,8 @@ export class Wheel {
     let found;
     this.cars.any(spot, this.carReach, self, (o) => {
       if (Math.abs(o.y - spot.y) > 2) return false;
-      const r = o.long ? R.long_body_r : R.body_r;
-      const max = o.long ? this.longSpan : this.bodySpan;
+      const r = o.full ? R.full_body_r : o.long ? R.long_body_r : R.body_r;
+      const max = o.full ? this.fullSpan : o.long ? this.longSpan : this.bodySpan;
       // Its body as a capsule along its heading.
       const rad = o.yaw / DEG;
       const fx = -Math.sin(rad);
@@ -400,7 +419,8 @@ export class Wheel {
   /** Once a second: a parked car nobody has come near for a while is towed away. */
   second(players) {
     for (const car of this.cars.cars.values()) {
-      if (!car.parked) continue;
+      // A race car has no replacement in the traffic pool. Keep it where the driver left it.
+      if (!car.parked || car.home || car.race) continue;
       if (players.some((p) => distance(p.location, car) <= this.rules.tow_near)) {
         car.q = 0;
         continue;
