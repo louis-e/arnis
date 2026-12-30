@@ -233,7 +233,7 @@ fn natural_area(
 
                 let plants_here = piece_plants_at(args);
                 let woods_by_cell = woods_by_cell(args);
-                let mut shrubbery_species: Option<Block> = None;
+                let mut shrubbery = None;
                 let wild = matches!(
                     natural_type.as_str(),
                     "wood" | "scrub" | "grassland" | "heath" | "wetland"
@@ -620,21 +620,11 @@ fn natural_area(
                             }
                         }
                         "shrubbery" => {
-                            // Manicured shrubs, one species per bed
-                            let species = *shrubbery_species.get_or_insert_with(|| {
-                                let anchor = way.nodes.first().map_or((x, z), |n| (n.x, n.z));
-                                bush::shrubbery_species(editor, anchor.0, anchor.1)
+                            let bed = shrubbery.get_or_insert_with(|| {
+                                let first = filled_area.first().copied().unwrap_or((x, z));
+                                Shrubbery::new(editor, way, filled_area.len(), first)
                             });
-                            for y in 1..=2 {
-                                editor.set_block(
-                                    bush::shrubbery_leaf(species, x, y, z),
-                                    x,
-                                    y,
-                                    z,
-                                    None,
-                                    None,
-                                );
-                            }
+                            bed.plant(editor, x, z);
                         }
                         "tundra" => {
                             // Treeless habitat with low vegetation, mosses, lichens
@@ -862,6 +852,63 @@ pub(crate) fn woods_by_cell(args: &Args) -> bool {
     args.one_world_run
         .as_ref()
         .is_some_and(|run| run.unit.is_some())
+}
+
+/// A manicured bed keeps one species and one pruning height throughout.
+struct Shrubbery {
+    species: Block,
+    height: i32,
+    cover: Option<f64>,
+    first: (i32, i32),
+}
+
+impl Shrubbery {
+    fn new(editor: &WorldEditor, way: &ProcessedWay, area: usize, first: (i32, i32)) -> Self {
+        let (x, z) = way.nodes.first().map_or(first, |n| (n.x, n.z));
+        let species = bush::shrubbery_species(editor, x, z);
+        // Mapped heights scale like a tree's, within the range of surveyed bushes.
+        let height = way
+            .tags
+            .get("height")
+            .and_then(|s| crate::mapillary::geometry::parse_length_m(s))
+            .filter(|&m| m > 0.0 && m <= 10.0)
+            .map_or(2, |m| ((m * editor.scale()).round() as i32).clamp(1, 3));
+        // Only break up beds explicitly mapped with gaps, and only where several clumps fit.
+        let cover = match way.tags.get("shrubbery:density").map(String::as_str) {
+            Some("sparse") if area >= 12 => Some(0.4),
+            Some("medium") if area >= 12 => Some(0.75),
+            _ => None,
+        };
+        Self {
+            species,
+            height,
+            cover,
+            first,
+        }
+    }
+
+    fn plant(&self, editor: &mut WorldEditor, x: i32, z: i32) {
+        const SALT_SHRUBS: u32 = 0x54B3_21C9;
+        // Keep the first fill cell if it is free. Noise alone can miss a small bed.
+        if (x, z) != self.first
+            && self
+                .cover
+                .is_some_and(|c| crate::ground_generation::patch_noise(x, z, 2, SALT_SHRUBS) >= c)
+        {
+            return;
+        }
+        let base = editor.get_absolute_y(x, 0, z);
+        for y in 1..=self.height {
+            let leaf = BlockWithProperties::simple(bush::shrubbery_leaf(self.species, x, y, z));
+            // Stop at furniture or a trunk. Leaves above it would hang in the air.
+            if editor.cell_has_frame(x, base + y, z)
+                || super::doors::obstructs_door(editor, x, base + y, z)
+                || !editor.try_set_block_with_properties_absolute(leaf, x, base + y, z, None, None)
+            {
+                break;
+            }
+        }
+    }
 }
 
 /// Ground of a `natural=beach` or `shoal`, from its `surface=*`: sand unless mapped otherwise.
@@ -1272,6 +1319,92 @@ mod tests {
             .flat_map(|x| (10..50).map(move |z| (x, z)))
             .filter(|&(x, z)| editor.check_for_block(x, y, z, Some(blocks)))
             .count()
+    }
+
+    #[test]
+    fn mapped_beds_keep_low_sightlines_and_their_shrub_height() {
+        let place = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        for (height, expected) in [
+            ("0.8", 1),
+            ("4 ft", 1),
+            ("1.6 m", 2),
+            ("3", 3),
+            ("5", 3),
+            ("", 2),
+            ("0", 2),
+            ("-1", 2),
+            ("1000", 2),
+            ("NaN", 2),
+        ] {
+            let editor = render_natural(place, &[("natural", "shrubbery"), ("height", height)]);
+            assert!(
+                editor.check_for_block(20, expected, 20, Some(bush::BUSH_LEAVES)),
+                "{height}"
+            );
+            assert!(!editor.block_at(20, expected + 1, 20), "{height}");
+        }
+    }
+
+    #[test]
+    fn mapped_beds_scale_with_their_surroundings() {
+        use crate::element_processing::building_test_support::{rect_way, test_editor};
+        let bounds = XZBBox::rect_from_min_max(0, 0, 15, 15).unwrap();
+        let mut editor = test_editor(&bounds);
+        let way = rect_way(
+            1,
+            1,
+            1,
+            12,
+            12,
+            &[("natural", "shrubbery"), ("height", "2")],
+        );
+        for (scale, height) in [(0.25, 1), (1.0, 2), (1.5, 3), (4.0, 3)] {
+            editor.set_projection_info("local", scale);
+            assert_eq!(Shrubbery::new(&editor, &way, 100, (2, 2)).height, height);
+        }
+    }
+
+    #[test]
+    fn gaps_in_shrubbery_follow_the_mapped_density() {
+        let place = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let bed = |density: &str| {
+            render_natural(
+                place,
+                &[("natural", "shrubbery"), ("shrubbery:density", density)],
+            )
+        };
+        let dense = bed("dense");
+        let medium = bed("medium");
+        let sparse = bed("sparse");
+        let untagged = render_natural(place, &[("natural", "shrubbery")]);
+        assert_eq!(count(&untagged, 2, bush::BUSH_LEAVES), 1600);
+        assert_eq!(count(&dense, 2, bush::BUSH_LEAVES), 1600);
+        assert!((950..1450).contains(&count(&medium, 1, bush::BUSH_LEAVES)));
+        assert!((400..900).contains(&count(&sparse, 1, bush::BUSH_LEAVES)));
+        for x in 10..50 {
+            for z in 10..50 {
+                if sparse.block_at(x, 1, z) {
+                    assert!(medium.block_at(x, 1, z));
+                }
+                assert_eq!(sparse.block_at(x, 1, z), sparse.block_at(x, 2, z));
+            }
+        }
+    }
+
+    #[test]
+    fn a_shrub_does_not_grow_through_a_bench() {
+        let bounds = XZBBox::rect_from_min_max(0, 0, 15, 15).unwrap();
+        let mut editor = crate::element_processing::building_test_support::test_editor(&bounds);
+        let bed = Shrubbery {
+            species: OAK_LEAVES,
+            height: 3,
+            cover: None,
+            first: (3, 3),
+        };
+        editor.set_block(OAK_SLAB, 3, 1, 3, None, None);
+        bed.plant(&mut editor, 3, 3);
+        assert!(editor.check_for_block(3, 1, 3, Some(&[OAK_SLAB])));
+        assert!(!editor.block_at(3, 2, 3) && !editor.block_at(3, 3, 3));
     }
 
     #[test]

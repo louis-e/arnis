@@ -308,7 +308,10 @@ pub fn generate_barriers(
         true if !style.crosses_roads && clearance.on_road(x, z) => 1,
         _ => 0,
     };
-    let runs = lay_out(&trace, spots, style.spaced, joined, cost);
+    // Keep intervening cells so each chain span can be checked for obstacles.
+    let chain =
+        grounded && wall_height == 1 && way.tags.get("barrier").is_some_and(|b| b == "chain");
+    let runs = lay_out(&trace, spots, style.spaced && !chain, joined, cost);
     // A floating part keeps one level, measured from the structure's lowest footing.
     let lowest = (lift > 0)
         .then(|| {
@@ -340,7 +343,7 @@ pub fn generate_barriers(
             })
     };
     for run in &runs {
-        let bases = if lift > 0 {
+        let mut bases = if lift > 0 {
             vec![lowest; run.len()]
         } else {
             let cells: Vec<(i32, i32)> = run.iter().map(|p| (p.x, p.z)).collect();
@@ -351,7 +354,25 @@ pub fn generate_barriers(
         } else {
             vec![0; run.len()]
         };
-        for ((post, base), step) in run.iter().zip(&bases).zip(raised) {
+        // The usual spaced posts fill any gaps on slopes and bends. They never
+        // overwrite a span already placed.
+        let spacing = if chain {
+            // Both the chain and the fallback posts must leave these cells open.
+            for (p, base) in run.iter().zip(&mut bases) {
+                if base.is_some_and(|b| {
+                    editor.cell_has_frame(p.x, b + 1, p.z)
+                        || super::doors::obstructs_door(editor, p.x, b + 1, p.z)
+                        || (p.gate.is_none() && cost(p.x, p.z) != 0)
+                }) {
+                    *base = None;
+                }
+            }
+            hang_chains(editor, run, &bases, material);
+            2
+        } else {
+            1
+        };
+        for ((post, base), step) in run.iter().zip(&bases).zip(raised).step_by(spacing) {
             let (Some(base), None) = (*base, post.gate) else {
                 continue;
             };
@@ -417,6 +438,46 @@ pub fn generate_barriers(
                     along_x,
                 );
             }
+        }
+    }
+}
+
+/// A horizontal chain reaches a full block but leaves a visible gap at a wall or
+/// fence post. Space the wider anchors further apart, with up to three links.
+fn hang_chains(editor: &mut WorldEditor, run: &[Post], bases: &[Option<i32>], material: Block) {
+    let anchor = match material {
+        OAK_FENCE => OAK_LOG,
+        POLISHED_DEEPSLATE_WALL => POLISHED_DEEPSLATE,
+        DIORITE_WALL => POLISHED_DIORITE,
+        STONE_BRICK_WALL => STONE_BRICKS,
+        _ => POLISHED_ANDESITE,
+    };
+    for i in (0..run.len().saturating_sub(2)).step_by(4) {
+        let Some(base) = bases[i] else { continue };
+        let span = &run[i..(i + 5).min(run.len())];
+        let start = span[0];
+        let (dx, dz) = (span[1].x - start.x, span[1].z - start.z);
+        let link = match (dx, dz) {
+            (1 | -1, 0) => CHAIN_X,
+            (0, 1 | -1) => CHAIN_Z,
+            _ => continue,
+        };
+        let end = |j| j == 0 || j == span.len() - 1;
+        if span.iter().enumerate().any(|(j, p)| {
+            p.gate.is_some()
+                || bases[i + j] != Some(base)
+                || (p.x, p.z) != (start.x + dx * j as i32, start.z + dz * j as i32)
+                || !editor.in_bounds(p.x, p.z)
+                || editor
+                    .get_block_absolute(p.x, base + 1, p.z)
+                    .is_some_and(|b| !end(j) || b != anchor)
+        }) {
+            continue;
+        }
+        for (j, p) in span.iter().enumerate() {
+            let block = if end(j) { anchor } else { link };
+            editor.set_block_absolute(block, p.x, base + 1, p.z, None, None);
+            editor.register_barrier(p.x, p.z);
         }
     }
 }
@@ -2010,6 +2071,153 @@ mod tests {
         render(100.0, &tagged, |editor, _| {
             assert!((48..=52).filter(|&z| post(editor, 50, z)).count() >= 2);
         });
+    }
+
+    #[test]
+    fn chains_span_standing_posts_only_along_their_axis() {
+        let line = ProcessedElement::Way(way(
+            1,
+            &[("barrier", "chain")],
+            &[(10, 10), (18, 10), (18, 18), (14, 22)],
+        ));
+        render(40.0, &[line], |editor, _| {
+            for x in 10..=18 {
+                let block = if (x - 10) % 4 == 0 {
+                    POLISHED_ANDESITE
+                } else {
+                    CHAIN_X
+                };
+                assert_eq!(editor.get_block_absolute(x, 1, 10), Some(block));
+                assert!(editor.is_barrier(x, 10));
+            }
+            assert_eq!(editor.get_block_absolute(18, 1, 13), Some(CHAIN_Z));
+            assert!(!post(editor, 17, 19), "diagonal");
+            assert!(post(editor, 16, 20));
+        });
+    }
+
+    #[test]
+    fn short_chains_attach_to_matching_posts_in_either_direction() {
+        let ways = [
+            ProcessedElement::Way(way(
+                1,
+                &[("barrier", "chain"), ("material", "wood")],
+                &[(12, 10), (10, 10)],
+            )),
+            ProcessedElement::Way(way(
+                2,
+                &[("barrier", "chain"), ("colour", "black")],
+                &[(20, 13), (20, 10)],
+            )),
+        ];
+        render(40.0, &ways, |editor, _| {
+            assert_eq!(editor.get_block_absolute(10, 1, 10), Some(OAK_LOG));
+            assert_eq!(editor.get_block_absolute(11, 1, 10), Some(CHAIN_X));
+            assert_eq!(editor.get_block_absolute(12, 1, 10), Some(OAK_LOG));
+            for z in 10..=13 {
+                let block = if z == 10 || z == 13 {
+                    POLISHED_DEEPSLATE
+                } else {
+                    CHAIN_Z
+                };
+                assert_eq!(editor.get_block_absolute(20, 1, z), Some(block));
+            }
+        });
+    }
+
+    #[test]
+    fn chains_preserve_crossings_openings_and_gates_between_posts() {
+        let chain = [("barrier", "chain")];
+        let elements = [
+            road(1, "footway", 40),
+            road(2, "residential", 70),
+            barrier(
+                3,
+                &chain,
+                &[(10, 10), (10, 15), (10, 90)],
+                1,
+                &[("barrier", "gate")],
+            ),
+            barrier(
+                4,
+                &chain,
+                &[(30, 10), (30, 15), (30, 90)],
+                1,
+                &[("barrier", "entrance")],
+            ),
+        ];
+        render(100.0, &elements, |editor, _| {
+            assert_eq!(editor.get_block_absolute(10, 1, 15), Some(OAK_FENCE_GATE));
+            assert!(!post(editor, 30, 15));
+            for (z, road) in [(40, "footway"), (70, "residential")] {
+                for gap in (z - reach(road))..=(z + reach(road)) {
+                    assert!(!post(editor, 10, gap) && !post(editor, 30, gap));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn chains_and_their_posts_leave_door_landings_and_frames_clear() {
+        use crate::element_processing::buildings::cached_prop_block;
+        let line = ProcessedElement::Way(way(1, &[("barrier", "chain")], &[(10, 10), (22, 10)]));
+        render_on(
+            30.0,
+            &[line],
+            &[],
+            |editor| {
+                for (y, half) in [(1, "lower"), (2, "upper")] {
+                    editor.set_block_with_properties_absolute(
+                        cached_prop_block(BIRCH_DOOR, &[("half", half), ("facing", "north")]),
+                        12,
+                        y,
+                        11,
+                        None,
+                        None,
+                    );
+                }
+                editor.keep_door_way(12, 11);
+                editor.keep_door_way_around(12, 11);
+                assert!(editor.place_map_decal_ex(16, 1, 11, 2, 1, 0, false, true));
+            },
+            |editor, _| {
+                for x in [11, 12, 13, 15, 16, 17] {
+                    assert!(!post(editor, x, 10));
+                    assert!(!editor.is_barrier(x, 10));
+                }
+                assert_eq!(editor.get_block_absolute(19, 1, 10), Some(CHAIN_X));
+            },
+        );
+    }
+
+    #[test]
+    fn chains_skip_missing_posts_and_obstacles() {
+        let line = ProcessedElement::Way(way(1, &[("barrier", "chain")], &[(10, 10), (30, 10)]));
+        render_on(
+            40.0,
+            &[line],
+            &[(21, 10)],
+            |editor| {
+                let mut row = vec![0.0; 40];
+                row[26..].fill(1.0);
+                let ground = crate::ground::Ground::new_elevation_test(vec![row; 40], 40, 40);
+                editor.set_ground(Arc::new(ground));
+                editor.set_block(STONE, 12, 1, 10, None, None);
+                editor.set_block(STONE, 17, 1, 10, None, None);
+            },
+            |editor, _| {
+                for gap in [11, 13, 15, 21] {
+                    assert!(!post(editor, gap, 10));
+                }
+                assert_eq!(editor.get_block_absolute(17, 1, 10), Some(STONE));
+                assert!(!editor.block_at(25, 1, 10), "a chain cannot climb a step");
+                assert_eq!(
+                    editor.get_block_absolute(26, 2, 10),
+                    Some(POLISHED_ANDESITE)
+                );
+                assert_eq!(editor.get_block_absolute(27, 2, 10), Some(CHAIN_X));
+            },
+        );
     }
 
     #[test]

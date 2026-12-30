@@ -19262,6 +19262,7 @@ fn generate_storefront_awnings(
     config: &BuildingConfig,
     building_passages: &CoordinateBitmap,
     facade: &FacadePlan,
+    has_shop_tenants: bool,
 ) {
     if config.ground != GroundFloor::Shopfront || config.condition != BuildingCondition::Normal {
         return;
@@ -19287,6 +19288,18 @@ fn generate_storefront_awnings(
     let awning = options[rng.random_range(0..options.len())];
     let y = config.ground_floor_top() - 1 + config.abs_terrain_offset;
 
+    // A single mapped shop can turn its canopy onto the second street.
+    // Separate tenants and striped valances keep their own straight fronts.
+    let corner = facade.corner.as_ref().filter(|_| {
+        !has_shop_tenants
+            && config.kit.stripes.is_none()
+            && tagged_shop(&element.tags)
+            && !matches!(
+                element.tags.get("shop").map(String::as_str),
+                Some("mall" | "vacant" | "no")
+            )
+    });
+    let mut ends = [None; 2];
     let mut by_run: std::collections::BTreeMap<usize, Vec<WallColumn>> = Default::default();
     for &wc in facade_columns(&element.nodes, config).iter() {
         by_run.entry(wc.run).or_default().push(wc);
@@ -19318,6 +19331,7 @@ fn generate_storefront_awnings(
             if to - from + 1 < MIN_AWNING {
                 continue;
             }
+            let mut continuous = true;
             for (i, wc) in front[from..=to].iter().enumerate() {
                 let (nx, nz) = wc.normal;
                 let block = match config.kit.stripes {
@@ -19326,7 +19340,7 @@ fn generate_storefront_awnings(
                 };
                 let deep = config.kit.stripes.is_some() && config.floor_cycle >= 4;
                 for d in 1..=if deep { 2 } else { 1 } {
-                    editor.set_block_with_properties_absolute(
+                    continuous &= editor.try_set_block_with_properties_absolute(
                         make_closed_trapdoor(block, facing_for_normal(nx, nz), "top"),
                         wc.x + nx * d,
                         y + 1 - d,
@@ -19336,7 +19350,56 @@ fn generate_storefront_awnings(
                     );
                 }
             }
+            // Only join two uninterrupted awnings. Record the width of
+            // each end pier between the window and the shared vertex.
+            if let Some(c) = corner.filter(|_| continuous) {
+                let first = &front[0];
+                let last = &front[front.len() - 1];
+                if first.seg == c.seg_b && (first.x, first.z) == c.vertex {
+                    ends[0] = Some((first.normal, from));
+                }
+                if last.seg == c.seg_a && (last.x, last.z) == c.vertex {
+                    ends[1] = Some((last.normal, front.len() - 1 - to));
+                }
+            }
         }
+    }
+
+    let (Some(c), [Some((a, da)), Some((b, db))]) = (corner, ends) else {
+        return;
+    };
+    // At a convex right angle, walking away from the corner on either
+    // wall goes against the other wall's normal.
+    if da.max(db) > 2 {
+        return;
+    }
+    let (x, z) = c.vertex;
+    let mut turn = Vec::with_capacity(1 + da + db);
+    turn.push((x + a.0 + b.0, z + a.1 + b.1, a));
+    for (out, along, gap) in [(a, b, da), (b, a, db)] {
+        for d in 0..gap as i32 {
+            turn.push((x + out.0 - along.0 * d, z + out.1 - along.1 * d, out));
+        }
+    }
+    if turn.iter().any(|&(px, pz, _)| {
+        !editor.in_bounds(px, pz)
+            || building_passages.contains(px, pz)
+            || editor.on_wall_footprint(px, pz)
+            || editor.in_street_clearance(px, y, pz)
+            || y - editor.get_ground_level(px, pz) < 3
+            || (y - 2..=y).any(|h| editor.block_exists_absolute(px, h, pz))
+    }) {
+        return;
+    }
+    for (px, pz, normal) in turn {
+        editor.set_block_with_properties_absolute(
+            make_closed_trapdoor(awning, facing_for_normal(normal.0, normal.1), "top"),
+            px,
+            y,
+            pz,
+            Some(&[AIR]),
+            None,
+        );
     }
 }
 
@@ -22799,7 +22862,14 @@ pub fn generate_buildings(
             &facade,
             stepped_outline.as_ref(),
         );
-        generate_storefront_awnings(editor, element, &config, effective_passages, &facade);
+        generate_storefront_awnings(
+            editor,
+            element,
+            &config,
+            effective_passages,
+            &facade,
+            !shop_points.is_empty(),
+        );
     }
 
     // Create roof area = floor area + wall outline (so roof covers the walls too)
@@ -34617,6 +34687,60 @@ mod style_tests {
             row_bay: None,
             axis: None,
             kit: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_single_shops_awnings_turn_only_a_clear_street_corner() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_facade::CornerPlan;
+        use crate::element_processing::building_test_support::{rect_way, test_editor};
+
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let mut config = test_config(15, false, false);
+        config.ground = GroundFloor::Shopfront;
+        config.style_seed = 100;
+        let y = config.ground_floor_top() - 1;
+        let corners = [
+            (20, 20, -1, -1),
+            (38, 20, 1, -1),
+            (38, 36, 1, 1),
+            (20, 36, -1, 1),
+        ];
+        for (i, (x, z, dx, dz)) in corners.into_iter().enumerate() {
+            let mut facade = FacadePlan::empty();
+            facade.corner = Some(CornerPlan {
+                vertex: (x, z),
+                seg_a: (i + 3) % 4,
+                seg_b: i,
+            });
+            let draw = |shop, tenants, pipe| {
+                let way = rect_way(100, 20, 20, 38, 36, &[("shop", shop)]);
+                let mut editor = test_editor(&xz);
+                let (u, v) = (x + dx, z + dz);
+                if pipe {
+                    editor.set_block_absolute(STONE_BRICK_WALL, u, y, v, None, None);
+                }
+                generate_storefront_awnings(
+                    &mut editor,
+                    &way,
+                    &config,
+                    &CoordinateBitmap::new_empty(),
+                    &facade,
+                    tenants,
+                );
+                let at = |x, z| editor.get_block_absolute(x, y, z);
+                let block = at(x - 4 * dx, v).expect("awning over the first window");
+                assert_eq!(at(u, z - 4 * dz), Some(block));
+                if pipe {
+                    assert_eq!(at(u, v), Some(STONE_BRICK_WALL));
+                }
+                [at(x, v), at(u, v), at(u, z)].map(|b| b == Some(block))
+            };
+            assert_eq!(draw("bakery", false, false), [true; 3]);
+            assert_eq!(draw("bakery", false, true), [false; 3]);
+            assert_eq!(draw("bakery", true, false), [false; 3]);
+            assert_eq!(draw("mall", false, false), [false; 3]);
         }
     }
 
