@@ -546,7 +546,11 @@ impl Gate {
 }
 
 /// Grid coordinates (column, row; fractional) of a `(lat, lon)` point, rows north to south.
-fn cell_coords(bbox: &LLBBox, (cols, rows): (usize, usize), (lat, lon): (f64, f64)) -> (f64, f64) {
+pub(super) fn cell_coords(
+    bbox: &LLBBox,
+    (cols, rows): (usize, usize),
+    (lat, lon): (f64, f64),
+) -> (f64, f64) {
     let (min, max) = (bbox.min(), bbox.max());
     (
         (lon - min.lng()) / (max.lng() - min.lng()) * (cols - 1) as f64,

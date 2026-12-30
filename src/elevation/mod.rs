@@ -1,5 +1,6 @@
 pub mod cache;
 mod detail;
+mod measured_shores;
 pub mod peaks;
 pub mod postprocess;
 pub mod provider;
@@ -623,6 +624,18 @@ pub fn fetch_elevation_data(
         // is read off each area's own grid, and two areas would lift their margin apart.
         if let Some(pixel_reach_m) = sea_floor.filter(|_| seam.is_none_or(|s| s.pad == 0)) {
             postprocess::lift_sea_floor(&mut height_grid, &lc.grid, m_per_cell, pixel_reach_m);
+        }
+        // The urban blur would erase the measured banks, and the water pass would
+        // flatten any raised sand. A padded One World margin must be independent
+        // of which area fetched a way.
+        if let Some(source) = source_pixels
+            .as_ref()
+            .filter(|s| seam.is_none_or(|s| s.pad == 0) && measured_shores::usable(s, m_per_cell))
+        {
+            let hints = hints.get_or_insert_with(|| peaks.take());
+            hints
+                .shores
+                .restore(&height_grid, lc, source, bbox, m_per_cell);
         }
         // The land-cover Gaussian is the slowest elevation step on big areas;
         // animate the bar across 14->16% as it runs instead of freezing.
