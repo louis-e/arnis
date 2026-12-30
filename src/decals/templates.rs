@@ -3,7 +3,7 @@
 
 use super::draw::{colors::*, darker, Canvas, TILE};
 use super::font::{fit_text, Font, FontSize, TextLayout};
-use super::region::BladeStyle;
+use super::region::{BladeStyle, SignRegion};
 use super::registry::{
     PisteColour, PisteMark, PisteSymbol, ShieldStyle, SpeedStyle, TextStyle, TrafficSign,
 };
@@ -227,6 +227,57 @@ fn fit_truncated_two_lines(
     best
 }
 
+/// A compass point may precede the street or follow its type. Require a
+/// separate name so that "North Street" keeps its name.
+fn compact_street_direction(text: &str) -> Option<String> {
+    const DIRECTIONS: &[(&str, &str)] = &[
+        ("North", "N"),
+        ("Northeast", "NE"),
+        ("East", "E"),
+        ("Southeast", "SE"),
+        ("South", "S"),
+        ("Southwest", "SW"),
+        ("West", "W"),
+        ("Northwest", "NW"),
+    ];
+    let direction = |word: &str| {
+        DIRECTIONS
+            .iter()
+            .find_map(|&(long, short)| word.eq_ignore_ascii_case(long).then_some(short))
+    };
+    let mut words: Vec<_> = text.split_whitespace().collect();
+    if words.len() < 3 {
+        return None;
+    }
+    let last = words.len() - 1;
+    let kind = if let Some(short) = direction(words[0]) {
+        words[0] = short;
+        last
+    } else {
+        words[last] = direction(words[last])?;
+        last - 1
+    };
+    let word = words[kind].trim_end_matches('.');
+    words[kind] = ABBREVIATIONS.iter().find_map(|&(long, short)| {
+        (word.eq_ignore_ascii_case(long) || word.eq_ignore_ascii_case(short)).then_some(short)
+    })?;
+    Some(words.join(" "))
+}
+
+fn fit_street_name(region: SignRegion, text: &str, w: i32, h: i32) -> Option<TextLayout> {
+    let layout = fit_or_abbreviate(text, w, h, FontSize::S28, true)?;
+    // Keep an already readable name. Replace a clipped one only if the
+    // complete directional form fits, using the same font and margins.
+    if !matches!(region, SignRegion::NorthAmerica | SignRegion::Canada)
+        || !layout.lines.last()?.ends_with('…')
+    {
+        return Some(layout);
+    }
+    compact_street_direction(text)
+        .and_then(|short| fit_text(&short, w, h, FontSize::S28, true))
+        .or(Some(layout))
+}
+
 /// Draws a text sign of the given style spanning the whole canvas.
 pub fn text_sign(canvas: &mut Canvas, style: TextStyle, text: &str) {
     let w = canvas.w as i32;
@@ -251,8 +302,8 @@ pub fn text_sign(canvas: &mut Canvas, style: TextStyle, text: &str) {
                 layout.draw_centered(canvas, cx, y0 + h / 2, fg);
             }
         }
-        TextStyle::StreetName(blade) => {
-            let (plate, fg, border) = match blade {
+        TextStyle::StreetName(region) => {
+            let (plate, fg, border) = match region.blade_style() {
                 BladeStyle::Blue => (BLUE, WHITE, WHITE),
                 BladeStyle::Green => (SIGN_GREEN, WHITE, WHITE),
                 BladeStyle::White => (WHITE, BLACK, BLACK),
@@ -262,7 +313,7 @@ pub fn text_sign(canvas: &mut Canvas, style: TextStyle, text: &str) {
             let (y0, h) = (68, 56);
             canvas.rounded_rect(4, y0, w - 8, h, 4, plate);
             canvas.stroke_rounded_rect(4, y0, w - 8, h, 4, 3, border);
-            if let Some(layout) = fit_or_abbreviate(text, w - 20, h - 8, FontSize::S28, true) {
+            if let Some(layout) = fit_street_name(region, text, w - 20, h - 8) {
                 layout.draw_centered(canvas, cx, y0 + h / 2, fg);
             }
         }
@@ -814,11 +865,61 @@ mod tests {
     }
 
     #[test]
+    fn a_direction_can_save_a_clipped_street_name() {
+        let name = "Southeast Hawthorne Boulevard";
+        let fit = |region, name| fit_street_name(region, name, 108, 48).unwrap();
+        let hawthorne = fit(SignRegion::NorthAmerica, name);
+        assert_eq!(hawthorne.lines, ["SE Hawthorne", "Blvd"]);
+        assert!(hawthorne.width() <= 108 && hawthorne.height() <= 48);
+        let trailing = fit(SignRegion::Canada, "Morningstar Parkway Northwest");
+        assert_eq!(trailing.lines.join(" "), "Morningstar Pkwy NW");
+        let fits = fit(SignRegion::Canada, "Hawthorne Boulevard Northwest");
+        assert_eq!(fits.lines.join(" "), "Hawthorne Blvd Northwest");
+
+        // The same green background doesn't imply the same naming convention.
+        let original = fit_or_abbreviate(name, 108, 48, FontSize::S28, true).unwrap();
+        assert!(original.lines[1].ends_with('…'));
+        assert_eq!(fit(SignRegion::Oceania, name).lines, original.lines);
+        assert_eq!(fit(SignRegion::Europe, name).lines, original.lines);
+    }
+
+    #[test]
+    fn street_directions_preserve_readable_names_and_require_whole_words() {
+        let short = fit_street_name(SignRegion::NorthAmerica, "West Elm Street", 108, 48).unwrap();
+        assert_eq!(short.lines.join(" "), "West Elm Street");
+        for name in [
+            "North Street",
+            "Westchester Main Road",
+            "Old North Road",
+            "South Park",
+            "North Lake View",
+        ] {
+            assert_eq!(compact_street_direction(name), None, "{name}");
+        }
+        for (name, expected) in [
+            ("SOUTHEAST Hawthorne BLVD", "SE Hawthorne Blvd"),
+            ("Northeast 42nd Avenue", "NE 42nd Ave"),
+            ("St. Charles Street Southwest", "St. Charles St SW"),
+            ("West Lake Shore Drive", "W Lake Shore Dr"),
+        ] {
+            assert_eq!(compact_street_direction(name).as_deref(), Some(expected));
+        }
+        let long = "Southwest Extraordinary Industrial Promenade";
+        let original = fit_or_abbreviate(long, 108, 48, FontSize::S28, true).unwrap();
+        assert_eq!(
+            fit_street_name(SignRegion::NorthAmerica, long, 108, 48)
+                .unwrap()
+                .lines,
+            original.lines
+        );
+    }
+
+    #[test]
     fn street_blade_keeps_margins_transparent() {
         let mut c = Canvas::new(1, 1);
         text_sign(
             &mut c,
-            TextStyle::StreetName(BladeStyle::Blue),
+            TextStyle::StreetName(SignRegion::Germanic),
             "Hauptstraße",
         );
         // Art stays inside the lower half of the tile, where the slab is.
