@@ -1,6 +1,8 @@
 //! Race tracks: widths by the sport raced, and the paint that marks out a paved circuit:
 //! white edge lines, red and white kerbs through the corners and a chequered start line.
 
+pub(crate) mod spans;
+
 use crate::block_definitions::*;
 use crate::bresenham::bresenham_line;
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};

@@ -430,6 +430,9 @@ fn process_element(
             {
                 blueprint::generate_outline(editor, way);
             } else if way.tags.contains_key("building") || way.tags.contains_key("building:part") {
+                if raceways::spans::draw(editor, way, road_mask, flood_fill_cache, args) {
+                    return;
+                }
                 // parts of one building share a style seed so untagged parts match
                 let group_seed = part_groups.get(&way.id).copied().unwrap_or(way.id);
                 let ctx = building_context(
@@ -1716,6 +1719,9 @@ pub fn generate_world_with_options(
     allotments::prepare(&mut elements, args.scale);
     mobile_homes::prepare(&mut elements, args.scale);
     fortifications::mark_castle_grounds(&mut elements, args.scale);
+    if args.mode != GenerationMode::Blueprint {
+        raceways::spans::mark(&mut elements, args.scale);
+    }
     buildings::levels_around::mark(&mut elements, args.scale, one_world.is_some());
     // Nested areas render correctly only if the smallest one writes first.
     sort_ground_fill_areas(&mut elements);
