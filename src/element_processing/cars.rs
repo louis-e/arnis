@@ -1739,14 +1739,28 @@ impl CarNetwork {
             "data/arnis/function/cars/gate_queue.mcfunction".to_string(),
             gate,
         ));
-        // One car leaves the gate at a time. Waiting cars (including
-        // this one) do not count, so neither can deadlock the other.
-        let merge = if self.segments.iter().any(|s| s.merge_entry) {
+        let reach = d(furthest);
+        let has_merges = self.segments.iter().any(|s| s.merge_entry);
+        // One car leaves the gate at a time. A car already moving
+        // into the same lane has priority over the next arrival.
+        let merge = if has_merges {
             format!(
                 "$execute if data entity @s data{{j:2b}} positioned $(x) $(y) $(z) if entity \
                  @e[type=marker,tag=arnis.car,tag=!arnis.car.gate,tag=!arnis.car.driven,tag=!arnis.car.parked,\
                  distance=..{},nbt={{data:{{s:$(s)}}}}] run return run function arnis:cars/gated\n",
                 d(MERGE_GAP)
+            )
+        } else {
+            String::new()
+        };
+        // A queue probe looking back from the entry can also see both
+        // cars waiting side by side. pick sets s to the outgoing lane
+        // before either moves. Exclude only peers still at this merge.
+        let waiting = if has_merges {
+            format!(
+                "$execute if data entity @s data{{j:2b}} positioned $(x) $(y) $(z) run tag \
+                 @e[type=marker,tag=arnis.car.way,tag=arnis.car.gate,tag=!arnis.car.driven,tag=!arnis.car.parked,\
+                 distance=..{reach},nbt={{data:{{s:$(s),j:2b}}}}] remove arnis.car.way\n"
             )
         } else {
             String::new()
@@ -1758,9 +1772,8 @@ impl CarNetwork {
                  # left out: those gate_queue looks for.\n\
                  $execute positioned $(x) $(y) $(z) as @e[type=marker,tag=arnis.car.still,distance=..{reach},y_rotation=$(gy)] run tag @s add arnis.car.way\n\
                  tag @s remove arnis.car.way\n\
-                 $execute positioned $(x) $(y) $(z) rotated $(gr) 0 run function arnis:cars/gate_queue\n\
+                 {waiting}$execute positioned $(x) $(y) $(z) rotated $(gr) 0 run function arnis:cars/gate_queue\n\
                  $execute positioned $(x) $(y) $(z) run tag @e[type=marker,tag=arnis.car.way,distance=..{reach}] remove arnis.car.way\n",
-                reach = d(furthest),
             ),
         ));
 
@@ -3605,6 +3618,77 @@ mod tests {
         for lane in short.segments.iter().filter(|s| s.way == 4) {
             assert_eq!(short.segments[lane.next[0].lane].way, 1);
         }
+    }
+
+    #[test]
+    fn cars_waiting_at_the_same_merge_do_not_block_the_exit_queue() {
+        let tags = [("oneway", "yes"), ("lanes", "2"), ("width", "16")];
+        let ways = [
+            road(1, vec![node(1, -300, 0, &[]), node(2, 60, 0, &[])], &tags),
+            road(2, vec![node(2, 60, 0, &[]), node(3, 100, 0, &[])], &tags),
+        ];
+        let net = CarNetwork::build_with_heads(
+            &ways,
+            3.0,
+            false,
+            false,
+            None,
+            None,
+            None,
+            &[(2, None)].into_iter().collect(),
+            &world(),
+            |w, x, _| {
+                if w.id == 1 {
+                    ((60 - x) / 2).min(6)
+                } else {
+                    i32::from(x >= 65)
+                }
+            },
+            open,
+        );
+        // A step on the way out puts the first backward queue probe
+        // within reach of both cars still standing at the gate.
+        let probe = LOOK[0].1 * net.size;
+        let exit = net.segments.iter().position(|s| s.merge_entry).unwrap();
+        let approaches: Vec<_> = net.segments.iter().filter(|s| s.way == 1).collect();
+        assert_eq!(approaches.len(), 2);
+        for lane in approaches {
+            let turn = &lane.next[0];
+            assert_eq!(turn.lane, exit);
+            assert!(net.gate(turn).contains("gb:1b"));
+            let start = lane.points.last().unwrap();
+            let target = net.segments[exit].points[turn.entry];
+            let gap = (target.x - probe - start.x).hypot(target.z - start.z);
+            assert!(gap.hypot(target.y - start.y) < probe);
+        }
+        let at = net
+            .look_functions(false)
+            .into_iter()
+            .find(|(path, _)| path.ends_with("cars/gate_at.mcfunction"))
+            .unwrap()
+            .1;
+        let (marked, queue) = at.split_once("run function arnis:cars/gate_queue").unwrap();
+        let (before, after) = marked.split_once("run tag @s add arnis.car.way").unwrap();
+        // Already entering traffic still holds the gate. Only other
+        // waiters for this lane are removed before the queue is checked.
+        assert!(before.contains("tag=!arnis.car.gate"));
+        let peers = after
+            .lines()
+            .find(|line| line.contains("tag=arnis.car.gate"))
+            .unwrap();
+        assert!(peers.starts_with("$execute if data entity @s data{j:2b}"));
+        assert!(peers.ends_with("nbt={data:{s:$(s),j:2b}}] remove arnis.car.way"));
+        let reach = |line: &str| {
+            line.split_once("distance=..")
+                .unwrap()
+                .1
+                .split([',', ']'])
+                .next()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        };
+        assert_eq!(reach(peers), reach(queue));
     }
 
     #[test]

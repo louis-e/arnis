@@ -1870,6 +1870,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deepening_lakes_and_rivers_keeps_the_floor_of_a_fountain() {
+        use crate::block_definitions::SMOOTH_STONE;
+        let _g = crate::world_editor::FLOOR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (bbox, ground) = lake();
+        let mut bwf = compute_big_water_field(&ground, &bbox, WaterDetail::Default, 1.0);
+        bwf.set_river_bed(crate::river_bed::RiverBedField::uniform(2, 40, 6, 20, 3));
+        let mut editor = lake_editor(&bbox, &ground);
+        // One basin over lake pixels and one on a mapped river outside the lake.
+        let basins = [(60, 60), (4, 50)];
+        for (x, z) in basins {
+            editor.mark_fountain(x, z);
+            for col in [x, x + 1] {
+                editor.set_block_absolute(WATER, col, 0, z, None, None);
+                editor.set_block_absolute(SMOOTH_STONE, col, -1, z, None, None);
+            }
+        }
+        carve_lake(
+            &mut editor,
+            &ground,
+            &bbox,
+            &bwf,
+            &RoadMaskBitmap::new_empty(),
+        );
+        for (x, z) in basins {
+            assert_eq!(editor.get_block_absolute(x, -1, z), Some(SMOOTH_STONE));
+            let wet = [WATER, SEAGRASS, TALL_SEAGRASS_BOTTOM, TALL_SEAGRASS_TOP];
+            assert!(editor.check_for_block_absolute(x + 1, -1, z, Some(&wet), None));
+        }
+    }
+
     /// A closed way is drawn as a sheet of water outside land-cover water; the carve digs it
     /// to the river's depth, once, and leaves a dry river column alone.
     #[test]

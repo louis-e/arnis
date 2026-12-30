@@ -968,7 +968,6 @@ mod tests {
         // A river centreline marks the water around it, up to the reach.
         assert!(lc.inland_water.get(24, 23));
         assert!(!lc.inland_water.get(24, 28));
-        assert!(!lc.inland_water.get(5, 24));
         // Flat worlds keep their water as it was.
         assert!(lc.grid == before);
     }

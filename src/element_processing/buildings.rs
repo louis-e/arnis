@@ -12820,7 +12820,13 @@ fn lay_out_ring_columns(nodes: &[ProcessedNode], config: &BuildingConfig) -> Vec
 /// air below it. Use stone on the unsupported row so it survives a block
 /// update, keeping the original render on the rest of the wall.
 fn supported_wall_block(editor: &WorldEditor, block: Block, x: i32, y: i32, z: i32) -> Block {
-    if block == LIGHT_GRAY_CONCRETE_POWDER && !editor.block_exists_absolute(x, y - 1, z) {
+    // A hidden ceiling light is replaceable. Powder above it falls on a block update.
+    if block == LIGHT_GRAY_CONCRETE_POWDER
+        && matches!(
+            editor.get_block_absolute(x, y - 1, z),
+            None | Some(AIR | LIGHT)
+        )
+    {
         SMOOTH_STONE
     } else {
         block
@@ -39301,6 +39307,21 @@ mod facade_integration_tests {
             }
         }
         assert!(count > 0);
+    }
+
+    #[test]
+    fn hidden_lights_do_not_support_a_powder_course() {
+        let xz = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&xz);
+        editor.set_block_absolute(LIGHT, 9, 8, 12, None, None);
+        editor.set_block_absolute(BRICK, 10, 8, 12, None, None);
+        let course = |x, block| supported_wall_block(&editor, block, x, 9, 12);
+        assert_eq!(course(9, LIGHT_GRAY_CONCRETE_POWDER), SMOOTH_STONE);
+        assert_eq!(
+            course(10, LIGHT_GRAY_CONCRETE_POWDER),
+            LIGHT_GRAY_CONCRETE_POWDER
+        );
+        assert_eq!(course(9, BRICK), BRICK);
     }
 
     #[test]

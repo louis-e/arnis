@@ -1204,6 +1204,15 @@ impl BuildingPortal {
                 {
                     continue;
                 }
+                // The merged editor does not retain each tile's door reservations.
+                // Keep the entire threshold, even for a door just above the opening.
+                if (y + 1..=y + TUNNEL_CEIL_OFFSET).any(|h| {
+                    editor
+                        .get_block_absolute(x, h, z)
+                        .is_some_and(|b| super::doors::DOOR_HALVES.contains(&b))
+                }) {
+                    continue;
+                }
                 // A masonry wall can be higher than the terrain where a
                 // normal cut stops. Never cut into an upper street or track.
                 for h in y + 1..y + TUNNEL_CEIL_OFFSET {
@@ -1425,7 +1434,12 @@ impl RoadStep {
                             asphalt(b)
                                 || matches!(
                                     b,
-                                    RED_TERRACOTTA | RED_CONCRETE | GRAY_CONCRETE | DIRT_PATH
+                                    RED_TERRACOTTA
+                                        | RED_CONCRETE
+                                        | GRAY_CONCRETE
+                                        | BLACK_CONCRETE
+                                        | GRAVEL
+                                        | DIRT_PATH
                                 )
                                 || SIDEWALK_PAVING.contains(&b)
                                 || PATH_ASPHALT.contains(&b)
@@ -10605,6 +10619,43 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_portal_preserves_raised_doors_without_tile_reservations() {
+        let bounds = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        let mut editor = test_editor(&bounds);
+        for z in 19..=21 {
+            editor.set_block_absolute(DEFAULT_ROAD_MIX[0], 20, 0, z, None, None);
+            for h in 1..=4 {
+                editor.set_block_absolute(STONE_BRICKS, 20, h, z, None, None);
+            }
+        }
+        // On one side the door stands inside the opening, on the other just above it.
+        for (z, y) in [(19, 3), (21, 5)] {
+            editor.set_block_absolute(OAK_DOOR, 20, y, z, Some(&[STONE_BRICKS]), None);
+            editor.set_block_absolute(OAK_DOOR_UPPER, 20, y + 1, z, Some(&[STONE_BRICKS]), None);
+        }
+        BuildingPortal {
+            face: PortalFace {
+                at: (20, 20),
+                out: (1, 0),
+            },
+            road_y: 0,
+            half: 2,
+        }
+        .open(&mut editor);
+        for (z, y) in [(19, 3), (21, 5)] {
+            for h in 1..y {
+                assert_eq!(editor.get_block_absolute(20, h, z), Some(STONE_BRICKS));
+            }
+            assert_eq!(editor.get_block_absolute(20, y, z), Some(OAK_DOOR));
+            assert_eq!(
+                editor.get_block_absolute(20, y + 1, z),
+                Some(OAK_DOOR_UPPER)
+            );
+        }
+        assert!(!editor.block_exists_absolute(20, 1, 20));
+    }
+
+    #[test]
     fn a_lane_dash_cannot_float_out_over_a_clipped_sidewalk() {
         let bounds = XZBBox::rect_from_xz_lengths(120.0, 120.0).unwrap();
         let street = way_along(
@@ -12908,6 +12959,8 @@ mod tests {
         for (x, y, z, block) in [
             (16, 2, 17, GRAY_CONCRETE_POWDER),
             (16, 2, 15, RED_CONCRETE),
+            (16, 2, 15, BLACK_CONCRETE),
+            (16, 2, 15, GRAVEL),
             (16, 2, 15, POLISHED_ANDESITE),
             (15, 2, 16, STONE_BRICKS),
             (16, 2, 16, ANDESITE_WALL),
