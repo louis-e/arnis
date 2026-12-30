@@ -4,99 +4,44 @@ use crate::block_definitions::Block;
 use dda_voxelize::DdaVoxelizer;
 use std::cell::Cell;
 
-/// Composed vertex transform: intrinsic model step, then world placement step.
+/// Model space to world space: scaled, turned and set down at an anchor.
 #[derive(Clone, Copy, Debug)]
 pub struct WorldTransform {
-    intrinsic_scale: f32,
-    intrinsic_rot_cos: f32,
-    intrinsic_rot_sin: f32,
-    intrinsic_tx: f32,
-    intrinsic_ty: f32,
-    intrinsic_tz: f32,
-    world_scale: [f32; 3],
-    world_rot_cos: f32,
-    world_rot_sin: f32,
-    world_tx: f32,
-    world_ty: f32,
-    world_tz: f32,
+    scale: f32,
+    rot_cos: f32,
+    rot_sin: f32,
+    tx: f32,
+    ty: f32,
+    tz: f32,
 }
 
 impl WorldTransform {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        intrinsic_yaw_degrees: f64,
-        intrinsic_scale: f64,
-        intrinsic_translation: [f64; 3],
-        world_scale: f64,
-        world_yaw_degrees: f64,
-        anchor_x: f32,
-        anchor_y: f32,
-        anchor_z: f32,
-    ) -> Self {
-        let s = world_scale as f32;
-        Self::with_world_scale_xyz(
-            intrinsic_yaw_degrees,
-            intrinsic_scale,
-            intrinsic_translation,
-            [s, s, s],
-            world_yaw_degrees,
-            anchor_x,
-            anchor_y,
-            anchor_z,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn with_world_scale_xyz(
-        intrinsic_yaw_degrees: f64,
-        intrinsic_scale: f64,
-        intrinsic_translation: [f64; 3],
-        world_scale: [f32; 3],
-        world_yaw_degrees: f64,
-        anchor_x: f32,
-        anchor_y: f32,
-        anchor_z: f32,
-    ) -> Self {
-        let it = (intrinsic_yaw_degrees as f32).to_radians();
-        let wt = (world_yaw_degrees as f32).to_radians();
+    pub fn new(scale: f64, yaw_degrees: f64, anchor_x: f32, anchor_y: f32, anchor_z: f32) -> Self {
+        let turn = (yaw_degrees as f32).to_radians();
         Self {
-            intrinsic_scale: intrinsic_scale as f32,
-            intrinsic_rot_cos: it.cos(),
-            intrinsic_rot_sin: it.sin(),
-            intrinsic_tx: intrinsic_translation[0] as f32,
-            intrinsic_ty: intrinsic_translation[1] as f32,
-            intrinsic_tz: intrinsic_translation[2] as f32,
-            world_scale,
-            world_rot_cos: wt.cos(),
-            world_rot_sin: wt.sin(),
-            world_tx: anchor_x,
-            world_ty: anchor_y,
-            world_tz: anchor_z,
+            scale: scale as f32,
+            rot_cos: turn.cos(),
+            rot_sin: turn.sin(),
+            tx: anchor_x,
+            ty: anchor_y,
+            tz: anchor_z,
         }
     }
 
     #[inline]
-    pub(crate) fn apply(&self, p: [f32; 3]) -> [f32; 3] {
-        let sx = p[0] * self.intrinsic_scale;
-        let sy = p[1] * self.intrinsic_scale;
-        let sz = p[2] * self.intrinsic_scale;
-        let r1x = sx * self.intrinsic_rot_cos - sz * self.intrinsic_rot_sin + self.intrinsic_tx;
-        let r1y = sy + self.intrinsic_ty;
-        let r1z = sx * self.intrinsic_rot_sin + sz * self.intrinsic_rot_cos + self.intrinsic_tz;
-
-        let mx = r1x * self.world_scale[0];
-        let my = r1y * self.world_scale[1];
-        let mz = r1z * self.world_scale[2];
-        let r2x = mx * self.world_rot_cos - mz * self.world_rot_sin + self.world_tx;
-        let r2y = my + self.world_ty;
-        let r2z = mx * self.world_rot_sin + mz * self.world_rot_cos + self.world_tz;
-        [r2x, r2y, r2z]
+    fn apply(&self, p: [f32; 3]) -> [f32; 3] {
+        let [x, y, z] = p.map(|v| v * self.scale);
+        [
+            x * self.rot_cos - z * self.rot_sin + self.tx,
+            y + self.ty,
+            x * self.rot_sin + z * self.rot_cos + self.tz,
+        ]
     }
 
     /// The transform about a cell near a model that stands far out, and that cell: past 2^24 an f32 cannot take the voxelizer's steps.
-    pub(crate) fn framed(mut self) -> (WorldTransform, [i32; 3]) {
+    fn framed(mut self) -> (WorldTransform, [i32; 3]) {
         let mut cell = [0i32; 3];
-        let moved = [&mut self.world_tx, &mut self.world_ty, &mut self.world_tz];
+        let moved = [&mut self.tx, &mut self.ty, &mut self.tz];
         for (t, c) in moved.into_iter().zip(&mut cell) {
             if t.is_finite() && t.abs() >= FRAME {
                 *c = t.floor() as i32;
@@ -333,7 +278,7 @@ mod tests {
     use crate::block_definitions::STONE_BRICKS;
 
     fn make_identity() -> WorldTransform {
-        WorldTransform::new(0.0, 1.0, [0.0, 0.0, 0.0], 1.0, 0.0, 0.0, 0.0, 0.0)
+        WorldTransform::new(1.0, 0.0, 0.0, 0.0, 0.0)
     }
 
     thread_local! {
@@ -356,7 +301,7 @@ mod tests {
             [[0.2, 0.0, 0.3], [9.7, 0.0, 0.3], [9.7, 7.5, 2.1]],
             [[0.2, 0.0, 0.3], [9.7, 7.5, 2.1], [0.2, 7.5, 2.1]],
         ];
-        let at = |x: f32, z: f32| WorldTransform::new(0.0, 1.0, [0.0; 3], 1.0, 0.0, x, 0.0, z);
+        let at = |x: f32, z: f32| WorldTransform::new(1.0, 0.0, x, 0.0, z);
         let solid = |x: f32, z: f32| {
             let mut cells: Vec<[i32; 3]> =
                 voxelize_solid_triangles(&wall, at(x, z), STONE_BRICKS, &Work::of(WORK))
@@ -465,16 +410,8 @@ mod tests {
     }
 
     #[test]
-    fn world_transform_world_yaw_90() {
-        let t = WorldTransform::new(0.0, 1.0, [0.0, 0.0, 0.0], 1.0, 90.0, 0.0, 0.0, 0.0);
-        let out = t.apply([1.0, 0.0, 0.0]);
-        assert!(out[0].abs() < 1e-5, "got {out:?}");
-        assert!((out[2] - 1.0).abs() < 1e-5, "got {out:?}");
-    }
-
-    #[test]
-    fn world_transform_intrinsic_yaw_90() {
-        let t = WorldTransform::new(90.0, 1.0, [0.0, 0.0, 0.0], 1.0, 0.0, 0.0, 0.0, 0.0);
+    fn world_transform_yaw_90() {
+        let t = WorldTransform::new(1.0, 90.0, 0.0, 0.0, 0.0);
         let out = t.apply([1.0, 0.0, 0.0]);
         assert!(out[0].abs() < 1e-5, "got {out:?}");
         assert!((out[2] - 1.0).abs() < 1e-5, "got {out:?}");
@@ -482,36 +419,13 @@ mod tests {
 
     #[test]
     fn world_transform_scale_translate() {
-        let t = WorldTransform::new(0.0, 1.0, [0.0, 0.0, 0.0], 2.0, 0.0, 10.0, 20.0, 30.0);
+        let t = WorldTransform::new(2.0, 0.0, 10.0, 20.0, 30.0);
         let out = t.apply([1.0, 1.0, 1.0]);
         assert_eq!(out, [12.0, 22.0, 32.0]);
     }
 
-    #[test]
-    fn world_transform_intrinsic_scale_and_translation() {
-        let t = WorldTransform::new(0.0, 2.0, [5.0, 0.0, 0.0], 1.0, 0.0, 0.0, 0.0, 0.0);
-        let out = t.apply([1.0, 0.0, 0.0]);
-        assert_eq!(out, [7.0, 0.0, 0.0]);
-    }
-
-    #[test]
-    fn world_transform_nonuniform_xyz_scale() {
-        let t = WorldTransform::with_world_scale_xyz(
-            0.0,
-            1.0,
-            [0.0, 0.0, 0.0],
-            [3.0, 5.0, 7.0],
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-        );
-        let out = t.apply([1.0, 1.0, 1.0]);
-        assert_eq!(out, [3.0, 5.0, 7.0]);
-    }
-
-    /// The STL files under `ARNIS_MODEL_FILES` (folders and files, `:` between them), with their triangles.
-    fn files_at_hand() -> Vec<(String, Vec<[[f32; 3]; 3]>)> {
+    /// The STL files under `ARNIS_MODEL_FILES` (folders and files, `:` between them).
+    fn files_at_hand() -> Vec<std::path::PathBuf> {
         let places = std::env::var_os("ARNIS_MODEL_FILES").unwrap_or_default();
         let mut files: Vec<std::path::PathBuf> = Vec::new();
         for place in std::env::split_paths(&places) {
@@ -522,12 +436,16 @@ mod tests {
         }
         files.retain(|f| f.extension().is_some_and(|e| e == "stl" || e == "bin"));
         files.sort();
-        let read = |f: &std::path::PathBuf| {
-            let bytes = std::fs::read(f).unwrap();
-            let tris = crate::models_3d::wikidata::stl::parse_triangles(&bytes).unwrap();
-            (f.file_name().unwrap().to_string_lossy().into_owned(), tris)
-        };
-        files.iter().map(read).collect()
+        files
+    }
+
+    fn read(file: &std::path::Path) -> (String, Vec<[[f32; 3]; 3]>) {
+        let bytes = std::fs::read(file).unwrap();
+        let tris = crate::models_3d::wikidata::stl::parse_triangles(&bytes).unwrap();
+        (
+            file.file_name().unwrap().to_string_lossy().into_owned(),
+            tris,
+        )
     }
 
     fn extents(tris: &[[[f32; 3]; 3]]) -> [f32; 3] {
@@ -536,39 +454,50 @@ mod tests {
     }
 
     /// What a pass over every file at hand costs, fitted to the largest building allowed, and
-    /// that its budget changes nothing, at one and at four blocks a metre.
+    /// that its budget changes nothing; the costliest again at four blocks a metre.
     #[test]
     #[ignore]
     fn the_work_of_the_files_at_hand() {
-        for (name, tris) in files_at_hand() {
+        // The steps and blocks of a file's conversion, the same within its budget.
+        let pass = |file: &std::path::Path, scale: f32| {
+            let (name, tris) = read(file);
             let [x, y, z] = extents(&tris);
-            let size = (225.0 / x.max(z)).min(600.0 / y);
-            for scale in [1.0f32, 4.0] {
-                let fit = WorldTransform::new(
-                    0.0,
-                    f64::from(size),
-                    [0.0; 3],
-                    f64::from(scale),
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                );
-                let free = Work::of(u64::MAX / 2);
-                let within = Work::for_span(x.max(y).max(z) * size * scale, scale);
-                let started = std::time::Instant::now();
-                let all = voxelize_solid_triangles(&tris, fit, STONE_BRICKS, &free).unwrap();
-                println!(
-                    "{name} at scale {scale}: {} steps, {} triangles, {} blocks, {:?}",
-                    u64::MAX / 2 - free.left(),
-                    tris.len(),
-                    all.len(),
-                    started.elapsed()
-                );
-                let same = voxelize_solid_triangles(&tris, fit, STONE_BRICKS, &within);
-                assert!(same.is_ok_and(|v| v.len() == all.len()), "{name}");
-            }
+            let size = (225.0 / x.max(z)).min(600.0 / y) * scale;
+            let fit = WorldTransform::new(f64::from(size), 0.0, 0.0, 0.0, 0.0);
+            let free = Work::of(u64::MAX / 2);
+            let within = Work::for_span(x.max(y).max(z) * size, scale);
+            let started = std::time::Instant::now();
+            let blocks = |work: &Work| {
+                voxelize_solid_triangles(&tris, fit, STONE_BRICKS, work).map(|v| v.len())
+            };
+            let all = blocks(&free).unwrap();
+            assert_eq!(blocks(&within), Ok(all), "{name}");
+            let steps = u64::MAX / 2 - free.left();
+            println!(
+                "{name} at scale {scale}: {steps} steps, {} triangles, {all} blocks, {:?}",
+                tris.len(),
+                started.elapsed()
+            );
+            (steps, all)
+        };
+        let files = files_at_hand();
+        let mut rows: Vec<(u64, usize, &std::path::PathBuf)> = files
+            .iter()
+            .map(|f| (pass(f, 1.0), f))
+            .map(|((steps, blocks), f)| (steps, blocks, f))
+            .collect();
+        rows.sort();
+        // One after the other, and none that would take more room than this machine has.
+        let largest = rows.iter().rev().filter(|r| r.1 * 64 <= 8_000_000);
+        for (_, _, file) in largest.take(10) {
+            pass(file, 4.0);
         }
+        let most = rows.last().map_or(0, |r| r.0);
+        println!(
+            "{} files; the costliest takes {most} steps, the budget is {WORK} ({:.1} times)",
+            rows.len(),
+            WORK as f64 / most.max(1) as f64
+        );
     }
 
     /// For every file at hand the triangles that, drawn as before corners were put level, throw
@@ -595,14 +524,13 @@ mod tests {
             });
             far.get()
         };
-        for (name, tris) in files_at_hand() {
+        for (name, tris) in files_at_hand().iter().map(|f| read(f)) {
             let widest = f64::from(extents(&tris).into_iter().fold(0.0, f32::max));
             let (mut hit, mut most, mut farthest, mut levelled_hit) = (0, 0, 0, 0);
             for size in [12.0, 25.0, 40.0, 60.0, 93.0, 150.0, 225.0] {
                 for yaw in [0.0, 30.0, 90.0] {
                     for [x, z] in anchors {
-                        let at =
-                            WorldTransform::new(0.0, size / widest, [0.0; 3], 1.0, yaw, x, 0.0, z);
+                        let at = WorldTransform::new(size / widest, yaw, x, 0.0, z);
                         let world = tris.iter().map(|t| t.map(|v| at.apply(v)));
                         let world: Vec<_> =
                             world.filter(|t| drawable(&t[0], &t[1], &t[2])).collect();

@@ -130,8 +130,7 @@ static PALETTE: &[(RGBTuple, Block, u8)] = &[
     ((87,  91,  91),  CYAN_TERRACOTTA, MWR),
 ];
 
-/// `PALETTE` with each colour already in Oklab. Converting costs three `powf` and three
-/// `cbrt`, and a 3D model matches every one of its voxels against the whole palette.
+/// `PALETTE` with each colour in Oklab, converted once: every match compares against all of it.
 fn palette_lab() -> impl Iterator<Item = (&'static (f32, f32, f32), Block, u8)> {
     static LAB: std::sync::OnceLock<Vec<(f32, f32, f32)>> = std::sync::OnceLock::new();
     let lab = LAB.get_or_init(|| {

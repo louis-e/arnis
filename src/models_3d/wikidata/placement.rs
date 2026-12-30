@@ -521,9 +521,6 @@ fn voxelize_stl(
     };
 
     let transform = WorldTransform::new(
-        0.0,
-        1.0,
-        [0.0, 0.0, 0.0],
         scale,
         placement.world_yaw_degrees,
         placement.anchor_x as f32,
