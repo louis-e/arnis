@@ -458,7 +458,7 @@ fn frame_of(cells: impl Iterator<Item = (i32, i32)> + Clone) -> Option<Frame> {
 }
 
 /// Minimum-area enclosing rectangle: (centre x, centre z, long, short, long-axis angle).
-fn min_area_rect(points: &[(i32, i32)]) -> Option<(f64, f64, f64, f64, f64)> {
+pub(super) fn min_area_rect(points: &[(i32, i32)]) -> Option<(f64, f64, f64, f64, f64)> {
     let hull = sport_pitches::hull_ccw(points);
     if hull.len() < 3 {
         return None;
@@ -588,6 +588,8 @@ struct Venue {
     grid: Grid,
     stand: Vec<bool>,
     field: Vec<bool>,
+    /// One mapped pitch at grade, with no second playing surface or building over it.
+    level_pitch: bool,
     /// Chamfer distances from the stand's front row and from its back wall.
     front: Vec<u16>,
     back: Vec<u16>,
@@ -610,6 +612,22 @@ struct Venue {
 }
 
 impl Venue {
+    /// A pitch can be the inner ring. The wall footprint of its own stadium
+    /// then includes the shared edge, even where an edge goes diagonally.
+    fn pitch_interior(&self, x: i32, z: i32) -> bool {
+        (-1..=1).all(|dx| {
+            (-1..=1).all(|dz| self.grid.idx(x + dx, z + dz).is_some_and(|i| self.field[i]))
+        })
+    }
+
+    fn pitch_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.field
+            .iter()
+            .enumerate()
+            .filter(|(_, &f)| f)
+            .map(|(i, _)| self.grid.xz(i))
+    }
+
     fn stand_cells(&self) -> impl Iterator<Item = usize> + '_ {
         self.stand
             .iter()
@@ -624,7 +642,62 @@ pub struct StadiumPlan {
     suppressed: HashSet<Key>,
 }
 
+/// Levels are decided from the whole pitch, including when a tile cuts through it.
+pub struct PitchLevels<'a>(Vec<(&'a Venue, i32)>);
+
+impl PitchLevels<'_> {
+    /// Set the ground before the turf, lines and goal frames go down. As for
+    /// platforms, the later terrain pass fills up to, or cuts down to, this level.
+    pub fn register(&self, editor: &mut WorldEditor) {
+        let (x0, z0, x1, z1) = editor.bounds();
+        for &(v, y) in &self.0 {
+            let b = v.grid.bbox();
+            if b.max_x < x0 || b.min_x > x1 || b.max_z < z0 || b.min_z > z1 {
+                continue;
+            }
+            for (x, z) in v.pitch_cells() {
+                if editor.in_bounds(x, z) && editor.get_ground_level(x, z) != y {
+                    editor.register_road_surface_y(x, z, y);
+                }
+            }
+        }
+    }
+}
+
 impl StadiumPlan {
+    /// Resolve small steps on a regulation playing surface. Never move a
+    /// column by more than one block or level only part of a pitch.
+    pub fn pitch_levels(
+        &self,
+        editor: &WorldEditor,
+        blocked: impl Fn(i32, i32) -> bool,
+    ) -> PitchLevels<'_> {
+        let mut levels = Vec::new();
+        'venue: for v in self.venues.iter().filter(|v| v.level_pitch) {
+            let (mut low, mut high) = (i32::MAX, i32::MIN);
+            for (x, z) in v.pitch_cells() {
+                if !editor.in_bounds(x, z)
+                    || blocked(x, z)
+                    || editor.water_at(x, z)
+                    || (editor.on_wall_footprint(x, z) && v.pitch_interior(x, z))
+                    || editor.in_drawn(x, z)
+                {
+                    continue 'venue;
+                }
+                let y = editor.get_ground_level(x, z);
+                low = low.min(y);
+                high = high.max(y);
+                if high - low > 2 {
+                    continue 'venue;
+                }
+            }
+            if high > low {
+                levels.push((v, field_level(editor, v).clamp(high - 1, low + 1)));
+            }
+        }
+        PitchLevels(levels)
+    }
+
     pub fn empty() -> Self {
         Self {
             venues: Vec::new(),
@@ -682,6 +755,23 @@ impl Candidate<'_> {
 
     fn tags(&self) -> &HashMap<String, String> {
         self.element.tags()
+    }
+
+    // shape_of closes loose ways for stand layout. A running lane or a
+    // fragment of a pitch outline is not evidence that a building is open.
+    fn mapped_area(&self) -> bool {
+        if tag(self.tags(), "area") == Some("no") {
+            return false;
+        }
+        match self.element {
+            ProcessedElement::Way(w) => {
+                w.nodes.len() >= 4
+                    && (w.nodes[0].x, w.nodes[0].z)
+                        == (w.nodes[w.nodes.len() - 1].x, w.nodes[w.nodes.len() - 1].z)
+            }
+            ProcessedElement::Relation(_) => tag(self.tags(), "type") == Some("multipolygon"),
+            ProcessedElement::Node(_) => false,
+        }
     }
 }
 
@@ -926,8 +1016,15 @@ fn plan_venue(
 ) -> Option<Planned> {
     let tags = outline.tags();
     let outline_building = tags.get("building").filter(|b| b.as_str() != "no");
-    let outline_is_stand =
-        outline_building.is_some_and(|b| matches!(b.as_str(), "stadium" | "grandstand"));
+    // Some venues map the stands as a building=yes ring. Require a real
+    // open playing area in its hole below, never just a sport or a courtyard.
+    let generic_ring = tag(tags, "building") == Some("yes")
+        && is_venue(tags)
+        && outline.shape.has_hole
+        && !is_indoor(tags)
+        && tag(tags, "roof:shape") != Some("dome");
+    let outline_is_stand = generic_ring
+        || outline_building.is_some_and(|b| matches!(b.as_str(), "stadium" | "grandstand"));
     // An arena: the outline itself is a hall, which the building generator draws.
     if outline_building.is_some() && !outline_is_stand {
         return None;
@@ -957,14 +1054,26 @@ fn plan_venue(
     {
         return None;
     }
-    let inner_fields: Vec<&Candidate> = fields.iter().filter(|f| within(f)).collect();
+    let inner_fields: Vec<&Candidate> = fields
+        .iter()
+        .filter(|f| within(f) && (!generic_ring || f.mapped_area()))
+        .collect();
     let inner_stands: Vec<&Candidate> = stands
         .iter()
         .filter(|s| s.key() != outline.key() && !claimed.contains(&s.key()) && within(s))
         .collect();
 
-    let sport =
-        sport_of(tags).or_else(|| main_field(&inner_fields).and_then(|f| sport_of(f.tags())));
+    let primary_field = main_field(&inner_fields);
+    let field_sport = primary_field.and_then(|f| sport_of(f.tags()));
+    let sport = sport_of(tags).or(field_sport);
+    if generic_ring
+        && (primary_field
+            .is_none_or(|f| tag(f.tags(), "leisure") != Some("pitch") || is_building(f.tags()))
+            || sport == Some(Sport::Indoor)
+            || field_sport == Some(Sport::Indoor))
+    {
+        return None;
+    }
     let has_field = !inner_fields.is_empty();
     if outline_is_stand && !has_field && !outline.shape.has_hole {
         return None;
@@ -1010,8 +1119,19 @@ fn plan_venue(
         .iter()
         .filter(|o| within(o) && !claimed.contains(&o.key()))
     {
-        if tags_are_plain_building(o.tags()) {
+        if tags_are_plain_building(o.tags()) || (generic_ring && is_roofish(o.tags())) {
             rasterize(&grid, &o.shape, &mut keep_out);
+        }
+    }
+    if generic_ring {
+        // A pitch can itself be the inner ring. Rasterization includes its
+        // boundary on both sides, so allow a little overlap along the edges.
+        let total = field.iter().filter(|&&f| f).count();
+        let open = (0..grid.len())
+            .filter(|&i| field[i] && venue_mask[i] && !stand[i] && !keep_out[i])
+            .count();
+        if open * 4 < total * 3 || (open as f64) < m(scale, 30.0) * m(scale, 20.0) {
+            return None;
         }
     }
     let venue_cells = venue_mask.iter().filter(|&&v| v).count();
@@ -1084,18 +1204,43 @@ fn plan_venue(
         sport,
         scale,
     };
-    let venue = build_venue(
+    let mut venue = build_venue(
         outline.key(),
         tags,
         grid,
         stand,
         field,
-        Facing::Field(&field_dist),
+        if generic_ring {
+            Facing::Bowl(&venue_mask)
+        } else {
+            Facing::Field(&field_dist)
+        },
         synth_field,
         others,
         claimed,
         &profile_input,
     )?;
+    venue.level_pitch = generic_ring
+        && inner_fields.len() == 1
+        && primary_field.is_some_and(|f| {
+            let t = f.tags();
+            tag(t, "leisure") == Some("pitch")
+                && matches!(
+                    field_sport,
+                    Some(Sport::Soccer | Sport::AmericanFootball | Sport::Rugby)
+                )
+                && ![
+                    "layer",
+                    "level",
+                    "location",
+                    "min_height",
+                    "bridge",
+                    "tunnel",
+                ]
+                .iter()
+                .any(|k| t.contains_key(*k))
+        })
+        && (0..venue.grid.len()).all(|i| !venue.field[i] || (venue_mask[i] && !keep_out[i]));
 
     let mut keys: Vec<Key> = stand_elems.iter().map(|s| s.key()).collect();
     if outline_is_stand {
@@ -1409,7 +1554,34 @@ struct ProfileInput<'a> {
 
 enum Facing<'a> {
     Field(&'a [u16]),
+    Bowl(&'a [bool]),
     Circuit(Frame),
+}
+
+/// Only openings connected to a playing area have front rows. Service
+/// courtyards are back walls, just like notches on the outside of the ring.
+fn bowl_opening(grid: &Grid, outline: &[bool], stand: &[bool], field: &[bool]) -> Vec<bool> {
+    let mut open = vec![false; grid.len()];
+    let mut queue = std::collections::VecDeque::new();
+    for seed in 0..grid.len() {
+        if !field[seed] || !outline[seed] || stand[seed] || open[seed] {
+            continue;
+        }
+        open[seed] = true;
+        queue.push_back(seed);
+        while let Some(i) = queue.pop_front() {
+            let (x, z) = grid.xz(i);
+            for (dx, dz) in [(0, 1), (0, -1), (1, 0), (-1, 0)] {
+                if let Some(n) = grid.idx(x + dx, z + dz) {
+                    if outline[n] && !stand[n] && !open[n] {
+                        open[n] = true;
+                        queue.push_back(n);
+                    }
+                }
+            }
+        }
+    }
+    open
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1427,6 +1599,20 @@ fn build_venue(
 ) -> Option<Venue> {
     let scale = input.scale;
     let (front, back, straight) = match facing {
+        Facing::Bowl(outline) => {
+            let opening = bowl_opening(&grid, outline, &stand, &field);
+            let mut front = chamfer(&grid, |i| opening[i]);
+            let limit = (m(scale, MAX_DEPTH_M) * UNIT as f64) as u16;
+            for i in 0..grid.len() {
+                front[i] = front[i].saturating_sub(UNIT as u16);
+                stand[i] &= front[i] <= limit;
+            }
+            let mut back = chamfer(&grid, |i| !outline[i] || (!stand[i] && !opening[i]));
+            for d in &mut back {
+                *d = d.saturating_sub(UNIT as u16);
+            }
+            (front, back, None)
+        }
         Facing::Field(field_dist) => {
             let (front_seed, _) = edges(&grid, &stand, &field, field_dist);
             let front = chamfer(&grid, |i| front_seed[i]);
@@ -1533,7 +1719,12 @@ fn build_venue(
             || t.get("roof:shape")
                 .is_some_and(|s| s != "flat" && s != "no")
     };
+    // On generic building rings a measured height often includes towers
+    // and floodlights. Height alone does not mean the seats have a roof.
     let roof_top = tag_top
+        .filter(|_| {
+            !matches!(facing, Facing::Bowl(_)) || covered(input.tags) || mapped_cover >= 0.08
+        })
         .map(|t| t.round() as i32)
         .filter(|&t| t >= seats_top + blocks(6.0));
     let roof_cover = if roof_top.is_some() {
@@ -1573,6 +1764,7 @@ fn build_venue(
         grid,
         stand,
         field,
+        level_pitch: false,
         front,
         back,
         centre,
@@ -2179,18 +2371,16 @@ mod tests {
         assert_eq!(plan(&els).placement_count(), 1);
     }
 
-    #[test]
-    fn stadium_ring_with_a_hole_is_its_own_venue() {
-        let outer = rect(0, 0, 200, 160);
-        let inner = rect(40, 40, 160, 120);
-        let ring = ProcessedElement::Relation(crate::osm_parser::ProcessedRelation {
+    fn ring(tags: &[(&str, &str)], inner: Vec<(i32, i32)>) -> ProcessedElement {
+        ProcessedElement::Relation(crate::osm_parser::ProcessedRelation {
             id: 9,
-            tags: [("building", "stadium"), ("type", "multipolygon")]
+            tags: tags
                 .iter()
+                .chain([("type", "multipolygon")].iter())
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             members: [
-                (outer, ProcessedMemberRole::Outer),
+                (rect(0, 0, 200, 160), ProcessedMemberRole::Outer),
                 (inner, ProcessedMemberRole::Inner),
             ]
             .into_iter()
@@ -2205,10 +2395,253 @@ mod tests {
                 }
             })
             .collect(),
-        });
-        let p = plan(&[ring]);
+        })
+    }
+
+    #[test]
+    fn stadium_ring_with_a_hole_is_its_own_venue() {
+        let p = plan(&[ring(&[("building", "stadium")], rect(40, 40, 160, 120))]);
         assert_eq!(p.placement_count(), 1);
         assert!(p.suppressed().contains(&("relation", 9)));
+    }
+
+    #[test]
+    fn a_generic_stadium_building_rings_the_mapped_pitch() {
+        let tags = [("leisure", "stadium"), ("building", "yes")];
+        let field = rect(45, 50, 155, 110);
+        // A pitch mapped as the inner way itself, or separately inside the opening.
+        for hole in [field.clone(), rect(40, 40, 160, 120)] {
+            let els = [
+                ring(&tags, hole),
+                way(
+                    11,
+                    &field,
+                    &[("leisure", "pitch"), ("sport", "american_football")],
+                ),
+            ];
+            let p = plan(&els);
+            assert_eq!(p.placement_count(), 1);
+            assert_eq!(p.suppressed(), &HashSet::from([("relation", 9)]));
+            let v = &p.venues[0];
+            assert!(v.synth_field.is_none());
+            assert!(v.stand[v.grid.idx(25, 80).unwrap()]);
+            assert!(!v.stand[v.grid.idx(100, 80).unwrap()]);
+            assert!(prescan(&els, &args(), p.suppressed())
+                .suppressed()
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn a_service_courtyard_remains_open_without_pulling_rows_down_to_it() {
+        let mut bowl = ring(
+            &[("leisure", "stadium"), ("building", "yes")],
+            rect(40, 40, 160, 120),
+        );
+        if let ProcessedElement::Relation(r) = &mut bowl {
+            let ProcessedElement::Way(court) = way(12, &rect(8, 65, 23, 85), &[]) else {
+                unreachable!()
+            };
+            r.members.push(crate::osm_parser::ProcessedMember {
+                role: ProcessedMemberRole::Inner,
+                way: std::sync::Arc::new(court),
+            });
+        }
+        let p = plan(&[
+            bowl,
+            way(2, &rect(45, 50, 155, 110), &[("leisure", "pitch")]),
+        ]);
+        let v = &p.venues[0];
+        let at = |x, z| v.grid.idx(x, z).unwrap();
+        assert!(!v.stand[at(15, 75)]);
+        assert!(v.stand[at(23, 75)]);
+        assert_eq!(v.front[at(23, 75)], v.front[at(23, 95)]);
+        assert!(v.front[at(23, 75)] > 15 * UNIT as u16);
+        assert_eq!(v.back[at(23, 75)], 0);
+    }
+
+    #[test]
+    fn a_notch_on_the_outer_wall_is_never_a_front_row() {
+        let mut bowl = ring(
+            &[("leisure", "stadium"), ("building", "yes")],
+            rect(40, 40, 160, 120),
+        );
+        if let ProcessedElement::Relation(r) = &mut bowl {
+            let ProcessedElement::Way(outline) = way(
+                10,
+                &[
+                    (0, 0),
+                    (200, 0),
+                    (200, 160),
+                    (0, 160),
+                    (0, 80),
+                    (20, 80),
+                    (20, 60),
+                    (0, 60),
+                ],
+                &[],
+            ) else {
+                unreachable!()
+            };
+            r.members[0].way = std::sync::Arc::new(outline);
+        }
+        let p = plan(&[
+            bowl,
+            way(2, &rect(45, 50, 155, 110), &[("leisure", "pitch")]),
+        ]);
+        let v = &p.venues[0];
+        let f = |x, z| v.front[v.grid.idx(x, z).unwrap()];
+        assert_eq!(f(40, 80), 0);
+        assert_eq!(f(5, 80), f(5, 85));
+        assert!(f(5, 80) >= 30 * UNIT as u16);
+        assert!(!v.stand[v.grid.idx(5, 70).unwrap()]);
+    }
+
+    #[test]
+    fn pitch_grade_is_whole_across_tiles_and_spares_other_sites() {
+        use crate::coordinate_system::{cartesian::XZBBox, geographic::LLBBox};
+        use crate::ground::Ground;
+        use std::sync::Arc;
+        let p = plan(&[
+            ring(
+                &[("leisure", "stadium"), ("building", "yes")],
+                rect(40, 40, 160, 120),
+            ),
+            way(
+                2,
+                &rect(45, 50, 155, 110),
+                &[("leisure", "pitch"), ("sport", "american_football")],
+            ),
+        ]);
+        let whole = XZBBox::rect_from_min_max(0, 0, 200, 160).unwrap();
+        fn make_editor(bbox: &XZBBox) -> WorldEditor<'_> {
+            let mut e = WorldEditor::new(
+                Default::default(),
+                bbox,
+                LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap(),
+            );
+            let row = (0..201)
+                .map(|x| {
+                    if x < 80 {
+                        8.
+                    } else if x > 120 {
+                        10.
+                    } else {
+                        9.
+                    }
+                })
+                .collect();
+            e.set_ground(Arc::new(Ground::new_elevation_test(
+                vec![row; 161],
+                201,
+                161,
+            )));
+            e
+        }
+        let mut editor = make_editor(&whole);
+        let levels = p.pitch_levels(&editor, |_, _| false);
+        assert_eq!(levels.0.len(), 1);
+        for (x0, x1) in [(0, 100), (101, 200)] {
+            let tile = XZBBox::rect_from_min_max(x0, 0, x1, 160).unwrap();
+            let mut e = make_editor(&tile);
+            e.set_ground_origin(0, 0);
+            assert!(
+                p.pitch_levels(&e, |_, _| false).0.is_empty(),
+                "clipped field"
+            );
+            levels.register(&mut e);
+            for x in x0..=x1 {
+                if (45..=155).contains(&x) {
+                    assert_eq!(e.get_ground_level(x, 80), 9);
+                } else {
+                    assert_eq!(e.surface_override(x, 80), None, "outside the pitch");
+                }
+                assert_eq!(e.surface_override(x, 49), None);
+            }
+        }
+        assert!(
+            p.pitch_levels(&editor, |x, _| x == 84).0.is_empty(),
+            "crossing path"
+        );
+        editor.set_ground(Arc::new(Ground::new_elevation_test(
+            vec![vec![2., 23.]],
+            201,
+            161,
+        )));
+        assert!(
+            p.pitch_levels(&editor, |_, _| false).0.is_empty(),
+            "steep site"
+        );
+    }
+
+    #[test]
+    fn an_unrelated_hole_or_a_covered_pitch_does_not_open_an_arena() {
+        let tags = [("leisure", "stadium"), ("building", "yes")];
+        let field = || way(2, &rect(45, 50, 155, 110), &[("leisure", "pitch")]);
+        let arena = || ring(&tags, rect(40, 40, 160, 120));
+        let open = |leisure| {
+            let mut f = way(
+                2,
+                &[(45, 50), (155, 50), (155, 110)],
+                &[("leisure", leisure)],
+            );
+            if let ProcessedElement::Way(w) = &mut f {
+                w.nodes.pop();
+            }
+            f
+        };
+        for els in [
+            vec![arena()],
+            vec![arena(), open("pitch")],
+            vec![arena(), open("track")],
+            vec![
+                arena(),
+                way(2, &rect(45, 50, 155, 110), &[("leisure", "track")]),
+            ],
+            vec![
+                arena(),
+                way(
+                    2,
+                    &rect(45, 50, 155, 110),
+                    &[("leisure", "pitch"), ("area", "no")],
+                ),
+            ],
+            vec![way(1, &rect(0, 0, 200, 160), &tags), field()],
+            vec![ring(&tags, rect(10, 10, 35, 40)), field()],
+            vec![
+                arena(),
+                field(),
+                way(3, &rect(35, 35, 165, 125), &[("building", "roof")]),
+            ],
+            vec![
+                arena(),
+                way(
+                    2,
+                    &rect(45, 50, 155, 110),
+                    &[("leisure", "pitch"), ("indoor", "yes")],
+                ),
+            ],
+            vec![
+                arena(),
+                way(
+                    2,
+                    &rect(45, 50, 155, 110),
+                    &[("leisure", "pitch"), ("building", "sports_hall")],
+                ),
+            ],
+            vec![
+                arena(),
+                way(
+                    2,
+                    &rect(45, 50, 155, 110),
+                    &[("leisure", "pitch"), ("sport", "ice_hockey")],
+                ),
+            ],
+        ] {
+            let p = plan(&els);
+            assert_eq!(p.placement_count(), 0);
+            assert!(p.suppressed().is_empty());
+        }
     }
 
     #[test]

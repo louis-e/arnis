@@ -133,6 +133,43 @@ fn stripe_block(surface: Block) -> Option<Block> {
     matches!(surface, GRASS_BLOCK | GREEN_STAINED_HARDENED_CLAY).then_some(MOSS_BLOCK)
 }
 
+// Some American football grounds map the entire grass oval as the pitch.
+// Only inset a 360 by 160 foot field in a substantially larger, non-rectangular
+// clearing. Training fields and mapped rectangles keep their own dimensions.
+fn gridiron_in_oval(
+    way: &ProcessedWay,
+    area: &[(i32, i32)],
+    cells: &HashSet<(i32, i32)>,
+    scale: f64,
+) -> Option<(f64, f64, f64, f64, f64)> {
+    let (a, b) = (180.0 * 0.3048 * scale, 80.0 * 0.3048 * scale);
+    if (area.len() as f64) < 1.5 * (4.0 * a * b)
+        || way.tags.get("sport")?.trim() != "american_football"
+    {
+        return None;
+    }
+    let (cx, cz, length, width, angle) = super::stadiums::min_area_rect(area)?;
+    if area.len() as f64 >= 0.95 * length * width || length < 2.0 * a || width < 2.0 * b {
+        return None;
+    }
+    let (sin, cos) = angle.sin_cos();
+    // Test the whole painted rectangle. Four clear corners can straddle
+    // a hole, a cut across an end zone or even two separate grass areas.
+    let radius = (a + 0.6).hypot(b + 0.6);
+    for z in (cz - radius).ceil() as i32..=(cz + radius).floor() as i32 {
+        for x in (cx - radius).ceil() as i32..=(cx + radius).floor() as i32 {
+            let (dx, dz) = (f64::from(x) - cx, f64::from(z) - cz);
+            if (dx * cos + dz * sin).abs() <= a + 0.6
+                && (dz * cos - dx * sin).abs() <= b + 0.6
+                && !cells.contains(&(x, z))
+            {
+                return None;
+            }
+        }
+    }
+    Some((cx, cz, a, b, angle))
+}
+
 pub fn draw_pitch_markings(
     editor: &mut WorldEditor,
     way: &ProcessedWay,
@@ -175,16 +212,25 @@ pub fn draw_pitch_markings(
     }
     let mut a = (u_max - u_min) / 2.0;
     let mut b = (v_max - v_min) / 2.0;
+    let (mut u_mid, mut v_mid) = ((u_min + u_max) / 2.0, (v_min + v_max) / 2.0);
     if b > a {
         std::mem::swap(&mut a, &mut b);
+        std::mem::swap(&mut u_mid, &mut v_mid);
         std::mem::swap(&mut ux, &mut vx);
         std::mem::swap(&mut uz, &mut vz);
     }
     if a < 6.0 || b < 4.0 {
         return;
     }
-    // Recenter on the extent midpoint so markings stay symmetric on offset shapes.
-    let (u_mid, v_mid) = ((u_min + u_max) / 2.0, (v_min + v_max) / 2.0);
+    let cells: HashSet<(i32, i32)> = filled_area.iter().copied().collect();
+    let inset = gridiron_in_oval(way, filled_area, &cells, editor.scale());
+    if let Some((x, z, half_len, half_width, angle)) = inset {
+        (uz, ux) = angle.sin_cos();
+        (vx, vz) = (-uz, ux);
+        u_mid = (x - cx) * ux + (z - cz) * uz;
+        v_mid = (x - cx) * vx + (z - cz) * vz;
+        (a, b) = (half_len, half_width);
+    }
 
     // Defined after the axis swap so the captured frame stays immutable
     let uv = |x: i32, z: i32| -> (f64, f64) {
@@ -193,7 +239,6 @@ pub fn draw_pitch_markings(
         (dx * ux + dz * uz, dx * vx + dz * vz)
     };
 
-    let cells: HashSet<(i32, i32)> = filled_area.iter().copied().collect();
     let line = |d: f64| d.abs() <= 0.6;
     let stripes = stripe_block(surface).filter(|_| kind.mown() && a >= 20.0);
     let band = (a / 9.0).round().max(3.0);
@@ -206,10 +251,17 @@ pub fn draw_pitch_markings(
         u -= u_mid;
         v -= v_mid;
 
-        let boundary = !(cells.contains(&(x + 1, z))
-            && cells.contains(&(x - 1, z))
-            && cells.contains(&(x, z + 1))
-            && cells.contains(&(x, z - 1)));
+        let boundary = if inset.is_some() {
+            if u.abs() > a + 0.6 || v.abs() > b + 0.6 {
+                continue;
+            }
+            line(u.abs() - a) || line(v.abs() - b)
+        } else {
+            !(cells.contains(&(x + 1, z))
+                && cells.contains(&(x - 1, z))
+                && cells.contains(&(x, z + 1))
+                && cells.contains(&(x, z - 1)))
+        };
 
         let marked = boundary
             || match kind {
@@ -304,9 +356,13 @@ pub fn draw_pitch_markings(
     }
 
     // Goals and posts above the surface.
-    let place_uv = |editor: &mut WorldEditor, u: f64, v: f64, y: i32, block: Block| {
+    let at = |u: f64, v: f64| {
         let x = (cx + (u + u_mid) * ux + (v + v_mid) * vx).round() as i32;
         let z = (cz + (u + u_mid) * uz + (v + v_mid) * vz).round() as i32;
+        (x, z)
+    };
+    let place_uv = |editor: &mut WorldEditor, u: f64, v: f64, y: i32, block: Block| {
+        let (x, z) = at(u, v);
         if cells.contains(&(x, z)) {
             editor.set_block(block, x, y, z, None, None);
         }
@@ -328,16 +384,53 @@ pub fn draw_pitch_markings(
             let bar = (b * 0.125).round().max(2.0) as i32;
             let top = bar + (b * 0.37).round().max(4.0) as i32;
             for end in [-1.0, 1.0] {
-                let u = end * (a - 0.5);
-                for y in 1..bar {
-                    place_uv(editor, u, 0.0, y, YELLOW_CONCRETE);
-                }
-                for dv in -half..=half {
-                    place_uv(editor, u, dv as f64, bar, YELLOW_CONCRETE);
-                }
-                for y in bar + 1..=top {
-                    place_uv(editor, u, -half as f64, y, YELLOW_CONCRETE);
-                    place_uv(editor, u, half as f64, y, YELLOW_CONCRETE);
+                // A rounded corner or a diagonal end line can clip a post.
+                // Find room for the whole frame together, or skip that end.
+                for step in 0..=half {
+                    let u = end * (a - 0.5 - f64::from(step));
+                    let (x, z) = at(u, 0.0);
+                    if !cells.contains(&(x, z)) {
+                        continue;
+                    }
+                    let base = editor.get_absolute_y(x, 0, z);
+                    if base + top > crate::world_editor::world_max_y() {
+                        continue;
+                    }
+                    let mut blocks = Vec::new();
+                    for y in 1..bar {
+                        blocks.push((x, base + y, z));
+                    }
+                    let mut prev = at(u, -f64::from(half));
+                    for dv in -half..=half {
+                        let (x, z) = at(u, f64::from(dv));
+                        // Join diagonal runs at a face, not just at a corner.
+                        if prev.0 != x && prev.1 != z {
+                            let (jx, jz) = if cells.contains(&(x, prev.1)) {
+                                (x, prev.1)
+                            } else {
+                                (prev.0, z)
+                            };
+                            blocks.push((jx, base + bar, jz));
+                        }
+                        prev = (x, z);
+                        blocks.push((x, base + bar, z));
+                        if dv.abs() == half {
+                            for y in bar + 1..=top {
+                                blocks.push((x, base + y, z));
+                            }
+                        }
+                    }
+                    if blocks.iter().all(|&(x, y, z)| {
+                        cells.contains(&(x, z))
+                            && editor.in_bounds(x, z)
+                            && editor.get_ground_level(x, z) < y
+                            && !editor.block_exists_absolute(x, y, z)
+                    }) {
+                        for (x, y, z) in blocks {
+                            editor.set_block_absolute(YELLOW_CONCRETE, x, y, z, None, None);
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -789,6 +882,121 @@ mod tests {
         );
         assert!(editor.check_for_block(129, 10, 34, Some(&[YELLOW_CONCRETE])));
         assert!(!editor.check_for_block(129, 10, 37, Some(&[YELLOW_CONCRETE])));
+    }
+
+    #[test]
+    fn a_cut_in_the_end_line_moves_the_whole_goal_in_one_block() {
+        let bounds = XZBBox::rect_from_xz_lengths(160.0, 100.0).unwrap();
+        let mut editor = test_editor(&bounds);
+        let way = rect_pitch(10, 10, 129, 63, Some("american_football"));
+        let mut fill = rect_fill(10, 10, 129, 63);
+        fill.retain(|&p| p != (129, 37));
+        draw_pitch_markings(&mut editor, &way, &fill, GRASS_BLOCK);
+        let post = |x, y, z| editor.check_for_block(x, y, z, Some(&[YELLOW_CONCRETE]));
+        assert!(post(128, 1, 37));
+        for z in 34..=40 {
+            assert!(post(128, 3, z));
+            assert!(!post(129, 3, z));
+        }
+        assert!(post(128, 10, 34) && post(128, 10, 40));
+    }
+
+    #[test]
+    fn both_diagonal_goal_frames_stay_connected_to_their_bases() {
+        let bounds = XZBBox::rect_from_xz_lengths(150.0, 150.0).unwrap();
+        let mut editor = test_editor(&bounds);
+        let mut way = rect_pitch(0, 0, 0, 0, Some("american_football"));
+        let corners = [(50, 10), (130, 90), (90, 130), (10, 50), (50, 10)];
+        for (node, (x, z)) in way.nodes.iter_mut().zip(corners) {
+            (node.x, node.z) = (x, z);
+        }
+        let mut fill = rect_fill(10, 10, 130, 130);
+        fill.retain(|&(x, z)| (x + z - 140).abs() <= 80 && (x - z).abs() <= 40);
+        draw_pitch_markings(&mut editor, &way, &fill, GRASS_BLOCK);
+        let post = |x, y, z| editor.check_for_block(x, y, z, Some(&[YELLOW_CONCRETE]));
+        for c in [30, 110] {
+            let mut seen = HashSet::new();
+            let mut stack = vec![(c, 1, c)];
+            while let Some((x, y, z)) = stack.pop() {
+                if !post(x, y, z) || !seen.insert((x, y, z)) {
+                    continue;
+                }
+                stack.push((x, y + 1, z));
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    stack.push((x + dx, y, z + dz));
+                }
+            }
+            assert_eq!(seen.iter().filter(|(_, y, _)| *y == 10).count(), 2);
+        }
+    }
+
+    #[test]
+    fn goalposts_stay_centred_when_the_long_sides_are_split_into_short_edges() {
+        let bounds = XZBBox::rect_from_xz_lengths(100.0, 160.0).unwrap();
+        let mut editor = test_editor(&bounds);
+        let mut way = rect_pitch(10, 10, 60, 130, Some("american_football"));
+        // The longest single edge runs across the field. The notch moves
+        // the centre of mass west, while both end lines remain centred at 35.
+        way.nodes = [
+            (10, 10),
+            (60, 10),
+            (60, 50),
+            (50, 50),
+            (50, 90),
+            (60, 90),
+            (60, 130),
+            (10, 130),
+            (10, 90),
+            (10, 50),
+            (10, 10),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (x, z))| ProcessedNode {
+            id: i as u64,
+            tags: Default::default(),
+            x,
+            z,
+        })
+        .collect();
+        let mut fill = rect_fill(10, 10, 60, 130);
+        fill.retain(|&(x, z)| x <= 50 || !(51..90).contains(&z));
+        draw_pitch_markings(&mut editor, &way, &fill, GRASS_BLOCK);
+        for z in [11, 130] {
+            for (x, y) in [(35, 1), (32, 10), (38, 10)] {
+                assert!(editor.check_for_block(x, y, z, Some(&[YELLOW_CONCRETE])));
+            }
+        }
+    }
+
+    #[test]
+    fn a_gridiron_inside_a_large_oval_leaves_the_runoff_unpainted() {
+        let bounds = XZBBox::rect_from_xz_lengths(190.0, 150.0).unwrap();
+        let mut editor = test_editor(&bounds);
+        let way = rect_pitch(10, 20, 170, 120, Some("american_football"));
+        let mut fill = rect_fill(10, 20, 170, 120);
+        let fit = |area: &[(i32, i32)], scale| {
+            gridiron_in_oval(&way, area, &area.iter().copied().collect(), scale)
+        };
+        assert!(fit(&fill, 1.0).is_none(), "a mapped rectangle");
+        fill.retain(|&(x, z)| (x - 90).abs() + (z - 70).abs() <= 105);
+        assert!(fit(&fill, 2.0).is_none(), "a smaller field at double scale");
+        for &(x, z) in &fill {
+            editor.set_block(GRASS_BLOCK, x, 0, z, None, None);
+        }
+        draw_pitch_markings(&mut editor, &way, &fill, GRASS_BLOCK);
+        assert!(editor.check_for_block(90, 0, 70, Some(&[WHITE_CONCRETE])));
+        assert!(editor.check_for_block(90, 0, 30, Some(&[GRASS_BLOCK])));
+        assert!(editor.check_for_block(90, 0, 46, Some(&[WHITE_CONCRETE])));
+        for x in [36, 144] {
+            assert!(editor.check_for_block(x, 1, 70, Some(&[YELLOW_CONCRETE])));
+            assert!(editor.check_for_block(x, 10, 67, Some(&[YELLOW_CONCRETE])));
+            assert!(editor.check_for_block(x, 10, 73, Some(&[YELLOW_CONCRETE])));
+        }
+        fill.retain(|&point| point != (90, 70));
+        assert!(fit(&fill, 1.0).is_none(), "a hole in midfield");
+        fill.retain(|&(x, _)| x != 90);
+        assert!(fit(&fill, 1.0).is_none(), "separate grass areas");
     }
 
     #[test]
