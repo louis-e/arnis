@@ -2,6 +2,7 @@
 // speeds are thousandths of a block per step and a step is every second tick. The rules
 // Arnis writes into the Java pack come in the data; the rest are the pack's own numbers.
 import { Bits, ahead, distance, lowered, numbers, randInt, raised, turnBetween, warn, yawOf } from "./util.js";
+import { bottomSlab, passable, wall } from "./wheel.js";
 
 const FAMILY = "arnis_car";
 /** Police cars are looked for further out: they come from out of sight to chase someone. */
@@ -219,6 +220,7 @@ export class Cars {
       i,
       p,
       j: e.getDynamicProperty("arnis:j") === true,
+      fallen: e.getDynamicProperty("arnis:fallen") === true,
       long: this.isLong(e),
       x: at.x,
       y: at.y,
@@ -358,9 +360,85 @@ export class Cars {
     return this.rules.long_kinds.some((kind) => type.includes(`car_${kind}_`));
   }
 
+  /** Chunks may unload between the car census and a block read. Unknown is never air. */
+  block(x, y, z) {
+    try {
+      return this.dim.getBlock({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) });
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Leave room for the lane's interpolation between steps, including slab ramps. */
+  gap(at) {
+    for (let i = 0; i < 3; i++) {
+      if (!passable(this.block(at.x, at.y - 0.1 - i, at.z))) return false;
+    }
+    return true;
+  }
+
+  obstructed(x, y, z) {
+    const here = this.block(x, y, z);
+    if (!here || wall(here)) return true;
+    const over = this.block(x, y + 1.1, z);
+    return !passable(over) && !bottomSlab(over);
+  }
+
+  /** Sweep the lane in the direction the car is about to move, including after a turn. */
+  blocked(car, length) {
+    const dx = car.tx - car.x;
+    const dy = car.ty - car.y;
+    const dz = car.tz - car.z;
+    const span = Math.hypot(dx, dy, dz);
+    if (span < 1e-6) return false;
+    // Walk back from the next bumper position. Never extrapolate the
+    // current pitch past a short bend or a change of grade.
+    const probe = length * 0.5 + car.c / 1000;
+    for (let d = Math.min(probe, span); d > 1e-6; d -= 0.8) {
+      const t = d / span;
+      if (this.obstructed(car.x + dx * t, car.y + dy * t, car.z + dz * t)) return true;
+    }
+    return false;
+  }
+
+  /** Stay below the old lane after a collapse. A player can still take the wheel. */
+  fall(car) {
+    if (!car.fallen) {
+      car.e.setDynamicProperty("arnis:fallen", true);
+      car.fallen = true;
+      car.c = 0;
+      car.q = 0;
+      car.b = 1;
+      car.e.setProperty(BRAKE, true);
+      this.wheels(car, 0);
+    }
+    if (++car.q >= STUCK) return this.despawn(car);
+    let y = car.y;
+    const steps = 1 + Number(car.q >= 2) + Number(car.q >= 4) + Number(car.q >= 6);
+    for (let i = 0; i < steps; i++) {
+      const below = this.block(car.x, y - 0.5, car.z);
+      if (!below) break;
+      if (!passable(below)) {
+        y = Math.floor(y - 0.5) + (bottomSlab(below) ? 0.5 : 1);
+        break;
+      }
+      y -= 0.5;
+    }
+    if (y === car.y) return;
+    const from = { x: car.x, y: car.y, z: car.z };
+    car.y = y;
+    this.glide.move(car.e, from, car, car.yaw);
+  }
+
   drive(car, players) {
     car.live = true;
     const k = this.k;
+    const length = this.rules.traffic_lengths[car.long ? 1 : 0] * k;
+    // One block read on an intact lane. A car bridges small holes between its axles.
+    if (car.fallen || (this.gap(car) && this.gap(ahead(car, car.yaw, 0.3 * length)) &&
+        this.gap(ahead(car, car.yaw, -0.3 * length)))) {
+      return this.fall(car);
+    }
     let t = car.v;
     const half = Math.floor(car.v / 2);
     const quarter = Math.floor(car.v / 4);
@@ -409,6 +487,7 @@ export class Cars {
     // Gentle on the throttle, firm on the brake.
     const was = car.c;
     car.c = Math.min(car.c + this.accel, t);
+    if (car.c > 0 && this.blocked(car, length)) car.c = 0;
     // Standing for a minute is stuck: it leaves and another car comes.
     car.q = car.c >= 1 ? 0 : car.q + 1;
     if (car.q >= STUCK) {
@@ -570,8 +649,8 @@ export class Cars {
       if (!players.some((p) => distance(p.location, at) <= PLACE_REACH) || !this.loaded(at)) continue;
       this.placed.add(idx);
       changed = true;
-      // Another car got there first.
-      if (this.any(at, 3 * this.k)) continue;
+      // Another car got there first, or a wall overlaps the planned lane.
+      if (this.any(at, 3 * this.k) || this.obstructed(x, y, z) || this.gap(at)) continue;
       try {
         const car = this.spawn(this.bodies[body], at, s, i, pace);
         // Already on its way, as the Java pack places it.
@@ -627,7 +706,7 @@ export class Cars {
         if (!this.loaded(spot)) continue;
         if (players.some((p) => distance(p.location, spot) <= RESPAWN_CLEAR)) continue;
         if (!players.some((p) => distance(p.location, spot) <= DRIVE_REACH)) continue;
-        if (this.any(spot, RESPAWN_GAP)) continue;
+        if (this.any(spot, RESPAWN_GAP) || this.obstructed(spot.x, spot.y, spot.z) || this.gap(spot)) continue;
         const kind = this.pickKind();
         const colours = this.colours[kind];
         const colour = colours[randInt(0, 9999) % colours.length];

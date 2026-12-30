@@ -646,7 +646,7 @@ export class Police {
   clearWay(u) {
     const at = ahead(u, u.yaw, 10);
     this.cars.any(at, 7, u, (o) => {
-      if (o.driven || o.parked || o.police || o.yieldTicks > 0) return false;
+      if (o.driven || o.parked || o.police || o.fallen || o.yieldTicks > 0) return false;
       this.pullOver(o);
       return false;
     });

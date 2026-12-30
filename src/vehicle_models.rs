@@ -941,8 +941,8 @@ mod tests {
                 "air_put" => include_str!(
                     "../assets/minecraft/datapack_extras/data/arnis/function/trains/air_put.mcfunction"
                 ),
-                "step" => include_str!(
-                    "../assets/minecraft/datapack_extras/data/arnis/function/cars/step.mcfunction"
+                "carry" => include_str!(
+                    "../assets/minecraft/datapack_extras/data/arnis/function/cars/carry.mcfunction"
                 ),
                 _ => include_str!(
                     "../assets/minecraft/datapack_extras/data/arnis/function/cars/claim.mcfunction"
@@ -964,7 +964,7 @@ mod tests {
         );
         let up = format!("rotated $(h) $(p) positioned ^ ^{LIFT} ^");
         assert_eq!(pack("air_put").matches(&up).count(), 3);
-        assert!(pack("step").contains(&format!(
+        assert!(pack("carry").contains(&format!(
             "run tp @e[tag=arnis.car.go,tag=arnis.car.lift,distance=..0.1] ~ ~{LIFT} ~"
         )));
         assert!(pack("claim").contains(&format!("positioned ~ ~{LIFT} ~ as @e[tag=arnis.car.lift")));

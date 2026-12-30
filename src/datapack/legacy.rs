@@ -19,7 +19,6 @@ const NEEDS_1_21_2: &[&str] = &[
     "data/arnis/function/cars/wheel/",
     "data/arnis/function/trains/flight/",
     "data/arnis/predicate/wheel/",
-    "data/arnis/tags/block/car_",
 ];
 const CALLED: &[&str] = &[
     "data/arnis/function/cars/wheel/face.mcfunction",
@@ -579,15 +578,19 @@ mod tests {
         };
         let out = layer(files.clone(), &legacy, &mut ModelNumbers::default());
         let get = |p: &str| out.iter().find(|(f, _)| f == p).map(|(_, b)| b.clone());
-        // 1.21.1 runs an empty tick and has none of the rest.
+        // 1.21.1 runs an empty driving tick. Unattended traffic still needs the block tags.
         let stub = String::from_utf8(get(tick).unwrap()).unwrap();
         assert!(
             stub.starts_with('#') && !stub.contains("function"),
             "{stub}"
         );
-        assert!(get(keys).is_none() && get(forward).is_none() && get(pass).is_none());
+        assert!(get(keys).is_none() && get(forward).is_none());
+        assert!(get(pass).is_some());
         // 1.21.2 and later run it all as it was.
-        for (path, bytes) in files.iter().filter(|(p, _)| !p.starts_with("ov")) {
+        for (path, bytes) in files
+            .iter()
+            .filter(|(p, _)| !p.starts_with("ov") && p != pass)
+        {
             assert_eq!(get(&format!("ov57/{path}")).as_ref(), Some(bytes), "{path}");
             assert_eq!(get(&format!("ov61/{path}")).as_ref(), Some(bytes), "{path}");
         }
